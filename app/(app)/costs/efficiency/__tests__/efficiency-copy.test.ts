@@ -34,9 +34,11 @@ describe('/costs/efficiency misleading-copy fix', () => {
     expect(source).toMatch(/isDemoActive \? DEMO_WASTEFUL_SAVINGS : \{\}/)
   })
 
-  it('the score is documented as lifecycle state only, not cost and not real utilization data (F-8)', () => {
-    expect(source).toMatch(/Efficiency here uses the resource's lifecycle state only/)
-    expect(source).toMatch(/Cost is not part of the score/)
+  it('the running state is documented as lifecycle state only, not cost and not utilization (F-8, PR 2 follow-up)', () => {
+    expect(source).toMatch(/Running state is the resource's lifecycle state: Running, Starting or Stopped/)
+    expect(source).toMatch(/It is not a utilization measure, and cost is not part of it/)
+    expect(source).toMatch(/Utilization-based efficiency returns when CPU and network usage are available\./)
     expect(source).not.toMatch(/cost-tier heuristic/)
+    expect(source).not.toMatch(/Efficiency here uses the resource's lifecycle state only/)
   })
 })

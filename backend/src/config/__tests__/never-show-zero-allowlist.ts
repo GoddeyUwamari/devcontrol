@@ -11,7 +11,6 @@ import { scanSource, type Finding } from './never-show-zero-scan';
  * test fails as soon as any source file imports one, so it is scanned again.
  */
 export const UNIMPORTED: Record<string, string> = {
-  'components/cost-optimization/RecommendationDrawer.tsx': 'Stage A §1b: no importer; reads the dead /api/cost-optimization endpoint.',
   'components/infrastructure/CostOptimizationPreview.tsx': 'No importer; static illustrative insights (savings are literal strings).',
   'components/billing/pricing-card.tsx': 'No importer; tier.annualSavings is a plan discount, not a finding.',
 };

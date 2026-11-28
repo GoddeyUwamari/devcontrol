@@ -41,6 +41,37 @@ describe('Q-D: the /analyze message never shows $0.00/month', () => {
   });
 });
 
+// PR 2 follow-up: whole dollars from $1, but a positive amount under $1 never reads "$0/month". The
+// project's money rule (formatSavingsCurrency, mirrored in lib/utils.ts): "<$0.01" under a cent,
+// cents under $1, whole dollars from $1. A zero or missing total keeps "no dollar estimate".
+describe('PR 2 follow-up: /analyze under $1', () => {
+  const msg = (total: number | string) => describeAnalyzeMessage(1, total, {});
+  const head = 'Analysis complete. Found 1 optimization opportunities with ';
+
+  it.each([
+    [12.34, 'estimated potential savings of $12/month.'],
+    [1.49, 'estimated potential savings of $1/month.'],
+    [0.75, 'estimated potential savings of $0.75/month.'],
+    [0.01, 'estimated potential savings of $0.01/month.'],
+    ['0.75', 'estimated potential savings of $0.75/month.'],
+    [0.004, 'estimated potential savings of <$0.01/month.'],
+  ])('%p -> %s', (total, tail) => {
+    expect(msg(total)).toBe(head + tail);
+    expect(msg(total)).not.toMatch(/\$0\/month/);
+    expect(msg(total)).not.toMatch(MONEY_ZERO);
+  });
+
+  it.each([[0], ['0.00'], [null], [undefined]])('zero or no price (%p): "no dollar estimate", never a manufactured figure', (total) => {
+    expect(describeAnalyzeMessage(1, total as never, {})).toBe(head + 'no dollar estimate.');
+  });
+
+  it('an upper bound under $1 keeps its cents too', () => {
+    const text = describeAnalyzeMessage(1, 0, { S3: 0.75 });
+    expect(text).toBe(head + 'no dollar estimate. Up to $0.75/month if S3 data qualifies for Standard-IA (upper bound).');
+    expect(text).not.toMatch(MONEY_ZERO);
+  });
+});
+
 describe('P-1: one shared cents formatter, rounding as the stored figure does', () => {
   it.each([
     [0.365, '$0.37'],

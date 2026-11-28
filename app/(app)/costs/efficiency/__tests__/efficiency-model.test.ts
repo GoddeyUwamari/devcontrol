@@ -15,7 +15,7 @@ import {
   DEMO_EFFICIENCY_RESOURCES,
   deriveEfficiencyScore,
   EFFICIENCY_SCORE_BY_STATE,
-  EFFICIENCY_SCORE_EXPLANATION,
+  RUNNING_STATE_EXPLANATION,
 } from '../efficiency-model'
 
 const P = (amount: number, basis = 'us-east-1 list-price estimate'): InventoryCostView => ({ kind: 'priced', amount, basis, detail: 'x' })
@@ -42,10 +42,10 @@ describe('F-8: the efficiency score does not use cost', () => {
     expect(deriveEfficiencyScore(res('a', 'running', P(1200)))).toBe(deriveEfficiencyScore(res('b', 'running', P(0.4))))
   })
 
-  it('the explanation says cost is not part of the score and the state carries the full weight', () => {
-    expect(EFFICIENCY_SCORE_EXPLANATION).toContain("Efficiency here uses the resource's lifecycle state only")
-    expect(EFFICIENCY_SCORE_EXPLANATION).toContain('Cost is not part of the score')
-    expect(EFFICIENCY_SCORE_EXPLANATION).toContain('the state now carries the full weight')
+  it('the explanation says it is the lifecycle state, not utilization, and cost is not part of it', () => {
+    expect(RUNNING_STATE_EXPLANATION).toContain("Running state is the resource's lifecycle state: Running, Starting or Stopped")
+    expect(RUNNING_STATE_EXPLANATION).toContain('cost is not part of it')
+    expect(RUNNING_STATE_EXPLANATION).not.toMatch(/%|\befficient\b|efficiency score/i)
   })
 
   it('wasteful membership and quadrants follow the state alone: re-pricing the same resources moves nothing but positions', () => {

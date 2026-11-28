@@ -9,6 +9,7 @@ import {
   type InventoryTotalDisplay,
 } from '@/lib/inventory-cost-display'
 import { isNotRunning } from './idle'
+import { lifecycleStateLabel } from '../../infrastructure/stateLabel'
 
 /**
  * The Cost Efficiency page's resource sections (placeholder-costs PR 2, D4 and F-8).
@@ -33,12 +34,46 @@ export function deriveEfficiencyScore(r: Pick<InfrastructureResource, 'status'>)
   return EFFICIENCY_SCORE_BY_STATE.other
 }
 
-/** Where the score is explained (the "i" badge next to Efficiency). */
-export const EFFICIENCY_SCORE_EXPLANATION =
-  "Efficiency here uses the resource's lifecycle state only: running has no penalty, starting and stopped score low. " +
-  'Cost is not part of the score (a resource price is not an efficiency signal), so the state now carries the full weight. ' +
-  "Utilization-based efficiency is available after enabling CloudWatch metrics: we'll calculate utilization, identify " +
-  'over-provisioned resources, and recommend right-sizing opportunities.'
+/**
+ * PR 2 follow-up: the score is never presented. It only places resources; the page shows the
+ * running state it stands for. Each band's name, by score: Stopped, Starting, Running. "Running"
+ * is the band for any resource not reported stopped or starting (as the score's "other").
+ */
+export const RUNNING_STATE_BAND = {
+  [EFFICIENCY_SCORE_BY_STATE.stopped]: 'Stopped',
+  [EFFICIENCY_SCORE_BY_STATE.pending]: 'Starting',
+  [EFFICIENCY_SCORE_BY_STATE.other]: 'Running',
+} as Readonly<Record<number, string>>
+
+/** The scatter's running-state axis ticks, lowest first. */
+export const RUNNING_STATE_TICKS = [EFFICIENCY_SCORE_BY_STATE.stopped, EFFICIENCY_SCORE_BY_STATE.pending, EFFICIENCY_SCORE_BY_STATE.other]
+
+export function runningStateBandLabel(score: number): string {
+  return RUNNING_STATE_BAND[score] ?? ''
+}
+
+/**
+ * One resource's running state as shown: Running, Starting or Stopped; any other lifecycle state
+ * as discovered (an attached volume's "in-use", an RDS instance's "available"), and "—" when
+ * there is none -- never "Running" for a state DevControl did not read (stateLabel.ts).
+ */
+export function runningStateLabel(r: Pick<InfrastructureResource, 'status' | 'resourceType'>): string {
+  if (r.status === 'stopped') return 'Stopped'
+  if (r.status === 'pending') return 'Starting'
+  if (r.status === 'running') return 'Running'
+  return lifecycleStateLabel(r.resourceType as string, r.status)
+}
+
+/** The column, axis and section label where the score used to be. */
+export const RUNNING_STATE_HEADING = 'Running state'
+
+/** The info note: no utilization data, so no efficiency figure. */
+export const UTILIZATION_NOTE = 'Utilization-based efficiency returns when CPU and network usage are available.'
+
+/** Where the running state is explained (the "i" badge next to it). */
+export const RUNNING_STATE_EXPLANATION =
+  "Running state is the resource's lifecycle state: Running, Starting or Stopped. Running covers any resource not reported " +
+  'stopped or starting. It is not a utilization measure, and cost is not part of it. ' + UTILIZATION_NOTE
 
 /** A resource below this score is listed as wasteful: today, exactly the stopped and starting ones. */
 export const WASTEFUL_SCORE_BELOW = 50
@@ -59,6 +94,8 @@ export interface ScatterPoint {
   name: string
   q: string
   cost: InventoryCostView & { kind: 'priced' }
+  /** The resource's running state as shown (runningStateLabel). */
+  state: string
 }
 
 export interface WastefulRow {
@@ -66,15 +103,27 @@ export interface WastefulRow {
   type: string
   region: string
   cost: InventoryCostView
-  efficiency: number
+  /** Running state as shown: Stopped or Starting (only those are listed). */
+  state: string
   issue: string
   savings: number | null
 }
 
 export interface ServiceEfficiencyRow {
   name: string
+  /** Orders the list only; never shown. */
   score: number
+  /** How many of the service's resources are stopped or starting, in words. */
+  state: string
   cost: InventoryTotalDisplay
+}
+
+/** A service's running state in words: "1 stopped · 2 starting of 5", or "None stopped or starting of 5". */
+export function serviceRunningStateText(scores: readonly number[]): string {
+  const stopped = scores.filter((s) => s === EFFICIENCY_SCORE_BY_STATE.stopped).length
+  const starting = scores.filter((s) => s === EFFICIENCY_SCORE_BY_STATE.pending).length
+  const parts = [stopped > 0 ? `${stopped} stopped` : '', starting > 0 ? `${starting} starting` : ''].filter(Boolean)
+  return `${parts.length > 0 ? parts.join(' · ') : 'None stopped or starting'} of ${scores.length}`
 }
 
 export interface EfficiencyModel {
@@ -94,7 +143,7 @@ export function buildEfficiencyModel(resources: InfrastructureResource[], saving
   const scatter = resources.flatMap((r): ScatterPoint[] => {
     if (r.cost.kind !== 'priced') return []
     const eff = deriveEfficiencyScore(r)
-    return [{ x: r.cost.amount, y: eff, name: nameOf(r, 12), q: deriveQuadrant(r.cost.amount, eff), cost: r.cost }]
+    return [{ x: r.cost.amount, y: eff, name: nameOf(r, 12), q: deriveQuadrant(r.cost.amount, eff), cost: r.cost, state: runningStateLabel(r) }]
   })
 
   const wasteful = resources
@@ -108,7 +157,7 @@ export function buildEfficiencyModel(resources: InfrastructureResource[], saving
         type: (r.resourceType as string)?.toUpperCase() ?? '—',
         region: r.awsRegion || '—',
         cost: r.cost,
-        efficiency: deriveEfficiencyScore(r),
+        state: runningStateLabel(r),
         issue: isNotRunning(r) ? 'Resource not running' : 'Efficiency analysis not available',
         // No per-resource cost_recommendations data is fetched on this page: null in real mode.
         savings: Object.prototype.hasOwnProperty.call(savingsByName, name) ? savingsByName[name] : null,
@@ -127,6 +176,7 @@ export function buildEfficiencyModel(resources: InfrastructureResource[], saving
     .map(([name, { costs, scores }]) => ({
       name,
       score: Math.round(scores.reduce((a, b) => a + b, 0) / scores.length),
+      state: serviceRunningStateText(scores),
       cost: describeInventoryTotal(costs),
     }))
     .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name))

@@ -22,7 +22,7 @@ import { costRecommendationsService } from '@/lib/services/cost-recommendations.
 import { anomalyService } from '@/lib/services/anomaly.service'
 import awsAccountsService from '@/lib/services/aws-accounts.service'
 import { ConnectAwsHeaderButton, HeaderActionLoading, NotConnectedCard, NotConnectedLoading, UnmeasuredValue } from '@/components/aws/not-connected'
-import { buildEfficiencyModel, DEMO_EFFICIENCY_RESOURCES, DEMO_WASTEFUL_SAVINGS, EFFICIENCY_SCORE_EXPLANATION } from './efficiency-model'
+import { buildEfficiencyModel, DEMO_EFFICIENCY_RESOURCES, DEMO_WASTEFUL_SAVINGS, RUNNING_STATE_EXPLANATION, RUNNING_STATE_HEADING, RUNNING_STATE_TICKS, runningStateBandLabel, UTILIZATION_NOTE } from './efficiency-model'
 import { inventoryCostExplanation, inventoryCostText, withInventoryCost } from '@/lib/inventory-cost-display'
 import type { AnomalyDetection } from '@/types/anomaly.types'
 import { describeSavingsTotal } from '@/lib/savings-basis'
@@ -92,11 +92,13 @@ const QUADRANT_COLORS: Record<string, string> = {
   'low-roi':   '#64748b',
 }
 
+// The quadrants in running-state and cost terms (PR 2 follow-up): the keys still place each
+// resource exactly as before (efficiency-model.ts deriveQuadrant); only the words changed.
 const QUADRANT_LABELS: Record<string, string> = {
-  'strategic': 'Strategic',
-  'efficient': 'Efficient',
-  'at-risk':   'At Risk',
-  'low-roi':   'Low ROI',
+  'strategic': 'Running · higher cost',
+  'efficient': 'Running · lower cost',
+  'at-risk':   'Stopped or starting · lower cost',
+  'low-roi':   'Stopped or starting · higher cost',
 }
 
 const SEVERITY_COLORS: Record<string, string> = {
@@ -123,15 +125,14 @@ function formatAxisDollar(value: number, maxValue: number): string {
   return '$' + (value / 1000).toFixed(0) + 'K'
 }
 
-// The score is lifecycle state only (F-8, efficiency-model.ts deriveEfficiencyScore); it is never
-// printed as a percentage, only used for quadrant placement and the wasteful list. This is the
-// explanation surfaced in its place.
-const EFFICIENCY_UNAVAILABLE_TOOLTIP = EFFICIENCY_SCORE_EXPLANATION
-
-function EfficiencyInfoBadge() {
+// The score is lifecycle state only (F-8, efficiency-model.ts deriveEfficiencyScore). It is never
+// presented: the page shows the running state it stands for (PR 2 follow-up), explained here.
+function RunningStateInfoBadge() {
   return (
     <span
-      title={EFFICIENCY_UNAVAILABLE_TOOLTIP}
+      title={RUNNING_STATE_EXPLANATION}
+      aria-label={RUNNING_STATE_EXPLANATION}
+      data-testid="running-state-info"
       className="text-label font-semibold text-ink-muted normal-case tracking-normal"
       style={{
         display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
@@ -196,6 +197,7 @@ const CustomScatterTooltip = ({ active, payload }: any) => {
       <p className="text-label font-semibold text-ink" style={{ marginBottom: '4px' }}>{d.name}</p>
       <p className="text-meta text-ink-body">Cost: {inventoryCostText(d.cost)}/mo</p>
       <p className="text-meta text-ink-muted">{d.cost.basis}</p>
+      <p className="text-meta text-ink-body" data-testid="scatter-tooltip-state">{RUNNING_STATE_HEADING}: {d.state}</p>
       <p className="text-label font-semibold" style={{ marginTop: '4px', color: QUADRANT_COLORS[d.q] }}>{QUADRANT_LABELS[d.q]}</p>
     </div>
   )
@@ -442,7 +444,7 @@ export default function EfficiencyPage() {
       <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between mb-8">
         <div>
           <h1 className={PAGE_TITLE_CLASS} style={{ margin: '0 0 6px' }}>Cloud Efficiency Overview</h1>
-          <p className={PAGE_SUBTITLE_CLASS}>Resource efficiency, spend breakdown, and cost-to-value analysis across your AWS environment.</p>
+          <p className={PAGE_SUBTITLE_CLASS}>Resource running state, spend breakdown, and cost analysis across your AWS environment.</p>
         </div>
         {connectionLoading ? <HeaderActionLoading /> : notConnected ? <ConnectAwsHeaderButton /> : (
         <div className="flex items-center gap-2 shrink-0">
@@ -542,15 +544,18 @@ export default function EfficiencyPage() {
         <div style={{ background: '#fff', border: '1.5px solid #e5e7eb', borderRadius: '12px', padding: '20px' }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '16px' }}>
             <div>
-              <p className="text-ui font-semibold text-ink" style={{ margin: 0 }}>Resource efficiency vs cost</p>
+              <p className="text-ui font-semibold text-ink" style={{ margin: 0 }}>
+                {RUNNING_STATE_HEADING} vs cost
+                <RunningStateInfoBadge />
+              </p>
               <p className="text-meta text-ink-muted" style={{ margin: '2px 0 0' }}>Quadrant analysis · {scatterData.length} priced resource{scatterData.length !== 1 ? 's' : ''}{model.unplotted > 0 ? ` · ${model.unplotted} not plotted (no price, not running, or no direct charge)` : ''}</p>
+              <p className="text-meta text-ink-muted" style={{ margin: '2px 0 0' }} data-testid="utilization-note">{UTILIZATION_NOTE}</p>
             </div>
-            <select value={scatterFilter} onChange={e => setScatterFilter(e.target.value as any)} className="text-label font-normal text-ink-body" style={{ background: '#f9fafb', border: '1px solid #e5e7eb', padding: '5px 9px', borderRadius: '6px', cursor: 'pointer' }}>
+            <select value={scatterFilter} onChange={e => setScatterFilter(e.target.value as any)} aria-label="Quadrant" className="text-label font-normal text-ink-body" style={{ background: '#f9fafb', border: '1px solid #e5e7eb', padding: '5px 9px', borderRadius: '6px', cursor: 'pointer' }}>
               <option value="all">All resources</option>
-              <option value="at-risk">At Risk only</option>
-              <option value="efficient">Efficient only</option>
-              <option value="strategic">Strategic only</option>
-              <option value="low-roi">Low ROI only</option>
+              {(['at-risk', 'low-roi', 'strategic', 'efficient'] as const).map(q => (
+                <option key={q} value={q}>{QUADRANT_LABELS[q]}</option>
+              ))}
             </select>
           </div>
           <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', marginBottom: '12px' }}>
@@ -564,7 +569,7 @@ export default function EfficiencyPage() {
             <ScatterChart margin={{ top: 4, right: 4, left: 0, bottom: 20 }}>
               <CartesianGrid strokeDasharray="3 3" stroke="#f3f4f6" />
               <XAxis type="number" dataKey="x" name="cost" domain={[0, 'auto']} padding={{ left: 20 }} tick={CHART_TICK} axisLine={{ stroke: '#e5e7eb' }} tickLine={false} tickFormatter={v => formatAxisDollar(v, maxScatterX)} label={{ value: 'Monthly cost (priced resources)', position: 'insideBottom', offset: -12, ...CHART_TICK }} />
-              <YAxis type="number" dataKey="y" name="efficiency" domain={[0, 100]} tick={false} axisLine={false} tickLine={false} />
+              <YAxis type="number" dataKey="y" name={RUNNING_STATE_HEADING} domain={[0, 100]} ticks={RUNNING_STATE_TICKS} tick={CHART_TICK} tickFormatter={runningStateBandLabel} axisLine={false} tickLine={false} width={64} />
               <ZAxis range={[60, 60]} />
               <Tooltip cursor={{ strokeDasharray: '3 3', stroke: '#e5e7eb' }} content={<CustomScatterTooltip />} />
               <ReferenceLine x={20000} stroke="#e5e7eb" strokeDasharray="4 4" />
@@ -580,11 +585,12 @@ export default function EfficiencyPage() {
       {/* ── QUADRANT SUMMARY ── */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
         {[
-          { q: 'at-risk',   icon: '⚠', title: 'At Risk',   sub: 'High cost, low efficiency — act now',     cta: '/cost-optimization', ctaLabel: 'Fix now →'  },
-          { q: 'low-roi',   icon: '↓',  title: 'Low ROI',   sub: 'Spending high, returns not justified',    cta: '/cost-optimization', ctaLabel: 'Review →'   },
-          { q: 'strategic', icon: '★',  title: 'Strategic', sub: 'High value, high cost — justified spend', cta: '/infrastructure',    ctaLabel: 'Monitor →'  },
-          { q: 'efficient', icon: '✓',  title: 'Efficient', sub: 'Low cost, high efficiency — keep going',  cta: '/infrastructure',    ctaLabel: 'View →'     },
-        ].map(({ q, icon, title, sub, cta, ctaLabel }) => {
+          { q: 'at-risk',   icon: '⚠', sub: 'Not running; check whether it is still needed',                 cta: '/cost-optimization', ctaLabel: 'Fix now →'  },
+          { q: 'low-roi',   icon: '↓',  sub: 'Not running at a higher estimated cost; check whether it is needed', cta: '/cost-optimization', ctaLabel: 'Review →'   },
+          { q: 'strategic', icon: '★',  sub: 'Running at a higher estimated cost',                             cta: '/infrastructure',    ctaLabel: 'Monitor →'  },
+          { q: 'efficient', icon: '✓',  sub: 'Running at a lower estimated cost',                              cta: '/infrastructure',    ctaLabel: 'View →'     },
+        ].map(({ q, icon, sub, cta, ctaLabel }) => {
+          const title = QUADRANT_LABELS[q]
           const count = scatterData.filter(d => d.q === q).length
           const color = QUADRANT_COLORS[q]
           return (
@@ -618,10 +624,10 @@ export default function EfficiencyPage() {
           <table style={{ width: '100%', borderCollapse: 'collapse' }}>
             <thead>
               <tr style={{ borderBottom: '1px solid #f3f4f6' }}>
-                {['Resource', 'Type', 'Region', 'Monthly Cost', 'Efficiency', 'Issue', 'Potential Savings', ''].map(h => (
+                {['Resource', 'Type', 'Region', 'Monthly Cost', RUNNING_STATE_HEADING, 'Issue', 'Potential Savings', ''].map(h => (
                   <th key={h} className="text-label font-semibold text-ink-muted uppercase tracking-[0.04em]" style={{ padding: '8px 12px', textAlign: h === 'Monthly Cost' || h === 'Potential Savings' ? 'right' : 'left' }}>
                     {h}
-                    {h === 'Efficiency' && <EfficiencyInfoBadge />}
+                    {h === RUNNING_STATE_HEADING && <RunningStateInfoBadge />}
                   </th>
                 ))}
               </tr>
@@ -636,7 +642,7 @@ export default function EfficiencyPage() {
                   <td className="text-meta text-ink-muted font-mono" style={{ padding: '12px' }}>{r.region}</td>
                   <td className={`text-ui tabular-nums ${r.cost.kind === 'priced' ? 'font-semibold text-ink' : 'text-ink-muted'}`} style={{ padding: '12px', textAlign: 'right' }} title={inventoryCostExplanation(r.cost)} data-testid="wasteful-cost" data-cost-kind={r.cost.kind}>{inventoryCostText(r.cost)}</td>
                   <td style={{ padding: '12px' }}>
-                    <span className="text-label font-semibold text-ink-muted">—</span>
+                    <span className="text-label font-semibold text-ink-body" data-testid="wasteful-state">{r.state}</span>
                   </td>
                   <td className="text-meta text-ink-warning" style={{ padding: '12px' }}>{r.issue}</td>
                   <td className={`text-ui font-semibold tabular-nums ${r.savings != null ? 'text-ink-success' : 'text-ink-muted'}`} style={{ padding: '12px', textAlign: 'right' }}>
@@ -718,23 +724,22 @@ export default function EfficiencyPage() {
         )}
       </div>
 
-      {/* ── NEW SECTION 3: EFFICIENCY SCORE BY SERVICE ── */}
+      {/* ── NEW SECTION 3: RUNNING STATE BY SERVICE ── */}
       <div style={{ background: '#fff', border: '1.5px solid #e5e7eb', borderRadius: '12px', padding: '20px', marginBottom: '20px' }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '16px' }}>
           <div>
             <p className="text-ui font-semibold text-ink" style={{ margin: 0 }}>
-              Efficiency score by service
-              <EfficiencyInfoBadge />
+              {RUNNING_STATE_HEADING} by service
+              <RunningStateInfoBadge />
             </p>
-            <p className="text-meta text-ink-muted" style={{ margin: '2px 0 0' }}>How well each service is utilizing its allocated resources</p>
+            <p className="text-meta text-ink-muted" style={{ margin: '2px 0 0' }}>How many resources in each service are stopped or starting, with their priced cost</p>
           </div>
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
           {serviceEfficiency.map((s, i) => (
             <div key={i} style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
               <span className="text-meta text-ink-body" style={{ width: '170px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flexShrink: 0 }}>{s.name}</span>
-              <div style={{ flex: 1, height: '6px', background: '#f3f4f6', borderRadius: '3px', overflow: 'hidden' }} />
-              <span className="text-label font-semibold tabular-nums text-ink-muted" style={{ width: '36px', textAlign: 'right', flexShrink: 0 }}>—</span>
+              <span className="text-meta text-ink-body tabular-nums" style={{ flex: 1, minWidth: 0 }} data-testid="service-running-state">{s.state}</span>
               <span className="text-meta text-ink-muted tabular-nums" style={{ minWidth: '70px', textAlign: 'right', flexShrink: 0 }} title={s.cost.note} data-testid="service-efficiency-cost">{s.cost.amount !== null ? `${s.cost.value}/mo` : s.cost.value}</span>
             </div>
           ))}
@@ -745,7 +750,7 @@ export default function EfficiencyPage() {
       {!isDemoActive && !plan.isPro && (
         <div style={{ background: '#f9fafb', border: '1.5px solid #e5e7eb', borderRadius: '12px', padding: '32px', textAlign: 'center', marginTop: '8px' }}>
           <p className="text-ui font-semibold text-ink" style={{ marginBottom: '8px' }}>Full Efficiency Analysis — Optimization Engine plan</p>
-          <p className="text-meta text-ink-muted" style={{ marginBottom: '16px' }}>Upgrade to unlock detailed resource efficiency scoring and quadrant drill-down.</p>
+          <p className="text-meta text-ink-muted" style={{ marginBottom: '16px' }}>Upgrade to unlock the full running-state and cost quadrant drill-down.</p>
           <Link href="/settings/billing/upgrade" className="text-ui font-semibold text-white" style={{ background: '#7C3AED', padding: '10px 24px', borderRadius: '8px', textDecoration: 'none' }}>
             See plans
           </Link>

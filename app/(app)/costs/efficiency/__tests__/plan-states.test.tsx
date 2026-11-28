@@ -35,7 +35,7 @@ vi.mock('next/navigation', () => ({
 import EfficiencyPage from '../page'
 
 let trendCalls = 0
-const CONTENT = 'Efficiency score by service'
+const CONTENT = 'Running state by service'
 const NOT_AVAILABLE = 'Cost anomaly detection is not currently available.'
 const BANNER = 'Full Efficiency Analysis — Optimization Engine plan'
 
@@ -147,7 +147,7 @@ describe('/costs/efficiency: the Pro banner', () => {
     await screen.findByText(CONTENT)
     if (shown) {
       expect(screen.getByText(BANNER)).toBeTruthy()
-      expect(screen.getByText('Upgrade to unlock detailed resource efficiency scoring and quadrant drill-down.')).toBeTruthy()
+      expect(screen.getByText('Upgrade to unlock the full running-state and cost quadrant drill-down.')).toBeTruthy()
       expect(screen.getByRole('link', { name: 'See plans' }).getAttribute('href')).toBe('/settings/billing/upgrade')
     } else {
       expect(screen.queryByText(BANNER)).toBeNull()

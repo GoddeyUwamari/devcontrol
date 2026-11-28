@@ -2,8 +2,8 @@
  * PR4b empty states, /costs/efficiency (Cloud Efficiency Overview), as PR2's /costs: with no AWS account
  * connected the header's Review Optimizations and Export become one outlined "Connect AWS account"; the four
  * KPI tiles keep their labels and show "—" with nothing under them; the shared NotConnectedCard sits directly
- * below the tiles; every section below (Spend breakdown, Resource efficiency vs cost, the quadrant cards, Top
- * wasteful resources, Recent cost anomalies, Efficiency score by service and its plan banner) waits for a
+ * below the tiles; every section below (Spend breakdown, Running state vs cost, the quadrant cards, Top
+ * wasteful resources, Recent cost anomalies, Running state by service and its plan banner) waits for a
  * connection. Connected, or when the check fails, the page is today's (real zeros, plan banner, actions).
  * Until the check answers, grey blocks only.
  *
@@ -86,7 +86,7 @@ const SUBLINES = [
   'Estimated at running rates; AWS charges less while instances are stopped.',
   'Estimated monthly savings from recommendations',
 ]
-const HIDDEN_SECTIONS = ['Spend breakdown', 'Resource efficiency vs cost', 'At Risk', 'Low ROI', 'Strategic', 'Efficient', 'Top wasteful resources', 'Recent cost anomalies', 'Efficiency score by service']
+const HIDDEN_SECTIONS = ['Spend breakdown', 'Running state vs cost', 'Running · higher cost', 'Running · lower cost', 'Stopped or starting · higher cost', 'Stopped or starting · lower cost', 'Top wasteful resources', 'Recent cost anomalies', 'Running state by service']
 const PLAN_BANNER = 'Full Efficiency Analysis — Optimization Engine plan'
 const TREND_FAILED = 'The spend trend could not be retrieved from AWS Cost Explorer.'
 const tile = (label: string) => screen.getByText(label).parentElement as HTMLElement
@@ -109,7 +109,7 @@ describe.each(['free', 'pro'] as const)('PR4b: /costs/efficiency with no AWS acc
     expect(button).toHaveAttribute('href', '/connect-aws')
     expect(button).toHaveTextContent('Connect AWS account')
     expect(screen.getByRole('heading', { level: 1, name: 'Cloud Efficiency Overview' })).toBeInTheDocument()
-    expect(screen.getByText('Resource efficiency, spend breakdown, and cost-to-value analysis across your AWS environment.')).toBeInTheDocument()
+    expect(screen.getByText('Resource running state, spend breakdown, and cost analysis across your AWS environment.')).toBeInTheDocument()
     expect(screen.queryByText(/Review Optimizations/)).toBeNull()
     expect(screen.queryByRole('button', { name: /Export/ })).toBeNull()
   })
@@ -173,7 +173,7 @@ describe('PR4b: /costs/efficiency connected is unchanged', () => {
     expect(within(tile('Est. Savings Opportunity')).getByText('No open recommendations')).toBeInTheDocument()
     expect(screen.getByText(/Review Optimizations/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Export/ })).toBeInTheDocument()
-    for (const heading of ['Spend breakdown', 'Resource efficiency vs cost', 'Top wasteful resources', 'Recent cost anomalies', 'Efficiency score by service']) {
+    for (const heading of ['Spend breakdown', 'Running state vs cost', 'Top wasteful resources', 'Recent cost anomalies', 'Running state by service']) {
       expect(screen.getByText(heading)).toBeInTheDocument()
     }
     expect(await screen.findByText('No cost trend data available yet')).toBeInTheDocument()

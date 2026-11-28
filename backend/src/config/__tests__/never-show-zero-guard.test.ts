@@ -72,6 +72,21 @@ describe('"Never show $0" source guard', () => {
     }
   });
 
+  // Placeholder-costs PR 2 follow-up: the dead RecommendationDrawer was deleted and its UNIMPORTED
+  // entry removed with it (the skip list shrank). It must stay gone: no file and no reference in any
+  // source, test, dynamic import or string -- one would need its entry back.
+  it('the deleted RecommendationDrawer stays deleted, unskipped and unreferenced', () => {
+    const deleted = 'components/cost-optimization/RecommendationDrawer.tsx';
+    expect(read(deleted)).toBeNull();
+    expect(files).not.toContain(deleted);
+    expect(Object.keys(UNIMPORTED)).not.toContain(deleted);
+    const self = 'backend/src/config/__tests__/never-show-zero-guard.test.ts';
+    const everything = execFileSync('git', ['ls-files', '-co', '--exclude-standard'], { cwd: REPO, encoding: 'utf8' })
+      .split('\n').filter((f) => /\.(ts|tsx|js|jsx|mjs|cjs|json)$/.test(f) && f !== self && !f.includes('node_modules/'));
+    const referencing = everything.filter((f) => /RecommendationDrawer|recommendation-drawer/i.test(read(f) ?? ''));
+    expect(referencing).toEqual([]);
+  });
+
   describe('catches the shapes it names (self-test)', () => {
     const rules = (code: string, file = 'probe.tsx') => scanSource(file, code).map((f) => f.rule);
     const hit = (code: string, file?: string) => rules(code, file).length > 0;
