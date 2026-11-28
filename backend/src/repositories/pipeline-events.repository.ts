@@ -5,9 +5,11 @@
  * organization AND names organization_id explicitly (a static test holds
  * every statement here to that).
  *
- * Events are never deleted: a failure only changes processing_status, and
- * expiry is a status too (D8a-3, founder ruling 1). Retention is a later
- * decision.
+ * A failure only changes processing_status, and expiry is a status too
+ * (D8a-3, founder ruling 1). The one exception is R1 retention (ruling 1
+ * lifted for it only, founder 2026-11-28): deleteRetentionBatch removes
+ * finished events older than RETENTION_DAYS, never the installer record
+ * (services/github-app/retention.ts has the policy).
  */
 import { PoolClient } from 'pg';
 import {
@@ -235,6 +237,92 @@ export async function expireStaleUnprocessedEvents(client: PoolClient, organizat
                LIMIT $3
                  FOR UPDATE SKIP LOCKED)`,
     [organizationId, HELD_EVENT_HOURS, limit]
+  );
+  return rowCount ?? 0;
+}
+
+/**
+ * R1 retention (founder, 2026-11-28): events older than this many days are
+ * deleted, unless protected (below). The one place the age is defined;
+ * services/github-app/retention.ts turns it into the run's cutoff.
+ */
+export const RETENTION_DAYS = 90;
+/** Rows one retention delete statement removes at most (the same bound as EXPIRE_BATCH and the held purge). */
+export const RETENTION_BATCH = 5000;
+
+/**
+ * Never deleted by age: the installer record. github_installer_of reads it
+ * (the claim's installer proof) and the I3 reconnect list shows it; GitHub
+ * never sends it again.
+ */
+const INSTALLER_RECORD_SQL = `(event = 'installation' AND action = 'created')`;
+/**
+ * Never deleted while not finished: never processed, or held for a claim
+ * ('pending', processed_at NULL). A later claim of the installation still
+ * processes such an event whatever its age (findUnprocessedEvents). The code
+ * keeps the two together; both are named so neither alone lets one through.
+ */
+const NON_TERMINAL_SQL = `(processing_status = 'pending' OR processed_at IS NULL)`;
+
+/** Strictly older than the run's cutoff (a timestamptz placeholder), by receipt time (received_at, the row's creation time). */
+function retentionAgeSql(cutoff: string): string {
+  return `received_at < ${cutoff}::timestamptz`;
+}
+
+/**
+ * R1: "retention deletes this event". The one test for the dry-run count and
+ * the delete, so a dry run reports exactly what the delete would remove.
+ */
+export function retentionEligibleSql(p: { cutoff: string }): string {
+  return `${retentionAgeSql(p.cutoff)} AND NOT ${INSTALLER_RECORD_SQL} AND NOT ${NON_TERMINAL_SQL}`;
+}
+
+/** Counts only, for one organization: what retention would delete, and what it keeps past the cutoff and why. */
+export interface RetentionCount {
+  candidates: number;
+  /** Older than the cutoff, kept: installer records. */
+  protectedInstaller: number;
+  /** Older than the cutoff, kept: not finished (and not an installer record). */
+  protectedNonTerminal: number;
+}
+
+export async function countRetentionCandidates(client: PoolClient, organizationId: string, cutoff: Date): Promise<RetentionCount> {
+  const { rows } = await client.query<{ candidates: number; installer: number; non_terminal: number }>(
+    `SELECT count(*) FILTER (WHERE ${retentionEligibleSql({ cutoff: '$2' })})::int AS candidates,
+            count(*) FILTER (WHERE ${INSTALLER_RECORD_SQL})::int AS installer,
+            count(*) FILTER (WHERE NOT ${INSTALLER_RECORD_SQL} AND ${NON_TERMINAL_SQL})::int AS non_terminal
+       FROM pipeline_events
+      WHERE organization_id = $1 AND ${retentionAgeSql('$2')}`,
+    [organizationId, cutoff.toISOString()]
+  );
+  return { candidates: rows[0].candidates, protectedInstaller: rows[0].installer, protectedNonTerminal: rows[0].non_terminal };
+}
+
+/**
+ * R1: deletes at most `limit` of the organization's eligible events, oldest
+ * first, and only those (organization_id = $1 outside and inside, on a
+ * connection tagged for the organization). Rows another transaction holds
+ * are skipped; the next run sees them. Nothing but pipeline_events is
+ * touched: no table references it, and its own references (organizations,
+ * deployments) point away from it. Returns how many were deleted.
+ *
+ * The ids come from ARRAY(...), an uncorrelated sub-select the database
+ * evaluates once per statement. With "id IN (SELECT ... LIMIT ... FOR UPDATE
+ * SKIP LOCKED)" the planner may run the sub-select again for later rows, and
+ * each re-run skips the rows this statement already deleted and returns the
+ * next ones: one statement then deletes more than `limit` (seen in the R1
+ * build with tied received_at values).
+ */
+export async function deleteRetentionBatch(client: PoolClient, organizationId: string, cutoff: Date, limit: number): Promise<number> {
+  const { rowCount } = await client.query(
+    `DELETE FROM pipeline_events
+      WHERE organization_id = $1 AND id = ANY(ARRAY(
+              SELECT id FROM pipeline_events
+               WHERE organization_id = $1 AND ${retentionEligibleSql({ cutoff: '$2' })}
+               ORDER BY received_at, id
+               LIMIT $3
+                 FOR UPDATE SKIP LOCKED))`,
+    [organizationId, cutoff.toISOString(), limit]
   );
   return rowCount ?? 0;
 }

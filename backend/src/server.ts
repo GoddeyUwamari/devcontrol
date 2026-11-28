@@ -365,8 +365,9 @@ const startServer = async () => {
       gracePeriodEnforcementJob.start();
 
       // GitHub App events (D8a-3): hourly retry (does nothing while the GitHub
-      // App is not configured) and daily 03:30 UTC expiry marking (runs either
-      // way; marks only, deletes nothing). See jobs/github-app-events.job.ts.
+      // App is not configured) and daily 03:30 UTC expiry marking plus R1
+      // event retention (runs either way; retention is a dry run unless
+      // GITHUB_APP_RETENTION_MODE=delete). See jobs/github-app-events.job.ts.
       const gitHubAppEventsJob = new GitHubAppEventsJob();
       gitHubAppEventsJob.start();
     }

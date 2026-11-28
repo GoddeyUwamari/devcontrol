@@ -160,11 +160,18 @@ describe('static tripwires', () => {
     expect(lock).toMatch(/FOR UPDATE/);
   });
 
-  it('ruling 1: nothing in the job, the retry or the events repository deletes, and the held-delivery purge is never called', () => {
-    for (const rel of ['jobs/github-app-events.job.ts', 'services/github-app/retry.ts', 'repositories/pipeline-events.repository.ts']) {
-      const text = code(rel);
-      expect(text).not.toMatch(/\bDELETE\b|\bTRUNCATE\b|github_purge_held_deliveries/i);
+  it('ruling 1 (lifted for R1 retention only, founder 2026-11-28): the one delete is the retention batch on pipeline_events, and the held-delivery purge is never called', () => {
+    for (const rel of ['jobs/github-app-events.job.ts', 'services/github-app/retry.ts']) {
+      expect(code(rel)).not.toMatch(/\bDELETE\b|\bTRUNCATE\b|github_purge_held_deliveries/i);
     }
+    // retention.ts names the mode 'delete' but runs no SQL of its own: its delete is the repository's.
+    expect(code('services/github-app/retention.ts')).not.toMatch(/\bDELETE\s+FROM\b|\bTRUNCATE\b|github_purge_held_deliveries/i);
+    const repoText = code('repositories/pipeline-events.repository.ts');
+    expect(repoText).not.toMatch(/\bTRUNCATE\b|github_purge_held_deliveries/i);
+    expect(repoText.match(/\bDELETE\b[^`]*/gi)?.map((s) => s.replace(/\s+/g, ' ').trim())).toEqual([
+      "DELETE FROM pipeline_events WHERE organization_id = $1 AND id = ANY(ARRAY( SELECT id FROM pipeline_events "
+        + "WHERE organization_id = $1 AND ${retentionEligibleSql({ cutoff: '$2' })} ORDER BY received_at, id LIMIT $3 FOR UPDATE SKIP LOCKED))",
+    ]);
     const everywhere = fs.readdirSync(SRC, { recursive: true, encoding: 'utf8' })
       .filter((f) => f.endsWith('.ts') && !f.includes('__tests__'))
       .filter((f) => /github_purge_held_deliveries/.test(code(f)));

@@ -1,9 +1,12 @@
 import cron from 'node-cron';
 import { GitHubAppConfigResult, readGitHubAppConfig } from '../config/github-app';
+import { readGitHubAppRetentionMode, RetentionModeResult } from '../config/github-app-retention';
 import { DEMO_EXCLUSION_SQL } from '../demo/demo-workspace';
 import { ConnectionSource, defaultSource } from '../services/github-app/db';
 import { EventProcessor, failureReason } from '../services/github-app/process';
 import { emptyRetryCounts, expireOrganization, ExpiryCounts, retryOrganization, RetryCounts } from '../services/github-app/retry';
+import { RETENTION_BATCH } from '../repositories/pipeline-events.repository';
+import { retainOrganization, retentionCutoff } from '../services/github-app/retention';
 
 /**
  * GitHub App events job (D8a-3, founder rulings of 2026-11-25,
@@ -16,20 +19,26 @@ import { emptyRetryCounts, expireOrganization, ExpiryCounts, retryOrganization, 
  *           reconnected installation that its claim did not reach. Never
  *           'over_limit', never a hold whose installation is still not
  *           claimed, never anything outside the 168-hour window.
- *  cleanup  daily at 03:30 UTC. Marks claim holds, and never-processed
- *           deployment events (released by a claim or stored live), past the
- *           window 'ignored' / hold_expired.
+ *  cleanup  daily at 03:30 UTC. Per organization: marks claim holds, and
+ *           never-processed deployment events (released by a claim or stored
+ *           live), past the window 'ignored' / hold_expired; then R1
+ *           retention (services/github-app/retention.ts): finished events
+ *           older than 90 days, except the installer record, removed in
+ *           bounded batches. GITHUB_APP_RETENTION_MODE picks off / dry_run
+ *           (the default: counts only) / delete.
  *
  * Feature flag (rulings 1-2, and Q13 for the cleanup): **the retry does
  * nothing while the GitHub App is not configured (GITHUB_APP_ENABLED off,
  * or a value missing).** It logs that it skipped, and touches no table. **The
  * cleanup runs whether or not the flag is on**, because retention is a promise
- * about stored data, not a live feature. It only marks rows: it writes no
- * deployment row and changes no count or list a customer sees (held counts
- * already leave out everything past the window).
+ * about stored data, not a live feature. It writes no deployment row and
+ * changes no count or list a customer sees (held counts already leave out
+ * everything past the window; everything else it reads is 30 days or less).
  *
- * Deletes nothing (ruling 1): no event purge, no held-delivery purge
- * (github_purge_held_deliveries stays uncalled), no install-state sweep.
+ * Ruling 1 is lifted for R1 retention only (founder, 2026-11-28): the one row
+ * removal is retention's, on pipeline_events, in delete mode. No held-delivery
+ * purge (github_purge_held_deliveries stays uncalled; that is R2), no
+ * install-state sweep.
  *
  * Safe to run twice at once, and to interrupt (ruling 9):
  *  - each kind of run holds its own session advisory try-lock on a dedicated
@@ -72,6 +81,10 @@ export interface EventsJobDeps {
   budgetMs: number;
   now: () => number;
   processor?: EventProcessor;
+  /** R1: the retention mode, read at the start of each cleanup run. */
+  readRetentionMode: () => RetentionModeResult;
+  /** R1: rows per retention delete statement. */
+  retentionBatch: number;
 }
 
 /** Every organization but the demo workspace, read untagged (ids only; organizations is not tenant-gated). */
@@ -93,10 +106,26 @@ export interface RetryRunSummary extends RetryCounts {
   stoppedEarly: boolean;
 }
 
+export interface RetentionRunSummary {
+  mode: RetentionModeResult['mode'];
+  /** The run's one cutoff (ISO, UTC): rows received strictly before it are eligible. */
+  cutoff: string;
+  /** Organizations with at least one candidate. */
+  organizations: number;
+  candidates: number;
+  deleted: number;
+  batches: number;
+  protectedInstaller: number;
+  protectedNonTerminal: number;
+  errors: number;
+  stoppedEarly: boolean;
+}
+
 export interface CleanupRunSummary extends ExpiryCounts {
   organizations: number;
   errors: number;
   stoppedEarly: boolean;
+  retention: RetentionRunSummary;
 }
 
 export class GitHubAppEventsJob {
@@ -117,6 +146,8 @@ export class GitHubAppEventsJob {
       perRun: RETRY_PER_RUN,
       budgetMs: RUN_BUDGET_MS,
       now: () => Date.now(),
+      readRetentionMode: () => readGitHubAppRetentionMode(),
+      retentionBatch: RETENTION_BATCH,
       ...deps,
     };
   }
@@ -192,14 +223,27 @@ export class GitHubAppEventsJob {
     });
   }
 
-  /** One cleanup run: marks expired holds. Runs whether or not the flag is on (Q13); only marks, never deletes. */
+  /**
+   * One cleanup run: marks expired holds, then R1 retention, organization by
+   * organization. Runs whether or not the flag is on (Q13). The retention
+   * mode and cutoff are fixed once, at the start of the run.
+   */
   async runCleanup(): Promise<RunResult<CleanupRunSummary>> {
     return this.exclusive('cleanup', CLEANUP_LOCK_KEY, async () => {
       const started = this.deps.now();
-      const summary: CleanupRunSummary = { claimHolds: 0, unprocessed: 0, organizations: 0, errors: 0, stoppedEarly: false };
+      const retentionMode = this.deps.readRetentionMode();
+      const cutoff = retentionCutoff(started);
+      const retention: RetentionRunSummary = {
+        mode: retentionMode.mode, cutoff: cutoff.toISOString(), organizations: 0, candidates: 0, deleted: 0, batches: 0,
+        protectedInstaller: 0, protectedNonTerminal: 0, errors: 0, stoppedEarly: false,
+      };
+      if (retentionMode.warning) this.deps.log(`${PREFIX} retention warning: ${retentionMode.warning}`);
+      const summary: CleanupRunSummary = { claimHolds: 0, unprocessed: 0, organizations: 0, errors: 0, stoppedEarly: false, retention };
+      const keepGoing = () => this.deps.now() - started < this.deps.budgetMs;
       for (const organizationId of await this.deps.listOrganizations(this.deps.source)) {
-        if (this.deps.now() - started >= this.deps.budgetMs) {
+        if (!keepGoing()) {
           summary.stoppedEarly = true;
+          retention.stoppedEarly = true;
           break;
         }
         try {
@@ -213,10 +257,40 @@ export class GitHubAppEventsJob {
           summary.errors += 1;
           this.deps.log(`${PREFIX} cleanup org=${organizationId} error code=${codeOf(error)}`);
         }
+        if (retentionMode.mode !== 'off') {
+          try {
+            const r = await retainOrganization(this.deps.source, organizationId, {
+              mode: retentionMode.mode, cutoff, batch: this.deps.retentionBatch, keepGoing,
+            });
+            if (r.candidates > 0) retention.organizations += 1;
+            retention.candidates += r.candidates;
+            retention.deleted += r.deleted;
+            retention.batches += r.batches;
+            retention.protectedInstaller += r.protectedInstaller;
+            retention.protectedNonTerminal += r.protectedNonTerminal;
+            if (r.stoppedEarly) retention.stoppedEarly = true;
+            if (r.candidates + r.protectedInstaller + r.protectedNonTerminal > 0) {
+              this.deps.log(`${PREFIX} retention org=${organizationId} mode=${retentionMode.mode} candidates=${r.candidates} deleted=${r.deleted}`
+                + ` batches=${r.batches} protected_installer=${r.protectedInstaller} protected_non_terminal=${r.protectedNonTerminal}`
+                + ` stopped_early=${r.stoppedEarly}`);
+            }
+          } catch (error) {
+            retention.errors += 1;
+            this.deps.log(`${PREFIX} retention org=${organizationId} error code=${codeOf(error)}`);
+          }
+        }
         summary.organizations += 1;
       }
       this.deps.log(`${PREFIX} cleanup done organizations=${summary.organizations} expired_claim_holds=${summary.claimHolds}`
         + ` expired_unprocessed=${summary.unprocessed} errors=${summary.errors} stopped_early=${summary.stoppedEarly} ms=${this.deps.now() - started}`);
+      if (retentionMode.mode === 'off') {
+        this.deps.log(`${PREFIX} retention off: nothing selected, nothing removed`);
+      } else {
+        this.deps.log(`${PREFIX} retention done mode=${retention.mode} cutoff=${retention.cutoff} organizations=${retention.organizations}`
+          + ` candidates=${retention.candidates} deleted=${retention.deleted} batches=${retention.batches}`
+          + ` protected_installer=${retention.protectedInstaller} protected_non_terminal=${retention.protectedNonTerminal}`
+          + ` errors=${retention.errors} outcome=${retention.stoppedEarly ? 'stopped' : 'completed'}`);
+      }
       return summary;
     });
   }
