@@ -487,11 +487,11 @@ describe('PB-2 / PB-2b the resource-limit prompt', () => {
 
 // ── O-H1: the hidden cost ──
 
-describe('O-H1 the attention order uses monthly_cost without showing it', () => {
+describe('O-H1 the attention order uses the priced cost (PR 2: the rule\'s figure) without showing it', () => {
   it('no cost figure in any text or attribute; the order still follows it', async () => {
     m.responses['GET /api/services'] = ok(attentionPage([
-      service('cheap', { priority_severity: 'high', attention_cause: 'finding', reason: 'Issue A', monthly_cost: 1234.57 }),
-      service('dear', { priority_severity: 'high', attention_cause: 'finding', reason: 'Issue B', monthly_cost: 4321.98 }),
+      service('cheap', { priority_severity: 'high', attention_cause: 'finding', reason: 'Issue A', cost: { kind: 'priced', amount: 1234.57, basis: 'us-east-1 list-price estimate', detail: 'x' } }),
+      service('dear', { priority_severity: 'high', attention_cause: 'finding', reason: 'Issue B', cost: { kind: 'priced', amount: 4321.98, basis: 'us-east-1 list-price estimate', detail: 'x' } }),
     ]))
     m.responses['GET /api/security/account-findings'] = ok([])
     const { container } = await renderSettled()

@@ -208,8 +208,18 @@ describe('O-A attention rows', () => {
     expect(a).toEqual(rankAttention(ATTENTION_ROWS, ACCOUNT_FINDINGS, null).map((r) => r.key))
   })
   it('O-A3 with no costs at all: severity, then name', () => {
-    const rows = rankAttention(ATTENTION_ROWS.map((r) => ({ ...r, monthly_cost: null })), [], null)
+    const rows = rankAttention(ATTENTION_ROWS.map((r) => ({ ...r, cost: { kind: 'no_price' as const } })), [], null)
     expect(rows.map((r) => r.resource)).toEqual(['db-prod', 'db-stopped', 'bucket-a', 'vol-x', 'web-1', 'worker'])
+  })
+  it('O-A3b PR 2 (C5): only a priced figure orders; "No price", not running and no direct charge order as no cost, never as $0', () => {
+    const rows = rankAttention([
+      service('a-unpriced', { priority_severity: 'high', attention_cause: 'finding', reason: 'A', cost: { kind: 'no_price' } }),
+      service('b-priced', { priority_severity: 'high', attention_cause: 'finding', reason: 'B', cost: { kind: 'priced', amount: 0.4, basis: 'us-east-1 list-price estimate', detail: 'x' } }),
+      service('c-stopped', { priority_severity: 'high', attention_cause: 'finding', reason: 'C', cost: { kind: 'not_running' } }),
+      service('d-legacy', { priority_severity: 'high', attention_cause: 'finding', reason: 'D', ...({ monthly_cost: 999 } as object) }),
+    ], [], null)
+    // The priced $0.40 first; the rest by name. A stored monthly_cost (an old payload) is ignored.
+    expect(rows.map((r) => r.resource)).toEqual(['b-priced', 'a-unpriced', 'c-stopped', 'd-legacy'])
   })
   it('O-A2 / MU-ST the severity cell for every cause (C1: status rows use the Services wording)', () => {
     const by = Object.fromEntries(ATTENTION_ROWS.map((r) => [r.id, displaySeverity(r)]))

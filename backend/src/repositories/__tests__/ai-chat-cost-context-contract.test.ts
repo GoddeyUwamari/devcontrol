@@ -373,6 +373,41 @@ describe('Inventory estimate fallback', () => {
   });
 });
 
+/**
+ * Placeholder-costs PR 2 (PR 1 review RC-N1): a priced us-east-1 x86_64 Lambda row read through
+ * the repository's real database path. Its usage (1,000,000 invocations, 100 ms, 128 MB) prices
+ * at $0.41 before the free tier; the stored 999 is never the amount.
+ */
+async function insertPricedLambda(organizationId: string): Promise<void> {
+  await pool.query(
+    `INSERT INTO aws_resources (organization_id, resource_arn, resource_id, resource_type, region, status, estimated_monthly_cost, metadata)
+     VALUES ($1, $2, $3, 'lambda', 'us-east-1', 'active', 999, $4)`,
+    [organizationId, `arn:aws:lambda:us-east-1:${ACCOUNT_ID}:function:fn-${uniqueSuffix()}`, `fn-${uniqueSuffix()}`,
+      JSON.stringify({ architecture: 'x86_64', cost_basis: 'usage_based: CloudWatch 30-day usage', usage_state: 'normal_usage', invocations_30d: 1000000, avg_duration_ms: 100, memory: 128 })]
+  );
+}
+
+describe('Inventory estimate fallback with a priced Lambda (PR 1 review RC-N1)', () => {
+  it('counts the Lambda figure (pricedLambdaResources 1) and the Source/Basis lines say "Lambda before free tier"', async () => {
+    const orgId = await insertOrg();
+    await insertResource(orgId, 40);
+    await insertPricedLambda(orgId);
+    stubConnectedAccount();
+    jest.spyOn(awsCostService, 'fetchMonthlyCosts').mockRejectedValue(new Error('AccessDeniedException'));
+    jest.spyOn(awsCostService, 'fetchCostTrend').mockResolvedValue([]);
+
+    const context = await contextRepo.gatherContext(orgId);
+
+    expect(context.costs.state).toBe('available');
+    expect(context.costs.data!.estimateCoverage).toEqual({ pricedResources: 2, totalResources: 2, excludedResources: 0, pricedLambdaResources: 1 });
+    expect(context.costs.data!.current).toBeCloseTo(40.41, 2);
+    const formatted = format(context);
+    expect(formatted).toContain('us-east-1 list-price estimates; Lambda before free tier');
+    expect(formatted).toMatch(/Estimated monthly cost of priced resources: \$40\.41/);
+    expect(formatted).not.toMatch(/\$999|\$1,039/);
+  });
+});
+
 describe('Inventory estimate fallback: nothing priced (placeholder-costs F-5)', () => {
   it('only flat placeholders: no estimate at all -- "unavailable" with a null figure, never $0.00 or $18', async () => {
     const orgId = await insertOrg();

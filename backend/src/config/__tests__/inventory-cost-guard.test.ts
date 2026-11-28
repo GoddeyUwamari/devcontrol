@@ -58,15 +58,28 @@ describe('inventory-cost source guard', () => {
     }
   });
 
-  it('every PR 2 entry is marked temporary: "Remove in PR 2."', () => {
+  it('PR 2 removed every temporary product-page entry: none is marked "Remove in PR 2." or carries the PR 2 reason', () => {
     const pr2 = Object.entries(INVENTORY_ALLOWLIST).flatMap(([file, entries]) =>
-      entries.filter(([, reason]) => reason.startsWith(PR2)).map(([, reason]) => ({ file, marked: reason.endsWith('Remove in PR 2.') })));
-    expect(pr2.length).toBe(10);
-    expect(pr2.filter((e) => !e.marked)).toEqual([]);
+      entries.filter(([, reason]) => reason.startsWith(PR2) || reason.includes('Remove in PR 2')).map(([snippet]) => ({ file, snippet })));
+    expect(pr2).toEqual([]);
   });
 
-  it('no PR 1 surface has an allowlist entry: each goes through the rule', () => {
+  it('no PR 1 or PR 2 surface has an allowlist entry: each goes through the rule', () => {
     for (const f of [
+      // PR 2 surfaces (Stage A C1-C3, C5, D4, D5).
+      'backend/src/routes/services.routes.ts',
+      'backend/src/services/nl-query-executor.service.ts',
+      'backend/src/controllers/infrastructure.controller.ts',
+      'backend/src/utils/infrastructureRow.ts',
+      'app/(app)/costs/efficiency/page.tsx',
+      'app/(app)/costs/efficiency/efficiency-model.ts',
+      'app/(app)/infrastructure/page.tsx',
+      'app/(app)/infrastructure/costByResource.ts',
+      'app/(app)/infrastructure/overview/overviewModel.ts',
+      'components/command-palette.tsx',
+      'lib/services/infrastructure.service.ts',
+      'lib/inventory-cost-display.ts',
+      // PR 1 surfaces.
       'backend/src/services/awsResourcesExport.service.ts',
       'backend/src/services/report-generator.service.ts',
       'backend/src/services/ai/evidence/providers/cost.ts',

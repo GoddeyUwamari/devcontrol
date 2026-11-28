@@ -175,6 +175,7 @@ import {
   DYNAMODB_CAPACITY_PERIOD_SECONDS,
 } from './dynamodb-capacity-analysis.util';
 import { classifyCheckFailure, type CheckFailureReason } from './cost-analysis-outcome';
+import { centsText, modeledAdvantageBelowFloorReason, modeledCostDifferenceText, modeledOnDemandCostText, roundsToZeroCents } from './dynamodb-cost-text';
 
 // Enterprise Workstream 3B: the low-usage threshold (default 10, same
 // heuristic rationale this comment previously documented -- 30-day window,
@@ -2238,14 +2239,14 @@ class CostOptimizationService {
         analysis.throttleValidIntervals > 0 ? (analysis.throttleConfirmedIntervals > 0 ? 'observed' : 'none observed') : 'insufficient evidence'
       }\n` +
       `- Qualifies for review: ${qualifies ? 'YES' : 'NO'}`;
-    // F-1 (never-zero): rounded to cents exactly as the line prints it. A saving that prints as 0.00
-    // (exactly 0, or float residue such as 2.2e-16) gets no dollar figure; any other value keeps the
-    // original text. Display only: the stored figure is input.modeledMonthlySavings, unrounded.
-    const modeledSavingsCents = input.modeledMonthlySavings.toFixed(2);
-    const modeledSavingsText =
-      modeledSavingsCents === '0.00'
-        ? `none, because matching that demand would not lower the modeled monthly cost`
-        : `up to $${modeledSavingsCents}/month (an upper bound: a safe setting needs headroom above that demand, so the real saving is lower)`;
+    // F-1 (never-zero): a saving that prints as $0.00 (exactly 0, or float residue such as 2.2e-16)
+    // gets no dollar figure. P-1 (placeholder-costs PR 2): the figure is printed with the shared
+    // cents formatter, which rounds as the stored NUMERIC(10,2) and the card do (0.365 -> $0.37,
+    // where toFixed(2) gave $0.36). Display only: the stored figure is input.modeledMonthlySavings.
+    const modeledSavingsZero = roundsToZeroCents(input.modeledMonthlySavings);
+    const modeledSavingsText = modeledSavingsZero
+      ? `none, because matching that demand would not lower the modeled monthly cost`
+      : `up to ${centsText(input.modeledMonthlySavings)}/month (an upper bound: a safe setting needs headroom above that demand, so the real saving is lower)`;
 
     return (
       `DynamoDB capacity review identified\n\n` +
@@ -2792,9 +2793,8 @@ class CostOptimizationService {
       );
     }
     if (input.modeledCostDifference < DYNAMODB_MODE_COMPARISON_MIN_ABSOLUTE_ADVANTAGE_USD) {
-      reasons.push(
-        `modeled monthly advantage $${input.modeledCostDifference.toFixed(2)} is below the $${DYNAMODB_MODE_COMPARISON_MIN_ABSOLUTE_ADVANTAGE_USD} DevControl policy floor`
-      );
+      // Never "$-3.20" or "$0.00" (placeholder-costs PR 2): direction and zero in words.
+      reasons.push(modeledAdvantageBelowFloorReason(input.modeledCostDifference, DYNAMODB_MODE_COMPARISON_MIN_ABSOLUTE_ADVANTAGE_USD));
     }
 
     const recommend =
@@ -2851,8 +2851,8 @@ class CostOptimizationService {
       `- Capacity-change context: ${input.capacityChangeSafeForRecommendation ? 'no manual change confirmed inside the analysis window' : input.capacityChangeContextReason}\n\n` +
       `Modeled economics (30-day observed workload, current AWS list price)\n` +
       `- Modeled provisioned cost: $${input.modeledProvisionedCost.toFixed(2)}/month equivalent\n` +
-      `- Modeled on-demand cost: $${input.modeledOnDemandCost.toFixed(2)}/month equivalent\n` +
-      `- Modeled cost difference: $${input.modeledCostDifference.toFixed(2)} (${input.modeledPercentageDifference.toFixed(1)}%)\n\n` +
+      `- Modeled on-demand cost: ${modeledOnDemandCostText(input.modeledOnDemandCost)}\n` +
+      `- Modeled cost difference: ${modeledCostDifferenceText(input.modeledCostDifference, input.modeledPercentageDifference)}\n\n` +
       (input.recommend
         ? `This is an estimated potential saving based on the table's own observed workload, not a guaranteed or realized ` +
           `savings figure. Free tier, Reserved Capacity, and Database Savings Plan discounts are not modeled -- list price only.`

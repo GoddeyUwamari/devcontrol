@@ -1,4 +1,5 @@
 import api, { handleApiResponse } from '../api';
+import { NO_PRICE_VIEW, toInventoryCostView } from '../inventory-cost-display';
 import type {
   InfrastructureResource,
   CreateInfrastructurePayload,
@@ -28,12 +29,9 @@ export const infrastructureService = {
       awsRegion: r.awsRegion || r.aws_region || r.region || '—',
       // null stays null: no lifecycle state (see InfrastructureResource.status), never 'running'.
       status: r.status ?? null,
-      // null (not 0) means the cost hasn't actually been calculated yet for
-      // this resource -- see InfrastructureResource's costPerMonth doc comment.
-      costPerMonth: (() => {
-        const raw = r.costPerMonth ?? r.cost_per_month;
-        return raw != null ? parseFloat(raw) : null;
-      })(),
+      // The backend rule's result (placeholder-costs PR 2). Anything else -- an older payload,
+      // a legacy table row -- reads "No price", never a figure.
+      cost: toInventoryCostView(r.cost),
       metadata: r.metadata,
       createdAt: r.createdAt || r.created_at || new Date().toISOString(),
       updatedAt: r.updatedAt || r.updated_at || new Date().toISOString(),
@@ -59,7 +57,8 @@ export const infrastructureService = {
       awsId: r.aws_id,
       awsRegion: r.aws_region,
       status: r.status,
-      costPerMonth: parseFloat(r.cost_per_month) || 0,
+      // A manually created row has no rule result: "No price", never its typed figure or 0.
+      cost: NO_PRICE_VIEW,
       metadata: r.metadata,
       createdAt: r.created_at,
       updatedAt: r.updated_at,

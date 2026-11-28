@@ -43,8 +43,8 @@ const EMPTY_SPEND = { state: 'unavailable', source: 'AWS Cost Explorer', provena
 const COST_SUMMARY = { success: true, data: { spend: EMPTY_SPEND, monthOverMonth: { ...EMPTY_SPEND, source: 'DevControl month-over-month comparison', reason: 'no comparable daily Cost Explorer data' }, monthStateReason: null } }
 // cost-recommendations repository getStats over no rows
 const REC_STATS = { success: true, data: { total_recommendations: 0, active_recommendations: 0, total_potential_savings: 0, potential_savings_by_resource_type: {}, potential_savings_ceiling: 0, potential_savings_ceiling_by_resource_type: {}, estimated_findings: 0, unestimated_findings: 0, by_severity: { high: 0, medium: 0, low: 0 } } }
-// A stopped instance (connected tests only): a real $0.00 "not running" figure is today's page.
-const INFRA_CONNECTED = { success: true, data: [{ id: 'r1', resourceType: 'ec2', status: 'stopped', costPerMonth: 0, awsRegion: 'us-east-1' }] }
+// A stopped instance (connected tests only): the pricing rule says "not running" (placeholder-costs PR 2), never $0.00.
+const INFRA_CONNECTED = { success: true, data: [{ id: 'r1', resourceType: 'ec2', status: 'stopped', cost: { kind: 'not_running' }, awsRegion: 'us-east-1' }] }
 
 function stubNetwork() {
   vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
@@ -160,15 +160,16 @@ describe.each(['free', 'pro'] as const)('PR4b: /costs/efficiency with no AWS acc
 describe('PR4b: /costs/efficiency connected is unchanged', () => {
   beforeEach(() => { m.connection = 'connected' })
 
-  // Real zeros stay (Stopped or Starting Resources "$0.00" is inventory); no open recommendations is "None found"
-  // ("Never show $0", ruling Q1), never "$0".
-  it.each(['free', 'pro'] as const)('%s plan: header actions, real $0 figures and their sublines, every section; no card or "—" tiles', async (tier) => {
+  // A genuine zero keeps its words (a stopped instance: "Not running: no instance-hour charge", PR 2, F-6);
+  // no open recommendations is "None found" ("Never show $0", ruling Q1), never "$0".
+  it.each(['free', 'pro'] as const)('%s plan: header actions, real figures and their sublines, every section; no card or "—" tiles', async (tier) => {
     m.tier = tier
     renderPage()
-    await waitFor(() => expect(tile('Stopped or Starting Resources')).toHaveTextContent('$0.00'))
+    await waitFor(() => expect(tile('Stopped or Starting Resources')).toHaveTextContent('Not running: no instance-hour charge'))
     await waitFor(() => expect(tile('Est. Savings Opportunity')).toHaveTextContent('None found'))
     expect(tile('Est. Savings Opportunity').textContent).not.toMatch(/\$/)
-    expect(screen.getByText('Estimated at running rates; AWS charges less while instances are stopped.')).toBeInTheDocument()
+    expect(tile('Stopped or Starting Resources').textContent).not.toMatch(/\$/)
+    expect(within(tile('Stopped or Starting Resources')).getByText('1 not running, with no direct charge, or with no billable usage')).toBeInTheDocument()
     expect(within(tile('Est. Savings Opportunity')).getByText('No open recommendations')).toBeInTheDocument()
     expect(screen.getByText(/Review Optimizations/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Export/ })).toBeInTheDocument()

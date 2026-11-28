@@ -32,6 +32,7 @@
  * figure with a missing or unrecognised basis is no supported dollar amount
  * and contributes to neither.
  */
+import { formatSavingsCurrency } from '../utils/formatSavingsCurrency';
 
 export type SavingsBasisKind = 'estimate' | 'ceiling';
 
@@ -233,6 +234,28 @@ export function describeCeilingsWithoutEstimate(ceilingByResourceType: Record<st
     .map(([type, amount]) => CEILING_CONDITIONS[type]
       ? `Up to ${format(amount)}/${period} ${CEILING_CONDITIONS[type]} (upper bound)`
       : `Up to ${format(amount)}/${period} from ${type} upper-bound figures`);
+}
+
+/**
+ * The POST /analyze response message (never-zero Q-D, placeholder-costs PR 2 item 8). A savings
+ * figure only when the open total is above $0 (formatSavingsCurrency keeps cents under $1 and is
+ * never "$0" for a positive amount); otherwise "no dollar estimate", with any upper bounds stated
+ * on their own. Never "$0.00/month".
+ */
+export function describeAnalyzeMessage(
+  found: number,
+  totalPotentialSavings: number | string | null | undefined,
+  ceilingByResourceType: Record<string, number> | null | undefined
+): string {
+  const head = `Analysis complete. Found ${found} optimization opportunities`;
+  const ceilings = ceilingByResourceType ?? {};
+  const totalSavings = Number(totalPotentialSavings);
+  if (Number.isFinite(totalSavings) && totalSavings > 0) {
+    return `${head} with estimated potential savings of ${formatSavingsCurrency(totalSavings)}/month.` +
+      describeCeilings(ceilings, formatSavingsCurrency, 'month').map((line) => ` ${line}.`).join('');
+  }
+  return `${head} with no dollar estimate.` +
+    describeCeilingsWithoutEstimate(ceilings, formatSavingsCurrency, 'month').map((line) => ` ${line}.`).join('');
 }
 
 // ─── The one savings-figure rule ("Never show $0", founder rulings 2026-11-26) ──

@@ -86,9 +86,13 @@ beforeEach(() => {
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   mockGetCostSummary.mockResolvedValue(actual(0))
   mockGetDashboardStats.mockResolvedValue({ monthlyAwsCost: 100, costSource: 'estimated' })
+  // Each row's cost is the backend pricing rule's result (placeholder-costs PR 2): a priced
+  // us-east-1 volume and Lambda function, an EC2 with no price, a stopped EC2 not running.
   mockGetAllResources.mockResolvedValue([
-    { id: 'r1', resourceType: 'ec2', status: 'running', costPerMonth: 10, awsRegion: 'us-east-1' },
-    { id: 'r2', resourceType: 'ec2', status: 'stopped', costPerMonth: 0.5, awsRegion: 'us-east-1' },
+    { id: 'r1', resourceType: 'ebs', status: 'in-use', cost: { kind: 'priced', amount: 10, basis: 'us-east-1 list-price estimate', detail: 'volume storage only' }, awsRegion: 'us-east-1' },
+    { id: 'r2', resourceType: 'ec2', status: 'stopped', cost: { kind: 'not_running' }, awsRegion: 'us-east-1' },
+    { id: 'r3', resourceType: 'ec2', status: 'running', cost: { kind: 'no_price' }, awsRegion: 'us-east-1' },
+    { id: 'r4', resourceType: 'lambda', status: 'running', cost: { kind: 'priced', amount: 0.5, basis: 'us-east-1 list price, before free tier', detail: 'requests and duration' }, awsRegion: 'us-east-1' },
   ])
   mockGetStats.mockResolvedValue({ totalPotentialSavings: 0.96, activeRecommendations: 1 })
   mockGetAnomalies.mockResolvedValue({ anomalies: [] })
@@ -183,17 +187,39 @@ describe('other KPI cards', () => {
     expect(document.body.textContent).not.toMatch(/0% vs previous/)
   })
 
-  it('inventory-derived figures say they are estimates, keeping cents', async () => {
+  it('inventory-derived figures are priced-only averages with their basis and K of N, keeping cents (PR 2, D4)', async () => {
     renderPage()
 
+    // (10 + 0.5) / 2 priced resources -- never divided by the unpriced or stopped ones, never $0 for them.
     const perResource = await kpi('Cost Per Resource')
     await waitFor(() => expect(perResource.textContent).toContain('$5.25'))
-    expect(perResource.textContent).toMatch(/Estimate from resource inventory/)
-    // CAT-3 (C3-D8): stopped and pending resources at their running-rate estimate, with the caveat.
+    expect(perResource.textContent).toContain('Average of the priced resources · us-east-1 list-price estimates; Lambda before free tier · 2 of 3 priced · 1 not running, with no direct charge, or with no billable usage')
+    // F-6: a stopped instance is a genuine zero in words, never a running-rate figure or $0.
     const idle = await kpi('Stopped or Starting Resources')
-    expect(idle.textContent).toContain('$0.50')
-    expect(idle.textContent).toContain('Estimated at running rates; AWS charges less while instances are stopped.')
+    expect(idle.textContent).toContain('Not running: no instance-hour charge')
+    expect(idle.textContent).not.toMatch(/\$/)
+    expect(idle.textContent).not.toMatch(/Estimated at running rates/)
     expect(idle.textContent).not.toMatch(/idle/i)
+  })
+
+  it('nothing priced: Cost Per Resource reads "No price" with K of N, never $0.00', async () => {
+    mockGetAllResources.mockResolvedValue([
+      { id: 'r3', resourceType: 'ec2', status: 'running', cost: { kind: 'no_price' }, awsRegion: 'us-east-1' },
+      { id: 'r5', resourceType: 'eks', status: 'running', cost: { kind: 'no_price' }, awsRegion: 'us-east-1' },
+    ])
+    renderPage()
+    const perResource = await kpi('Cost Per Resource')
+    await waitFor(() => expect(perResource.textContent).toContain('No price'))
+    expect(perResource.textContent).toContain('0 of 2 priced')
+    expect(perResource.textContent).not.toMatch(/\$0/)
+  })
+
+  it('an old payload with a stored figure and no rule result is "No price", never that figure', async () => {
+    mockGetAllResources.mockResolvedValue([{ id: 'old', resourceType: 'eks', status: 'running', costPerMonth: 73, awsRegion: 'us-east-1' }])
+    renderPage()
+    const perResource = await kpi('Cost Per Resource')
+    await waitFor(() => expect(perResource.textContent).toContain('No price'))
+    expect(document.body.textContent).not.toMatch(/\$73/)
   })
 
   it('failed resource and savings requests read "—" and "Could not be retrieved", never $0', async () => {

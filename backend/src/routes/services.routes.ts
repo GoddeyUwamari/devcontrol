@@ -21,6 +21,7 @@ import { AWS_NOT_CONNECTED_CODE, SCAN_NOT_CONNECTED_MESSAGE } from '../services/
 import { ScanRegionsChecked, isMultiRegionDiscoveryOn, readScanRegionsChecked } from '../repositories/multi-region-coverage.repository';
 import { INLINE_TAG_TYPES } from '../services/complianceScanner';
 import { displayIssue } from '../services/finding-display';
+import { inventoryCost, inventoryCostColumns } from '../services/inventory-cost';
 
 const router = Router();
 const controller = new ServicesController();
@@ -520,7 +521,9 @@ async function fetchServices(orgId: string, filters: ServiceListFilters) {
        ${ENVIRONMENT_SQL}                                  AS environment,
        COALESCE(r.tags->>'region', r.metadata->>'region')  AS region,
        r.status                                            AS raw_status,
-       r.estimated_monthly_cost                            AS monthly_cost,
+       -- The shared pricing rule's inputs as one nested row (placeholder-costs PR 2, C5): the
+       -- stored figure is never read by name here and never sent; only the rule's result is.
+       (SELECT row_to_json(c) FROM (SELECT ${inventoryCostColumns('r')}) c) AS cost_inputs,
        tg.owner_tag                                        AS owner,
        tg.team_tag                                         AS team,
        os.ownership,
@@ -535,6 +538,7 @@ async function fetchServices(orgId: string, filters: ServiceListFilters) {
     values
   );
 
+  const now = new Date();
   return rows.map((row) => {
     const attention = attentionOf(row);
     const { status, priority_severity, reason, needs_attention } = attention;
@@ -552,7 +556,8 @@ async function fetchServices(orgId: string, filters: ServiceListFilters) {
       uptime:       null,
       owner:        row.owner  ?? null,
       team:         row.team   ?? null,
-      monthly_cost: row.monthly_cost !== null && row.monthly_cost !== undefined ? parseFloat(row.monthly_cost) : null,
+      // The rule's result: a priced figure with its basis, or the kind's words (never the stored figure).
+      cost:         inventoryCost(row.cost_inputs ?? {}, now),
       last_deployed: row.last_deployed ?? row.last_synced_at ?? null,
       metadata:     row.metadata ?? {},
       priority_severity,

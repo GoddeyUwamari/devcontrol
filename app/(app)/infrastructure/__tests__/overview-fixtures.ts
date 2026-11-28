@@ -73,19 +73,19 @@ export const QUIET_STATS: AWSServicesStats = {
 export function service(id: string, o: Partial<AWSService>): AWSService {
   return {
     id, name: id, type: 'ec2', environment: null, region: 'us-east-1', status: 'healthy', uptime: 0, owner: null, team: null,
-    monthly_cost: null, last_deployed: null, metadata: {}, priority_severity: null, needs_attention: true, reason: null,
+    cost: { kind: 'no_price' }, last_deployed: null, metadata: {}, priority_severity: null, needs_attention: true, reason: null,
     aws_region: 'us-east-1', last_seen_at: hoursAgo(2), ownership: 'unowned', attention_cause: null, ...o,
   }
 }
 
 /** One row per cause, in the server's order (severity, then name). */
 export const ATTENTION_ROWS: AWSService[] = [
-  service('db-prod', { type: 'rds', priority_severity: 'critical', attention_cause: 'finding', reason: 'RDS instance is publicly accessible', monthly_cost: 50 }),
-  service('db-stopped', { type: 'rds', status: 'critical', priority_severity: 'critical', attention_cause: 'status', reason: 'Resource in a failed or terminated state', monthly_cost: 30 }),
-  service('bucket-a', { type: 's3', aws_region: 'us-east-1', priority_severity: 'high', attention_cause: 'finding', reason: 'S3 bucket allows public read', monthly_cost: 5.37 }),
-  service('vol-x', { type: 'ebs', priority_severity: 'high', attention_cause: 'cost_recommendation', reason: 'Unattached EBS volume', monthly_cost: 8 }),
-  service('web-1', { priority_severity: 'high', attention_cause: 'finding', reason: 'Security group open to the internet', monthly_cost: 200 }),
-  service('worker', { status: 'warning', priority_severity: 'medium', attention_cause: 'status', reason: 'Resource is stopped or degraded', monthly_cost: null }),
+  service('db-prod', { type: 'rds', priority_severity: 'critical', attention_cause: 'finding', reason: 'RDS instance is publicly accessible', cost: { kind: 'priced', amount: 50, basis: 'us-east-1 list-price estimate', detail: 'x' } }),
+  service('db-stopped', { type: 'rds', status: 'critical', priority_severity: 'critical', attention_cause: 'status', reason: 'Resource in a failed or terminated state', cost: { kind: 'priced', amount: 30, basis: 'us-east-1 list-price estimate', detail: 'x' } }),
+  service('bucket-a', { type: 's3', aws_region: 'us-east-1', priority_severity: 'high', attention_cause: 'finding', reason: 'S3 bucket allows public read', cost: { kind: 'priced', amount: 5.37, basis: 'us-east-1 list-price estimate', detail: 'x' } }),
+  service('vol-x', { type: 'ebs', priority_severity: 'high', attention_cause: 'cost_recommendation', reason: 'Unattached EBS volume', cost: { kind: 'priced', amount: 8, basis: 'us-east-1 list-price estimate', detail: 'x' } }),
+  service('web-1', { priority_severity: 'high', attention_cause: 'finding', reason: 'Security group open to the internet', cost: { kind: 'priced', amount: 200, basis: 'us-east-1 list-price estimate', detail: 'x' } }),
+  service('worker', { status: 'warning', priority_severity: 'medium', attention_cause: 'status', reason: 'Resource is stopped or degraded', cost: { kind: 'no_price' } }),
 ]
 
 export function attentionPage(rows: AWSService[] = ATTENTION_ROWS, total = rows.length): AWSServicesPage {

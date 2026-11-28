@@ -2,11 +2,11 @@
  * How an aws_resources row reads in GET /api/infrastructure:
  *   - an EBS volume shows AWS's own volume state ('available' = unattached,
  *     'in-use' = attached), never 'running' or 'pending';
- *   - every other type keeps the running/stopped/pending reading;
- *   - an S3 bucket's fixed $5 placeholder is reported as not estimated (null),
- *     while a confirmed $0 stays $0.
+ *   - every other type keeps the running/stopped/pending reading.
+ * The row's cost comes from the shared pricing rule (placeholder-costs PR 2):
+ * controllers/__tests__/infrastructure-getall-truth.test.ts.
  */
-import { infrastructureCostFor, infrastructureStatusFor } from '../infrastructureRow';
+import { infrastructureStatusFor } from '../infrastructureRow';
 
 describe('infrastructureStatusFor -- EBS volume state', () => {
   it('reports an EBS volume in its own AWS state, never "running" or "pending"', () => {
@@ -37,17 +37,5 @@ describe('infrastructureStatusFor -- every other type is unchanged', () => {
 
   it('a type with no lifecycle state has none to show', () => {
     expect(infrastructureStatusFor('s3', 'active')).toBeNull();
-  });
-});
-
-describe('infrastructureCostFor', () => {
-  it("reports an S3 bucket's fixed placeholder as not estimated", () => {
-    expect(infrastructureCostFor('s3', '5.00')).toBeNull();
-  });
-
-  it('keeps a real estimate, an unknown, and a confirmed $0 as they are', () => {
-    expect(infrastructureCostFor('ec2', '30.37')).toBe(30.37);
-    expect(infrastructureCostFor('lambda', null)).toBeNull();
-    expect(infrastructureCostFor('ebs', '0.00')).toBe(0);
   });
 });

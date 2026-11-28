@@ -335,6 +335,41 @@ export function aggregateInventoryCosts(costs: readonly InventoryCost[]): Invent
   return total;
 }
 
+/**
+ * The rule for a whole aws_resources row read with SELECT * (placeholder-costs PR 2:
+ * GET /api/infrastructure reads AWSResourcesRepository.findAll). The stored column is
+ * renamed to the rule's stored_monthly_cost here, inside the rule file, so a reader never
+ * names it; the result (never the stored figure) is what leaves the API.
+ */
+export function inventoryCostOfResourceRow(row: Record<string, unknown>, now: Date = new Date()): InventoryCost {
+  return inventoryCost({
+    resource_type: row.resource_type,
+    region: row.region,
+    status: row.status,
+    metadata: row.metadata,
+    stored_monthly_cost: row.estimated_monthly_cost,
+    last_synced_at: row.last_synced_at,
+  }, now);
+}
+
+/**
+ * A short per-resource text (command palette rows, PR 2 D5): "$12.41/mo (us-east-1 list-price
+ * estimate)", or the kind's exact words. Never a number for a non-priced kind.
+ */
+export function inventoryCostShortText(cost: InventoryCost): string {
+  return cost.kind === 'priced' ? `${formatInventoryUsd(cost.amount)}/mo (${cost.basis})` : inventoryCostWords(cost);
+}
+
+/**
+ * The basis wording of a LIST of priced items (not a total): it names the Lambda basis only when
+ * a listed item is a Lambda figure (PR 1 review RC-N3, PR 2 item 7).
+ */
+export function inventoryListBasis(costs: readonly InventoryCost[]): string {
+  return costs.some((c) => c.kind === 'priced' && c.basis === LAMBDA_PRICE_BASIS)
+    ? INVENTORY_TOTAL_BASIS_WITH_LAMBDA
+    : `${INVENTORY_PRICE_BASIS}s`;
+}
+
 /** Rows straight to a total. */
 export function aggregateInventoryRows(rows: readonly InventoryCostRow[], now: Date = new Date()): InventoryCostTotal {
   return aggregateInventoryCosts(rows.map((r) => inventoryCost(r, now)));

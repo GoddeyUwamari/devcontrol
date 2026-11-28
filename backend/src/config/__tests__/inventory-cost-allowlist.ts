@@ -4,9 +4,10 @@
  * be run over any tree (the base tree 94f7aa45, review-logs/placeholder-costs/pr1-build.md).
  *
  * Every entry names the exact number of findings it covers, so a new finding that
- * shares the snippet fails instead of being silently allowed. Entries for product
- * pages are PR 2's work list (ruling F-1 split): each is temporary, ends "Remove in
- * PR 2.", and PR 2 removes it as it moves that surface onto the shared rule.
+ * shares the snippet fails instead of being silently allowed. The ten product-page
+ * entries PR 1 left for PR 2 (each ended "Remove in PR 2.") were removed in PR 2,
+ * which moved those surfaces onto the shared rule; none may come back (the guard
+ * test checks it).
  */
 import { scanInventorySource, type InventoryFinding } from './inventory-cost-scan';
 
@@ -21,6 +22,7 @@ export const RULE_FILE = 'backend/src/services/inventory-cost.ts';
 export type InventoryEntry = [snippet: string, reason: string, count: number];
 
 const WRITE_SIDE = 'Discovery write side: PR 1 excludes discovery changes, and every reader masks the stored value through the shared rule (F-11).';
+/** The reason PR 1 gave its product-page entries; PR 2 removed every one (none may carry it again). */
 const PR2 = 'Product page or its feed, placeholder-costs PR 2 (Stage A §7, outside the PR 1 brief): it moves onto the shared rule there.';
 
 export const INVENTORY_ALLOWLIST: Record<string, InventoryEntry[]> = {
@@ -44,18 +46,8 @@ export const INVENTORY_ALLOWLIST: Record<string, InventoryEntry[]> = {
     ['SELECT resource_type, SUM(estimated_monthly_cost) as total', 'D6 cost_by_type on the same stats endpoint: no renderer; listed in pr1-build.md "noticed, not fixed".', 1],
     ['ORDER BY estimated_monthly_cost DESC', 'getOrphaned: ordering of S3 rows only, no figure is shown or summed.', 1],
   ],
-  'backend/src/routes/services.routes.ts': [['*', `${PR2} C5: V2 attention-ranking tie-break. Remove in PR 2.`, 4]],
-  'backend/src/services/nl-query-executor.service.ts': [['*', `${PR2} D5: command palette rows, sum and cost filters. Remove in PR 2.`, 7]],
-  'backend/src/controllers/infrastructure.controller.ts': [['*', `${PR2} C1: legacy Infrastructure costPerMonth. Remove in PR 2.`, 1]],
-  'backend/src/utils/infrastructureRow.ts': [['*', `${PR2} C1: legacy Infrastructure row cost. Remove in PR 2.`, 2]],
   'backend/src/routes/tenants.routes.ts': [['*', 'Not inventory: tenants.monthly_cost is its own caller-supplied table (Stage A D8).', 2]],
   'backend/src/services/monitoring-snapshot.service.ts': [['*', 'Not inventory: monitoring_snapshots.monthly_cost is caller-supplied (Stage A D8).', 1]],
-  'app/(app)/costs/efficiency/page.tsx': [['*', `${PR2} D4: Cost Efficiency page tiles, scatter, wasteful table and score (F-8). Remove in PR 2.`, 8]],
-  'app/(app)/infrastructure/page.tsx': [['*', `${PR2} C1-C3: legacy Infrastructure table, card and sort. Remove in PR 2.`, 11]],
-  'app/(app)/infrastructure/costByResource.ts': [['*', `${PR2} C2: legacy "Largest estimated costs" card. Remove in PR 2.`, 4]],
-  'app/(app)/infrastructure/overview/overviewModel.ts': [['*', `${PR2} C5: V2 attention ordering. Remove in PR 2.`, 3]],
-  'components/command-palette.tsx': [['*', `${PR2} D5: command palette "est. $X/mo". Remove in PR 2.`, 3]],
-  'lib/services/infrastructure.service.ts': [['*', `${PR2} C1: GET /api/infrastructure costPerMonth mapper. Remove in PR 2.`, 1]],
   'app/(app)/infrastructure/new/page.tsx': [['*', 'Not inventory: the manual "new infrastructure" form\'s own costPerMonth input, typed by the user.', 5]],
   'app/(app)/costs/by-team/page.tsx': [['*', 'Demo-mode fixture only (DEMO_DATA.total_monthly_cost); real mode reads describeSpend.', 3]],
   'lib/demo-data/demo-generator.ts': [['*', 'Demo fixture generator: synthetic tags, never a customer row.', 1]],

@@ -355,3 +355,40 @@ describe('GET /api/services -- not refused by the services plan limit', () => {
     expect(stats.body.stats.total).toBe(1);
   });
 });
+
+describe('GET /api/services -- each row\'s cost is the shared pricing rule\'s result (placeholder-costs PR 2, C5)', () => {
+  let orgId: string;
+  let viewer: string;
+
+  async function insertCosted(name: string, type: string, status: string, stored: number, metadata: Record<string, unknown>): Promise<void> {
+    await pool.query(
+      `INSERT INTO aws_resources
+         (organization_id, resource_arn, resource_id, resource_name, resource_type, region, status, estimated_monthly_cost, metadata)
+       VALUES ($1, $2, $3, $3, $4, 'us-east-1', $5, $6, $7)`,
+      [orgId, `arn:aws:${type}:us-east-1:123456789012:resource/${name}`, name, type, status, stored, JSON.stringify(metadata)]
+    );
+  }
+
+  beforeAll(async () => {
+    orgId = await insertOrg('enterprise');
+    viewer = await member(orgId, 'viewer');
+    await insertCosted('lt-cost-db', 'rds', 'available', 999, { engine: 'mysql', multi_az: false, db_instance_class: 'db.m5.large' });
+    await insertCosted('lt-cost-eks', 'eks', 'active', 73, {});
+    await insertCosted('lt-cost-vpc', 'vpc', 'not_applicable', 0, {});
+  });
+
+  it('a priced row carries its amount and basis from the rule; a placeholder is "No price"; a VPC has no direct charge; no stored figure is sent', async () => {
+    const { status, body } = await get(viewer, orgId, '/services');
+    expect(status).toBe(200);
+    const rows = byName(body.services);
+    expect(rows['lt-cost-db'].cost).toMatchObject({ kind: 'priced', amount: 124.83, basis: 'us-east-1 list-price estimate' });
+    expect(rows['lt-cost-eks'].cost.kind).toBe('no_price');
+    expect(rows['lt-cost-vpc'].cost.kind).toBe('no_direct_charge');
+    for (const r of Object.values(rows)) {
+      expect(r).not.toHaveProperty('monthly_cost');
+      expect(r).not.toHaveProperty('cost_inputs');
+      expect(r).not.toHaveProperty('stored_monthly_cost');
+    }
+    expect(JSON.stringify(body.services)).not.toMatch(/\b999\b|:73\b/);
+  });
+});

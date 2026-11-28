@@ -22,8 +22,8 @@ import { costRecommendationsService } from '@/lib/services/cost-recommendations.
 import { anomalyService } from '@/lib/services/anomaly.service'
 import awsAccountsService from '@/lib/services/aws-accounts.service'
 import { ConnectAwsHeaderButton, HeaderActionLoading, NotConnectedCard, NotConnectedLoading, UnmeasuredValue } from '@/components/aws/not-connected'
-import type { InfrastructureResource } from '@/lib/types'
-import { isNotRunning } from './idle'
+import { buildEfficiencyModel, DEMO_EFFICIENCY_RESOURCES, DEMO_WASTEFUL_SAVINGS, EFFICIENCY_SCORE_EXPLANATION } from './efficiency-model'
+import { inventoryCostExplanation, inventoryCostText, withInventoryCost } from '@/lib/inventory-cost-display'
 import type { AnomalyDetection } from '@/types/anomaly.types'
 import { describeSavingsTotal } from '@/lib/savings-basis'
 import { PAGE_SUBTITLE_CLASS, PAGE_TITLE_CLASS } from '@/components/ui/typography'
@@ -39,13 +39,12 @@ const BAR_FLAG_KEYS: ReadonlySet<string> = new Set(['month', 'notReported', 'upd
 
 // ── Demo data ─────────────────────────────────────────────────────────────────
 
+// Billed-spend and savings demo figures. The resource-inventory tiles, scatter, wasteful list
+// and service list are derived from DEMO_EFFICIENCY_RESOURCES through the same code as real mode
+// (efficiency-model.ts), so the demo never shows a price the product could not produce.
 const DEMO_KPIS = {
   totalSpend:      94280,
   totalSpendDelta: -12.4,
-  costPerResource: 48.20,
-  costPerDelta:    -8.3,
-  idleCost:        11340,
-  idleDelta:       +3.2,
   savingsRealized: 18960,
   savingsDelta:    +14.7,
 }
@@ -59,47 +58,11 @@ const DEMO_BAR_DATA = [
   { month: 'Aug', EC2: 7800, RDS: 4100, S3: 1700, Lambda: 1200, Other: 900  },
 ]
 
-const DEMO_SCATTER_DATA = [
-  { x: 18000, y: 82,  name: 'prod-ec2-1',    q: 'strategic' },
-  { x: 22000, y: 71,  name: 'rds-primary',   q: 'strategic' },
-  { x: 26000, y: 88,  name: 'cdn-cluster',   q: 'strategic' },
-  { x: 14000, y: 38,  name: 'dev-ec2',       q: 'at-risk'   },
-  { x: 10000, y: 45,  name: 'staging-rds',   q: 'at-risk'   },
-  { x: 8000,  y: 28,  name: 's3-archive',    q: 'at-risk'   },
-  { x: 24000, y: 55,  name: 'lambda-api',    q: 'low-roi'   },
-  { x: 16000, y: 62,  name: 'elb-prod',      q: 'low-roi'   },
-  { x: 30000, y: 91,  name: 'k8s-cluster',   q: 'efficient' },
-  { x: 28000, y: 84,  name: 'aurora-db',     q: 'efficient' },
-  { x: 32000, y: 78,  name: 'cloudfront',    q: 'efficient' },
-]
-
-const DEMO_WASTEFUL_RESOURCES = [
-  { name: 'analytics-warehouse',      type: 'RDS',    region: 'us-west-2', cost: 2341.60, efficiency: 22, issue: 'Oversized · avg 8% CPU',        savings: 937  },
-  { name: 'production-postgres-primary', type: 'RDS', region: 'us-east-1', cost: 1876.30, efficiency: 31, issue: 'Reserved Instance available',    savings: 751  },
-  { name: 'production-kubernetes',    type: 'EKS',    region: 'us-east-1', cost: 1456.20, efficiency: 28, issue: 'Over-provisioned node group',    savings: 582  },
-  { name: 'payment-processor',        type: 'EC2',    region: 'us-east-1', cost: 1243.20, efficiency: 35, issue: 'Idle 60% of the time',           savings: 497  },
-  { name: 'production-postgres-replica', type: 'RDS', region: 'us-east-1', cost: 938.15,  efficiency: 41, issue: 'Replica rarely read from',       savings: 375  },
-]
-
 const DEMO_ANOMALIES = [
   { service: 'payment-processor', type: 'EC2',    delta: +178, severity: 'critical', date: 'Apr 13', detail: 'Lambda invocation spike' },
   { service: 'analytics-worker',  type: 'EC2',    delta: +94,  severity: 'high',     date: 'Apr 12', detail: 'CPU overload detected'   },
   { service: 'rds-prod-primary',  type: 'RDS',    delta: +67,  severity: 'high',     date: 'Apr 11', detail: 'Unusual query volume'     },
   { service: 's3-data-lake',      type: 'S3',     delta: +43,  severity: 'medium',   date: 'Apr 10', detail: 'Storage growth spike'     },
-]
-
-const DEMO_SERVICE_EFFICIENCY = [
-  { name: 'k8s-cluster',      score: 91, cost: 30000, type: 'EKS'    },
-  { name: 'cdn-cluster',      score: 88, cost: 26000, type: 'CF'     },
-  { name: 'prod-ec2-1',       score: 82, cost: 18000, type: 'EC2'    },
-  { name: 'aurora-db',        score: 84, cost: 28000, type: 'RDS'    },
-  { name: 'cloudfront',       score: 78, cost: 32000, type: 'CDN'    },
-  { name: 'rds-primary',      score: 71, cost: 22000, type: 'RDS'    },
-  { name: 'elb-prod',         score: 62, cost: 16000, type: 'ELB'    },
-  { name: 'lambda-api',       score: 55, cost: 24000, type: 'Lambda' },
-  { name: 'staging-rds',      score: 45, cost: 10000, type: 'RDS'    },
-  { name: 'dev-ec2',          score: 38, cost: 14000, type: 'EC2'    },
-  { name: 's3-archive',       score: 28, cost: 8000,  type: 'S3'     },
 ]
 
 // Demo bar data uses per-service labels; real data comes from AWS Cost Explorer's
@@ -149,32 +112,6 @@ const SEVERITY_COLORS: Record<string, string> = {
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-function deriveEfficiencyScore(r: InfrastructureResource): number {
-  if (r.status === 'stopped') return 15
-  if (r.status === 'pending') return 35
-  const cost = r.costPerMonth ?? 0
-  if (cost > 1000) return 85
-  if (cost > 500)  return 70
-  if (cost > 200)  return 55
-  if (cost > 50)   return 40
-  return 25
-}
-
-function deriveQuadrant(cost: number, efficiency: number): string {
-  const highCost = cost > 15000
-  const highEff  = efficiency > 65
-  if (highCost  && highEff)  return 'strategic'
-  if (!highCost && highEff)  return 'efficient'
-  if (highCost  && !highEff) return 'low-roi'
-  return 'at-risk'
-}
-
-function efficiencyColor(score: number): string {
-  if (score >= 75) return '#16a34a'
-  if (score >= 50) return '#f59e0b'
-  return '#ef4444'
-}
-
 // Axis tick formatter: dividing by 1000 for the "$XK" suffix turns small
 // real-account spend (e.g. $8.50) into a meaningless "$0K". Below the K
 // threshold, render plain dollars instead — decided by the dataset's max
@@ -186,20 +123,10 @@ function formatAxisDollar(value: number, maxValue: number): string {
   return '$' + (value / 1000).toFixed(0) + 'K'
 }
 
-// Same fix for the per-service cost label, decided independently per value
-// since list rows can span very different cost scales.
-function formatServiceCost(cost: number): string {
-  if (cost < 1000) {
-    return '$' + (Number.isInteger(cost) ? cost : cost.toFixed(2)) + '/mo'
-  }
-  return '$' + (cost / 1000).toFixed(1) + 'K/mo'
-}
-
-// deriveEfficiencyScore() is a cost-tier heuristic, not a real utilization metric —
-// shown to real accounts only via quadrant placement (see deriveQuadrant), never as
-// a displayed percentage. This is the explanation surfaced in its place.
-const EFFICIENCY_UNAVAILABLE_TOOLTIP =
-  "Efficiency analysis available after enabling CloudWatch metrics. We'll calculate utilization, identify over-provisioned resources, and recommend right-sizing opportunities."
+// The score is lifecycle state only (F-8, efficiency-model.ts deriveEfficiencyScore); it is never
+// printed as a percentage, only used for quadrant placement and the wasteful list. This is the
+// explanation surfaced in its place.
+const EFFICIENCY_UNAVAILABLE_TOOLTIP = EFFICIENCY_SCORE_EXPLANATION
 
 function EfficiencyInfoBadge() {
   return (
@@ -220,12 +147,10 @@ function EfficiencyInfoBadge() {
 
 // ── Sub-components ─────────────────────────────────────────────────────────────
 
-// Sums resources observed stopped or pending (idle.ts), each at its inventory
-// estimate, which for EC2 and RDS is the running rate whatever the state
-// (backend awsResourceDiscovery estimateEC2Cost/estimateRDSCost). So it is
-// neither "idle" nor what AWS bills for a stopped instance.
+// Resources observed stopped or pending (idle.ts), through the pricing rule: a stopped instance
+// is "Not running: no instance-hour charge" (never a running-rate figure), and only priced
+// figures are summed, with K of N (placeholder-costs PR 2).
 const NOT_RUNNING_LABEL = 'Stopped or Starting Resources'
-const NOT_RUNNING_CAVEAT = 'Estimated at running rates; AWS charges less while instances are stopped.'
 
 function KPICard({
   label, value, delta, prefix = '', suffix = '', accent = false, note, unmeasured = false,
@@ -262,15 +187,15 @@ function KPICard({
   )
 }
 
-const CustomScatterTooltip = ({ active, payload, isDemoActive }: any) => {
+const CustomScatterTooltip = ({ active, payload }: any) => {
   if (!active || !payload?.length) return null
   const d = payload[0]?.payload
   if (!d) return null
   return (
     <div style={{ background: '#fff', border: '1px solid #e5e7eb', borderRadius: '8px', padding: '10px 14px', boxShadow: '0 4px 12px rgba(0,0,0,0.08)' }}>
       <p className="text-label font-semibold text-ink" style={{ marginBottom: '4px' }}>{d.name}</p>
-      <p className="text-meta text-ink-body">Cost: ${(d.x / 1000).toFixed(1)}K/mo</p>
-      {isDemoActive && <p className="text-meta text-ink-body">Efficiency: {d.y}%</p>}
+      <p className="text-meta text-ink-body">Cost: {inventoryCostText(d.cost)}/mo</p>
+      <p className="text-meta text-ink-muted">{d.cost.basis}</p>
       <p className="text-label font-semibold" style={{ marginTop: '4px', color: QUADRANT_COLORS[d.q] }}>{QUADRANT_LABELS[d.q]}</p>
     </div>
   )
@@ -330,7 +255,8 @@ export default function EfficiencyPage() {
     queryKey: ['infrastructure-all'],
     queryFn: async () => {
       const all = await infrastructureService.getAll()
-      return all.filter(r => (r.resourceType as string) !== 'AWS_COST_TOTAL')
+      // Every row's cost re-read through the rule result's validator (PR 2): never a stray figure.
+      return all.filter(r => (r.resourceType as string) !== 'AWS_COST_TOTAL').map(withInventoryCost)
     },
     enabled: !isDemoActive && planKnown,
   })
@@ -400,31 +326,23 @@ export default function EfficiencyPage() {
   const notConnected = !isDemoActive && awsAccounts?.connection === 'not_connected'
   const connectionLoading = !isDemoActive && awsAccounts === undefined && !accountsError
 
-  // ── Derived real data ──
-  // Source B — still used for cost-per-resource (no source-A equivalent exists for
-  // an average across discovered resources) and the scatter/wasteful/efficiency
-  // sections below, none of which this fix is scoped to touch.
-  const realTotalSpend = resources.reduce((s, r) => s + (r.costPerMonth ?? 0), 0)
-  const realIdleCost   = resources.filter(isNotRunning).reduce((s, r) => s + (r.costPerMonth ?? 0), 0)
-  const realCostPerRes = resources.length > 0 ? realTotalSpend / resources.length : 0
+  // ── Derived resource data ──
+  // Every resource figure goes through the backend pricing rule (resource.cost, PR 2): priced
+  // figures only, with their basis and K of N; an unpriced resource is never $0.
+  const model = buildEfficiencyModel(isDemoActive ? DEMO_EFFICIENCY_RESOURCES : resources, isDemoActive ? DEMO_WASTEFUL_SAVINGS : {})
   // Source A — the Total Spend KPI, with its provenance (see costSummary above).
   const realSpend = describeSpend(costSummary?.spend, { isLoading: costSummaryLoading, isError: costSummaryError })
 
   // Real-mode KPI cards. No period-over-period deltas are computed for real data,
   // so none is shown (a 0 here used to render as a fabricated "0% vs previous").
-  // Resource-based figures are inventory estimates (costPerMonth), labeled as such;
-  // a failed request is "—", never $0.
-  const inventoryNote = resourcesLoading ? 'Loading…'
-    : resourcesError ? 'Could not be retrieved'
-    : 'Estimate from resource inventory'
+  // Resource-based figures carry the rule's basis and K of N; a failed request is "—", never $0.
+  const inventoryUnavailable = resourcesLoading || resourcesError
+  const inventoryNote = resourcesLoading ? 'Loading…' : 'Could not be retrieved'
   const savingsTotal = describeSavingsTotal(savingsStats ?? null)
   const realKpis = {
     totalSpend: { label: realSpend.label, value: realSpend.value, note: realSpend.sub },
-    costPerResource: {
-      value: resourcesLoading || resourcesError || resources.length === 0 ? '—' : formatUsd(realCostPerRes),
-      note: !resourcesLoading && !resourcesError && resources.length === 0 ? 'No discovered resources' : inventoryNote,
-    },
-    idleCost: { value: resourcesLoading || resourcesError ? '—' : formatUsd(realIdleCost), note: resourcesLoading || resourcesError ? inventoryNote : NOT_RUNNING_CAVEAT },
+    costPerResource: inventoryUnavailable ? { value: '—', note: inventoryNote } : { value: model.costPerResource.value, note: model.costPerResource.note },
+    idleCost: inventoryUnavailable ? { value: '—', note: inventoryNote } : { value: model.notRunning.value, note: model.notRunning.note },
     // "Never show $0" (lib/savings-basis.ts describeSavingsTotal): a firm total keeps this tile's figure and note;
     // otherwise the shared words ("Up to $X/mo · upper bound only", "No dollar estimate", "None found") and line.
     // This page doesn't read the analysis state, so "None found" says only what is true: nothing is open.
@@ -435,19 +353,8 @@ export default function EfficiencyPage() {
         : { value: savingsTotal.value, note: savingsTotal.kind === 'none_found' ? 'No open recommendations' : savingsTotal.lines[0] ?? '' },
   }
 
-  // ── Scatter data ──
-  const scatterData = isDemoActive
-    ? DEMO_SCATTER_DATA
-    : resources.map(r => {
-        const cost = r.costPerMonth ?? 0
-        const eff  = deriveEfficiencyScore(r)
-        return {
-          x:    Math.round(cost),
-          y:    eff,
-          name: (r as any).serviceName || r.serviceId?.slice(0, 12) || 'Unknown',
-          q:    deriveQuadrant(cost, eff),
-        }
-      })
+  // ── Scatter data ── priced resources only (x = the priced figure, unrounded).
+  const scatterData = model.scatter
 
   // Decides whether the X-axis ticks render as "$XK" or plain dollars (see formatAxisDollar).
   const maxScatterX = scatterData.reduce((max, d) => Math.max(max, d.x), 0)
@@ -457,47 +364,11 @@ export default function EfficiencyPage() {
     q, data: filteredScatter.filter(d => d.q === q),
   }))
 
-  // ── Wasteful resources ──
-  const wastefulResources = isDemoActive
-    ? DEMO_WASTEFUL_RESOURCES
-    : resources
-        .filter(r => deriveEfficiencyScore(r) < 50)
-        .sort((a, b) => (b.costPerMonth ?? 0) - (a.costPerMonth ?? 0))
-        .slice(0, 5)
-        .map(r => ({
-          name:       (r as any).serviceName || r.serviceId?.slice(0, 16) || 'Unknown',
-          type:       (r.resourceType as string)?.toUpperCase() ?? '—',
-          region:     r.awsRegion || '—',
-          cost:       r.costPerMonth ?? 0,
-          efficiency: deriveEfficiencyScore(r),
-          issue:      isNotRunning(r) ? 'Resource not running' : 'Efficiency analysis not available',
-          // No per-resource cost_recommendations data is fetched on this page (only
-          // aggregate stats via costRecommendationsService.getStats() below) — null
-          // rather than a fabricated 40%-of-cost heuristic.
-          savings:    null as number | null,
-        }))
+  // ── Wasteful resources ── stopped or starting (the state-only score below 50), priced first.
+  const wastefulResources = model.wasteful
 
-  // ── Service efficiency ──
-  const serviceEfficiency = isDemoActive
-    ? DEMO_SERVICE_EFFICIENCY
-    : (() => {
-        const map: Record<string, { cost: number; scores: number[] }> = {}
-        resources.forEach(r => {
-          const key = (r as any).serviceName || r.resourceType || 'Unknown'
-          if (!map[key]) map[key] = { cost: 0, scores: [] }
-          map[key].cost += r.costPerMonth ?? 0
-          map[key].scores.push(deriveEfficiencyScore(r))
-        })
-        return Object.entries(map)
-          .map(([name, { cost, scores }]) => ({
-            name,
-            score: Math.round(scores.reduce((a, b) => a + b, 0) / scores.length),
-            cost:  Math.round(cost),
-            type:  '',
-          }))
-          .sort((a, b) => b.score - a.score)
-          .slice(0, 11)
-      })()
+  // ── Service efficiency ── priced figures per service, with K of N; never "$0/mo".
+  const serviceEfficiency = model.services
 
   const MONTH_LABELS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
@@ -592,8 +463,8 @@ export default function EfficiencyPage() {
         {isDemoActive ? (
           <>
             <KPICard label="Total Spend"        value={DEMO_KPIS.totalSpend}                   delta={DEMO_KPIS.totalSpendDelta} prefix="$" accent />
-            <KPICard label="Cost Per Resource"  value={DEMO_KPIS.costPerResource.toFixed(2)}   delta={DEMO_KPIS.costPerDelta}    prefix="$" />
-            <KPICard label={NOT_RUNNING_LABEL} value={DEMO_KPIS.idleCost}                     delta={DEMO_KPIS.idleDelta}       prefix="$" note={NOT_RUNNING_CAVEAT} />
+            <KPICard label="Cost Per Resource"  value={model.costPerResource.value} note={model.costPerResource.note} />
+            <KPICard label={NOT_RUNNING_LABEL} value={model.notRunning.value} note={model.notRunning.note} />
             <KPICard label="Est. Savings Opportunity" value={DEMO_KPIS.savingsRealized} delta={DEMO_KPIS.savingsDelta} prefix="$" />
           </>
         ) : (
@@ -672,7 +543,7 @@ export default function EfficiencyPage() {
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '16px' }}>
             <div>
               <p className="text-ui font-semibold text-ink" style={{ margin: 0 }}>Resource efficiency vs cost</p>
-              <p className="text-meta text-ink-muted" style={{ margin: '2px 0 0' }}>Quadrant analysis · {isDemoActive ? '11' : scatterData.length} resources</p>
+              <p className="text-meta text-ink-muted" style={{ margin: '2px 0 0' }}>Quadrant analysis · {scatterData.length} priced resource{scatterData.length !== 1 ? 's' : ''}{model.unplotted > 0 ? ` · ${model.unplotted} not plotted (no price, not running, or no direct charge)` : ''}</p>
             </div>
             <select value={scatterFilter} onChange={e => setScatterFilter(e.target.value as any)} className="text-label font-normal text-ink-body" style={{ background: '#f9fafb', border: '1px solid #e5e7eb', padding: '5px 9px', borderRadius: '6px', cursor: 'pointer' }}>
               <option value="all">All resources</option>
@@ -692,10 +563,10 @@ export default function EfficiencyPage() {
           <ResponsiveContainer width="100%" height={240}>
             <ScatterChart margin={{ top: 4, right: 4, left: 0, bottom: 20 }}>
               <CartesianGrid strokeDasharray="3 3" stroke="#f3f4f6" />
-              <XAxis type="number" dataKey="x" name="cost" domain={[0, 'auto']} padding={{ left: 20 }} tick={CHART_TICK} axisLine={{ stroke: '#e5e7eb' }} tickLine={false} tickFormatter={v => formatAxisDollar(v, maxScatterX)} label={{ value: 'Monthly cost', position: 'insideBottom', offset: -12, ...CHART_TICK }} />
-              <YAxis type="number" dataKey="y" name="efficiency" domain={[0, 100]} tick={isDemoActive ? CHART_TICK : false} axisLine={false} tickLine={false} tickFormatter={v => v + '%'} label={isDemoActive ? { value: 'Efficiency', angle: -90, position: 'insideLeft', ...CHART_TICK } : undefined} />
+              <XAxis type="number" dataKey="x" name="cost" domain={[0, 'auto']} padding={{ left: 20 }} tick={CHART_TICK} axisLine={{ stroke: '#e5e7eb' }} tickLine={false} tickFormatter={v => formatAxisDollar(v, maxScatterX)} label={{ value: 'Monthly cost (priced resources)', position: 'insideBottom', offset: -12, ...CHART_TICK }} />
+              <YAxis type="number" dataKey="y" name="efficiency" domain={[0, 100]} tick={false} axisLine={false} tickLine={false} />
               <ZAxis range={[60, 60]} />
-              <Tooltip cursor={{ strokeDasharray: '3 3', stroke: '#e5e7eb' }} content={<CustomScatterTooltip isDemoActive={isDemoActive} />} />
+              <Tooltip cursor={{ strokeDasharray: '3 3', stroke: '#e5e7eb' }} content={<CustomScatterTooltip />} />
               <ReferenceLine x={20000} stroke="#e5e7eb" strokeDasharray="4 4" />
               <ReferenceLine y={65}    stroke="#e5e7eb" strokeDasharray="4 4" />
               {scatterByQ.map(({ q, data }) => (
@@ -750,7 +621,7 @@ export default function EfficiencyPage() {
                 {['Resource', 'Type', 'Region', 'Monthly Cost', 'Efficiency', 'Issue', 'Potential Savings', ''].map(h => (
                   <th key={h} className="text-label font-semibold text-ink-muted uppercase tracking-[0.04em]" style={{ padding: '8px 12px', textAlign: h === 'Monthly Cost' || h === 'Potential Savings' ? 'right' : 'left' }}>
                     {h}
-                    {h === 'Efficiency' && !isDemoActive && <EfficiencyInfoBadge />}
+                    {h === 'Efficiency' && <EfficiencyInfoBadge />}
                   </th>
                 ))}
               </tr>
@@ -763,18 +634,9 @@ export default function EfficiencyPage() {
                     <span className="text-label font-semibold text-violet-600" style={{ background: '#7c3aed22', padding: '2px 7px', borderRadius: '4px' }}>{r.type}</span>
                   </td>
                   <td className="text-meta text-ink-muted font-mono" style={{ padding: '12px' }}>{r.region}</td>
-                  <td className="text-ui font-semibold text-ink tabular-nums" style={{ padding: '12px', textAlign: 'right' }}>${r.cost.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                  <td className={`text-ui tabular-nums ${r.cost.kind === 'priced' ? 'font-semibold text-ink' : 'text-ink-muted'}`} style={{ padding: '12px', textAlign: 'right' }} title={inventoryCostExplanation(r.cost)} data-testid="wasteful-cost" data-cost-kind={r.cost.kind}>{inventoryCostText(r.cost)}</td>
                   <td style={{ padding: '12px' }}>
-                    {isDemoActive ? (
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <div style={{ flex: 1, height: '4px', background: '#f3f4f6', borderRadius: '2px', minWidth: '60px' }}>
-                          <div style={{ width: `${r.efficiency}%`, height: '100%', borderRadius: '2px', background: efficiencyColor(r.efficiency) }} />
-                        </div>
-                        <span className="text-label font-semibold tabular-nums" style={{ minWidth: '28px', color: efficiencyColor(r.efficiency) }}>{r.efficiency}%</span>
-                      </div>
-                    ) : (
-                      <span className="text-label font-semibold text-ink-muted">—</span>
-                    )}
+                    <span className="text-label font-semibold text-ink-muted">—</span>
                   </td>
                   <td className="text-meta text-ink-warning" style={{ padding: '12px' }}>{r.issue}</td>
                   <td className={`text-ui font-semibold tabular-nums ${r.savings != null ? 'text-ink-success' : 'text-ink-muted'}`} style={{ padding: '12px', textAlign: 'right' }}>
@@ -799,7 +661,7 @@ export default function EfficiencyPage() {
               </div>
               <p className="text-meta text-ink-warning" style={{ marginBottom: '8px' }}>{r.issue}</p>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                <span className="text-meta text-ink-body tabular-nums">${r.cost.toFixed(0)}/mo</span>
+                <span className="text-meta text-ink-body tabular-nums" title={inventoryCostExplanation(r.cost)} data-testid="wasteful-cost-mobile">{r.cost.kind === 'priced' ? `${inventoryCostText(r.cost)}/mo` : inventoryCostText(r.cost)}</span>
                 <span className={`text-label font-semibold tabular-nums ${r.savings != null ? 'text-ink-success' : 'text-ink-muted'}`}>
                   {r.savings != null ? `Save $${r.savings}/mo` : 'Savings —'}
                 </span>
@@ -862,31 +724,18 @@ export default function EfficiencyPage() {
           <div>
             <p className="text-ui font-semibold text-ink" style={{ margin: 0 }}>
               Efficiency score by service
-              {!isDemoActive && <EfficiencyInfoBadge />}
+              <EfficiencyInfoBadge />
             </p>
             <p className="text-meta text-ink-muted" style={{ margin: '2px 0 0' }}>How well each service is utilizing its allocated resources</p>
           </div>
-          {isDemoActive && (
-            <div style={{ display: 'flex', gap: '12px' }}>
-              {[['#16a34a', '75%+'], ['#f59e0b', '50–74%'], ['#ef4444', '<50%']].map(([color, label]) => (
-                <span key={label} className="text-meta text-ink-body" style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
-                  <span style={{ width: '8px', height: '8px', borderRadius: '2px', background: color as string, display: 'inline-block' }} />{label}
-                </span>
-              ))}
-            </div>
-          )}
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
           {serviceEfficiency.map((s, i) => (
             <div key={i} style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
               <span className="text-meta text-ink-body" style={{ width: '170px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flexShrink: 0 }}>{s.name}</span>
-              <div style={{ flex: 1, height: '6px', background: '#f3f4f6', borderRadius: '3px', overflow: 'hidden' }}>
-                {isDemoActive && (
-                  <div style={{ width: `${s.score}%`, height: '100%', borderRadius: '3px', background: efficiencyColor(s.score), transition: 'width 0.4s ease' }} />
-                )}
-              </div>
-              <span className="text-label font-semibold tabular-nums" style={{ width: '36px', textAlign: 'right', flexShrink: 0, color: isDemoActive ? efficiencyColor(s.score) : '#9ca3af' }}>{isDemoActive ? `${s.score}%` : '—'}</span>
-              <span className="text-meta text-ink-muted tabular-nums" style={{ width: '70px', textAlign: 'right', flexShrink: 0 }}>{formatServiceCost(s.cost)}</span>
+              <div style={{ flex: 1, height: '6px', background: '#f3f4f6', borderRadius: '3px', overflow: 'hidden' }} />
+              <span className="text-label font-semibold tabular-nums text-ink-muted" style={{ width: '36px', textAlign: 'right', flexShrink: 0 }}>—</span>
+              <span className="text-meta text-ink-muted tabular-nums" style={{ minWidth: '70px', textAlign: 'right', flexShrink: 0 }} title={s.cost.note} data-testid="service-efficiency-cost">{s.cost.amount !== null ? `${s.cost.value}/mo` : s.cost.value}</span>
             </div>
           ))}
         </div>

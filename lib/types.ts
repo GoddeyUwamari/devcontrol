@@ -479,6 +479,17 @@ export type ResourceStatus = 'running' | 'stopped' | 'terminated' | 'pending';
 // to any instance, 'in-use' means attached. A volume is never 'running'.
 export type EbsVolumeState = 'available' | 'in-use' | 'creating' | 'deleting' | 'deleted' | 'error';
 
+/**
+ * The backend pricing rule's result for one inventory resource (placeholder-costs PR 2;
+ * backend/src/services/inventory-cost.ts). Words and totals: lib/inventory-cost-display.ts.
+ * Declared here, not there, so pages that only need the types (marketing included) do not
+ * import the display module.
+ */
+export type InventoryCostKind = 'priced' | 'not_running' | 'no_direct_charge' | 'no_billable_usage' | 'no_price';
+export type InventoryCostView =
+  | { kind: 'priced'; amount: number; basis: string; detail: string }
+  | { kind: Exclude<InventoryCostKind, 'priced'>; reason?: string };
+
 export interface InfrastructureResource {
   id: string;
   serviceId: string;
@@ -490,10 +501,10 @@ export interface InfrastructureResource {
   // (S3, SNS, VPC) or it was not read. Never defaulted to 'running'. An EBS
   // volume carries its own state (EbsVolumeState).
   status: ResourceStatus | EbsVolumeState | null;
-  // null means the cost hasn't actually been calculated yet for this
-  // resource (e.g. a Lambda function whose CloudWatch usage lookup failed
-  // on its most recent discovery) -- never coerce to 0.
-  costPerMonth: number | null;
+  // The backend pricing rule's result (placeholder-costs PR 2): a priced figure with its basis,
+  // or "No price" / "Not running" / "No direct charge" / "No billable usage recorded". Shown
+  // through lib/inventory-cost-display.ts; never a stored figure, never coerced to 0.
+  cost: InventoryCostView;
   metadata?: Record<string, unknown>;
   createdAt: string;
   updatedAt: string;

@@ -13,7 +13,7 @@ import { isPlatformAwsCredentialsUnavailable, PLATFORM_AWS_CREDENTIALS_UNAVAILAB
 import { pool } from '../config/database';
 import { RecommendationFilters, ApiResponse, RecommendationStatus } from '../types';
 import { trackFunnelEventOnce } from '../services/analyticsEvents';
-import { aggregateEstimatedSavings, describeCeilings } from '../services/estimated-savings';
+import { aggregateEstimatedSavings, describeAnalyzeMessage } from '../services/estimated-savings';
 import {
   getOptimizationRules,
   getOptimizationRuleSummary,
@@ -655,10 +655,8 @@ export class CostRecommendationsController {
           }),
         },
         message:
-          `Analysis complete. Found ${insertedCount} optimization opportunities with estimated potential savings of $${stats.total_potential_savings.toFixed(2)}/month.` +
-          describeCeilings(stats.potential_savings_ceiling_by_resource_type, (amount) => `$${amount.toFixed(2)}`, 'month')
-            .map((line) => ` ${line}.`)
-            .join(''),
+          // Q-D (placeholder-costs PR 2): never "$0.00/month" (describeAnalyzeMessage).
+          describeAnalyzeMessage(insertedCount, stats.total_potential_savings, stats.potential_savings_ceiling_by_resource_type),
       };
 
       // The success path's one outcome line: run ID and counts only, no organization, account or resource ID.

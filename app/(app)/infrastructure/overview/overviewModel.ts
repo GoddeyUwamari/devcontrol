@@ -17,14 +17,16 @@
  * - A cost recommendation's HIGH is a dollar band (≥ $100/mo est.) and a status
  *   row's priority comes from the coarse mapped status: neither is printed as a
  *   finding severity. Status rows use the Services page's wording (STATUS_LABEL).
- * - The attention order uses the list's monthly_cost (a list-price estimate)
- *   for ordering only; it is never printed.
+ * - The attention order uses the list's priced cost (the backend pricing rule's
+ *   figure, placeholder-costs PR 2) for ordering only; it is never printed, and a
+ *   resource with no price is ordered as having no cost, never as $0.
  * - Region counts, times and scope claims come from the Services modules
  *   (servicesTruth.ts, coverage.ts, notChecked.ts), which are imported, not copied.
  *   PR 3d-1: the scan state, the coverage line, the regions not checked and the
  *   home region's result come from servicesTruth.ts (the Services page's own
  *   rules and words); nothing here counts region rows itself.
  */
+import { pricedAmount, toInventoryCostView } from '@/lib/inventory-cost-display'
 import type { AWSService, AWSServicesPage, AWSServicesStats, ServicesCoverage } from '@/lib/services/aws-services.service'
 import type { AccountSecurityFinding, ComplianceSeverity } from '@/lib/services/account-security-findings.service'
 import type { CostSummary, RecommendationStats } from '@/lib/types'
@@ -258,8 +260,8 @@ const NAME_COLLATOR = new Intl.Collator('en')
 interface Ranked { rank: number; cost: number | null; name: string; id: string; row: AttentionRow }
 
 /**
- * Severity (critical, high, medium, low), then the resource's monthly_cost
- * (hidden; larger first; no cost and account rows after costed rows), then
+ * Severity (critical, high, medium, low), then the resource's priced cost
+ * (hidden; larger first; no price and account rows after priced rows), then
  * name, then id (Q13). The cost is read here and nowhere else.
  */
 export function rankAttention(resources: AWSService[], accountFindings: AccountSecurityFinding[], foundAt: string | null): AttentionRow[] {
@@ -268,7 +270,7 @@ export function rankAttention(resources: AWSService[], accountFindings: AccountS
     const cause = r.attention_cause
     ranked.push({
       rank: SEVERITY_RANK[r.priority_severity ?? ''] ?? 4,
-      cost: typeof r.monthly_cost === 'number' && Number.isFinite(r.monthly_cost) ? r.monthly_cost : null,
+      cost: pricedAmount(toInventoryCostView(r.cost)),
       name: r.name ?? '',
       id: `r:${r.id}`,
       row: {

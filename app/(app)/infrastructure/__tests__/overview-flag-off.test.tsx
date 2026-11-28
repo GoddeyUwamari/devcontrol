@@ -19,6 +19,13 @@
  * recoverable value elements carry test ids. Re-recorded with only those
  * edits; the .requests.txt files are unchanged.
  *
+ * A third deliberate change: placeholder-costs PR 2 (C1-C3). Each row's cost is the backend
+ * pricing rule's result (resource.cost): the table column is "Est. monthly", a priced figure
+ * shows its basis, an unpriced one "No price", a stopped instance "Not running: no instance-hour
+ * charge"; the "Largest estimated costs" header names its basis and K of N; the demo rows carry
+ * rule-shaped costs and the demo tile is the priced sum with K of N. Re-recorded with only those
+ * edits; the .requests.txt files are unchanged.
+ *
  * Determinism: the zone is pinned to UTC and the clock is frozen before the
  * page module loads (DEMO_RESOURCES calls new Date() at load; rows render
  * "Added {date}"; the posture strip renders "Calculated … ago"). Only Date is
@@ -104,19 +111,23 @@ vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: v
 
 const iso = (h: number) => new Date(NOW - h * 3600_000).toISOString()
 
-const resource = (id: string, resourceType: string, status: string | null, costPerMonth: number | null, serviceName = `name-${id}`) => ({
+// cost: what the backend rule returns for each row (PR 2): EC2 has no price, a stopped EC2 is not
+// running, a us-east-1 gp2 volume is priced, an errored volume, S3 and a us-west-2 RDS have no price.
+const resource = (id: string, resourceType: string, status: string | null, cost: Record<string, unknown>, serviceName = `name-${id}`) => ({
   id, serviceId: `svc-${id}`, serviceName, resourceType, awsId: `aws-${id}`, awsRegion: id.startsWith('w') ? 'us-west-2' : 'us-east-1',
-  status, costPerMonth, createdAt: '2026-09-01T00:00:00.000Z', updatedAt: '2026-09-01T00:00:00.000Z',
+  status, cost, createdAt: '2026-09-01T00:00:00.000Z', updatedAt: '2026-09-01T00:00:00.000Z',
 })
+const NO_PRICE = { kind: 'no_price' }
+const vol = (amount: number) => ({ kind: 'priced', amount, basis: 'us-east-1 list-price estimate', detail: 'volume storage only' })
 
 const RESOURCES = [
-  resource('ec2-run', 'ec2', 'running', 61.32, 'api-server'),
-  resource('ec2-stop', 'ec2', 'stopped', 30.37, 'batch-worker'),
-  resource('ebs-avail', 'ebs', 'available', 8, 'scratch-volume'),
-  resource('ebs-inuse', 'ebs', 'in-use', 4, 'root-volume'),
-  resource('ebs-err', 'ebs', 'error', null, 'broken-volume'),
-  resource('s3-logs', 's3', null, null, 'logs-bucket'),
-  resource('w-rds', 'rds', 'running', 124.1, 'orders-db'),
+  resource('ec2-run', 'ec2', 'running', NO_PRICE, 'api-server'),
+  resource('ec2-stop', 'ec2', 'stopped', { kind: 'not_running' }, 'batch-worker'),
+  resource('ebs-avail', 'ebs', 'available', vol(8), 'scratch-volume'),
+  resource('ebs-inuse', 'ebs', 'in-use', vol(4), 'root-volume'),
+  resource('ebs-err', 'ebs', 'error', NO_PRICE, 'broken-volume'),
+  resource('s3-logs', 's3', null, NO_PRICE, 'logs-bucket'),
+  resource('w-rds', 'rds', 'running', NO_PRICE, 'orders-db'),
 ]
 
 const SERVICES_STATS = {

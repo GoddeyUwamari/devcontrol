@@ -117,9 +117,13 @@ const THREE_RECS = [
 
 const CRITICAL_ANOMALY = { id: 'anomaly-1', severity: 'critical', title: 'Reliability issue on db', resourceName: 'db-1' }
 
-const resource = (id: string, resourceType: string, status: string | null, costPerMonth: number | null) => ({
-  id, serviceId: id, serviceName: `name-${id}`, resourceType, awsId: `aws-${id}`, awsRegion: 'us-east-1',
-  status, costPerMonth, createdAt: '2026-09-01T00:00:00.000Z', updatedAt: '2026-09-01T00:00:00.000Z',
+// cost: the backend pricing rule's result (placeholder-costs PR 2). A number is a priced figure with
+// the table basis, null is "No price", an object is any other rule result.
+const resource = (id: string, resourceType: string, status: string | null, cost: number | null | Record<string, unknown>) => ({
+  id, serviceId: id, serviceName: `name-${id}`, resourceType, awsId: `aws-${id}`, awsRegion: 'us-east-1', status,
+  cost: typeof cost === 'number' ? { kind: 'priced', amount: cost, basis: 'us-east-1 list-price estimate', detail: 'instance hours only; excludes storage, I/O and backups' }
+    : cost === null ? { kind: 'no_price' } : cost,
+  createdAt: '2026-09-01T00:00:00.000Z', updatedAt: '2026-09-01T00:00:00.000Z',
 })
 
 const bodyText = () => document.body.textContent ?? ''
@@ -245,18 +249,32 @@ describe('resource table -- EBS volume state', () => {
 
 // ── Item 5: largest estimated costs ──────────────────────────────────────────
 
-describe('largest estimated costs -- labelled as per-resource estimates', () => {
-  const ROWS = [resource('vm', 'ec2', 'running', 120), resource('db', 'rds', 'running', 80), resource('bucket', 's3', null, null)]
-
-  it('T5.4 is titled as estimates by resource, with no time window, sentence, percentages, or S3 placeholder', async () => {
+describe('largest estimated costs and the cost column -- the pricing rule, never a placeholder or $0 (PR 2, C1-C3)', () => {
+  const ROWS = [
+    resource('vm', 'ec2', 'running', null),
+    resource('db', 'rds', 'running', 124.83),
+    resource('bucket', 's3', null, null),
+    resource('net', 'vpc', null, { kind: 'no_direct_charge' }),
+    resource('halted', 'ec2', 'stopped', { kind: 'not_running' }),
+  ]
+  const load = async () => {
     vi.mocked(infrastructureService.getAll).mockResolvedValue(ROWS as never)
-    mockServicesStats.mockResolvedValue({ total: 3, healthy: 3, needs_attention: 0 })
+    mockServicesStats.mockResolvedValue({ total: 5, healthy: 4, needs_attention: 1 })
     renderPage()
+    await waitFor(() => expect(document.getElementById('resource-net')).not.toBeNull())
+  }
+  const cell = (id: string) => desktopRow(id).querySelector('[data-testid="inventory-cost-cell"]') as HTMLElement
+
+  it('T5.4 lists priced resources only, by resource, with the basis and K of N; no percentages or time window', async () => {
+    await load()
     const section = await screen.findByTestId('largest-estimated-costs')
     expect(section.textContent).toContain('Largest estimated costs (by resource)')
-    expect(section.textContent).toContain('Est. monthly · list price')
-    expect(section.textContent).toContain('name-vm')
-    expect(section.textContent).not.toContain('name-bucket')
+    expect(screen.getByTestId('largest-estimated-costs-basis').textContent).toBe(
+      'Est. monthly · us-east-1 list-price estimate · 1 of 3 priced · 2 not running, with no direct charge, or with no billable usage'
+    )
+    expect(section.textContent).toContain('name-db')
+    expect(section.textContent).toContain('$124.83')
+    for (const unpriced of ['name-vm', 'name-bucket', 'name-net', 'name-halted']) expect(section.textContent).not.toContain(unpriced)
     expect(section.textContent).not.toContain('%')
     expect(bodyText()).not.toMatch(/Cost by Service/i)
     expect(bodyText()).not.toMatch(/Last 30 days/)
@@ -264,16 +282,18 @@ describe('largest estimated costs -- labelled as per-resource estimates', () => 
     expect(bodyText()).not.toMatch(/recoverable waste/)
   })
 
-  it('T5.5 the table column is "Est. monthly (list price)" and a not-estimated bucket shows "—"', async () => {
-    vi.mocked(infrastructureService.getAll).mockResolvedValue(ROWS as never)
-    mockServicesStats.mockResolvedValue({ total: 3, healthy: 3, needs_attention: 0 })
-    renderPage()
-    await waitFor(() => expect(document.getElementById('resource-bucket')).not.toBeNull())
-    expect(screen.getByText('Est. monthly (list price)')).toBeInTheDocument()
-    expect(screen.queryByText('Monthly Cost')).toBeNull()
-    const notEstimated = document.getElementById('resource-bucket')!.querySelectorAll('[title="Not estimated"]')
-    expect(notEstimated.length).toBeGreaterThan(0)
-    for (const cell of Array.from(notEstimated)) expect(cell.textContent).toBe('—')
+  it('T5.5 the column is "Est. monthly": priced with its basis, "No price", and genuine zeros in words -- never $0.00', async () => {
+    await load()
+    expect(screen.getAllByText('Est. monthly').length).toBeGreaterThan(0)
+    expect(screen.queryByText('Est. monthly (list price)')).toBeNull()
+    expect(cell('db').textContent).toBe('$124.83us-east-1 list-price estimate')
+    expect(cell('db').getAttribute('title')).toBe('us-east-1 list-price estimate; instance hours only; excludes storage, I/O and backups')
+    expect(cell('vm').textContent).toBe('No price')
+    expect(cell('bucket').textContent).toBe('No price')
+    expect(cell('net').textContent).toBe('No direct charge')
+    expect(cell('net').getAttribute('title')).toBe('No direct charge. NAT gateways, endpoints and data transfer are charged separately.')
+    expect(cell('halted').textContent).toBe('Not running: no instance-hour charge')
+    for (const id of ['vm', 'bucket', 'net', 'halted']) expect(document.getElementById(`resource-${id}`)!.textContent).not.toMatch(/\$/)
   })
 
   it('T5.6 the demo section has no percentages and no time window', async () => {
@@ -284,12 +304,36 @@ describe('largest estimated costs -- labelled as per-resource estimates', () => 
     expect(section.textContent).not.toMatch(/Last 30 days/)
   })
 
-  it('T5.9 the mobile card marks its figure as an estimate', async () => {
-    vi.mocked(infrastructureService.getAll).mockResolvedValue(ROWS as never)
+  it('T5.7 demo: EC2, S3 and other-region rows read "No price"; the tile is the priced sum with K of N (item 3)', async () => {
+    enableDemo()
+    renderPage()
+    const value = await screen.findByTestId('infrastructure-spend-value')
+    expect(value.textContent).toBe('$506.70')
+    expect(screen.getByTestId('infrastructure-spend-label').textContent).toBe('Est. monthly (priced resources)')
+    expect(bodyText()).toContain('us-east-1 list-price estimates; Lambda before free tier · 2 of 8 priced')
+    for (const old of ['$245.50', '$178.00', '$312.80', '$23.40', '$89.50', '$398.00', '$1,848']) expect(bodyText()).not.toContain(old)
+  })
+
+  it('T5.9 the mobile card shows the priced figure with its basis, and "No price" for the others', async () => {
+    await load()
+    expect(mobileCard('db').textContent).toContain('$124.83')
+    expect(mobileCard('db').textContent).toContain('us-east-1 list-price estimate')
+    expect(mobileCard('vm').textContent).toContain('No price')
+    expect(mobileCard('vm').textContent).not.toMatch(/est\. \$|\$0/)
+  })
+
+  it('T5.10 Sort: Cost (High) puts priced figures first; an unpriced resource never sorts as $0 above or among them', async () => {
+    vi.mocked(infrastructureService.getAll).mockResolvedValue([
+      resource('cheap', 'ebs', 'in-use', 4), resource('unpriced', 'ec2', 'running', null), resource('dear', 'rds', 'running', 350.4),
+    ] as never)
     mockServicesStats.mockResolvedValue({ total: 3, healthy: 3, needs_attention: 0 })
     renderPage()
-    await waitFor(() => expect(document.getElementById('resource-vm')).not.toBeNull())
-    expect(document.getElementById('resource-vm')!.textContent).toContain('est. $120.00')
+    await waitFor(() => expect(document.getElementById('resource-dear')).not.toBeNull())
+    fireEvent.change(screen.getByDisplayValue('Sort: Impact ▾'), { target: { value: 'cost-high' } })
+    await waitFor(() => {
+      const order = Array.from(document.querySelectorAll('[id^="resource-"]')).map((el) => el.id.replace('resource-', ''))
+      expect(order).toEqual(['dear', 'cheap', 'unpriced'])
+    })
   })
 })
 
@@ -315,7 +359,7 @@ describe('resource table -- State column, no Issue column, no $400 rule', () => 
     renderPage()
     await waitFor(() => expect(document.getElementById('resource-busy')).not.toBeNull())
     const headers = Array.from(screen.getByText('AWS ID').parentElement!.children).map((el) => el.textContent)
-    expect(headers).toEqual(['Resource', 'Type', 'AWS ID', 'State', 'Region', 'Est. monthly (list price)'])
+    expect(headers).toEqual(['Resource', 'Type', 'AWS ID', 'State', 'Region', 'Est. monthly'])
   })
 
   it('T6.3 the state filter has no "Cost Waste" option, and "Running" keeps a running instance over $400', async () => {

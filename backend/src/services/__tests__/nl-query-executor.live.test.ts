@@ -31,13 +31,13 @@ async function insertOrg(label: string): Promise<string> {
   return rows[0].id;
 }
 
-async function insertResource(org: string, r: { type: string; status: string; region: string; cost: number | null; encrypted: boolean; backup: boolean; isPublic: boolean; name: string }) {
+async function insertResource(org: string, r: { type: string; status: string; region: string; cost: number | null; encrypted: boolean; backup: boolean; isPublic: boolean; name: string; metadata?: Record<string, unknown> }) {
   const id = `${r.name}-${suffix()}`;
   await appPool.query(
     `INSERT INTO aws_resources (organization_id, resource_arn, resource_id, resource_name, resource_type, region, status,
-                                estimated_monthly_cost, is_encrypted, has_backup, is_public)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-    [org, `arn:test:${id}`, id, r.name, r.type, r.region, r.status, r.cost, r.encrypted, r.backup, r.isPublic]
+                                estimated_monthly_cost, is_encrypted, has_backup, is_public, metadata)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+    [org, `arn:test:${id}`, id, r.name, r.type, r.region, r.status, r.cost, r.encrypted, r.backup, r.isPublic, JSON.stringify(r.metadata ?? {})]
   );
 }
 
@@ -66,9 +66,14 @@ beforeAll(async () => {
   orgB = await insertOrg('b');
   orgEmpty = await insertOrg('empty');
 
+  // Placeholder-costs PR 2 (D5): cost filters use the shared pricing rule's figure. a-web's stored
+  // 150 and a-batch's 20 are EC2 placeholders (no price: OS and tenancy not recorded) and never
+  // match a cost filter; a-db (us-east-1 MySQL db.r5.xlarge Single-AZ) is priced at $350.40 and
+  // a-vol (us-east-1 gp2, 100 GB) at $10.00 -- the stored 999 and 1 are never used.
   await insertResource(orgA, { name: 'a-web', type: 'ec2', status: 'running', region: 'us-east-1', cost: 150, encrypted: true, backup: true, isPublic: false });
+  await insertResource(orgA, { name: 'a-vol', type: 'ebs', status: 'in-use', region: 'us-east-1', cost: 1, encrypted: true, backup: true, isPublic: false, metadata: { volume_type: 'gp2', size_gb: 100 } });
   await insertResource(orgA, { name: 'a-batch', type: 'ec2', status: 'stopped', region: 'us-west-2', cost: 20, encrypted: false, backup: false, isPublic: false });
-  await insertResource(orgA, { name: 'a-db', type: 'rds', status: 'available', region: 'us-east-1', cost: 400, encrypted: false, backup: false, isPublic: true });
+  await insertResource(orgA, { name: 'a-db', type: 'rds', status: 'available', region: 'us-east-1', cost: 999, encrypted: false, backup: false, isPublic: true, metadata: { engine: 'mysql', multi_az: false, db_instance_class: 'db.r5.xlarge' } });
   await insertResource(orgA, { name: 'a-bucket', type: 's3', status: 'active', region: 'us-east-1', cost: null, encrypted: false, backup: false, isPublic: true });
   // Org B has rows that would match every org A query.
   await insertResource(orgB, { name: 'b-web', type: 'ec2', status: 'running', region: 'us-east-1', cost: 999, encrypted: false, backup: false, isPublic: true });
@@ -95,14 +100,14 @@ const names = (rows: any[], key: string) => rows.map(r => String(r[key]).replace
 
 describe('infrastructure filters against the real schema', () => {
   it.each<[Record<string, unknown>, string[]]>([
-    [{}, ['a-batch', 'a-bucket', 'a-db', 'a-web']],
+    [{}, ['a-batch', 'a-bucket', 'a-db', 'a-vol', 'a-web']],
     [{ resourceType: 'ec2' }, ['a-batch', 'a-web']],
     [{ status: 'stopped' }, ['a-batch']],
     [{ awsRegion: 'us-west-2' }, ['a-batch']],
-    [{ costMin: 100 }, ['a-db', 'a-web']],
-    [{ costMax: 50 }, ['a-batch']],
+    [{ costMin: 100 }, ['a-db']],
+    [{ costMax: 50 }, ['a-vol']],
     [{ encrypted: false }, ['a-batch', 'a-bucket', 'a-db']],
-    [{ encrypted: true }, ['a-web']],
+    [{ encrypted: true }, ['a-vol', 'a-web']],
     [{ hasBackup: false }, ['a-batch', 'a-bucket', 'a-db']],
     [{ publicAccess: true }, ['a-bucket', 'a-db']],
     [{ resourceType: 'rds', encrypted: false, publicAccess: true, costMin: 100 }, ['a-db']],
@@ -110,6 +115,33 @@ describe('infrastructure filters against the real schema', () => {
     const result = await executor.execute(intent('infrastructure', filters), orgA);
     expect(result.data.outcome).toBe('answered');
     expect(names(result.data.rows, 'resource_name')).toEqual(expected);
+  });
+
+  it('PR 2 (D5): rows carry the rule\'s text, priced first; the summary sums priced rows only with K of N', async () => {
+    const result = await executor.execute(intent('infrastructure', {}), orgA);
+    const rows = result.data.rows;
+    expect(rows.map((r: any) => String(r.resource_name).replace(/-\d.*$/, ''))).toEqual(['a-db', 'a-vol', 'a-batch', 'a-bucket', 'a-web']);
+    expect(rows.map((r: any) => r.cost)).toEqual([
+      '$350.40/mo (us-east-1 list-price estimate)',
+      '$10.00/mo (us-east-1 list-price estimate)',
+      'No price',
+      'No price',
+      'No price',
+    ]);
+    for (const r of rows) expect(r).not.toHaveProperty('estimated_monthly_cost');
+    // The stored figures (999, 150, 20, 1) never appear as a price.
+    expect(rows.map((r: any) => r.cost).join(" | ")).not.toMatch(/\$(999|150|20|1)\.00/);
+    expect(result.data.summary).toBe(
+      'Found 5 matching resources. Estimated monthly cost of the priced resources shown: $360.40/mo (us-east-1 list-price estimate, not AWS billing; 2 of 5 priced).'
+    );
+  });
+
+  it('PR 2 (D5): a cost filter matches priced resources only and says how many with no price were left out', async () => {
+    const result = await executor.execute(intent('infrastructure', { costMin: 100 }), orgA);
+    expect(result.data.summary).toContain('Cost filters match priced resources only; 3 resources with no price were not matched.');
+    const none = await executor.execute(intent('infrastructure', { costMin: 1000 }), orgA);
+    expect(none.data.outcome).toBe('no_results');
+    expect(none.data.summary).toContain('Cost filters match priced resources only.');
   });
 
   it('P0: never returns another organization\'s resources', async () => {

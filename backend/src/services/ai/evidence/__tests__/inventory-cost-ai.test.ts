@@ -27,7 +27,7 @@ import { topEstimatedResourcesProvider } from '../providers/cost';
 import { INVENTORY_ESTIMATE_RULE } from '../render';
 import { AIChatService } from '../../../ai-chat.service';
 import { AIReportGeneratorService } from '../../../ai-report-generator.service';
-import { LEGACY_ROWS } from '../../../__tests__/inventory-cost-fixtures';
+import { LAMBDA_PRICED, LEGACY_ROWS } from '../../../__tests__/inventory-cost-fixtures';
 
 const ORG = '00000000-0000-4000-8000-0000000000c3';
 const PLACEHOLDER_AMOUNTS = [9, 73, 3, 3.5, 25, 150, 0.4, 0.5, 5, 50, 75, 74.83, 8.5];
@@ -78,6 +78,18 @@ describe('B1: cost.top_estimated_resources', () => {
     expect(section.coverage).toContain('Never add these figures together');
     expect(section.coverage).toContain('not $0');
     expect(section.coverage).not.toMatch(/^list-price/);
+  });
+
+  it('PR 2 (RC-N3): the coverage line names "Lambda before free tier" only when a Lambda item is listed', async () => {
+    mockDb.answer = (sql) => (/FROM aws_resources/.test(sql) ? { rows: LEGACY_ROWS } : undefined);
+    const tableOnly = await collectProvider(topEstimatedResourcesProvider, ctx());
+    expect(tableOnly.coverage).toMatch(/^us-east-1 list-price estimates \(each item names its own basis\)/);
+    expect(tableOnly.coverage).not.toContain('Lambda');
+
+    mockDb.answer = (sql) => (/FROM aws_resources/.test(sql) ? { rows: [...LEGACY_ROWS, LAMBDA_PRICED] } : undefined);
+    const withLambda = await collectProvider(topEstimatedResourcesProvider, ctx());
+    expect((withLambda.data as any).items.map((i: any) => i.basis)).toContain('us-east-1 list price, before free tier');
+    expect(withLambda.coverage).toMatch(/^us-east-1 list-price estimates; Lambda before free tier \(each item names its own basis\)/);
   });
 
   it('every resource priced: available, not partial', async () => {

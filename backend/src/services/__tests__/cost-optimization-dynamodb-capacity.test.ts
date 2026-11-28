@@ -649,7 +649,11 @@ describe('CostOptimizationService.detectDynamoDBCapacityOptimization', () => {
         [0.0051, '0.01'],
         [0.01, '0.01'],
         [0.0949, '0.09'],
-        [1234.5, '1234.50'],
+        // Placeholder-costs PR 2 (P-1): the shared cents formatter adds a thousands separator and
+        // rounds a half-cent as the stored NUMERIC(10,2) and the card do (toFixed(2) gave 0.36 / 14.23).
+        [1234.5, '1,234.50'],
+        [0.365, '0.37'],
+        [14.235, '14.24'],
       ])('saving %p keeps "up to $%s/month (an upper bound ...)"', (saving, figure) => {
         const oldPhrase = `up to $${figure}/month (an upper bound: a safe setting needs headroom above that demand, so the real saving is lower)`;
         const text = build(saving);
