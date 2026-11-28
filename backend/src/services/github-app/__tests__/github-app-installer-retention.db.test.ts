@@ -16,7 +16,7 @@
  *     changed one fails here until it is reviewed against this gate.
  *  2. Behaviour (real database, as devcontrol): every cleanup and retention
  *     path that exists runs over installer records older than any window
- *     (the D8a-3 cleanup and retry runs, their expiry statements, the claim's
+ *     (the D8a-3 cleanup and retry runs, R1 retention in delete mode, their expiry statements, the claim's
  *     own expiry, the held-delivery purge, the install-state sweep, refused
  *     claims), and afterwards each installer record is still there,
  *     github_installer_of still names the installer, and the installer can
@@ -30,7 +30,7 @@ import { claimInstallation, ClaimDeps, startInstall, startReconnect } from '../c
 import { GitHubAppClient, GitHubClientError } from '../client';
 import { ingestDelivery } from '../ingest';
 import { processEvent } from '../process';
-import { GitHubAppEventsJob } from '../../../jobs/github-app-events.job';
+import { EventsJobDeps, GitHubAppEventsJob } from '../../../jobs/github-app-events.job';
 import { deleteExpiredInstallStates, disconnectInstallation } from '../../../repositories/github-installations.repository';
 import {
   expireClaimHolds,
@@ -47,6 +47,7 @@ import { EXPECTED_PERMISSIONS } from '../permissions';
 
 const REPO_ROOT = path.join(__dirname, '..', '..', '..', '..', '..');
 const MIGRATION = 'database/migrations-admin/202611201200_create_github_app_ingestion.sql';
+const EVENTS_REPOSITORY = 'backend/src/repositories/pipeline-events.repository.ts';
 const ROLLBACK = 'database/migrations-admin/202611201200_create_github_app_ingestion_rollback.sql';
 
 /** Tracked source files (tests excluded), comments removed. */
@@ -69,6 +70,13 @@ const ROW_REMOVAL = /\b(?:DELETE\s+FROM|TRUNCATE(?:\s+TABLE)?|DROP\s+TABLE(?:\s+
  * keeps every reclaimable one. Changing this list means re-checking the gate.
  */
 const KNOWN_REMOVALS: Array<{ file: string; statement: string; why: string }> = [
+  {
+    file: EVENTS_REPOSITORY,
+    statement: 'DELETE FROM pipeline_events WHERE organization_id = $1 AND id = ANY(ARRAY( SELECT id FROM pipeline_events '
+      + "WHERE organization_id = $1 AND ${retentionEligibleSql({ cutoff: '$2' })} ORDER BY received_at, id LIMIT $3 FOR UPDATE SKIP LOCKED))",
+    why: 'R1 retention (deleteRetentionBatch; ruling 1 lifted for it, founder 2026-11-28): retentionEligibleSql excludes installation.created, '
+      + 'so the installer record stays whatever its age. The behaviour half below runs it in delete mode with its cutoff past every row.',
+  },
   {
     file: MIGRATION,
     statement: "DELETE FROM public.github_held_deliveries WHERE installation_id = p_installation_id AND event = 'installation' AND action = 'created'",
@@ -179,8 +187,8 @@ async function installerRecords() {
 let expected: Awaited<ReturnType<typeof installerRecords>>;
 
 /** A job run, retried while another test file's run holds the job's lock (shared database). */
-async function runJob(kind: 'cleanup' | 'retry', readConfig = enabledConfig) {
-  const job = new GitHubAppEventsJob({ source: fx.app, readConfig, listOrganizations: async () => [orgR, orgS], log: quiet });
+async function runJob(kind: 'cleanup' | 'retry', readConfig = enabledConfig, extra: Partial<EventsJobDeps> = {}) {
+  const job = new GitHubAppEventsJob({ source: fx.app, readConfig, listOrganizations: async () => [orgR, orgS], log: quiet, ...extra });
   for (let attempt = 0; attempt < 50; attempt += 1) {
     const result = kind === 'cleanup' ? await job.runCleanup() : await job.runRetry();
     if (result.ran) return result;
@@ -232,6 +240,21 @@ describe('behaviour: every existing cleanup and retention path keeps installer r
     expect((await fx.admin.query(
       `SELECT processing_status, processing_reason FROM pipeline_events WHERE organization_id = $1 AND installation_id = $2 AND event = 'installation'`,
       [orgR, released])).rows).toEqual([{ processing_status: 'ignored', processing_reason: 'hold_expired' }]);
+  });
+
+  it('R1 retention in delete mode, its cutoff past every row (run 400 days from now): installer records stay, other old events go', async () => {
+    // Not vacuous: one finished, old event of R's that retention does delete.
+    const other = (await fx.admin.query(
+      `INSERT INTO pipeline_events (delivery_id, organization_id, installation_id, event, action, normalizer_version, facts,
+         received_at, processing_status, processed_at)
+       VALUES (gen_random_uuid(), $1, $2, 'workflow_run', 'completed', 1, '{}', NOW() - interval '30 days', 'processed', NOW() - interval '30 days')
+       RETURNING id::text AS id`, [orgR, released])).rows[0].id;
+    const later = Date.now() + 400 * 24 * 3_600_000;
+    for (let i = 0; i < 3; i += 1) {
+      expect(await runJob('cleanup', enabledConfig, { now: () => later, readRetentionMode: () => ({ mode: 'delete', warning: null }) }))
+        .toMatchObject({ ran: true, summary: { errors: 0, retention: { mode: 'delete', errors: 0 } } });
+    }
+    expect((await fx.admin.query('SELECT 1 FROM pipeline_events WHERE id = $1', [other])).rowCount).toBe(0);
   });
 
   it('D8a-3 retry run', async () => {
