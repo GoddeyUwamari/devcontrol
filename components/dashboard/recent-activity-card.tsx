@@ -13,7 +13,9 @@ interface RecentActivityCardProps {
 
 export const RECENT_ACTIVITY_TITLE = 'Recent activity'
 
-// The mock's 8 px dots: sync green, cost opportunity purple, score snapshot grey, security amber.
+// The mock's 8 px dots, from the event's type only: sync green, cost opportunity purple, score snapshot
+// grey, security and anomaly amber. The feed has no structured "resolved" field, and the message text is
+// never parsed, so a resolved finding cannot be told apart and gets the same security dot.
 const DOT_CLASS: Record<ActivityEventType, string> = {
   sync: 'bg-green-600',
   optimization: 'bg-violet-600',
@@ -21,11 +23,10 @@ const DOT_CLASS: Record<ActivityEventType, string> = {
   security: 'bg-amber-600',
   anomaly: 'bg-amber-600',
 }
-/** The backend's fixed wording for a resolved finding (activity-feed.service.ts): green, as in the mock. */
-const RESOLVED_PREFIX = 'Security finding resolved'
-export function activityDotClass(event: Pick<ActivityEvent, 'type' | 'message'>): string {
-  if (event.type === 'security' && event.message.startsWith(RESOLVED_PREFIX)) return DOT_CLASS.sync
-  return DOT_CLASS[event.type] ?? DOT_CLASS.score
+/** Neutral grey: an event type the card does not know. */
+const NEUTRAL_DOT = 'bg-slate-500'
+export function activityDotClass(event: Pick<ActivityEvent, 'type'>): string {
+  return DOT_CLASS[event.type] ?? NEUTRAL_DOT
 }
 
 const DEFAULT_VISIBLE_COUNT = 6
@@ -53,7 +54,8 @@ export function RecentActivityCard({ isDemoActive, data, isLoading, isError }: R
 
   return (
     <div className="bg-[var(--surface-2)] border border-border rounded-2xl p-5 h-full flex flex-col gap-1" data-testid="recent-activity">
-      <h3 className="text-section text-ink m-0 mb-2" data-testid="recent-activity-title">{RECENT_ACTIVITY_TITLE}</h3>
+      {/* The mock's 16 px title (typography-strict exception, approved: dashboard mock v21, Nov 29). */}
+      <h3 className="text-[16px] font-semibold text-ink m-0 mb-2" data-testid="recent-activity-title">{RECENT_ACTIVITY_TITLE}</h3>
 
       {isLoading ? (
         <div className="flex flex-col gap-3 py-2">
@@ -82,12 +84,12 @@ export function RecentActivityCard({ isDemoActive, data, isLoading, isError }: R
                     type name, so the timestamp reads as "this was the score then", not an
                     implicit claim that it's still current. Message/timestamp are untouched
                     real values from the API. */}
-                <span className="text-label font-normal text-ink-muted">
+                <span className="text-label font-normal text-slate-500">
                   {event.type === 'score' ? 'Historical snapshot' : <span className="capitalize">{event.type}</span>}
                   {event.severity ? ` · ${event.severity}` : ''}
                 </span>
               </span>
-              <span className="text-label font-normal text-ink-muted whitespace-nowrap shrink-0">
+              <span className="text-label font-normal text-slate-500 whitespace-nowrap shrink-0">
                 {formatDistanceToNow(new Date(event.timestamp), { addSuffix: true })}
               </span>
             </div>

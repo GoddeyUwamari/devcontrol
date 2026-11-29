@@ -239,6 +239,8 @@ const STRICT = [
   'components/dashboard/posture-evidence.tsx',
   'components/dashboard/recent-activity-card.tsx',
   'components/dashboard/resource-checks-section.tsx',
+  // Dashboard match-mock (approved: dashboard mock v21, Nov 29): the Data freshness card, checked like the page it left.
+  'components/dashboard/data-freshness-card.tsx',
   // PR-ICONS-a: the shared status icons.
   'components/ui/status-icon.tsx',
   // G2: the Costs pages.
@@ -373,6 +375,11 @@ const ALLOWED: { file: string; match: string; variant?: string; rule: string; co
   { file: 'components/dashboard/cost-trend-chart.tsx', match: "color: '#f59e0b'", rule: 'inline text style', count: 1, reason: 'Chart series colour (Network): bar/area fill and legend swatch, not text.' },
   { file: 'components/dashboard/cost-trend-chart.tsx', match: "color: '#6b7280'", rule: 'inline text style', count: 1, reason: 'Chart series colour (Other): bar/area fill and legend swatch, not text.' },
   { file: 'components/dashboard/cost-trend-chart.tsx', match: 'color: item.color', rule: 'inline text style', count: 1, reason: 'Per-service chart series colour from the API (fills and legend swatches, not text).' },
+  // approved: dashboard mock v21, Nov 29 -- the locked mock's exact values in these two cards, and nothing broader.
+  { file: 'components/dashboard/data-freshness-card.tsx', match: 'text-[11px]', rule: 'arbitrary font size', count: 1, reason: 'approved: dashboard mock v21, Nov 29. The "DATA FRESHNESS" eyebrow at the mock\'s 11 px (600, uppercase, letter-spaced), below the 12 px label role.' },
+  { file: 'components/dashboard/data-freshness-card.tsx', match: 'text-slate-500', rule: 'text colour below AA on light surfaces', count: 1, reason: 'approved: dashboard mock v21, Nov 29. The eyebrow\'s mock grey #64748B (slate-500, 4.76:1 on white, so it still meets AA for this text).' },
+  { file: 'components/dashboard/recent-activity-card.tsx', match: 'text-[16px]', rule: 'arbitrary font size', count: 1, reason: 'approved: dashboard mock v21, Nov 29. The "Recent activity" title at the mock\'s 16 px (600), between the ui and section roles.' },
+  { file: 'components/dashboard/recent-activity-card.tsx', match: 'text-slate-500', rule: 'text colour below AA on light surfaces', count: 2, reason: 'approved: dashboard mock v21, Nov 29. Each row\'s subline and time in the mock grey #64748B (slate-500, 4.76:1 on white).' },
   { file: 'components/dashboard/dashboard-metric-card.tsx', match: 'color: iconColor', rule: 'inline text style', count: 1, reason: "The KPI card's decorative icon (aria-hidden svg, not text), coloured by the caller with an app colour variable." },
   { file: 'components/dashboard/engineering-health-card.tsx', match: 'color: delta.good', rule: 'inline text style', count: 1, reason: 'Demo-only DORA delta: ternary between var(--text-success) and var(--text-danger), both in APP_COLOUR_VARS.' },
   { file: 'components/dashboard/evidence-badge.tsx', match: 'color: toneText(color)', rule: 'inline text style', count: 1, reason: "The chip's text: the -strong ink for success/warning/danger on their tints, or the caller's listed variable (toneText)." },
@@ -702,6 +709,22 @@ describe('strict typography for the pages on the app type scale', () => {
     const roles = ['title', 'subtitle', 'section', 'card-title', 'body', 'ui', 'meta', 'label', 'kpi'].map((r) => `${t}-${r}`)
     const inks = ['', '-body', '-muted', '-success', '-warning', '-danger', '-info', '-accent', '-success-strong'].map((i) => `${t}-ink${i}`)
     expect(findingsIn(`className="${[...roles, ...inks, 'font-semibold', 'font-medium', 'font-normal', 'tabular-nums', 'pt-page-top'].join(' ')}"`)).toEqual([])
+  })
+
+  it('the dashboard mock v21 cards are checked by this guard (approved exceptions only, Nov 29)', () => {
+    for (const file of ['components/dashboard/data-freshness-card.tsx', 'components/dashboard/recent-activity-card.tsx']) {
+      expect(STRICT, file).toContain(file)
+      expect(SOURCE_FILES, file).toContain(file)
+    }
+    // Exactly the four recorded mock values, each naming its file, and nothing else for these two files.
+    const mock = ALLOWED.filter((a) => a.reason.startsWith('approved: dashboard mock v21, Nov 29'))
+    expect(mock.map((a) => `${a.file} ${a.match} ${a.count}`)).toEqual([
+      'components/dashboard/data-freshness-card.tsx text-[11px] 1',
+      'components/dashboard/data-freshness-card.tsx text-slate-500 1',
+      'components/dashboard/recent-activity-card.tsx text-[16px] 1',
+      'components/dashboard/recent-activity-card.tsx text-slate-500 2',
+    ])
+    expect(ALLOWED.filter((a) => /data-freshness-card|recent-activity-card/.test(a.file))).toEqual(mock)
   })
 
   it('every exception names a strict file, a count of at least 1 and a reason', () => {

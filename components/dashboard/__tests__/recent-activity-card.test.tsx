@@ -188,7 +188,8 @@ describe('rows in the mock\'s style (match-mock fix round item 7): dot, bold tit
     { type: 'score' as const, message: 'Security score updated', dot: 'bg-slate-500', sub: /^Historical snapshot$/, severity: undefined },
     { type: 'security' as const, message: 'Security finding detected · medium iam issue', dot: 'bg-amber-600', sub: /^security · medium$/i, severity: 'medium' },
     { type: 'anomaly' as const, message: 'Anomaly', dot: 'bg-amber-600', sub: /^anomaly · medium$/i, severity: 'medium' },
-    { type: 'security' as const, message: 'Security finding resolved · high iam issue', dot: 'bg-green-600', sub: /^security · high$/i, severity: 'high' },
+    // Final round item 4: type only, the message is never parsed; a resolved finding gets the same security dot.
+    { type: 'security' as const, message: 'Security finding resolved · high iam issue', dot: 'bg-amber-600', sub: /^security · high$/i, severity: 'high' },
   ])('$type "$message" → $dot dot, the unchanged message and subline', ({ type, message, dot, sub, severity }) => {
     render(card([at(type, message, severity)]))
     const row = rowOf(message)
@@ -202,5 +203,14 @@ describe('rows in the mock\'s style (match-mock fix round item 7): dot, bold tit
     expect(subline).toHaveTextContent(sub)
     expect(row.lastElementChild!.textContent).toMatch(/ago$/)
     expect(row.querySelector('svg')).toBeNull()
+    // The mock's grey #64748B (slate-500) for the subline and the time.
+    expect(subline.className).toContain('text-slate-500')
+    expect(row.lastElementChild!.className).toContain('text-slate-500')
+  })
+
+  it('the dot comes from the type alone: the same message text never changes it', () => {
+    render(card([at('security', 'Security finding resolved · high iam issue', 'high'), at('security', 'Security finding detected · high iam issue', 'high')]))
+    const dots = screen.getAllByTestId('activity-dot').map((d) => d.className)
+    expect(dots[0]).toBe(dots[1])
   })
 })

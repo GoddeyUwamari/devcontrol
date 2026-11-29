@@ -16,8 +16,8 @@
       "EBS · 1 finding {class=text-label text-ink-muted}",
       "Low priority {class=text-label text-ink-muted}",
       "Optimize EBS volumes {class=text-body text-ink}",
-      "$5.17 {color=var(--text-success) class=text-[22px]}",
-      "/mo {color=var(--text-success) class=text-[13px] text-slate-500}",
+      "$5.17 {class=text-[22px] text-ink}",
+      "/mo {class=text-[13px] text-slate-500}",
       "Review recommendation → {color=var(--text-accent) class=text-meta} [href=/cost-optimization]",
       "2 active cost checks across 1 service category · Last analysis about 3 hours ago (manual) {class=text-meta text-ink-muted}",
       "Analysis notes: {class=text-ink}"
@@ -41,8 +41,8 @@
       "Low priority {class=text-label text-ink-muted}",
       "Upper bound {class=text-label text-ink-accent}",
       "Optimize S3 storage {class=text-body text-ink}",
-      "Up to $0.01 {color=var(--text-secondary) class=text-[22px]}",
-      "/mo {color=var(--text-secondary) class=text-[13px] text-slate-500}",
+      "Up to $0.01 {class=text-[22px] text-ink}",
+      "/mo {class=text-[13px] text-slate-500}",
       "Review recommendation → {color=var(--text-accent) class=text-meta} [href=/cost-optimization]",
       "2 active cost checks across 1 service category · Last analysis about 3 hours ago (manual) {class=text-meta text-ink-muted}",
       "Analysis notes: {class=text-ink}"
@@ -65,8 +65,8 @@
       "DynamoDB · 1 finding {class=text-label text-ink-muted}",
       "Low priority {class=text-label text-ink-muted}",
       "Upper bound {class=text-label text-ink-accent}",
-      "Up to $0.02 {color=var(--text-secondary) class=text-[22px]}",
-      "/mo {color=var(--text-secondary) class=text-[13px] text-slate-500}",
+      "Up to $0.02 {class=text-[22px] text-ink}",
+      "/mo {class=text-[13px] text-slate-500}",
       "Review recommendation → {color=var(--text-accent) class=text-meta} [href=/cost-optimization]",
       "2 active cost checks across 1 service category · Last analysis about 3 hours ago (manual) {class=text-meta text-ink-muted}",
       "Analysis notes: {class=text-ink}"
@@ -89,7 +89,7 @@
       "EC2 · 2 findings {class=text-label text-ink-muted}",
       "Low priority {class=text-label text-ink-muted}",
       "Review EC2 instances {class=text-body text-ink}",
-      "No dollar estimate {color=var(--text-secondary) class=text-meta}",
+      "No dollar estimate {class=text-meta text-ink-muted}",
       "Review recommendation → {color=var(--text-accent) class=text-meta} [href=/cost-optimization]",
       "2 active cost checks across 1 service category · Last analysis about 3 hours ago (manual) {class=text-meta text-ink-muted}",
       "Analysis notes: {class=text-ink}"
@@ -112,8 +112,8 @@
       "S3 · 2 findings {class=text-label text-ink-muted}",
       "Low priority {class=text-label text-ink-muted}",
       "Optimize S3 storage {class=text-body text-ink}",
-      "$1.20 {color=var(--text-success) class=text-[22px]}",
-      "/mo {color=var(--text-success) class=text-[13px] text-slate-500}",
+      "$1.20 {class=text-[22px] text-ink}",
+      "/mo {class=text-[13px] text-slate-500}",
       "Review recommendation → {color=var(--text-accent) class=text-meta} [href=/cost-optimization]",
       "2 active cost checks across 1 service category · Last analysis about 3 hours ago (manual) {class=text-meta text-ink-muted}",
       "Analysis notes: {class=text-ink}"

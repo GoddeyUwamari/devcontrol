@@ -113,10 +113,10 @@ function OpportunityCard({ card }: { card: CostOpportunityCard }) {
         {card.description && <p className="text-meta text-ink-muted m-0" data-testid="cost-opportunity-description">{card.description}</p>}
       </div>
       <div className="flex-[1_0_auto] flex flex-col items-start sm:items-end gap-2">
-        {/* An estimate is green text (DB-D14, no status icon); an upper bound and no figure are neutral. */}
+        {/* The mock's near-black figure (#0F172A) for an estimate and an upper bound alike: the purple
+            "Upper bound" tag carries the difference (final round, founder-approved). No figure stays neutral. */}
         <p
-          className={`m-0 whitespace-nowrap ${card.figure.kind === 'none' ? 'text-meta font-semibold' : 'text-[22px] font-bold leading-tight'}`}
-          style={{ color: card.figure.kind === 'firm' ? 'var(--text-success)' : 'var(--text-secondary)' }}
+          className={`m-0 whitespace-nowrap ${card.figure.kind === 'none' ? 'text-meta font-semibold text-ink-muted' : 'text-[22px] font-bold leading-tight text-ink'}`}
           data-testid="cost-opportunity-figure"
           data-kind={card.figure.kind}
         >

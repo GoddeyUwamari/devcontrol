@@ -115,6 +115,8 @@ const SPEND_TILE_TITLE: Record<string, string> = {
 }
 const SECURITY_TILE_TITLE = 'Security posture'
 const INFRASTRUCTURE_TILE_TITLE = 'Infrastructure posture'
+/** The Infrastructure tile's breakdown labels where the mock words them differently (sentence case); the panel keeps its own. */
+const BREAKDOWN_LABEL: Partial<Record<(typeof POSTURE_COMPONENT_ORDER)[number], string>> = { observability: 'Alert coverage' }
 
 type CostTrendResponse = { points: TrendPoint[]; otherServices: string[] }
 
@@ -697,9 +699,10 @@ export default function DashboardPage() {
                     {POSTURE_COMPONENT_ORDER.map((key) => {
                       const d = describePostureComponent(key, postureComponents[key], SECURITY_STATUS_BADGE)
                       const limitations = key === 'cost' && d.score !== null ? costLimitationCaptions(postureComponents.cost.reason) : []
+                      const label = BREAKDOWN_LABEL[key] ?? d.label
                       return (
                         <li key={key} className="flex items-center justify-between gap-2 text-label font-normal" data-testid={`posture-breakdown-${key}`}>
-                          <span className="text-ink-muted">{[d.label, ...limitations].join(' · ')}</span>
+                          <span className="text-ink-muted">{[label, ...limitations].join(' · ')}</span>
                           <span className={d.score === null ? 'text-ink-muted' : 'font-semibold text-ink tabular-nums'}>
                             {d.score !== null ? d.scoreText : d.missingText}
                           </span>

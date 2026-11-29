@@ -517,7 +517,9 @@ describe('page: the one opportunity card (F9, F10, DB-D13; PR A)', () => {
     renderDashboard()
     await settled()
     await waitFor(() => expect(figure().textContent).toBe('$5.17/mo'))
-    expect(figure().style.color).toBe('var(--text-success)')
+    // Final round: the mock's near-black figure (#0F172A, text-ink) for an estimate too; no inline tone.
+    expect(figure().className.split(/\s+/)).toContain('text-ink')
+    expect(figure().style.color).toBe('')
     expect(screen.getAllByTestId('cost-opportunity-card')).toHaveLength(1)
     for (const gone of ['savings-summary', 'savings-annual', 'savings-ceiling-line']) expect(screen.queryByTestId(gone)).toBeNull()
     expect(document.body.textContent).not.toMatch(/\$62\.04|S3 lifecycle|Estimated savings:/)
@@ -530,7 +532,9 @@ describe('page: the one opportunity card (F9, F10, DB-D13; PR A)', () => {
     await settled()
     await waitFor(() => expect(figure().textContent).toBe('Up to $0.02/mo'))
     expect(screen.getByTestId('cost-opportunity-upper-bound').textContent).toBe('Upper bound')
-    expect(figure().style.color).toBe('var(--text-secondary)')
+    // The same near-black as an estimate: the purple "Upper bound" tag carries the difference.
+    expect(figure().className.split(/\s+/)).toContain('text-ink')
+    expect(figure().style.color).toBe('')
     expect(screen.getByTestId('cost-opportunity-card').textContent).not.toMatch(/S3/)
   })
 
@@ -540,7 +544,8 @@ describe('page: the one opportunity card (F9, F10, DB-D13; PR A)', () => {
     renderDashboard()
     await settled()
     await waitFor(() => expect(figure().textContent).toBe('No dollar estimate'))
-    expect(figure().style.color).toBe('var(--text-secondary)')
+    expect(figure().className.split(/\s+/)).toContain('text-ink-muted')
+    expect(figure().outerHTML).not.toMatch(/success/)
   })
 
   it('"Never show $0" sweep (DB-1/DB-2): stored-0 ceilings and 0 estimate totals are no dollar figure; the section shows no money zero', async () => {

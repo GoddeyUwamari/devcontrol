@@ -13,7 +13,7 @@ describe('D2: every panel heading is the section role (18 px); the mock\'s eyebr
   it.each([
     ['resource-checks-section.tsx', '<h3 className="text-section text-ink m-0">{RESOURCE_CHECKS_TITLE}</h3>'],
     ['engineering-health-card.tsx', '<h3 className="text-section text-ink">Engineering Health</h3>'],
-    ['recent-activity-card.tsx', '<h3 className="text-section text-ink m-0 mb-2" data-testid="recent-activity-title">{RECENT_ACTIVITY_TITLE}</h3>'],
+
     ['cost-trend-chart.tsx', '<CardTitle className="text-section">{COST_TREND_TITLE}</CardTitle>'],
     ['cost-trends-card.tsx', '<h3 className="text-section text-ink">{COST_TREND_TITLE}</h3>'],
     // PR A's sections.
@@ -24,6 +24,12 @@ describe('D2: every panel heading is the section role (18 px); the mock\'s eyebr
     ['scan-coverage-card.tsx', '<h2 id="scan-coverage-title" className="text-section text-ink m-0 mb-2">{SCAN_COVERAGE_TITLE}</h2>'],
   ])('%s', (file, heading) => {
     expect(src(file)).toContain(heading)
+  })
+})
+
+describe('match-mock final round: the Recent activity title is the mock\'s 16 px (a typography-strict exception, approved Nov 29)', () => {
+  it('recent-activity-card.tsx', () => {
+    expect(src('recent-activity-card.tsx')).toContain('<h3 className="text-[16px] font-semibold text-ink m-0 mb-2" data-testid="recent-activity-title">{RECENT_ACTIVITY_TITLE}</h3>')
   })
 })
 

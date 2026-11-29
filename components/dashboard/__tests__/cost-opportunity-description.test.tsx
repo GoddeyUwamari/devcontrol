@@ -42,6 +42,17 @@ describe('the description line', () => {
     render(<CostOpportunitySection view={{ state: 'card', card: card({ figure: { kind: 'firm', cents: 5.17, text: '$5.17/mo' } }) }} notes={[]} />)
     expect(screen.queryByTestId('cost-opportunity-upper-bound')).toBeNull()
   })
+
+  it.each([
+    ['firm', { kind: 'firm', cents: 5.17, text: '$5.17/mo' }],
+    ['upper bound', { kind: 'ceiling', cents: 0.01, text: 'Up to $0.01/mo' }],
+  ] as const)('final round item 1: the %s figure is the mock\'s near-black (text-ink, #0F172A), with no inline tone; "/mo" stays slate-500', (_name, figure) => {
+    render(<CostOpportunitySection view={{ state: 'card', card: card({ figure }) }} notes={[]} />)
+    const el = screen.getByTestId('cost-opportunity-figure')
+    expect(el.className.split(/\s+/)).toContain('text-ink')
+    expect(el.getAttribute('style')).toBeNull()
+    expect(screen.getByTestId('cost-opportunity-per-month').className.split(/\s+/)).toEqual(expect.arrayContaining(['text-[13px]', 'font-medium', 'text-slate-500']))
+  })
 })
 
 describe('"View all (n) →"', () => {
