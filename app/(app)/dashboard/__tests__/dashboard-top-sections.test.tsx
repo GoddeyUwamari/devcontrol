@@ -543,6 +543,19 @@ describe('9. estimated spend is labeled as an estimate', () => {
   })
 })
 
+describe('9b. no forecast line (PR A: the AWS forecast needs ce:GetCostForecast, which the customer role lacks)', () => {
+  it.each([
+    ['billed', () => ({ spend: actualSpend(123.45, false), monthOverMonth: mom(-7, -0.7, false) })],
+    ['estimated', () => ({ spend: estimatedSpend(42.5), monthOverMonth: noMom('unavailable') })],
+  ] as const)('%s spend: no projected month-end, no forecast wording on the tile', async (_name, summary) => {
+    costSummarySpy.mockResolvedValue(summary())
+    renderDashboard()
+    await waitFor(() => expect(within(kpi('/costs')).queryByText('—')).toBeNull())
+    expect(kpi('/costs').textContent).not.toMatch(/projected|forecast|month-end/i)
+    expect(within(kpi('/costs')).queryAllByTestId(/forecast/)).toHaveLength(0)
+  })
+})
+
 describe('10. the change line is neutral grey in every direction (PR A)', () => {
   it.each([
     ['a decrease that includes today', mom(-7, -0.7, true), '-7% vs same days last month', 'down'],
