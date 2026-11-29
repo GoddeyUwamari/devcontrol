@@ -115,3 +115,20 @@ describe('the opportunity card', () => {
     expect(pickCostOpportunity([], stats({ EBS: 5 }))).toBeNull()
   })
 })
+
+describe('match-mock: the opportunity\'s description line', () => {
+  it('the most severe item\'s own description field, trimmed', () => {
+    const card = pickCostOpportunity([
+      { ...rec('S3', 'LOW'), description: 'A low one' },
+      { ...rec('S3', 'MEDIUM'), description: '  Moving qualifying data to Standard-IA.  ' },
+    ], stats({ S3: 1 }))!
+    expect(card.description).toBe('Moving qualifying data to Standard-IA.')
+  })
+
+  it('an empty, blank or absent description is no line (null), never another item\'s text or a stand-in', () => {
+    for (const description of ['', '   ', undefined]) {
+      const card = pickCostOpportunity([{ ...rec('EBS', 'HIGH'), description }, { ...rec('EBS', 'LOW'), description: 'Another item' }], stats({ EBS: 2 }))!
+      expect(card.description, String(description)).toBeNull()
+    }
+  })
+})

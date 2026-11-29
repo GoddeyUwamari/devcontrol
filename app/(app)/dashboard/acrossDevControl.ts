@@ -33,6 +33,23 @@ export function monitoringRowText(view: ResourceChecksView): string {
   return parts.join(' · ')
 }
 
+/**
+ * The Monitoring row as the mock shows it (match-mock item 6): the same summary
+ * without its attention part, and that count as the row's chip ("N need
+ * attention", green at 0, the view's own issue tone otherwise). A line state
+ * has no chip: there is no count to show.
+ */
+export function monitoringRowParts(view: ResourceChecksView): { text: string; chip: { label: string; tone: 'success' | 'warning' | 'danger' } | null } {
+  if (view.kind === 'line') return { text: view.line, chip: null }
+  const parts = [`${view.reporting} ${plural(view.reporting, 'resource', 'resources')} monitored`]
+  if (view.caption) parts.push(view.caption)
+  if (view.undetermined > 0) parts.push(`${view.undetermined} undetermined`)
+  return {
+    text: parts.join(' · '),
+    chip: { label: `${view.withIssues} need attention`, tone: view.withIssues === 0 ? 'success' : view.issueTone ?? 'warning' },
+  }
+}
+
 /** The DORA row's figures: "4.2/day deployment frequency · 8.3% change failure rate · Last deploy 2 days ago (Succeeded)". */
 export function doraRowText(rows: ReadonlyArray<{ key: string; label: string; value: string; sub: string }>, planRequired: boolean): string | null {
   const parts: string[] = []

@@ -9,7 +9,7 @@ import { join } from 'node:path'
 
 const src = (file: string) => readFileSync(join(process.cwd(), 'components/dashboard', file), 'utf-8')
 
-describe('D2: every panel heading is the section role (18 px)', () => {
+describe('D2: every panel heading is the section role (18 px); the mock\'s eyebrow labels the label role', () => {
   it.each([
     ['resource-checks-section.tsx', '<h3 className="text-section text-ink m-0">{RESOURCE_CHECKS_TITLE}</h3>'],
     ['engineering-health-card.tsx', '<h3 className="text-section text-ink">Engineering Health</h3>'],
@@ -17,9 +17,10 @@ describe('D2: every panel heading is the section role (18 px)', () => {
     ['cost-trend-chart.tsx', '<CardTitle className="text-section">{COST_TREND_TITLE}</CardTitle>'],
     ['cost-trends-card.tsx', '<h3 className="text-section text-ink">{COST_TREND_TITLE}</h3>'],
     // PR A's sections.
-    ['cost-opportunity-card.tsx', '<h2 id="cost-opportunities-title" className="text-section text-ink m-0">{COST_OPPORTUNITIES_TITLE}</h2>'],
+    // match-mock: these two are the mock's small eyebrow labels (the label role), not panel headings.
+    ['cost-opportunity-card.tsx', '<h2 id="cost-opportunities-title" className="text-label uppercase tracking-[0.06em] text-ink-accent m-0">{COST_OPPORTUNITIES_TITLE}</h2>'],
     ['security-findings-card.tsx', '<h2 id="security-findings-title" className="text-section text-ink m-0">{SECURITY_FINDINGS_TITLE}</h2>'],
-    ['across-devcontrol-card.tsx', '<h2 id="across-devcontrol-title" className="text-section text-ink m-0 mb-1">{ACROSS_DEVCONTROL_TITLE}</h2>'],
+    ['across-devcontrol-card.tsx', '<h2 id="across-devcontrol-title" className="text-label uppercase tracking-[0.08em] text-ink-muted m-0">{ACROSS_DEVCONTROL_TITLE}</h2>'],
     ['scan-coverage-card.tsx', '<h2 id="scan-coverage-title" className="text-section text-ink m-0 mb-2">{SCAN_COVERAGE_TITLE}</h2>'],
   ])('%s', (file, heading) => {
     expect(src(file)).toContain(heading)

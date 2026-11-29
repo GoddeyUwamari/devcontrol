@@ -54,6 +54,7 @@ import { analysisNotes } from './analysisNotes'
 import { complianceFacts } from './dashboardCompliance'
 import { REGION_COVERAGE_HREF, regionsPartlyChecked } from './regionPartial'
 import { scanCoverageRows } from './scanCoverage'
+import { sparklinePath, spendSparklineValues } from './spendSparkline'
 
 type CostRange = '7d' | '30d' | '90d' | '6mo' | '1yr'
 
@@ -111,6 +112,24 @@ const SPEND_TILE_TITLE: Record<string, string> = {
 }
 const SECURITY_TILE_TITLE = 'Security posture'
 const INFRASTRUCTURE_TILE_TITLE = 'Infrastructure posture'
+
+type CostTrendResponse = { points: TrendPoint[]; otherServices: string[] }
+
+/** GET /api/platform/costs/trend for one range: the cost trend chart's request (and the spend sparkline's, at 30d). */
+async function fetchCostTrend(range: CostRange): Promise<CostTrendResponse> {
+  const token = document.cookie.split(';').find(c => c.trim().startsWith('auth-token='))?.split('=')[1] || localStorage.getItem('accessToken')
+  const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8080'}/api/platform/costs/trend?range=${range}`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    credentials: 'include',
+  })
+  // A failed request is an error, not an empty (zero-spend) series.
+  if (!res.ok) throw new Error('The AWS Cost Explorer trend could not be retrieved')
+  const json = await res.json()
+  return {
+    points: Array.isArray(json.data) ? json.data : [],
+    otherServices: Array.isArray(json.otherServices) ? json.otherServices.filter((s: unknown): s is string => typeof s === 'string') : [],
+  }
+}
 
 export default function DashboardPage() {
   const { organization } = useAuth()
@@ -362,28 +381,29 @@ export default function DashboardPage() {
   // The cost trend: the points (each with its unclamped netTotal, PR B1) and the range's
   // services folded into "Other" (otherServices, PR B2). Its own key: the Efficiency page
   // keeps the plain points list under ['cost-trend', '6mo', org, day].
-  const { data: costTrendData, isLoading: costTrendLoading, isError: costTrendError } = useQuery<{ points: TrendPoint[]; otherServices: string[] }>({
+  const { data: costTrendData, isLoading: costTrendLoading, isError: costTrendError } = useQuery<CostTrendResponse>({
     queryKey: ['cost-trend', 'dashboard', costDateRange, organization?.id, utcDay],
-    queryFn: async () => {
-      const token = document.cookie.split(';').find(c => c.trim().startsWith('auth-token='))?.split('=')[1] || localStorage.getItem('accessToken')
-      const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8080'}/api/platform/costs/trend?range=${costDateRange}`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-        credentials: 'include',
-      })
-      // A failed request is an error, not an empty (zero-spend) series.
-      if (!res.ok) throw new Error('The AWS Cost Explorer trend could not be retrieved')
-      const json = await res.json()
-      return {
-        points: Array.isArray(json.data) ? json.data : [],
-        otherServices: Array.isArray(json.otherServices) ? json.otherServices.filter((s: unknown): s is string => typeof s === 'string') : [],
-      }
-    },
+    queryFn: () => fetchCostTrend(costDateRange),
     // Cost Explorer is billed per API call and this data doesn't change minute-to-minute —
     // cache aggressively per range so switching 7d/30d/90d/6mo/1yr tabs reuses prior fetches.
     staleTime: 4 * 60 * 60 * 1000, gcTime: 24 * 60 * 60 * 1000,
     refetchOnWindowFocus: false, refetchOnMount: false, retry: false,
     enabled: !isDemoActive && hasBillingData && !!organization?.id,
   })
+  // The spend tile's sparkline (month-to-date daily nets, spendSparkline.ts): the chart's own
+  // 30D entry (same key, same request), which always reaches back to the 1st of the month (the
+  // backend's 30d is today-30 .. today, served from its cached 90d series). Billed spend only.
+  const billedSpend = !isDemoActive && costSummary?.spend?.provenance === 'actual'
+  const { data: monthTrendData } = useQuery<CostTrendResponse>({
+    queryKey: ['cost-trend', 'dashboard', '30d', organization?.id, utcDay],
+    queryFn: () => fetchCostTrend('30d'),
+    staleTime: 4 * 60 * 60 * 1000, gcTime: 24 * 60 * 60 * 1000,
+    refetchOnWindowFocus: false, refetchOnMount: false, retry: false,
+    enabled: billedSpend && hasBillingData && !!organization?.id,
+  })
+  const sparkMonth = costSummary?.spend?.data?.monthState?.period?.month ?? utcDay.slice(0, 7)
+  const sparkValues = billedSpend && monthTrendData ? spendSparklineValues(monthTrendData.points, sparkMonth) : null
+  const spendSparkline = sparkValues ? sparklinePath(sparkValues) : null
   const costTrend = costTrendData?.points ?? []
 
   // Real mode: the backend's month-to-date vs same-days-last-month comparison, never
@@ -527,6 +547,7 @@ export default function DashboardPage() {
     resourceComplianceError,
     // The spend tile's own face caption, so the two never word the same fact differently.
     costSource: spendCard?.caption,
+    costSpend: costSummary?.spend,
     intelligence: { loading: systemIntelligenceLoading || !organization?.id, components: systemIntelligence?.components },
   })
 
@@ -588,6 +609,7 @@ export default function DashboardPage() {
               }
               caption={spendCard?.caption}
               secondaryCaption={spendCard?.previousMonth}
+              sparklinePath={spendSparkline}
               demo={isDemoActive}
               info={spendCard?.evidence ? {
                 align: 'start',
@@ -693,7 +715,7 @@ export default function DashboardPage() {
               hasServicesOnly (the separate, much slower 24-48h Cost Explorer billing
               sync). */}
           {showRecommendationSections && (
-            <CostOpportunitySection view={opportunityView} notes={notes} isDemoActive={isDemoActive} onRetry={retryCostOpportunity} />
+            <CostOpportunitySection view={opportunityView} notes={notes} isDemoActive={isDemoActive} onRetry={retryCostOpportunity} activeCount={isDemoActive ? null : costRecStats?.activeRecommendations} />
           )}
 
           {/* ── EVIDENCE ROW: AWS cost trend + Security findings ── */}
@@ -743,15 +765,20 @@ export default function DashboardPage() {
             customFrameworksError={customFrameworksError}
           />
 
-          {/* ── WHAT THIS SCAN COVERS ── */}
-          <ScanCoverageCard rows={scanRows} />
-
-          {/* ── DATA FRESHNESS (with the DevControl service status line) + RECENT ACTIVITY ── */}
-          {/* Recent activity is real-data-only (absent in demo mode), and so is freshness. */}
+          {/* ── WHAT THIS SCAN COVERS + DATA FRESHNESS (left) · RECENT ACTIVITY (right) ── */}
+          {/* The mock's layout: desktop, What this scan covers with Data freshness directly under
+              it, Recent activity beside them; phone (one column, DOM order), What this scan covers,
+              Recent activity, then Data freshness. All three are real-data-only (absent in demo mode). */}
           {!isDemoActive && (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
-              {freshness.length > 0 ? (
-                <div className="self-start rounded-xl border border-border bg-[var(--surface-2)] px-4 py-3 text-meta" data-testid="data-freshness">
+            <div className="grid grid-cols-1 lg:grid-cols-2 lg:grid-rows-[auto_1fr] gap-6 mb-6 items-start" data-testid="coverage-activity-row">
+              <div className="min-w-0 lg:col-start-1 lg:row-start-1" data-testid="coverage-column">
+                <ScanCoverageCard rows={scanRows} />
+              </div>
+              <div className="min-w-0 lg:col-start-2 lg:row-start-1 lg:row-span-2" data-testid="activity-column">
+                <RecentActivityCard isDemoActive={isDemoActive} data={activityFeedData} isLoading={activityFeedLoading} isError={activityFeedError} />
+              </div>
+              {freshness.length > 0 && (
+                <div className="min-w-0 lg:col-start-1 lg:row-start-2 rounded-xl border border-border bg-[var(--surface-2)] px-4 py-3 text-meta" data-testid="data-freshness">
                   <p className="m-0 text-label text-ink" data-testid="data-freshness-label">Data freshness</p>
                   {/* Item text in the secondary text colour (--text-secondary, which also has a dark value). */}
                   <ul className="list-none m-0 p-0 mt-1.5 flex flex-col gap-0.5" style={{ color: 'var(--text-secondary)' }}>
@@ -762,8 +789,7 @@ export default function DashboardPage() {
                     ))}
                   </ul>
                 </div>
-              ) : <div />}
-              <RecentActivityCard isDemoActive={isDemoActive} data={activityFeedData} isLoading={activityFeedLoading} isError={activityFeedError} />
+              )}
             </div>
           )}
 

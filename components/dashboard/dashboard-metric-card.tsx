@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { TrendingDown, TrendingUp, Minus, type LucideIcon } from 'lucide-react'
+import type { LucideIcon } from 'lucide-react'
 import { DASHBOARD_ICON_STROKE } from './icon-stroke'
 import { Progress } from '@/components/ui/progress'
 import { EvidenceBadge, type EvidenceBadgeProps } from './evidence-badge'
@@ -22,10 +22,12 @@ interface DashboardMetricCardProps {
   /** A second short line under the caption, only when the card has one (e.g. the previous month's spend). */
   secondaryCaption?: string | null
   /**
-   * A comparison over time as one text line under the value ("+7% vs same days last month"),
-   * in neutral grey whatever its direction (PR A); omitted when there is no comparison.
+   * A comparison over time ("+7% vs same days last month"), as the mock's grey pill beside the
+   * value, in neutral grey whatever its direction (PR A); omitted when there is no comparison.
    */
   changeLine?: { label: string; direction: 'up' | 'down' | 'flat'; testId?: string }
+  /** The mock's sparkline under the captions (path in a 300 × 40 box); omitted when there is no daily data. */
+  sparklinePath?: string | null
   /** Score bar; omitted whenever there is no real score. */
   progress?: { value: number; fillClassName: string; ariaValueText: string }
   /** Content inside the tile under the captions (the Infrastructure tile's component breakdown). */
@@ -42,11 +44,10 @@ interface DashboardMetricCardProps {
  * Shared KPI card for the Dashboard's top row: icon chip, title with its info
  * button beside it, an arrow button at the right edge (the card's only
  * navigation), primary value, status badges, a change line, one basis caption,
- * and a score bar. No sparkline (PR A). Detailed evidence lives in the info
+ * a sparkline when the caller has daily data, and a score bar. Detailed evidence lives in the info
  * panel, not on the face. Neither the card nor its title is a link.
  */
-export function DashboardMetricCard({ icon: Icon, iconColor, iconBackground, label, value, valueSuffix, badges, changeLine, caption, secondaryCaption, progress, children, demo = false, info, link }: DashboardMetricCardProps) {
-  const ChangeIcon = changeLine?.direction === 'up' ? TrendingUp : changeLine?.direction === 'down' ? TrendingDown : Minus
+export function DashboardMetricCard({ icon: Icon, iconColor, iconBackground, label, value, valueSuffix, badges, changeLine, caption, secondaryCaption, sparklinePath, progress, children, demo = false, info, link }: DashboardMetricCardProps) {
   return (
     <div className="relative bg-[var(--surface-2)] rounded-2xl border border-border p-5 h-full flex flex-col" data-testid="kpi-card">
       <div className="flex items-center justify-between gap-2 mb-4">
@@ -74,16 +75,20 @@ export function DashboardMetricCard({ icon: Icon, iconColor, iconBackground, lab
             {badges.map((b) => <EvidenceBadge key={b.label} {...b} />)}
           </div>
         )}
+        {changeLine && (
+          // The mock's grey pill, always the neutral secondary text colour (PR A): never red, amber or green, whatever the direction.
+          <span className="text-label font-medium leading-snug px-2 py-0.5 rounded-md bg-slate-100" style={{ color: 'var(--text-secondary)' }} data-testid={changeLine.testId ?? 'kpi-change'} data-direction={changeLine.direction}>
+            {changeLine.label}
+          </span>
+        )}
       </div>
-      {changeLine && (
-        // Always the neutral secondary text colour (PR A): never red, amber or green, whatever the direction.
-        <p className="flex items-center gap-1 text-meta font-medium leading-snug mt-2.5 mb-0" style={{ color: 'var(--text-secondary)' }} data-testid={changeLine.testId ?? 'kpi-change'}>
-          <ChangeIcon size={12} aria-hidden="true" className="shrink-0" />
-          <span>{changeLine.label}</span>
-        </p>
-      )}
       {caption && <p className="text-meta text-ink-muted leading-snug mt-2.5 mb-0" data-testid="kpi-caption">{caption}</p>}
       {secondaryCaption && <p className="text-meta text-ink-muted leading-snug mt-1 mb-0" data-testid="kpi-secondary-caption">{secondaryCaption}</p>}
+      {sparklinePath && (
+        <svg viewBox="0 0 300 40" width="100%" height="40" preserveAspectRatio="none" aria-hidden="true" className="block mt-2.5" data-testid="kpi-sparkline">
+          <path d={sparklinePath} fill="none" stroke="var(--text-accent)" strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
+        </svg>
+      )}
       {children}
       <div className="mt-auto">
         {progress && (

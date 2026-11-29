@@ -6,7 +6,8 @@
  * state worked out here that the response does not state.
  *
  * Partial trigger:
- * - multi-region organization: multi_region.regions_checked.partial > 0;
+ * - multi-region organization: regions_checked.partial, by_state.checked_with_warnings
+ *   or scan.regions_zero_with_warnings above 0 (see regionsPartlyChecked);
  * - home region only: the home row's status is 'partial'.
  *
  * The sentence names Resource Explorer's missing default view only when the
@@ -37,11 +38,23 @@ export function noViewSentence(counts: { n: number; m: number } | null): string 
   return `${REGIONS_PARTLY_CHECKED_LEAD} Resource Explorer doesn't have a default view ${where}, ${RESOURCE_TYPES}`
 }
 
-/** Whether the scan left some region partly checked (the header link and the Resources sentence). */
+/**
+ * Whether the scan left some region partly checked (the header link and the Resources sentence).
+ *
+ * Multi-region: regions_checked.partial counts only last_scan_status 'partial'. A region whose
+ * Resource Explorer has no default view is written 'ok' with error_code resource_explorer_no_view
+ * (state checked_with_warnings, the Services page's "Partial"), so it is not in that count; it is
+ * in by_state.checked_with_warnings and, when it found nothing, in scan.regions_zero_with_warnings
+ * (the organising line's "N partly checked"). Any of the three above 0 is partly checked.
+ */
 export function regionsPartlyChecked(coverage: ServicesCoverage | undefined): boolean {
   if (!coverage) return false
   const mr = multiRegionOf(coverage)
-  if (mr) return (mr.regions_checked?.partial ?? 0) > 0
+  if (mr) {
+    return (mr.regions_checked?.partial ?? 0) > 0
+      || (mr.regions_checked?.by_state?.checked_with_warnings ?? 0) > 0
+      || (mr.scan?.regions_zero_with_warnings ?? 0) > 0
+  }
   return (coverage.region_status ?? []).some((r) => r.home && r.status === 'partial')
 }
 

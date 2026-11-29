@@ -98,6 +98,8 @@ const scopedKeys = (orgId: string) => [
   ['platform-cost-summary', orgId, utcDay()],
   // PR A: the trend's own Dashboard entry ({ points, otherServices }), apart from the Efficiency page's points list.
   ['cost-trend', 'dashboard', '7d', orgId, utcDay()],
+  // match-mock: the spend sparkline's month-to-date days, the chart's own 30D entry.
+  ['cost-trend', 'dashboard', '30d', orgId, utcDay()],
   ['cost-recommendations', orgId],
   ['cost-recommendations-stats', orgId],
   // PR A: the 'all' runs list, as Cost Optimization reads it, with the organization appended.
@@ -330,7 +332,7 @@ describe('each identity transition resets the cache on its own (not relying on l
     // Both the org-scoped keys and the legacy unscoped shapes the old code used.
     for (const key of scopedKeys(ORG.a.id)) client.setQueryData(key, { owner: ORG.a.id })
     for (const [name] of SEVEN_PREFIXES) client.setQueryData([name], { owner: ORG.a.id })
-    expect(tenantDataEntries().length).toBe(2 * SEVEN_PREFIXES.length)
+    expect(tenantDataEntries().length).toBe(scopedKeys(ORG.a.id).length + SEVEN_PREFIXES.length)
   }
 
   it('login(): a new identity starts from an empty cache even if the previous one never logged out', async () => {
@@ -359,7 +361,7 @@ describe('each identity transition resets the cache on its own (not relying on l
 
     await act(async () => { await expect(auth.login('x@y.test', 'wrong')).rejects.toThrow() })
 
-    expect(tenantDataEntries().length).toBe(2 * SEVEN_PREFIXES.length)
+    expect(tenantDataEntries().length).toBe(scopedKeys(ORG.a.id).length + SEVEN_PREFIXES.length)
     expect(nav.log).toEqual([])
   })
 
@@ -466,7 +468,8 @@ describe('same-user caching is unchanged by the new key shape', () => {
   it('leaving and returning to the dashboard within staleTime refetches none of the seven queries', async () => {
     await loadDashboardAs('a')
     const before = Object.fromEntries(SEVEN_PREFIXES.map(([name]) => [name, calls[name]]))
-    for (const [name] of SEVEN_PREFIXES) expect(before[name]).toBe(1)
+    // One request each; cost-trend twice: the chart's 7D range and the spend sparkline's 30D (match-mock).
+    for (const [name] of SEVEN_PREFIXES) expect(before[name], name).toBe(name === 'cost-trend' ? 2 : 1)
 
     await act(async () => { nav.go('/settings') })
     expect(screen.getByTestId('route')).toHaveTextContent('/settings')

@@ -7,6 +7,7 @@ import { describe, it, expect } from 'vitest'
 import type { MultiRegionCoverage, RegionCoverage, ServicesCoverage } from '@/lib/services/aws-services.service'
 import { noViewSentence, regionPartialSentence, regionsPartlyChecked, resourcesCoverageLines, REGIONS_PARTLY_CHECKED_LEAD } from '../regionPartial'
 import { organisingLine } from '../../services/redesignModel'
+import { liveMultiRegionCoverage, NO_VIEW as LIVE_NO_VIEW } from './__fixtures__/multi-region-partial'
 
 const NO_VIEW = 'resource_explorer_no_view'
 
@@ -33,7 +34,8 @@ function base(extra: Partial<ServicesCoverage> = {}): ServicesCoverage {
 function multi(mr: Partial<MultiRegionCoverage> & { partial?: number }): ServicesCoverage {
   const { partial = 0, ...rest } = mr
   const multiRegion: MultiRegionCoverage = {
-    scan: { id: 's', status: 'completed', started_at: null, completed_at: null, regions_total: 5, regions_checked: 4, regions_with_resources: 2, regions_empty: 1, regions_zero_with_warnings: 1 },
+    // The backend's invariant: with_resources + empty + zero_with_warnings = regions_checked (none partly checked by default).
+    scan: { id: 's', status: 'completed', started_at: null, completed_at: null, regions_total: 5, regions_checked: 4, regions_with_resources: 2, regions_empty: 2, regions_zero_with_warnings: 0 },
     coverage_status: 'completed_with_regions_not_checked', home_region: 'us-east-1', savings_regions: [], not_enabled_regions: [], regions: [],
     regions_checked: { enabled: 5, complete: 4 - partial, partial, not_checked: 1, not_reached: 0, never_scanned: 0, by_state: {} as MultiRegionCoverage['regions_checked']['by_state'] },
     progress: null, region_warnings: [], region_warnings_complete: true, region_warnings_unattributed: [],
@@ -103,6 +105,49 @@ describe('the Resources sentence', () => {
 
   it('home only with no known regions checked: the sentence without numbers', () => {
     const c = base({ home_only_coverage: null, region_status: [row('us-east-1', 'partial', { home: true, last_error_code: NO_VIEW })] })
+    expect(regionPartialSentence(c)).toBe(noViewSentence(null))
+  })
+})
+
+describe('bug (a): the live multi-region shape (17 checked · 5 with resources · 12 partly checked)', () => {
+  it('the fixture is the live shape: regions_checked.partial is 0, the organising line says "12 partly checked"', () => {
+    const c = liveMultiRegionCoverage()
+    expect(c.multi_region!.regions_checked.partial).toBe(0)
+    expect(organisingLine(c).text).toBe('17 of 17 regions checked · 5 with resources · 12 partly checked')
+  })
+
+  it('partly checked although no region is status "partial": the no-view regions are checked_with_warnings', () => {
+    expect(regionsPartlyChecked(liveMultiRegionCoverage())).toBe(true)
+  })
+
+  it('each signal alone triggers it: by_state.checked_with_warnings, scan.regions_zero_with_warnings, regions_checked.partial', () => {
+    const none = multi({ partial: 0 })
+    expect(regionsPartlyChecked(none)).toBe(false)
+    const withState = multi({ partial: 0 })
+    withState.multi_region!.regions_checked.by_state = { checked_with_warnings: 1 } as never
+    expect(regionsPartlyChecked(withState)).toBe(true)
+    const withZero = multi({ partial: 0 })
+    withZero.multi_region!.scan = { ...withZero.multi_region!.scan!, regions_empty: 1, regions_zero_with_warnings: 1 }
+    expect(regionsPartlyChecked(withZero)).toBe(true)
+  })
+
+  it('complete, attributed warnings: the sentence with "12 of 17", and the Resources row keeps the organising line first', () => {
+    const c = liveMultiRegionCoverage()
+    expect(regionPartialSentence(c)).toBe(noViewSentence({ n: 12, m: 17 }))
+    expect(regionPartialSentence(c)).toContain('in 12 of 17 regions,')
+    expect(resourcesCoverageLines(c)).toEqual(['17 of 17 regions checked · 5 with resources · 12 partly checked', noViewSentence({ n: 12, m: 17 })])
+  })
+
+  it('warnings incomplete: the sentence without numbers', () => {
+    const c = liveMultiRegionCoverage({ warningsComplete: false })
+    expect(regionsPartlyChecked(c)).toBe(true)
+    expect(regionPartialSentence(c)).toBe(noViewSentence(null))
+    expect(regionPartialSentence(c)).not.toMatch(/\d+ of \d+/)
+  })
+
+  it('the no-view code unattributed: the sentence without numbers', () => {
+    const c = liveMultiRegionCoverage({ unattributed: [LIVE_NO_VIEW] })
+    expect(regionsPartlyChecked(c)).toBe(true)
     expect(regionPartialSentence(c)).toBe(noViewSentence(null))
   })
 })

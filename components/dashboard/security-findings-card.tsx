@@ -1,4 +1,5 @@
 import Link from 'next/link'
+import { formatDistanceToNow } from 'date-fns'
 import { ShieldCheck } from 'lucide-react'
 import { DASHBOARD_ICON_STROKE } from './icon-stroke'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -26,6 +27,28 @@ const PILL: Record<ComplianceSeverity, { label: string; color: string; backgroun
  */
 export function topOpenFindings(findings: readonly AccountSecurityFinding[]): AccountSecurityFinding[] {
   return openFindingsInOrder(findings).slice(0, TOP_FINDINGS)
+}
+
+/**
+ * The small grey line under a finding's title (match-mock), only from the finding's own
+ * fields: its category ("Security group", with the rule's direction from its evidence, or
+ * "Account-level finding" for IAM) and when it was detected.
+ */
+export function findingCategoryLine(f: Pick<AccountSecurityFinding, 'category' | 'evidence' | 'detected_at'>, now: Date = new Date()): string {
+  const parts: string[] = []
+  if (f.category === 'networking') {
+    parts.push('Security group')
+    const direction = f.evidence && 'direction' in f.evidence ? f.evidence.direction : null
+    if (direction === 'ingress') parts.push('inbound rule')
+    else if (direction === 'egress') parts.push('outbound rule')
+  } else {
+    parts.push('Account-level finding')
+  }
+  const detected = f.detected_at ? new Date(f.detected_at) : null
+  if (detected && !Number.isNaN(detected.getTime()) && detected.getTime() <= now.getTime()) {
+    parts.push(`detected ${formatDistanceToNow(detected, { addSuffix: true })}`)
+  }
+  return parts.join(' · ')
 }
 
 /**
@@ -77,11 +100,15 @@ export function SecurityFindingsCard({ findings, isLoading, isError, summary, is
       ) : (
         <ul className="list-none m-0 p-0" data-testid="security-findings-rows">
           {top.map((f) => (
-            <li key={f.id} className="flex items-center gap-3 py-2.5 border-b border-border last:border-b-0" data-testid="security-finding-row" data-severity={f.severity}>
+            <li key={f.id} className="flex items-start gap-3 py-3 border-b border-border last:border-b-0" data-testid="security-finding-row" data-severity={f.severity}>
               <span className="text-label font-semibold px-2 py-0.5 rounded-full whitespace-nowrap shrink-0" style={{ color: toneText(PILL[f.severity].color), background: PILL[f.severity].background }}>
                 {PILL[f.severity].label}
               </span>
-              <span className="text-meta font-semibold text-ink leading-snug truncate min-w-0">{f.title}</span>
+              {/* The full title, wrapped at word breaks to at most two lines (the whole title in the tooltip), then its category line. */}
+              <span className="flex flex-col gap-0.5 min-w-0">
+                <span className="text-ui font-semibold text-ink leading-snug line-clamp-2 break-words" title={f.title} data-testid="security-finding-title">{f.title}</span>
+                <span className="text-label font-normal text-ink-muted" data-testid="security-finding-category">{findingCategoryLine(f)}</span>
+              </span>
             </li>
           ))}
         </ul>

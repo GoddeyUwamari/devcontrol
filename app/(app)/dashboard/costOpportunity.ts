@@ -7,6 +7,8 @@
  *   highest figure (firm estimate, else upper bound), then list order.
  * - Priority tag: the group's most severe item (never simply the first row:
  *   the list is ordered by savings, not severity).
+ * - Description: the same most severe item's description field, or none when
+ *   it is empty (never a stand-in text).
  * - Figure: only from the /stats per-type totals, which the server
  *   de-duplicates (two findings can draw on one instance's cost). A firm total
  *   above $0 reads "$X/mo"; with only an upper bound above $0, "Up to $X/mo ·
@@ -51,6 +53,8 @@ export interface CostOpportunityCard {
   severity: Severity
   priority: { label: string; color: string; background: string }
   title: string
+  /** The most severe item's own description field, trimmed; null when it is empty (the line is then omitted, never invented). */
+  description?: string | null
   figure: OpportunityFigure
 }
 
@@ -94,6 +98,7 @@ export function pickCostOpportunity(
       severity,
       priority: PRIORITY_BADGE[severity],
       title: TYPE_TITLES[resourceType] ?? top.issue,
+      description: typeof top.description === 'string' && top.description.trim() !== '' ? top.description.trim() : null,
       figure,
     }
     return { card, first }

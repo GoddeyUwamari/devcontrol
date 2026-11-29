@@ -99,7 +99,8 @@ const STROKE_ICONS: Record<string, string[]> = {
   'components/dashboard/dashboard-hero.tsx': ['Info'],
   // PR A's cards.
   'components/dashboard/recommended-action-banner.tsx': ['Zap'],
-  'components/dashboard/cost-opportunity-card.tsx': ['Sparkles'],
+  // match-mock: the mock's trend icon beside the purple eyebrow.
+  'components/dashboard/cost-opportunity-card.tsx': ['TrendingUp'],
   'components/dashboard/security-findings-card.tsx': ['ShieldCheck'],
   'components/dashboard/across-devcontrol-card.tsx': ['Icon'],
 }

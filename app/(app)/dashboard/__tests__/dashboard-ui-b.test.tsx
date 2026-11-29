@@ -559,14 +559,15 @@ describe('page: the one opportunity card (F9, F10, DB-D13; PR A)', () => {
 })
 
 describe('page: the recommended action banner on a phone', () => {
-  it('the link is at least 44 px tall below 640 px and its own size from sm: up', async () => {
+  it('the link is the mock\'s filled button, at least 44 px tall at every width (match-mock)', async () => {
     setup()
     health.ok()
     renderDashboard()
     await settled()
     const cta = await screen.findByTestId('recommended-action-cta')
     const classes = cta.className.split(/\s+/)
-    for (const c of ['min-h-11', 'sm:min-h-0', 'whitespace-nowrap', 'inline-flex', 'items-center']) expect(classes).toContain(c)
+    for (const c of ['min-h-11', 'whitespace-nowrap', 'inline-flex', 'items-center', 'bg-violet-600', 'text-white']) expect(classes).toContain(c)
+    expect(classes.filter((c) => /min-h-0/.test(c))).toEqual([])
     // The fixture has no open finding: the EBS recommendation is the item.
     expect(cta.textContent).toBe('Review recommendation →')
     expect(screen.queryByTestId('recommended-action-savings')).toBeNull()
