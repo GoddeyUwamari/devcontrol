@@ -337,6 +337,19 @@ describe('POST /accounts: permission check (warns, never blocks)', () => {
     expect(saved.rows[0].status).toBe('active');
   });
 
+  it('C4b B-1: while ec2_rightsizing is planned, Connect sends no Compute Optimizer call and the capability is not_verified (default gate)', async () => {
+    await insertOwner();
+    const computeOptimizer = { send: jest.fn().mockRejectedValue(awsError('AccessDeniedException')) };
+    connectTestHooks.probeClients = { ...probeClients(), computeOptimizer };
+    mockStsSend.mockResolvedValue({ Credentials: CREDENTIALS });
+    const res = await connect(roleArnFor(uniqueAccountId()));
+    expect(res.status).toBe(201);
+    expect(computeOptimizer.send).not.toHaveBeenCalled();
+    expect(res.body.permissionCheck.checks).toHaveLength(6);
+    expect(res.body.permissionCheck.checks.every((c: { status: string }) => c.status === 'verified')).toBe(true);
+    expect(res.body.permissionCheck.optional).toEqual([{ capability: 'ec2_rightsizing', action: 'compute-optimizer:GetEnrollmentStatus', status: 'not_verified' }]);
+  });
+
   it('a successful AssumeRole without credentials is never reported as verified permissions', async () => {
     await insertOwner();
     resetConnectTestHooks();

@@ -37,8 +37,10 @@
  * EC2_RIGHTSIZING_RULE is copied verbatim into every finding it produces
  * (metadata.rule). Any change to it must bump `version`.
  *
- * Pure data: no AWS calls, no database.
+ * Pure data and one pure gate: no AWS calls, no database.
  */
+
+import { getOptimizationRules } from './optimization-rules';
 
 function deepFreeze<T>(value: T): T {
   if (value && typeof value === 'object') {
@@ -91,3 +93,20 @@ export const EC2_RIGHTSIZING_RULE = deepFreeze({
 } as const);
 
 export type Ec2RightsizingRule = typeof EC2_RIGHTSIZING_RULE;
+
+/**
+ * THE gate for EC2 rightsizing (C4b review B-1): the one source of truth for
+ * whether DevControl may call AWS Compute Optimizer at all. It is on only while
+ * the catalog rule `ec2_rightsizing` is 'implemented'. The rule stays 'planned'
+ * until the role contract v2 publication PR flips it, so today it is off and:
+ *   - the scan's detector does not run (CostOptimizationService.rightsizingEnabled);
+ *   - the post-connect permission check (Connect and Check again) builds no
+ *     Compute Optimizer client and makes no Compute Optimizer call
+ *     (connect-permission-check.ts runPermissionCheck / probeClientsFor).
+ * Every v1 role would be refused, writing an AccessDenied into the customer's
+ * CloudTrail. Tests switch it on through those two seams, never through config
+ * or the environment, so production cannot turn it on by accident.
+ */
+export function isEc2RightsizingEnabled(): boolean {
+  return getOptimizationRules().some((rule) => rule.id === EC2_RIGHTSIZING_RULE.id && rule.status === 'implemented');
+}

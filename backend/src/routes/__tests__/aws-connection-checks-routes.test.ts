@@ -510,6 +510,17 @@ describe('POST /api/aws/accounts/check-again', () => {
     if (held.ok) held.slot.release();
   });
 
+  it('C4b B-1: while ec2_rightsizing is planned, Check again sends no Compute Optimizer call (default gate)', async () => {
+    await connected();
+    const computeOptimizer = { send: jest.fn().mockRejectedValue(awsError('AccessDeniedException')) };
+    for (const hooks of allHooks()) hooks.probeClients = { ...probes, computeOptimizer };
+    const before = probes.calls();
+    const res = await checkAgain();
+    expect(res.status).toBe(200);
+    expect(probes.calls()).toBeGreaterThan(before);
+    expect(computeOptimizer.send).not.toHaveBeenCalled();
+  });
+
   it('the role refused: health failing and B7; probes not run', async () => {
     const who = await connected();
     mockStsSend.mockReset();

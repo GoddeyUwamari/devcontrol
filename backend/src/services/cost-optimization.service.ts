@@ -146,8 +146,8 @@ import {
   ISSUE_NAT_GATEWAY_IDLE,
   ISSUE_CLOUDWATCH_LOG_GROUP_UNUSED,
   ISSUE_EC2_RIGHTSIZING,
-  getOptimizationRules,
 } from '../config/optimization-rules';
+import { isEc2RightsizingEnabled } from '../config/ec2-rightsizing-rule';
 import { ComputeOptimizerEc2Source } from './compute-optimizer-ec2-source';
 import type { RightsizingSource, RightsizingSourceRead } from './rightsizing-source';
 import {
@@ -419,13 +419,13 @@ class CostOptimizationService {
   // throttled calls retried with backoff (utils/awsCallPolicy.ts), as in discovery.
   private callPolicy: AwsCallPolicy = DEFAULT_AWS_CALL_POLICY;
   /**
-   * C4b: EC2 rightsizing runs only while its catalog rule is 'implemented'. The rule
-   * stays 'planned' until the role contract v2 publication PR (customers on v1 can't
-   * run it), so today no Compute Optimizer call is made and no rightsizing check is
-   * recorded on any run.
+   * C4b: EC2 rightsizing runs only while the shared gate is on (isEc2RightsizingEnabled:
+   * the catalog rule is 'implemented'; the post-connect permission check uses the same
+   * gate). The rule stays 'planned' until the role contract v2 publication PR (customers
+   * on v1 can't run it), so today no Compute Optimizer call is made and no rightsizing
+   * check is recorded on any run. Tests replace this seam to switch it on.
    */
-  private rightsizingEnabled: () => boolean = () =>
-    getOptimizationRules().some((rule) => rule.id === 'ec2_rightsizing' && rule.status === 'implemented');
+  private rightsizingEnabled: () => boolean = () => isEc2RightsizingEnabled();
   /** The rightsizing source for a scan's clients (Decision 1: AWS Compute Optimizer only, no fallback). */
   private rightsizingSourceFor: (clients: AWSClients) => RightsizingSource = (clients) => new ComputeOptimizerEc2Source(clients.computeOptimizer);
 
