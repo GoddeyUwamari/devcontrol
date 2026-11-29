@@ -13,6 +13,7 @@ import type { InventoryCostView } from '@/lib/inventory-cost-display'
 import {
   buildEfficiencyModel,
   DEMO_EFFICIENCY_RESOURCES,
+  describeNotRunning,
   deriveEfficiencyScore,
   EFFICIENCY_SCORE_BY_STATE,
   RUNNING_STATE_EXPLANATION,
@@ -117,5 +118,49 @@ describe('item 3: the demo inventory follows the rule', () => {
     expect(demo.scatter).toHaveLength(4)
     expect(demo.notRunning.value).toBe('No price')
     expect(JSON.stringify(demo)).not.toMatch(/1456|1243|2341|1876|938\.15/)
+  })
+})
+
+describe('review N-1: the Stopped or Starting tile when nothing is stopped or starting', () => {
+  it('three running resources: "None" and "None stopped or starting of 3", never "No discovered resources"', () => {
+    const m = buildEfficiencyModel([
+      res('db', 'running', P(124.83)),
+      res('vm', 'running', { kind: 'no_price' }, 'ec2'),
+      res('net', 'running', { kind: 'no_direct_charge' }, 'vpc'),
+    ])
+    expect(m.notRunning.value).toBe('None')
+    expect(m.notRunning.note).toBe('None stopped or starting of 3')
+    expect(m.notRunning.amount).toBeNull()
+    expect(JSON.stringify(m.notRunning)).not.toMatch(/No discovered resources|\$/)
+    // The same page's other tile still counts the account's resources.
+    expect(m.costPerResource.note).toContain('1 of 2 priced')
+  })
+
+  it('resources with no lifecycle state are not stopped or starting either', () => {
+    expect(describeNotRunning([res('net', null, { kind: 'no_direct_charge' }, 'vpc')])).toMatchObject({ value: 'None', note: 'None stopped or starting of 1', amount: null })
+  })
+
+  it('zero resources: the existing empty wording stays', () => {
+    const m = buildEfficiencyModel([])
+    expect(m.notRunning).toMatchObject({ value: '—', note: 'No discovered resources', amount: null })
+  })
+
+  it('some stopped: unchanged -- the priced sum with basis and K of N, or the rule\'s words', () => {
+    const resources = [
+      res('db', 'running', P(124.83)),
+      res('stopped-db', 'stopped', P(20)),
+      res('starting-db', 'pending', P(5.5)),
+      res('stopped-vm', 'stopped', { kind: 'not_running' }, 'ec2'),
+    ]
+    expect(describeNotRunning(resources)).toMatchObject({
+      value: '$25.50',
+      note: 'us-east-1 list-price estimate · 2 of 2 priced · 1 not running, with no direct charge, or with no billable usage',
+      amount: 25.5,
+    })
+    expect(describeNotRunning([res('stopped-vm', 'stopped', { kind: 'not_running' }, 'ec2')])).toMatchObject({
+      value: 'Not running: no instance-hour charge',
+      note: '1 not running, with no direct charge, or with no billable usage',
+      amount: null,
+    })
   })
 })

@@ -91,6 +91,45 @@ function money(amount: number): string {
   return amount < 0 ? `-$${abs}` : `$${abs}`;
 }
 
+/**
+ * Review N-4: the cost filter note names each left-out kind in the pricing rule's own terms --
+ * an unpriced row is "no price", a stopped one "not running", a VPC "no direct charge" -- never
+ * all of them "with no price".
+ */
+const COST_FILTER_EXCLUDED_WORDS: Record<Exclude<InventoryCost['kind'], 'priced'>, string> = {
+  no_price: 'no price',
+  not_running: 'not running',
+  no_direct_charge: 'no direct charge',
+  no_billable_usage: 'no billable usage',
+};
+
+/** "; N excluded: 2 no price, 1 not running, 1 no direct charge" (empty when none was left out). */
+export function costFilterExcludedText(costs: readonly InventoryCost[]): string {
+  const counts = new Map<string, number>();
+  for (const c of costs) if (c.kind !== 'priced') counts.set(c.kind, (counts.get(c.kind) ?? 0) + 1);
+  const total = [...counts.values()].reduce((a, b) => a + b, 0);
+  if (total === 0) return '';
+  const parts = (Object.keys(COST_FILTER_EXCLUDED_WORDS) as Array<keyof typeof COST_FILTER_EXCLUDED_WORDS>)
+    .filter((k) => counts.has(k))
+    .map((k) => `${counts.get(k)} ${COST_FILTER_EXCLUDED_WORDS[k]}`);
+  return `; ${total} excluded: ${parts.join(', ')}`;
+}
+
+/**
+ * Review N-7: the inventory run-rate figure. The repository rounds the priced total to cents, so
+ * a lone sub-cent Lambda arrives here as 0 with K >= 1 priced. Every priced figure is above $0
+ * (inventory-cost.ts: RDS instance hours, an EBS size above 0, Lambda only with invocations above
+ * 0), so a $0 total over K >= 1 priced resources is a positive amount under half a cent: it reads
+ * with formatInventoryUsd's sub-cent rule, "<$0.01", never "$0.00". With no priced resource the
+ * figure is what it is.
+ */
+const SOME_POSITIVE_SUB_CENT_AMOUNT = Number.MIN_VALUE; // any amount in (0, 0.005) formats alike
+
+export function runRateFigureText(amount: number, pricedResources: number | null): string {
+  if (amount === 0 && (pricedResources ?? 0) > 0) return formatInventoryUsd(SOME_POSITIVE_SUB_CENT_AMOUNT);
+  return formatInventoryUsd(amount);
+}
+
 function evidenceOf(section: ContextSection<unknown>): NLQueryEvidence {
   return {
     state: section.state,
@@ -219,7 +258,7 @@ export class NLQueryExecutorService {
     // resource can match, and the summary says how many unpriced ones were left out.
     const costFiltered = f.costMin !== undefined || f.costMax !== undefined;
 
-    let excludedByCostFilter = 0;
+    let excludedByCostFilter = '';
     const section = await collectSection<Rows>(
       {
         source: INVENTORY_SOURCE,
@@ -246,7 +285,7 @@ export class NLQueryExecutorService {
           (f.costMin === undefined || c.amount >= f.costMin) &&
           (f.costMax === undefined || c.amount <= f.costMax);
         const matching = costFiltered ? costed.filter(({ cost }) => inRange(cost)) : costed;
-        excludedByCostFilter = costFiltered ? costed.filter(({ cost }) => cost.kind !== 'priced').length : 0;
+        excludedByCostFilter = costFiltered ? costFilterExcludedText(costed.map(({ cost }) => cost)) : '';
         // Priced figures first (largest first), then everything else by name: an unpriced
         // resource never sorts as $0.
         const amountOf = (c: InventoryCost) => (c.kind === 'priced' ? c.amount : null);
@@ -290,7 +329,7 @@ export class NLQueryExecutorService {
     );
 
     const filterNote = () => (costFiltered
-      ? ` Cost filters match priced resources only${excludedByCostFilter > 0 ? `; ${excludedByCostFilter} resource${excludedByCostFilter !== 1 ? 's' : ''} with no price ${excludedByCostFilter !== 1 ? 'were' : 'was'} not matched` : ''}.`
+      ? ` Cost filters match priced resources only${excludedByCostFilter}.`
       : '');
     const result = this.rowResult(
       'resources',
@@ -445,7 +484,7 @@ export class NLQueryExecutorService {
         evidence,
         summary:
           'AWS Cost Explorer billing data is not available for this organization. ' +
-          `Inventory-derived estimated monthly run-rate: approximately ${money(d.amount)}/month -- DevControl ${basis} for the discovered resources it can price, not AWS billed spend.${coverage}`,
+          `Inventory-derived estimated monthly run-rate: approximately ${runRateFigureText(d.amount, estimateCoverage?.pricedResources ?? null)}/month -- DevControl ${basis} for the discovered resources it can price, not AWS billed spend.${coverage}`,
       };
     }
 

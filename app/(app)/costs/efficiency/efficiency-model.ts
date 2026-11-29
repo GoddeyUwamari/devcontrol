@@ -126,6 +126,20 @@ export function serviceRunningStateText(scores: readonly number[]): string {
   return `${parts.length > 0 ? parts.join(' · ') : 'None stopped or starting'} of ${scores.length}`
 }
 
+/**
+ * The "Stopped or Starting Resources" tile (review N-1). With no resources at all it keeps
+ * describeInventoryTotal's "No discovered resources". When there are resources but none is
+ * stopped or starting it says so ("None stopped or starting of N", the service rows' wording),
+ * never "No discovered resources". Otherwise the priced sum with its basis and K of N.
+ */
+export function describeNotRunning(resources: readonly InfrastructureResource[]): InventoryTotalDisplay {
+  const display = describeInventoryTotal(resources.filter(isNotRunning).map((r) => r.cost))
+  if (resources.length > 0 && !resources.some(isNotRunning)) {
+    return { ...display, value: 'None', note: serviceRunningStateText(resources.map(deriveEfficiencyScore)) }
+  }
+  return display
+}
+
 export interface EfficiencyModel {
   costPerResource: InventoryTotalDisplay
   notRunning: InventoryTotalDisplay
@@ -184,7 +198,7 @@ export function buildEfficiencyModel(resources: InfrastructureResource[], saving
 
   return {
     costPerResource: describeInventoryTotal(resources.map((r) => r.cost), 'average'),
-    notRunning: describeInventoryTotal(resources.filter(isNotRunning).map((r) => r.cost)),
+    notRunning: describeNotRunning(resources),
     scatter,
     unplotted: resources.length - scatter.length,
     wasteful,

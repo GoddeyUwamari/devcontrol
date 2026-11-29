@@ -155,6 +155,38 @@ describe('"Never show $0" source guard', () => {
       expect(hit('const t = rec.potentialSavings > 0 ? `$${rec.potentialSavings.toFixed(0)}` : null')).toBe(true);
     });
 
+    // Placeholder-costs PR 2 review N-2: the DynamoDB capacity description prints its saving with
+    // centsText (formatSavingsCents) only when roundsToZeroCents(saving) is false. The scanner sees
+    // that line again: centsText is a cent formatter, and only that zero check on the same amount
+    // guards it.
+    it('the zero-at-cents guard: centsText is a cent formatter, guarded only by roundsToZeroCents of the same amount (review N-2)', () => {
+      const flag = 'const zero = roundsToZeroCents(input.modeledMonthlySavings);\n';
+      // Guarded shapes.
+      expect(hit(flag + "const t = zero ? 'none' : `up to ${centsText(input.modeledMonthlySavings)}/month`;", 'x.ts')).toBe(false);
+      expect(hit('const t = roundsToZeroCents(x.monthlySavings) ? null : formatSavingsCents(x.monthlySavings)', 'x.ts')).toBe(false);
+      expect(hit('const t = !roundsToZeroCents(x.monthlySavings) ? centsText(x.monthlySavings) : null', 'x.ts')).toBe(false);
+      expect(hit('if (roundsToZeroCents(monthlySavings)) { a = 1 } else { a = centsText(monthlySavings) }', 'x.ts')).toBe(false);
+      // The zero check stripped, inverted, or on another amount: the figure can print "$0.00".
+      expect(rules('const t = `up to ${centsText(input.modeledMonthlySavings)}/month`;', 'x.ts')).toContain('formatter');
+      expect(hit(`${flag}const t = zero ? centsText(input.modeledMonthlySavings) : 'none';`, 'x.ts')).toBe(true);
+      expect(hit('const zero = roundsToZeroCents(input.otherAmount);\nconst t = zero ? null : centsText(input.modeledMonthlySavings);', 'x.ts')).toBe(true);
+      expect(hit('const t = rec.potentialSavings > 0 ? centsText(rec.potentialSavings) : null', 'x.ts')).toBe(true);
+      expect(rules('const t = centsText(0)', 'x.ts')).toContain('zero-format');
+      // The zero check does not help a formatter that is not a cent formatter (whole dollars).
+      expect(hit('const t = roundsToZeroCents(x.monthlySavings) ? null : formatUsd(x.monthlySavings)', 'x.ts')).toBe(true);
+    });
+
+    it('the DynamoDB capacity description line is visible to the guard: stripping its zero check fails it (review N-2)', () => {
+      const file = 'backend/src/services/cost-optimization.service.ts';
+      const text = read(file) as string;
+      const check = 'const modeledSavingsZero = roundsToZeroCents(input.modeledMonthlySavings);';
+      expect(text.split(check)).toHaveLength(2);
+      expect(text).toContain('centsText(input.modeledMonthlySavings)');
+      const onLine = (t: string) => scanSource(file, t).filter((f) => f.nodeText.includes('centsText(input.modeledMonthlySavings)'));
+      expect(onLine(text)).toEqual([]);
+      expect(onLine(text.replace(check, 'const modeledSavingsZero = false;')).map((f) => f.rule)).toEqual(['formatter']);
+    });
+
     it('does not flag the safe shapes', () => {
       expect(hit('const spend = costSummary?.monthlyAwsCost ?? 0')).toBe(false);
       expect(hit('potentialSavings ?? 0.5')).toBe(false);

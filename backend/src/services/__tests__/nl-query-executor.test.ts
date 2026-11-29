@@ -11,7 +11,7 @@ jest.mock('../../repositories/ai-chat-context.repository', () => ({
 }));
 
 import { Pool } from 'pg';
-import { NLQueryExecutorService } from '../nl-query-executor.service';
+import { NLQueryExecutorService, costFilterExcludedText, runRateFigureText } from '../nl-query-executor.service';
 import type { NLQueryIntent } from '../nl-query.service';
 
 const ORG = '11111111-1111-4111-8111-111111111111';
@@ -236,7 +236,25 @@ describe('resource costs are labeled as inventory estimates', () => {
     expect(none.data.rows).toEqual([]);
     const some = await new NLQueryExecutorService(pool).execute(intent('infrastructure', { costMin: 100 }), ORG);
     expect(some.data.rows.map((r: any) => r.resource_name)).toEqual(['a']);
-    expect(some.data.summary).toContain('Cost filters match priced resources only; 1 resource with no price was not matched.');
+    expect(some.data.summary).toContain('Cost filters match priced resources only; 1 excluded: 1 no price.');
+  });
+
+  it('review N-4: the filter note names each left-out kind in the rule\'s terms, never all "with no price"', async () => {
+    const stopped = { id: 'r5', resource_name: 'e', resource_type: 'ec2', region: 'us-east-1', status: 'stopped', metadata: { instance_state: 'stopped' }, stored_monthly_cost: '50.00' };
+    const ec2b = { ...ec2, id: 'r6', resource_name: 'f' };
+    const { pool } = fakePool(() => ({ rows: [rds, ec2, ec2b, stopped, vpc] }));
+    const result = await new NLQueryExecutorService(pool).execute(intent('infrastructure', { costMin: 100 }), ORG);
+    expect(result.data.rows.map((r) => (r as { resource_name: string }).resource_name)).toEqual(['a']);
+    expect(result.data.summary).toContain('Cost filters match priced resources only; 4 excluded: 2 no price, 1 not running, 1 no direct charge.');
+    expect(result.data.summary).not.toMatch(/with no price/);
+  });
+
+  it('review N-4: costFilterExcludedText counts each kind, in the rule\'s order', () => {
+    expect(costFilterExcludedText([{ kind: 'priced', amount: 1, basis: 'us-east-1 list-price estimate', detail: 'x' }])).toBe('');
+    expect(costFilterExcludedText([])).toBe('');
+    expect(costFilterExcludedText([
+      { kind: 'no_billable_usage', reason: 'x' }, { kind: 'no_direct_charge', reason: 'x' }, { kind: 'not_running', reason: 'x' }, { kind: 'no_price', reason: 'x' },
+    ])).toBe('; 4 excluded: 1 no price, 1 not running, 1 no direct charge, 1 no billable usage');
   });
 });
 
@@ -307,6 +325,32 @@ describe('costs: the PR #135 evidence-aware cost path', () => {
     const { result } = await run();
     expect(result.data.summary).toContain('approximately $50.40/month -- DevControl us-east-1 list-price estimates; Lambda before free tier for the discovered resources it can price, not AWS billed spend.');
     expect(result.data.summary).toContain('Estimated from 2 of 2 priced · 1 not running, with no direct charge, or with no billable usage.');
+  });
+
+  // Review N-7: the repository rounds the priced total to cents (roundCents), so a lone $0.004
+  // Lambda arrives as current 0 with 1 priced. It reads "<$0.01", never "$0.00".
+  const runRate = (current: number | null, estimateCoverage: unknown) => costs({
+    source: 'estimated', current, period: null, topSpenders: null,
+    scope: { kind: 'resource_inventory', connectedAccountId: null, discoveryRegion: 'us-east-1' },
+    costExplorer: { state: 'unavailable', reason: 'no AWS account is connected' },
+    estimateCoverage,
+  });
+
+  it('review N-7: a lone sub-cent Lambda run-rate reads "<$0.01/month" with its Lambda qualifier, never "$0.00/month"', async () => {
+    mockGatherCostContext.mockResolvedValue(runRate(0, { pricedResources: 1, totalResources: 1, excludedResources: 0, pricedLambdaResources: 1 }));
+    const { result } = await run();
+    expect(result.data.summary).toContain('approximately <$0.01/month -- DevControl us-east-1 list-price estimates; Lambda before free tier for the discovered resources it can price, not AWS billed spend.');
+    expect(result.data.summary).not.toMatch(/\$0\.00/);
+  });
+
+  it('review N-7: a normal amount is unchanged; a zero over no priced resource keeps its figure', async () => {
+    mockGatherCostContext.mockResolvedValue(runRate(40.41, { pricedResources: 1, totalResources: 2, excludedResources: 0, pricedLambdaResources: 1 }));
+    expect((await run()).result.data.summary).toContain('approximately $40.41/month -- DevControl us-east-1 list-price estimates; Lambda before free tier');
+    expect(runRateFigureText(1234.5, 3)).toBe('$1,234.50');
+    expect(runRateFigureText(0.42, 1)).toBe('$0.42');
+    expect(runRateFigureText(0, 1)).toBe('<$0.01');
+    expect(runRateFigureText(0, 0)).toBe('$0.00');
+    expect(runRateFigureText(0, null)).toBe('$0.00');
   });
 
   it('no billing data and no estimate is unavailable -- never $0', async () => {

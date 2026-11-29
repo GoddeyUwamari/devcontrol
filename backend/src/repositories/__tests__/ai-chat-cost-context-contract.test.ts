@@ -25,6 +25,8 @@ import { AIChatContextRepository } from '../ai-chat-context.repository';
 import awsCostService from '../../services/aws-cost.service';
 import { AIChatService, ChatContext } from '../../services/ai-chat.service';
 import systemIntelligenceService from '../../services/system-intelligence.service';
+import { NLQueryExecutorService } from '../../services/nl-query-executor.service';
+import type { NLQueryIntent } from '../../services/nl-query.service';
 
 function dbConfig() {
   return {
@@ -405,6 +407,36 @@ describe('Inventory estimate fallback with a priced Lambda (PR 1 review RC-N1)',
     expect(formatted).toContain('us-east-1 list-price estimates; Lambda before free tier');
     expect(formatted).toMatch(/Estimated monthly cost of priced resources: \$40\.41/);
     expect(formatted).not.toMatch(/\$999|\$1,039/);
+  });
+});
+
+/**
+ * Placeholder-costs PR 2 review N-7: a lone priced Lambda under half a cent. 10,000 invocations at
+ * 100 ms and 128 MB price at about $0.0041/month before the free tier; the repository rounds the
+ * total to cents (0), and the command palette's run-rate answer still never reads "$0.00/month".
+ */
+describe('Inventory estimate fallback: a lone sub-cent Lambda (PR 2 review N-7)', () => {
+  it('the palette run-rate reads "<$0.01/month" with "Lambda before free tier", never "$0.00/month"', async () => {
+    const orgId = await insertOrg();
+    await pool.query(
+      `INSERT INTO aws_resources (organization_id, resource_arn, resource_id, resource_type, region, status, estimated_monthly_cost, metadata)
+       VALUES ($1, $2, $3, 'lambda', 'us-east-1', 'active', 999, $4)`,
+      [orgId, `arn:aws:lambda:us-east-1:${ACCOUNT_ID}:function:fn-${uniqueSuffix()}`, `fn-${uniqueSuffix()}`,
+        JSON.stringify({ architecture: 'x86_64', cost_basis: 'usage_based: CloudWatch 30-day usage', usage_state: 'normal_usage', invocations_30d: 10000, avg_duration_ms: 100, memory: 128 })]
+    );
+    stubConnectedAccount();
+    jest.spyOn(awsCostService, 'fetchMonthlyCosts').mockRejectedValue(new Error('AccessDeniedException'));
+    jest.spyOn(awsCostService, 'fetchCostTrend').mockResolvedValue([]);
+
+    const { costs } = await contextRepo.gatherCostContext(orgId);
+    expect(costs.data!.current).toBe(0);
+    expect(costs.data!.estimateCoverage).toEqual({ pricedResources: 1, totalResources: 1, excludedResources: 0, pricedLambdaResources: 1 });
+
+    const intent = { target: 'costs', action: 'filter', explanation: 'x', confidence: 'high', period: 'none' } as unknown as NLQueryIntent;
+    const result = await new NLQueryExecutorService(pool).execute(intent, orgId);
+    expect(result.data.outcome).toBe('answered');
+    expect(result.data.summary).toContain('Inventory-derived estimated monthly run-rate: approximately <$0.01/month -- DevControl us-east-1 list-price estimates; Lambda before free tier for the discovered resources it can price, not AWS billed spend.');
+    expect(result.data.summary).not.toMatch(/\$0\.00|\$999/);
   });
 });
 

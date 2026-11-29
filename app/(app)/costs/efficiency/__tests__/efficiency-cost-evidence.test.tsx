@@ -202,6 +202,18 @@ describe('other KPI cards', () => {
     expect(idle.textContent).not.toMatch(/idle/i)
   })
 
+  it('review N-1: all resources running, the Stopped or Starting tile says none is, never "No discovered resources"', async () => {
+    mockGetAllResources.mockResolvedValue([
+      { id: 'r1', resourceType: 'rds', status: 'running', cost: { kind: 'priced', amount: 124.83, basis: 'us-east-1 list-price estimate', detail: 'x' }, awsRegion: 'us-east-1' },
+      { id: 'r2', resourceType: 'ec2', status: 'running', cost: { kind: 'no_price' }, awsRegion: 'us-east-1' },
+      { id: 'r3', resourceType: 'vpc', status: null, cost: { kind: 'no_direct_charge' }, awsRegion: 'us-east-1' },
+    ])
+    renderPage()
+    const idle = await kpi('Stopped or Starting Resources')
+    await waitFor(() => expect(idle.textContent).toContain('None stopped or starting of 3'))
+    expect(idle.textContent).not.toMatch(/No discovered resources|\$/)
+  })
+
   it('nothing priced: Cost Per Resource reads "No price" with K of N, never $0.00', async () => {
     mockGetAllResources.mockResolvedValue([
       { id: 'r3', resourceType: 'ec2', status: 'running', cost: { kind: 'no_price' }, awsRegion: 'us-east-1' },

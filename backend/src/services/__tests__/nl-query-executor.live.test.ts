@@ -136,9 +136,9 @@ describe('infrastructure filters against the real schema', () => {
     );
   });
 
-  it('PR 2 (D5): a cost filter matches priced resources only and says how many with no price were left out', async () => {
+  it('PR 2 (D5): a cost filter matches priced resources only and says how many were left out, by kind', async () => {
     const result = await executor.execute(intent('infrastructure', { costMin: 100 }), orgA);
-    expect(result.data.summary).toContain('Cost filters match priced resources only; 3 resources with no price were not matched.');
+    expect(result.data.summary).toContain('Cost filters match priced resources only; 3 excluded: 3 no price.');
     const none = await executor.execute(intent('infrastructure', { costMin: 1000 }), orgA);
     expect(none.data.outcome).toBe('no_results');
     expect(none.data.summary).toContain('Cost filters match priced resources only.');
