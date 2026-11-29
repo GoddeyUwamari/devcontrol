@@ -20,12 +20,22 @@
  *
  * This proves the policy documents and the code agree. It does not prove what
  * a real role in a real account allows; the founder's live check covers that.
+ *
+ * Role contract v2 (C4b, founder ruling): lib/aws/customer-role-inline-policy.v2.json
+ * is v1's inline policy plus exactly four Compute Optimizer reads on "*" and an
+ * explicit Deny on Compute Optimizer writes. It is not published: the Connect page
+ * and the contract version stay v1. Commands that only v2 grants are 'read-v2': the
+ * v1 checks above are unchanged and never cover them, they must be refused by the
+ * v1 set (so their callers handle a v1 role), and allowed by the v2 set.
  */
 import fs from 'fs';
 import path from 'path';
+import { createHash } from 'crypto';
 import { scanBackend, scanSource } from './helpers/aws-sdk-scan';
 
 const INLINE_POLICY_FILE = path.join(__dirname, '..', '..', '..', 'lib', 'aws', 'customer-role-inline-policy.json');
+const INLINE_POLICY_V2_FILE = path.join(__dirname, '..', '..', '..', 'lib', 'aws', 'customer-role-inline-policy.v2.json');
+const TEMPLATE_DIR = path.join(__dirname, '..', '..', '..', 'lib', 'aws', 'cloudformation');
 const SNAPSHOTS = [
   { name: 'SecurityAudit', version: 'v94', file: path.join(__dirname, 'fixtures', 'iam', 'SecurityAudit-v94.json') },
   { name: 'ViewOnlyAccess', version: 'v47', file: path.join(__dirname, 'fixtures', 'iam', 'ViewOnlyAccess-v47.json') },
@@ -38,7 +48,7 @@ const EXAMPLE_ACCOUNT = '123456789012';
 // SDK command → IAM action
 // ---------------------------------------------------------------------------
 
-type CommandKind = 'read' | 'remediation-write' | 'platform';
+type CommandKind = 'read' | 'read-v2' | 'remediation-write' | 'platform';
 interface CommandEntry {
   actions: string[];
   kind: CommandKind;
@@ -46,6 +56,8 @@ interface CommandEntry {
 
 const read = (...actions: string[]): CommandEntry => ({ actions, kind: 'read' });
 const write = (...actions: string[]): CommandEntry => ({ actions, kind: 'remediation-write' });
+/** Granted by role contract v2 only (C4b); a v1 role is refused it. */
+const readV2 = (...actions: string[]): CommandEntry => ({ actions, kind: 'read-v2' });
 
 /** Keyed `<package>:<exported name>`. A paginator maps to the action of the command it sends. */
 const COMMAND_TO_IAM: Record<string, CommandEntry> = {
@@ -117,6 +129,9 @@ const COMMAND_TO_IAM: Record<string, CommandEntry> = {
   'client-securityhub:GetEnabledStandardsCommand': read('securityhub:GetEnabledStandards'),
   'client-securityhub:DescribeStandardsCommand': read('securityhub:DescribeStandards'),
   'client-securityhub:GetFindingsCommand': read('securityhub:GetFindings'),
+  // C4b, EC2 rightsizing and the post-connect optional capability: role contract v2 only.
+  'client-compute-optimizer:GetEnrollmentStatusCommand': readV2('compute-optimizer:GetEnrollmentStatus'),
+  'client-compute-optimizer:GetEC2InstanceRecommendationsCommand': readV2('compute-optimizer:GetEC2InstanceRecommendations'),
 
   // Remediation (services/remediation.service.ts). It is disabled, and none of
   // these may ever be allowed by the onboarding role.
@@ -173,6 +188,35 @@ const APPROVED_DENY = [
 ];
 
 const APPROVED_SEARCH_RESOURCE = `arn:aws:resource-explorer-2:*:${ACCOUNT_PLACEHOLDER}:view/*`;
+
+/** Role contract v2's Compute Optimizer reads: exactly these four, on "*" (founder ruling, C4b). */
+const APPROVED_V2_COMPUTE_OPTIMIZER_READS = [
+  'compute-optimizer:GetEnrollmentStatus',
+  'compute-optimizer:GetEC2InstanceRecommendations',
+  'compute-optimizer:GetECSServiceRecommendations',
+  'compute-optimizer:GetRDSDatabaseRecommendations',
+];
+/** Role contract v2's explicit Deny on Compute Optimizer writes (J-7). */
+const APPROVED_V2_COMPUTE_OPTIMIZER_DENY = [
+  'compute-optimizer:UpdateEnrollmentStatus',
+  'compute-optimizer:PutRecommendationPreferences',
+  'compute-optimizer:DeleteRecommendationPreferences',
+  'compute-optimizer:Export*',
+];
+/** Every Compute Optimizer write action (Service Authorization Reference): each must be explicitly denied under v2. */
+const COMPUTE_OPTIMIZER_WRITES = [
+  'compute-optimizer:UpdateEnrollmentStatus',
+  'compute-optimizer:PutRecommendationPreferences',
+  'compute-optimizer:DeleteRecommendationPreferences',
+  'compute-optimizer:ExportAutoScalingGroupRecommendations',
+  'compute-optimizer:ExportEBSVolumeRecommendations',
+  'compute-optimizer:ExportEC2InstanceRecommendations',
+  'compute-optimizer:ExportECSServiceRecommendations',
+  'compute-optimizer:ExportIdleRecommendations',
+  'compute-optimizer:ExportLambdaFunctionRecommendations',
+  'compute-optimizer:ExportLicenseRecommendations',
+  'compute-optimizer:ExportRDSDatabaseRecommendations',
+];
 
 // ---------------------------------------------------------------------------
 // Policy evaluation
@@ -259,16 +303,20 @@ function readJson(file: string): unknown {
 
 const inlineRaw = fs.readFileSync(INLINE_POLICY_FILE, 'utf-8');
 const inlineDocument = readJson(INLINE_POLICY_FILE);
+const inlineV2Raw = fs.readFileSync(INLINE_POLICY_V2_FILE, 'utf-8');
+const inlineV2Document = readJson(INLINE_POLICY_V2_FILE);
 const snapshotRaw = SNAPSHOTS.map((s) => fs.readFileSync(s.file, 'utf-8'));
 
 /** The full policy set, with the placeholder filled in with the example account. */
-function policySet(): Statement[] {
-  const inline = JSON.parse(inlineRaw.split(ACCOUNT_PLACEHOLDER).join(EXAMPLE_ACCOUNT));
+function policySet(raw: string = inlineRaw): Statement[] {
+  const inline = JSON.parse(raw.split(ACCOUNT_PLACEHOLDER).join(EXAMPLE_ACCOUNT));
   return [
     ...SNAPSHOTS.flatMap((s) => modeledStatements(`${s.name} ${s.version}`, readJson(s.file))),
     ...modeledStatements('inline policy', inline),
   ];
 }
+/** The same set with role contract v2's inline policy. */
+const policySetV2 = () => policySet(inlineV2Raw);
 
 const inlineStatements = () => modeledStatements('inline policy', inlineDocument);
 const resourceFor = (action: string, account = EXAMPLE_ACCOUNT) => REQUEST_RESOURCE[action]?.(account) ?? '*';
@@ -393,6 +441,125 @@ describe('customer role: inline policy', () => {
       expect({ label, keys: raw.match(/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g) ?? [] }).toEqual({ label, keys: [] });
       expect({ label, roleArns: raw.match(/arn:aws:iam::/g) ?? [] }).toEqual({ label, roleArns: [] });
     }
+  });
+});
+
+describe('customer role contract v2 (C4b): the exact Compute Optimizer set, unpublished', () => {
+  const scan = scanBackend();
+  const usedKeys = new Set(scan.uses.map((u) => u.key));
+  const entriesOfKind = (kind: CommandKind) =>
+    [...usedKeys].filter((k) => COMMAND_TO_IAM[k]?.kind === kind).flatMap((k) => COMMAND_TO_IAM[k].actions.map((action) => ({ key: k, action })));
+  const v2Statements = () => modeledStatements('inline policy v2', inlineV2Document);
+  const v1Statements = () => modeledStatements('inline policy', inlineDocument);
+  const computeOptimizerActions = (statements: Statement[], effect: 'Allow' | 'Deny') =>
+    statements.filter((s) => s.Effect === effect).flatMap((s) => s.Action).filter((a) => a.toLowerCase().startsWith('compute-optimizer:'));
+
+  it('the v2-only commands the code constructs are exactly the two EC2 rightsizing reads', () => {
+    expect(entriesOfKind('read-v2').map((e) => e.action).sort()).toEqual(['compute-optimizer:GetEC2InstanceRecommendations', 'compute-optimizer:GetEnrollmentStatus']);
+    // No other Compute Optimizer command (no write, export, preference or organization call) is constructed anywhere.
+    expect([...usedKeys].filter((k) => k.startsWith('client-compute-optimizer:')).sort()).toEqual([
+      'client-compute-optimizer:GetEC2InstanceRecommendationsCommand',
+      'client-compute-optimizer:GetEnrollmentStatusCommand',
+    ]);
+  });
+
+  it('every v2-only read is refused by the v1 policy set: the code must handle a v1 role', () => {
+    const statements = policySet();
+    expect(entriesOfKind('read-v2').map(({ action }) => `${action}: ${evaluate(statements, action, '*')}`))
+      .toEqual(entriesOfKind('read-v2').map(({ action }) => `${action}: implicitDeny`));
+  });
+
+  it('every read and every v2-only read is allowed by SecurityAudit + ViewOnlyAccess + the v2 inline policy', () => {
+    const statements = policySetV2();
+    const notAllowed = [...entriesOfKind('read'), ...entriesOfKind('read-v2')]
+      .map(({ key, action }) => ({ key, action, decision: evaluate(statements, action, resourceFor(action)) }))
+      .filter((r) => r.decision !== 'allowed')
+      .map((r) => `${r.action} (${r.key}): ${r.decision}`);
+    expect(notAllowed).toEqual([]);
+  });
+
+  it('no action used with the customer role matches a v2 Deny, and no remediation write is allowed by v2', () => {
+    const denyPatterns = v2Statements().filter((s) => s.Effect === 'Deny').flatMap((s) => s.Action);
+    const hits = [...entriesOfKind('read'), ...entriesOfKind('read-v2'), ...entriesOfKind('remediation-write')]
+      .flatMap(({ key, action }) => denyPatterns.filter((p) => wildcardMatch(p, action, true)).map((p) => `${action} (${key}) matches Deny ${p}`));
+    expect(hits).toEqual([]);
+    const statements = policySetV2();
+    expect(entriesOfKind('remediation-write').filter(({ action }) => evaluate(statements, action, '*') === 'allowed')).toEqual([]);
+  });
+
+  it('v2 = v1 statements, byte for byte, plus one Compute Optimizer Allow and one Compute Optimizer Deny', () => {
+    const v1 = (inlineDocument as { Statement: unknown[] }).Statement;
+    const v2 = (inlineV2Document as { Version: string; Statement: Array<{ Sid?: string }> });
+    expect(v2.Version).toBe('2012-10-17');
+    expect(v2.Statement.filter((s) => s.Sid !== 'DevControlComputeOptimizerRead' && s.Sid !== 'DevControlDenyComputeOptimizerWrites')).toEqual(v1);
+    expect(v2.Statement.map((s) => s.Sid)).toEqual([
+      'DevControlCostExplorerRead',
+      'DevControlResourceExplorerSearch',
+      'DevControlComputeOptimizerRead',
+      'DevControlDenyContentAdjacentReads',
+      'DevControlDenyComputeOptimizerWrites',
+    ]);
+  });
+
+  it('the v2 Allow grants exactly v1\'s two actions and the four approved Compute Optimizer reads, on "*", with no wildcard', () => {
+    const allows = v2Statements().filter((s) => s.Effect === 'Allow');
+    expect(APPROVED_V2_COMPUTE_OPTIMIZER_READS).toHaveLength(4);
+    expect(allows.flatMap((s) => s.Action).sort()).toEqual(['ce:GetCostAndUsage', 'resource-explorer-2:Search', ...APPROVED_V2_COMPUTE_OPTIMIZER_READS].sort());
+    expect(allows.flatMap((s) => s.Action).filter((a) => /[*?]/.test(a))).toEqual([]);
+    expect(computeOptimizerActions(v2Statements(), 'Allow').sort()).toEqual([...APPROVED_V2_COMPUTE_OPTIMIZER_READS].sort());
+    const read = allows.find((s) => s.Sid === 'DevControlComputeOptimizerRead')!;
+    expect(read.Action).toEqual(APPROVED_V2_COMPUTE_OPTIMIZER_READS);
+    expect(read.Resource).toEqual(['*']);
+  });
+
+  it('the v2 Deny keeps the approved 23 actions and adds exactly the Compute Optimizer write Deny; every write is explicitly denied', () => {
+    const denies = v2Statements().filter((s) => s.Effect === 'Deny');
+    expect(denies).toHaveLength(2);
+    expect([...denies[0].Action].sort()).toEqual([...APPROVED_DENY].sort());
+    expect(denies[1].Sid).toBe('DevControlDenyComputeOptimizerWrites');
+    expect(denies[1].Action).toEqual(APPROVED_V2_COMPUTE_OPTIMIZER_DENY);
+    expect(denies.every((d) => d.Resource.length === 1 && d.Resource[0] === '*')).toBe(true);
+    const statements = policySetV2();
+    expect(COMPUTE_OPTIMIZER_WRITES.filter((a) => evaluate(statements, a, '*') !== 'explicitDeny')).toEqual([]);
+    expect(APPROVED_DENY.filter((a) => evaluate(statements, a, '*') !== 'explicitDeny')).toEqual([]);
+    // Nothing else of Compute Optimizer is granted: no projected metrics, preferences, summaries, exports or organization reads.
+    for (const other of ['compute-optimizer:GetEC2RecommendationProjectedMetrics', 'compute-optimizer:GetRecommendationPreferences',
+      'compute-optimizer:GetEffectiveRecommendationPreferences', 'compute-optimizer:GetRecommendationSummaries',
+      'compute-optimizer:GetEnrollmentStatusesForOrganization', 'compute-optimizer:DescribeRecommendationExportJobs',
+      'compute-optimizer:GetAutoScalingGroupRecommendations', 'compute-optimizer:GetIdleRecommendations',
+      'compute-optimizer:GetLambdaFunctionRecommendations', 'compute-optimizer:GetEBSVolumeRecommendations']) {
+      expect({ other, decision: evaluate(statements, other, '*') }).toEqual({ other, decision: 'implicitDeny' });
+    }
+  });
+
+  it('the v1 inline policy is unchanged: no Compute Optimizer action at all', () => {
+    expect(v1Statements().flatMap((s) => s.Action).filter((a) => a.toLowerCase().startsWith('compute-optimizer'))).toEqual([]);
+  });
+
+  it('template v2 carries exactly the v2 inline policy (the Search ARN as Fn::Sub), and v1 is still the published one', () => {
+    const template = JSON.parse(fs.readFileSync(path.join(TEMPLATE_DIR, 'devcontrol-role.v2.template.json'), 'utf8'));
+    const role = template.Resources.DevControlRole.Properties;
+    expect(role.Policies).toHaveLength(1);
+    expect(role.Policies[0].PolicyName).toBe('DevControlReadExtras');
+    const fromTemplate = JSON.parse(JSON.stringify(role.Policies[0].PolicyDocument).split('{"Fn::Sub":"arn:aws:resource-explorer-2:*:${AWS::AccountId}:view/*"}').join(JSON.stringify(APPROVED_SEARCH_RESOURCE)));
+    expect(fromTemplate).toEqual(inlineV2Document);
+    expect(role.ManagedPolicyArns).toEqual(['arn:aws:iam::aws:policy/SecurityAudit', 'arn:aws:iam::aws:policy/job-function/ViewOnlyAccess']);
+    expect(template.Outputs.TemplateVersion.Value).toBe('2');
+    // Publication is a later PR: the manifest holds v1 only, so nothing can render, host or serve v2.
+    const manifest = JSON.parse(fs.readFileSync(path.join(TEMPLATE_DIR, 'published-templates.json'), 'utf8'));
+    expect(Object.keys(manifest)).toEqual(['1']);
+    // The v1 template keeps its published bytes (also pinned by customer-role-template.static.test.ts TT9).
+    const v1 = fs.readFileSync(path.join(TEMPLATE_DIR, 'devcontrol-role.v1.template.json'));
+    expect(createHash('sha256').update(v1).digest('hex')).toBe('be50a2ead56e1052db83832692b388c0f42d0fafe8b3308e015b5888a974b0fe');
+  });
+
+  it('has no account IDs, keys or customer values', () => {
+    const template = fs.readFileSync(path.join(TEMPLATE_DIR, 'devcontrol-role.v2.template.json'), 'utf8');
+    for (const [label, raw] of [['inline policy v2', inlineV2Raw], ['template v2', template]]) {
+      expect({ label, accountIds: raw.match(/(?<!\d)\d{12}(?!\d)/g) ?? [] }).toEqual({ label, accountIds: [] });
+      expect({ label, keys: raw.match(/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g) ?? [] }).toEqual({ label, keys: [] });
+    }
+    expect(inlineV2Raw.split(ACCOUNT_PLACEHOLDER)).toHaveLength(2);
   });
 });
 

@@ -138,6 +138,10 @@ const RESPONSE_CLASSIFICATION: Record<string, Classification> = {
   'client-iam:ListRolePoliciesCommand': metadataOnly('inline policy names of the role; only DevControlReadExtras is looked up, the others only counted'),
   'client-iam:GetRolePolicyCommand': metadataOnly('the DevControlReadExtras document, compared in memory; only a matches/differs verdict is kept (connect-policy-compare.ts)'),
   'client-cost-explorer:GetCostAndUsageCommand': metadataOnly('cost and usage figures by dimension'),
+  // C4b, EC2 rightsizing (role contract v2 only): parsed field by field into rightsizing-source.ts records;
+  // statusReason, errors[].message and exception messages are never read.
+  'client-compute-optimizer:GetEnrollmentStatusCommand': metadataOnly('enrollment status; only the status value is read, never statusReason'),
+  'client-compute-optimizer:GetEC2InstanceRecommendationsCommand': metadataOnly('per-instance findings, reason codes, ranked options, risk, utilization names, AWS savings figures; errors[] read for identifiers only'),
   'client-resource-explorer-2:SearchCommand': metadataOnly('resource ARNs, types, regions and tags'),
   // Multi-region PR 1 (A5): asked before every Search; only State and Type are read.
   'client-resource-explorer-2:GetIndexCommand': metadataOnly('the region\'s index ARN, type and state'),

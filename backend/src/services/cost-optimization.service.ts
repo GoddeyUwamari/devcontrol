@@ -46,7 +46,7 @@ import {
   type LowActivityCheckCounts,
   type MetricReading,
 } from './low-activity-evaluation';
-import { readLowActivityTopology } from './low-activity-topology';
+import { readAutoScalingMembers, readLowActivityTopology } from './low-activity-topology';
 import { LOW_ACTIVITY_RULE } from '../config/low-activity-rule';
 import { RDS_IDLE_RULE } from '../config/rds-idle-rule';
 import { EBS_OLD_SNAPSHOT_RULE, EBS_SNAPSHOT_RESOURCE_TYPE } from '../config/ebs-old-snapshot-rule';
@@ -145,7 +145,22 @@ import {
   ISSUE_EBS_OLD_SNAPSHOT,
   ISSUE_NAT_GATEWAY_IDLE,
   ISSUE_CLOUDWATCH_LOG_GROUP_UNUSED,
+  ISSUE_EC2_RIGHTSIZING,
 } from '../config/optimization-rules';
+import { isEc2RightsizingEnabled } from '../config/ec2-rightsizing-rule';
+import { ComputeOptimizerEc2Source } from './compute-optimizer-ec2-source';
+import type { RightsizingSource, RightsizingSourceRead } from './rightsizing-source';
+import {
+  ec2ResourceIdentity,
+  ec2RightsizingDescription,
+  ec2RightsizingFindingMetadata,
+  emptyEc2RightsizingCounts,
+  inventoryFromInstances,
+  judgeEc2Rightsizing,
+  rightsizingMembershipLookupIds,
+  type AutoScalingMembership,
+  type Ec2RightsizingCheckCounts,
+} from './ec2-rightsizing-evaluation';
 import {
   estimateEBSMonthlyCost,
   S3_STANDARD_PER_GB_MONTH_USD,
@@ -327,6 +342,13 @@ interface DetectorResult {
   natIdle?: NatIdleCheckCounts;
   /** See DetectorObservation.cloudwatchLogsUnused. */
   cloudwatchLogsUnused?: CloudWatchLogsUnusedCheckCounts;
+  /** See DetectorObservation.ec2Rightsizing. */
+  ec2Rightsizing?: Ec2RightsizingCheckCounts;
+  /**
+   * The low-activity EC2 check only: its complete running-instance listing, which EC2
+   * rightsizing (C4b) uses as this scan's own inventory. In memory only, never stored.
+   */
+  ec2Inventory?: Instance[];
 }
 
 // One entry per non-RI detector category, tagged with the fixed `issue`
@@ -362,6 +384,13 @@ export interface DetectorObservation {
   natIdle?: NatIdleCheckCounts;
   /** The unused CloudWatch log group rule's counts by reason, below-floor summary and skipped names (no names). */
   cloudwatchLogsUnused?: CloudWatchLogsUnusedCheckCounts;
+  /** The EC2 rightsizing rule's state and counts by reason (C4b; no instance IDs). */
+  ec2Rightsizing?: Ec2RightsizingCheckCounts;
+}
+
+/** A 12-digit AWS account ID: EC2 rightsizing matches records to it, so without one it makes no call. */
+function isScanAccountId(accountId: string | undefined): accountId is string {
+  return typeof accountId === 'string' && /^\d{12}$/.test(accountId);
 }
 
 /** Every private IPv4 and IPv6 address on an instance's network interfaces. */
@@ -389,6 +418,16 @@ class CostOptimizationService {
   // Every detector AWS call is made under this policy: a time limit per call, and
   // throttled calls retried with backoff (utils/awsCallPolicy.ts), as in discovery.
   private callPolicy: AwsCallPolicy = DEFAULT_AWS_CALL_POLICY;
+  /**
+   * C4b: EC2 rightsizing runs only while the shared gate is on (isEc2RightsizingEnabled:
+   * the catalog rule is 'implemented'; the post-connect permission check uses the same
+   * gate). The rule stays 'planned' until the role contract v2 publication PR (customers
+   * on v1 can't run it), so today no Compute Optimizer call is made and no rightsizing
+   * check is recorded on any run. Tests replace this seam to switch it on.
+   */
+  private rightsizingEnabled: () => boolean = () => isEc2RightsizingEnabled();
+  /** The rightsizing source for a scan's clients (Decision 1: AWS Compute Optimizer only, no fallback). */
+  private rightsizingSourceFor: (clients: AWSClients) => RightsizingSource = (clients) => new ComputeOptimizerEc2Source(clients.computeOptimizer);
 
   /**
    * Main analysis function - detects all cost optimization opportunities
@@ -492,8 +531,20 @@ class CostOptimizationService {
     }
 
     try {
-      const [idleEC2, unusedEIPs, unattachedEBS, gp2ToGp3, s3Lifecycle, lowUsageLambda, dynamoDBCapacity, dynamoDBModeComparison, riOpportunities, idleRDS, oldSnapshots, idleNat, unusedLogGroups] = await Promise.all([
-        this.detectLowActivityEC2Instances(clients, clients.region),
+      const rightsizingOn = this.rightsizingEnabled();
+      // The scan's own AWS account: Compute Optimizer records are matched to it (aws_resources has no account column).
+      const scanAccountId = scanContext?.awsAccountId ?? connectedClients.accountId;
+      const idleEC2Promise = this.detectLowActivityEC2Instances(clients, clients.region);
+      // C4b: Compute Optimizer is read after the idle check's listing, only when it listed a running
+      // instance (no instances, no call) and the account is known; in parallel with the other detectors.
+      const rightsizingReadPromise: Promise<RightsizingSourceRead | null> = rightsizingOn
+        ? idleEC2Promise.then((idle) =>
+            idle.success && (idle.ec2Inventory?.length ?? 0) > 0 && isScanAccountId(scanAccountId)
+              ? this.rightsizingSourceFor(clients).read({ region: clients.region })
+              : null)
+        : Promise.resolve(null);
+      const [idleEC2, unusedEIPs, unattachedEBS, gp2ToGp3, s3Lifecycle, lowUsageLambda, dynamoDBCapacity, dynamoDBModeComparison, riOpportunities, idleRDS, oldSnapshots, idleNat, unusedLogGroups, rightsizingRead] = await Promise.all([
+        idleEC2Promise,
         this.detectUnusedElasticIPs(clients.ec2, clients.region),
         this.detectUnattachedEBSVolumes(clients.ec2, clients.region),
         this.detectGp2ToGp3Migrations(clients.ec2, clients.region),
@@ -515,7 +566,12 @@ class CostOptimizationService {
         this.detectIdleNatGateways(clients, clients.region),
         // C3a, home region only like the rest.
         this.detectUnusedLogGroups(clients, clients.region),
+        rightsizingReadPromise,
       ]);
+      // C4b, home region only like the rest; idle wins, decided before anything is persisted.
+      const rightsizing = rightsizingOn
+        ? await this.detectEc2Rightsizing(clients, clients.region, scanAccountId, idleEC2, rightsizingRead)
+        : null;
 
       const toRequest = (issue: OptimizationIssue): CreateRecommendationRequest => ({
         resource_id: issue.resourceId,
@@ -584,6 +640,16 @@ class CostOptimizationService {
           endActiveForUnknown: unusedLogGroups.endActiveForUnknown,
           cloudwatchLogsUnused: unusedLogGroups.cloudwatchLogsUnused,
         },
+        ...(rightsizing
+          ? [{
+              issue: ISSUE_EC2_RIGHTSIZING,
+              success: rightsizing.success, failureReason: rightsizing.failureReason,
+              recommendations: rightsizing.issues.map(toRequest),
+              unknownResourceIds: rightsizing.unknownResourceIds,
+              endActiveForUnknown: rightsizing.endActiveForUnknown,
+              ec2Rightsizing: rightsizing.ec2Rightsizing,
+            }]
+          : []),
       ];
 
       return {
@@ -640,7 +706,7 @@ class CostOptimizationService {
     counts.evaluated = instances.length;
     const issues: OptimizationIssue[] = [];
     const unknownResourceIds: string[] = [];
-    const done = (): DetectorResult => ({ success: true, issues, unknownResourceIds, endActiveForUnknown: true, lowActivity: counts });
+    const done = (): DetectorResult => ({ success: true, issues, unknownResourceIds, endActiveForUnknown: true, lowActivity: counts, ec2Inventory: instances });
     if (instances.length === 0) return done();
 
     const window = lowActivityWindow(now);
@@ -720,6 +786,78 @@ class CostOptimizationService {
       });
     }
     return done();
+  }
+
+  /**
+   * EC2 rightsizing (C4b; the rule: config/ec2-rightsizing-rule.ts, applied by
+   * ec2-rightsizing-evaluation.ts). Home region only.
+   *
+   * Its inventory is the low-activity check's running-instance listing from this
+   * scan; when that listing failed, this check fails with the same reason (there is
+   * nothing to map AWS's records to). The idle check's verdicts are passed in, so an
+   * idle instance (or one idle couldn't check) never gets a rightsizing finding: one
+   * instance, one savings claim, decided before anything is persisted (J-4).
+   *
+   * Reads: the source's records (already read by analyzeAllResources) and, only for
+   * the remaining candidates, their Auto Scaling membership. Without AWS evidence (not
+   * enrolled, not available in the region, connection needs updating, ...) the check
+   * completes with every undecided instance counted as couldn't check, and the state
+   * recorded; an unknown failure fails the check ("Couldn't check").
+   *
+   * No DevControl dollar figure: stored at 0 with no savings_basis ("No dollar
+   * estimate"), the reason in savings_note, fixed Low severity. AWS's own figures are
+   * labelled evidence in metadata, never counted in any total.
+   */
+  private async detectEc2Rightsizing(
+    clients: Pick<AWSClients, 'autoScaling'>,
+    region: string,
+    accountId: string | undefined,
+    idle: DetectorResult,
+    read: RightsizingSourceRead | null,
+    now: Date = new Date()
+  ): Promise<DetectorResult> {
+    if (!idle.success || !idle.ec2Inventory) return { success: false, issues: [], failureReason: idle.failureReason ?? 'error' };
+    if (!isScanAccountId(accountId)) return { success: false, issues: [], failureReason: 'error' };
+    const inventory = inventoryFromInstances(idle.ec2Inventory);
+    if (inventory.length === 0) {
+      return { success: true, issues: [], unknownResourceIds: [], endActiveForUnknown: true, ec2Rightsizing: emptyEc2RightsizingCounts('no_instances') };
+    }
+    if (!read) return { success: false, issues: [], failureReason: 'error' };
+    if (read.state === 'couldnt_check') return { success: false, issues: [], failureReason: read.reason };
+
+    const input = {
+      region,
+      scanAccountId: accountId,
+      inventory,
+      idle: {
+        flagged: new Set(idle.issues.map((issue) => ec2ResourceIdentity(issue.awsRegion, issue.resourceId))),
+        unknown: new Set((idle.unknownResourceIds ?? []).map((id) => ec2ResourceIdentity(region, id))),
+      },
+      read,
+    };
+    const lookup = rightsizingMembershipLookupIds(input);
+    const membership: AutoScalingMembership = lookup.length > 0 ? await readAutoScalingMembers(clients.autoScaling, lookup) : { ok: true, memberIds: new Set() };
+    const judgement = judgeEc2Rightsizing(input, membership);
+
+    const issues: OptimizationIssue[] = [];
+    for (const candidate of judgement.flagged) {
+      issues.push({
+        resourceId: candidate.instance.instanceId,
+        resourceName: candidate.instance.name || candidate.instance.instanceId,
+        resourceType: 'EC2',
+        issue: ISSUE_EC2_RIGHTSIZING,
+        description: ec2RightsizingDescription(candidate),
+        potentialSavings: 0,
+        severity: 'LOW',
+        awsRegion: region,
+        metadata: {
+          ...ec2RightsizingFindingMetadata(candidate, now),
+          savings_note: candidate.estimate.reason,
+          severity_basis: SEVERITY_BASIS_FIXED_LOW_UNKNOWN_PRICE,
+        },
+      });
+    }
+    return { success: true, issues, unknownResourceIds: judgement.unknownResourceIds, endActiveForUnknown: true, ec2Rightsizing: judgement.counts };
   }
 
   /**

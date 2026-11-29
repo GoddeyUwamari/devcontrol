@@ -1,0 +1,233 @@
+/**
+ * AWS Compute Optimizer as the EC2 rightsizing source (C4b; Decision 1).
+ *
+ * Two read-only calls, both in role contract v2 only
+ * (lib/aws/customer-role-inline-policy.v2.json):
+ *   - GetEnrollmentStatus, once per scan in the home region;
+ *   - GetEC2InstanceRecommendations, every page, only when the account is Active.
+ * It never constructs UpdateEnrollmentStatus, a preferences write or an export
+ * (customer-role-iam-coverage.static.test.ts), never passes accountIds (the
+ * management-account parameter) and never asks for enhanced metrics or a longer
+ * lookback.
+ *
+ * States, in the order they are decided:
+ *   - home region without a Compute Optimizer endpoint -> not_available_in_region,
+ *     no call;
+ *   - OptInRequiredException, or enrollment Inactive -> not_enrolled. Classified
+ *     before the generic classifier, which would call it an 'error';
+ *   - Pending / Failed -> enrollment_pending / enrollment_failed;
+ *   - AccessDenied (by error name only) -> update_connection: a v1 role. Only the
+ *     rightsizing check is affected, never the connection;
+ *   - anything else -> couldnt_check with its class; an unrecognised enrollment
+ *     status or an incomplete listing too. Never 'permissions' (J-6).
+ *
+ * Parsing is strict: each enum is one of the values DevControl knows, or
+ * 'unrecognized'. The finding is known only in the spelling the live API
+ * returned in the founder's runbook (runbook-confirmed, c4b-build.md):
+ * OVER_PROVISIONED, UNDER_PROVISIONED, OPTIMIZED. Any other value (the SDK
+ * documentation's camel case included) is unrecognized: skipped and counted. Nothing AWS writes as free text (statusReason, errors[].message,
+ * an exception's message) is read, logged or returned.
+ */
+import { GetEC2InstanceRecommendationsCommand, GetEnrollmentStatusCommand } from '@aws-sdk/client-compute-optimizer';
+import { COMPUTE_OPTIMIZER_UNAVAILABLE_REGIONS } from '../config/ec2-rightsizing-rule';
+import { listAllPages } from '../utils/awsCallPolicy';
+import { classifyCheckFailure } from './cost-analysis-outcome';
+import type {
+  MigrationEffort,
+  PerformanceRiskLevel,
+  RecommendationSourceKind,
+  RecordedInstanceState,
+  ReportedAmount,
+  RightsizingFinding,
+  RightsizingOption,
+  RightsizingRecord,
+  RightsizingSource,
+  RightsizingSourceRead,
+  SavingsEstimationSource,
+  Unrecognized,
+} from './rightsizing-source';
+
+/** A client that can send one command: the scan's Compute Optimizer client, under the call policy. */
+export type ComputeOptimizerSender = { send: (command: any, options?: { abortSignal?: AbortSignal }) => Promise<any> };
+
+/** At most 1000 per page (AWS documented maximum). */
+export const RECOMMENDATIONS_PAGE_SIZE = 1000;
+
+const UNRECOGNIZED: Unrecognized = 'unrecognized';
+
+/** The finding values the live API returned (runbook-confirmed): upper snake case only. Anything else is unrecognized. */
+const FINDINGS: Readonly<Record<string, RightsizingFinding>> = Object.freeze({
+  OVER_PROVISIONED: 'over_provisioned',
+  UNDER_PROVISIONED: 'under_provisioned',
+  OPTIMIZED: 'optimized',
+});
+
+/** The 20 EC2 finding reason codes (SDK InstanceRecommendationFindingReasonCode). */
+export const KNOWN_REASON_CODES: ReadonlySet<string> = new Set([
+  'CPUOverprovisioned', 'CPUUnderprovisioned',
+  'DiskIOPSOverprovisioned', 'DiskIOPSUnderprovisioned',
+  'DiskThroughputOverprovisioned', 'DiskThroughputUnderprovisioned',
+  'EBSIOPSOverprovisioned', 'EBSIOPSUnderprovisioned',
+  'EBSThroughputOverprovisioned', 'EBSThroughputUnderprovisioned',
+  'GPUMemoryOverprovisioned', 'GPUMemoryUnderprovisioned',
+  'GPUOverprovisioned', 'GPUUnderprovisioned',
+  'MemoryOverprovisioned', 'MemoryUnderprovisioned',
+  'NetworkBandwidthOverprovisioned', 'NetworkBandwidthUnderprovisioned',
+  'NetworkPPSOverprovisioned', 'NetworkPPSUnderprovisioned',
+]);
+
+/** SDK PlatformDifference. */
+export const KNOWN_PLATFORM_DIFFERENCES: ReadonlySet<string> = new Set([
+  'Architecture', 'Hypervisor', 'InstanceStoreAvailability', 'NetworkInterface', 'StorageInterface', 'VirtualizationType',
+]);
+
+const INSTANCE_STATES: ReadonlySet<string> = new Set(['pending', 'running', 'shutting-down', 'terminated', 'stopping', 'stopped']);
+const RISK_LEVELS: ReadonlySet<string> = new Set(['VeryLow', 'Low', 'Medium', 'High']);
+const SAVINGS_SOURCES: ReadonlySet<string> = new Set(['PublicPricing', 'CostExplorerRightsizing', 'CostOptimizationHub']);
+const SOURCE_KINDS: Readonly<Record<string, RecommendationSourceKind>> = Object.freeze({
+  Ec2Instance: 'ec2_instance',
+  AutoScalingGroup: 'auto_scaling_group',
+});
+/** The other source types the SDK defines: known, but not an EC2 instance. */
+const OTHER_SOURCE_TYPES: ReadonlySet<string> = new Set([
+  'AuroraDBClusterStorage', 'DocumentDBCluster', 'DynamoDBTable', 'EbsVolume', 'EcsService', 'ElastiCacheCluster',
+  'LambdaFunction', 'License', 'MemoryDBCluster', 'NatGateway', 'RdsDBInstance', 'RdsDBInstanceStorage', 'SageMakerEndpoint', 'WorkSpaces',
+]);
+
+const str = (value: unknown): string | null => (typeof value === 'string' && value !== '' ? value : null);
+
+function known<T extends string>(value: unknown, allowed: ReadonlySet<string>): T | Unrecognized | null {
+  if (value === undefined || value === null) return null;
+  return typeof value === 'string' && allowed.has(value) ? (value as T) : UNRECOGNIZED;
+}
+
+function finite(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+/** AWS's monthly savings estimate, or null when AWS sent none. A malformed amount is no amount, never 0. */
+function reportedAmount(value: unknown): ReportedAmount | null {
+  const estimated = (value as { estimatedMonthlySavings?: { currency?: unknown; value?: unknown } } | null | undefined)?.estimatedMonthlySavings;
+  if (!estimated) return null;
+  const amount = finite(estimated.value);
+  if (amount === null) return null;
+  const currency = estimated.currency === 'USD' || estimated.currency === 'CNY' ? estimated.currency : UNRECOGNIZED;
+  return { currency, value: amount };
+}
+
+function parseOption(raw: unknown): RightsizingOption {
+  const o = (raw ?? {}) as Record<string, unknown>;
+  const differences = Array.isArray(o.platformDifferences) ? o.platformDifferences : [];
+  return {
+    rank: finite(o.rank),
+    instanceType: str(o.instanceType),
+    performanceRisk: finite(o.performanceRisk),
+    migrationEffort: known<MigrationEffort>(o.migrationEffort, RISK_LEVELS),
+    platformDifferences: differences.filter((d): d is string => typeof d === 'string' && KNOWN_PLATFORM_DIFFERENCES.has(d)),
+    unrecognizedPlatformDifferences: differences.filter((d) => !(typeof d === 'string' && KNOWN_PLATFORM_DIFFERENCES.has(d))).length,
+    awsOnDemandMonthlySavings: reportedAmount(o.savingsOpportunity),
+    awsAfterDiscountsMonthlySavings: reportedAmount(o.savingsOpportunityAfterDiscounts),
+  };
+}
+
+/** One InstanceRecommendation, normalised. Pure. */
+export function parseInstanceRecommendation(raw: unknown): RightsizingRecord {
+  const r = (raw ?? {}) as Record<string, unknown>;
+  const reasons = Array.isArray(r.findingReasonCodes) ? r.findingReasonCodes : [];
+  const sources = Array.isArray(r.recommendationSources) ? r.recommendationSources : [];
+  const metrics = Array.isArray(r.utilizationMetrics) ? r.utilizationMetrics : [];
+  const preferences = (r.effectiveRecommendationPreferences ?? {}) as { savingsEstimationMode?: { source?: unknown } };
+  const finding = r.finding === undefined || r.finding === null
+    ? null
+    : (typeof r.finding === 'string' && Object.prototype.hasOwnProperty.call(FINDINGS, r.finding) && FINDINGS[r.finding]) || UNRECOGNIZED;
+  const idle = r.idle === undefined || r.idle === null ? null : r.idle === 'True' ? 'true' : r.idle === 'False' ? 'false' : UNRECOGNIZED;
+  return {
+    instanceArn: str(r.instanceArn),
+    accountId: str(r.accountId),
+    currentInstanceType: str(r.currentInstanceType),
+    finding,
+    reasonCodes: reasons.filter((c): c is string => typeof c === 'string' && KNOWN_REASON_CODES.has(c)),
+    unrecognizedReasonCodes: reasons.filter((c) => !(typeof c === 'string' && KNOWN_REASON_CODES.has(c))).length,
+    instanceState: known<RecordedInstanceState>(r.instanceState, INSTANCE_STATES),
+    idle,
+    sourceKinds: sources.map((s) => {
+      const type = (s as { recommendationSourceType?: unknown } | null)?.recommendationSourceType;
+      if (typeof type !== 'string') return UNRECOGNIZED;
+      return SOURCE_KINDS[type] ?? (OTHER_SOURCE_TYPES.has(type) ? 'other' : UNRECOGNIZED);
+    }),
+    currentPerformanceRisk: known<PerformanceRiskLevel>(r.currentPerformanceRisk, RISK_LEVELS),
+    lookBackPeriodInDays: finite(r.lookBackPeriodInDays),
+    lastRefreshTimestamp: r.lastRefreshTimestamp instanceof Date && Number.isFinite(r.lastRefreshTimestamp.getTime())
+      ? r.lastRefreshTimestamp.toISOString()
+      : null,
+    memoryAnalysed: metrics.some((m) => (m as { name?: unknown } | null)?.name === 'Memory'),
+    savingsEstimationSource: known<SavingsEstimationSource>(preferences.savingsEstimationMode?.source, SAVINGS_SOURCES),
+    options: (Array.isArray(r.recommendationOptions) ? r.recommendationOptions : []).map(parseOption),
+  };
+}
+
+/** Error names AWS uses for "your permissions do not allow this" (the permission check's narrow rule). */
+const DENIED_NAMES: ReadonlySet<string> = new Set(['AccessDenied', 'AccessDeniedException', 'UnauthorizedOperation']);
+
+const errorName = (error: unknown): string | null => {
+  const e = (error ?? {}) as { name?: unknown; Code?: unknown; code?: unknown };
+  for (const n of [e.name, e.Code, e.code]) if (typeof n === 'string') return n;
+  return null;
+};
+
+/** A failed Compute Optimizer call's state. Reads the error's name/code only, never its message. */
+export function classifyComputeOptimizerError(error: unknown): Exclude<RightsizingSourceRead, { state: 'available' } | { state: 'not_available_in_region' } | { state: 'enrollment_pending' } | { state: 'enrollment_failed' }> {
+  const e = (error ?? {}) as { name?: unknown; Code?: unknown; code?: unknown };
+  const names = [e.name, e.Code, e.code].filter((n): n is string => typeof n === 'string');
+  // Before the generic classifier, which files OptInRequiredException under 'error' (Stage A §C.2-A).
+  if (names.includes('OptInRequiredException')) return { state: 'not_enrolled' };
+  if (names.some((n) => DENIED_NAMES.has(n))) return { state: 'update_connection' };
+  const reason = classifyCheckFailure(error);
+  // J-6: anything not named as a permission refusal is "Couldn't check", never "access denied".
+  return { state: 'couldnt_check', reason: reason === 'permissions' ? 'error' : reason };
+}
+
+export function computeOptimizerAvailableIn(region: string): boolean {
+  return !COMPUTE_OPTIMIZER_UNAVAILABLE_REGIONS.includes(region);
+}
+
+export class ComputeOptimizerEc2Source implements RightsizingSource {
+  readonly provider = 'aws_compute_optimizer' as const;
+
+  constructor(private readonly client: ComputeOptimizerSender | undefined) {}
+
+  async read({ region }: { region: string }): Promise<RightsizingSourceRead> {
+    if (!computeOptimizerAvailableIn(region)) return { state: 'not_available_in_region' };
+    if (!this.client) return { state: 'couldnt_check', reason: 'error' };
+
+    let status: unknown;
+    try {
+      const enrollment = await this.client.send(new GetEnrollmentStatusCommand({}));
+      status = enrollment?.status;
+    } catch (error) {
+      console.warn(`[EC2Rightsizing] GetEnrollmentStatus did not succeed (${errorName(error)?.slice(0, 64) ?? 'unknown error'})`);
+      return classifyComputeOptimizerError(error);
+    }
+    if (status === 'Inactive') return { state: 'not_enrolled' };
+    if (status === 'Pending') return { state: 'enrollment_pending' };
+    if (status === 'Failed') return { state: 'enrollment_failed' };
+    if (status !== 'Active') return { state: 'couldnt_check', reason: 'error' };
+
+    try {
+      const resourceErrorIdentifiers: string[] = [];
+      const listing = await listAllPages<unknown>('EC2 rightsizing: GetEC2InstanceRecommendations', async (token) => {
+        const page = await this.client!.send(new GetEC2InstanceRecommendationsCommand({ maxResults: RECOMMENDATIONS_PAGE_SIZE, nextToken: token }));
+        for (const e of page?.errors ?? []) {
+          const identifier = str((e as { identifier?: unknown } | null)?.identifier);
+          if (identifier) resourceErrorIdentifiers.push(identifier);
+        }
+        return { items: page?.instanceRecommendations ?? [], nextToken: page?.nextToken };
+      });
+      if (!listing.complete) return { state: 'couldnt_check', reason: 'too_many_resources' };
+      return { state: 'available', records: listing.items.map(parseInstanceRecommendation), resourceErrorIdentifiers };
+    } catch (error) {
+      console.warn(`[EC2Rightsizing] GetEC2InstanceRecommendations did not succeed (${errorName(error)?.slice(0, 64) ?? 'unknown error'})`);
+      return classifyComputeOptimizerError(error);
+    }
+  }
+}

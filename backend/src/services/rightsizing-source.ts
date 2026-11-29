@@ -1,0 +1,100 @@
+/**
+ * The recommendation-source boundary for EC2 rightsizing (C4b, Stage A §I.1).
+ *
+ * A source reads one account's rightsizing evidence for one region and returns
+ * it normalised: every AWS enum either one of the values DevControl knows or
+ * 'unrecognized' (never coerced to a known value), money with its currency,
+ * and no AWS message text. AWS Compute Optimizer is the first and only source
+ * (Decision 1; compute-optimizer-ec2-source.ts). Cost Optimization Hub was
+ * compared and not chosen (c4a-coh-comparison.md); it would sit behind this
+ * same boundary.
+ *
+ * A source never decides a finding. ec2-rightsizing-evaluation.ts does, from
+ * the normalised records and the scan's own inventory.
+ */
+import type { CheckFailureReason } from './cost-analysis-outcome';
+
+export type Unrecognized = 'unrecognized';
+
+/** AWS's finding for the instance (runbook-confirmed values only: OVER_PROVISIONED, UNDER_PROVISIONED, OPTIMIZED). */
+export type RightsizingFinding = 'over_provisioned' | 'under_provisioned' | 'optimized';
+
+export type RecordedInstanceState = 'pending' | 'running' | 'shutting-down' | 'terminated' | 'stopping' | 'stopped';
+
+export type RecommendationSourceKind = 'ec2_instance' | 'auto_scaling_group' | 'other';
+
+export type SavingsEstimationSource = 'PublicPricing' | 'CostExplorerRightsizing' | 'CostOptimizationHub';
+
+export type PerformanceRiskLevel = 'VeryLow' | 'Low' | 'Medium' | 'High';
+
+export type MigrationEffort = 'VeryLow' | 'Low' | 'Medium' | 'High';
+
+/** A monthly amount AWS reported, with its currency. Never a coerced 0. */
+export interface ReportedAmount {
+  currency: 'USD' | 'CNY' | Unrecognized;
+  value: number;
+}
+
+export interface RightsizingOption {
+  rank: number | null;
+  instanceType: string | null;
+  /** AWS's predicted risk, 0 (always enough capacity) to 4. null when absent or not a finite number. */
+  performanceRisk: number | null;
+  migrationEffort: MigrationEffort | Unrecognized | null;
+  /** Known platform differences; any value DevControl does not know is counted below, never dropped silently. */
+  platformDifferences: string[];
+  unrecognizedPlatformDifferences: number;
+  /** AWS's estimate from On-Demand pricing; null when AWS sent none (never 0 for missing). */
+  awsOnDemandMonthlySavings: ReportedAmount | null;
+  /** AWS's estimate after the discounts it applied; null when AWS sent none. */
+  awsAfterDiscountsMonthlySavings: ReportedAmount | null;
+}
+
+export interface RightsizingRecord {
+  instanceArn: string | null;
+  accountId: string | null;
+  currentInstanceType: string | null;
+  /** null when AWS sent no finding: treated like an unrecognised one (no invented classification). */
+  finding: RightsizingFinding | Unrecognized | null;
+  reasonCodes: string[];
+  unrecognizedReasonCodes: number;
+  instanceState: RecordedInstanceState | Unrecognized | null;
+  idle: 'true' | 'false' | Unrecognized | null;
+  sourceKinds: Array<RecommendationSourceKind | Unrecognized>;
+  currentPerformanceRisk: PerformanceRiskLevel | Unrecognized | null;
+  lookBackPeriodInDays: number | null;
+  lastRefreshTimestamp: string | null;
+  /** True only when AWS returned a Memory utilization metric (CloudWatch agent). */
+  memoryAnalysed: boolean;
+  savingsEstimationSource: SavingsEstimationSource | Unrecognized | null;
+  options: RightsizingOption[];
+}
+
+/** What a source read for one account and region. */
+export type RightsizingSourceRead =
+  | {
+      state: 'available';
+      records: RightsizingRecord[];
+      /** Per-resource errors AWS returned in a successful response: identifiers only, never AWS's message or code text. */
+      resourceErrorIdentifiers: string[];
+    }
+  /** AWS Compute Optimizer isn't enabled for this account (Inactive, or OptInRequiredException). Never "no savings". */
+  | { state: 'not_enrolled' }
+  /** Enrollment is Pending: AWS is turning it on. */
+  | { state: 'enrollment_pending' }
+  /** AWS reports that turning it on failed. */
+  | { state: 'enrollment_failed' }
+  /** The region has no Compute Optimizer endpoint. No call was made. Never "no recommendations". */
+  | { state: 'not_available_in_region' }
+  /** The role may not read Compute Optimizer (a v1 role): only this check is affected, never the connection. */
+  | { state: 'update_connection' }
+  /** Anything else (J-6, fail closed): never "access denied". */
+  | { state: 'couldnt_check'; reason: Exclude<CheckFailureReason, 'permissions'> };
+
+export type RightsizingAccountState = Exclude<RightsizingSourceRead['state'], 'available' | 'couldnt_check'>;
+
+export interface RightsizingSource {
+  readonly provider: 'aws_compute_optimizer';
+  /** Reads the account's own evidence for `region`. Never throws. */
+  read(input: { region: string }): Promise<RightsizingSourceRead>;
+}

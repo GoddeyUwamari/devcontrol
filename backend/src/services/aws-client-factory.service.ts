@@ -37,6 +37,7 @@ import { ResourceExplorer2Client } from '@aws-sdk/client-resource-explorer-2';
 import { ApplicationAutoScalingClient } from '@aws-sdk/client-application-auto-scaling';
 import { BackupClient } from '@aws-sdk/client-backup';
 import { SecurityHubClient } from '@aws-sdk/client-securityhub';
+import { ComputeOptimizerClient } from '@aws-sdk/client-compute-optimizer';
 import { pool } from '../config/database';
 import { assumeRoleAsPlatform, isPlatformAwsCredentialsUnavailable } from './platform-sts';
 import { classifyAssumeRoleError, type AssumeRoleErrorKind } from './connect-role-check';
@@ -82,6 +83,12 @@ export interface AWSClients {
   resourceExplorer: ResourceExplorer2Client;
   backup: BackupClient;
   securityHub: SecurityHubClient;
+  /**
+   * C4b: AWS Compute Optimizer in the home region (EC2 rightsizing). Its reads are in role
+   * contract v2 only; a v1 role is refused, which affects only the rightsizing check.
+   * Optional so the many test client sets that predate it stay valid.
+   */
+  computeOptimizer?: ComputeOptimizerClient;
   region: string;
   enabled: boolean;
   // 12-digit account ID parsed from role_arn, when available — lets account-level
@@ -315,6 +322,7 @@ export class AWSClientFactory {
       resourceExplorer: new ResourceExplorer2Client(config),
       backup: new BackupClient(config),
       securityHub: new SecurityHubClient(config),
+      computeOptimizer: new ComputeOptimizerClient(config),
       region,
       enabled: true,
       accountId,

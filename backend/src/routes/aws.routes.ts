@@ -39,7 +39,7 @@ import { checkNewConnectionRoleArn, DEVCONTROL_ROLE_NAME_PREFIX } from '../utils
 import { parseAccountIdFromArn, parseAwsAccountId } from '../utils/awsAccountId'
 import { PLATFORM_AWS_UNAVAILABLE_MESSAGE } from '../services/platform-sts'
 import { checkConnectRole, type RoleCheckFailure, type RoleCheckPolicy } from '../services/connect-role-check'
-import { runPermissionCheck, type ProbeClients } from '../services/connect-permission-check'
+import { runPermissionCheck, type OptionalProbeClients, type ProbeClients } from '../services/connect-permission-check'
 import { resolveOrganizationExternalId } from '../repositories/aws-external-id.repository'
 import { ConnectCheckSlots, type ConnectSlotRefusal } from '../services/connect-check-slots'
 import { releaseRequestConnection } from '../middleware/request-lifecycle'
@@ -207,7 +207,7 @@ export const CONNECT_STATE_UNAVAILABLE_MESSAGE = "We couldn't start the connecti
  */
 export const connectTestHooks: {
   roleCheckPolicy?: RoleCheckPolicy
-  probeClients?: ProbeClients
+  probeClients?: ProbeClients & OptionalProbeClients
   slots?: ConnectCheckSlots
   iam?: IamSender
   costExplorer?: CostExplorerSender

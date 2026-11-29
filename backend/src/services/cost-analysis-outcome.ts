@@ -16,6 +16,7 @@ import type { OldSnapshotCheckCounts } from './ebs-old-snapshot-evaluation';
 import { AwsCallTimeoutError, isAccessDeniedError, isThrottlingError } from '../utils/awsCallPolicy';
 import type { NatIdleCheckCounts } from './nat-gateway-idle-evaluation';
 import type { CloudWatchLogsUnusedCheckCounts } from './cloudwatch-logs-unused-evaluation';
+import type { Ec2RightsizingCheckCounts } from './ec2-rightsizing-evaluation';
 
 export type CheckOutcome = 'complete' | 'failed';
 
@@ -70,6 +71,12 @@ export interface CostAnalysisCheck {
   nat_idle?: NatIdleCheckCounts;
   /** The unused CloudWatch log group check only (C3a), in the same shape plus the below-floor summary and skipped names. Counts only. */
   cloudwatch_logs_unused?: CloudWatchLogsUnusedCheckCounts;
+  /**
+   * The EC2 rightsizing check only (C4b), in the same shape plus `state`: why there was
+   * no AWS evidence (not enrolled, not available in the region, connection needs
+   * updating, ...). Counts and the state only.
+   */
+  ec2_rightsizing?: Ec2RightsizingCheckCounts;
 }
 
 /** How one reconciliation's findings ended. Reserved Instances use new, refreshed and duplicate only. */
@@ -142,6 +149,7 @@ export function summarizeDetectors(
       ...(observation.success && observation.oldSnapshots ? { old_snapshots: observation.oldSnapshots } : {}),
       ...(observation.success && observation.natIdle ? { nat_idle: observation.natIdle } : {}),
       ...(observation.success && observation.cloudwatchLogsUnused ? { cloudwatch_logs_unused: observation.cloudwatchLogsUnused } : {}),
+      ...(observation.success && observation.ec2Rightsizing ? { ec2_rightsizing: observation.ec2Rightsizing } : {}),
     }));
   checks.push({
     rule_id: ruleIdForIssue(ISSUE_EC2_RESERVED_INSTANCE_OPPORTUNITY),
