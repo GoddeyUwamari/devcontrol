@@ -402,12 +402,24 @@ describe('monthly quota (rulings D8-D9, Q10)', () => {
     expect(stored).toHaveLength(12);
     const wide = installTenantTagReset(new Pool({ ...dbConfig(), max: 12, options: '-c role=devcontrol' }));
     try {
-      // Every transaction holds a connection before any of them counts.
-      const slow: EventProcessor = async (client, o, ev) => { await client.query('SELECT pg_sleep(0.2)'); return processEvent(client, o, ev); };
+      // Every transaction holds a connection, and is inside its processing, before any of them counts.
+      let arrived = 0;
+      let allIn: () => void = () => undefined;
+      const together = new Promise<'together'>((r) => { allIn = () => r('together'); });
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const deadline = new Promise<'late'>((r) => { timer = setTimeout(() => r('late'), 30_000); });
+      const met: string[] = [];
+      const barrier: EventProcessor = async (client, o, ev) => {
+        arrived += 1;
+        if (arrived === stored.length) allIn();
+        met.push(await Promise.race([together, deadline]));
+        return processEvent(client, o, ev);
+      };
       const outcomes = await Promise.all(stored.map((e) => processStoredEvent(wide, org, {
         id: e.id, installationId: String(e.installation_id), event: e.event, action: e.action,
         occurredAt: e.occurred_at, receivedAt: e.received_at, facts: e.facts,
-      }, slow)));
+      }, barrier))).finally(() => clearTimeout(timer));
+      expect(met).toEqual(stored.map(() => 'together'));
       expect(outcomes.filter((o) => o.status === 'processed')).toHaveLength(5);
       expect(outcomes.filter((o) => o.status === 'over_limit')).toHaveLength(7);
     } finally {
