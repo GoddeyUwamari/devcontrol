@@ -1,9 +1,9 @@
 /**
- * Focused coverage for the production-review fix pass: authoritative
- * opportunity count reconciliation, EC2/EBS/RDS/S3 category truthfulness,
- * evaluated-zero vs not-yet-evaluated wording, Top Risk duplicate-text
- * prevention, precise currency formatting, and provider tile state
- * presentation.
+ * Focused coverage for the production-review fix pass, as PR A lays the page
+ * out: authoritative opportunity counts, any-type opportunity truthfulness,
+ * analysis-state wording, precise currency formatting, and the KPI links.
+ * (PR A deleted the Top risk / service status row and the per-category
+ * opportunities grid, and their source pins with them.)
  *
  * Same source-reading approach as the sibling dashboard test files (see
  * their own doc comments for why): Dashboard/these components are wired to
@@ -15,8 +15,6 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const pageSource = readFileSync(join(__dirname, '../page.tsx'), 'utf-8')
-const savingsOpportunitiesSource = readFileSync(join(__dirname, '../../../../components/dashboard/savings-opportunities.tsx'), 'utf-8')
-const infrastructureIntelligenceSource = readFileSync(join(__dirname, '../../../../components/dashboard/infrastructure-intelligence.tsx'), 'utf-8')
 const recentActivityCardSource = readFileSync(join(__dirname, '../../../../components/dashboard/recent-activity-card.tsx'), 'utf-8')
 
 describe('Cost-saving opportunity reconciliation', () => {
@@ -55,31 +53,6 @@ describe('Cost-saving opportunity reconciliation', () => {
     expect(pageSource).toMatch(/queryKey: \['cost-analysis-runs', 'all', 5, organization\?\.id\],\s*queryFn: \(\) => costRecommendationsService\.getAnalysisRuns\(5, 'all'\)/)
     expect(pageSource).toMatch(/runs: \{ data: analysisRuns, isError: analysisRunsFailed && analysisRuns === undefined \}/)
     expect(pageSource).not.toMatch(/analysisRuns\?\.some\(|pickLatestAnalysis|deriveAnalysisStatus/)
-  })
-
-  it('SavingsOpportunities only ever shows "Not currently evaluated" when evaluationState is not_evaluated, never merely because a category count is 0', () => {
-    expect(savingsOpportunitiesSource).toMatch(/not_evaluated:\s*'Not currently evaluated'/)
-    // The truthful-zero render path must be reachable independently of count,
-    // and an active recommendation is always shown whatever the state.
-    expect(savingsOpportunitiesSource).toMatch(/evaluationState === 'evaluated' \|\| count > 0[^]*?countPhrase\(count\)/)
-  })
-
-  it('a genuinely evaluated, zero-result category renders a real zero ("0 detected"), not the unevaluated message', () => {
-    expect(savingsOpportunitiesSource).toMatch(/function countPhrase\(count: number\): string \{\s*if \(count === 0\) return '0 detected'/)
-  })
-
-  it('"View all (N)" reads the same authoritative totalActiveCount prop, never re-summing only the 4 known categories', () => {
-    expect(savingsOpportunitiesSource).not.toMatch(/items\.reduce\(/)
-    expect(savingsOpportunitiesSource).toMatch(/`View all \(\$\{totalActiveCount\}\) →`/)
-    // No authoritative count (stats failed): no number at all.
-    expect(savingsOpportunitiesSource).toMatch(/totalActiveCount === null \? 'View all →'/)
-  })
-})
-
-describe('Top Risk: no duplicated sentence', () => {
-  it('shows the finding text once, with no second description slot when a risk exists (never repeats topRisk verbatim in both slots)', () => {
-    expect(infrastructureIntelligenceSource).toMatch(/const description = topRisk\s*\?\s*null/)
-    expect(infrastructureIntelligenceSource).not.toMatch(/description=\{\s*topRisk \?\? '/)
   })
 })
 
@@ -121,39 +94,8 @@ describe('Infrastructure Posture: canonical System Intelligence source, no clien
     const kpiMatch = pageSource.match(/label=\{INFRASTRUCTURE_TILE_TITLE\}\s*value=\{postureValue\}/)
     expect(kpiMatch).not.toBeNull()
     expect(pageSource).not.toMatch(/overallHealth=\{\{ score: displayedHealthScore/)
-    expect(infrastructureIntelligenceSource).not.toMatch(/label="Overall Health"/)
-  })
-})
-
-describe('Infrastructure Intelligence: Overall Health / Cloud Spend duplication removed, System Status links to Monitoring', () => {
-  it('no longer renders Overall Health or Cloud Spend cards (they duplicated the primary KPI row above)', () => {
-    expect(infrastructureIntelligenceSource).not.toMatch(/label="Overall Health"/)
-    expect(infrastructureIntelligenceSource).not.toMatch(/label="Cloud Spend"/)
-    expect(infrastructureIntelligenceSource).not.toMatch(/overallHealth:/)
-    expect(infrastructureIntelligenceSource).not.toMatch(/cloudSpend:/)
-  })
-
-  it('keeps Top Risk and the DevControl service status card (PR-UI-b title)', () => {
-    expect(infrastructureIntelligenceSource).toMatch(/>Top Risk</)
-    expect(infrastructureIntelligenceSource).toMatch(/export const SERVICE_STATUS_TITLE = 'DevControl service status'/)
-    expect(infrastructureIntelligenceSource).not.toMatch(/DevControl System Health/)
-  })
-
-  it('the service status card no longer links to /status (PR-UI-b, §F row 7); Top Risk keeps its own arrow', () => {
-    expect(infrastructureIntelligenceSource).not.toMatch(/SYSTEM_STATUS_HREF/)
-    expect(infrastructureIntelligenceSource).not.toMatch(/['"`]\/status['"`]/)
-    expect(infrastructureIntelligenceSource).not.toMatch(/Open DevControl status/)
-    expect(infrastructureIntelligenceSource.match(/<CardArrowLink\b/g)).toHaveLength(1)
-    expect(infrastructureIntelligenceSource).not.toMatch(/<a\b/)
-  })
-
-  it('System Status no longer targets /observability -- no page exists there (live 404); /observability/* only has alerts and alert-history', () => {
-    expect(infrastructureIntelligenceSource).not.toMatch(/href=["'`]\/observability["'`]/)
-  })
-
-  it('the section header still has no "View details" link -- Top Risk (AI-derived, cross-cutting) + System Status still has no single representative page', () => {
-    expect(infrastructureIntelligenceSource).not.toMatch(/detailsHref\??:/)
-    expect(infrastructureIntelligenceSource).not.toMatch(/href=\{?["'`]\/observability\/alerts/)
+    // PR A deleted InfrastructureIntelligence (no Top risk card, no service status card).
+    expect(pageSource).not.toMatch(/InfrastructureIntelligence|label="Overall Health"/)
   })
 })
 

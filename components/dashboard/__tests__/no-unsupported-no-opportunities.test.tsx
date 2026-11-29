@@ -7,53 +7,34 @@
  */
 import { describe, it, expect } from 'vitest'
 import { render } from '@testing-library/react'
-import { RecommendedActionCard } from '../recommended-action-card'
-import { SavingsOpportunities } from '../savings-opportunities'
-import { EstimatedSavingsSummary } from '../executive-roi-card'
+import { RecommendedActionBanner } from '../recommended-action-banner'
+import { CostOpportunitySection } from '../cost-opportunity-card'
+import { PRIORITY_BADGE } from '@/app/(app)/dashboard/costOpportunity'
+import { NONE_FOUND } from '@/lib/savings-basis'
 
 const NO_OPPORTUNITIES_CLAIM = /no (active )?(cost[- ])?(saving|optimi[sz]ation)s? ?(opportunit|found|detected|identified)|no savings|nothing to optimi|no waste/i
 
-describe('dashboard cards with nothing active draw no "no opportunities" conclusion', () => {
-  it('RecommendedActionCard renders nothing at all', () => {
-    const { container } = render(<RecommendedActionCard opportunityCount={0} savingsLabel={null} ctaHref="/cost-optimization" />)
+describe('dashboard cards with nothing active draw no "no opportunities" conclusion (PR A)', () => {
+  it('the recommended action banner renders nothing at all', () => {
+    const { container } = render(<RecommendedActionBanner action={null} />)
     expect(container).toBeEmptyDOMElement()
   })
 
-  it('SavingsOpportunities, evaluated with no categories, makes no claim', () => {
-    const { container } = render(<SavingsOpportunities items={[]} evaluationState="evaluated" totalActiveCount={0} />)
-    expect(container.textContent).not.toMatch(NO_OPPORTUNITIES_CLAIM)
-  })
-
-  it('EstimatedSavingsSummary with no savings figure makes no claim', () => {
-    const { container } = render(<EstimatedSavingsSummary monthlySavingsLabel={null} annualSavingsLabel={null} isDemoActive={false} />)
-    expect(container.textContent).not.toMatch(NO_OPPORTUNITIES_CLAIM)
+  it('Cost-saving opportunities with nothing open makes no claim: "None found" only, or nothing', () => {
+    for (const text of [NONE_FOUND, null]) {
+      const { container, unmount } = render(<CostOpportunitySection view={{ state: 'none', text }} notes={[]} />)
+      expect(container.textContent).not.toMatch(NO_OPPORTUNITIES_CLAIM)
+      unmount()
+    }
   })
 })
 
 describe('real findings stay visible, with savings labeled as estimates', () => {
-  it('RecommendedActionCard shows the count, an estimated savings label, and the CTA', () => {
-    const { container } = render(<RecommendedActionCard opportunityCount={3} savingsLabel="$94.50/mo" ctaHref="/cost-optimization" />)
-    expect(container.textContent).toContain('3 optimization opportunities identified')
-    expect(container.textContent).toContain('Estimated potential savings: $94.50/mo')
-    expect(container.textContent).toContain('Review 3 recommendations')
-  })
-
-  it('SavingsOpportunities shows a category with an active finding', () => {
-    const { container } = render(
-      <SavingsOpportunities
-        items={[{ type: 'EC2', title: 'Review EC2 instances', description: 'Idle-instance candidates (low average CPU) and Reserved Instance coverage estimates', count: 1, savingsLabel: '$70.00/mo' }]}
-        evaluationState="evaluated"
-        totalActiveCount={1}
-      />
-    )
-    expect(container.textContent).toContain('Review EC2 instances')
-    expect(container.textContent).toContain('$70.00/mo')
-    expect(container.textContent).not.toMatch(/right-?siz/i)
-  })
-
-  it('EstimatedSavingsSummary labels its figure as estimated', () => {
-    const { container } = render(<EstimatedSavingsSummary monthlySavingsLabel="$94.50" annualSavingsLabel="$1,134" isDemoActive={false} />)
-    expect(container.textContent).toContain('Estimated monthly savings')
-    expect(container.textContent).toContain('(estimated)')
+  it('the opportunity card shows the group, its estimate and the CTA, never as confirmed savings', () => {
+    const { container } = render(<CostOpportunitySection view={{ state: 'card', card: { resourceType: 'EBS', serviceLine: 'EBS · 3 findings', count: 3, severity: 'HIGH', priority: PRIORITY_BADGE.HIGH, title: 'Optimize EBS volumes', figure: { kind: 'firm', cents: 94.5, text: '$94.50/mo' } } }} notes={[]} />)
+    expect(container.textContent).toContain('EBS · 3 findings')
+    expect(container.textContent).toContain('$94.50/mo')
+    expect(container.textContent).toContain('Review recommendation →')
+    expect(container.textContent).not.toMatch(/saved|realized|confirmed/i)
   })
 })

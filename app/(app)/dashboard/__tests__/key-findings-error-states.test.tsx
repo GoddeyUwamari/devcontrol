@@ -5,8 +5,7 @@
  * row): the page's own queries/hooks fail (network doubles reject), and each fact
  * must say "Unavailable" rather than a legitimate-looking empty/zero result. Also pins the
  * genuine-empty states, useComplianceFrameworks' actual error semantics, and demo
- * mode. Component-level state coverage lives in
- * components/dashboard/__tests__/security-compliance-summary-error-states.test.tsx.
+ * mode.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, waitFor, within } from '@testing-library/react'
