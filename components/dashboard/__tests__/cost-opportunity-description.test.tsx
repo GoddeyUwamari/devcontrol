@@ -10,7 +10,7 @@ import { PRIORITY_BADGE, type CostOpportunityCard } from '@/app/(app)/dashboard/
 
 const card = (extra: Partial<CostOpportunityCard> = {}): CostOpportunityCard => ({
   resourceType: 'S3', serviceLine: 'S3 · 1 finding', count: 1, severity: 'LOW', priority: PRIORITY_BADGE.LOW,
-  title: 'Optimize S3 storage', figure: { kind: 'ceiling', cents: 0.01, text: 'Up to $0.01/mo · Upper bound' }, ...extra,
+  title: 'Optimize S3 storage', figure: { kind: 'ceiling', cents: 0.01, text: 'Up to $0.01/mo' }, ...extra,
 })
 
 describe('the description line', () => {
@@ -26,9 +26,21 @@ describe('the description line', () => {
     expect(screen.getByTestId('cost-opportunity-card').querySelectorAll('p')).toHaveLength(2)
   })
 
-  it('the figure text is exactly as before ("Up to $X/mo · Upper bound"), only sized like the mock', () => {
+  it('fix round items 3-4: the figure "Up to $X/mo" (22 px, 700; "/mo" 13 px, 500, slate-500), "Upper bound" its own purple tag, Low priority the grey pill', () => {
     render(<CostOpportunitySection view={{ state: 'card', card: card() }} notes={[]} />)
-    expect(screen.getByTestId('cost-opportunity-figure').textContent).toBe('Up to $0.01/mo · Upper bound')
+    const figure = screen.getByTestId('cost-opportunity-figure')
+    expect(figure.textContent).toBe('Up to $0.01/mo')
+    expect(figure.className.split(/\s+/)).toEqual(expect.arrayContaining(['text-[22px]', 'font-bold']))
+    expect(screen.getByTestId('cost-opportunity-per-month').className.split(/\s+/)).toEqual(expect.arrayContaining(['text-[13px]', 'font-medium', 'text-slate-500']))
+    const tag = screen.getByTestId('cost-opportunity-upper-bound')
+    expect(tag.textContent).toBe('Upper bound')
+    expect(tag.className.split(/\s+/)).toEqual(expect.arrayContaining(['bg-[var(--bg-accent)]', 'text-ink-accent']))
+    expect(screen.getByTestId('cost-opportunity-priority').className.split(/\s+/)).toEqual(expect.arrayContaining(['bg-slate-100', 'text-ink-muted']))
+  })
+
+  it('a firm figure has no "Upper bound" tag', () => {
+    render(<CostOpportunitySection view={{ state: 'card', card: card({ figure: { kind: 'firm', cents: 5.17, text: '$5.17/mo' } }) }} notes={[]} />)
+    expect(screen.queryByTestId('cost-opportunity-upper-bound')).toBeNull()
   })
 })
 

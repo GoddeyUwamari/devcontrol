@@ -97,9 +97,10 @@ describe('Infrastructure posture breakdown inside the tile (PR A: the separate s
     renderDashboard()
     await waitFor(() => expect(breakdown()).toBeInTheDocument())
     expect(within(postureKpi()).getByText('69')).toBeInTheDocument()
-    expect(within(breakdown()).getByTestId('posture-breakdown-cost')).toHaveTextContent('Cost95/100')
-    expect(within(breakdown()).getByTestId('posture-breakdown-security')).toHaveTextContent('Security59/100')
-    expect(within(breakdown()).getByTestId('posture-breakdown-observability')).toHaveTextContent('Alert Coverage55/100')
+    // match-mock fix round item 12: the label on the left, the plain value on the right (no "/100").
+    expect(within(breakdown()).getByTestId('posture-breakdown-cost').textContent).toBe('Cost95')
+    expect(within(breakdown()).getByTestId('posture-breakdown-security').textContent).toBe('Security59')
+    expect(within(breakdown()).getByTestId('posture-breakdown-observability').textContent).toBe('Alert Coverage55')
     expect(within(breakdown()).queryByText('69')).toBeNull()
     expect(intelligenceSpy).toHaveBeenCalledTimes(1)
     expect(client.getQueryCache().findAll({ queryKey: ['system-intelligence'] })).toHaveLength(1)
@@ -175,7 +176,8 @@ describe('Infrastructure Posture KPI', () => {
     } as never)
     renderDashboard()
     await waitFor(() => expect(within(postureKpi()).getByTestId('posture-partial')).toHaveTextContent('Partial'))
-    expect(within(within(breakdown()).getByTestId('posture-breakdown-observability')).getByText('Partial')).toBeInTheDocument()
+    // match-mock fix round item 12: no per-row "Partial" chip in the tile; the panel below still says so.
+    expect(within(within(breakdown()).getByTestId('posture-breakdown-observability')).queryByText('Partial')).toBeNull()
     expect(within(within(breakdown()).getByTestId('posture-breakdown-cost')).queryByText('Partial')).toBeNull()
     // No reason paragraph on the face.
     expect(postureKpi().textContent).not.toContain(OBS_REASON)

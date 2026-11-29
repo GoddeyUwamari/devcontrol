@@ -11,7 +11,7 @@ import { useInViewOnce, useResourceChecks } from '@/lib/hooks/useResourceChecks'
 import { resourceChecksView } from './resource-checks-section'
 import { RECORD_DEPLOYMENT_HREF, useEngineeringHealth } from './engineering-health-card'
 import { DemoTag } from './demo-tag'
-import { complianceRowFacts, COMPLIANCE_HREF, DORA_METRICS_HREF, doraRowText, MONITORING_HREF, monitoringRowParts } from '@/app/(app)/dashboard/acrossDevControl'
+import { complianceRowFacts, type ComplianceFact, COMPLIANCE_HREF, DORA_METRICS_HREF, doraRowText, MONITORING_HREF, monitoringRowParts } from '@/app/(app)/dashboard/acrossDevControl'
 import { UNAVAILABLE } from '@/app/(app)/dashboard/dashboardCompliance'
 
 export const ACROSS_DEVCONTROL_TITLE = 'Across DevControl'
@@ -127,6 +127,8 @@ export function ComplianceRow(props: {
   customFrameworksSubtext: string
   customFrameworksLoading: boolean
   customFrameworksError: boolean
+  /** The configured custom frameworks' count (real mode): "N custom framework(s)" when above 0. */
+  customFrameworksCount?: number | null
   demo: boolean
 }) {
   // A failed request is "Unavailable", never that fact's empty or not-evaluated text.
@@ -138,16 +140,30 @@ export function ComplianceRow(props: {
     customFrameworksText: props.customFrameworksError ? UNAVAILABLE : props.customFrameworksSubtext,
     customFrameworksLoading: props.customFrameworksLoading,
   })
+  // The mock's one summary line: "Resource compliance … · SOC 2 readiness: … · N custom framework(s)",
+  // from the same facts and states (a loading fact keeps its skeleton, a failed one "Unavailable").
+  const byKey = Object.fromEntries(facts.map((f) => [f.key, f])) as Record<ComplianceFact['key'], ComplianceFact>
+  const count = props.customFrameworksCount
+  const countText = !props.customFrameworksError && typeof count === 'number' && count > 0 ? `${count} custom framework${count === 1 ? '' : 's'}` : null
+  const parts: Array<{ fact: ComplianceFact; label: string | null; text: string | null }> = [
+    { fact: byKey['resource-compliance'], label: 'Resource compliance', text: byKey['resource-compliance'].text },
+    { fact: byKey.soc2, label: 'SOC 2 readiness:', text: byKey.soc2.text },
+    { fact: byKey['custom-frameworks'], label: countText && byKey['custom-frameworks'].text !== null ? null : 'Custom frameworks:', text: byKey['custom-frameworks'].text === null ? null : countText ?? byKey['custom-frameworks'].text },
+  ]
   return (
     <Row icon={ListChecks} category="Security" title="Compliance" href={COMPLIANCE_HREF} linkLabel="Open compliance" testId="across-compliance" demo={props.demo}>
-      <ul className="list-none m-0 p-0 flex flex-col gap-0.5">
-        {facts.map((fact) => (
-          <li key={fact.key} className="flex flex-wrap items-center gap-x-1" data-testid={`across-compliance-${fact.key}`}>
-            <span className="font-medium text-ink">{fact.label}:</span>
-            {fact.text === null ? <Skeleton className="h-3 w-24 inline-block" /> : <span>{fact.text}</span>}
-          </li>
+      <p className="m-0">
+        {parts.map(({ fact, label, text }, i) => (
+          <span key={fact.key}>
+            {i > 0 && <span aria-hidden="true"> · </span>}
+            <span data-testid={`across-compliance-${fact.key}`}>
+              {label && <span className="font-medium text-ink">{label}</span>}
+              {label && text !== null && ' '}
+              {text === null ? <Skeleton className="h-3 w-24 inline-block align-middle" /> : <span>{text}</span>}
+            </span>
+          </span>
         ))}
-      </ul>
+      </p>
     </Row>
   )
 }
@@ -172,6 +188,7 @@ export function AcrossDevControlCard(props: {
   customFrameworksSubtext: string
   customFrameworksLoading: boolean
   customFrameworksError: boolean
+  customFrameworksCount?: number | null
 }) {
   // The mock: the section label outside the card, then one card of rows.
   return (
@@ -189,6 +206,7 @@ export function AcrossDevControlCard(props: {
           customFrameworksSubtext={props.customFrameworksSubtext}
           customFrameworksLoading={props.customFrameworksLoading}
           customFrameworksError={props.customFrameworksError}
+          customFrameworksCount={props.customFrameworksCount}
           demo={props.isDemoActive}
         />
       </ul>

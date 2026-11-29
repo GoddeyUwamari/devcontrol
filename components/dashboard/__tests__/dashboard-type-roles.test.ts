@@ -13,7 +13,7 @@ describe('D2: every panel heading is the section role (18 px); the mock\'s eyebr
   it.each([
     ['resource-checks-section.tsx', '<h3 className="text-section text-ink m-0">{RESOURCE_CHECKS_TITLE}</h3>'],
     ['engineering-health-card.tsx', '<h3 className="text-section text-ink">Engineering Health</h3>'],
-    ['recent-activity-card.tsx', '<h3 className="text-section text-ink">Recent Activity</h3>'],
+    ['recent-activity-card.tsx', '<h3 className="text-section text-ink m-0 mb-2" data-testid="recent-activity-title">{RECENT_ACTIVITY_TITLE}</h3>'],
     ['cost-trend-chart.tsx', '<CardTitle className="text-section">{COST_TREND_TITLE}</CardTitle>'],
     ['cost-trends-card.tsx', '<h3 className="text-section text-ink">{COST_TREND_TITLE}</h3>'],
     // PR A's sections.

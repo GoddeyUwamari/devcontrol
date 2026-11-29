@@ -29,7 +29,7 @@ interface DashboardMetricCardProps {
   /** The mock's sparkline under the captions (path in a 300 × 40 box); omitted when there is no daily data. */
   sparklinePath?: string | null
   /** Score bar; omitted whenever there is no real score. */
-  progress?: { value: number; fillClassName: string; ariaValueText: string }
+  progress?: { value: number; fillClassName: string; ariaValueText: string; trackClassName?: string }
   /** Content inside the tile under the captions (the Infrastructure tile's component breakdown). */
   children?: ReactNode
   /** Demo mode: the "Demo" tag beside the title (every card showing a number in demo mode). */
@@ -94,7 +94,7 @@ export function DashboardMetricCard({ icon: Icon, iconColor, iconBackground, lab
         {progress && (
           <Progress
             value={progress.value}
-            className="h-2 mt-4 bg-[color:var(--border)]"
+            className={`mt-4 ${progress.trackClassName ?? 'h-2 bg-[color:var(--border)]'}`}
             indicatorClassName={progress.fillClassName}
             aria-label={`${label} score`}
             aria-valuenow={progress.value}

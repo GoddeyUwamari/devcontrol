@@ -11,12 +11,13 @@
  *   wording for the same fact (basis, range, updating state). Chip: billed spend
  *   is Checked, a partial section or an inventory estimate Partly checked, no
  *   usable figure Not checked.
- * - Resources: the Services page's organising line, then the partly-checked
- *   sentence (regionPartial.ts) and a "See regions" link to the region coverage.
+ * - Resources: the partly-checked sentence (regionPartial.ts) with a "See
+ *   regions" link to the region coverage; when nothing was partly checked, the
+ *   Services page's organising line.
  *   Chip: Partly checked with that sentence, a running scan or regions not
  *   checked; Not checked when no scan finished, the region list is unread or the
  *   scan failed; otherwise Checked.
- * - Security: "Account and resource checks", then the security component's own
+ * - Security: "Account and resource checks · <last scan time>", then the security component's own
  *   reason, and "Compliance scan pending" under the shared rule
  *   (complianceScanPending). Chip: Partly checked when pending or the component's
  *   evidence is partial; Checked with a ready score; Not checked otherwise; no
@@ -65,6 +66,8 @@ export function scanCoverageRows(i: {
   costSource: string | null | undefined
   /** The spend section the caption is read from (its provenance and state give the Costs chip). */
   costSpend?: CostSummary['spend'] | undefined
+  /** The last finished scan's time ("today, 1:00 PM"), the same one the freshness line states; null when unknown. */
+  scanTime?: string | null
   intelligence: { loading: boolean; components: Components }
 }): ScanCoverageRow[] {
   const rows: ScanCoverageRow[] = []
@@ -73,12 +76,14 @@ export function scanCoverageRows(i: {
 
   const resources = resourcesCoverageLines(i.coverage)
   if (i.coverage && resources.length > 0) {
-    const partial = regionPartialSentence(i.coverage) !== null
+    const sentence = regionPartialSentence(i.coverage)
+    const partial = sentence !== null
     rows.push({
       key: 'resources',
       label: 'Resources',
       status: resourcesStatus(i.coverage, partial),
-      lines: resources,
+      // The mock: partly checked shows the sentence alone (no organising count line); otherwise the organising line.
+      lines: sentence !== null ? [sentence] : resources,
       ...(partial ? { link: { href: REGION_COVERAGE_HREF, label: SEE_REGIONS } } : {}),
     })
   }
@@ -89,7 +94,7 @@ export function scanCoverageRows(i: {
     label: 'Security',
     status: securityStatus(i.intelligence, pending),
     lines: [
-      SECURITY_COVERAGE_LINE,
+      i.scanTime ? `${SECURITY_COVERAGE_LINE} · ${i.scanTime}` : SECURITY_COVERAGE_LINE,
       ...(i.securityReason ? [i.securityReason] : []),
       ...(pending ? ['Compliance scan pending'] : []),
       ...(!i.intelligence.loading && !i.intelligence.components?.security ? ['Unavailable'] : []),

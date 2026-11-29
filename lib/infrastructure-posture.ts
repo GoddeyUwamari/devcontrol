@@ -76,6 +76,12 @@ const COST_LIMITATION_CAPTIONS: Array<[sentence: string, caption: string]> = [
   ['Anomaly checks not yet active.', 'anomaly checks not yet active'],
 ]
 
+/** The cost component's known limitations in their short wording ("anomaly checks not yet active"), from its reason. */
+export function costLimitationCaptions(reason: string | null | undefined): string[] {
+  const sentences = (reason ?? '').split(/(?<=\.)\s+/)
+  return COST_LIMITATION_CAPTIONS.filter(([sentence]) => sentences.includes(sentence)).map(([, caption]) => caption)
+}
+
 /**
  * The Cost tile's one caption: where its spend comes from (the component's
  * costSource -- AWS Cost Explorer billed spend for the trailing 30 days since
@@ -87,8 +93,7 @@ export function costComponentCaption(component: Pick<SystemIntelligenceResult['c
   const source = component.costSource === 'estimated'
     ? 'Monthly run-rate estimate'
     : component.costSource === 'actual' ? 'Based on AWS Cost Explorer spend' : null
-  const sentences = (component.reason ?? '').split(/(?<=\.)\s+/)
-  const limitations = COST_LIMITATION_CAPTIONS.filter(([sentence]) => sentences.includes(sentence)).map(([, caption]) => caption)
+  const limitations = costLimitationCaptions(component.reason)
   const parts = [source, ...limitations].filter((p): p is string => p !== null)
   if (parts.length === 0) return null
   const caption = parts.join(' · ')

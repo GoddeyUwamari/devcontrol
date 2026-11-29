@@ -177,39 +177,30 @@ describe('with the real activity query: org-scoped, fetched once, toggle never f
   })
 })
 
-describe('status icons (PR-ICONS-a)', () => {
+describe('rows in the mock\'s style (match-mock fix round item 7): dot, bold title, grey subline, time on the right', () => {
   const at = (type: ActivityEvent['type'], message: string, severity?: string): ActivityEvent =>
     ({ type, message, timestamp: new Date(NOW).toISOString(), ...(severity ? { severity } : {}) } as ActivityEvent)
-  const rowOf = (message: string) => screen.getByText(message).closest('div.flex.items-start') as HTMLElement
+  const rowOf = (message: string) => screen.getByText(message).closest('[data-testid="activity-row"]') as HTMLElement
 
   it.each([
-    { type: 'sync' as const, kind: 'success', glyph: 'circle-check', label: /^sync$/i, severity: undefined },
-    { type: 'security' as const, kind: 'security', glyph: 'shield-check', label: /^security · high$/i, severity: 'high' },
-    { type: 'anomaly' as const, kind: 'security', glyph: 'shield-check', label: /^anomaly · medium$/i, severity: 'medium' },
-  ])('$type → filled $glyph ($kind), aria-hidden next to the unchanged message and type text', ({ type, kind, glyph, label, severity }) => {
-    render(card([at(type, 'Row message', severity)]))
-    const row = rowOf('Row message')
-    const icon = row.querySelector('svg')!
-    expect(icon.getAttribute('data-status-kind')).toBe(kind)
-    expect(icon.getAttribute('data-glyph')).toBe(glyph)
-    expect(icon).toHaveAttribute('aria-hidden', 'true')
-    expect(within(row).getByText('Row message')).toBeInTheDocument()
-    expect(row.querySelector('p.text-meta.text-ink-muted')).toHaveTextContent(label)
-  })
-
-  it('optimization and score keep their outline icons (not status icons)', () => {
-    render(card([at('optimization', 'Opt row'), at('score', 'Score row')]))
-    for (const [message, cls] of [['Opt row', 'lucide-trending-up'], ['Score row', 'lucide-gauge']]) {
-      const icon = rowOf(message).querySelector('svg')!
-      expect(icon).not.toHaveAttribute('data-status-kind')
-      expect(icon.getAttribute('class')).toContain(cls)
-    }
-    expect(within(rowOf('Score row')).getByText('Historical snapshot')).toBeInTheDocument()
-  })
-
-  it('no lucide outline check or shield-alert is left for status events', () => {
-    render(card([at('sync', 'A'), at('security', 'B', 'high'), at('anomaly', 'C')]))
-    expect(document.querySelector('.lucide-circle-check-big, .lucide-check-circle-2, .lucide-circle-check, .lucide-shield-alert')).toBeNull()
-    expect(screen.getAllByTestId('activity-status-icon')).toHaveLength(3)
+    { type: 'sync' as const, message: 'AWS resources synced', dot: 'bg-green-600', sub: /^sync$/i, severity: undefined },
+    { type: 'optimization' as const, message: 'Cost opportunity found', dot: 'bg-violet-600', sub: /^optimization · low$/i, severity: 'low' },
+    { type: 'score' as const, message: 'Security score updated', dot: 'bg-slate-500', sub: /^Historical snapshot$/, severity: undefined },
+    { type: 'security' as const, message: 'Security finding detected · medium iam issue', dot: 'bg-amber-600', sub: /^security · medium$/i, severity: 'medium' },
+    { type: 'anomaly' as const, message: 'Anomaly', dot: 'bg-amber-600', sub: /^anomaly · medium$/i, severity: 'medium' },
+    { type: 'security' as const, message: 'Security finding resolved · high iam issue', dot: 'bg-green-600', sub: /^security · high$/i, severity: 'high' },
+  ])('$type "$message" → $dot dot, the unchanged message and subline', ({ type, message, dot, sub, severity }) => {
+    render(card([at(type, message, severity)]))
+    const row = rowOf(message)
+    const dotEl = within(row).getByTestId('activity-dot')
+    expect(dotEl.className.split(/\s+/)).toEqual(expect.arrayContaining([dot, 'w-2', 'h-2', 'rounded-full']))
+    expect(dotEl).toHaveAttribute('aria-hidden', 'true')
+    expect(row.className.split(/\s+/)).toEqual(expect.arrayContaining(['border-t']))
+    const [title, subline] = row.children[1].children
+    expect(title.textContent).toBe(message)
+    expect(title.className).toContain('font-semibold')
+    expect(subline).toHaveTextContent(sub)
+    expect(row.lastElementChild!.textContent).toMatch(/ago$/)
+    expect(row.querySelector('svg')).toBeNull()
   })
 })

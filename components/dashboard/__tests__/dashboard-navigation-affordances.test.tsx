@@ -34,7 +34,19 @@ describe('the Compliance row (PR A: the former Key Findings compliance rows)', (
     expect(links).toHaveLength(1)
     expect(links[0]).toHaveAttribute('href', '/compliance/frameworks')
     expect(links[0]).toHaveAccessibleName('Open compliance')
-    for (const text of ['SOC 2 readiness:', 'Resource compliance:', 'Custom frameworks:']) expect(screen.getByText(text).closest('a')).toBeNull()
+    for (const text of ['SOC 2 readiness:', 'Resource compliance', 'Custom frameworks:']) expect(screen.getByText(text).closest('a')).toBeNull()
+  })
+
+  it('match-mock: one summary line, "Resource compliance … · SOC 2 readiness: … · N custom framework(s)", from the same values', () => {
+    const props = { soc2Subtext: '6 of 6 criteria evaluated', soc2Loading: false, soc2Error: false, resourceComplianceStatus: '2 High · 2 Medium · 6 Low', resourceComplianceLoading: false, customFrameworksSubtext: '1 framework configured', customFrameworksLoading: false, customFrameworksError: false, demo: false }
+    const { unmount } = render(<ul><ComplianceRow {...props} customFrameworksCount={1} /></ul>)
+    const status = screen.getByTestId('across-compliance-status')
+    expect(status.querySelectorAll('p')).toHaveLength(1)
+    expect(status.textContent).toBe('Resource compliance 2 High · 2 Medium · 6 Low · SOC 2 readiness: 6 of 6 criteria evaluated · 1 custom framework')
+    unmount()
+    // No count (none configured, or a failed request): the existing wording.
+    render(<ul><ComplianceRow {...props} customFrameworksSubtext="No custom frameworks yet" customFrameworksCount={0} /></ul>)
+    expect(screen.getByTestId('across-compliance-status').textContent).toBe('Resource compliance 2 High · 2 Medium · 6 Low · SOC 2 readiness: 6 of 6 criteria evaluated · Custom frameworks: No custom frameworks yet')
   })
 })
 

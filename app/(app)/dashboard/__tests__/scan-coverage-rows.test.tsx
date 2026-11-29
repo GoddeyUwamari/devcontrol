@@ -56,6 +56,11 @@ describe('bug (b): the Security row always shows', () => {
     expect(security.status).toBe('checked')
   })
 
+  it('fix round item 10: "Account and resource checks · <last scan time>" when the scan time is known', () => {
+    expect(row(rows({ scanTime: 'today, 1:00 PM' }), 'security')!.lines).toEqual(['Account and resource checks · today, 1:00 PM'])
+    expect(row(rows({ scanTime: null }), 'security')!.lines).toEqual([SECURITY_COVERAGE_LINE])
+  })
+
   it('its existing states: the reason, then "Compliance scan pending" (Partly checked)', () => {
     const security = row(rows({ securityReason: 'Account checks only', resourceScanCompleted: false }), 'security')!
     expect(security.lines).toEqual([SECURITY_COVERAGE_LINE, 'Account checks only', 'Compliance scan pending'])
@@ -84,17 +89,18 @@ describe('chips per state', () => {
     expect(row(rows({ costSource: null }), 'costs')).toBeUndefined()
   })
 
-  it('Resources: the live shape is Partly checked with the sentence and the "See regions" link', () => {
+  it('Resources: the live shape is Partly checked with the sentence alone (no count line) and the "See regions" link', () => {
     const resources = row(rows(), 'resources')!
     expect(resources.status).toBe('partial')
-    expect(resources.lines).toEqual(['17 of 17 regions checked · 5 with resources · 12 partly checked', noViewSentence({ n: 12, m: 17 })])
+    expect(resources.lines).toEqual([noViewSentence({ n: 12, m: 17 })])
+    expect(resources.lines.join(' ')).not.toMatch(/regions checked|with resources|\d+ partly checked/)
     expect(resources.link).toEqual({ href: '/services#region-coverage', label: 'See regions' })
   })
 
   it('Resources: incomplete warnings keep the sentence without numbers', () => {
     const resources = row(rows({ coverage: liveMultiRegionCoverage({ warningsComplete: false }) }), 'resources')!
     expect(resources.status).toBe('partial')
-    expect(resources.lines[1]).toBe(noViewSentence(null))
+    expect(resources.lines).toEqual([noViewSentence(null)])
   })
 
   it('Resources: every region clean is Checked, with no link; no scan yet is Not checked', () => {
@@ -107,6 +113,8 @@ describe('chips per state', () => {
     const resources = row(rows({ coverage: clean }), 'resources')!
     expect(resources.status).toBe('checked')
     expect(resources.link).toBeUndefined()
+    // Nothing partly checked: the Services page's organising line, as before.
+    expect(resources.lines).toEqual(['17 of 17 regions checked · 5 with resources · 12 empty'])
     const noScan = liveMultiRegionCoverage()
     noScan.multi_region = { ...noScan.multi_region!, scan: null, coverage_status: 'unavailable', regions_checked: { ...noScan.multi_region!.regions_checked, by_state: { ...noScan.multi_region!.regions_checked.by_state, checked_with_warnings: 0 } } }
     expect(row(rows({ coverage: noScan }), 'resources')!.status).toBe('not_checked')

@@ -3,7 +3,7 @@ import { formatDistanceToNow } from 'date-fns'
 import { ShieldCheck } from 'lucide-react'
 import { DASHBOARD_ICON_STROKE } from './icon-stroke'
 import { Skeleton } from '@/components/ui/skeleton'
-import { toneText } from './evidence-badge'
+import { HIGH_PILL_CLASS, toneText } from './evidence-badge'
 import { DemoTag } from './demo-tag'
 import type { AccountSecurityFinding, ComplianceSeverity } from '@/lib/services/account-security-findings.service'
 import { openFindingsInOrder } from '@/app/(app)/dashboard/recommendedAction'
@@ -13,9 +13,10 @@ export const SECURITY_FINDINGS_TITLE = 'Security findings'
 export const TOP_FINDINGS = 4
 const FINDINGS_HREF = '/security#findings'
 
-const PILL: Record<ComplianceSeverity, { label: string; color: string; background: string }> = {
+// High is the mock's red pill (HIGH_PILL_CLASS, no inline colour); Medium stays the mock's amber.
+const PILL: Record<ComplianceSeverity, { label: string; color: string; background: string; className?: string }> = {
   critical: { label: 'Critical', color: 'var(--text-danger)', background: 'var(--bg-danger)' },
-  high: { label: 'High', color: 'var(--text-warning)', background: 'var(--bg-warning)' },
+  high: { label: 'High', color: '', background: '', className: HIGH_PILL_CLASS },
   medium: { label: 'Medium', color: 'var(--text-warning)', background: 'var(--bg-warning)' },
   low: { label: 'Low', color: 'var(--text-secondary)', background: 'var(--surface-1)' },
 }
@@ -101,7 +102,11 @@ export function SecurityFindingsCard({ findings, isLoading, isError, summary, is
         <ul className="list-none m-0 p-0" data-testid="security-findings-rows">
           {top.map((f) => (
             <li key={f.id} className="flex items-start gap-3 py-3 border-b border-border last:border-b-0" data-testid="security-finding-row" data-severity={f.severity}>
-              <span className="text-label font-semibold px-2 py-0.5 rounded-full whitespace-nowrap shrink-0" style={{ color: toneText(PILL[f.severity].color), background: PILL[f.severity].background }}>
+              <span
+                className={`text-label font-semibold px-2 py-0.5 rounded-full whitespace-nowrap shrink-0${PILL[f.severity].className ? ` ${PILL[f.severity].className}` : ''}`}
+                style={PILL[f.severity].className ? undefined : { color: toneText(PILL[f.severity].color), background: PILL[f.severity].background }}
+                data-testid="security-finding-pill"
+              >
                 {PILL[f.severity].label}
               </span>
               {/* The full title, wrapped at word breaks to at most two lines (the whole title in the tooltip), then its category line. */}

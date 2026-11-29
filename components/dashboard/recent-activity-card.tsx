@@ -1,8 +1,6 @@
 import { useState } from 'react'
 import { formatDistanceToNow } from 'date-fns'
-import { Clock, TrendingUp, Gauge, Activity as ActivityIcon } from 'lucide-react'
-import { DASHBOARD_ICON_STROKE } from './icon-stroke'
-import { StatusIcon, type StatusKind } from '@/components/ui/status-icon'
+import { Activity as ActivityIcon } from 'lucide-react'
 import { Skeleton } from '@/components/ui/skeleton'
 import type { ActivityEventType, ActivityEvent } from '@/lib/services/activity-feed.service'
 
@@ -13,15 +11,21 @@ interface RecentActivityCardProps {
   isError: boolean
 }
 
-// Status events use the filled status icons (dashboard-step1 §D); the others keep their outline icons.
-// Every row's text (message, then the event type) says what the icon shows, so the icon is aria-hidden.
-type EventIcon = { status: Exclude<StatusKind, 'error'>; background: string } | { icon: typeof Gauge; color: string; background: string }
-const EVENT_CONFIG: Record<ActivityEventType, EventIcon> = {
-  sync: { status: 'success', background: 'var(--bg-success)' },
-  optimization: { icon: TrendingUp, color: 'var(--text-warning)', background: 'var(--bg-warning)' },
-  security: { status: 'security', background: 'var(--bg-accent)' },
-  anomaly: { status: 'security', background: 'var(--bg-accent)' },
-  score: { icon: Gauge, color: '#1D4ED8', background: '#EFF6FF' },
+export const RECENT_ACTIVITY_TITLE = 'Recent activity'
+
+// The mock's 8 px dots: sync green, cost opportunity purple, score snapshot grey, security amber.
+const DOT_CLASS: Record<ActivityEventType, string> = {
+  sync: 'bg-green-600',
+  optimization: 'bg-violet-600',
+  score: 'bg-slate-500',
+  security: 'bg-amber-600',
+  anomaly: 'bg-amber-600',
+}
+/** The backend's fixed wording for a resolved finding (activity-feed.service.ts): green, as in the mock. */
+const RESOLVED_PREFIX = 'Security finding resolved'
+export function activityDotClass(event: Pick<ActivityEvent, 'type' | 'message'>): string {
+  if (event.type === 'security' && event.message.startsWith(RESOLVED_PREFIX)) return DOT_CLASS.sync
+  return DOT_CLASS[event.type] ?? DOT_CLASS.score
 }
 
 const DEFAULT_VISIBLE_COUNT = 6
@@ -48,11 +52,8 @@ export function RecentActivityCard({ isDemoActive, data, isLoading, isError }: R
   const visibleActivities = expanded ? data ?? [] : (data ?? []).slice(0, DEFAULT_VISIBLE_COUNT)
 
   return (
-    <div className="bg-[var(--surface-2)] border border-border rounded-2xl p-5 h-full">
-      <div className="flex items-center gap-2.5 mb-4">
-        <Clock size={17} strokeWidth={DASHBOARD_ICON_STROKE} style={{ color: 'var(--text-accent)' }} />
-        <h3 className="text-section text-ink">Recent Activity</h3>
-      </div>
+    <div className="bg-[var(--surface-2)] border border-border rounded-2xl p-5 h-full flex flex-col gap-1" data-testid="recent-activity">
+      <h3 className="text-section text-ink m-0 mb-2" data-testid="recent-activity-title">{RECENT_ACTIVITY_TITLE}</h3>
 
       {isLoading ? (
         <div className="flex flex-col gap-3 py-2">
@@ -69,41 +70,34 @@ export function RecentActivityCard({ isDemoActive, data, isLoading, isError }: R
           <p className="text-meta text-ink-muted leading-relaxed">Activity will appear here once resources sync, findings are detected, or scores update</p>
         </div>
       ) : (
-        <div>
-          {visibleActivities.map((event, i) => {
-            const conf = EVENT_CONFIG[event.type] ?? EVENT_CONFIG.score
-            return (
-              <div key={`${event.type}-${event.timestamp}-${i}`} className="flex items-start gap-3 py-3 border-b border-border last:border-b-0">
-                <div className="w-8 h-8 rounded-full flex items-center justify-center shrink-0" style={{ background: conf.background }}>
-                  {'status' in conf
-                    ? <StatusIcon kind={conf.status} size={14} data-testid="activity-status-icon" />
-                    : <conf.icon size={14} strokeWidth={DASHBOARD_ICON_STROKE} aria-hidden="true" style={{ color: conf.color }} />}
-                </div>
-                <div className="min-w-0 flex-1">
-                  <p className="text-meta font-semibold text-ink leading-snug line-clamp-1" title={event.message}>{event.message}</p>
-                  {/* 'score' events are periodic historical snapshots (risk_score_history),
-                      not the live current score shown in the Security Posture KPI -- the two
-                      can legitimately differ. Label this explicitly rather than the generic
-                      type name, so the timestamp reads as "this was the score then", not an
-                      implicit claim that it's still current. Message/timestamp are untouched
-                      real values from the API. */}
-                  <p className="text-meta text-ink-muted">
-                    {event.type === 'score' ? 'Historical snapshot' : <span className="capitalize">{event.type}</span>}
-                    {event.severity ? ` · ${event.severity}` : ''}
-                  </p>
-                </div>
-                <span className="text-meta text-ink-muted whitespace-nowrap shrink-0">
-                  {formatDistanceToNow(new Date(event.timestamp), { addSuffix: true })}
+        <div className="flex flex-col">
+          {visibleActivities.map((event, i) => (
+            <div key={`${event.type}-${event.timestamp}-${i}`} className="flex gap-3 py-[11px] border-t border-slate-100" data-testid="activity-row">
+              <span aria-hidden="true" className={`shrink-0 w-2 h-2 mt-1.5 rounded-full ${activityDotClass(event)}`} data-testid="activity-dot" />
+              <span className="flex-1 min-w-0 flex flex-col gap-0.5">
+                <span className="text-meta font-semibold text-ink leading-snug line-clamp-1" title={event.message}>{event.message}</span>
+                {/* 'score' events are periodic historical snapshots (risk_score_history),
+                    not the live current score shown in the Security Posture KPI -- the two
+                    can legitimately differ. Label this explicitly rather than the generic
+                    type name, so the timestamp reads as "this was the score then", not an
+                    implicit claim that it's still current. Message/timestamp are untouched
+                    real values from the API. */}
+                <span className="text-label font-normal text-ink-muted">
+                  {event.type === 'score' ? 'Historical snapshot' : <span className="capitalize">{event.type}</span>}
+                  {event.severity ? ` · ${event.severity}` : ''}
                 </span>
-              </div>
-            )
-          })}
+              </span>
+              <span className="text-label font-normal text-ink-muted whitespace-nowrap shrink-0">
+                {formatDistanceToNow(new Date(event.timestamp), { addSuffix: true })}
+              </span>
+            </div>
+          ))}
           {hasMoreActivities && (
             <button
               type="button"
               aria-expanded={expanded}
               onClick={() => setExpandedFor(expanded ? null : data)}
-              className="mt-3 text-label font-semibold bg-transparent border-0 p-0 cursor-pointer hover:underline"
+              className="self-stretch text-left text-meta font-semibold bg-transparent border-0 border-t border-solid border-slate-100 pt-2.5 px-0 pb-0 cursor-pointer hover:underline"
               style={{ color: 'var(--text-accent)' }}
             >
               {expanded ? 'Show less' : `Show all ${totalActivityCount}`}

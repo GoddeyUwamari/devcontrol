@@ -4,7 +4,7 @@ import { DASHBOARD_ICON_STROKE } from './icon-stroke'
 import { Skeleton } from '@/components/ui/skeleton'
 import { toneText } from './evidence-badge'
 import { DemoTag } from './demo-tag'
-import type { CostOpportunityCard } from '@/app/(app)/dashboard/costOpportunity'
+import { UPPER_BOUND_TAG, type CostOpportunityCard } from '@/app/(app)/dashboard/costOpportunity'
 import { NO_DOLLAR_ESTIMATE } from '@/lib/savings-basis'
 
 export const COST_OPPORTUNITIES_TITLE = 'Cost-saving opportunities'
@@ -80,11 +80,11 @@ export function CostOpportunitySection({ view, notes, isDemoActive = false, onRe
   )
 }
 
-/** "Up to $0.01/mo · Upper bound" as the large figure, with "/mo…" in the smaller muted size (the text itself is unchanged). */
+/** "Up to $0.01/mo" as the mock's figure (22 px, 700), with "/mo" at 13 px, 500, #64748B. */
 function FigureText({ text }: { text: string }) {
   const at = text.indexOf('/mo')
   if (at < 0) return <>{text}</>
-  return <>{text.slice(0, at)}<span className="text-meta font-medium text-ink-muted">{text.slice(at)}</span></>
+  return <>{text.slice(0, at)}<span className="text-[13px] font-medium text-slate-500" data-testid="cost-opportunity-per-month">{text.slice(at)}</span></>
 }
 
 function OpportunityCard({ card }: { card: CostOpportunityCard }) {
@@ -93,13 +93,20 @@ function OpportunityCard({ card }: { card: CostOpportunityCard }) {
       <div className="min-w-0 flex-[999_1_420px] flex flex-col gap-1.5">
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-label font-semibold text-ink-muted" data-testid="cost-opportunity-service">{card.serviceLine}</span>
+          {/* Low priority is the mock's grey pill; the others keep their tones. */}
           <span
-            className="text-label font-semibold px-2 py-0.5 rounded-full whitespace-nowrap"
-            style={{ color: toneText(card.priority.color), background: card.priority.background }}
+            className={`text-label font-semibold px-2 py-0.5 rounded-full whitespace-nowrap${card.severity === 'LOW' ? ' bg-slate-100 text-ink-muted' : ''}`}
+            style={card.severity === 'LOW' ? undefined : { color: toneText(card.priority.color), background: card.priority.background }}
             data-testid="cost-opportunity-priority"
           >
             {card.priority.label}
           </span>
+          {/* An upper bound is its own purple tag (#F5F3FF / #6D28D9), never part of the figure. */}
+          {card.figure.kind === 'ceiling' && (
+            <span className="text-label font-semibold px-2 py-0.5 rounded-full whitespace-nowrap bg-[var(--bg-accent)] text-ink-accent" data-testid="cost-opportunity-upper-bound">
+              {UPPER_BOUND_TAG}
+            </span>
+          )}
         </div>
         <p className="text-body font-semibold text-ink m-0" data-testid="cost-opportunity-title">{card.title}</p>
         {/* The recommendation's own description field; no line at all when it is empty (never invented). */}
@@ -108,7 +115,7 @@ function OpportunityCard({ card }: { card: CostOpportunityCard }) {
       <div className="flex-[1_0_auto] flex flex-col items-start sm:items-end gap-2">
         {/* An estimate is green text (DB-D14, no status icon); an upper bound and no figure are neutral. */}
         <p
-          className="text-section m-0 whitespace-nowrap"
+          className={`m-0 whitespace-nowrap ${card.figure.kind === 'none' ? 'text-meta font-semibold' : 'text-[22px] font-bold leading-tight'}`}
           style={{ color: card.figure.kind === 'firm' ? 'var(--text-success)' : 'var(--text-secondary)' }}
           data-testid="cost-opportunity-figure"
           data-kind={card.figure.kind}

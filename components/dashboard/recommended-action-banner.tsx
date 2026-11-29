@@ -2,12 +2,12 @@ import Link from 'next/link'
 import { Zap } from 'lucide-react'
 import { DASHBOARD_ICON_STROKE } from './icon-stroke'
 import { Skeleton } from '@/components/ui/skeleton'
-import { toneText } from './evidence-badge'
+import { HIGH_PILL_CLASS, toneText } from './evidence-badge'
 import type { RecommendedAction } from '@/app/(app)/dashboard/recommendedAction'
 
-const TAG_TONE: Record<'critical' | 'high' | 'medium' | 'low', { color: string; background: string }> = {
+// High is the mock's red pill (HIGH_PILL_CLASS); the others keep their tones (Medium is the mock's amber).
+const TAG_TONE: Record<'critical' | 'medium' | 'low', { color: string; background: string }> = {
   critical: { color: 'var(--text-danger)', background: 'var(--bg-danger)' },
-  high: { color: 'var(--text-warning)', background: 'var(--bg-warning)' },
   medium: { color: 'var(--text-warning)', background: 'var(--bg-warning)' },
   low: { color: 'var(--text-secondary)', background: 'var(--surface-2)' },
 }
@@ -44,7 +44,7 @@ export function RecommendedActionBanner({ action }: { action: RecommendedAction 
     )
   }
   const { item } = action
-  const tone = TAG_TONE[item.severity]
+  const tone = item.severity === 'high' ? null : TAG_TONE[item.severity]
   return (
     <section className={`${FRAME} border-violet-300`} style={{ background: 'var(--bg-accent)' }} data-testid="recommended-action" data-kind={item.kind} aria-label={RECOMMENDED_ACTION_EYEBROW}>
       <div className="flex items-start gap-3.5 min-w-0 sm:flex-[999_1_420px]">
@@ -54,7 +54,12 @@ export function RecommendedActionBanner({ action }: { action: RecommendedAction 
         <div className="min-w-0 flex flex-col gap-1">
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
             <span className="text-label uppercase tracking-[0.08em] text-ink-accent" data-testid="recommended-action-eyebrow">{RECOMMENDED_ACTION_EYEBROW}</span>
-            <span className="text-label font-semibold px-2 py-0.5 rounded-full whitespace-nowrap" style={{ color: toneText(tone.color), background: tone.background }} data-testid="recommended-action-tag">
+            <span
+              className={`text-label font-semibold px-2 py-0.5 rounded-full whitespace-nowrap${tone ? '' : ` ${HIGH_PILL_CLASS}`}`}
+              style={tone ? { color: toneText(tone.color), background: tone.background } : undefined}
+              data-testid="recommended-action-tag"
+              data-severity={item.severity}
+            >
               {item.tag}
             </span>
           </div>

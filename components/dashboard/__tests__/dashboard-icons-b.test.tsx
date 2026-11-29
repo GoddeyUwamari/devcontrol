@@ -90,7 +90,7 @@ const STROKE_ICONS: Record<string, string[]> = {
   'components/dashboard/dashboard-metric-card.tsx': ['Icon'],
   'components/dashboard/posture-evidence.tsx': ['Icon'],
   'components/dashboard/engineering-health-card.tsx': ['Code2'],
-  'components/dashboard/recent-activity-card.tsx': ['Clock', 'conf.icon'],
+  // match-mock fix round: Recent activity rows are dots (no icons), and its header icon is gone.
   'components/dashboard/resource-checks-section.tsx': ['Server', 'ExternalLink', 'ListChecks'],
   'components/dashboard/cost-trends-card.tsx': ['MoreHorizontal'],
   'components/dashboard/cost-trend-chart.tsx': ['Download', 'Info'],

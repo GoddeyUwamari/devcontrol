@@ -416,7 +416,7 @@ const kpi = (href: string) => screen.getAllByTestId('kpi-card').find((c) => c.qu
 const serviceLine = () => screen.getByTestId('freshness-service')
 async function settled(o: { checking?: boolean } = {}) {
   await waitFor(() => {
-    expect(within(kpi('/infrastructure')).getByText(/^\d+$/)).toBeInTheDocument()
+    expect(within(kpi('/infrastructure').querySelector('.text-kpi') as HTMLElement).getByText(/^\d+$/)).toBeInTheDocument()
     expect(screen.getByTestId('across-monitoring-status').textContent).not.toMatch(/Loading…/)
     if (!o.checking) expect(serviceLine().textContent).not.toMatch(/Checking/)
   }, { timeout: 4000 })
@@ -523,12 +523,13 @@ describe('page: the one opportunity card (F9, F10, DB-D13; PR A)', () => {
     expect(document.body.textContent).not.toMatch(/\$62\.04|S3 lifecycle|Estimated savings:/)
   })
 
-  it('an upper bound only is neutral "Up to $X/mo · Upper bound"; a DynamoDB ceiling is never called S3', async () => {
+  it('an upper bound only is neutral "Up to $X/mo" with its own "Upper bound" tag; a DynamoDB ceiling is never called S3', async () => {
     setup({ recs: [rec('ddb1', 'DynamoDB', 0.02, 'ceiling:ddb')], stats: stats(0, 1, {}, { DynamoDB: 0.02 }) })
     health.ok()
     renderDashboard()
     await settled()
-    await waitFor(() => expect(figure().textContent).toBe('Up to $0.02/mo · Upper bound'))
+    await waitFor(() => expect(figure().textContent).toBe('Up to $0.02/mo'))
+    expect(screen.getByTestId('cost-opportunity-upper-bound').textContent).toBe('Upper bound')
     expect(figure().style.color).toBe('var(--text-secondary)')
     expect(screen.getByTestId('cost-opportunity-card').textContent).not.toMatch(/S3/)
   })
@@ -583,7 +584,9 @@ describe('page: the posture breakdown, and what else is on the page', () => {
     expect(kpi('/infrastructure').textContent).not.toMatch(/Composite ·/)
     expect(within(kpi('/infrastructure')).getByText('71')).toBeInTheDocument()
     for (const [key, score] of [['cost', '96'], ['security', '57'], ['observability', '60']]) {
-      expect(screen.getByTestId(`posture-breakdown-${key}`).textContent).toContain(`${score}/100`)
+      // match-mock fix round item 12: the plain value on the right, no "/100".
+      expect(screen.getByTestId(`posture-breakdown-${key}`).lastElementChild!.textContent).toBe(score)
+      expect(screen.getByTestId(`posture-breakdown-${key}`).textContent).not.toContain('/100')
     }
   })
 
@@ -595,7 +598,7 @@ describe('page: the posture breakdown, and what else is on the page', () => {
     expect(screen.getAllByTestId('kpi-card').map((c) => within(c).getByTestId('kpi-title').textContent)).toEqual(['Month-to-date spend', 'Security posture', 'Infrastructure posture'])
     for (const id of ['recommended-action', 'cost-opportunities', 'evidence-row', 'security-findings', 'across-devcontrol', 'scan-coverage', 'data-freshness', 'dashboard-footer']) expect(screen.getByTestId(id)).toBeInTheDocument()
     for (const id of ['top-risk-card', 'system-health-card', 'posture-section', 'resource-checks-section', 'engineering-health-card']) expect(screen.queryByTestId(id)).toBeNull()
-    for (const text of ['Cost-saving opportunities', 'DORA metrics', 'Recent Activity', 'Across DevControl']) expect(screen.getAllByText(text).length).toBeGreaterThan(0)
+    for (const text of ['Cost-saving opportunities', 'DORA metrics', 'Recent activity', 'Across DevControl']) expect(screen.getAllByText(text).length).toBeGreaterThan(0)
     for (const href of ['/costs', '/security', '/infrastructure', '/cost-optimization', '/app/dora-metrics', '/admin/monitoring', '/compliance/frameworks']) expect(document.querySelector(`a[href="${href}"]`)).not.toBeNull()
   })
 })
@@ -650,7 +653,7 @@ describe('the stats mapper (the weekly email counts)', () => {
 })
 
 describe('PR-ICONS-b page: data freshness block', () => {
-  it('a light card: border and surface background, "Data freshness" as a section label, items in the secondary text colour; same segments', async () => {
+  it('a light card: border and surface background, the mock\'s grey "DATA FRESHNESS" eyebrow, items in the secondary text colour; same segments; the service line\'s status dot', async () => {
     setup()
     health.ok()
     renderDashboard()
@@ -660,7 +663,8 @@ describe('PR-ICONS-b page: data freshness block', () => {
     expect(row.className).not.toContain('text-ink-muted')
     const label = screen.getByTestId('data-freshness-label')
     expect(label.textContent).toBe('Data freshness')
-    expect(label.className.split(/\s+/)).toEqual(expect.arrayContaining(['text-label', 'text-ink']))
+    // match-mock fix round item 5: 11 px, 600, letter-spaced, uppercase, #64748B (slate-500).
+    expect(label.className.split(/\s+/)).toEqual(expect.arrayContaining(['text-[11px]', 'font-semibold', 'uppercase', 'tracking-[0.06em]', 'text-slate-500']))
     const list = row.querySelector('ul')!
     expect(list.style.color).toBe('var(--text-secondary)')
     expect(list.className).not.toMatch(/text-ink-muted/)
@@ -671,5 +675,10 @@ describe('PR-ICONS-b page: data freshness block', () => {
       'DevControl service: Operational · Checked today, 8:37 PM',
     ])
     expect(row.querySelector('svg')).toBeNull()
+    // Item 6: the green dot before the operational service line (no other line has one).
+    const dots = row.querySelectorAll('[data-testid="freshness-service-dot"]')
+    expect(dots).toHaveLength(1)
+    expect(dots[0].closest('li')!.getAttribute('data-testid')).toBe('freshness-service')
+    expect(dots[0].className.split(/\s+/)).toEqual(expect.arrayContaining(['bg-green-600', 'rounded-full']))
   })
 })

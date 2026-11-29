@@ -88,9 +88,9 @@ describe('the opportunity card', () => {
     expect(card.title).toBe('Optimize EBS volumes')
   })
 
-  it('a firm total reads "$X/mo"; a ceiling only "Up to $X/mo · Upper bound"', () => {
+  it('a firm total reads "$X/mo"; a ceiling only "Up to $X/mo" (the card tags it "Upper bound" separately)', () => {
     expect(opportunityFigure(stats({ EBS: 12.344 }), 'EBS')).toEqual({ kind: 'firm', cents: 12.34, text: '$12.34/mo' })
-    expect(opportunityFigure(stats({}, { S3: 7.5 }), 'S3')).toEqual({ kind: 'ceiling', cents: 7.5, text: 'Up to $7.50/mo · Upper bound' })
+    expect(opportunityFigure(stats({}, { S3: 7.5 }), 'S3')).toEqual({ kind: 'ceiling', cents: 7.5, text: 'Up to $7.50/mo' })
     // A firm figure wins over a ceiling for the same type.
     expect(opportunityFigure(stats({ S3: 1 }, { S3: 7.5 }), 'S3').kind).toBe('firm')
   })

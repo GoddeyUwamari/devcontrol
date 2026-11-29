@@ -15,6 +15,7 @@ import { AcrossDevControlCard } from '@/components/dashboard/across-devcontrol-c
 import { ScanCoverageCard } from '@/components/dashboard/scan-coverage-card'
 import { DashboardFooter } from '@/components/dashboard/dashboard-footer'
 import { RecentActivityCard } from '@/components/dashboard/recent-activity-card'
+import { DataFreshnessCard } from '@/components/dashboard/data-freshness-card'
 import { useSoc2Readiness } from '@/lib/hooks/useSoc2Readiness'
 import { useComplianceFrameworks } from '@/lib/hooks/useComplianceFrameworks'
 import { useAccountSecurityFindings } from '@/lib/hooks/useAccountSecurityFindings'
@@ -34,10 +35,10 @@ import { computeDashboardSpendCard, DEMO_SPEND_CHANGE_LINE } from './dashboardSp
 import { dataFreshnessSegments, headerStatusLine, serviceStatusView } from './dashboardFreshness'
 import { useNowEachLocalDay } from '../services/useNowEachLocalDay'
 import { computeSecurityEvidence, computeSecurityHealthKpi, resourceComplianceLine, resourceIssueCount, SECURITY_STATUS_BADGE, securityKpiCaption, securityOpenCountsBadge, securityScopeCaption } from './securityHealthKpi'
-import { postureCompositionCaption, postureStatusLabel } from '@/lib/infrastructure-posture'
+import { costLimitationCaptions, postureCompositionCaption, postureStatusLabel } from '@/lib/infrastructure-posture'
 import { EvidenceSection } from '@/components/dashboard/evidence-info'
 import { describePostureComponent, POSTURE_COMPONENT_ORDER, PostureEvidence } from '@/components/dashboard/posture-evidence'
-import { PartialBadge, toneFillClass, toneStatusKind } from '@/components/dashboard/evidence-badge'
+import { toneStatusKind } from '@/components/dashboard/evidence-badge'
 import type { PlatformDashboardStats, CostRecommendation } from '@/lib/types'
 import { useWebSocket } from '@/lib/hooks/useWebSocket'
 import { toast } from 'sonner'
@@ -54,6 +55,8 @@ import { analysisNotes } from './analysisNotes'
 import { complianceFacts } from './dashboardCompliance'
 import { REGION_COVERAGE_HREF, regionsPartlyChecked } from './regionPartial'
 import { scanCoverageRows } from './scanCoverage'
+import { lastCompletedScanIso } from '@/lib/scan-time'
+import { formatLocalWhen } from '@/lib/utils/localTime'
 import { sparklinePath, spendSparklineValues } from './spendSparkline'
 
 type CostRange = '7d' | '30d' | '90d' | '6mo' | '1yr'
@@ -526,7 +529,8 @@ export default function DashboardPage() {
     resourceComplianceError,
     criticalHighInBadge: openCountsBadge !== null,
   })
-  const securityBadge = openCountsBadge ?? (securityKpi.badge ? { label: securityKpi.badge.label, color: securityKpi.badge.color, status: toneStatusKind(securityKpi.badge.color), testId: 'security-status' } : null)
+  // The mock's red "N High open" pill when only High findings are open (a Critical keeps its tone).
+  const securityBadge = openCountsBadge ? { ...openCountsBadge, ...(openCounts && openCounts.critical === 0 ? { appearance: 'high' as const } : {}) } : (securityKpi.badge ? { label: securityKpi.badge.label, color: securityKpi.badge.color, status: toneStatusKind(securityKpi.badge.color), testId: 'security-status' } : null)
   const findingsSummary = isDemoActive
     ? securityScopeCaption({ findingCounts: DEMO_FINDING_COUNTS, findingsError: false, resourceIssues: null })
     : securityFindingsLoading ? null : securityScopeCaption({ findingCounts, findingsError, resourceIssues })
@@ -548,6 +552,7 @@ export default function DashboardPage() {
     // The spend tile's own face caption, so the two never word the same fact differently.
     costSource: spendCard?.caption,
     costSpend: costSummary?.spend,
+    scanTime: coverage ? formatLocalWhen(lastCompletedScanIso(coverage), now) : null,
     intelligence: { loading: systemIntelligenceLoading || !organization?.id, components: systemIntelligence?.components },
   })
 
@@ -637,9 +642,11 @@ export default function DashboardPage() {
               badges={securityBadge ? [securityBadge] : undefined}
               caption={securityCaption}
               demo={isDemoActive}
+              // The mock's bar: dark slate on a light slate track, 6 px.
               progress={securityKpi.score === null || !securityKpi.badge ? undefined : {
                 value: securityKpi.score,
-                fillClassName: toneFillClass(securityKpi.badge.color),
+                fillClassName: 'bg-slate-700',
+                trackClassName: 'h-1.5 bg-slate-100',
                 ariaValueText: `${securityKpi.score} of 100, ${securityKpi.badge.label}`,
               }}
               info={isDemoActive ? undefined : {
@@ -669,16 +676,12 @@ export default function DashboardPage() {
               label={INFRASTRUCTURE_TILE_TITLE}
               value={postureValue}
               valueSuffix={displayedHealthScore === null ? undefined : '/ 100'}
-              badges={[
-                ...(infraHealthBadge ? [{ label: infraHealthBadge.label, color: infraHealthBadge.color, status: toneStatusKind(infraHealthBadge.color), testId: 'posture-status' }] : []),
-                ...(postureIsPartial ? [{ label: 'Partial', color: 'var(--text-secondary)', testId: 'posture-partial' }] : []),
-              ]}
+              // The mock: "Partial" alone when the composite is partial, otherwise the tier badge; never both.
+              // No progress bar on this tile (founder-approved removal).
+              badges={postureIsPartial
+                ? [{ label: 'Partial', color: 'var(--text-secondary)', testId: 'posture-partial', appearance: 'partial' as const }]
+                : infraHealthBadge ? [{ label: infraHealthBadge.label, color: infraHealthBadge.color, status: toneStatusKind(infraHealthBadge.color), testId: 'posture-status' }] : []}
               demo={isDemoActive}
-              progress={displayedHealthScore === null || !infraHealthBadge ? undefined : {
-                value: displayedHealthScore,
-                fillClassName: toneFillClass(infraHealthBadge.color),
-                ariaValueText: `${displayedHealthScore} of 100, ${infraHealthBadge.label}${postureIsPartial ? ', partial' : ''}`,
-              }}
               info={{
                 content: <PostureEvidence components={postureComponents} statusBadge={SECURITY_STATUS_BADGE} />,
               }}
@@ -687,17 +690,18 @@ export default function DashboardPage() {
               {/* The component breakdown, inside the tile (the former Infrastructure posture section's tiles). */}
               {postureComponents && (
                 <div className="mt-3" data-testid="posture-breakdown">
+                  {/* The mock's rows: the label (with the cost component's own limitation, when its reason states one)
+                      on the left, the plain value on the right; no per-row chips, no "/100", no weights (the
+                      response carries none). */}
                   <ul className="list-none m-0 p-0 flex flex-col gap-1">
                     {POSTURE_COMPONENT_ORDER.map((key) => {
                       const d = describePostureComponent(key, postureComponents[key], SECURITY_STATUS_BADGE)
+                      const limitations = key === 'cost' && d.score !== null ? costLimitationCaptions(postureComponents.cost.reason) : []
                       return (
-                        <li key={key} className="flex items-center justify-between gap-2 text-meta" data-testid={`posture-breakdown-${key}`}>
-                          <span className="text-ink-muted">{d.label}</span>
-                          <span className="flex items-center gap-1.5">
-                            {d.partial && <PartialBadge />}
-                            <span className={d.score === null ? 'text-ink-muted' : 'font-semibold text-ink tabular-nums'}>
-                              {d.score !== null ? `${d.scoreText}/100` : d.missingText}
-                            </span>
+                        <li key={key} className="flex items-center justify-between gap-2 text-label font-normal" data-testid={`posture-breakdown-${key}`}>
+                          <span className="text-ink-muted">{[d.label, ...limitations].join(' · ')}</span>
+                          <span className={d.score === null ? 'text-ink-muted' : 'font-semibold text-ink tabular-nums'}>
+                            {d.score !== null ? d.scoreText : d.missingText}
                           </span>
                         </li>
                       )
@@ -763,6 +767,7 @@ export default function DashboardPage() {
             customFrameworksSubtext={customFrameworksSubtext}
             customFrameworksLoading={!isDemoActive && customFrameworksLoading}
             customFrameworksError={customFrameworksError}
+            customFrameworksCount={isDemoActive ? null : customFrameworks.length}
           />
 
           {/* ── WHAT THIS SCAN COVERS + DATA FRESHNESS (left) · RECENT ACTIVITY (right) ── */}
@@ -777,19 +782,7 @@ export default function DashboardPage() {
               <div className="min-w-0 lg:col-start-2 lg:row-start-1 lg:row-span-2" data-testid="activity-column">
                 <RecentActivityCard isDemoActive={isDemoActive} data={activityFeedData} isLoading={activityFeedLoading} isError={activityFeedError} />
               </div>
-              {freshness.length > 0 && (
-                <div className="min-w-0 lg:col-start-1 lg:row-start-2 rounded-xl border border-border bg-[var(--surface-2)] px-4 py-3 text-meta" data-testid="data-freshness">
-                  <p className="m-0 text-label text-ink" data-testid="data-freshness-label">Data freshness</p>
-                  {/* Item text in the secondary text colour (--text-secondary, which also has a dark value). */}
-                  <ul className="list-none m-0 p-0 mt-1.5 flex flex-col gap-0.5" style={{ color: 'var(--text-secondary)' }}>
-                    {freshness.map((segment) => (
-                      <li key={segment.key} data-testid={`freshness-${segment.key}`} data-state={segment.key === 'service' ? serviceStatus.state : undefined}>
-                        <span className="font-medium text-ink">{segment.label}:</span> <span>{segment.text}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
+              <DataFreshnessCard segments={freshness} serviceStatus={serviceStatus} className="min-w-0 lg:col-start-1 lg:row-start-2" />
             </div>
           )}
 

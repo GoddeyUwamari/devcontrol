@@ -11,8 +11,8 @@
  *   it is empty (never a stand-in text).
  * - Figure: only from the /stats per-type totals, which the server
  *   de-duplicates (two findings can draw on one instance's cost). A firm total
- *   above $0 reads "$X/mo"; with only an upper bound above $0, "Up to $X/mo ·
- *   Upper bound". A total under half a cent or of $0 is no figure. The raw
+ *   above $0 reads "$X/mo"; with only an upper bound above $0, "Up to $X/mo",
+ *   with its own "Upper bound" tag on the card (UPPER_BOUND_TAG). A total under half a cent or of $0 is no figure. The raw
  *   row amount is never read (the list mapper turns a missing figure into 0).
  *   Never presented as confirmed savings.
  *
@@ -67,7 +67,7 @@ export function opportunityFigure(stats: Pick<RecommendationStats, 'potentialSav
   }
   const ceiling = stats?.potentialSavingsCeilingByResourceType?.[resourceType]
   if (typeof ceiling === 'number' && Number.isFinite(ceiling) && roundCents(ceiling) > 0) {
-    return { kind: 'ceiling', cents: roundCents(ceiling), text: `Up to ${formatSavingsCents(roundCents(ceiling))}/mo · ${UPPER_BOUND_TAG}` }
+    return { kind: 'ceiling', cents: roundCents(ceiling), text: `Up to ${formatSavingsCents(roundCents(ceiling))}/mo` }
   }
   return { kind: 'none' }
 }
