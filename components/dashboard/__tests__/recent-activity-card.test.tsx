@@ -186,10 +186,11 @@ describe('rows in the mock\'s style (match-mock fix round item 7): dot, bold tit
     { type: 'sync' as const, message: 'AWS resources synced', dot: 'bg-green-600', sub: /^sync$/i, severity: undefined },
     { type: 'optimization' as const, message: 'Cost opportunity found', dot: 'bg-violet-600', sub: /^optimization · low$/i, severity: 'low' },
     { type: 'score' as const, message: 'Security score updated', dot: 'bg-slate-500', sub: /^Historical snapshot$/, severity: undefined },
-    { type: 'security' as const, message: 'Security finding detected · medium iam issue', dot: 'bg-amber-600', sub: /^security · medium$/i, severity: 'medium' },
+    // Security-finding events are the neutral grey, detected or resolved (the feed can't tell them apart).
+    { type: 'security' as const, message: 'Security finding detected · medium iam issue', dot: 'bg-slate-500', sub: /^security · medium$/i, severity: 'medium' },
     { type: 'anomaly' as const, message: 'Anomaly', dot: 'bg-amber-600', sub: /^anomaly · medium$/i, severity: 'medium' },
-    // Final round item 4: type only, the message is never parsed; a resolved finding gets the same security dot.
-    { type: 'security' as const, message: 'Security finding resolved · high iam issue', dot: 'bg-amber-600', sub: /^security · high$/i, severity: 'high' },
+    // Type only, the message is never parsed: a resolved finding is the same neutral grey.
+    { type: 'security' as const, message: 'Security finding resolved · high iam issue', dot: 'bg-slate-500', sub: /^security · high$/i, severity: 'high' },
   ])('$type "$message" → $dot dot, the unchanged message and subline', ({ type, message, dot, sub, severity }) => {
     render(card([at(type, message, severity)]))
     const row = rowOf(message)

@@ -14,13 +14,14 @@ interface RecentActivityCardProps {
 export const RECENT_ACTIVITY_TITLE = 'Recent activity'
 
 // The mock's 8 px dots, from the event's type only: sync green, cost opportunity purple, score snapshot
-// grey, security and anomaly amber. The feed has no structured "resolved" field, and the message text is
-// never parsed, so a resolved finding cannot be told apart and gets the same security dot.
+// grey, anomaly amber. Security-finding events take the neutral grey (#64748B) whether detected or
+// resolved: the feed has no structured "resolved" field and the message text is never parsed, so no
+// colour may suggest either state.
 const DOT_CLASS: Record<ActivityEventType, string> = {
   sync: 'bg-green-600',
   optimization: 'bg-violet-600',
   score: 'bg-slate-500',
-  security: 'bg-amber-600',
+  security: 'bg-slate-500',
   anomaly: 'bg-amber-600',
 }
 /** Neutral grey: an event type the card does not know. */
