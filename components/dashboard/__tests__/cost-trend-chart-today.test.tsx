@@ -210,12 +210,13 @@ const gridLines = (container: HTMLElement, dir: 'horizontal' | 'vertical') =>
 const SERIES_NAMES = /^(EC2|S3|CloudWatch|Compute|Storage|Database|Network|Other)$/
 
 describe('no drawn day has an amount: no dollar scale, no series legend (founder screenshot review)', () => {
-  it('stopped10: hatched columns, "Not reported yet" and the hatched note stay; no y labels, no series legend', async () => {
+  it('stopped10: hatched columns, "Not reported yet" with its info stay (no footnote, PR A); no y labels, no series legend', async () => {
     const { container } = show(fixture('stopped10'))
     await screen.findByText('Today')
     expect(screen.getAllByTestId('cost-trend-not-reported-placeholder')).toHaveLength(7)
     expect(screen.getByTestId('cost-trend-not-reported-legend')).toHaveTextContent('Not reported yet')
-    expect(screen.getByTestId('cost-trend-not-reported')).toHaveTextContent("Hatched days: AWS Cost Explorer hasn't reported them yet, so they have no amount (not $0)")
+    expect(screen.queryByTestId('cost-trend-not-reported')).toBeNull() // PR A: no footnote line; the legend entry explains itself
+    expect(screen.getByTestId('cost-trend-not-reported-info')).toBeInTheDocument()
     expect(yLabels(container)).toEqual([])
     expect(yTickLines(container)).toBe(0)
     // No horizontal gridlines (no dollar scale to mark); the day columns' vertical lines stay.
@@ -251,7 +252,6 @@ describe('no drawn day has an amount: no dollar scale, no series legend (founder
 
 describe('"AWS Cost Explorer reported no charges for these days.": only when every drawn day is a reported $0 (founder)', () => {
   const NO_CHARGES = 'AWS Cost Explorer reported no charges for these days.'
-  const HATCHED = "Hatched days: AWS Cost Explorer hasn't reported them yet, so they have no amount (not $0)"
   const noCharges = () => screen.queryByTestId('cost-trend-no-charges')
   const withToday = (name: string, today: Partial<Point>) => fixture(name).map((p) => (p.date === '2026-11-18' ? { ...p, ...today } : p))
 
@@ -271,18 +271,20 @@ describe('"AWS Cost Explorer reported no charges for these days.": only when eve
   })
 
   describe('not shown', () => {
-    it('stopped10: every day hatched; the hatched note instead', async () => {
+    it('stopped10: every day hatched; the "Not reported yet" entry instead', async () => {
       show(fixture('stopped10'))
       await screen.findByText('Today')
       expect(noCharges()).toBeNull()
-      expect(screen.getByTestId('cost-trend-not-reported')).toHaveTextContent(HATCHED)
+      expect(screen.queryByTestId('cost-trend-not-reported')).toBeNull() // PR A: no footnote line; the legend entry explains itself
+    expect(screen.getByTestId('cost-trend-not-reported-info')).toBeInTheDocument()
     })
 
-    it('reported $0 days and one hatched day (today not reported): the hatched note only', async () => {
+    it('reported $0 days and one hatched day (today not reported): the "Not reported yet" entry only', async () => {
       show(withToday('quiet', { reportState: 'not_reported' }))
       await screen.findByText('Today')
       expect(noCharges()).toBeNull()
-      expect(screen.getByTestId('cost-trend-not-reported')).toHaveTextContent(HATCHED)
+      expect(screen.queryByTestId('cost-trend-not-reported')).toBeNull() // PR A: no footnote line; the legend entry explains itself
+    expect(screen.getByTestId('cost-trend-not-reported-info')).toBeInTheDocument()
     })
 
     it('reported $0 days and one day with an amount', async () => {

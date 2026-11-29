@@ -168,10 +168,11 @@ describe('Nov 14-16 and today (not reported): a light hatched placeholder', () =
     expect(tip.parentElement!.textContent).toBe(`${trendDateLabel(date, false)}Not reported yet by AWS Cost Explorer`)
   })
 
-  it('legend "Not reported yet" and the hatched note', async () => {
+  it('legend "Not reported yet" with its info tooltip; no hatched footnote (PR A)', async () => {
     show()
     expect(await screen.findByTestId('cost-trend-not-reported-legend')).toHaveTextContent('Not reported yet')
-    expect(screen.getByTestId('cost-trend-not-reported')).toHaveTextContent("Hatched days: AWS Cost Explorer hasn't reported them yet, so they have no amount (not $0)")
+    expect(screen.queryByTestId('cost-trend-not-reported')).toBeNull() // PR A: no footnote line; the legend entry explains itself
+    expect(screen.getByTestId('cost-trend-not-reported-info')).toBeInTheDocument()
   })
 
   it('no placeholder and no legend entry when every day is reported', async () => {

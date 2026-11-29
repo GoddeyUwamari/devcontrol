@@ -56,7 +56,7 @@ describe('cost trend chart polish', () => {
   it('1: all five range tabs in a wrapping group; nothing between them and the card header clips or scrolls', async () => {
     show(fixture('partial'))
     const tabs = await screen.findByTestId('cost-trend-range-tabs')
-    expect([...tabs.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['7 Days', '30 Days', '90 Days', '6 Months', '1 Year'])
+    expect([...tabs.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['7D', '30D', '90D', '6M', '1Y'])
     expect(tabs.className).toMatch(/\bflex-wrap\b/)
     // The controls row and the title row wrap too, so the tabs move below the title instead of shrinking away.
     expect(tabs.parentElement!.className).toMatch(/\bflex-wrap\b/)

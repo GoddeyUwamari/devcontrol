@@ -15,45 +15,54 @@ const sampleData = [
 ]
 
 describe('CostTrendChart -- date range tabs', () => {
-  it('marks "7 Days" as the active tab when dateRange="7d" (the dashboard\'s new default)', () => {
+  it('marks "7D" as the active tab when dateRange="7d" (the dashboard\'s new default)', () => {
     render(
       <CostTrendChart data={sampleData} dateRange="7d" onDateRangeChange={() => {}} />
     )
 
-    const sevenDays = screen.getByRole('button', { name: '7 Days' })
-    const thirtyDays = screen.getByRole('button', { name: '30 Days' })
-    const ninetyDays = screen.getByRole('button', { name: '90 Days' })
+    const sevenDays = screen.getByRole('button', { name: '7D' })
+    const thirtyDays = screen.getByRole('button', { name: '30D' })
+    const ninetyDays = screen.getByRole('button', { name: '90D' })
 
     expect(sevenDays.className).toMatch(/shadow-sm/)
     expect(thirtyDays.className).not.toMatch(/shadow-sm/)
     expect(ninetyDays.className).not.toMatch(/shadow-sm/)
   })
 
-  it('30 Days and 90 Days remain clickable and report the selection back to the parent', () => {
+  it('30D and 90D remain clickable and report the selection back to the parent', () => {
     const onDateRangeChange = vi.fn()
     render(
       <CostTrendChart data={sampleData} dateRange="7d" onDateRangeChange={onDateRangeChange} />
     )
 
-    fireEvent.click(screen.getByRole('button', { name: '30 Days' }))
+    fireEvent.click(screen.getByRole('button', { name: '30D' }))
     expect(onDateRangeChange).toHaveBeenCalledWith('30d')
 
-    fireEvent.click(screen.getByRole('button', { name: '90 Days' }))
+    fireEvent.click(screen.getByRole('button', { name: '90D' }))
     expect(onDateRangeChange).toHaveBeenCalledWith('90d')
   })
 })
 
 describe('CostTrendChart -- basis', () => {
-  it('says its totals are after credits and refunds, floored at $0 (never "excluded")', () => {
+  it('PR A: "AWS cost trend", then two subtitle lines: what the bars are, and that negative per-service days show as $0 (never "excluded")', () => {
     render(<CostTrendChart data={sampleData} dateRange="7d" onDateRangeChange={() => {}} />)
-    expect(screen.getByText(/^Daily cost breakdown .* · After credits and refunds; amounts below \$0 count as \$0$/)).toBeInTheDocument()
+    expect(screen.getByText('AWS cost trend')).toBeInTheDocument()
+    const subtitle = screen.getByTestId('cost-trend-subtitle')
+    expect([...subtitle.children].map((c) => c.textContent)).toEqual([
+      expect.stringMatching(/^Daily cost by service( category| \(top 7 \+ Other\))$/),
+      'After credits and refunds. Negative per-service daily amounts are shown as $0.',
+    ])
     expect(screen.queryByText(/excluded/i)).toBeNull()
   })
 
   it.each(['6mo', '1yr'] as const)('%s: monthly Cost Explorer buckets are called monthly, not daily', (range) => {
     render(<CostTrendChart data={sampleData} dateRange={range} onDateRangeChange={() => {}} />)
-    expect(screen.getByText(/^Monthly cost breakdown by service( category)? · After credits and refunds; amounts below \$0 count as \$0$/)).toBeInTheDocument()
-    expect(screen.queryByText(/Daily cost breakdown/)).toBeNull()
+    const subtitle = screen.getByTestId('cost-trend-subtitle')
+    expect([...subtitle.children].map((c) => c.textContent)).toEqual([
+      expect.stringMatching(/^Monthly cost by service( category| \(top 7 \+ Other\))$/),
+      'After credits and refunds. Negative per-service monthly amounts are shown as $0.',
+    ])
+    expect(subtitle.textContent).not.toMatch(/Daily/)
   })
 })
 
@@ -67,13 +76,16 @@ describe('periods AWS Cost Explorer has not reported yet (DAY1-D14)', () => {
 
   it('daily: says unreported days are hatched, with no amount (round 2: drawn as a placeholder, never $0)', () => {
     render(<CostTrendChart data={[point('2026-11-30', 13.3, 2, true), point('2026-12-01', 0, 0, true)]} dateRange="7d" onDateRangeChange={() => {}} now={DEC2} />)
-    expect(screen.getByTestId('cost-trend-not-reported')).toHaveTextContent("Hatched days: AWS Cost Explorer hasn't reported them yet, so they have no amount (not $0)")
+    expect(screen.queryByTestId('cost-trend-not-reported')).toBeNull() // PR A: no footnote line; the legend entry explains itself
+    expect(screen.getByTestId('cost-trend-not-reported-info')).toBeInTheDocument()
     expect(screen.getByTestId('cost-trend-not-reported-legend')).toHaveTextContent('Not reported yet')
   })
 
   it('monthly on Dec 1: "December: no billed days yet"', () => {
     render(<CostTrendChart data={[point('2026-11-01', 399, 2, true), point('2026-12-01', 0, 0, true)]} dateRange="6mo" onDateRangeChange={() => {}} />)
-    expect(screen.getByTestId('cost-trend-not-reported')).toHaveTextContent('December: no billed days yet')
+    expect(screen.queryByTestId('cost-trend-not-reported')).toBeNull() // PR A: no footnote line; the legend entry explains itself
+    expect(screen.getByTestId('cost-trend-not-reported-info')).toBeInTheDocument()
+    expect(screen.getByTestId('cost-trend-not-reported-legend')).toHaveTextContent('Not reported yet')
   })
 
   it('unreported days are not $0 days for the spike check', () => {
@@ -81,12 +93,13 @@ describe('periods AWS Cost Explorer has not reported yet (DAY1-D14)', () => {
     // unreported days as $0 would make the average $30 and flag $70 as one.
     const data = [point('2026-11-27', 40, 2, false), point('2026-11-28', 40, 2, false), point('2026-11-29', 70, 2, false), point('2026-11-30', 0, 0, true), point('2026-12-01', 0, 0, true)]
     render(<CostTrendChart data={data} dateRange="7d" onDateRangeChange={() => {}} now={DEC2} />)
-    expect(screen.getByTestId('cost-trend-not-reported')).toBeInTheDocument()
+    expect(screen.getByTestId('cost-trend-not-reported-legend')).toBeInTheDocument()
     expect(screen.queryByText(/unexpected AWS bill increase/)).toBeNull()
   })
 
   it('points without the flags: no note', () => {
     render(<CostTrendChart data={[{ date: '2026-12-01', compute: 0, storage: 0, database: 0, network: 0, other: 0, total: 0 }]} dateRange="7d" onDateRangeChange={() => {}} now={DEC2} />)
     expect(screen.queryByTestId('cost-trend-not-reported')).toBeNull()
+    expect(screen.queryByTestId('cost-trend-not-reported-legend')).toBeNull()
   })
 })

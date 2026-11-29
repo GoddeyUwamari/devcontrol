@@ -1,12 +1,13 @@
 'use client';
 
-import { useId, useState } from 'react';
+import { useId, useState, useSyncExternalStore } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { CHART_TICK } from '@/lib/chart-theme';
 import { formatUsdCents } from '@/lib/utils';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Button } from '@/components/ui/button';
-import { Download } from 'lucide-react';
+import { Download, Info } from 'lucide-react';
+import { Tooltip as HoverTip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { DASHBOARD_ICON_STROKE } from './icon-stroke';
 import {
   BarChart,
@@ -20,7 +21,7 @@ import {
   ReferenceLine,
   ReferenceArea,
 } from 'recharts';
-import { isNotReportedYet, isStillUpdating, NO_CHARGES_NOTE, NOT_REPORTED_LEGEND, NOT_REPORTED_PLACEHOLDER_NOTE, NOT_REPORTED_TOOLTIP, STILL_UPDATING_LEGEND, stillUpdatingTooltip, TODAY_NOT_REPORTED_TOOLTIP, todaySoFarTooltip, todayUpdatingTooltip, TREND_TOTALS_NOTE, unreportedTrendNote, type CostReportState } from '@/lib/cost-trend-basis';
+import { isNotReportedYet, isStillUpdating, NO_CHARGES_NOTE, NOT_REPORTED_LEGEND, NOT_REPORTED_TOOLTIP, STILL_UPDATING_LEGEND, stillUpdatingTooltip, TODAY_NOT_REPORTED_TOOLTIP, todaySoFarTooltip, todayUpdatingTooltip, type CostReportState } from '@/lib/cost-trend-basis';
 import { isUtcToday, sevenDayPoints, TODAY_LABEL, trendDateLabel, xAxisInterval } from './cost-trend-window';
 import { KEEP_CLEAR_OF_FLOATING } from '@/lib/floating-keep-clear';
 
@@ -34,6 +35,9 @@ export const UPDATING_BAR_OPACITY = 0.45;
  */
 /** The narrowest band (px) one-line "Nov 10" fits with a gap; below it the 7-day dates take two lines. */
 const DATE_LABEL_MIN_BAND = 46;
+
+/** byServiceDisplay's own name for everything outside the top 7 (backend attachServiceDisplayBreakdown). */
+const OTHER_SERVICE_KEY = 'Other';
 
 const PLACEHOLDER_SWATCH_BACKGROUND =
   'repeating-linear-gradient(135deg, var(--app-chart-placeholder-hatch) 0 1.5px, var(--app-chart-placeholder-fill) 1.5px 4px)';
@@ -82,6 +86,84 @@ interface CostTrendChartProps {
   onExport?: () => void;
   /** The clock for the 7-day view (the 7 UTC days ending today) and for which bar is today. Defaults to now. */
   now?: Date;
+  /**
+   * The display names the backend folded into "Other" for this range (GET /costs/trend
+   * `otherServices`, PR B2): listed when the legend's "Other" is hovered or focused.
+   */
+  otherServices?: readonly string[];
+}
+
+/** The chart's header (PR A). */
+export const COST_TREND_TITLE = 'AWS cost trend';
+export const COST_TREND_SUBTITLE_DAILY = 'Daily cost by service (top 7 + Other)';
+export const COST_TREND_SUBTITLE_MONTHLY = 'Monthly cost by service (top 7 + Other)';
+export const COST_TREND_SUBTITLE_CATEGORY_DAILY = 'Daily cost by service category';
+export const COST_TREND_SUBTITLE_CATEGORY_MONTHLY = 'Monthly cost by service category';
+export const COST_TREND_CLAMP_NOTE_DAILY = 'After credits and refunds. Negative per-service daily amounts are shown as $0.';
+export const COST_TREND_CLAMP_NOTE_MONTHLY = 'After credits and refunds. Negative per-service monthly amounts are shown as $0.';
+/** The phone view (one daily total per bar, max(0, net)). */
+export const PHONE_TOTAL_NOTE_DAILY = 'Daily total · days below $0 show as $0';
+export const PHONE_TOTAL_NOTE_MONTHLY = 'Monthly total · months below $0 show as $0';
+/** The "Not reported yet" legend entry's tooltip. */
+export const NOT_REPORTED_INFO = 'Not reported by AWS Cost Explorer yet. No data, not $0.';
+
+/** The range toggle, top right on the title's row. */
+export const COST_TREND_RANGE_OPTIONS = [
+  { value: '7d', label: '7D' },
+  { value: '30d', label: '30D' },
+  { value: '90d', label: '90D' },
+  { value: '6mo', label: '6M' },
+  { value: '1yr', label: '1Y' },
+] as const;
+
+/** The phone layout (below Tailwind's sm, 640px). Desktop until matchMedia says otherwise (and on the server). */
+const PHONE_QUERY = '(max-width: 639.98px)';
+function subscribePhone(onChange: () => void) {
+  if (typeof window === 'undefined' || !window.matchMedia) return () => {};
+  const mql = window.matchMedia(PHONE_QUERY);
+  mql.addEventListener('change', onChange);
+  return () => mql.removeEventListener('change', onChange);
+}
+const isPhoneNow = () => typeof window !== 'undefined' && !!window.matchMedia && window.matchMedia(PHONE_QUERY).matches;
+function useIsPhone() {
+  return useSyncExternalStore(subscribePhone, isPhoneNow, () => false);
+}
+
+/**
+ * The phone view's bar for a period: max(0, net), from the backend's netTotal. null when the
+ * period has no amount to draw: not reported yet (a hatched placeholder, never $0) or no net sent
+ * (an older backend; never the $0-floored category total).
+ */
+export function phoneDailyTotal(point: { netTotal?: unknown; reportState?: CostReportState | (string & {}); provisional?: boolean; lineItems?: number }): number | null {
+  if (isNotReportedYet(point)) return null;
+  const net = pointNet(point);
+  return net === null ? null : Math.max(0, net);
+}
+
+/**
+ * The tooltip's explanation when the Total (the period's net) differs from the segments shown
+ * (N-3): a credit clamped at $0 in a segment, or a series hidden from the legend. null when they
+ * agree to the cent, or when the net is unknown. The Total itself is never a sum of segments.
+ */
+export function netDifferenceNotes(
+  row: Record<string, unknown>,
+  series: ReadonlyArray<{ key: string }>,
+  hidden: ReadonlySet<string>,
+  unit: 'day' | 'month',
+): string[] {
+  const net = pointNet(row as { netTotal?: unknown });
+  if (net === null) return [];
+  const amount = (key: string) => {
+    const v = Number(row[key]);
+    return Number.isFinite(v) ? v : 0;
+  };
+  const all = series.reduce((sum, s) => sum + amount(s.key), 0);
+  const visible = series.filter((s) => !hidden.has(s.key)).reduce((sum, s) => sum + amount(s.key), 0);
+  if (Math.abs(net - visible) < 0.005) return [];
+  const notes: string[] = [];
+  if (Math.abs(net - all) >= 0.005) notes.push(`Net after credits for the ${unit}`);
+  if (Math.abs(all - visible) >= 0.005) notes.push('Includes services hidden in the legend');
+  return notes;
 }
 
 /** A point's real net (the backend's netTotal), or null when the backend did not send one. */
@@ -111,8 +193,10 @@ export function CostTrendChart({
   onDateRangeChange,
   onExport,
   now,
+  otherServices = [],
 }: CostTrendChartProps) {
   const [hiddenSeries, setHiddenSeries] = useState<Set<string>>(new Set());
+  const isPhone = useIsPhone();
   // The chart's measured width (0 until ResponsiveContainer reports it).
   const [chartWidth, setChartWidth] = useState(0);
   // One hatch pattern per chart instance; useId's colons are not safe in url(#…).
@@ -191,15 +275,18 @@ export function CostTrendChart({
     }
     if (active && payload && payload.length) {
       const isForecast = payload[0]?.payload?.forecast;
+      const row = payload[0]?.payload ?? {};
+      // N-3: the Total is the period's net; when the bars shown add up to something else, say why.
+      const notes = isPhone ? [] : netDifferenceNotes(row, series, hiddenSeries, monthly ? 'month' : 'day');
       return (
-        <div className="bg-white border border-gray-200 rounded-lg shadow-lg p-4 max-w-[15rem]">
+        <div className="bg-white border border-gray-200 rounded-lg shadow-lg p-4 max-w-[15rem]" data-testid="cost-trend-tooltip">
           <p className="text-ui font-semibold text-ink mb-2">
             {formatDate(label)}
             {isForecast && <span className="text-meta text-ink-muted ml-2">(Forecast)</span>}
           </p>
           <div className="space-y-1.5">
             {payload
-              .filter((entry: any) => !hiddenSeries.has(entry.dataKey))
+              .filter((entry: any) => !isPhone && !hiddenSeries.has(entry.dataKey))
               .map((entry: any) => (
                 <div key={entry.name} className="flex items-center justify-between gap-4 text-ui">
                   <div className="flex items-center gap-2">
@@ -218,10 +305,13 @@ export function CostTrendChart({
           <div className="mt-2 pt-2 border-t border-gray-100">
             <div className="flex items-center justify-between text-ui">
               <span className="font-medium text-gray-700">Total:</span>
-              <span className="font-semibold text-gray-900">
+              <span className="font-semibold text-gray-900" data-testid="cost-trend-tooltip-total">
                 {formatNet(payload[0]?.payload)}
               </span>
             </div>
+            {notes.map((note) => (
+              <p key={note} className="text-meta text-ink-muted m-0 mt-1" data-testid="cost-trend-tooltip-net-note">{note}</p>
+            ))}
           </div>
         </div>
       );
@@ -239,13 +329,7 @@ export function CostTrendChart({
     setHiddenSeries(newHidden);
   };
 
-  const dateRangeOptions = [
-    { value: '7d', label: '7 Days' },
-    { value: '30d', label: '30 Days' },
-    { value: '90d', label: '90 Days' },
-    { value: '6mo', label: '6 Months' },
-    { value: '1yr', label: '1 Year' },
-  ];
+  const dateRangeOptions = COST_TREND_RANGE_OPTIONS;
 
   const categorySeries = [
     { key: 'compute', name: 'Compute', color: '#3b82f6' },
@@ -281,7 +365,12 @@ export function CostTrendChart({
     }
   }
 
-  const series = hasServiceBreakdown ? serviceSeries : categorySeries;
+  // The phone view draws one bar per period, the period's total (phoneDailyTotal), never the segments.
+  const PHONE_TOTAL_KEY = '__phoneTotal';
+  // The totals bar reuses the first category's fill (a bar fill, not text: typography-strict's Compute entry).
+  const series = isPhone
+    ? [{ ...categorySeries[0], key: PHONE_TOTAL_KEY, name: 'Total' }]
+    : hasServiceBreakdown ? serviceSeries : categorySeries;
 
   // Recharts needs flat { date, [seriesKey]: amount } rows; byServiceDisplay arrives
   // as a per-point array, so reshape it into that flat form for the stacked bar chart.
@@ -298,7 +387,9 @@ export function CostTrendChart({
       // Today: drawn lighter whatever its state (TB-D2), like a day still updating.
       __today: isToday(point.date),
     };
-    if (hasServiceBreakdown) {
+    if (isPhone) {
+      row[PHONE_TOTAL_KEY] = phoneDailyTotal(point) ?? 0;
+    } else if (hasServiceBreakdown) {
       for (const s of serviceSeries) row[s.key] = 0;
       for (const item of point.byServiceDisplay || []) {
         row[item.service] = item.amount;
@@ -380,9 +471,9 @@ export function CostTrendChart({
   // The y-axis labels: dollars, or none at all when no drawn day has an amount (the fixed
   // [0, 1] scale only draws the hatched columns; founder screenshot review).
   const yTickLabel = hasAmount ? formatCurrency : () => '';
-  // Not-reported periods are drawn as a light hatched placeholder (round 2): never a $0 bar.
+  // Not-reported periods are drawn as a light hatched placeholder (round 2): never a $0 bar. Their
+  // legend entry (row 2) explains them; there is no separate footnote line (PR A).
   const notReportedDates = shown.filter((d) => isNotReportedYet(d)).map((d) => d.date);
-  const notReportedNote = notReportedDates.length === 0 ? null : monthly ? unreportedTrendNote(shown, 'month') : NOT_REPORTED_PLACEHOLDER_NOTE;
   // Every drawn day a reported $0 (the backend's final, or updating at $0.00): say so, as the
   // chart is otherwise an empty grid. Never with a hatched day or any amount; daily views only;
   // a point without a reportState (an older backend) is not "reported" here.
@@ -437,23 +528,24 @@ export function CostTrendChart({
   return (
     <Card className="transition-shadow hover:shadow-md">
       <CardHeader className="min-w-0">
-        {/* The range tabs sit beside the title while the title keeps 16rem; otherwise they wrap
-            below it, and on a phone the tabs wrap inside their group: never clipped or scrolled away. */}
-        <div className="flex flex-wrap items-center justify-between gap-3 min-w-0">
-          <div className="min-w-0 flex-1 basis-64">
-            <CardTitle className="text-section">AWS Cost Trends</CardTitle>
-            <CardDescription>
+        {/* The range toggle sits top right, on the title's row, while the title keeps 14rem; otherwise it
+            wraps below it, and on a phone the tabs wrap inside their group: never clipped or scrolled away. */}
+        <div className="flex flex-wrap items-start justify-between gap-3 min-w-0">
+          <div className="min-w-0 flex-1 basis-56">
+            <CardTitle className="text-section">{COST_TREND_TITLE}</CardTitle>
+            <CardDescription className="mt-1" data-testid="cost-trend-subtitle">
               {/* 6mo and 1yr are MONTHLY Cost Explorer buckets (AWSCostService trendPeriodUtc). */}
-              {dateRange === '6mo' || dateRange === '1yr'
-                ? (hasServiceBreakdown
-                    ? `Monthly cost breakdown by service · ${TREND_TOTALS_NOTE}`
-                    : `Monthly cost breakdown by service category · ${TREND_TOTALS_NOTE}`)
-                : (hasServiceBreakdown
-                    ? `Daily cost breakdown by service over time · ${TREND_TOTALS_NOTE}`
-                    : `Daily cost breakdown by service category over time · ${TREND_TOTALS_NOTE}`)}
+              <span className="block">
+                {isPhone
+                  ? (monthly ? PHONE_TOTAL_NOTE_MONTHLY : PHONE_TOTAL_NOTE_DAILY)
+                  : monthly
+                    ? (hasServiceBreakdown ? COST_TREND_SUBTITLE_MONTHLY : COST_TREND_SUBTITLE_CATEGORY_MONTHLY)
+                    : (hasServiceBreakdown ? COST_TREND_SUBTITLE_DAILY : COST_TREND_SUBTITLE_CATEGORY_DAILY)}
+              </span>
+              <span className="block">{monthly ? COST_TREND_CLAMP_NOTE_MONTHLY : COST_TREND_CLAMP_NOTE_DAILY}</span>
             </CardDescription>
           </div>
-          <div className="flex flex-wrap items-center gap-2 max-w-full min-w-0">
+          <div className="flex flex-wrap items-center gap-2 max-w-full min-w-0 shrink-0">
             {/* Date Range Selector */}
             {onDateRangeChange && (
               <div
@@ -562,42 +654,58 @@ export function CostTrendChart({
           </BarChart>
         </ResponsiveContainer>
 
-        {/* Legend with Toggle — below the chart. Wraps to multiple lines below
-            the md breakpoint (narrow/mobile, where 8 entries can't reasonably
-            fit on one line); forced to a single line at md and up, with
-            tighter gaps/padding than the old sm: tier so it actually fits
-            the chart card's real width once the dashboard grid narrows it
-            to 3/5 columns at lg — not just wide open-viewport widths. */}
+        {/* The legend (PR A): row 1 names the services, spread across the card's width (wrapping on a
+            narrow card); row 2, under a light divider, the report-state entries, each only when a day
+            in range is drawn that way. No footnote line: the "Not reported yet" entry explains itself. */}
         {/* The legend and its notes: the floating "Live updates" pill never covers them (round 2). */}
         <div {...{ [KEEP_CLEAR_OF_FLOATING]: '' }}>
-        {/* No drawn day has an amount: no series to name or toggle, so no series legend (founder review). */}
-        {hasAmount && (
-        <div className="flex items-center justify-center gap-1 md:gap-2 mt-4 flex-wrap md:flex-nowrap" data-testid="cost-trend-series-legend">
-          {series.map((s) => (
-            <button
-              key={s.key}
-              onClick={() => toggleSeries(s.key)}
-              className={`flex items-center gap-1.5 md:gap-1 px-2 py-1 md:px-1.5 md:py-1 rounded-md text-label font-medium whitespace-nowrap shrink-0 transition-all ${
-                hiddenSeries.has(s.key)
-                  ? 'opacity-40 hover:opacity-60'
-                  : 'hover:bg-gray-100'
-              }`}
-            >
-              <div
-                className="w-2.5 h-2.5 rounded-[2px] shrink-0"
-                style={{ backgroundColor: s.color }}
-              />
-              <span>{s.name}</span>
-            </button>
-          ))}
+        <TooltipProvider delayDuration={150}>
+        {/* No drawn day has an amount: no series to name or toggle, so no series legend (founder review).
+            The phone view draws one total per day, so it has no series to name either. */}
+        {hasAmount && !isPhone && (
+        <div className="flex items-center justify-between gap-x-2 gap-y-1 mt-4 flex-wrap" data-testid="cost-trend-series-legend">
+          {series.map((s) => {
+            const entry = (
+              <button
+                key={s.key}
+                type="button"
+                onClick={() => toggleSeries(s.key)}
+                aria-pressed={!hiddenSeries.has(s.key)}
+                data-testid="cost-trend-legend-item"
+                className={`flex items-center gap-1.5 px-1.5 py-1 rounded-md text-label font-medium whitespace-nowrap shrink-0 transition-all ${
+                  hiddenSeries.has(s.key)
+                    ? 'opacity-40 hover:opacity-60'
+                    : 'hover:bg-gray-100'
+                }`}
+              >
+                <div
+                  className="w-2.5 h-2.5 rounded-[2px] shrink-0"
+                  style={{ backgroundColor: s.color }}
+                />
+                <span>{s.name}</span>
+              </button>
+            );
+            // "Other" lists the services it folds in (the backend's otherServices for this range).
+            if (s.key !== OTHER_SERVICE_KEY || !hasServiceBreakdown || otherServices.length === 0) return entry;
+            return (
+              <HoverTip key={s.key}>
+                <TooltipTrigger asChild>{entry}</TooltipTrigger>
+                <TooltipContent className="max-w-[16rem]" data-testid="cost-trend-other-services">
+                  <span className="font-semibold">Other:</span> {otherServices.join(', ')}
+                </TooltipContent>
+              </HoverTip>
+            );
+          })}
         </div>
         )}
         {(hasUpdating || notReportedDates.length > 0) && (
-          // The report-state entries: their own row, so the series row keeps its one line at md and up.
-          <div className={`flex items-center justify-center gap-1 md:gap-2 ${hasAmount ? 'mt-1' : 'mt-4'} flex-wrap`}>
+          <div
+            className={`flex items-center justify-start gap-x-3 gap-y-1 flex-wrap ${hasAmount && !isPhone ? 'mt-2 pt-2 border-t border-[color:var(--border)]' : 'mt-4'}`}
+            data-testid="cost-trend-status-legend"
+          >
           {hasUpdating && (
             <span
-              className="flex items-center gap-1.5 md:gap-1 px-2 py-1 md:px-1.5 md:py-1 text-label font-medium whitespace-nowrap shrink-0 text-ink-muted"
+              className="flex items-center gap-1.5 px-1.5 py-1 text-label font-medium whitespace-nowrap shrink-0 text-ink-muted"
               data-testid="cost-trend-updating-legend"
             >
               {/* A swatch, not text: the lighter segments themselves, stacked as drawn (first series at
@@ -613,20 +721,25 @@ export function CostTrendChart({
           )}
           {notReportedDates.length > 0 && (
             <span
-              className="flex items-center gap-1.5 md:gap-1 px-2 py-1 md:px-1.5 md:py-1 text-label font-medium whitespace-nowrap shrink-0 text-ink-muted"
+              className="flex items-center gap-1.5 px-1.5 py-1 text-label font-medium whitespace-nowrap shrink-0 text-ink-muted"
               data-testid="cost-trend-not-reported-legend"
             >
               <span className="w-2.5 h-2.5 rounded-[2px] shrink-0 border border-[var(--app-chart-placeholder-hatch)]" style={{ background: PLACEHOLDER_SWATCH_BACKGROUND }} />
               <span>{NOT_REPORTED_LEGEND}</span>
+              <HoverTip>
+                <TooltipTrigger asChild>
+                  <button type="button" className="inline-flex items-center rounded-full text-ink-muted hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--text-accent)]" aria-label="About not reported yet" data-testid="cost-trend-not-reported-info">
+                    <Info size={12} strokeWidth={DASHBOARD_ICON_STROKE} aria-hidden="true" />
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent className="max-w-[16rem]">{NOT_REPORTED_INFO}</TooltipContent>
+              </HoverTip>
             </span>
           )}
           </div>
         )}
+        </TooltipProvider>
 
-        {/* Anomaly Indicators */}
-        {notReportedNote && (
-          <p className="text-meta text-ink-muted mt-2 mb-0" data-testid="cost-trend-not-reported">{notReportedNote}</p>
-        )}
         {noChargesNote && (
           // Nothing above it (no series legend, no report-state row): the legend row's spacing.
           <p className="text-meta text-ink-muted mt-4 mb-0 text-center" data-testid="cost-trend-no-charges">{noChargesNote}</p>
