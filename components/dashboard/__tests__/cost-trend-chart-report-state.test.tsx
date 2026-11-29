@@ -80,11 +80,12 @@ describe('real evidence 2026-11-16 (7d)', () => {
     expect(screen.getAllByTestId('cost-trend-not-reported-placeholder')).toHaveLength(3)
   })
 
-  it('legend: "Latest days still updating" and "Not reported yet"; the hatched note for Nov 14-16', async () => {
+  it('legend: "Latest days still updating" and "Not reported yet" (no footnote, PR A)', async () => {
     show(-1)
     expect(await screen.findByTestId('cost-trend-updating-legend')).toHaveTextContent('Latest days still updating')
     expect(screen.getByTestId('cost-trend-not-reported-legend')).toHaveTextContent('Not reported yet')
-    expect(screen.getByTestId('cost-trend-not-reported')).toHaveTextContent("Hatched days: AWS Cost Explorer hasn't reported them yet, so they have no amount (not $0)")
+    expect(screen.queryByTestId('cost-trend-not-reported')).toBeNull() // PR A: no footnote line; the legend entry explains itself
+    expect(screen.getByTestId('cost-trend-not-reported-info')).toBeInTheDocument()
   })
 
   it('Nov 13 is drawn lighter; Nov 10-12 at full strength; Nov 14-16 draw no bar', async () => {
@@ -106,7 +107,7 @@ describe('a backend without reportState (rolling deploy): unchanged', () => {
     open.index = -1
     render(<CostTrendChart data={[{ date: '2026-11-12', compute: 1, storage: 0, database: 0, network: 0, other: 0, total: 1, lineItems: 2, provisional: false }]} dateRange="7d" onDateRangeChange={() => {}} now={NOW} />)
     expect(await screen.findByText('Nov 12')).toBeInTheDocument()
-    await screen.findByText('AWS Cost Trends')
+    await screen.findByText('AWS cost trend')
     expect(screen.queryByTestId('cost-trend-updating-legend')).toBeNull()
   })
 })

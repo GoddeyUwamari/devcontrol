@@ -88,7 +88,8 @@ describe('trend basis', () => {
     const subtitles: Record<string, string> = {}
     for (const range of ['7d', '6mo', '1yr'] as const) {
       const { unmount } = render(<CostTrendChart data={[{ date: '2026-10-01', compute: 1, storage: 0, database: 0, network: 0, other: 0, total: 1 }]} dateRange={range} onDateRangeChange={() => {}} />)
-      subtitles[range] = screen.getByText(/cost breakdown/).textContent ?? ''
+      // PR A: the two subtitle lines, joined with " / " (what the bars are, then the $0 floor).
+      subtitles[range] = [...screen.getByTestId('cost-trend-subtitle').children].map((c) => c.textContent).join(' / ')
       unmount()
     }
     pin('basis.json', { TREND_TOTALS_NOTE, chartSubtitle: subtitles })

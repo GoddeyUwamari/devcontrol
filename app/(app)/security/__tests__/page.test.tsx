@@ -310,8 +310,9 @@ describe('Security Overview — compliance framework truthfulness', () => {
 describe('Dashboard Compliance Frameworks row — never a fabricated figure (regression guard)', () => {
   /**
    * The dashboard used to show a static "Compliance Frameworks" value ('—' in
-   * real mode). It now shows the Key Findings "Custom frameworks" row, which in
-   * real mode may only report what the frameworks request returned: a
+   * real mode). It shows a "Custom frameworks" fact (since PR A in the Across
+   * DevControl Compliance row; the expressions live in dashboardCompliance.ts),
+   * which in real mode may only report what the frameworks request returned: a
    * configured count, the empty state, "Unavailable" when the request failed,
    * or a loading skeleton -- never a pass count or a "passing" judgment. Demo
    * mode names only the Security Hub-backed frameworks.
@@ -327,32 +328,38 @@ describe('Dashboard Compliance Frameworks row — never a fabricated figure (reg
   }
 
   it('the dashboard derives the row text only from the frameworks request: demo text, configured count, or empty state', async () => {
-    const dashboard = await source('app/(app)/dashboard/page.tsx')
-    const expression = dashboard.match(/const customFrameworksSubtext\s*=([\s\S]*?)\n\s*\n/)?.[1].replace(/\s+/g, ' ').trim()
+    const compliance = await source('app/(app)/dashboard/dashboardCompliance.ts')
+    const expression = compliance.match(/const customFrameworksSubtext\s*=([\s\S]*?)\n\s*\n/)?.[1].replace(/\s+/g, ' ').trim()
     expect(expression).toBe(
       `isDemoActive ? '${DEMO_TEXT}' : customFrameworks.length > 0 ? \`\${customFrameworks.length} framework\${customFrameworks.length !== 1 ? 's' : ''} configured\` : 'No custom frameworks yet'`
     )
     const realBranch = expression!.slice(expression!.indexOf(':') + 1)
     expect(realBranch).not.toMatch(PASS_JUDGMENT)
     // A failed request is "Unavailable" and an in-flight one a skeleton, in real mode only.
-    expect(dashboard).toMatch(/customFrameworksError\s*=\s*!isDemoActive && !!customFrameworksFetchError && customFrameworks\.length === 0/)
+    expect(compliance).toMatch(/customFrameworksError\s*=\s*!isDemoActive && !!customFrameworksFetchError && customFrameworks\.length === 0/)
+    const dashboard = await source('app/(app)/dashboard/page.tsx')
+    expect(dashboard).toMatch(/complianceFacts\(\{\s*isDemoActive, isAwsConnected, soc2Criteria, soc2QueryError, customFrameworks, customFrameworksFetchError,\s*\}\)/)
     expect(dashboard).toMatch(/customFrameworksLoading=\{!isDemoActive && customFrameworksLoading\}/)
     expect(dashboard).toMatch(/customFrameworksError=\{customFrameworksError\}/)
   })
 
-  it('the Key Findings card renders each real-mode state without a pass count or "passing", and the demo text unchanged', async () => {
-    const { SecurityComplianceSummary } = await import('@/components/dashboard/security-compliance-summary')
+  it('the Compliance row renders each real-mode state without a pass count or "passing", and the demo text unchanged', async () => {
+    const { ComplianceRow } = await import('@/components/dashboard/across-devcontrol-card')
     const base = {
-      findingCounts: null,
-      riskDataLoading: false,
-      resourceComplianceStatus: 'n/a',
       soc2Subtext: 'Not yet evaluated',
       soc2Loading: false,
+      soc2Error: false,
+      resourceComplianceStatus: 'n/a',
+      resourceComplianceLoading: false,
+      customFrameworksError: false,
+      demo: false,
     }
-    const rowText = () => (screen.getByText('Custom frameworks').parentElement as HTMLElement).lastElementChild?.textContent
+    const fact = () => screen.getByTestId('across-compliance-custom-frameworks')
+    const rowText = () => fact().lastElementChild?.textContent
 
-    const loading = render(<SecurityComplianceSummary {...base} customFrameworksSubtext="No custom frameworks yet" customFrameworksLoading />)
-    expect(screen.queryByText('Custom frameworks')).not.toBeInTheDocument()
+    const loading = render(<ul><ComplianceRow {...base} customFrameworksSubtext="No custom frameworks yet" customFrameworksLoading /></ul>)
+    expect(fact().textContent).toBe('Custom frameworks:')
+    expect(fact().querySelector('.animate-pulse')).not.toBeNull()
     loading.unmount()
 
     for (const [props, expected] of [
@@ -361,14 +368,14 @@ describe('Dashboard Compliance Frameworks row — never a fabricated figure (reg
       [{ customFrameworksSubtext: 'No custom frameworks yet', customFrameworksError: true }, 'Unavailable'],
       [{ customFrameworksSubtext: DEMO_TEXT }, DEMO_TEXT],
     ] as const) {
-      const view = render(<SecurityComplianceSummary {...base} customFrameworksLoading={false} {...props} />)
+      const view = render(<ul><ComplianceRow {...base} customFrameworksLoading={false} {...props} /></ul>)
       expect(rowText()).toBe(expected)
       expect(rowText()).not.toMatch(PASS_JUDGMENT)
       view.unmount()
     }
 
-    const component = await source('components/dashboard/security-compliance-summary.tsx')
-    expect(component).toMatch(/headline="Custom frameworks" sub=\{customFrameworksError \? UNAVAILABLE : customFrameworksSubtext\}/)
+    const component = await source('components/dashboard/across-devcontrol-card.tsx')
+    expect(component).toMatch(/customFrameworksText: props\.customFrameworksError \? UNAVAILABLE : props\.customFrameworksSubtext/)
     expect(component).not.toMatch(/passing/i)
   })
 })

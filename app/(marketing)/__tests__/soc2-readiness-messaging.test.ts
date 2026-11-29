@@ -136,8 +136,9 @@ describe('SOC 2 Readiness messaging — corrected customer-facing surfaces', () 
   })
 
   it('dashboard demo compliance text names only Security Hub-backed frameworks (CIS, PCI-DSS, NIST 800-53), never SOC2 or GDPR, and claims no more frameworks than it names', () => {
-    const code = readCode('app/(app)/dashboard/page.tsx')
-    // The demo branch of the Key Findings "Custom frameworks" row: `isDemoActive ? '<demo text>' : <real data>`.
+    // PR A: the expression moved from the page into the shared compliance module (the Compliance row).
+    const code = readCode('app/(app)/dashboard/dashboardCompliance.ts')
+    // The demo branch of the "Custom frameworks" fact: `isDemoActive ? '<demo text>' : <real data>`.
     const demoText = code.match(/customFrameworksSubtext\s*=\s*isDemoActive\s*\?\s*'([^']*)'/)?.[1]
     expect(demoText, 'dashboard demo framework text not found').toBeDefined()
 

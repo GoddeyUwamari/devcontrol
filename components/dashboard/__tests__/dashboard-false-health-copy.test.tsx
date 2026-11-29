@@ -30,7 +30,7 @@ function costTrendsCard(isDemoActive: boolean) {
 
 describe('Dashboard hero', () => {
   it.each(['connected', 'unconnected', 'unknown', 'loading'] as const)('makes no "real-time" claim (AWS: %s)', (awsConnection) => {
-    const { container } = render(<DashboardHero awsConnection={awsConnection} canConnectAws orgName="Org" lastSynced={null} />)
+    const { container } = render(<DashboardHero awsConnection={awsConnection} orgName="Org" />)
     expect(container.textContent).not.toMatch(/real[- ]?time/i)
   })
 })

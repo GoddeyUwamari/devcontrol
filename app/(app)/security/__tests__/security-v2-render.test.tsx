@@ -397,7 +397,8 @@ describe('#findings (the Dashboard deep link)', () => {
     }
   })
   it('the Dashboard still links to /security#findings', () => {
-    for (const file of ['components/dashboard/security-compliance-summary.tsx', 'components/dashboard/infrastructure-intelligence.tsx']) {
+    // PR A: the Security findings card ("View all →") is the Dashboard's link to the findings.
+    for (const file of ['components/dashboard/security-findings-card.tsx']) {
       expect(readFileSync(join(process.cwd(), file), 'utf8'), file).toMatch(/= '\/security#findings'/)
     }
   })

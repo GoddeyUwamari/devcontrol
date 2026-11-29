@@ -75,79 +75,63 @@ afterEach(() => {
 })
 
 const renderDashboard = () => render(<QueryClientProvider client={client}><DashboardPage /></QueryClientProvider>)
-const precedes = (a: Element, b: Element) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING)
 
-const postureHeading = () => screen.findByRole('heading', { name: 'Infrastructure Posture' })
-const postureSection = async () => (await postureHeading()).closest('[data-testid="posture-section"]') as HTMLElement
-/** The Infrastructure Posture KPI card (its arrow opens /infrastructure). */
+/** The Infrastructure posture tile (its arrow opens /infrastructure). */
 const postureKpi = () => screen.getAllByTestId('kpi-card').find((c) => c.querySelector('a[href="/infrastructure"]')) as HTMLElement
+const breakdown = () => within(postureKpi()).getByTestId('posture-breakdown')
 const openPostureKpiInfo = () => {
-  fireEvent.click(within(postureKpi()).getByRole('button', { name: 'About Infrastructure Posture' }))
+  fireEvent.click(within(postureKpi()).getByRole('button', { name: 'About Infrastructure posture' }))
   return screen.getByRole('dialog', { name: 'How this is calculated' })
 }
 
-describe('Infrastructure Posture section on the real Dashboard page', () => {
-  it('sits between the Top Risk / System Health row and AWS Cost Trends / Security Key Findings', async () => {
+describe('Infrastructure posture breakdown inside the tile (PR A: the separate section is removed)', () => {
+  it('there is no separate Infrastructure posture section; the breakdown sits inside the tile in the score row', async () => {
     renderDashboard()
-    const section = await postureSection()
-    await waitFor(() => expect(screen.getByRole('progressbar', { name: 'Cost score' })).toBeInTheDocument())
-
-    const riskRow = screen.getByTestId('risk-status-row')
-    const costTrends = (await screen.findAllByText('AWS Cost Trends'))[0]
-    const keyFindings = screen.getByRole('heading', { name: 'Security Key Findings' })
-    expect(precedes(riskRow, section)).toBe(true)
-    expect(precedes(section, costTrends)).toBe(true)
-    expect(precedes(section, keyFindings)).toBe(true)
+    await waitFor(() => expect(breakdown()).toBeInTheDocument())
+    expect(screen.queryByTestId('posture-section')).toBeNull()
+    expect(screen.queryByRole('heading', { name: /Infrastructure posture/i })).toBeNull()
+    expect(screen.getByTestId('kpi-row').contains(breakdown())).toBe(true)
   })
 
-  it('is its own full-width block, not inside the risk/status row or a column-span cell', async () => {
+  it('reuses the page\'s existing System Intelligence query: one request feeds the score and the breakdown', async () => {
     renderDashboard()
-    const section = await postureSection()
-    const riskRow = screen.getByTestId('risk-status-row')
-    expect(riskRow.contains(section)).toBe(false)
-    expect(riskRow.children).toHaveLength(2)
-    expect(section.closest('[class*="col-span"]')).toBeNull()
-  })
-
-  it('reuses the page\'s existing System Intelligence query: one request feeds both the KPI card and the section', async () => {
-    renderDashboard()
-    await waitFor(() => expect(screen.getByRole('progressbar', { name: 'Alert Coverage score' })).toBeInTheDocument())
+    await waitFor(() => expect(breakdown()).toBeInTheDocument())
     expect(within(postureKpi()).getByText('69')).toBeInTheDocument()
-    // The KPI card carries the composite; the section (no ring) carries the same response's component scores.
-    // DB-D11 P1: the KPI no longer repeats them in a caption; each is still on the page once, in its tile.
-    expect(within(postureKpi()).queryByTestId('kpi-caption')).toBeNull()
-    expect(within(await postureSection()).getByText('95')).toBeInTheDocument()
-    expect(within(await postureSection()).getByText('59')).toBeInTheDocument()
-    expect(within(await postureSection()).getByText('55')).toBeInTheDocument()
-    expect(within(await postureSection()).queryByText('69')).toBeNull()
+    expect(within(breakdown()).getByTestId('posture-breakdown-cost')).toHaveTextContent('Cost95/100')
+    expect(within(breakdown()).getByTestId('posture-breakdown-security')).toHaveTextContent('Security59/100')
+    expect(within(breakdown()).getByTestId('posture-breakdown-observability')).toHaveTextContent('Alert Coverage55/100')
+    expect(within(breakdown()).queryByText('69')).toBeNull()
     expect(intelligenceSpy).toHaveBeenCalledTimes(1)
     expect(client.getQueryCache().findAll({ queryKey: ['system-intelligence'] })).toHaveLength(1)
   })
 
-  it('a failed System Intelligence request fabricates nothing: no component labels, scores, status words, or bars', async () => {
+  it('PR1: cost with insufficient data reads "Insufficient data", and the composition says cost is not included', async () => {
+    intelligenceSpy.mockResolvedValue({
+      ...INTELLIGENCE,
+      components: { ...INTELLIGENCE.components, cost: { ...INTELLIGENCE.components.cost, score: null, ready: false, insufficientData: true } },
+    } as never)
+    renderDashboard()
+    await waitFor(() => expect(within(breakdown()).getByTestId('posture-breakdown-cost')).toHaveTextContent('CostInsufficient data'))
+    expect(within(postureKpi()).getByTestId('posture-reweighted')).toHaveTextContent('Composite · Security 59 · Alert coverage 55 · Cost not included (insufficient data)')
+    expect(within(breakdown()).getByTestId('posture-breakdown-cost').textContent).not.toMatch(/\d/)
+  })
+
+  it('a failed System Intelligence request fabricates nothing: no breakdown, no scores, status words, or bars', async () => {
     intelligenceSpy.mockRejectedValue(Object.assign(new Error('HTTP 500'), { response: { status: 500 } }))
     renderDashboard()
-    const section = await postureSection()
-    await waitFor(() => expect(section).toHaveTextContent('— · Unavailable'))
-
-    for (const label of ['Cost', 'Security', 'Alert Coverage']) expect(within(section).queryByText(label)).not.toBeInTheDocument()
-    for (const word of ['Strong', 'Needs attention', 'At risk', 'Not yet available', 'Partial']) expect(section).not.toHaveTextContent(word)
-    expect(section.textContent?.replace('Composite of cost (30%), security (40%), and alert coverage (30%); without cost data, of security and alert coverage only', '')).not.toMatch(/\d/)
-    expect(section.querySelectorAll('[role="progressbar"]')).toHaveLength(0)
-    // The KPI card: "—", never 0, and no bar.
     await waitFor(() => expect(within(postureKpi()).getByText('—')).toBeInTheDocument())
+    expect(within(postureKpi()).queryByTestId('posture-breakdown')).toBeNull()
+    for (const word of ['Strong', 'Needs attention', 'At risk', 'Not yet available', 'Partial']) expect(postureKpi()).not.toHaveTextContent(word)
     expect(postureKpi().querySelectorAll('[role="progressbar"]')).toHaveLength(0)
     expect(within(postureKpi()).queryByText('0')).not.toBeInTheDocument()
     expect(intelligenceSpy).toHaveBeenCalledTimes(1)
   })
 
-  it('with both legacy demo flags set, the real section still renders from the real System Intelligence request', async () => {
+  it('with both legacy demo flags set, the real breakdown still renders from the real System Intelligence request', async () => {
     localStorage.setItem('devcontrol_demo_mode', 'true')
     localStorage.setItem('sales-demo-mode', JSON.stringify({ state: { enabled: true }, version: 0 }))
     renderDashboard()
-    const section = await postureSection()
-    expect(section).toBeInTheDocument()
-    await waitFor(() => expect(screen.getByRole('progressbar', { name: 'Cost score' })).toBeInTheDocument())
+    await waitFor(() => expect(breakdown()).toBeInTheDocument())
     expect(intelligenceSpy).toHaveBeenCalledTimes(1)
   })
 })
@@ -156,14 +140,14 @@ describe('Infrastructure Posture KPI', () => {
   const OBS_REASON = 'Measures EC2 alert coverage only (0 of 1 in-scope resources covered); monitoring coverage, signal freshness, response setup, and ALB/Lambda alert coverage are not supported yet.'
   const REASON = `Alert Coverage: ${OBS_REASON}`
 
-  it('is labeled Infrastructure Posture -- never Infrastructure Health -- and Security Posture is unchanged', async () => {
+  it('is labeled Infrastructure posture (sentence case, PR A) -- never Infrastructure Health -- beside Security posture', async () => {
     renderDashboard()
     await waitFor(() => expect(within(postureKpi()).getByText('69')).toBeInTheDocument())
     expect(within(postureKpi()).getByRole('link', { name: 'Open infrastructure' })).toHaveAttribute('href', '/infrastructure')
-    expect(within(postureKpi()).getByTestId('kpi-title')).toHaveTextContent('Infrastructure Posture')
+    expect(within(postureKpi()).getByTestId('kpi-title')).toHaveTextContent('Infrastructure posture')
     expect(screen.queryByText('Infrastructure Health')).not.toBeInTheDocument()
     expect(screen.queryByText('Platform Efficiency Breakdown')).not.toBeInTheDocument()
-    expect(screen.getByText('Security Posture')).toBeInTheDocument()
+    expect(screen.getByText('Security posture')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Open security findings' })).toHaveAttribute('href', '/security')
   })
 
@@ -184,14 +168,15 @@ describe('Infrastructure Posture KPI', () => {
     expect(within(within(dialog).getByTestId('posture-evidence-observability')).getByText('55 /100')).toBeInTheDocument()
   })
 
-  it('a partial composite shows "Partial" on the card and the section, with the alert-coverage reason in the panel', async () => {
+  it('a partial composite shows "Partial" on the card, the partial component in the breakdown, and the alert-coverage reason in the panel', async () => {
     intelligenceSpy.mockResolvedValue({
       ...INTELLIGENCE, composite_state: 'partial', composite_reason: REASON,
       components: { ...INTELLIGENCE.components, observability: { ...INTELLIGENCE.components.observability, state: 'partial', reason: OBS_REASON } },
     } as never)
     renderDashboard()
     await waitFor(() => expect(within(postureKpi()).getByTestId('posture-partial')).toHaveTextContent('Partial'))
-    expect(within(await postureSection()).getByTestId('posture-section-partial')).toBeInTheDocument()
+    expect(within(within(breakdown()).getByTestId('posture-breakdown-observability')).getByText('Partial')).toBeInTheDocument()
+    expect(within(within(breakdown()).getByTestId('posture-breakdown-cost')).queryByText('Partial')).toBeNull()
     // No reason paragraph on the face.
     expect(postureKpi().textContent).not.toContain(OBS_REASON)
     const alertRow = within(openPostureKpiInfo()).getByTestId('posture-evidence-observability')
@@ -223,11 +208,11 @@ describe('Infrastructure Posture KPI', () => {
     expect(alertRow.textContent).not.toMatch(/Anomaly checks/)
   })
 
-  it('an available composite carries no Partial badge on the card or the section', async () => {
+  it('an available composite carries no Partial badge on the card or in the breakdown', async () => {
     intelligenceSpy.mockResolvedValue({ ...INTELLIGENCE, composite_state: 'available', composite_reason: null } as never)
     renderDashboard()
     await waitFor(() => expect(within(postureKpi()).getByText('69')).toBeInTheDocument())
     expect(screen.queryByTestId('posture-partial')).not.toBeInTheDocument()
-    expect(screen.queryByTestId('posture-section-partial')).not.toBeInTheDocument()
+    expect(within(breakdown()).queryByText('Partial')).not.toBeInTheDocument()
   })
 })

@@ -9,12 +9,13 @@ import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import postcss from 'postcss'
 import { describe, it, expect } from 'vitest'
-import { render, screen, within } from '@testing-library/react'
+import { render, screen } from '@testing-library/react'
 import { contrast } from '@/app/__tests__/contrast'
 import { EvidenceBadge, toneBackground, toneText } from '../evidence-badge'
-import { SecurityComplianceSummary } from '../security-compliance-summary'
-import { SavingsOpportunities } from '../savings-opportunities'
-import { InfrastructureIntelligence } from '../infrastructure-intelligence'
+import { SecurityFindingsCard } from '../security-findings-card'
+import { CostOpportunitySection } from '../cost-opportunity-card'
+import { RecommendedActionBanner } from '../recommended-action-banner'
+import { PRIORITY_BADGE } from '@/app/(app)/dashboard/costOpportunity'
 import { DashboardHero } from '../dashboard-hero'
 
 const STRONG = {
@@ -68,33 +69,18 @@ describe('the tinted Dashboard sites use the -strong ink', () => {
     expect(screen.getByTestId('chip').style.color).toBe('var(--text-secondary)')
   })
 
-  it('Security Key Findings: the critical, high and medium chips', () => {
-    render(
-      <SecurityComplianceSummary
-        findingCounts={{ critical: 1, high: 2, medium: 3, low: 4 }}
-        riskDataLoading={false}
-        resourceComplianceStatus="Not yet evaluated"
-        soc2Subtext="0 of 6 criteria evaluated"
-        soc2Loading={false}
-        customFrameworksSubtext="No custom frameworks yet"
-        customFrameworksLoading={false}
-      />
-    )
-    const chip = (label: string) => screen.getAllByText(label).find((n) => n.tagName === 'SPAN') as HTMLElement
-    expect(chip('Critical').style.color).toBe(STRONG.danger)
-    expect(chip('High').style.color).toBe(STRONG.warning)
-    expect(chip('Medium').style.color).toBe(STRONG.warning)
-    expect(chip('Low').style.color).toBe('var(--text-secondary)')
+  it('Security findings: the critical, high and medium pills (PR A)', () => {
+    const f = (id: string, severity: string, title: string) => ({ id, severity, title, is_open: true }) as never
+    render(<SecurityFindingsCard findings={[f('1', 'critical', 'C'), f('2', 'high', 'H'), f('3', 'medium', 'M'), f('4', 'low', 'L')]} isLoading={false} isError={false} summary={null} />)
+    const pill = (label: string) => screen.getAllByText(label).find((n) => n.tagName === 'SPAN') as HTMLElement
+    expect(pill('Critical').style.color).toBe(STRONG.danger)
+    expect(pill('High').style.color).toBe(STRONG.warning)
+    expect(pill('Medium').style.color).toBe(STRONG.warning)
+    expect(pill('Low').style.color).toBe('var(--text-secondary)')
   })
 
-  it('Cost-Saving Opportunities: the priority chip', () => {
-    render(
-      <SavingsOpportunities
-        items={[{ type: 'EBS', title: 'Optimize EBS volumes', description: 'Unattached volumes', count: 1, savingsLabel: '$1.00/mo', priorityBadge: { label: 'Medium priority', color: 'var(--text-warning)', background: 'var(--bg-warning)' } }]}
-        evaluationState="evaluated"
-        totalActiveCount={1}
-      />
-    )
+  it('Cost-saving opportunities: the priority chip (PR A)', () => {
+    render(<CostOpportunitySection view={{ state: 'card', card: { resourceType: 'EBS', serviceLine: 'EBS · 1 finding', count: 1, severity: 'MEDIUM', priority: PRIORITY_BADGE.MEDIUM, title: 'Optimize EBS volumes', figure: { kind: 'firm', cents: 1, text: '$1.00/mo' } } }} notes={[]} />)
     const chip = screen.getByText('Medium priority')
     expect(chip.style.color).toBe(STRONG.warning)
     expect(chip.style.background).toBe('var(--bg-warning)')
@@ -103,15 +89,14 @@ describe('the tinted Dashboard sites use the -strong ink', () => {
   it.each([
     ['critical', STRONG.danger],
     ['medium', STRONG.warning],
-  ])('Top Risk (%s): the title on the tinted card', (severity, text) => {
-    render(<InfrastructureIntelligence topRisk={`Some finding (${severity} severity)`} topRiskStatus="identified" aiSummaryLoading={false} systemStatus={{ value: 'Operational', caption: 'x', operational: true, color: 'var(--text-success)', state: 'operational' } as never} />)
-    const card = screen.getByTestId('top-risk-card')
-    expect(within(card).getByText('Top Risk').style.color).toBe(text)
+  ] as const)('the recommended action tag (%s) on its tint (PR A: replaces Top risk)', (severity, text) => {
+    render(<RecommendedActionBanner action={{ state: 'shown', item: { kind: 'security', tag: 'x · Security', severity, title: 't', alsoOpen: null, href: '/security', linkLabel: 'Review finding →' } }} />)
+    expect(screen.getByTestId('recommended-action-tag').style.color).toBe(text)
   })
 
-  it('the connected AWS pill', () => {
-    render(<DashboardHero awsConnection="connected" canConnectAws orgName="Org" lastSynced={null} />)
-    const aws = screen.getByTestId('provider-pill-aws')
+  it('the connected AWS chip', () => {
+    render(<DashboardHero awsConnection="connected" orgName="Org" />)
+    const aws = screen.getByTestId('connection-chip')
     expect(aws.style.color).toBe(STRONG.success)
     expect(aws.style.background).toBe('var(--bg-success)')
   })

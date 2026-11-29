@@ -11,95 +11,39 @@ const { push, toastInfo } = vi.hoisted(() => ({ push: vi.fn(), toastInfo: vi.fn(
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push }) }))
 vi.mock('sonner', () => ({ toast: { info: toastInfo } }))
 
-import { SecurityComplianceSummary } from '../security-compliance-summary'
+import { SecurityFindingsCard } from '../security-findings-card'
+import { ComplianceRow } from '../across-devcontrol-card'
 import { DashboardHero } from '../dashboard-hero'
-import { InfrastructureIntelligence } from '../infrastructure-intelligence'
 import { CostBreakdownBarList } from '../cost-breakdown-barlist'
 
 const chevronsIn = (el: Element) => el.querySelectorAll('svg.lucide-chevron-right')
 
-describe('Security Key Findings', () => {
-  const renderSummary = () =>
-    render(
-      <SecurityComplianceSummary
-        findingCounts={{ critical: 1, high: 2, medium: 3, low: 4 }}
-        riskDataLoading={false}
-        resourceComplianceStatus="9 critical"
-        soc2Subtext="6 of 6 criteria evaluated"
-        soc2Loading={false}
-        customFrameworksSubtext="1 framework configured"
-        customFrameworksLoading={false}
-      />
-    )
-
-  it('"View all" goes to the findings section, not the top of /security', () => {
-    renderSummary()
+describe('Security findings (PR A)', () => {
+  it('"View all" goes to the findings section, not the top of /security; finding rows are not links', () => {
+    render(<SecurityFindingsCard findings={[{ id: '1', severity: 'high', title: 'Open SSH', is_open: true } as never]} isLoading={false} isError={false} summary="1 high account finding" />)
     expect(screen.getByText('View all →').closest('a')!.getAttribute('href')).toBe('/security#findings')
-  })
-
-  it('every severity row links to /security#findings and shows a chevron', () => {
-    renderSummary()
-    for (const text of ['1 critical finding', '2 high findings', '3 medium findings', '4 low findings']) {
-      const link = screen.getByText(text).closest('a')
-      expect(link, text).not.toBeNull()
-      expect(link!.getAttribute('href')).toBe('/security#findings')
-      expect(chevronsIn(link!)).toHaveLength(1)
-    }
-  })
-
-  it('SOC 2 readiness links to /compliance/frameworks/soc2', () => {
-    renderSummary()
-    expect(screen.getByText('SOC 2 readiness').closest('a')!.getAttribute('href')).toBe('/compliance/frameworks/soc2')
-  })
-
-  it('Custom frameworks links to /compliance/frameworks', () => {
-    renderSummary()
-    expect(screen.getByText('Custom frameworks').closest('a')!.getAttribute('href')).toBe('/compliance/frameworks')
-  })
-
-  it('Resource compliance has no link and no chevron (no page exposes per-resource compliance issues)', () => {
-    renderSummary()
-    const headline = screen.getByText('Resource compliance')
-    expect(headline.closest('a')).toBeNull()
-    const row = headline.closest('div.flex')!
-    expect(chevronsIn(row)).toHaveLength(0)
-  })
-
-  it('keeps one divider per row: linked rows carry it on the <a>, not on the inner div', () => {
-    renderSummary()
-    const link = screen.getByText('SOC 2 readiness').closest('a')!
-    expect(link.className).toMatch(/border-b border-border last:border-b-0/)
-    expect((link.firstElementChild as HTMLElement).className).not.toMatch(/border-b/)
-    const plainRow = screen.getByText('Resource compliance').closest('div.flex')!
-    expect(plainRow.className).toMatch(/border-b border-border last:border-b-0/)
+    expect(screen.getByText('Open SSH').closest('a')).toBeNull()
+    expect(chevronsIn(document.body)).toHaveLength(0)
   })
 })
 
-describe('AWS provider pill', () => {
+describe('the Compliance row (PR A: the former Key Findings compliance rows)', () => {
+  it('one "Open →" link to /compliance/frameworks; the facts themselves are not links', () => {
+    render(<ul><ComplianceRow soc2Subtext="6 of 6 criteria evaluated" soc2Loading={false} soc2Error={false} resourceComplianceStatus="9 critical" resourceComplianceLoading={false} customFrameworksSubtext="1 framework configured" customFrameworksLoading={false} customFrameworksError={false} demo={false} /></ul>)
+    const links = screen.getAllByRole('link')
+    expect(links).toHaveLength(1)
+    expect(links[0]).toHaveAttribute('href', '/compliance/frameworks')
+    expect(links[0]).toHaveAccessibleName('Open compliance')
+    for (const text of ['SOC 2 readiness:', 'Resource compliance:', 'Custom frameworks:']) expect(screen.getByText(text).closest('a')).toBeNull()
+  })
+})
+
+describe('AWS connection chip (PR A: replaces the provider pills)', () => {
   it('connected: a status indicator with no chevron and no link', () => {
-    render(<DashboardHero awsConnection="connected" canConnectAws orgName="Org" lastSynced={null} />)
-    const pill = screen.getByTestId('provider-pill-aws')
+    render(<DashboardHero awsConnection="connected" orgName="Org" />)
+    const pill = screen.getByTestId('connection-chip')
     expect(pill.closest('a')).toBeNull()
     expect(chevronsIn(pill)).toHaveLength(0)
-  })
-})
-
-describe('DevControl service status card (PR-UI-b, §F row 7)', () => {
-  it('has no arrow and no link at all: the /status link is removed; the title is not a link', () => {
-    render(
-      <InfrastructureIntelligence
-        topRisk={null}
-        topRiskStatus="unavailable"
-        aiSummaryLoading={false}
-        systemStatus={{ value: 'Operational', caption: "DevControl's API and database are responding. This is our service, not your AWS resources.", operational: true, color: 'green', state: 'operational' }}
-      />
-    )
-    const card = screen.getByTestId('system-health-card')
-    expect(screen.getByText('DevControl service status').closest('a')).toBeNull()
-    expect(screen.queryByRole('link', { name: 'Open DevControl status' })).toBeNull()
-    expect(card.querySelector('a')).toBeNull()
-    expect(card.querySelectorAll('svg.lucide-arrow-right')).toHaveLength(0)
-    expect(chevronsIn(card)).toHaveLength(0)
   })
 })
 

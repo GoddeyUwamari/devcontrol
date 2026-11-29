@@ -8,7 +8,8 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const REMOVED: Record<string, string[]> = {
-  'components/dashboard/executive-roi-card.tsx': ['Executive ROI Summary', 'View report →', 'Monthly savings realized'],
+  // PR A deleted executive-roi-card.tsx; its replaced claims stay out of the one opportunity card that replaced it.
+  'components/dashboard/cost-opportunity-card.tsx': ['Executive ROI Summary', 'View report →', 'Monthly savings realized'],
   // The tile subtitles stay in the code behind ANOMALY_DETECTION_ACTIVE (not rendered while it is
   // false; anomalies-not-active.test.tsx pins the rendered page), so only the count is scanned here.
   'app/(app)/anomalies/page.tsx': ['rules active'],
@@ -50,9 +51,9 @@ describe('CAT-3: replaced in-app claims stay gone', () => {
   })
 
   it('the replacements are present', () => {
-    // "Estimated savings" was a card heading; since PR-UI-b (DB-D12 S1) the same figures are the
-    // Cost-Saving Opportunities header, labelled "Estimated monthly savings".
-    expect(read('components/dashboard/executive-roi-card.tsx')).toContain('Estimated monthly savings')
+    // PR A: the estimated-savings header is gone with executive-roi-card.tsx; the one opportunity card says
+    // what a figure is (an estimate or an upper bound), never realized savings.
+    expect(read('app/(app)/dashboard/costOpportunity.ts')).toContain("UPPER_BOUND_TAG = 'Upper bound'")
     expect(read('app/(app)/costs/efficiency/page.tsx')).toContain("'Stopped or Starting Resources'")
     // Placeholder-costs PR 2 (F-6): the tile no longer prices stopped instances at running rates, so
     // that caveat is gone; the tile is the pricing rule's total ("Not running: no instance-hour charge").

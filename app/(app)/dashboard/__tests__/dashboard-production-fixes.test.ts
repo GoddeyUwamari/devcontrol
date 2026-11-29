@@ -1,9 +1,9 @@
 /**
- * Focused coverage for the production-review fix pass: authoritative
- * opportunity count reconciliation, EC2/EBS/RDS/S3 category truthfulness,
- * evaluated-zero vs not-yet-evaluated wording, Top Risk duplicate-text
- * prevention, precise currency formatting, and provider tile state
- * presentation.
+ * Focused coverage for the production-review fix pass, as PR A lays the page
+ * out: authoritative opportunity counts, any-type opportunity truthfulness,
+ * analysis-state wording, precise currency formatting, and the KPI links.
+ * (PR A deleted the Top risk / service status row and the per-category
+ * opportunities grid, and their source pins with them.)
  *
  * Same source-reading approach as the sibling dashboard test files (see
  * their own doc comments for why): Dashboard/these components are wired to
@@ -15,31 +15,29 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const pageSource = readFileSync(join(__dirname, '../page.tsx'), 'utf-8')
-const savingsOpportunitiesSource = readFileSync(join(__dirname, '../../../../components/dashboard/savings-opportunities.tsx'), 'utf-8')
-const infrastructureIntelligenceSource = readFileSync(join(__dirname, '../../../../components/dashboard/infrastructure-intelligence.tsx'), 'utf-8')
 const recentActivityCardSource = readFileSync(join(__dirname, '../../../../components/dashboard/recent-activity-card.tsx'), 'utf-8')
 
 describe('Cost-saving opportunity reconciliation', () => {
-  it('uses ONE authoritative count (costRecStats.activeRecommendations) for the opportunity total -- no topRecs.length fallback when stats fail', () => {
-    expect(pageSource).toMatch(/costRecStatsFailed && !costRecStats \? null : \(costRecStats\?\.activeRecommendations \?\? null\)/)
-    expect(pageSource).not.toMatch(/topRecs/)
+  it('uses ONE authoritative count (costRecStats.activeRecommendations) for "Also open" -- no list-length fallback when stats fail (PR A banner)', () => {
+    expect(pageSource).toMatch(/activeCostCount: \{ data: costRecStats\?\.activeRecommendations, isLoading: !organization\?\.id \|\| costRecStatsLoading, isError: costRecStatsFailed && costRecStats === undefined \}/)
+    expect(pageSource).not.toMatch(/topRecs|costRecsRaw\.length/)
   })
 
-  it('RecommendedActionCard and SavingsOpportunities both receive the same authoritative count, not two independently-derived numbers', () => {
-    expect(pageSource).toMatch(/<RecommendedActionCard[^]*?opportunityCount=\{activeOpportunityCount \?\? 0\}/)
-    expect(pageSource).toMatch(/<SavingsOpportunities[^]*?totalActiveCount=\{activeOpportunityCount\}/)
+  it('the banner and the opportunity card read the same two sources: the active list and the server\'s per-type totals', () => {
+    expect(pageSource).toMatch(/costRecommendations: \{ data: costRecsRaw,/)
+    expect(pageSource).toMatch(/pickCostOpportunity\(costRecsRaw, costRecStats\)/)
   })
 
-  it('supports EC2, EBS, and S3 as real categories, all derived from costRecsRaw filtering (none hardcoded as permanently unsupported)', () => {
-    expect(pageSource).toMatch(/OPPORTUNITY_CATEGORIES[^]*?type: 'EC2'[^]*?type: 'EBS'[^]*?type: 'S3'/)
-    expect(pageSource).toMatch(/OPPORTUNITY_CATEGORIES\.map\(\(cat\) => \{[^]*?costRecsRaw\.filter\(\(r\) => r\.resourceType === cat\.type\)/)
+  it('any resource type can be the opportunity, derived from the active list (no hard-coded type list, nothing marked permanently unsupported)', () => {
+    expect(pageSource).not.toMatch(/OPPORTUNITY_CATEGORIES/)
+    const pick = readFileSync(join(__dirname, '../costOpportunity.ts'), 'utf-8')
+    expect(pick).toMatch(/recs\.forEach\(\(rec, index\) => \{[^]*?groups\.get\(rec\.resourceType\)/)
   })
 
-  it('has no RDS card: the oversized-RDS detector is retired, so a card would claim a check that never runs', () => {
-    const categories = pageSource.match(/const OPPORTUNITY_CATEGORIES[^]*?\n  \]/)![0]
-    expect(categories).not.toMatch(/type: 'RDS'/)
-    const demoCategories = pageSource.match(/const opportunityCategories = isDemoActive[^]*?\n      \]/)![0]
-    expect(demoCategories).not.toMatch(/type: 'RDS'/)
+  it('no RDS-specific card or title: the oversized-RDS detector is retired, so nothing names a check that never runs', () => {
+    const pick = readFileSync(join(__dirname, '../costOpportunity.ts'), 'utf-8')
+    expect(pick.match(/const TYPE_TITLES[^]*?\n\}/)![0]).not.toMatch(/RDS/)
+    expect(pageSource.match(/const DEMO_OPPORTUNITY[^]*?\n\}/)![0]).not.toMatch(/RDS/)
   })
 
   it('the category list is structured as data (not one hand-written variable per type), so a new supported type is a one-line addition', () => {
@@ -50,36 +48,11 @@ describe('Cost-saving opportunity reconciliation', () => {
     expect(pageSource).not.toMatch(/const rdsOpportunities\s*=/)
   })
 
-  it('evaluation state comes from the shared pickLatestAnalysis() + deriveAnalysisStatus() over scheduled and manual analyses, not a second derivation', () => {
-    expect(pageSource).toMatch(/import \{ deriveAnalysisStatus, pickLatestAnalysis \} from '\.\.\/cost-optimization\/costOptimizationStatus'/)
-    expect(pageSource).toMatch(/pickLatestAnalysis\(\{ latestDiscoveryJob: discoveryJobs\?\.\[0\], latestAnalysisRun: analysisRuns\?\.\[0\] \}\)/)
-    expect(pageSource).not.toMatch(/analysisRuns\?\.some\(/)
-    expect(pageSource).toMatch(/opportunityEvaluationState/)
-  })
-
-  it('SavingsOpportunities only ever shows "Not currently evaluated" when evaluationState is not_evaluated, never merely because a category count is 0', () => {
-    expect(savingsOpportunitiesSource).toMatch(/not_evaluated:\s*'Not currently evaluated'/)
-    // The truthful-zero render path must be reachable independently of count,
-    // and an active recommendation is always shown whatever the state.
-    expect(savingsOpportunitiesSource).toMatch(/evaluationState === 'evaluated' \|\| count > 0[^]*?countPhrase\(count\)/)
-  })
-
-  it('a genuinely evaluated, zero-result category renders a real zero ("0 detected"), not the unevaluated message', () => {
-    expect(savingsOpportunitiesSource).toMatch(/function countPhrase\(count: number\): string \{\s*if \(count === 0\) return '0 detected'/)
-  })
-
-  it('"View all (N)" reads the same authoritative totalActiveCount prop, never re-summing only the 4 known categories', () => {
-    expect(savingsOpportunitiesSource).not.toMatch(/items\.reduce\(/)
-    expect(savingsOpportunitiesSource).toMatch(/`View all \(\$\{totalActiveCount\}\) →`/)
-    // No authoritative count (stats failed): no number at all.
-    expect(savingsOpportunitiesSource).toMatch(/totalActiveCount === null \? 'View all →'/)
-  })
-})
-
-describe('Top Risk: no duplicated sentence', () => {
-  it('shows the finding text once, with no second description slot when a risk exists (never repeats topRisk verbatim in both slots)', () => {
-    expect(infrastructureIntelligenceSource).toMatch(/const description = topRisk\s*\?\s*null/)
-    expect(infrastructureIntelligenceSource).not.toMatch(/description=\{\s*topRisk \?\? '/)
+  it('the analysis state comes from deriveCostScanState over the \'all\' runs list, exactly as Cost Optimization reads it, not a second derivation (PR A)', () => {
+    expect(pageSource).toMatch(/import \{ deriveCostScanState \} from '\.\.\/cost-optimization\/costScanState'/)
+    expect(pageSource).toMatch(/queryKey: \['cost-analysis-runs', 'all', 5, organization\?\.id\],\s*queryFn: \(\) => costRecommendationsService\.getAnalysisRuns\(5, 'all'\)/)
+    expect(pageSource).toMatch(/runs: \{ data: analysisRuns, isError: analysisRunsFailed && analysisRuns === undefined \}/)
+    expect(pageSource).not.toMatch(/analysisRuns\?\.some\(|pickLatestAnalysis|deriveAnalysisStatus/)
   })
 })
 
@@ -118,42 +91,11 @@ describe('Infrastructure Posture: canonical System Intelligence source, no clien
   })
 
   it('the Infrastructure Posture primary KPI card is the only consumer of displayedHealthScore -- Infrastructure Intelligence no longer duplicates it in its own "Overall Health" card', () => {
-    const kpiMatch = pageSource.match(/label=\{INFRASTRUCTURE_POSTURE_LABEL\}\s*value=\{postureValue\}/)
+    const kpiMatch = pageSource.match(/label=\{INFRASTRUCTURE_TILE_TITLE\}\s*value=\{postureValue\}/)
     expect(kpiMatch).not.toBeNull()
     expect(pageSource).not.toMatch(/overallHealth=\{\{ score: displayedHealthScore/)
-    expect(infrastructureIntelligenceSource).not.toMatch(/label="Overall Health"/)
-  })
-})
-
-describe('Infrastructure Intelligence: Overall Health / Cloud Spend duplication removed, System Status links to Monitoring', () => {
-  it('no longer renders Overall Health or Cloud Spend cards (they duplicated the primary KPI row above)', () => {
-    expect(infrastructureIntelligenceSource).not.toMatch(/label="Overall Health"/)
-    expect(infrastructureIntelligenceSource).not.toMatch(/label="Cloud Spend"/)
-    expect(infrastructureIntelligenceSource).not.toMatch(/overallHealth:/)
-    expect(infrastructureIntelligenceSource).not.toMatch(/cloudSpend:/)
-  })
-
-  it('keeps Top Risk and the DevControl service status card (PR-UI-b title)', () => {
-    expect(infrastructureIntelligenceSource).toMatch(/>Top Risk</)
-    expect(infrastructureIntelligenceSource).toMatch(/export const SERVICE_STATUS_TITLE = 'DevControl service status'/)
-    expect(infrastructureIntelligenceSource).not.toMatch(/DevControl System Health/)
-  })
-
-  it('the service status card no longer links to /status (PR-UI-b, §F row 7); Top Risk keeps its own arrow', () => {
-    expect(infrastructureIntelligenceSource).not.toMatch(/SYSTEM_STATUS_HREF/)
-    expect(infrastructureIntelligenceSource).not.toMatch(/['"`]\/status['"`]/)
-    expect(infrastructureIntelligenceSource).not.toMatch(/Open DevControl status/)
-    expect(infrastructureIntelligenceSource.match(/<CardArrowLink\b/g)).toHaveLength(1)
-    expect(infrastructureIntelligenceSource).not.toMatch(/<a\b/)
-  })
-
-  it('System Status no longer targets /observability -- no page exists there (live 404); /observability/* only has alerts and alert-history', () => {
-    expect(infrastructureIntelligenceSource).not.toMatch(/href=["'`]\/observability["'`]/)
-  })
-
-  it('the section header still has no "View details" link -- Top Risk (AI-derived, cross-cutting) + System Status still has no single representative page', () => {
-    expect(infrastructureIntelligenceSource).not.toMatch(/detailsHref\??:/)
-    expect(infrastructureIntelligenceSource).not.toMatch(/href=\{?["'`]\/observability\/alerts/)
+    // PR A deleted InfrastructureIntelligence (no Top risk card, no service status card).
+    expect(pageSource).not.toMatch(/InfrastructureIntelligence|label="Overall Health"/)
   })
 })
 
@@ -173,9 +115,10 @@ describe('Currency formatting: precise 2-decimal display', () => {
 
 describe('Primary KPI row: all three cards link to their detail pages', () => {
   it('Monthly Spend links to /costs, Security Posture links to /security, Infrastructure Posture links to /infrastructure (arrow buttons)', () => {
-    expect(pageSource).toMatch(/'Monthly Spend'[^]*?link=\{\{ href: '\/costs', label: 'Open costs' \}\}/)
-    expect(pageSource).toMatch(/label="Security Posture"[^]*?link=\{\{ href: '\/security', label: 'Open security findings' \}\}/)
-    expect(pageSource).toMatch(/label=\{INFRASTRUCTURE_POSTURE_LABEL\}[^]*?link=\{\{ href: '\/infrastructure', label: 'Open infrastructure' \}\}/)
+    expect(pageSource).toMatch(/label=\{spendTitle\}[^]*?link=\{\{ href: '\/costs', label: 'Open costs' \}\}/)
+    expect(pageSource).toMatch(/label=\{SECURITY_TILE_TITLE\}[^]*?link=\{\{ href: '\/security', label: 'Open security findings' \}\}/)
+    expect(pageSource).toMatch(/label=\{INFRASTRUCTURE_TILE_TITLE\}[^]*?link=\{\{ href: '\/infrastructure', label: 'Open infrastructure' \}\}/)
+    expect(pageSource).toMatch(/const SECURITY_TILE_TITLE = 'Security posture'\nconst INFRASTRUCTURE_TILE_TITLE = 'Infrastructure posture'/)
     expect(pageSource).not.toMatch(/label="Infrastructure Health"/)
   })
 })
@@ -219,29 +162,17 @@ describe('Recent Activity: no destination exists for "View more" -- only an in-c
   })
 })
 
-describe('Cost-Saving Opportunities dashboard summary: signal-only, capped, with a real empty state', () => {
-  it('once evaluated, only shows categories with an active recommendation (count > 0), capped at 3, never re-defining "real signal" as potential_savings > 0', () => {
-    expect(pageSource).toMatch(/opportunityEvaluationState === 'evaluated'\s*\?\s*\[\.\.\.opportunityCategories\]\.filter\(\(cat\) => cat\.count > 0\)/)
-    expect(pageSource).toMatch(/\.slice\(0, 3\)/)
-    expect(pageSource).not.toMatch(/filter\(\(cat\) => cat\.savingsLabel/)
+describe('Cost-saving opportunities (PR A): one card, and an empty state only after a finished analysis', () => {
+  it('at most one card, chosen by pickCostOpportunity; no per-category grid', () => {
+    expect(pageSource).not.toMatch(/dashboardOpportunityCategories|<SavingsOpportunities\b/)
+    expect(pageSource).toMatch(/opportunityCard \? \{ state: 'card', card: opportunityCard \}/)
   })
 
-  it('before a scan completes, the full unfiltered category list is kept (not collapsed to zero cards)', () => {
-    expect(pageSource).toMatch(/const dashboardOpportunityCategories = opportunityEvaluationState === 'evaluated'[^]*?: opportunityCategories/)
+  it('nothing open says "None found" only after a finished analysis (the scan state\'s own words); otherwise it says nothing', () => {
+    expect(pageSource).toMatch(/\{ state: 'none', text: costScan\.key === 'partial' \? NONE_FOUND_PARTIAL : costScan\.key\.startsWith\('completed'\) \? NONE_FOUND : null \}/)
   })
 
-  it('SavingsOpportunities renders its empty state only when evaluated AND zero categories have signal, and that state draws no "no opportunities" conclusion', () => {
-    expect(savingsOpportunitiesSource).toMatch(/const showEmptyState = evaluationState === 'evaluated' && items\.length === 0/)
-    expect(savingsOpportunitiesSource).not.toMatch(/No active cost-saving opportunities identified/)
-  })
-
-  it('the summary grid scales its column count with however many cards are actually shown, instead of always reserving a fixed 4-wide layout', () => {
-    expect(savingsOpportunitiesSource).toMatch(/GRID_COLS_BY_COUNT/)
-    expect(savingsOpportunitiesSource).not.toMatch(/grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4/)
-  })
-
-  it('"View all (N)" is never re-derived from the (possibly filtered) visible items -- it stays wired to the page\'s single authoritative totalActiveCount prop', () => {
-    expect(pageSource).toMatch(/<SavingsOpportunities[^]*?items=\{dashboardOpportunityCategories\}/)
-    expect(pageSource).toMatch(/<SavingsOpportunities[^]*?totalActiveCount=\{activeOpportunityCount\}/)
+  it('a failed list or stats request is "Could not be retrieved", never an empty state', () => {
+    expect(pageSource).toMatch(/\(costRecsFailed && costRecsRaw === undefined\) \|\| \(costRecStatsFailed && costRecStats === undefined\) \? \{ state: 'unavailable' \}/)
   })
 })

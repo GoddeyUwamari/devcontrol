@@ -26,7 +26,7 @@ describe('real evidence 2026-11-16', () => {
 
   it('Dashboard tile: "latest days still updating" (rule 6), never "today still billing"; the comparison names Nov 1–12 vs Oct 1–12 (rule 5)', () => {
     const card = computeDashboardSpendCard({ costSummary: REAL, ...ok })
-    expect(card.caption).toBe('Nov 1–16 (UTC) · Actual · AWS Cost Explorer · latest days still updating')
+    expect(card.caption).toBe('Nov 1–16 (UTC) · AWS Cost Explorer · latest days still updating')
     expect(card.caption).not.toMatch(/today still billing/)
     expect(card.trend).toBeDefined()
     expect(card.evidence!.comparison).toContain('Nov 1–12 vs Oct 1–12')
@@ -58,7 +58,7 @@ describe('round 2: the same data at 2026-11-17 (backend summary): Nov 13 still u
 
   it('Dashboard tile + Costs card: "latest days still updating"; the comparison names Nov 1–12 vs Oct 1–12, never Nov 1–13', () => {
     const card = computeDashboardSpendCard({ costSummary: NOV17, ...ok })
-    expect(card.caption).toBe('Nov 1–17 (UTC) · Actual · AWS Cost Explorer · latest days still updating')
+    expect(card.caption).toBe('Nov 1–17 (UTC) · AWS Cost Explorer · latest days still updating')
     expect(card.evidence!.comparison).toContain('Nov 1–12 vs Oct 1–12')
     expect(card.evidence!.comparison).not.toMatch(/Nov 1–13/)
     expect(describeSpend(NOV17.spend, ok).sub).toBe(`Nov 1–17 (UTC) · Actual · AWS Cost Explorer · ${LATEST_DAYS_REPORTING}`)
@@ -83,7 +83,7 @@ describe('M-1: an account that stopped spending (backend summary, last charge Oc
   it('captions never say "latest days still updating" (Dashboard tile, Costs card)', () => {
     expect(monthHasUnfinishedDays(STOPPED.spend)).toBe(false)
     const card = computeDashboardSpendCard({ costSummary: STOPPED, ...ok })
-    expect(card.caption).toBe('Nov 1–16 (UTC) · Actual · AWS Cost Explorer · today still billing')
+    expect(card.caption).toBe('Nov 1–16 (UTC) · AWS Cost Explorer · today still billing')
     expect(describeSpend(STOPPED.spend, ok).sub).not.toContain(LATEST_DAYS_REPORTING)
     expect(card.previousMonth).toBeNull()
   })
@@ -112,7 +112,7 @@ describe('rule 6 helpers (synthetic)', () => {
 
   it('no per-day evidence (an older backend): Day-1 wording unchanged ("today still billing")', () => {
     expect(monthHasUnfinishedDays(DAY3.spend)).toBe(false)
-    expect(computeDashboardSpendCard({ costSummary: DAY3, ...ok }).caption).toBe('Dec 1–3 (UTC) · Actual · AWS Cost Explorer · today still billing')
+    expect(computeDashboardSpendCard({ costSummary: DAY3, ...ok }).caption).toBe('Dec 1–3 (UTC) · AWS Cost Explorer · today still billing')
   })
 
   it('every day final: "today still billing" stays', () => {
@@ -124,7 +124,7 @@ describe('rule 6 helpers (synthetic)', () => {
   it('an updating or a not-reported day: "latest days still updating"', () => {
     for (const days of [{ final: 1, updating: 1, notReported: 0 }, { final: 2, updating: 0, notReported: 1 }]) {
       const s = withDays(DAY3, days)
-      expect(computeDashboardSpendCard({ costSummary: s, ...ok }).caption).toBe('Dec 1–3 (UTC) · Actual · AWS Cost Explorer · latest days still updating')
+      expect(computeDashboardSpendCard({ costSummary: s, ...ok }).caption).toBe('Dec 1–3 (UTC) · AWS Cost Explorer · latest days still updating')
     }
   })
 

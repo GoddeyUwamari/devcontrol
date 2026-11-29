@@ -2,6 +2,8 @@ import { MoreHorizontal } from 'lucide-react'
 import { DASHBOARD_ICON_STROKE } from './icon-stroke'
 import { CostTrendChart } from './cost-trend-chart'
 import { CostBreakdownBarList } from './cost-breakdown-barlist'
+import { COST_TREND_TITLE } from './cost-trend-chart'
+import { DemoTag } from './demo-tag'
 import type { CostReportState } from '@/lib/cost-trend-basis'
 
 type DateRange = '7d' | '30d' | '90d' | '6mo' | '1yr'
@@ -18,6 +20,8 @@ interface CostTrendsCardProps {
   demoTotalCost: number
   dateRange: DateRange
   onDateRangeChange: (range: DateRange) => void
+  /** The range's services folded into "Other" (GET /costs/trend otherServices), for the legend's hover. */
+  otherServices?: readonly string[]
 }
 
 /**
@@ -36,13 +40,17 @@ export function CostTrendsCard({
   demoTotalCost,
   dateRange,
   onDateRangeChange,
+  otherServices = [],
 }: CostTrendsCardProps) {
   if (isDemoActive) {
     return (
       <div className="bg-[var(--surface-2)] rounded-2xl border border-border p-5 h-full">
         <div className="flex items-start justify-between mb-5">
-          <h3 className="text-section text-ink">AWS Cost Trends</h3>
-          <a href="/costs" className="text-ink-muted"><MoreHorizontal size={16} strokeWidth={DASHBOARD_ICON_STROKE} /></a>
+          <div className="flex items-center gap-2">
+            <h3 className="text-section text-ink">{COST_TREND_TITLE}</h3>
+            <DemoTag />
+          </div>
+          <a href="/costs" className="text-ink-muted" aria-label="Open costs"><MoreHorizontal size={16} strokeWidth={DASHBOARD_ICON_STROKE} /></a>
         </div>
         <CostBreakdownBarList
           data={demoBreakdownData}
@@ -70,13 +78,14 @@ export function CostTrendsCard({
         }
         dateRange={dateRange}
         onDateRangeChange={onDateRangeChange}
+        otherServices={otherServices}
       />
     )
   }
 
   return (
     <div className="bg-[var(--surface-2)] rounded-2xl border border-border p-5 h-full flex flex-col items-center justify-center text-center py-12 gap-3">
-      <h3 className="sr-only">AWS Cost Trends</h3>
+      <h3 className="sr-only">{COST_TREND_TITLE}</h3>
       <div className="w-10 h-10 rounded-xl flex items-center justify-center bg-[var(--surface-1)]">
         <span className="text-section font-normal text-ink-muted">$</span>
       </div>

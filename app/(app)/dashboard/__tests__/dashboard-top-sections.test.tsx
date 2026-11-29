@@ -1,12 +1,13 @@
 /**
- * Dashboard top sections, through the real DashboardPage: section order,
- * card faces (evidence state as badges plus at most one basis caption, each
- * derived from loaded data and omitted when that data is missing), the info
- * panels (accessible buttons, Escape, focus return, desktop anchoring), and
- * the content rules -- partial never becomes available, a missing score is
- * "—" never 0, an estimate stays labeled as one, a still-billing comparison
- * is neutral, Top Risk severity is the finding's own, and the DevControl service status card says
- * it is not the customer's AWS. All figures are fixtures, not production data.
+ * Dashboard sections (PR A layout), through the real DashboardPage: section
+ * order, tile faces (evidence state as badges plus at most one basis caption,
+ * each derived from loaded data and omitted when that data is missing), the
+ * info panels (accessible buttons, Escape, focus return, desktop anchoring),
+ * and the content rules -- partial never becomes available, a missing score is
+ * "—" never 0, an estimate stays labeled as one, the change line is neutral grey,
+ * the banner's severity is the finding's own, the Monitoring row loads lazily,
+ * and the DevControl service line says it is not the customer's AWS. All
+ * figures are fixtures, not production data.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import * as fs from 'fs'
@@ -25,6 +26,9 @@ import { systemIntelligenceService } from '@/lib/services/system-intelligence.se
 import { activityFeedService } from '@/lib/services/activity-feed.service'
 import { soc2Service } from '@/lib/services/soc2.service'
 import { complianceFrameworksService } from '@/lib/services/compliance-frameworks.service'
+import awsServicesService from '@/lib/services/aws-services.service'
+import { SERVICE_LIMIT_CONTACT_HREF } from '@/lib/service-limit/copy'
+import { DAY2_CHARGE } from '../../costs/__tests__/month-state-fixtures'
 
 vi.mock('next/navigation', () => {
   const router = { push: () => {}, replace: () => {}, refresh: () => {}, back: () => {}, forward: () => {}, prefetch: () => {} }
@@ -72,6 +76,19 @@ const mom = (changePercent: number, changeAmount: number, includesToday: boolean
 const noMom = (state: 'unavailable' | 'error'): CostSummary['monthOverMonth'] =>
   ({ state, source: 'DevControl month-over-month comparison', provenance: null, asOf: null, coverage: null, reason: 'fixture', data: null })
 
+// A finished home-region scan (What this scan covers, the header scan line).
+const COVERAGE = {
+  account: { connected: true, status: 'active', home_region: 'us-east-1' },
+  scope: { home_region: { region: 'us-east-1', count: 4 }, s3: { in_last_scan: true, regions: [] }, cloudfront: { in_last_scan: false, count: 0 }, enabled_regions: { known: true, count: 1, stale: false } },
+  region_status: [{ region: 'us-east-1', home: true, status: 'ok', last_scan_finished_at: '2026-10-14T11:00:00Z', last_success_at: '2026-10-14T11:00:00Z', last_error_code: null, consecutive_failures: 0, stale: false }],
+  scan_in_progress: null,
+  last_completed_scan: { started_at: '2026-10-14T10:58:00Z', completed_at: '2026-10-14T11:00:00Z', resource_types: ['ec2'], warnings: [] },
+  last_successful_scan_at: '2026-10-14T11:00:00Z',
+  last_scan: { status: 'completed', started_at: '2026-10-14T10:58:00Z', completed_at: '2026-10-14T11:00:00Z', warnings: [] },
+  resource_types: ['ec2'], tags_unknown_by_type: {}, regions: [{ region: 'us-east-1', count: 4 }], total: 4,
+  home_only_coverage: { regions_total: 1, regions_checked: 1 },
+}
+
 let client: QueryClient
 let intelligenceSpy: ReturnType<typeof vi.fn>
 let costSummarySpy: ReturnType<typeof vi.fn>
@@ -92,6 +109,15 @@ beforeEach(() => {
   vi.spyOn(costRecommendationsService, 'getStats').mockResolvedValue({ totalPotentialSavings: 0, activeRecommendations: 0 } as never)
   vi.spyOn(costRecommendationsService, 'getAnalysisRuns').mockResolvedValue([] as never)
   vi.spyOn(accountSecurityFindingsService, 'getStats').mockResolvedValue({ bySeverity: { critical: 1, high: 3, medium: 0, low: 1 } } as never)
+  // The open findings list behind the banner and Security findings (the Security page's cache).
+  vi.spyOn(accountSecurityFindingsService, 'getActive').mockResolvedValue([
+    { id: 'c1', severity: 'critical', title: 'Root account has no MFA', is_open: true },
+    { id: 'h1', severity: 'high', title: 'Security group allows SSH from anywhere', is_open: true },
+    { id: 'h2', severity: 'high', title: 'Access key older than 90 days', is_open: true },
+    { id: 'h3', severity: 'high', title: 'IAM user without MFA', is_open: true },
+    { id: 'l1', severity: 'low', title: 'Default VPC in use', is_open: true },
+  ] as never)
+  vi.spyOn(costRecommendationsService, 'getOptimizationRules').mockResolvedValue({ rules: [], summary: { totalRules: 1, implementedCount: 1, plannedCount: 0, services: [] } } as never)
   vi.spyOn(awsResourcesService, 'getStats').mockResolvedValue({ compliance_stats: null } as never)
   aiSummarySpy = vi.spyOn(aiSummaryService, 'getSummary').mockResolvedValue({ topRisk: 'Root account has no MFA (critical severity)', topRiskStatus: 'identified' } as never) as never
   vi.spyOn(activityFeedService, 'getActivity').mockResolvedValue([] as never)
@@ -115,7 +141,8 @@ const settled = async () => {
   await waitFor(() => {
     expect(within(kpi('/infrastructure')).getByText(/^\d+$|^—$/)).toBeInTheDocument()
     expect(within(kpi('/costs')).queryByText('—')).toBeNull()
-    expect(screen.getByTestId('top-risk-card').querySelector('.animate-pulse')).toBeNull()
+    expect(screen.queryByTestId('recommended-action-loading')).toBeNull()
+    expect(screen.getByTestId('recommended-action')).toBeInTheDocument()
   })
 }
 const openInfo = (card: HTMLElement, name: string) => {
@@ -123,49 +150,62 @@ const openInfo = (card: HTMLElement, name: string) => {
   return screen.getByRole('dialog')
 }
 
-describe('1. section order', () => {
-  it('KPI row (3 cards) → risk/status row → posture section → the existing sections, unchanged and in order', async () => {
+describe('1. section order (PR A, design §1–10)', () => {
+  it('header → recommended action → score tiles → cost opportunities → evidence row → Across DevControl → What this scan covers → freshness + activity → footer', async () => {
+    vi.spyOn(awsServicesService, 'getCoverage').mockResolvedValue(COVERAGE as never)
+    vi.spyOn(monitoringService, 'getSystemHealth').mockResolvedValue({ status: 'operational', lastUpdate: '2026-10-14T12:00:00.000Z' } as never)
     renderDashboard()
     await settled()
+    await waitFor(() => expect(screen.getByTestId('scan-coverage')).toBeInTheDocument())
     const kpiRow = screen.getByTestId('kpi-row')
     expect(within(kpiRow).getAllByTestId('kpi-card')).toHaveLength(3)
-    expect(within(kpiRow).getAllByTestId('kpi-card').map((c) => within(c).getByTestId('kpi-title').textContent)).toEqual(['Month-to-Date Spend', 'Security Posture', 'Infrastructure Posture'])
+    expect(within(kpiRow).getAllByTestId('kpi-card').map((c) => within(c).getByTestId('kpi-title').textContent)).toEqual(['Month-to-date spend', 'Security posture', 'Infrastructure posture'])
     expect(kpiRow.className).toContain('lg:grid-cols-3')
-
-    const riskRow = screen.getByTestId('risk-status-row')
-    expect(riskRow.children).toHaveLength(2)
-    expect(within(riskRow.children[0] as HTMLElement).getByText('Top Risk')).toBeInTheDocument()
-    expect(within(riskRow.children[1] as HTMLElement).getByText('DevControl service status')).toBeInTheDocument()
-    expect(riskRow.className).toContain('lg:grid-cols-2')
-
-    const section = screen.getByTestId('posture-section')
-    const resourceChecks = screen.getByTestId('resource-checks-section')
-    const rest = [
-      (await screen.findAllByText('AWS Cost Trends'))[0],
-      screen.getByRole('heading', { name: 'Security Key Findings' }),
-      screen.getAllByText(/Cost-Saving Opportunities/)[0],
-      screen.getAllByText(/Engineering Health/)[0],
+    const evidence = screen.getByTestId('evidence-row')
+    expect(evidence.className).toContain('lg:grid-cols-5')
+    expect((evidence.children[0] as HTMLElement).className).toContain('lg:col-span-3')
+    expect(within(evidence.children[0] as HTMLElement).getByText('AWS cost trend')).toBeInTheDocument()
+    expect(within(evidence.children[1] as HTMLElement).getByTestId('security-findings')).toBeInTheDocument()
+    const order = [
+      screen.getByRole('heading', { level: 1, name: 'Your AWS environment' }),
+      screen.getByTestId('recommended-action'),
+      kpiRow,
+      screen.getByTestId('cost-opportunities'),
+      evidence,
+      screen.getByTestId('across-devcontrol'),
+      screen.getByTestId('scan-coverage'),
+      screen.getByTestId('data-freshness'),
       screen.getAllByText(/Recent Activity/)[0],
+      screen.getByTestId('dashboard-footer'),
     ]
-    const order = [kpiRow, riskRow, section, resourceChecks, ...rest]
-    for (let i = 1; i < order.length; i++) expect(precedes(order[i - 1], order[i])).toBe(true)
-    expect(screen.queryByText('Infrastructure Intelligence')).not.toBeInTheDocument()
+    for (let i = 1; i < order.length; i++) expect(precedes(order[i - 1], order[i]), `#${i}`).toBe(true)
+    // Approved removals: no Top risk card, no separate posture or resource checks sections, no service status card.
+    for (const id of ['top-risk-card', 'risk-status-row', 'posture-section', 'resource-checks-section', 'system-health-card']) expect(screen.queryByTestId(id)).toBeNull()
+    expect(screen.queryByText('Engineering Health')).not.toBeInTheDocument()
+  })
+
+  it('the billing-sync banner sits above the recommended action when active', async () => {
+    vi.spyOn(platformStatsService, 'getDashboardStats').mockResolvedValue({ totalServices: 3, servicesChange: 0, activeDeployments: 1, deploymentsChange: 0, monthlyAwsCost: 0, costChange: 0, totalTeams: 1, teamsChange: 0, costSource: 'estimated' } as never)
+    renderDashboard()
+    const syncing = await screen.findByTestId('billing-sync-banner')
+    await waitFor(() => expect(screen.getByTestId('recommended-action')).toBeInTheDocument())
+    expect(precedes(syncing, screen.getByTestId('recommended-action'))).toBe(true)
+  })
+
+  it('the footer: Docs · Changelog · Status · Contact support · the support address from the existing constant', async () => {
+    renderDashboard()
+    await settled()
+    const footer = screen.getByTestId('dashboard-footer')
+    expect(within(footer).getAllByRole('link').map((a) => [a.textContent, a.getAttribute('href')])).toEqual([
+      ['Docs', '/docs'], ['Changelog', '/changelog'], ['Status', '/status'], ['Contact support', '/contact'],
+      [SERVICE_LIMIT_CONTACT_HREF.replace(/^mailto:/, ''), SERVICE_LIMIT_CONTACT_HREF],
+    ])
+    expect(fs.readFileSync(path.resolve(__dirname, '../../../../components/dashboard/dashboard-footer.tsx'), 'utf8')).not.toMatch(/@getdevcontrol/)
   })
 })
 
-describe('2. Resource checks section, and no reference demo content', () => {
-  it('renders the Resource checks section directly after Infrastructure Posture and before AWS Cost Trends', async () => {
-    renderDashboard()
-    await settled()
-    const posture = screen.getByTestId('posture-section')
-    const resourceChecks = screen.getByTestId('resource-checks-section')
-    const costTrends = (await screen.findAllByText('AWS Cost Trends'))[0]
-    expect(posture.nextElementSibling).toBe(resourceChecks)
-    expect(precedes(resourceChecks, costTrends)).toBe(true)
-    expect(resourceChecks.className).toBe(posture.className)
-  })
-
-  it('requests resource checks only once the section is scrolled into view, once, at the monitoring range', async () => {
+describe('2. the Monitoring row (Across DevControl), and no reference demo content', () => {
+  it('requests resource checks only once the row is scrolled into view, once, at the monitoring range', async () => {
     const observers: Array<() => void> = []
     vi.stubGlobal('IntersectionObserver', class {
       constructor(private cb: IntersectionObserverCallback) { observers.push(() => this.cb([{ isIntersecting: true } as IntersectionObserverEntry], this as unknown as IntersectionObserver)) }
@@ -176,10 +216,9 @@ describe('2. Resource checks section, and no reference demo content', () => {
     })
     renderDashboard()
     await settled()
-    await waitFor(() => expect(screen.getByTestId('top-risk-card').textContent).toContain('Root account has no MFA'))
     const metricsCalls = () => (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.map((c) => String(c[0])).filter((u) => u.includes('/api/cloudwatch/metrics'))
     expect(metricsCalls()).toHaveLength(0)
-    expect(within(screen.getByTestId('resource-checks-summary')).getByText('Loading…')).toBeInTheDocument()
+    expect(screen.getByTestId('across-monitoring-status')).toHaveTextContent('Loading…')
     act(() => observers.forEach((enter) => enter()))
     await waitFor(() => expect(metricsCalls()).toHaveLength(1))
     const url = new URL(metricsCalls()[0])
@@ -187,7 +226,7 @@ describe('2. Resource checks section, and no reference demo content', () => {
     expect(url.searchParams.has('refresh')).toBe(false)
   })
 
-  it('does not watch for the section while the sections above it are still loading', async () => {
+  it('does not watch for the row while the sections above it are still loading', async () => {
     let observed = 0
     vi.stubGlobal('IntersectionObserver', class {
       observe() { observed += 1 }
@@ -197,8 +236,8 @@ describe('2. Resource checks section, and no reference demo content', () => {
     })
     intelligenceSpy.mockReturnValue(new Promise(() => {}))
     renderDashboard()
-    await waitFor(() => expect(screen.getByTestId('resource-checks-section')).toBeInTheDocument())
-    await waitFor(() => expect(screen.getByTestId('top-risk-card').textContent).toContain('Root account has no MFA'))
+    await waitFor(() => expect(screen.getByTestId('across-monitoring')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByTestId('recommended-action')).toBeInTheDocument())
     expect(observed).toBe(0)
   })
 
@@ -207,10 +246,10 @@ describe('2. Resource checks section, and no reference demo content', () => {
     await settled()
     const text = document.body.textContent ?? ''
     for (const banned of [
-      'Resource Checks', 'What this measures', 'Component details', 'All monitored resources are healthy', 'within expected ranges', '3 / 3', '$11,648', '12%', 'Platform Health Index', 'Security Posture Index', 'Critical Risk Alert',
+      'Resource Checks', 'All monitored resources are healthy', 'within expected ranges', '3 / 3', '$11,648', '12%', 'Platform Health Index', 'Security Posture Index', 'Critical Risk Alert',
       'All API & database services live', 'Security scan status and computation may be delayed',
       'View full evidence & methodology', 'Data Source & Evidence', 'Health Component Breakdown',
-      'FinOps Efficiency', 'Alert & Telemetry Coverage', 'Healthy',
+      'FinOps Efficiency', 'Alert & Telemetry Coverage', 'Healthy', 'AI Reports', 'GCP', 'Azure', 'Last login',
     ]) expect(text).not.toContain(banned)
     expect(screen.getAllByTestId('kpi-card')).toHaveLength(3)
   })
@@ -222,28 +261,19 @@ describe('3. one derived caption per face; long evidence stays in the panels', (
     renderDashboard()
     await settled()
     await waitFor(() => expect(within(kpi('/security')).getByTestId('kpi-caption')).toHaveTextContent('compliance scan pending'))
-    expect(within(kpi('/costs')).getByTestId('kpi-caption')).toHaveTextContent(/^Oct 1–14 \(UTC\) · Actual · AWS Cost Explorer · today still billing$/)
-    expect(within(kpi('/security')).getByTestId('kpi-caption')).toHaveTextContent(/^1 critical · 3 high · 1 low account findings · compliance scan pending$/)
-    // DB-D11 P1: no component caption on the posture KPI; the scores are the tiles below.
+    expect(within(kpi('/costs')).getByTestId('kpi-caption')).toHaveTextContent(/^Oct 1–14 \(UTC\) · AWS Cost Explorer · today still billing$/)
+    // Critical and High are in the "1 Critical · 3 High open" badge, so the caption has the rest (review K-1).
+    expect(within(kpi('/security')).getByTestId('kpi-caption')).toHaveTextContent(/^1 low account finding · compliance scan pending$/)
     expect(within(kpi('/infrastructure')).queryByTestId('kpi-caption')).toBeNull()
-    expect(screen.getByTestId('posture-tile-caption-cost')).toHaveTextContent(/^Monthly run-rate estimate · anomaly checks not yet active$/)
-    expect(screen.getByTestId('posture-tile-caption-security')).toHaveTextContent(/^1 critical · 3 high · 1 low account findings$/)
-    expect(screen.queryByTestId('posture-tile-caption-observability')).toBeNull()
-    await waitFor(() => expect(screen.getByTestId('system-health-caption')).toHaveTextContent(/^DevControl's API and database are responding\. This is our service, not your AWS resources\.$/))
   })
 
-  it('every card and tile has at most one caption line, and no long evidence on its face', async () => {
+  it('every tile has at most one caption line, and no long evidence on its face', async () => {
     renderDashboard()
     await settled()
-    for (const card of screen.getAllByTestId('kpi-card')) expect(within(card).queryAllByTestId('kpi-caption').length).toBeLessThanOrEqual(1)
-    for (const key of ['cost', 'security', 'observability']) {
-      expect(screen.getByTestId(`posture-tile-${key}`).querySelectorAll('[data-testid^="posture-tile-caption-"]').length).toBeLessThanOrEqual(1)
-    }
-    expect(screen.getByTestId('system-health-card').querySelectorAll('[data-testid="system-health-caption"]')).toHaveLength(1)
-    const faces = [...screen.getAllByTestId('kpi-card'), screen.getByTestId('posture-section'), screen.getByTestId('system-health-card')]
-    for (const face of faces) {
+    for (const card of screen.getAllByTestId('kpi-card')) {
+      expect(within(card).queryAllByTestId('kpi-caption').length).toBeLessThanOrEqual(1)
       for (const evidence of ['not the selected range', 'still being billed', COST_REASON, OBS_REASON, 'Anomaly checks not yet active.', 'A posture score', 'health check']) {
-        expect(face.textContent).not.toContain(evidence)
+        expect(card.textContent).not.toContain(evidence)
       }
     }
     // "today still billing" is said once on the spend face, not repeated by the comparison.
@@ -262,47 +292,33 @@ describe('3. one derived caption per face; long evidence stays in the panels', (
     expect(document.body.textContent).not.toMatch(/compliance scan pending|Composite ·|0 findings/)
   })
 
-  it('actual Spend and the estimated Cost component stay distinguishable', async () => {
-    renderDashboard()
-    await settled()
-    const spendCaption = within(kpi('/costs')).getByTestId('kpi-caption').textContent!
-    const costCaption = screen.getByTestId('posture-tile-caption-cost').textContent!
-    expect(spendCaption).toMatch(/^Oct 1–14 \(UTC\) · Actual · AWS Cost Explorer/)
-    expect(costCaption).toMatch(/^Monthly run-rate estimate/)
-    expect(costCaption).not.toMatch(/Actual|AWS Cost Explorer/)
-    expect(spendCaption).not.toMatch(/Estimate/)
-  })
-
   it('day 1 with no billed days: the caption says so and no percentage is shown', async () => {
     costSummarySpy.mockResolvedValue({ spend: actualSpend(0, true, { kind: 'range', start: '2026-10-01', endExclusive: '2026-10-02' }), monthOverMonth: mom(-80, -8, true) })
     renderDashboard()
-    // "—" is this card's settled value here (no billed days yet), so wait for the caption, not for the dash to go.
-    await waitFor(() => expect(within(kpi('/costs')).getByTestId('kpi-caption')).toHaveTextContent('Actual · AWS Cost Explorer · no billed days yet this month'))
+    await waitFor(() => expect(within(kpi('/costs')).getByTestId('kpi-caption')).toHaveTextContent('AWS Cost Explorer · no billed days yet this month'))
     expect(within(kpi('/costs')).getByText('—')).toBeInTheDocument()
     expect(within(kpi('/costs')).queryByTestId('spend-change')).toBeNull()
     expect(kpi('/costs').textContent).not.toMatch(/\d%/)
-    expect(openInfo(kpi('/costs'), 'About Month-to-Date Spend')).toHaveTextContent('No comparison until a day of this month has finished billing')
+    expect(openInfo(kpi('/costs'), 'About Month-to-date spend')).toHaveTextContent('No comparison until a day of this month has finished billing')
   })
 })
 
 describe('4. info buttons', () => {
   const BUTTONS: Array<[string, () => HTMLElement, string]> = [
-    ['About Month-to-Date Spend', () => kpi('/costs'), 'Month-to-Date Spend'],
-    ['About Security Posture', () => kpi('/security'), 'Security Posture'],
-    ['About Infrastructure Posture', () => kpi('/infrastructure'), 'Infrastructure Posture'],
-    ['About the Infrastructure Posture section', () => screen.getByTestId('posture-section'), 'Infrastructure Posture'],
-    ['About DevControl service status', () => screen.getByTestId('system-health-card'), 'DevControl service status'],
+    ['About Month-to-date spend', () => kpi('/costs'), 'Month-to-date spend'],
+    ['About Security posture', () => kpi('/security'), 'Security posture'],
+    ['About Infrastructure posture', () => kpi('/infrastructure'), 'Infrastructure posture'],
   ]
 
   it.each(BUTTONS)('%s: a native button with aria-label / aria-expanded / aria-controls; click opens, Escape closes, focus returns', async (name, container, subject) => {
     renderDashboard()
     await settled()
     const button = within(container()).getByRole('button', { name })
-    expect(button.tagName).toBe('BUTTON') // native: Enter/Space activate it
+    expect(button.tagName).toBe('BUTTON')
     expect(button).toHaveAttribute('type', 'button')
     expect(button).toHaveAttribute('aria-expanded', 'false')
     expect(button.className).toMatch(/\bw-11\b/)
-    expect(button.className).toMatch(/\bh-11\b/) // 44px target
+    expect(button.className).toMatch(/\bh-11\b/)
 
     fireEvent.click(button)
     const dialog = screen.getByRole('dialog', { name: 'How this is calculated' })
@@ -319,7 +335,7 @@ describe('4. info buttons', () => {
   it('the close button closes the panel too', async () => {
     renderDashboard()
     await settled()
-    openInfo(kpi('/security'), 'About Security Posture')
+    openInfo(kpi('/security'), 'About Security posture')
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Close' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
   })
@@ -329,16 +345,16 @@ describe('4. info buttons', () => {
     renderDashboard()
     await settled()
     const posture = kpi('/infrastructure')
-    const dialog = openInfo(posture, 'About Infrastructure Posture')
+    const dialog = openInfo(posture, 'About Infrastructure posture')
     expect(posture.contains(dialog)).toBe(true)
     expect(dialog.className).toContain('left-0')
     expect(dialog.className).toContain('max-w-[calc(100vw-2rem)]')
-    expect(document.querySelector('[data-state="open"].fixed.inset-0')).toBeNull() // no overlay on desktop
+    expect(document.querySelector('[data-state="open"].fixed.inset-0')).toBeNull()
     fireEvent.keyDown(dialog, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
 
     const spend = kpi('/costs')
-    const spendDialog = openInfo(spend, 'About Month-to-Date Spend')
+    const spendDialog = openInfo(spend, 'About Month-to-date spend')
     expect(spend.contains(spendDialog)).toBe(true)
     expect(spendDialog.className).toContain('left-0')
   })
@@ -347,7 +363,7 @@ describe('4. info buttons', () => {
     renderDashboard()
     await settled()
     const posture = kpi('/infrastructure')
-    const dialog = openInfo(posture, 'About Infrastructure Posture')
+    const dialog = openInfo(posture, 'About Infrastructure posture')
     expect(posture.contains(dialog)).toBe(false)
     expect(dialog.className).toContain('z-[60]')
     expect(dialog.className).toContain('max-h-[85vh]')
@@ -355,14 +371,14 @@ describe('4. info buttons', () => {
 })
 
 describe('5. Partial follows composite_state', () => {
-  it('partial: "Partial" on the posture card and the section', async () => {
+  it('partial: "Partial" on the posture tile, and on each partial component of its breakdown', async () => {
     renderDashboard()
     await settled()
     expect(within(kpi('/infrastructure')).getByTestId('posture-partial')).toHaveTextContent('Partial')
-    const section = screen.getByTestId('posture-section')
-    expect(within(section).getByTestId('posture-section-partial')).toHaveTextContent('Partial')
-    // The section's single Partial badge: no tile repeats it.
-    expect(within(section).getAllByText('Partial')).toHaveLength(1)
+    const breakdown = within(kpi('/infrastructure')).getByTestId('posture-breakdown')
+    expect(within(within(breakdown).getByTestId('posture-breakdown-cost')).getByText('Partial')).toBeInTheDocument()
+    expect(within(within(breakdown).getByTestId('posture-breakdown-observability')).getByText('Partial')).toBeInTheDocument()
+    expect(within(within(breakdown).getByTestId('posture-breakdown-security')).queryByText('Partial')).toBeNull()
   })
 
   it('the KPI badges are separate chips, never run together ("WeakPartial")', async () => {
@@ -376,32 +392,78 @@ describe('5. Partial follows composite_state', () => {
     expect(status.parentElement!.className).toMatch(/\bgap-/)
   })
 
-  // PR-ICONS-b (mock §8): status tiers carry a filled status icon, never a trend arrow.
-  it('the Security and Posture status badges use StatusLabel, with no trend arrow; their text is unchanged', async () => {
+  it('the Posture status badge uses StatusLabel, with no trend arrow; Partial has no icon', async () => {
     renderDashboard()
     await settled()
-    for (const [href, id, text, kind] of [
-      ['/infrastructure', 'posture-status', 'Needs attention', 'warning'],
-      ['/security', 'security-status', 'At risk', 'error'],
-    ] as const) {
-      const badge = within(kpi(href)).getByTestId(id)
-      expect(badge.textContent).toBe(text)
-      const icon = badge.querySelector('svg')!
-      expect(icon.getAttribute('data-status-kind')).toBe(kind)
-      expect(icon.getAttribute('aria-hidden')).toBe('true')
-      expect(icon.nextElementSibling!.textContent).toBe(text)
-      expect(badge.querySelector('.lucide-trending-up, .lucide-trending-down, .lucide-minus')).toBeNull()
-    }
-    // "Partial" is an evidence state, not a status: no icon.
+    const badge = within(kpi('/infrastructure')).getByTestId('posture-status')
+    expect(badge.textContent).toBe('Needs attention')
+    const icon = badge.querySelector('svg')!
+    expect(icon.getAttribute('data-status-kind')).toBe('warning')
+    expect(icon.getAttribute('aria-hidden')).toBe('true')
+    expect(badge.querySelector('.lucide-trending-up, .lucide-trending-down, .lucide-minus')).toBeNull()
     expect(within(kpi('/infrastructure')).getByTestId('posture-partial').querySelector('svg')).toBeNull()
   })
 
-  it('available: no composite Partial badge on either', async () => {
+  it('available: no composite Partial badge', async () => {
     intelligenceSpy.mockResolvedValue(AVAILABLE_INTELLIGENCE as never)
     renderDashboard()
     await settled()
     expect(screen.queryByTestId('posture-partial')).not.toBeInTheDocument()
-    expect(screen.queryByTestId('posture-section-partial')).not.toBeInTheDocument()
+  })
+})
+
+describe('Security posture tile: "N Critical · N High open" from the open counts (PR A)', () => {
+  it('while any are open, the open counts replace the tier badge; the score and its bar are unchanged', async () => {
+    renderDashboard()
+    await settled()
+    const tile = kpi('/security')
+    expect(within(tile).getByTestId('security-open-counts')).toHaveTextContent('1 Critical · 3 High open')
+    expect(within(tile).queryByTestId('security-status')).toBeNull()
+    expect(within(tile).getByText('57')).toBeInTheDocument()
+    expect(within(tile).getByRole('progressbar')).toHaveAttribute('aria-valuetext', '57 of 100, At risk')
+    // Never worded as if the score came from the counts.
+    expect(tile.textContent).not.toMatch(/because|based on|from \d|score of/i)
+  })
+
+  it('each open count appears exactly once on the tile: Critical and High in the badge, the rest in the caption', async () => {
+    vi.spyOn(accountSecurityFindingsService, 'getStats').mockResolvedValue({ bySeverity: { critical: 1, high: 2, medium: 2, low: 1 } } as never)
+    vi.spyOn(awsResourcesService, 'getStats').mockResolvedValue({ compliance_stats: { by_severity: { critical: 0, high: 1, medium: 1, low: 1 } }, scan_completed: true } as never)
+    renderDashboard()
+    await settled()
+    await waitFor(() => expect(within(kpi('/security')).getByTestId('kpi-caption')).toHaveTextContent(/^2 medium · 1 low account findings · 3 resource issues$/))
+    const tile = kpi('/security')
+    expect(within(tile).getByTestId('security-open-counts')).toHaveTextContent(/^1 Critical · 2 High open$/)
+    // The tile's text nodes, one per piece (textContent would run "/ 100" into "1 Critical").
+    const walker = document.createTreeWalker(tile, NodeFilter.SHOW_TEXT)
+    const pieces: string[] = []
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) pieces.push(n.textContent ?? '')
+    const face = pieces.join(' | ')
+    expect(face.match(/\b1 critical\b/gi)).toHaveLength(1)
+    expect(face.match(/\b2 high\b/gi)).toHaveLength(1)
+    expect(face.match(/\b2 medium\b/gi)).toHaveLength(1)
+    expect(face.match(/\b1 low\b/gi)).toHaveLength(1)
+  })
+
+  it('High only: "3 High open"; none Critical or High open: the existing tier badge', async () => {
+    vi.spyOn(accountSecurityFindingsService, 'getStats').mockResolvedValue({ bySeverity: { critical: 0, high: 3, medium: 2, low: 1 } } as never)
+    const { unmount } = renderDashboard()
+    await settled()
+    await waitFor(() => expect(within(kpi('/security')).getByTestId('security-open-counts')).toHaveTextContent(/^3 High open$/))
+    unmount()
+    client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    vi.spyOn(accountSecurityFindingsService, 'getStats').mockResolvedValue({ bySeverity: { critical: 0, high: 0, medium: 2, low: 1 } } as never)
+    renderDashboard()
+    await settled()
+    await waitFor(() => expect(within(kpi('/security')).getByTestId('security-status')).toHaveTextContent('At risk'))
+    expect(within(kpi('/security')).queryByTestId('security-open-counts')).toBeNull()
+  })
+
+  it('the open counts failed: no counts badge (never "0 Critical")', async () => {
+    vi.spyOn(accountSecurityFindingsService, 'getStats').mockRejectedValue(new Error('HTTP 500'))
+    renderDashboard()
+    await waitFor(() => expect(within(kpi('/security')).getByText('57')).toBeInTheDocument())
+    expect(within(kpi('/security')).queryByTestId('security-open-counts')).toBeNull()
+    expect(kpi('/security').textContent).not.toMatch(/0 Critical|0 High/)
   })
 })
 
@@ -409,7 +471,7 @@ describe('6–7. component evidence in the posture panel', () => {
   it('Cost shows its score · tier, Partial, and every one of its reasons', async () => {
     renderDashboard()
     await settled()
-    const row = within(openInfo(kpi('/infrastructure'), 'About Infrastructure Posture')).getByTestId('posture-evidence-cost')
+    const row = within(openInfo(kpi('/infrastructure'), 'About Infrastructure posture')).getByTestId('posture-evidence-cost')
     expect(within(row).getByText('97 · Strong')).toBeInTheDocument()
     expect(within(row).getByText('Partial')).toBeInTheDocument()
     for (const reason of ['Based on monthly run-rate estimate from resource inventory.', 'Anomaly checks not yet active.']) {
@@ -417,59 +479,56 @@ describe('6–7. component evidence in the posture panel', () => {
     }
   })
 
-  it('Alert Coverage stays Partial with its scope text, on the /100 scale with no tier', async () => {
+  it('Alert Coverage stays Partial with its scope text, on the /100 scale with no tier; the breakdown has no reason paragraph', async () => {
     renderDashboard()
     await settled()
-    const row = within(openInfo(kpi('/infrastructure'), 'About Infrastructure Posture')).getByTestId('posture-evidence-observability')
+    const row = within(openInfo(kpi('/infrastructure'), 'About Infrastructure posture')).getByTestId('posture-evidence-observability')
     expect(within(row).getByText('0 /100')).toBeInTheDocument()
     expect(row.textContent).not.toContain('%')
     expect(within(row).getByText('Partial')).toBeInTheDocument()
     expect(row).toHaveTextContent(OBS_REASON)
     for (const tier of ['Strong', 'Needs attention', 'At risk']) expect(row.textContent).not.toContain(tier)
-    // The section tile: no Partial chip, no tier chip, no reason paragraph; the full scope text is behind its own ⓘ.
     fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
-    const tile = screen.getByTestId('posture-tile-observability')
-    expect(within(tile).queryByText('Partial')).toBeNull()
-    expect(tile.textContent).not.toMatch(/At risk|Strong|Needs attention/)
-    expect(tile.textContent).not.toContain(OBS_REASON)
-    expect(openInfo(tile, 'About Alert Coverage score')).toHaveTextContent(OBS_REASON)
+    const alerts = within(kpi('/infrastructure')).getByTestId('posture-breakdown-observability')
+    expect(alerts).toHaveTextContent(/0\/100$/)
+    expect(alerts.textContent).not.toMatch(/%|At risk|Strong|Needs attention/)
+    expect(kpi('/infrastructure').textContent).not.toContain(OBS_REASON)
   })
 })
 
 describe('8. a missing score is "—", never 0', () => {
-  it('failed System Intelligence: posture card "—" with no bar; security card "—"', async () => {
+  it('failed System Intelligence: posture tile "—" with no bar and no breakdown; security tile "—"', async () => {
     intelligenceSpy.mockRejectedValue(new Error('HTTP 500'))
     renderDashboard()
     await waitFor(() => expect(within(kpi('/infrastructure')).getByText('—')).toBeInTheDocument())
     expect(kpi('/infrastructure').querySelector('[role="progressbar"]')).toBeNull()
     expect(within(kpi('/infrastructure')).queryByText('0')).toBeNull()
+    expect(within(kpi('/infrastructure')).queryByTestId('posture-breakdown')).toBeNull()
     expect(within(kpi('/security')).getByText('—')).toBeInTheDocument()
     expect(kpi('/security').querySelector('[role="progressbar"]')).toBeNull()
   })
 
-  it('a null composite score with components: KPI "—", never 0, and no composite caption; the section has no ring', async () => {
+  it('a null composite score with components: tile "—", never 0, no composite caption', async () => {
     intelligenceSpy.mockResolvedValue({ ...PARTIAL_INTELLIGENCE, system_score: null, composite_state: null, status: 'Pending' } as never)
     renderDashboard()
-    await waitFor(() => expect(screen.getByTestId('posture-tile-cost')).toBeInTheDocument())
+    await waitFor(() => expect(within(kpi('/infrastructure')).getByTestId('posture-breakdown')).toBeInTheDocument())
     expect(within(kpi('/infrastructure')).getByText('—')).toBeInTheDocument()
     expect(within(kpi('/infrastructure')).queryByTestId('kpi-caption')).toBeNull()
-    expect(screen.queryByTestId('posture-ring')).toBeNull()
     expect(screen.queryByTestId('posture-partial')).not.toBeInTheDocument()
   })
 
-  it('a component error renders "—" in its tile and its panel row, never its placeholder 0', async () => {
+  it('a component error reads "Could not be retrieved" in the breakdown and "—" in its panel row, never its placeholder 0', async () => {
     intelligenceSpy.mockResolvedValue({
       ...PARTIAL_INTELLIGENCE,
       components: { ...PARTIAL_INTELLIGENCE.components, cost: component('Cost Efficiency', 0, 'risk', { ready: false, state: 'error', reason: 'The cost score could not be computed.' }) },
     } as never)
     renderDashboard()
     await settled()
-    const tile = screen.getByTestId('posture-tile-cost')
-    expect(within(tile).getByText('—')).toBeInTheDocument()
-    expect(within(tile).getByText('Could not be retrieved')).toBeInTheDocument()
-    expect(tile.querySelector('[role="progressbar"]')).toBeNull()
-    const row = within(openInfo(kpi('/infrastructure'), 'About Infrastructure Posture')).getByTestId('posture-evidence-cost')
+    const cost = within(kpi('/infrastructure')).getByTestId('posture-breakdown-cost')
+    expect(cost).toHaveTextContent('Could not be retrieved')
+    expect(cost.textContent).not.toMatch(/\d/)
+    const row = within(openInfo(kpi('/infrastructure'), 'About Infrastructure posture')).getByTestId('posture-evidence-cost')
     expect(within(row).getByText('—')).toBeInTheDocument()
   })
 
@@ -481,51 +540,91 @@ describe('8. a missing score is "—", never 0', () => {
   })
 })
 
+describe('What this scan covers: the Costs row words the spend basis exactly as the tile does (review N-3)', () => {
+  const costsRow = () => screen.getByTestId('scan-coverage-costs').querySelector('dd') as HTMLElement
+
+  it('billed spend: "<range> (UTC) · AWS Cost Explorer · today still billing", the tile\'s caption', async () => {
+    renderDashboard()
+    await settled()
+    await waitFor(() => expect(screen.getByTestId('scan-coverage-costs')).toBeInTheDocument())
+    expect(costsRow().textContent).toBe('Oct 1–14 (UTC) · AWS Cost Explorer · today still billing')
+    expect(costsRow().textContent).toBe(within(kpi('/costs')).getByTestId('kpi-caption').textContent)
+    expect(costsRow().textContent).not.toMatch(/Actual|today's spend still being billed/)
+  })
+
+  it('latest days still updating: the same words in both places', async () => {
+    costSummarySpy.mockResolvedValue(DAY2_CHARGE)
+    renderDashboard()
+    await waitFor(() => expect(screen.getByTestId('scan-coverage-costs')).toBeInTheDocument())
+    expect(costsRow().textContent).toBe('Dec 1–2 (UTC) · AWS Cost Explorer · latest days still updating')
+    expect(costsRow().textContent).toBe(within(kpi('/costs')).getByTestId('kpi-caption').textContent)
+  })
+
+  it('an inventory estimate: "Estimated from K of N priced · not AWS billed spend" in both places', async () => {
+    costSummarySpy.mockResolvedValue({ spend: estimatedSpend(42.5), monthOverMonth: mom(-7, -0.7, false) })
+    renderDashboard()
+    await waitFor(() => expect(screen.getByTestId('scan-coverage-costs')).toBeInTheDocument())
+    expect(costsRow().textContent).toBe('Estimated from 3 of 4 priced · not AWS billed spend')
+    expect(costsRow().textContent).toBe(within(kpi('/costs')).getByTestId('kpi-caption').textContent)
+  })
+})
+
 describe('9. estimated spend is labeled as an estimate', () => {
-  it('the panel says inventory estimate, not AWS billed spend; the title is not "month-to-date actual"', async () => {
-    costSummarySpy.mockResolvedValue({ spend: estimatedSpend(42.5), monthOverMonth: noMom('unavailable') })
+  it('the value with "K of N priced · not AWS billed", no change line; the panel says inventory estimate', async () => {
+    costSummarySpy.mockResolvedValue({ spend: estimatedSpend(42.5), monthOverMonth: mom(-7, -0.7, false) })
     renderDashboard()
     await waitFor(() => expect(within(kpi('/costs')).getByText('$42.50/mo')).toBeInTheDocument())
     const card = kpi('/costs')
-    expect(within(card).getByTestId('kpi-title').textContent).toBe('Estimated Monthly Run-Rate')
-    const dialog = openInfo(card, 'About Estimated Monthly Run-Rate')
+    expect(within(card).getByTestId('kpi-title').textContent).toBe('Estimated monthly run-rate')
+    expect(within(card).getByTestId('kpi-caption')).toHaveTextContent('Estimated from 3 of 4 priced · not AWS billed spend')
+    expect(within(card).queryByTestId('spend-change')).toBeNull()
+    expect(card.textContent).not.toMatch(/%|UTC/)
+    const dialog = openInfo(card, 'About Estimated monthly run-rate')
     expect(dialog).toHaveTextContent('Estimated from 3 of 4 priced · not AWS billed spend')
     expect(dialog.textContent).not.toContain('Actual · AWS Cost Explorer')
-    expect(within(card).getByTestId('kpi-caption')).toHaveTextContent('Estimated from 3 of 4 priced · not AWS billed spend')
   })
 
   it('actual spend: the panel gives provenance and the comparison basis with the still-billing note', async () => {
     renderDashboard()
     await settled()
-    const dialog = openInfo(kpi('/costs'), 'About Month-to-Date Spend')
+    const dialog = openInfo(kpi('/costs'), 'About Month-to-date spend')
     expect(dialog).toHaveTextContent("Actual · AWS Cost Explorer · today's spend still being billed")
     expect(dialog).toHaveTextContent('Finished days this month vs same days last month · not the selected range · Oct 1 vs Sep 1 · the current window ends today, which is still being billed')
   })
 })
 
-describe('10. change badge is neutral while today is still billing', () => {
-  it('a decrease that includes today is neutral, not "improvement" green', async () => {
+describe('9b. no forecast line (PR A: the AWS forecast needs ce:GetCostForecast, which the customer role lacks)', () => {
+  it.each([
+    ['billed', () => ({ spend: actualSpend(123.45, false), monthOverMonth: mom(-7, -0.7, false) })],
+    ['estimated', () => ({ spend: estimatedSpend(42.5), monthOverMonth: noMom('unavailable') })],
+  ] as const)('%s spend: no projected month-end, no forecast wording on the tile', async (_name, summary) => {
+    costSummarySpy.mockResolvedValue(summary())
+    renderDashboard()
+    await waitFor(() => expect(within(kpi('/costs')).queryByText('—')).toBeNull())
+    expect(kpi('/costs').textContent).not.toMatch(/projected|forecast|month-end/i)
+    expect(within(kpi('/costs')).queryAllByTestId(/forecast/)).toHaveLength(0)
+  })
+})
+
+describe('10. the change line is neutral grey in every direction (PR A)', () => {
+  it.each([
+    ['a decrease that includes today', mom(-7, -0.7, true), '-7% vs same days last month', 'down'],
+    ['a fully billed decrease', mom(-7, -0.7, false), '-7% vs same days last month', 'down'],
+    ['a fully billed increase', mom(25, 2.5, false), '+25% vs same days last month', 'up'],
+  ] as const)('%s: grey text, never red, amber or green', async (_name, comparison, text, direction) => {
+    costSummarySpy.mockResolvedValue({ spend: actualSpend(123.45, false), monthOverMonth: comparison })
     renderDashboard()
     await settled()
-    const badge = within(kpi('/costs')).getByTestId('spend-change')
-    expect(badge).toHaveTextContent('-7% vs same days last month')
-    expect(badge.style.color).toBe('var(--text-secondary)')
+    const line = within(kpi('/costs')).getByTestId('spend-change')
+    expect(line).toHaveTextContent(text)
+    expect(line.style.color).toBe('var(--text-secondary)')
+    expect(line.outerHTML).not.toMatch(/success|warning|danger/)
+    // A real trend keeps its arrow, and gets no status icon.
+    expect(line.querySelector(`.lucide-trending-${direction}`)).not.toBeNull()
+    expect(line.querySelector('[data-status-kind]')).toBeNull()
   })
 
-  it('a fully billed decrease keeps its green', async () => {
-    costSummarySpy.mockResolvedValue({ spend: actualSpend(123.45, false), monthOverMonth: mom(-7, -0.7, false) })
-    renderDashboard()
-    await settled()
-    const badge = within(kpi('/costs')).getByTestId('spend-change')
-    // Green on the success tint: the -strong ink, which keeps 4.5:1 there (typography plan T1).
-    expect(badge.style.color).toBe('var(--app-color-ink-success-strong)')
-    expect(badge.style.background).toBe('var(--bg-success)')
-    // A real trend keeps its arrow (PR-ICONS-b), and gets no status icon.
-    expect(badge.querySelector('.lucide-trending-down')).not.toBeNull()
-    expect(badge.querySelector('[data-status-kind]')).toBeNull()
-  })
-
-  it('an unavailable comparison renders no change badge at all', async () => {
+  it('an unavailable comparison renders no change line at all', async () => {
     costSummarySpy.mockResolvedValue({ spend: actualSpend(123.45), monthOverMonth: noMom('unavailable') })
     renderDashboard()
     await settled()
@@ -533,75 +632,117 @@ describe('10. change badge is neutral while today is still billing', () => {
   })
 })
 
-describe('11. Top Risk', () => {
-  it('badge follows the finding\'s actual severity, the title drops the suffix the badge shows, and the arrow links to the findings', async () => {
+describe('11. the recommended action banner (replaces Top risk)', () => {
+  it('the most severe open finding, with its own severity tag, what else is open, and its link', async () => {
     renderDashboard()
     await settled()
-    const card = screen.getByTestId('top-risk-card')
-    expect(within(card).getByTestId('top-risk-severity')).toHaveTextContent('Critical')
-    expect(within(card).getByText('Root account has no MFA')).toBeInTheDocument()
-    expect(card.textContent).not.toContain('(critical severity)')
-    expect(card.closest('a')).toBeNull()
-    expect(within(card).getAllByRole('link')).toHaveLength(1)
-    expect(within(card).getByRole('link', { name: 'Open top risk' })).toHaveAttribute('href', '/security#findings')
+    const banner = screen.getByTestId('recommended-action')
+    expect(within(banner).getByTestId('recommended-action-tag')).toHaveTextContent('Critical · Security')
+    expect(within(banner).getByTestId('recommended-action-title')).toHaveTextContent('Root account has no MFA')
+    expect(within(banner).getByTestId('recommended-action-also-open')).toHaveTextContent('Also open: 3 High · 1 Low')
+    expect(within(banner).getByRole('link', { name: 'Review finding →' })).toHaveAttribute('href', '/security')
+    expect(aiSummarySpy).not.toHaveBeenCalled()
   })
 
-  it('no top risk: the existing empty state, no badge, no link', async () => {
-    aiSummarySpy.mockResolvedValue({ topRisk: null, topRiskStatus: 'none_identified' } as never)
+  it('the findings list failed: no banner (a cost item never stands in for a hidden High)', async () => {
+    vi.spyOn(accountSecurityFindingsService, 'getActive').mockRejectedValue(new Error('HTTP 500'))
+    vi.spyOn(costRecommendationsService, 'getAll').mockResolvedValue([{ id: 'r', resourceId: 'vol-1', resourceType: 'EBS', issue: 'Unattached volume', potentialSavings: 30, severity: 'HIGH', status: 'ACTIVE', metadata: { savings_basis: 'estimated: x' }, createdAt: '', updatedAt: '' }] as never)
     renderDashboard()
-    await waitFor(() => expect(screen.getByText('No urgent risks identified')).toBeInTheDocument())
-    const card = screen.getByTestId('top-risk-card')
-    expect(within(card).queryByTestId('top-risk-severity')).toBeNull()
-    expect(card.closest('a')).toBeNull()
+    await waitFor(() => expect(screen.getByTestId('security-findings-unavailable')).toBeInTheDocument())
+    expect(screen.queryByTestId('recommended-action')).toBeNull()
+    expect(screen.queryByTestId('recommended-action-loading')).toBeNull()
+  })
+
+  it('loading: a skeleton of the banner\'s own height', async () => {
+    vi.spyOn(accountSecurityFindingsService, 'getActive').mockReturnValue(new Promise(() => {}))
+    renderDashboard()
+    const skeleton = await screen.findByTestId('recommended-action-loading')
+    expect(skeleton.className).toContain('min-h-[5.25rem]')
+    expect(skeleton).toHaveAttribute('aria-busy', 'true')
   })
 })
 
-describe('12. DevControl service status', () => {
-  it('operational: one caption, "DevControl\'s API and database are responding. This is our service, not your AWS resources."', async () => {
+describe('12. Security findings: the top open findings by severity', () => {
+  it('the first four open findings in the repository\'s severity order, with pills, the summary line and "View all →"', async () => {
     renderDashboard()
     await settled()
-    const card = screen.getByTestId('system-health-card')
-    await waitFor(() => expect(card).toHaveTextContent('Operational'))
-    expect(within(card).getByTestId('system-health-caption')).toHaveTextContent("DevControl's API and database are responding. This is our service, not your AWS resources.")
-    expect(card.textContent).not.toMatch(/Live|Platform API/)
+    const card = screen.getByTestId('security-findings')
+    expect(within(card).getAllByTestId('security-finding-row').map((r) => r.textContent)).toEqual([
+      'CriticalRoot account has no MFA', 'HighSecurity group allows SSH from anywhere', 'HighAccess key older than 90 days', 'HighIAM user without MFA',
+    ])
+    expect(within(card).getByTestId('security-findings-summary')).toHaveTextContent('1 critical · 3 high · 1 low account findings')
+    expect(within(card).getByRole('link', { name: 'View all →' })).toHaveAttribute('href', '/security#findings')
   })
 
-  it('degraded: its own wording, no "responding" claim', async () => {
-    vi.spyOn(monitoringService, 'getSystemHealth').mockResolvedValue({ status: 'degraded' } as never)
+  it('never ?limit: the full list is requested (the Security page\'s own cache entry)', async () => {
+    const getActive = vi.mocked(accountSecurityFindingsService.getActive)
     renderDashboard()
     await settled()
-    const card = screen.getByTestId('system-health-card')
-    await waitFor(() => expect(card).toHaveTextContent('Degraded'))
-    expect(within(card).getByTestId('system-health-caption')).toHaveTextContent('Some DevControl services are slow or failing. Figures on this page may be delayed.')
-    expect(card.textContent).not.toMatch(/responding/)
+    expect(getActive).toHaveBeenCalled()
+    for (const call of getActive.mock.calls) expect(call[0]?.limit).toBeUndefined()
+    expect(client.getQueryData(['account-security-findings', undefined])).toBeDefined()
+  })
+
+  it('a dismissed or accepted-risk finding (is_open false) is never listed', async () => {
+    vi.spyOn(accountSecurityFindingsService, 'getActive').mockResolvedValue([
+      { id: 'd', severity: 'critical', title: 'Dismissed one', is_open: false, disposition: 'dismissed' },
+      { id: 'a', severity: 'critical', title: 'Accepted one', is_open: false, disposition: 'accepted_risk' },
+      { id: 'h', severity: 'high', title: 'Open high', is_open: true },
+    ] as never)
+    renderDashboard()
+    await waitFor(() => expect(screen.getAllByTestId('security-finding-row')).toHaveLength(1))
+    expect(screen.getByTestId('security-findings').textContent).not.toMatch(/Dismissed one|Accepted one/)
   })
 })
 
-describe('Security Posture face and panel agree on the compliance scan', () => {
+describe('13. the DevControl service status line (PR A: in Data freshness)', () => {
+  it.each([
+    ['operational', 'Operational'],
+    ['degraded', 'Degraded'],
+    ['disrupted', 'Unavailable'],
+  ] as const)('%s: "DevControl service: %s · Checked <time>"', async (status, value) => {
+    vi.spyOn(monitoringService, 'getSystemHealth').mockResolvedValue({ status, lastUpdate: '2026-10-14T12:00:00.000Z' } as never)
+    renderDashboard()
+    await settled()
+    const line = await screen.findByTestId('freshness-service')
+    await waitFor(() => expect(line.textContent).toMatch(new RegExp(`^DevControl service: ${value} · Checked `)))
+    expect(document.body.textContent).not.toMatch(/Live|Platform API/)
+  })
+
+  it('still checking: "Checking…", with no time', async () => {
+    vi.spyOn(monitoringService, 'getSystemHealth').mockReturnValue(new Promise(() => {}))
+    renderDashboard()
+    await settled()
+    expect(screen.getByTestId('freshness-service').textContent).toBe('DevControl service: Checking…')
+  })
+})
+
+describe('Security posture face and panel agree on the compliance scan', () => {
   it('scan_completed false: "compliance scan pending" on the face and "Compliance scan pending" in the panel', async () => {
     vi.spyOn(awsResourcesService, 'getStats').mockResolvedValue({ compliance_stats: null, scan_completed: false } as never)
     renderDashboard()
     await settled()
     await waitFor(() => expect(within(kpi('/security')).getByTestId('kpi-caption')).toHaveTextContent('compliance scan pending'))
-    expect(openInfo(kpi('/security'), 'About Security Posture')).toHaveTextContent('Resource compliance: Compliance scan pending')
+    expect(openInfo(kpi('/security'), 'About Security posture')).toHaveTextContent('Resource compliance: Compliance scan pending')
   })
 
   it('scan_completed true with zero counts: no "pending" on the face, and the panel does not say "Not yet evaluated"', async () => {
     vi.spyOn(awsResourcesService, 'getStats').mockResolvedValue({ compliance_stats: { total_issues: 0, by_severity: { critical: 0, high: 0, medium: 0, low: 0 }, by_category: {} }, scan_completed: true } as never)
     renderDashboard()
     await settled()
-    await waitFor(() => expect(within(kpi('/security')).getByTestId('kpi-caption')).toHaveTextContent(/^1 critical · 3 high · 1 low account findings$/))
-    const dialog = openInfo(kpi('/security'), 'About Security Posture')
+    // Critical and High are in the open-counts badge; the caption has the rest.
+    await waitFor(() => expect(within(kpi('/security')).getByTestId('kpi-caption')).toHaveTextContent(/^1 low account finding$/))
+    const dialog = openInfo(kpi('/security'), 'About Security posture')
     expect(dialog).toHaveTextContent('Resource compliance: No open issues in the completed compliance scan')
     expect(dialog.textContent).not.toMatch(/pending|Not yet evaluated/)
   })
 })
 
-describe('Security Posture panel', () => {
+describe('Security posture panel', () => {
   it('active finding counts by severity (zero omitted, singular/plural), and resource compliance state', async () => {
     renderDashboard()
     await settled()
-    const dialog = openInfo(kpi('/security'), 'About Security Posture')
+    const dialog = openInfo(kpi('/security'), 'About Security posture')
     expect(dialog).toHaveTextContent('1 critical finding')
     expect(dialog).toHaveTextContent('3 high findings')
     expect(dialog).toHaveTextContent('1 low finding')
@@ -610,15 +751,14 @@ describe('Security Posture panel', () => {
   })
 })
 
-describe('UI polish: card arrows, info buttons, both security scopes', () => {
-  it('each top-level card has exactly one arrow button (its href and label); titles are not links; posture tiles have none', async () => {
+describe('UI polish: tile arrows, info buttons', () => {
+  it('each tile has exactly one arrow button (its href and label); titles are not links; the breakdown has none', async () => {
     renderDashboard()
     await settled()
     const cards: Array<[HTMLElement, string, string, string]> = [
-      [kpi('/costs'), 'Month-to-Date Spend', '/costs', 'Open costs'],
-      [kpi('/security'), 'Security Posture', '/security', 'Open security findings'],
-      [kpi('/infrastructure'), 'Infrastructure Posture', '/infrastructure', 'Open infrastructure'],
-      [screen.getByTestId('top-risk-card'), 'Top Risk', '/security#findings', 'Open top risk'],
+      [kpi('/costs'), 'Month-to-date spend', '/costs', 'Open costs'],
+      [kpi('/security'), 'Security posture', '/security', 'Open security findings'],
+      [kpi('/infrastructure'), 'Infrastructure posture', '/infrastructure', 'Open infrastructure'],
     ]
     for (const [card, title, href, label] of cards) {
       const links = within(card).getAllByRole('link')
@@ -629,12 +769,7 @@ describe('UI polish: card arrows, info buttons, both security scopes', () => {
       expect(within(card).getByText(title).closest('a')).toBeNull()
       expect(card.closest('a')).toBeNull()
     }
-    for (const key of ['cost', 'security', 'observability']) {
-      expect(within(screen.getByTestId(`posture-tile-${key}`)).queryAllByRole('link')).toHaveLength(0)
-    }
-    // The DevControl service status card has no link at all (PR-UI-b, §F row 7: /status removed).
-    expect(within(screen.getByTestId('system-health-card')).queryAllByRole('link')).toHaveLength(0)
-    expect(within(screen.getByTestId('posture-section')).getByText('View details →').closest('a')).toHaveAttribute('href', '/infrastructure')
+    expect(within(within(kpi('/infrastructure')).getByTestId('posture-breakdown')).queryAllByRole('link')).toHaveLength(0)
   })
 
   it('every info button on the page has a unique "About …" label, sits beside its title, and never navigates', async () => {
@@ -643,85 +778,56 @@ describe('UI polish: card arrows, info buttons, both security scopes', () => {
     const buttons = screen.getAllByTestId('evidence-info-button')
     const labels = buttons.map((b) => b.getAttribute('aria-label'))
     expect(new Set(labels).size).toBe(labels.length)
-    expect(labels).toEqual(expect.arrayContaining([
-      'About Month-to-Date Spend', 'About Security Posture', 'About Infrastructure Posture',
-      'About DevControl service status', 'About the Infrastructure Posture section',
-    ]))
+    expect(labels).toEqual(expect.arrayContaining(['About Month-to-date spend', 'About Security posture', 'About Infrastructure posture']))
     for (const b of buttons) {
       expect(b.getAttribute('aria-label')).toMatch(/^About /)
       expect(b.tagName).toBe('BUTTON')
       expect(b.closest('a')).toBeNull()
-      // Beside the title: the ⓘ shares a container with the title, never with the arrow button.
       expect(b.parentElement!.querySelector('[data-testid="card-arrow"]')).toBeNull()
     }
   })
 
-  it('Security Posture face and tile name both scopes from the already-loaded counts', async () => {
+  it('the Security posture face names both scopes from the already-loaded counts', async () => {
     vi.spyOn(awsResourcesService, 'getStats').mockResolvedValue({ compliance_stats: { total_issues: 3, by_severity: { critical: 0, high: 2, medium: 0, low: 1 }, by_category: {} }, scan_completed: true } as never)
     renderDashboard()
     await settled()
-    await waitFor(() => expect(within(kpi('/security')).getByTestId('kpi-caption')).toHaveTextContent(/^1 critical · 3 high · 1 low account findings · 3 resource issues$/))
-    expect(screen.getByTestId('posture-tile-caption-security')).toHaveTextContent(/^1 critical · 3 high · 1 low account findings · 3 resource issues$/)
-  })
-
-  it('Alert Coverage reads "N /100" on its tile, never a percentage', async () => {
-    renderDashboard()
-    await settled()
-    expect(screen.getByTestId('posture-score-observability')).toHaveTextContent(/^0 \/100$/)
-    expect(screen.getByTestId('posture-tile-observability').textContent).not.toContain('%')
+    // The tile leaves out the Critical and High counts its badge shows; the findings card keeps them all.
+    await waitFor(() => expect(within(kpi('/security')).getByTestId('kpi-caption')).toHaveTextContent(/^1 low account finding · 3 resource issues$/))
+    expect(screen.getByTestId('security-findings-summary')).toHaveTextContent(/^1 critical · 3 high · 1 low account findings · 3 resource issues$/)
   })
 })
 
-describe('6. the data freshness row (replaces "Each data source refreshes on its own schedule.")', () => {
-  it('only sources with a time, in the meta role and secondary ink, with no connection status', async () => {
+describe('the data freshness row', () => {
+  it('only sources with a time (the service line always), in the meta role and secondary ink, with no connection status', async () => {
     vi.spyOn(monitoringService, 'getSystemHealth').mockResolvedValue({ status: 'operational', lastUpdate: '2026-10-14T12:00:00.000Z' } as never)
     renderDashboard()
     await settled()
     const row = await screen.findByTestId('data-freshness')
     expect(document.body.textContent).not.toContain('Each data source refreshes on its own schedule.')
-    // This fixture has no Cost Explorer time, no coverage and no Resource checks result: only the service check.
+    // No Cost Explorer time, no coverage and no Resource checks result here: only the service line.
     expect(within(row).getAllByRole('listitem').map((li) => li.getAttribute('data-testid'))).toEqual(['freshness-service'])
-    expect(within(row).getByTestId('freshness-service').textContent).toMatch(/^DevControl service: checked /)
     expect(row.className.split(/\s+/)).toEqual(expect.arrayContaining(['text-meta']))
-    // PR-ICONS-b: the item text is the secondary text colour (--text-secondary), on a light card.
     expect(row.querySelector('ul')!.style.color).toBe('var(--text-secondary)')
     expect(row.querySelector('svg')).toBeNull()
     expect(document.body.textContent).not.toMatch(/Live update channel|reconnecting/i)
   })
-
-  it('no source with a time: no row at all', async () => {
-    renderDashboard()
-    await settled()
-    expect(screen.queryByTestId('data-freshness')).toBeNull()
-    expect(screen.queryByTestId('data-refresh-note')).toBeNull()
-  })
 })
 
-describe('spend sparkline: a day AWS Cost Explorer has not reported yet is left out, never a $0 point (trend-lag-build.md)', () => {
-  // The backend's output for production's 2026-11-16 7d trend: Nov 9-12 final, Nov 13 updating, Nov 14-16 not reported.
-  const REAL_TREND = JSON.parse(fs.readFileSync(
-    path.resolve(__dirname, '../../../../backend/src/controllers/__tests__/__fixtures__/trend-lag/trend-7d-2026-11-16.new.json'), 'utf8',
-  )).data as Array<{ date: string; total: number; reportState: string }>
-
-  it('the real 7d trend draws 5 points (Nov 9-13), not 8 with three $0 points', async () => {
+describe('no spend sparkline (PR A: approved removal)', () => {
+  it('the spend tile draws no sparkline, whatever the trend', async () => {
+    const REAL_TREND = JSON.parse(fs.readFileSync(
+      path.resolve(__dirname, '../../../../backend/src/controllers/__tests__/__fixtures__/trend-lag/trend-7d-2026-11-16.new.json'), 'utf8',
+    )).data
     vi.stubGlobal('fetch', vi.fn(async (url: string) => ({
       ok: true,
       json: async () => (String(url).includes('/api/aws/accounts')
         ? { data: [{ id: 'acct', status: 'active' }], connection: { state: 'connected' } }
-        : String(url).includes('/api/platform/costs/trend') ? { success: true, data: REAL_TREND } : { data: [] }),
+        : String(url).includes('/api/platform/costs/trend') ? { success: true, data: REAL_TREND, otherServices: [] } : { data: [] }),
     })))
     renderDashboard()
     await settled()
-    const line = await waitFor(() => {
-      const p = kpi('/costs').querySelector('svg[aria-hidden="true"] path[vector-effect="non-scaling-stroke"]')
-      expect(p).not.toBeNull()
-      return p as SVGPathElement
-    })
-    const d = line.getAttribute('d')!
-    const points = d.match(/[ML] [\d.]+ [\d.]+/g)!
-    expect(REAL_TREND.filter((p) => p.reportState !== 'not_reported')).toHaveLength(5)
-    expect(points).toHaveLength(5)
-    // 5 points span the width in steps of 25 (8 would step 14.3).
-    expect(points.map((p) => p.split(' ')[1])).toEqual(['0.0', '25.0', '50.0', '75.0', '100.0'])
+    await waitFor(() => expect(screen.getByText('AWS cost trend')).toBeInTheDocument())
+    expect(kpi('/costs').querySelector('path[vector-effect="non-scaling-stroke"]')).toBeNull()
+    expect(kpi('/costs').querySelector('svg.h-7')).toBeNull()
   })
 })

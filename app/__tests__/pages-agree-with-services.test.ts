@@ -218,7 +218,9 @@ describe.each(Object.entries(CASES))('%s', (_name, { coverage, expected }) => {
   })
 
   it('Dashboard: header and freshness', () => {
-    expect(headerStatusLine({ coverage: c, previousLoginAt: null, now: NOW })).toBe(expected.scan.text)
+    // PR A: the Services scan line, then "· runs every 6 hours" under the freshness row's cadence rule.
+    const onSchedule = expected.scan.state !== 'failed' && expected.scan.state !== 'none' && !c.scope.enabled_regions.stale
+    expect(headerStatusLine({ coverage: c, now: NOW })).toBe(`${expected.scan.text}${onSchedule ? ' · runs every 6 hours' : ''}`)
     const resources = dataFreshnessSegments({ costSummary: undefined, costSummaryError: false, coverage: c, cloudwatchCapturedAt: null, serviceCheckedAt: null, now: NOW })
       .find((s) => s.key === 'resources')!
     // "last scan finished {when}", the cadence only when the latest attempt didn't fail (DB-D10).

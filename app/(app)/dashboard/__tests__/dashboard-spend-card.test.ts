@@ -37,14 +37,14 @@ describe('Dashboard spend figure keeps its provenance', () => {
     const c = card({ spend: spend(0), monthOverMonth: mom(0, 0) })
     expect(c.label).toBe('Month-to-Date Spend')
     expect(c.value).toBe('$0.00')
-    expect(c.caption).toBe('Sep 1–27 (UTC) · Actual · AWS Cost Explorer')
+    expect(c.caption).toBe('Sep 1–27 (UTC) · AWS Cost Explorer')
     expect(c.evidence?.source).toMatch(/^Sep 1–27 \(UTC\) · Actual · AWS Cost Explorer/)
   })
 
   it('a net credit stays negative and actual', () => {
     const c = card({ spend: spend(-12.34), monthOverMonth: mom(0, 0) })
     expect(c.value).toBe('-$12.34')
-    expect(c.caption).toBe('Sep 1–27 (UTC) · Actual · AWS Cost Explorer · net of credits')
+    expect(c.caption).toBe('Sep 1–27 (UTC) · AWS Cost Explorer · net of credits')
   })
 
   it('a sub-dollar month keeps its cents', () => {
@@ -88,7 +88,7 @@ describe('Dashboard spend figure keeps its provenance', () => {
 describe('Dashboard spend face caption: one line, still-billing said once', () => {
   it('today still billing: one short note on the face; the panel keeps the full spend and comparison wording', () => {
     const c = card({ spend: spend(123.45, 'actual', true), monthOverMonth: mom(-7, -0.7) })
-    expect(c.caption).toBe('Sep 1–27 (UTC) · Actual · AWS Cost Explorer · today still billing')
+    expect(c.caption).toBe('Sep 1–27 (UTC) · AWS Cost Explorer · today still billing')
     expect(c.caption!.match(/billing|billed/g)).toHaveLength(1)
     expect(c.caption).not.toMatch(/not the selected range|still being billed/)
     expect(c.evidence).toEqual({
@@ -99,14 +99,14 @@ describe('Dashboard spend face caption: one line, still-billing said once', () =
 
   it('partial Cost Explorer data is on the face', () => {
     const c = card({ spend: { ...spend(5, 'actual', true), state: 'partial' }, monthOverMonth: mom(0, 0) })
-    expect(c.caption).toBe('Sep 1–27 (UTC) · Actual · AWS Cost Explorer · today still billing · partial data')
+    expect(c.caption).toBe('Sep 1–27 (UTC) · AWS Cost Explorer · today still billing · partial data')
   })
 
   it('day 1 with a charge already reported: the amount, "latest days still updating" (never "no billed days" beside a number, DAY1-D6), and no percentage', () => {
     const day1 = spend(0.37, 'actual', true, { kind: 'range', start: '2026-10-01', endExclusive: '2026-10-02' })
     const c = card({ spend: day1, monthOverMonth: mom(-80, -8) })
     expect(c.value).toBe('$0.37')
-    expect(c.caption).toBe('Oct 1 (UTC) · Actual · AWS Cost Explorer · latest days still updating')
+    expect(c.caption).toBe('Oct 1 (UTC) · AWS Cost Explorer · latest days still updating')
     expect(c.trend).toBeUndefined()
     expect(c.evidence?.comparison).toBe('No comparison until a day of this month has finished reporting · AWS Cost Explorer is still reporting the latest days')
     expect(JSON.stringify(c)).not.toMatch(/\d%/)
@@ -114,13 +114,13 @@ describe('Dashboard spend face caption: one line, still-billing said once', () =
 
   it('a one-day period whose day has finished billing is not "no billed days"', () => {
     const c = card({ spend: spend(4, 'actual', false, { kind: 'range', start: '2026-10-01', endExclusive: '2026-10-02' }), monthOverMonth: mom(10, 1, 10, false) })
-    expect(c.caption).toBe('Oct 1 (UTC) · Actual · AWS Cost Explorer')
+    expect(c.caption).toBe('Oct 1 (UTC) · AWS Cost Explorer')
     expect(c.trend?.label).toBe('+10% vs same days last month')
   })
 
   it('no period on the section: never inferred as day 1', () => {
     const c = card({ spend: spend(4, 'actual', true, null), monthOverMonth: mom(10, 1) })
-    expect(c.caption).toBe('Actual · AWS Cost Explorer · today still billing')
+    expect(c.caption).toBe('AWS Cost Explorer · today still billing')
     expect(c.trend).toBeDefined()
   })
 })
@@ -132,10 +132,13 @@ describe('Dashboard month-over-month trend', () => {
     expect(c.evidence?.comparison).toBe('Finished days this month vs same days last month · not the selected range · Sep 1–27 vs Aug 1–27 · the current window ends today, which is still being billed')
   })
 
-  it('positive and negative changes show their real percentages (a fully billed window keeps its direction color)', () => {
-    expect(card({ spend: spend(150), monthOverMonth: mom(12.5, 1.25, 10, false) }).trend).toEqual({ direction: 'up', label: '+12.5% vs same days last month', color: 'var(--text-danger)' })
-    expect(card({ spend: spend(20), monthOverMonth: mom(12.5, 1.25, 10, false) }).trend?.color).toBe('var(--text-warning)')
-    expect(card({ spend: spend(20), monthOverMonth: mom(-8.3, -0.83, 10, false) }).trend).toEqual({ direction: 'down', label: '-8.3% vs same days last month', color: 'var(--text-success)' })
+  it('positive and negative changes show their real percentages, in neutral grey in every direction (PR A: never red, amber or green)', () => {
+    expect(card({ spend: spend(150), monthOverMonth: mom(12.5, 1.25, 10, false) }).trend).toEqual({ direction: 'up', label: '+12.5% vs same days last month', color: 'var(--text-secondary)' })
+    expect(card({ spend: spend(20), monthOverMonth: mom(12.5, 1.25, 10, false) }).trend?.color).toBe('var(--text-secondary)')
+    expect(card({ spend: spend(20), monthOverMonth: mom(-8.3, -0.83, 10, false) }).trend).toEqual({ direction: 'down', label: '-8.3% vs same days last month', color: 'var(--text-secondary)' })
+    for (const c of [card({ spend: spend(150), monthOverMonth: mom(0, 0, 10, false) }), card({ spend: spend(150), monthOverMonth: mom(null, 13, 0, false) }), card({ spend: spend(150), monthOverMonth: mom(null, 156, -26, false) })]) {
+      expect(c.trend?.color).toBe('var(--text-secondary)')
+    }
   })
 
   it('a window that includes today (still being billed) is neutral in every direction -- never "improvement" green', () => {
@@ -177,7 +180,7 @@ describe('Dashboard spend comparison: finished days only (backend finishedThroug
     const oct2 = withFinished(spend(0.19, 'actual', true, { kind: 'range', start: '2026-10-01', endExclusive: '2026-10-03' }), '2026-09-30')
     const c = card({ spend: oct2, monthOverMonth: missing('unavailable') as CostSummary['monthOverMonth'] })
     expect(c.value).toBe('$0.19')
-    expect(c.caption).toBe('Oct 1–2 (UTC) · Actual · AWS Cost Explorer · latest days still updating')
+    expect(c.caption).toBe('Oct 1–2 (UTC) · AWS Cost Explorer · latest days still updating')
     expect(c.trend).toBeUndefined()
     expect(c.evidence?.comparison).toBe('No comparison until a day of this month has finished reporting · AWS Cost Explorer is still reporting the latest days')
     expect(JSON.stringify(c)).not.toMatch(/\d%/)
@@ -186,18 +189,18 @@ describe('Dashboard spend comparison: finished days only (backend finishedThroug
   it('Oct 1 with nothing reported keeps the existing day-1 wording; with a charge it is "latest days still updating" (DAY1-D6)', () => {
     const oct1None = withFinished({ ...spend(0, 'actual', true, { kind: 'range', start: '2026-10-01', endExclusive: '2026-10-02' }), data: { ...spend(0, 'actual', true).data!, topServices: [] } }, '2026-09-29')
     const none = card({ spend: oct1None, monthOverMonth: missing('unavailable') as CostSummary['monthOverMonth'] })
-    expect(none.caption).toBe('Oct 1 (UTC) · Actual · AWS Cost Explorer · no billed days yet this month')
+    expect(none.caption).toBe('Oct 1 (UTC) · AWS Cost Explorer · no billed days yet this month')
     expect(none.evidence?.comparison).toBe('No comparison until a day of this month has finished billing')
     const oct1 = withFinished(spend(0.05, 'actual', true, { kind: 'range', start: '2026-10-01', endExclusive: '2026-10-02' }), '2026-09-29')
     const c = card({ spend: oct1, monthOverMonth: missing('unavailable') as CostSummary['monthOverMonth'] })
-    expect(c.caption).toBe('Oct 1 (UTC) · Actual · AWS Cost Explorer · latest days still updating')
+    expect(c.caption).toBe('Oct 1 (UTC) · AWS Cost Explorer · latest days still updating')
     expect(c.evidence?.comparison).toBe('No comparison until a day of this month has finished reporting · AWS Cost Explorer is still reporting the latest days')
   })
 
   it('Oct 3: the panel names the one-day windows, "Oct 1 vs Sep 1"', () => {
     const oct3 = withFinished(spend(0.5, 'actual', true, { kind: 'range', start: '2026-10-01', endExclusive: '2026-10-04' }), '2026-10-01')
     const c = card({ spend: oct3, monthOverMonth: windows(['2026-10-01', '2026-10-01'], ['2026-09-01', '2026-09-01']) })
-    expect(c.caption).toBe('Oct 1–3 (UTC) · Actual · AWS Cost Explorer · today still billing')
+    expect(c.caption).toBe('Oct 1–3 (UTC) · AWS Cost Explorer · today still billing')
     expect(c.trend?.label).toBe('0% vs same days last month')
     expect(c.evidence?.comparison).toBe('Finished days this month vs same days last month · not the selected range · Oct 1 vs Sep 1')
   })
@@ -214,7 +217,7 @@ describe('Dashboard spend comparison: finished days only (backend finishedThroug
 
   it('a response without finishedThrough (older backend) never claims days are still being reported', () => {
     const c = card({ spend: spend(0.19, 'actual', true, { kind: 'range', start: '2026-10-01', endExclusive: '2026-10-03' }), monthOverMonth: missing('unavailable') as CostSummary['monthOverMonth'] })
-    expect(c.caption).toBe('Oct 1–2 (UTC) · Actual · AWS Cost Explorer · today still billing')
+    expect(c.caption).toBe('Oct 1–2 (UTC) · AWS Cost Explorer · today still billing')
     expect(c.evidence?.comparison).toBe('Month-over-month not available')
   })
 })
@@ -246,12 +249,14 @@ describe('Dashboard tile: the previous window nets below $0', () => {
     expect(c.evidence?.comparison).toBe('Finished days this month vs same days last month · not the selected range · Sep 1–27 vs Aug 1–27')
   })
 
-  it('a negative net that rounds to $0.00 is the zero case, never "-$0.00"', () => {
-    for (const previous of [-0.004, -0.005, -0]) {
+  it('a negative net under half a cent is the zero case, never "-$0.00"; -$0.005 reads "-$0.01", as in the chart (PR A)', () => {
+    for (const previous of [-0.004, -0.0049, -0]) {
       const l = label(mom(null, 1, previous, false))
       expect(l).toBe('+$1.00 vs same days last month (% change undefined: last month was $0)')
       expect(l).not.toMatch(/-\$0\.00/)
     }
+    // The chart's formatNet rule: exactly -0.005 is not the zero case (it was "$0" here before PR A).
+    expect(label(mom(null, 1, -0.005, false))).toBe('+$1.00 · Same days last month netted -$0.01 (credits exceeded charges)')
     expect(undefinedPercentLabel('+$1.00', -0.006)).toBe('+$1.00 · Same days last month netted -$0.01 (credits exceeded charges)')
   })
 

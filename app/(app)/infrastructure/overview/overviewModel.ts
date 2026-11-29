@@ -605,7 +605,7 @@ export function describeOpenSavings(
     const amount = `${formatUsd(total)}/month`
     const across = typeof estimatedFindings === 'number' && estimatedFindings > 0 ? ` across ${findings(estimatedFindings)}` : ''
     captions.push([`Estimated savings: ${amount}${across}. This is a DevControl estimate, not realized savings.`])
-    // The Dashboard header's order (executive-roi-card.tsx): the estimate, its upper bounds, then the findings with no figure.
+    // The order the Dashboard's former savings header used (removed in PR A): the estimate, its upper bounds, then the findings with no figure.
     for (const line of describeCeilings(ceilings, formatUsd, 'month')) captions.push([`${line}.`])
     if (typeof unestimatedFindings === 'number' && unestimatedFindings > 0) {
       captions.push([unestimatedFindings === 1

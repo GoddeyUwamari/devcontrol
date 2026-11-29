@@ -8,7 +8,7 @@
     "Alerts: {color=var(--text-secondary) class=text-ink}",
     "CloudWatch · checked today, 8:36 PM {color=var(--text-secondary) class=text-meta}",
     "DevControl service: {color=var(--text-secondary) class=text-ink}",
-    "checked today, 8:37 PM {color=var(--text-secondary) class=text-meta}"
+    "Operational · Checked today, 8:37 PM {color=var(--text-secondary) class=text-meta}"
   ],
   "coverage stale": [
     "Data freshness {class=text-label text-ink}",
@@ -19,7 +19,7 @@
     "Alerts: {color=var(--text-secondary) class=text-ink}",
     "CloudWatch · checked today, 8:36 PM {color=var(--text-secondary) class=text-meta}",
     "DevControl service: {color=var(--text-secondary) class=text-ink}",
-    "checked today, 8:37 PM {color=var(--text-secondary) class=text-meta}"
+    "Operational · Checked today, 8:37 PM {color=var(--text-secondary) class=text-meta}"
   ],
   "last scan attempt failed": [
     "Data freshness {class=text-label text-ink}",
@@ -30,7 +30,11 @@
     "Alerts: {color=var(--text-secondary) class=text-ink}",
     "CloudWatch · checked today, 8:36 PM {color=var(--text-secondary) class=text-meta}",
     "DevControl service: {color=var(--text-secondary) class=text-ink}",
-    "checked today, 8:37 PM {color=var(--text-secondary) class=text-meta}"
+    "Operational · Checked today, 8:37 PM {color=var(--text-secondary) class=text-meta}"
   ],
-  "no sources: costs unavailable, coverage failed, CloudWatch failed, service still checking": null
+  "no sources: costs unavailable, coverage failed, CloudWatch failed, service still checking": [
+    "Data freshness {class=text-label text-ink}",
+    "DevControl service: {color=var(--text-secondary) class=text-ink}",
+    "Checking… {color=var(--text-secondary) class=text-meta}"
+  ]
 }

@@ -1,15 +1,15 @@
 /**
- * Dashboard reconciliation, through the real DashboardPage: Recommended Action,
- * Cost-Saving Opportunities and Estimated savings (formerly Executive ROI) read the same canonical sources
- * (cost-recommendations stats, and the shared pickLatestAnalysis() +
- * deriveAnalysisStatus() over scheduled and manual analyses), so they can't
- * contradict each other; a failed request is never a count, a zero, or "not
- * evaluated"; savings are cents everywhere with monthly x 12 = annual; Top
- * Risk does not wait on billing data; and Key Findings and the Security
- * Posture caption share one compliance-scan rule. Fixtures, not production data.
+ * Dashboard reconciliation, through the real DashboardPage (PR A): the recommended
+ * action banner, the one cost opportunity card and the analysis notes read the same
+ * canonical sources (the open findings list, the active recommendations, the
+ * cost-recommendations stats, and deriveCostScanState over the 'all' runs list), so
+ * they can't contradict each other; a failed request is never a count, a zero, or an
+ * empty state; figures are cent-rounded server totals; the AI summary is no longer
+ * requested; and the Compliance row and the Security posture caption share one
+ * compliance-scan rule. Fixtures, not production data.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import DashboardPage from '../page'
 import { platformStatsService } from '@/lib/services/platform-stats.service'
@@ -47,10 +47,6 @@ const job = (status: 'completed' | 'failed' | 'running', createdAt: string, cost
   completed_at: status === 'completed' ? createdAt : null, created_at: createdAt,
   compliance_scan_completed: true, cost_analysis_completed: costAnalysisCompleted,
 })
-const run = (status: 'completed' | 'failed' | 'running', createdAt: string) => ({
-  id: `run-${createdAt}`, status, recommendations_found: 1, total_potential_savings: '8.50',
-  started_at: createdAt, completed_at: status === 'completed' ? createdAt : null, created_at: createdAt, error_message: null,
-})
 
 let client: QueryClient
 let getAll: ReturnType<typeof vi.fn>
@@ -59,6 +55,8 @@ let getRuns: ReturnType<typeof vi.fn>
 let getJobs: ReturnType<typeof vi.fn>
 let getSummary: ReturnType<typeof vi.fn>
 let getResourceStats: ReturnType<typeof vi.fn>
+let getActive: ReturnType<typeof vi.fn>
+const finding = (severity: string, title: string, is_open = true) => ({ id: `f-${title}`, severity, title, is_open, status: 'active' })
 
 beforeEach(() => {
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -79,6 +77,12 @@ beforeEach(() => {
   getRuns = vi.spyOn(costRecommendationsService, 'getAnalysisRuns').mockResolvedValue([] as never) as never
   getJobs = vi.spyOn(awsResourcesService, 'getDiscoveryJobs').mockResolvedValue([job('completed', '2026-08-09T11:15:27Z')] as never) as never
   vi.spyOn(accountSecurityFindingsService, 'getStats').mockResolvedValue({ bySeverity: { critical: 1, high: 5, medium: 0, low: 0 } } as never)
+  // The open findings list (the Security page's cache): one Critical, five High, and a dismissed Critical.
+  getActive = vi.spyOn(accountSecurityFindingsService, 'getActive').mockResolvedValue([
+    finding('critical', 'Dismissed root key', false), finding('critical', 'Root account has no MFA'),
+    ...[1, 2, 3, 4, 5].map((i) => finding('high', `Open SSH ${i}`)),
+  ] as never) as never
+  vi.spyOn(costRecommendationsService, 'getOptimizationRules').mockResolvedValue({ rules: [], summary: { totalRules: 2, implementedCount: 2, plannedCount: 0, services: [{ service: 'ec2', displayName: 'EC2', implementedCount: 2, plannedCount: 0, totalCount: 2 }] } } as never)
   getResourceStats = vi.spyOn(awsResourcesService, 'getStats').mockResolvedValue({ compliance_stats: null, scan_completed: false } as never) as never
   getSummary = vi.spyOn(aiSummaryService, 'getSummary').mockResolvedValue({ topRisk: 'Open SSH (high severity)', topRiskStatus: 'identified' } as never) as never
   vi.spyOn(systemIntelligenceService, 'getIntelligence').mockRejectedValue(new Error('not under test'))
@@ -96,97 +100,127 @@ afterEach(() => {
 })
 
 const renderDashboard = () => render(<QueryClientProvider client={client}><DashboardPage /></QueryClientProvider>)
-const opportunities = () => screen.getByText('Cost-Saving Opportunities').closest('div.rounded-2xl') as HTMLElement
-const ec2Card = () => within(opportunities()).getByText('Review EC2 instances').parentElement as HTMLElement
-const recommendedAction = () => screen.getByText(/optimization opportunit(y|ies) identified/).closest('div.rounded-2xl') as HTMLElement
-// Estimated savings is the Cost-Saving Opportunities header since PR-UI-b (DB-D12 S1).
-const roi = () => within(opportunities()).getByTestId('savings-summary')
+const opportunities = () => screen.getByTestId('cost-opportunities')
+const opportunityCard = () => screen.getByTestId('cost-opportunity-card')
+const banner = () => screen.getByTestId('recommended-action')
+const noFindings = () => { getActive.mockResolvedValue([]); vi.spyOn(accountSecurityFindingsService, 'getStats').mockResolvedValue({ bySeverity: { critical: 0, high: 0, medium: 0, low: 0 } } as never) }
 
-describe('Recommended Action, Cost-Saving Opportunities and ROI agree', () => {
-  it('scheduled-only analysis (the local repro): the active EC2 recommendation is counted everywhere and never "Not currently evaluated"', async () => {
+describe('the recommended action, the opportunity card and the stats agree (PR A)', () => {
+  it('scheduled-only analysis (the local repro): the active EC2 recommendation is the card and is counted in the banner\'s "Also open"', async () => {
     renderDashboard()
-    await waitFor(() => expect(within(ec2Card()).getByText('$8.50/mo')).toBeInTheDocument())
-    expect(within(ec2Card()).getByText('1 opportunity')).toBeInTheDocument()
-    expect(opportunities().textContent).not.toMatch(/Not currently evaluated|Evaluation in progress|Could not be retrieved/)
-    expect(within(opportunities()).getByText('View all (1) →')).toBeInTheDocument()
-    expect(recommendedAction()).toHaveTextContent('1 optimization opportunity identified')
-    expect(recommendedAction()).toHaveTextContent('Estimated potential savings: $8.50/month')
-    expect(within(recommendedAction()).getByRole('link')).toHaveTextContent('Review 1 recommendation →')
+    await waitFor(() => expect(within(opportunityCard()).getByTestId('cost-opportunity-figure')).toHaveTextContent('$8.50/mo'))
+    expect(within(opportunityCard()).getByTestId('cost-opportunity-service')).toHaveTextContent('EC2 · 1 finding')
+    expect(within(opportunityCard()).getByTestId('cost-opportunity-priority')).toHaveTextContent('Medium priority')
+    // The Critical finding outranks any cost figure; the dismissed Critical is never shown or counted.
+    await waitFor(() => expect(within(banner()).getByTestId('recommended-action-title')).toHaveTextContent('Root account has no MFA'))
+    expect(within(banner()).getByTestId('recommended-action-tag')).toHaveTextContent('Critical · Security')
+    expect(within(banner()).getByTestId('recommended-action-also-open')).toHaveTextContent('Also open: 5 High · 1 cost opportunity')
+    expect(banner().textContent).not.toMatch(/Dismissed root key/)
+    expect(screen.getByTestId('analysis-notes')).toHaveTextContent('(scheduled)')
     expect(getJobs).toHaveBeenCalledWith(5)
+    expect(getRuns).toHaveBeenCalledWith(5, 'all')
   })
 
-  it('an active recommendation is never shown with a contradictory state, whatever the analysis state', async () => {
-    getJobs.mockResolvedValue([])
+  it('no open finding: the cost recommendation is the banner\'s item, with its own severity and link', async () => {
+    noFindings()
     renderDashboard()
-    await waitFor(() => expect(within(ec2Card()).getByText('$8.50/mo')).toBeInTheDocument())
-    expect(ec2Card().textContent).not.toMatch(/Not currently evaluated/)
-    // Zero-count categories still say no analysis has completed.
-    expect(within(opportunities()).getByText('Optimize EBS volumes').parentElement).toHaveTextContent('Not currently evaluated')
+    await waitFor(() => expect(banner()).toHaveAttribute('data-kind', 'cost'))
+    expect(within(banner()).getByTestId('recommended-action-tag')).toHaveTextContent('Medium · Cost')
+    expect(within(banner()).getByTestId('recommended-action-title')).toHaveTextContent('Idle Instance')
+    expect(within(banner()).getByTestId('recommended-action-cta')).toHaveAttribute('href', '/cost-optimization')
+    expect(within(banner()).getByTestId('recommended-action-cta')).toHaveTextContent('Review recommendation →')
+    expect(within(banner()).queryByTestId('recommended-action-also-open')).toBeNull()
   })
 
-  it('precedence is preserved: a newer running manual run wins over an older completed scheduled job (zero cards say "in progress")', async () => {
-    getRuns.mockResolvedValue([run('running', '2026-09-30T10:00:00Z')])
-    getJobs.mockResolvedValue([job('completed', '2026-09-29T10:00:00Z')])
+  it('nothing open after a completed analysis: "None found", and no banner', async () => {
+    noFindings()
+    getAll.mockResolvedValue([])
+    getStats.mockResolvedValue(stats(0, 0))
     renderDashboard()
-    await waitFor(() => expect(within(opportunities()).getByText('Optimize EBS volumes').parentElement).toHaveTextContent('Evaluation in progress'))
-    expect(within(ec2Card()).getByText('$8.50/mo')).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByTestId('cost-opportunity-none')).toHaveTextContent('None found'))
+    expect(screen.queryByTestId('recommended-action')).toBeNull()
+    expect(screen.queryByTestId('recommended-action-loading')).toBeNull()
   })
 
-  it('precedence is preserved: a newer completed manual run wins over an older failed scheduled job (evaluated)', async () => {
-    getRuns.mockResolvedValue([run('completed', '2026-09-30T10:00:00Z')])
-    getJobs.mockResolvedValue([job('failed', '2026-09-29T10:00:00Z')])
-    renderDashboard()
-    await waitFor(() => expect(within(ec2Card()).getByText('$8.50/mo')).toBeInTheDocument())
-    expect(opportunities().textContent).not.toMatch(/did not complete|Not currently evaluated/)
-  })
-
-  it('a scheduled job whose cost analysis did not complete is "did not complete" -- not "not evaluated"', async () => {
+  it('a scheduled job whose cost analysis did not complete never says "None found"; the notes say it didn\'t finish', async () => {
+    noFindings()
     getAll.mockResolvedValue([])
     getStats.mockResolvedValue(stats(0, 0))
     getJobs.mockResolvedValue([job('completed', '2026-09-29T10:00:00Z', false)])
     renderDashboard()
-    await waitFor(() => expect(within(opportunities()).getByText('Optimize EBS volumes').parentElement).toHaveTextContent('Latest cost analysis did not complete'))
-    expect(opportunities().textContent).not.toMatch(/Not currently evaluated/)
+    await waitFor(() => expect(screen.getByTestId('analysis-notes')).toHaveTextContent("didn't finish"))
+    expect(screen.queryByTestId('cost-opportunity-none')).toBeNull()
+    expect(opportunities().textContent).not.toMatch(/None found|0 detected/)
   })
 
-  it('a failed analysis-history request is "Could not be retrieved", never "not evaluated" or a zero', async () => {
+  it('a failed analysis-history request: no last-analysis part and no "None found", never a zero', async () => {
     getAll.mockResolvedValue([])
     getStats.mockResolvedValue(stats(0, 0))
     getJobs.mockRejectedValue(new Error('HTTP 500'))
+    getRuns.mockRejectedValue(new Error('HTTP 500'))
     renderDashboard()
-    await waitFor(() => expect(within(opportunities()).getByText('Optimize EBS volumes').parentElement).toHaveTextContent('Could not be retrieved'))
-    expect(opportunities().textContent).not.toMatch(/Not currently evaluated|0 detected/)
+    await waitFor(() => expect(screen.getByTestId('analysis-notes')).toHaveTextContent('2 active cost checks across 1 service category'))
+    expect(opportunities().textContent).not.toMatch(/Last analysis|None found|0 detected|Not currently evaluated/)
   })
 
-  it('a failed stats request fabricates no count and no savings (no topRecs.length fallback)', async () => {
+  it('a failed stats request fabricates no count and no savings: the card is "Could not be retrieved" and there is no banner', async () => {
     getStats.mockRejectedValue(new Error('HTTP 500'))
     renderDashboard()
-    await waitFor(() => expect(within(opportunities()).getByText('View all →')).toBeInTheDocument())
-    expect(screen.queryByText(/optimization opportunit(y|ies) identified/)).toBeNull()
-    expect(screen.queryByText(/Review \d+ recommendation/)).toBeNull()
-    // The card says the figure couldn't be loaded, never shows one (CAT-3 R6).
-    expect(within(roi()).getByText('Savings couldn\u2019t be loaded.')).toBeInTheDocument()
-    expect(roi().textContent).not.toMatch(/\$\d/)
+    await waitFor(() => expect(screen.getByTestId('cost-opportunity-unavailable')).toHaveTextContent('Could not be retrieved'))
+    expect(screen.queryByTestId('recommended-action')).toBeNull()
+    expect(opportunities().textContent).not.toMatch(/\$\d/)
   })
 
-  it('a failed recommendations-list request: cards say "Could not be retrieved", never "0 detected"', async () => {
+  it('the error state has a Retry that refetches the same queries (the former savings header\'s), and the card then loads', async () => {
+    getStats.mockRejectedValueOnce(new Error('HTTP 500'))
+    renderDashboard()
+    const retry = await screen.findByTestId('cost-opportunity-retry')
+    expect(retry).toHaveTextContent(/^Retry$/)
+    expect(within(screen.getByTestId('cost-opportunity-unavailable')).getByRole('button', { name: 'Retry' })).toBe(retry)
+    const before = [getStats, getAll, getRuns, getJobs].map((fn) => fn.mock.calls.length)
+    await act(async () => { fireEvent.click(retry) })
+    await waitFor(() => expect([getStats, getAll, getRuns, getJobs].map((fn) => fn.mock.calls.length)).toEqual(before.map((n) => n + 1)))
+    await waitFor(() => expect(within(opportunityCard()).getByTestId('cost-opportunity-figure')).toHaveTextContent('$8.50/mo'))
+    expect(screen.queryByTestId('cost-opportunity-retry')).toBeNull()
+  })
+
+  it('a failed recommendations-list request also shows Retry', async () => {
     getAll.mockRejectedValue(new Error('HTTP 500'))
     renderDashboard()
-    await waitFor(() => expect(ec2Card()).toHaveTextContent('Could not be retrieved'))
-    expect(opportunities().textContent).not.toMatch(/0 detected|Not currently evaluated/)
+    await waitFor(() => expect(within(screen.getByTestId('cost-opportunity-unavailable')).getByRole('button', { name: 'Retry' })).toBeInTheDocument())
   })
 
-  it('cents everywhere: monthly x 12 is exactly the annual figure shown', async () => {
+  it('no Retry outside the error state: a card, or nothing open', async () => {
+    const { unmount } = renderDashboard()
+    await waitFor(() => expect(opportunityCard()).toBeInTheDocument())
+    expect(screen.queryByTestId('cost-opportunity-retry')).toBeNull()
+    expect(within(opportunities()).queryByRole('button', { name: 'Retry' })).toBeNull()
+    unmount()
+    client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    getAll.mockResolvedValue([])
+    getStats.mockResolvedValue(stats(0, 0))
+    renderDashboard()
+    await waitFor(() => expect(screen.getByTestId('analysis-notes')).toBeInTheDocument())
+    expect(screen.queryByTestId('cost-opportunity-card')).toBeNull()
+    expect(screen.queryByTestId('cost-opportunity-retry')).toBeNull()
+  })
+
+  it('a failed recommendations-list request: "Could not be retrieved", never an empty state, and no banner', async () => {
+    getAll.mockRejectedValue(new Error('HTTP 500'))
+    renderDashboard()
+    await waitFor(() => expect(screen.getByTestId('cost-opportunity-unavailable')).toBeInTheDocument())
+    expect(opportunities().textContent).not.toMatch(/None found|0 detected|Not currently evaluated/)
+    expect(screen.queryByTestId('recommended-action')).toBeNull()
+  })
+
+  it('cents everywhere: the card\'s figure is the cent-rounded server total', async () => {
     getStats.mockResolvedValue(stats(5.1666))
     renderDashboard()
-    await waitFor(() => expect(within(roi()).getByText('$5.17')).toBeInTheDocument())
-    expect(within(roi()).getByText('$62.04')).toBeInTheDocument()
-    expect(recommendedAction()).toHaveTextContent('Estimated potential savings: $5.17/month')
-    expect(within(ec2Card()).getByText('$5.17/mo')).toBeInTheDocument()
+    await waitFor(() => expect(within(opportunityCard()).getByTestId('cost-opportunity-figure')).toHaveTextContent('$5.17/mo'))
   })
 })
 
-describe('Cost-Saving Opportunities: savings basis and retired categories', () => {
+describe('the opportunity card: savings basis and severity', () => {
   const ACTIVE_S3 = {
     id: 'rec-s3', resourceId: 'example-bucket', resourceType: 'S3', issue: 'S3 Lifecycle Optimization', potentialSavings: 41.27,
     severity: 'LOW', status: 'ACTIVE', metadata: { savings_basis: 'ceiling: assumes 100% transitions' }, createdAt: '2026-08-09T11:15:00Z', updatedAt: '2026-08-09T11:15:00Z',
@@ -195,73 +229,64 @@ describe('Cost-Saving Opportunities: savings basis and retired categories', () =
     id: 'rec-rds', resourceId: 'dev-db', resourceType: 'RDS', issue: 'Oversized Instance', potentialSavings: 98,
     severity: 'MEDIUM', status: 'ACTIVE', metadata: {}, createdAt: '2026-08-09T11:15:00Z', updatedAt: '2026-08-09T11:15:00Z',
   }
-  const s3Card = () => within(opportunities()).getByText('Optimize S3 storage').parentElement as HTMLElement
 
-  it('the S3 category shows its ceiling as "Up to $X/mo", apart from any estimate', async () => {
-    getAll.mockResolvedValue([ACTIVE_EC2, ACTIVE_S3])
+  it('an upper bound only reads "Up to $X/mo · Upper bound", never as confirmed savings', async () => {
+    getAll.mockResolvedValue([ACTIVE_S3])
+    getStats.mockResolvedValue({ ...stats(0, 1), potentialSavingsByResourceType: {}, potentialSavingsCeiling: 41.27, potentialSavingsCeilingByResourceType: { S3: 41.27 } })
+    renderDashboard()
+    await waitFor(() => expect(within(opportunityCard()).getByTestId('cost-opportunity-figure')).toHaveTextContent('Up to $41.27/mo · Upper bound'))
+    expect(within(opportunityCard()).getByTestId('cost-opportunity-figure')).toHaveAttribute('data-kind', 'ceiling')
+  })
+
+  it('severity first: a Medium EC2 group beats a Low S3 group with a larger upper bound', async () => {
+    getAll.mockResolvedValue([ACTIVE_S3, ACTIVE_EC2])
     getStats.mockResolvedValue({ ...stats(8.5, 2), potentialSavingsCeiling: 41.27, potentialSavingsCeilingByResourceType: { S3: 41.27 } })
     renderDashboard()
-
-    await waitFor(() => expect(within(s3Card()).getByText('Up to $41.27/mo · upper bound')).toBeInTheDocument())
-    expect(within(ec2Card()).getByText('$8.50/mo')).toBeInTheDocument()
-    expect(recommendedAction()).toHaveTextContent('Estimated potential savings: $8.50/month')
-    expect(recommendedAction().textContent).not.toMatch(/49\.77/)
+    await waitFor(() => expect(opportunityCard()).toHaveAttribute('data-type', 'EC2'))
+    expect(opportunities().textContent).not.toMatch(/49\.77/)
   })
 
-  it('has no RDS card, even while a legacy ACTIVE RDS row is still present before the next scan clears it', async () => {
-    getAll.mockResolvedValue([ACTIVE_EC2, LEGACY_RDS])
+  it('a legacy RDS row with no figure never outranks the priced EC2 group of the same severity', async () => {
+    getAll.mockResolvedValue([LEGACY_RDS, ACTIVE_EC2])
     getStats.mockResolvedValue(stats(8.5, 2))
     renderDashboard()
-
-    await waitFor(() => expect(within(ec2Card()).getByText('$8.50/mo')).toBeInTheDocument())
-    expect(within(opportunities()).queryByText(/RDS/)).toBeNull()
+    await waitFor(() => expect(opportunityCard()).toHaveAttribute('data-type', 'EC2'))
+    expect(opportunities().textContent).not.toMatch(/RDS|\$98/)
   })
 
-  it('a category whose active rows have no savings basis reads "No dollar estimate", not $0.00/mo', async () => {
+  it('a group whose active rows have no savings basis reads "No dollar estimate", not $0.00/mo', async () => {
     getAll.mockResolvedValue([{ ...ACTIVE_EC2, id: 'rec-ri', resourceId: 'ri-opportunity-m5.large', issue: 'Reserved Instance Opportunity', potentialSavings: 0, metadata: {} }])
     getStats.mockResolvedValue({ ...stats(0, 1), potentialSavingsByResourceType: {} })
     renderDashboard()
-
-    await waitFor(() => expect(within(ec2Card()).getByText('No dollar estimate')).toBeInTheDocument())
-    expect(ec2Card().textContent).not.toMatch(/\$0\.00/)
+    await waitFor(() => expect(within(opportunityCard()).getByTestId('cost-opportunity-figure')).toHaveTextContent('No dollar estimate'))
+    expect(opportunityCard().textContent).not.toMatch(/\$0\.00/)
   })
 })
 
-describe('Top Risk', () => {
-  it('is requested and shown without billing data (billing still syncing)', async () => {
-    vi.spyOn(platformStatsService, 'getDashboardStats').mockResolvedValue({
-      totalServices: 3, servicesChange: 0, activeDeployments: 0, deploymentsChange: 0, monthlyAwsCost: 0, costChange: 0, totalTeams: 1, teamsChange: 0, costSource: 'estimated',
-    } as never)
+describe('the AI summary (PR A: the Top risk card is merged into the banner)', () => {
+  it('is never requested, with or without billing data', async () => {
     renderDashboard()
-    await waitFor(() => expect(screen.getByTestId('top-risk-card')).toHaveTextContent('Open SSH'))
-    expect(getSummary).toHaveBeenCalled()
-  })
-
-  it('refreshes on the same cadence as the security finding queries it is built from', async () => {
-    renderDashboard()
-    await waitFor(() => expect(getSummary).toHaveBeenCalled())
-    const options = (key: unknown[]) => client.getQueryCache().find({ queryKey: key })!.options as { staleTime?: number; refetchInterval?: number }
-    const summary = options(['ai-summary', 'org-test'])
-    const findings = options(['account-security-findings-stats', 'org-test'])
-    expect(summary.staleTime).toBe(findings.staleTime)
-    expect(summary.refetchInterval).toBe(findings.refetchInterval)
+    await waitFor(() => expect(banner()).toBeInTheDocument())
+    expect(getSummary).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('top-risk-card')).toBeNull()
+    expect(client.getQueryCache().findAll({ queryKey: ['ai-summary'] })).toHaveLength(0)
   })
 })
 
-describe('Security Posture caption and Key Findings share the compliance-scan rule', () => {
+describe('the Security posture caption and the Compliance row share the compliance-scan rule', () => {
+  const resourceCompliance = () => screen.getByTestId('across-compliance-resource-compliance')
+
   it('scan_completed false: both say compliance scan pending', async () => {
     renderDashboard()
-    const keyFindings = () => screen.getByRole('heading', { name: 'Security Key Findings' }).closest('div.rounded-2xl') as HTMLElement
-    await waitFor(() => expect(within(keyFindings()).getByText('Resource compliance').parentElement).toHaveTextContent('Compliance scan pending'))
+    await waitFor(() => expect(resourceCompliance()).toHaveTextContent('Compliance scan pending'))
     const securityKpi = screen.getAllByTestId('kpi-card').find((c) => c.querySelector('a[href="/security"]'))!
     expect(within(securityKpi).getByTestId('kpi-caption')).toHaveTextContent('compliance scan pending')
   })
 
-  it('a completed scan with zero reported counts is never "Not yet evaluated" in Key Findings', async () => {
+  it('a completed scan with zero reported counts is never "Not yet evaluated" in the Compliance row', async () => {
     getResourceStats.mockResolvedValue({ compliance_stats: { total_issues: 0, by_severity: { critical: 0, high: 0, medium: 0, low: 0 }, by_category: {} }, scan_completed: true })
     renderDashboard()
-    const keyFindings = () => screen.getByRole('heading', { name: 'Security Key Findings' }).closest('div.rounded-2xl') as HTMLElement
-    await waitFor(() => expect(within(keyFindings()).getByText('Resource compliance').parentElement).toHaveTextContent('No open issues in the completed compliance scan'))
-    expect(keyFindings().textContent).not.toMatch(/Not yet evaluated|pending/)
+    await waitFor(() => expect(resourceCompliance()).toHaveTextContent('No open issues in the completed compliance scan'))
+    expect(resourceCompliance().textContent).not.toMatch(/Not yet evaluated|pending/)
   })
 })

@@ -1,10 +1,11 @@
 /**
- * Security Key Findings error states, end to end through the real DashboardPage:
- * the page's own queries/hooks fail (network doubles reject), and the card must say
- * "Unavailable" rather than a legitimate-looking empty/zero result. Also pins the
+ * Security findings and compliance error states, end to end through the real
+ * DashboardPage (PR A: the findings list is the Security findings card; SOC 2,
+ * resource compliance and custom frameworks are the Across DevControl Compliance
+ * row): the page's own queries/hooks fail (network doubles reject), and each fact
+ * must say "Unavailable" rather than a legitimate-looking empty/zero result. Also pins the
  * genuine-empty states, useComplianceFrameworks' actual error semantics, and demo
- * mode. Component-level state coverage lives in
- * components/dashboard/__tests__/security-compliance-summary-error-states.test.tsx.
+ * mode.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, waitFor, within } from '@testing-library/react'
@@ -38,7 +39,7 @@ const UNEVALUATED_SOC2 = Array.from({ length: 6 }, (_, i) => ({
 }))
 
 let client: QueryClient
-const spies = {} as Record<'findings' | 'resources' | 'soc2' | 'frameworks', ReturnType<typeof vi.fn>>
+const spies = {} as Record<'findings' | 'list' | 'resources' | 'soc2' | 'frameworks', ReturnType<typeof vi.fn>>
 
 beforeEach(() => {
   localStorage.clear()
@@ -65,6 +66,7 @@ beforeEach(() => {
 
   // The four Key Findings sources -- genuine-empty successes by default; tests override.
   spies.findings = vi.spyOn(accountSecurityFindingsService, 'getStats').mockResolvedValue({ bySeverity: { critical: 0, high: 0, medium: 0, low: 0 } } as never) as never
+  spies.list = vi.spyOn(accountSecurityFindingsService, 'getActive').mockResolvedValue([] as never) as never
   spies.resources = vi.spyOn(awsResourcesService, 'getStats').mockResolvedValue({ compliance_stats: { total_issues: 0, by_severity: { critical: 0, high: 0, medium: 0, low: 0 }, by_category: {} } } as never) as never
   spies.soc2 = vi.spyOn(soc2Service, 'getReadiness').mockResolvedValue(UNEVALUATED_SOC2 as never) as never
   spies.frameworks = vi.spyOn(complianceFrameworksService, 'getFrameworks').mockResolvedValue([] as never) as never
@@ -77,23 +79,28 @@ afterEach(() => {
 function renderDashboard() {
   return render(<QueryClientProvider client={client}><DashboardPage /></QueryClientProvider>)
 }
-/** Resolves once the card has left its loading state. */
+/** Resolves once the findings card and the Compliance row have left their loading states. */
 async function card() {
-  const heading = await screen.findByText('Security Key Findings')
-  const root = heading.closest('div.rounded-2xl') as HTMLElement
+  const findings = await screen.findByTestId('security-findings')
+  const compliance = await screen.findByTestId('across-compliance')
   await waitFor(() => {
-    expect(within(root).getByText('Resource compliance')).toBeInTheDocument()
-    expect(within(root).getByText('SOC 2 readiness')).toBeInTheDocument()
-    expect(within(root).getByText('Custom frameworks')).toBeInTheDocument()
+    expect(within(findings).queryByTestId('security-findings-loading')).toBeNull()
+    for (const key of ['soc2', 'resource-compliance', 'custom-frameworks']) {
+      expect(within(compliance).getByTestId(`across-compliance-${key}`).querySelector('.animate-pulse')).toBeNull()
+    }
   })
-  return within(root)
+  return within(document.body)
 }
-const subOf = (c: ReturnType<typeof within>, headline: string) =>
-  (c.getByText(headline).parentElement as HTMLElement).lastElementChild?.textContent
+const FACT_KEY: Record<string, string> = { 'SOC 2 readiness': 'soc2', 'Resource compliance': 'resource-compliance', 'Custom frameworks': 'custom-frameworks' }
+const subOf = (_c: ReturnType<typeof within>, headline: string) =>
+  (screen.getByTestId(`across-compliance-${FACT_KEY[headline]}`).lastElementChild as HTMLElement | null)?.textContent
+/** The findings card and the Compliance row: the facts this suite checks (never the rest of the page). */
+const facts = () => `${screen.getByTestId('security-findings').textContent} ${screen.getByTestId('across-compliance').textContent}`
 
 describe('failed requests render "Unavailable" through the real page wiring', () => {
   it('every Key Findings request failing -> four "Unavailable" states and none of the empty/zero texts', async () => {
     spies.findings.mockRejectedValue(httpError(500))
+    spies.list.mockRejectedValue(httpError(500))
     spies.resources.mockRejectedValue(httpError(500))
     spies.soc2.mockRejectedValue(httpError(500))
     spies.frameworks.mockRejectedValue(httpError(500))
@@ -104,18 +111,28 @@ describe('failed requests render "Unavailable" through the real page wiring', ()
     expect(subOf(c, 'Resource compliance')).toBe('Unavailable')
     expect(subOf(c, 'SOC 2 readiness')).toBe('Unavailable')
     for (const emptyText of [EMPTY_FINDINGS_TEXT, 'Not yet evaluated', '0 of 6 criteria evaluated', 'No custom frameworks yet']) {
-      expect(c.queryByText(emptyText)).not.toBeInTheDocument()
+      expect(facts()).not.toContain(emptyText)
     }
   })
 
   it('each failure is independent: only the failed fact says "Unavailable"', async () => {
-    spies.findings.mockRejectedValue(httpError(503))
+    spies.list.mockRejectedValue(httpError(503))
     renderDashboard()
     const c = await card()
     await waitFor(() => expect(c.getByText('Account-level findings: Unavailable')).toBeInTheDocument())
     expect(subOf(c, 'Resource compliance')).toBe('Not yet evaluated')
     await waitFor(() => expect(subOf(c, 'SOC 2 readiness')).toBe('0 of 6 criteria evaluated'))
-    expect(c.getAllByText(/Unavailable/)).toHaveLength(1)
+    expect(facts().match(/Unavailable/g)).toHaveLength(1)
+  })
+
+  it('the open counts failing (the list fine): no summary line and no banner, never a zero count', async () => {
+    spies.findings.mockRejectedValue(httpError(503))
+    renderDashboard()
+    await card()
+    await waitFor(() => expect(screen.getByTestId('security-findings-empty')).toBeInTheDocument())
+    expect(screen.queryByTestId('security-findings-summary')).toBeNull()
+    expect(screen.queryByTestId('recommended-action')).toBeNull()
+    expect(facts()).not.toMatch(/\b0 (critical|high)/i)
   })
 })
 
@@ -127,7 +144,7 @@ describe('genuine successful results keep their existing states', () => {
     expect(subOf(c, 'Resource compliance')).toBe('Not yet evaluated')
     await waitFor(() => expect(subOf(c, 'SOC 2 readiness')).toBe('0 of 6 criteria evaluated'))
     expect(subOf(c, 'Custom frameworks')).toBe('No custom frameworks yet')
-    expect(c.queryByText(/Unavailable/)).not.toBeInTheDocument()
+    expect(facts()).not.toMatch(/Unavailable/)
   })
 })
 
@@ -163,8 +180,8 @@ describe('demo mode is off', () => {
     await waitFor(() => expect(subOf(c, 'Custom frameworks')).toBe('Unavailable'))
     expect(subOf(c, 'Resource compliance')).toBe('Unavailable')
     expect(subOf(c, 'SOC 2 readiness')).toBe('Unavailable')
-    expect(c.queryByText('1 critical finding')).not.toBeInTheDocument()
-    expect(c.queryByText('CIS AWS · PCI-DSS · NIST 800-53 · Security Hub-backed')).not.toBeInTheDocument()
+    expect(facts()).not.toMatch(/1 critical|CIS AWS · PCI-DSS · NIST 800-53 · Security Hub-backed/)
+    expect(screen.queryByTestId('demo-tag')).toBeNull()
     for (const spy of Object.values(spies)) expect(spy).toHaveBeenCalled()
   })
 })

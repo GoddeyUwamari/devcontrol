@@ -1,0 +1,22 @@
+{
+  "200 ok": [
+    "DevControl service: {class=text-ink}",
+    "Operational · Checked today, 8:37 PM"
+  ],
+  "500 database disconnected": [
+    "DevControl service: {class=text-ink}",
+    "Degraded · Checked today, 8:37 PM"
+  ],
+  "500 without a database field": [
+    "DevControl service: {class=text-ink}",
+    "Unavailable · Checked today, 8:37 PM"
+  ],
+  "timeout / network": [
+    "DevControl service: {class=text-ink}",
+    "Unavailable · Checked today, 8:37 PM"
+  ],
+  "still checking": [
+    "DevControl service: {class=text-ink}",
+    "Checking…"
+  ]
+}
