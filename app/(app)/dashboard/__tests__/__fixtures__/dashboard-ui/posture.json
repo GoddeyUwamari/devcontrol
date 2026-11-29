@@ -11,9 +11,9 @@
     "[icon]",
     "Stable {color=var(--app-color-ink-success-strong) class=text-label}",
     "Cost {class=text-ink-muted}",
-    "96/100 {color=var(--text-success) class=text-ink}",
+    "96/100 {class=text-ink}",
     "Security {class=text-ink-muted}",
-    "57/100 {color=var(--text-danger) class=text-ink}",
+    "57/100 {class=text-ink}",
     "Alert Coverage {class=text-ink-muted}",
     "60/100 {class=text-ink}"
   ]
