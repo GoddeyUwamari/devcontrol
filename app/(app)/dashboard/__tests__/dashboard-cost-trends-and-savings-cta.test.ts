@@ -21,7 +21,8 @@ import { join } from 'node:path'
 
 const pageSource = readFileSync(join(__dirname, '../page.tsx'), 'utf-8')
 const costTrendsCardSource = readFileSync(join(__dirname, '../../../../components/dashboard/cost-trends-card.tsx'), 'utf-8')
-const recommendedActionSource = readFileSync(join(__dirname, '../../../../components/dashboard/recommended-action-card.tsx'), 'utf-8')
+// PR A: the recommended action banner (one item, ranked in recommendedAction.ts) replaces RecommendedActionCard.
+const bannerSource = readFileSync(join(__dirname, '../../../../components/dashboard/recommended-action-banner.tsx'), 'utf-8')
 
 describe('Dashboard: AWS Cost Trends default range', () => {
   it('initializes costDateRange to 7 Days, not 90 Days', () => {
@@ -42,18 +43,18 @@ describe('Dashboard: AWS Cost Trends default range', () => {
   })
 })
 
-describe('Dashboard: "Review savings" CTA — single instance, zero-state hidden', () => {
-  it('the page renders RecommendedActionCard exactly once (no duplicate CTA arrangement)', () => {
-    const matches = pageSource.match(/<RecommendedActionCard\b/g) ?? []
-    expect(matches).toHaveLength(1)
+describe('Dashboard: one recommended action -- single instance, nothing open hidden (PR A banner)', () => {
+  it('the page renders the RecommendedActionBanner exactly once (no duplicate CTA arrangement), and no RecommendedActionCard', () => {
+    expect(pageSource.match(/<RecommendedActionBanner\b/g) ?? []).toHaveLength(1)
+    expect(pageSource).not.toMatch(/<RecommendedActionCard\b/)
   })
 
-  it('RecommendedActionCard renders nothing when opportunityCount is 0 -- no CTA, and no unsupported "no opportunities" claim', () => {
-    expect(recommendedActionSource).toMatch(/if \(!hasOpportunities\) return null/)
-    expect(recommendedActionSource).not.toMatch(/No active cost-saving opportunities identified/)
+  it('the banner renders nothing when there is no action -- no CTA, and no unsupported "no opportunities" claim', () => {
+    expect(bannerSource).toMatch(/if \(!action\) return null/)
+    expect(bannerSource).not.toMatch(/No active cost-saving opportunities identified/)
   })
 
-  it('the CTA for the opportunityCount > 0 case reads "Review N recommendations", with the live count', () => {
-    expect(recommendedActionSource).toMatch(/Review \{opportunityCount\} recommendation\{opportunityCount !== 1 \? 's' : ''\} →/)
+  it('the CTA is the item\'s own link ("Review finding →" or "Review recommendation →")', () => {
+    expect(bannerSource).toMatch(/href=\{item\.href\}[^]*?\{item\.linkLabel\}/)
   })
 })

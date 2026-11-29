@@ -1,5 +1,5 @@
 /**
- * Dashboard UI polish: provider pills, the card arrow button, and the info
+ * Dashboard UI polish: the header (PR A), the card arrow button, and the info
  * button's tooltip and panel heading. Presentation only -- every state comes
  * from props. (The Engineering Health card is covered in
  * engineering-health-card.test.tsx.)
@@ -10,100 +10,47 @@ import { DashboardHero } from '../dashboard-hero'
 import { CardArrowLink } from '../card-arrow-link'
 import { EvidenceInfo } from '../evidence-info'
 
-describe('provider pills', () => {
-  it('connected: a green-tint "AWS" pill with a dot, not a link', () => {
-    render(<DashboardHero awsConnection="connected" canConnectAws orgName="Org" lastSynced={null} />)
-    const aws = screen.getByTestId('provider-pill-aws')
-    expect(aws).toHaveAttribute('data-state', 'connected')
-    expect(aws.textContent).toBe('AWSconnected') // visible "AWS" + screen-reader "connected"
-    expect(aws.style.background).toBe('var(--bg-success)')
-    expect(aws.closest('a')).toBeNull()
+describe('header (PR A)', () => {
+  it('"Your AWS environment"; the old title, subtitle and the GCP / Azure "soon" chips are gone', () => {
+    render(<DashboardHero awsConnection="connected" orgName="Org" />)
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Your AWS environment')
+    expect(document.body.textContent).not.toMatch(/AI-Powered Cloud Operations|Operational visibility across|GCP|Azure|soon/)
+    expect(screen.queryByTestId('provider-pill-gcp')).toBeNull()
+    expect(screen.queryByTestId('provider-pill-azure')).toBeNull()
   })
 
-  it('not connected: an outlined accent "Connect AWS" pill with a plug icon, linking to /connect-aws', () => {
-    render(<DashboardHero awsConnection="unconnected" canConnectAws orgName="Org" lastSynced={null} />)
-    const aws = screen.getByRole('link', { name: 'Connect AWS' })
-    expect(aws).toHaveAttribute('href', '/connect-aws')
-    expect(aws).toHaveAttribute('data-state', 'not-connected')
-    expect(aws.style.borderColor).toBe('var(--border-accent)')
-    expect(aws.querySelector('svg.lucide-plug')).not.toBeNull()
+  it('the meta line: workspace · chip · scan line · the partly-checked link, in that order', () => {
+    render(<DashboardHero awsConnection="connected" orgName="Acme" statusLine="Last scan finished today, 6:02 PM · runs every 6 hours" partlyCheckedHref="/services#region-coverage" />)
+    const line = screen.getByTestId('dashboard-meta-line')
+    expect(line.textContent).toBe('Acme·AWS account connected·Last scan finished today, 6:02 PM · runs every 6 hours·Some regions partly checked')
+    const link = screen.getByTestId('dashboard-partly-checked')
+    expect(link).toHaveAttribute('href', '/services#region-coverage')
+    expect(link.className).toContain('decoration-dotted')
+    expect(link.className).toContain('text-ink-muted')
   })
 
-  it.each(['connected', 'unconnected', 'unknown', 'loading'] as const)('GCP and Azure are static "soon" pills with dashed borders (AWS: %s)', (awsConnection) => {
-    render(<DashboardHero awsConnection={awsConnection} canConnectAws orgName="Org" lastSynced={null} />)
-    for (const [id, text] of [['gcp', 'GCP soon'], ['azure', 'Azure soon']]) {
-      const pill = screen.getByTestId(`provider-pill-${id}`)
-      expect(pill).toHaveTextContent(text)
-      expect(pill.className).toContain('border-dashed')
-      expect(pill.className).toContain('bg-transparent')
-      expect(pill.tagName).toBe('SPAN')
-      expect(pill.closest('a, button')).toBeNull()
-    }
+  it('each part is left out without its source: no workspace name means no "your organization" stand-in', () => {
+    render(<DashboardHero awsConnection="connected" orgName={null} />)
+    expect(screen.getByTestId('dashboard-meta-line').textContent).toBe('AWS account connected')
+    expect(document.body.textContent).not.toMatch(/your organization/i)
+    expect(screen.queryByTestId('dashboard-partly-checked')).toBeNull()
+    expect(screen.queryByTestId('dashboard-header-status')).toBeNull()
   })
 
-  it('not connected, not an owner: a neutral "AWS not connected" pill as plain text -- no link, not focusable, no hover or focus styling', () => {
-    render(<DashboardHero awsConnection="unconnected" canConnectAws={false} orgName="Org" lastSynced={null} />)
-    const aws = screen.getByTestId('provider-pill-aws')
-    expect(aws).toHaveAttribute('data-state', 'not-connected')
-    expect(aws.textContent).toBe('AWS not connected')
-    expect(aws.querySelector('svg.lucide-plug')).toHaveAttribute('aria-hidden', 'true')
-    expect(aws.className).toContain('text-ink-muted')
-    expect(aws.className).toContain('border-border')
-    expect(aws.tagName).toBe('SPAN')
-    expect(screen.queryByText('Connect AWS')).not.toBeInTheDocument()
-    expect(aws.closest('a, button')).toBeNull()
-    expect(aws.querySelector('a, button')).toBeNull()
-    expect(aws).not.toHaveAttribute('href')
-    expect(aws).not.toHaveAttribute('tabindex')
-    expect(aws).not.toHaveAttribute('role')
-    expect(aws.className).not.toMatch(/hover:|focus|cursor-pointer/)
-    expect(screen.queryByRole('link')).not.toBeInTheDocument()
-    expect(document.querySelector('a[href="/connect-aws"]')).toBeNull()
-    // The other pills, and the row, are as for an owner.
-    expect([...screen.getByTestId('provider-pills').children].map((pill) => pill.textContent)).toEqual(['AWS not connected', 'GCP soon', 'Azure soon'])
+  it.each(['unknown', 'loading'] as const)('%s: no chip and nothing that says connected or not connected', (awsConnection) => {
+    const { container } = render(<DashboardHero awsConnection={awsConnection} orgName="Org" />)
+    expect(screen.queryByTestId('connection-chip')).toBeNull()
+    expect(container.textContent).not.toMatch(/connected|Connect AWS/i)
   })
 
-  it.each(['connected', 'unknown', 'loading'] as const)('%s: being an owner or not changes nothing in the pills', (awsConnection) => {
-    const owner = render(<DashboardHero awsConnection={awsConnection} canConnectAws orgName="Org" lastSynced={null} />)
-    const ownerHtml = owner.getByTestId('provider-pills').outerHTML
-    owner.unmount()
-    render(<DashboardHero awsConnection={awsConnection} canConnectAws={false} orgName="Org" lastSynced={null} />)
-    expect(screen.getByTestId('provider-pills').outerHTML).toBe(ownerHtml)
+  it('no "Last login" and no syncing claim', () => {
+    const { container } = render(<DashboardHero awsConnection="connected" orgName="Org" statusLine="Last scan finished today, 6:02 PM" />)
+    expect(container.textContent).not.toMatch(/Last login|syncing|Last synced/i)
   })
 
-  it.each(['connected', 'unconnected'] as const)('no "AWS Account Connected" badge, no provider tiles, and one non-wrapping row (AWS: %s)', (awsConnection) => {
-    const { container } = render(<DashboardHero awsConnection={awsConnection} canConnectAws orgName="Org" lastSynced={null} />)
-    expect(container.textContent).not.toMatch(/AWS Account (Not )?Connected|Coming soon|Google Cloud|Not connected/)
-    const row = screen.getByTestId('provider-pills')
-    expect(row.children).toHaveLength(3)
-    expect(row.className).toContain('flex-nowrap')
-    for (const pill of [...row.children]) expect(pill.className).toContain('whitespace-nowrap')
-  })
-
-  it.each(['unknown', 'loading'] as const)('%s: no AWS pill at all, and nothing that says connected or not connected', (awsConnection) => {
-    const { container } = render(<DashboardHero awsConnection={awsConnection} canConnectAws orgName="Org" lastSynced={null} />)
-    expect(screen.queryByTestId('provider-pill-aws')).not.toBeInTheDocument()
-    expect(screen.queryByRole('link', { name: 'Connect AWS' })).not.toBeInTheDocument()
-    expect(container.textContent).not.toMatch(/Connect your AWS account|Connect AWS/)
-    // Only the two "soon" pills remain.
-    expect([...screen.getByTestId('provider-pills').children].map((pill) => pill.textContent)).toEqual(['GCP soon', 'Azure soon'])
-  })
-
-  it.each(['connected', 'unconnected', 'unknown', 'loading'] as const)('%s: the sub-copy is the organization name, with no invitation to connect and no setup-time claim', (awsConnection) => {
-    const { container } = render(<DashboardHero awsConnection={awsConnection} canConnectAws orgName="Org Name" lastSynced={null} />)
-    expect(screen.getByText('Org Name')).toBeInTheDocument()
-    expect(container.textContent).not.toMatch(/Connect your AWS account|to get started|Setup takes|2 minutes/i)
-  })
-
-  it('there is no syncing pill (the page cannot tell that no discovery has ever completed)', () => {
-    const { container } = render(<DashboardHero awsConnection="connected" canConnectAws orgName="Org" lastSynced={null} />)
-    expect(container.textContent).not.toMatch(/syncing/i)
-  })
-
-  it('keeps the page title and subtitle', () => {
-    render(<DashboardHero awsConnection="connected" canConnectAws orgName="Org" lastSynced={null} />)
-    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('AI-Powered Cloud Operations & Infrastructure Intelligence')
-    expect(screen.getByText(/^Operational visibility across cloud costs, security, observability, and infrastructure efficiency/)).toBeInTheDocument()
+  it('demo mode: the persistent "Demo data, sample figures" label beside the title', () => {
+    render(<DashboardHero awsConnection="connected" orgName="WayUP Technology" isDemoActive />)
+    expect(screen.getByTestId('demo-header-label')).toHaveTextContent('Demo data, sample figures')
   })
 })
 

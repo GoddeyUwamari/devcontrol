@@ -357,7 +357,8 @@ export default function EfficiencyPage() {
   // Same endpoint app/(app)/dashboard/page.tsx uses for its cost trend chart —
   // real AWS Cost Explorer data; [] only when the request succeeded with no data
   // (e.g. no connected account). A failed request is an error, not an empty series.
-  // Keyed ['cost-trend', '6mo', org, UTC day] -- the Dashboard's 6-month entry, distinct from the Costs page's own key.
+  // Keyed ['cost-trend', '6mo', org, UTC day], distinct from the Costs page's own key. (Since PR A the Dashboard keeps
+  // its { points, otherServices } under ['cost-trend', 'dashboard', range, org, day], so this entry is this page's own.)
   const { data: realCostTrend = [], isError: realCostTrendError } = useQuery<Array<{ date: string; compute: number; storage: number; database: number; network: number; other: number; total: number; lineItems?: number; reportState?: CostReportState; provisional?: boolean }>>({
     queryKey: ['cost-trend', '6mo', orgId ?? null, utcDay],
     queryFn: async () => {

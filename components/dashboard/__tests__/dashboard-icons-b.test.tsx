@@ -202,10 +202,11 @@ describe('EvidenceBadge: a status tier uses StatusLabel, a trend keeps its arrow
     expect(page).toContain("status: toneStatusKind(securityKpi.badge.color), testId: 'security-status'")
     expect(page).toContain("status: toneStatusKind(infraHealthBadge.color), testId: 'posture-status'")
     expect(page).not.toMatch(/securityKpi\.badge\.direction|infraHealthBadge\.direction/)
-    // The spend badges (billed comparison, demo) are the only KPI badges with a direction.
+    // PR A: no KPI badge carries a direction; the spend comparison is the tile's change line (billed, demo).
     const badgeLines = page.split('\n').filter((l) => /\[\{ label: /.test(l))
-    expect(badgeLines.filter((l) => /direction: /.test(l)).map((l) => l.match(/direction: ([\w.]+)/)![1])).toEqual(['spendCard.trend.direction', 'costChange'])
+    expect(badgeLines.filter((l) => /direction: /.test(l))).toEqual([])
     expect(page).toContain("direction: spendCard.trend.direction, testId: 'spend-change'")
+    expect(page).toContain(': DEMO_SPEND_CHANGE_LINE')
   })
 })
 
@@ -329,10 +330,15 @@ const STROKE_ICONS: Record<string, string[]> = {
   'components/dashboard/resource-checks-section.tsx': ['Server', 'ExternalLink', 'ListChecks'],
   'components/dashboard/recommended-action-card.tsx': ['Zap'],
   'components/dashboard/cost-trends-card.tsx': ['MoreHorizontal'],
-  'components/dashboard/cost-trend-chart.tsx': ['Download'],
+  'components/dashboard/cost-trend-chart.tsx': ['Download', 'Info'],
   'components/dashboard/evidence-info.tsx': ['X', 'Info'],
   'components/dashboard/card-arrow-link.tsx': ['ArrowRight'],
-  'components/dashboard/dashboard-hero.tsx': ['Plug', 'Plug'],
+  'components/dashboard/dashboard-hero.tsx': ['Info'],
+  // PR A's cards.
+  'components/dashboard/recommended-action-banner.tsx': ['Zap'],
+  'components/dashboard/cost-opportunity-card.tsx': ['Sparkles'],
+  'components/dashboard/security-findings-card.tsx': ['ShieldCheck'],
+  'components/dashboard/across-devcontrol-card.tsx': ['Icon'],
 }
 
 function walk(dir: string, out: string[] = []): string[] {

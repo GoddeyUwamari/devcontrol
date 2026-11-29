@@ -75,10 +75,10 @@ describe('Security Key Findings', () => {
   })
 })
 
-describe('AWS provider pill', () => {
+describe('AWS connection chip (PR A: replaces the provider pills)', () => {
   it('connected: a status indicator with no chevron and no link', () => {
-    render(<DashboardHero awsConnection="connected" canConnectAws orgName="Org" lastSynced={null} />)
-    const pill = screen.getByTestId('provider-pill-aws')
+    render(<DashboardHero awsConnection="connected" orgName="Org" />)
+    const pill = screen.getByTestId('connection-chip')
     expect(pill.closest('a')).toBeNull()
     expect(chevronsIn(pill)).toHaveLength(0)
   })

@@ -93,13 +93,17 @@ describe('Dashboard page wiring', () => {
   it('Key Findings counts come from the org-scoped account-findings and aws-resources stats endpoints, keyed by organization', () => {
     expect(pageSource).toMatch(/queryKey: \['account-security-findings-stats', organization\?\.id\][^]*?queryFn: \(\) => accountSecurityFindingsService\.getStats\(\)/)
     expect(pageSource).toMatch(/queryKey: \['aws-resources-stats', organization\?\.id\][^]*?queryFn: \(\) => awsResourcesService\.getStats\(\)/)
-    expect(pageSource).toMatch(/findingCounts=\{isDemoActive \? \{ critical: 1, high: 3, medium: 5, low: 0 \} : \(accountFindingStats\?\.bySeverity \?\? null\)\}/)
+    // PR A: one read of the open counts for the tile, the banner and the findings summary; the demo's sample counts stay apart.
+    expect(pageSource).toMatch(/const findingCounts = accountFindingStats\?\.bySeverity\n/)
+    expect(pageSource).toMatch(/const DEMO_FINDING_COUNTS = \{ critical: 1, high: 3, medium: 5, low: 0 \}/)
+    expect(pageSource).toMatch(/const openCounts = isDemoActive \? DEMO_FINDING_COUNTS : \(findingsError \? undefined : findingCounts\)/)
     expect(pageSource).toMatch(/formatSeverityCounts\(resourceStats\?\.compliance_stats\?\.by_severity\)/)
   })
 
   it('findings stay in a loading state until the organization is known (no false empty flash)', () => {
     expect(pageSource).toMatch(/const securityFindingsLoading = !isDemoActive && \(!organization\?\.id \|\| accountFindingStatsLoading \|\| resourceStatsLoading\)/)
-    expect(pageSource).toMatch(/riskDataLoading=\{securityFindingsLoading\}/)
+    expect(pageSource).toMatch(/resourceComplianceLoading=\{securityFindingsLoading\}/)
+    expect(pageSource).toMatch(/const accountFindingsLoading = !isDemoActive && \(!organization\?\.id \|\| accountFindingsQueryLoading\)/)
   })
 })
 

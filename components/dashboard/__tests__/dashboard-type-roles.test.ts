@@ -17,8 +17,13 @@ describe('D2: every panel heading is the section role (18 px)', () => {
     ['savings-opportunities.tsx', '<h3 className="text-section text-ink">Cost-Saving Opportunities</h3>'],
     ['engineering-health-card.tsx', '<h3 className="text-section text-ink">Engineering Health</h3>'],
     ['recent-activity-card.tsx', '<h3 className="text-section text-ink">Recent Activity</h3>'],
-    ['cost-trend-chart.tsx', '<CardTitle className="text-section">AWS Cost Trends</CardTitle>'],
-    ['cost-trends-card.tsx', '<h3 className="text-section text-ink">AWS Cost Trends</h3>'],
+    ['cost-trend-chart.tsx', '<CardTitle className="text-section">{COST_TREND_TITLE}</CardTitle>'],
+    ['cost-trends-card.tsx', '<h3 className="text-section text-ink">{COST_TREND_TITLE}</h3>'],
+    // PR A's sections.
+    ['cost-opportunity-card.tsx', '<h2 id="cost-opportunities-title" className="text-section text-ink m-0">{COST_OPPORTUNITIES_TITLE}</h2>'],
+    ['security-findings-card.tsx', '<h2 id="security-findings-title" className="text-section text-ink m-0">{SECURITY_FINDINGS_TITLE}</h2>'],
+    ['across-devcontrol-card.tsx', '<h2 id="across-devcontrol-title" className="text-section text-ink m-0 mb-1">{ACROSS_DEVCONTROL_TITLE}</h2>'],
+    ['scan-coverage-card.tsx', '<h2 id="scan-coverage-title" className="text-section text-ink m-0 mb-2">{SCAN_COVERAGE_TITLE}</h2>'],
   ])('%s', (file, heading) => {
     expect(src(file)).toContain(heading)
   })
@@ -44,10 +49,10 @@ describe('D3: figures', () => {
     expect(src('executive-roi-card.tsx')).toContain('<div className="text-kpi tabular-nums leading-none mb-1.5"')
   })
 
-  it("the hero heading and subtitle are the page-title and subtitle roles, shared with PageHeader", () => {
+  it("the hero heading is the page-title role, shared with PageHeader; PR A removed the subtitle paragraph", () => {
     const hero = src('dashboard-hero.tsx')
-    expect(hero).toContain("<h1 className={cn(PAGE_TITLE_CLASS, 'mb-2 max-w-xl')}>")
-    expect(hero).toContain("<p className={cn(PAGE_SUBTITLE_CLASS, 'max-w-xl')}>")
+    expect(hero).toContain("<h1 className={cn(PAGE_TITLE_CLASS, 'm-0')}>{DASHBOARD_TITLE}</h1>")
+    expect(hero).not.toContain('PAGE_SUBTITLE_CLASS')
     expect(hero).not.toMatch(/leading-relaxed/)
   })
 })

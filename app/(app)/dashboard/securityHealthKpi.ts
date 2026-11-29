@@ -27,6 +27,23 @@ export const SECURITY_STATUS_BADGE: Record<SystemIntelligenceComponentScore['sta
 type SeverityCounts = { critical: number; high: number; medium: number; low: number }
 
 /**
+ * The Security posture tile's "N Critical · N High open" badge (PR A), from the open counts
+ * (GET /account-findings/stats, PR B), while any Critical or High finding is open; it takes the
+ * place of the tier badge then (SECURITY_STATUS_BADGE is unchanged: other pages use it). A count
+ * of open findings shown beside the score, never the score's explanation. null when the counts
+ * are missing (loading or failed), when none is Critical or High, or when there is no score.
+ */
+export function securityOpenCountsBadge(counts: SeverityCounts | null | undefined, hasScore: boolean): { label: string; color: string; testId: string } | null {
+  if (!counts || !hasScore) return null
+  const parts = [
+    ...(counts.critical > 0 ? [`${counts.critical} Critical`] : []),
+    ...(counts.high > 0 ? [`${counts.high} High`] : []),
+  ]
+  if (parts.length === 0) return null
+  return { label: `${parts.join(' · ')} open`, color: counts.critical > 0 ? 'var(--text-danger)' : 'var(--text-warning)', testId: 'security-open-counts' }
+}
+
+/**
  * The one compliance-scan rule the Security Posture face caption and its
  * info panel both read, so they can't disagree: pending only when the
  * resource stats loaded and say the compliance scan has not completed

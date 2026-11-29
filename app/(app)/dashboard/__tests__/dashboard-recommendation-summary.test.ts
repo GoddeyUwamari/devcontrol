@@ -14,7 +14,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const pageSource = readFileSync(join(__dirname, '../page.tsx'), 'utf-8')
-const savingsOpportunitiesSource = readFileSync(join(__dirname, '../../../../components/dashboard/savings-opportunities.tsx'), 'utf-8')
+const opportunitySource = readFileSync(join(__dirname, '../../../../components/dashboard/cost-opportunity-card.tsx'), 'utf-8')
 
 describe('Dashboard recommendation-list duplication removal', () => {
   it('no longer renders individual topRecs entries as a list', () => {
@@ -25,35 +25,25 @@ describe('Dashboard recommendation-list duplication removal', () => {
     expect(pageSource).not.toMatch(/const RiskBadge = /)
   })
 
-  it('retains the concise "Recommended action" card', () => {
-    expect(pageSource).toMatch(/<RecommendedActionCard\b/)
+  it('retains one concise recommended action (PR A: the banner)', () => {
+    expect(pageSource).toMatch(/<RecommendedActionBanner\b/)
   })
 
-  it('retains the estimated savings (formerly "Executive ROI"), now the Cost-Saving Opportunities header (DB-D12 S1)', () => {
-    expect(pageSource).not.toMatch(/<ExecutiveRoiCard\b/)
-    expect(pageSource).toMatch(/<SavingsOpportunities[\s\S]*?summary=\{\s*<EstimatedSavingsSummary\b/)
+  it('PR A: at most one cost opportunity card, no per-category grid and no separate estimated-savings header', () => {
+    expect(pageSource).not.toMatch(/<ExecutiveRoiCard\b|<EstimatedSavingsSummary\b|<SavingsOpportunities\b/)
+    expect(pageSource).toMatch(/<CostOpportunitySection view=\{opportunityView\}/)
+    expect(pageSource).toMatch(/pickCostOpportunity\(costRecsRaw, costRecStats\)/)
   })
 
   it('retains CTAs to the canonical /cost-optimization action surface', () => {
-    const ctaCount = (pageSource.match(/href="\/cost-optimization"/g) ?? []).length
-      + (readFileSync(join(__dirname, '../../../../components/dashboard/recommended-action-card.tsx'), 'utf-8').match(/href=\{ctaHref\}/g) ?? []).length
-      + (readFileSync(join(__dirname, '../../../../components/dashboard/savings-opportunities.tsx'), 'utf-8').match(/detailsHref = '\/cost-optimization'/g) ?? []).length
-    expect(ctaCount).toBeGreaterThan(0)
-  })
-
-  it('retains the categorical Cost-Saving Opportunities breakdown (a summary, not a list of individual recommendations)', () => {
-    expect(pageSource).toMatch(/<SavingsOpportunities\b/)
-    expect(savingsOpportunitiesSource).toMatch(/Cost-Saving Opportunities/)
+    expect(opportunitySource).toMatch(/const REVIEW_HREF = '\/cost-optimization'/)
+    expect(readFileSync(join(__dirname, '../recommendedAction.ts'), 'utf-8')).toMatch(/COST_OPTIMIZATION_HREF = '\/cost-optimization'/)
   })
 })
 
-describe('Dashboard: EBS is a real, filtered category (not hardcoded unsupported)', () => {
-  // Superseded by dashboard-production-fixes.test.ts's "cost-saving opportunity
-  // reconciliation" suite, which covers this in depth (EC2/EBS/RDS/S3 all
-  // derived from costRecsRaw, evaluation-state-driven wording). This one
-  // guard stays here as a quick structural regression check.
-  it('EBS is filtered from costRecsRaw like every other category, not a hardcoded null/unsupported stub', () => {
+describe('Dashboard: any resource type can be the opportunity (PR A)', () => {
+  it('the card is picked from every active recommendation, not a fixed EC2/EBS/S3 list', () => {
+    expect(pageSource).not.toMatch(/OPPORTUNITY_CATEGORIES/)
     expect(pageSource).not.toMatch(/count:\s*null,\s*savingsLabel:\s*null,\s*badge:\s*undefined/)
-    expect(pageSource).toMatch(/OPPORTUNITY_CATEGORIES[^]*?type:\s*'EBS'/)
   })
 })

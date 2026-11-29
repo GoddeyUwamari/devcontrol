@@ -1,9 +1,10 @@
 /**
  * PR-UI-b (dashboard-step1.md §C, §F rows 1–9 and 20–26, §H UI; DB-D6, D7,
- * D9–D13): the header's Last scan / Last login, the DevControl service status
- * card, the Data freshness row, savings colours and per-type ceilings, the
- * mobile Recommendation button, P1 and S1 -- and that the four spend states
- * and everything else on the page are unchanged. Synthetic data only.
+ * D9–D13), as PR A lays the page out: the header's scan line (no "Last login",
+ * no /me request), the DevControl service status line in Data freshness, the
+ * Data freshness row, savings colours on the one opportunity card, the mobile
+ * banner link, the posture breakdown -- and that the four spend states are
+ * unchanged. Synthetic data only.
  *
  * Fixed clock: 2026-11-13T01:37:00Z = Thu Nov 12, 8:37 PM in America/New_York.
  */
@@ -118,31 +119,30 @@ const summary = (spend: Spend): CostSummary => ({ spend, monthOverMonth: NO_MOM 
 
 // ── 1. Header: Last scan · Last login ──
 
-describe('header line (§F row 1, DB-D8)', () => {
-  const line = (cov: ServicesCoverage | undefined, previousLoginAt?: string | null) => headerStatusLine({ coverage: cov, previousLoginAt, now: NOW })
+describe('header line (§F row 1, DB-D8; PR A: "· runs every 6 hours", no "Last login")', () => {
+  const line = (cov: ServicesCoverage | undefined) => headerStatusLine({ coverage: cov, now: NOW })
 
   // PR 3d-1 (D3): the scan part is the Services page's scan line (servicesTruth scanState), word for word.
-  it('finished scan and a previous sign-in, in the Services words', () => {
-    expect(line(COVERAGE.finished, PREVIOUS_LOGIN)).toBe('Last scan finished today, 6:02 PM · Last login: yesterday, 9:14 AM')
+  it('finished scan, in the Services words, with the 6-hour cadence', () => {
+    expect(line(COVERAGE.finished)).toBe('Last scan finished today, 6:02 PM · runs every 6 hours')
+    expect(SCAN_CADENCE).toBe('every 6 hours')
   })
 
-  it("running / failed / abandoned / none use the Services page's wording", () => {
-    expect(line(COVERAGE.running, PREVIOUS_LOGIN)).toBe('Scan in progress since 8:30 PM · showing results from today, 6:02 PM · Last login: yesterday, 9:14 AM')
-    expect(line(COVERAGE.failed, PREVIOUS_LOGIN)).toBe("Last scan: today, 7:04 PM · didn't finish · Last login: yesterday, 9:14 AM")
+  it("running / failed / abandoned / none use the Services page's wording; the cadence only on schedule", () => {
+    expect(line(COVERAGE.running)).toBe('Scan in progress since 8:30 PM · showing results from today, 6:02 PM · runs every 6 hours')
+    expect(line(COVERAGE.failed)).toBe("Last scan: today, 7:04 PM · didn't finish")
     // A running job with no lease was abandoned: "didn't finish", never a plain finished line (R4).
-    expect(line(COVERAGE.abandoned, PREVIOUS_LOGIN)).toBe("Last scan: today, 6:30 PM · didn't finish · Last login: yesterday, 9:14 AM")
-    expect(line(COVERAGE.none, PREVIOUS_LOGIN)).toBe('No scan has finished yet. · Last login: yesterday, 9:14 AM')
+    expect(line(COVERAGE.abandoned)).toBe("Last scan: today, 6:30 PM · didn't finish")
+    expect(line(COVERAGE.none)).toBe('No scan has finished yet.')
   })
 
-  it('previousLoginAt null and absent both omit "Last login"', () => {
-    expect(line(COVERAGE.finished, null)).toBe('Last scan finished today, 6:02 PM')
-    expect(line(COVERAGE.finished, undefined)).toBe('Last scan finished today, 6:02 PM')
-    expect(line(COVERAGE.finished, 'not a date')).toBe('Last scan finished today, 6:02 PM')
+  it('a stale region list: no cadence (the freshness row\'s rule)', () => {
+    expect(line(COVERAGE.stale)).toBe('Last scan finished today, 6:02 PM')
   })
 
-  it('coverage loading or failed omits "Last scan"; with neither part there is no line', () => {
-    expect(line(undefined, PREVIOUS_LOGIN)).toBe('Last login: yesterday, 9:14 AM')
-    expect(line(undefined, null)).toBeNull()
+  it('coverage loading or failed: no line; never "Last login"', () => {
+    expect(line(undefined)).toBeNull()
+    for (const c of Object.values(COVERAGE)) expect(line(c)).not.toMatch(/Last login/)
   })
 
   it('"Last scan" is the shared helper: last completed job, else the last successful scan', () => {
@@ -369,6 +369,8 @@ function setup(o: { recs?: unknown[]; stats?: unknown; spend?: Spend; coverage?:
   vi.spyOn(costRecommendationsService, 'getAnalysisRuns').mockResolvedValue([{ status: 'completed', completed_at: '2026-11-12T23:03:00Z', error_message: null, created_at: '2026-11-12T23:00:00Z' }] as never)
   vi.spyOn(awsResourcesService, 'getDiscoveryJobs').mockResolvedValue([] as never)
   vi.spyOn(accountSecurityFindingsService, 'getStats').mockResolvedValue({ bySeverity: { critical: 0, high: 1, medium: 2, low: 0 } } as never)
+  vi.spyOn(accountSecurityFindingsService, 'getActive').mockResolvedValue([] as never)
+  vi.spyOn(costRecommendationsService, 'getOptimizationRules').mockResolvedValue({ rules: [], summary: { totalRules: 1, implementedCount: 1, plannedCount: 0, services: [] } } as never)
   vi.spyOn(awsResourcesService, 'getStats').mockResolvedValue({ compliance_stats: null } as never)
   vi.spyOn(awsServicesService, 'getCoverage').mockResolvedValue(o.coverage ?? COVERAGE.finished)
   vi.spyOn(aiSummaryService, 'getSummary').mockResolvedValue({ topRisk: null, topRiskStatus: 'none_identified' } as never)
@@ -411,118 +413,73 @@ vi.setConfig({ testTimeout: 15_000 })
 
 const renderDashboard = () => render(<QueryClientProvider client={client}><DashboardPage /></QueryClientProvider>)
 const kpi = (href: string) => screen.getAllByTestId('kpi-card').find((c) => c.querySelector(`a[href="${href}"]`)) as HTMLElement
-const serviceCard = () => screen.getByTestId('system-health-card')
+const serviceLine = () => screen.getByTestId('freshness-service')
 async function settled(o: { checking?: boolean } = {}) {
   await waitFor(() => {
     expect(within(kpi('/infrastructure')).getByText(/^\d+$/)).toBeInTheDocument()
-    expect(within(screen.getByTestId('resource-checks-section')).queryByText('Loading…')).toBeNull()
-    if (!o.checking) expect(serviceCard().textContent).not.toMatch(/Checking/)
+    expect(screen.getByTestId('across-monitoring-status').textContent).not.toMatch(/Loading…/)
+    if (!o.checking) expect(serviceLine().textContent).not.toMatch(/Checking/)
   }, { timeout: 4000 })
   await act(async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0)) })
 }
 
-describe('page: service status card', () => {
+describe('page: the DevControl service status line (PR A: moved from its card into Data freshness)', () => {
   it.each([
-    ['200 ok', health.ok, 'Operational', false],
-    ['500 database disconnected', health.dbDown, 'Degraded', false],
-    ['timeout', health.unreachable, 'Unavailable', false],
+    ['200 ok', health.ok, 'Operational · Checked today, 8:37 PM', false],
+    ['500 database disconnected', health.dbDown, 'Degraded · Checked today, 8:37 PM', false],
+    ['timeout', health.unreachable, 'Unavailable · Checked today, 8:37 PM', false],
     ['still checking', health.checking, 'Checking…', true],
-  ] as const)('%s → %s; titled "DevControl service status", info panel kept, no /status link', async (_, mock, value, checking) => {
+  ] as const)('%s → "%s"; no card, no service-status link', async (_, mock, value, checking) => {
     setup()
     mock()
     renderDashboard()
     await settled({ checking })
-    const card = serviceCard()
-    expect(within(card).getByText('DevControl service status')).toBeInTheDocument()
-    expect(within(card).getByText(value)).toBeInTheDocument()
-    expect(within(card).getByRole('button', { name: 'About DevControl service status' })).toBeInTheDocument()
-    expect(card.querySelector('a')).toBeNull()
-    expect(document.querySelector('a[href="/status"]')).toBeNull()
-    expect(card.textContent).not.toMatch(/System Health|Open DevControl status|Not responding/)
-    if (value === 'Operational') expect(within(card).getByTestId('system-health-caption').textContent).toMatch(/· Checked today, 8:37 PM$/)
-    else expect(within(card).getByTestId('system-health-caption').textContent).not.toContain('Checked')
+    expect(serviceLine().textContent).toBe(`DevControl service: ${value}`)
+    expect(screen.queryByTestId('system-health-card')).toBeNull()
+    expect(serviceLine().querySelector('a, svg')).toBeNull()
+    // The footer's Status link is the only /status link on the page.
+    expect([...document.querySelectorAll('a[href="/status"]')].every((a) => a.closest('[data-testid="dashboard-footer"]'))).toBe(true)
+    expect(document.body.textContent).not.toMatch(/System Health|Open DevControl status|Not responding/)
   })
 })
 
 describe('page: header', () => {
-  it('shows Last scan and the previous sign-in', async () => {
+  it('shows the last scan with its schedule; no "Last login"', async () => {
     setup()
     health.ok()
     renderDashboard()
     await settled()
-    expect(screen.getByTestId('dashboard-header-status').textContent).toBe('Last scan finished today, 6:02 PM · Last login: yesterday, 9:14 AM')
-  })
-  it.each([
-    ['null', { id: 'u', lastLoginAt: CURRENT_LOGIN, previousLoginAt: null }],
-    ['absent (backend without PR-UI-a)', { id: 'u', lastLoginAt: CURRENT_LOGIN }],
-  ])('previousLoginAt %s: no "Last login", and never the current sign-in', async (_, user) => {
-    setup({ user })
-    health.ok()
-    renderDashboard()
-    await settled()
-    expect(screen.getByTestId('dashboard-header-status').textContent).toBe('Last scan finished today, 6:02 PM')
+    expect(screen.getByTestId('dashboard-header-status').textContent).toBe('Last scan finished today, 6:02 PM · runs every 6 hours')
     expect(document.body.textContent).not.toContain('Last login')
     expect(document.body.textContent).not.toContain('8:30 PM')
   })
+
+  it('the workspace name, never "your organization"', async () => {
+    setup()
+    health.ok()
+    renderDashboard()
+    await settled()
+    expect(screen.getByTestId('dashboard-workspace').textContent).toBe('Acme Labs')
+    expect(document.body.textContent).not.toMatch(/your organization/i)
+  })
 })
 
-describe('page: "Last login" comes from a fresh /me on each Dashboard load, never the auth store', () => {
-  const OTHER_DEVICE = '2026-11-12T22:41:00Z' // today, 5:41 PM: a sign-in on another device after this session's
-
-  it('the auth store holds an older previousLoginAt; the header shows the one /me returns now', async () => {
-    setup({ me: { id: 'u', lastLoginAt: CURRENT_LOGIN, previousLoginAt: OTHER_DEVICE } })
-    health.ok()
-    renderDashboard()
-    await settled()
-    await waitFor(() => expect(screen.getByTestId('dashboard-header-status').textContent).toBe('Last scan finished today, 6:02 PM · Last login: today, 5:41 PM'))
-    expect(document.body.textContent).not.toContain('yesterday, 9:14 AM')
-    expect(authService.getCurrentUser).toHaveBeenCalledTimes(1)
-  })
-
-  it('/me fails: no "Last login" at all, never the auth store\'s copy', async () => {
-    setup({ me: 'fail' })
-    health.ok()
-    renderDashboard()
-    await settled()
-    expect(screen.getByTestId('dashboard-header-status').textContent).toBe('Last scan finished today, 6:02 PM')
-    expect(document.body.textContent).not.toContain('Last login')
-  })
-
-  it('/me answers null or without the field (PR-UI-a not applied): no "Last login", even though the store has one', async () => {
-    for (const me of [{ id: 'u', lastLoginAt: CURRENT_LOGIN, previousLoginAt: null }, { id: 'u', lastLoginAt: CURRENT_LOGIN }]) {
-      setup({ me })
-      health.ok()
-      const { unmount } = renderDashboard()
-      await settled()
-      expect(screen.getByTestId('dashboard-header-status').textContent).toBe('Last scan finished today, 6:02 PM')
-      unmount()
-      vi.restoreAllMocks()
-      vi.spyOn(console, 'error').mockImplementation(() => {})
-    }
-  })
-
-  it('leaving and returning to the Dashboard (same client, no page reload) asks /me again and shows the new value, never the earlier answer', async () => {
+describe('page: no /me request (PR A: "Last login" removed)', () => {
+  it('the Dashboard never asks /me, on first load or on return', async () => {
     setup({ me: { id: 'u', lastLoginAt: CURRENT_LOGIN, previousLoginAt: PREVIOUS_LOGIN } })
     health.ok()
     const first = renderDashboard()
     await settled()
-    await waitFor(() => expect(screen.getByTestId('dashboard-header-status').textContent).toContain('Last login: yesterday, 9:14 AM'))
     first.unmount()
-
-    // Another device signs in; the second /me is held so the earlier answer would show if it were reused.
-    let answer: (value: unknown) => void = () => {}
-    vi.mocked(authService.getCurrentUser).mockImplementation(() => new Promise((resolve) => { answer = resolve }) as never)
     renderDashboard()
     await settled()
-    expect(authService.getCurrentUser).toHaveBeenCalledTimes(2)
-    expect(screen.getByTestId('dashboard-header-status').textContent).toBe('Last scan finished today, 6:02 PM')
-    await act(async () => { answer({ id: 'u', lastLoginAt: CURRENT_LOGIN, previousLoginAt: OTHER_DEVICE }) })
-    await waitFor(() => expect(screen.getByTestId('dashboard-header-status').textContent).toBe('Last scan finished today, 6:02 PM · Last login: today, 5:41 PM'))
+    expect(authService.getCurrentUser).not.toHaveBeenCalled()
+    expect(client.getQueryCache().findAll({ queryKey: ['dashboard-me'] })).toHaveLength(0)
   })
 })
 
 describe('page: data freshness row', () => {
-  it('replaces the old note; one segment per source', async () => {
+  it('replaces the old note; one segment per source, the service line with its status', async () => {
     setup()
     health.ok()
     renderDashboard()
@@ -535,7 +492,7 @@ describe('page: data freshness row', () => {
       'Costs: AWS Cost Explorer, billed through Nov 12 · refreshed today, 6:05 PM',
       'Resources and security: last scan finished today, 6:02 PM · every 6 hours',
       'Alerts: CloudWatch · checked today, 8:36 PM',
-      'DevControl service: checked today, 8:37 PM',
+      'DevControl service: Operational · Checked today, 8:37 PM',
     ])
   })
   it('stale coverage: no cadence; estimated spend: no Costs segment', async () => {
@@ -548,11 +505,10 @@ describe('page: data freshness row', () => {
   })
 })
 
-describe('page: savings (F9, F10, DB-D13) and S1', () => {
-  const figure = (type: string) => screen.getByTestId(`opportunity-savings-${type}`)
-  const tones = (type: string) => [...figure(type).querySelectorAll('[data-tone]')].map((el) => [el.textContent, el.getAttribute('data-tone'), (el as HTMLElement).style.color])
+describe('page: the one opportunity card (F9, F10, DB-D13; PR A)', () => {
+  const figure = () => screen.getByTestId('cost-opportunity-figure')
 
-  it('estimate green; ceiling neutral with "· upper bound"; one ceiling line per type; DynamoDB never S3', async () => {
+  it('an estimate is green; the card picks one group; no ceiling lines, annual figure or totals header', async () => {
     setup({
       recs: [rec('ebs1', 'EBS', 5.17, 'estimated:x'), rec('s31', 'S3', 0.01, 'ceiling:s3'), rec('ddb1', 'DynamoDB', 0.02, 'ceiling:ddb')],
       stats: stats(5.17, 3, { EBS: 5.17 }, { S3: 0.01, DynamoDB: 0.02 }),
@@ -560,101 +516,86 @@ describe('page: savings (F9, F10, DB-D13) and S1', () => {
     health.ok()
     renderDashboard()
     await settled()
-    expect(tones('EBS')).toEqual([['$5.17/mo', 'success', 'var(--text-success)']])
-    expect(tones('S3')).toEqual([['Up to $0.01/mo · upper bound', 'neutral', '']])
-    expect(screen.getAllByTestId('savings-ceiling-line').map((l) => l.textContent)).toEqual([
-      'Plus up to $0.01/month if S3 data qualifies for Standard-IA (upper bound, not included above).',
-      'Plus up to $0.02/month if DynamoDB provisioned capacity were cut to its observed peak (upper bound, not included above).',
-    ])
-    expect(document.body.textContent).not.toContain('S3 lifecycle')
-    // S1: one card, keeping the monthly estimate, every ceiling line and the annual figure.
-    const opportunities = screen.getByRole('heading', { name: 'Cost-Saving Opportunities' }).closest('.rounded-2xl') as HTMLElement
-    expect(within(opportunities).getByTestId('savings-summary').textContent).toContain('$5.17')
-    expect(within(opportunities).getByTestId('savings-annual').textContent).toContain('$62.04')
-    expect(within(opportunities).getAllByTestId('savings-ceiling-line')).toHaveLength(2)
-    expect(screen.queryByRole('heading', { name: 'Estimated savings' })).toBeNull()
-    expect(screen.queryByText('View findings →')).toBeNull()
+    await waitFor(() => expect(figure().textContent).toBe('$5.17/mo'))
+    expect(figure().style.color).toBe('var(--text-success)')
+    expect(screen.getAllByTestId('cost-opportunity-card')).toHaveLength(1)
+    for (const gone of ['savings-summary', 'savings-annual', 'savings-ceiling-line']) expect(screen.queryByTestId(gone)).toBeNull()
+    expect(document.body.textContent).not.toMatch(/\$62\.04|S3 lifecycle|Estimated savings:/)
   })
 
-  it('ceiling-only and RI-only cards are neutral, never --text-success', async () => {
-    setup({
-      recs: [rec('s31', 'S3', 0.01, 'ceiling:s3'), rec('ri1', 'EC2', 0, null)],
-      stats: stats(0, 2, {}, { S3: 0.01 }),
-    })
+  it('an upper bound only is neutral "Up to $X/mo · Upper bound"; a DynamoDB ceiling is never called S3', async () => {
+    setup({ recs: [rec('ddb1', 'DynamoDB', 0.02, 'ceiling:ddb')], stats: stats(0, 1, {}, { DynamoDB: 0.02 }) })
     health.ok()
     renderDashboard()
     await settled()
-    expect(tones('S3')).toEqual([['Up to $0.01/mo · upper bound', 'neutral', '']])
-    expect(tones('EC2')).toEqual([['No dollar estimate', 'neutral', '']])
-    for (const type of ['S3', 'EC2']) expect(figure(type).innerHTML).not.toContain('text-success')
-    expect(screen.getAllByTestId('savings-ceiling-line').map((l) => l.textContent)).toEqual(['Up to $0.01/month if S3 data qualifies for Standard-IA (upper bound).'])
+    await waitFor(() => expect(figure().textContent).toBe('Up to $0.02/mo · Upper bound'))
+    expect(figure().style.color).toBe('var(--text-secondary)')
+    expect(screen.getByTestId('cost-opportunity-card').textContent).not.toMatch(/S3/)
   })
 
-  it('"Never show $0": an estimate total of $0.00 is no dollar figure, never "$0.00/mo"', async () => {
-    setup({ recs: [rec('ebs0', 'EBS', 0, 'estimated:x')], stats: stats(0, 1, { EBS: 0 }, {}) })
+  it('RI-only (no basis) is neutral "No dollar estimate", never --text-success', async () => {
+    setup({ recs: [rec('ri1', 'EC2', 0, null)], stats: stats(0, 1, {}, {}) })
     health.ok()
     renderDashboard()
     await settled()
-    expect(tones('EBS')).toEqual([['No dollar estimate', 'neutral', '']])
+    await waitFor(() => expect(figure().textContent).toBe('No dollar estimate'))
+    expect(figure().style.color).toBe('var(--text-secondary)')
   })
 
-  it('"Never show $0" sweep (DB-1/DB-2): a stored-0 S3 ceiling and 0 estimate totals are no dollar figure; the card shows no money zero', async () => {
-    setup({
-      recs: [rec('s3-small', 'S3', 0, 'ceiling: s3'), rec('ebs0', 'EBS', 0, 'estimated:x'), rec('ri1', 'EC2', 0, null)],
-      stats: stats(0, 3, { EBS: 0, EC2: 0 }, { S3: 0 }),
-    })
-    health.ok()
-    renderDashboard()
-    await settled()
-    for (const type of ['S3', 'EBS', 'EC2']) expect(tones(type)).toEqual([['No dollar estimate', 'neutral', '']])
-    const opportunities = screen.getByRole('heading', { name: 'Cost-Saving Opportunities' }).closest('.rounded-2xl') as HTMLElement
-    expectNoMoneyZero(opportunities.textContent)
+  it('"Never show $0" sweep (DB-1/DB-2): stored-0 ceilings and 0 estimate totals are no dollar figure; the section shows no money zero', async () => {
+    for (const recs of [[rec('ebs0', 'EBS', 0, 'estimated:x')], [rec('s3-small', 'S3', 0, 'ceiling: s3')], [rec('ri1', 'EC2', 0, null)]]) {
+      setup({ recs, stats: stats(0, 1, { EBS: 0, EC2: 0 }, { S3: 0 }) })
+      health.ok()
+      const { unmount } = renderDashboard()
+      await settled()
+      await waitFor(() => expect(figure().textContent).toBe('No dollar estimate'))
+      expectNoMoneyZero(screen.getByTestId('cost-opportunities').textContent)
+      unmount()
+      vi.restoreAllMocks()
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    }
   })
 })
 
-describe('page: Recommended Action', () => {
-  it('no icon on the savings line (text stays green); the CTA is full width and ≥44 px below 640 px, unchanged from sm: up', async () => {
+describe('page: the recommended action banner on a phone', () => {
+  it('the link is at least 44 px tall below 640 px and its own size from sm: up', async () => {
     setup()
     health.ok()
     renderDashboard()
     await settled()
-    const line = screen.getByTestId('recommended-action-savings')
-    expect(line.textContent).toBe('Estimated potential savings: $5.17/month')
-    expect(line.querySelector('svg')).toBeNull()
-    expect(line.style.color).toBe('var(--text-success)')
-    const cta = screen.getByTestId('recommended-action-cta')
+    const cta = await screen.findByTestId('recommended-action-cta')
     const classes = cta.className.split(/\s+/)
-    for (const c of ['w-full', 'min-h-11', 'justify-center', 'text-center', 'sm:w-auto', 'sm:min-h-0', 'sm:whitespace-nowrap', 'sm:self-center']) expect(classes).toContain(c)
-    // Below sm: no nowrap and no self-start (it was intrinsic width, left-aligned).
-    expect(classes).not.toContain('whitespace-nowrap')
-    expect(classes).not.toContain('self-start')
-    expect(cta.textContent).toBe('Review 1 recommendation →')
+    for (const c of ['min-h-11', 'sm:min-h-0', 'whitespace-nowrap', 'inline-flex', 'items-center']) expect(classes).toContain(c)
+    // The fixture has no open finding: the EBS recommendation is the item.
+    expect(cta.textContent).toBe('Review recommendation →')
+    expect(screen.queryByTestId('recommended-action-savings')).toBeNull()
   })
 })
 
-describe('page: P1 and nothing else removed', () => {
-  it('the posture KPI has no component caption, and each component score is still on the page', async () => {
+describe('page: the posture breakdown, and what else is on the page', () => {
+  it('the posture tile has no component caption; each component score is in its breakdown', async () => {
     setup()
     health.ok()
     renderDashboard()
     await settled()
-    expect(kpi('/infrastructure').textContent).not.toMatch(/Composite ·|Cost 96|Alert coverage 60/)
+    expect(kpi('/infrastructure').textContent).not.toMatch(/Composite ·/)
     expect(within(kpi('/infrastructure')).getByText('71')).toBeInTheDocument()
     for (const [key, score] of [['cost', '96'], ['security', '57'], ['observability', '60']]) {
-      expect(screen.getByTestId(`posture-score-${key}`).textContent).toContain(score)
+      expect(screen.getByTestId(`posture-breakdown-${key}`).textContent).toContain(`${score}/100`)
     }
   })
 
-  it('every other section and link is still there', async () => {
+  it('every section of the new layout and its links are there', async () => {
     setup()
     health.ok()
     renderDashboard()
     await settled()
-    expect(screen.getAllByTestId('kpi-card').map((c) => within(c).getByTestId('kpi-title').textContent)).toEqual(['Month-to-Date Spend', 'Security Posture', 'Infrastructure Posture'])
-    for (const id of ['top-risk-card', 'system-health-card', 'posture-section', 'resource-checks-section']) expect(screen.getByTestId(id)).toBeInTheDocument()
-    for (const text of ['Recommended action', 'Cost-Saving Opportunities', 'Engineering Health', 'Recent Activity']) expect(screen.getAllByText(text).length).toBeGreaterThan(0)
-    for (const href of ['/costs', '/security', '/infrastructure', '/cost-optimization']) expect(document.querySelector(`a[href="${href}"]`)).not.toBeNull()
-    expect(screen.getAllByTestId('posture-score-cost')).toHaveLength(1)
+    expect(screen.getAllByTestId('kpi-card').map((c) => within(c).getByTestId('kpi-title').textContent)).toEqual(['Month-to-date spend', 'Security posture', 'Infrastructure posture'])
+    for (const id of ['recommended-action', 'cost-opportunities', 'evidence-row', 'security-findings', 'across-devcontrol', 'scan-coverage', 'data-freshness', 'dashboard-footer']) expect(screen.getByTestId(id)).toBeInTheDocument()
+    for (const id of ['top-risk-card', 'system-health-card', 'posture-section', 'resource-checks-section', 'engineering-health-card']) expect(screen.queryByTestId(id)).toBeNull()
+    for (const text of ['Cost-saving opportunities', 'DORA metrics', 'Recent Activity', 'Across DevControl']) expect(screen.getAllByText(text).length).toBeGreaterThan(0)
+    for (const href of ['/costs', '/security', '/infrastructure', '/cost-optimization', '/app/dora-metrics', '/admin/monitoring', '/compliance/frameworks']) expect(document.querySelector(`a[href="${href}"]`)).not.toBeNull()
   })
 })
 
@@ -666,7 +607,8 @@ describe('regression: the four spend states are unchanged (PR-MONEY owns them)',
     renderDashboard()
     await settled()
     const card = kpi('/costs')
-    expect(within(card).getByTestId('kpi-title').textContent).toBe(expected.label)
+    // PR A: the tile title is the label in sentence case.
+    expect(within(card).getByTestId('kpi-title').textContent).toBe(expected.label === 'Month-to-Date Spend' ? 'Month-to-date spend' : expected.label)
     expect(within(card).getByText(expected.value)).toBeInTheDocument()
     expect(card.textContent).toContain(expected.caption!)
     if (expected.previousMonth) expect(within(card).getByTestId('kpi-secondary-caption').textContent).toBe(expected.previousMonth)
@@ -675,8 +617,8 @@ describe('regression: the four spend states are unchanged (PR-MONEY owns them)',
 
   it('the three connected faces stay distinct, and measured $0 is never "—"', () => {
     const face = (s: Spend) => { const c = computeDashboardSpendCard({ costSummary: summary(s), isLoading: false, isError: false }); return `${c.value} | ${c.caption}` }
-    expect(face(SPEND.measuredZero)).toBe('$0.00 | Nov 1–12 (UTC) · Actual · AWS Cost Explorer · today still billing')
-    expect(face(SPEND.noDataYet)).toBe('— | Nov 1 (UTC) · Actual · AWS Cost Explorer · no billed days yet this month')
+    expect(face(SPEND.measuredZero)).toBe('$0.00 | Nov 1–12 (UTC) · AWS Cost Explorer · today still billing')
+    expect(face(SPEND.noDataYet)).toBe('— | Nov 1 (UTC) · AWS Cost Explorer · no billed days yet this month')
     expect(face(SPEND.unavailable)).toBe('— | Could not be retrieved')
     expect(new Set([face(SPEND.measuredZero), face(SPEND.noDataYet), face(SPEND.unavailable), face(SPEND.notConnected)]).size).toBe(4)
   })
@@ -695,58 +637,7 @@ describe('regression: the four spend states are unchanged (PR-MONEY owns them)',
 
 // ── PR-ICONS-b at page level (mock §2, §7, §8; data freshness block) ──
 
-describe('PR-ICONS-b page: service status icons', () => {
-  it.each([
-    ['200 ok', 'Operational', 'success', health.ok, false],
-    ['500 database disconnected', 'Degraded', 'warning', health.dbDown, false],
-    ['timeout', 'Unavailable', 'error', health.unreachable, false],
-    ['still checking', 'Checking…', null, health.checking, true],
-  ] as const)('%s → %s with the %s icon; no Activity icon, no dot', async (_, value, kind, mock, checking) => {
-    setup()
-    mock()
-    renderDashboard()
-    await settled({ checking })
-    const card = serviceCard()
-    const icon = within(card).getByTestId('system-health-icon')
-    expect(icon.getAttribute('data-status-kind')).toBe(kind)
-    if (kind === null) expect(icon.getAttribute('class')).toContain('lucide-circle-dashed')
-    expect(within(card).getByTestId('system-health-status').textContent).toBe(value)
-    expect(card.querySelector('.lucide-activity')).toBeNull()
-  })
-})
-
-describe('PR-ICONS-b page: savings header from /stats counts (the weekly email wording)', () => {
-  it('estimate, ceilings and findings with no estimate, in the weekly email\'s order: sentence, per-type ceilings, "K more", annual figure', async () => {
-    setup({
-      recs: [rec('ebs1', 'EBS', 5.17, 'estimated:x'), rec('s31', 'S3', 0.01, 'ceiling:s3'), rec('ri1', 'EC2', 0, null), rec('ri2', 'EC2', 0, null)],
-      stats: { ...stats(5.17, 4, { EBS: 5.17 }, { S3: 0.01 }), estimatedFindings: 1, unestimatedFindings: 2 },
-    })
-    health.ok()
-    renderDashboard()
-    await settled()
-    const header = screen.getByTestId('savings-summary')
-    expect([...header.querySelectorAll('p')].map((p) => p.textContent)).toEqual([
-      'Estimated monthly savings',
-      'Estimated savings: $5.17/month across 1 open finding. This is a DevControl estimate, not realized savings.',
-      'Plus up to $0.01/month if S3 data qualifies for Standard-IA (upper bound, not included above).',
-      '2 more open findings have no dollar estimate yet.',
-      'Potential annual savings',
-      '$62.04',
-      '(estimated)',
-    ])
-  })
-
-  it('no estimate but open findings: "Estimated savings: N open findings; none has a dollar estimate yet." then the ceiling line', async () => {
-    setup({ recs: [rec('s31', 'S3', 0.01, 'ceiling:s3'), rec('ri1', 'EC2', 0, null)], stats: { ...stats(0, 2, {}, { S3: 0.01 }), estimatedFindings: 0, unestimatedFindings: 1 } })
-    health.ok()
-    renderDashboard()
-    await settled()
-    expect([...screen.getByTestId('roi-state').querySelectorAll('p')].map((p) => p.textContent)).toEqual([
-      'Estimated savings: 2 open findings; none has a dollar estimate yet.',
-      'Up to $0.01/month if S3 data qualifies for Standard-IA (upper bound).',
-    ])
-  })
-
+describe('the stats mapper (the weekly email counts)', () => {
   it('the stats request maps the counts, and leaves them null when the backend omits them (never 0)', async () => {
     vi.spyOn(api, 'get').mockResolvedValueOnce({ data: { success: true, data: { total_recommendations: 3, active_recommendations: 3, total_potential_savings: 5.17, estimated_findings: 1, unestimated_findings: 2 } } })
     expect(await costRecommendationsService.getStats()).toMatchObject({ estimatedFindings: 1, unestimatedFindings: 2 })
@@ -776,7 +667,7 @@ describe('PR-ICONS-b page: data freshness block', () => {
       'Costs: AWS Cost Explorer, billed through Nov 12 · refreshed today, 6:05 PM',
       'Resources and security: last scan finished today, 6:02 PM · every 6 hours',
       'Alerts: CloudWatch · checked today, 8:36 PM',
-      'DevControl service: checked today, 8:37 PM',
+      'DevControl service: Operational · Checked today, 8:37 PM',
     ])
     expect(row.querySelector('svg')).toBeNull()
   })

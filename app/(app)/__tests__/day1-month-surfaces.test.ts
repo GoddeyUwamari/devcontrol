@@ -23,7 +23,7 @@ describe('Dec 1 (UTC), no billed days yet: no surface shows $0', () => {
   it('Dashboard card: unchanged reference wording', () => {
     expect(card(DAY1_NONE)).toMatchObject({
       value: '—',
-      caption: 'Dec 1 (UTC) · Actual · AWS Cost Explorer · no billed days yet this month',
+      caption: 'Dec 1 (UTC) · AWS Cost Explorer · no billed days yet this month',
       previousMonth: 'November (UTC): $399.00 · latest days still updating',
     })
   })
@@ -57,7 +57,7 @@ describe('Dec 1 (UTC), no billed days yet: no surface shows $0', () => {
 
 describe('Dec 1 (UTC) with a charge already reported (DAY1-D6)', () => {
   it('the amount with "latest days still updating", never "no billed days" beside a number', () => {
-    expect(card(DAY1_CHARGE)).toMatchObject({ value: '$13.30', caption: 'Dec 1 (UTC) · Actual · AWS Cost Explorer · latest days still updating' })
+    expect(card(DAY1_CHARGE)).toMatchObject({ value: '$13.30', caption: 'Dec 1 (UTC) · AWS Cost Explorer · latest days still updating' })
     expect(infraTile(DAY1_CHARGE)).toMatchObject({ value: '$13.30', captions: [['whole account · billed, from Cost Explorer · latest days still updating'], expect.anything()] })
     expect(JSON.stringify(card(DAY1_CHARGE))).not.toMatch(/no billed days/)
   })
@@ -101,7 +101,7 @@ describe('Dec 3 (UTC): month to date, same reporting month identity', () => {
   })
 
   it('Dashboard card keeps the existing day-3 wording', () => {
-    expect(card(DAY3)).toMatchObject({ value: '$26.60', caption: 'Dec 1–3 (UTC) · Actual · AWS Cost Explorer · today still billing', previousMonth: null })
+    expect(card(DAY3)).toMatchObject({ value: '$26.60', caption: 'Dec 1–3 (UTC) · AWS Cost Explorer · today still billing', previousMonth: null })
   })
 })
 

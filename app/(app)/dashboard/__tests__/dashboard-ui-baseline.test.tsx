@@ -1,8 +1,9 @@
 /**
- * Dashboard UI (PR-UI-b), pinned through the real DashboardPage with synthetic
- * data: the header, the DevControl service card in every state, the footer,
- * the savings cards (Recommended Action, Cost-Saving Opportunities, Estimated
- * savings) and the posture area. Each region is dumped as one line per text
+ * Dashboard UI (PR-UI-b; PR A layout), pinned through the real DashboardPage with
+ * synthetic data: the header, the DevControl service status line (since PR A in
+ * Data freshness) in every state, the freshness row, the savings regions (the
+ * recommended action banner and Cost-saving opportunities) and the Infrastructure
+ * posture tile with its breakdown (PR A removed the separate posture section). Each region is dumped as one line per text
  * node with its inline color, its nearest `text-*` classes, links and icons,
  * into __fixtures__/dashboard-ui/. A change in any of them shows up as a diff
  * of those files. To regenerate after an approved change:
@@ -200,6 +201,13 @@ function setup(opts: {
   vi.spyOn(costRecommendationsService, 'getAnalysisRuns').mockResolvedValue([{ status: 'completed', completed_at: '2026-11-12T23:03:00Z', error_message: null, created_at: '2026-11-12T23:00:00Z' }] as never)
   vi.spyOn(awsResourcesService, 'getDiscoveryJobs').mockResolvedValue([] as never)
   vi.spyOn(accountSecurityFindingsService, 'getStats').mockResolvedValue({ bySeverity: { critical: 0, high: 1, medium: 2, low: 0 } } as never)
+  // PR A: the open findings list (banner, Security findings) and the rules catalog (analysis notes).
+  vi.spyOn(accountSecurityFindingsService, 'getActive').mockResolvedValue([
+    { id: 'f1', severity: 'high', title: 'Security group allows SSH from anywhere', is_open: true },
+    { id: 'f2', severity: 'medium', title: 'IAM user without MFA', is_open: true },
+    { id: 'f3', severity: 'medium', title: 'Access key older than 90 days', is_open: true },
+  ] as never)
+  vi.spyOn(costRecommendationsService, 'getOptimizationRules').mockResolvedValue({ rules: [], summary: { totalRules: 3, implementedCount: 2, plannedCount: 1, services: [{ service: 'ebs', displayName: 'EBS', implementedCount: 2, plannedCount: 1, totalCount: 3 }] } } as never)
   vi.spyOn(awsResourcesService, 'getStats').mockResolvedValue({ compliance_stats: null } as never)
   const cov = opts.coverage ?? COVERAGE.finished
   if (cov === 'fail') vi.spyOn(awsServicesService, 'getCoverage').mockRejectedValue(new Error('coverage failed'))
@@ -288,22 +296,22 @@ const LOOP_TIMEOUT_MS = 30_000
 
 const renderDashboard = () => render(<QueryClientProvider client={client}><DashboardPage /></QueryClientProvider>)
 const kpi = (href: string) => screen.getAllByTestId('kpi-card').find((c) => c.querySelector(`a[href="${href}"]`)) as HTMLElement
-const card = (title: string) => screen.queryAllByText(title).map((el) => el.closest('.rounded-2xl')).find(Boolean) ?? null
 
 /** Everything above the fold has loaded, the savings cards have data and Resource checks has answered. */
 async function settled(opts: { checking?: boolean } = {}) {
   await waitFor(() => {
     expect(within(kpi('/infrastructure')).getByText(/^\d+$/)).toBeInTheDocument()
     expect(within(kpi('/costs')).queryByText('Loading…')).toBeNull()
-    const checks = screen.getByTestId('resource-checks-section')
-    expect(within(checks).queryByText('Loading…')).toBeNull()
-    if (!opts.checking) expect(screen.getByTestId('system-health-card').textContent).not.toMatch(/Checking/)
+    // PR A: Resource checks is the Across DevControl Monitoring row; the service status a freshness line.
+    expect(screen.getByTestId('across-monitoring-status').textContent).not.toMatch(/Loading…/)
+    if (!opts.checking) expect(screen.getByTestId('freshness-service').textContent).not.toMatch(/Checking/)
   }, { timeout: 4000 })
   // Let every other already-resolved query (and its re-render) land.
   await act(async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0)) })
 }
 
-const header = () => dump(screen.getByRole('heading', { level: 1 }).parentElement)
+// PR A: the title row and the meta line.
+const header = () => dump(screen.getByRole('heading', { level: 1 }).parentElement!.parentElement)
 // The old note's or the new row's own element; null when the page renders neither (the row is omitted).
 const footer = (container: HTMLElement) => dump(container.querySelector('[data-testid="data-refresh-note"], [data-testid="data-freshness"]'))
 
@@ -333,7 +341,7 @@ describe('header', () => {
   }, LOOP_TIMEOUT_MS)
 })
 
-describe('DevControl service card', () => {
+describe('DevControl service status line (PR A: moved from its card into Data freshness)', () => {
   const cases: Array<[string, () => unknown, boolean]> = [
     ['200 ok', health.ok, false],
     ['500 database disconnected', health.dbDown, false],
@@ -348,13 +356,13 @@ describe('DevControl service card', () => {
       mockHealth()
       const { unmount } = renderDashboard()
       await settled({ checking })
-      result[name] = dump(screen.getByTestId('system-health-card'))
+      result[name] = dump(screen.getByTestId('freshness-service'))
       unmount()
       vi.restoreAllMocks()
       vi.spyOn(console, 'error').mockImplementation(() => {})
       client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     }
-    pin('service-card.json', result)
+    pin('service-line.json', result)
   }, LOOP_TIMEOUT_MS)
 })
 
@@ -390,13 +398,13 @@ describe('savings cards', () => {
       health.ok()
       const { unmount } = renderDashboard()
       await settled()
-      await waitFor(() => expect(within(card('Cost-Saving Opportunities') as HTMLElement).queryByText('Loading…')).toBeNull())
-      const action = card('Recommended action')
+      await waitFor(() => expect(screen.queryByTestId('cost-opportunity-loading')).toBeNull())
+      await waitFor(() => expect(screen.queryByTestId('recommended-action-loading')).toBeNull())
+      const action = screen.queryByTestId('recommended-action')
       result[name] = {
         recommendedAction: dump(action),
         recommendedActionCtaClass: action?.querySelector('a')?.getAttribute('class') ?? null,
-        opportunities: dump(card('Cost-Saving Opportunities')),
-        estimatedSavingsCard: dump(screen.queryAllByRole('heading', { level: 3 }).find((h) => h.textContent === 'Estimated savings')?.closest('.rounded-2xl') ?? null),
+        opportunities: dump(screen.getByTestId('cost-opportunities')),
       }
       unmount()
       vi.restoreAllMocks()
@@ -408,12 +416,13 @@ describe('savings cards', () => {
 })
 
 describe('posture area', () => {
-  it('KPI card and the Infrastructure Posture section', async () => {
+  it('the Infrastructure posture tile, its breakdown inside it (PR A: no separate section)', async () => {
     setup()
     health.ok()
     renderDashboard()
     await settled()
-    pin('posture.json', { kpi: dump(kpi('/infrastructure')), section: dump(screen.getByTestId('posture-section')) })
+    expect(screen.queryByTestId('posture-section')).toBeNull()
+    pin('posture.json', { kpi: dump(kpi('/infrastructure')) })
   }, LOOP_TIMEOUT_MS)
 })
 

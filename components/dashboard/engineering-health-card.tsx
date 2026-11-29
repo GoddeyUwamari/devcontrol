@@ -24,9 +24,9 @@ interface EngineeringHealthCardProps {
 }
 
 const WINDOW = '30d'
-const WINDOW_LABEL = 'Last 30 days'
+export const WINDOW_LABEL = 'Last 30 days'
 /** D2's form, opened on the Deployments page (lib/navigation-config.ts uses the same path). */
-const RECORD_DEPLOYMENT_HREF = '/deployments?record=1'
+export const RECORD_DEPLOYMENT_HREF = '/deployments?record=1'
 
 /**
  * Real mode reads the organization's own deployment records through the same
@@ -48,7 +48,12 @@ const RECORD_DEPLOYMENT_HREF = '/deployments?record=1'
  * deploy, from GET /api/deployments/stats, is shown on every plan. Until the
  * plan is known the DORA figures are not requested either.
  */
-export function EngineeringHealthCard({ isDemoActive, doraRows }: EngineeringHealthCardProps) {
+/**
+ * The card's data, shared with the Dashboard's "Across DevControl" DORA metrics row (PR A):
+ * the same two queries under the same organization-keyed cache entries, so the row and the
+ * card never compute the figures twice or differently.
+ */
+export function useEngineeringHealth(isDemoActive: boolean) {
   const { organization } = useAuth()
   const plan = usePlan()
   const doraOnPlan = plan.hasEntitlement('doraMetrics')
@@ -118,6 +123,11 @@ export function EngineeringHealthCard({ isDemoActive, doraRows }: EngineeringHea
         : statsData ? 'No finished deployment recorded' : '',
     },
   ]
+  return { planRequired, failed, loaded, noneRecorded, withoutResult, realRows }
+}
+
+export function EngineeringHealthCard({ isDemoActive, doraRows }: EngineeringHealthCardProps) {
+  const { planRequired, failed, loaded, noneRecorded, withoutResult, realRows } = useEngineeringHealth(isDemoActive)
 
   return (
     // Real mode is a short card, so it keeps its own compact height instead

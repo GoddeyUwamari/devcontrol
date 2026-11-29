@@ -109,9 +109,9 @@ describe('the tinted Dashboard sites use the -strong ink', () => {
     expect(within(card).getByText('Top Risk').style.color).toBe(text)
   })
 
-  it('the connected AWS pill', () => {
-    render(<DashboardHero awsConnection="connected" canConnectAws orgName="Org" lastSynced={null} />)
-    const aws = screen.getByTestId('provider-pill-aws')
+  it('the connected AWS chip', () => {
+    render(<DashboardHero awsConnection="connected" orgName="Org" />)
+    const aws = screen.getByTestId('connection-chip')
     expect(aws.style.color).toBe(STRONG.success)
     expect(aws.style.background).toBe('var(--bg-success)')
   })

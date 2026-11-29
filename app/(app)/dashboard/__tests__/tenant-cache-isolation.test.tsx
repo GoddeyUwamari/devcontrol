@@ -88,18 +88,23 @@ const SEVEN_PREFIXES = [
   ['cost-analysis-runs'],
   ['aws-accounts'],
   ['soc2-readiness'],
+  // PR A: the optimization rules catalog (analysis notes), keyed by organization from the start.
+  ['optimization-rules'],
 ] as const
 // Cost data is also keyed by the UTC day (DAY1-D10), after the organization.
 const utcDay = () => new Date().toISOString().slice(0, 10)
 const scopedKeys = (orgId: string) => [
   ['platform-dashboard-stats', orgId, utcDay()],
   ['platform-cost-summary', orgId, utcDay()],
-  ['cost-trend', '7d', orgId, utcDay()],
+  // PR A: the trend's own Dashboard entry ({ points, otherServices }), apart from the Efficiency page's points list.
+  ['cost-trend', 'dashboard', '7d', orgId, utcDay()],
   ['cost-recommendations', orgId],
   ['cost-recommendations-stats', orgId],
-  ['cost-analysis-runs', orgId],
+  // PR A: the 'all' runs list, as Cost Optimization reads it, with the organization appended.
+  ['cost-analysis-runs', 'all', 5, orgId],
   ['aws-accounts', orgId],
   ['soc2-readiness', orgId],
+  ['optimization-rules', orgId],
 ]
 
 // ── Network doubles: answer for the token's tenant at request time; gate-able ─
@@ -147,6 +152,8 @@ function installNetworkDoubles() {
     respond('cost-recommendations-stats', (t) => ({ owner: ORG[t].id, totalPotentialSavings: 0, activeRecommendations: 0 }) as never))
   vi.spyOn(costRecommendationsService, 'getAnalysisRuns').mockImplementation(() =>
     respond('cost-analysis-runs', (t) => [{ id: `run-${t}`, owner: ORG[t].id, status: 'completed' }] as never))
+  vi.spyOn(costRecommendationsService, 'getOptimizationRules').mockImplementation(() =>
+    respond('optimization-rules', (t) => ({ owner: ORG[t].id, rules: [], summary: { totalRules: 1, implementedCount: 1, plannedCount: 0, services: [] } }) as never))
   vi.spyOn(soc2Service, 'getReadiness').mockImplementation(() =>
     respond('soc2-readiness', (t) => [{ criterionId: `CC6.1-${t}`, owner: ORG[t].id, name: 'n', evidenceClaim: 'c', limitation: 'l', dispositionClass: 'A_OBSERVABLE', evaluated: false, evidenceSummary: null, computedAt: null }] as never))
 
@@ -154,6 +161,9 @@ function installNetworkDoubles() {
   vi.spyOn(monitoringService, 'getSystemHealth').mockImplementation(() => respond('system-health', () => ({ status: 'operational' }) as never))
   vi.spyOn(accountSecurityFindingsService, 'getStats').mockImplementation(() =>
     respond('account-findings', () => ({ bySeverity: { critical: 0, high: 0, medium: 0, low: 0 } }) as never))
+  // The findings list: the Security page's own cache entry (useAccountSecurityFindings), shared as it is.
+  vi.spyOn(accountSecurityFindingsService, 'getActive').mockImplementation(() =>
+    respond('account-findings-list', (t) => [{ id: `f-${t}`, owner: ORG[t].id, severity: 'high', title: `finding ${t}`, is_open: true }] as never))
   vi.spyOn(awsResourcesService, 'getStats').mockImplementation(() => respond('aws-resources', () => ({ compliance_stats: null }) as never))
   vi.spyOn(aiSummaryService, 'getSummary').mockImplementation(() => respond('ai-summary', () => ({ topRisk: null }) as never))
   vi.spyOn(systemIntelligenceService, 'getIntelligence').mockImplementation(() => respond('system-intelligence', () => null as never))
@@ -255,8 +265,8 @@ describe('cross-user cache bleed: user A (org A) → soft logout → user B (org
     // ── User A: all seven tenant queries cached, plus one A request still in flight.
     await loadDashboardAs('a')
     const aRefetch = gate('cost-analysis-runs')
-    await act(async () => { void client.refetchQueries({ queryKey: ['cost-analysis-runs', ORG.a.id] }) })
-    expect(client.getQueryState(['cost-analysis-runs', ORG.a.id])?.fetchStatus).toBe('fetching')
+    await act(async () => { void client.refetchQueries({ queryKey: ['cost-analysis-runs', 'all', 5, ORG.a.id] }) })
+    expect(client.getQueryState(['cost-analysis-runs', 'all', 5, ORG.a.id])?.fetchStatus).toBe('fetching')
     expect(tenantDataEntries().length).toBeGreaterThanOrEqual(7)
 
     // ── Soft logout through the real AuthProvider.logout().
@@ -388,6 +398,11 @@ describe('each identity transition resets the cache on its own (not relying on l
 describe('defense in depth: the seven tenant queries are keyed by organization', () => {
   it('uses [existingKey..., organizationId] (cost keys: then the UTC day) for all seven, and never the legacy unscoped keys', async () => {
     await loadDashboardAs('a')
+    // PR A: the AI summary is no longer requested (the Top risk card is merged into the banner).
+    expect(calls['ai-summary'] ?? 0).toBe(0)
+    // The findings list is the Security page's own entry, shared exactly (rule 3); it is cleared on
+    // every identity transition with the rest of the cache (the tests above).
+    await waitFor(() => expect(client.getQueryData(['account-security-findings', undefined])).toBeDefined())
     for (const key of scopedKeys(ORG.a.id)) expect(client.getQueryData(key)).toBeDefined()
     for (const [name] of SEVEN_PREFIXES) {
       expect(client.getQueryCache().find({ queryKey: [name], exact: true })).toBeUndefined()

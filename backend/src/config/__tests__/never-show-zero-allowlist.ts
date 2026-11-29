@@ -47,10 +47,6 @@ export const ALLOWLIST: Record<string, Entry[]> = {
     ['r.savings.toLocaleString()', 'Wasteful-resources table: a real row has savings null (rendered "—"); only the demo rows carry figures, all positive constants.', { within: 'r.savings != null' }],
     ['r.savings', 'Mobile card of the same rows ("Save $X/mo"): real rows null ("Savings —"), demo rows positive constants.', { within: 'r.savings != null' }],
   ],
-  'app/(app)/dashboard/page.tsx': [
-    ['formatSavingsCents(monthlySavings)', 'Inside savingsShown (monthlySavings > 0); monthlySavings is roundCents\'d (or the demo 1922), so it is at least $0.01.', { count: 2, within: 'savingsShown' }],
-    ['formatSavingsCents(annualSavings)', 'Inside savingsShown: annualSavings = roundCents(monthlySavings x 12) with monthlySavings at least $0.01.', { within: 'savingsShown' }],
-  ],
   'app/(app)/infrastructure/page.tsx': [
     ['formatSavingsCurrency(totalRecoverable)', 'Rendered only when pricedCount > 0, i.e. at least one estimate above $0 is summed (ruling Q4).', { within: 'pricedCount > 0' }],
     ['formatSavingsTotal(recommendationStats!.totalPotentialSavings, recommendationStats!.estimatedFindings)', 'Only for describeSavingsTotal kind "firm": total above $0, or 0 with positive estimates (formatSavingsTotal prints "<$0.01").', { within: "savingsTotal.kind === 'firm'" }],

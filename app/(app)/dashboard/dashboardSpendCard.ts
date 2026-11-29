@@ -14,12 +14,38 @@
  * Router only permits a fixed set of named exports from a page file.
  */
 import type { CostSummary } from '@/lib/types'
-import { describeComparisonWindows, describeMonthOverMonth, describeSpend, estimateCoverageSub, formatUsd, LATEST_DAYS_REPORTING, MOM_BASIS_LABEL, monthHasUnfinishedDays, monthStateOf, NO_BILLED_DAYS_YET, noBilledDaysThisMonth, noChargesReportedYet, noFinalDayThisMonth, previousMonthLine, roundCents, spendPeriodLabel } from '../costs/cost-display'
+import { describeComparisonWindows, describeMonthOverMonth, describeSpend, estimateCoverageSub, formatUsd, LATEST_DAYS_REPORTING, MOM_BASIS_LABEL, monthHasUnfinishedDays, monthStateOf, NO_BILLED_DAYS_YET, noBilledDaysThisMonth, noChargesReportedYet, noFinalDayThisMonth, previousMonthLine, spendPeriodLabel } from '../costs/cost-display'
+
+/**
+ * The change line's colour in every direction (PR A): neutral grey, never red,
+ * amber or green. A month-over-month change is not a verdict on its own.
+ */
+export const SPEND_CHANGE_COLOR = 'var(--text-secondary)'
+
+/** Demo mode's sample change line (the former demo badge's figure), labelled "Demo" on the tile. */
+export const DEMO_SPEND_CHANGE_LINE = { label: '+8% vs last 30 days', direction: 'up' as const, testId: 'spend-change' }
+
+/**
+ * A net amount that rounds to $0.00 at the formatter's cent rounding (|net| <
+ * $0.005, -0 included) is the zero case, never "-$0.00": the same rule as the
+ * cost trend chart's tooltip (cost-trend-chart.tsx formatNet). Every other
+ * amount keeps the formatter's own rounding (-0.005 is "-$0.01" in both places).
+ */
+export function isZeroNet(amount: number): boolean {
+  return Math.abs(amount) < 0.005
+}
+export function formatNetUsd(amount: number): string {
+  return formatUsd(isZeroNet(amount) ? 0 : amount)
+}
+/** "+$3.20", "-$1.05", "$0.00" under the zero rule above. */
+function formatSignedNetUsd(amount: number): string {
+  return !isZeroNet(amount) && amount > 0 ? `+${formatUsd(amount)}` : formatNetUsd(amount)
+}
 
 export interface DashboardSpendCard {
   label: string
   value: string
-  /** Only when a real comparison exists; never a flat line for a missing one. */
+  /** Only when a real comparison exists; never a flat line for a missing one. Always neutral grey (SPEND_CHANGE_COLOR). */
   trend?: { direction: 'up' | 'down' | 'flat'; label: string; color: string }
   /** The one concise basis line on the card face; null while loading. */
   caption: string | null
@@ -45,11 +71,14 @@ function spendFaceCaption(section: CostSummary['spend'] | undefined, spend: Retu
     return coverage ? estimateCoverageSub(coverage) : spend.sub
   }
   if (spend.provenance !== 'actual' || !section?.data) return spend.sub
-  // The month-to-date period, in UTC (Cost Explorer's own day boundary).
+  // "<range> (UTC) · AWS Cost Explorer · latest days still updating" (PR A): the
+  // month-to-date period, in UTC (Cost Explorer's own day boundary), then the source.
   const period = spendPeriodLabel(section)
-  const notes = [...(period ? [period] : []), 'Actual · AWS Cost Explorer']
+  const notes = [...(period ? [period] : []), 'AWS Cost Explorer']
   const state = monthStateOf(section)
-  if ((section.data.amount ?? 0) < 0) notes.push('net of credits')
+  const amount = section.data.amount ?? 0
+  // A net in the zero case is $0.00, not a credit.
+  if (amount < 0 && !isZeroNet(amount)) notes.push('net of credits')
   // A charge already reported on day 1 is "latest days still updating", never
   // "no billed days" next to a number (DAY1-D6).
   if (state === 'no_billed_days_yet') notes.push(NO_BILLED_DAYS_YET)
@@ -70,9 +99,10 @@ function spendFaceCaption(section: CostSummary['spend'] | undefined, spend: Retu
  * $0.00 is the zero case (never "-$0.00"). `value` is the signed dollar change.
  */
 export function undefinedPercentLabel(value: string, previousWindowTotal: number | null | undefined): string {
-  const cents = typeof previousWindowTotal === 'number' && Number.isFinite(previousWindowTotal) ? roundCents(previousWindowTotal) : 0
-  return cents < 0
-    ? `${value} · Same days last month netted ${formatUsd(cents)} (credits exceeded charges)`
+  const net = typeof previousWindowTotal === 'number' && Number.isFinite(previousWindowTotal) ? previousWindowTotal : 0
+  // The chart's zero rule (isZeroNet): exactly -$0.005 is "-$0.01" here as in the chart's tooltip, never "$0".
+  return net < 0 && !isZeroNet(net)
+    ? `${value} · Same days last month netted ${formatUsd(net)} (credits exceeded charges)`
     : `${value} vs same days last month (% change undefined: last month was $0)`
 }
 
@@ -90,8 +120,12 @@ export function computeDashboardSpendCard(params: {
   if (isLoading) return { label: spend.label, value: spend.value, caption: null, previousMonth: null, evidence: null }
 
   const noBilledDays = noBilledDaysThisMonth(costSummary?.spend)
-  // Nothing reported yet this month is "no data yet", not a measured $0.00.
-  const value = noChargesReportedYet(costSummary?.spend) ? '—' : spend.value
+  // Nothing reported yet this month is "no data yet", not a measured $0.00. A billed
+  // net in the zero case is "$0.00", never "-$0.00" (the chart's rule, isZeroNet).
+  const value = noChargesReportedYet(costSummary?.spend) ? '—'
+    : spend.provenance === 'actual' && spend.amount !== null ? formatNetUsd(spend.amount)
+    : spend.value
+
   const caption = spendFaceCaption(costSummary?.spend, spend)
   let trend: DashboardSpendCard['trend']
   let comparison: string
@@ -103,21 +137,14 @@ export function computeDashboardSpendCard(params: {
     // them: no day has finished, so there is nothing like-for-like to compare.
     comparison = 'No comparison until a day of this month has finished reporting · AWS Cost Explorer is still reporting the latest days'
   } else if (mom.direction !== null) {
-    // A window that includes today compares against a day Cost Explorer is
-    // still billing, so its direction is not yet a verdict: neutral, never the
-    // "improvement" green. Otherwise the same thresholds as before: rising
-    // spend on a bill of $100+ is a danger color.
-    const color = mom.includesToday
-      ? 'var(--text-secondary)'
-      : mom.direction === 'up'
-        ? ((spend.amount ?? 0) >= 100 ? 'var(--text-danger)' : 'var(--text-warning)')
-        : mom.direction === 'down' ? 'var(--text-success)' : 'var(--text-warning)'
+    // Neutral grey in every direction (PR A): never red, amber or green.
+    const changeAmount = costSummary?.monthOverMonth.data?.changeAmount
     trend = {
       direction: mom.direction,
       label: mom.changePercent !== null
         ? `${mom.value} vs same days last month`
-        : undefinedPercentLabel(mom.value, costSummary?.monthOverMonth.data?.previousWindowTotal),
-      color,
+        : undefinedPercentLabel(typeof changeAmount === 'number' ? formatSignedNetUsd(changeAmount) : mom.value, costSummary?.monthOverMonth.data?.previousWindowTotal),
+      color: SPEND_CHANGE_COLOR,
     }
     const windows = costSummary?.monthOverMonth.data ? ` · ${describeComparisonWindows(costSummary.monthOverMonth.data)}` : ''
     // Built from the daily trend's real nets (finished days, nothing floored at $0; PR B1), so no clamping note.
@@ -126,5 +153,8 @@ export function computeDashboardSpendCard(params: {
     const failed = isError || costSummary?.monthOverMonth.state === 'error'
     comparison = failed ? 'Month-over-month could not be retrieved' : 'Month-over-month not available'
   }
+  // The inventory estimate (PR A): the value and its "K of N priced · not AWS billed" line,
+  // never a change line beside it (the comparison is Cost Explorer's, not the estimate's).
+  if (spend.provenance === 'estimated') trend = undefined
   return { label: spend.label, value, trend, caption, previousMonth: previousMonthLine(costSummary?.spend), evidence: { source: spend.sub, comparison } }
 }

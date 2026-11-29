@@ -42,8 +42,8 @@ const tile = (spend: Spend) => describeOverview(inputs({ costSummary: ready({ sp
 
 describe('four spend states never render the same way', () => {
   it('Dashboard card', () => {
-    expect(card(STATES.measuredZero)).toMatchObject({ value: '$0.00', caption: 'Nov 1–12 (UTC) · Actual · AWS Cost Explorer · today still billing', previousMonth: null })
-    expect(card(STATES.noDataYet)).toMatchObject({ value: '—', caption: 'Nov 1 (UTC) · Actual · AWS Cost Explorer · no billed days yet this month', previousMonth: 'October (UTC): $412.30 · latest days still updating' })
+    expect(card(STATES.measuredZero)).toMatchObject({ value: '$0.00', caption: 'Nov 1–12 (UTC) · AWS Cost Explorer · today still billing', previousMonth: null })
+    expect(card(STATES.noDataYet)).toMatchObject({ value: '—', caption: 'Nov 1 (UTC) · AWS Cost Explorer · no billed days yet this month', previousMonth: 'October (UTC): $412.30 · latest days still updating' })
     expect(card(STATES.unavailable)).toMatchObject({ value: '—', caption: 'Could not be retrieved', previousMonth: null })
     expect(card(STATES.notConnected)).toMatchObject({ value: '—', caption: 'Not available · no AWS Cost Explorer data or inventory estimate', previousMonth: null })
     const faces = Object.values(STATES).map((s) => { const c = card(s); return `${c.value} | ${c.caption}` })
@@ -62,13 +62,13 @@ describe('four spend states never render the same way', () => {
 describe('no data yet is only the first days of a month with nothing reported', () => {
   it('a charge already reported on Nov 1 is shown as is, with "latest days still updating" -- never "no billed days" beside a number (DAY1-D6)', () => {
     const s = billed({ start: '2026-11-01', endExclusive: '2026-11-02', amount: 4.2, finishedThrough: '2026-10-30', topServices: [EC2], previousMonth: OCTOBER })
-    expect(card(s)).toMatchObject({ value: '$4.20', caption: 'Nov 1 (UTC) · Actual · AWS Cost Explorer · latest days still updating' })
+    expect(card(s)).toMatchObject({ value: '$4.20', caption: 'Nov 1 (UTC) · AWS Cost Explorer · latest days still updating' })
     expect(tile(s)).toMatchObject({ value: '$4.20', captions: [['whole account · billed, from Cost Explorer · latest days still updating'], expect.anything()] })
   })
 
   it('Nov 2 (no finished day yet, nothing reported): "—", still no billed days yet (evidence, not the calendar); October is finished, so no "still updating"', () => {
     const s = billed({ start: '2026-11-01', endExclusive: '2026-11-03', amount: 0, finishedThrough: '2026-10-31', previousMonth: OCTOBER })
-    expect(card(s)).toMatchObject({ value: '—', caption: 'Nov 1–2 (UTC) · Actual · AWS Cost Explorer · no billed days yet this month', previousMonth: 'October (UTC): $412.30' })
+    expect(card(s)).toMatchObject({ value: '—', caption: 'Nov 1–2 (UTC) · AWS Cost Explorer · no billed days yet this month', previousMonth: 'October (UTC): $412.30' })
     expect(tile(s)).toMatchObject({ value: '—', captions: [['whole account · billed, from Cost Explorer · no billed days yet this month'], expect.anything()] })
   })
 

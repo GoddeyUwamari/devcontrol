@@ -1,6 +1,7 @@
 /**
- * The Dashboard's time lines (PR-UI-b): the header's "Last scan · Last login",
- * the DevControl service status card, and the "Data freshness" row. Every time
+ * The Dashboard's time lines (PR-UI-b; PR A): the header's scan line, the
+ * DevControl service status (since PR A a line in "Data freshness", no longer
+ * its own card), and the "Data freshness" row. Every time
  * comes from data the page already loaded; a part with no source is left out,
  * never filled with the page-load time. Pure, so it is tested without a render.
  *
@@ -16,23 +17,22 @@ import { billedThroughInPeriod, NO_BILLED_DAYS_YET, shortDay } from '../costs/co
 // ── Header ──
 
 /**
- * "Last scan finished today, 6:02 PM · Last login: yesterday, 9:14 AM". The
- * scan part is the Services page's header line (servicesTruth scanState, PR
- * 3d-1 D3: running, failed or didn't finish, finished, none), from the same
- * coverage response; it is left out while coverage loads or failed. The login part is the previous sign-in only (/me previousLoginAt):
- * null or absent leaves it out, and the current sign-in is never used.
+ * "Last scan finished today, 6:02 PM · runs every 6 hours" (PR A). The scan
+ * part is the Services page's header line (servicesTruth scanState, PR 3d-1
+ * D3: running, failed or didn't finish, finished, none), from the same
+ * coverage response; null while coverage loads or failed. The cadence follows
+ * the freshness row's rule (DB-D10): left out when the region list is stale or
+ * the latest attempt didn't finish, and with no scan at all. No "Last login"
+ * (PR A: the /me request is gone).
  */
 export function headerStatusLine(i: {
   coverage: ServicesCoverage | undefined
-  previousLoginAt: string | null | undefined
   now: number
 }): string | null {
-  const parts: string[] = []
-  const scan = i.coverage ? scanState(i.coverage, i.now) : null
-  if (scan) parts.push(scan.text)
-  const login = typeof i.previousLoginAt === 'string' ? formatLocalWhen(i.previousLoginAt, i.now) : null
-  if (login) parts.push(`Last login: ${login}`)
-  return parts.length > 0 ? parts.join(' · ') : null
+  if (!i.coverage) return null
+  const scan = scanState(i.coverage, i.now)
+  const onSchedule = scan.state !== 'none' && scan.state !== 'failed' && !i.coverage.scope.enabled_regions.stale
+  return `${scan.text}${onSchedule ? ` · ${HEADER_CADENCE}` : ''}`
 }
 
 // ── DevControl service status (DB-D7) ──
@@ -83,6 +83,8 @@ export interface FreshnessSegment { key: 'costs' | 'resources' | 'alerts' | 'ser
 
 /** The discovery job's interval (resourceDiscovery.job.ts `0 *\/6 * * *`), never a clock time. */
 export const SCAN_CADENCE = 'every 6 hours'
+/** The header's form of it. */
+export const HEADER_CADENCE = `runs ${SCAN_CADENCE}`
 
 /**
  * One segment per source that has a time:
@@ -97,7 +99,10 @@ export const SCAN_CADENCE = 'every 6 hours'
  *   "every 6 hours" unless the region list is stale or the latest attempt
  *   didn't finish (DB-D10; the shared scan state's failed / didn't finish).
  * - Alerts: Resource checks' CloudWatch capturedAt, once that section has loaded (DB-D9).
- * - DevControl service: the last /health check.
+ * - DevControl service: the last /health check. With `serviceStatus` (PR A), its
+ *   status line moved here from the service status card: "Operational · Checked
+ *   <time>" (Degraded / Unavailable / Checking…), always shown; without it, the
+ *   check time alone, as before.
  */
 export function dataFreshnessSegments(i: {
   costSummary: CostSummary | undefined
@@ -105,6 +110,8 @@ export function dataFreshnessSegments(i: {
   coverage: ServicesCoverage | undefined
   cloudwatchCapturedAt: number | null
   serviceCheckedAt: string | null | undefined
+  /** The /health check's status (serviceStatusView): the service line's value. */
+  serviceStatus?: Pick<ServiceStatusView, 'value'>
   now: number
 }): FreshnessSegment[] {
   const segments: FreshnessSegment[] = []
@@ -141,7 +148,11 @@ export function dataFreshnessSegments(i: {
   if (alerts) segments.push({ key: 'alerts', label: 'Alerts', text: `CloudWatch · checked ${alerts}` })
 
   const service = formatLocalWhen(i.serviceCheckedAt, i.now)
-  if (service) segments.push({ key: 'service', label: 'DevControl service', text: `checked ${service}` })
+  if (i.serviceStatus) {
+    segments.push({ key: 'service', label: 'DevControl service', text: `${i.serviceStatus.value}${service ? ` · Checked ${service}` : ''}` })
+  } else if (service) {
+    segments.push({ key: 'service', label: 'DevControl service', text: `checked ${service}` })
+  }
 
   return segments
 }

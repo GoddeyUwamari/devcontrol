@@ -10,7 +10,7 @@
  *     redirect) and sees what the dashboard will show and how connecting
  *     works, in words only, with no connected content; a failed accounts
  *     request is "unknown", never "not connected";
- *   - the AI Summary request carries nothing from the page (no MoM value);
+ *   - the AI Summary is not requested (PR A: Top risk merged into the banner);
  *   - a failed or empty cost trend reads as such, not as a $0 chart.
  * All figures are test fixtures, not production data.
  */
@@ -180,7 +180,7 @@ describe('connection gates and the connection state ignore the cost evidence', (
       if (legacy === 'servicesOnly') expect(screen.getByText(SYNCING_BANNER)).toBeInTheDocument()
       else expect(screen.queryByText(SYNCING_BANNER)).not.toBeInTheDocument()
       // The primary KPI row renders (isAwsConnected) in every case.
-      expect(screen.getByText('Security Posture')).toBeInTheDocument()
+      expect(screen.getByText('Security posture')).toBeInTheDocument()
     })
   }
 
@@ -220,7 +220,7 @@ describe('connection gates and the connection state ignore the cost evidence', (
 
     expect(await screen.findByTestId('dashboard-preview')).toBeInTheDocument()
     await gateInputsSettled()
-    expect(screen.queryByTestId('provider-pill-aws')?.getAttribute('data-state')).not.toBe('connected')
+    expect(screen.queryByTestId('connection-chip')?.getAttribute('data-state')).not.toBe('connected')
     expectNoConnectedContent()
     expectNoNavigation()
   })
@@ -565,7 +565,7 @@ describe('while the accounts request is unresolved', () => {
     expect(client.getQueryState(['aws-accounts', 'org-test'])?.status).toBe('pending')
     expect(screen.queryByTestId('aws-connection-line')).not.toBeInTheDocument()
     expect(document.body.textContent).not.toMatch(/Couldn't check/)
-    expect(screen.queryByTestId('provider-pill-aws')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('connection-chip')).not.toBeInTheDocument()
     expect(screen.getByRole('heading', { level: 1 })).toBeInTheDocument()
     expectNoNavigation()
     expectNoConnectedContent()
@@ -592,11 +592,11 @@ describe('a failed accounts request is unknown, never "not connected"', () => {
     expect(document.body.textContent).not.toMatch(OLD_COPY)
     expect(notConnectedMentions()).toBe(0)
     expect(screen.getAllByTestId('aws-connection-line')).toHaveLength(1)
-    // No AWS pill either way; the other providers' pills are untouched.
-    expect(screen.queryByTestId('provider-pill-aws')).not.toBeInTheDocument()
+    // No connection chip either way; PR A removed the GCP / Azure "soon" chips.
+    expect(screen.queryByTestId('connection-chip')).not.toBeInTheDocument()
     expect(screen.queryByRole('link', { name: 'Connect AWS' })).not.toBeInTheDocument()
-    expect(screen.getByTestId('provider-pill-gcp')).toHaveTextContent('GCP soon')
-    expect(screen.getByTestId('provider-pill-azure')).toHaveTextContent('Azure soon')
+    expect(screen.queryByTestId('provider-pill-gcp')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('provider-pill-azure')).not.toBeInTheDocument()
     expect(screen.getByRole('heading', { level: 1 })).toBeInTheDocument()
     expectNoNavigation()
     expectNoConnectedContent()
@@ -633,7 +633,7 @@ describe('a failed accounts request is unknown, never "not connected"', () => {
     const line = await screen.findByTestId('aws-connection-line', undefined, AFTER_RETRY)
     expect(line).toHaveAttribute('data-state', 'unknown')
     await gateInputsSettled()
-    expect(screen.queryByTestId('provider-pill-aws')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('connection-chip')).not.toBeInTheDocument()
     expectNoConnectedContent()
     expectNoNavigation()
   })
@@ -657,7 +657,7 @@ describe('demo mode is off', () => {
 })
 
 describe('a connected organization is unchanged', () => {
-  it.each(['owner', 'member', 'viewer'])('%s: the connected dashboard, the AWS pill, no connection line, and the AI Summary requested', async (role) => {
+  it.each(['owner', 'member', 'viewer'])('%s: the connected dashboard, the connection chip, no connection line, and no AI Summary request (PR A)', async (role) => {
     signInAs(role)
     setup(LEGACY_STATS.zero, { spend: actual(3), monthOverMonth: noMom('unavailable') })
     renderDashboard()
@@ -665,30 +665,32 @@ describe('a connected organization is unchanged', () => {
     await spendCardText('$3.00')
     await gateInputsSettled()
     expect(screen.getByTestId('kpi-row')).toBeInTheDocument()
-    expect(screen.getByText('Security Posture')).toBeInTheDocument()
-    expect(screen.getByTestId('provider-pill-aws')).toHaveAttribute('data-state', 'connected')
+    expect(screen.getByText('Security posture')).toBeInTheDocument()
+    expect(screen.getByTestId('connection-chip')).toHaveAttribute('data-state', 'connected')
+    expect(screen.getByTestId('connection-chip')).toHaveTextContent('AWS account connected')
     expect(screen.queryByTestId('aws-connection-line')).not.toBeInTheDocument()
     expectNoPreview()
     expect(document.body.textContent).not.toMatch(/Connect your AWS account|to get started|Setup takes|AWS not connected/i)
     expectNoNavigation()
-    await waitFor(() => expect(aiSummaryService.getSummary).toHaveBeenCalled())
+    // PR A: the Top risk card is merged into the recommended action banner; the backend endpoint stays.
+    expect(aiSummaryService.getSummary).not.toHaveBeenCalled()
   })
 })
 
-describe('the AWS pill follows connection.health (AWS connect PR D1)', () => {
+describe('the connection chip follows connection.health (AWS connect PR D1; PR A wording)', () => {
   it.each([
     ['ok', 'connected', null],
     ['failing', 'failing', '/connect-aws'],
     ['lost', 'lost', '/connect-aws'],
     ['not_checked_recently', 'not-checked', '/connect-aws'],
     ['not_checked_yet', 'not-checked', '/connect-aws'],
-  ])('health %s: the pill is %s', async (health, dataState, href) => {
+  ])('health %s: the chip is %s', async (health, dataState, href) => {
     signInAs('member')
     awsHealth = { state: health, since: '2026-11-11T10:00:00.000Z' }
     setup(LEGACY_STATS.zero, { spend: actual(3), monthOverMonth: noMom('unavailable') })
     renderDashboard()
     await spendCardText('$3.00')
-    const pill = await screen.findByTestId('provider-pill-aws')
+    const pill = await screen.findByTestId('connection-chip')
     expect(pill).toHaveAttribute('data-state', dataState)
     expect(pill.getAttribute('href')).toBe(href)
   })
@@ -709,15 +711,14 @@ describe('the spend card reads the evidence', () => {
   })
 })
 
-describe('AI Summary input', () => {
-  it('the page sends the AI Summary request nothing -- no month-over-month value in any state', async () => {
+describe('AI Summary (PR A: no longer requested)', () => {
+  it('no evidence state requests the AI summary', async () => {
     for (const [, summary, value] of EVIDENCE) {
-      vi.mocked(aiSummaryService.getSummary).mockClear()
       setup(LEGACY_STATS.billing, summary)
       const { unmount } = renderDashboard()
       await spendCardText(value)
-      await waitFor(() => expect(aiSummaryService.getSummary).toHaveBeenCalled())
-      for (const call of vi.mocked(aiSummaryService.getSummary).mock.calls) expect(call).toEqual([])
+      await gateInputsSettled()
+      expect(aiSummaryService.getSummary).not.toHaveBeenCalled()
       unmount()
       client.clear()
     }
