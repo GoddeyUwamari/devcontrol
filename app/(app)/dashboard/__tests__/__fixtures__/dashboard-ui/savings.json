@@ -110,6 +110,7 @@
       "[icon]",
       "Cost-saving opportunities {class=text-section text-ink}",
       "Could not be retrieved {class=text-meta text-ink-muted}",
+      "Retry {color=var(--text-accent) class=text-label} [button]",
       "2 active cost checks across 1 service category · Last analysis about 3 hours ago (manual) {class=text-meta text-ink-muted}",
       "Analysis notes: {class=text-ink}"
     ]

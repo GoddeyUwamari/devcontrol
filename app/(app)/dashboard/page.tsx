@@ -218,7 +218,7 @@ export default function DashboardPage() {
 
   // Same authoritative cost_recommendations boundary /costs and /cost-optimization
   // already consume, via costRecommendationsService -- no independent fetch/transform.
-  const { data: costRecsRaw, isLoading: costRecsLoading, isError: costRecsFailed } = useQuery<CostRecommendation[]>({
+  const { data: costRecsRaw, isLoading: costRecsLoading, isError: costRecsFailed, refetch: refetchCostRecs } = useQuery<CostRecommendation[]>({
     queryKey: ['cost-recommendations', organization?.id],
     queryFn: () => costRecommendationsService.getAll({ status: 'ACTIVE' }),
     staleTime: 60_000, refetchInterval: 300_000,
@@ -228,7 +228,7 @@ export default function DashboardPage() {
 
   // Server-computed aggregate (same SUM /costs and /costs/efficiency use via
   // getStats()) rather than a client-side reduce over costRecsRaw.
-  const { data: costRecStats, isLoading: costRecStatsLoading, isError: costRecStatsFailed } = useQuery({
+  const { data: costRecStats, isLoading: costRecStatsLoading, isError: costRecStatsFailed, refetch: refetchCostRecStats } = useQuery({
     queryKey: ['cost-recommendations-stats', organization?.id],
     queryFn: costRecommendationsService.getStats,
     staleTime: 60_000, refetchInterval: 300_000,
@@ -240,14 +240,14 @@ export default function DashboardPage() {
   // deriveCostScanState exactly as Cost Optimization reads them (its key
   // ['cost-analysis-runs', 'all', 5], here with the organization appended). A
   // discovery job is read only when the organization has no run row at all.
-  const { data: analysisRuns, isError: analysisRunsFailed } = useQuery({
+  const { data: analysisRuns, isError: analysisRunsFailed, refetch: refetchAnalysisRuns } = useQuery({
     queryKey: ['cost-analysis-runs', 'all', 5, organization?.id],
     queryFn: () => costRecommendationsService.getAnalysisRuns(5, 'all'),
     staleTime: 60_000, refetchInterval: 300_000,
     refetchOnWindowFocus: false, refetchOnMount: false, retry: false,
     enabled: !isDemoActive && !!organization?.id,
   })
-  const { data: discoveryJobs, isError: discoveryJobsFailed } = useQuery({
+  const { data: discoveryJobs, isError: discoveryJobsFailed, refetch: refetchDiscoveryJobs } = useQuery({
     queryKey: ['discovery-jobs', organization?.id],
     queryFn: () => awsResourcesService.getDiscoveryJobs(5),
     staleTime: 60_000, refetchInterval: 300_000,
@@ -444,6 +444,8 @@ export default function DashboardPage() {
     : opportunityCard ? { state: 'card', card: opportunityCard }
     // Nothing open: the finished analysis's own words ("None found", or "in the checks that ran").
     : { state: 'none', text: costScan.key === 'partial' ? NONE_FOUND_PARTIAL : costScan.key.startsWith('completed') ? NONE_FOUND : null }
+  // The section's Retry, shown on its error state only: the former savings header's refetch, unchanged.
+  const retryCostOpportunity = () => { void refetchCostRecStats(); void refetchCostRecs(); void refetchAnalysisRuns(); void refetchDiscoveryJobs() }
   const notes = isDemoActive ? [] : analysisNotes({ scan: costScan, latestRun: analysisRuns?.[0], rules: optimizationRules?.summary })
 
   // ── Infrastructure posture tile ──
@@ -488,6 +490,12 @@ export default function DashboardPage() {
   // One face caption per tile, each from data already loaded here;
   // null (omitted) whenever its data is loading, failed, or absent.
   const resourceIssues = resourceIssueCount({ bySeverity: resourceStats?.compliance_stats?.by_severity, resourceComplianceError })
+  // "1 Critical · 3 High open" from the open counts, while any exist, in place of the
+  // tier badge (SECURITY_STATUS_BADGE itself is unchanged: other pages use it). It is a
+  // count of open findings beside the score, never the score's explanation.
+  const openCounts = isDemoActive ? DEMO_FINDING_COUNTS : (findingsError ? undefined : findingCounts)
+  const openCountsBadge = securityOpenCountsBadge(openCounts, securityKpi.score !== null)
+  // The face caption leaves out the Critical and High counts while the badge shows them (once on the tile).
   const securityCaption = securityKpiCaption({
     isDemoActive,
     isLoading: securityFindingsLoading,
@@ -496,12 +504,8 @@ export default function DashboardPage() {
     resourceIssues,
     resourceScanCompleted: resourceStats?.scan_completed,
     resourceComplianceError,
+    criticalHighInBadge: openCountsBadge !== null,
   })
-  // "1 Critical · 3 High open" from the open counts, while any exist, in place of the
-  // tier badge (SECURITY_STATUS_BADGE itself is unchanged: other pages use it). It is a
-  // count of open findings beside the score, never the score's explanation.
-  const openCounts = isDemoActive ? DEMO_FINDING_COUNTS : (findingsError ? undefined : findingCounts)
-  const openCountsBadge = securityOpenCountsBadge(openCounts, securityKpi.score !== null)
   const securityBadge = openCountsBadge ?? (securityKpi.badge ? { label: securityKpi.badge.label, color: securityKpi.badge.color, status: toneStatusKind(securityKpi.badge.color), testId: 'security-status' } : null)
   const findingsSummary = isDemoActive
     ? securityScopeCaption({ findingCounts: DEMO_FINDING_COUNTS, findingsError: false, resourceIssues: null })
@@ -521,7 +525,8 @@ export default function DashboardPage() {
     securityReason: systemIntelligence?.components?.security?.reason,
     resourceScanCompleted: resourceStats?.scan_completed,
     resourceComplianceError,
-    costSource: spendCard?.evidence?.source,
+    // The spend tile's own face caption, so the two never word the same fact differently.
+    costSource: spendCard?.caption,
     intelligence: { loading: systemIntelligenceLoading || !organization?.id, components: systemIntelligence?.components },
   })
 
@@ -688,7 +693,7 @@ export default function DashboardPage() {
               hasServicesOnly (the separate, much slower 24-48h Cost Explorer billing
               sync). */}
           {showRecommendationSections && (
-            <CostOpportunitySection view={opportunityView} notes={notes} isDemoActive={isDemoActive} />
+            <CostOpportunitySection view={opportunityView} notes={notes} isDemoActive={isDemoActive} onRetry={retryCostOpportunity} />
           )}
 
           {/* ── EVIDENCE ROW: AWS cost trend + Security findings ── */}

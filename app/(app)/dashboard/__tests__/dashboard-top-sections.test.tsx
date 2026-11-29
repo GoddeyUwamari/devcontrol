@@ -28,6 +28,7 @@ import { soc2Service } from '@/lib/services/soc2.service'
 import { complianceFrameworksService } from '@/lib/services/compliance-frameworks.service'
 import awsServicesService from '@/lib/services/aws-services.service'
 import { SERVICE_LIMIT_CONTACT_HREF } from '@/lib/service-limit/copy'
+import { DAY2_CHARGE } from '../../costs/__tests__/month-state-fixtures'
 
 vi.mock('next/navigation', () => {
   const router = { push: () => {}, replace: () => {}, refresh: () => {}, back: () => {}, forward: () => {}, prefetch: () => {} }
@@ -261,7 +262,8 @@ describe('3. one derived caption per face; long evidence stays in the panels', (
     await settled()
     await waitFor(() => expect(within(kpi('/security')).getByTestId('kpi-caption')).toHaveTextContent('compliance scan pending'))
     expect(within(kpi('/costs')).getByTestId('kpi-caption')).toHaveTextContent(/^Oct 1–14 \(UTC\) · AWS Cost Explorer · today still billing$/)
-    expect(within(kpi('/security')).getByTestId('kpi-caption')).toHaveTextContent(/^1 critical · 3 high · 1 low account findings · compliance scan pending$/)
+    // Critical and High are in the "1 Critical · 3 High open" badge, so the caption has the rest (review K-1).
+    expect(within(kpi('/security')).getByTestId('kpi-caption')).toHaveTextContent(/^1 low account finding · compliance scan pending$/)
     expect(within(kpi('/infrastructure')).queryByTestId('kpi-caption')).toBeNull()
   })
 
@@ -423,6 +425,25 @@ describe('Security posture tile: "N Critical · N High open" from the open count
     expect(tile.textContent).not.toMatch(/because|based on|from \d|score of/i)
   })
 
+  it('each open count appears exactly once on the tile: Critical and High in the badge, the rest in the caption', async () => {
+    vi.spyOn(accountSecurityFindingsService, 'getStats').mockResolvedValue({ bySeverity: { critical: 1, high: 2, medium: 2, low: 1 } } as never)
+    vi.spyOn(awsResourcesService, 'getStats').mockResolvedValue({ compliance_stats: { by_severity: { critical: 0, high: 1, medium: 1, low: 1 } }, scan_completed: true } as never)
+    renderDashboard()
+    await settled()
+    await waitFor(() => expect(within(kpi('/security')).getByTestId('kpi-caption')).toHaveTextContent(/^2 medium · 1 low account findings · 3 resource issues$/))
+    const tile = kpi('/security')
+    expect(within(tile).getByTestId('security-open-counts')).toHaveTextContent(/^1 Critical · 2 High open$/)
+    // The tile's text nodes, one per piece (textContent would run "/ 100" into "1 Critical").
+    const walker = document.createTreeWalker(tile, NodeFilter.SHOW_TEXT)
+    const pieces: string[] = []
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) pieces.push(n.textContent ?? '')
+    const face = pieces.join(' | ')
+    expect(face.match(/\b1 critical\b/gi)).toHaveLength(1)
+    expect(face.match(/\b2 high\b/gi)).toHaveLength(1)
+    expect(face.match(/\b2 medium\b/gi)).toHaveLength(1)
+    expect(face.match(/\b1 low\b/gi)).toHaveLength(1)
+  })
+
   it('High only: "3 High open"; none Critical or High open: the existing tier badge', async () => {
     vi.spyOn(accountSecurityFindingsService, 'getStats').mockResolvedValue({ bySeverity: { critical: 0, high: 3, medium: 2, low: 1 } } as never)
     const { unmount } = renderDashboard()
@@ -516,6 +537,35 @@ describe('8. a missing score is "—", never 0', () => {
     renderDashboard()
     await waitFor(() => expect(within(kpi('/costs')).getByText('—')).toBeInTheDocument())
     expect(kpi('/costs').textContent).not.toContain('$0')
+  })
+})
+
+describe('What this scan covers: the Costs row words the spend basis exactly as the tile does (review N-3)', () => {
+  const costsRow = () => screen.getByTestId('scan-coverage-costs').querySelector('dd') as HTMLElement
+
+  it('billed spend: "<range> (UTC) · AWS Cost Explorer · today still billing", the tile\'s caption', async () => {
+    renderDashboard()
+    await settled()
+    await waitFor(() => expect(screen.getByTestId('scan-coverage-costs')).toBeInTheDocument())
+    expect(costsRow().textContent).toBe('Oct 1–14 (UTC) · AWS Cost Explorer · today still billing')
+    expect(costsRow().textContent).toBe(within(kpi('/costs')).getByTestId('kpi-caption').textContent)
+    expect(costsRow().textContent).not.toMatch(/Actual|today's spend still being billed/)
+  })
+
+  it('latest days still updating: the same words in both places', async () => {
+    costSummarySpy.mockResolvedValue(DAY2_CHARGE)
+    renderDashboard()
+    await waitFor(() => expect(screen.getByTestId('scan-coverage-costs')).toBeInTheDocument())
+    expect(costsRow().textContent).toBe('Dec 1–2 (UTC) · AWS Cost Explorer · latest days still updating')
+    expect(costsRow().textContent).toBe(within(kpi('/costs')).getByTestId('kpi-caption').textContent)
+  })
+
+  it('an inventory estimate: "Estimated from K of N priced · not AWS billed spend" in both places', async () => {
+    costSummarySpy.mockResolvedValue({ spend: estimatedSpend(42.5), monthOverMonth: mom(-7, -0.7, false) })
+    renderDashboard()
+    await waitFor(() => expect(screen.getByTestId('scan-coverage-costs')).toBeInTheDocument())
+    expect(costsRow().textContent).toBe('Estimated from 3 of 4 priced · not AWS billed spend')
+    expect(costsRow().textContent).toBe(within(kpi('/costs')).getByTestId('kpi-caption').textContent)
   })
 })
 
@@ -680,7 +730,8 @@ describe('Security posture face and panel agree on the compliance scan', () => {
     vi.spyOn(awsResourcesService, 'getStats').mockResolvedValue({ compliance_stats: { total_issues: 0, by_severity: { critical: 0, high: 0, medium: 0, low: 0 }, by_category: {} }, scan_completed: true } as never)
     renderDashboard()
     await settled()
-    await waitFor(() => expect(within(kpi('/security')).getByTestId('kpi-caption')).toHaveTextContent(/^1 critical · 3 high · 1 low account findings$/))
+    // Critical and High are in the open-counts badge; the caption has the rest.
+    await waitFor(() => expect(within(kpi('/security')).getByTestId('kpi-caption')).toHaveTextContent(/^1 low account finding$/))
     const dialog = openInfo(kpi('/security'), 'About Security posture')
     expect(dialog).toHaveTextContent('Resource compliance: No open issues in the completed compliance scan')
     expect(dialog.textContent).not.toMatch(/pending|Not yet evaluated/)
@@ -740,7 +791,8 @@ describe('UI polish: tile arrows, info buttons', () => {
     vi.spyOn(awsResourcesService, 'getStats').mockResolvedValue({ compliance_stats: { total_issues: 3, by_severity: { critical: 0, high: 2, medium: 0, low: 1 }, by_category: {} }, scan_completed: true } as never)
     renderDashboard()
     await settled()
-    await waitFor(() => expect(within(kpi('/security')).getByTestId('kpi-caption')).toHaveTextContent(/^1 critical · 3 high · 1 low account findings · 3 resource issues$/))
+    // The tile leaves out the Critical and High counts its badge shows; the findings card keeps them all.
+    await waitFor(() => expect(within(kpi('/security')).getByTestId('kpi-caption')).toHaveTextContent(/^1 low account finding · 3 resource issues$/))
     expect(screen.getByTestId('security-findings-summary')).toHaveTextContent(/^1 critical · 3 high · 1 low account findings · 3 resource issues$/)
   })
 })

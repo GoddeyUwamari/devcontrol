@@ -156,5 +156,20 @@ export function computeDashboardSpendCard(params: {
   // The inventory estimate (PR A): the value and its "K of N priced · not AWS billed" line,
   // never a change line beside it (the comparison is Cost Explorer's, not the estimate's).
   if (spend.provenance === 'estimated') trend = undefined
-  return { label: spend.label, value, trend, caption, previousMonth: previousMonthLine(costSummary?.spend), evidence: { source: spend.sub, comparison } }
+  return { label: spend.label, value, trend, caption, previousMonth: previousMonthLineNet(costSummary?.spend), evidence: { source: spend.sub, comparison } }
+}
+
+/**
+ * The shared previousMonthLine (cost-display.ts, also the Costs page's) with the
+ * zero rule above on the previous month's net: a net under half a cent is
+ * "$0.00", never "-$0.00"; every other amount keeps the formatter's rounding
+ * (-$0.005 is "-$0.01"). Only the Dashboard's copy of the section is changed.
+ */
+function previousMonthLineNet(section: CostSummary['spend'] | undefined): string | null {
+  const data = section?.data
+  if (!section || !data) return previousMonthLine(section)
+  const zeroed = <T extends { amount: number }>(p: T | null | undefined): T | null | undefined =>
+    p && isZeroNet(p.amount) ? { ...p, amount: 0 } : p
+  const monthState = data.monthState ? { ...data.monthState, previousMonth: zeroed(data.monthState.previousMonth) ?? null } : data.monthState
+  return previousMonthLine({ ...section, data: { ...data, previousMonth: zeroed(data.previousMonth), monthState } })
 }

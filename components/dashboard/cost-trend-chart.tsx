@@ -542,7 +542,8 @@ export function CostTrendChart({
                     ? (hasServiceBreakdown ? COST_TREND_SUBTITLE_MONTHLY : COST_TREND_SUBTITLE_CATEGORY_MONTHLY)
                     : (hasServiceBreakdown ? COST_TREND_SUBTITLE_DAILY : COST_TREND_SUBTITLE_CATEGORY_DAILY)}
               </span>
-              <span className="block">{monthly ? COST_TREND_CLAMP_NOTE_MONTHLY : COST_TREND_CLAMP_NOTE_DAILY}</span>
+              {/* The per-service clamp note describes segments the phone view never draws: desktop only. */}
+              {!isPhone && <span className="block">{monthly ? COST_TREND_CLAMP_NOTE_MONTHLY : COST_TREND_CLAMP_NOTE_DAILY}</span>}
             </CardDescription>
           </div>
           <div className="flex flex-wrap items-center gap-2 max-w-full min-w-0 shrink-0">

@@ -9,7 +9,7 @@
  * compliance-scan rule. Fixtures, not production data.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import DashboardPage from '../page'
 import { platformStatsService } from '@/lib/services/platform-stats.service'
@@ -169,6 +169,40 @@ describe('the recommended action, the opportunity card and the stats agree (PR A
     await waitFor(() => expect(screen.getByTestId('cost-opportunity-unavailable')).toHaveTextContent('Could not be retrieved'))
     expect(screen.queryByTestId('recommended-action')).toBeNull()
     expect(opportunities().textContent).not.toMatch(/\$\d/)
+  })
+
+  it('the error state has a Retry that refetches the same queries (the former savings header\'s), and the card then loads', async () => {
+    getStats.mockRejectedValueOnce(new Error('HTTP 500'))
+    renderDashboard()
+    const retry = await screen.findByTestId('cost-opportunity-retry')
+    expect(retry).toHaveTextContent(/^Retry$/)
+    expect(within(screen.getByTestId('cost-opportunity-unavailable')).getByRole('button', { name: 'Retry' })).toBe(retry)
+    const before = [getStats, getAll, getRuns, getJobs].map((fn) => fn.mock.calls.length)
+    await act(async () => { fireEvent.click(retry) })
+    await waitFor(() => expect([getStats, getAll, getRuns, getJobs].map((fn) => fn.mock.calls.length)).toEqual(before.map((n) => n + 1)))
+    await waitFor(() => expect(within(opportunityCard()).getByTestId('cost-opportunity-figure')).toHaveTextContent('$8.50/mo'))
+    expect(screen.queryByTestId('cost-opportunity-retry')).toBeNull()
+  })
+
+  it('a failed recommendations-list request also shows Retry', async () => {
+    getAll.mockRejectedValue(new Error('HTTP 500'))
+    renderDashboard()
+    await waitFor(() => expect(within(screen.getByTestId('cost-opportunity-unavailable')).getByRole('button', { name: 'Retry' })).toBeInTheDocument())
+  })
+
+  it('no Retry outside the error state: a card, or nothing open', async () => {
+    const { unmount } = renderDashboard()
+    await waitFor(() => expect(opportunityCard()).toBeInTheDocument())
+    expect(screen.queryByTestId('cost-opportunity-retry')).toBeNull()
+    expect(within(opportunities()).queryByRole('button', { name: 'Retry' })).toBeNull()
+    unmount()
+    client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    getAll.mockResolvedValue([])
+    getStats.mockResolvedValue(stats(0, 0))
+    renderDashboard()
+    await waitFor(() => expect(screen.getByTestId('analysis-notes')).toBeInTheDocument())
+    expect(screen.queryByTestId('cost-opportunity-card')).toBeNull()
+    expect(screen.queryByTestId('cost-opportunity-retry')).toBeNull()
   })
 
   it('a failed recommendations-list request: "Could not be retrieved", never an empty state, and no banner', async () => {

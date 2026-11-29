@@ -164,7 +164,9 @@ export function securityScopeCaption(params: {
  * The Security Posture card's one face caption: both scopes (above), plus
  * "compliance scan pending" under the same rule as the panel
  * (complianceScanPending). Each part is omitted when its data is loading,
- * failed, absent, or zero.
+ * failed, absent, or zero. While the tile's open-counts badge shows the
+ * Critical and High counts (criticalHighInBadge), they are left out here
+ * ("2 medium · 1 low account findings · 3 resource issues").
  */
 export function securityKpiCaption(params: {
   isDemoActive: boolean
@@ -174,11 +176,15 @@ export function securityKpiCaption(params: {
   resourceIssues: number | null
   resourceScanCompleted: boolean | undefined
   resourceComplianceError: boolean
+  /** The tile's "N Critical · N High open" badge (securityOpenCountsBadge) is shown: those counts are left out here. */
+  criticalHighInBadge?: boolean
 }): string | null {
-  const { isDemoActive, isLoading, findingCounts, findingsError, resourceIssues, resourceScanCompleted, resourceComplianceError } = params
+  const { isDemoActive, isLoading, findingCounts, findingsError, resourceIssues, resourceScanCompleted, resourceComplianceError, criticalHighInBadge = false } = params
   if (isDemoActive || isLoading) return null
+  // Each open count appears once on the tile: Critical and High in the badge, the rest here.
+  const captionCounts = criticalHighInBadge && findingCounts ? { ...findingCounts, critical: 0, high: 0 } : findingCounts
   const parts = [
-    securityScopeCaption({ findingCounts, findingsError, resourceIssues }),
+    securityScopeCaption({ findingCounts: captionCounts, findingsError, resourceIssues }),
     complianceScanPending(resourceScanCompleted, resourceComplianceError) ? 'compliance scan pending' : null,
   ].filter((p): p is string => p !== null)
   return parts.length > 0 ? parts.join(' · ') : null

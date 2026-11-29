@@ -7,6 +7,8 @@
 import { describe, it, expect } from 'vitest'
 import type { CostSummary } from '@/lib/types'
 import { computeDashboardSpendCard, formatNetUsd, isZeroNet, SPEND_CHANGE_COLOR } from '../dashboardSpendCard'
+import { previousMonthLine } from '../../costs/cost-display'
+import { billedSummary } from '../../costs/__tests__/month-state-fixtures'
 
 const ready = { isLoading: false, isError: false }
 
@@ -70,5 +72,35 @@ describe('PR A spend tile', () => {
     expect(c.caption).toBe('Estimated from 3 of 4 priced · not AWS billed spend')
     expect(c.trend).toBeUndefined()
     expect(c.caption).not.toMatch(/UTC|Cost Explorer|%/)
+  })
+
+  describe('the previous-month line: the same zero rule (never "-$0.00")', () => {
+    // Dec 1, nothing billed for December yet: the tile shows November's net instead.
+    const day1 = (amount: number, latestDaysUpdating = false) =>
+      billedSummary({ state: 'no_billed_days_yet', endExclusive: '2026-12-02', amount: 0, finishedThrough: '2026-11-30', previous: { amount, latestDaysUpdating } })
+
+    it('a net under half a cent is $0.00', () => {
+      for (const amount of [-0.004, -0.0049, -0, 0.004]) {
+        expect(card(day1(amount)).previousMonth).toBe('November (UTC): $0.00')
+      }
+      expect(card(day1(-0.004, true)).previousMonth).toBe('November (UTC): $0.00 · latest days still updating')
+    })
+
+    it('-$0.005 keeps the formatter\'s minus; other amounts unchanged', () => {
+      expect(card(day1(-0.005)).previousMonth).toBe('November (UTC): -$0.01')
+      expect(card(day1(-12.34)).previousMonth).toBe('November (UTC): -$12.34')
+      expect(card(day1(399)).previousMonth).toBe('November (UTC): $399.00')
+      expect(card(day1(0.01, true)).previousMonth).toBe('November (UTC): $0.01 · latest days still updating')
+    })
+
+    it('a month state without previousMonth (data.previousMonth only): the same rule', () => {
+      const s = day1(-0.004)
+      const data = { ...s.spend.data!, monthState: { ...s.spend.data!.monthState!, previousMonth: null } }
+      expect(card({ ...s, spend: { ...s.spend, data } }).previousMonth).toBe('November (UTC): $0.00')
+    })
+
+    it('the shared helper (also the Costs page\'s) is called, not copied: same text for a normal amount', () => {
+      expect(card(day1(399)).previousMonth).toBe(previousMonthLine(day1(399).spend))
+    })
   })
 })

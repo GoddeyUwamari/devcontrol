@@ -23,7 +23,7 @@ export type CostOpportunityView =
  * figure is an estimate or an upper bound, never confirmed savings; an
  * unpriced group has no figure ("No dollar estimate").
  */
-export function CostOpportunitySection({ view, notes, isDemoActive = false }: { view: CostOpportunityView; notes: string[]; isDemoActive?: boolean }) {
+export function CostOpportunitySection({ view, notes, isDemoActive = false, onRetry }: { view: CostOpportunityView; notes: string[]; isDemoActive?: boolean; onRetry?: () => void }) {
   return (
     <section className="bg-[var(--surface-2)] rounded-2xl border border-border p-5 mb-6" data-testid="cost-opportunities" aria-labelledby="cost-opportunities-title">
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 mb-3">
@@ -43,7 +43,15 @@ export function CostOpportunitySection({ view, notes, isDemoActive = false }: { 
           <Skeleton className="h-3.5 w-1/4" />
         </div>
       ) : view.state === 'unavailable' ? (
-        <p className="text-meta text-ink-muted m-0" data-testid="cost-opportunity-unavailable">Could not be retrieved</p>
+        <div data-testid="cost-opportunity-unavailable">
+          <p className="text-meta text-ink-muted m-0">Could not be retrieved</p>
+          {/* The error state only (the former savings header's Retry): refetches the same queries. */}
+          {onRetry && (
+            <button type="button" onClick={onRetry} className="text-label font-semibold bg-transparent border-none p-0 mt-1.5 cursor-pointer" style={{ color: 'var(--text-accent)' }} data-testid="cost-opportunity-retry">
+              Retry
+            </button>
+          )}
+        </div>
       ) : view.state === 'none' ? (
         view.text ? <p className="text-meta text-ink-muted m-0" data-testid="cost-opportunity-none">{view.text}</p> : null
       ) : (

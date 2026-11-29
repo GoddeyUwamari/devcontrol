@@ -7,7 +7,8 @@
  *   sentence (regionPartial.ts).
  * - Security: the security component's own reason, and "Compliance scan
  *   pending" under the shared rule (complianceScanPending).
- * - Costs: the spend figure's basis (describeSpend's sub, the tile's ⓘ source).
+ * - Costs: the spend tile's face caption (dashboardSpendCard's caption), the same
+ *   wording for the same fact (basis, range, updating state).
  * - Alerts: the alert coverage component (describePostureComponent): its score
  *   and reason, "Not yet available" / "Could not be retrieved", or "Unavailable"
  *   when the System Intelligence response is missing.

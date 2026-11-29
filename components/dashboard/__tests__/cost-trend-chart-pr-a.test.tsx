@@ -29,7 +29,7 @@ vi.mock('recharts', async (importOriginal) => {
   }
 })
 
-import { CostTrendChart, netDifferenceNotes, NOT_REPORTED_INFO, phoneDailyTotal, PHONE_TOTAL_NOTE_DAILY } from '../cost-trend-chart'
+import { COST_TREND_CLAMP_NOTE_DAILY, COST_TREND_SUBTITLE_DAILY, CostTrendChart, netDifferenceNotes, NOT_REPORTED_INFO, phoneDailyTotal, PHONE_TOTAL_NOTE_DAILY } from '../cost-trend-chart'
 
 const NOW = new Date('2026-11-18T15:00:00.000Z')
 const DAYS = ['2026-11-12', '2026-11-13', '2026-11-14', '2026-11-15', '2026-11-16', '2026-11-17', '2026-11-18']
@@ -189,6 +189,51 @@ describe('phone: daily totals only', () => {
     expect(screen.getAllByTestId('cost-trend-not-reported-placeholder')).toHaveLength(1)
     // One bar series: the totals (Nov 12's -$13 net draws at $0 and paints nothing).
     expect(container.querySelectorAll('.recharts-bar')).toHaveLength(1)
+  })
+
+  // The painted height of each day's bar, in data order (0 when it paints nothing). The phone view
+  // has one series, so a painted bar is its top segment: a path "M x,y+r Q x,y … L x,y+height Z".
+  const phoneBarHeights = (container: HTMLElement) =>
+    Array.from(container.querySelectorAll('.recharts-bar-rectangle')).map((g) => {
+      const shape = g.firstElementChild
+      if (shape?.tagName.toLowerCase() !== 'path') return Number(shape?.getAttribute('height') ?? 0)
+      const nums = (shape.getAttribute('d') ?? '').match(/-?\d+(\.\d+)?/g)!.map(Number)
+      // nums: [x, y+r, Qx, y, …, x, y+height]: the top is the Q's y, the bottom the last y.
+      return nums[nums.length - 1] - nums[3]
+    })
+
+  it('at 390px each bar is max(0, the day\'s net), never the clamped category total (N-1)', async () => {
+    matchMediaPhone = true
+    // Nov 12: a -$20 credit; net -$13, segments (floored) add up to $7: no bar.
+    // Nov 13: a -$2 credit; net $7.50, segments add up to $9.50: the bar is $7.50.
+    // Nov 14: no credit; net = segments = $10.50.
+    const { container } = show(finalWeek({
+      '2026-11-12': { amounts: [-20, 1, 1, 1, 1, 1, 1, 1] },
+      '2026-11-13': { amounts: [-2, 3, 2, 1, 1, 1, 1, 0.5] },
+      '2026-11-18': { amounts: [0, 0, 0, 0, 0, 0, 0, 0] },
+    }))
+    await waitFor(() => expect(phoneBarHeights(container)).toHaveLength(DAYS.length))
+    const [nov12, nov13, nov14] = phoneBarHeights(container)
+    expect(nov12).toBe(0)
+    expect(nov14).toBeGreaterThan(0)
+    // Heights are linear from $0: the ratio is the amounts' ratio.
+    expect(nov13 / nov14).toBeCloseTo(7.5 / 10.5, 3)
+    expect(nov13 / nov14).not.toBeCloseTo(9.5 / 10.5, 2)
+  })
+
+  it('the subtitle: at 390px only the daily-totals line; on desktop both lines, unchanged', async () => {
+    matchMediaPhone = true
+    const { unmount } = show(finalWeek())
+    await waitFor(() => expect(screen.getByTestId('cost-trend-subtitle').children[0].textContent).toBe(PHONE_TOTAL_NOTE_DAILY))
+    const phone = screen.getByTestId('cost-trend-subtitle')
+    expect(Array.from(phone.children).map((c) => c.textContent)).toEqual(['Daily total · days below $0 show as $0'])
+    expect(phone.textContent).not.toContain('Negative per-service')
+    unmount()
+    matchMediaPhone = false
+    show(finalWeek())
+    const desktop = await screen.findByTestId('cost-trend-subtitle')
+    expect(Array.from(desktop.children).map((c) => c.textContent)).toEqual([COST_TREND_SUBTITLE_DAILY, COST_TREND_CLAMP_NOTE_DAILY])
+    expect(COST_TREND_CLAMP_NOTE_DAILY).toBe('After credits and refunds. Negative per-service daily amounts are shown as $0.')
   })
 
   it('the phone tooltip: the day\'s net as Total, with no segments', async () => {

@@ -185,6 +185,16 @@ describe('Security captions name both scopes', () => {
     expect(securityKpiCaption({ ...base, findingCounts: counts(0, 0), resourceIssues: 0 })).toBeNull()
   })
 
+  it('while the open-counts badge shows Critical and High, the caption leaves them out (each count once on the tile)', () => {
+    const inBadge = { ...base, criticalHighInBadge: true }
+    expect(securityKpiCaption({ ...inBadge, findingCounts: counts(1, 2, 2, 1), resourceIssues: 3 })).toBe('2 medium · 1 low account findings · 3 resource issues')
+    expect(securityKpiCaption({ ...inBadge, findingCounts: counts(1, 2, 0, 1), resourceIssues: null, resourceScanCompleted: false })).toBe('1 low account finding · compliance scan pending')
+    expect(securityKpiCaption({ ...inBadge, findingCounts: counts(1, 2), resourceIssues: 3 })).toBe('3 resource issues')
+    expect(securityKpiCaption({ ...inBadge, findingCounts: counts(1, 2), resourceIssues: null })).toBeNull()
+    // No badge (none Critical or High, no score, counts failed): the caption keeps every count.
+    expect(securityKpiCaption({ ...base, criticalHighInBadge: false, findingCounts: counts(1, 2, 2, 1), resourceIssues: 3 })).toBe('1 critical · 2 high · 2 medium · 1 low account findings · 3 resource issues')
+  })
+
   it('the tile caption is the same two scopes, without "compliance scan pending"', () => {
     expect(securityScopeCaption({ findingCounts: counts(1, 5), findingsError: false, resourceIssues: 3 })).toBe('1 critical · 5 high account findings · 3 resource issues')
     expect(securityScopeCaption({ findingCounts: counts(0, 0), findingsError: false, resourceIssues: 0 })).toBeNull()
