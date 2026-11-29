@@ -85,6 +85,11 @@ export interface AccountSecurityFinding {
   derived_status: DerivedFindingStatus;
   /** The one verified compliance-control mapping for this finding, if any applies. */
   framework_mapping: FrameworkMapping | null;
+  /**
+   * PR B's open-finding rule (the backend's isOpenFinding): active and not dismissed or
+   * accepted as a risk. The same rule as GET /stats counts. Absent from a backend before PR B.
+   */
+  is_open?: boolean;
 }
 
 export interface AccountFindingStats {
