@@ -33,6 +33,15 @@
  * No result carries an AWS message, ARN, account metadata or credential: only
  * the action name, its state and, for a refused prerequisite, that call's
  * action name. Errors are logged by name only.
+ *
+ * Optional capabilities (C4b, J-8): compute-optimizer:GetEnrollmentStatus, which
+ * only role contract v2 grants, is probed too, but reported apart from `checks`
+ * in `optional`. A v1 role is refused it: that reads `update_required` for the
+ * EC2 rightsizing capability only ("Update your DevControl connection"), never
+ * `denied` in `checks`, so the six-entry result, its count and the Connect
+ * page's warnings are what they were, and the connection is never failed by it.
+ * The probe is free (AWS Compute Optimizer has no charge for it), read-only, and
+ * skipped (no call) in a region with no Compute Optimizer endpoint.
  */
 import { EC2Client } from '@aws-sdk/client-ec2';
 import { S3Client, ListBucketsCommand } from '@aws-sdk/client-s3';
@@ -44,6 +53,8 @@ import { isUsableIndexState } from './resourceExplorer.service';
 import type { TemporaryRoleCredentials } from './connect-role-check';
 import { describeAccountRegions } from './region-list';
 import { projectLambdaFunction } from './aws-response-projections';
+import { ComputeOptimizerClient, GetEnrollmentStatusCommand } from '@aws-sdk/client-compute-optimizer';
+import { computeOptimizerAvailableIn } from './compute-optimizer-ec2-source';
 
 export type PermissionStatus = 'verified' | 'denied' | 'not_verified';
 
@@ -81,9 +92,26 @@ export function knownRefusedAction(action: unknown, status: unknown, value: unkn
     : undefined;
 }
 
+/** A capability only role contract v2 grants (C4b). */
+export type OptionalCapability = 'ec2_rightsizing';
+/**
+ *   verified                 the call succeeded: the role has the v2 read.
+ *   update_required          AWS refused it by name (a v1 role): "Update your DevControl connection".
+ *   not_available_in_region  the region has no Compute Optimizer endpoint; no call was made.
+ *   not_verified             anything else, including no client.
+ */
+export type OptionalCapabilityStatus = 'verified' | 'update_required' | 'not_available_in_region' | 'not_verified';
+export interface OptionalCapabilityEntry {
+  capability: OptionalCapability;
+  action: 'compute-optimizer:GetEnrollmentStatus';
+  status: OptionalCapabilityStatus;
+}
+
 export interface PermissionCheckReport {
   /** One entry per action in PERMISSION_CHECKS, in that order. */
   checks: PermissionCheckEntry[];
+  /** Role contract v2 capabilities, apart from `checks` (never a connection warning or failure). */
+  optional: OptionalCapabilityEntry[];
 }
 
 /** A client that can send one command; what each probe needs. */
@@ -99,6 +127,11 @@ export interface ProbeClients {
   cloudWatch: Sender;
   costExplorer: Sender;
   resourceExplorer: Sender;
+}
+
+/** C4b: the clients of the optional v2 capability probes, kept apart from the six checks'. Absent: not_verified, no call. */
+export interface OptionalProbeClients {
+  computeOptimizer?: Sender;
 }
 
 /** A UTC calendar date, YYYY-MM-DD. */
@@ -225,7 +258,7 @@ export function permissionStatusOf(error: unknown): PermissionStatus {
 }
 
 /** Real SDK clients on the connect flow's temporary credentials. Cost Explorer is global (us-east-1). */
-export function probeClientsFor(credentials: TemporaryRoleCredentials, region: string): ProbeClients {
+export function probeClientsFor(credentials: TemporaryRoleCredentials, region: string): ProbeClients & OptionalProbeClients {
   const config = { region, credentials, maxAttempts: 1 };
   return {
     ec2: new EC2Client(config),
@@ -234,11 +267,48 @@ export function probeClientsFor(credentials: TemporaryRoleCredentials, region: s
     cloudWatch: new CloudWatchClient(config),
     costExplorer: new CostExplorerClient({ ...config, region: 'us-east-1' }),
     resourceExplorer: new ResourceExplorer2Client(config),
+    computeOptimizer: new ComputeOptimizerClient(config),
   };
 }
 
+const RIGHTSIZING_PROBE = { capability: 'ec2_rightsizing', action: 'compute-optimizer:GetEnrollmentStatus' } as const;
+
 function allNotVerified(): PermissionCheckReport {
-  return { checks: PERMISSION_CHECKS.map(({ action }) => ({ action, status: 'not_verified' as const })) };
+  return {
+    checks: PERMISSION_CHECKS.map(({ action }) => ({ action, status: 'not_verified' as const })),
+    optional: [{ ...RIGHTSIZING_PROBE, status: 'not_verified' }],
+  };
+}
+
+/**
+ * The EC2 rightsizing capability (C4b, J-8): GetEnrollmentStatus in the home region.
+ * Only the narrow permission rule makes it update_required; its result (enrolled or not)
+ * is not read here: enrollment is the customer's own choice, reported by the scan.
+ */
+async function rightsizingCapability(client: Sender | undefined, region: string, timeoutMs: number, context: string): Promise<OptionalCapabilityEntry> {
+  if (!computeOptimizerAvailableIn(region)) return { ...RIGHTSIZING_PROBE, status: 'not_available_in_region' };
+  if (!client) return { ...RIGHTSIZING_PROBE, status: 'not_verified' };
+  const controller = new AbortController();
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([
+      client.send(new GetEnrollmentStatusCommand({}), { abortSignal: controller.signal }),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          controller.abort();
+          reject(Object.assign(new Error(`permission check exceeded ${timeoutMs} ms`), { name: 'TimeoutError' }));
+        }, timeoutMs);
+      }),
+    ]);
+    return { ...RIGHTSIZING_PROBE, status: 'verified' };
+  } catch (error: unknown) {
+    const status: OptionalCapabilityStatus = permissionStatusOf(error) === 'denied' ? 'update_required' : 'not_verified';
+    const name = (error as { name?: unknown } | null)?.name;
+    console.warn(`[Connect AWS] Optional capability ${RIGHTSIZING_PROBE.action}: ${status} (${typeof name === 'string' ? name.slice(0, 64) : 'unknown error'}) for ${context}`);
+    return { ...RIGHTSIZING_PROBE, status };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 /**
@@ -250,11 +320,11 @@ export async function runPermissionCheck(params: {
   region: string;
   context: string;
   timeoutMs?: number;
-  clients?: ProbeClients;
+  clients?: ProbeClients & OptionalProbeClients;
   now?: () => number;
 }): Promise<PermissionCheckReport> {
   if (!params.credentials && !params.clients) return allNotVerified();
-  let clients: ProbeClients;
+  let clients: ProbeClients & OptionalProbeClients;
   try {
     clients = params.clients ?? probeClientsFor(params.credentials!, params.region);
   } catch {
@@ -263,6 +333,7 @@ export async function runPermissionCheck(params: {
   const timeoutMs = params.timeoutMs ?? 5_000;
   const now = (params.now ?? Date.now)();
 
+  const optionalPromise = rightsizingCapability(clients.computeOptimizer, params.region, timeoutMs, params.context);
   const checks = await Promise.all(PERMISSION_CHECKS.map(async ({ action, run }): Promise<PermissionCheckEntry> => {
     const controller = new AbortController();
     let timer: NodeJS.Timeout | undefined;
@@ -293,5 +364,5 @@ export async function runPermissionCheck(params: {
       if (timer) clearTimeout(timer);
     }
   }));
-  return { checks };
+  return { checks, optional: [await optionalPromise] };
 }

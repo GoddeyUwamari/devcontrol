@@ -70,6 +70,11 @@ export const ISSUE_EBS_OLD_SNAPSHOT = 'Old EBS Snapshot';
 export const ISSUE_NAT_GATEWAY_IDLE = 'Idle NAT Gateway';
 // C3a (Rule B). The planned cloudwatch_unused_logs id is promoted (founder ruling D2).
 export const ISSUE_CLOUDWATCH_LOG_GROUP_UNUSED = 'Unused Log Group';
+// C4b. The identity the ec2_rightsizing detector will write. The catalog rule
+// stays 'planned' (no `issue` on it) until the role contract v2 publication PR
+// flips it; while it is planned the detector does not run (rightsizingEnabled()
+// in cost-optimization.service.ts), so no row carries this identity yet.
+export const ISSUE_EC2_RIGHTSIZING = 'EC2 Rightsizing';
 
 /** Display/grouping order used by the UI's service coverage list. */
 export const OPTIMIZATION_RULE_SERVICES = [

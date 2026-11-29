@@ -100,7 +100,8 @@ async function readClassicLoadBalancers(client: LowActivityTopologyClients['elbC
   }
 }
 
-async function readAutoScalingMembers(
+/** Also read by EC2 rightsizing (C4b) for its candidates: same call, same failure rule. */
+export async function readAutoScalingMembers(
   client: LowActivityTopologyClients['autoScaling'],
   instanceIds: readonly string[]
 ): Promise<TopologyReads['autoScaling']> {
