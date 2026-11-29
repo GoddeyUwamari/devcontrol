@@ -42,7 +42,8 @@ beforeEach(() => {
     [accountSecurityFindingsService, 'getStats'], [accountSecurityFindingsService, 'getActive'],
     [awsResourcesService, 'getStats'], [systemIntelligenceService, 'getIntelligence'],
   ] as const) {
-    spies.push(vi.spyOn(service as never, method as never).mockRejectedValue(new Error('a real request in demo mode') as never) as never)
+    const spyOn = vi.spyOn as unknown as (object: object, name: string) => ReturnType<typeof vi.fn>
+    spies.push(spyOn(service, method).mockRejectedValue(new Error('a real request in demo mode')))
   }
   vi.spyOn(complianceFrameworksService, 'getFrameworks').mockResolvedValue([] as never)
   vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ data: [] }) })))
