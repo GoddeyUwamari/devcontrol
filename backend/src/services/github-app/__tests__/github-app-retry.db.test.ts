@@ -154,6 +154,17 @@ async function waitFor(predicate: () => Promise<boolean>, ms: number): Promise<b
   return false;
 }
 
+/** `promise`, or a rejection naming `what` once `ms` pass. */
+async function within<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`timed out after ${ms} ms: ${what}`)), ms); });
+  try {
+    return await Promise.race([promise, deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 let orgA: string;
 let orgB: string;
 
@@ -596,17 +607,25 @@ describe('the row lock and re-check (ruling 4)', () => {
     const c = await connected(orgA);
     const id = await store(fx.admin, orgA, c, { status: 'failed', reason: 'db_40p01', attempts: 1, age: '2 hours', processedAge: '2 hours' });
     const holder = await fx.admin.connect();
-    // The holder lets go on its own timer (after the guard's 5 s lock_timeout), never waiting for the retry,
-    // so a retry that skips its guard can't hang on this lock: it shows as a wrong outcome instead.
     await holder.query('BEGIN');
     await holder.query('SELECT 1 FROM pipeline_events WHERE id = $1 FOR UPDATE', [id]);
-    const letGo = new Promise<void>((resolve) => setTimeout(() => {
-      holder.query('ROLLBACK').catch(() => undefined).finally(() => { holder.release(); resolve(); });
-    }, 8_000));
+    const holderPid = Number((await holder.query('SELECT pg_backend_pid() AS p')).rows[0].p);
+    let released: Promise<void> | null = null;
+    const letGo = () => (released ??= holder.query('ROLLBACK').then(() => undefined, () => undefined).finally(() => holder.release()));
+    let fallback: ReturnType<typeof setTimeout> | undefined;
     try {
-      expect(await retry(orgA)).toMatchObject({ considered: 1, skipped: 1, failed: 0, recorded: 0 });
+      const retried = retry(orgA);
+      // The retry's guard is waiting on this row lock...
+      expect(await waitFor(async () => ((await fx.admin.query(
+        'SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))', [holderPid])).rowCount ?? 0) > 0, 30_000)).toBe(true);
+      // ...and the holder keeps it until the retry is done (the guard's 5 s lock_timeout ends the wait). A retry
+      // whose guard waits with no lock_timeout gets the lock 20 s after its wait was seen, and shows as a wrong
+      // outcome instead of a hang.
+      fallback = setTimeout(() => { void letGo(); }, 20_000);
+      expect(await retried).toMatchObject({ considered: 1, skipped: 1, failed: 0, recorded: 0 });
     } finally {
-      await letGo;
+      clearTimeout(fallback);
+      await letGo();
     }
     expect(await rowOf(id)).toMatchObject({ status: 'failed', reason: 'db_40p01', attempts: 1, deployment_id: null });
   });
@@ -708,36 +727,57 @@ describe('fix round 2, item 13: real connection failures from the installed driv
   beforeAll(() => { own = installTenantTagReset(new Pool({ ...dbConfig(), max: 2, options: '-c role=devcontrol' })); });
   afterAll(() => own.end());
 
-  type Breaker = (client: PoolClient, pid: number) => Promise<void>;
-  /** A processor that starts a long query on the processing connection, then breaks that connection under it. */
-  const breaking = (breakIt: Breaker): EventProcessor => async (client) => {
+  /** Breaks the processing connection under its running query; true when the break took. */
+  type Breaker = (client: PoolClient, pid: number) => Promise<boolean>;
+  /** What the breaking processor saw. The test asserts it: a throw inside the processor would only become a failure reason. */
+  interface Seen { pid: number | null; runningBeforeBreak: boolean; broke: boolean }
+  /**
+   * A processor that starts a long query on the processing connection (its own pid), waits until the server shows
+   * that pid running it, then breaks that connection under it.
+   */
+  const breaking = (breakIt: Breaker, seen: Seen): EventProcessor => async (client) => {
     // pg-pool listens for no 'error' on a checked-out client, and node-pg emits one when its socket dies:
     // without a listener that is an uncaught exception (fix round 2 report, "Observed").
     client.on('error', () => undefined);
     const pid = Number((await client.query('SELECT pg_backend_pid() AS p')).rows[0].p);
-    const running = client.query('SELECT pg_sleep(10)');
-    await waitFor(async () => (await fx.admin.query(
-      "SELECT 1 FROM pg_stat_activity WHERE pid = $1 AND state = 'active' AND query LIKE 'SELECT pg_sleep%'", [pid])).rowCount === 1, 5_000);
-    await breakIt(client, pid);
-    await running;
-    throw new Error('unreachable: the running query should have failed');
+    seen.pid = pid;
+    // Settled at once, so the query's failure has a handler from the start. pg_terminate_backend() returns on the
+    // admin connection while the terminated backend sends its FATAL 57P01 on this one, and either can reach Node
+    // first: when the FATAL won, a bare client.query() promise rejected while nothing awaited it yet, and jest
+    // failed the test with that unhandled rejection (CI shard 2, 2026-11-28; review-logs/ci/github-app-retry-flake.md).
+    const running = client.query('SELECT pg_sleep(10)').then(() => null, (error: unknown) => ({ error }));
+    seen.runningBeforeBreak = await waitFor(async () => (await fx.admin.query(
+      "SELECT 1 FROM pg_stat_activity WHERE pid = $1 AND state = 'active' AND query LIKE 'SELECT pg_sleep%'", [pid])).rowCount === 1, 30_000);
+    if (!seen.runningBeforeBreak) throw new Error('the long query was never seen running');
+    seen.broke = await breakIt(client, pid);
+    const settled = await running;
+    if (settled === null) throw new Error('unreachable: the running query should have failed');
+    throw settled.error;
   };
 
   it.each<[string, string, Breaker]>([
     ['the socket is destroyed under a running query', 'connection_lost',
-      async (client) => { (client as unknown as { connection: { stream: { destroy(): void } } }).connection.stream.destroy(); }],
+      async (client) => { (client as unknown as { connection: { stream: { destroy(): void } } }).connection.stream.destroy(); return true; }],
     ['the server terminates the backend under a running query', 'db_57p01',
-      async (_client, pid) => { await fx.admin.query('SELECT pg_terminate_backend($1)', [pid]); }],
+      async (_client, pid) => (await fx.admin.query('SELECT pg_terminate_backend($1) AS t', [pid])).rows[0].t === true],
   ])('%s: the event is failed / %s (transient); after its backoff the retry records it, once', async (_label, reason, breakIt) => {
     const org = await fx.org();
     const c = await connected(org);
     const id = await store(fx.admin, org, c, { age: '20 minutes' });
     const [event] = await withOrgClient(fx.app, org, (client) => findUnprocessedEvents(client, org, c.inst));
-    expect(await processStoredEvent(own, org, event, breaking(breakIt))).toEqual({ status: 'failed', reason });
+    const seen: Seen = { pid: null, runningBeforeBreak: false, broke: false };
+    const outcome = await processStoredEvent(own, org, event, breaking(breakIt, seen));
+    // The break hit the processing connection while the server showed it running the query.
+    expect(seen).toEqual({ pid: expect.any(Number), runningBeforeBreak: true, broke: true });
+    expect(outcome).toEqual({ status: 'failed', reason });
     expect(TRANSIENT_FAILURE_REASONS).toContain(reason);
     expect(await rowOf(id)).toMatchObject({ status: 'failed', reason, attempts: 1, deployment_id: null });
+    // Not before its backoff (the database clock: attempt 1 waits 1 h)...
+    expect((await retry(org)).considered).toBe(0);
     await fx.admin.query("UPDATE pipeline_events SET processed_at = NOW() - interval '61 minutes' WHERE id = $1", [id]);
+    // ...then once: one processing (attempts 2), one deployment row.
     expect(await retry(org)).toMatchObject({ considered: 1, recorded: 1 });
+    expect(await rowOf(id)).toMatchObject({ status: 'processed', reason: null, attempts: 2, deployment_id: expect.any(String) });
     expect(await deploymentCount(org, c.serviceId)).toBe(1);
   });
 
@@ -798,8 +838,9 @@ describe('fix round 2, N-5: the guard takes the quota lock before the row lock',
     const held = new Promise<void>((r) => { holding = r; });
     let go: () => void = () => undefined;
     const gate = new Promise<void>((r) => { go = r; });
-    // The live run lets go on its own timer too, so a wrong lock order shows as a wrong outcome, never a hang.
-    const selfRelease = setTimeout(() => go(), 4_000);
+    // The live run lets go on its own timer too, so a wrong lock order shows as a wrong outcome, never a hang. The timer
+    // is longer than the wait below, so it never lets go before the retry has been seen waiting.
+    const selfRelease = setTimeout(() => go(), 60_000);
     const pausing: EventProcessor = async (client, o, ev) => {
       await client.query(QUOTA_LOCK_SQL, [o]);
       holding();
@@ -810,7 +851,7 @@ describe('fix round 2, N-5: the guard takes the quota lock before the row lock',
       const live = processStoredEvent(fx.app, org, event, pausing);
       await held;
       const retried = retryOrganization(fx.app, org, { limit: 50, log: quiet });
-      expect(await waitFor(async () => (await quotaWaiters(org)) > 0, 3_000)).toBe(true);
+      expect(await waitFor(async () => (await quotaWaiters(org)) > 0, 30_000)).toBe(true);
       // Quota first: while the retry waits for the quota lock it holds no lock on the event row. (Row first deadlocks
       // with the live run; the retry, waiting first, is the usual victim and skips, so the outcomes alone can't tell.)
       expect(await rowLockFree(id)).toBe(true);
@@ -955,7 +996,12 @@ describe('the job (ruling 2: flag; ruling 9: concurrency and interruption)', () 
     const c = await connected(org, { claimed: false });
     const id = await store(fx.admin, org, c, { reason: NOT_CLAIMED_REASON, attempts: 1, age: '8 days' });
     const job = new GitHubAppEventsJob({ source: fx.app, readConfig: disabled, listOrganizations: async () => [org], log: quiet });
-    const result = await job.runCleanup();
+    // github-app-retention.db.test.ts runs the cleanup in the same parallel run, under the same lock: wait for it.
+    let result = await job.runCleanup();
+    for (const until = Date.now() + 30_000; !result.ran && result.reason === 'lock_held' && Date.now() < until;) {
+      await new Promise((r) => setTimeout(r, 100));
+      result = await job.runCleanup();
+    }
     expect(result).toMatchObject({ ran: true, summary: { claimHolds: 1, unprocessed: 0, organizations: 1, errors: 0 } });
     expect(await rowOf(id)).toMatchObject({ status: 'ignored', reason: 'hold_expired' });
     expect(await deploymentCount(org)).toBe(0);
@@ -990,11 +1036,20 @@ describe('the job (ruling 2: flag; ruling 9: concurrency and interruption)', () 
     }
     let release: () => void = () => undefined;
     const gate = new Promise<void>((r) => { release = r; });
-    const job = new GitHubAppEventsJob({ source: fx.app, readConfig: enabledConfig, log: quiet, listOrganizations: async () => { await gate; return [org]; } });
+    let entered: () => void = () => undefined;
+    const inside = new Promise<void>((r) => { entered = r; });
+    const job = new GitHubAppEventsJob({ source: fx.app, readConfig: enabledConfig, log: quiet,
+      listOrganizations: async () => { entered(); await gate; return [org]; } });
     const first = job.runRetry();
-    await new Promise((r) => setTimeout(r, 200));
-    expect(await job.runRetry()).toEqual({ ran: false, reason: 'already_running' });
-    release();
+    try {
+      // The first run is inside its run, holding the lock.
+      await within(inside, 30_000, 'the first run never started');
+      expect(await lockHolders()).toBe(1);
+      expect(await job.runRetry()).toEqual({ ran: false, reason: 'already_running' });
+    } finally {
+      // Always let the first run finish: a failure above must not leave it holding its connection (fx.close would hang).
+      release();
+    }
     expect(await first).toMatchObject({ ran: true });
   });
 
