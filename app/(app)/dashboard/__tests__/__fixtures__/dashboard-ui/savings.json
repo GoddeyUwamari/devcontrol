@@ -2,19 +2,22 @@
   "estimateWithCeilings": {
     "recommendedAction": [
       "[icon]",
-      "High · Security {color=var(--app-color-ink-warning-strong) class=text-label}",
-      "Security group allows SSH from anywhere {class=text-ui text-ink}",
+      "Recommended action {class=text-label text-ink-accent}",
+      "High · Security {class=text-label text-red-700}",
+      "Security group allows SSH from anywhere {class=text-body text-ink}",
       "Also open: 2 Medium · 3 cost opportunities {class=text-meta text-ink-muted}",
-      "Review finding → {color=var(--text-accent) class=text-meta} [href=/security]"
+      "Review finding → {class=text-ui text-white} [href=/security]"
     ],
-    "recommendedActionCtaClass": "text-meta font-semibold no-underline whitespace-nowrap shrink-0 inline-flex items-center min-h-11 sm:min-h-0",
+    "recommendedActionCtaClass": "text-ui font-semibold no-underline whitespace-nowrap shrink-0 inline-flex items-center justify-center min-h-11 px-5 rounded-[10px] bg-violet-600 hover:bg-violet-700 text-white",
     "opportunities": [
       "[icon]",
-      "Cost-saving opportunities {class=text-section text-ink}",
-      "EBS · 1 finding {class=text-meta text-ink-muted}",
-      "Low priority {color=var(--text-secondary) class=text-label}",
-      "Optimize EBS volumes {class=text-ui text-ink}",
-      "$5.17/mo {color=var(--text-success) class=text-meta}",
+      "Cost-saving opportunities {class=text-label text-ink-accent}",
+      "View all (3) → {color=var(--text-accent) class=text-meta} [href=/cost-optimization]",
+      "EBS · 1 finding {class=text-label text-ink-muted}",
+      "Low priority {class=text-label text-ink-muted}",
+      "Optimize EBS volumes {class=text-body text-ink}",
+      "$5.17 {class=text-[22px] text-ink}",
+      "/mo {class=text-[13px] text-slate-500}",
       "Review recommendation → {color=var(--text-accent) class=text-meta} [href=/cost-optimization]",
       "2 active cost checks across 1 service category · Last analysis about 3 hours ago (manual) {class=text-meta text-ink-muted}",
       "Analysis notes: {class=text-ink}"
@@ -23,19 +26,23 @@
   "ceilingOnly": {
     "recommendedAction": [
       "[icon]",
-      "High · Security {color=var(--app-color-ink-warning-strong) class=text-label}",
-      "Security group allows SSH from anywhere {class=text-ui text-ink}",
+      "Recommended action {class=text-label text-ink-accent}",
+      "High · Security {class=text-label text-red-700}",
+      "Security group allows SSH from anywhere {class=text-body text-ink}",
       "Also open: 2 Medium · 1 cost opportunity {class=text-meta text-ink-muted}",
-      "Review finding → {color=var(--text-accent) class=text-meta} [href=/security]"
+      "Review finding → {class=text-ui text-white} [href=/security]"
     ],
-    "recommendedActionCtaClass": "text-meta font-semibold no-underline whitespace-nowrap shrink-0 inline-flex items-center min-h-11 sm:min-h-0",
+    "recommendedActionCtaClass": "text-ui font-semibold no-underline whitespace-nowrap shrink-0 inline-flex items-center justify-center min-h-11 px-5 rounded-[10px] bg-violet-600 hover:bg-violet-700 text-white",
     "opportunities": [
       "[icon]",
-      "Cost-saving opportunities {class=text-section text-ink}",
-      "S3 · 1 finding {class=text-meta text-ink-muted}",
-      "Low priority {color=var(--text-secondary) class=text-label}",
-      "Optimize S3 storage {class=text-ui text-ink}",
-      "Up to $0.01/mo · Upper bound {color=var(--text-secondary) class=text-meta}",
+      "Cost-saving opportunities {class=text-label text-ink-accent}",
+      "View all (1) → {color=var(--text-accent) class=text-meta} [href=/cost-optimization]",
+      "S3 · 1 finding {class=text-label text-ink-muted}",
+      "Low priority {class=text-label text-ink-muted}",
+      "Upper bound {class=text-label text-ink-accent}",
+      "Optimize S3 storage {class=text-body text-ink}",
+      "Up to $0.01 {class=text-[22px] text-ink}",
+      "/mo {class=text-[13px] text-slate-500}",
       "Review recommendation → {color=var(--text-accent) class=text-meta} [href=/cost-optimization]",
       "2 active cost checks across 1 service category · Last analysis about 3 hours ago (manual) {class=text-meta text-ink-muted}",
       "Analysis notes: {class=text-ink}"
@@ -44,18 +51,22 @@
   "dynamoCeilingOnly": {
     "recommendedAction": [
       "[icon]",
-      "High · Security {color=var(--app-color-ink-warning-strong) class=text-label}",
-      "Security group allows SSH from anywhere {class=text-ui text-ink}",
+      "Recommended action {class=text-label text-ink-accent}",
+      "High · Security {class=text-label text-red-700}",
+      "Security group allows SSH from anywhere {class=text-body text-ink}",
       "Also open: 2 Medium · 1 cost opportunity {class=text-meta text-ink-muted}",
-      "Review finding → {color=var(--text-accent) class=text-meta} [href=/security]"
+      "Review finding → {class=text-ui text-white} [href=/security]"
     ],
-    "recommendedActionCtaClass": "text-meta font-semibold no-underline whitespace-nowrap shrink-0 inline-flex items-center min-h-11 sm:min-h-0",
+    "recommendedActionCtaClass": "text-ui font-semibold no-underline whitespace-nowrap shrink-0 inline-flex items-center justify-center min-h-11 px-5 rounded-[10px] bg-violet-600 hover:bg-violet-700 text-white",
     "opportunities": [
       "[icon]",
-      "Cost-saving opportunities {class=text-section text-ink}",
-      "DynamoDB · 1 finding {class=text-meta text-ink-muted}",
-      "Low priority {color=var(--text-secondary) class=text-label}",
-      "Up to $0.02/mo · Upper bound {color=var(--text-secondary) class=text-meta}",
+      "Cost-saving opportunities {class=text-label text-ink-accent}",
+      "View all (1) → {color=var(--text-accent) class=text-meta} [href=/cost-optimization]",
+      "DynamoDB · 1 finding {class=text-label text-ink-muted}",
+      "Low priority {class=text-label text-ink-muted}",
+      "Upper bound {class=text-label text-ink-accent}",
+      "Up to $0.02 {class=text-[22px] text-ink}",
+      "/mo {class=text-[13px] text-slate-500}",
       "Review recommendation → {color=var(--text-accent) class=text-meta} [href=/cost-optimization]",
       "2 active cost checks across 1 service category · Last analysis about 3 hours ago (manual) {class=text-meta text-ink-muted}",
       "Analysis notes: {class=text-ink}"
@@ -64,19 +75,21 @@
   "riOnly": {
     "recommendedAction": [
       "[icon]",
-      "High · Security {color=var(--app-color-ink-warning-strong) class=text-label}",
-      "Security group allows SSH from anywhere {class=text-ui text-ink}",
+      "Recommended action {class=text-label text-ink-accent}",
+      "High · Security {class=text-label text-red-700}",
+      "Security group allows SSH from anywhere {class=text-body text-ink}",
       "Also open: 2 Medium · 2 cost opportunities {class=text-meta text-ink-muted}",
-      "Review finding → {color=var(--text-accent) class=text-meta} [href=/security]"
+      "Review finding → {class=text-ui text-white} [href=/security]"
     ],
-    "recommendedActionCtaClass": "text-meta font-semibold no-underline whitespace-nowrap shrink-0 inline-flex items-center min-h-11 sm:min-h-0",
+    "recommendedActionCtaClass": "text-ui font-semibold no-underline whitespace-nowrap shrink-0 inline-flex items-center justify-center min-h-11 px-5 rounded-[10px] bg-violet-600 hover:bg-violet-700 text-white",
     "opportunities": [
       "[icon]",
-      "Cost-saving opportunities {class=text-section text-ink}",
-      "EC2 · 2 findings {class=text-meta text-ink-muted}",
-      "Low priority {color=var(--text-secondary) class=text-label}",
-      "Review EC2 instances {class=text-ui text-ink}",
-      "No dollar estimate {color=var(--text-secondary) class=text-meta}",
+      "Cost-saving opportunities {class=text-label text-ink-accent}",
+      "View all (2) → {color=var(--text-accent) class=text-meta} [href=/cost-optimization]",
+      "EC2 · 2 findings {class=text-label text-ink-muted}",
+      "Low priority {class=text-label text-ink-muted}",
+      "Review EC2 instances {class=text-body text-ink}",
+      "No dollar estimate {class=text-meta text-ink-muted}",
       "Review recommendation → {color=var(--text-accent) class=text-meta} [href=/cost-optimization]",
       "2 active cost checks across 1 service category · Last analysis about 3 hours ago (manual) {class=text-meta text-ink-muted}",
       "Analysis notes: {class=text-ink}"
@@ -85,19 +98,22 @@
   "mixedType": {
     "recommendedAction": [
       "[icon]",
-      "High · Security {color=var(--app-color-ink-warning-strong) class=text-label}",
-      "Security group allows SSH from anywhere {class=text-ui text-ink}",
+      "Recommended action {class=text-label text-ink-accent}",
+      "High · Security {class=text-label text-red-700}",
+      "Security group allows SSH from anywhere {class=text-body text-ink}",
       "Also open: 2 Medium · 2 cost opportunities {class=text-meta text-ink-muted}",
-      "Review finding → {color=var(--text-accent) class=text-meta} [href=/security]"
+      "Review finding → {class=text-ui text-white} [href=/security]"
     ],
-    "recommendedActionCtaClass": "text-meta font-semibold no-underline whitespace-nowrap shrink-0 inline-flex items-center min-h-11 sm:min-h-0",
+    "recommendedActionCtaClass": "text-ui font-semibold no-underline whitespace-nowrap shrink-0 inline-flex items-center justify-center min-h-11 px-5 rounded-[10px] bg-violet-600 hover:bg-violet-700 text-white",
     "opportunities": [
       "[icon]",
-      "Cost-saving opportunities {class=text-section text-ink}",
-      "S3 · 2 findings {class=text-meta text-ink-muted}",
-      "Low priority {color=var(--text-secondary) class=text-label}",
-      "Optimize S3 storage {class=text-ui text-ink}",
-      "$1.20/mo {color=var(--text-success) class=text-meta}",
+      "Cost-saving opportunities {class=text-label text-ink-accent}",
+      "View all (2) → {color=var(--text-accent) class=text-meta} [href=/cost-optimization]",
+      "S3 · 2 findings {class=text-label text-ink-muted}",
+      "Low priority {class=text-label text-ink-muted}",
+      "Optimize S3 storage {class=text-body text-ink}",
+      "$1.20 {class=text-[22px] text-ink}",
+      "/mo {class=text-[13px] text-slate-500}",
       "Review recommendation → {color=var(--text-accent) class=text-meta} [href=/cost-optimization]",
       "2 active cost checks across 1 service category · Last analysis about 3 hours ago (manual) {class=text-meta text-ink-muted}",
       "Analysis notes: {class=text-ink}"
@@ -108,7 +124,7 @@
     "recommendedActionCtaClass": null,
     "opportunities": [
       "[icon]",
-      "Cost-saving opportunities {class=text-section text-ink}",
+      "Cost-saving opportunities {class=text-label text-ink-accent}",
       "Could not be retrieved {class=text-meta text-ink-muted}",
       "Retry {color=var(--text-accent) class=text-label} [button]",
       "2 active cost checks across 1 service category · Last analysis about 3 hours ago (manual) {class=text-meta text-ink-muted}",

@@ -300,7 +300,7 @@ const kpi = (href: string) => screen.getAllByTestId('kpi-card').find((c) => c.qu
 /** Everything above the fold has loaded, the savings cards have data and Resource checks has answered. */
 async function settled(opts: { checking?: boolean } = {}) {
   await waitFor(() => {
-    expect(within(kpi('/infrastructure')).getByText(/^\d+$/)).toBeInTheDocument()
+    expect(within(kpi('/infrastructure').querySelector('.text-kpi') as HTMLElement).getByText(/^\d+$/)).toBeInTheDocument()
     expect(within(kpi('/costs')).queryByText('Loading…')).toBeNull()
     // PR A: Resource checks is the Across DevControl Monitoring row; the service status a freshness line.
     expect(screen.getByTestId('across-monitoring-status').textContent).not.toMatch(/Loading…/)

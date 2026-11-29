@@ -88,9 +88,9 @@ describe('the opportunity card', () => {
     expect(card.title).toBe('Optimize EBS volumes')
   })
 
-  it('a firm total reads "$X/mo"; a ceiling only "Up to $X/mo · Upper bound"', () => {
+  it('a firm total reads "$X/mo"; a ceiling only "Up to $X/mo" (the card tags it "Upper bound" separately)', () => {
     expect(opportunityFigure(stats({ EBS: 12.344 }), 'EBS')).toEqual({ kind: 'firm', cents: 12.34, text: '$12.34/mo' })
-    expect(opportunityFigure(stats({}, { S3: 7.5 }), 'S3')).toEqual({ kind: 'ceiling', cents: 7.5, text: 'Up to $7.50/mo · Upper bound' })
+    expect(opportunityFigure(stats({}, { S3: 7.5 }), 'S3')).toEqual({ kind: 'ceiling', cents: 7.5, text: 'Up to $7.50/mo' })
     // A firm figure wins over a ceiling for the same type.
     expect(opportunityFigure(stats({ S3: 1 }, { S3: 7.5 }), 'S3').kind).toBe('firm')
   })
@@ -113,5 +113,22 @@ describe('the opportunity card', () => {
 
   it('no active recommendation: no card', () => {
     expect(pickCostOpportunity([], stats({ EBS: 5 }))).toBeNull()
+  })
+})
+
+describe('match-mock: the opportunity\'s description line', () => {
+  it('the most severe item\'s own description field, trimmed', () => {
+    const card = pickCostOpportunity([
+      { ...rec('S3', 'LOW'), description: 'A low one' },
+      { ...rec('S3', 'MEDIUM'), description: '  Moving qualifying data to Standard-IA.  ' },
+    ], stats({ S3: 1 }))!
+    expect(card.description).toBe('Moving qualifying data to Standard-IA.')
+  })
+
+  it('an empty, blank or absent description is no line (null), never another item\'s text or a stand-in', () => {
+    for (const description of ['', '   ', undefined]) {
+      const card = pickCostOpportunity([{ ...rec('EBS', 'HIGH'), description }, { ...rec('EBS', 'LOW'), description: 'Another item' }], stats({ EBS: 2 }))!
+      expect(card.description, String(description)).toBeNull()
+    }
   })
 })

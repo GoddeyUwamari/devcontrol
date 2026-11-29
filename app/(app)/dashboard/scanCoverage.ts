@@ -1,25 +1,62 @@
 /**
- * "What this scan covers" (PR A, design §8): one row per area, each from data
- * the page already loads, in its existing wording; a row with no data is left
- * out (Alerts keeps its existing unavailable and not-yet-available states).
+ * "What this scan covers" (PR A, design §8; match-mock): one row per area, in
+ * the mock's order (Costs, Resources, Security, Alerts, Not checked), each
+ * from data the page already loads, in its existing wording, with a status
+ * chip mapped from the row's existing state (Checked / Partly checked / Not
+ * checked, or no chip when the state is unknown). Costs and Resources are left
+ * out with no data; Alerts while System Intelligence loads (it keeps its
+ * unavailable and not-yet-available states); Security always shows.
  *
- * - Resources: the Services page's organising line, then the partly-checked
- *   sentence (regionPartial.ts).
- * - Security: the security component's own reason, and "Compliance scan
- *   pending" under the shared rule (complianceScanPending).
  * - Costs: the spend tile's face caption (dashboardSpendCard's caption), the same
- *   wording for the same fact (basis, range, updating state).
+ *   wording for the same fact (basis, range, updating state). Chip: billed spend
+ *   is Checked, a partial section or an inventory estimate Partly checked, no
+ *   usable figure Not checked.
+ * - Resources: the partly-checked sentence (regionPartial.ts) with a "See
+ *   regions" link to the region coverage; when nothing was partly checked, the
+ *   Services page's organising line.
+ *   Chip: Partly checked with that sentence, a running scan or regions not
+ *   checked; Not checked when no scan finished, the region list is unread or the
+ *   scan failed; otherwise Checked.
+ * - Security: "Account and resource checks · <last scan time>", then the security component's own
+ *   reason, and "Compliance scan pending" under the shared rule
+ *   (complianceScanPending). Chip: Partly checked when pending or the component's
+ *   evidence is partial; Checked with a ready score; Not checked otherwise; no
+ *   chip while loading or when the response is missing ("Unavailable").
  * - Alerts: the alert coverage component (describePostureComponent): its score
  *   and reason, "Not yet available" / "Could not be retrieved", or "Unavailable"
- *   when the System Intelligence response is missing.
+ *   when the System Intelligence response is missing. Chip from the same state.
+ * - Not checked: what DevControl does not check (static, the mock's text).
  */
 import type { ServicesCoverage } from '@/lib/services/aws-services.service'
 import type { SystemIntelligenceResult } from '@/lib/services/system-intelligence.service'
+import type { CostSummary } from '@/lib/types'
 import { describePostureComponent } from '@/components/dashboard/posture-evidence'
 import { complianceScanPending, SECURITY_STATUS_BADGE } from './securityHealthKpi'
-import { resourcesCoverageLines } from './regionPartial'
+import { REGION_COVERAGE_HREF, regionPartialSentence, resourcesCoverageLines } from './regionPartial'
+import { multiRegionOf, organisingLine, REDESIGN_COPY } from '../services/redesignModel'
 
-export interface ScanCoverageRow { key: 'resources' | 'security' | 'costs' | 'alerts'; label: string; lines: string[] }
+export type ScanCoverageStatus = 'checked' | 'partial' | 'not_checked'
+
+export const SCAN_COVERAGE_STATUS_LABEL: Record<ScanCoverageStatus, string> = {
+  checked: 'Checked',
+  partial: 'Partly checked',
+  not_checked: 'Not checked',
+}
+
+export const SECURITY_COVERAGE_LINE = 'Account and resource checks'
+export const NOT_CHECKED_LINE = 'Latency, error rates, application health, resources not reporting telemetry'
+export const SEE_REGIONS = 'See regions'
+
+export interface ScanCoverageRow {
+  key: 'costs' | 'resources' | 'security' | 'alerts' | 'not-checked'
+  label: string
+  /** null: the state is not known (loading, or the response is missing): no chip. */
+  status: ScanCoverageStatus | null
+  lines: string[]
+  link?: { href: string; label: string }
+}
+
+type Components = SystemIntelligenceResult['components'] | undefined
 
 export function scanCoverageRows(i: {
   coverage: ServicesCoverage | undefined
@@ -27,29 +64,80 @@ export function scanCoverageRows(i: {
   resourceScanCompleted: boolean | undefined
   resourceComplianceError: boolean
   costSource: string | null | undefined
-  intelligence: { loading: boolean; components: SystemIntelligenceResult['components'] | undefined }
+  /** The spend section the caption is read from (its provenance and state give the Costs chip). */
+  costSpend?: CostSummary['spend'] | undefined
+  /** The last finished scan's time ("today, 1:00 PM"), the same one the freshness line states; null when unknown. */
+  scanTime?: string | null
+  intelligence: { loading: boolean; components: Components }
 }): ScanCoverageRow[] {
   const rows: ScanCoverageRow[] = []
+
+  if (i.costSource) rows.push({ key: 'costs', label: 'Costs', status: costStatus(i.costSpend), lines: [i.costSource] })
+
   const resources = resourcesCoverageLines(i.coverage)
-  if (resources.length > 0) rows.push({ key: 'resources', label: 'Resources', lines: resources })
+  if (i.coverage && resources.length > 0) {
+    const sentence = regionPartialSentence(i.coverage)
+    const partial = sentence !== null
+    rows.push({
+      key: 'resources',
+      label: 'Resources',
+      status: resourcesStatus(i.coverage, partial),
+      // The mock: partly checked shows the sentence alone (no organising count line); otherwise the organising line.
+      lines: sentence !== null ? [sentence] : resources,
+      ...(partial ? { link: { href: REGION_COVERAGE_HREF, label: SEE_REGIONS } } : {}),
+    })
+  }
 
-  const security = [
-    ...(i.securityReason ? [i.securityReason] : []),
-    ...(complianceScanPending(i.resourceScanCompleted, i.resourceComplianceError) ? ['Compliance scan pending'] : []),
-  ]
-  if (security.length > 0) rows.push({ key: 'security', label: 'Security', lines: security })
+  const pending = complianceScanPending(i.resourceScanCompleted, i.resourceComplianceError)
+  rows.push({
+    key: 'security',
+    label: 'Security',
+    status: securityStatus(i.intelligence, pending),
+    lines: [
+      i.scanTime ? `${SECURITY_COVERAGE_LINE} · ${i.scanTime}` : SECURITY_COVERAGE_LINE,
+      ...(i.securityReason ? [i.securityReason] : []),
+      ...(pending ? ['Compliance scan pending'] : []),
+      ...(!i.intelligence.loading && !i.intelligence.components?.security ? ['Unavailable'] : []),
+    ],
+  })
 
-  if (i.costSource) rows.push({ key: 'costs', label: 'Costs', lines: [i.costSource] })
+  const alerts = alertRow(i.intelligence)
+  if (alerts) rows.push({ key: 'alerts', label: 'Alerts', ...alerts })
 
-  const alerts = alertLines(i.intelligence)
-  if (alerts) rows.push({ key: 'alerts', label: 'Alerts', lines: alerts })
+  rows.push({ key: 'not-checked', label: 'Not checked', status: 'not_checked', lines: [NOT_CHECKED_LINE] })
   return rows
 }
 
-function alertLines({ loading, components }: { loading: boolean; components: SystemIntelligenceResult['components'] | undefined }): string[] | null {
+function costStatus(section: CostSummary['spend'] | undefined): ScanCoverageStatus | null {
+  if (!section) return null
+  if (section.provenance === 'estimated' || section.data?.basis === 'estimated_monthly_run_rate') return 'partial'
+  if (section.provenance === 'actual' && section.data) return section.state === 'partial' ? 'partial' : 'checked'
+  return 'not_checked'
+}
+
+function resourcesStatus(coverage: ServicesCoverage, partial: boolean): ScanCoverageStatus {
+  if (partial) return 'partial'
+  const line = organisingLine(coverage)
+  if (line.failed || line.text === REDESIGN_COPY.noScanYet || line.text === REDESIGN_COPY.regionListUnread) return 'not_checked'
+  const status = multiRegionOf(coverage)?.coverage_status
+  if (status === 'in_progress' || status === 'completed_with_regions_not_checked') return 'partial'
+  return 'checked'
+}
+
+function securityStatus({ loading, components }: { loading: boolean; components: Components }, pending: boolean): ScanCoverageStatus | null {
+  if (loading || !components?.security) return null
+  const security = components.security
+  if (pending || security.state === 'partial') return 'partial'
+  return security.ready && security.score !== null ? 'checked' : 'not_checked'
+}
+
+function alertRow({ loading, components }: { loading: boolean; components: Components }): Pick<ScanCoverageRow, 'status' | 'lines'> | null {
   if (loading) return null
-  if (!components?.observability) return ['Unavailable']
+  if (!components?.observability) return { status: null, lines: ['Unavailable'] }
   const d = describePostureComponent('observability', components.observability, SECURITY_STATUS_BADGE)
   const head = d.score !== null ? `${d.label} ${d.scoreText}/100${d.partial ? ' · Partial' : ''}` : `${d.label}: ${d.missingText}`
-  return [head, ...(components.observability.reason ? [components.observability.reason] : [])]
+  const status: ScanCoverageStatus | null = d.score !== null ? (d.partial ? 'partial' : 'checked')
+    : components.observability.state === 'error' ? null
+    : 'not_checked'
+  return { status, lines: [head, ...(components.observability.reason ? [components.observability.reason] : [])] }
 }

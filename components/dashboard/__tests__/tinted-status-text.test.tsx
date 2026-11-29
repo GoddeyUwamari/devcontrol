@@ -74,7 +74,9 @@ describe('the tinted Dashboard sites use the -strong ink', () => {
     render(<SecurityFindingsCard findings={[f('1', 'critical', 'C'), f('2', 'high', 'H'), f('3', 'medium', 'M'), f('4', 'low', 'L')]} isLoading={false} isError={false} summary={null} />)
     const pill = (label: string) => screen.getAllByText(label).find((n) => n.tagName === 'SPAN') as HTMLElement
     expect(pill('Critical').style.color).toBe(STRONG.danger)
-    expect(pill('High').style.color).toBe(STRONG.warning)
+    // match-mock fix round item 1: High is the mock's red pill (red-700 #B91C1C on red-100 #FEE2E2, 6.3:1), as classes.
+    expect(pill('High').style.color).toBe('')
+    expect(pill('High').className.split(/\s+/)).toEqual(expect.arrayContaining(['bg-red-100', 'text-red-700']))
     expect(pill('Medium').style.color).toBe(STRONG.warning)
     expect(pill('Low').style.color).toBe('var(--text-secondary)')
   })

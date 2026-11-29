@@ -53,13 +53,30 @@ type BadgeIcon =
   /** Filled status icon with the label (StatusLabel), for status tiers (Strong / At risk); never an arrow. */
   | { status?: StatusKind; direction?: never }
 
+/** The locked mock's High pill (#FEE2E2 / #B91C1C): the Dashboard's High severity on the banner tag, the Security tile and Security findings. */
+export const HIGH_PILL_CLASS = 'bg-red-100 text-red-700'
+/** The mock's tile pills (6 px radius, no border): "N High open" in red, the composite's "Partial" in amber (#FEF3C7 / #92400E). */
+const TILE_PILL: Record<'high' | 'partial', string> = {
+  high: `${HIGH_PILL_CLASS} rounded-md`,
+  partial: 'bg-[var(--bg-warning)] text-ink-warning-strong rounded-md',
+}
+
 export type EvidenceBadgeProps = BadgeIcon & {
   label: string
   color: string
   testId?: string
+  /** The mock's tile pill in place of the tone chip (no icon, no border). */
+  appearance?: 'high' | 'partial'
 }
 
-export function EvidenceBadge({ label, color, direction, status, testId }: EvidenceBadgeProps) {
+export function EvidenceBadge({ label, color, direction, status, testId, appearance }: EvidenceBadgeProps) {
+  if (appearance) {
+    return (
+      <span data-testid={testId} data-appearance={appearance} className={`inline-flex items-center text-label font-semibold px-2 py-0.5 whitespace-nowrap max-w-full ${TILE_PILL[appearance]}`}>
+        <span className="truncate">{label}</span>
+      </span>
+    )
+  }
   const Icon = status ? null : direction === 'up' ? TrendingUp : direction === 'down' ? TrendingDown : direction === 'flat' ? Minus : null
   return (
     <span

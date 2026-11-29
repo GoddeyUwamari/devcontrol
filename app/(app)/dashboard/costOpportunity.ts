@@ -7,10 +7,12 @@
  *   highest figure (firm estimate, else upper bound), then list order.
  * - Priority tag: the group's most severe item (never simply the first row:
  *   the list is ordered by savings, not severity).
+ * - Description: the same most severe item's description field, or none when
+ *   it is empty (never a stand-in text).
  * - Figure: only from the /stats per-type totals, which the server
  *   de-duplicates (two findings can draw on one instance's cost). A firm total
- *   above $0 reads "$X/mo"; with only an upper bound above $0, "Up to $X/mo ·
- *   Upper bound". A total under half a cent or of $0 is no figure. The raw
+ *   above $0 reads "$X/mo"; with only an upper bound above $0, "Up to $X/mo",
+ *   with its own "Upper bound" tag on the card (UPPER_BOUND_TAG). A total under half a cent or of $0 is no figure. The raw
  *   row amount is never read (the list mapper turns a missing figure into 0).
  *   Never presented as confirmed savings.
  *
@@ -51,6 +53,8 @@ export interface CostOpportunityCard {
   severity: Severity
   priority: { label: string; color: string; background: string }
   title: string
+  /** The most severe item's own description field, trimmed; null when it is empty (the line is then omitted, never invented). */
+  description?: string | null
   figure: OpportunityFigure
 }
 
@@ -63,7 +67,7 @@ export function opportunityFigure(stats: Pick<RecommendationStats, 'potentialSav
   }
   const ceiling = stats?.potentialSavingsCeilingByResourceType?.[resourceType]
   if (typeof ceiling === 'number' && Number.isFinite(ceiling) && roundCents(ceiling) > 0) {
-    return { kind: 'ceiling', cents: roundCents(ceiling), text: `Up to ${formatSavingsCents(roundCents(ceiling))}/mo · ${UPPER_BOUND_TAG}` }
+    return { kind: 'ceiling', cents: roundCents(ceiling), text: `Up to ${formatSavingsCents(roundCents(ceiling))}/mo` }
   }
   return { kind: 'none' }
 }
@@ -94,6 +98,7 @@ export function pickCostOpportunity(
       severity,
       priority: PRIORITY_BADGE[severity],
       title: TYPE_TITLES[resourceType] ?? top.issue,
+      description: typeof top.description === 'string' && top.description.trim() !== '' ? top.description.trim() : null,
       figure,
     }
     return { card, first }

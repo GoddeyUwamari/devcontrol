@@ -11,36 +11,59 @@ import { useInViewOnce, useResourceChecks } from '@/lib/hooks/useResourceChecks'
 import { resourceChecksView } from './resource-checks-section'
 import { RECORD_DEPLOYMENT_HREF, useEngineeringHealth } from './engineering-health-card'
 import { DemoTag } from './demo-tag'
-import { complianceRowFacts, COMPLIANCE_HREF, DORA_METRICS_HREF, doraRowText, MONITORING_HREF, monitoringRowText } from '@/app/(app)/dashboard/acrossDevControl'
+import { complianceRowFacts, type ComplianceFact, COMPLIANCE_HREF, DORA_METRICS_HREF, doraRowText, MONITORING_HREF, monitoringRowParts } from '@/app/(app)/dashboard/acrossDevControl'
 import { UNAVAILABLE } from '@/app/(app)/dashboard/dashboardCompliance'
 
 export const ACROSS_DEVCONTROL_TITLE = 'Across DevControl'
 export const DORA_METRICS_TITLE = 'DORA metrics'
 
-function Row({ icon: Icon, title, href, linkLabel, testId, demo = false, children }: {
+const CHIP_TONE: Record<'success' | 'warning' | 'danger', { color: string; className: string }> = {
+  success: { color: 'var(--app-color-ink-success-strong)', className: 'bg-[var(--bg-success)]' },
+  warning: { color: 'var(--app-color-ink-warning-strong)', className: 'bg-[var(--bg-warning)]' },
+  danger: { color: 'var(--app-color-ink-danger-strong)', className: 'bg-[var(--bg-danger)]' },
+}
+
+/**
+ * One row as the mock lays it out: icon, small category label and title; the summary;
+ * a status chip where the row has one; the arrow link. Desktop: three columns. Phone:
+ * the summary under the title, the chip and arrow on the right.
+ */
+function Row({ icon: Icon, category, title, href, linkLabel, testId, demo = false, chip, children }: {
   icon: LucideIcon
+  category: string
   title: string
   href: string
   linkLabel: string
   testId: string
   demo?: boolean
+  chip?: { label: string; tone: 'success' | 'warning' | 'danger' } | null
   children: ReactNode
 }) {
   return (
-    <li className="flex items-start gap-3 py-3 border-b border-border last:border-b-0" data-testid={testId}>
-      <span className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0 bg-[var(--bg-accent)]">
-        <Icon size={15} strokeWidth={DASHBOARD_ICON_STROKE} aria-hidden="true" style={{ color: 'var(--text-accent)' }} />
-      </span>
-      <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-center gap-2">
-          <h3 className="text-ui font-semibold text-ink m-0">{title}</h3>
-          {demo && <DemoTag />}
+    <li className="grid grid-cols-[minmax(0,1fr)_auto] sm:grid-cols-[200px_minmax(0,1fr)_auto] gap-x-4 gap-y-1 items-center py-3.5 border-b border-border last:border-b-0" data-testid={testId}>
+      <div className="flex items-center gap-2.5 min-w-0 col-start-1 row-start-1">
+        <span className="w-[30px] h-[30px] rounded-lg flex items-center justify-center shrink-0 bg-violet-100">
+          <Icon size={16} strokeWidth={DASHBOARD_ICON_STROKE} aria-hidden="true" className="text-ink-accent" />
+        </span>
+        <div className="flex flex-col min-w-0">
+          <span className="hidden sm:block text-label uppercase tracking-[0.06em] text-ink-muted" data-testid={`${testId}-category`}>{category}</span>
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-ui font-semibold text-ink m-0">{title}</h3>
+            {demo && <DemoTag />}
+          </div>
         </div>
-        <div className="text-meta text-ink-muted leading-snug mt-0.5" data-testid={`${testId}-status`}>{children}</div>
       </div>
-      <Link href={href} className="text-label font-semibold no-underline whitespace-nowrap shrink-0 py-1" style={{ color: 'var(--text-accent)' }} aria-label={linkLabel}>
-        Open →
-      </Link>
+      <div className="col-span-2 row-start-2 pl-10 sm:pl-0 sm:col-span-1 sm:col-start-2 sm:row-start-1 min-w-0 text-meta text-ink-muted leading-snug" data-testid={`${testId}-status`}>{children}</div>
+      <div className="col-start-2 row-start-1 sm:col-start-3 flex items-center gap-2.5 justify-self-end">
+        {chip && (
+          <span className={`text-label font-semibold px-2 py-0.5 rounded-full whitespace-nowrap ${CHIP_TONE[chip.tone].className}`} style={{ color: CHIP_TONE[chip.tone].color }} data-testid={`${testId}-chip`}>
+            {chip.label}
+          </span>
+        )}
+        <Link href={href} className="text-ui font-semibold no-underline whitespace-nowrap inline-flex items-center justify-center min-h-11 min-w-6" style={{ color: 'var(--text-accent)' }} aria-label={linkLabel}>
+          →
+        </Link>
+      </div>
     </li>
   )
 }
@@ -60,9 +83,10 @@ function MonitoringRow({ organizationId, aboveLoaded, onCapturedAt }: {
   const view = resourceChecksView(state)
   const capturedAtMs = view.kind === 'results' && view.capturedAt ? view.capturedAt.getTime() : null
   useEffect(() => { onCapturedAt?.(capturedAtMs) }, [capturedAtMs, onCapturedAt])
+  const { text, chip } = monitoringRowParts(view)
   return (
-    <Row icon={Activity} title="Monitoring" href={MONITORING_HREF} linkLabel="Open monitoring" testId="across-monitoring">
-      <div ref={ref} data-state={view.kind === 'line' ? view.line : 'results'}>{monitoringRowText(view)}</div>
+    <Row icon={Activity} category="Observability" title="Monitoring" href={MONITORING_HREF} linkLabel="Open monitoring" testId="across-monitoring" chip={chip}>
+      <div ref={ref} data-state={view.kind === 'line' ? view.line : 'results'}>{text}</div>
     </Row>
   )
 }
@@ -86,7 +110,7 @@ function DoraRow({ isDemoActive, demoText }: { isDemoActive: boolean; demoText: 
   else if (!loaded) status = 'Loading…'
   else status = figures ?? 'No finished deployment recorded'
   return (
-    <Row icon={Rocket} title={DORA_METRICS_TITLE} href={DORA_METRICS_HREF} linkLabel="Open DORA metrics" testId="across-dora" demo={isDemoActive}>
+    <Row icon={Rocket} category="DevOps" title={DORA_METRICS_TITLE} href={DORA_METRICS_HREF} linkLabel="Open DORA metrics" testId="across-dora" demo={isDemoActive}>
       {planRequired && <PlanRequiredNotice requiredTier={PLAN_ENTITLEMENTS.doraMetrics} testId="across-dora-plan" className="mb-1" />}
       <span data-state={isDemoActive ? 'demo' : noneRecorded ? 'none' : failed ? 'error' : loaded ? 'loaded' : 'loading'}>{status}</span>
     </Row>
@@ -103,6 +127,8 @@ export function ComplianceRow(props: {
   customFrameworksSubtext: string
   customFrameworksLoading: boolean
   customFrameworksError: boolean
+  /** The configured custom frameworks' count (real mode): "N custom framework(s)" when above 0. */
+  customFrameworksCount?: number | null
   demo: boolean
 }) {
   // A failed request is "Unavailable", never that fact's empty or not-evaluated text.
@@ -114,16 +140,30 @@ export function ComplianceRow(props: {
     customFrameworksText: props.customFrameworksError ? UNAVAILABLE : props.customFrameworksSubtext,
     customFrameworksLoading: props.customFrameworksLoading,
   })
+  // The mock's one summary line: "Resource compliance … · SOC 2 readiness: … · N custom framework(s)",
+  // from the same facts and states (a loading fact keeps its skeleton, a failed one "Unavailable").
+  const byKey = Object.fromEntries(facts.map((f) => [f.key, f])) as Record<ComplianceFact['key'], ComplianceFact>
+  const count = props.customFrameworksCount
+  const countText = !props.customFrameworksError && typeof count === 'number' && count > 0 ? `${count} custom framework${count === 1 ? '' : 's'}` : null
+  const parts: Array<{ fact: ComplianceFact; label: string | null; text: string | null }> = [
+    { fact: byKey['resource-compliance'], label: 'Resource compliance', text: byKey['resource-compliance'].text },
+    { fact: byKey.soc2, label: 'SOC 2 readiness:', text: byKey.soc2.text },
+    { fact: byKey['custom-frameworks'], label: countText && byKey['custom-frameworks'].text !== null ? null : 'Custom frameworks:', text: byKey['custom-frameworks'].text === null ? null : countText ?? byKey['custom-frameworks'].text },
+  ]
   return (
-    <Row icon={ListChecks} title="Compliance" href={COMPLIANCE_HREF} linkLabel="Open compliance" testId="across-compliance" demo={props.demo}>
-      <ul className="list-none m-0 p-0 flex flex-col gap-0.5">
-        {facts.map((fact) => (
-          <li key={fact.key} className="flex flex-wrap items-center gap-x-1" data-testid={`across-compliance-${fact.key}`}>
-            <span className="font-medium text-ink">{fact.label}:</span>
-            {fact.text === null ? <Skeleton className="h-3 w-24 inline-block" /> : <span>{fact.text}</span>}
-          </li>
+    <Row icon={ListChecks} category="Security" title="Compliance" href={COMPLIANCE_HREF} linkLabel="Open compliance" testId="across-compliance" demo={props.demo}>
+      <p className="m-0">
+        {parts.map(({ fact, label, text }, i) => (
+          <span key={fact.key}>
+            {i > 0 && <span aria-hidden="true"> · </span>}
+            <span data-testid={`across-compliance-${fact.key}`}>
+              {label && <span className="font-medium text-ink">{label}</span>}
+              {label && text !== null && ' '}
+              {text === null ? <Skeleton className="h-3 w-24 inline-block align-middle" /> : <span>{text}</span>}
+            </span>
+          </span>
         ))}
-      </ul>
+      </p>
     </Row>
   )
 }
@@ -148,11 +188,13 @@ export function AcrossDevControlCard(props: {
   customFrameworksSubtext: string
   customFrameworksLoading: boolean
   customFrameworksError: boolean
+  customFrameworksCount?: number | null
 }) {
+  // The mock: the section label outside the card, then one card of rows.
   return (
-    <section className="bg-[var(--surface-2)] rounded-2xl border border-border p-5 mb-6" data-testid="across-devcontrol" aria-labelledby="across-devcontrol-title">
-      <h2 id="across-devcontrol-title" className="text-section text-ink m-0 mb-1">{ACROSS_DEVCONTROL_TITLE}</h2>
-      <ul className="list-none m-0 p-0">
+    <section className="mb-6 flex flex-col gap-3" data-testid="across-devcontrol" aria-labelledby="across-devcontrol-title">
+      <h2 id="across-devcontrol-title" className="text-label uppercase tracking-[0.08em] text-ink-muted m-0">{ACROSS_DEVCONTROL_TITLE}</h2>
+      <ul className="list-none m-0 px-5 py-1.5 bg-[var(--surface-2)] rounded-2xl border border-border">
         {!props.isDemoActive && <MonitoringRow organizationId={props.organizationId} aboveLoaded={props.aboveLoaded} onCapturedAt={props.onCapturedAt} />}
         <DoraRow isDemoActive={props.isDemoActive} demoText={props.demoDoraText ?? null} />
         <ComplianceRow
@@ -164,6 +206,7 @@ export function AcrossDevControlCard(props: {
           customFrameworksSubtext={props.customFrameworksSubtext}
           customFrameworksLoading={props.customFrameworksLoading}
           customFrameworksError={props.customFrameworksError}
+          customFrameworksCount={props.customFrameworksCount}
           demo={props.isDemoActive}
         />
       </ul>

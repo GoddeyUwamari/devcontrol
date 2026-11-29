@@ -230,12 +230,13 @@ describe('the opportunity card: savings basis and severity', () => {
     severity: 'MEDIUM', status: 'ACTIVE', metadata: {}, createdAt: '2026-08-09T11:15:00Z', updatedAt: '2026-08-09T11:15:00Z',
   }
 
-  it('an upper bound only reads "Up to $X/mo · Upper bound", never as confirmed savings', async () => {
+  it('an upper bound only reads "Up to $X/mo" with its own "Upper bound" tag, never as confirmed savings', async () => {
     getAll.mockResolvedValue([ACTIVE_S3])
     getStats.mockResolvedValue({ ...stats(0, 1), potentialSavingsByResourceType: {}, potentialSavingsCeiling: 41.27, potentialSavingsCeilingByResourceType: { S3: 41.27 } })
     renderDashboard()
-    await waitFor(() => expect(within(opportunityCard()).getByTestId('cost-opportunity-figure')).toHaveTextContent('Up to $41.27/mo · Upper bound'))
+    await waitFor(() => expect(within(opportunityCard()).getByTestId('cost-opportunity-figure').textContent).toBe('Up to $41.27/mo'))
     expect(within(opportunityCard()).getByTestId('cost-opportunity-figure')).toHaveAttribute('data-kind', 'ceiling')
+    expect(within(opportunityCard()).getByTestId('cost-opportunity-upper-bound')).toHaveTextContent('Upper bound')
   })
 
   it('severity first: a Medium EC2 group beats a Low S3 group with a larger upper bound', async () => {
