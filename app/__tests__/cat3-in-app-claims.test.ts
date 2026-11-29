@@ -54,7 +54,10 @@ describe('CAT-3: replaced in-app claims stay gone', () => {
     // Cost-Saving Opportunities header, labelled "Estimated monthly savings".
     expect(read('components/dashboard/executive-roi-card.tsx')).toContain('Estimated monthly savings')
     expect(read('app/(app)/costs/efficiency/page.tsx')).toContain("'Stopped or Starting Resources'")
-    expect(read('app/(app)/costs/efficiency/page.tsx')).toContain("'Estimated at running rates; AWS charges less while instances are stopped.'")
+    // Placeholder-costs PR 2 (F-6): the tile no longer prices stopped instances at running rates, so
+    // that caveat is gone; the tile is the pricing rule's total ("Not running: no instance-hour charge").
+    expect(read('app/(app)/costs/efficiency/page.tsx')).toContain('value: model.notRunning.value, note: model.notRunning.note')
+    expect(read('app/(app)/costs/efficiency/page.tsx')).not.toContain('Estimated at running rates')
     expect(read('app/(app)/infrastructure/page.tsx')).toContain('Remove unattached Elastic IPs')
     expect(read('components/onboarding/welcome-modal.tsx')).toContain('low-activity EC2 instances')
   })

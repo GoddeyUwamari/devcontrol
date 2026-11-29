@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { isNotRunning } from '../idle'
 
-const row = (resourceType: string, status: string | null, costPerMonth = 10) => ({ resourceType, status, costPerMonth }) as never
+const row = (resourceType: string, status: string | null) => ({ resourceType, status }) as never
 
 describe('isNotRunning', () => {
   it.each([['stopped'], ['pending']])('%s is not running', (status) => {
@@ -25,23 +25,23 @@ describe('isNotRunning', () => {
   })
 
   it('S3, SNS and VPC rows (no lifecycle state) never count as idle', () => {
-    const inventory = [row('s3', null, 5), row('sns', null, 0.5), row('vpc', null, 0), row('ec2', 'stopped', 40), row('ec2', 'running', 60)]
-    const idle = (inventory as Array<{ resourceType: string; costPerMonth: number }>).filter((r) => isNotRunning(r as never))
+    const inventory = [row('s3', null), row('sns', null), row('vpc', null), row('ec2', 'stopped'), row('ec2', 'running')]
+    const idle = (inventory as Array<{ resourceType: string }>).filter((r) => isNotRunning(r as never))
+    // The stopped instance alone, not the buckets, topic and VPC with it.
     expect(idle.map((r) => r.resourceType)).toEqual(['ec2'])
-    // Idle cost is the stopped instance alone, not the buckets, topic and VPC with it.
-    expect(idle.reduce((sum, r) => sum + r.costPerMonth, 0)).toBe(40)
   })
 })
 
 describe('the page uses it for both the idle cost and the "Resource not running" label', () => {
-  const source = readFileSync(join(__dirname, '..', 'page.tsx'), 'utf8')
+  // Placeholder-costs PR 2: the derivations live in efficiency-model.ts.
+  const source = readFileSync(join(__dirname, '..', 'page.tsx'), 'utf8') + readFileSync(join(__dirname, '..', 'efficiency-model.ts'), 'utf8')
 
   it('never treats "anything but running" as idle', () => {
     expect(source).not.toMatch(/status\s*!==\s*'running'/)
   })
 
   it('computes idle cost and the issue label through isNotRunning', () => {
-    expect(source).toMatch(/resources\.filter\(isNotRunning\)/)
+    expect(source).toMatch(/resources\.filter\(isNotRunning\)\.map\(\(r\) => r\.cost\)/)
     expect(source).toMatch(/isNotRunning\(r\) \? 'Resource not running'/)
   })
 })

@@ -383,7 +383,11 @@ describe('H-c: cost thresholds are the ones the question states', () => {
   ])('"%s" with the correct threshold is answered with it', async (question, filters, min) => {
     modelReplies(reply('infrastructure', filters));
     const { body } = await ask(question);
-    expect(body.data.data.outcome).toBe('answered');
+    // The query runs with the stated threshold. Placeholder-costs PR 2 (D5): cost filters match
+    // the shared pricing rule's figure only, and an EC2 instance has no price (OS and tenancy not
+    // recorded), so the stored 10.00 never matches: checked, nothing matched -- not "unsupported".
+    expect(body.data.data.outcome).toBe('no_results');
+    expect(body.data.data.summary).toContain('Cost filters match priced resources only.');
     expect(body.data.intent.filters.costMin).toBe(min);
   });
 

@@ -1,4 +1,5 @@
 import api from '@/lib/api'
+import type { InventoryCostView } from '@/lib/types'
 
 export interface AWSService {
   id: string
@@ -11,7 +12,8 @@ export interface AWSService {
   uptime: number
   owner: string | null
   team: string | null
-  monthly_cost: number | null
+  /** The backend pricing rule's result (placeholder-costs PR 2); never a stored figure. Absent from an older backend. */
+  cost?: InventoryCostView
   last_deployed: string | null
   metadata: Record<string, any>
   // Unified severity — merges resource status, compliance findings, and cost

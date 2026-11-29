@@ -28,7 +28,8 @@ import { formatSavingsCurrency, formatSavingsTotal } from '@/lib/utils'
 import { DEFAULT_PRICE_SUFFIX, describeSavingsTotal, isDefaultPriceEstimate, rankBySavings, savingsFigure, type SavingsBasisKind } from '@/lib/savings-basis'
 import { formatCalculatedAgo } from './calculatedAgo'
 import { describeAttentionCard } from './attentionCard'
-import { largestEstimatedCosts } from './costByResource'
+import { largestEstimatedCosts, largestEstimatedCostsCoverage } from './costByResource'
+import { byPricedAmountDesc, describeInventoryTotal, withInventoryCost, INVENTORY_PRICE_BASIS, inventoryCostExplanation, inventoryCostText, LAMBDA_PRICE_BASIS, NO_PRICE_VIEW, type InventoryCostView } from '@/lib/inventory-cost-display'
 import { isRunningOrNormalState, isStoppedOrPendingState, lifecycleStateLabel } from './stateLabel'
 import { describeSpend } from '../costs/cost-display'
 import { INFRASTRUCTURE_POSTURE_LABEL, POSTURE_COMPONENT_LABELS, posturePartialCaption, postureStatusLabel } from '@/lib/infrastructure-posture'
@@ -117,16 +118,37 @@ const DROPDOWN_PILLS: { key: string; label: string; items: { value: string | nul
   },
 ]
 
+// Demo costs are what the backend pricing rule could produce for these rows (placeholder-costs
+// PR 2, item 3): EC2 (OS and tenancy not recorded), S3 and anything outside us-east-1 have no
+// price; a us-east-1 MySQL db.r5.xlarge is its list price x 730 hours, and a us-east-1 x86_64
+// Lambda function is its usage at list price before the free tier.
+const DEMO_RDS_PRICED: InventoryCostView = { kind: 'priced', amount: 350.40, basis: INVENTORY_PRICE_BASIS, detail: 'instance hours only; excludes storage, I/O and backups' }
+const DEMO_LAMBDA_PRICED: InventoryCostView = { kind: 'priced', amount: 156.30, basis: LAMBDA_PRICE_BASIS, detail: 'requests and duration from 30 days of CloudWatch usage' }
+
 const DEMO_RESOURCES: InfrastructureResource[] = [
-  { id: 'r1', serviceId: 'svc-1', serviceName: 'api-gateway',         resourceType: 'ec2',    awsId: 'i-0a1b2c3d4e5f',    awsRegion: 'us-east-1', status: 'running', costPerMonth: 245.50, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() },
-  { id: 'r2', serviceId: 'svc-2', serviceName: 'auth-service',        resourceType: 'ec2',    awsId: 'arn:aws:ecs:auth',   awsRegion: 'us-east-1', status: 'running', costPerMonth: 178.00, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() },
-  { id: 'r3', serviceId: 'svc-3', serviceName: 'payment-processor',   resourceType: 'lambda', awsId: 'payment-fn-prod',    awsRegion: 'us-west-2', status: 'running', costPerMonth: 89.50,  createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() },
-  { id: 'r4', serviceId: 'svc-4', serviceName: 'notification-service',resourceType: 'lambda', awsId: 'notify-fn-prod',     awsRegion: 'us-east-1', status: 'running', costPerMonth: 156.30, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() },
-  { id: 'r5', serviceId: 'svc-5', serviceName: 'analytics-worker',    resourceType: 'ec2',    awsId: 'i-9z8y7x6w5v',      awsRegion: 'eu-west-1', status: 'running', costPerMonth: 312.80, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() },
-  { id: 'r6', serviceId: 'svc-1', serviceName: 'api-gateway',         resourceType: 'rds',    awsId: 'rds-prod-01',        awsRegion: 'us-east-1', status: 'running', costPerMonth: 445.00, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() },
-  { id: 'r7', serviceId: 'svc-2', serviceName: 'auth-service',        resourceType: 's3',     awsId: 'auth-assets-bucket', awsRegion: 'us-east-1', status: null,      costPerMonth: 23.40,  createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() },
-  { id: 'r8', serviceId: 'svc-3', serviceName: 'payment-processor',   resourceType: 'rds',    awsId: 'rds-payments-01',    awsRegion: 'us-west-2', status: 'pending', costPerMonth: 398.00, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() },
+  { id: 'r1', serviceId: 'svc-1', serviceName: 'api-gateway',         resourceType: 'ec2',    awsId: 'i-0a1b2c3d4e5f',    awsRegion: 'us-east-1', status: 'running', cost: NO_PRICE_VIEW, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() },
+  { id: 'r2', serviceId: 'svc-2', serviceName: 'auth-service',        resourceType: 'ec2',    awsId: 'arn:aws:ecs:auth',   awsRegion: 'us-east-1', status: 'running', cost: NO_PRICE_VIEW, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() },
+  { id: 'r3', serviceId: 'svc-3', serviceName: 'payment-processor',   resourceType: 'lambda', awsId: 'payment-fn-prod',    awsRegion: 'us-west-2', status: 'running', cost: NO_PRICE_VIEW,  createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() },
+  { id: 'r4', serviceId: 'svc-4', serviceName: 'notification-service',resourceType: 'lambda', awsId: 'notify-fn-prod',     awsRegion: 'us-east-1', status: 'running', cost: DEMO_LAMBDA_PRICED, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() },
+  { id: 'r5', serviceId: 'svc-5', serviceName: 'analytics-worker',    resourceType: 'ec2',    awsId: 'i-9z8y7x6w5v',      awsRegion: 'eu-west-1', status: 'running', cost: NO_PRICE_VIEW, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() },
+  { id: 'r6', serviceId: 'svc-1', serviceName: 'api-gateway',         resourceType: 'rds',    awsId: 'rds-prod-01',        awsRegion: 'us-east-1', status: 'running', cost: DEMO_RDS_PRICED, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() },
+  { id: 'r7', serviceId: 'svc-2', serviceName: 'auth-service',        resourceType: 's3',     awsId: 'auth-assets-bucket', awsRegion: 'us-east-1', status: null,      cost: NO_PRICE_VIEW,  createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() },
+  { id: 'r8', serviceId: 'svc-3', serviceName: 'payment-processor',   resourceType: 'rds',    awsId: 'rds-payments-01',    awsRegion: 'us-west-2', status: 'pending', cost: NO_PRICE_VIEW, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() },
 ]
+
+/**
+ * One resource's cost cell (placeholder-costs PR 2, C1): a priced figure with its basis under
+ * it, or the rule's words in grey. Never "$0.00" for a missing price.
+ */
+function InventoryCostCell({ cost, className = '' }: { cost: InventoryCostView; className?: string }) {
+  const priced = cost.kind === 'priced'
+  return (
+    <span className={className ? `flex flex-col ${className}` : 'flex flex-col'} title={inventoryCostExplanation(cost)} data-testid="inventory-cost-cell" data-cost-kind={cost.kind}>
+      <span className={priced ? 'text-sm font-bold text-slate-900' : 'text-xs font-semibold text-slate-500'}>{inventoryCostText(cost)}</span>
+      {priced && <span className="text-[11px] text-slate-500 leading-tight">{cost.basis}</span>}
+    </span>
+  )
+}
 
 async function fetchSystemIntelligence(): Promise<any | null> {
   const token = typeof window !== 'undefined' ? localStorage.getItem('accessToken') : null
@@ -257,7 +279,8 @@ function InfrastructureContent() {
     queryKey: ['infrastructure', selectedType],
     queryFn: async () => {
       const all = await infrastructureService.getAll(selectedType ? { resourceType: selectedType as ResourceType } : undefined)
-      const filtered = all.filter(r => (r.resourceType as string) !== 'AWS_COST_TOTAL')
+      // Every row's cost re-read through the rule result's validator (PR 2): never a stray figure.
+      const filtered = all.filter(r => (r.resourceType as string) !== 'AWS_COST_TOTAL').map(withInventoryCost)
       if (isFree) return filtered.filter(r => FREE_RESOURCE_TYPES.includes(r.resourceType as string))
       if (isStarter && !isPro) return filtered.filter(r => STARTER_RESOURCE_TYPES.includes(r.resourceType as string))
       return filtered
@@ -284,7 +307,8 @@ function InfrastructureContent() {
     queryKey: ['infrastructure-all'],
     queryFn: async () => {
       const all = await infrastructureService.getAll()
-      const filtered = all.filter(r => (r.resourceType as string) !== 'AWS_COST_TOTAL')
+      // Every row's cost re-read through the rule result's validator (PR 2): never a stray figure.
+      const filtered = all.filter(r => (r.resourceType as string) !== 'AWS_COST_TOTAL').map(withInventoryCost)
       if (isFree) return filtered.filter(r => FREE_RESOURCE_TYPES.includes(r.resourceType as string))
       if (isStarter && !isPro) return filtered.filter(r => STARTER_RESOURCE_TYPES.includes(r.resourceType as string))
       return filtered
@@ -390,13 +414,13 @@ function InfrastructureContent() {
       : filteredResources
 
   const demoTotal        = DEMO_RESOURCES.length
-  const demoMonthlyCost  = DEMO_RESOURCES.reduce((sum, r) => sum + (r.costPerMonth || 0), 0)
+  // Demo tile: priced figures only, with K of N (the same rule the real inventory follows).
+  const demoInventoryTotal = describeInventoryTotal(DEMO_RESOURCES.map((r) => r.cost))
   const demoActive       = DEMO_RESOURCES.filter(r => r.status === 'running').length
   const demoWarning      = DEMO_RESOURCES.filter(r => r.status === 'pending' || r.status === 'stopped').length
   const totalResources   = isDemoActive ? demoTotal      : (statsLoading ? null : (apiStats?.total          ?? 0))
   // Source A — the same figure Dashboard/costs pages use, labeled by its costSource:
   // Cost Explorer month-to-date spend, or an inventory run-rate that is never called spend.
-  const totalMonthlyCost = demoMonthlyCost
   const spendDisplay = describeSpend(costSummary?.spend, { isLoading: costSummaryLoading, isError: costSummaryError })
   // A failed stats request is unknown (null -> "—"), never 0.
   const activeCount      = isDemoActive ? demoActive     : (statsLoading || (statsError && !apiStats) ? null : (apiStats?.healthy         ?? 0))
@@ -530,6 +554,7 @@ function InfrastructureContent() {
   // Per-resource list-price estimates, one row per resource -- not billed spend
   // and not per AWS service (see costByResource.ts).
   const largestCosts = largestEstimatedCosts(isDemoActive ? DEMO_RESOURCES : allResources)
+  const largestCostsCoverage = largestEstimatedCostsCoverage(isDemoActive ? DEMO_RESOURCES : allResources)
 
   const regionCount = new Set(displayResources.map((r: InfrastructureResource) => r.awsRegion)).size
 
@@ -537,12 +562,15 @@ function InfrastructureContent() {
     let rows = [...effectiveResources]
     if (issueFilter === 'Reliability Risk') rows = rows.filter(r => isStoppedOrPendingState(r.resourceType, r.status))
     else if (issueFilter === 'Healthy')     rows = rows.filter(r => r.status === 'running')
+    // Stopped or pending first, then priced figures (largest first); a resource with no price
+    // sorts after them, never as $0 (placeholder-costs PR 2, C3).
     if (sortOrder === 'impact') rows = rows.sort((a, b) => {
-      const aScore = isStoppedOrPendingState(a.resourceType, a.status) ? 999999 : (a.costPerMonth ?? 0)
-      const bScore = isStoppedOrPendingState(b.resourceType, b.status) ? 999999 : (b.costPerMonth ?? 0)
-      return bScore - aScore
+      const aRisk = isStoppedOrPendingState(a.resourceType, a.status)
+      const bRisk = isStoppedOrPendingState(b.resourceType, b.status)
+      if (aRisk !== bRisk) return aRisk ? -1 : 1
+      return byPricedAmountDesc(a.cost, b.cost)
     })
-    else if (sortOrder === 'cost-high') rows = rows.sort((a, b) => (b.costPerMonth ?? 0) - (a.costPerMonth ?? 0))
+    else if (sortOrder === 'cost-high') rows = rows.sort((a, b) => byPricedAmountDesc(a.cost, b.cost))
     else if (sortOrder === 'status')    rows = rows.sort((a, b) => (a.status ?? '').localeCompare(b.status ?? ''))
     return rows
   })()
@@ -714,7 +742,7 @@ function InfrastructureContent() {
         <div data-testid="largest-estimated-costs" className="bg-white border border-gray-200 rounded-lg px-5 py-4 mb-6">
           <div className="flex items-center justify-between mb-3.5">
             <span className="text-xs font-semibold tracking-widest text-gray-500 uppercase">Largest estimated costs (by resource)</span>
-            <span className="text-xs text-gray-500">Est. monthly · list price</span>
+            <span className="text-xs text-gray-500" data-testid="largest-estimated-costs-basis">Est. monthly · {largestCostsCoverage.basis} · {largestCostsCoverage.coverage}</span>
           </div>
           <div className="flex flex-col gap-2.5">
             {largestCosts.map((row) => (
@@ -723,7 +751,7 @@ function InfrastructureContent() {
                 <div className="flex-1 h-1.5 bg-gray-100 rounded-full overflow-hidden">
                   <div className="h-full bg-violet-700 rounded-full" style={{ width: `${row.barWidth}%` }} />
                 </div>
-                <span className="w-16 sm:w-20 text-right text-xs sm:text-sm font-semibold text-gray-900 shrink-0">${row.cost.toFixed(2)}</span>
+                <span className="w-16 sm:w-20 text-right text-xs sm:text-sm font-semibold text-gray-900 shrink-0" title={`${row.basis}; ${row.detail}`}>{inventoryCostText({ kind: 'priced', amount: row.cost, basis: row.basis, detail: row.detail })}</span>
               </div>
             ))}
           </div>
@@ -742,11 +770,11 @@ function InfrastructureContent() {
 
         {/* Monthly Cost */}
         <div className="bg-white rounded-xl p-4 sm:p-8 border border-gray-200/50">
-          <p className="text-xs font-semibold text-slate-500 uppercase tracking-widest mb-4" data-testid="infrastructure-spend-label">{isDemoActive ? 'Monthly Cost' : spendDisplay.label}</p>
+          <p className="text-xs font-semibold text-slate-500 uppercase tracking-widest mb-4" data-testid="infrastructure-spend-label">{isDemoActive ? 'Est. monthly (priced resources)' : spendDisplay.label}</p>
           <div className="text-3xl sm:text-4xl font-bold text-slate-900 tracking-tight leading-none mb-2" data-testid="infrastructure-spend-value">
-            {isDemoActive ? `$${Math.round(totalMonthlyCost).toLocaleString()}` : spendDisplay.value}
+            {isDemoActive ? demoInventoryTotal.value : spendDisplay.value}
           </div>
-          <p className="text-[13px] text-slate-500 leading-relaxed">{isDemoActive ? 'All resources combined' : spendDisplay.sub}</p>
+          <p className="text-[13px] text-slate-500 leading-relaxed">{isDemoActive ? demoInventoryTotal.note : spendDisplay.sub}</p>
         </div>
 
         {/* Healthy */}
@@ -917,7 +945,7 @@ function InfrastructureContent() {
 
         {/* Column headers — desktop only */}
         <div className="hidden sm:grid grid-cols-[2fr_90px_150px_150px_110px_110px] px-7 py-2.5 bg-slate-50 border-b border-slate-100">
-          {['Resource', 'Type', 'AWS ID', 'State', 'Region', 'Est. monthly (list price)'].map(col => (
+          {['Resource', 'Type', 'AWS ID', 'State', 'Region', 'Est. monthly'].map(col => (
             <span key={col} className="text-xs font-semibold text-slate-500 uppercase tracking-wider">{col}</span>
           ))}
         </div>
@@ -986,7 +1014,7 @@ function InfrastructureContent() {
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className="text-xs font-bold px-2 py-0.5 rounded" style={{ background: typeConf.bg, color: typeConf.color }}>{(r.resourceType as string)?.toUpperCase() ?? '—'}</span>
                     <span className="text-xs text-slate-500 font-mono">{r.awsRegion || '—'}</span>
-                    <span className="ml-auto text-sm font-bold text-slate-900" title={r.costPerMonth == null ? 'Not estimated' : undefined}>{r.costPerMonth != null ? `est. $${r.costPerMonth.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '—'}</span>
+                    <InventoryCostCell cost={r.cost} className="ml-auto text-right" />
                   </div>
                 </div>
 
@@ -1014,7 +1042,7 @@ function InfrastructureContent() {
                   <span className="text-xs text-slate-500 font-mono overflow-hidden text-ellipsis whitespace-nowrap block">{r.awsId || '—'}</span>
                   <span className="text-xs font-bold px-2 py-0.5 rounded-full w-fit" style={{ background: statusBg, color: statusColor }}>{statusLabel}</span>
                   <span className="text-[13px] text-slate-500 font-mono">{r.awsRegion || '—'}</span>
-                  <span className="text-sm font-bold text-slate-900" title={r.costPerMonth == null ? 'Not estimated' : undefined}>{r.costPerMonth != null ? `$${r.costPerMonth.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '—'}</span>
+                  <InventoryCostCell cost={r.cost} />
                 </div>
               </div>
             )

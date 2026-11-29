@@ -3,17 +3,11 @@ import { lifecycleStateFor } from './resourceLifecycle';
 /**
  * How one aws_resources row reads in GET /api/infrastructure.
  *
- * Kept apart from the controller so the two rules below -- the state shown and
- * the cost shown -- can be tested without a database.
+ * Kept apart from the controller so the state rule below can be tested without a
+ * database. The cost shown is not decided here: the controller sends the shared pricing
+ * rule's result (services/inventory-cost.ts inventoryCostOfResourceRow, placeholder-costs
+ * PR 2), never the stored figure, which for most types is a flat placeholder.
  */
-
-/**
- * Resource types whose stored estimated_monthly_cost is a fixed placeholder, not
- * an estimate of that resource: every S3 bucket is stored at $5
- * (awsResourceDiscovery.ts estimateS3Cost, "Fixed estimate"). The API reports
- * these as not estimated (null). The stored value is left as it is.
- */
-export const PLACEHOLDER_ESTIMATE_RESOURCE_TYPES: readonly string[] = ['s3'];
 
 /**
  * The lifecycle state to show for a row, or null when there is none to show
@@ -39,15 +33,3 @@ export function infrastructureStatusFor(resourceType: string, storedStatus: stri
       : 'pending';
 }
 
-/**
- * The estimated monthly cost to show for a row: null (never 0) when it has not
- * been calculated (e.g. a Lambda function whose CloudWatch usage lookup failed
- * on its most recent discovery -- estimated_monthly_cost is nullable precisely
- * to distinguish "unknown" from "confirmed $0", see
- * awsResourceDiscovery.ts::discoverLambdaFunctions()), and null when the stored
- * figure is a placeholder (PLACEHOLDER_ESTIMATE_RESOURCE_TYPES).
- */
-export function infrastructureCostFor(resourceType: string, estimatedMonthlyCost: string | number | null | undefined): number | null {
-  if (PLACEHOLDER_ESTIMATE_RESOURCE_TYPES.includes(resourceType)) return null;
-  return estimatedMonthlyCost != null ? parseFloat(String(estimatedMonthlyCost)) : null;
-}

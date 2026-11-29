@@ -11,7 +11,6 @@ import { scanSource, type Finding } from './never-show-zero-scan';
  * test fails as soon as any source file imports one, so it is scanned again.
  */
 export const UNIMPORTED: Record<string, string> = {
-  'components/cost-optimization/RecommendationDrawer.tsx': 'Stage A §1b: no importer; reads the dead /api/cost-optimization endpoint.',
   'components/infrastructure/CostOptimizationPreview.tsx': 'No importer; static illustrative insights (savings are literal strings).',
   'components/billing/pricing-card.tsx': 'No importer; tier.annualSavings is a plan discount, not a finding.',
 };
@@ -78,7 +77,6 @@ export const ALLOWLIST: Record<string, Entry[]> = {
   ],
   'backend/src/controllers/cost-recommendations.controller.ts': [
     ['estimatedSavings: Number(recommendation.potential_savings) || 0,', 'Stored into remediation_workflows.estimated_savings (NOT NULL DEFAULT 0); Remediation shows it through formatPlainSavings (ruling Q5).'],
-    ['estimated potential savings of $${stats.total_potential_savings.toFixed(2)}/month.', 'POST /analyze response message: no surface renders it (the frontend analyze() mapper drops it). Founder question Q-D in never-zero/build.md.'],
   ],
   'backend/src/routes/remediation.routes.ts': [
     ['estimatedSavings: Number(estimatedSavings) || 0,', 'Stored into the NOT NULL estimated_savings column; displayed through formatPlainSavings (ruling Q5).'],
@@ -88,10 +86,6 @@ export const ALLOWLIST: Record<string, Entry[]> = {
   ],
   'backend/src/services/ai-report-generator.service.ts': [
     ['money(recsWithItems.totalEstimatedMonthlySavings)', 'Reached only when recsPriced (total above $0, a sum of cent-rounded figures): BE-5 guard.', { count: 4, within: 'recsPriced' }],
-  ],
-  'backend/src/services/cost-optimization.service.ts': [
-    ['const modeledSavingsCents = input.modeledMonthlySavings.toFixed(2);', 'F-1 follow-up (never-zero/f1-build.md): the DynamoDB provisioned-capacity saving rounded to cents, the same rounding the description prints. Read only by the "=== \'0.00\'" check and by the figure in its else branch (next entry); never stored.'],
-    ['modeledSavingsCents', 'F-1 follow-up: printed only when the rounded saving is not "0.00"; a saving that rounds to $0.00 (exactly 0, or float residue) reads "none, ..." with no dollar amount.', { within: "modeledSavingsCents === '0.00'" }],
   ],
 };
 

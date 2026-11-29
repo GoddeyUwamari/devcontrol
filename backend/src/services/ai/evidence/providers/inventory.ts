@@ -25,13 +25,15 @@ export function discoveryGated<T>(
   meta: SectionMeta,
   discovery: ContextSection<{ completedAt: string }>,
   isEmpty: (data: T) => boolean,
-  query: () => Promise<{ data: T; untrusted?: UntrustedText[]; completeness?: EvidenceCompleteness }>
+  query: () => Promise<{ data: T; untrusted?: UntrustedText[]; completeness?: EvidenceCompleteness; coverage?: string }>
 ): Promise<ContextSection<T>> {
   return collectSection<T>(meta, async () => {
-    const { data, untrusted, completeness } = await query();
+    // coverage: a query may state its own coverage from what it found (placeholder-costs PR 2,
+    // RC-N3); otherwise meta.coverage applies.
+    const { data, untrusted, completeness, coverage } = await query();
     if (discovery.state === 'available' && discovery.data) {
       // Incomplete completeness (e.g. K of N priced) makes the section partial (collectSection).
-      return { state: 'available', data, asOf: discovery.data.completedAt, untrusted, completeness };
+      return { state: 'available', data, asOf: discovery.data.completedAt, untrusted, completeness, coverage };
     }
     const problem = discovery.state === 'error'
       ? 'the status of the latest discovery run could not be determined'
@@ -39,7 +41,7 @@ export function discoveryGated<T>(
     if (isEmpty(data)) {
       return { state: 'unavailable', reason: `${problem}, so an empty result is not a confirmed zero` };
     }
-    return { state: 'partial', data, asOf: null, reason: `${problem}; data may be stale or incomplete`, untrusted, completeness };
+    return { state: 'partial', data, asOf: null, reason: `${problem}; data may be stale or incomplete`, untrusted, completeness, coverage };
   });
 }
 

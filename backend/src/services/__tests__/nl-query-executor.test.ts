@@ -11,7 +11,7 @@ jest.mock('../../repositories/ai-chat-context.repository', () => ({
 }));
 
 import { Pool } from 'pg';
-import { NLQueryExecutorService } from '../nl-query-executor.service';
+import { NLQueryExecutorService, costFilterExcludedText, runRateFigureText } from '../nl-query-executor.service';
 import type { NLQueryIntent } from '../nl-query.service';
 
 const ORG = '11111111-1111-4111-8111-111111111111';
@@ -94,8 +94,14 @@ describe('placeholders equal bindings for every supported filter', () => {
     ['deployments', { status: 'failed', environment: 'staging', dateRange: '90d' }],
   ];
 
+  // Two rows the shared pricing rule prices (us-east-1 gp2: 2,000 GB = $200, 200 GB = $20), so every
+  // cost filter below matches something; the rule, not the SQL, applies cost filters (PR 2, D5).
+  const pricedVolume = (name: string, sizeGb: number) => ({
+    id: name, resource_name: name, resource_type: 'ebs', region: 'us-east-1', status: 'in-use',
+    metadata: { volume_type: 'gp2', size_gb: sizeGb }, stored_monthly_cost: '1.00', name,
+  });
   it.each(cases)('%s %j', async (target, filters) => {
-    const { pool, calls } = fakePool(() => ({ rows: [{ total_matching: '1', estimated_monthly_cost: null, name: 'x' }] }));
+    const { pool, calls } = fakePool(() => ({ rows: [pricedVolume('x', 2000), pricedVolume('y', 200)] }));
     const result = await new NLQueryExecutorService(pool).execute(intent(target, filters), ORG);
 
     expect(result.data.outcome).toBe('answered');
@@ -104,6 +110,8 @@ describe('placeholders equal bindings for every supported filter', () => {
     // The organization is always the first binding, from the argument.
     expect(main.params[0]).toBe(ORG);
     expect(main.sql).toMatch(/organization_id = \$1/);
+    // PR 2 (D5): the stored figure is never filtered or ordered on in SQL.
+    expect(main.sql).not.toMatch(/estimated_monthly_cost\s*(>=|<=|DESC|ASC)|ORDER BY estimated_monthly_cost/);
   });
 
   it('never interpolates a date range into SQL text', async () => {
@@ -170,19 +178,83 @@ describe('the displayed explanation is never model-written', () => {
 });
 
 describe('resource costs are labeled as inventory estimates', () => {
-  it('never presents the estimate total as AWS billing', async () => {
-    const { pool } = fakePool(() => ({
-      rows: [
-        { resource_name: 'a', estimated_monthly_cost: '120.50', total_matching: '40' },
-        { resource_name: 'b', estimated_monthly_cost: null, total_matching: '40' },
-      ],
-    }));
-    const result = await new NLQueryExecutorService(pool).execute(intent('infrastructure', { resourceType: 'ec2' }), ORG);
+  // PR 2 (D5): every row through the shared pricing rule; the stored figure is never a price.
+  const rds = { id: 'r1', resource_name: 'a', resource_type: 'rds', region: 'us-east-1', status: 'available', metadata: { engine: 'mysql', multi_az: false, db_instance_class: 'db.m5.large' }, stored_monthly_cost: '120.50' };
+  const ec2 = { id: 'r2', resource_name: 'b', resource_type: 'ec2', region: 'us-east-1', status: 'running', metadata: {}, stored_monthly_cost: '50.00' };
+  const vpc = { id: 'r3', resource_name: 'c', resource_type: 'vpc', region: 'us-east-1', status: 'not_applicable', metadata: {}, stored_monthly_cost: '0.00' };
+  const lambda = {
+    id: 'r4', resource_name: 'd', resource_type: 'lambda', region: 'us-east-1', status: 'active', stored_monthly_cost: '0.21',
+    metadata: { architecture: 'x86_64', cost_basis: 'usage_based: x', usage_state: 'normal_usage', invocations_30d: 1000000, avg_duration_ms: 100, memory: 128 },
+  };
+
+  it('never presents the estimate total as AWS billing; sums priced rows only with K of N', async () => {
+    const { pool } = fakePool(() => ({ rows: [ec2, rds] }));
+    const result = await new NLQueryExecutorService(pool).execute(intent('infrastructure', {}), ORG);
     expect(result.data.summary).toBe(
-      'Showing 2 of 40 matching resources. Estimated monthly cost of the resources shown: $120.50/mo (DevControl list-price estimate, not AWS billing; 1 shown without an estimate).'
+      'Found 2 matching resources. Estimated monthly cost of the priced resources shown: $124.83/mo (us-east-1 list-price estimate, not AWS billing; 1 of 2 priced).'
     );
     expect(result.data.columns).toContain('Est. Monthly Cost');
-    expect(result.data.summary).not.toMatch(/Total cost/);
+    expect(result.data.summary).not.toMatch(/Total cost|120\.50|50\.00/);
+    // Priced first; the EC2 placeholder reads "No price" and is never $50.
+    expect(result.data.rows.map((r: any) => [r.resource_name, r.cost, r.cost_kind])).toEqual([
+      ['a', '$124.83/mo (us-east-1 list-price estimate)', 'priced'],
+      ['b', 'No price', 'no_price'],
+    ]);
+    for (const r of result.data.rows) {
+      expect(r).not.toHaveProperty('estimated_monthly_cost');
+      expect(r).not.toHaveProperty('stored_monthly_cost');
+      expect(r).not.toHaveProperty('_cost');
+    }
+  });
+
+  it('a VPC reads "No direct charge" with the separate-charges line, never $0', async () => {
+    const { pool } = fakePool(() => ({ rows: [vpc] }));
+    const result = await new NLQueryExecutorService(pool).execute(intent('infrastructure', {}), ORG);
+    expect(result.data.rows[0].cost).toBe('No direct charge. NAT gateways, endpoints and data transfer are charged separately.');
+    expect(result.data.summary).toBe('Found 1 matching resource. None of these has a defensible price, so no cost estimate is given (0 of 0 priced · 1 not running, with no direct charge, or with no billable usage).');
+    expect(JSON.stringify(result.data)).not.toMatch(/\$0(\.00)?\b/);
+  });
+
+  it('nothing priced: no figure, never $0.00', async () => {
+    const { pool } = fakePool(() => ({ rows: [ec2] }));
+    const result = await new NLQueryExecutorService(pool).execute(intent('infrastructure', {}), ORG);
+    expect(result.data.summary).toBe('Found 1 matching resource. None of these has a defensible price, so no cost estimate is given (0 of 1 priced).');
+    expect(result.data.summary).not.toMatch(/\$0/);
+  });
+
+  it('a total that sums a Lambda figure says "Lambda before free tier"', async () => {
+    const { pool } = fakePool(() => ({ rows: [rds, lambda] }));
+    const result = await new NLQueryExecutorService(pool).execute(intent('infrastructure', {}), ORG);
+    expect(result.data.summary).toContain('(us-east-1 list-price estimates; Lambda before free tier, not AWS billing; 2 of 2 priced)');
+    expect(result.data.rows[1].cost).toMatch(/^\$\d+\.\d{2}\/mo \(us-east-1 list price, before free tier\)$/);
+  });
+
+  it('cost filters match the priced figure, never the stored one, and say so', async () => {
+    const { pool } = fakePool(() => ({ rows: [rds, ec2] }));
+    // The EC2 row's stored 50.00 is inside 40..60, the RDS row's priced 124.83 is not: nothing matches.
+    const none = await new NLQueryExecutorService(pool).execute(intent('infrastructure', { costMin: 40, costMax: 60 }), ORG);
+    expect(none.data.rows).toEqual([]);
+    const some = await new NLQueryExecutorService(pool).execute(intent('infrastructure', { costMin: 100 }), ORG);
+    expect(some.data.rows.map((r: any) => r.resource_name)).toEqual(['a']);
+    expect(some.data.summary).toContain('Cost filters match priced resources only; 1 excluded: 1 no price.');
+  });
+
+  it('review N-4: the filter note names each left-out kind in the rule\'s terms, never all "with no price"', async () => {
+    const stopped = { id: 'r5', resource_name: 'e', resource_type: 'ec2', region: 'us-east-1', status: 'stopped', metadata: { instance_state: 'stopped' }, stored_monthly_cost: '50.00' };
+    const ec2b = { ...ec2, id: 'r6', resource_name: 'f' };
+    const { pool } = fakePool(() => ({ rows: [rds, ec2, ec2b, stopped, vpc] }));
+    const result = await new NLQueryExecutorService(pool).execute(intent('infrastructure', { costMin: 100 }), ORG);
+    expect(result.data.rows.map((r) => (r as { resource_name: string }).resource_name)).toEqual(['a']);
+    expect(result.data.summary).toContain('Cost filters match priced resources only; 4 excluded: 2 no price, 1 not running, 1 no direct charge.');
+    expect(result.data.summary).not.toMatch(/with no price/);
+  });
+
+  it('review N-4: costFilterExcludedText counts each kind, in the rule\'s order', () => {
+    expect(costFilterExcludedText([{ kind: 'priced', amount: 1, basis: 'us-east-1 list-price estimate', detail: 'x' }])).toBe('');
+    expect(costFilterExcludedText([])).toBe('');
+    expect(costFilterExcludedText([
+      { kind: 'no_billable_usage', reason: 'x' }, { kind: 'no_direct_charge', reason: 'x' }, { kind: 'not_running', reason: 'x' }, { kind: 'no_price', reason: 'x' },
+    ])).toBe('; 4 excluded: 1 no price, 1 not running, 1 no direct charge, 1 no billable usage');
   });
 });
 
@@ -231,15 +303,54 @@ describe('costs: the PR #135 evidence-aware cost path', () => {
       source: 'estimated', current: 812.2, period: null, topSpenders: null,
       scope: { kind: 'resource_inventory', connectedAccountId: null, discoveryRegion: 'us-east-1' },
       costExplorer: { state: 'unavailable', reason: 'no AWS account is connected' },
-      estimateCoverage: { pricedResources: 8, totalResources: 10 },
+      estimateCoverage: { pricedResources: 8, totalResources: 10, excludedResources: 0, pricedLambdaResources: 0 },
     }));
     const { result } = await run();
     expect(result.data.outcome).toBe('answered');
     expect(result.data.evidence.provenance).toBe('estimated');
     expect(result.data.summary).toContain('AWS Cost Explorer billing data is not available for this organization.');
-    expect(result.data.summary).toContain('Inventory-derived estimated monthly run-rate: approximately $812.20/month');
+    expect(result.data.summary).toContain('Inventory-derived estimated monthly run-rate: approximately $812.20/month -- DevControl us-east-1 list-price estimate for the discovered resources it can price');
     expect(result.data.summary).toContain('not AWS billed spend');
-    expect(result.data.summary).toContain('Only 8 of 10 discovered resources have a cost estimate.');
+    expect(result.data.summary).toContain('Estimated from 8 of 10 priced; the others have no price and are not included.');
+    expect(result.data.summary).not.toContain('Lambda');
+  });
+
+  it('PR 1 review RC-N2: a run-rate that sums a Lambda figure carries "Lambda before free tier"', async () => {
+    mockGatherCostContext.mockResolvedValue(costs({
+      source: 'estimated', current: 50.4, period: null, topSpenders: null,
+      scope: { kind: 'resource_inventory', connectedAccountId: null, discoveryRegion: 'us-east-1' },
+      costExplorer: { state: 'unavailable', reason: 'no AWS account is connected' },
+      estimateCoverage: { pricedResources: 2, totalResources: 2, excludedResources: 1, pricedLambdaResources: 1 },
+    }));
+    const { result } = await run();
+    expect(result.data.summary).toContain('approximately $50.40/month -- DevControl us-east-1 list-price estimates; Lambda before free tier for the discovered resources it can price, not AWS billed spend.');
+    expect(result.data.summary).toContain('Estimated from 2 of 2 priced · 1 not running, with no direct charge, or with no billable usage.');
+  });
+
+  // Review N-7: the repository rounds the priced total to cents (roundCents), so a lone $0.004
+  // Lambda arrives as current 0 with 1 priced. It reads "<$0.01", never "$0.00".
+  const runRate = (current: number | null, estimateCoverage: unknown) => costs({
+    source: 'estimated', current, period: null, topSpenders: null,
+    scope: { kind: 'resource_inventory', connectedAccountId: null, discoveryRegion: 'us-east-1' },
+    costExplorer: { state: 'unavailable', reason: 'no AWS account is connected' },
+    estimateCoverage,
+  });
+
+  it('review N-7: a lone sub-cent Lambda run-rate reads "<$0.01/month" with its Lambda qualifier, never "$0.00/month"', async () => {
+    mockGatherCostContext.mockResolvedValue(runRate(0, { pricedResources: 1, totalResources: 1, excludedResources: 0, pricedLambdaResources: 1 }));
+    const { result } = await run();
+    expect(result.data.summary).toContain('approximately <$0.01/month -- DevControl us-east-1 list-price estimates; Lambda before free tier for the discovered resources it can price, not AWS billed spend.');
+    expect(result.data.summary).not.toMatch(/\$0\.00/);
+  });
+
+  it('review N-7: a normal amount is unchanged; a zero over no priced resource keeps its figure', async () => {
+    mockGatherCostContext.mockResolvedValue(runRate(40.41, { pricedResources: 1, totalResources: 2, excludedResources: 0, pricedLambdaResources: 1 }));
+    expect((await run()).result.data.summary).toContain('approximately $40.41/month -- DevControl us-east-1 list-price estimates; Lambda before free tier');
+    expect(runRateFigureText(1234.5, 3)).toBe('$1,234.50');
+    expect(runRateFigureText(0.42, 1)).toBe('$0.42');
+    expect(runRateFigureText(0, 1)).toBe('<$0.01');
+    expect(runRateFigureText(0, 0)).toBe('$0.00');
+    expect(runRateFigureText(0, null)).toBe('$0.00');
   });
 
   it('no billing data and no estimate is unavailable -- never $0', async () => {

@@ -2,20 +2,19 @@
  * Focused coverage for the Cost Intelligence IA cleanup's /costs/efficiency
  * fix: "Pending efficiency analysis" implied a temporary, in-progress state
  * for every real running resource, when per-resource efficiency analysis
- * was never implemented at all (deriveEfficiencyScore() is a cost-tier
- * heuristic, not real utilization data -- confirmed by this file's own
- * comments). The copy now says so honestly instead of implying it's merely
- * pending.
+ * was never implemented at all. The copy says so honestly instead of implying
+ * it's merely pending.
  *
- * Same rationale as the Dashboard test in this PR: this page is wired to
- * several hooks/services, so this reads the source directly as a structural/
- * copy regression guard rather than rendering the full component.
+ * Placeholder-costs PR 2 moved the resource derivations to efficiency-model.ts
+ * (F-8: the score is lifecycle state only, cost removed), so both files are
+ * read. Same rationale as before: the page is wired to several hooks/services,
+ * so this reads the source directly as a structural/copy regression guard.
  */
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-const source = readFileSync(join(__dirname, '../page.tsx'), 'utf-8')
+const source = readFileSync(join(__dirname, '../page.tsx'), 'utf-8') + readFileSync(join(__dirname, '../efficiency-model.ts'), 'utf-8')
 
 describe('/costs/efficiency misleading-copy fix', () => {
   it('no longer claims analysis is "pending" for resources that were never analyzed', () => {
@@ -30,11 +29,16 @@ describe('/costs/efficiency misleading-copy fix', () => {
     expect(source).toMatch(/Resource not running/)
   })
 
-  it('does not fabricate a savings figure for the unanalyzed case (savings stays null)', () => {
-    expect(source).toMatch(/savings:\s*null as number \| null/)
+  it('does not fabricate a savings figure for the unanalyzed case (savings stays null in real mode)', () => {
+    expect(source).toMatch(/savings: Object\.prototype\.hasOwnProperty\.call\(savingsByName, name\) \? savingsByName\[name\] : null/)
+    expect(source).toMatch(/isDemoActive \? DEMO_WASTEFUL_SAVINGS : \{\}/)
   })
 
-  it('the underlying efficiency heuristic is untouched (still documented as a heuristic, not real utilization data)', () => {
-    expect(source).toMatch(/deriveEfficiencyScore\(\) is a cost-tier heuristic, not a real utilization metric/)
+  it('the running state is documented as lifecycle state only, not cost and not utilization (F-8, PR 2 follow-up)', () => {
+    expect(source).toMatch(/Running state is the resource's lifecycle state: Running, Starting or Stopped/)
+    expect(source).toMatch(/It is not a utilization measure, and cost is not part of it/)
+    expect(source).toMatch(/Utilization-based efficiency returns when CPU and network usage are available\./)
+    expect(source).not.toMatch(/cost-tier heuristic/)
+    expect(source).not.toMatch(/Efficiency here uses the resource's lifecycle state only/)
   })
 })

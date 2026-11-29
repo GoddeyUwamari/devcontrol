@@ -80,7 +80,7 @@ export function servicesDemoFixture(now: number = Date.now()): ServicesDemoFixtu
     uptime: null as unknown as number,
     owner: row.ownership === 'unknown' ? null : row.owner ?? null,
     team: row.ownership === 'unknown' ? null : row.team ?? null,
-    monthly_cost: null,
+    cost: { kind: 'no_price' },
     last_deployed: seen,
     last_seen_at: seen,
     metadata: {},

@@ -49,6 +49,14 @@
  * $1 (formatSavingsCurrency, formatSavingsTotal, formatAnnualSavingsTotal; a
  * cent formatter only on a roundCents(...) amount).
  *
+ * Zero-at-cents guard (placeholder-costs PR 2 review N-2): a cent formatter
+ * (formatSavingsCents, money, centsText) is also guarded where the branch runs
+ * only when roundsToZeroCents(<the same amount>) is false
+ * (services/dynamodb-cost-text.ts: |x| < $0.005 by the same rounding the cent
+ * formatter uses) -- the else side of `zero ? words : figure`, directly or
+ * through a const flag, or the then side of `!roundsToZeroCents(x)`. A check on
+ * a different amount proves nothing.
+ *
  * Each finding carries the conditions of the branches it sits in, so an
  * allowlist entry can require its guard (never-show-zero-allowlist.ts `within`).
  */
@@ -62,7 +70,7 @@ const EXTRA_NAMES = new Set(['totalRecoverable', 'intelWaste']);
 const NUMERIC_WRAPPERS = new Set(['Number', 'parseFloat', 'parseInt', 'roundCents', 'round', 'max', 'min', 'abs', 'floor', 'ceil', 'trunc']);
 
 /** Currency formatters by name (called as `name(` or `obj.name(`). */
-const FORMATTERS = /^(?:format|fmt|money|usd\w*|formatSavings\w*|formatUsd\w*|formatUSD\w*|formatMoney|formatCurrency\w*|formatDollars?|formatWholeDollars|formatDriverAmount|formatAnnualSavingsTotal|formatOpenSavings|formatAxisDollar|formatSigned\w*|formatAmount|formatPriceAmount|formatRecordedCost|formatServiceCost|formatValue)$/;
+const FORMATTERS = /^(?:format|fmt|money|usd\w*|formatSavings\w*|formatUsd\w*|formatUSD\w*|formatMoney|formatCurrency\w*|formatDollars?|formatWholeDollars|formatDriverAmount|formatAnnualSavingsTotal|formatOpenSavings|formatAxisDollar|formatSigned\w*|formatAmount|formatPriceAmount|formatRecordedCost|formatServiceCost|formatValue|centsText)$/;
 /**
  * Formatters that never print a zero for a positive amount (lib/utils.ts: "$0.40" under $1, "<$0.01"
  * under a cent): inside an `x > 0` guard they cannot print "$0". Any other formatter may: whole
@@ -70,7 +78,9 @@ const FORMATTERS = /^(?:format|fmt|money|usd\w*|formatSavings\w*|formatUsd\w*|fo
  */
 const CENT_SAFE_FORMATTERS = new Set(['formatSavingsCurrency', 'formatSavingsTotal', 'formatAnnualSavingsTotal']);
 /** Cent formatters ("$0.48"): safe under a guard only for an amount already rounded to cents (roundCents). */
-const CENT_FORMATTERS = new Set(['formatSavingsCents', 'money']);
+const CENT_FORMATTERS = new Set(['formatSavingsCents', 'money', 'centsText']);
+/** True exactly when an amount prints as "$0.00" at cent precision (dynamodb-cost-text.ts): its false branch is a zero guard for a cent formatter. */
+const ZERO_CENTS_CHECKS = new Set(['roundsToZeroCents']);
 /** Helpers that apply the one rule themselves (lib/savings-basis.ts): calling them is the fix, not a leak. */
 const RULE_HELPERS = new Set(['formatSavingsFigure', 'formatPlainSavings', 'formatRecommendationSavings']);
 
@@ -267,6 +277,41 @@ export function scanSource(file: string, text: string): Finding[] {
     return false;
   };
 
+  /**
+   * Review N-2: is `node` inside a branch that runs only when `roundsToZeroCents(value)` is false?
+   * `zero ? <words> : <here>` (directly or through a const flag), `!zero ? <here> : ...`,
+   * `if (zero) ... else <here>`, `if (!zero) <here>`, `!zero && <here>`. The check must be on the
+   * same amount the formatter shows; then a cent formatter cannot print "$0.00".
+   */
+  const guardedNotZeroCents = (node: ts.Node, value: ts.Node): boolean => {
+    const t = unwrap(value).getText(sf).replace(/\s+/g, '');
+    const isZeroCheck = (cond: ts.Node, depth = 0): boolean => {
+      const c = unwrap(cond);
+      if (ts.isCallExpression(c)) {
+        const name = calleeName(c);
+        return name !== null && ZERO_CENTS_CHECKS.has(name) && c.arguments.length === 1 && unwrap(c.arguments[0]).getText(sf).replace(/\s+/g, '') === t;
+      }
+      if (ts.isIdentifier(c) && depth < 3) {
+        const init = constInits.get(c.text);
+        return init !== undefined && isZeroCheck(init, depth + 1);
+      }
+      return false;
+    };
+    const isNonZeroCheck = (cond: ts.Node): boolean => {
+      const c = unwrap(cond);
+      if (ts.isPrefixUnaryExpression(c) && c.operator === ts.SyntaxKind.ExclamationToken) return isZeroCheck(c.operand);
+      if (ts.isBinaryExpression(c) && c.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) return isNonZeroCheck(c.left) || isNonZeroCheck(c.right);
+      return false;
+    };
+    for (let child: ts.Node = node, p = node.parent; p; child = p, p = p.parent) {
+      if (ts.isConditionalExpression(p) && ((child === p.whenFalse && isZeroCheck(p.condition)) || (child === p.whenTrue && isNonZeroCheck(p.condition)))) return true;
+      if (ts.isIfStatement(p) && ((child === p.elseStatement && isZeroCheck(p.expression)) || (child === p.thenStatement && isNonZeroCheck(p.expression)))) return true;
+      if (ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken && child === p.right && isNonZeroCheck(p.left)) return true;
+      if (ts.isFunctionLike(p)) break;
+    }
+    return false;
+  };
+
   const findings: Finding[] = [];
   const squash = (x: ts.Node) => x.getText(sf).replace(/\s+/g, ' ').trim();
   /** The conditions of every branch the node sits in (if / else, either side of `? :`, right of `&&` / `||`, a switch case). */
@@ -341,7 +386,8 @@ export function scanSource(file: string, text: string): Finding[] {
       const name = calleeName(n) ?? '';
       const safeFor = (a: ts.Node) => CENT_SAFE_FORMATTERS.has(name)
         || (CENT_FORMATTERS.has(name) && ts.isCallExpression(unwrap(a)) && calleeName(unwrap(a) as ts.CallExpression) === 'roundCents');
-      if (n.arguments.some((a) => isSavingsValue(a) && (!safeFor(a) || shownUnguarded(n, a)))) add('formatter', n);
+      const zeroCentsGuarded = (a: ts.Node) => CENT_FORMATTERS.has(name) && !roundsToWhole(a) && guardedNotZeroCents(n, a);
+      if (n.arguments.some((a) => isSavingsValue(a) && !zeroCentsGuarded(a) && (!safeFor(a) || shownUnguarded(n, a)))) add('formatter', n);
       if (n.arguments.length > 0 && isZeroLiteral(n.arguments[0])) add('zero-format', n);
     }
     if (ts.isCallExpression(n)) {

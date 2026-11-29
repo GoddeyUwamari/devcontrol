@@ -12,7 +12,7 @@ import { pool } from '../../../../config/database';
 import { defineProvider, ref, summarizeItems, untrustedFor, withOrgClient } from './shared';
 import { discoveryGated } from './inventory';
 import { isLowActivityFinding } from '../../../finding-display';
-import { aggregateInventoryCosts, INVENTORY_TOTAL_BASIS_WITH_LAMBDA, inventoryCost, inventoryCostColumns, PRICED_RESOURCES_UNIT } from '../../../inventory-cost';
+import { aggregateInventoryCosts, inventoryCost, inventoryCostColumns, inventoryListBasis, PRICED_RESOURCES_UNIT, type InventoryCost } from '../../../inventory-cost';
 
 export const spendProvider = defineProvider<SpendEvidence>({
   id: 'cost.spend',
@@ -53,6 +53,15 @@ export interface TopEstimatedResources {
   excludedResources: number;
 }
 
+/**
+ * The coverage line of cost.top_estimated_resources: the basis of the items actually listed
+ * (inventoryListBasis), so "Lambda before free tier" appears only when a Lambda figure is one of
+ * them (PR 1 review RC-N3). Each item still names its own basis.
+ */
+export function topEstimatedCoverage(listed: readonly InventoryCost[]): string {
+  return `${inventoryListBasis(listed)} (each item names its own basis) for individual discovered resources DevControl can price -- not AWS billed spend. Resources without a price are not listed and are not $0. Never add these figures together.`;
+}
+
 export const topEstimatedResourcesProvider = defineProvider<TopEstimatedResources>({
   id: 'cost.top_estimated_resources',
   version: 2,
@@ -70,8 +79,9 @@ export const topEstimatedResourcesProvider = defineProvider<TopEstimatedResource
         classification: 'estimated',
         scope: inventoryScope,
         period: { kind: 'point_in_time' },
-        // S-2: items mix table prices and Lambda usage figures; each item carries its own basis.
-        coverage: `${INVENTORY_TOTAL_BASIS_WITH_LAMBDA} (each item names its own basis) for individual discovered resources DevControl can price -- not AWS billed spend. Resources without a price are not listed and are not $0. Never add these figures together.`,
+        // RC-N3 (PR 2): the basis named is the listed items' own; the query restates it with
+        // "Lambda before free tier" only when a Lambda figure is listed.
+        coverage: topEstimatedCoverage([]),
       },
       discovery,
       (d) => d.items.length === 0,
@@ -101,6 +111,7 @@ export const topEstimatedResourcesProvider = defineProvider<TopEstimatedResource
           detail: cost.detail,
         }));
         return {
+          coverage: topEstimatedCoverage(top.map(({ cost }) => cost)),
           data: { items, pricedResources: total.pricedResources, totalResources: total.totalResources, excludedResources: total.excludedResources },
           completeness: { unit: PRICED_RESOURCES_UNIT, expected: total.totalResources, received: total.pricedResources, missing: null },
           untrusted: top.flatMap(({ row }, i) => untrustedFor(ref('e', i), 'name', row.resource_name)),

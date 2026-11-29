@@ -197,9 +197,11 @@ export function CommandPalette() {
                     row.resource_type ?? row.type ?? row.service_type ??
                     row.severity ?? row.share ?? Object.values(row)[1] ?? ''
                   )
+                  // A resource row's cost is the backend pricing rule's own text ("$12.41/mo (us-east-1
+                  // list-price estimate)", "No price", ...): never a number formatted here (PR 2, D5).
                   const sub2 = String(
-                    row.estimated_monthly_cost !== null && row.estimated_monthly_cost !== undefined
-                      ? 'est. $' + Number(row.estimated_monthly_cost).toLocaleString() + '/mo'
+                    typeof row.cost === 'string'
+                      ? row.cost
                       : row.month_to_date_spend ?? row.region ?? row.status ?? row.environment ??
                         Object.values(row)[2] ?? ''
                   )

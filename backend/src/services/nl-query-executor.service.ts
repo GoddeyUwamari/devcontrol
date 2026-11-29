@@ -39,6 +39,17 @@ import { lastIncludedDay } from './ai-chat.service';
 import { monthHasUnfinishedDays, monthOnly } from './cost-month-state';
 import { describeIntent, validateIntent, type ValidatedIntent } from './nl-query-guard';
 import type { NLQueryIntent } from './nl-query.service';
+import {
+  aggregateInventoryCosts,
+  formatInventoryUsd,
+  inventoryCost,
+  inventoryCostColumns,
+  inventoryCostShortText,
+  inventoryCoverageText,
+  inventoryRunRateCoverageText,
+  inventoryTotalBasis,
+  type InventoryCost,
+} from './inventory-cost';
 
 export type NLQueryOutcome = 'answered' | 'no_results' | 'unavailable' | 'not_supported' | 'error';
 
@@ -78,6 +89,45 @@ type Rows = Record<string, unknown>[];
 function money(amount: number): string {
   const abs = Math.abs(amount).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   return amount < 0 ? `-$${abs}` : `$${abs}`;
+}
+
+/**
+ * Review N-4: the cost filter note names each left-out kind in the pricing rule's own terms --
+ * an unpriced row is "no price", a stopped one "not running", a VPC "no direct charge" -- never
+ * all of them "with no price".
+ */
+const COST_FILTER_EXCLUDED_WORDS: Record<Exclude<InventoryCost['kind'], 'priced'>, string> = {
+  no_price: 'no price',
+  not_running: 'not running',
+  no_direct_charge: 'no direct charge',
+  no_billable_usage: 'no billable usage',
+};
+
+/** "; N excluded: 2 no price, 1 not running, 1 no direct charge" (empty when none was left out). */
+export function costFilterExcludedText(costs: readonly InventoryCost[]): string {
+  const counts = new Map<string, number>();
+  for (const c of costs) if (c.kind !== 'priced') counts.set(c.kind, (counts.get(c.kind) ?? 0) + 1);
+  const total = [...counts.values()].reduce((a, b) => a + b, 0);
+  if (total === 0) return '';
+  const parts = (Object.keys(COST_FILTER_EXCLUDED_WORDS) as Array<keyof typeof COST_FILTER_EXCLUDED_WORDS>)
+    .filter((k) => counts.has(k))
+    .map((k) => `${counts.get(k)} ${COST_FILTER_EXCLUDED_WORDS[k]}`);
+  return `; ${total} excluded: ${parts.join(', ')}`;
+}
+
+/**
+ * Review N-7: the inventory run-rate figure. The repository rounds the priced total to cents, so
+ * a lone sub-cent Lambda arrives here as 0 with K >= 1 priced. Every priced figure is above $0
+ * (inventory-cost.ts: RDS instance hours, an EBS size above 0, Lambda only with invocations above
+ * 0), so a $0 total over K >= 1 priced resources is a positive amount under half a cent: it reads
+ * with formatInventoryUsd's sub-cent rule, "<$0.01", never "$0.00". With no priced resource the
+ * figure is what it is.
+ */
+const SOME_POSITIVE_SUB_CENT_AMOUNT = Number.MIN_VALUE; // any amount in (0, 0.005) formats alike
+
+export function runRateFigureText(amount: number, pricedResources: number | null): string {
+  if (amount === 0 && (pricedResources ?? 0) > 0) return formatInventoryUsd(SOME_POSITIVE_SUB_CENT_AMOUNT);
+  return formatInventoryUsd(amount);
 }
 
 function evidenceOf(section: ContextSection<unknown>): NLQueryEvidence {
@@ -200,39 +250,53 @@ export class NLQueryExecutorService {
       conditions.push(`status != 'terminated'`);
     }
     if (f.awsRegion !== undefined) conditions.push(`region::text ILIKE ${p.add(f.awsRegion)}`);
-    if (f.costMin !== undefined) conditions.push(`estimated_monthly_cost >= ${p.add(f.costMin)}`);
-    if (f.costMax !== undefined) conditions.push(`estimated_monthly_cost <= ${p.add(f.costMax)}`);
     if (f.encrypted !== undefined) conditions.push(`is_encrypted = ${p.add(f.encrypted)}`);
     if (f.hasBackup !== undefined) conditions.push(`has_backup = ${p.add(f.hasBackup)}`);
     if (f.publicAccess !== undefined) conditions.push(`is_public = ${p.add(f.publicAccess)}`);
+    // Cost filters (placeholder-costs PR 2, D5) are applied to the shared pricing rule's figure,
+    // never to the stored estimated_monthly_cost (mostly flat placeholders): only a priced
+    // resource can match, and the summary says how many unpriced ones were left out.
+    const costFiltered = f.costMin !== undefined || f.costMax !== undefined;
 
+    let excludedByCostFilter = '';
     const section = await collectSection<Rows>(
       {
         source: INVENTORY_SOURCE,
         provenance: 'actual',
         period: { kind: 'point_in_time' },
-        coverage: "resources found by DevControl's discovery of the connected AWS account; monthly costs are DevControl list-price estimates, not AWS billing",
+        coverage: "resources found by DevControl's discovery of the connected AWS account; a monthly cost is shown only where DevControl can price the resource (us-east-1 list-price estimates, not AWS billing), otherwise it reads \"No price\"",
       },
       async () => {
-        // Column order matches `columns` below (the UI renders row values in order).
         const result = await this.pool.query(
           `SELECT
-             resource_name,
-             resource_type,
-             region,
-             status,
-             ROUND(estimated_monthly_cost::numeric, 2) AS estimated_monthly_cost,
              id,
+             resource_name,
              resource_id,
              tags->>'environment' AS environment,
-             COUNT(*) OVER () AS total_matching
+             ${inventoryCostColumns()}
            FROM aws_resources
-           WHERE ${conditions.join(' AND ')}
-           ORDER BY estimated_monthly_cost DESC NULLS LAST
-           LIMIT ${RESULT_LIMIT}`,
+           WHERE ${conditions.join(' AND ')}`,
           p.values
         );
-        if (result.rows.length === 0) {
+        const now = new Date();
+        const costed = result.rows.map((row) => ({ row, cost: inventoryCost(row, now) }));
+        const inRange = (c: InventoryCost) =>
+          c.kind === 'priced' &&
+          (f.costMin === undefined || c.amount >= f.costMin) &&
+          (f.costMax === undefined || c.amount <= f.costMax);
+        const matching = costFiltered ? costed.filter(({ cost }) => inRange(cost)) : costed;
+        excludedByCostFilter = costFiltered ? costFilterExcludedText(costed.map(({ cost }) => cost)) : '';
+        // Priced figures first (largest first), then everything else by name: an unpriced
+        // resource never sorts as $0.
+        const amountOf = (c: InventoryCost) => (c.kind === 'priced' ? c.amount : null);
+        matching.sort((a, b) => {
+          const x = amountOf(a.cost);
+          const y = amountOf(b.cost);
+          if (x !== null && y !== null && x !== y) return y - x;
+          if ((x === null) !== (y === null)) return x === null ? 1 : -1;
+          return String(a.row.resource_name ?? '').localeCompare(String(b.row.resource_name ?? '')) || String(a.row.id).localeCompare(String(b.row.id));
+        });
+        if (matching.length === 0) {
           // No match only means "none" if there is an inventory to search.
           const inventory = await this.pool.query(
             'SELECT COUNT(*) AS count FROM aws_resources WHERE organization_id = $1',
@@ -245,28 +309,50 @@ export class NLQueryExecutorService {
             };
           }
         }
-        return { state: 'available', data: result.rows, asOf: new Date().toISOString() };
+        // Column order matches `columns` below (the UI renders row values in order). The row
+        // carries the rule's words or labelled figure (cost) and its kind; never the stored figure.
+        const rows = matching.slice(0, RESULT_LIMIT).map(({ row, cost }) => ({
+          resource_name: row.resource_name,
+          resource_type: row.resource_type,
+          region: row.region,
+          status: row.status,
+          cost: inventoryCostShortText(cost),
+          cost_kind: cost.kind,
+          id: row.id,
+          resource_id: row.resource_id,
+          environment: row.environment,
+          total_matching: matching.length,
+          _cost: cost,
+        }));
+        return { state: 'available', data: rows, asOf: new Date().toISOString() };
       }
     );
 
-    return this.rowResult(
+    const filterNote = () => (costFiltered
+      ? ` Cost filters match priced resources only${excludedByCostFilter}.`
+      : '');
+    const result = this.rowResult(
       'resources',
       section,
       ['Resource', 'Type', 'Region', 'Status', 'Est. Monthly Cost'],
       rows => {
         const total = parseInt(String(rows[0].total_matching ?? rows.length), 10);
         const shown = total > rows.length ? `Showing ${rows.length} of ${total} matching resources` : `Found ${rows.length} matching resource${rows.length !== 1 ? 's' : ''}`;
-        const priced = rows.filter(r => r.estimated_monthly_cost !== null && r.estimated_monthly_cost !== undefined);
-        if (priced.length === 0) return `${shown}. None of these have a cost estimate.`;
-        const sum = priced.reduce((acc, r) => acc + parseFloat(String(r.estimated_monthly_cost)), 0);
-        const unpriced = rows.length - priced.length;
+        const costs = rows.map(r => r._cost as InventoryCost);
+        const sum = aggregateInventoryCosts(costs);
+        const coverage = inventoryCoverageText(sum);
+        if (sum.amount === null) {
+          return `${shown}. None of these has a defensible price, so no cost estimate is given (${coverage}).${filterNote()}`;
+        }
         return (
-          `${shown}. Estimated monthly cost of the resources shown: ${money(sum)}/mo ` +
-          `(DevControl list-price estimate, not AWS billing${unpriced > 0 ? `; ${unpriced} shown without an estimate` : ''}).`
+          `${shown}. Estimated monthly cost of the priced resources shown: ${formatInventoryUsd(sum.amount)}/mo ` +
+          `(${inventoryTotalBasis(sum)}, not AWS billing; ${coverage}).${filterNote()}`
         );
       },
-      'No resources in your current inventory matched this query.'
+      `No resources in your current inventory matched this query.${costFiltered ? ' Cost filters match priced resources only.' : ''}`
     );
+    // The rule's object stays server-side: only its words and kind are returned.
+    return { ...result, rows: result.rows.map(({ _cost, ...row }) => row) };
   }
 
   // ── SERVICES ───────────────────────────────────────────────────────────────
@@ -381,9 +467,15 @@ export class NLQueryExecutorService {
       return { type: 'costs', outcome: 'unavailable', rows: [], columns, evidence, summary: `Cost data is not available: ${month?.reason?.text ?? 'no usable amount'}. This is missing data, not a $0 spend.` };
     }
     if (d.basis === 'estimated_monthly_run_rate') {
-      const coverage = section.state === 'partial' && section.completeness
-        ? ` Only ${section.completeness.received} of ${section.completeness.expected} discovered resources have a cost estimate.`
-        : '';
+      // PR 1 review RC-N2 (PR 2 item 7): the total's basis comes from the shared rule, so a total
+      // that sums a Lambda figure says "Lambda before free tier"; coverage is K of N priced.
+      const estimateCoverage = d.estimateCoverage ?? null;
+      const basis = estimateCoverage ? inventoryTotalBasis(estimateCoverage) : 'us-east-1 list-price estimate';
+      const coverage = estimateCoverage
+        ? ` ${inventoryRunRateCoverageText(estimateCoverage)}${estimateCoverage.totalResources > estimateCoverage.pricedResources ? '; the others have no price and are not included' : ''}.`
+        : section.state === 'partial' && section.completeness
+          ? ` Estimated from ${section.completeness.received} of ${section.completeness.expected} priced; the others have no price and are not included.`
+          : '';
       return {
         type: 'costs',
         outcome: 'answered',
@@ -392,7 +484,7 @@ export class NLQueryExecutorService {
         evidence,
         summary:
           'AWS Cost Explorer billing data is not available for this organization. ' +
-          `Inventory-derived estimated monthly run-rate: approximately ${money(d.amount)}/month -- a DevControl list-price estimate for currently discovered resources, not AWS billed spend.${coverage}`,
+          `Inventory-derived estimated monthly run-rate: approximately ${runRateFigureText(d.amount, estimateCoverage?.pricedResources ?? null)}/month -- DevControl ${basis} for the discovered resources it can price, not AWS billed spend.${coverage}`,
       };
     }
 

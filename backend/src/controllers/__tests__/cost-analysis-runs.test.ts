@@ -149,10 +149,11 @@ describe('CostRecommendationsController.analyze -> cost_analysis_runs tracking',
     const body = (res.json as jest.Mock).mock.calls[0][0];
     expect(body.data.totalPotentialSavings).toBe(12.4);
     expect(body.data.totalPotentialSavingsCeiling).toBe(61.27);
+    // Placeholder-costs PR 2 (Q-D): the product's savings formatter (formatSavingsCurrency), as the cards show it.
     expect(body.message).toBe(
-      'Analysis complete. Found 2 optimization opportunities with estimated potential savings of $12.40/month. ' +
-      'Plus up to $41.27/month if S3 data qualifies for Standard-IA (upper bound, not included above). ' +
-      'Plus up to $20.00/month if DynamoDB provisioned capacity were cut to its observed peak (upper bound, not included above).'
+      'Analysis complete. Found 2 optimization opportunities with estimated potential savings of $12/month. ' +
+      'Plus up to $41/month if S3 data qualifies for Standard-IA (upper bound, not included above). ' +
+      'Plus up to $20/month if DynamoDB provisioned capacity were cut to its observed peak (upper bound, not included above).'
     );
     const [run] = await fetchRuns(orgId);
     expect(parseFloat(run.total_potential_savings)).toBe(12.4);

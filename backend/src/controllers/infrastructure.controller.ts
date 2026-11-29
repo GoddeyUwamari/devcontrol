@@ -7,7 +7,8 @@ import { pool } from '../config/database';
 import { withConnectionFence, isConnectionChanged } from '../services/aws-connection-fence';
 import { AwsAccountNotConnectedError } from '../repositories/aws-accounts.repository';
 import { AWS_NOT_CONNECTED_CODE, AWS_NOT_CONNECTED_MESSAGE } from '../services/aws-connection-messages';
-import { infrastructureCostFor, infrastructureStatusFor } from '../utils/infrastructureRow';
+import { infrastructureStatusFor } from '../utils/infrastructureRow';
+import { inventoryCostOfResourceRow } from '../services/inventory-cost';
 
 const repository = new InfrastructureRepository();
 const awsRepository = new AWSResourcesRepository(pool);
@@ -27,6 +28,7 @@ export class InfrastructureController {
         }
 
         const result = await awsRepository.findAll(organizationId, filters);
+        const now = new Date();
 
         const mapped = result.resources.map((r: any) => ({
           id: r.id,
@@ -58,9 +60,10 @@ export class InfrastructureController {
           // Those used to be shown as 'running' and 'pending' respectively. An EBS
           // volume reports its own state ('available' / 'in-use'), never 'running'.
           status: infrastructureStatusFor(r.resource_type || r.resourceType || '', r.status || r.resource_status),
-          // null when not calculated, and null for a placeholder figure (an S3
-          // bucket's fixed $5) -- see infrastructureCostFor.
-          costPerMonth: infrastructureCostFor(r.resource_type || r.resourceType || '', r.estimated_monthly_cost),
+          // The shared pricing rule's result (placeholder-costs PR 2): a priced figure with its
+          // basis, or "No price" / "Not running" / "No direct charge" / "No billable usage
+          // recorded". The stored figure (often a flat placeholder) never leaves the API.
+          cost: inventoryCostOfResourceRow(r, now),
           metadata: r.metadata,
           createdAt: r.created_at || new Date().toISOString(),
           updatedAt: r.updated_at || new Date().toISOString(),
