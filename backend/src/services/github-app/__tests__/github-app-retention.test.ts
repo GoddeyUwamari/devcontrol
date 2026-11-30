@@ -316,4 +316,28 @@ describe('a cleanup run on a spy connection (no database)', () => {
       [0, false, 'completed'], [0, true, 'stopped'], [1, false, 'completed_with_errors'], [3, true, 'stopped_with_errors']];
     for (const [errors, stoppedEarly, outcome] of table) expect(retentionOutcome({ errors, stoppedEarly })).toBe(outcome);
   });
+
+  it('one cutoff per run, from the injected clock at the run\'s start: the clock moving on between organizations and batches changes nothing', async () => {
+    const w = world({ eligible: { [ORG]: 5, [ORG_B]: 5, [ORG_C]: 5 } });
+    let clock = START;
+    const r = await run(w, [ORG, ORG_B, ORG_C], { now: () => { const t = clock; clock += 1000; return t; } });
+    expect(clock).toBeGreaterThan(START + 3000); // the clock did move during the run
+    const cutoffs = w.sent.filter((s) => /^\s*(?:SELECT count\(\*\)|DELETE)/.test(s.text)).map((s) => s.values[1]);
+    expect(cutoffs).toHaveLength(3 + 9);
+    expect(new Set(cutoffs)).toEqual(new Set([CUTOFF_ISO]));
+    expect(r.retention.cutoff).toBe(CUTOFF_ISO);
+    expect(r.retentionLines[r.retentionLines.length - 1]).toContain(` cutoff=${CUTOFF_ISO} `);
+  });
+
+  it('the real clock does not matter: with Date.now() years away, the cutoff is still the injected one', async () => {
+    const real = jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2031-01-01T00:00:00.000Z'));
+    try {
+      const w = world({ eligible: { [ORG]: 1 } });
+      const r = await run(w, [ORG]);
+      expect(r.retention.cutoff).toBe(CUTOFF_ISO);
+      expect(w.sent.filter((s) => /^\s*(?:SELECT count\(\*\)|DELETE)/.test(s.text)).map((s) => s.values[1])).toEqual([CUTOFF_ISO, CUTOFF_ISO]);
+    } finally {
+      real.mockRestore();
+    }
+  });
 });
