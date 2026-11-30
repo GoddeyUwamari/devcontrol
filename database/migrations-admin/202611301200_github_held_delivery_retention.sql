@@ -108,11 +108,14 @@ BEGIN
   RETURN purged;
 END $$;
 
--- The dry run. STABLE: Postgres refuses a DELETE, UPDATE or row lock in it.
+-- The dry run. STABLE: Postgres refuses a DELETE, UPDATE or row lock written in
+-- it. STABLE alone would not stop a write in a VOLATILE function it called, so
+-- transaction_read_only is on while it runs: those are refused too (25006). The
+-- setting ends with the call; the caller's transaction can still write after it.
 CREATE FUNCTION public.github_count_purgeable_held_deliveries(
   p_cutoff TIMESTAMPTZ, OUT candidates BIGINT, OUT protected_installer BIGINT
 ) RETURNS RECORD
-LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET transaction_read_only = on AS $$
 BEGIN
   IF p_cutoff IS NULL OR NOT pg_catalog.isfinite(p_cutoff) OR p_cutoff > pg_catalog.now() - interval '168 hours' THEN
     RAISE EXCEPTION 'held-delivery cutoff must be a time at least 168 hours ago' USING ERRCODE = 'invalid_parameter_value';
@@ -156,7 +159,9 @@ BEGIN
   END IF;
   FOREACH f IN ARRAY ARRAY[purge_fn, count_fn] LOOP
     IF NOT (SELECT p.prosecdef AND pg_get_userbyid(p.proowner) = current_user AND (r.rolsuper OR r.rolbypassrls)
-                   AND p.proconfig = ARRAY['search_path=pg_catalog, pg_temp'] AND p.pronargdefaults = 0
+                   AND p.proconfig = CASE f WHEN purge_fn THEN ARRAY['search_path=pg_catalog, pg_temp']
+                                            ELSE ARRAY['search_path=pg_catalog, pg_temp', 'transaction_read_only=on'] END
+                   AND p.pronargdefaults = 0
                    AND p.provolatile = CASE f WHEN purge_fn THEN 'v' ELSE 's' END
               FROM pg_proc p JOIN pg_roles r ON r.oid = p.proowner WHERE p.oid = f::regprocedure) THEN
       RAISE EXCEPTION '% is not the expected definer function -- refusing to commit.', f;

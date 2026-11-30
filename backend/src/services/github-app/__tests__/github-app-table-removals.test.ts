@@ -6,27 +6,21 @@
  * later migration adds (a new one fails until it is classified below), and
  * every form of removal: DELETE, TRUNCATE and DROP TABLE (any position in a
  * list), MERGE ... DELETE, DROP SCHEMA / OWNED / DATABASE, ALTER TABLE ...
- * DROP COLUMN / RENAME / SET SCHEMA, a table name built at run time, wiping
+ * DROP [COLUMN] / ALTER ... TYPE / RENAME / SET SCHEMA, a table name built at run time, wiping
  * row contents with UPDATE or ON CONFLICT DO UPDATE, and removing a row of a
  * table whose foreign keys cascade into these.
  *
- * The scanner reads SQL text the way the program builds it: TypeScript and
- * JavaScript are parsed, and every string (concatenations folded, template
- * expressions kept as ${...}) is scanned; SQL, shell, Python, YAML and
- * package.json are scanned with comments removed. Not seen: SQL assembled by
- * joining an array, or sent by a tool outside this repository.
+ * The scanner, and what it does not see, is fixtures/sql-scan.ts.
  *
  * github-app-installer-retention.db.test.ts stays the installer record's own
  * gate (it also runs every path); this is the wider one.
  */
-import { execFileSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import { Pool } from 'pg';
-import ts from 'typescript';
 import { dbConfig } from './fixtures/db';
+import { findRemovals, findWrittenColumns, LIST, REPO_ROOT, stringsOf, trackedSources, withoutSqlComments } from './fixtures/sql-scan';
 
-const REPO_ROOT = path.join(__dirname, '..', '..', '..', '..', '..');
 const D8A = 'database/migrations-admin/202611201200_create_github_app_ingestion.sql';
 const D8A_ROLLBACK = 'database/migrations-admin/202611201200_create_github_app_ingestion_rollback.sql';
 const R2 = 'database/migrations-admin/202611301200_github_held_delivery_retention.sql';
@@ -35,153 +29,6 @@ const EVENTS = 'backend/src/repositories/pipeline-events.repository.ts';
 const INSTALLATIONS = 'backend/src/repositories/github-installations.repository.ts';
 const REPOSITORIES = 'backend/src/repositories/pipeline-repositories.repository.ts';
 const LOCAL_SEED = 'dev/local/seed-icp.js';
-
-// ─── The scanner ─────────────────────────────────────────────────────────────
-
-/** SQL comments removed, single-quoted strings respected. Dollar-quoted bodies are SQL and stay. */
-function withoutSqlComments(sql: string): string {
-  let out = '';
-  for (let i = 0; i < sql.length;) {
-    if (sql.startsWith('--', i)) {
-      const end = sql.indexOf('\n', i);
-      i = end < 0 ? sql.length : end;
-    } else if (sql.startsWith('/*', i)) {
-      const end = sql.indexOf('*/', i + 2);
-      i = end < 0 ? sql.length : end + 2;
-      out += ' ';
-    } else if (sql[i] === "'") {
-      const end = sql.indexOf("'", i + 1);
-      const stop = end < 0 ? sql.length : end + 1;
-      out += sql.slice(i, stop);
-      i = stop;
-    } else {
-      out += sql[i];
-      i += 1;
-    }
-  }
-  return out;
-}
-
-/** Every string a TypeScript/JavaScript file builds: literals, templates (${...} kept as source), + chains folded. */
-function stringsOf(file: string, source: string): string[] {
-  const kind = /\.tsx$/.test(file) ? ts.ScriptKind.TSX : /\.[mc]?js$/.test(file) ? ts.ScriptKind.JSX : ts.ScriptKind.TS;
-  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, false, kind);
-  const found: string[] = [];
-  const unwrap = (n: ts.Node): ts.Node => (ts.isParenthesizedExpression(n) || ts.isAsExpression(n) ? unwrap(n.expression) : n);
-  const text = (raw: ts.Node): string | null => {
-    const n = unwrap(raw);
-    if (ts.isStringLiteralLike(n)) return n.text;
-    if (ts.isTemplateExpression(n)) {
-      return n.head.text + n.templateSpans.map((s) => `\${${source.slice(s.expression.pos, s.expression.end).trim()}}${s.literal.text}`).join('');
-    }
-    if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.PlusToken) {
-      const [l, r] = [text(n.left), text(n.right)];
-      if (l === null && r === null) return null;
-      const or = (t: string | null, side: ts.Node) => t ?? `\${${source.slice(side.pos, side.end).trim()}}`;
-      return or(l, n.left) + or(r, n.right);
-    }
-    return null;
-  };
-  const visit = (n: ts.Node): void => {
-    const t = text(n);
-    if (t !== null && !ts.isParenthesizedExpression(n)) {
-      found.push(t);
-      // Strings inside a template's or chain's expressions are their own.
-      const inner = (m: ts.Node): void => {
-        const u = unwrap(m);
-        if (ts.isTemplateExpression(u)) u.templateSpans.forEach((s) => visit(s.expression));
-        else if (ts.isBinaryExpression(u) && u.operatorToken.kind === ts.SyntaxKind.PlusToken) [u.left, u.right].forEach((s) => (text(s) === null ? visit(s) : inner(s)));
-      };
-      inner(n);
-      return;
-    }
-    ts.forEachChild(n, visit);
-  };
-  visit(tree);
-  return found;
-}
-
-const squash = (s: string) => s.replace(/\s+/g, ' ').trim();
-const IDENT = String.raw`(?:"[^"]+"|[a-zA-Z_]\w*)`;
-const QUALIFIED = String.raw`(?:${IDENT}\s*\.\s*)*${IDENT}`;
-const LIST = String.raw`(?:ONLY\s+)?${QUALIFIED}(?:\s*\*)?(?:\s*,\s*(?:ONLY\s+)?${QUALIFIED}(?:\s*\*)?)*`;
-const TABLE = String.raw`(?:${IDENT}\s*\.\s*)*"?(?:github|pipeline)_\w+"?`;
-const isOurs = (name: string) => /^"?(?:github|pipeline)_\w+"?$/.test(name.split('.').pop()!.trim().replace(/\s*\*$/, '').replace(/^ONLY\s+/i, ''));
-/** A table name that is not written out: interpolated, concatenated, formatted, or a shell/psql variable. */
-const BUILT = String.raw`(?:ONLY\s+)?(?:"?\w+"?\s*\.\s*)?"?(?:\$\{|%[IsL]|'\s*\|\||\$\w|:[a-zA-Z"'])`;
-
-export interface Removal { form: string; statement: string }
-
-export function findRemovals(sql: string): Removal[] {
-  const out: Removal[] = [];
-  const add = (form: string, re: RegExp, keep: (m: RegExpMatchArray) => boolean = () => true) => {
-    for (const m of sql.matchAll(re)) if (keep(m)) out.push({ form, statement: squash(m[0]) });
-  };
-  const g = (s: string) => new RegExp(s, 'gi');
-  add('delete', g(String.raw`\bDELETE\s+FROM\s+(?:ONLY\s+)?${TABLE}\b[^;]*`));
-  add('truncate', g(String.raw`\bTRUNCATE\s+(?:TABLE\s+)?(${LIST})[^;]*`), (m) => m[1].split(',').some((n) => isOurs(n.trim())));
-  add('drop table', g(String.raw`\bDROP\s+(?:FOREIGN\s+)?TABLE\s+(?:IF\s+EXISTS\s+)?(${LIST})[^;]*`), (m) => m[1].split(',').some((n) => isOurs(n.trim())));
-  add('merge', g(String.raw`\bMERGE\s+INTO\s+(?:ONLY\s+)?${TABLE}\b[^;]*?\bTHEN\s+DELETE\b`));
-  add('alter', g(String.raw`\bALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?${TABLE}\s[^;]*?\b(?:DROP\s+COLUMN|RENAME|SET\s+SCHEMA)\b[^;]*`));
-  add('built name', g(String.raw`\b(?:DELETE\s+FROM|TRUNCATE(?:\s+TABLE)?|DROP\s+TABLE(?:\s+IF\s+EXISTS)?|MERGE\s+INTO)\s+${BUILT}[^;]*`));
-  add('drop all', g(String.raw`\bDROP\s+(?:SCHEMA|OWNED|DATABASE)\s+(?:BY\s+)?(?:IF\s+EXISTS\s+)?[^;]*`));
-  add('truncate cascade', g(String.raw`\bTRUNCATE\s+[^;]*?\bCASCADE\b`));
-  return out;
-}
-
-/** Columns an UPDATE or an ON CONFLICT DO UPDATE writes on these tables: one entry per (table, column). */
-export function findWrittenColumns(sql: string): Array<{ table: string; column: string }> {
-  const out: Array<{ table: string; column: string }> = [];
-  const bare = (t: string) => t.split('.').pop()!.trim().replace(/"/g, '');
-  const columns = (table: string, set: string) => {
-    // Split the SET list at top-level commas (never inside parentheses, quotes or ${...}).
-    let depth = 0;
-    let quoted = false;
-    let part = '';
-    const parts: string[] = [];
-    for (const ch of set) {
-      if (ch === "'") quoted = !quoted;
-      if (!quoted && /[({]/.test(ch)) depth += 1;
-      if (!quoted && /[)}]/.test(ch)) depth -= 1;
-      if (ch === ',' && depth === 0 && !quoted) {
-        parts.push(part);
-        part = '';
-      } else part += ch;
-    }
-    parts.push(part);
-    for (const p of parts.map((s) => s.trim()).filter(Boolean)) {
-      const multi = p.match(/^\(([^)]*)\)\s*=/);
-      const single = p.match(/^"?(\w+)"?\s*=/);
-      for (const c of multi ? multi[1].split(',') : [single ? single[1] : squash(p)]) out.push({ table, column: c.trim().replace(/"/g, '') });
-    }
-  };
-  const END = String.raw`(?=\bWHERE\b|\bFROM\b(?![^(]*\))|\bRETURNING\b|;|$)`;
-  for (const m of sql.matchAll(new RegExp(String.raw`(?<!\bDO\s)(?<!\bFOR\s)(?<!\bOR\s)\bUPDATE\s+(?:ONLY\s+)?(${TABLE})(?:\s+(?:AS\s+)?(?!SET\b)\w+)?\s+SET\s+([\s\S]*?)${END}`, 'gi'))) columns(bare(m[1]), m[2]);
-  for (const m of sql.matchAll(new RegExp(String.raw`\bINSERT\s+INTO\s+(${TABLE})\b[^;]*?\bDO\s+UPDATE\s+SET\s+([\s\S]*?)${END}`, 'gi'))) columns(bare(m[1]), m[2]);
-  for (const m of sql.matchAll(new RegExp(String.raw`\bMERGE\s+INTO\s+(?:ONLY\s+)?(${TABLE})\b[^;]*?\bUPDATE\s+SET\b`, 'gi'))) out.push({ table: bare(m[1]), column: 'MERGE' });
-  for (const m of sql.matchAll(new RegExp(String.raw`(?<!\bDO\s)(?<!\bFOR\s)(?<!\bOR\s)\bUPDATE\s+${BUILT}[^;]*?\bSET\b`, 'gi'))) out.push({ table: 'built name', column: squash(m[0]) });
-  return out;
-}
-
-interface Source { file: string; texts: string[] }
-
-/** Every tracked source that can send SQL, tests left out, as the SQL-bearing texts it contains. */
-function trackedSources(): Source[] {
-  const relevant = /github_|pipeline_|\b(?:DELETE\s+FROM|TRUNCATE|DROP\s+(?:TABLE|SCHEMA|OWNED|DATABASE)|MERGE\s+INTO|CREATE\s+TABLE|UPDATE)\b/i;
-  return execFileSync('git', ['ls-files'], { cwd: REPO_ROOT, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
-    .split('\n')
-    .filter((f) => /\.(ts|tsx|js|jsx|mjs|cjs|sql|sh|bash|py|ya?ml)$/.test(f) || /(^|\/)(package\.json|Makefile|Dockerfile)$/.test(f))
-    .filter((f) => !/(^|\/)(__tests__|__mocks__|node_modules)\//.test(f) && !/\.(test|spec)\.[jt]sx?$/.test(f))
-    .filter((f) => fs.existsSync(path.join(REPO_ROOT, f)))
-    .map((file) => ({ file, raw: fs.readFileSync(path.join(REPO_ROOT, file), 'utf8') }))
-    .filter(({ raw }) => relevant.test(raw))
-    .map(({ file, raw }) => ({
-      file,
-      texts: /\.sql$/.test(file) ? [withoutSqlComments(raw)]
-        : /\.(ts|tsx|js|jsx|mjs|cjs)$/.test(file) ? stringsOf(file, raw).map(withoutSqlComments)
-          : [raw.replace(/^\s*#.*$/gm, '')],
-    }));
-}
 
 // ─── What is allowed, and why ────────────────────────────────────────────────
 
@@ -297,6 +144,20 @@ describe('the scanner sees every form (and nothing else)', () => {
     ['MERGE', (t) => `MERGE INTO ${t} t USING x ON true WHEN MATCHED THEN DELETE`], ['MERGE guarded', (t) => `MERGE INTO public.${t} t USING x ON true WHEN NOT MATCHED BY SOURCE AND t.a THEN DELETE`],
     ['drop column', (t) => `ALTER TABLE ${t} DROP COLUMN facts`], ['rename', (t) => `ALTER TABLE public.${t} RENAME TO old`], ['set schema', (t) => `ALTER TABLE ${t} SET SCHEMA x`],
     ['inside plpgsql', (t) => `DO $$ BEGIN EXECUTE 'DELETE FROM ${t}'; END $$`],
+    // ALTER TABLE: COLUMN is optional in Postgres, and any action of the list counts.
+    ['drop column, COLUMN left out', (t) => `ALTER TABLE ${t} DROP facts`], ['drop column IF EXISTS', (t) => `ALTER TABLE ONLY "${t}" DROP IF EXISTS facts CASCADE`],
+    ['drop column, quoted', (t) => `ALTER TABLE ${t} DROP"facts"`],
+    ['drop column, second action', (t) => `ALTER TABLE public.${t} ALTER facts SET DEFAULT jsonb_build_object('a', ';', 'b', 2), DROP facts`],
+    ['drop column after a DROP CONSTRAINT', (t) => `ALTER TABLE ${t} DROP CONSTRAINT c, DROP COLUMN facts`],
+    ['drop column, inside EXECUTE', (t) => `DO $$ BEGIN EXECUTE 'ALTER TABLE ${t} ALTER a SET DEFAULT ''x, y'', DROP facts'; END $$`],
+    ['type USING', (t) => `ALTER TABLE ${t} ALTER COLUMN facts TYPE jsonb USING '{}'`], ['type USING, COLUMN left out', (t) => `ALTER TABLE ${t} ALTER facts TYPE jsonb USING '{}'`],
+    ['set data type USING, quoted', (t) => `alter table if exists only public."${t}" alter column "facts" set data type jsonb using '{}'::jsonb`],
+    ['type USING, after another action', (t) => `ALTER TABLE ${t} ADD COLUMN x int, ALTER facts TYPE jsonb USING (SELECT '{}'::jsonb)`],
+    ['type without USING (a time cut to a date)', (t) => `ALTER TABLE ${t} ALTER received_at TYPE date`],
+    ['TRUNCATE upper case, *', (t) => `TRUNCATE a, ONLY ${t.toUpperCase()} *, b`], ['TRUNCATE list, schema and quotes', (t) => `TRUNCATE TABLE a, "public"."${t}" RESTART IDENTITY`],
+    ['TRUNCATE with an alias (not valid SQL, still seen)', (t) => `TRUNCATE ${t} AS x, y`],
+    ['MERGE with a ; in a literal', (t) => `MERGE INTO ${t} t USING (SELECT ';' AS a) x ON true WHEN MATCHED THEN DELETE`],
+    ['the verb interpolated', (t) => '${verb} ' + t], ['the verb interpolated, FROM written', (t) => "SELECT 1; ${'DELETE'} FROM public." + t],
   ];
   it.each(forms)('%s', (_label, form) => {
     for (const t of T) expect(findRemovals(withoutSqlComments(form(t))).length).toBeGreaterThan(0);
@@ -306,13 +167,23 @@ describe('the scanner sees every form (and nothing else)', () => {
     'DELETE FROM ${table} WHERE id = $1', 'DELETE FROM public.${t}', 'TRUNCATE ${t}', 'DROP TABLE IF EXISTS ${t}', 'MERGE INTO ${t} USING x ON true WHEN MATCHED THEN DELETE',
     "EXECUTE format('DELETE FROM %I', t)", "EXECUTE 'DELETE FROM ' || t", 'psql -c "DELETE FROM $TABLE"', 'DELETE FROM :tbl',
     'DROP SCHEMA public CASCADE', 'DROP OWNED BY devcontrol', 'DROP DATABASE x', 'TRUNCATE organizations CASCADE',
+    // ${t}, at any position and as any part of the name.
+    'TRUNCATE deployments, ${t}', 'TRUNCATE TABLE ONLY public.a, "b" *, "${t}"', 'DROP TABLE IF EXISTS a, public.b, ${t} CASCADE', 'DELETE FROM ONLY ${t}', 'DELETE FROM "${t}"',
+    'DELETE FROM ${schema}.${t}', 'DELETE FROM github_${t}', 'TRUNCATE a, pipeline_${t}', 'ALTER TABLE ${t} DROP COLUMN facts', 'ALTER TABLE ${t} DROP facts',
+    "ALTER TABLE ONLY ${t} ALTER facts TYPE jsonb USING '{}'", 'ALTER TABLE public.${t} RENAME TO old', 'DELETE FROM {t}', 'DELETE FROM %(t)s',
+    // format() with numbered, padded and schema placeholders.
+    "EXECUTE format('DELETE FROM %1$I', t)", "EXECUTE format('DELETE FROM %2$I.%1$I', t, s)", "EXECUTE format('TRUNCATE a, %1$I', t)", "EXECUTE format('DROP TABLE IF EXISTS public.%1$I CASCADE', t)",
+    "EXECUTE format('MERGE INTO %1$I USING x ON true WHEN MATCHED THEN DELETE', t)", "EXECUTE format('ALTER TABLE %1$I DROP COLUMN facts', t)", "EXECUTE format('DELETE FROM %1$s', t)",
+    "EXECUTE format('DELETE FROM %-20s', t)", "EXECUTE format('DELETE FROM %1$-20I', t)", "EXECUTE 'DELETE FROM github_' || t",
   ])('a built name or a whole-schema removal: %s', (sql) => {
     expect(findRemovals(sql).length).toBeGreaterThan(0);
   });
 
   it.each([
     'SELECT * FROM pipeline_events', 'DROP FUNCTION public.github_purge_held_deliveries()', 'DELETE FROM deployments WHERE github_repo_id = 1', 'TRUNCATE a, b', 'DROP INDEX pipeline_events_idx',
-    'DROP TABLE a', 'INSERT INTO pipeline_events (id) VALUES ($1)', 'ALTER TABLE pipeline_events ENABLE ROW LEVEL SECURITY', 'MERGE INTO github_installations t USING x ON true WHEN MATCHED THEN UPDATE SET a = 1',
+    'DROP TABLE a', 'ALTER TABLE pipeline_events DROP CONSTRAINT c, ALTER a DROP NOT NULL, ALTER COLUMN b DROP DEFAULT, ADD COLUMN type text', 'ALTER TABLE deployments DROP COLUMN github_x',
+    'ALTER TABLE ${t} ENABLE ROW LEVEL SECURITY', "EXECUTE format('ALTER TABLE %1$I DROP CONSTRAINT %2$I', t, c)", 'TRUNCATE a, b; SELECT ${c} FROM pipeline_events',
+    'INSERT INTO pipeline_events (id) VALUES ($1)', 'ALTER TABLE pipeline_events ENABLE ROW LEVEL SECURITY', 'MERGE INTO github_installations t USING x ON true WHEN MATCHED THEN UPDATE SET a = 1',
   ])('not a removal: %s', (sql) => {
     expect(findRemovals(sql)).toEqual([]);
   });
@@ -330,10 +201,48 @@ describe('the scanner sees every form (and nothing else)', () => {
     expect(cols('UPDATE deployments SET github_repo_id = 1')).toEqual([]);
   });
 
+  // M-1 (R2a review): the SET list was cut at the first WHERE, even inside a subquery or a literal, so a wipe after it was not seen.
+  it.each<[string, string, string[]]>([
+    ['the reviewer\'s bypass', `UPDATE pipeline_events SET processed_at = (SELECT now() WHERE true), facts = '{}' WHERE true`, ['processed_at', 'facts']],
+    ['the same, inside a TypeScript template', 'UPDATE pipeline_events\n  SET processed_at = (SELECT now() WHERE ${cond}),\n      facts = $1\n WHERE id = ${id}', ['processed_at', 'facts']],
+    ['FROM inside nested parentheses', `UPDATE pipeline_events SET processed_at = to_timestamp((EXTRACT(epoch FROM now()))), facts = NULL`, ['processed_at', 'facts']],
+    ['two levels, WHERE, FROM and commas', `UPDATE pipeline_events SET processing_reason = (SELECT max(a) FROM (SELECT b, a FROM x WHERE a IN (1, 2)) y WHERE true), payload_sha256 = NULL RETURNING id`, ['processing_reason', 'payload_sha256']],
+    ['an aggregate FILTER (WHERE ...)', `UPDATE pipeline_events SET processing_attempts = (SELECT count(*) FILTER (WHERE a) FROM x), facts = '{}'`, ['processing_attempts', 'facts']],
+    ['WHERE and a comma in a literal', `UPDATE pipeline_events SET processing_reason = 'a where b, c', facts = '{}' WHERE id = $1`, ['processing_reason', 'facts']],
+    ['a doubled quote in a literal', `UPDATE pipeline_events SET processing_reason = 'it''s where', facts = '{}' WHERE id = $1`, ['processing_reason', 'facts']],
+    ['an escape string', String.raw`UPDATE pipeline_events SET processing_reason = E'it\'s where', facts = '{}' WHERE id = $1`, ['processing_reason', 'facts']],
+    ['a dollar-quoted literal', `UPDATE pipeline_events SET processing_reason = $q$ where ; $q$, facts = '{}' WHERE id = $1`, ['processing_reason', 'facts']],
+    ['a semicolon in a literal', `UPDATE pipeline_events SET processing_reason = ';', facts = '{}'`, ['processing_reason', 'facts']],
+    ['a quoted name', `UPDATE pipeline_events SET processing_reason = "where"."from", facts = '{}'`, ['processing_reason', 'facts']],
+    ['a reserved word after a dot', `UPDATE pipeline_events SET processing_reason = r.where, processed_at = r.from, facts = '{}' WHERE id = $1`, ['processing_reason', 'processed_at', 'facts']],
+    ['IS DISTINCT FROM', `UPDATE pipeline_events SET processing_attempts = (a IS NOT DISTINCT FROM b)::int, processed_at = b IS DISTINCT FROM c, facts = '{}' FROM x`, ['processing_attempts', 'processed_at', 'facts']],
+    ['an array', `UPDATE pipeline_events SET processing_reason = (ARRAY['a', 'b'])[1], facts = '{}'`, ['processing_reason', 'facts']],
+    ['several columns from a subquery', `UPDATE pipeline_events SET (processed_at, facts) = (SELECT now(), '{}' WHERE true), received_at = now() WHERE true`, ['processed_at', 'facts', 'received_at']],
+    ['in a CTE, ended by its own parenthesis', `WITH u AS (UPDATE pipeline_events SET processed_at = (SELECT 1 WHERE true), facts = '{}') SELECT 1, 2`, ['processed_at', 'facts']],
+    ['ON CONFLICT, after a ; in a literal', `INSERT INTO pipeline_events (a) VALUES (';') ON CONFLICT (a) DO UPDATE SET processed_at = (SELECT now() WHERE true), facts = EXCLUDED.facts WHERE true`, ['processed_at', 'facts']],
+    ['inside EXECUTE, its quotes doubled', `DO $$ BEGIN EXECUTE 'UPDATE pipeline_events SET processing_reason = ''a where b'', facts = ''{}'''; END $$`, ['processing_reason', 'processing_reason', 'facts']],
+    ['a quoted alias and *', `UPDATE ONLY "pipeline_events" * AS "where" SET facts = '{}'`, ['facts']],
+    ['no space around a quoted name', `UPDATE "pipeline_events"SET"facts"= '{}'`, ['facts']],
+  ])('a SET list is read to its own end: %s', (_label, sql, columns) => {
+    expect(findWrittenColumns(sql)).toEqual(columns.map((column) => ({ table: 'pipeline_events', column })));
+  });
+
+  it('a SET list that never ends is reported, not trusted', () => {
+    expect(findWrittenColumns(`UPDATE pipeline_events SET processed_at = (SELECT 1`).map((w) => w.column)).toEqual(['processed_at', 'SET list not readable to its end']);
+    expect(findWrittenColumns(`UPDATE pipeline_events SET processed_at = 'a`).map((w) => w.column)).toEqual(['processed_at', 'SET list not readable to its end']);
+  });
+
+  it.each(['UPDATE ${t} SET a = 1', 'UPDATE "${t}" SET a = 1', 'UPDATE ${s}.${t} x SET a = 1', 'UPDATE github_${t} SET a = 1', "EXECUTE format('UPDATE %1$I SET facts = NULL', t)"])('an UPDATE of a built name: %s', (sql) => {
+    expect([...new Set(findWrittenColumns(sql).map((w) => w.table))]).toEqual(['built name']);
+  });
+
   it('strings are read as the program builds them: folded, with comments and globs not hiding anything', () => {
     const texts = (code: string) => stringsOf('x.ts', code).map(withoutSqlComments).flatMap(findRemovals).length;
     expect(texts("q('DELETE FROM ' + 'pipeline_events')")).toBe(1);
     expect(texts("q('DELETE FROM ' + table + ' WHERE a')")).toBe(1);
+    expect(texts("q('TRUNCATE deployments, ' + table)")).toBe(1);
+    expect(texts('q(`TRUNCATE deployments, ${table}`)')).toBe(1);
+    expect(texts('q(`${verb} pipeline_events`)')).toBe(1);
     expect(texts('q(`DELETE FROM ${TABLES.events} WHERE a`)')).toBe(1);
     expect(texts("const glob = 'a/**/b'; q(`DELETE /* x */ FROM pipeline_events`); const g2 = 'c/**/d'; // */")).toBe(1);
     expect(texts('q(`${cond ? "DELETE FROM github_installations" : ""}`)')).toBeGreaterThan(0);

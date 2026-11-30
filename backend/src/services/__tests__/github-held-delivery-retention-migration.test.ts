@@ -88,13 +88,13 @@ describe('202611301200_github_held_delivery_retention: static shape', () => {
       + 'LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS');
   });
 
-  it('the dry run: the exact body, STABLE, the same refusal and the same eligibility', () => {
+  it('the dry run: the exact body, STABLE, read only, the same refusal and the same eligibility', () => {
     expect(squash(body(MIGRATION_SQL, 'github_count_purgeable_held_deliveries'))).toBe(
       `BEGIN ${REFUSAL} SELECT count(*) INTO candidates FROM public.github_held_deliveries ${ELIGIBLE};`
       + ' SELECT count(*) INTO protected_installer FROM public.github_held_deliveries '
       + "WHERE received_at < p_cutoff AND event = 'installation' AND action = 'created'; END");
     expect(squash(sql)).toContain('CREATE FUNCTION public.github_count_purgeable_held_deliveries( p_cutoff TIMESTAMPTZ, OUT candidates BIGINT, '
-      + 'OUT protected_installer BIGINT ) RETURNS RECORD LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS');
+      + 'OUT protected_installer BIGINT ) RETURNS RECORD LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET transaction_read_only = on AS');
   });
 
   it('now() appears once in each body, only in the refusal; no other clock and no day interval', () => {
@@ -211,10 +211,10 @@ describe('202611301200_github_held_delivery_retention: applied, rolled back, re-
                       WHERE a.grantee IN (0, 'devcontrol'::regrole)) AS grants
           FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname ~ 'held_deliveries$' AND p.proname ~ 'purge'
          ORDER BY 1`);
-      const common = { owner: (await q('SELECT current_user AS u')).rows[0].u, prosecdef: true, proconfig: ['search_path=pg_catalog, pg_temp'], d: 0, grants: ['devcontrol:EXECUTE'] };
+      const common = { owner: (await q('SELECT current_user AS u')).rows[0].u, prosecdef: true, d: 0, grants: ['devcontrol:EXECUTE'] };
       expect(rows).toEqual([
-        { f: 'github_count_purgeable_held_deliveries(timestamp with time zone)', v: 's', ...common },
-        { f: 'github_purge_held_deliveries(timestamp with time zone,integer)', v: 'v', ...common }]);
+        { f: 'github_count_purgeable_held_deliveries(timestamp with time zone)', v: 's', proconfig: ['search_path=pg_catalog, pg_temp', 'transaction_read_only=on'], ...common },
+        { f: 'github_purge_held_deliveries(timestamp with time zone,integer)', v: 'v', proconfig: ['search_path=pg_catalog, pg_temp'], ...common }]);
       await q('SET LOCAL ROLE devcontrol');
       for (const [text, code] of [['SELECT github_purge_held_deliveries()', '42883'], ['SELECT 1 FROM github_held_deliveries', '42501'], ['DELETE FROM github_held_deliveries', '42501']]) {
         await q('SAVEPOINT f');
@@ -278,6 +278,9 @@ describe('202611301200_github_held_delivery_retention: applied, rolled back, re-
     ['EXECUTE left to PUBLIC', (s) => s.replace('REVOKE ALL ON FUNCTION public.github_purge_held_deliveries(TIMESTAMPTZ, INTEGER) FROM PUBLIC;', ''), /EXECUTE on .* is not exactly devcontrol/],
     ['another search_path', (s) => s.replace('VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp', 'VOLATILE SECURITY DEFINER SET search_path = public'), /is not the expected definer function/],
     ['the dry run VOLATILE', (s) => s.replace('plpgsql STABLE SECURITY', 'plpgsql VOLATILE SECURITY'), /is not the expected definer function/],
+    ['the dry run not read only', (s) => s.replace(' SET transaction_read_only = on AS', ' AS'), /is not the expected definer function/],
+    ['the dry run set read write', (s) => s.replace('SET transaction_read_only = on', 'SET transaction_read_only = off'), /is not the expected definer function/],
+    ['the purge read only', (s) => s.replace('VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp', 'VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET transaction_read_only = on'), /is not the expected definer function/],
     ['a default limit', (s) => s.replace('p_limit INTEGER) RETURNS', 'p_limit INTEGER DEFAULT 5000) RETURNS'), /is not the expected definer function/],
     ['the old signature kept', (s) => s.replace('DROP FUNCTION public.github_purge_held_deliveries();', ''), /not exactly the two new ones/],
     ['installation.created not excluded in the purge', (s) => s.replace(`${ELIGIBLE}\n            ORDER BY`, 'WHERE received_at < p_cutoff\n            ORDER BY'), /does not choose rows by p_cutoff alone/],
@@ -296,5 +299,101 @@ describe('202611301200_github_held_delivery_retention: applied, rolled back, re-
       await q(relaxed(ROLLBACK_SQL));
       await expect(q(mutated)).rejects.toThrow(message);
     });
+  });
+});
+
+/**
+ * L-1 (R2a review, founder ruling): the dry run's SET transaction_read_only =
+ * on refuses a write made by a function it calls, which STABLE alone does
+ * not. The shipped function calls nothing and is never edited or hooked for a
+ * test: its settings are read from the catalog, and stand-ins carrying
+ * exactly those settings are called, in a database of this test's own.
+ */
+describe('the dry run\'s settings refuse a nested write (a scratch database of its own)', () => {
+  const SCRATCH = `r2a_ro_${process.pid}_${Date.now()}`;
+  let shipped: { volatile: string; config: string[] };
+  let client: Client;
+
+  const admin = async <T>(fn: (c: Client) => Promise<T>): Promise<T> => {
+    const c = new Client(dbConfig());
+    await c.connect();
+    try {
+      return await fn(c);
+    } finally {
+      await c.end();
+    }
+  };
+  const codeOf = async (text: string): Promise<string> => client.query(text).then(() => 'allowed', (e: { code?: string }) => e.code ?? 'none');
+  const rows = async () => (await client.query('SELECT a FROM public.planted ORDER BY a')).rows.map((r) => r.a);
+
+  beforeAll(async () => {
+    shipped = await admin(async (c) => {
+      const r = (await c.query(`SELECT provolatile::text AS volatile, proconfig AS config FROM pg_proc WHERE oid = 'public.${COUNT_FN}'::regprocedure`)).rows[0];
+      await c.query(`CREATE DATABASE ${SCRATCH} TEMPLATE template0`);
+      return r;
+    });
+    client = new Client({ ...dbConfig(), database: SCRATCH });
+    await client.connect();
+    await client.query(`
+      CREATE TABLE public.planted (a int);
+      CREATE FUNCTION public.w_delete() RETURNS int LANGUAGE plpgsql VOLATILE AS 'BEGIN DELETE FROM public.planted; RETURN 1; END';
+      CREATE FUNCTION public.w_insert() RETURNS int LANGUAGE plpgsql VOLATILE AS 'BEGIN INSERT INTO public.planted VALUES (9); RETURN 1; END';
+      CREATE FUNCTION public.w_update() RETURNS int LANGUAGE plpgsql VOLATILE AS 'BEGIN UPDATE public.planted SET a = 9; RETURN 1; END';
+      CREATE FUNCTION public.w_truncate() RETURNS int LANGUAGE plpgsql VOLATILE AS 'BEGIN TRUNCATE public.planted; RETURN 1; END';
+      CREATE FUNCTION public.w_lock() RETURNS int LANGUAGE plpgsql VOLATILE AS 'BEGIN PERFORM 1 FROM public.planted FOR UPDATE; RETURN 1; END';
+      CREATE FUNCTION public.w_definer() RETURNS int LANGUAGE plpgsql VOLATILE SECURITY DEFINER AS 'BEGIN DELETE FROM public.planted; RETURN 1; END';
+      CREATE FUNCTION public.w_two_deep() RETURNS int LANGUAGE plpgsql VOLATILE AS 'BEGIN RETURN public.w_delete(); END';
+      CREATE FUNCTION public.w_sets_it_off() RETURNS int LANGUAGE plpgsql VOLATILE SET transaction_read_only = off AS 'BEGIN DELETE FROM public.planted; RETURN 1; END';
+      CREATE FUNCTION public.w_turns_it_off() RETURNS int LANGUAGE plpgsql VOLATILE AS 'BEGIN PERFORM pg_catalog.set_config(''transaction_read_only'', ''off'', true); DELETE FROM public.planted; RETURN 1; END'`);
+    // A stand-in for the dry run: its volatility, definer and settings, with a body that calls a writer. "plain" leaves out the read-only setting.
+    const standIn = (name: string, config: string[], writer: string) => client.query(
+      `CREATE FUNCTION public.${name}() RETURNS int LANGUAGE plpgsql ${shipped.volatile === 's' ? 'STABLE' : 'VOLATILE'} SECURITY DEFINER `
+      + config.map((c) => `SET ${c.split('=')[0]} = ${c.split('=')[1]}`).join(' ')
+      + ` AS 'BEGIN RETURN public.${writer}(); END'`);
+    for (const writer of WRITERS) {
+      await standIn(`count_${writer}`, shipped.config, writer);
+      await standIn(`plain_${writer}`, shipped.config.filter((c) => !c.startsWith('transaction_read_only=')), writer);
+    }
+  });
+  afterAll(async () => {
+    await client?.end();
+    await admin((c) => c.query(`DROP DATABASE IF EXISTS ${SCRATCH}`));
+  });
+  beforeEach(async () => {
+    await client.query('DELETE FROM public.planted');
+    await client.query('INSERT INTO public.planted VALUES (1), (2)');
+  });
+
+  const WRITERS = ['w_delete', 'w_insert', 'w_update', 'w_truncate', 'w_lock', 'w_definer', 'w_two_deep', 'w_sets_it_off', 'w_turns_it_off'];
+
+  it('the shipped dry run carries the setting', () => {
+    expect(shipped).toEqual({ volatile: 's', config: ['search_path=pg_catalog, pg_temp', 'transaction_read_only=on'] });
+  });
+
+  // 25006: refused because the transaction is read only. 25001: so is turning read-only off.
+  it.each(WRITERS)('a call to %s inside it is refused and changes nothing', async (writer) => {
+    expect(await codeOf(`SELECT public.count_${writer}()`)).toBe(/off$/.test(writer) ? '25001' : '25006');
+    expect(await rows()).toEqual([1, 2]);
+  });
+
+  it('the refusal names the read-only transaction', async () => {
+    await expect(client.query('SELECT public.count_w_delete()')).rejects.toThrow('cannot execute DELETE in a read-only transaction');
+  });
+
+  it('not vacuous: the same STABLE definer without the setting lets the nested write through', async () => {
+    expect(await codeOf('SELECT public.plain_w_delete()')).toBe('allowed');
+    expect(await rows()).toEqual([]);
+    for (const writer of WRITERS) expect(await codeOf(`SELECT public.plain_${writer}()`)).toBe('allowed');
+  });
+
+  it('it ends with the call: the same transaction writes before and after a refused one', async () => {
+    await client.query('BEGIN');
+    await client.query('INSERT INTO public.planted VALUES (3)');
+    await client.query('SAVEPOINT s');
+    expect(await codeOf('SELECT public.count_w_delete()')).toBe('25006');
+    await client.query('ROLLBACK TO SAVEPOINT s');
+    await client.query('INSERT INTO public.planted VALUES (4)');
+    await client.query('COMMIT');
+    expect(await rows()).toEqual([1, 2, 3, 4]);
   });
 });

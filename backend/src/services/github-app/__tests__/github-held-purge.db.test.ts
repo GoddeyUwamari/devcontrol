@@ -252,9 +252,23 @@ describe('the dry run changes nothing', () => {
     expect(await purge()).toBe(1);
   });
 
-  it('it is STABLE, so Postgres itself refuses a DELETE or row lock in it', async () => {
-    const { rows } = await fx.admin.query(`SELECT provolatile::text AS v FROM pg_proc WHERE oid = 'github_count_purgeable_held_deliveries(timestamptz)'::regprocedure`);
-    expect(rows).toEqual([{ v: 's' }]);
+  it('it is STABLE, so Postgres itself refuses a DELETE or row lock in it, and read only, so a nested one too', async () => {
+    const { rows } = await fx.admin.query(`SELECT provolatile::text AS v, proconfig FROM pg_proc WHERE oid = 'github_count_purgeable_held_deliveries(timestamptz)'::regprocedure`);
+    expect(rows).toEqual([{ v: 's', proconfig: ['search_path=pg_catalog, pg_temp', 'transaction_read_only=on'] }]);
+  });
+
+  it('its read-only setting ends with the call, counted or refused: the caller\'s transaction still writes after it', async () => {
+    await hold(fx.installationId(), { at: era("- interval '1 day'") });
+    await rolledBack(async (c) => {
+      const readOnly = async () => (await c.query('SHOW transaction_read_only')).rows[0].transaction_read_only;
+      expect((await c.query('SELECT candidates::int AS n FROM github_count_purgeable_held_deliveries($1::timestamptz)', [ERA])).rows[0].n).toBe(1);
+      expect(await readOnly()).toBe('off');
+      await c.query('SAVEPOINT s');
+      expect(await codeOf(c.query('SELECT github_count_purgeable_held_deliveries(now())'))).toBe('22023');
+      await c.query('ROLLBACK TO SAVEPOINT s');
+      expect(await readOnly()).toBe('off');
+      expect((await c.query('SELECT github_purge_held_deliveries($1::timestamptz, 1) AS n', [ERA])).rows[0].n).toBe(1);
+    });
   });
 });
 
