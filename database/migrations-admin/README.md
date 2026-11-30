@@ -97,8 +97,9 @@ Currently: **`202608221231_enable_rls_on_anomaly_rules.sql`**,
 **`202611101200_transfer_tenant_table_ownership.sql`**,
 **`202611111200_create_aws_connection_checks.sql`**,
 **`202611121200_add_users_previous_login_at.sql`**,
-**`202611161200_add_aws_connection_checks_home_region_proposal.sql`**, and
-**`202611201200_create_github_app_ingestion.sql`**.
+**`202611161200_add_aws_connection_checks_home_region_proposal.sql`**,
+**`202611201200_create_github_app_ingestion.sql`**, and
+**`202611301200_github_held_delivery_retention.sql`**.
 
 `202611111200_create_aws_connection_checks.sql` (AWS connect PR D1a) creates
 the tenant table `aws_connection_checks`, one row per AWS connection: health
@@ -1341,12 +1342,13 @@ organization. One transaction, all or nothing, as `postgres`, 3 s lock timeout:
     `UNIQUE (delivery_id)` is global, and `UNIQUE (organization_id, event_key)`
     holds where `event_key` is set. Indexes include D6's
     `(organization_id, github_repo_id, facts->>'merge_commit_sha')` for pull
-    requests. `SELECT, INSERT, UPDATE, DELETE` (DELETE for the 180-day
-    retention purge).
+    requests. `SELECT, INSERT, UPDATE, DELETE` (DELETE for the event
+    retention in `services/github-app/retention.ts`).
 - **`github_held_deliveries`**: deliveries of installations no organization has
   claimed yet. No organization column; RLS enabled and forced with **no**
   policy; `devcontrol` has **no** privilege on it. It is reached only through
-  the functions below. Retention: 7 days, **except `installation.created`**.
+  the functions below. Retention: 192 hours (since R2, 202611301200, below),
+  **except `installation.created`**.
   That row is the installer record a claim needs, and GitHub does not resend
   it, so it is never time-purged: it stays until the claim releases it or a
   held `installation.deleted` for the same installation removes it.
@@ -1366,7 +1368,8 @@ organization. One transaction, all or nothing, as `postgres`, 3 s lock timeout:
     organization holding the claim. It takes the same advisory lock, so a hold
     racing a claim is never left behind;
   - `github_purge_held_deliveries() → integer`: 7-day retention, at most 5,000
-    rows per call. It never deletes a held `installation.created`.
+    rows per call, never a held `installation.created`. Never called.
+    **Replaced by R2** (202611301200, below).
 - **`deployments`**:
   - `deployments_github_job_uidx`, UNIQUE
     `(organization_id, (metadata->>'github_job_id')) WHERE metadata ?
@@ -1398,7 +1401,9 @@ configured". The webhook answers 503 before its signature check. No D8a table
 is read or written.
 
 **Ordering:** this migration depends on `demo_workspace_refuse_row()`. Roll
-it back **before** `202611141200_demo_workspace_foundation_rollback.sql`.
+it back **before** `202611141200_demo_workspace_foundation_rollback.sql`, and
+**after** `202611301200_github_held_delivery_retention_rollback.sql` (it refuses
+otherwise: that migration replaced one of its functions).
 
 ### Rollback
 
@@ -1419,3 +1424,57 @@ event and held delivery. Deployment rows are kept.
 
 It drops only objects that carry the migration's marker, never with CASCADE,
 restores `aws_region NOT NULL`, and deletes its `schema_migrations` row.
+
+## Classification -- `202611301200_github_held_delivery_retention.sql`
+
+R2: retention for `github_held_deliveries`, the deliveries of installations no
+organization has claimed. **Policy: 192 hours = 7-day hold + 24-hour grace.**
+The 7 days (168 h) are the window in which a claim records a held delivery. The
+24 h keep a row that is at the edge of that window while a claim is running.
+`installation.created` is never removed by age.
+
+It replaces `github_purge_held_deliveries()` (D8a: 7 calendar days measured with
+`now()`, no dry run, never called). One transaction, as `postgres`, 3 s lock
+timeout:
+
+- **`github_purge_held_deliveries(p_cutoff timestamptz, p_limit integer) → integer`**
+  removes at most `p_limit` (1 to 5,000) rows received strictly before
+  `p_cutoff`, oldest first, of every installation, and returns how many. The
+  caller computes the cutoff once per run: run start minus 192 hours. Rows are
+  chosen by the cutoff alone. `now()` appears once, in a refusal made before any
+  row is read: a NULL, infinite or too recent cutoff (newer than 168 hours ago)
+  raises `22023`, because it would remove deliveries a claim can still record.
+  Rows a claim is releasing are skipped, never waited for.
+- **`github_count_purgeable_held_deliveries(p_cutoff timestamptz)`** is the dry
+  run: `candidates` and `protected_installer`, counts only. It is `STABLE`, so
+  Postgres itself refuses a delete in it. Same refusal, same row test.
+- Both are `postgres`-owned `SECURITY DEFINER`, `SET search_path = pg_catalog,
+  pg_temp`, EXECUTE for `devcontrol` only, no default arguments.
+- **Comments only** on `pipeline_events` (its "180 days" was never enforced) and
+  `github_held_deliveries`. Both keep the D8a marker, which the D8a rollback
+  requires.
+
+No table, column, index, policy, trigger, table grant or row changes. Locks:
+`SHARE UPDATE EXCLUSIVE` on the two tables for the comments, which does not
+block reads or writes.
+
+**No application code calls either function yet** (the job wiring is R2b). Apply
+it before merging; the running release calls neither the old nor the new one.
+Never call the purge by hand on production, and not in a rolled-back probe
+either: it spans every installation.
+
+### Rollback
+
+`202611301200_github_held_delivery_retention_rollback.sql`, manual only, as
+`postgres`, in one transaction, after reverting to a release that calls neither
+function, and **before** `202611201200_create_github_app_ingestion_rollback.sql`
+(which refuses while the old function is missing):
+
+```bash
+psql -v ON_ERROR_STOP=1 --single-transaction -d <database> \
+  -f 202611301200_github_held_delivery_retention_rollback.sql
+```
+
+It restores the D8a function exactly (checked by hash) and both D8a comments,
+and deletes the `schema_migrations` row. It refuses, with nothing changed, if
+the functions or comments are not this migration's. No row changes.

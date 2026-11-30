@@ -49,6 +49,10 @@ const REPO_ROOT = path.join(__dirname, '..', '..', '..', '..', '..');
 const MIGRATION = 'database/migrations-admin/202611201200_create_github_app_ingestion.sql';
 const EVENTS_REPOSITORY = 'backend/src/repositories/pipeline-events.repository.ts';
 const ROLLBACK = 'database/migrations-admin/202611201200_create_github_app_ingestion_rollback.sql';
+const R2_MIGRATION = 'database/migrations-admin/202611301200_github_held_delivery_retention.sql';
+const R2_ROLLBACK = 'database/migrations-admin/202611301200_github_held_delivery_retention_rollback.sql';
+const D8A_PURGE = 'DELETE FROM public.github_held_deliveries WHERE delivery_id IN (SELECT delivery_id FROM public.github_held_deliveries '
+  + "WHERE received_at < pg_catalog.now() - interval '7 days' AND NOT (event = 'installation' AND action = 'created') ORDER BY received_at LIMIT 5000)";
 
 /** Tracked source files (tests excluded), comments removed. */
 function trackedSources(): Array<{ file: string; text: string }> {
@@ -92,12 +96,18 @@ const KNOWN_REMOVALS: Array<{ file: string; statement: string; why: string }> = 
   },
   {
     file: MIGRATION,
-    statement: 'DELETE FROM public.github_held_deliveries WHERE delivery_id IN (SELECT delivery_id FROM public.github_held_deliveries '
-      + "WHERE received_at < pg_catalog.now() - interval '7 days' AND NOT (event = 'installation' AND action = 'created') ORDER BY received_at LIMIT 5000)",
-    why: 'github_purge_held_deliveries (7-day retention; never called today, D8a-3 ruling 1): never installation.created.',
+    statement: D8A_PURGE,
+    why: 'github_purge_held_deliveries() as D8a created it, dropped by R2: never installation.created.',
   },
   { file: ROLLBACK, statement: 'DROP TABLE public.pipeline_events', why: 'the admin rollback removes the whole GitHub App feature, claims included.' },
   { file: ROLLBACK, statement: 'DROP TABLE public.github_held_deliveries', why: 'the admin rollback removes the whole GitHub App feature, claims included.' },
+  {
+    file: R2_MIGRATION,
+    statement: 'DELETE FROM public.github_held_deliveries WHERE delivery_id = ANY (ARRAY( SELECT delivery_id FROM public.github_held_deliveries '
+      + "WHERE received_at < p_cutoff AND NOT (event = 'installation' AND action = 'created') ORDER BY received_at, delivery_id LIMIT p_limit FOR UPDATE SKIP LOCKED))",
+    why: 'R2 github_purge_held_deliveries(cutoff, limit) (192 h retention; no caller until R2b): never installation.created.',
+  },
+  { file: R2_ROLLBACK, statement: D8A_PURGE, why: 'the R2 rollback restores the D8a function: never installation.created.' },
 ];
 
 describe('inventory: every row removal of pipeline_events / github_held_deliveries is known and keeps reclaimable installer records', () => {
@@ -109,9 +119,9 @@ describe('inventory: every row removal of pipeline_events / github_held_deliveri
     expect(found).toEqual(KNOWN_REMOVALS.map(({ file, statement }) => ({ file, statement })));
   });
 
-  it('the held-delivery purge is called by nothing but its own migration (no job, route, script or service)', () => {
+  it('the held-delivery purge is called by nothing but its own migrations (no job, route, script or service)', () => {
     const callers = sources.filter(({ text }) => /github_purge_held_deliveries/.test(text)).map(({ file }) => file).sort();
-    expect(callers).toEqual([MIGRATION, ROLLBACK].sort());
+    expect(callers).toEqual([MIGRATION, ROLLBACK, R2_MIGRATION, R2_ROLLBACK].sort());
   });
 
   it('the installation.created hold delete runs only after a held installation.deleted', () => {
@@ -273,7 +283,8 @@ describe('behaviour: every existing cleanup and retention path keeps installer r
   });
 
   it('the held-delivery purge (as the application role), however often it runs; other old held events do go', async () => {
-    for (let i = 0; i < 3; i += 1) await fx.app.query('SELECT github_purge_held_deliveries()');
+    // A cutoff older than any other suite's held rows; this file's are 30 days old.
+    for (let i = 0; i < 3; i += 1) await fx.app.query(`SELECT github_purge_held_deliveries(now() - interval '20 days', 5000)`);
     expect((await fx.admin.query('SELECT event FROM github_held_deliveries WHERE installation_id = $1 ORDER BY event', [heldOnly])).rows)
       .toEqual([{ event: 'installation' }]);
   });
