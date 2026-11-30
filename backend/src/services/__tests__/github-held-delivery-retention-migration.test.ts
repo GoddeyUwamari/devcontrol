@@ -65,6 +65,7 @@ async function inTransaction(fn: (q: (text: string, values?: unknown[]) => Promi
 
 const REFUSAL = "IF p_cutoff IS NULL OR NOT pg_catalog.isfinite(p_cutoff) OR p_cutoff > pg_catalog.now() - interval '168 hours' THEN "
   + "RAISE EXCEPTION 'held-delivery cutoff must be a time at least 168 hours ago' USING ERRCODE = 'invalid_parameter_value'; END IF;";
+const COUNT_SETTINGS = 'LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp';
 const ELIGIBLE = "WHERE received_at < p_cutoff AND NOT (event = 'installation' AND action = 'created')";
 
 describe('202611301200_github_held_delivery_retention: static shape', () => {
@@ -88,13 +89,13 @@ describe('202611301200_github_held_delivery_retention: static shape', () => {
       + 'LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS');
   });
 
-  it('the dry run: the exact body, STABLE, read only, the same refusal and the same eligibility', () => {
+  it('the dry run: the exact body, STABLE, no setting but search_path, the same refusal and the same eligibility', () => {
     expect(squash(body(MIGRATION_SQL, 'github_count_purgeable_held_deliveries'))).toBe(
       `BEGIN ${REFUSAL} SELECT count(*) INTO candidates FROM public.github_held_deliveries ${ELIGIBLE};`
       + ' SELECT count(*) INTO protected_installer FROM public.github_held_deliveries '
       + "WHERE received_at < p_cutoff AND event = 'installation' AND action = 'created'; END");
     expect(squash(sql)).toContain('CREATE FUNCTION public.github_count_purgeable_held_deliveries( p_cutoff TIMESTAMPTZ, OUT candidates BIGINT, '
-      + 'OUT protected_installer BIGINT ) RETURNS RECORD LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET transaction_read_only = on AS');
+      + 'OUT protected_installer BIGINT ) RETURNS RECORD LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS');
   });
 
   it('now() appears once in each body, only in the refusal; no other clock and no day interval', () => {
@@ -151,6 +152,14 @@ describe('202611301200_github_held_delivery_retention: static shape', () => {
     expect(readme).toContain(`## Classification -- \`${MIGRATION_FILE}\``);
     expect(readme.replace(/\s+/g, ' ')).toContain('192 hours = 7-day hold + 24-hour grace');
     expect(readme).not.toMatch(/180-day/);
+  });
+
+  it('STABLE is described as blocking direct writes, and only that; no read-only setting is left', () => {
+    const section = read('README.md').split(`## Classification -- \`${MIGRATION_FILE}\``)[1].split('\n## ')[0];
+    for (const text of [MIGRATION_SQL, section]) {
+      expect(text.replace(/\n-- /g, ' ').replace(/\s+/g, ' ')).toContain('Postgres blocks direct writes in it.');
+      expect(text).not.toMatch(/transaction_read_only|nested|read[- ]only/i);
+    }
   });
 });
 
@@ -213,7 +222,7 @@ describe('202611301200_github_held_delivery_retention: applied, rolled back, re-
          ORDER BY 1`);
       const common = { owner: (await q('SELECT current_user AS u')).rows[0].u, prosecdef: true, d: 0, grants: ['devcontrol:EXECUTE'] };
       expect(rows).toEqual([
-        { f: 'github_count_purgeable_held_deliveries(timestamp with time zone)', v: 's', proconfig: ['search_path=pg_catalog, pg_temp', 'transaction_read_only=on'], ...common },
+        { f: 'github_count_purgeable_held_deliveries(timestamp with time zone)', v: 's', proconfig: ['search_path=pg_catalog, pg_temp'], ...common },
         { f: 'github_purge_held_deliveries(timestamp with time zone,integer)', v: 'v', proconfig: ['search_path=pg_catalog, pg_temp'], ...common }]);
       await q('SET LOCAL ROLE devcontrol');
       for (const [text, code] of [['SELECT github_purge_held_deliveries()', '42883'], ['SELECT 1 FROM github_held_deliveries', '42501'], ['DELETE FROM github_held_deliveries', '42501']]) {
@@ -278,9 +287,10 @@ describe('202611301200_github_held_delivery_retention: applied, rolled back, re-
     ['EXECUTE left to PUBLIC', (s) => s.replace('REVOKE ALL ON FUNCTION public.github_purge_held_deliveries(TIMESTAMPTZ, INTEGER) FROM PUBLIC;', ''), /EXECUTE on .* is not exactly devcontrol/],
     ['another search_path', (s) => s.replace('VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp', 'VOLATILE SECURITY DEFINER SET search_path = public'), /is not the expected definer function/],
     ['the dry run VOLATILE', (s) => s.replace('plpgsql STABLE SECURITY', 'plpgsql VOLATILE SECURITY'), /is not the expected definer function/],
-    ['the dry run not read only', (s) => s.replace(' SET transaction_read_only = on AS', ' AS'), /is not the expected definer function/],
-    ['the dry run set read write', (s) => s.replace('SET transaction_read_only = on', 'SET transaction_read_only = off'), /is not the expected definer function/],
-    ['the purge read only', (s) => s.replace('VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp', 'VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET transaction_read_only = on'), /is not the expected definer function/],
+    // Postgres 16 refuses a transaction_ setting itself (0A000), before the self-check; 14 and 15 leave it to the self-check.
+    ['the dry run set read only', (s) => s.replace(COUNT_SETTINGS, `${COUNT_SETTINGS} SET transaction_read_only = on`), /is not the expected definer function|cannot be set locally in functions/],
+    ['the dry run with another setting', (s) => s.replace(COUNT_SETTINGS, `${COUNT_SETTINGS} SET default_transaction_read_only = on`), /is not the expected definer function/],
+    ['the purge with another setting', (s) => s.replace('VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp', 'VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET lock_timeout = 1000'), /is not the expected definer function/],
     ['a default limit', (s) => s.replace('p_limit INTEGER) RETURNS', 'p_limit INTEGER DEFAULT 5000) RETURNS'), /is not the expected definer function/],
     ['the old signature kept', (s) => s.replace('DROP FUNCTION public.github_purge_held_deliveries();', ''), /not exactly the two new ones/],
     ['installation.created not excluded in the purge', (s) => s.replace(`${ELIGIBLE}\n            ORDER BY`, 'WHERE received_at < p_cutoff\n            ORDER BY'), /does not choose rows by p_cutoff alone/],
@@ -303,13 +313,111 @@ describe('202611301200_github_held_delivery_retention: applied, rolled back, re-
 });
 
 /**
- * L-1 (R2a review, founder ruling): the dry run's SET transaction_read_only =
- * on refuses a write made by a function it calls, which STABLE alone does
- * not. The shipped function calls nothing and is never edited or hooked for a
- * test: its settings are read from the catalog, and stand-ins carrying
- * exactly those settings are called, in a database of this test's own.
+ * L-1 (founder ruling, fix round 2): Postgres blocks direct writes in the dry
+ * run (STABLE), and it calls no function but the built-ins it needs. Enforced
+ * by the migration's self-check, and here against the applied function.
  */
-describe('the dry run\'s settings refuse a nested write (a scratch database of its own)', () => {
+describe('the dry run calls no function but its built-ins', () => {
+  const CALLS = /calls, or could call, a function that is not a built-in it needs -- refusing to commit/;
+  const FIRST = '  SELECT count(*) INTO candidates FROM';
+  const inCount = (extra: string) => (s: string) => s.replace(FIRST, `  ${extra}\n${FIRST}`);
+  const inQuery = (from: string, to: string) => (s: string) => {
+    const at = s.indexOf(FIRST);
+    return s.slice(0, at) + s.slice(at).replace(from, to);
+  };
+
+  it('the applied function: every name it calls is a built-in of pg_catalog, and it reads one table', async () => {
+    await inTransaction(async (q) => {
+      const { rows: [fn] } = await q(
+        `SELECT p.prosrc, l.lanname, p.prosupport::oid::int AS support, p.proconfig FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang WHERE p.oid = 'public.${COUNT_FN}'::regprocedure`);
+      expect({ lang: fn.lanname, support: fn.support, config: fn.proconfig }).toEqual({ lang: 'plpgsql', support: 0, config: ['search_path=pg_catalog, pg_temp'] });
+      const raw = fn.prosrc as string;
+      // Nothing that could hide a name from the reading below.
+      expect(raw).not.toMatch(/--|\/\*|["$\\]|[^\x09-\x7e]/);
+      const code = raw.replace(/'[^']*'/g, ' ').replace(/\s*\.\s*/g, '.');
+      expect(code).not.toMatch(/\b(execute|perform|call|do|operator|cast|declare|open|for|loop)\b|::|:=|[@#%^&|~!?`+/,]/i);
+      const called = [...new Set([...code.matchAll(/([\w.]+)\s*\(/g)].map((m) => m[1]).filter((n) => n !== 'NOT'))].sort();
+      expect(called).toEqual(['count', 'pg_catalog.isfinite', 'pg_catalog.now']);
+      for (const name of called) {
+        const { rows } = await q(
+          `SELECT n.nspname AS schema, p.oid < 16384 AS built_in FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+            WHERE p.proname = $1 AND n.nspname = 'pg_catalog'`, [name.replace(/^.*\./, '')]);
+        expect(rows.length).toBeGreaterThan(0);
+        for (const r of rows) expect(r).toEqual({ schema: 'pg_catalog', built_in: true });
+      }
+      expect([...code.matchAll(/\b(?:from|join)\s+(\S+)/gi)].map((m) => m[1])).toEqual(['public.github_held_deliveries', 'public.github_held_deliveries']);
+      expect(code.match(/public\./g)).toHaveLength(2);
+      const { rows: [table] } = await q(`SELECT relkind::text AS kind FROM pg_class WHERE oid = 'public.github_held_deliveries'::regclass`);
+      expect(table.kind).toBe('r');
+    });
+  });
+
+  it('the self-check allows the words and names of the body and no other', () => {
+    const list = (name: string) => [...MIGRATION_SQL.match(new RegExp(`${name} CONSTANT TEXT\\[\\] := ARRAY\\[([^\\]]*)\\]`))![1].matchAll(/'([^']*)'/g)].map((m) => m[1]).sort();
+    const code = body(MIGRATION_SQL, 'github_count_purgeable_held_deliveries').replace(/'[^']*'/g, ' ').toLowerCase();
+    expect(list('words')).toEqual([...new Set(code.match(/\w+/g))].sort());
+    expect(list('built_ins')).toEqual(['count', 'pg_catalog.isfinite', 'pg_catalog.now']);
+  });
+
+  // Each edited migration is valid and would commit but for this check (its RAISE turned into a NOTICE, on the second try).
+  it.each<[string, (sql: string) => string]>([
+    ['PERFORM of the purge', inCount('PERFORM public.github_purge_held_deliveries(p_cutoff, 1);')],
+    ['PERFORM of a user-defined function', inCount('PERFORM public.planted(p_cutoff);')],
+    ['an unqualified call', inCount('PERFORM planted();')],
+    ['a call in another case and over two lines', inCount('PERFORM PUBLIC . Planted\n    ();')],
+    ['a quoted name', inCount('PERFORM public."planted"();')],
+    ['a comment before the parenthesis', inCount('PERFORM public.planted/* x */();')],
+    ['a call between two comments that read as one literal', inCount("-- '\n  PERFORM public.planted();\n  -- '")],
+    ['dynamic SQL', inCount("EXECUTE 'SELECT public.planted()';")],
+    ['dynamic SQL, dollar quoted', inCount('EXECUTE $q$SELECT public.planted()$q$;')],
+    ['CALL', inCount('CALL public.planted();')],
+    ['a user-defined operator', inCount('IF p_cutoff OPERATOR(public.=) p_cutoff THEN RAISE EXCEPTION USING ERRCODE = p_cutoff; END IF;')],
+    ['a cast', inCount('IF p_cutoff::public.planted IS NULL THEN RAISE EXCEPTION USING ERRCODE = p_cutoff; END IF;')],
+    ['a typed literal', inCount("IF public.planted 'x' IS NULL THEN RAISE EXCEPTION USING ERRCODE = p_cutoff; END IF;")],
+    ['a function in the row test', inQuery(`${ELIGIBLE};`, `${ELIGIBLE} AND public.planted(event);`)],
+    ['a function named like a built-in, in public', inQuery('SELECT count(*) INTO candidates', 'SELECT public.count(event) INTO candidates')],
+    ['a function named like a column', inQuery(`${ELIGIBLE};`, `${ELIGIBLE} AND event (action) IS NOT NULL;`)],
+    ['a view in place of the table', inQuery('FROM public.github_held_deliveries\n', 'FROM public.event\n')],
+    ['a set-returning function in FROM', inQuery('FROM public.github_held_deliveries\n', 'FROM public.github_held_deliveries (p_cutoff)\n')],
+    ['a join', inQuery('FROM public.github_held_deliveries\n', 'FROM public.github_held_deliveries, public.event\n')],
+    ['attribute notation', inQuery('SELECT count(*) INTO candidates', 'SELECT count(github_held_deliveries.planted) INTO candidates')],
+    ['a default in DECLARE', inCount('DECLARE x int := public.planted(); BEGIN NULL; END;')],
+    ['a built-in that can run SQL', inCount("PERFORM pg_catalog.query_to_xml('SELECT 1', true, true, '');")],
+    ['a built-in that can change a setting', inCount("PERFORM pg_catalog.set_config('a.b', 'c', true);")],
+    ['a name with a non-ASCII letter', inCount('PERFORM public.planté();')],
+    ['a backslash escape', inCount("PERFORM E'\\'', public.planted(), '';")],
+    ['another language', (s) => {
+      const at = s.indexOf('CREATE FUNCTION public.github_count_purgeable_held_deliveries');
+      return s.slice(0, at) + s.slice(at).replace('LANGUAGE plpgsql STABLE', 'LANGUAGE r2a_planted STABLE');
+    }],
+  ])('refuses to commit: %s', async (_label, mutate) => {
+    const mutated = mutate(relaxed(MIGRATION_SQL));
+    expect(mutated).not.toBe(relaxed(MIGRATION_SQL));
+    const unchecked = mutated.replace("RAISE EXCEPTION '% calls, or could call", "RAISE NOTICE '% calls, or could call");
+    expect(unchecked).not.toBe(mutated);
+    await inTransaction(async (q) => {
+      // A second name for plpgsql's own handlers: same language, not the one the check reads.
+      await q(`CREATE LANGUAGE r2a_planted HANDLER plpgsql_call_handler INLINE plpgsql_inline_handler VALIDATOR plpgsql_validator`);
+      await q(relaxed(ROLLBACK_SQL));
+      await q('SAVEPOINT s');
+      await expect(q(mutated)).rejects.toThrow(CALLS);
+      await q('ROLLBACK TO SAVEPOINT s');
+      await q(unchecked);
+    });
+  });
+
+  it('a user-defined function with a built-in\'s name in pg_catalog is refused', async () => {
+    await inTransaction(async (q) => {
+      await q(relaxed(ROLLBACK_SQL));
+      await q('SET LOCAL allow_system_table_mods = on');
+      await q(`CREATE FUNCTION pg_catalog.isfinite(text) RETURNS boolean LANGUAGE sql AS 'SELECT true'`);
+      await expect(q(relaxed(MIGRATION_SQL))).rejects.toThrow(CALLS);
+    });
+  });
+});
+
+/** What STABLE does and does not do: why the invariant above is needed. Stand-ins with the shipped function's own settings, in a database of this test's own. */
+describe('STABLE, with the dry run\'s settings (a scratch database of its own)', () => {
   const SCRATCH = `r2a_ro_${process.pid}_${Date.now()}`;
   let shipped: { volatile: string; config: string[] };
   let client: Client;
@@ -325,6 +433,10 @@ describe('the dry run\'s settings refuse a nested write (a scratch database of i
   };
   const codeOf = async (text: string): Promise<string> => client.query(text).then(() => 'allowed', (e: { code?: string }) => e.code ?? 'none');
   const rows = async () => (await client.query('SELECT a FROM public.planted ORDER BY a')).rows.map((r) => r.a);
+  const DIRECT: Array<[string, string]> = [
+    ['delete', 'DELETE FROM public.planted;'], ['insert', 'INSERT INTO public.planted VALUES (9);'], ['update', 'UPDATE public.planted SET a = 9;'],
+    ['truncate', 'TRUNCATE public.planted;'], ['lock', 'PERFORM 1 FROM public.planted FOR UPDATE;'],
+    ['dynamic', "EXECUTE 'DELETE FROM public.planted';"]];
 
   beforeAll(async () => {
     shipped = await admin(async (c) => {
@@ -334,25 +446,13 @@ describe('the dry run\'s settings refuse a nested write (a scratch database of i
     });
     client = new Client({ ...dbConfig(), database: SCRATCH });
     await client.connect();
-    await client.query(`
-      CREATE TABLE public.planted (a int);
-      CREATE FUNCTION public.w_delete() RETURNS int LANGUAGE plpgsql VOLATILE AS 'BEGIN DELETE FROM public.planted; RETURN 1; END';
-      CREATE FUNCTION public.w_insert() RETURNS int LANGUAGE plpgsql VOLATILE AS 'BEGIN INSERT INTO public.planted VALUES (9); RETURN 1; END';
-      CREATE FUNCTION public.w_update() RETURNS int LANGUAGE plpgsql VOLATILE AS 'BEGIN UPDATE public.planted SET a = 9; RETURN 1; END';
-      CREATE FUNCTION public.w_truncate() RETURNS int LANGUAGE plpgsql VOLATILE AS 'BEGIN TRUNCATE public.planted; RETURN 1; END';
-      CREATE FUNCTION public.w_lock() RETURNS int LANGUAGE plpgsql VOLATILE AS 'BEGIN PERFORM 1 FROM public.planted FOR UPDATE; RETURN 1; END';
-      CREATE FUNCTION public.w_definer() RETURNS int LANGUAGE plpgsql VOLATILE SECURITY DEFINER AS 'BEGIN DELETE FROM public.planted; RETURN 1; END';
-      CREATE FUNCTION public.w_two_deep() RETURNS int LANGUAGE plpgsql VOLATILE AS 'BEGIN RETURN public.w_delete(); END';
-      CREATE FUNCTION public.w_sets_it_off() RETURNS int LANGUAGE plpgsql VOLATILE SET transaction_read_only = off AS 'BEGIN DELETE FROM public.planted; RETURN 1; END';
-      CREATE FUNCTION public.w_turns_it_off() RETURNS int LANGUAGE plpgsql VOLATILE AS 'BEGIN PERFORM pg_catalog.set_config(''transaction_read_only'', ''off'', true); DELETE FROM public.planted; RETURN 1; END'`);
-    // A stand-in for the dry run: its volatility, definer and settings, with a body that calls a writer. "plain" leaves out the read-only setting.
-    const standIn = (name: string, config: string[], writer: string) => client.query(
-      `CREATE FUNCTION public.${name}() RETURNS int LANGUAGE plpgsql ${shipped.volatile === 's' ? 'STABLE' : 'VOLATILE'} SECURITY DEFINER `
-      + config.map((c) => `SET ${c.split('=')[0]} = ${c.split('=')[1]}`).join(' ')
-      + ` AS 'BEGIN RETURN public.${writer}(); END'`);
-    for (const writer of WRITERS) {
-      await standIn(`count_${writer}`, shipped.config, writer);
-      await standIn(`plain_${writer}`, shipped.config.filter((c) => !c.startsWith('transaction_read_only=')), writer);
+    await client.query(`CREATE TABLE public.planted (a int);
+      CREATE FUNCTION public.writer() RETURNS int LANGUAGE plpgsql VOLATILE AS 'BEGIN DELETE FROM public.planted; RETURN 1; END'`);
+    const settings = shipped.config.map((c) => `SET ${c.split('=')[0]} = ${c.split('=')[1]}`).join(' ');
+    for (const [name, statement] of [...DIRECT, ['calling', 'PERFORM public.writer();']]) {
+      for (const [kind, volatility] of [['count', shipped.volatile === 's' ? 'STABLE' : 'VOLATILE'], ['plain', 'VOLATILE']]) {
+        await client.query(`CREATE FUNCTION public.${kind}_${name}() RETURNS int LANGUAGE plpgsql ${volatility} SECURITY DEFINER ${settings} AS $f$ BEGIN ${statement} RETURN 1; END $f$`);
+      }
     }
   });
   afterAll(async () => {
@@ -364,36 +464,18 @@ describe('the dry run\'s settings refuse a nested write (a scratch database of i
     await client.query('INSERT INTO public.planted VALUES (1), (2)');
   });
 
-  const WRITERS = ['w_delete', 'w_insert', 'w_update', 'w_truncate', 'w_lock', 'w_definer', 'w_two_deep', 'w_sets_it_off', 'w_turns_it_off'];
-
-  it('the shipped dry run carries the setting', () => {
-    expect(shipped).toEqual({ volatile: 's', config: ['search_path=pg_catalog, pg_temp', 'transaction_read_only=on'] });
+  it('the shipped dry run is STABLE with search_path only', () => {
+    expect(shipped).toEqual({ volatile: 's', config: ['search_path=pg_catalog, pg_temp'] });
   });
 
-  // 25006: refused because the transaction is read only. 25001: so is turning read-only off.
-  it.each(WRITERS)('a call to %s inside it is refused and changes nothing', async (writer) => {
-    expect(await codeOf(`SELECT public.count_${writer}()`)).toBe(/off$/.test(writer) ? '25001' : '25006');
+  it.each(DIRECT.map(([name]) => name))('a direct %s is refused by Postgres and changes nothing; VOLATILE would allow it', async (name) => {
+    expect(await codeOf(`SELECT public.count_${name}()`)).toBe('0A000');
     expect(await rows()).toEqual([1, 2]);
+    expect(await codeOf(`SELECT public.plain_${name}()`)).toBe('allowed');
   });
 
-  it('the refusal names the read-only transaction', async () => {
-    await expect(client.query('SELECT public.count_w_delete()')).rejects.toThrow('cannot execute DELETE in a read-only transaction');
-  });
-
-  it('not vacuous: the same STABLE definer without the setting lets the nested write through', async () => {
-    expect(await codeOf('SELECT public.plain_w_delete()')).toBe('allowed');
+  it('a write in a function it called would NOT be refused: hence no calls', async () => {
+    expect(await codeOf('SELECT public.count_calling()')).toBe('allowed');
     expect(await rows()).toEqual([]);
-    for (const writer of WRITERS) expect(await codeOf(`SELECT public.plain_${writer}()`)).toBe('allowed');
-  });
-
-  it('it ends with the call: the same transaction writes before and after a refused one', async () => {
-    await client.query('BEGIN');
-    await client.query('INSERT INTO public.planted VALUES (3)');
-    await client.query('SAVEPOINT s');
-    expect(await codeOf('SELECT public.count_w_delete()')).toBe('25006');
-    await client.query('ROLLBACK TO SAVEPOINT s');
-    await client.query('INSERT INTO public.planted VALUES (4)');
-    await client.query('COMMIT');
-    expect(await rows()).toEqual([1, 2, 3, 4]);
   });
 });

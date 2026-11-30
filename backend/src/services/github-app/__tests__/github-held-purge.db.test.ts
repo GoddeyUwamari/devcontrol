@@ -252,21 +252,43 @@ describe('the dry run changes nothing', () => {
     expect(await purge()).toBe(1);
   });
 
-  it('it is STABLE, so Postgres itself refuses a DELETE or row lock in it, and read only, so a nested one too', async () => {
+  it('it is STABLE (Postgres blocks direct writes in it) and has no setting but search_path', async () => {
     const { rows } = await fx.admin.query(`SELECT provolatile::text AS v, proconfig FROM pg_proc WHERE oid = 'github_count_purgeable_held_deliveries(timestamptz)'::regprocedure`);
-    expect(rows).toEqual([{ v: 's', proconfig: ['search_path=pg_catalog, pg_temp', 'transaction_read_only=on'] }]);
+    expect(rows).toEqual([{ v: 's', proconfig: ['search_path=pg_catalog, pg_temp'] }]);
   });
 
-  it('its read-only setting ends with the call, counted or refused: the caller\'s transaction still writes after it', async () => {
+  it('run for real, counted or refused, it calls no other function (Postgres\'s own call counters)', async () => {
     await hold(fx.installationId(), { at: era("- interval '1 day'") });
-    await rolledBack(async (c) => {
-      const readOnly = async () => (await c.query('SHOW transaction_read_only')).rows[0].transaction_read_only;
+    const c = await fx.admin.connect();
+    try {
+      await c.query('BEGIN');
+      await c.query(`SET LOCAL track_functions = 'all'`);
+      const called = async () => (await c.query(`SELECT funcid::regprocedure::text AS f, calls::int AS n FROM pg_stat_xact_user_functions ORDER BY 1`)).rows;
+      expect(await called()).toEqual([]);
       expect((await c.query('SELECT candidates::int AS n FROM github_count_purgeable_held_deliveries($1::timestamptz)', [ERA])).rows[0].n).toBe(1);
-      expect(await readOnly()).toBe('off');
+      expect(await called()).toEqual([{ f: 'github_count_purgeable_held_deliveries(timestamp with time zone)', n: 1 }]);
       await c.query('SAVEPOINT s');
       expect(await codeOf(c.query('SELECT github_count_purgeable_held_deliveries(now())'))).toBe('22023');
       await c.query('ROLLBACK TO SAVEPOINT s');
-      expect(await readOnly()).toBe('off');
+      expect((await called()).map((r) => r.f)).toEqual(['github_count_purgeable_held_deliveries(timestamp with time zone)']);
+      // Not vacuous: a nested call is seen.
+      await c.query(`CREATE FUNCTION pg_temp.planted_inner() RETURNS int LANGUAGE plpgsql AS 'BEGIN RETURN 1; END'`);
+      await c.query(`CREATE FUNCTION pg_temp.planted_outer() RETURNS int LANGUAGE plpgsql STABLE AS 'BEGIN RETURN pg_temp.planted_inner(); END'`);
+      await c.query('SELECT pg_temp.planted_outer()');
+      expect(await called()).toHaveLength(3);
+    } finally {
+      await c.query('ROLLBACK');
+      c.release();
+    }
+  });
+
+  it('the caller\'s transaction still writes after it, counted or refused', async () => {
+    await hold(fx.installationId(), { at: era("- interval '1 day'") });
+    await rolledBack(async (c) => {
+      expect((await c.query('SELECT candidates::int AS n FROM github_count_purgeable_held_deliveries($1::timestamptz)', [ERA])).rows[0].n).toBe(1);
+      await c.query('SAVEPOINT s');
+      expect(await codeOf(c.query('SELECT github_count_purgeable_held_deliveries(now())'))).toBe('22023');
+      await c.query('ROLLBACK TO SAVEPOINT s');
       expect((await c.query('SELECT github_purge_held_deliveries($1::timestamptz, 1) AS n', [ERA])).rows[0].n).toBe(1);
     });
   });

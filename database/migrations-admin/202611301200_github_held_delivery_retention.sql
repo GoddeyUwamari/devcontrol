@@ -108,14 +108,13 @@ BEGIN
   RETURN purged;
 END $$;
 
--- The dry run. STABLE: Postgres refuses a DELETE, UPDATE or row lock written in
--- it. STABLE alone would not stop a write in a VOLATILE function it called, so
--- transaction_read_only is on while it runs: those are refused too (25006). The
--- setting ends with the call; the caller's transaction can still write after it.
+-- The dry run. STABLE: Postgres blocks direct writes in it. STABLE says nothing
+-- about a function it would call, so it calls none but the built-ins it needs
+-- (isfinite, now, count): checked before commit, below.
 CREATE FUNCTION public.github_count_purgeable_held_deliveries(
   p_cutoff TIMESTAMPTZ, OUT candidates BIGINT, OUT protected_installer BIGINT
 ) RETURNS RECORD
-LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET transaction_read_only = on AS $$
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
   IF p_cutoff IS NULL OR NOT pg_catalog.isfinite(p_cutoff) OR p_cutoff > pg_catalog.now() - interval '168 hours' THEN
     RAISE EXCEPTION 'held-delivery cutoff must be a time at least 168 hours ago' USING ERRCODE = 'invalid_parameter_value';
@@ -149,6 +148,11 @@ DECLARE
   count_fn CONSTANT TEXT := 'public.github_count_purgeable_held_deliveries(timestamptz)';
   eligible CONSTANT TEXT := 'WHERE received_at < p_cutoff AND NOT (event = ''installation'' AND action = ''created'')';
   refusal CONSTANT TEXT := 'IF p_cutoff IS NULL OR NOT pg_catalog.isfinite(p_cutoff) OR p_cutoff > pg_catalog.now() - interval ''168 hours'' THEN';
+  -- Every word the dry run may contain, and every name it may put "(" after.
+  words CONSTANT TEXT[] := ARRAY['begin', 'if', 'p_cutoff', 'is', 'null', 'or', 'not', 'pg_catalog', 'isfinite', 'now', 'interval', 'then', 'raise',
+    'exception', 'using', 'errcode', 'end', 'select', 'count', 'into', 'candidates', 'protected_installer', 'from', 'public', 'github_held_deliveries',
+    'where', 'received_at', 'and', 'event', 'action'];
+  built_ins CONSTANT TEXT[] := ARRAY['pg_catalog.isfinite', 'pg_catalog.now', 'count'];
   f TEXT;
   body TEXT;
 BEGIN
@@ -159,8 +163,7 @@ BEGIN
   END IF;
   FOREACH f IN ARRAY ARRAY[purge_fn, count_fn] LOOP
     IF NOT (SELECT p.prosecdef AND pg_get_userbyid(p.proowner) = current_user AND (r.rolsuper OR r.rolbypassrls)
-                   AND p.proconfig = CASE f WHEN purge_fn THEN ARRAY['search_path=pg_catalog, pg_temp']
-                                            ELSE ARRAY['search_path=pg_catalog, pg_temp', 'transaction_read_only=on'] END
+                   AND p.proconfig = ARRAY['search_path=pg_catalog, pg_temp']
                    AND p.pronargdefaults = 0
                    AND p.provolatile = CASE f WHEN purge_fn THEN 'v' ELSE 's' END
               FROM pg_proc p JOIN pg_roles r ON r.oid = p.proowner WHERE p.oid = f::regprocedure) THEN
@@ -177,6 +180,25 @@ BEGIN
       RAISE EXCEPTION '% does not choose rows by p_cutoff alone, after the refusal -- refusing to commit.', f;
     END IF;
   END LOOP;
+  -- The dry run calls no function but its built-ins. plpgsql records no
+  -- dependency on what a body calls, so its stored text is read: literals out,
+  -- then nothing but the words above, "(" only after a built-in (or NOT), and no
+  -- relation but the table. Names resolve in pg_catalog alone (search_path,
+  -- checked above; pg_temp is never searched for functions or operators). A
+  -- comment, quoted name, $, backslash or non-ASCII text could hide one: refused.
+  SELECT CASE WHEN p.prosrc ~ '-{2}|/[*]|["$\\]' OR octet_length(p.prosrc) <> length(p.prosrc) THEN 'unreadable'
+              ELSE regexp_replace(regexp_replace(lower(regexp_replace(p.prosrc, '''[^'']*''', ' ', 'g')), '\s+', ' ', 'g'), ' ?[.] ?', '.', 'g') END
+    INTO body
+    FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang
+   WHERE p.oid = count_fn::regprocedure AND l.lanname = 'plpgsql' AND p.prosupport = 0;
+  IF body IS NULL
+     OR EXISTS (SELECT 1 FROM regexp_matches(body, '[^ .;()*<>=-]+', 'g') w WHERE w[1] <> ALL (words))
+     OR EXISTS (SELECT 1 FROM regexp_matches(body, '([^ ;()*<>=-]+) ?[(]', 'g') c WHERE c[1] <> ALL (built_ins || 'not'::text))
+     OR replace(body, 'from public.github_held_deliveries where ', '') ~ '\m(from|public|github_held_deliveries)\M'
+     OR EXISTS (SELECT 1 FROM pg_proc WHERE pronamespace = 'pg_catalog'::regnamespace AND oid >= 16384
+                  AND ('pg_catalog.' || proname = ANY (built_ins) OR proname = ANY (built_ins))) THEN
+    RAISE EXCEPTION '% calls, or could call, a function that is not a built-in it needs -- refusing to commit.', count_fn;
+  END IF;
   IF (SELECT count(*) FROM pg_policy WHERE polrelid = 'public.github_held_deliveries'::regclass) <> 0
      OR EXISTS (SELECT 1 FROM unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']) p
                  WHERE has_table_privilege('devcontrol', 'public.github_held_deliveries', p)) THEN

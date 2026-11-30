@@ -1446,14 +1446,14 @@ timeout:
   raises `22023`, because it would remove deliveries a claim can still record.
   Rows a claim is releasing are skipped, never waited for.
 - **`github_count_purgeable_held_deliveries(p_cutoff timestamptz)`** is the dry
-  run: `candidates` and `protected_installer`, counts only. It is `STABLE`, so
-  Postgres itself refuses a delete written in it, and it runs with
-  `SET transaction_read_only = on`, so a write inside any function it called is
-  refused too (`25006`). The caller's transaction can still write afterwards.
-  Same refusal, same row test.
+  run: `candidates` and `protected_installer`, counts only. It is `STABLE`:
+  Postgres blocks direct writes in it. `STABLE` says nothing about a function it
+  would call, so it calls none but the built-ins it needs (`isfinite`, `now`,
+  `count`); the migration reads its stored definition and refuses to commit
+  otherwise. Same refusal, same row test.
 - Both are `postgres`-owned `SECURITY DEFINER`, `SET search_path = pg_catalog,
-  pg_temp` (the dry run also `SET transaction_read_only = on`), EXECUTE for
-  `devcontrol` only, no default arguments.
+  pg_temp` and no other setting, EXECUTE for `devcontrol` only, no default
+  arguments.
 - **Comments only** on `pipeline_events` (its "180 days" was never enforced) and
   `github_held_deliveries`. Both keep the D8a marker, which the D8a rollback
   requires.
