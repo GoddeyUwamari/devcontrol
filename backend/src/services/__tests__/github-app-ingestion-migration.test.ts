@@ -23,6 +23,8 @@ const MIGRATION_FILE = '202611201200_create_github_app_ingestion.sql';
 const ROLLBACK_FILE = '202611201200_create_github_app_ingestion_rollback.sql';
 const MIGRATION_SQL = fs.readFileSync(path.join(ADMIN_DIR, MIGRATION_FILE), 'utf8');
 const ROLLBACK_SQL = fs.readFileSync(path.join(ADMIN_DIR, ROLLBACK_FILE), 'utf8');
+// R2 (202611301200) replaces the purge this file creates, so it is rolled back first, as production must.
+const R2_ROLLBACK_SQL = fs.readFileSync(path.join(ADMIN_DIR, '202611301200_github_held_delivery_retention_rollback.sql'), 'utf8');
 const MARKER = '[202611201200_create_github_app_ingestion]';
 const TENANT_TABLES = ['github_installations', 'github_install_states', 'pipeline_repositories', 'pipeline_events'];
 const TENANT_EXPR = "organization_id = NULLIF(current_setting('app.current_organization_id', true), '')::uuid";
@@ -146,6 +148,7 @@ describe('202611201200_create_github_app_ingestion: applied, as devcontrol, re-r
     try {
       await q('BEGIN');
       await q("SET LOCAL lock_timeout = '10s'");
+      await q(R2_ROLLBACK_SQL);
       await q(ROLLBACK_SQL);
       expect((await q(`SELECT to_regclass('public.pipeline_events') AS e, to_regclass('public.deployments_github_job_uidx') AS i`)).rows[0]).toEqual({ e: null, i: null });
       await q(MIGRATION_SQL);

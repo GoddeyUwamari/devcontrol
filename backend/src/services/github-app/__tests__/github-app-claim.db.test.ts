@@ -238,13 +238,13 @@ describe('claim', () => {
     expect(await owner(inst)).toEqual([]);
   });
 
-  it('the purge keeps a held installation.created past 7 days (the installer can still claim); other held events are purged', async () => {
+  it('the purge keeps a held installation.created past its cutoff (the installer can still claim); other held events are purged', async () => {
     const inst = fx.installationId();
     await deliver('installation', installationCreated(inst, INSTALLER));
     await deliver('workflow_job', workflowJobCompleted(inst, uniqueId()));
-    await fx.admin.query(`UPDATE github_held_deliveries SET received_at = now() - interval '8 days' WHERE installation_id = $1`, [inst]);
-    // Called as the application role, as the D8a-2 purge job will.
-    await fx.app.query('SELECT github_purge_held_deliveries()');
+    await fx.admin.query(`UPDATE github_held_deliveries SET received_at = now() - interval '30 days' WHERE installation_id = $1`, [inst]);
+    // Called as the application role, as the purge job (R2b) will. The cutoff is older than any other suite's held rows.
+    await fx.app.query(`SELECT github_purge_held_deliveries(now() - interval '20 days', 5000)`);
     const held = async () => (await fx.admin.query(
       'SELECT event, action FROM github_held_deliveries WHERE installation_id = $1 ORDER BY event', [inst])).rows;
     expect(await held()).toEqual([{ event: 'installation', action: 'created' }]);
@@ -257,7 +257,7 @@ describe('claim', () => {
     expect(await held()).toEqual([]);
   });
 
-  it('a held installation.deleted removes the held installation.created (other held events are left to the 7-day purge)', async () => {
+  it('a held installation.deleted removes the held installation.created (other held events are left to the purge)', async () => {
     const inst = fx.installationId();
     await deliver('installation', installationCreated(inst, INSTALLER));
     await deliver('workflow_job', workflowJobCompleted(inst, uniqueId()));

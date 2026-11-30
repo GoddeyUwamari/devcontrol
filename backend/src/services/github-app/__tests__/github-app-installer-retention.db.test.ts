@@ -22,6 +22,10 @@
  *     github_installer_of still names the installer, and the installer can
  *     still reclaim.
  */
+// What the job's start() schedules, so the test below can run exactly that. Nothing is scheduled for real.
+const mockSchedule = jest.fn<{ stop: jest.Mock }, [string, () => Promise<void>, unknown?]>(() => ({ stop: jest.fn() }));
+jest.mock('node-cron', () => ({ __esModule: true, default: { schedule: mockSchedule } }));
+
 import { execFileSync } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
@@ -42,6 +46,8 @@ import { withOrgClient, withOrgTransaction } from '../db';
 import { createFixtures, enabledConfig, WEBHOOK_SECRET } from './fixtures/db';
 import { installationCreated, installationEvent, signedDelivery, uniqueId, workflowJobCompleted } from './fixtures/payloads';
 import { EXPECTED_PERMISSIONS } from '../permissions';
+import { ConnectionSource } from '../db';
+import { findRemovals, findWrittenColumns, trackedSources as scannedSources } from './fixtures/sql-scan';
 
 // ─── 1. Inventory ────────────────────────────────────────────────────────────
 
@@ -49,6 +55,10 @@ const REPO_ROOT = path.join(__dirname, '..', '..', '..', '..', '..');
 const MIGRATION = 'database/migrations-admin/202611201200_create_github_app_ingestion.sql';
 const EVENTS_REPOSITORY = 'backend/src/repositories/pipeline-events.repository.ts';
 const ROLLBACK = 'database/migrations-admin/202611201200_create_github_app_ingestion_rollback.sql';
+const R2_MIGRATION = 'database/migrations-admin/202611301200_github_held_delivery_retention.sql';
+const R2_ROLLBACK = 'database/migrations-admin/202611301200_github_held_delivery_retention_rollback.sql';
+const D8A_PURGE = 'DELETE FROM public.github_held_deliveries WHERE delivery_id IN (SELECT delivery_id FROM public.github_held_deliveries '
+  + "WHERE received_at < pg_catalog.now() - interval '7 days' AND NOT (event = 'installation' AND action = 'created') ORDER BY received_at LIMIT 5000)";
 
 /** Tracked source files (tests excluded), comments removed. */
 function trackedSources(): Array<{ file: string; text: string }> {
@@ -92,12 +102,18 @@ const KNOWN_REMOVALS: Array<{ file: string; statement: string; why: string }> = 
   },
   {
     file: MIGRATION,
-    statement: 'DELETE FROM public.github_held_deliveries WHERE delivery_id IN (SELECT delivery_id FROM public.github_held_deliveries '
-      + "WHERE received_at < pg_catalog.now() - interval '7 days' AND NOT (event = 'installation' AND action = 'created') ORDER BY received_at LIMIT 5000)",
-    why: 'github_purge_held_deliveries (7-day retention; never called today, D8a-3 ruling 1): never installation.created.',
+    statement: D8A_PURGE,
+    why: 'github_purge_held_deliveries() as D8a created it, dropped by R2: never installation.created.',
   },
   { file: ROLLBACK, statement: 'DROP TABLE public.pipeline_events', why: 'the admin rollback removes the whole GitHub App feature, claims included.' },
   { file: ROLLBACK, statement: 'DROP TABLE public.github_held_deliveries', why: 'the admin rollback removes the whole GitHub App feature, claims included.' },
+  {
+    file: R2_MIGRATION,
+    statement: 'DELETE FROM public.github_held_deliveries WHERE delivery_id = ANY (ARRAY( SELECT delivery_id FROM public.github_held_deliveries '
+      + "WHERE received_at < p_cutoff AND NOT (event = 'installation' AND action = 'created') ORDER BY received_at, delivery_id LIMIT p_limit FOR UPDATE SKIP LOCKED))",
+    why: 'R2 github_purge_held_deliveries(cutoff, limit) (192 h retention; no caller until R2b): never installation.created.',
+  },
+  { file: R2_ROLLBACK, statement: D8A_PURGE, why: 'the R2 rollback restores the D8a function: never installation.created.' },
 ];
 
 describe('inventory: every row removal of pipeline_events / github_held_deliveries is known and keeps reclaimable installer records', () => {
@@ -109,9 +125,27 @@ describe('inventory: every row removal of pipeline_events / github_held_deliveri
     expect(found).toEqual(KNOWN_REMOVALS.map(({ file, statement }) => ({ file, statement })));
   });
 
-  it('the held-delivery purge is called by nothing but its own migration (no job, route, script or service)', () => {
+  it('the wider scanner (lists, built names, ALTER, MERGE) finds no removal of the two tables that the list above lacks', () => {
+    const found = scannedSources().flatMap(({ file, texts }) => texts.flatMap((t) => findRemovals(t)
+      .filter((r) => r.form !== 'drop all' && /\b(?:pipeline_events|github_held_deliveries)\b/i.test(r.statement))
+      .map(({ statement }) => ({ file, statement }))));
+    const sorted = (list: Array<{ file: string; statement: string }>) => list.map((r) => `${r.file} | ${r.statement}`).sort();
+    expect(sorted(found)).toEqual(sorted(KNOWN_REMOVALS));
+  });
+
+  it('no statement rewrites an installer record: an UPDATE never touches what github_installer_of reads, however its SET list is written', () => {
+    // github_installer_of: the sender in facts, of the event = installation / action = created row of an installation, newest by receipt.
+    const written = scannedSources().flatMap(({ texts }) => texts.flatMap(findWrittenColumns))
+      .filter((w) => w.table === 'pipeline_events' || w.table === 'github_held_deliveries' || w.table === 'built name');
+    expect([...new Set(written.map((w) => `${w.table}.${w.column}`))].sort()).toEqual([
+      'built name.UPDATE ${lease.key.table} SET', // a job lease: never one of these tables (pinned in github-app-table-removals.test.ts)
+      'pipeline_events.${MARK_EXPIRED_SQL}', 'pipeline_events.deployment_id', 'pipeline_events.processed_at',
+      'pipeline_events.processing_attempts', 'pipeline_events.processing_reason', 'pipeline_events.processing_status']);
+  });
+
+  it('the held-delivery purge is called by nothing but its own migrations (no job, route, script or service)', () => {
     const callers = sources.filter(({ text }) => /github_purge_held_deliveries/.test(text)).map(({ file }) => file).sort();
-    expect(callers).toEqual([MIGRATION, ROLLBACK].sort());
+    expect(callers).toEqual([MIGRATION, ROLLBACK, R2_MIGRATION, R2_ROLLBACK].sort());
   });
 
   it('the installation.created hold delete runs only after a held installation.deleted', () => {
@@ -273,9 +307,55 @@ describe('behaviour: every existing cleanup and retention path keeps installer r
   });
 
   it('the held-delivery purge (as the application role), however often it runs; other old held events do go', async () => {
-    for (let i = 0; i < 3; i += 1) await fx.app.query('SELECT github_purge_held_deliveries()');
+    // A cutoff older than any other suite's held rows; this file's are 30 days old.
+    for (let i = 0; i < 3; i += 1) await fx.app.query(`SELECT github_purge_held_deliveries(now() - interval '20 days', 5000)`);
     expect((await fx.admin.query('SELECT event FROM github_held_deliveries WHERE installation_id = $1 ORDER BY event', [heldOnly])).rows)
       .toEqual([{ event: 'installation' }]);
+  });
+
+  it('what the job schedules, run as scheduled, never sends the held-delivery purge or its dry run (R2a has no caller)', async () => {
+    const sent: string[] = [];
+    const recording: ConnectionSource = {
+      connect: (async () => {
+        const client = await fx.app.connect();
+        return new Proxy(client, {
+          get: (target, name) => {
+            const value = Reflect.get(target, name);
+            if (typeof value !== 'function') return value;
+            return (...args: unknown[]) => {
+              if (name === 'query') sent.push(typeof args[0] === 'string' ? args[0] : String((args[0] as { text?: string }).text));
+              return value.apply(target, args);
+            };
+          },
+        });
+      }) as ConnectionSource['connect'],
+    };
+    const lines: string[] = [];
+    const job = new GitHubAppEventsJob({
+      source: recording, readConfig: enabledConfig, log: (line) => lines.push(line),
+      listOrganizations: async () => [orgR, orgS],
+      now: () => Date.now() + 400 * 24 * 3_600_000,
+      readRetentionMode: () => ({ mode: 'delete', warning: null }),
+    });
+    mockSchedule.mockClear();
+    job.start();
+    const scheduled = mockSchedule.mock.calls.map(([, run]) => run);
+    expect(scheduled).toHaveLength(2);
+    for (const run of scheduled) {
+      // Again while another suite's run holds the job's lock.
+      for (let attempt = 0; attempt < 50; attempt += 1) {
+        const before = sent.length;
+        await run();
+        if (sent.slice(before).some((t) => /app\.current_organization_id/.test(t))) break;
+        await new Promise((r) => setTimeout(r, 200));
+      }
+    }
+    job.stop();
+    // Not vacuous: both runs, retention included, reached their own statements and finished.
+    expect(lines.filter((l) => / done /.test(l)).map((l) => l.split(' ')[1]).sort()).toEqual(['cleanup', 'retention', 'retry']);
+    expect(sent.some((t) => /UPDATE pipeline_events/.test(t))).toBe(true);
+    expect(sent.some((t) => /SELECT[\s\S]*FROM pipeline_events/.test(t))).toBe(true);
+    expect(sent.filter((t) => /purge|held_deliveries/i.test(t))).toEqual([]);
   });
 
   it('the install-state sweep, a held installation.deleted of another installation, and disconnecting again', async () => {

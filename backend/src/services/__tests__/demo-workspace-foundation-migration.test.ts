@@ -32,14 +32,19 @@ const ROLLBACK_SQL = fs.readFileSync(path.join(ADMIN_DIR, ROLLBACK_FILE), 'utf8'
 const relaxed = (sql: string) => sql.replace("SET LOCAL lock_timeout = '3s';", "SET LOCAL lock_timeout = '60s';");
 // Later admin migrations whose objects depend on this one (D8a attaches
 // demo_workspace_refuse_row to its four tables). Rolled back first and
-// re-applied after, in that order, exactly as production must.
+// re-applied after, in that order, exactly as production must. R2 replaces one
+// of D8a's functions, so it goes before D8a and comes back after it.
 const D8A_MIGRATION_SQL = fs.readFileSync(path.join(ADMIN_DIR, '202611201200_create_github_app_ingestion.sql'), 'utf8');
 const D8A_ROLLBACK_SQL = fs.readFileSync(path.join(ADMIN_DIR, '202611201200_create_github_app_ingestion_rollback.sql'), 'utf8');
+const R2_MIGRATION_SQL = fs.readFileSync(path.join(ADMIN_DIR, '202611301200_github_held_delivery_retention.sql'), 'utf8');
+const R2_ROLLBACK_SQL = fs.readFileSync(path.join(ADMIN_DIR, '202611301200_github_held_delivery_retention_rollback.sql'), 'utf8');
 async function rollBackDependents(client: { query: (sql: string) => Promise<unknown> }): Promise<void> {
+  await client.query(relaxed(R2_ROLLBACK_SQL));
   await client.query(relaxed(D8A_ROLLBACK_SQL));
 }
 async function reapplyDependents(client: { query: (sql: string) => Promise<unknown> }): Promise<void> {
   await client.query(relaxed(D8A_MIGRATION_SQL));
+  await client.query(relaxed(R2_MIGRATION_SQL));
 }
 const MARKER = '[202611141200_demo_workspace_foundation]';
 const INTEGRATION_TABLES = [
