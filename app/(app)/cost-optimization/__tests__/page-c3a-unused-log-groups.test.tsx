@@ -220,17 +220,17 @@ describe('C3a: one conversion for the floor and every displayed size (binding co
 })
 
 describe('C3a: no dollar amount in any C3 customer-facing string (binding condition 1)', () => {
-  it('summary lines, catalog name and detail, issue name, homepage row', async () => {
+  it('summary lines, catalog name and detail, issue name; no C3 check on the homepage hero', async () => {
     const { readFileSync } = await import('fs')
     const { join } = await import('path')
     const hero = readFileSync(join(__dirname, '../../../../components/landing/HeroSection.tsx'), 'utf-8')
-    const row = hero.match(/\{ group: 'Observability', items: '([^']*)' \}/)
-    expect(row).not.toBeNull()
+    // The hero's per-category check list was removed: it must name no C3 check at all, so it has no C3 string to price.
+    expect(hero).not.toMatch(/log group|CloudWatch|Observability/i)
     const strings = [
       logGroupsBelowFloor(1, CLOUDWATCH_LOGS_UNUSED_FLOOR_GB), logGroupsBelowFloor(12, CLOUDWATCH_LOGS_UNUSED_FLOOR_GB),
       logGroupsNameTooLong(1), logGroupsNameTooLong(3),
       ...getOptimizationRules().filter((r) => r.service === 'CloudWatch').flatMap((r) => [r.name, r.detail]),
-      'Unused Log Group', 'Observability', row![1],
+      'Unused Log Group',
     ]
     for (const s of strings) expect({ s, ok: !/\$|\bUSD\b|dollar(?! estimate)|per month|\/mo\b/i.test(s) }).toEqual({ s, ok: true })
   })
