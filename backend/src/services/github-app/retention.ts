@@ -40,6 +40,13 @@
  *    organization per run, and the job's time budget applies (keepGoing).
  *    A run cut short leaves each batch either done or untouched; the next
  *    run carries on. Re-running finds nothing new until rows age in.
+ *  - A failed statement (the count, or one delete, which rolls back) ends
+ *    that organization for this run and is returned as `error`, with the
+ *    counts of everything that did finish: the batches committed before it
+ *    stay deleted and stay counted. The job counts the error, goes on to the
+ *    next organization, and its outcome is then never "completed". (A COMMIT
+ *    whose answer was lost counts as failed; its rows, if they did go, are
+ *    not in `deleted`.)
  *
  * Moving from dry_run to delete: read a day's
  * "[github-app-events] retention" lines, then set
@@ -74,12 +81,14 @@ export function retentionCutoff(runStartMs: number): Date {
 export interface RetentionCounts {
   candidates: number;
   deleted: number;
-  /** Delete statements run. */
+  /** Delete statements committed. */
   batches: number;
   protectedInstaller: number;
   protectedNonTerminal: number;
   /** The round cap or the time budget stopped the deletes with rows possibly left. */
   stoppedEarly: boolean;
+  /** What a failed statement threw; null when none failed. The counts above still hold what finished before it. */
+  error: { cause: unknown } | null;
 }
 
 export interface RetentionOptions {
@@ -91,28 +100,35 @@ export interface RetentionOptions {
   keepGoing?: () => boolean;
 }
 
+/** One organization's retention. Never throws for a failed statement: see RetentionCounts.error. */
 export async function retainOrganization(source: ConnectionSource, organizationId: string, options: RetentionOptions): Promise<RetentionCounts> {
-  const counts: RetentionCounts = { candidates: 0, deleted: 0, batches: 0, protectedInstaller: 0, protectedNonTerminal: 0, stoppedEarly: false };
+  const counts: RetentionCounts = {
+    candidates: 0, deleted: 0, batches: 0, protectedInstaller: 0, protectedNonTerminal: 0, stoppedEarly: false, error: null,
+  };
   if (options.mode === 'off') return counts;
   const batch = options.batch ?? RETENTION_BATCH;
   const rounds = options.rounds ?? RETENTION_ROUNDS;
 
-  Object.assign(counts, await withOrgClient(source, organizationId, (client) => countRetentionCandidates(client, organizationId, options.cutoff)));
-  if (options.mode !== 'delete' || counts.candidates === 0) return counts;
+  try {
+    Object.assign(counts, await withOrgClient(source, organizationId, (client) => countRetentionCandidates(client, organizationId, options.cutoff)));
+    if (options.mode !== 'delete' || counts.candidates === 0) return counts;
 
-  for (let round = 0; ; round += 1) {
-    if (round >= rounds || (options.keepGoing && !options.keepGoing())) {
-      counts.stoppedEarly = true;
-      break;
+    for (let round = 0; ; round += 1) {
+      if (round >= rounds || (options.keepGoing && !options.keepGoing())) {
+        counts.stoppedEarly = true;
+        break;
+      }
+      const n = await withOrgTransaction(source, organizationId, async (client) => {
+        await client.query(`SET LOCAL lock_timeout = '${RETENTION_LOCK_TIMEOUT}'`);
+        await client.query(`SET LOCAL statement_timeout = '${RETENTION_STATEMENT_TIMEOUT}'`);
+        return deleteRetentionBatch(client, organizationId, options.cutoff, batch);
+      });
+      counts.batches += 1;
+      counts.deleted += n;
+      if (n < batch) break;
     }
-    const n = await withOrgTransaction(source, organizationId, async (client) => {
-      await client.query(`SET LOCAL lock_timeout = '${RETENTION_LOCK_TIMEOUT}'`);
-      await client.query(`SET LOCAL statement_timeout = '${RETENTION_STATEMENT_TIMEOUT}'`);
-      return deleteRetentionBatch(client, organizationId, options.cutoff, batch);
-    });
-    counts.batches += 1;
-    counts.deleted += n;
-    if (n < batch) break;
+  } catch (cause) {
+    counts.error = { cause };
   }
   return counts;
 }

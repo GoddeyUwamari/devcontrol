@@ -285,6 +285,52 @@ describe('batches', () => {
   });
 });
 
+describe('a batch that fails (a real database error, after earlier batches committed)', () => {
+  /** Sends a statement that fails in the database (22012) in place of the nth delete naming `org`; everything else goes through. */
+  function failingDelete(org: string, nth: number): ConnectionSource {
+    let seen = 0;
+    return {
+      connect: (async () => {
+        const c = await fx.app.connect();
+        return {
+          query: (text: string, values?: unknown[]) => {
+            if (/^\s*DELETE/.test(text) && values?.[0] === org) {
+              seen += 1;
+              if (seen === nth) return c.query('SELECT 1 / 0');
+            }
+            return c.query(text, values);
+          },
+          release: (e?: Error | boolean) => c.release(e),
+        } as unknown as PoolClient;
+      }) as unknown as ConnectionSource['connect'],
+    };
+  }
+
+  it('the summary reports exactly the rows that went, the outcome is not completed, the next organization runs, and the next run finishes the rest', async () => {
+    const inst = fx.installationId();
+    const a = await fx.org();
+    const b = await fx.org();
+    for (let i = 0; i < 7; i += 1) await seed(a, inst, { age: 100 * DAY + i * HOUR });
+    for (let i = 0; i < 3; i += 1) await seed(b, inst, { age: 100 * DAY });
+    const first = await cleanupAt([a, b], { readRetentionMode: mode('delete'), retentionBatch: 2, source: failingDelete(a, 3) });
+    const left = { a: (await ids(a)).length, b: (await ids(b)).length };
+    expect(left).toEqual({ a: 3, b: 0 });
+    expect(first.summary.retention).toMatchObject({ organizations: 2, candidates: 10, batches: 4, errors: 1, stoppedEarly: false });
+    expect(first.summary.retention.deleted).toBe(10 - left.a - left.b);
+    expect(first.lines.filter((l) => / retention /.test(l))).toEqual([
+      `[github-app-events] retention org=${a} mode=delete candidates=7 deleted=4 batches=2 protected_installer=0 protected_non_terminal=0 stopped_early=false`,
+      `[github-app-events] retention org=${a} error code=db_22012`,
+      `[github-app-events] retention org=${b} mode=delete candidates=3 deleted=3 batches=2 protected_installer=0 protected_non_terminal=0 stopped_early=false`,
+      `[github-app-events] retention done mode=delete cutoff=${CUTOFF.toISOString()} organizations=2 candidates=10 deleted=7 batches=4`
+        + ' protected_installer=0 protected_non_terminal=0 errors=1 outcome=completed_with_errors',
+    ]);
+    const next = await cleanupAt([a, b], { readRetentionMode: mode('delete'), retentionBatch: 2 });
+    expect(next.summary.retention).toMatchObject({ candidates: 3, deleted: 3, errors: 0 });
+    expect(next.lines.filter((l) => / retention done /.test(l))[0]).toMatch(/ outcome=completed$/);
+    expect(await ids(a)).toEqual([]);
+  });
+});
+
 describe('protected rows and untouched tables', () => {
   it('installer records and unfinished events stay whatever their age; finished events of every status go', async () => {
     const org = await fx.org();
@@ -307,7 +353,7 @@ describe('protected rows and untouched tables', () => {
     expect(await withOrgClient(fx.app, org, (c) => countRetentionCandidates(c, org, CUTOFF)))
       .toEqual({ candidates: 6, protectedInstaller: 2, protectedNonTerminal: 4 });
     // Many runs: the protected rows never go.
-    for (let i = 0; i < 3; i += 1) await retainOrganization(fx.app, org, { mode: 'delete', cutoff: CUTOFF, batch: 2 });
+    for (let i = 0; i < 3; i += 1) expect((await retainOrganization(fx.app, org, { mode: 'delete', cutoff: CUTOFF, batch: 2 })).error).toBeNull();
     expect(await ids(org)).toEqual(kept);
   });
 
@@ -396,7 +442,7 @@ describe('overlap and logs', () => {
     for (const line of retentionLines) {
       expect(line).toMatch(new RegExp(
         `^\\[github-app-events\\] retention (?:org=${UUID} mode=(?:dry_run|delete) candidates=\\d+ deleted=\\d+ batches=\\d+ protected_installer=\\d+ protected_non_terminal=\\d+ stopped_early=(?:true|false)`
-        + '|done mode=(?:dry_run|delete) cutoff=\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d\\.\\d{3}Z organizations=\\d+ candidates=\\d+ deleted=\\d+ batches=\\d+ protected_installer=\\d+ protected_non_terminal=\\d+ errors=\\d+ outcome=(?:completed|stopped)'
+        + '|done mode=(?:dry_run|delete) cutoff=\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d\\.\\d{3}Z organizations=\\d+ candidates=\\d+ deleted=\\d+ batches=\\d+ protected_installer=\\d+ protected_non_terminal=\\d+ errors=\\d+ outcome=(?:completed|stopped)(?:_with_errors)?'
         + '|off: nothing selected, nothing removed'
         + '|warning: GITHUB_APP_RETENTION_MODE is not off, dry_run or delete; running as dry_run)$'));
     }

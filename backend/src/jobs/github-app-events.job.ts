@@ -106,6 +106,18 @@ export interface RetryRunSummary extends RetryCounts {
   stoppedEarly: boolean;
 }
 
+/**
+ * How a retention run ended, for its summary line. "completed" only when no
+ * statement failed and nothing was left for lack of rounds or time; an error
+ * is never hidden by a stop, nor a stop by an error.
+ */
+export type RetentionOutcome = 'completed' | 'stopped' | 'completed_with_errors' | 'stopped_with_errors';
+
+export function retentionOutcome(r: { errors: number; stoppedEarly: boolean }): RetentionOutcome {
+  if (r.errors > 0) return r.stoppedEarly ? 'stopped_with_errors' : 'completed_with_errors';
+  return r.stoppedEarly ? 'stopped' : 'completed';
+}
+
 export interface RetentionRunSummary {
   mode: RetentionModeResult['mode'];
   /** The run's one cutoff (ISO, UTC): rows received strictly before it are eligible. */
@@ -117,6 +129,7 @@ export interface RetentionRunSummary {
   batches: number;
   protectedInstaller: number;
   protectedNonTerminal: number;
+  /** Organizations whose count or a delete failed. What finished before the failure is in the counts above. */
   errors: number;
   stoppedEarly: boolean;
 }
@@ -258,25 +271,25 @@ export class GitHubAppEventsJob {
           this.deps.log(`${PREFIX} cleanup org=${organizationId} error code=${codeOf(error)}`);
         }
         if (retentionMode.mode !== 'off') {
-          try {
-            const r = await retainOrganization(this.deps.source, organizationId, {
-              mode: retentionMode.mode, cutoff, batch: this.deps.retentionBatch, keepGoing,
-            });
-            if (r.candidates > 0) retention.organizations += 1;
-            retention.candidates += r.candidates;
-            retention.deleted += r.deleted;
-            retention.batches += r.batches;
-            retention.protectedInstaller += r.protectedInstaller;
-            retention.protectedNonTerminal += r.protectedNonTerminal;
-            if (r.stoppedEarly) retention.stoppedEarly = true;
-            if (r.candidates + r.protectedInstaller + r.protectedNonTerminal > 0) {
-              this.deps.log(`${PREFIX} retention org=${organizationId} mode=${retentionMode.mode} candidates=${r.candidates} deleted=${r.deleted}`
-                + ` batches=${r.batches} protected_installer=${r.protectedInstaller} protected_non_terminal=${r.protectedNonTerminal}`
-                + ` stopped_early=${r.stoppedEarly}`);
-            }
-          } catch (error) {
+          const r = await retainOrganization(this.deps.source, organizationId, {
+            mode: retentionMode.mode, cutoff, batch: this.deps.retentionBatch, keepGoing,
+          });
+          // Counted whether or not a statement failed: what was committed before a failure stays in the totals.
+          if (r.candidates > 0) retention.organizations += 1;
+          retention.candidates += r.candidates;
+          retention.deleted += r.deleted;
+          retention.batches += r.batches;
+          retention.protectedInstaller += r.protectedInstaller;
+          retention.protectedNonTerminal += r.protectedNonTerminal;
+          if (r.stoppedEarly) retention.stoppedEarly = true;
+          if (r.candidates + r.protectedInstaller + r.protectedNonTerminal > 0) {
+            this.deps.log(`${PREFIX} retention org=${organizationId} mode=${retentionMode.mode} candidates=${r.candidates} deleted=${r.deleted}`
+              + ` batches=${r.batches} protected_installer=${r.protectedInstaller} protected_non_terminal=${r.protectedNonTerminal}`
+              + ` stopped_early=${r.stoppedEarly}`);
+          }
+          if (r.error) {
             retention.errors += 1;
-            this.deps.log(`${PREFIX} retention org=${organizationId} error code=${codeOf(error)}`);
+            this.deps.log(`${PREFIX} retention org=${organizationId} error code=${codeOf(r.error.cause)}`);
           }
         }
         summary.organizations += 1;
@@ -289,7 +302,7 @@ export class GitHubAppEventsJob {
         this.deps.log(`${PREFIX} retention done mode=${retention.mode} cutoff=${retention.cutoff} organizations=${retention.organizations}`
           + ` candidates=${retention.candidates} deleted=${retention.deleted} batches=${retention.batches}`
           + ` protected_installer=${retention.protectedInstaller} protected_non_terminal=${retention.protectedNonTerminal}`
-          + ` errors=${retention.errors} outcome=${retention.stoppedEarly ? 'stopped' : 'completed'}`);
+          + ` errors=${retention.errors} outcome=${retentionOutcome(retention)}`);
       }
       return summary;
     });

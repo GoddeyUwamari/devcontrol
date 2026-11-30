@@ -1,12 +1,14 @@
 /**
  * R1 retention, without a database: the mode switch, the one age constant
  * and cutoff, the shape of the two statements, and that a dry run or "off"
- * never sends a delete (a spy connection records every statement).
+ * never sends a delete (a spy connection records every statement); a failed
+ * statement's totals and outcome, and the run's one cutoff, on whole cleanup
+ * runs (N-1 to N-3 of the R1 review).
  * Behaviour on a real database: github-app-retention.db.test.ts.
  */
 import fs from 'fs';
 import path from 'path';
-import { PoolClient } from 'pg';
+import { DatabaseError, PoolClient } from 'pg';
 import { GITHUB_APP_RETENTION_MODE_ENV, readGitHubAppRetentionMode } from '../../../config/github-app-retention';
 import {
   HELD_EVENT_HOURS,
@@ -15,6 +17,7 @@ import {
   retentionEligibleSql,
 } from '../../../repositories/pipeline-events.repository';
 import { JOBS_SEEN_DAYS } from '../../../repositories/pipeline-repositories.repository';
+import { EventsJobDeps, GitHubAppEventsJob, RetentionOutcome, retentionOutcome } from '../../../jobs/github-app-events.job';
 import { ConnectionSource } from '../db';
 import { retainOrganization, retentionCutoff, RETENTION_ROUNDS } from '../retention';
 
@@ -144,14 +147,14 @@ describe('retainOrganization on a spy connection (no database)', () => {
   it('off: no connection at all', async () => {
     const s = spy(5);
     expect(await retainOrganization(s.source, ORG, { mode: 'off', cutoff })).toEqual(
-      { candidates: 0, deleted: 0, batches: 0, protectedInstaller: 0, protectedNonTerminal: 0, stoppedEarly: false });
+      { candidates: 0, deleted: 0, batches: 0, protectedInstaller: 0, protectedNonTerminal: 0, stoppedEarly: false, error: null });
     expect(s.connects()).toBe(0);
   });
 
   it('dry_run: the count only, and no DELETE statement is ever sent', async () => {
     const s = spy(5);
     expect(await retainOrganization(s.source, ORG, { mode: 'dry_run', cutoff })).toEqual(
-      { candidates: 5, deleted: 0, batches: 0, protectedInstaller: 1, protectedNonTerminal: 2, stoppedEarly: false });
+      { candidates: 5, deleted: 0, batches: 0, protectedInstaller: 1, protectedNonTerminal: 2, stoppedEarly: false, error: null });
     expect(s.texts.filter((t) => /\bDELETE\b/i.test(t))).toEqual([]);
     expect(s.texts.filter((t) => /^\s*SELECT count/.test(t))).toHaveLength(1);
   });
@@ -159,7 +162,7 @@ describe('retainOrganization on a spy connection (no database)', () => {
   it('delete: the same count, then bounded batches until one comes back short', async () => {
     const s = spy(5);
     expect(await retainOrganization(s.source, ORG, { mode: 'delete', cutoff, batch: 2 })).toEqual(
-      { candidates: 5, deleted: 5, batches: 3, protectedInstaller: 1, protectedNonTerminal: 2, stoppedEarly: false });
+      { candidates: 5, deleted: 5, batches: 3, protectedInstaller: 1, protectedNonTerminal: 2, stoppedEarly: false, error: null });
     expect(s.texts.filter((t) => /^\s*DELETE/.test(t))).toHaveLength(3);
   });
 
@@ -174,5 +177,143 @@ describe('retainOrganization on a spy connection (no database)', () => {
     expect(await retainOrganization(capped.source, ORG, { mode: 'delete', cutoff, batch: 2, rounds: 3 })).toMatchObject({ batches: 3, stoppedEarly: true });
     const budget = spy(100);
     expect(await retainOrganization(budget.source, ORG, { mode: 'delete', cutoff, batch: 2, keepGoing: () => false })).toMatchObject({ batches: 0, stoppedEarly: true });
+  });
+});
+
+describe('a cleanup run on a spy connection (no database)', () => {
+  const ORG_B = '00000000-0000-4000-8000-000000000002';
+  const ORG_C = '00000000-0000-4000-8000-000000000003';
+  const START = Date.parse('2026-06-15T12:00:00.000Z');
+  const CUTOFF_ISO = '2026-03-17T12:00:00.000Z';
+  const SECRET = 'planted-error-message-do-not-log';
+
+  function dbError(code: string): DatabaseError {
+    const e = new DatabaseError(SECRET, 0, 'error');
+    e.code = code;
+    return e;
+  }
+
+  interface World {
+    /** Rows eligible per organization. */
+    eligible: Record<string, number>;
+    /** Throws for this organization's count. */
+    failCount?: Record<string, unknown>;
+    /** Throws for this organization's nth delete statement (1 = the first). */
+    failDelete?: Record<string, { nth: number; error: unknown }>;
+  }
+
+  /** Answers the cleanup's statements by organization and records each statement, its values and its transaction's end. */
+  function world(w: World) {
+    const remaining = { ...w.eligible };
+    const deletes: Record<string, number> = {};
+    const sent: Array<{ text: string; values: unknown[] }> = [];
+    const source: ConnectionSource = {
+      connect: (async () => ({
+        query: async (text: string, values: unknown[] = []) => {
+          sent.push({ text, values });
+          if (/pg_try_advisory_lock/.test(text)) return { rows: [{ locked: true }], rowCount: 1 };
+          const org = String(values[0]);
+          if (/^\s*SELECT count\(\*\)/.test(text)) {
+            if (w.failCount && org in w.failCount) throw w.failCount[org];
+            return { rows: [{ candidates: remaining[org], installer: 1, non_terminal: 2 }], rowCount: 1 };
+          }
+          if (/^\s*DELETE/.test(text)) {
+            deletes[org] = (deletes[org] ?? 0) + 1;
+            if (w.failDelete?.[org]?.nth === deletes[org]) throw w.failDelete[org].error;
+            const n = Math.min(remaining[org], Number(values[2]));
+            remaining[org] -= n;
+            return { rows: [], rowCount: n };
+          }
+          return { rows: [], rowCount: 0 };
+        },
+        release: () => undefined,
+      }) as unknown as PoolClient) as unknown as ConnectionSource['connect'],
+    };
+    return { source, sent, remaining, deletes };
+  }
+
+  async function run(w: ReturnType<typeof world>, orgs: string[], extra: Partial<EventsJobDeps> = {}) {
+    const lines: string[] = [];
+    const job = new GitHubAppEventsJob({ source: w.source, listOrganizations: async () => orgs, log: (l) => lines.push(l), now: () => START,
+      readRetentionMode: () => ({ mode: 'delete', warning: null }), retentionBatch: 2, ...extra });
+    const result = await job.runCleanup();
+    if (!result.ran) throw new Error('the cleanup did not run');
+    const retentionLines = lines.filter((l) => / retention /.test(l));
+    return { retention: result.summary.retention, lines, retentionLines };
+  }
+  const orgLine = (org: string, c: { candidates: number; deleted: number; batches: number }) =>
+    `[github-app-events] retention org=${org} mode=delete candidates=${c.candidates} deleted=${c.deleted} batches=${c.batches}`
+    + ' protected_installer=1 protected_non_terminal=2 stopped_early=false';
+
+  it('no error: outcome completed', async () => {
+    const w = world({ eligible: { [ORG]: 5, [ORG_B]: 1 } });
+    const r = await run(w, [ORG, ORG_B]);
+    expect(r.retention).toMatchObject({ candidates: 6, deleted: 6, batches: 4, errors: 0 });
+    expect(r.retentionLines[r.retentionLines.length - 1]).toBe(`[github-app-events] retention done mode=delete cutoff=${CUTOFF_ISO} organizations=2 candidates=6 deleted=6 batches=4`
+      + ' protected_installer=2 protected_non_terminal=4 errors=0 outcome=completed');
+  });
+
+  it('a batch that fails after others committed: every committed row and every candidate is in the totals, the other organizations still run, outcome completed_with_errors', async () => {
+    // A: 7 eligible, batches of 2; the third delete fails, after 4 rows were committed.
+    const w = world({ eligible: { [ORG]: 7, [ORG_B]: 3, [ORG_C]: 1 }, failDelete: { [ORG]: { nth: 3, error: dbError('57014') } } });
+    const r = await run(w, [ORG, ORG_B, ORG_C]);
+    expect(w.remaining).toEqual({ [ORG]: 3, [ORG_B]: 0, [ORG_C]: 0 }); // the rows really gone: 4 + 3 + 1
+    expect(w.deletes).toEqual({ [ORG]: 3, [ORG_B]: 2, [ORG_C]: 1 }); // the failed organization gets no further delete this run
+    expect(r.retention).toEqual({ mode: 'delete', cutoff: CUTOFF_ISO, organizations: 3, candidates: 11, deleted: 8, batches: 5,
+      protectedInstaller: 3, protectedNonTerminal: 6, errors: 1, stoppedEarly: false });
+    expect(r.retentionLines).toEqual([
+      orgLine(ORG, { candidates: 7, deleted: 4, batches: 2 }),
+      `[github-app-events] retention org=${ORG} error code=db_57014`,
+      orgLine(ORG_B, { candidates: 3, deleted: 3, batches: 2 }),
+      orgLine(ORG_C, { candidates: 1, deleted: 1, batches: 1 }),
+      `[github-app-events] retention done mode=delete cutoff=${CUTOFF_ISO} organizations=3 candidates=11 deleted=8 batches=5`
+        + ' protected_installer=3 protected_non_terminal=6 errors=1 outcome=completed_with_errors',
+    ]);
+    expect(r.lines.join('\n')).not.toContain(SECRET);
+    // The failed batch was rolled back, not committed.
+    const failedAt = w.sent.reduce((last, s, i) => (/^\s*DELETE/.test(s.text) && s.values[0] === ORG ? i : last), -1);
+    expect(w.sent[failedAt + 1].text).toBe('ROLLBACK');
+  });
+
+  it('the first batch failing: candidates still reported, nothing reported deleted', async () => {
+    const w = world({ eligible: { [ORG]: 7 }, failDelete: { [ORG]: { nth: 1, error: dbError('55P03') } } });
+    const r = await run(w, [ORG]);
+    expect(r.retention).toMatchObject({ organizations: 1, candidates: 7, deleted: 0, batches: 0, errors: 1 });
+    expect(r.retentionLines[1]).toBe(`[github-app-events] retention org=${ORG} error code=db_55p03`);
+    expect(r.retentionLines[2]).toMatch(/ errors=1 outcome=completed_with_errors$/);
+  });
+
+  it('every failing organization is counted as its own error', async () => {
+    const w = world({ eligible: { [ORG]: 3, [ORG_B]: 3, [ORG_C]: 3 },
+      failDelete: { [ORG]: { nth: 2, error: dbError('40P01') }, [ORG_C]: { nth: 2, error: new Error(SECRET) } } });
+    const r = await run(w, [ORG, ORG_B, ORG_C]);
+    expect(r.retention).toMatchObject({ organizations: 3, candidates: 9, deleted: 7, batches: 4, errors: 2 });
+    expect(r.retentionLines.filter((l) => / error code=/.test(l))).toEqual([
+      `[github-app-events] retention org=${ORG} error code=db_40p01`,
+      `[github-app-events] retention org=${ORG_C} error code=processing_error`,
+    ]);
+    expect(r.lines.join('\n')).not.toContain(SECRET);
+  });
+
+  it.each(['dry_run', 'delete'] as const)('%s: a failing count is one error, sends no delete for that organization, and the others still run', async (mode) => {
+    const w = world({ eligible: { [ORG]: 7, [ORG_B]: 3 }, failCount: { [ORG]: dbError('57014') } });
+    const r = await run(w, [ORG, ORG_B], { readRetentionMode: () => ({ mode, warning: null }) });
+    expect(w.deletes).toEqual(mode === 'delete' ? { [ORG_B]: 2 } : {});
+    expect(r.retention).toMatchObject({ organizations: 1, candidates: 3, deleted: mode === 'delete' ? 3 : 0, errors: 1, stoppedEarly: false });
+    expect(r.retentionLines[0]).toBe(`[github-app-events] retention org=${ORG} error code=db_57014`);
+    expect(r.retentionLines[r.retentionLines.length - 1]).toMatch(/ errors=1 outcome=completed_with_errors$/);
+  });
+
+  it('an error and a stop in one run: neither hides the other', async () => {
+    const w = world({ eligible: { [ORG]: 3, [ORG_B]: 100 }, failDelete: { [ORG]: { nth: 1, error: dbError('57014') } } });
+    const r = await run(w, [ORG, ORG_B], { retentionBatch: 2 }); // B: 20 rounds of 2, 60 left
+    expect(r.retention).toMatchObject({ candidates: 103, deleted: 40, batches: 20, errors: 1, stoppedEarly: true });
+    expect(r.retentionLines[r.retentionLines.length - 1]).toMatch(/ errors=1 outcome=stopped_with_errors$/);
+  });
+
+  it('the four outcomes', () => {
+    const table: Array<[number, boolean, RetentionOutcome]> = [
+      [0, false, 'completed'], [0, true, 'stopped'], [1, false, 'completed_with_errors'], [3, true, 'stopped_with_errors']];
+    for (const [errors, stoppedEarly, outcome] of table) expect(retentionOutcome({ errors, stoppedEarly })).toBe(outcome);
   });
 });
