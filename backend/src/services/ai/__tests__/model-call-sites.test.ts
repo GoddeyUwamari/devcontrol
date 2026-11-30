@@ -474,16 +474,18 @@ describe('Dashboard summary (one strict tool, tool_choice auto)', () => {
 });
 
 describe('Forecast AI', () => {
-  it('a text answer is used', async () => {
-    install([{ message: msg([thinkingBlock(''), textBlock('SUMMARY: Costs rise.\nRISKS:\n- A long enough risk line\nRECOMMENDATIONS:\n- A long enough recommendation')]) }]);
+  it('a text answer is used (F1: when every figure in it is the forecast\'s; forecast-ai-validation.test.ts has the checks)', async () => {
+    install([{ message: msg([thinkingBlock(''), textBlock('SUMMARY: The next 30 days come to about $300.00.\nRISKS:\nRECOMMENDATIONS:\n')]) }]);
     const result = await new ForecastAIService().analyzeForecast(forecast);
-    expect(result.aiSummary).toBe('Costs rise.');
+    expect(result.aiSummary).toBe('The next 30 days come to about $300.00.');
+    expect(result.aiSummarySource).toBe('model');
   });
 
-  it('max_tokens: the basic analysis, never a partial one', async () => {
+  it('max_tokens: the template written from the forecast, never a partial one', async () => {
     install([{ message: msg([textBlock('SUMMARY: Costs ri')], 'max_tokens') }]);
     const result = await new ForecastAIService().analyzeForecast(forecast);
-    expect(result.aiSummary).toMatch(/^Based on 1 days of data/);
+    expect(result.aiSummary).toMatch(/^Your net spend averaged \$1\.00 a day over the last 1 finished days/);
+    expect(result.aiSummarySource).toBe('template');
   });
 });
 

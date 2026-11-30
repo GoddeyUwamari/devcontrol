@@ -8,19 +8,41 @@ export interface TimeSeriesPoint {
   actual?: boolean; // true for historical data, false for predictions
 }
 
+/** A forecast window: `days` UTC days from `start` (today) through `end`, both inclusive. */
+export interface ForecastWindow {
+  start: Date;
+  end: Date;
+  days: number;
+}
+
+/**
+ * GET /api/forecast's answer (F1 contract). History is each finished day's
+ * actual NET amount (credits and refunds netted in, may be negative), from the
+ * first charge; the projection is floored at $0. Every figure here comes from
+ * this one calculation: the page and the AI text never compute their own.
+ */
 export interface CostForecast {
   id: string;
   organizationId: string;
   generatedAt: Date;
+  /** The amounts' basis: Cost Explorer daily net spend (never the floored `total`). */
+  basis: 'net';
 
-  // Historical data
+  // History: finished days from the first charge (estimated gap fills are `actual: false`).
   historicalData: TimeSeriesPoint[];
   historicalStartDate: Date;
+  /** The last finished day actually used (not assumed to be yesterday). */
   historicalEndDate: Date;
+  /** Mean net per finished day. */
   historicalAverage: number;
+  /** Sum of the finished days' net. */
   historicalTotal: number;
+  /** "History used": finished days (estimates excluded) and the period they cover. */
+  historyUsed: { finishedDays: number; startDate: Date; endDate: Date };
+  /** "Daily range": the lowest and highest finished day's net, past only. Not a forecast range. */
+  dailyRange: { low: number; lowDate: Date; high: number; highDate: Date };
 
-  // Predictions
+  // Projection ($0 floor), daily, from the day after the last finished day.
   predictions: TimeSeriesPoint[];
   predictionStartDate: Date;
   predictionEndDate: Date;
@@ -29,37 +51,27 @@ export interface CostForecast {
    * Predictions before it cover the days after the last finished day that
    * AWS Cost Explorer has not finished yet (review R3-L3).
    */
-  forecastStartDate?: Date;
+  forecastStartDate: Date;
+  /** today .. today+29: the window of predicted30Day and of the chart's "Next 30 days". */
+  next30Days: ForecastWindow;
+  /** today .. today+89: the window of predicted90Day, summed on its own. */
+  next90Days: ForecastWindow;
   forecastPeriod: ForecastPeriod;
   forecastMethod: ForecastMethod;
 
-  // Forecast results
+  // Forecast results: sums of the daily projection over each window from today.
   predicted30Day: number;
   predicted60Day: number;
   predicted90Day: number;
   predictedQuarter: number;
-  predictedYear: number;
 
-  // Trends
-  growthRate: number; // percentage
-  trend: 'increasing' | 'decreasing' | 'stable';
-  seasonality: boolean;
-  volatility: number; // 0-100 score
-
-  // Confidence
-  confidence: number; // 0-100
-  confidenceInterval: {
-    lower: number;
-    upper: number;
-  };
-
-  // AI insights
+  // AI insights, each checked against this forecast (forecast-ai-validation.ts).
   aiSummary: string;
+  /** 'model': the model's text passed every check; 'template': written from this forecast's figures. */
+  aiSummarySource: 'model' | 'template';
   aiRisks: string[];
   aiRecommendations: string[];
 
-  // Metadata
-  accuracy?: number; // How accurate past predictions were
   modelVersion: string;
 }
 

@@ -95,12 +95,18 @@ function grantAssumeRole(aws: ReturnType<typeof watchAws>) {
   } as never);
 }
 
-/** `days` finished UTC days ending three days ago, each `amount`. */
+/**
+ * `days` finished UTC days ending three days ago, each `amount`, in queryCostTrend's shape: one
+ * service line item and its net (F1: the Forecast reads netTotal, from the first day with a line item).
+ */
 function finishedTrend(days: number, amount = 5) {
   const end = Date.now() - 3 * 86_400_000;
   return Array.from({ length: days }, (_, i) => ({
     date: new Date(end - (days - 1 - i) * 86_400_000).toISOString().slice(0, 10),
     total: amount,
+    byService: [{ service: 'Amazon Elastic Compute Cloud - Compute', amount }],
+    netTotal: amount,
+    lineItems: 1,
     reportState: 'final',
   }));
 }
