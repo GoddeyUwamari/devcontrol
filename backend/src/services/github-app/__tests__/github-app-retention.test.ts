@@ -15,6 +15,7 @@ import {
   RETENTION_BATCH,
   RETENTION_DAYS,
   retentionEligibleSql,
+  UNFINISHED_RETENTION_DAYS,
 } from '../../../repositories/pipeline-events.repository';
 import { JOBS_SEEN_DAYS } from '../../../repositories/pipeline-repositories.repository';
 import { EventsJobDeps, GitHubAppEventsJob, RetentionOutcome, retentionOutcome } from '../../../jobs/github-app-events.job';
@@ -65,6 +66,7 @@ describe('policy constants and the cutoff', () => {
     expect(RETENTION_DAYS * 24).toBeGreaterThan(HELD_EVENT_HOURS); // replay, retry, claim pick-up, held counts: 168 h
     expect(RETENTION_DAYS).toBeGreaterThan(JOBS_SEEN_DAYS); // job picker, environments: 30 days
     expect(RETENTION_DAYS).toBeGreaterThan(31); // over-limit count: the current calendar month
+    expect(UNFINISHED_RETENTION_DAYS).toBe(180);
     expect(RETENTION_BATCH).toBe(5000);
     expect(RETENTION_ROUNDS).toBe(20);
   });
@@ -90,9 +92,19 @@ describe('the statements (static)', () => {
   const repo = code('repositories/pipeline-events.repository.ts');
   const fn = (name: string) => repo.slice(repo.indexOf(`export async function ${name}(`), repo.indexOf('\n}\n', repo.indexOf(`export async function ${name}(`)));
 
-  it('one eligibility test: strictly older than the cutoff on received_at, never installation.created, never unfinished', () => {
-    expect(retentionEligibleSql({ cutoff: '$2' })).toBe(
-      "received_at < $2::timestamptz AND NOT (event = 'installation' AND action = 'created') AND NOT (processing_status = 'pending' OR processed_at IS NULL)");
+  it('one eligibility test: strictly older than the cutoff on received_at, never installation.created, unfinished only past an outer limit', () => {
+    const age = (extra: string) => `received_at < $2::timestamptz${extra}`;
+    expect(retentionEligibleSql({ cutoff: '$2' }).replace(/\s+/g, ' ')).toBe(
+      `${age('')} AND NOT (event = 'installation' AND action = 'created') AND NOT ((processing_status = 'pending' OR processed_at IS NULL)`
+      + ` AND NOT (${age(' - make_interval(hours => 2160)')}) AND NOT EXISTS (SELECT 1 FROM pipeline_events gone`
+      + ' WHERE gone.organization_id = pipeline_events.organization_id AND gone.installation_id = pipeline_events.installation_id'
+      + " AND gone.event = 'installation' AND gone.action = 'deleted' AND gone.received_at > pipeline_events.received_at))");
+  });
+
+  it('the eligibility test reads pipeline_events only: never held deliveries (R2 D11), claims or repository state, and no clock', () => {
+    const sql = retentionEligibleSql({ cutoff: '$2' });
+    expect(sql.match(/\bFROM\s+\w+/g)).toEqual(['FROM pipeline_events']);
+    expect(sql).not.toMatch(/github_|pipeline_repositories|now\(|current_/i);
   });
 
   it('the delete names the organization outside and inside, uses the eligibility test, is bounded and skips locked rows', () => {
@@ -128,7 +140,7 @@ describe('retainOrganization on a spy connection (no database)', () => {
         return {
           query: async (text: string, values?: unknown[]) => {
             texts.push(text);
-            if (/^\s*SELECT count\(\*\)/.test(text)) return { rows: [{ candidates, installer: 1, non_terminal: 2 }], rowCount: 1 };
+            if (/^\s*SELECT count\(\*\)/.test(text)) return { rows: [{ candidates, past_limit: 3, uninstalled: 4, installer: 1, non_terminal: 2 }], rowCount: 1 };
             if (/^\s*DELETE/.test(text)) {
               const n = Math.min(remaining, Number(values?.[2]));
               remaining -= n;
@@ -147,14 +159,14 @@ describe('retainOrganization on a spy connection (no database)', () => {
   it('off: no connection at all', async () => {
     const s = spy(5);
     expect(await retainOrganization(s.source, ORG, { mode: 'off', cutoff })).toEqual(
-      { candidates: 0, deleted: 0, batches: 0, protectedInstaller: 0, protectedNonTerminal: 0, stoppedEarly: false, error: null });
+      { candidates: 0, unfinishedPastLimit: 0, unfinishedUninstalled: 0, deleted: 0, batches: 0, protectedInstaller: 0, protectedNonTerminal: 0, stoppedEarly: false, error: null });
     expect(s.connects()).toBe(0);
   });
 
   it('dry_run: the count only, and no DELETE statement is ever sent', async () => {
     const s = spy(5);
     expect(await retainOrganization(s.source, ORG, { mode: 'dry_run', cutoff })).toEqual(
-      { candidates: 5, deleted: 0, batches: 0, protectedInstaller: 1, protectedNonTerminal: 2, stoppedEarly: false, error: null });
+      { candidates: 5, unfinishedPastLimit: 3, unfinishedUninstalled: 4, deleted: 0, batches: 0, protectedInstaller: 1, protectedNonTerminal: 2, stoppedEarly: false, error: null });
     expect(s.texts.filter((t) => /\bDELETE\b/i.test(t))).toEqual([]);
     expect(s.texts.filter((t) => /^\s*SELECT count/.test(t))).toHaveLength(1);
   });
@@ -162,7 +174,7 @@ describe('retainOrganization on a spy connection (no database)', () => {
   it('delete: the same count, then bounded batches until one comes back short', async () => {
     const s = spy(5);
     expect(await retainOrganization(s.source, ORG, { mode: 'delete', cutoff, batch: 2 })).toEqual(
-      { candidates: 5, deleted: 5, batches: 3, protectedInstaller: 1, protectedNonTerminal: 2, stoppedEarly: false, error: null });
+      { candidates: 5, unfinishedPastLimit: 3, unfinishedUninstalled: 4, deleted: 5, batches: 3, protectedInstaller: 1, protectedNonTerminal: 2, stoppedEarly: false, error: null });
     expect(s.texts.filter((t) => /^\s*DELETE/.test(t))).toHaveLength(3);
   });
 
@@ -215,7 +227,7 @@ describe('a cleanup run on a spy connection (no database)', () => {
           const org = String(values[0]);
           if (/^\s*SELECT count\(\*\)/.test(text)) {
             if (w.failCount && org in w.failCount) throw w.failCount[org];
-            return { rows: [{ candidates: remaining[org], installer: 1, non_terminal: 2 }], rowCount: 1 };
+            return { rows: [{ candidates: remaining[org], past_limit: 3, uninstalled: 5, installer: 1, non_terminal: 2 }], rowCount: 1 };
           }
           if (/^\s*DELETE/.test(text)) {
             deletes[org] = (deletes[org] ?? 0) + 1;
@@ -242,14 +254,14 @@ describe('a cleanup run on a spy connection (no database)', () => {
     return { retention: result.summary.retention, lines, retentionLines };
   }
   const orgLine = (org: string, c: { candidates: number; deleted: number; batches: number }) =>
-    `[github-app-events] retention org=${org} mode=delete candidates=${c.candidates} deleted=${c.deleted} batches=${c.batches}`
+    `[github-app-events] retention org=${org} mode=delete candidates=${c.candidates} unfinished_180d=3 unfinished_uninstalled=5 deleted=${c.deleted} batches=${c.batches}`
     + ' protected_installer=1 protected_non_terminal=2 stopped_early=false';
 
   it('no error: outcome completed', async () => {
     const w = world({ eligible: { [ORG]: 5, [ORG_B]: 1 } });
     const r = await run(w, [ORG, ORG_B]);
     expect(r.retention).toMatchObject({ candidates: 6, deleted: 6, batches: 4, errors: 0 });
-    expect(r.retentionLines[r.retentionLines.length - 1]).toBe(`[github-app-events] retention done mode=delete cutoff=${CUTOFF_ISO} organizations=2 candidates=6 deleted=6 batches=4`
+    expect(r.retentionLines[r.retentionLines.length - 1]).toBe(`[github-app-events] retention done mode=delete cutoff=${CUTOFF_ISO} organizations=2 candidates=6 unfinished_180d=6 unfinished_uninstalled=10 deleted=6 batches=4`
       + ' protected_installer=2 protected_non_terminal=4 errors=0 outcome=completed');
   });
 
@@ -259,14 +271,14 @@ describe('a cleanup run on a spy connection (no database)', () => {
     const r = await run(w, [ORG, ORG_B, ORG_C]);
     expect(w.remaining).toEqual({ [ORG]: 3, [ORG_B]: 0, [ORG_C]: 0 }); // the rows really gone: 4 + 3 + 1
     expect(w.deletes).toEqual({ [ORG]: 3, [ORG_B]: 2, [ORG_C]: 1 }); // the failed organization gets no further delete this run
-    expect(r.retention).toEqual({ mode: 'delete', cutoff: CUTOFF_ISO, organizations: 3, candidates: 11, deleted: 8, batches: 5,
+    expect(r.retention).toEqual({ mode: 'delete', cutoff: CUTOFF_ISO, organizations: 3, candidates: 11, unfinishedPastLimit: 9, unfinishedUninstalled: 15, deleted: 8, batches: 5,
       protectedInstaller: 3, protectedNonTerminal: 6, errors: 1, stoppedEarly: false });
     expect(r.retentionLines).toEqual([
       orgLine(ORG, { candidates: 7, deleted: 4, batches: 2 }),
       `[github-app-events] retention org=${ORG} error code=db_57014`,
       orgLine(ORG_B, { candidates: 3, deleted: 3, batches: 2 }),
       orgLine(ORG_C, { candidates: 1, deleted: 1, batches: 1 }),
-      `[github-app-events] retention done mode=delete cutoff=${CUTOFF_ISO} organizations=3 candidates=11 deleted=8 batches=5`
+      `[github-app-events] retention done mode=delete cutoff=${CUTOFF_ISO} organizations=3 candidates=11 unfinished_180d=9 unfinished_uninstalled=15 deleted=8 batches=5`
         + ' protected_installer=3 protected_non_terminal=6 errors=1 outcome=completed_with_errors',
     ]);
     expect(r.lines.join('\n')).not.toContain(SECRET);

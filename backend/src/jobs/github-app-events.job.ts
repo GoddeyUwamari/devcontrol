@@ -23,8 +23,8 @@ import { retainOrganization, retentionCutoff } from '../services/github-app/rete
  *           never-processed deployment events (released by a claim or stored
  *           live), past the window 'ignored' / hold_expired; then R1
  *           retention (services/github-app/retention.ts): finished events
- *           older than 90 days, except the installer record, removed in
- *           bounded batches. GITHUB_APP_RETENTION_MODE picks off / dry_run
+ *           older than 90 days, and unfinished ones past their outer limit,
+ *           except the installer record, removed in bounded batches. GITHUB_APP_RETENTION_MODE picks off / dry_run
  *           (the default: counts only) / delete.
  *
  * Feature flag (rulings 1-2, and Q13 for the cleanup): **the retry does
@@ -125,6 +125,10 @@ export interface RetentionRunSummary {
   /** Organizations with at least one candidate. */
   organizations: number;
   candidates: number;
+  /** Of the candidates: unfinished events past the 180-day outer limit (a). */
+  unfinishedPastLimit: number;
+  /** Of the candidates: unfinished events of an uninstalled App, not yet 180 days old (b). */
+  unfinishedUninstalled: number;
   deleted: number;
   batches: number;
   protectedInstaller: number;
@@ -247,7 +251,8 @@ export class GitHubAppEventsJob {
       const retentionMode = this.deps.readRetentionMode();
       const cutoff = retentionCutoff(started);
       const retention: RetentionRunSummary = {
-        mode: retentionMode.mode, cutoff: cutoff.toISOString(), organizations: 0, candidates: 0, deleted: 0, batches: 0,
+        mode: retentionMode.mode, cutoff: cutoff.toISOString(), organizations: 0, candidates: 0,
+        unfinishedPastLimit: 0, unfinishedUninstalled: 0, deleted: 0, batches: 0,
         protectedInstaller: 0, protectedNonTerminal: 0, errors: 0, stoppedEarly: false,
       };
       if (retentionMode.warning) this.deps.log(`${PREFIX} retention warning: ${retentionMode.warning}`);
@@ -277,13 +282,16 @@ export class GitHubAppEventsJob {
           // Counted whether or not a statement failed: what was committed before a failure stays in the totals.
           if (r.candidates > 0) retention.organizations += 1;
           retention.candidates += r.candidates;
+          retention.unfinishedPastLimit += r.unfinishedPastLimit;
+          retention.unfinishedUninstalled += r.unfinishedUninstalled;
           retention.deleted += r.deleted;
           retention.batches += r.batches;
           retention.protectedInstaller += r.protectedInstaller;
           retention.protectedNonTerminal += r.protectedNonTerminal;
           if (r.stoppedEarly) retention.stoppedEarly = true;
           if (r.candidates + r.protectedInstaller + r.protectedNonTerminal > 0) {
-            this.deps.log(`${PREFIX} retention org=${organizationId} mode=${retentionMode.mode} candidates=${r.candidates} deleted=${r.deleted}`
+            this.deps.log(`${PREFIX} retention org=${organizationId} mode=${retentionMode.mode} candidates=${r.candidates}`
+              + ` unfinished_180d=${r.unfinishedPastLimit} unfinished_uninstalled=${r.unfinishedUninstalled} deleted=${r.deleted}`
               + ` batches=${r.batches} protected_installer=${r.protectedInstaller} protected_non_terminal=${r.protectedNonTerminal}`
               + ` stopped_early=${r.stoppedEarly}`);
           }
@@ -300,7 +308,8 @@ export class GitHubAppEventsJob {
         this.deps.log(`${PREFIX} retention off: nothing selected, nothing removed`);
       } else {
         this.deps.log(`${PREFIX} retention done mode=${retention.mode} cutoff=${retention.cutoff} organizations=${retention.organizations}`
-          + ` candidates=${retention.candidates} deleted=${retention.deleted} batches=${retention.batches}`
+          + ` candidates=${retention.candidates} unfinished_180d=${retention.unfinishedPastLimit}`
+          + ` unfinished_uninstalled=${retention.unfinishedUninstalled} deleted=${retention.deleted} batches=${retention.batches}`
           + ` protected_installer=${retention.protectedInstaller} protected_non_terminal=${retention.protectedNonTerminal}`
           + ` errors=${retention.errors} outcome=${retentionOutcome(retention)}`);
       }
