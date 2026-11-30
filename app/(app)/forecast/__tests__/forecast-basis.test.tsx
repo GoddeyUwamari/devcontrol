@@ -1,8 +1,10 @@
 /**
- * The forecast is projected from AWS Cost Explorer daily totals, which the
- * backend builds with each cost category floored at $0 -- credits and refunds
- * are left out. A real forecast says so; the demo forecast does not claim a
- * Cost Explorer basis at all.
+ * F1 (founder rulings 2026-11-30, approved mock v2): the forecast is projected
+ * from AWS Cost Explorer daily NET spend (credits and refunds netted in, never
+ * floored), and the projection is floored at $0. A real forecast says so with
+ * the approved line; the shared floored-trend note (TREND_TOTALS_NOTE, still
+ * used by Costs) is no longer the Forecast's basis and is not shown. The demo
+ * forecast does not claim a Cost Explorer basis at all.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen } from '@testing-library/react'
@@ -20,6 +22,7 @@ vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 vi.mock('@/lib/services/aws-accounts.service', () => ({ default: { getAccountsAndConnection: async () => ({ accounts: [{ id: 'a', status: 'active' }], connection: 'connected' }) } }))
 
 import ForecastPage from '../page'
+import { TREND_TOTALS_NOTE } from '@/lib/cost-trend-basis'
 
 /** The page needs a QueryClient since PR4a (the connection query). */
 const renderPage = () => render(
@@ -65,11 +68,14 @@ beforeEach(() => {
 })
 
 describe('/forecast basis', () => {
-  it('a real forecast says it is projected from Cost Explorer daily totals, after credits and refunds, floored at $0', async () => {
+  it('a real forecast says it is projected from Cost Explorer daily net spend, and that the projection is never below $0', async () => {
     getForecast.mockResolvedValue(forecast('00000000-0000-4000-8000-000000000001'))
     renderPage()
     const basis = await screen.findByTestId('forecast-basis')
-    expect(basis.textContent).toBe('Projected from AWS Cost Explorer daily totals · After credits and refunds; amounts below $0 count as $0')
+    expect(basis.textContent).toBe('Projected from AWS Cost Explorer daily net spend, after credits and refunds. The projection is never shown below $0.')
+    // The shared floored-trend note is not the Forecast's basis any more (and is itself unchanged: cost-trend-basis).
+    expect(document.body.textContent).not.toContain(TREND_TOTALS_NOTE)
+    expect(document.body.textContent).not.toContain('amounts below $0 count as $0')
   })
 
   it('the demo forecast makes no Cost Explorer claim', async () => {

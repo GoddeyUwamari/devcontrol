@@ -72,7 +72,8 @@ describe('R3-L4: fewer than 7 finished days', () => {
     renderPage()
     const card = await screen.findByTestId('forecast-short-history')
     expect(card).toHaveTextContent('Not enough finished days yet')
-    expect(card).toHaveTextContent('The forecast needs at least 7 days that AWS Cost Explorer has finished reporting. There are 3 so far. Check back in a few days.')
+    // F1: days before the first charge are not history, so the count says where it starts.
+    expect(card).toHaveTextContent('The forecast needs at least 7 days that AWS Cost Explorer has finished reporting, counted from your first charge. There are 3 so far. Check back in a few days.')
     expect(screen.queryByText('Unable to Load Forecast')).toBeNull()
     expect(toastError).not.toHaveBeenCalled()
   })
