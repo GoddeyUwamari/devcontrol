@@ -8,8 +8,9 @@
  * A failure only changes processing_status, and expiry is a status too
  * (D8a-3, founder ruling 1). The one exception is R1 retention (ruling 1
  * lifted for it only, founder 2026-11-28): deleteRetentionBatch removes
- * finished events older than RETENTION_DAYS, never the installer record
- * (services/github-app/retention.ts has the policy).
+ * finished events older than RETENTION_DAYS and unfinished ones past their
+ * outer limit, never the installer record (services/github-app/retention.ts
+ * has the policy).
  */
 import { PoolClient } from 'pg';
 import {
@@ -247,6 +248,10 @@ export async function expireStaleUnprocessedEvents(client: PoolClient, organizat
  * services/github-app/retention.ts turns it into the run's cutoff.
  */
 export const RETENTION_DAYS = 90;
+/** The outer limit for an event that never finished (founder ruling, 2026-11-30, 4a). */
+export const UNFINISHED_RETENTION_DAYS = 180;
+/** The outer limit as hours before the run's cutoff (hours, so no session TimeZone's daylight saving moves it). */
+const UNFINISHED_EXTRA_HOURS = (UNFINISHED_RETENTION_DAYS - RETENTION_DAYS) * 24;
 /** Rows one retention delete statement removes at most (the same bound as EXPIRE_BATCH and the held purge). */
 export const RETENTION_BATCH = 5000;
 
@@ -257,10 +262,11 @@ export const RETENTION_BATCH = 5000;
  */
 const INSTALLER_RECORD_SQL = `(event = 'installation' AND action = 'created')`;
 /**
- * Never deleted while not finished: never processed, or held for a claim
- * ('pending', processed_at NULL). A later claim of the installation still
- * processes such an event whatever its age (findUnprocessedEvents). The code
- * keeps the two together; both are named so neither alone lets one through.
+ * Not finished: never processed, or held for a claim ('pending', processed_at
+ * NULL). A later claim of the installation still processes such an event
+ * (findUnprocessedEvents), so it is kept until its outer limit (below). The
+ * code keeps the two together; both are named so neither alone lets one
+ * through.
  */
 const NON_TERMINAL_SQL = `(processing_status = 'pending' OR processed_at IS NULL)`;
 
@@ -269,33 +275,73 @@ function retentionAgeSql(cutoff: string): string {
   return `received_at < ${cutoff}::timestamptz`;
 }
 
+/** Outer limit (4a): received more than UNFINISHED_RETENTION_DAYS before the run started, strictly. */
+function pastOuterLimitSql(cutoff: string): string {
+  return `received_at < ${cutoff}::timestamptz - make_interval(hours => ${UNFINISHED_EXTRA_HOURS})`;
+}
+
+/**
+ * Outer limit (4b): the App was uninstalled after this event was received.
+ * The proof is this organization's own stored installation.deleted event of
+ * the same installation (GitHub never reuses an installation id, so no later
+ * claim can process the event). Only pipeline_events is read. A workspace
+ * that disconnected first has no such event (GitHub's goes to
+ * github_held_deliveries, which nothing here may rely on: founder, R2 D11),
+ * so its events wait for the 180 days.
+ *
+ * Strictly received before the uninstall: deletes run oldest first, so every
+ * event this test lets through goes before the installation.deleted event
+ * that proves it, and a dry run's count stays what delete mode removes.
+ *
+ * "The repository left the installation" is not tested (4b's other half):
+ * access_state can say 'removed' while the repository is still in the
+ * installation, so those events wait for the 180 days too.
+ */
+const UNINSTALLED_SINCE_SQL = `EXISTS (SELECT 1 FROM pipeline_events gone
+                     WHERE gone.organization_id = pipeline_events.organization_id AND gone.installation_id = pipeline_events.installation_id
+                       AND gone.event = 'installation' AND gone.action = 'deleted' AND gone.received_at > pipeline_events.received_at)`;
+
+/** An unfinished event kept past the cutoff: not past 180 days, and its App not known to be uninstalled. */
+function unfinishedKeptSql(cutoff: string): string {
+  return `(${NON_TERMINAL_SQL} AND NOT (${pastOuterLimitSql(cutoff)}) AND NOT ${UNINSTALLED_SINCE_SQL})`;
+}
+
 /**
  * R1: "retention deletes this event". The one test for the dry-run count and
  * the delete, so a dry run reports exactly what the delete would remove.
  */
 export function retentionEligibleSql(p: { cutoff: string }): string {
-  return `${retentionAgeSql(p.cutoff)} AND NOT ${INSTALLER_RECORD_SQL} AND NOT ${NON_TERMINAL_SQL}`;
+  return `${retentionAgeSql(p.cutoff)} AND NOT ${INSTALLER_RECORD_SQL} AND NOT ${unfinishedKeptSql(p.cutoff)}`;
 }
 
 /** Counts only, for one organization: what retention would delete, and what it keeps past the cutoff and why. */
 export interface RetentionCount {
   candidates: number;
+  /** Of the candidates: never finished, past the 180-day outer limit (4a), uninstalled or not. */
+  unfinishedPastLimit: number;
+  /** Of the candidates: never finished, not yet 180 days old, App uninstalled since (4b). No event is in both. */
+  unfinishedUninstalled: number;
   /** Older than the cutoff, kept: installer records. */
   protectedInstaller: number;
-  /** Older than the cutoff, kept: not finished (and not an installer record). */
+  /** Older than the cutoff, kept: not finished, not yet at its outer limit (and not an installer record). */
   protectedNonTerminal: number;
 }
 
 export async function countRetentionCandidates(client: PoolClient, organizationId: string, cutoff: Date): Promise<RetentionCount> {
-  const { rows } = await client.query<{ candidates: number; installer: number; non_terminal: number }>(
+  const { rows } = await client.query<{ candidates: number; past_limit: number; uninstalled: number; installer: number; non_terminal: number }>(
     `SELECT count(*) FILTER (WHERE ${retentionEligibleSql({ cutoff: '$2' })})::int AS candidates,
+            count(*) FILTER (WHERE ${retentionEligibleSql({ cutoff: '$2' })} AND ${NON_TERMINAL_SQL} AND ${pastOuterLimitSql('$2')})::int AS past_limit,
+            count(*) FILTER (WHERE ${retentionEligibleSql({ cutoff: '$2' })} AND ${NON_TERMINAL_SQL} AND NOT (${pastOuterLimitSql('$2')}))::int AS uninstalled,
             count(*) FILTER (WHERE ${INSTALLER_RECORD_SQL})::int AS installer,
-            count(*) FILTER (WHERE NOT ${INSTALLER_RECORD_SQL} AND ${NON_TERMINAL_SQL})::int AS non_terminal
+            count(*) FILTER (WHERE NOT ${INSTALLER_RECORD_SQL} AND ${unfinishedKeptSql('$2')})::int AS non_terminal
        FROM pipeline_events
       WHERE organization_id = $1 AND ${retentionAgeSql('$2')}`,
     [organizationId, cutoff.toISOString()]
   );
-  return { candidates: rows[0].candidates, protectedInstaller: rows[0].installer, protectedNonTerminal: rows[0].non_terminal };
+  return {
+    candidates: rows[0].candidates, unfinishedPastLimit: rows[0].past_limit, unfinishedUninstalled: rows[0].uninstalled,
+    protectedInstaller: rows[0].installer, protectedNonTerminal: rows[0].non_terminal,
+  };
 }
 
 /**
@@ -423,8 +469,9 @@ export async function findReplayableEvents(
  * releases it, so one older than 7 days is left stored as it is: not
  * recorded, not changed, not deleted (the scheduled cleanup marks it expired,
  * D8a-3 ruling 6). Other events (installation,
- * installation_repositories, ...) are still processed whatever their age:
- * the held installation.created is kept past 7 days on purpose.
+ * installation_repositories, ...) are still processed as long as they are
+ * stored (R1 retention keeps an unfinished event up to its outer limit, and
+ * the held installation.created past 7 days on purpose).
  */
 export async function findUnprocessedEvents(
   client: PoolClient,

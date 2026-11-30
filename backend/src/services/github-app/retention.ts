@@ -8,12 +8,19 @@
  *    instant (run start minus 90 x 24 hours, UTC; no calendar or daylight-
  *    saving arithmetic), and a row goes only when its received_at (the time
  *    DevControl stored it, not GitHub's event time) is strictly older.
- *  - Kept whatever their age:
- *     - installation.created, the installer record a claim or reconnect
- *       needs (github_installer_of; I3);
- *     - an event not finished: 'pending' / never processed (a claim hold,
- *       or an event a later claim of its installation still processes).
- *    Everything else past the cutoff goes, whatever its status: processed,
+ *  - Kept whatever its age: installation.created, the installer record a
+ *    claim or reconnect needs (github_installer_of; I3).
+ *    Kept up to an outer limit (founder ruling, 2026-11-30): an event not
+ *    finished, 'pending' / never processed (a claim hold, or an event a later
+ *    claim of its installation still processes). It goes when
+ *     (a) it was received more than UNFINISHED_RETENTION_DAYS (180) days
+ *         before the run started (the same cutoff, 90 x 24 hours earlier), or
+ *     (b) it is past the 90 days and the App was uninstalled after it was
+ *         received, as this organization's own stored installation.deleted
+ *         event says. Held deliveries are never read (R2 D11), and no test of
+ *         "the repository left the installation" is made, because the stored
+ *         state can be wrong about it: both cases wait for (a).
+ *  - Everything else past the cutoff goes, whatever its status: processed,
  *    ignored (hold_expired included), unmapped, over_limit, failed. None of
  *    them is read again after 90 days: the replay, the retry and the claim's
  *    pick-up of deployment events use the 168-hour window, the job picker
@@ -40,6 +47,13 @@
  *    organization per run, and the job's time budget applies (keepGoing).
  *    A run cut short leaves each batch either done or untouched; the next
  *    run carries on. Re-running finds nothing new until rows age in.
+ *  - A failed statement (the count, or one delete, which rolls back) ends
+ *    that organization for this run and is returned as `error`, with the
+ *    counts of everything that did finish: the batches committed before it
+ *    stay deleted and stay counted. The job counts the error, goes on to the
+ *    next organization, and its outcome is then never "completed". (A COMMIT
+ *    whose answer was lost counts as failed; its rows, if they did go, are
+ *    not in `deleted`.)
  *
  * Moving from dry_run to delete: read a day's
  * "[github-app-events] retention" lines, then set
@@ -73,13 +87,18 @@ export function retentionCutoff(runStartMs: number): Date {
 
 export interface RetentionCounts {
   candidates: number;
+  /** Of the candidates: unfinished, by outer limit (a) and (b); no event is in both. */
+  unfinishedPastLimit: number;
+  unfinishedUninstalled: number;
   deleted: number;
-  /** Delete statements run. */
+  /** Delete statements committed. */
   batches: number;
   protectedInstaller: number;
   protectedNonTerminal: number;
   /** The round cap or the time budget stopped the deletes with rows possibly left. */
   stoppedEarly: boolean;
+  /** What a failed statement threw; null when none failed. The counts above still hold what finished before it. */
+  error: { cause: unknown } | null;
 }
 
 export interface RetentionOptions {
@@ -91,28 +110,35 @@ export interface RetentionOptions {
   keepGoing?: () => boolean;
 }
 
+/** One organization's retention. Never throws for a failed statement: see RetentionCounts.error. */
 export async function retainOrganization(source: ConnectionSource, organizationId: string, options: RetentionOptions): Promise<RetentionCounts> {
-  const counts: RetentionCounts = { candidates: 0, deleted: 0, batches: 0, protectedInstaller: 0, protectedNonTerminal: 0, stoppedEarly: false };
+  const counts: RetentionCounts = {
+    candidates: 0, unfinishedPastLimit: 0, unfinishedUninstalled: 0, deleted: 0, batches: 0, protectedInstaller: 0, protectedNonTerminal: 0, stoppedEarly: false, error: null,
+  };
   if (options.mode === 'off') return counts;
   const batch = options.batch ?? RETENTION_BATCH;
   const rounds = options.rounds ?? RETENTION_ROUNDS;
 
-  Object.assign(counts, await withOrgClient(source, organizationId, (client) => countRetentionCandidates(client, organizationId, options.cutoff)));
-  if (options.mode !== 'delete' || counts.candidates === 0) return counts;
+  try {
+    Object.assign(counts, await withOrgClient(source, organizationId, (client) => countRetentionCandidates(client, organizationId, options.cutoff)));
+    if (options.mode !== 'delete' || counts.candidates === 0) return counts;
 
-  for (let round = 0; ; round += 1) {
-    if (round >= rounds || (options.keepGoing && !options.keepGoing())) {
-      counts.stoppedEarly = true;
-      break;
+    for (let round = 0; ; round += 1) {
+      if (round >= rounds || (options.keepGoing && !options.keepGoing())) {
+        counts.stoppedEarly = true;
+        break;
+      }
+      const n = await withOrgTransaction(source, organizationId, async (client) => {
+        await client.query(`SET LOCAL lock_timeout = '${RETENTION_LOCK_TIMEOUT}'`);
+        await client.query(`SET LOCAL statement_timeout = '${RETENTION_STATEMENT_TIMEOUT}'`);
+        return deleteRetentionBatch(client, organizationId, options.cutoff, batch);
+      });
+      counts.batches += 1;
+      counts.deleted += n;
+      if (n < batch) break;
     }
-    const n = await withOrgTransaction(source, organizationId, async (client) => {
-      await client.query(`SET LOCAL lock_timeout = '${RETENTION_LOCK_TIMEOUT}'`);
-      await client.query(`SET LOCAL statement_timeout = '${RETENTION_STATEMENT_TIMEOUT}'`);
-      return deleteRetentionBatch(client, organizationId, options.cutoff, batch);
-    });
-    counts.batches += 1;
-    counts.deleted += n;
-    if (n < batch) break;
+  } catch (cause) {
+    counts.error = { cause };
   }
   return counts;
 }

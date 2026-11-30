@@ -130,7 +130,7 @@ describe('modes', () => {
     expect(await snapshot(o.org)).toEqual(before);
     expect(texts.filter((t) => /\bDELETE\b/i.test(t))).toEqual([]);
     expect(texts.filter((t) => RETENTION_SQL.test(t))).toHaveLength(1);
-    expect(lines).toContain(`[github-app-events] retention org=${o.org} mode=dry_run candidates=3 deleted=0 batches=0 protected_installer=0`
+    expect(lines).toContain(`[github-app-events] retention org=${o.org} mode=dry_run candidates=3 unfinished_180d=0 unfinished_uninstalled=0 deleted=0 batches=0 protected_installer=0`
       + ' protected_non_terminal=0 stopped_early=false');
   });
 
@@ -213,8 +213,8 @@ describe('organization isolation', () => {
     const { summary, lines } = await cleanupAt([c.org, b], { readRetentionMode: mode('delete') });
     expect(summary.retention).toMatchObject({ organizations: 2, candidates: 8, deleted: 8 });
     expect(lines.filter((l) => / retention org=/.test(l)).sort()).toEqual([
-      `[github-app-events] retention org=${b} mode=delete candidates=5 deleted=5 batches=1 protected_installer=0 protected_non_terminal=0 stopped_early=false`,
-      `[github-app-events] retention org=${c.org} mode=delete candidates=3 deleted=3 batches=1 protected_installer=0 protected_non_terminal=0 stopped_early=false`,
+      `[github-app-events] retention org=${b} mode=delete candidates=5 unfinished_180d=0 unfinished_uninstalled=0 deleted=5 batches=1 protected_installer=0 protected_non_terminal=0 stopped_early=false`,
+      `[github-app-events] retention org=${c.org} mode=delete candidates=3 unfinished_180d=0 unfinished_uninstalled=0 deleted=3 batches=1 protected_installer=0 protected_non_terminal=0 stopped_early=false`,
     ].sort());
     expect(await ids(b)).toEqual([]);
     expect(await ids(c.org)).toEqual(c.kept);
@@ -225,7 +225,7 @@ describe('organization isolation', () => {
     const b = await standardOrg();
     const client = await fx.admin.connect();
     try {
-      expect(await countRetentionCandidates(client, a.org, CUTOFF)).toEqual({ candidates: 3, protectedInstaller: 0, protectedNonTerminal: 0 });
+      expect(await countRetentionCandidates(client, a.org, CUTOFF)).toEqual({ candidates: 3, unfinishedPastLimit: 0, unfinishedUninstalled: 0, protectedInstaller: 0, protectedNonTerminal: 0 });
       expect(await deleteRetentionBatch(client, a.org, CUTOFF, 100)).toBe(3);
     } finally {
       client.release();
@@ -238,7 +238,7 @@ describe('organization isolation', () => {
     const a = await standardOrg();
     const b = await standardOrg();
     await withOrgClient(fx.app, a.org, async (client) => {
-      expect(await countRetentionCandidates(client, b.org, CUTOFF)).toEqual({ candidates: 0, protectedInstaller: 0, protectedNonTerminal: 0 });
+      expect(await countRetentionCandidates(client, b.org, CUTOFF)).toEqual({ candidates: 0, unfinishedPastLimit: 0, unfinishedUninstalled: 0, protectedInstaller: 0, protectedNonTerminal: 0 });
       expect(await deleteRetentionBatch(client, b.org, CUTOFF, 100)).toBe(0);
     });
     expect(await ids(b.org)).toEqual([...b.eligible, ...b.kept].sort());
@@ -285,19 +285,65 @@ describe('batches', () => {
   });
 });
 
+describe('a batch that fails (a real database error, after earlier batches committed)', () => {
+  /** Sends a statement that fails in the database (22012) in place of the nth delete naming `org`; everything else goes through. */
+  function failingDelete(org: string, nth: number): ConnectionSource {
+    let seen = 0;
+    return {
+      connect: (async () => {
+        const c = await fx.app.connect();
+        return {
+          query: (text: string, values?: unknown[]) => {
+            if (/^\s*DELETE/.test(text) && values?.[0] === org) {
+              seen += 1;
+              if (seen === nth) return c.query('SELECT 1 / 0');
+            }
+            return c.query(text, values);
+          },
+          release: (e?: Error | boolean) => c.release(e),
+        } as unknown as PoolClient;
+      }) as unknown as ConnectionSource['connect'],
+    };
+  }
+
+  it('the summary reports exactly the rows that went, the outcome is not completed, the next organization runs, and the next run finishes the rest', async () => {
+    const inst = fx.installationId();
+    const a = await fx.org();
+    const b = await fx.org();
+    for (let i = 0; i < 7; i += 1) await seed(a, inst, { age: 100 * DAY + i * HOUR });
+    for (let i = 0; i < 3; i += 1) await seed(b, inst, { age: 100 * DAY });
+    const first = await cleanupAt([a, b], { readRetentionMode: mode('delete'), retentionBatch: 2, source: failingDelete(a, 3) });
+    const left = { a: (await ids(a)).length, b: (await ids(b)).length };
+    expect(left).toEqual({ a: 3, b: 0 });
+    expect(first.summary.retention).toMatchObject({ organizations: 2, candidates: 10, batches: 4, errors: 1, stoppedEarly: false });
+    expect(first.summary.retention.deleted).toBe(10 - left.a - left.b);
+    expect(first.lines.filter((l) => / retention /.test(l))).toEqual([
+      `[github-app-events] retention org=${a} mode=delete candidates=7 unfinished_180d=0 unfinished_uninstalled=0 deleted=4 batches=2 protected_installer=0 protected_non_terminal=0 stopped_early=false`,
+      `[github-app-events] retention org=${a} error code=db_22012`,
+      `[github-app-events] retention org=${b} mode=delete candidates=3 unfinished_180d=0 unfinished_uninstalled=0 deleted=3 batches=2 protected_installer=0 protected_non_terminal=0 stopped_early=false`,
+      `[github-app-events] retention done mode=delete cutoff=${CUTOFF.toISOString()} organizations=2 candidates=10 unfinished_180d=0 unfinished_uninstalled=0 deleted=7 batches=4`
+        + ' protected_installer=0 protected_non_terminal=0 errors=1 outcome=completed_with_errors',
+    ]);
+    const next = await cleanupAt([a, b], { readRetentionMode: mode('delete'), retentionBatch: 2 });
+    expect(next.summary.retention).toMatchObject({ candidates: 3, deleted: 3, errors: 0 });
+    expect(next.lines.filter((l) => / retention done /.test(l))[0]).toMatch(/ outcome=completed$/);
+    expect(await ids(a)).toEqual([]);
+  });
+});
+
 describe('protected rows and untouched tables', () => {
-  it('installer records and unfinished events stay whatever their age; finished events of every status go', async () => {
+  it('installer records stay whatever their age, unfinished events until their outer limit; finished events of every status go', async () => {
     const org = await fx.org();
     const inst = fx.installationId();
     const kept = [
       await seed(org, inst, { age: 400 * DAY, event: 'installation', action: 'created', status: 'processed' }),
       await seed(org, inst, { age: 400 * DAY, event: 'installation', action: 'created', status: 'ignored', reason: 'hold_expired' }),
       // A claim hold not yet marked expired, and a stored-but-never-processed non-deployment event a later claim would still process.
-      await seed(org, inst, { age: 200 * DAY, event: 'workflow_job', status: 'pending', reason: NOT_CLAIMED_REASON }),
-      await seed(org, inst, { age: 200 * DAY, event: 'installation_repositories', action: 'added', status: 'pending' }),
-      await seed(org, inst, { age: 200 * DAY, event: 'workflow_job', status: 'pending' }),
+      await seed(org, inst, { age: 179 * DAY, event: 'workflow_job', status: 'pending', reason: NOT_CLAIMED_REASON }),
+      await seed(org, inst, { age: 179 * DAY, event: 'installation_repositories', action: 'added', status: 'pending' }),
+      await seed(org, inst, { age: 179 * DAY, event: 'workflow_job', status: 'pending' }),
       // processed_at NULL on a status other than pending: the code never writes it, the predicate still keeps it.
-      await seed(org, inst, { age: 200 * DAY, status: 'failed', reason: 'db_40p01', processed: false }),
+      await seed(org, inst, { age: 179 * DAY, status: 'failed', reason: 'db_40p01', processed: false }),
     ].sort();
     const gone = [];
     for (const [status, reason] of [['processed', null], ['ignored', 'hold_expired'], ['unmapped', null], ['over_limit', null],
@@ -305,9 +351,9 @@ describe('protected rows and untouched tables', () => {
       gone.push(await seed(org, inst, { age: 200 * DAY, event: 'workflow_job', status, reason }));
     }
     expect(await withOrgClient(fx.app, org, (c) => countRetentionCandidates(c, org, CUTOFF)))
-      .toEqual({ candidates: 6, protectedInstaller: 2, protectedNonTerminal: 4 });
+      .toEqual({ candidates: 6, unfinishedPastLimit: 0, unfinishedUninstalled: 0, protectedInstaller: 2, protectedNonTerminal: 4 });
     // Many runs: the protected rows never go.
-    for (let i = 0; i < 3; i += 1) await retainOrganization(fx.app, org, { mode: 'delete', cutoff: CUTOFF, batch: 2 });
+    for (let i = 0; i < 3; i += 1) expect((await retainOrganization(fx.app, org, { mode: 'delete', cutoff: CUTOFF, batch: 2 })).error).toBeNull();
     expect(await ids(org)).toEqual(kept);
   });
 
@@ -346,6 +392,159 @@ describe('protected rows and untouched tables', () => {
     expect(summary.retention).toMatchObject({ deleted: 1, errors: 0 });
     expect((await fx.admin.query('SELECT 1 FROM pipeline_events WHERE id = $1', [linked])).rowCount).toBe(0);
     expect(await others()).toEqual(before);
+  });
+});
+
+describe('the outer limit for unfinished events (founder ruling, 2026-11-30)', () => {
+  const count = (org: string) => withOrgClient(fx.app, org, (c) => countRetentionCandidates(c, org, CUTOFF));
+  const del = async (org: string, batch = 100) => {
+    const r = await retainOrganization(fx.app, org, { mode: 'delete', cutoff: CUTOFF, batch });
+    expect(r.error).toBeNull();
+    return r;
+  };
+  const uninstalled = (org: string, inst: number, age: number, extra: Partial<Seed> = {}) =>
+    seed(org, inst, { age, event: 'installation', action: 'deleted', ...extra });
+  /** Every shape the code leaves unfinished. */
+  const UNFINISHED: Array<Partial<Seed>> = [
+    { event: 'workflow_job', status: 'pending', reason: NOT_CLAIMED_REASON },
+    { event: 'workflow_job', status: 'pending' },
+    { event: 'installation_repositories', action: 'added', status: 'pending' },
+    { event: 'pull_request', action: 'closed', status: 'pending' },
+    { event: 'deployment', action: 'created', status: 'failed', reason: 'db_40p01', processed: false },
+  ];
+
+  it('(a) strictly more than 180 x 24 h before the run start goes; exactly 180 days and newer stay', async () => {
+    const org = await fx.org();
+    const inst = fx.installationId();
+    const kept: string[] = [];
+    for (const u of UNFINISHED) {
+      for (const age of [91 * DAY, 179 * DAY, 180 * DAY - 1, 180 * DAY]) kept.push(await seed(org, inst, { age, ...u }));
+      for (const age of [180 * DAY + 1, 181 * DAY, 400 * DAY]) await seed(org, inst, { age, ...u });
+    }
+    expect(await count(org)).toEqual({ candidates: 15, unfinishedPastLimit: 15, unfinishedUninstalled: 0, protectedInstaller: 0, protectedNonTerminal: 20 });
+    expect((await del(org)).deleted).toBe(15);
+    expect(await ids(org)).toEqual(kept.sort());
+  });
+
+  it('(a) the 180 days are hours: a session TimeZone with daylight saving does not move the boundary', async () => {
+    const org = await fx.org();
+    const inst = fx.installationId();
+    await seed(org, inst, { age: 180 * DAY, status: 'pending' });
+    await seed(org, inst, { age: 180 * DAY + 1, status: 'pending' });
+    const client = await fx.admin.connect();
+    try {
+      await client.query('BEGIN');
+      // The US change of 2026-03-08 lies between the two limits: a days interval would be an hour off.
+      await client.query("SET LOCAL TIME ZONE 'America/New_York'");
+      expect(await countRetentionCandidates(client, org, CUTOFF)).toMatchObject({ candidates: 1, unfinishedPastLimit: 1, protectedNonTerminal: 1 });
+      await client.query("SET LOCAL TIME ZONE 'Australia/Sydney'");
+      expect(await countRetentionCandidates(client, org, CUTOFF)).toMatchObject({ candidates: 1, unfinishedPastLimit: 1, protectedNonTerminal: 1 });
+    } finally {
+      await client.query('ROLLBACK');
+      client.release();
+    }
+  });
+
+  it('(b) past 90 days and uninstalled since: goes; not past 90 days, or received after the uninstall: stays', async () => {
+    const org = await fx.org();
+    const inst = fx.installationId();
+    for (const u of UNFINISHED) await seed(org, inst, { age: 100 * DAY, ...u });
+    await seed(org, inst, { age: 90 * DAY + 1, status: 'pending' });
+    const kept = [
+      await seed(org, inst, { age: 90 * DAY, status: 'pending' }),
+      await seed(org, inst, { age: 89 * DAY, status: 'pending' }),
+      await uninstalled(org, inst, 20 * DAY),
+    ];
+    const inst2 = fx.installationId();
+    await uninstalled(org, inst2, 110 * DAY); // finished: goes by R1's own rule
+    kept.push(await seed(org, inst2, { age: 105 * DAY, status: 'pending' }), await seed(org, inst2, { age: 110 * DAY, status: 'pending' }));
+    expect(await count(org)).toEqual({ candidates: 7, unfinishedPastLimit: 0, unfinishedUninstalled: 6, protectedInstaller: 0, protectedNonTerminal: 2 });
+    expect((await del(org)).deleted).toBe(7);
+    expect(await ids(org)).toEqual(kept.sort());
+  });
+
+  it('(b) an installation.deleted that was itself never processed is still the proof', async () => {
+    const org = await fx.org();
+    const inst = fx.installationId();
+    await seed(org, inst, { age: 120 * DAY, status: 'pending' });
+    const proof = await uninstalled(org, inst, 95 * DAY, { status: 'pending' });
+    expect(await count(org)).toMatchObject({ candidates: 1, unfinishedUninstalled: 1, protectedNonTerminal: 1 });
+    await del(org);
+    expect(await ids(org)).toEqual([proof]);
+  });
+
+  it('(b) only this organization\'s uninstall of this installation: another installation, another organization\'s event and other actions prove nothing', async () => {
+    const org = await fx.org();
+    const other = await fx.org();
+    const inst = fx.installationId();
+    const kept = [await seed(org, inst, { age: 120 * DAY, status: 'pending' })];
+    kept.push(await uninstalled(org, fx.installationId(), 20 * DAY));
+    kept.push(await seed(org, inst, { age: 20 * DAY, event: 'installation', action: 'suspend' }));
+    kept.push(await seed(org, inst, { age: 20 * DAY, event: 'deployment', action: 'deleted' }));
+    await uninstalled(other, inst, 20 * DAY);
+    // Row level security bypassed too: the predicate alone keeps the organizations apart.
+    const client = await fx.admin.connect();
+    try {
+      expect(await countRetentionCandidates(client, org, CUTOFF)).toMatchObject({ candidates: 0, protectedNonTerminal: 1 });
+      expect(await deleteRetentionBatch(client, org, CUTOFF, 100)).toBe(0);
+    } finally {
+      client.release();
+    }
+    await del(org);
+    expect(await ids(org)).toEqual(kept.sort());
+  });
+
+  it('no early end from a held installation.deleted (R2 D11) or a repository marked removed: those wait for the 180 days', async () => {
+    const org = await fx.org();
+    const disconnected = fx.installationId();
+    await fx.admin.query(
+      `INSERT INTO github_held_deliveries (delivery_id, installation_id, event, action, received_at, normalizer_version, facts)
+       VALUES (gen_random_uuid(), $1, 'installation', 'deleted', $2::timestamptz, 1, '{}')`, [disconnected, at(20 * DAY)]);
+    const connected = fx.installationId();
+    await fx.claim(org, connected);
+    await fx.admin.query(
+      `INSERT INTO pipeline_repositories (organization_id, github_repo_id, installation_id, full_name, access_state, removed_at, last_event_at)
+       VALUES ($1, 4242, $2, $3, 'removed', $4::timestamptz, $4::timestamptz)`, [org, connected, PLANTED.repo, at(20 * DAY)]);
+    const kept = [await seed(org, disconnected, { age: 179 * DAY, status: 'pending' }), await seed(org, connected, { age: 179 * DAY, event: 'pull_request', action: 'closed', status: 'pending' })];
+    await seed(org, disconnected, { age: 181 * DAY, status: 'pending' });
+    await seed(org, connected, { age: 181 * DAY, event: 'pull_request', action: 'closed', status: 'pending' });
+    expect(await count(org)).toMatchObject({ candidates: 2, unfinishedPastLimit: 2, unfinishedUninstalled: 0, protectedNonTerminal: 2 });
+    await del(org);
+    expect(await ids(org)).toEqual(kept.sort());
+  });
+
+  it('installation.created stays whatever else is true: unfinished, 400 days old, uninstalled (J6)', async () => {
+    const org = await fx.org();
+    const inst = fx.installationId();
+    const kept = [
+      await seed(org, inst, { age: 400 * DAY, event: 'installation', action: 'created', status: 'pending' }),
+      await seed(org, inst, { age: 400 * DAY, event: 'installation', action: 'created' }),
+      await uninstalled(org, inst, 20 * DAY),
+    ];
+    expect(await count(org)).toEqual({ candidates: 0, unfinishedPastLimit: 0, unfinishedUninstalled: 0, protectedInstaller: 2, protectedNonTerminal: 0 });
+    for (let i = 0; i < 3; i += 1) await del(org);
+    expect(await ids(org)).toEqual(kept.sort());
+  });
+
+  it('dry_run counts (a) and (b) apart and changes nothing; delete, even one row a batch, then removes exactly that, the proof last', async () => {
+    const org = await fx.org();
+    const inst = fx.installationId();
+    for (const age of [200, 190]) await seed(org, inst, { age: age * DAY, status: 'pending' }); // (a) and uninstalled: counted under (a) only
+    for (const age of [130, 120, 110]) await seed(org, inst, { age: age * DAY, status: 'pending' }); // (b)
+    await uninstalled(org, inst, 100 * DAY); // finished and past 90 days: goes too
+    const kept = [await seed(org, fx.installationId(), { age: 130 * DAY, status: 'pending' })];
+    const before = await snapshot(org);
+    const dry = await cleanupAt([org]);
+    expect(dry.lines.filter((l) => / retention (?:org|done)/.test(l))).toEqual([
+      `[github-app-events] retention org=${org} mode=dry_run candidates=6 unfinished_180d=2 unfinished_uninstalled=3 deleted=0 batches=0`
+        + ' protected_installer=0 protected_non_terminal=1 stopped_early=false',
+      `[github-app-events] retention done mode=dry_run cutoff=${CUTOFF.toISOString()} organizations=1 candidates=6 unfinished_180d=2 unfinished_uninstalled=3`
+        + ' deleted=0 batches=0 protected_installer=0 protected_non_terminal=1 errors=0 outcome=completed',
+    ]);
+    expect(await snapshot(org)).toEqual(before);
+    const done = await cleanupAt([org], { readRetentionMode: mode('delete'), retentionBatch: 1 });
+    expect(done.summary.retention).toMatchObject({ candidates: 6, unfinishedPastLimit: 2, unfinishedUninstalled: 3, deleted: 6, errors: 0 });
+    expect(await ids(org)).toEqual(kept);
   });
 });
 
@@ -395,8 +594,8 @@ describe('overlap and logs', () => {
     expect(retentionLines.length).toBeGreaterThanOrEqual(6);
     for (const line of retentionLines) {
       expect(line).toMatch(new RegExp(
-        `^\\[github-app-events\\] retention (?:org=${UUID} mode=(?:dry_run|delete) candidates=\\d+ deleted=\\d+ batches=\\d+ protected_installer=\\d+ protected_non_terminal=\\d+ stopped_early=(?:true|false)`
-        + '|done mode=(?:dry_run|delete) cutoff=\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d\\.\\d{3}Z organizations=\\d+ candidates=\\d+ deleted=\\d+ batches=\\d+ protected_installer=\\d+ protected_non_terminal=\\d+ errors=\\d+ outcome=(?:completed|stopped)'
+        `^\\[github-app-events\\] retention (?:org=${UUID} mode=(?:dry_run|delete) candidates=\\d+ unfinished_180d=\\d+ unfinished_uninstalled=\\d+ deleted=\\d+ batches=\\d+ protected_installer=\\d+ protected_non_terminal=\\d+ stopped_early=(?:true|false)`
+        + '|done mode=(?:dry_run|delete) cutoff=\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d\\.\\d{3}Z organizations=\\d+ candidates=\\d+ unfinished_180d=\\d+ unfinished_uninstalled=\\d+ deleted=\\d+ batches=\\d+ protected_installer=\\d+ protected_non_terminal=\\d+ errors=\\d+ outcome=(?:completed|stopped)(?:_with_errors)?'
         + '|off: nothing selected, nothing removed'
         + '|warning: GITHUB_APP_RETENTION_MODE is not off, dry_run or delete; running as dry_run)$'));
     }
