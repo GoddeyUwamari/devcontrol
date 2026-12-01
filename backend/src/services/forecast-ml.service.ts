@@ -10,9 +10,15 @@ export class ForecastMLService {
    * The forward projection from a daily series (F1). The Forecast passes its
    * non-negative projection series (forecast-history.ts
    * forecastProjectionSeries); this method does not change its input.
-   * The projection is floored at $0 in ONE place, on the method's output
-   * (forecast rulings Q1), and a non-finite value fails the forecast instead
-   * of reaching a total or the page.
+   *
+   * The model math is main's (1a3d0d50; F1 round 6, founder direction): each
+   * component (linear regression, moving average, Holt smoothing) is floored
+   * at $0 on its own, and the ensemble (0.25 / 0.25 / 0.50) floors its
+   * weighted sum again, so the projection is never below $0 (forecast
+   * rulings Q1). F1 keeps three changes that are not projection math: the
+   * moving-average trend needs two full windows (stage-a D9, founder ruling
+   * of round 6), dates step in UTC, and a non-finite value fails the
+   * forecast instead of reaching a total or the page.
    */
   generateForecast(
     historicalData: TimeSeriesPoint[],
@@ -23,25 +29,23 @@ export class ForecastMLService {
       throw new Error('Need at least 7 days of historical data for forecasting');
     }
 
-    let raw: TimeSeriesPoint[];
+    let predictions: TimeSeriesPoint[];
     switch (method) {
       case 'linear_regression':
-        raw = this.linearRegression(historicalData, forecastDays);
+        predictions = this.linearRegression(historicalData, forecastDays);
         break;
       case 'moving_average':
-        raw = this.movingAverage(historicalData, forecastDays);
+        predictions = this.movingAverage(historicalData, forecastDays);
         break;
       case 'exponential_smoothing':
-        raw = this.exponentialSmoothing(historicalData, forecastDays);
+        predictions = this.exponentialSmoothing(historicalData, forecastDays);
         break;
       case 'ensemble':
       default:
-        raw = this.ensemble(historicalData, forecastDays);
+        predictions = this.ensemble(historicalData, forecastDays);
         break;
     }
 
-    // The projection floor: forward values only, never the history.
-    const predictions = raw.map((p) => ({ ...p, value: Math.max(0, p.value) }));
     if (predictions.some((p) => !Number.isFinite(p.value))) {
       throw new Error('Forecast produced a non-finite value');
     }
@@ -74,7 +78,7 @@ export class ForecastMLService {
     const lastDate = new Date(historicalData[historicalData.length - 1].date);
     const predictions: TimeSeriesPoint[] = [];
     for (let i = 1; i <= forecastDays; i++) {
-      predictions.push({ date: dayAfter(lastDate, i), value: intercept + slope * (n + i - 1), actual: false });
+      predictions.push({ date: dayAfter(lastDate, i), value: Math.max(0, intercept + slope * (n + i - 1)), actual: false });
     }
     return predictions;
   }
@@ -106,7 +110,7 @@ export class ForecastMLService {
 
     const predictions: TimeSeriesPoint[] = [];
     for (let i = 1; i <= forecastDays; i++) {
-      predictions.push({ date: dayAfter(lastDate, i), value: average + trend * i, actual: false });
+      predictions.push({ date: dayAfter(lastDate, i), value: Math.max(0, average + trend * i), actual: false });
     }
     return predictions;
   }
@@ -137,14 +141,14 @@ export class ForecastMLService {
     const lastDate = new Date(historicalData[historicalData.length - 1].date);
     const predictions: TimeSeriesPoint[] = [];
     for (let i = 1; i <= forecastDays; i++) {
-      predictions.push({ date: dayAfter(lastDate, i), value: level + trend * i, actual: false });
+      predictions.push({ date: dayAfter(lastDate, i), value: Math.max(0, level + trend * i), actual: false });
     }
     return predictions;
   }
 
   /**
-   * Ensemble Method (combines multiple methods). Its components are not
-   * floored one by one: the one floor is on the ensemble's output.
+   * Ensemble Method (combines multiple methods): the weighted sum of the
+   * floored components, floored again (main's math).
    */
   private ensemble(
     historicalData: TimeSeriesPoint[],
@@ -161,7 +165,7 @@ export class ForecastMLService {
     for (let i = 0; i < forecastDays; i++) {
       predictions.push({
         date: lr[i].date,
-        value: lr[i].value * weights.lr + ma[i].value * weights.ma + es[i].value * weights.es,
+        value: Math.max(0, lr[i].value * weights.lr + ma[i].value * weights.ma + es[i].value * weights.es),
         actual: false,
       });
     }

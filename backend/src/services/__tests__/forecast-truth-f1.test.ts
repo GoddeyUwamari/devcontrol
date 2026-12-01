@@ -179,14 +179,16 @@ describe('projection floor', () => {
     fetchCostTrend.mockResolvedValue(trend('2026-09-01', (d) => (d <= '2026-11-29' ? { net: 3 - ((Date.parse(`${d}T00:00:00Z`) - start) / 86_400_000) * 0.1 } : null)));
     const f = await generate();
     expect(f.predictions.every((p) => p.value >= 0 && !Object.is(p.value, -0))).toBe(true);
-    expect(f.predicted30Day).toBe(0);
-    expect(f.predicted90Day).toBe(0);
+    // Main's per-component floors (round 6): Holt's floored part keeps a sub-cent residue that the
+    // unfloored linear part used to cancel; 30 days $0.0020 ($0.00), 90 days $0.0153 ($0.02).
+    expect(f.predicted30Day).toBeLessThan(0.005);
+    expect(Math.round(f.predicted90Day * 100) / 100).toBe(0.02);
     // The history is untouched by the floor.
     expect(f.historicalData.filter((p) => p.value < 0).length).toBeGreaterThan(50);
     expect(f.dailyRange.low).toBeLessThan(-5);
   });
 
-  it('the ML projection floors once, on the output: an all-negative history gives $0 a day, history values unchanged', () => {
+  it('the ML projection is never below $0: an all-negative history gives $0 a day, history values unchanged', () => {
     const history = Array.from({ length: 20 }, (_, i) => ({ date: new Date(Date.UTC(2026, 10, 1 + i)), value: -1 - (i % 3), actual: true }));
     const before = history.map((p) => p.value);
     const { predictions } = new ForecastMLService().generateForecast(history, 30);

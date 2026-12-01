@@ -164,7 +164,8 @@ describe('P-1: a day below $0 contributes $0 to the projection', () => {
     const start = Date.parse('2026-09-04T00:00:00Z');
     const f = await forecastOf(trend((d) => (d < '2026-09-04' || d > '2026-11-29' ? null : 3 - ((Date.parse(`${d}T00:00:00Z`) - start) / 86_400_000) * 0.1)));
     expect(f.predictions.every((x) => x.value >= 0 && !Object.is(x.value, -0))).toBe(true);
-    expect(f.predicted90Day).toBe(0);
+    // Round 6 (main's per-component floors): a sub-cent residue from the floored Holt part, $0.02 over 90 days.
+    expect(Math.round(f.predicted90Day * 100) / 100).toBe(0.02);
   });
 });
 
@@ -227,7 +228,9 @@ describe('P-2: the spike rule reads the same non-negative series', () => {
   });
 });
 
-// Values measured at 33261b02 with the same fixtures (f1-fix-round-5.md §4); no credit day and a +$25 charge are unchanged by round 5.
+// Values measured at 33261b02 with the same fixtures (f1-fix-round-5.md §4); no credit day is unchanged by rounds 5 and 6.
 const NO_CREDIT_30 = 18.08;
 const NO_CREDIT_90 = 51.41;
-const CHARGE_90 = 4.47;
+// A +$25 charge: $4.47 at 33261b02 and round 5 (components not floored one by one); round 6 restores
+// main's per-component floors (f1-fix-round-6.md §4), so it is main's value on this series.
+const CHARGE_90 = 62.26;
