@@ -107,7 +107,8 @@ describe('EKS extended support: coverage comes from the registry', () => {
     const { container } = renderPage()
     await waitFor(() => expect(screen.getByTestId('coverage-card-line')).toHaveTextContent(/^AWS cost optimization · 14 active checks$/))
     // The catalog's total (35) is never shown (scan result banner PR).
-    expect(container.textContent).not.toMatch(/(?<![\d.])35(?![\d.])|of 35/)
+    // Lookahead (?!\d|\.\d): "35." ending a sentence is caught; a decimal such as "35.7 GB" is not.
+    expect(container.textContent).not.toMatch(/(?<![\d.])35(?!\d|\.\d)|of 35/)
     expect(screen.getByTestId('coverage-services-line')).toHaveTextContent(/^EC2 · EBS · RDS · S3 · Lambda · DynamoDB · NAT Gateway · EKS · CloudWatch$/)
     const names = within(screen.getByTestId('check-names')).getAllByRole('listitem').map((li) => li.textContent)
     expect(names).toHaveLength(14)

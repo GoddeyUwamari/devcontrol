@@ -128,7 +128,7 @@ describe('C2: coverage comes from the registry', () => {
     await waitFor(() => expect(screen.getByTestId('coverage-card-line')).toHaveTextContent(/^AWS cost optimization · 14 active checks$/))
     expect(screen.getByTestId('coverage-services-line')).toHaveTextContent(/^EC2 · EBS · RDS · S3 · Lambda · DynamoDB · NAT Gateway · EKS · CloudWatch$/)
     expect(screen.getByTestId('coverage-line')).toHaveTextContent(/^14 active checks across EC2 · EBS · RDS · S3 · Lambda · DynamoDB · NAT Gateway · EKS · CloudWatch\.$/)
-    expect(container.textContent).not.toMatch(/(?<![\d.])35(?![\d.])|of 35/)
+    expect(container.textContent).not.toMatch(/(?<![\d.])35(?!\d|\.\d)|of 35/)
     expect(within(screen.getByTestId('coverage-services')).getAllByText(/./).map((el) => el.textContent)).toEqual(['EC2', 'EBS', 'RDS', 'S3', 'Lambda', 'DynamoDB', 'NAT Gateway', 'EKS', 'CloudWatch'])
 
     const names = within(screen.getByTestId('check-names')).getAllByRole('listitem').map((li) => li.textContent)

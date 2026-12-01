@@ -107,7 +107,7 @@ describe('C1: coverage comes from the registry', () => {
     expect(screen.queryByTestId('checks-summary-line')).not.toBeInTheDocument()
     expect(within(screen.getByTestId('checks-section')).getByText('How DevControl checks').closest('summary')).toHaveTextContent(/^How DevControl checks$/)
     expect(screen.getByTestId('coverage-line')).toHaveTextContent(/^14 active checks across EC2 · EBS · RDS · S3 · Lambda · DynamoDB · NAT Gateway · EKS · CloudWatch\.$/)
-    expect(container.textContent).not.toMatch(/(?<![\d.])35(?![\d.])|of 35/)
+    expect(container.textContent).not.toMatch(/(?<![\d.])35(?!\d|\.\d)|of 35/)
     expect(screen.getByTestId('checks-count-note')).toHaveTextContent('14 active checks today — not every possible AWS cost optimization.')
     expect(within(screen.getByTestId('coverage-services')).getAllByText(/./).map((el) => el.textContent)).toEqual(['EC2', 'EBS', 'RDS', 'S3', 'Lambda', 'DynamoDB', 'NAT Gateway', 'EKS', 'CloudWatch'])
 

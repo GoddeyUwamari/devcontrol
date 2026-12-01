@@ -188,6 +188,14 @@ describe('EKS extended support: a cluster AWS lists as in extended support (F2, 
     expect(result.issues[0].severity).toBe(service.calculateSeverity(365));
   });
 
+  it('severity comes from the shared calculateSeverity, not a fixed value: a spy returning MEDIUM makes the finding MEDIUM', async () => {
+    const severity = jest.spyOn(service, 'calculateSeverity').mockReturnValue('MEDIUM');
+    const { result } = await detect({ clusters: { 'cluster-placeholder-a': cluster('cluster-placeholder-a') } });
+    expect(result.issues).toHaveLength(1);
+    expect(result.issues[0].severity).toBe('MEDIUM');
+    expect(severity).toHaveBeenCalledWith(365);
+  });
+
   it('1.33 EXTENDED_SUPPORT with no dates in the answer: a finding; the description shows no dates it was not given', async () => {
     const { result } = await detect({ clusters: { 'cluster-placeholder-b': cluster('cluster-placeholder-b', { version: '1.33' }) } });
     expect(ids(result)).toEqual(['cluster-placeholder-b']);
@@ -520,6 +528,10 @@ describe('EKS extended support: one finding per cluster (F9, F8)', () => {
     expect(status.result.eksExtendedSupport.couldnt_check.version_conflict).toBe(1);
     const date = await detect({ clusters: { 'cluster-placeholder-a': cluster('cluster-placeholder-a') }, versions: [[V132, { ...V132, endOfExtendedSupportDate: d('2027-04-01T00:00:00Z') }]] });
     expect(date.result.eksExtendedSupport.couldnt_check.version_conflict).toBe(1);
+    // Rows that differ only in endOfStandardSupportDate conflict too (Stage A §9: conflicting rows -> couldn't check).
+    const standardDate = await detect({ clusters: { 'cluster-placeholder-a': cluster('cluster-placeholder-a') }, versions: [[V132, { ...V132, endOfStandardSupportDate: d('2026-03-24T00:00:00Z') }]] });
+    expect(standardDate.result.issues).toEqual([]);
+    expect(standardDate.result.eksExtendedSupport.couldnt_check.version_conflict).toBe(1);
     const dropped = await detect({ clusters: { 'cluster-placeholder-a': cluster('cluster-placeholder-a') }, versions: [[V132, { ...V132, endOfExtendedSupportDate: undefined }]] });
     expect(dropped.result.eksExtendedSupport.couldnt_check.version_conflict).toBe(1);
   });
