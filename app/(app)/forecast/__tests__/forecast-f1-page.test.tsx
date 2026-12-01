@@ -7,8 +7,8 @@
  */
 import { readFileSync } from 'fs'
 import { join } from 'path'
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { f1Forecast, preF1Forecast } from './f1-fixture'
 
@@ -216,6 +216,47 @@ describe('chart text', () => {
     getForecast.mockResolvedValue(f1Forecast())
     renderPage()
     expect(await screen.findByTestId('forecast-history-end')).toHaveTextContent('Actual spend through Nov 28, the last day AWS Cost Explorer has finished. Later days are predicted. Next 30 days counts from today (Nov 30).')
+  })
+})
+
+// Review S-3: the drawn y-axis labels, at the chart's measured width on the desktop (1280) and phone (390) pages.
+describe('y-axis labels as drawn', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  /** The chart at `width` px: each y label's text and height on the page, top first. */
+  async function labels(width: number, day?: number) {
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private readonly report: (entries: Array<{ contentRect: { width: number; height: number } }>) => void) {}
+      observe() { this.report([{ contentRect: { width, height: 300 } }]) }
+      unobserve() {}
+      disconnect() {}
+    })
+    const f = f1Forecast()
+    if (day !== undefined) f.historicalData = f.historicalData.map((p) => (new Date(p.date).toISOString().startsWith('2026-11-13') ? { ...p, value: day } : p))
+    getForecast.mockResolvedValue(f)
+    const { container } = renderPage()
+    const read = () => [...container.querySelectorAll('.recharts-cartesian-axis-tick-value')].filter((t) => t.textContent?.includes('$'))
+      .map((t) => ({ text: t.textContent, y: Number(t.getAttribute('y')) })).sort((a, b) => a.y - b.y)
+    await waitFor(() => expect(read().length).toBeGreaterThan(0))
+    return read()
+  }
+  const gaps = (ls: Array<{ y: number }>) => ls.slice(1).map((l, i) => l.y - ls[i].y)
+  /** The chart text is 12 px. */
+  const TEXT = 12
+
+  it.each([
+    ['desktop, positive only', 1118, 0.61, ['$1.50', '$1.00', '$0.50', '$0.00']],
+    ['desktop, a small negative day (the mock)', 1118, undefined, ['$1.50', '$1.00', '$0.50', '$0.00', '−$0.25']],
+    ['desktop, a −$25 day', 1118, -25, ['$10.00', '$0.00', '−$10.00', '−$20.00', '−$30.00']],
+    ['desktop, a −$500 day', 1118, -500, ['$200', '$0', '−$200', '−$400', '−$600']],
+    ['phone, positive only', 308, 0.61, ['$1.50', '$0']],
+    ['phone, a small negative day (the mock)', 308, undefined, ['$1.50', '$0', '−$0.25']],
+    ['phone, a −$25 day', 308, -25, ['$10.00', '$0', '−$30.00']],
+    ['phone, a −$500 day', 308, -500, ['$200', '$0', '−$600']],
+  ])('%s: these labels, none overlapping', async (_name, width, day, texts) => {
+    const drawn = await labels(width, day)
+    expect(drawn.map((l) => l.text)).toEqual(texts)
+    expect(Math.min(...gaps(drawn))).toBeGreaterThanOrEqual(TEXT)
   })
 })
 

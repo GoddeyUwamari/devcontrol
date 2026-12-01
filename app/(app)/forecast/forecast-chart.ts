@@ -71,13 +71,16 @@ function niceStep(raw: number): number {
 const tidy = (v: number) => Math.round(v * 1e9) / 1e9
 
 /**
- * Y ticks for $/day values: $0, then about three steps up to the top. Below
- * $0 only when a value is: half a step when that covers it, else whole steps.
+ * Y ticks for $/day values: $0, then steps up to the top. Below $0 only when a
+ * value is: half a step when that covers it, else whole steps. The step comes
+ * from the larger side of $0, so neither side has more than three steps: a
+ * small account with one large credit (-$25 beside $0.61 a day) keeps a
+ * readable axis (review S-3).
  */
 export function yAxisTicks(values: number[]): { ticks: number[]; compact: number[]; domain: [number, number] } {
   const max = Math.max(0, ...values)
   const min = Math.min(0, ...values)
-  const step = niceStep(max > 0 ? max / 3 : Math.abs(min) / 2)
+  const step = niceStep(Math.max(max, -min) / 3)
   const top = tidy(Math.max(step, Math.ceil(tidy(max / step)) * step))
   const ticks: number[] = []
   for (let v = 0; v <= top + 1e-9; v = tidy(v + step)) ticks.push(v)

@@ -96,6 +96,75 @@ describe('yAxisTicks', () => {
   })
 })
 
+// Review S-3: the step came from the positive side only. $0.61 a day with a −$25 credit gave 104 ticks at a $0.25 step.
+describe('yAxisTicks: the step covers both sides of $0', () => {
+  /** Ten $0.61 days, plus the given days. */
+  const days = (...extra: number[]) => [...Array<number>(10).fill(0.61), ...extra]
+  const steps = (ticks: number[]) => ticks.slice(1).map((v, i) => Math.round((v - ticks[i]) * 1e6) / 1e6)
+
+  it('positive-only history: unchanged, from $0', () => {
+    expect(yAxisTicks(days(1.38))).toEqual({ ticks: [0, 0.5, 1, 1.5], compact: [0, 1.5], domain: [0, 1.5] })
+    expect(yAxisTicks([1850, 1790, 1910])).toEqual({ ticks: [0, 1000, 2000], compact: [0, 2000], domain: [0, 2000] })
+  })
+
+  it('an ordinary small negative day: the approved mock\'s half step, unchanged', () => {
+    expect(yAxisTicks(days(1.38, -0.08))).toEqual({ ticks: [-0.25, 0, 0.5, 1, 1.5], compact: [-0.25, 0, 1.5], domain: [-0.25, 1.5] })
+    expect(yAxisTicks(days(1.38, -0.4)).ticks).toEqual([-0.5, 0, 0.5, 1, 1.5])
+  })
+
+  it('a large negative day sets the step: −$25 beside $0.61 a day', () => {
+    expect(yAxisTicks(days(-25))).toEqual({ ticks: [-30, -20, -10, 0, 10], compact: [-30, 0, 10], domain: [-30, 10] })
+    expect(yAxisTicks(days(1.38, -25)).ticks).toEqual([-30, -20, -10, 0, 10])
+    expect(yAxisTicks(days(-500)).ticks).toEqual([-600, -400, -200, 0, 200])
+    const ticks = yAxisTicks(days(-25)).ticks
+    expect(ticks.map((v) => formatYAxisTick(v, ticks))).toEqual(['−$30.00', '−$20.00', '−$10.00', '$0.00', '$10.00'])
+  })
+
+  it('mixed ranges: whichever side is larger sets the step', () => {
+    expect(yAxisTicks([3, -2.2]).ticks).toEqual([-3, -2, -1, 0, 1, 2, 3])
+    expect(yAxisTicks([2.2, -3]).ticks).toEqual([-3, -2, -1, 0, 1, 2, 3])
+    expect(yAxisTicks([4, -25]).ticks).toEqual([-30, -20, -10, 0, 10])
+    expect(yAxisTicks([25, -4]).ticks).toEqual([-5, 0, 10, 20, 30])
+    expect(yAxisTicks([-0.61, -0.5])).toEqual({ ticks: [-0.75, -0.5, -0.25, 0, 0.25], compact: [-0.75, 0, 0.25], domain: [-0.75, 0.25] })
+  })
+
+  it('every pair of sizes: every value is inside the domain, at most seven ticks, distinct labels, no negative lost', () => {
+    const sizes = [0, 0.004, 0.08, 0.61, 1.38, 7, 25, 99, 100, 500, 1850, 12_500, 2_000_000]
+    for (const max of sizes) for (const low of sizes) {
+      const values = [max, -low]
+      const { ticks, compact, domain } = yAxisTicks(values)
+      const where = JSON.stringify({ max, low, ticks })
+      expect(domain[0], where).toBeLessThanOrEqual(-low)
+      expect(domain[1], where).toBeGreaterThanOrEqual(max)
+      expect([ticks[0], ticks.at(-1)], where).toEqual(domain)
+      expect(domain[0] < 0, where).toBe(low > 0)
+      expect(ticks, where).toContain(0)
+      expect(ticks.length, where).toBeLessThanOrEqual(7)
+      expect([...ticks].sort((a, b) => a - b), where).toEqual(ticks)
+      // One step, but for a half step below $0.
+      const all = steps(ticks)
+      expect(new Set(all.slice(1)).size, where).toBeLessThanOrEqual(1)
+      if (all.length > 1) expect([all[1], all[1] / 2], where).toContain(all[0])
+      expect(compact.every((v) => ticks.includes(v)), where).toBe(true)
+      if (Math.max(max, low) >= 0.08) {
+        const labels = ticks.map((v) => formatYAxisTick(v, ticks))
+        expect(new Set(labels).size, where).toBe(labels.length)
+        expect(labels.every((l, i) => l.startsWith('−') === ticks[i] < 0), where).toBe(true)
+      }
+    }
+  })
+
+  it('the history is drawn as it is: a −$25 day stays −$25, inside the axis', () => {
+    const f = f1Forecast()
+    f.historicalData = f.historicalData.map((p) => (key(p.date) === '2026-11-13' ? { ...p, value: -25 } : p))
+    const chart = buildForecastChart(f)
+    expect(chart.rows.find((r) => r.key === '2026-11-13')!.historical).toBe(-25)
+    expect(chart.rows.filter((r) => r.historical !== null).map((r) => r.historical)).toEqual(f.historicalData.slice(-30).map((p) => p.value))
+    expect([chart.yDomain, chart.yTicks, chart.yTicksCompact]).toEqual([[-30, 10], [-30, -20, -10, 0, 10], [-30, 0, 10]])
+    expect(chart.creditDays).toEqual([{ label: 'Nov 13', value: -25 }])
+  })
+})
+
 // Review N-3 (Q12): the desktop "credit day" label and the phone "(lowest …)" note name the lowest day.
 describe('credit days on the chart', () => {
   it('with several credit days in view, the lowest comes first', () => {
