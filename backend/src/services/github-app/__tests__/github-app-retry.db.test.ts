@@ -18,7 +18,7 @@
  */
 import net from 'net';
 import { DatabaseError, Pool, PoolClient } from 'pg';
-import { installTenantTagReset } from '../../../config/database';
+import { installConnectionErrorHandling, installTenantTagReset } from '../../../config/database';
 import { NORMALIZER_VERSION } from '../contract';
 import { deployRuleBody, storedDeployRule } from '../deploy-rule';
 import { ConnectionSource, withOrgClient } from '../db';
@@ -44,7 +44,7 @@ import {
   STALE_PENDING_MINUTES,
 } from '../../../repositories/pipeline-events.repository';
 import { listRepositoryActivity } from '../../../repositories/pipeline-repositories.repository';
-import { GitHubAppEventsJob, RETRY_LOCK_KEY } from '../../../jobs/github-app-events.job';
+import { CLEANUP_LOCK_KEY, EventsJobLockLostError, GitHubAppEventsJob, RETRY_LOCK_KEY } from '../../../jobs/github-app-events.job';
 import { CLIENT_SECRET, createFixtures, dbConfig, enabledConfig, WEBHOOK_SECRET } from './fixtures/db';
 import { pullRequestClosed, signedDelivery, uniqueId, workflowJobCompleted } from './fixtures/payloads';
 
@@ -1108,5 +1108,228 @@ describe('the job (ruling 2: flag; ruling 9: concurrency and interruption)', () 
     clock = 0;
     expect(await job.runRetry()).toMatchObject({ ran: true, summary: { considered: 1 } });
     expect([await pending(orgs[0]), await pending(orgs[1])]).toEqual([0, 0]);
+  });
+});
+
+describe('lock loss (pg pool option (a)): a run whose lock connection ends stops and fails, never goes on without the lock', () => {
+  // Built like the application pool: the tenant-tag release and the connection error handling of config/database.ts.
+  let own: Pool;
+  beforeAll(() => {
+    own = installConnectionErrorHandling(installTenantTagReset(new Pool({ ...dbConfig(), max: 4, options: '-c role=devcontrol' })));
+  });
+  afterAll(() => own.end());
+
+  /** The sessions holding the job's advisory lock for `key`. */
+  const lockHolderPids = async (key: string): Promise<number[]> => (await fx.admin.query(
+    `SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND granted
+        AND objid = (hashtextextended($1, 0) & 4294967295)::bigint::oid
+        AND classid = ((hashtextextended($1, 0) >> 32) & 4294967295)::bigint::oid`, [key])).rows.map((r) => Number(r.pid));
+
+  /** A source over `own` that remembers every client it hands out: the run's first is its lock connection. */
+  const watching = () => {
+    const clients: PoolClient[] = [];
+    const source: ConnectionSource = { connect: (async () => {
+      const c = await own.connect();
+      clients.push(c);
+      return c;
+    }) as ConnectionSource['connect'] };
+    return { source, clients };
+  };
+
+  /** Ends the run's lock connection from the server side and waits until node-pg has seen the end. */
+  const killLock = async (lock: PoolClient, key: string) => {
+    const pid = (lock as unknown as { processID: number }).processID;
+    expect(await lockHolderPids(key)).toEqual([pid]);
+    const end = new Promise<void>((r) => lock.once('end', () => r()));
+    expect((await fx.admin.query('SELECT pg_terminate_backend($1) AS t', [pid])).rows[0].t).toBe(true);
+    await within(end, 10_000, 'the lock connection never ended');
+    return pid;
+  };
+
+  let exitSpy: jest.SpyInstance;
+  let errorSpy: jest.SpyInstance;
+  beforeEach(() => {
+    exitSpy = jest.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  });
+  afterEach(() => {
+    exitSpy.mockRestore();
+    errorSpy.mockRestore();
+  });
+
+  it('retry: the lock ends during the first event; no further event or organization is processed, the run rejects, and the next run finishes', async () => {
+    const orgs = (await Promise.all([fx.org(), fx.org()])).sort();
+    const ids: string[][] = [[], []];
+    for (const [i, org] of orgs.entries()) {
+      const c = await connected(org);
+      for (let k = 0; k < 2 - i; k += 1) {
+        ids[i].push(await store(fx.admin, org, c, { status: 'failed', reason: 'db_40p01', attempts: 1, age: '2 hours', processedAge: '2 hours' }));
+      }
+    }
+    const { source, clients } = watching();
+    const processed: string[] = [];
+    const lines: string[] = [];
+    let deadPid: number | null = null;
+    const job = new GitHubAppEventsJob({ source, readConfig: enabledConfig, listOrganizations: async () => orgs, log: (l) => lines.push(l),
+      processor: async (client, o, ev) => {
+        // The first event: its lock connection is ended while it is being processed.
+        if (processed.length === 0) deadPid = await killLock(clients[0], RETRY_LOCK_KEY);
+        processed.push(ev.id);
+        return processEvent(client, o, ev);
+      } });
+
+    const failure = await job.runRetry().then(() => null, (error: unknown) => error);
+    expect(failure).toBeInstanceOf(EventsJobLockLostError);
+    // The event in progress (its own transaction) finished; nothing after it ran.
+    expect(processed).toEqual([ids[0][0]]);
+    expect(await rowOf(ids[0][0])).toMatchObject({ status: 'processed', attempts: 2 });
+    expect(await rowOf(ids[0][1])).toMatchObject({ status: 'failed', reason: 'db_40p01', attempts: 1 });
+    expect(await rowOf(ids[1][0])).toMatchObject({ status: 'failed', reason: 'db_40p01', attempts: 1 });
+    expect(lines).toContain('[github-app-events] retry stopped reason=lock_lost');
+    expect(lines.some((l) => /retry done .* stopped_early=true/.test(l))).toBe(true);
+    // No session holds the lock, no second lock was taken, and the process never exited.
+    expect(await lockHolderPids(RETRY_LOCK_KEY)).toEqual([]);
+    expect(exitSpy).not.toHaveBeenCalled();
+    // The pool's handler logged the end (code and message only).
+    expect(errorSpy.mock.calls.map((a) => a.join(' '))).toContain(
+      '[DB] pooled connection error: code=57P01 message="terminating connection due to administrator command"');
+
+    // The next run takes the lock on a new connection and processes the rest.
+    clients.length = 0;
+    const next = await job.runRetry();
+    expect((clients[0] as unknown as { processID: number }).processID).not.toBe(deadPid);
+    expect(next).toMatchObject({ ran: true, summary: { considered: 2, recorded: 2, errors: 0 } });
+    expect(processed).toEqual([ids[0][0], ...[ids[0][1], ids[1][0]]]);
+    expect(await lockHolderPids(RETRY_LOCK_KEY)).toEqual([]);
+  });
+
+  it('cleanup: the lock ends before the first organization; nothing is marked, and the scheduled run logs code=lock_lost', async () => {
+    const org = await fx.org();
+    const c = await connected(org, { claimed: false });
+    const id = await store(fx.admin, org, c, { reason: NOT_CLAIMED_REASON, attempts: 1, age: '8 days' });
+    const before = await wholeRow(id);
+    const { source, clients } = watching();
+    const lines: string[] = [];
+    let killed = false;
+    const job = new GitHubAppEventsJob({ source, readConfig: enabledConfig, log: (l) => lines.push(l),
+      readRetentionMode: () => ({ mode: 'dry_run', warning: null }),
+      listOrganizations: async () => {
+        await killLock(clients[0], CLEANUP_LOCK_KEY);
+        killed = true;
+        return [org];
+      } });
+    // As the cron runs it; again while another suite's cleanup holds the shared lock.
+    const scheduled = (job as unknown as { scheduled(kind: string, run: () => Promise<unknown>): Promise<void> }).scheduled.bind(job);
+    for (const until = Date.now() + 30_000; !killed && Date.now() < until;) {
+      clients.length = 0;
+      lines.length = 0;
+      await scheduled('cleanup', () => job.runCleanup());
+      if (!killed) await new Promise((r) => setTimeout(r, 100));
+    }
+    expect(killed).toBe(true);
+    expect(lines).toEqual([
+      expect.stringMatching(/^\[github-app-events\] cleanup done organizations=0 expired_claim_holds=0 expired_unprocessed=0 errors=0 stopped_early=true ms=\d+$/),
+      expect.stringMatching(/^\[github-app-events\] retention done mode=dry_run .* organizations=0 candidates=0 .* outcome=stopped$/),
+      '[github-app-events] cleanup stopped reason=lock_lost',
+      '[github-app-events] cleanup error code=lock_lost',
+    ]);
+    expect(await wholeRow(id)).toBe(before);
+    expect(await lockHolderPids(CLEANUP_LOCK_KEY)).toEqual([]);
+    expect(exitSpy).not.toHaveBeenCalled();
+  });
+
+  // pg-pool-review-a L-2 (its test W2), with the loss strictly inside the expiry: after its first statement, before its second.
+  it('cleanup, delete mode: the lock ends during an organization\'s expiry; that expiry finishes, no retention delete starts, the next organization is untouched, the run rejects, and the next run finishes', async () => {
+    const orgs = (await Promise.all([fx.org(), fx.org()])).sort();
+    const rows = [];
+    for (const org of orgs) {
+      const c = await connected(org, { claimed: false });
+      rows.push({
+        hold: await store(fx.admin, org, c, { reason: NOT_CLAIMED_REASON, attempts: 1, age: '8 days' }),
+        unprocessed: await store(fx.admin, org, c, { age: '8 days' }),
+        old: await store(fx.admin, org, c, { status: 'processed', age: '120 days', processedAge: '120 days' }),
+      });
+    }
+    const [a, b] = rows;
+    const before = { aOld: await wholeRow(a.old), b: await Promise.all(Object.values(b).map(wholeRow)) };
+
+    // The run's first client is its lock connection, used as it is; every other one records its statements and,
+    // in the first run, ends the lock right after the first expiry statement has completed.
+    const clients: PoolClient[] = [];
+    const statements: string[] = [];
+    let deadPid: number | null = null;
+    const source: ConnectionSource = { connect: (async () => {
+      const real = await own.connect();
+      clients.push(real);
+      if (clients.length === 1) return real;
+      const query = async (text: string, values?: unknown[]) => {
+        statements.push(text);
+        const result = await real.query(text, values);
+        if (deadPid === null && /^\s*UPDATE pipeline_events\b/.test(text)) deadPid = await killLock(clients[0], CLEANUP_LOCK_KEY);
+        return result;
+      };
+      return new Proxy(real, { get: (target, prop) => {
+        if (prop === 'query') return query;
+        const value = Reflect.get(target, prop, target) as unknown;
+        return typeof value === 'function' ? value.bind(target) : value;
+      } });
+    }) as ConnectionSource['connect'] };
+    const count = (pattern: RegExp) => statements.filter((text) => pattern.test(text)).length;
+    const EXPIRY = /^\s*UPDATE pipeline_events\b/;
+    const DELETE = /\bDELETE\s+FROM\b/;
+
+    const lines: string[] = [];
+    const job = new GitHubAppEventsJob({ source, readConfig: enabledConfig, listOrganizations: async () => orgs, log: (l) => lines.push(l),
+      readRetentionMode: () => ({ mode: 'delete', warning: null }) });
+    /** One cleanup run that got its lock. Another suite's cleanup may hold it (shared database): wait in the lock's own queue until it is free. */
+    const cleanup = async () => {
+      for (const until = Date.now() + 30_000; Date.now() < until;) {
+        clients.length = 0;
+        statements.length = 0;
+        lines.length = 0;
+        const outcome = await job.runCleanup().then((result) => ({ result, failure: null }), (failure: unknown) => ({ result: null, failure }));
+        if (outcome.result === null || outcome.result.ran || outcome.result.reason !== 'lock_held') return outcome;
+        // A transaction lock in a one-statement transaction: granted once the holder is done, and gone when the statement ends.
+        await fx.admin.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [CLEANUP_LOCK_KEY]);
+      }
+      throw new Error('the cleanup run never got its lock');
+    };
+
+    const first = await cleanup();
+    expect(deadPid).not.toBeNull();
+    // The run failed as a lock loss: no result, and the line the operator sees.
+    expect(first.failure).toBeInstanceOf(EventsJobLockLostError);
+    expect(lines).toContain('[github-app-events] cleanup stopped reason=lock_lost');
+    // The expiry already started finished: its second statement ran after the loss.
+    expect(count(EXPIRY)).toBe(2);
+    expect(await rowOf(a.hold)).toMatchObject({ status: 'ignored', reason: 'hold_expired', unprocessed: false });
+    expect(await rowOf(a.unprocessed)).toMatchObject({ status: 'ignored', reason: 'hold_expired', unprocessed: false });
+    // Retention started no delete, though it saw a row to delete (a read).
+    expect(await wholeRow(a.old)).toBe(before.aOld);
+    expect(count(DELETE)).toBe(0);
+    expect(lines).toContainEqual(expect.stringMatching(
+      new RegExp(`retention org=${orgs[0]} mode=delete candidates=1 .* deleted=0 batches=0 .* stopped_early=true$`)));
+    // The next organization was not processed: no connection, no line, no change. Lock, A's expiry, A's count: three connections.
+    expect(clients).toHaveLength(3);
+    expect(lines.filter((l) => l.includes(orgs[1]))).toEqual([]);
+    expect(await Promise.all(Object.values(b).map(wholeRow))).toEqual(before.b);
+    // No connection of this run holds the lock again (another suite's may, by now), and the process never exited.
+    const pids = clients.map((c) => (c as unknown as { processID: number }).processID);
+    expect((await lockHolderPids(CLEANUP_LOCK_KEY)).filter((pid) => pids.includes(pid))).toEqual([]);
+    expect(exitSpy).not.toHaveBeenCalled();
+
+    // The next run takes the lock on a new connection and completes the rest: A's delete, all of B.
+    const next = await cleanup();
+    expect(next.failure).toBeNull();
+    expect((clients[0] as unknown as { processID: number }).processID).not.toBe(deadPid);
+    expect(next.result).toMatchObject({ ran: true, summary: {
+      claimHolds: 1, unprocessed: 1, organizations: 2, errors: 0, stoppedEarly: false,
+      retention: { mode: 'delete', candidates: 2, deleted: 2, errors: 0, stoppedEarly: false },
+    } });
+    expect(await rowOf(b.hold)).toMatchObject({ status: 'ignored', reason: 'hold_expired' });
+    expect(await rowOf(b.unprocessed)).toMatchObject({ status: 'ignored', reason: 'hold_expired' });
+    expect([await wholeRow(a.old), await wholeRow(b.old)]).toEqual([undefined, undefined]);
+    // Deleted once, and never anything else of A's.
+    expect(await Promise.all([a.hold, a.unprocessed].map(async (id) => (await rowOf(id)).reason))).toEqual(['hold_expired', 'hold_expired']);
   });
 });

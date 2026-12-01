@@ -44,6 +44,8 @@ import { retainOrganization, retentionCutoff } from '../services/github-app/rete
  *  - each kind of run holds its own session advisory try-lock on a dedicated
  *    connection for the whole run. A second runner (another process, a
  *    deploy restart) skips. A dead process's lock ends with its connection;
+ *    a live run whose lock connection ends stops and fails (lock_lost)
+ *    rather than go on without the lock;
  *  - an in-process flag stops a run overlapping itself;
  *  - every event is its own transaction and every expiry statement its own
  *    statement. A run cut short leaves each row either done or untouched,
@@ -200,10 +202,10 @@ export class GitHubAppEventsJob {
       this.deps.log(`${PREFIX} retry skipped reason=feature_off`);
       return { ran: false, reason: 'feature_off' };
     }
-    return this.exclusive('retry', RETRY_LOCK_KEY, async () => {
+    return this.exclusive('retry', RETRY_LOCK_KEY, async (lockHeld) => {
       const started = this.deps.now();
       const summary: RetryRunSummary = { ...emptyRetryCounts(), organizations: 0, errors: 0, stoppedEarly: false };
-      const keepGoing = () => summary.considered < this.deps.perRun && this.deps.now() - started < this.deps.budgetMs;
+      const keepGoing = () => lockHeld() && summary.considered < this.deps.perRun && this.deps.now() - started < this.deps.budgetMs;
       for (const organizationId of rotateAfter(await this.deps.listOrganizations(this.deps.source), this.retryCursor)) {
         if (!keepGoing()) {
           summary.stoppedEarly = true;
@@ -246,7 +248,7 @@ export class GitHubAppEventsJob {
    * mode and cutoff are fixed once, at the start of the run.
    */
   async runCleanup(): Promise<RunResult<CleanupRunSummary>> {
-    return this.exclusive('cleanup', CLEANUP_LOCK_KEY, async () => {
+    return this.exclusive('cleanup', CLEANUP_LOCK_KEY, async (lockHeld) => {
       const started = this.deps.now();
       const retentionMode = this.deps.readRetentionMode();
       const cutoff = retentionCutoff(started);
@@ -257,7 +259,7 @@ export class GitHubAppEventsJob {
       };
       if (retentionMode.warning) this.deps.log(`${PREFIX} retention warning: ${retentionMode.warning}`);
       const summary: CleanupRunSummary = { claimHolds: 0, unprocessed: 0, organizations: 0, errors: 0, stoppedEarly: false, retention };
-      const keepGoing = () => this.deps.now() - started < this.deps.budgetMs;
+      const keepGoing = () => lockHeld() && this.deps.now() - started < this.deps.budgetMs;
       for (const organizationId of await this.deps.listOrganizations(this.deps.source)) {
         if (!keepGoing()) {
           summary.stoppedEarly = true;
@@ -323,8 +325,17 @@ export class GitHubAppEventsJob {
    * session holds the lock. The lock is always released before the
    * connection goes back to the pool; if the unlock fails, the connection is
    * destroyed instead, so no pooled connection keeps the lock.
+   *
+   * The lock lives only as long as that connection. If the connection ends
+   * during the run (the server or the network ended it; the pool's
+   * connection error handling keeps the process up), the lock is gone and
+   * another runner may take it. `fn` gets `lockHeld`, which turns false at
+   * once; the runs check it before each event, each retention delete and
+   * each organization, so the run stops after the unit in progress. The run
+   * then rejects with EventsJobLockLostError: never a successful result,
+   * never a second lock taken mid-run.
    */
-  private async exclusive<T>(kind: 'retry' | 'cleanup', key: string, fn: () => Promise<T>): Promise<RunResult<T>> {
+  private async exclusive<T>(kind: 'retry' | 'cleanup', key: string, fn: (lockHeld: () => boolean) => Promise<T>): Promise<RunResult<T>> {
     if (this.running[kind]) {
       this.deps.log(`${PREFIX} ${kind} skipped reason=already_running`);
       return { ran: false, reason: 'already_running' };
@@ -333,25 +344,50 @@ export class GitHubAppEventsJob {
     try {
       const client = await this.deps.source.connect();
       let broken: Error | undefined;
+      let lockLost = false;
+      const onConnectionLost = () => {
+        lockLost = true;
+      };
+      client.on('error', onConnectionLost);
+      client.on('end', onConnectionLost);
       try {
         const { rows } = await client.query<{ locked: boolean }>('SELECT pg_try_advisory_lock(hashtextextended($1, 0)) AS locked', [key]);
         if (rows[0]?.locked !== true) {
           this.deps.log(`${PREFIX} ${kind} skipped reason=lock_held`);
           return { ran: false, reason: 'lock_held' };
         }
+        let summary: T;
         try {
-          return { ran: true, summary: await fn() };
+          summary = await fn(() => !lockLost);
         } finally {
-          await client.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [key]).catch((error: unknown) => {
-            broken = error instanceof Error ? error : new Error('advisory unlock failed');
-          });
+          if (lockLost) {
+            // Nothing to unlock: the lock ended with its connection, which is destroyed below.
+            broken = new EventsJobLockLostError(kind);
+            this.deps.log(`${PREFIX} ${kind} stopped reason=lock_lost`);
+          } else {
+            await client.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [key]).catch((error: unknown) => {
+              broken = error instanceof Error ? error : new Error('advisory unlock failed');
+            });
+          }
         }
+        if (lockLost) throw broken;
+        return { ran: true, summary };
       } finally {
+        client.removeListener('error', onConnectionLost);
+        client.removeListener('end', onConnectionLost);
         client.release(broken);
       }
     } finally {
       this.running[kind] = false;
     }
+  }
+}
+
+/** A run whose lock connection ended mid-run: it stopped without finishing (see exclusive). */
+export class EventsJobLockLostError extends Error {
+  constructor(readonly kind: 'retry' | 'cleanup') {
+    super(`github app events ${kind}: advisory lock connection lost`);
+    this.name = 'EventsJobLockLostError';
   }
 }
 
@@ -377,5 +413,5 @@ function formatCounts(c: RetryCounts): string {
 
 /** A SQLSTATE-style code for a log line; never an error message. */
 function codeOf(error: unknown): string {
-  return failureReason(error);
+  return error instanceof EventsJobLockLostError ? 'lock_lost' : failureReason(error);
 }

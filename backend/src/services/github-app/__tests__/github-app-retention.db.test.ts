@@ -95,6 +95,9 @@ function recording(texts: string[]): ConnectionSource {
           return c.query(text as string, values);
         },
         release: (e?: Error | boolean) => c.release(e),
+        // The job watches its lock connection for an end (lock loss): watch the real one.
+        on: (event: string, listener: (...args: unknown[]) => void) => c.on(event as 'error', listener),
+        removeListener: (event: string, listener: (...args: unknown[]) => void) => c.removeListener(event, listener),
       } as unknown as PoolClient;
     }) as unknown as ConnectionSource['connect'],
   };
@@ -301,6 +304,9 @@ describe('a batch that fails (a real database error, after earlier batches commi
             return c.query(text, values);
           },
           release: (e?: Error | boolean) => c.release(e),
+          // The job watches its lock connection for an end (lock loss): watch the real one.
+          on: (event: string, listener: (...args: unknown[]) => void) => c.on(event as 'error', listener),
+          removeListener: (event: string, listener: (...args: unknown[]) => void) => c.removeListener(event, listener),
         } as unknown as PoolClient;
       }) as unknown as ConnectionSource['connect'],
     };
