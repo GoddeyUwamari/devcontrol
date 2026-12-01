@@ -239,6 +239,9 @@ describe('a cleanup run on a spy connection (no database)', () => {
           return { rows: [], rowCount: 0 };
         },
         release: () => undefined,
+        // The job watches its lock connection for an end (lock loss); this one never ends.
+        on: () => undefined,
+        removeListener: () => undefined,
       }) as unknown as PoolClient) as unknown as ConnectionSource['connect'],
     };
     return { source, sent, remaining, deletes };
