@@ -124,6 +124,70 @@ export function installTenantTagReset(target: Pool): Pool {
 }
 
 /**
+ * The loggable part of a pooled connection's error: its code (a SQLSTATE
+ * such as 57P01 or 25P03, a Node code such as ECONNRESET, or "-") and its
+ * message, nothing else. Never the error object: pg-pool attaches the
+ * client to it (err.client), and printing that puts the database host, user
+ * and name in the log. A Node socket error's message can name the peer
+ * ("connect ECONNREFUSED 10.0.0.5:5432"), so the error's own address and
+ * port are masked in it. The message is JSON-quoted: one line, always.
+ */
+export function describeConnectionError(error: unknown): string {
+  const fields = (typeof error === 'object' && error !== null ? error : {}) as {
+    code?: unknown;
+    message?: unknown;
+    address?: unknown;
+    port?: unknown;
+  };
+  const code = typeof fields.code === 'string' && fields.code !== '' ? fields.code : '-';
+  let message = typeof fields.message === 'string' ? fields.message : '';
+  for (const key of ['address', 'port'] as const) {
+    const value = fields[key];
+    if ((typeof value === 'string' && value !== '') || typeof value === 'number') {
+      message = message.split(String(value)).join(`<${key}>`);
+    }
+  }
+  return `code=${code} message=${JSON.stringify(message)}`;
+}
+
+/**
+ * Keeps one ended connection from taking the process down.
+ *
+ * pg-pool listens for 'error' only while a client is idle: it removes its
+ * listener at checkout and adds it back at release. node-pg emits 'error'
+ * when the server or the network ends a connection -- even after it has
+ * rejected the query that was running on it -- so an error on a checked-out
+ * client had no listener and became an uncaught exception. That covered a
+ * request awaiting an external call, a job holding a lock connection, and a
+ * transaction our own SET LOCAL idle_in_transaction_session_timeout ended
+ * (25P03).
+ *
+ * So every physical connection gets one permanent listener when the pool
+ * opens it ('connect' fires once per connection, before its first
+ * checkout). It only logs: it never releases, retries or reconnects, and
+ * hides nothing from the code using the connection. That code's running
+ * query still rejects with the server's error, and every later query on the
+ * connection rejects (the client is no longer queryable). pg-pool destroys
+ * a non-queryable client at release -- with or without an error -- and
+ * drops an idle one itself; then the pool's own 'error' event fires, logged
+ * here too (no process.exit: a restart does not bring a database back).
+ *
+ * This is no process-wide handler: an error anywhere else still crashes as
+ * it did. Exported so tests can apply it to pools they build themselves.
+ */
+export function installConnectionErrorHandling(target: Pool): Pool {
+  target.on('connect', (client) => {
+    client.on('error', (error) => {
+      console.error(`[DB] pooled connection error: ${describeConnectionError(error)}`);
+    });
+  });
+  target.on('error', (error) => {
+    console.error(`[DB] idle pooled connection removed: ${describeConnectionError(error)}`);
+  });
+  return target;
+}
+
+/**
  * Throws unless `executor`'s connection is tagged for exactly
  * `organizationId`. For background work on RLS-protected tables, where an
  * untagged or differently-tagged connection doesn't error -- it silently
@@ -350,10 +414,9 @@ const rawPool = new Pool({
 // set_config(..., false) -- no per-helper cleanup needed.
 installTenantTagReset(rawPool);
 
-rawPool.on('error', (err) => {
-  console.error('Unexpected database error:', err);
-  process.exit(-1);
-});
+// A connection the server or the network ends is logged and discarded; the
+// process keeps serving (replaces the old process.exit(-1) pool listener).
+installConnectionErrorHandling(rawPool);
 
 /**
  * Holds the per-request, RLS-context-tagged client set by auth.middleware.ts.
