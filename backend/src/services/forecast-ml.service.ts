@@ -7,8 +7,9 @@ const dayAfter = (last: Date, i: number) => new Date(last.getTime() + i * DAY_MS
 
 export class ForecastMLService {
   /**
-   * The forward projection from a daily history (F1). The history is the
-   * actual daily net amount and may be negative; it is never floored here.
+   * The forward projection from a daily series (F1). The Forecast passes its
+   * non-negative projection series (forecast-history.ts
+   * forecastProjectionSeries); this method does not change its input.
    * The projection is floored at $0 in ONE place, on the method's output
    * (forecast rulings Q1), and a non-finite value fails the forecast instead
    * of reaching a total or the page.

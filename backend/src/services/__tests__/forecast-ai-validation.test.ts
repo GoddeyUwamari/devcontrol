@@ -15,6 +15,7 @@ import { ForecastAIService } from '../forecast-ai.service';
 import {
   checkEvidenceLines,
   checkSummary,
+  factsForPrompt,
   forecastFacts,
   projectedUsd,
   recordedUsd,
@@ -97,13 +98,19 @@ describe('facts', () => {
       .toEqual([expect.objectContaining({ kind: 'credit', count: 1, date: '2026-11-10', amount: -0.005 })]);
   });
 
-  // Review N-3 (Q06): with a net-negative average, "more than twice the average" is not a spike.
-  it('no spike evidence when the finished-day average is not above $0', () => {
+  // Review N-3 (Q06), re-ruled in F1 round 5: the spike rule's average counts days below $0 as $0, so a
+  // net-negative average no longer decides it. Only when that average is $0 (no day above $0) is nothing a spike.
+  it('spike evidence comes from the average counting days below $0 as $0, not from a net-negative average', () => {
     const days: Record<string, number> = {};
     for (let i = 0; i < 86; i++) days[new Date(Date.UTC(2026, 8, 4 + i)).toISOString().slice(0, 10)] = i % 10 === 0 ? 0.1 : -0.2;
     const x = forecastFacts(withDays(days, mockForecast({ credit: false, spike: false })));
     expect(x.average).toBeLessThan(0);
-    expect(x.evidence.map((e) => e.kind)).toEqual(['credit']);
+    expect(x.spikeAverage).toBeCloseTo(0.9 / 86, 12);
+    expect(x.evidence.map((e) => [e.kind, e.count])).toEqual([['credit', 77], ['spike', 9]]);
+    const allBelow: Record<string, number> = Object.fromEntries(Object.keys(days).map((d) => [d, -0.2]));
+    const y = forecastFacts(withDays(allBelow, mockForecast({ credit: false, spike: false })));
+    expect(y.spikeAverage).toBe(0);
+    expect(y.evidence.map((e) => e.kind)).toEqual(['credit']);
   });
 
   // Review N-3 (Q12, backend side): the credit item names its LOWEST day first.
@@ -921,7 +928,7 @@ describe('templates', () => {
   it('risks and recommendations: one per evidence item, none without evidence', () => {
     expect(templateRisks(facts)).toEqual([
       'One day (Nov 13) ended below $0 because of credits or refunds (−$0.08). The projection is built on this net history, so spend may be higher if credits stop.',
-      'A single spike day (Nov 5, $1.38) was more than twice the daily average ($0.61).',
+      'A single spike day (Nov 5, $1.38) was more than twice the average daily spend ($0.61), counting days below $0 as $0.',
     ]);
     expect(templateRecommendations(facts)).toEqual(['Review the Nov 5 spike in Costs to see which service caused it.']);
     const none = forecastFacts(shapes.none);
@@ -1045,5 +1052,128 @@ describe('ForecastAIService', () => {
     const logged = JSON.stringify((console.warn as jest.Mock).mock.calls);
     expect(logged).toContain('amount');
     expect(logged).not.toContain('SECRET-MARK');
+  });
+});
+
+/**
+ * F1 round 5 (founder rulings 2026-12-01, P-2): the spike rule's average counts
+ * days below $0 as $0 (the projection series, forecast-history.ts), and a spike
+ * line quotes that average: "more than twice the average daily spend ($X),
+ * counting days below $0 as $0". The net average stays the summary's.
+ */
+describe('spike lines quote the spike rule\'s own average (round 5)', () => {
+  /** The mock with −$25 on Nov 13: net average $0.32, the spike rule's average $0.61. */
+  const credit25 = forecastFacts(withDays({ '2026-11-13': -25 }));
+  /** The same with a second spike day (Oct 3, $2.50). */
+  const credit25two = forecastFacts(withDays({ '2026-11-13': -25, '2026-10-03': 2.5 }));
+  const spikeLine = (x: ReturnType<typeof forecastFacts>, text: string) => checkEvidenceLines([`[${x.evidence.find((e) => e.kind === 'spike')!.id}] ${text}`], x, 'risks');
+
+  it('the two averages differ only when a day is below $0', () => {
+    expect([recordedUsd(credit25.average), recordedUsd(credit25.spikeAverage)]).toEqual(['$0.32', '$0.61']);
+    const noCredit = forecastFacts(mockForecast({ credit: false }));
+    expect(noCredit.spikeAverage).toBe(noCredit.average);
+  });
+
+  it('the template passes its own checks with a credit day, one or several spike days, and a large account', () => {
+    const large = forecastFacts({ historicalData: Array.from({ length: 90 }, (_x, i) => ({ date: new Date(Date.UTC(2026, 7, 1 + i)), value: i === 5 ? -420.55 : i === 9 ? 4210.4 : 1851.84, actual: true })), forecastStartDate: utc('2026-11-01'), predicted30Day: 60919.92, predicted90Day: 182000.5 } as unknown as CostForecast);
+    for (const x of [credit25, credit25two, large, facts]) {
+      const tagged = templateRisks(x).map((l, i) => `[${x.evidence[i].id}] ${l}`);
+      expect(checkEvidenceLines(tagged, x, 'risks')).toEqual({ lines: templateRisks(x) });
+    }
+    expect(templateRisks(credit25)[1]).toBe('A single spike day (Nov 5, $1.38) was more than twice the average daily spend ($0.61), counting days below $0 as $0.');
+    expect(templateRisks(credit25two)[1]).toBe('2 spike days were more than twice the average daily spend ($0.63), counting days below $0 as $0; the highest was $2.50 on Oct 3.');
+    expect(templateRisks(large)[1]).toBe('A single spike day (Aug 10, $4,210.40) was more than twice the average daily spend ($1,857.47), counting days below $0 as $0.');
+  });
+
+  it.each([
+    ['the template form', 'A single spike day (Nov 5, $1.38) was more than twice the daily average ($0.32).'],
+    ['the new wording', 'A single spike day (Nov 5, $1.38) was more than twice the average daily spend ($0.32), counting days below $0 as $0.'],
+    ['a dated sentence', 'Nov 5 was more than twice the daily average ($0.32).'],
+    ['no date', 'A spike day was more than twice the daily average ($0.32).'],
+    ['the average alone', 'The average daily spend was $0.32.'],
+    ['the multi-day form', '1 spike day was more than twice the average daily spend ($0.32), counting days below $0 as $0; the highest was $1.38 on Nov 5.'],
+  ])('a spike line quoting the net average as the spike threshold is rejected: %s', (_name, text) => {
+    expect(spikeLine(credit25, text)).toEqual({ rejected: expect.any(Array) });
+  });
+
+  it.each([
+    ['the template text', 'A single spike day (Nov 5, $1.38) was more than twice the average daily spend ($0.61), counting days below $0 as $0.'],
+    ['without the phrase', 'A single spike day (Nov 5, $1.38) was more than twice the average daily spend ($0.61).'],
+    ['date first', 'Nov 5 was more than twice the average daily spend ($0.61), counting days below $0 as $0.'],
+    ['the older wording with this average', 'Nov 5 was more than twice the daily average ($0.61).'],
+    ['no figure', 'A single spike day (Nov 5) was more than twice the average daily spend, counting days below $0 as $0.'],
+  ])('a spike line with the new wording and valid figures passes (credit account): %s', (_name, text) => {
+    expect(spikeLine(credit25, text)).toEqual({ lines: [text] });
+  });
+
+  it('the multi-day wording with valid figures passes', () => {
+    const text = '2 spike days were more than twice the average daily spend ($0.63), counting days below $0 as $0; the highest was $2.50 on Oct 3.';
+    expect(spikeLine(credit25two, text)).toEqual({ lines: [text] });
+  });
+
+  it.each([
+    ['a day that is not the item\'s, dated', 'Nov 28 was more than twice the average daily spend ($0.61), counting days below $0 as $0.', 'date'],
+    ['another day\'s amount', 'A single spike day (Nov 5, $2.50) was more than twice the average daily spend ($0.61), counting days below $0 as $0.', 'amount'],
+    ['the phrase with another amount', 'A single spike day (Nov 5, $1.38) was more than twice the average daily spend ($0.61), counting days below $0 as $0.61.', 'number'],
+    ['the phrase without its comma', 'A single spike day (Nov 5, $1.38) was more than twice the average daily spend ($0.61) counting days below $0 as $0.', 'amount'],
+    ['another phrase', 'A single spike day (Nov 5, $1.38) was more than twice the average daily spend ($0.61), counting credits as $0.', 'amount'],
+    ['the phrase followed by more words', 'A single spike day (Nov 5, $1.38) was more than twice the average daily spend ($0.61), counting days below $0 as $0 here.', 'amount'],
+    ['a trend claim after the phrase', 'A single spike day (Nov 5, $1.38) was more than twice the average daily spend ($0.61), counting days below $0 as $0, and spend is rising.', 'claim:trend'],
+  ])('a spike line is still checked: rejects %s', (_name, text, code) => {
+    expect(spikeLine(credit25, text)).toEqual({ rejected: expect.arrayContaining([code]) });
+  });
+
+  it('the phrase is read only on a spike line: a credit line or the summary using it is rejected', () => {
+    expect(checkEvidenceLines(['[E1] One day (Nov 13) ended below $0, counting days below $0 as $0.'], credit25, 'risks')).toEqual({ rejected: expect.arrayContaining(['amount']) });
+    expect(checkSummary('Nov 5 was more than twice the average daily spend ($0.61), counting days below $0 as $0.', credit25)).toEqual(expect.arrayContaining(['amount']));
+  });
+
+  it('a credit line\'s average is still the net average', () => {
+    expect(checkEvidenceLines(['[E1] One day (Nov 13) ended below $0 because of a credit (−$25.00), against an average of $0.32.'], credit25, 'risks')).toEqual({ lines: ['One day (Nov 13) ended below $0 because of a credit (−$25.00), against an average of $0.32.'] });
+    expect(checkEvidenceLines(['[E1] One day (Nov 13) ended below $0 because of a credit (−$25.00), against an average of $0.61.'], credit25, 'risks')).toEqual({ rejected: expect.any(Array) });
+  });
+
+  it('the summary keeps the net average: "averaged $0.32 a day" passes, $0.61 as the average does not', () => {
+    expect(checkSummary('Your net spend averaged $0.32 a day over the last 86 finished days.', credit25)).toEqual([]);
+    expect(checkSummary('Your net spend averaged $0.61 a day over the last 86 finished days.', credit25)).toEqual(expect.arrayContaining(['amount']));
+  });
+
+  it('"the average daily spend ($0.61)" reads as a positive amount; accounting parentheses elsewhere are unchanged', () => {
+    const noCredit = forecastFacts(mockForecast({ credit: false }));
+    expect(recordedUsd(noCredit.average)).toBe('$0.62');
+    expect(checkSummary('Nov 5 was more than twice the average daily spend ($0.62).', noCredit)).toEqual([]);
+    // Under twice it: the figure is then the day's own amount, which it is not.
+    expect(checkSummary('Nov 28 was more than twice the average daily spend ($0.62).', noCredit)).toEqual(['date_amount']);
+    expect(checkSummary('Your net spend averaged ($0.61) a day.', noCredit)).toEqual(expect.arrayContaining(['amount']));
+    expect(checkSummary('The daily spend was ($0.61).', noCredit)).toEqual(expect.arrayContaining(['amount']));
+  });
+
+  it('the prompt fact line states the same rule and average, in the same words', () => {
+    expect(factsForPrompt(credit25)).toContain('[E2] spike days, more than twice the average daily spend ($0.61), counting days below $0 as $0: 1; Nov 5 $1.38');
+    expect(factsForPrompt(credit25)).toContain('Average daily net spend (after credits and refunds): $0.32 a day');
+  });
+
+  it('model text in the new wording with valid figures is used as the model\'s, not replaced by the template', async () => {
+    const f = withDays({ '2026-11-13': -25 });
+    answer('SUMMARY: Your net spend averaged $0.32 a day over the last 86 finished days, after credits and refunds.\nRISKS:\n'
+      + '- [E1] One day (Nov 13) ended below $0 because of a credit (−$25.00).\n'
+      + '- [E2] A single spike day (Nov 5, $1.38) was more than twice the average daily spend ($0.61), counting days below $0 as $0.\n'
+      + 'RECOMMENDATIONS:\n- [E2] Review the Nov 5 spike in Costs to see which service caused it.');
+    const out = await new ForecastAIService().analyzeForecast(f);
+    expect(out.aiSummarySource).toBe('model');
+    expect(out.aiRisks).toEqual([
+      'One day (Nov 13) ended below $0 because of a credit (−$25.00).',
+      'A single spike day (Nov 5, $1.38) was more than twice the average daily spend ($0.61), counting days below $0 as $0.',
+    ]);
+    expect(out.aiRisks).not.toEqual(templateRisks(credit25));
+  });
+
+  it('model text quoting the net average as the spike threshold falls back to the template', async () => {
+    const f = withDays({ '2026-11-13': -25 });
+    answer('SUMMARY: Your net spend averaged $0.32 a day over the last 86 finished days.\nRISKS:\n'
+      + '- [E2] A single spike day (Nov 5, $1.38) was more than twice the daily average ($0.32).\nRECOMMENDATIONS:\n');
+    const out = await new ForecastAIService().analyzeForecast(f);
+    expect(out.aiRisks).toEqual(templateRisks(credit25));
+    expect(out.aiRisks.join(' ')).not.toContain('$0.32');
   });
 });

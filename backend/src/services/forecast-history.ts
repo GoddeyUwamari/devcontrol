@@ -89,6 +89,30 @@ function fillGaps(data: TimeSeriesPoint[], targetDays: number): TimeSeriesPoint[
   return filled;
 }
 
+/**
+ * The projection's input: the ONE non-negative daily series the Forecast's
+ * trend models and its spike rule both read (F1 round 5, founder ruling
+ * Option A). Each finished day is max(net, 0): a day below $0 (credits or
+ * refunds larger than that day's charges) contributes $0 to the projection,
+ * so it can neither bend the trend nor lower the spike baseline. Its real net
+ * amount stays in the history itself (`points`, unchanged), and so on the
+ * chart, the History used and Daily range cards and the net average. Filled
+ * gap days (`actual: false`) are estimated again, as this series'
+ * finished-day mean, the way fillGaps estimates them for the history.
+ */
+export function forecastProjectionSeries(points: ReadonlyArray<TimeSeriesPoint>): TimeSeriesPoint[] {
+  // Math.max keeps a non-finite value non-finite (the projection then fails), and turns −0 into 0.
+  const finished = points.filter((p) => p.actual !== false).map((p) => Math.max(0, p.value));
+  const estimate = finished.length > 0 ? finished.reduce((sum, v) => sum + v, 0) / finished.length : 0;
+  return points.map((p) => ({ ...p, value: p.actual === false ? estimate : Math.max(0, p.value) }));
+}
+
+/** The finished-day average of the projection series (forecastProjectionSeries): the spike rule's average; 0 with no finished day. */
+export function forecastProjectionAverage(points: ReadonlyArray<TimeSeriesPoint>): number {
+  const finished = forecastProjectionSeries(points).filter((p) => p.actual !== false);
+  return finished.length > 0 ? finished.reduce((sum, p) => sum + p.value, 0) / finished.length : 0;
+}
+
 /** Measured facts about the finished days (estimates left out). */
 export interface ForecastHistoryStats {
   finishedDays: number;

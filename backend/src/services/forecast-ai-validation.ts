@@ -19,7 +19,7 @@
  *     the same checks (pinned by tests).
  */
 import type { CostForecast, TimeSeriesPoint } from '../types/forecast.types';
-import { forecastHistoryStats, utcDay } from './forecast-history';
+import { forecastHistoryStats, forecastProjectionAverage, utcDay } from './forecast-history';
 
 const MINUS = '−';
 const USD = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -48,7 +48,11 @@ export function dayText(d: Date | string): string {
 
 /** A credit day: a finished day whose net is at least one cent below $0. */
 const CREDIT_BELOW = -0.005;
-/** A spike day: a finished day above this multiple of the finished-day average (average above $0). */
+/**
+ * A spike day: a finished day above this multiple of the average daily spend,
+ * counting days below $0 as $0 (the projection series' finished-day average,
+ * forecastProjectionAverage; above $0). A credit day never lowers it (F1 round 5).
+ */
 export const SPIKE_MULTIPLE = 2;
 
 export interface EvidenceItem {
@@ -71,6 +75,8 @@ export interface ForecastFacts {
   next30End: string;
   next90End: string;
   average: number;
+  /** The spike rule's average: the average daily spend counting days below $0 as $0 (never the net average). */
+  spikeAverage: number;
   total: number;
   next30: number;
   next90: number;
@@ -91,9 +97,10 @@ export function forecastFacts(forecast: Pick<CostForecast, 'historicalData' | 'p
   const endDate = stats ? utcDay(stats.endDate) : utcDay(new Date(0));
   const today = forecast.forecastStartDate ? utcDay(new Date(forecast.forecastStartDate)) : addDays(endDate, 1);
   const average = stats?.average ?? 0;
+  const spikeAverage = forecastProjectionAverage(points);
 
   const credits = actual.filter((p) => p.value <= CREDIT_BELOW).sort((a, b) => a.value - b.value);
-  const spikes = average > 0 ? actual.filter((p) => p.value > SPIKE_MULTIPLE * average).sort((a, b) => b.value - a.value) : [];
+  const spikes = spikeAverage > 0 ? actual.filter((p) => p.value > SPIKE_MULTIPLE * spikeAverage).sort((a, b) => b.value - a.value) : [];
   const evidence: EvidenceItem[] = [];
   const item = (kind: EvidenceItem['kind'], days: TimeSeriesPoint[]) => {
     if (days.length === 0) return;
@@ -118,6 +125,7 @@ export function forecastFacts(forecast: Pick<CostForecast, 'historicalData' | 'p
     next30End: addDays(today, 29),
     next90End: addDays(today, 89),
     average,
+    spikeAverage,
     total: stats?.total ?? 0,
     next30: forecast.predicted30Day,
     next90: forecast.predicted90Day,
@@ -216,6 +224,12 @@ const SPIKE_RULE = /\b(?:more than|over) twice the (?:finished-day |daily )?aver
  */
 const BELOW_WHOLE_ZERO = /\b(below|under|less than)\s+\$0(?!\w|[.,]\d)/gi;
 const maskBelowZero = (text: string) => text.replace(BELOW_WHOLE_ZERO, '$1 zero');
+/**
+ * The spike rule's own wording, after its average: ", counting days below $0
+ * as $0" says what that average is. On a spike line only, this exact phrase is
+ * taken out before the checks (it is not a credit claim, and its "$0" is no amount).
+ */
+const SPIKE_AVERAGE_PHRASE = /,\s*counting days below \$0 as \$0(?=[.;]|$)/g;
 /** "fell below $0" is a credit claim (checked as one), not a trend claim. */
 const FELL_BELOW_ZERO = /\b(?:fell|dropped|dipped|went|goes|go)\s+below\s+zero\b/gi;
 /** The projection floor ("never shown below $0", "can't go below zero"): not a claim that a day ended below $0. */
@@ -284,8 +298,8 @@ const LEADS_TO_AMOUNT = new RegExp(`(?:^|[,:;.!?(]|\\b(?:is|was|were|are|be|been
   + `|(?:average|pace|rate|total|projection|forecast|estimate|spend|spending|cost|figure|amount|value|lowest|highest|peak|spike|low|high|day)\\s+of))\\s*${FILLER}[~≈]?\\s*$`, 'i');
 /** Right after an amount: a trailing sign or credit word, a letter or digit, a scale, or arithmetic. */
 const CHANGES_AFTER = /^(?:\w|[.,]\d|\s*[\p{Pd}−]|\s*(?:[x*^+]|times\b)|\s*(?:k|m|mm|b|bn|t|tn|mil|bil|hundreds?|thousands?|millions?|billions?|trillions?|grand|dozen|lakhs?|crores?|cr|dr)\b|\s*(?:(?:a|per)\s+day\s+)?(?:(?:in|of|as)\s+)?(?:an?\s+)?(?:credits?|refunds?|deficit|negative|below|under|beneath|less than|in the red)\b)/iu;
-/** "the daily average ($0.61)": the one place an unsigned amount may be alone in parentheses (otherwise that is accounting for a negative). */
-const AVERAGE_IN_PARENTHESES = /\bthe\s+(?:[\w-]+\s+){0,3}average\s*\($/i;
+/** "the daily average ($0.61)", "the average daily spend ($0.61)" (the spike rule): the one place an unsigned amount may be alone in parentheses (otherwise that is accounting for a negative). */
+const AVERAGE_IN_PARENTHESES = /\bthe\s+(?:(?:[\w-]+\s+){0,3}average|average\s+daily\s+spend)\s*\($/i;
 /** "dollars", "cents" and currency codes: every amount is written with "$" (or "US$"). */
 const CURRENCY_WORD = /\b(?:dollars?|cents?|bucks|USD|EUR|GBP|CAD|AUD)(?![a-z])/i;
 /** "minus $0.61", "minus about $0.61": the word right before its amount (elsewhere it is ordinary prose). */
@@ -605,8 +619,8 @@ const CONJUNCTION = /;|\b(?:and|but|while|whereas)\b/i;
 /** "On Nov 5, …", "Nov 5: …": a date that opens its clause dates everything in it. */
 const OPENS_CLAUSE = /(?:^|[,;:(.!?]\s*|\b(?:and|but|while|then|so|also)\s+)(?:(?:on|for|by|in|at|as\s+of|around|about|near|during|over)\s+)(?:the\s+)?$/i;
 const OPENS_BARE = /(?:^|[,;:(.!?]\s*)$/;
-/** "more than twice the daily average ($0.61)": the average beside a day, not that day's amount. */
-const ABOVE_AVERAGE = /\b(?:(?:more\s+than|over)\s+(twice)|above|more\s+than|over|against|versus|vs\.?|compared\s+(?:to|with))\s+(?:the|your|an?|its)?\s*(?:[\w-]+\s+){0,2}average\b(?:\s+of)?\s*[,(]?\s*(?:about\s+)?$/i;
+/** "more than twice the daily average ($0.61)", "… the average daily spend ($0.61)": the average beside a day, not that day's amount. */
+const ABOVE_AVERAGE = /\b(?:(?:more\s+than|over)\s+(twice)|above|more\s+than|over|against|versus|vs\.?|compared\s+(?:to|with))\s+(?:the|your|an?|its)?\s*(?:(?:[\w-]+\s+){0,2}average\b|average\s+daily\s+spend\b)(?:\s+of)?\s*[,(]?\s*(?:about\s+)?$/i;
 /** The sentence goes on from the one before ("It was …", "That day …"). */
 const GOES_ON = /^(?:it|its|that|this|these|those|they|their|both|which|there|then|the\s+(?:day|date|amount|figure|spike|credit|same|former|latter))\b/i;
 
@@ -768,9 +782,13 @@ function groupReasons(line: string, dates: NamedDate[], amounts: WrittenAmount[]
     if (d.at > a.at) return attached || !spans(a) || !CLAUSE_BREAK.test(line.slice(a.end + rate(a).length, d.at));
     const between = line.slice(d.end, a.at);
     const beside = between.match(ABOVE_AVERAGE);
-    if (beside && isFigure(a, facts.average)) {
+    // The figure beside "above / more than twice the … average": the net average, or after "twice" the spike rule's
+    // own average (days below $0 count as $0), each compared as itself. Which of them a text may quote is the allowed list's.
+    const besideAverage = beside && isFigure(a, facts.average) ? facts.average
+      : beside?.[1] && isFigure(a, facts.spikeAverage) ? facts.spikeAverage : undefined;
+    if (beside && besideAverage !== undefined) {
       const amount = amountOf(d.day) ?? -Infinity;
-      return !(/against|versus|vs|compared/i.test(beside[0]) || amount > (beside[1] ? SPIKE_MULTIPLE : 1) * facts.average);
+      return !(/against|versus|vs|compared/i.test(beside[0]) || amount > (beside[1] ? SPIKE_MULTIPLE : 1) * besideAverage);
     }
     const after = line.slice(a.end).split(new RegExp(CLAUSE_BREAK.source, 'i'))[0];
     const period = CLAUSE_BREAK.test(between) && (namesPeriod(ownWords(a)) || namesPeriod(after) || FOR_WINDOW.test(line.slice(a.end)));
@@ -845,8 +863,11 @@ export function checkEvidenceLines(lines: string[], facts: ForecastFacts, list: 
     if (seen.has(item.id)) { reasons.push('evidence_repeated'); continue; }
     seen.add(item.id);
     const text = m[2].trim();
+    // A spike line's average is the spike rule's (days below $0 count as $0); a credit line's is the net average.
+    const average = item.kind === 'spike' ? facts.spikeAverage : facts.average;
+    const checked = item.kind === 'spike' ? text.replace(SPIKE_AVERAGE_PHRASE, '') : text;
     const allowed = allowedFrom(
-      { recorded: [...item.amounts, facts.average], projected: [] },
+      { recorded: [...item.amounts, average], projected: [] },
       item.dates,
       [item.count, facts.finishedDays],
       facts.finishedDays,
@@ -857,16 +878,16 @@ export function checkEvidenceLines(lines: string[], facts: ForecastFacts, list: 
       next30: NONE,
       next90: NONE,
       month: NONE,
-      average: recordedFigures(facts.average),
+      average: recordedFigures(average),
       total: NONE,
       lowest: recordedFigures(Math.min(...item.amounts)),
       highest: recordedFigures(Math.max(...item.amounts)),
       day: recordedFigures(...item.amounts),
     };
-    reasons.push(...roleReasons(maskBelowZero(text), roles, facts), ...dateReasons(maskBelowZero(text), facts));
+    reasons.push(...roleReasons(maskBelowZero(checked), roles, facts), ...dateReasons(maskBelowZero(checked), facts));
     reasons.push(...(list === 'risks'
-      ? check(text, allowed, [NO_EVIDENCE_CLAIMS, TREND_CLAIMS], { conditionalRise: true })
-      : check(text, allowed, [NO_EVIDENCE_CLAIMS, TREND_CLAIMS, RECOMMENDATION_CLAIMS])));
+      ? check(checked, allowed, [NO_EVIDENCE_CLAIMS, TREND_CLAIMS], { conditionalRise: true })
+      : check(checked, allowed, [NO_EVIDENCE_CLAIMS, TREND_CLAIMS, RECOMMENDATION_CLAIMS])));
     out.push(text);
   }
   return reasons.length > 0 ? { rejected: [...new Set(reasons)] } : { lines: out };
@@ -901,8 +922,8 @@ export function templateRisks(facts: ForecastFacts): string[] {
       return `${first} The projection is built on this net history, so spend may be higher if credits stop.`;
     }
     return e.count === 1
-      ? `A single spike day (${dayText(e.date)}, ${recordedUsd(e.amount)}) was more than twice the daily average (${recordedUsd(facts.average)}).`
-      : `${e.count} spike days were more than twice the daily average (${recordedUsd(facts.average)}); the highest was ${recordedUsd(e.amount)} on ${dayText(e.date)}.`;
+      ? `A single spike day (${dayText(e.date)}, ${recordedUsd(e.amount)}) was more than twice the average daily spend (${recordedUsd(facts.spikeAverage)}), counting days below $0 as $0.`
+      : `${e.count} spike days were more than twice the average daily spend (${recordedUsd(facts.spikeAverage)}), counting days below $0 as $0; the highest was ${recordedUsd(e.amount)} on ${dayText(e.date)}.`;
   });
 }
 
@@ -927,6 +948,6 @@ export function factsForPrompt(facts: ForecastFacts): string {
     ? ['(none)']
     : facts.evidence.map((e) => e.kind === 'credit'
       ? `[${e.id}] credit days (net below $0 because of credits or refunds): ${e.count}; ${e.dates.map((d, i) => `${dayText(d)} ${recordedUsd(e.amounts[i])}`).join(', ')}`
-      : `[${e.id}] spike days (more than twice the daily average): ${e.count}; ${e.dates.map((d, i) => `${dayText(d)} ${recordedUsd(e.amounts[i])}`).join(', ')}`);
+      : `[${e.id}] spike days, more than twice the average daily spend (${recordedUsd(facts.spikeAverage)}), counting days below $0 as $0: ${e.count}; ${e.dates.map((d, i) => `${dayText(d)} ${recordedUsd(e.amounts[i])}`).join(', ')}`);
   return `FACTS:\n${lines.map((l) => `- ${l}`).join('\n')}\n\nEVIDENCE:\n${evidence.join('\n')}`;
 }

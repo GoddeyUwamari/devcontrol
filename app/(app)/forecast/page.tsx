@@ -31,8 +31,8 @@ import { buildForecastChart, forecastMethodLabel, formatYAxisTick, yAxisWidth } 
 /** The page subtitle (approved mock v2): the forecast is projected from net spend; the AI only writes the summary. */
 const FORECAST_SUBTITLE = 'Projections from your recent net AWS spend, with what-if scenarios';
 
-/** The basis line (approved mock v2). Forecast reads net spend, not the shared floored trend (TREND_TOTALS_NOTE is unchanged). */
-const FORECAST_BASIS = 'Projected from AWS Cost Explorer daily net spend, after credits and refunds. The projection is never shown below $0.';
+/** The basis line (founder-approved copy, F1 round 5; differs from mock v2). Forecast reads net spend, not the shared floored trend (TREND_TOTALS_NOTE is unchanged). */
+const FORECAST_BASIS = 'Projected from AWS Cost Explorer daily net spend, after credits and refunds. Days below $0 contribute $0 to the projection, and the projection is never shown below $0.';
 
 /** Below this chart width the phone layout of the chart is used (labels, ticks and the Today marker). */
 const COMPACT_CHART_WIDTH = 560;

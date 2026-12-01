@@ -72,7 +72,7 @@ describe('/forecast basis', () => {
     getForecast.mockResolvedValue(forecast('00000000-0000-4000-8000-000000000001'))
     renderPage()
     const basis = await screen.findByTestId('forecast-basis')
-    expect(basis.textContent).toBe('Projected from AWS Cost Explorer daily net spend, after credits and refunds. The projection is never shown below $0.')
+    expect(basis.textContent).toBe('Projected from AWS Cost Explorer daily net spend, after credits and refunds. Days below $0 contribute $0 to the projection, and the projection is never shown below $0.')
     // The shared floored-trend note is not the Forecast's basis any more (and is itself unchanged: cost-trend-basis).
     expect(document.body.textContent).not.toContain(TREND_TOTALS_NOTE)
     expect(document.body.textContent).not.toContain('amounts below $0 count as $0')

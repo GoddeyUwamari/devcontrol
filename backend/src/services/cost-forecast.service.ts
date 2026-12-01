@@ -3,7 +3,7 @@ import { randomUUID } from 'crypto';
 import { CostForecast, TimeSeriesPoint, ForecastPeriod, ForecastWindow } from '../types/forecast.types';
 import { ForecastMLService } from './forecast-ml.service';
 import awsCostService from './aws-cost.service';
-import { addDays, forecastHistoryPoints, forecastHistoryStats, utcDay, utcMidnight } from './forecast-history';
+import { addDays, forecastHistoryPoints, forecastHistoryStats, forecastProjectionSeries, utcDay, utcMidnight } from './forecast-history';
 import { legacyForecastFields } from './forecast-legacy-compat';
 
 /** The forecast needs at least this many days AWS Cost Explorer has finished reporting. */
@@ -41,7 +41,8 @@ export class CostForecastService {
 
   /**
    * The Forecast (F1 contract, forecast-history.ts): history is each finished
-   * day's net amount from the first charge; the projection is floored at $0;
+   * day's net amount from the first charge; the projection is computed from
+   * the non-negative projection series (forecastProjectionSeries) and floored at $0;
    * the 30- and 90-day totals are each summed over their own window from
    * today (UTC), from the same daily projection the chart draws.
    */
@@ -68,7 +69,9 @@ export class CostForecastService {
     const lead = daysBetween(utcDay(stats.endDate), today) - 1;
     const horizon = Math.max(this.getForecastDays(period), MIN_FORECAST_HORIZON_DAYS);
 
-    const { predictions } = this.mlService.generateForecast(historicalData, horizon + lead, 'ensemble');
+    // The trend models read the non-negative projection series (a day below $0
+    // contributes $0); the history, its stats and the chart keep each day's net.
+    const { predictions } = this.mlService.generateForecast(forecastProjectionSeries(historicalData), horizon + lead, 'ensemble');
     const ahead = predictions.slice(lead);
 
     const next30Days = windowFrom(today, 30);
