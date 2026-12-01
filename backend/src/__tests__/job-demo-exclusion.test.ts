@@ -38,7 +38,6 @@ jest.mock('../config/database', () => {
 
 import { DEMO_EXCLUSION_SQL, excludeDemoOrganizationSql, isDemoOrganization, DemoOrganizationLookupError } from '../demo/demo-workspace';
 import { listRiskSnapshotOrganizations } from '../services/risk-tracking.service';
-import { listAnomalyDetectionOrganizations } from '../jobs/anomaly-detection.job';
 import { listScanRecoveryOrganizations } from '../services/custom-compliance.service';
 import { listActivationFunnelOrganizations } from '../services/activationFunnel.service';
 import { GracePeriodEnforcementJob } from '../jobs/grace-period-enforcement.job';
@@ -130,7 +129,6 @@ describe('demo-workspace helper', () => {
 describe('org-selecting jobs leave the demo out and keep the real organization', () => {
   it.each([
     ['RiskScoreSnapshotJob (listRiskSnapshotOrganizations)', (c: Client) => listRiskSnapshotOrganizations(c as never)],
-    ['AnomalyDetectionJob (listAnomalyDetectionOrganizations)', (c: Client) => listAnomalyDetectionOrganizations(c as never)],
     ['startup scan recovery (listScanRecoveryOrganizations)', (c: Client) => listScanRecoveryOrganizations(c as never)],
   ])('%s', async (_label, select) => {
     await withOrgs(async ({ client, demo, real }) => {

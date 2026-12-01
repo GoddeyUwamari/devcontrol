@@ -8,13 +8,10 @@
  * persisted, displayed, counted as critical, scored, or sent for AI
  * explanation -- and nothing substitutes another value in its place.
  */
-import { readFileSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
 import { AnomalyDetectionService } from '../anomaly-detection.service';
 import { CustomAnomalyRulesService } from '../custom-anomaly-rules.service';
-import { AnomalyDetectionJob } from '../../jobs/anomaly-detection.job';
-import { AnomalyRepository } from '../../repositories/anomaly.repository';
-import { AnomalyAIService } from '../anomaly-ai.service';
 
 // Every tag a former detector read, set to values that used to trigger it.
 const TAGGED_RESOURCE = {
@@ -64,28 +61,15 @@ describe('custom rules are kept but not evaluated against tags', () => {
   });
 });
 
-describe('the scheduled/manual job persists nothing and sends nothing for AI explanation', () => {
-  afterEach(() => jest.restoreAllMocks());
-
-  it('triggerManual on tag-bearing data never saves or explains an anomaly', async () => {
-    const client = {
-      query: jest.fn(async (sql: string) => (/FROM aws_resources/i.test(sql) ? { rows: [TAGGED_RESOURCE] } : { rows: [], rowCount: 0 })),
-      release: jest.fn(),
-    };
-    const pool = { connect: jest.fn(async () => client), query: client.query } as any;
-    jest.spyOn(CustomAnomalyRulesService.prototype, 'getRules').mockResolvedValue([
-      { id: 'r1', organizationId: 'org-1', name: 'EC2 CPU', metric: 'ec2_cpu', condition: 'greater_than', threshold: 80, timeWindow: '1h', severity: 'critical', enabled: true, createdAt: new Date(), updatedAt: new Date() },
-    ]);
-    const save = jest.spyOn(AnomalyRepository.prototype, 'saveAnomalies').mockResolvedValue();
-    const explain = jest.spyOn(AnomalyAIService.prototype, 'explainAnomalies');
-
-    const result = await new AnomalyDetectionJob(pool).triggerManual('org-1');
-
-    expect(result).toEqual([]);
-    expect(save).not.toHaveBeenCalled();
-    expect(explain).not.toHaveBeenCalled();
-    const sqlIssued = client.query.mock.calls.map(([sql]) => String(sql)).join('\n');
-    expect(sqlIssued).not.toMatch(/aws_resources/i);
+describe('no scheduled job writes or explains legacy anomalies', () => {
+  // The 15-minute AnomalyDetectionJob (scan, AI explanation, 24-hour auto-resolve)
+  // was retired in Anomalies PR-1: its detectors returned nothing, so all it did
+  // was auto-resolve legacy anomaly_detections rows. Nothing schedules a scan now.
+  it('the old job file is gone and server.ts starts no AnomalyDetectionJob', () => {
+    expect(existsSync(join(__dirname, '../../jobs/anomaly-detection.job.ts'))).toBe(false);
+    const serverSource = readFileSync(join(__dirname, '../../server.ts'), 'utf8');
+    expect(serverSource).not.toMatch(/new AnomalyDetectionJob\(/);
+    expect(serverSource).not.toMatch(/from '\.\/jobs\/anomaly-detection\.job'/);
   });
 });
 

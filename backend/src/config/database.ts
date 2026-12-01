@@ -435,7 +435,7 @@ export const requestContext = new AsyncLocalStorage<import('pg').PoolClient>();
  * borrowing/releasing an arbitrary — and possibly differently-tagged, or
  * untagged — connection from the pool. `pool.connect()` is untouched, so
  * code that checks out and threads its own dedicated client (computeSecurityScore,
- * anomaly-detection job, etc.) is unaffected.
+ * GitHub App jobs, etc.) is unaffected.
  */
 export const pool: Pool = new Proxy(rawPool, {
   get(target, prop, receiver) {

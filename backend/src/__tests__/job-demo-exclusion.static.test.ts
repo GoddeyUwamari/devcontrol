@@ -169,14 +169,6 @@ const INVENTORY: Record<string, Entry> = {
       { file: 'services/risk-tracking.service.ts', pattern: /function listRiskSnapshotOrganizations[\s\S]{0,300}\$\{DEMO_EXCLUSION_SQL\}/, why: 'the selection applies the helper' },
     ],
   },
-  'jobs/anomaly-detection.job.ts': {
-    status: 'excluded', jobClass: 'AnomalyDetectionJob', selection: ['jobs/anomaly-detection.job.ts'],
-    reason: 'CloudWatch-based anomaly scan per organization.',
-    evidence: [
-      { file: 'jobs/anomaly-detection.job.ts', pattern: /runDetection\(\)\s*\{[\s\S]{0,800}listAnomalyDetectionOrganizations\(client\)/, why: 'the run selects through listAnomalyDetectionOrganizations' },
-      { file: 'jobs/anomaly-detection.job.ts', pattern: /function listAnomalyDetectionOrganizations[\s\S]{0,300}\$\{DEMO_EXCLUSION_SQL\}/, why: 'the selection applies the helper' },
-    ],
-  },
   'jobs/scheduled-reports.job.ts': {
     status: 'excluded', jobClass: 'ScheduledReportsJob', selection: ['repositories/scheduled-reports.repository.ts'],
     reason: 'Due scheduled reports (email/Slack).',
@@ -400,7 +392,7 @@ describe('inventory scan self-test', () => {
   });
 
   it('missing evidence, or the wrong number of uses, fails', () => {
-    const missing: Evidence = { file: 'jobs/anomaly-detection.job.ts', pattern: /\$\{NOT_THE_HELPER\}/, why: 'probe' };
+    const missing: Evidence = { file: 'jobs/risk-score-snapshot.job.ts', pattern: /\$\{NOT_THE_HELPER\}/, why: 'probe' };
     const tooFew: Evidence = { file: 'metrics/index.ts', pattern: /\$\{excludeDemoOrganizationSql\(/g, count: 10, why: 'probe' };
     const exact: Evidence = { file: 'metrics/index.ts', pattern: /\$\{excludeDemoOrganizationSql\(/g, count: 9, why: 'probe' };
     expect(failingEvidence([missing, tooFew, exact])).toHaveLength(2);

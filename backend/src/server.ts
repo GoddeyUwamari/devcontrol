@@ -29,7 +29,6 @@ import { ResourceDiscoveryJob } from './jobs/resourceDiscovery.job';
 import { RiskScoreSnapshotJob } from './jobs/risk-score-snapshot.job';
 import { ScheduledReportsJob } from './jobs/scheduled-reports.job';
 import { WeeklyAISummaryJob } from './jobs/weekly-ai-summary.job';
-import { AnomalyDetectionJob } from './jobs/anomaly-detection.job';
 import { GracePeriodEnforcementJob } from './jobs/grace-period-enforcement.job';
 import { GitHubAppEventsJob } from './jobs/github-app-events.job';
 import { CustomComplianceService } from './services/custom-compliance.service';
@@ -191,8 +190,10 @@ app.use('/api/webhooks/github-app', githubAppWebhookRouter)
 app.use('/api/integrations/github', githubAppConnectionRouter)
 app.use('/api/webhooks', webhooksRouter)
 
-// Anomaly detection routes (needs to be registered before 404 handler)
-// Note: Job is started in startServer(), but routes work independently
+// Legacy anomaly routes (needs to be registered before 404 handler). No job
+// writes anomaly_detections any more: the 15-minute AnomalyDetectionJob was
+// retired in Anomalies PR-1 (its detectors returned nothing; it only
+// auto-resolved legacy rows after 24 hours).
 app.use('/api/anomalies', createAnomaliesRoutes(pool));
 console.log('[Anomaly Detection] Routes registered');
 
@@ -353,10 +354,6 @@ const startServer = async () => {
       const weeklyAISummaryJob = new WeeklyAISummaryJob(pool);
       weeklyAISummaryJob.start();
 
-      // Start anomaly detection job (runs every 5 minutes)
-      const anomalyDetectionJob = new AnomalyDetectionJob(pool);
-      anomalyDetectionJob.start();
-      console.log('[Anomaly Detection] Job started');
 
       // Start grace period enforcement job (reconciles expired payment-failure
       // grace periods every hour -- see subscription.middleware.ts's
