@@ -134,6 +134,19 @@ const DRIVEN: Record<string, () => Promise<Issue[]>> = {
     });
     return (await service.detectIdleRDSInstances({ rds, cloudWatch: cw }, 'us-east-1')).issues;
   },
+  eks_extended_support: async () => {
+    // An ACTIVE cluster on a version AWS lists as EXTENDED_SUPPORT, upgrade policy EXTENDED, in the scan's
+    // own account and region (placeholders), with no support dates (they would tie the fixture to a clock).
+    const eks = fakeClient((command: any) => {
+      const name = command.constructor.name;
+      if (name === 'ListClustersCommand') return { clusters: ['cluster-placeholder-guard'] };
+      if (name === 'DescribeClusterCommand') {
+        return { cluster: { name: 'cluster-placeholder-guard', arn: 'arn:aws:eks:us-east-1:123456789012:cluster/cluster-placeholder-guard', status: 'ACTIVE', version: '1.32', upgradePolicy: { supportType: 'EXTENDED' } } };
+      }
+      return { clusterVersions: [{ clusterVersion: '1.32', clusterType: 'eks', versionStatus: 'EXTENDED_SUPPORT' }] };
+    });
+    return (await service.detectEksExtendedSupport({ eks }, 'us-east-1', '123456789012')).issues;
+  },
 };
 
 // Implemented rules not driven above. Each names the test file (in this
@@ -199,6 +212,12 @@ describe('savings basis guard: behavioural', () => {
     const [issue] = await DRIVEN.rds_idle();
     expect(classifySavingsBasis(issue.metadata.savings_basis)).toBe('estimate');
     expect(issue.potentialSavings).toBe(52.56);
+  });
+
+  it('eks_extended_support states its figure as an estimate (regional extended-support hourly list price x 730), never a ceiling', async () => {
+    const [issue] = await DRIVEN.eks_extended_support();
+    expect(classifySavingsBasis(issue.metadata.savings_basis)).toBe('estimate');
+    expect(issue.potentialSavings).toBe(365);
   });
 
   it('s3_lifecycle states its figure as a ceiling, never an estimate', async () => {

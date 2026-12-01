@@ -98,6 +98,10 @@ const COMMAND_TO_IAM: Record<string, CommandEntry> = {
   'client-cloudwatch-logs:DescribeLogStreamsCommand': read('logs:DescribeLogStreams'),
   'client-ecs:DescribeServicesCommand': read('ecs:DescribeServices'),
   'client-eks:DescribeClusterCommand': read('eks:DescribeCluster'),
+  // EKS extended support: the home region's clusters and every Kubernetes version's support status
+  // (SecurityAudit eks:List*/eks:Describe*; ViewOnlyAccess v47 names DescribeClusterVersions).
+  'client-eks:ListClustersCommand': read('eks:ListClusters'),
+  'client-eks:DescribeClusterVersionsCommand': read('eks:DescribeClusterVersions'),
   'client-dynamodb:DescribeTableCommand': read('dynamodb:DescribeTable'),
   'client-application-auto-scaling:DescribeScalableTargetsCommand': read('application-autoscaling:DescribeScalableTargets'),
   'client-backup:ListRecoveryPointsByResourceCommand': read('backup:ListRecoveryPointsByResource'),

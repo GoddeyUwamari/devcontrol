@@ -31,6 +31,7 @@ import {
   ISSUE_NAT_GATEWAY_IDLE,
   ISSUE_CLOUDWATCH_LOG_GROUP_UNUSED,
   ISSUE_EC2_RIGHTSIZING,
+  ISSUE_EKS_EXTENDED_SUPPORT,
 } from '../config/optimization-rules';
 
 /** Open findings by what their dollar figure is (getActiveSavingsBreakdown). */
@@ -111,6 +112,8 @@ const HOME_REGION_SCOPED_ISSUES: ReadonlySet<string> = new Set([
   ISSUE_CLOUDWATCH_LOG_GROUP_UNUSED,
   // C4b: home region only (the idle check's DescribeInstances listing + Compute Optimizer there).
   ISSUE_EC2_RIGHTSIZING,
+  // EKS extended support: lists the home region only (ListClusters with clients.eks).
+  ISSUE_EKS_EXTENDED_SUPPORT,
 ]);
 
 /** The same issues as a list, for statements that take them as an array (home region change, HR-D11). */

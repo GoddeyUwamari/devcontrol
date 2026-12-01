@@ -17,6 +17,7 @@ import { AwsCallTimeoutError, isAccessDeniedError, isThrottlingError } from '../
 import type { NatIdleCheckCounts } from './nat-gateway-idle-evaluation';
 import type { CloudWatchLogsUnusedCheckCounts } from './cloudwatch-logs-unused-evaluation';
 import type { Ec2RightsizingCheckCounts } from './ec2-rightsizing-evaluation';
+import type { EksExtendedSupportCheckCounts } from './eks-extended-support-evaluation';
 
 export type CheckOutcome = 'complete' | 'failed';
 
@@ -77,6 +78,8 @@ export interface CostAnalysisCheck {
    * updating, ...). Counts and the state only.
    */
   ec2_rightsizing?: Ec2RightsizingCheckCounts;
+  /** The EKS extended-support check only (Stage A §9), in the same shape as nat_idle. Counts only, never cluster names. */
+  eks_extended_support?: EksExtendedSupportCheckCounts;
 }
 
 /** How one reconciliation's findings ended. Reserved Instances use new, refreshed and duplicate only. */
@@ -150,6 +153,7 @@ export function summarizeDetectors(
       ...(observation.success && observation.natIdle ? { nat_idle: observation.natIdle } : {}),
       ...(observation.success && observation.cloudwatchLogsUnused ? { cloudwatch_logs_unused: observation.cloudwatchLogsUnused } : {}),
       ...(observation.success && observation.ec2Rightsizing ? { ec2_rightsizing: observation.ec2Rightsizing } : {}),
+      ...(observation.success && observation.eksExtendedSupport ? { eks_extended_support: observation.eksExtendedSupport } : {}),
     }));
   checks.push({
     rule_id: ruleIdForIssue(ISSUE_EC2_RESERVED_INSTANCE_OPPORTUNITY),

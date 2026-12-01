@@ -2,8 +2,8 @@
  * C2: idle NAT gateways on Cost Optimization, with the rule catalog served
  * exactly as GET /api/cost-recommendations/optimization-rules builds it from
  * backend/src/config/optimization-rules.ts, so the coverage numbers come from
- * the registry itself: "AWS cost optimization · 13 active checks" (C3a) across
- * EC2 · EBS · RDS · S3 · Lambda · DynamoDB · NAT Gateway · CloudWatch (the catalog's total is
+ * the registry itself: "AWS cost optimization · 14 active checks" (C3a) across
+ * EC2 · EBS · RDS · S3 · Lambda · DynamoDB · NAT Gateway · EKS · CloudWatch (the catalog's total is
  * never shown: scan result banner PR), the check listed and explained, the
  * data-processing check still planned.
  *
@@ -123,16 +123,16 @@ beforeEach(() => {
 })
 
 describe('C2: coverage comes from the registry', () => {
-  it('13 active checks (C3a) across EC2 · EBS · RDS · S3 · Lambda · DynamoDB · NAT Gateway · CloudWatch; idle NAT gateways listed and explained; data processing still planned', async () => {
+  it('14 active checks (EKS extended support) across EC2 · EBS · RDS · S3 · Lambda · DynamoDB · NAT Gateway · EKS · CloudWatch; idle NAT gateways listed and explained; data processing still planned', async () => {
     const { container } = renderPage()
-    await waitFor(() => expect(screen.getByTestId('coverage-card-line')).toHaveTextContent(/^AWS cost optimization · 13 active checks$/))
-    expect(screen.getByTestId('coverage-services-line')).toHaveTextContent(/^EC2 · EBS · RDS · S3 · Lambda · DynamoDB · NAT Gateway · CloudWatch$/)
-    expect(screen.getByTestId('coverage-line')).toHaveTextContent(/^13 active checks across EC2 · EBS · RDS · S3 · Lambda · DynamoDB · NAT Gateway · CloudWatch\.$/)
-    expect(container.textContent).not.toMatch(/\b34\b|of 34/)
-    expect(within(screen.getByTestId('coverage-services')).getAllByText(/./).map((el) => el.textContent)).toEqual(['EC2', 'EBS', 'RDS', 'S3', 'Lambda', 'DynamoDB', 'NAT Gateway', 'CloudWatch'])
+    await waitFor(() => expect(screen.getByTestId('coverage-card-line')).toHaveTextContent(/^AWS cost optimization · 14 active checks$/))
+    expect(screen.getByTestId('coverage-services-line')).toHaveTextContent(/^EC2 · EBS · RDS · S3 · Lambda · DynamoDB · NAT Gateway · EKS · CloudWatch$/)
+    expect(screen.getByTestId('coverage-line')).toHaveTextContent(/^14 active checks across EC2 · EBS · RDS · S3 · Lambda · DynamoDB · NAT Gateway · EKS · CloudWatch\.$/)
+    expect(container.textContent).not.toMatch(/(?<![\d.])35(?![\d.])|of 35/)
+    expect(within(screen.getByTestId('coverage-services')).getAllByText(/./).map((el) => el.textContent)).toEqual(['EC2', 'EBS', 'RDS', 'S3', 'Lambda', 'DynamoDB', 'NAT Gateway', 'EKS', 'CloudWatch'])
 
     const names = within(screen.getByTestId('check-names')).getAllByRole('listitem').map((li) => li.textContent)
-    expect(names).toHaveLength(13)
+    expect(names).toHaveLength(14)
     expect(names).toContain('Idle NAT gateways')
     expect(within(screen.getByTestId('how-checks-work')).getByText(NAT_DETAIL)).toBeInTheDocument()
 
@@ -142,7 +142,7 @@ describe('C2: coverage comes from the registry', () => {
     expect(planned.queryByText(/Idle NAT gateways/)).not.toBeInTheDocument()
 
     // Every check ran and nothing was unchecked: the all-clear body is true here.
-    expect(await screen.findByTestId('empty-all-checks-body')).toHaveTextContent(/^Your resources passed all 13 active checks in the last analysis\./)
+    expect(await screen.findByTestId('empty-all-checks-body')).toHaveTextContent(/^Your resources passed all 14 active checks in the last analysis\./)
     // ...and so is the green all-clear tick (no neutral clock).
     expectEmptyStateIcon(screen.getByTestId('empty-all-checks'), 'all-clear')
   })

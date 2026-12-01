@@ -164,6 +164,81 @@ export function natGatewayHourlyPrice(region: string | undefined | null): number
   return NAT_GATEWAY_HOURLY_USD_BY_REGION[region];
 }
 
+// Amazon EKS extended-support surcharge, $/cluster-hour, PER REGION -- used only
+// by the eks_extended_support rule's estimate (hourly price x 730 hours). This is
+// the surcharge alone (AWS publishes it as its own SKU), not the standard $/hour
+// cluster fee, which a cluster pays either way. Like the NAT table above, it never
+// falls back to another region's price, and there is no single constant: a region
+// missing here gives no dollar figure at all.
+//
+// Source: AWS's public Price List bulk offer for AmazonEKS, version
+// 20261111153557, publication date 2026-11-11T15:35:57Z, retrieved 2026-11-30;
+// the SKU with operation "ExtendedSupport", tiertype "HAExtended", usagetype
+// "<region prefix>-AmazonEKS-Hours:extendedSupport", unit Hours, one price band,
+// effective 2026-11-01. Every commercial AWS region with a published price is
+// listed (34); AWS GovCloud (another partition, never a home region here) is not.
+// Re-verify against a newer offer version before relying on these after time has
+// passed. Extract: review-logs/ecs-eks/eks-extended-support-evidence/eks-cluster-hour-prices.tsv.
+export const EKS_EXTENDED_SUPPORT_HOURLY_PRICE_SOURCE = {
+  url: 'https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonEKS/20261111153557/index.json',
+  sku: { operation: 'ExtendedSupport', tiertype: 'HAExtended', usagetype_suffix: 'AmazonEKS-Hours:extendedSupport' },
+  published: '2026-11-11T15:35:57Z',
+  retrieved: '2026-11-30',
+} as const;
+
+export const EKS_EXTENDED_SUPPORT_HOURLY_USD_BY_REGION: Readonly<Record<string, number>> = Object.freeze({
+  'af-south-1': 0.5,
+  'ap-east-1': 0.5,
+  'ap-east-2': 0.5,
+  'ap-northeast-1': 0.5,
+  'ap-northeast-2': 0.5,
+  'ap-northeast-3': 0.5,
+  'ap-south-1': 0.5,
+  'ap-south-2': 0.5,
+  'ap-southeast-1': 0.5,
+  'ap-southeast-2': 0.5,
+  'ap-southeast-3': 0.5,
+  'ap-southeast-4': 0.5,
+  'ap-southeast-5': 0.5,
+  'ap-southeast-6': 0.5,
+  'ap-southeast-7': 0.5,
+  'ca-central-1': 0.5,
+  'ca-west-1': 0.5,
+  'eu-central-1': 0.5,
+  'eu-central-2': 0.5,
+  'eu-north-1': 0.5,
+  'eu-south-1': 0.5,
+  'eu-south-2': 0.5,
+  'eu-west-1': 0.5,
+  'eu-west-2': 0.5,
+  'eu-west-3': 0.5,
+  'il-central-1': 0.5,
+  'me-central-1': 0.5,
+  'me-south-1': 0.5,
+  'mx-central-1': 0.5,
+  'sa-east-1': 0.5,
+  'us-east-1': 0.5,
+  'us-east-2': 0.5,
+  'us-west-1': 0.5,
+  'us-west-2': 0.5,
+});
+
+/**
+ * The region's price in `table`, or null when the table has no entry for it or
+ * the entry isn't a finite number above 0 -- never another region's, never 0.
+ * Exported with the table as a parameter so the no-price cases can be tested.
+ */
+export function regionalHourlyPrice(table: Readonly<Record<string, number>>, region: string | undefined | null): number | null {
+  if (!region || !Object.prototype.hasOwnProperty.call(table, region)) return null;
+  const price = table[region];
+  return typeof price === 'number' && Number.isFinite(price) && price > 0 ? price : null;
+}
+
+/** The region's EKS extended-support surcharge ($/cluster-hour), or null when the table has none. */
+export function eksExtendedSupportHourlyPrice(region: string | undefined | null): number | null {
+  return regionalHourlyPrice(EKS_EXTENDED_SUPPORT_HOURLY_USD_BY_REGION, region);
+}
+
 // Amazon RDS on-demand instance-hour price, $/hour, PER REGION, engine,
 // licence model, instance class and deployment (Single-AZ / Multi-AZ) -- used
 // only by the rds_idle rule's estimate (C1b: hourly price x 730 hours). Instance

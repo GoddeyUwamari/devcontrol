@@ -39,6 +39,15 @@ const FIXTURES: Record<string, { resourceType: string; metadata: Record<string, 
     metadata: { ...RAW, rule: { window: { days: 32 } }, nat_gateway_idle: { vpc_id: FAKE_VPC, subnet_id: FAKE_SUBNET, routes: { route_table_count: 2, route_tables: [{ id: 'rtb-0fixture' }] } } },
     expected: 'no connections or traffic in the last 32 days; 2 route tables still send traffic to it',
   },
+  'EKS Extended Support': {
+    resourceType: 'EKS',
+    metadata: {
+      ...RAW,
+      price_per_hour: 0.5,
+      eks_extended_support: { cluster_version: '1.32', version_status: 'EXTENDED_SUPPORT', region: 'xx-test-1', end_of_standard_support_date: '2026-03-23T00:00:00.000Z', upgrade_policy: 'EXTENDED' },
+    },
+    expected: 'Kubernetes 1.32, which AWS lists as in extended support',
+  },
   'Unattached EBS Volume': { resourceType: 'EBS', metadata: { ...RAW, size_gb: 100, volume_type: 'gp2', availability_zone: 'xx-test-1a' }, expected: '100 GB gp2 volume not attached to any instance' },
   'gp2 to gp3 Migration Opportunity': { resourceType: 'EBS', metadata: { ...RAW, size_gb: 500, current_iops: 1500 }, expected: "500 GB gp2 volume at 1,500 IOPS, within gp3's included baseline" },
   'S3 Lifecycle Optimization': { resourceType: 'S3', metadata: { ...RAW, lifecycle_state: 'no_lifecycle_configuration', standard_storage_gb: 12.34 }, expected: 'no lifecycle configuration; 12.3 GB in S3 Standard' },
@@ -92,6 +101,17 @@ describe('"Why:" reads only allowlisted fields (safeguard 4)', () => {
     expect(whyLine({ issue: 'Idle RDS Instance', resourceName: 'db-fixture', resourceType: 'RDS', metadata: { db_instance_arn: FAKE_ARN } })).toBe('Why: db-fixture · Idle RDS Instance')
     expect(whyLine({ issue: 'Oversized Instance', resourceName: 'db-old', resourceType: 'RDS', metadata: {} })).toBe('Why: db-old · Oversized Instance')
     expect(whyLine({ issue: 'Unattached EBS Volume', resourceName: 'v', resourceType: 'EBS', metadata: { size_gb: 10, volume_type: FAKE_ARN } })).toBe('Why: v · Unattached EBS Volume')
+  })
+
+  it('EKS extended support: never a target version, never a billing claim; anything but EXTENDED_SUPPORT falls back to the label', () => {
+    const line = whyLine({ issue: 'EKS Extended Support', resourceType: 'EKS', resourceName: 'cluster-placeholder-a', metadata: FIXTURES['EKS Extended Support'].metadata })
+    expect(line).toBe('Why: cluster-placeholder-a · Kubernetes 1.32, which AWS lists as in extended support')
+    expect(line).not.toMatch(/upgrade to|billed|billing|\$/i)
+    for (const version_status of ['STANDARD_SUPPORT', 'UNSUPPORTED', undefined]) {
+      expect(whyFinding({ issue: 'EKS Extended Support', metadata: { eks_extended_support: { cluster_version: '1.32', version_status } } })).toBeNull()
+    }
+    expect(whyFinding({ issue: 'EKS Extended Support', metadata: { eks_extended_support: { cluster_version: FAKE_ARN, version_status: 'EXTENDED_SUPPORT' } } })).toBeNull()
+    expect(whyResource({ resourceName: FAKE_ARN, resourceType: 'EKS' })).toBe('EKS cluster')
   })
 
   it('a resource name that is an ARN, an account ID or a VPC-level ID is not shown', () => {
