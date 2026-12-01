@@ -186,10 +186,15 @@ function coverageOf(runs: { latest: repo.RunView[]; latestOk: repo.RunView[] }) 
   });
 }
 
+/**
+ * The account's LATEST credit-evidence read decides: none, or a failed one,
+ * is 'unknown' (never an older read's answer, never "no credits"); a
+ * service that read did not include is 'unknown' too.
+ */
 async function creditEvidenceOf(client: repo.Queryable, organizationId: string, awsAccountId: string, service: string,
-  latestOk: repo.RunView[]): Promise<CreditEvidenceState> {
-  const read = latestOk.find((r) => r.awsAccountId === awsAccountId && r.kind === 'credit_evidence');
-  if (!read) return { state: 'unknown' };
+  latest: repo.RunView[]): Promise<CreditEvidenceState> {
+  const read = latest.find((r) => r.awsAccountId === awsAccountId && r.kind === 'credit_evidence');
+  if (!read || read.outcome !== 'ok') return { state: 'unknown' };
   const row = await repo.creditEvidenceRow(client, organizationId, awsAccountId, service);
   if (!row || row.readRunId !== read.id) return { state: 'unknown' };
   return row.creditLinesRecorded && row.lastCreditMonth
@@ -263,7 +268,7 @@ export function createCostAnomaliesRoutes(overrides: Partial<CostAnomaliesRouteD
         const groupDaysFull = nearby.filter((d) => group.dayIds.includes(d.id));
         const latest = groupDaysFull[groupDaysFull.length - 1];
         const runs = await repo.latestRuns(client, organizationId);
-        const creditEvidence = await creditEvidenceOf(client, organizationId, day.awsAccountId, day.service, runs.latestOk);
+        const creditEvidence = await creditEvidenceOf(client, organizationId, day.awsAccountId, day.service, runs.latest);
         return {
           day: evidenceView(day),
           group: { ...group, days: groupDaysFull.map(evidenceView) },

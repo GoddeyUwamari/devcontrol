@@ -272,6 +272,25 @@ describe('GET /:id (detail)', () => {
     expect(data.creditNote).toBeNull();
   });
 
+  it('the latest credit read failed: evidence unknown and no note, even though an earlier read recorded credits', async () => {
+    const org = await makeOrg('pro');
+    await seed(org.id, { Credited: flatZero(1, 40) });
+    const read = async (outcome: 'ok' | 'failed', minutesAgo: number) => (await db.query(
+      `INSERT INTO cost_anomaly_runs (organization_id, aws_account_id, kind, run_trigger, utc_day, started_at, finished_at, outcome, error_code, rule_version, months_from, months_to)
+       VALUES ($1, $2, 'credit_evidence', 'daily', CURRENT_DATE, now() - make_interval(mins => $3), now() - make_interval(mins => $3), $4, $5, 'spend-median14-v1', '2026-08-01', '2026-12-02')
+       RETURNING id::text AS id`, [org.id, ACCOUNT, minutesAgo, outcome, outcome === 'failed' ? 'credit_read_failed' : null])).rows[0].id;
+    const ok = await read('ok', 60);
+    await repo.upsertCreditEvidence(db, org.id, ACCOUNT, ok, { from: '2026-08-01', to: '2026-12-02' }, new Date(), [
+      { service: 'Credited', creditLinesRecorded: true, lastCreditMonth: '2026-10-01' },
+    ]);
+    const [d] = await dayIds(org.id);
+    expect((await (await send(org, org.viewer, 'GET', `/${d.id}`)).json()).data.creditNote).toBe(CREDIT_NOTE);
+    await read('failed', 1);
+    const { data } = await (await send(org, org.viewer, 'GET', `/${d.id}`)).json();
+    expect(data.creditEvidence).toEqual({ state: 'unknown' });
+    expect(data.creditNote).toBeNull();
+  });
+
   it('another organization\'s id, an unknown id and a non-UUID all answer 404 with the same body', async () => {
     const theirs = (await dayIds(other.id))[0].id;
     for (const id of [theirs, '00000000-0000-4000-8000-000000000000', 'not-a-uuid', "1' OR '1'='1"]) {
