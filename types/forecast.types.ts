@@ -57,6 +57,13 @@ export interface CostForecast {
   // AI insights, checked against this forecast by the backend
   aiSummary: string;
   aiSummarySource?: 'model' | 'template';
+  /**
+   * Sent (true) only by the F1 backend once it has checked the AI text against
+   * this forecast. Absent from an older backend: the page then claims no
+   * check (review N-1). The backend's deprecated confidence / volatility /
+   * confidenceInterval fields are for the pre-F1 page only and are not read here.
+   */
+  aiTextChecked?: boolean;
   aiRisks: string[];
   aiRecommendations: string[];
 

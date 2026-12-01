@@ -26,7 +26,7 @@ import { CHART_TICK, CHART_TOOLTIP } from '@/lib/chart-theme';
 import awsAccountsService from '@/lib/services/aws-accounts.service';
 import { NotConnectedCard } from '@/components/aws/not-connected';
 import { forecastDay, formatProjectedUsd, formatRecordedUsd, formatSignedUsd } from '@/lib/forecast-money';
-import { buildForecastChart, forecastMethodLabel } from './forecast-chart';
+import { buildForecastChart, forecastMethodLabel, formatYAxisTick, yAxisWidth } from './forecast-chart';
 
 /** The page subtitle (approved mock v2): the forecast is projected from net spend; the AI only writes the summary. */
 const FORECAST_SUBTITLE = 'Projections from your recent net AWS spend, with what-if scenarios';
@@ -53,6 +53,18 @@ function isNotConnectedRefusal(error: unknown): boolean {
 
 const stripMarkdown = (text: string) =>
   text.replace(/\*\*(.*?)\*\*/g, '$1').replace(/\*(.*?)\*/g, '$1').trim();
+
+/**
+ * The summary's source line (review N-1): "checked" only when the backend says
+ * it checked the text (aiTextChecked, sent only by the F1 backend). An older
+ * backend's text was never checked, so the page claims no check for it.
+ */
+function summarySourceText(forecast: CostForecast): string {
+  if (forecast.aiTextChecked !== true) return "Not checked against this forecast's figures.";
+  return forecast.aiSummarySource === 'model'
+    ? 'Written by AI. Every dollar figure is checked against this forecast.'
+    : "Written from this forecast's figures.";
+}
 
 /** A scenario's percentage, or "—" when it has none (a $0.00 baseline). */
 const formatPercent = (value: number) => (Number.isFinite(value) ? `${value > 0 ? '+' : ''}${value.toFixed(1)}%` : '—');
@@ -297,6 +309,10 @@ export default function ForecastPage() {
   const range = forecast.dailyRange;
   const historyPeriod = history ? `${forecastDay(history.startDate)} – ${forecastDay(history.endDate)}` : null;
   const next30Label = forecast.next30Days || forecast.forecastStartDate ? `Next 30 days · ${chart.windowText}` : 'Next 30 days';
+  const generatedAt = new Date(forecast.generatedAt);
+  // Y-axis ticks: compact text at large amounts (formatYAxisTick), the axis as wide as its longest tick.
+  const yTicks = compact ? chart.yTicksCompact : chart.yTicks;
+  const yTickText = (v: number) => (compact && v === 0 ? '$0' : formatYAxisTick(v, yTicks));
 
   return (
     <div className="min-h-screen px-4 pt-page-top pb-6 sm:px-6 sm:pb-8 lg:px-14 lg:pb-10 max-w-[1320px] mx-auto">
@@ -311,7 +327,9 @@ export default function ForecastPage() {
           )}
         </div>
         <div className="flex items-center gap-2">
-          <span className="text-meta text-ink-muted">Updated {new Date(forecast.generatedAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}</span>
+          {Number.isFinite(generatedAt.getTime()) && (
+            <span className="text-meta text-ink-muted">Updated {generatedAt.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}</span>
+          )}
           <button onClick={() => setActiveTab('scenarios')} className="bg-white border border-slate-200 text-ink-muted px-3.5 py-2 min-h-11 sm:min-h-0 rounded-lg text-label font-medium cursor-pointer hover:border-slate-300 transition-colors whitespace-nowrap">
             ⚡ What-if scenarios
           </button>
@@ -364,9 +382,7 @@ export default function ForecastPage() {
               <span className="text-label font-semibold bg-violet-100 text-violet-700 px-2.5 py-0.5 rounded-full">{forecastMethodLabel(forecast.forecastMethod)}</span>
             </h3>
             <p className="text-meta text-ink-muted mb-2" data-testid="forecast-summary-source">
-              {forecast.aiSummarySource === 'model'
-                ? 'Written by AI. Every dollar figure is checked against this forecast.'
-                : "Written from this forecast's figures."}
+              {summarySourceText(forecast)}
             </p>
             <p className="text-ui text-slate-700 leading-relaxed m-0">
               {forecast.aiSummary || 'No summary for this forecast.'}
@@ -435,11 +451,11 @@ export default function ForecastPage() {
                       <YAxis
                         tick={CHART_TICK}
                         tickLine={{ stroke: '#E5E7EB' }}
-                        ticks={compact ? chart.yTicksCompact : chart.yTicks}
+                        ticks={yTicks}
                         domain={chart.yDomain}
-                        tickFormatter={(v: number) => (compact && v === 0 ? '$0' : formatRecordedUsd(v))}
+                        tickFormatter={yTickText}
                         interval={0}
-                        width={56}
+                        width={yAxisWidth(yTicks.map(yTickText))}
                       />
                       <ReferenceLine y={0} stroke="#94A3B8" />
                       <Tooltip

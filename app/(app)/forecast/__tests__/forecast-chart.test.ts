@@ -6,7 +6,7 @@
  * includes $0 and goes below it for a credit day.
  */
 import { describe, expect, it } from 'vitest'
-import { buildForecastChart, forecastMethodLabel, yAxisTicks } from '../forecast-chart'
+import { buildForecastChart, formatYAxisTick, forecastMethodLabel, yAxisTicks, yAxisWidth } from '../forecast-chart'
 import { f1Forecast } from './f1-fixture'
 
 const key = (d: Date) => d.toISOString().slice(0, 10)
@@ -93,6 +93,61 @@ describe('yAxisTicks', () => {
   })
   it('all-$0 history still has an axis', () => {
     expect(yAxisTicks([0, 0]).domain).toEqual([0, 0.01])
+  })
+})
+
+// Review N-3 (Q12): the desktop "credit day" label and the phone "(lowest …)" note name the lowest day.
+describe('credit days on the chart', () => {
+  it('with several credit days in view, the lowest comes first', () => {
+    const f = f1Forecast()
+    f.historicalData = f.historicalData.map((p) => (key(p.date) === '2026-11-20' ? { ...p, value: -0.3 } : key(p.date) === '2026-11-02' ? { ...p, value: -0.05 } : p))
+    expect(buildForecastChart(f).creditDays).toEqual([
+      { label: 'Nov 20', value: -0.3 },
+      { label: 'Nov 13', value: -0.08 },
+      { label: 'Nov 2', value: -0.05 },
+    ])
+  })
+})
+
+// Review S-2: at about $1,850 a day the ticks were "−$1,000.00" in a 56 px axis and lost their minus sign.
+describe('y-axis tick text', () => {
+  /** About $1,850 a day, a −$420.55 credit day and a $4,210.40 spike (the reviewer's "large" variant). */
+  const large = yAxisTicks([1850, 1720.4, 1990.1, -420.55, 4210.4, 1902.3])
+
+  it('a large account: thousands with a true minus ("−$1k", "$2k"), never cents', () => {
+    expect(large.ticks).toEqual([-1000, 0, 2000, 4000, 6000])
+    expect(large.ticks.map((v) => formatYAxisTick(v, large.ticks))).toEqual(['−$1k', '$0', '$2k', '$4k', '$6k'])
+    expect(large.compact.map((v) => formatYAxisTick(v, large.compact))).toEqual(['−$1k', '$0', '$6k'])
+  })
+
+  it('a steady ~$1,850 a day: "$1k" steps; half thousands keep their decimal ("$2.5k")', () => {
+    const steady = yAxisTicks([1850, 1790, 1910, 1870])
+    expect(steady.ticks.map((v) => formatYAxisTick(v, steady.ticks))).toEqual(['$0', '$1k', '$2k'])
+    const half = [-2500, 0, 2500, 5000, 7500]
+    expect(half.map((v) => formatYAxisTick(v, half))).toEqual(['−$2.5k', '$0', '$2.5k', '$5k', '$7.5k'])
+  })
+
+  it('$100 to $999: whole dollars; $1M and up: millions; every negative tick keeps "−"', () => {
+    const hundreds = yAxisTicks([310, -120, 420])
+    expect(hundreds.ticks.map((v) => formatYAxisTick(v, hundreds.ticks))).toEqual(['−$200', '$0', '$200', '$400', '$600'])
+    const mixed = [0, 250, 500, 750, 1000]
+    expect(mixed.map((v) => formatYAxisTick(v, mixed))).toEqual(['$0', '$250', '$500', '$750', '$1k'])
+    const millions = [-1_000_000, 0, 1_500_000]
+    expect(millions.map((v) => formatYAxisTick(v, millions))).toEqual(['−$1M', '$0', '$1.5M'])
+  })
+
+  it('under $100 a day the approved mock\'s cents are unchanged', () => {
+    const mock = [-0.25, 0, 0.5, 1, 1.5]
+    expect(mock.map((v) => formatYAxisTick(v, mock))).toEqual(['−$0.25', '$0.00', '$0.50', '$1.00', '$1.50'])
+    expect(buildForecastChart(f1Forecast()).yTicks.map((v, _i, all) => formatYAxisTick(v, all))).toEqual(['−$0.25', '$0.00', '$0.50', '$1.00', '$1.50'])
+  })
+
+  it('every large-series label is short and the axis is never narrower than its longest label', () => {
+    const labels = large.ticks.map((v) => formatYAxisTick(v, large.ticks))
+    expect(Math.max(...labels.map((l) => l.length))).toBeLessThanOrEqual(6)
+    expect(yAxisWidth(labels)).toBeGreaterThanOrEqual(56)
+    expect(yAxisWidth(['−$97.50'])).toBeGreaterThan(56)
+    expect(yAxisWidth(['−$0.25', '$1.50'])).toBe(56)
   })
 })
 

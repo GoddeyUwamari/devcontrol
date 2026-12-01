@@ -10,7 +10,7 @@ import { join } from 'path'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { f1Forecast } from './f1-fixture'
+import { f1Forecast, preF1Forecast } from './f1-fixture'
 
 const getForecast = vi.hoisted(() => vi.fn())
 const push = vi.hoisted(() => vi.fn())
@@ -119,12 +119,47 @@ describe('summary', () => {
     expect(source).not.toHaveTextContent('Written by AI')
   })
 
+  // Review N-1 / N-3 (Q15): only the backend's explicit aiTextChecked earns the "checked" label.
+  it('an older backend (no aiTextChecked): a neutral label that claims no check, even for its model text', async () => {
+    getForecast.mockResolvedValue(f1Forecast({ aiTextChecked: undefined }))
+    renderPage()
+    const source = await screen.findByTestId('forecast-summary-source')
+    expect(source).toHaveTextContent("Not checked against this forecast's figures.")
+    expect(source).not.toHaveTextContent('Written by AI')
+    expect(source).not.toHaveTextContent('Every dollar figure is checked')
+    expect(source).not.toHaveTextContent("Written from this forecast's figures.")
+  })
+
+  it('aiTextChecked false: the same neutral label', async () => {
+    getForecast.mockResolvedValue(f1Forecast({ aiTextChecked: false }))
+    renderPage()
+    expect(await screen.findByTestId('forecast-summary-source')).toHaveTextContent("Not checked against this forecast's figures.")
+  })
+
   it('an empty summary is not replaced by invented text', async () => {
     getForecast.mockResolvedValue(f1Forecast({ aiSummary: '' }))
     renderPage()
     const summary = await screen.findByTestId('forecast-summary')
     expect(summary).toHaveTextContent('No summary for this forecast.')
     expect(summary.textContent).not.toMatch(/EC2|S3|stable/)
+  })
+})
+
+describe('deploy order: this page against a pre-F1 backend', () => {
+  it('renders without crashing: "—" for the F1 cards, no "undefined" or "NaN", and no checked label on the old text', async () => {
+    getForecast.mockResolvedValue(preF1Forecast())
+    renderPage()
+    expect(await screen.findByTestId('forecast-history-used')).toHaveTextContent('—')
+    expect(screen.getByTestId('forecast-daily-range')).toHaveTextContent('—')
+    expect(screen.getByTestId('forecast-next-30')).toHaveTextContent('Next 30 days · Nov 30 – Dec 29')
+    expect(screen.getByTestId('forecast-summary-source')).toHaveTextContent("Not checked against this forecast's figures.")
+    expect(document.body.textContent).not.toMatch(/undefined|NaN|Every dollar figure is checked|Confidence|Volatility/)
+  })
+
+  it('a missing or malformed answer (the service rejects it): the error card, not a crash', async () => {
+    getForecast.mockRejectedValue(new Error('Unexpected forecast response'))
+    renderPage()
+    expect(await screen.findByText('Unable to Load Forecast')).toBeInTheDocument()
   })
 })
 
@@ -185,6 +220,14 @@ describe('chart text', () => {
 })
 
 describe('money and source', () => {
+  // Review S-2: the y axis uses the compact tick text and a width from its labels, not cents at a fixed 56 px.
+  it('the y axis uses the compact tick text and a width derived from its labels', () => {
+    expect(PAGE_SOURCE).toMatch(/tickFormatter=\{yTickText\}/)
+    expect(PAGE_SOURCE).toMatch(/formatYAxisTick\(v, yTicks\)/)
+    expect(PAGE_SOURCE).toMatch(/width=\{yAxisWidth\(yTicks\.map\(yTickText\)\)\}/)
+    expect(PAGE_SOURCE).not.toMatch(/width=\{56\}/)
+  })
+
   it('no bare toLocaleString, no ×30 run rate, no uncertainty band in the page', () => {
     expect(PAGE_SOURCE).not.toMatch(/\.toLocaleString\(/)
     expect(PAGE_SOURCE).not.toMatch(/\*\s*30\b/)

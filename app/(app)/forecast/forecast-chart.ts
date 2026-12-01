@@ -12,7 +12,7 @@
  * Lives outside page.tsx because Next.js only allows a page's own exports there.
  */
 import type { CostForecast } from '@/types/forecast.types'
-import { forecastDay } from '@/lib/forecast-money'
+import { forecastDay, formatRecordedUsd, MINUS } from '@/lib/forecast-money'
 
 /** Finished days of history the chart shows. */
 export const CHART_HISTORY_DAYS = 30
@@ -94,6 +94,31 @@ export function yAxisTicks(values: number[]): { ticks: number[]; compact: number
   }
   const compact = [...(bottom < 0 ? [bottom] : []), 0, top]
   return { ticks, compact, domain: [bottom, top] }
+}
+
+const shortNumber = (n: number) => String(Math.round(n * 100) / 100)
+
+/**
+ * A y-axis tick's text (review S-2): short enough to fit the axis at any
+ * account size, and never losing its minus sign. An axis whose largest tick
+ * is under $100 keeps cents ("−$0.25", as the approved mock); from $100 a tick
+ * is whole dollars ("$750", "−$500"), from $1,000 thousands ("−$1k",
+ * "$2.5k"), from $1,000,000 millions. Tooltips and cards keep two-decimal money.
+ */
+export function formatYAxisTick(value: number, ticks: number[]): string {
+  const scale = Math.max(0, ...ticks.map(Math.abs))
+  if (scale < 100) return formatRecordedUsd(value)
+  const abs = Math.abs(value)
+  if (abs === 0) return '$0'
+  const sign = value < 0 ? MINUS : ''
+  if (abs < 1000) return `${sign}$${Math.round(abs)}`
+  if (abs < 1_000_000) return `${sign}$${shortNumber(abs / 1000)}k`
+  return `${sign}$${shortNumber(abs / 1_000_000)}M`
+}
+
+/** The y axis's width for its tick texts (about 7.2 px a character at the 12 px chart text, plus the tick line), never under 56 px. */
+export function yAxisWidth(labels: string[]): number {
+  return Math.max(56, Math.ceil(Math.max(0, ...labels.map((l) => l.length)) * 7.2) + 12)
 }
 
 export function buildForecastChart(forecast: CostForecast, historyDays: number = CHART_HISTORY_DAYS): ForecastChart {

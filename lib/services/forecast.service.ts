@@ -35,8 +35,18 @@ class ForecastService {
    * Transform API response to proper types
    */
   private transformForecast(forecast: any): CostForecast {
+    // Deploy order (F1 fix round): any backend's answer is read without crashing the page. A missing or
+    // malformed answer is an error (the page shows its error card); an older backend's answer is shown with
+    // "—" for the F1 fields it lacks and no claim that its text was checked.
+    if (!forecast || typeof forecast !== 'object' || !Array.isArray(forecast.historicalData) || !Array.isArray(forecast.predictions)
+      || !Number.isFinite(new Date(forecast.historicalEndDate).getTime())) {
+      throw new Error('Unexpected forecast response')
+    }
     return {
       ...forecast,
+      aiSummary: typeof forecast.aiSummary === 'string' ? forecast.aiSummary : '',
+      aiRisks: Array.isArray(forecast.aiRisks) ? forecast.aiRisks : [],
+      aiRecommendations: Array.isArray(forecast.aiRecommendations) ? forecast.aiRecommendations : [],
       generatedAt: new Date(forecast.generatedAt),
       historicalStartDate: new Date(forecast.historicalStartDate),
       historicalEndDate: new Date(forecast.historicalEndDate),
@@ -174,6 +184,7 @@ class ForecastService {
       aiSummary: `Your net spend averaged ${formatRecordedUsd(historicalAverage)} a day over the last ${historicalData.length} finished days (${day(first)} – ${day(last)}), after credits and refunds. `
         + `The next 30 days (${day(start)} – ${day(new Date(today + 29 * DAY))}) are projected at an estimated ${formatProjectedUsd(predicted30Day)}, and the next 90 days at ${formatProjectedUsd(predicted90Day)}; the projection is never shown below $0.`,
       aiSummarySource: 'template',
+      aiTextChecked: true,
       aiRisks: [],
       aiRecommendations: [],
 

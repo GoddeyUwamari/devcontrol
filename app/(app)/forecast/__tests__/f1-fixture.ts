@@ -10,6 +10,25 @@ import type { CostForecast } from '@/types/forecast.types'
 const utc = (d: string) => new Date(`${d}T00:00:00.000Z`)
 const DAY = 86_400_000
 
+/**
+ * The same forecast as a pre-F1 backend (1a3d0d50) answered it, after the
+ * page's service parsed it: none of the F1 fields (basis, historyUsed,
+ * dailyRange, next30Days, next90Days, aiSummarySource, aiTextChecked), the
+ * old confidence / volatility / trend fields, and the old unchecked model text.
+ */
+export function preF1Forecast(): CostForecast {
+  const { basis, historyUsed, dailyRange, next30Days, next90Days, aiSummarySource, aiTextChecked, ...rest } = f1Forecast()
+  void basis; void historyUsed; void dailyRange; void next30Days; void next90Days; void aiSummarySource; void aiTextChecked
+  return {
+    ...rest,
+    predictedYear: rest.predicted90Day * 4,
+    growthRate: 8.2, trend: 'increasing', seasonality: false, volatility: 12, confidence: 85, confidenceInterval: { lower: 0.2, upper: 1.1 },
+    aiSummary: 'Your AWS costs are projected to grow at 8.2% with 85% confidence, driven by EC2.',
+    aiRisks: ['Budget overruns are likely if growth continues.'],
+    aiRecommendations: ['Purchase Reserved Instances for steady workloads.'],
+  } as unknown as CostForecast
+}
+
 export function f1Forecast(overrides: Partial<CostForecast> = {}): CostForecast {
   const historicalData = Array.from({ length: 86 }, (_, i) => {
     const date = new Date(utc('2026-09-04').getTime() + i * DAY)
@@ -46,6 +65,7 @@ export function f1Forecast(overrides: Partial<CostForecast> = {}): CostForecast 
     predictedQuarter: sum(90),
     aiSummary: 'Your net spend averaged about $0.61 a day over the last 86 finished days, after credits and refunds. At that pace, the next 30 days come to about $19.64. One day ended below $0 because of a credit.',
     aiSummarySource: 'model',
+    aiTextChecked: true,
     aiRisks: [
       'One day (Nov 13) ended below $0 because of credits or refunds (−$0.08). The projection is built on this net history, so spend may be higher if credits stop.',
       'A single spike day (Nov 5, $1.38) was more than twice the daily average ($0.61).',
