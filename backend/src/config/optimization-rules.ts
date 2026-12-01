@@ -75,6 +75,9 @@ export const ISSUE_CLOUDWATCH_LOG_GROUP_UNUSED = 'Unused Log Group';
 // flips it; while it is planned the detector does not run (rightsizingEnabled()
 // in cost-optimization.service.ts), so no row carries this identity yet.
 export const ISSUE_EC2_RIGHTSIZING = 'EC2 Rightsizing';
+// EKS extended support (Stage A: ecs-eks/eks-extended-support-stage-a.md). A new
+// id; eks_capacity and eks_underutilized_nodes stay planned.
+export const ISSUE_EKS_EXTENDED_SUPPORT = 'EKS Extended Support';
 
 /** Display/grouping order used by the UI's service coverage list. */
 export const OPTIMIZATION_RULE_SERVICES = [
@@ -338,6 +341,15 @@ export const OPTIMIZATION_RULES: OptimizationRule[] = [
   },
 
   // ── EKS ──────────────────────────────────────────────────────────────
+  {
+    id: 'eks_extended_support',
+    service: 'EKS',
+    name: 'EKS extended support',
+    // Approved copy (Stage A §9, founder ruling Q7).
+    detail: 'Clusters whose Kubernetes version AWS lists as in extended support and whose upgrade policy allows it; Outposts local clusters are not checked; savings estimated at the regional extended-support hourly list price',
+    status: 'implemented',
+    issue: ISSUE_EKS_EXTENDED_SUPPORT,
+  },
   {
     id: 'eks_capacity',
     service: 'EKS',

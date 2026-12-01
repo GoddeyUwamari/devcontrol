@@ -4,6 +4,8 @@ import { emptyRdsIdleCounts } from '../rds-idle-evaluation';
 import { emptyOldSnapshotCounts } from '../ebs-old-snapshot-evaluation';
 import { emptyNatIdleCounts } from '../nat-gateway-idle-evaluation';
 import { ISSUE_NAT_GATEWAY_IDLE } from '../../config/optimization-rules';
+import { ISSUE_EKS_EXTENDED_SUPPORT } from '../../config/optimization-rules';
+import { emptyEksExtendedSupportCounts } from '../eks-extended-support-evaluation';
 import type { DetectorObservation } from '../cost-optimization.service';
 import type { CreateRecommendationRequest } from '../../types';
 
@@ -129,9 +131,28 @@ describe('summarizeDetectors', () => {
     expect(checks[0]).not.toHaveProperty('nat_idle');
   });
 
+  it('EKS extended support adds its counts by reason -- counts only, no cluster names; a failed check records none', () => {
+    const counts = emptyEksExtendedSupportCounts();
+    Object.assign(counts, { evaluated: 4, flagged: 1 });
+    counts.not_flagged.upgrade_policy_standard = 1;
+    counts.couldnt_check.unsupported_version = 1;
+    counts.excluded.outposts_local = 1;
+    const { checks } = summarizeDetectors([{ ...ok(ISSUE_EKS_EXTENDED_SUPPORT, [], ['cluster-placeholder-1']), eksExtendedSupport: counts }], true, []);
+    expect(checks[0]).toEqual({ rule_id: 'eks_extended_support', issue: ISSUE_EKS_EXTENDED_SUPPORT, outcome: 'complete', detected: 0, unknown: 1, eks_extended_support: counts });
+    expect(JSON.stringify(checks)).not.toContain('cluster-placeholder');
+    expect(Object.keys(counts.not_flagged).sort()).toEqual(['standard_support', 'upgrade_policy_standard']);
+    expect(Object.keys(counts.couldnt_check).sort()).toEqual([
+      'cluster_status', 'dates_contradict_status', 'describe_failed', 'identity_mismatch', 'unsupported_version',
+      'upgrade_policy_unknown', 'version_conflict', 'version_missing', 'version_not_listed', 'version_status_unrecognised',
+    ]);
+    expect(Object.keys(counts.excluded).sort()).toEqual(['connected', 'deleting', 'not_found', 'outposts_local']);
+    const failed = summarizeDetectors([{ ...bad(ISSUE_EKS_EXTENDED_SUPPORT), eksExtendedSupport: emptyEksExtendedSupportCounts() }], true, []);
+    expect(failed.checks[0]).not.toHaveProperty('eks_extended_support');
+  });
+
   it('every implemented rule can be named by a check', () => {
     const implemented = getOptimizationRules().filter((rule) => rule.status === 'implemented');
-    expect(implemented).toHaveLength(13);
+    expect(implemented).toHaveLength(14);
     for (const rule of implemented) expect(rule.issue).toEqual(expect.any(String));
   });
 });

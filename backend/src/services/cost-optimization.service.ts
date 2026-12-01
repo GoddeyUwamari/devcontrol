@@ -28,6 +28,7 @@ import { ListBackupVaultsCommand, ListRecoveryPointsByBackupVaultCommand, Backup
 import { S3Client, ListBucketsCommand, GetBucketLocationCommand } from '@aws-sdk/client-s3';
 import { LambdaClient, ListFunctionsCommand } from '@aws-sdk/client-lambda';
 import { DescribeLogGroupsCommand, DescribeLogStreamsCommand, LogGroup } from '@aws-sdk/client-cloudwatch-logs';
+import { DescribeClusterCommand, DescribeClusterVersionsCommand, ListClustersCommand, type Cluster, type ClusterVersionInformation } from '@aws-sdk/client-eks';
 import { projectLambdaFunction } from './aws-response-projections';
 import { PoolClient } from 'pg';
 import { CreateRecommendationRequest, RecommendationSeverity } from '../types';
@@ -112,6 +113,20 @@ import {
   type CloudWatchLogsUnusedCheckCounts,
   type NewestStreamRead,
 } from './cloudwatch-logs-unused-evaluation';
+import { EKS_RESOURCE_TYPE } from '../config/eks-extended-support-rule';
+import {
+  EKS_PRICE_EVIDENCE,
+  eksExtendedSupportDescription,
+  eksExtendedSupportFindingMetadata,
+  eksExtendedSupportSavings,
+  eksExtendedSupportSavingsBasis,
+  eksVersionRowsByVersion,
+  emptyEksExtendedSupportCounts,
+  judgeEksCluster,
+  judgeEksVersion,
+  type EksCandidate,
+  type EksExtendedSupportCheckCounts,
+} from './eks-extended-support-evaluation';
 import { pool } from '../config/database';
 import {
   EC2_PRICE_SOURCE_DEFAULT,
@@ -127,6 +142,7 @@ import {
   MAX_DESCRIBE_LOG_GROUPS_PAGES,
   mapWithConcurrency,
   listAllPages,
+  isAccessDeniedError,
   withCallPolicyOnClients,
   type Listing,
 } from '../utils/awsCallPolicy';
@@ -146,6 +162,7 @@ import {
   ISSUE_NAT_GATEWAY_IDLE,
   ISSUE_CLOUDWATCH_LOG_GROUP_UNUSED,
   ISSUE_EC2_RIGHTSIZING,
+  ISSUE_EKS_EXTENDED_SUPPORT,
 } from '../config/optimization-rules';
 import { isEc2RightsizingEnabled } from '../config/ec2-rightsizing-rule';
 import { ComputeOptimizerEc2Source } from './compute-optimizer-ec2-source';
@@ -344,6 +361,8 @@ interface DetectorResult {
   cloudwatchLogsUnused?: CloudWatchLogsUnusedCheckCounts;
   /** See DetectorObservation.ec2Rightsizing. */
   ec2Rightsizing?: Ec2RightsizingCheckCounts;
+  /** See DetectorObservation.eksExtendedSupport. */
+  eksExtendedSupport?: EksExtendedSupportCheckCounts;
   /**
    * The low-activity EC2 check only: its complete running-instance listing, which EC2
    * rightsizing (C4b) uses as this scan's own inventory. In memory only, never stored.
@@ -386,6 +405,8 @@ export interface DetectorObservation {
   cloudwatchLogsUnused?: CloudWatchLogsUnusedCheckCounts;
   /** The EC2 rightsizing rule's state and counts by reason (C4b; no instance IDs). */
   ec2Rightsizing?: Ec2RightsizingCheckCounts;
+  /** The EKS extended-support rule's counts by reason (no cluster names). */
+  eksExtendedSupport?: EksExtendedSupportCheckCounts;
 }
 
 /** A 12-digit AWS account ID: EC2 rightsizing matches records to it, so without one it makes no call. */
@@ -543,7 +564,7 @@ class CostOptimizationService {
               ? this.rightsizingSourceFor(clients).read({ region: clients.region })
               : null)
         : Promise.resolve(null);
-      const [idleEC2, unusedEIPs, unattachedEBS, gp2ToGp3, s3Lifecycle, lowUsageLambda, dynamoDBCapacity, dynamoDBModeComparison, riOpportunities, idleRDS, oldSnapshots, idleNat, unusedLogGroups, rightsizingRead] = await Promise.all([
+      const [idleEC2, unusedEIPs, unattachedEBS, gp2ToGp3, s3Lifecycle, lowUsageLambda, dynamoDBCapacity, dynamoDBModeComparison, riOpportunities, idleRDS, oldSnapshots, idleNat, unusedLogGroups, eksExtendedSupport, rightsizingRead] = await Promise.all([
         idleEC2Promise,
         this.detectUnusedElasticIPs(clients.ec2, clients.region),
         this.detectUnattachedEBSVolumes(clients.ec2, clients.region),
@@ -566,6 +587,8 @@ class CostOptimizationService {
         this.detectIdleNatGateways(clients, clients.region),
         // C3a, home region only like the rest.
         this.detectUnusedLogGroups(clients, clients.region),
+        // EKS extended support, home region only like the rest (clients.eks, never a regional client).
+        this.detectEksExtendedSupport(clients, clients.region, scanAccountId),
         rightsizingReadPromise,
       ]);
       // C4b, home region only like the rest; idle wins, decided before anything is persisted.
@@ -639,6 +662,14 @@ class CostOptimizationService {
           unknownResourceIds: unusedLogGroups.unknownResourceIds,
           endActiveForUnknown: unusedLogGroups.endActiveForUnknown,
           cloudwatchLogsUnused: unusedLogGroups.cloudwatchLogsUnused,
+        },
+        {
+          issue: ISSUE_EKS_EXTENDED_SUPPORT,
+          success: eksExtendedSupport.success, failureReason: eksExtendedSupport.failureReason,
+          recommendations: eksExtendedSupport.issues.map(toRequest),
+          unknownResourceIds: eksExtendedSupport.unknownResourceIds,
+          endActiveForUnknown: eksExtendedSupport.endActiveForUnknown,
+          eksExtendedSupport: eksExtendedSupport.eksExtendedSupport,
         },
         ...(rightsizing
           ? [{
@@ -1337,6 +1368,156 @@ class CostOptimizationService {
         },
       });
     });
+    return done();
+  }
+
+  /**
+   * EKS extended support (the rule: config/eks-extended-support-rule.ts, applied
+   * by eks-extended-support-evaluation.ts). Home region only: clients.eks, never
+   * a regional client.
+   *
+   * Reads, all before any database write: the region's cluster names
+   * (ListClusters, every page, de-duplicated; an incomplete or failed listing
+   * fails the category), each cluster (DescribeCluster; every one denied fails
+   * the category with "permissions", one failing makes that cluster "couldn't
+   * check", NotFound excludes it), and -- only when a cluster passed those
+   * checks -- every Kubernetes version AWS lists (DescribeClusterVersions with
+   * includeAll, every page; a failed or incomplete answer fails the category,
+   * never "all standard"). No clusters: complete, and no version call.
+   *
+   * The scan's own 12-digit account is required: a cluster's ARN must name it.
+   * Couldn't-check clusters go in unknownResourceIds with endActiveForUnknown
+   * (a finding never outlives its evidence; decisions stay). Counts by reason go
+   * on the result (eksExtendedSupport).
+   *
+   * Savings: an estimate (savings_basis 'estimated:'), the region's
+   * extended-support surcharge x 730 hours; severity by calculateSeverity. No
+   * price for the region: no dollar figure and a fixed Low severity.
+   */
+  private async detectEksExtendedSupport(
+    clients: Pick<AWSClients, 'eks'>,
+    region: string,
+    accountId: string | undefined,
+    now: Date = new Date()
+  ): Promise<DetectorResult> {
+    const eks = clients.eks;
+    if (!eks || typeof eks.send !== 'function') {
+      console.error('[EksExtendedSupport] no EKS client; the check is reported as failed');
+      return { success: false, issues: [], failureReason: 'error' };
+    }
+    if (!isScanAccountId(accountId)) {
+      console.error('[EksExtendedSupport] the scan\'s AWS account is not known; the check is reported as failed');
+      return { success: false, issues: [], failureReason: 'error' };
+    }
+
+    let listing: Listing<string>;
+    try {
+      listing = await listAllPages('EKS extended support: ListClusters', async (token) => {
+        const page = await eks.send(new ListClustersCommand({ maxResults: 100, nextToken: token }));
+        return { items: page.clusters || [], nextToken: page.nextToken };
+      });
+    } catch (error) {
+      console.error('Error listing EKS clusters for the extended-support check:', (error as Error)?.name ?? 'Error');
+      return { success: false, issues: [], failureReason: classifyCheckFailure(error) };
+    }
+    if (!listing.complete) return { success: false, issues: [], failureReason: 'too_many_resources' };
+
+    const names = [...new Set(listing.items.filter((name): name is string => typeof name === 'string' && name.length > 0))];
+    const issues: OptimizationIssue[] = [];
+    const unknownResourceIds: string[] = [];
+    const counts = emptyEksExtendedSupportCounts();
+    const done = (): DetectorResult => ({ success: true, issues, unknownResourceIds, endActiveForUnknown: true, eksExtendedSupport: counts });
+    counts.evaluated = names.length;
+    if (names.length === 0) return done();
+
+    const described = await mapWithConcurrency(names, this.callPolicy.concurrency, async (name) => {
+      try {
+        const answer = await eks.send(new DescribeClusterCommand({ name }));
+        return { name, cluster: answer.cluster as Cluster | undefined, error: undefined as unknown };
+      } catch (error) {
+        return { name, cluster: undefined, error: error ?? new Error('DescribeCluster failed') };
+      }
+    });
+    if (described.every((d) => d.error !== undefined && isAccessDeniedError(d.error))) {
+      console.error('[EksExtendedSupport] every DescribeCluster was denied; the check is reported as failed');
+      return { success: false, issues: [], failureReason: 'permissions' };
+    }
+
+    const candidates: EksCandidate[] = [];
+    for (const d of described) {
+      if (d.error !== undefined) {
+        if ((d.error as { name?: unknown })?.name === 'ResourceNotFoundException') {
+          counts.excluded.not_found += 1;
+        } else {
+          console.error('[EksExtendedSupport] DescribeCluster failed; the cluster is reported as not checked:', (d.error as Error)?.name ?? 'Error');
+          counts.couldnt_check.describe_failed += 1;
+          unknownResourceIds.push(d.name);
+        }
+        continue;
+      }
+      const verdict = judgeEksCluster(d.cluster, d.name, { region, accountId });
+      if (verdict.kind === 'excluded') {
+        counts.excluded[verdict.reason] += 1;
+        continue;
+      }
+      if (verdict.kind === 'couldnt_check') {
+        counts.couldnt_check[verdict.reason] += 1;
+        unknownResourceIds.push(d.name);
+        continue;
+      }
+      candidates.push(verdict.candidate);
+    }
+    if (candidates.length === 0) return done();
+
+    let versions: Listing<ClusterVersionInformation>;
+    try {
+      versions = await listAllPages('EKS extended support: DescribeClusterVersions', async (token) => {
+        const page = await eks.send(new DescribeClusterVersionsCommand({ includeAll: true, maxResults: 100, nextToken: token }));
+        return { items: page.clusterVersions || [], nextToken: page.nextToken };
+      });
+    } catch (error) {
+      console.error('Error reading EKS versions for the extended-support check:', (error as Error)?.name ?? 'Error');
+      return { success: false, issues: [], failureReason: classifyCheckFailure(error) };
+    }
+    if (!versions.complete) return { success: false, issues: [], failureReason: 'too_many_resources' };
+    const rows = eksVersionRowsByVersion(versions.items);
+
+    for (const candidate of candidates) {
+      const verdict = judgeEksVersion(candidate, rows, now);
+      if (verdict.kind === 'not_flagged') {
+        counts.not_flagged[verdict.reason] += 1;
+        continue;
+      }
+      if (verdict.kind === 'couldnt_check') {
+        counts.couldnt_check[verdict.reason] += 1;
+        unknownResourceIds.push(candidate.name);
+        continue;
+      }
+      counts.flagged += 1;
+      const savings = eksExtendedSupportSavings(region);
+      issues.push({
+        resourceId: candidate.name,
+        resourceName: candidate.name,
+        resourceType: EKS_RESOURCE_TYPE,
+        issue: ISSUE_EKS_EXTENDED_SUPPORT,
+        description: eksExtendedSupportDescription(candidate.version, verdict.row),
+        // No price for the region: no dollar figure (no savings_basis), fixed Low -- never $0 as a figure.
+        potentialSavings: savings.kind === 'estimate' ? savings.monthly : 0,
+        severity: savings.kind === 'estimate' ? this.calculateSeverity(savings.monthly) : 'LOW',
+        awsRegion: region,
+        metadata: {
+          ...eksExtendedSupportFindingMetadata({ region, candidate, row: verdict.row, evaluatedAt: now }),
+          ...(savings.kind === 'estimate'
+            ? {
+                savings_basis: eksExtendedSupportSavingsBasis(region, savings.pricePerHour),
+                price_per_hour: savings.pricePerHour,
+                price_region: region,
+                ...EKS_PRICE_EVIDENCE,
+              }
+            : { savings_note: savings.note, severity_basis: SEVERITY_BASIS_FIXED_LOW_UNKNOWN_PRICE }),
+        },
+      });
+    }
     return done();
   }
 

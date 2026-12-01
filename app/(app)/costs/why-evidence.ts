@@ -18,6 +18,7 @@ export const WHY_EVIDENCE_FIELDS: Record<string, readonly Path[]> = {
   'Idle RDS Instance': [['rds_idle', 'worst', 'cpu_peak_percent'], ['rule', 'window', 'days']],
   'Old EBS Snapshot': [['ebs_old_snapshot', 'age_days']],
   'Idle NAT Gateway': [['rule', 'window', 'days'], ['nat_gateway_idle', 'routes', 'route_table_count']],
+  'EKS Extended Support': [['eks_extended_support', 'cluster_version'], ['eks_extended_support', 'version_status']],
   'Unattached EBS Volume': [['size_gb'], ['volume_type']],
   'gp2 to gp3 Migration Opportunity': [['size_gb'], ['current_iops']],
   'S3 Lifecycle Optimization': [['lifecycle_state'], ['standard_storage_gb']],
@@ -83,6 +84,13 @@ const BUILDERS: Record<string, (read: Reader) => string | null> = {
     const tables = int(read(['nat_gateway_idle', 'routes', 'route_table_count']))
     const routes = tables !== null && tables > 0 ? `; ${tables} route ${plural(tables, 'table still sends', 'tables still send')} traffic to it` : ''
     return `no connections or traffic in the last ${days} days${routes}`
+  },
+  // What AWS lists for the version, never a target version or a claim that AWS is billing the cluster.
+  'EKS Extended Support': (read) => {
+    const version = read(['eks_extended_support', 'cluster_version'])
+    if (read(['eks_extended_support', 'version_status']) !== 'EXTENDED_SUPPORT') return null
+    if (typeof version !== 'string' || !/^\d+\.\d+$/.test(version)) return null
+    return `Kubernetes ${version}, which AWS lists as in extended support`
   },
   'Unattached EBS Volume': (read) => {
     const size = num(read(['size_gb']))
@@ -154,6 +162,7 @@ const GENERIC_RESOURCE: Record<string, string> = {
   Lambda: 'Lambda function',
   DynamoDB: 'DynamoDB table',
   'NAT Gateway': 'NAT gateway',
+  EKS: 'EKS cluster',
 }
 
 export function whyResource(rec: { resourceName?: string | null; resourceType?: string | null }): string {

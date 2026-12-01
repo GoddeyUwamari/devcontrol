@@ -29,6 +29,7 @@ const DETECTORS = [
   'detectOldEBSSnapshots',
   'detectIdleNatGateways',
   'detectUnusedLogGroups',
+  'detectEksExtendedSupport',
 ] as const;
 
 function stubDetectors(failing: readonly string[] = []) {

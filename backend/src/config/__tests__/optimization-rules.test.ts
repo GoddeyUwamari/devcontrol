@@ -33,6 +33,7 @@ import {
   ISSUE_RDS_IDLE_INSTANCE,
   ISSUE_EBS_OLD_SNAPSHOT,
   ISSUE_NAT_GATEWAY_IDLE,
+  ISSUE_EKS_EXTENDED_SUPPORT,
 } from '../optimization-rules';
 
 describe('OPTIMIZATION_RULES: identity', () => {
@@ -84,6 +85,8 @@ describe('OPTIMIZATION_RULES: implemented vs planned truthfulness', () => {
     'nat_gateway_idle',
     // C3a (the planned id promoted, founder ruling D2)
     'cloudwatch_unused_logs',
+    // EKS extended support (a new id; Stage A §18)
+    'eks_extended_support',
   ].sort();
 
   it('marks exactly the currently-wired detectors as implemented', () => {
@@ -105,6 +108,7 @@ describe('OPTIMIZATION_RULES: implemented vs planned truthfulness', () => {
     expect(byId['rds_idle'].issue).toBe(ISSUE_RDS_IDLE_INSTANCE);
     expect(byId['ebs_old_snapshots'].issue).toBe(ISSUE_EBS_OLD_SNAPSHOT);
     expect(byId['nat_gateway_idle'].issue).toBe(ISSUE_NAT_GATEWAY_IDLE);
+    expect(byId['eks_extended_support'].issue).toBe(ISSUE_EKS_EXTENDED_SUPPORT);
   });
 
   it('C1: the two new checks are named as prospects see them', () => {
@@ -128,10 +132,30 @@ describe('OPTIMIZATION_RULES: implemented vs planned truthfulness', () => {
     expect(byId['nat_gateway_data_processing']).toMatchObject({ service: 'NAT Gateway', status: 'planned' });
     expect(byId['nat_gateway_data_processing'].issue).toBeUndefined();
     // C3a (promoted planned id, no padding: founder ruling D2): 13 of 34, 21 planned, 8 services.
-    expect(getImplementedOptimizationRules()).toHaveLength(13);
-    expect(OPTIMIZATION_RULES).toHaveLength(34);
+    // EKS extended support (a new id, Stage A §14): 14 of 35, 21 planned, 9 services.
+    expect(getImplementedOptimizationRules()).toHaveLength(14);
+    expect(OPTIMIZATION_RULES).toHaveLength(35);
     expect(OPTIMIZATION_RULES.filter((r) => r.status === 'planned')).toHaveLength(21);
-    expect(new Set(getImplementedOptimizationRules().map((r) => r.service)).size).toBe(8);
+    expect(new Set(getImplementedOptimizationRules().map((r) => r.service)).size).toBe(9);
+  });
+
+  it('EKS extended support: a new implemented id with its own issue and approved copy; the two planned EKS checks stay planned', () => {
+    const byId = Object.fromEntries(OPTIMIZATION_RULES.map((r) => [r.id, r]));
+    expect(byId['eks_extended_support']).toEqual({
+      id: 'eks_extended_support',
+      service: 'EKS',
+      name: 'EKS extended support',
+      detail: 'Clusters whose Kubernetes version AWS lists as in extended support and whose upgrade policy allows it; Outposts local clusters are not checked; savings estimated at the regional extended-support hourly list price',
+      status: 'implemented',
+      issue: 'EKS Extended Support',
+    });
+    expect(ISSUE_EKS_EXTENDED_SUPPORT).toBe('EKS Extended Support');
+    for (const id of ['eks_capacity', 'eks_underutilized_nodes']) {
+      expect(byId[id]).toMatchObject({ service: 'EKS', status: 'planned' });
+      expect(byId[id].issue).toBeUndefined();
+    }
+    // Never a target version or a billing claim in the catalog copy.
+    expect(byId['eks_extended_support'].detail).not.toMatch(/\b1\.\d+|billed|upgrade to/);
   });
 
   it('C3a: unused log groups is the promoted planned id, active with its own issue; log retention stays planned until C3b', () => {
@@ -246,10 +270,10 @@ describe('service display names', () => {
     );
   });
 
-  it('the active services today are EC2 · EBS · RDS · S3 · Lambda · DynamoDB · NAT Gateway · CloudWatch (13 active checks, C3a)', () => {
+  it('the active services today are EC2 · EBS · RDS · S3 · Lambda · DynamoDB · NAT Gateway · EKS · CloudWatch (14 active checks, EKS extended support)', () => {
     const summary = getOptimizationRuleSummary();
-    expect(summary.implementedCount).toBe(13);
-    expect(summary.services.filter((s) => s.implementedCount > 0).map((s) => s.displayName)).toEqual(['EC2', 'EBS', 'RDS', 'S3', 'Lambda', 'DynamoDB', 'NAT Gateway', 'CloudWatch']);
+    expect(summary.implementedCount).toBe(14);
+    expect(summary.services.filter((s) => s.implementedCount > 0).map((s) => s.displayName)).toEqual(['EC2', 'EBS', 'RDS', 'S3', 'Lambda', 'DynamoDB', 'NAT Gateway', 'EKS', 'CloudWatch']);
   });
 
   it('adding a rule increments the active count and adds its service (computed, not stored)', () => {
@@ -258,7 +282,7 @@ describe('service display names', () => {
     try {
       const after = getOptimizationRuleSummary();
       expect(after.implementedCount).toBe(before.implementedCount + 1);
-      expect(after.services.filter((s) => s.implementedCount > 0).map((s) => s.displayName)).toEqual(['EC2', 'EBS', 'RDS', 'S3', 'Lambda', 'DynamoDB', 'NAT Gateway', 'ECS', 'CloudWatch']);
+      expect(after.services.filter((s) => s.implementedCount > 0).map((s) => s.displayName)).toEqual(['EC2', 'EBS', 'RDS', 'S3', 'Lambda', 'DynamoDB', 'NAT Gateway', 'ECS', 'EKS', 'CloudWatch']);
     } finally {
       OPTIMIZATION_RULES.pop();
     }
