@@ -69,10 +69,32 @@ export interface CostForecast {
   aiSummary: string;
   /** 'model': the model's text passed every check; 'template': written from this forecast's figures. */
   aiSummarySource: 'model' | 'template';
+  /**
+   * True only once ForecastAIService has checked the summary, risks and
+   * recommendations against this forecast (or replaced them by the template).
+   * The page says "Every dollar figure is checked" only when this is true: an
+   * older backend never sends it (review N-1).
+   */
+  aiTextChecked: boolean;
   aiRisks: string[];
   aiRecommendations: string[];
 
   modelVersion: string;
+
+  // -------------------------------------------------------------------------
+  // DEPRECATED compatibility fields (F1 fix round, deploy order). The F1 page
+  // does not read them; they exist only so a page from before F1 (1a3d0d50),
+  // still open in a browser or served while the frontend deploy catches up,
+  // never shows "undefined%" for Confidence or crashes on the missing band.
+  // FOLLOW-UP: remove all three (and forecast-legacy-compat.ts) in the release
+  // after F1's frontend is live everywhere.
+  // -------------------------------------------------------------------------
+  /** @deprecated Pre-F1 page only: the old constant for the ensemble method. Not a measured confidence. */
+  confidence: number;
+  /** @deprecated Pre-F1 page only: the old coefficient-of-variation score (0..100) of the history. */
+  volatility: number;
+  /** @deprecated Pre-F1 page only (it reads `.upper`/`.lower` unguarded): the old ±1.96σ spread around the mean projection. */
+  confidenceInterval: { lower: number; upper: number };
 }
 
 export interface Budget {

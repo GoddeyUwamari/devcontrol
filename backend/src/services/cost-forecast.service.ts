@@ -4,6 +4,7 @@ import { CostForecast, TimeSeriesPoint, ForecastPeriod, ForecastWindow } from '.
 import { ForecastMLService } from './forecast-ml.service';
 import awsCostService from './aws-cost.service';
 import { addDays, forecastHistoryPoints, forecastHistoryStats, utcDay, utcMidnight } from './forecast-history';
+import { legacyForecastFields } from './forecast-legacy-compat';
 
 /** The forecast needs at least this many days AWS Cost Explorer has finished reporting. */
 export const MIN_FINISHED_FORECAST_DAYS = 7;
@@ -106,10 +107,14 @@ export class CostForecastService {
 
       aiSummary: '', // Filled by ForecastAIService
       aiSummarySource: 'template',
+      aiTextChecked: false, // Set by ForecastAIService once the text is checked
       aiRisks: [],
       aiRecommendations: [],
 
       modelVersion: '1.1.0',
+
+      // DEPRECATED, pre-F1 page only, one compatibility release (forecast-legacy-compat.ts).
+      ...legacyForecastFields(historicalData, predictions),
     };
 
     console.log(`[Cost Forecast] Forecast generated: ${predicted30Day.toFixed(2)} (30d)`);

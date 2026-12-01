@@ -484,7 +484,7 @@ describe('Forecast AI', () => {
   it('max_tokens: the template written from the forecast, never a partial one', async () => {
     install([{ message: msg([textBlock('SUMMARY: Costs ri')], 'max_tokens') }]);
     const result = await new ForecastAIService().analyzeForecast(forecast);
-    expect(result.aiSummary).toMatch(/^Your net spend averaged \$1\.00 a day over the last 1 finished days/);
+    expect(result.aiSummary).toMatch(/^Your net spend averaged \$1\.00 a day over the last 1 finished day \(/);
     expect(result.aiSummarySource).toBe('template');
   });
 });

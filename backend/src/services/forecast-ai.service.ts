@@ -40,6 +40,7 @@ export class ForecastAIService {
         ...forecast,
         aiSummary: templateSummary(facts),
         aiSummarySource: 'template',
+        aiTextChecked: true,
         aiRisks: templateRisks(facts),
         aiRecommendations: templateRecommendations(facts),
       };
@@ -64,6 +65,7 @@ export class ForecastAIService {
       ...forecast,
       aiSummary: modelSummary ? stripMarkdown(parsed.summary) : templateSummary(facts),
       aiSummarySource: modelSummary ? 'model' : 'template',
+      aiTextChecked: true,
       aiRisks: 'lines' in risks ? risks.lines : templateRisks(facts),
       aiRecommendations: 'lines' in recommendations ? recommendations.lines : templateRecommendations(facts),
     };

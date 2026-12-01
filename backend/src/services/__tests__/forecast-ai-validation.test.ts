@@ -48,6 +48,18 @@ function mockForecast(overrides: { credit?: boolean; spike?: boolean } = {}): Co
   } as unknown as CostForecast;
 }
 
+/** The mock with some days' net replaced ("2026-11-10": 0) and optional period totals. */
+function withDays(days: Record<string, number>, base: CostForecast = mockForecast(), totals: Partial<Pick<CostForecast, 'predicted30Day' | 'predicted90Day'>> = {}): CostForecast {
+  return {
+    ...base,
+    ...totals,
+    historicalData: base.historicalData.map((p) => {
+      const key = new Date(p.date).toISOString().slice(0, 10);
+      return key in days ? { ...p, value: days[key] } : p;
+    }),
+  } as CostForecast;
+}
+
 const facts = forecastFacts(mockForecast());
 const runModelMock = runModel as jest.Mock;
 /** The model "answers" with `text` (the interpret callback runs as the real client would). */
@@ -76,6 +88,30 @@ describe('facts', () => {
     const f = mockForecast({ credit: false, spike: false });
     f.historicalData[10] = { ...f.historicalData[10], value: -5, actual: false };
     expect(forecastFacts(f).evidence).toEqual([]);
+  });
+
+  // Review N-3 (Q05): a credit day is at least one cent below $0; −$0.004 reads "$0.00" and is not a credit day.
+  it('a day under half a cent below $0 is not a credit day; −$0.005 is', () => {
+    expect(forecastFacts(withDays({ '2026-11-10': -0.004 }, mockForecast({ credit: false, spike: false }))).evidence).toEqual([]);
+    expect(forecastFacts(withDays({ '2026-11-10': -0.005 }, mockForecast({ credit: false, spike: false }))).evidence)
+      .toEqual([expect.objectContaining({ kind: 'credit', count: 1, date: '2026-11-10', amount: -0.005 })]);
+  });
+
+  // Review N-3 (Q06): with a net-negative average, "more than twice the average" is not a spike.
+  it('no spike evidence when the finished-day average is not above $0', () => {
+    const days: Record<string, number> = {};
+    for (let i = 0; i < 86; i++) days[new Date(Date.UTC(2026, 8, 4 + i)).toISOString().slice(0, 10)] = i % 10 === 0 ? 0.1 : -0.2;
+    const x = forecastFacts(withDays(days, mockForecast({ credit: false, spike: false })));
+    expect(x.average).toBeLessThan(0);
+    expect(x.evidence.map((e) => e.kind)).toEqual(['credit']);
+  });
+
+  // Review N-3 (Q12, backend side): the credit item names its LOWEST day first.
+  it('with several credit days, the credit item names the lowest day', () => {
+    const x = forecastFacts(withDays({ '2026-10-01': -0.05, '2026-11-20': -0.3 }));
+    const credit = x.evidence.find((e) => e.kind === 'credit')!;
+    expect(credit).toMatchObject({ count: 3, date: '2026-11-20', amount: -0.3 });
+    expect(credit.amounts).toEqual([-0.3, -0.08, -0.05]);
   });
 });
 
@@ -118,6 +154,101 @@ describe('summary check', () => {
 
   it('a spike claim with no spike day is rejected', () => {
     expect(checkSummary('A spike on Nov 5 raised spend.', forecastFacts(mockForecast({ spike: false })))).toContain('claim:spike');
+  });
+
+  // Review N-3 (Q07): a year is checked too.
+  it('a date with a year that is not the facts\' is rejected; the right year passes', () => {
+    expect(checkSummary('A spike on Nov 5, 2019 raised spend.', facts)).toContain('date');
+    expect(checkSummary('A spike on Nov 5, 2026 raised spend.', facts)).toEqual([]);
+  });
+
+  // Review N-3 (Q08): "<$0.01" stands only for a recorded fact that reads "<$0.01".
+  it('"<$0.01" is rejected with no sub-cent fact, and accepted for a real sub-cent day', () => {
+    expect(checkSummary('The lowest finished day was <$0.01.', forecastFacts(mockForecast({ credit: false, spike: false })))).toContain('amount');
+    const subCent = forecastFacts(withDays({ '2026-11-10': 0.004 }, mockForecast({ credit: false, spike: false })));
+    expect(checkSummary('The lowest finished day was <$0.01, on Nov 10.', subCent)).toEqual([]);
+    // A −$0.004 day reads "$0.00", never "<$0.01".
+    expect(checkSummary('The lowest finished day was <$0.01.', forecastFacts(withDays({ '2026-11-10': -0.004 }, mockForecast({ credit: false, spike: false }))))).toContain('amount');
+  });
+});
+
+describe('signed amounts (review S-1)', () => {
+  // The reviewer's probes (f1-review.md S-1), on the approved mock's facts.
+  it.each([
+    ['the average with its sign flipped (−$0.61 for +$0.61)', 'Your net spend averaged −$0.61 a day over the last 86 finished days.'],
+    ['a negative projection', 'The next 30 days are projected at −$19.47.'],
+    ['"$0.00" for a non-zero projection', 'The next 30 days are projected at $0.00.'],
+    ['"$0.00" for a non-zero average', 'Your net spend averaged $0.00 a day over the last 86 finished days.'],
+    ['a hyphen minus on a positive fact', 'Your net spend averaged -$0.61 a day.'],
+    ['the sign after the "$"', 'Your net spend averaged $-0.61 a day.'],
+    ['"−$0.00"', 'The lowest finished day was −$0.00.'],
+  ])('rejects %s', (_name, text) => {
+    expect(checkSummary(text, facts)).toContain('amount');
+  });
+
+  it('"$0.00" for an $18.57 projection is rejected; $18.57 itself passes', () => {
+    const x = forecastFacts({ ...mockForecast(), predicted30Day: 18.5712, predicted90Day: 56.0123 } as CostForecast);
+    expect(checkSummary('The next 30 days are projected at $0.00.', x)).toContain('amount');
+    expect(checkSummary('The next 30 days are projected at $18.57.', x)).toEqual([]);
+  });
+
+  it('a positive amount never stands for a negative fact (a credit of "$0.08" for −$0.08)', () => {
+    expect(checkSummary('The lowest finished day was $0.08, on Nov 13.', facts)).toContain('amount');
+    expect(checkEvidenceLines(['[E1] One day (Nov 13) ended below $0 because of a credit ($0.08).'], facts, 'risks')).toEqual({ rejected: expect.arrayContaining(['amount']) });
+  });
+
+  it('valid signed formatting passes: true minus, hyphen minus, and the sign after the "$"', () => {
+    for (const amount of ['−$0.08', '-$0.08', '$−0.08', '$-0.08']) {
+      expect([amount, checkSummary(`The lowest finished day was ${amount}, on Nov 13.`, facts)]).toEqual([amount, []]);
+      expect([amount, checkEvidenceLines([`[E1] One day (Nov 13) ended below $0 because of a credit (${amount}).`], facts, 'risks')]).toEqual([amount, { lines: [`One day (Nov 13) ended below $0 because of a credit (${amount}).`] }]);
+    }
+  });
+
+  it('"$0.00" is accepted when a fact reads "$0.00": a projection under half a cent, or a real $0 day', () => {
+    const tiny = forecastFacts({ ...mockForecast(), predicted30Day: 0.003, predicted90Day: 0.004 } as CostForecast);
+    expect(checkSummary('The next 30 days are projected at $0.00.', tiny)).toEqual([]);
+    const zeroDay = forecastFacts(withDays({ '2026-11-10': 0 }, mockForecast({ credit: false, spike: false })));
+    expect(checkSummary('The lowest finished day was $0.00, on Nov 10.', zeroDay)).toEqual([]);
+  });
+
+  it('"$0" written as a whole number stays allowed only as "never below $0"', () => {
+    expect(checkSummary('The projection is never shown below $0.', facts)).toEqual([]);
+    expect(checkSummary('The lowest finished day was −$0.', facts)).toContain('amount');
+  });
+});
+
+describe('figures bound to their meaning (review N-2)', () => {
+  it('swapped 30- and 90-day amounts are rejected; in their places they pass', () => {
+    expect(checkSummary('The next 30 days are projected at $58.20, and the next 90 days at $19.47.', facts)).toContain('amount_role');
+    expect(checkSummary('The next 30 days are projected at $19.47, and the next 90 days at $58.20.', facts)).toEqual([]);
+    // The 90-day "a month" third belongs to the 90-day window, not the 30-day one.
+    expect(checkSummary('The next 30 days come to about $19.40.', facts)).toContain('amount_role');
+    expect(checkSummary('The next 90 days come to $58.20, about $19.40 a month.', facts)).toEqual([]);
+  });
+
+  it('a wrong finished-day count is rejected ("the last 90 finished days" with 86)', () => {
+    expect(checkSummary('Your net spend averaged $0.61 a day over the last 90 finished days.', facts)).toContain('count');
+    expect(checkSummary('Your net spend averaged $0.61 a day over the last 30 days.', facts)).toContain('count');
+    expect(checkSummary('Your net spend averaged $0.61 a day over the last 86 finished days.', facts)).toEqual([]);
+  });
+
+  it.each([
+    ['a trend claim', '[E2] Spend is increasing fast after the Nov 5 spike of $1.38.', 'claim:trend'],
+    ['"doubled"', '[E2] Daily spend doubled on Nov 5 and will keep doubling.', 'claim:multiple'],
+    ['"three times"', '[E2] Nov 5 was three times the usual day.', 'claim:multiple'],
+  ])('risk lines: rejects %s', (_name, line, code) => {
+    expect(checkEvidenceLines([line], facts, 'risks')).toEqual({ rejected: expect.arrayContaining([code]) });
+  });
+
+  it('risk lines: the approved conditional ("may rise slightly", "may be higher") still passes', () => {
+    expect(checkEvidenceLines(['[E1] One day ended below $0 because of a credit; once credits stop, daily spend may rise slightly.', '[E2] A single spike day (Nov 5) was more than twice the average.'], facts, 'risks'))
+      .toEqual({ lines: ['One day ended below $0 because of a credit; once credits stop, daily spend may rise slightly.', 'A single spike day (Nov 5) was more than twice the average.'] });
+  });
+
+  it('"fell below zero" is a credit claim: rejected without a credit day, accepted on the credit item', () => {
+    expect(checkEvidenceLines(['[E2] Net fell below zero on Nov 5.'], facts, 'risks')).toEqual({ rejected: expect.arrayContaining(['claim:credit']) });
+    expect(checkSummary('Net fell below zero on Nov 5.', forecastFacts(mockForecast({ credit: false })))).toContain('claim:credit');
+    expect(checkEvidenceLines(['[E1] Net fell below zero on Nov 13.'], facts, 'risks')).toEqual({ lines: ['Net fell below zero on Nov 13.'] });
   });
 });
 
@@ -185,6 +316,14 @@ describe('templates', () => {
       + 'One day (Nov 13) ended below $0 because of credits or refunds.');
   });
 
+  // Review N-4: "1 finished day", not "1 finished days".
+  it('one finished day is singular, and the template still passes its own checks', () => {
+    const one = forecastFacts({ historicalData: [{ date: utc('2026-11-28'), value: 1, actual: true }], forecastStartDate: utc('2026-11-30'), predicted30Day: 30, predicted90Day: 90 } as unknown as CostForecast);
+    expect(templateSummary(one)).toMatch(/^Your net spend averaged \$1\.00 a day over the last 1 finished day \(Nov 28 – Nov 28\)/);
+    expect(checkSummary(templateSummary(one), one)).toEqual([]);
+    expect(templateSummary(facts)).toContain('over the last 86 finished days (');
+  });
+
   it('a sub-half-cent projection is "$0.00" in the summary, never "<$0.01" or "—"', () => {
     const x = forecastFacts(shapes['a sub-half-cent projection']);
     expect(templateSummary(x)).toContain('projected at an estimated $0.00, and the next 90 days at $0.00');
@@ -208,6 +347,7 @@ describe('ForecastAIService', () => {
     answer('SUMMARY: Your net spend averaged about $0.61 a day over the last 86 finished days. The next 30 days come to about $19.47.\nRISKS:\n- [E1] One day (Nov 13) ended below $0 because of a credit.\nRECOMMENDATIONS:\n- [E2] Review the Nov 5 spike in Costs.');
     const f = await service.analyzeForecast(mockForecast());
     expect(f.aiSummarySource).toBe('model');
+    expect(f.aiTextChecked).toBe(true);
     expect(f.aiSummary).toBe('Your net spend averaged about $0.61 a day over the last 86 finished days. The next 30 days come to about $19.47.');
     expect(f.aiRisks).toEqual(['One day (Nov 13) ended below $0 because of a credit.']);
     expect(f.aiRecommendations).toEqual(['Review the Nov 5 spike in Costs.']);
@@ -217,6 +357,7 @@ describe('ForecastAIService', () => {
     answer('SUMMARY: The next 30 days come to about $25.00.\nRISKS:\nRECOMMENDATIONS:\n');
     const f = await service.analyzeForecast(mockForecast());
     expect(f.aiSummarySource).toBe('template');
+    expect(f.aiTextChecked).toBe(true);
     expect(f.aiSummary).toBe(templateSummary(facts));
     expect(f.aiSummary).not.toContain('$25.00');
   });
@@ -240,7 +381,17 @@ describe('ForecastAIService', () => {
   it('a failed model call: the whole template, from the forecast', async () => {
     runModelMock.mockResolvedValue({ ok: false, reason: 'error_server' });
     const f = await service.analyzeForecast(mockForecast());
-    expect(f).toMatchObject({ aiSummary: templateSummary(facts), aiSummarySource: 'template', aiRisks: templateRisks(facts), aiRecommendations: templateRecommendations(facts) });
+    expect(f).toMatchObject({ aiSummary: templateSummary(facts), aiSummarySource: 'template', aiTextChecked: true, aiRisks: templateRisks(facts), aiRecommendations: templateRecommendations(facts) });
+  });
+
+  // The reviewer's S-1 render (variant "signflip"): never shown as model text.
+  it('a sign-flipped average or a "$0.00" projection in the model text: the template is shown instead', async () => {
+    answer('SUMMARY: Your net spend averaged −$0.61 a day over the last 86 finished days, after credits and refunds. The next 30 days come to $0.00.\nRISKS:\n- [E1] One day ended below $0 because of a credit.\n- [E2] Spend is increasing fast after the Nov 5 spike.\nRECOMMENDATIONS:\n- [E2] Review the Nov 5 spike in Costs to see which service caused it.');
+    const f = await service.analyzeForecast(mockForecast());
+    expect(f.aiSummarySource).toBe('template');
+    expect(f.aiSummary).toBe(templateSummary(facts));
+    expect(f.aiRisks).toEqual(templateRisks(facts));
+    expect(JSON.stringify([f.aiSummary, f.aiRisks])).not.toMatch(/−\$0\.61|\$0\.00\.|increasing/);
   });
 
   it('a missing summary section is the template, not "Forecast analysis pending"', async () => {

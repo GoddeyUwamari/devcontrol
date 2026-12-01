@@ -244,11 +244,65 @@ describe('forecast windows', () => {
     expect(inWindow(f, f.next90Days.start, f.next90Days.end)).toHaveLength(90);
   });
 
-  it('the response carries no unsupported confidence, volatility or growth figures', async () => {
+  it('the response carries no growth, trend, seasonality, year or accuracy figure', async () => {
     fetchCostTrend.mockResolvedValue(rising());
     const f = await generate() as unknown as Record<string, unknown>;
-    for (const field of ['confidence', 'confidenceInterval', 'volatility', 'growthRate', 'trend', 'seasonality', 'predictedYear', 'accuracy']) {
+    for (const field of ['growthRate', 'trend', 'seasonality', 'predictedYear', 'accuracy']) {
       expect([field, field in f]).toEqual([field, false]);
     }
+  });
+});
+
+describe('deploy order: the pre-F1 page against this backend (one compatibility release)', () => {
+  /**
+   * The pre-F1 page (1a3d0d50) renders `{forecast.confidence}%`, buckets
+   * `forecast.volatility` (< 30 Low, < 60 Medium, else High) and reads
+   * `forecast.confidenceInterval.upper - .lower` unguarded while drawing.
+   * These three are the pre-F1 formulas, kept DEPRECATED for one release.
+   */
+  const rising = () => trend('2026-09-01', (d) => (d <= '2026-11-29' ? { net: 0.5 + (Date.parse(`${d}T00:00:00Z`) - Date.parse('2026-09-01T00:00:00Z')) / 86_400_000 * 0.01 } : null));
+  const oldPageReads = (f: Record<string, any>) => ({
+    confidenceText: `${f.confidence}%`,
+    volatilityLabel: f.volatility < 30 ? 'Low' : f.volatility < 60 ? 'Medium' : 'High',
+    band: (f.confidenceInterval.upper - f.confidenceInterval.lower) / 90,
+  });
+
+  it('confidence, volatility and confidenceInterval are finite numbers, as the pre-F1 page reads them', async () => {
+    fetchCostTrend.mockResolvedValue(rising());
+    const f = JSON.parse(JSON.stringify(await generate()));
+    const read = oldPageReads(f);
+    expect(read.confidenceText).toBe('85%');
+    expect(read.confidenceText).not.toContain('undefined');
+    expect(Number.isFinite(f.volatility)).toBe(true);
+    expect(['Low', 'Medium', 'High']).toContain(read.volatilityLabel);
+    expect(Number.isFinite(read.band)).toBe(true);
+    expect(f.confidenceInterval.lower).toBeGreaterThanOrEqual(0);
+    expect(f.confidenceInterval.upper).toBeGreaterThanOrEqual(f.confidenceInterval.lower);
+  });
+
+  it('the pre-F1 formulas: volatility = σ / mean × 100 (capped at 100); band = mean projection ± 1.96σ of the history', async () => {
+    // $1 on even days of the month, $3 on odd ones: a spread history (volatility about 50, "Medium").
+    fetchCostTrend.mockResolvedValue(trend('2026-09-01', (d) => (d <= '2026-11-29' ? { net: Number(d.slice(8, 10)) % 2 === 0 ? 1 : 3 } : null)));
+    const f = await generate();
+    const values = f.historicalData.map((p) => p.value);
+    const mean = values.reduce((a, b) => a + b, 0) / values.length;
+    const sd = Math.sqrt(values.reduce((s, v) => s + (v - mean) ** 2, 0) / values.length);
+    expect(f.volatility).toBeCloseTo((sd / mean) * 100, 9);
+    const avgPrediction = f.predictions.reduce((s, p) => s + p.value, 0) / f.predictions.length;
+    expect(f.confidenceInterval.upper).toBeCloseTo(avgPrediction + 1.96 * sd, 9);
+    expect(f.confidenceInterval.lower).toBeCloseTo(Math.max(0, avgPrediction - 1.96 * sd), 9);
+  });
+
+  it('a net-negative or all-$0 history never sends NaN (JSON null) for the deprecated fields', async () => {
+    for (const net of [0, -0.2]) {
+      fetchCostTrend.mockResolvedValue(trend('2026-09-01', (d) => (d <= '2026-11-29' ? { net } : null)));
+      const f = JSON.parse(JSON.stringify(await generate()));
+      expect([net, f.volatility, f.confidenceInterval.lower, f.confidenceInterval.upper].every((v) => typeof v === 'number' && Number.isFinite(v))).toBe(true);
+    }
+  });
+
+  it('the forecast alone is not marked as checked text; ForecastAIService marks it (forecast-ai-validation.test.ts)', async () => {
+    fetchCostTrend.mockResolvedValue(rising());
+    expect((await generate()).aiTextChecked).toBe(false);
   });
 });
