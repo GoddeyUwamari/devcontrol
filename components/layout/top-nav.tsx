@@ -99,7 +99,7 @@ export const navItems: NavItem[] = [
       { label: 'DORA Metrics', href: '/app/dora-metrics', icon: BarChart3, desc: 'Deployment frequency and MTTR' },
       { label: 'Teams', href: '/teams', icon: Users, desc: 'Team management and access' },
       { label: 'Enterprise', href: '/enterprise', icon: Building2, desc: 'Enterprise controls' },
-      { label: 'Auto-Remediation', href: '/remediation', icon: Wrench, desc: 'Approval-based infrastructure fixes', badge: 'Revenue Protection' },
+      { label: 'Auto-Remediation', href: '/remediation', icon: Wrench, desc: 'Approval-based fixes (applying them is coming later)', badge: 'Revenue Protection' },
       { label: 'Developers', href: '/developers', icon: Code, desc: 'API keys and integrations', badge: COMING_SOON },
     ],
   },

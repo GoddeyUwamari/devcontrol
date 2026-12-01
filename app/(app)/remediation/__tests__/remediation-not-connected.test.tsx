@@ -1,7 +1,7 @@
 /**
  * PR4c empty states, /remediation (Auto-Remediation Workflows). With no AWS account connected:
  *   - below Revenue Protection: the title and its existing subtitle, and the shared card in place of the plan lock;
- *   - on the plan: the four workflow counts stay real, Savings recovered is "—", the card below the tiles, no
+ *   - on the plan: the four workflow counts stay real, Estimated savings is "—", the card below the tiles, no
  *     status tabs; "No workflows yet" and "Go to Cost Optimization →" stay.
  * Connected (or when the check fails) the page is today's. Until the check answers, the plan-loading skeleton.
  *
@@ -55,15 +55,15 @@ describe('PR4c: /remediation with no AWS account connected', () => {
     expect(screen.queryByRole('link', { name: 'See plans' })).toBeNull()
   })
 
-  it('Revenue Protection: real workflow counts, Savings recovered "—", the card, no tabs; the empty state and its link stay', async () => {
+  it('Revenue Protection: real workflow counts, Estimated savings "—", the card, no tabs; the empty state and its link stay', async () => {
     m.tier = 'enterprise'
     renderPage()
     const card = await screen.findByTestId('not-connected-card')
     await waitFor(() => expect(screen.getByText('No workflows yet')).toBeInTheDocument())
     for (const label of COUNTS) expect(tile(label)).toHaveTextContent(`${label}0`)
-    expect(within(tile('Savings Recovered')).getByTestId('unmeasured-value')).toHaveTextContent('—')
-    expect(tile('Savings Recovered')).not.toHaveTextContent('$')
-    expect(card.previousElementSibling).toBe(tile('Savings Recovered').parentElement)
+    expect(within(tile('Estimated savings')).getByTestId('unmeasured-value')).toHaveTextContent('—')
+    expect(tile('Estimated savings')).not.toHaveTextContent('$')
+    expect(card.previousElementSibling).toBe(tile('Estimated savings').parentElement)
     expect(tabs()).toHaveLength(0)
     expect(screen.getByRole('link', { name: 'Go to Cost Optimization →' })).toHaveAttribute('href', '/cost-optimization')
     expect(screen.getByText(SUBTITLE)).toBeInTheDocument()
@@ -88,19 +88,20 @@ describe('PR4c: /remediation connected is unchanged', () => {
     expect(screen.queryByTestId('not-connected-card')).toBeNull()
   })
 
-  it.each(['connected', 'FAIL'])('Revenue Protection, %s: "None yet" Savings recovered (ruling Q5, never a zero amount) and the five tabs; no card', async (connection) => {
+  it.each(['connected', 'FAIL'])('Revenue Protection, %s: "None yet" Estimated savings (ruling Q5, never a zero amount) and the five tabs; no card', async (connection) => {
     m.tier = 'enterprise'
     m.connection = connection
     renderPage()
     await waitFor(() => expect(screen.getByText('No workflows yet')).toBeInTheDocument())
-    expect(tile('Savings Recovered')).toHaveTextContent('None yet')
-    expect(tile('Savings Recovered')).not.toHaveTextContent('$')
+    expect(tile('Estimated savings')).toHaveTextContent('None yet')
+    expect(tile('Estimated savings')).toHaveTextContent('from list prices, not your bill')
+    expect(tile('Estimated savings')).not.toHaveTextContent('$')
     expect(tabs()).toHaveLength(5)
     expect(screen.queryByTestId('not-connected-card')).toBeNull()
   })
 })
 
-describe('"Never show $0", ruling Q5: Remediation rows and Savings Recovered', () => {
+describe('"Never show $0", ruling Q5: Remediation rows and Estimated savings', () => {
   const workflow = (id: string, status: string, estimated_savings: number | string) => ({
     id, organization_id: 'org-placeholder', recommendation_id: null, resource_id: `i-${id}`, resource_type: 'ec2', action_type: 'stop_instance',
     action_params: {}, estimated_savings, risk_level: 'low', status, approved_by: null, approved_by_email: null, approved_by_name: null,
@@ -120,11 +121,11 @@ describe('"Never show $0", ruling Q5: Remediation rows and Savings Recovered', (
     renderPage()
     await waitFor(() => expect(screen.getByText('No dollar estimate')).toBeInTheDocument())
     expect(screen.getByText('$43/mo')).toBeInTheDocument()
-    expect(tile('Savings Recovered')).toHaveTextContent('None yet')
+    expect(tile('Estimated savings')).toHaveTextContent('None yet')
     expectNoMoneyZero(document.body.textContent)
   })
 
-  it('completed workflows with figures sum into Savings Recovered, in the shared formatter (cents under $1)', async () => {
+  it('completed workflows with figures sum into Estimated savings, in the shared formatter (cents under $1)', async () => {
     m.tier = 'enterprise'
     m.connection = 'connected'
     vi.mocked(api.get).mockImplementation(async (url: string) => {
@@ -133,7 +134,7 @@ describe('"Never show $0", ruling Q5: Remediation rows and Savings Recovered', (
       throw new Error('unexpected GET ' + url)
     })
     renderPage()
-    await waitFor(() => expect(tile('Savings Recovered')).toHaveTextContent('$0.40/mo'))
+    await waitFor(() => expect(tile('Estimated savings')).toHaveTextContent('$0.40/mo'))
     expectNoMoneyZero(document.body.textContent)
   })
 })

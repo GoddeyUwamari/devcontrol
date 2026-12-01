@@ -61,7 +61,7 @@ export const NO_ESTIMATE_SUB = 'No dollar estimate yet for the open opportunitie
  */
 export const SUB_CENT_EACH_SUB = 'Each open opportunity is under $0.01/mo.'
 export const SUB_CENT_SOME_SUB = 'Some open opportunities are under $0.01/mo; the rest have no dollar estimate yet.'
-/** Ruling Q5: Remediation's Savings Recovered with nothing recovered. */
+/** Ruling Q5: Remediation's Estimated savings card with nothing recorded. */
 export const NONE_YET = 'None yet'
 /** Data that failed to load: never a zero. */
 export const UNAVAILABLE_FIGURE = '—'

@@ -57,7 +57,7 @@ export default function ScaleupsPage() {
     {
       role: 'For VPs of Engineering',
       title: 'Visibility Across Every Team',
-      points: ['Per-team cost attribution and budgets', 'Engineering performance benchmarks', 'Cross-account security posture', 'Board-ready infrastructure reports'],
+      points: ['Per-team cost attribution', 'Engineering performance benchmarks', 'Cross-account security posture', 'Board-ready infrastructure reports'],
     },
     {
       role: 'For CTOs',

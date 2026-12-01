@@ -24,7 +24,7 @@ export const midMarketValueCards = [
     icon: BarChart3,
     title: 'Cost Attribution',
     description:
-      'Track cloud spend by team, project, or environment. Set budgets and get alerts before overruns happen.',
+      'Track cloud spend by team, project, or environment.',
   },
   {
     icon: GitBranch,
@@ -40,8 +40,8 @@ export const midMarketValueCards = [
   },
   {
     icon: Bell,
-    title: 'Smart Alerting',
+    title: 'Alerting (coming soon)',
     description:
-      'Route alerts to the right team via Slack, PagerDuty, or email. Reduce noise with intelligent deduplication.',
+      'Slack, PagerDuty and email alerts are coming soon; DevControl does not send them today.',
   },
 ];

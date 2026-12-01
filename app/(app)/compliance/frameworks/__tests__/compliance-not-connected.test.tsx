@@ -101,7 +101,7 @@ function renderPage() {
 }
 
 const PLAN_NOTICE = 'Custom compliance frameworks are on the Revenue Protection plan.'
-const FOOTER = 'DevControl uses read-only access by default. Remediation actions need separate permission and your approval.'
+const FOOTER = 'DevControl uses read-only access by default. Applying fixes from DevControl is coming later and will need a separate permission and your approval.'
 const SH_EXPLANATION = 'CIS, PCI DSS v4.0.1 and NIST SP 800-53 Rev. 5 can be evaluated through AWS Security Hub once it is connected and synchronized.'
 const STANDARDS: Array<[string, string, string]> = [
   ['cis', 'CIS AWS Foundations', 'AWS security configuration guidelines.'],

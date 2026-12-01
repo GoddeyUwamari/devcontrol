@@ -34,14 +34,14 @@ export const costFeatures = [
   },
   {
     icon: Bell,
-    title: 'Budget Alerts',
+    title: 'Cost Forecasting',
     description:
-      'Set budgets at any level and get alerts before you exceed them. Anomaly detection catches unexpected spend spikes.',
+      'See a projection of next month\'s AWS spend, based on your recent daily costs.',
   },
   {
     icon: Trash2,
     title: 'Waste Elimination',
     description:
-      'One-click cleanup of development resources, old snapshots, and unused storage. Safe deletion with rollback protection.',
+      'Finds unused resources and gives you the steps to clean them up. Applying fixes from DevControl is coming later and will need your explicit approval and a separate permission.',
   },
 ];

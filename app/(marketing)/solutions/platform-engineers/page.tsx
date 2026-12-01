@@ -24,7 +24,7 @@ export default function PlatformEngineersPage() {
     { icon: Layers, title: 'Internal Developer Portal Alternative', desc: 'Give every engineer a self-service view of infrastructure they own — costs, health, dependencies, and drift status — without building it yourself.' },
     { icon: GitBranch, title: 'Terraform & CDK Drift Detection', desc: 'Real-time alerts when live infrastructure diverges from IaC definitions. Know immediately which resources were modified outside of your standard deployment process.' },
     { icon: Search, title: 'Universal Resource Discovery', desc: 'Auto-discover every resource across every account and region. Build and maintain your CMDB automatically — no manual inventory, no stale data.' },
-    { icon: Shield, title: 'Policy Enforcement at Scale', desc: 'Define tagging policies, security baselines, and cost guardrails that apply across all accounts. Auto-remediate violations without manual intervention.' },
+    { icon: Shield, title: 'Policy Enforcement at Scale', desc: 'Define tagging policies, security baselines, and cost guardrails that apply across all accounts.' },
     { icon: BarChart3, title: 'Platform Health Metrics', desc: 'Track the health and adoption of your internal platform. See which teams are following standards, where drift is highest, and which services need attention.' },
     { icon: RefreshCw, title: 'Change Management & Audit Trail', desc: 'Every infrastructure change logged with who made it, when, and what changed. Essential for post-incident reviews, compliance audits, and debugging complex issues.' },
     { icon: Zap, title: 'Developer Self-Service Dashboards', desc: 'Give product engineers read-only access to their own service costs and health metrics. Reduce platform team toil by letting engineers answer their own questions.' },
@@ -75,7 +75,7 @@ export default function PlatformEngineersPage() {
       border: 'rgba(124,58,237,0.2)',
       points: [
         'Self-service dashboards for every team',
-        'Auto-remediation handles routine violations',
+        'Clear fix steps for routine issues',
         'Platform health metrics tracked and improving',
         'Zero-toil governance running in the background',
       ],

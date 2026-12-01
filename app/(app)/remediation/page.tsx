@@ -383,7 +383,7 @@ export default function RemediationPage() {
   // PR4c empty states: the server's connection state (the same query and cache entry as Costs and Cost
   // Optimization), on every known plan. Not connected only when the server says so; a failed or ambiguous
   // check is today's page. With no AWS account the card takes the plan lock's place (the lock is unchanged
-  // underneath); the workflow counts are the user's own (kept) and Savings recovered is "—".
+  // underneath); the workflow counts are the user's own (kept) and Estimated savings is "—".
   const { data: awsAccounts, isError: accountsError } = useQuery({
     queryKey: ['aws-accounts'],
     queryFn: awsAccountsService.getAccountsAndConnection,
@@ -518,7 +518,7 @@ export default function RemediationPage() {
             <>
               <h2 style={{ fontSize: '0.875rem', fontWeight: 600, color: '#111827', marginBottom: 10 }}>Revenue Protection feature</h2>
               <p style={{ color: '#6B7280', fontSize: '0.9rem', maxWidth: 460, margin: '0 auto 28px', lineHeight: 1.7 }}>
-                Auto-Remediation Workflows let your team create, review, approve, and execute infrastructure fixes — with full audit trails and rollback support.
+                Today DevControl finds fixes, explains them and gives you the steps. Applying fixes from DevControl is coming later and will need your explicit approval and a separate permission.
               </p>
               <a href="/settings/billing/upgrade" style={{ display: 'inline-block', background: '#7C3AED', color: '#fff', padding: '10px 28px', borderRadius: 8, fontSize: '0.875rem', fontWeight: 600, textDecoration: 'none' }}>
                 See plans
@@ -555,17 +555,18 @@ export default function RemediationPage() {
           { label: 'Approved',         value: approved,  color: '#16A34A', icon: <CheckCircle2 style={{ width: 18, height: 18, color: '#16A34A' }} /> },
           { label: 'Completed',        value: completed, color: '#111827', icon: <Shield style={{ width: 18, height: 18, color: '#7C3AED' }} /> },
           { label: 'Failed',           value: failedCount, color: failedCount > 0 ? '#991B1B' : '#6B7280', icon: <XCircle style={{ width: 18, height: 18, color: failedCount > 0 ? '#991B1B' : '#9CA3AF' }} /> },
-          { label: 'Savings Recovered', value: savings > 0 ? `${formatSavingsCurrency(savings)}/mo` : NONE_YET, color: savings > 0 ? '#16A34A' : '#374151', icon: null },
-        ].map(({ label, value, color, icon }) => (
+          { label: 'Estimated savings', sub: 'from list prices, not your bill', value: savings > 0 ? `${formatSavingsCurrency(savings)}/mo` : NONE_YET, color: savings > 0 ? '#16A34A' : '#374151', icon: null },
+        ].map(({ label, sub, value, color, icon }) => (
           <div key={label} style={{ background: '#fff', border: '1px solid #E5E7EB', borderRadius: 12, padding: '24px 28px' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 16 }}>
               {icon}
               <span style={{ fontSize: '0.75rem', fontWeight: 600, color: '#6B7280', textTransform: 'uppercase', letterSpacing: '0.08em' }}>{label}</span>
             </div>
-            {/* No AWS account: Savings recovered is "—"; the four workflow counts stay real (PR4c). */}
-            {notConnected && label === 'Savings Recovered'
+            {/* No AWS account: Estimated savings is "—"; the four workflow counts stay real (PR4c). */}
+            {notConnected && label === 'Estimated savings'
               ? <UnmeasuredValue />
               : <div style={{ fontSize: '2rem', fontWeight: 700, color, letterSpacing: '-0.03em' }}>{value}</div>}
+            {sub && <p style={{ fontSize: '0.75rem', color: '#6B7280', margin: '6px 0 0' }}>{sub}</p>}
           </div>
         ))}
       </div>
@@ -609,7 +610,7 @@ export default function RemediationPage() {
           <Shield style={{ width: 40, height: 40, color: '#E5E7EB', margin: '0 auto 16px' }} />
           <p style={{ fontSize: '0.875rem', fontWeight: 600, color: '#374151', margin: '0 0 8px' }}>No workflows yet</p>
           <p style={{ fontSize: '0.875rem', color: '#6B7280', margin: 0 }}>
-            Create remediation workflows from the Cost Optimization page.
+            Workflows can&apos;t be created yet. See the fixes DevControl finds on the Cost Optimization page.
           </p>
           <a href="/cost-optimization" className="inline-flex items-center gap-2 bg-violet-700 hover:bg-violet-800 text-white px-4 py-2 rounded-lg text-sm font-semibold no-underline transition-colors mt-4">
             Go to Cost Optimization →

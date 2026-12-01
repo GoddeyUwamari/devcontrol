@@ -25,7 +25,7 @@ export default function EnterprisePage() {
     { icon: Users, title: 'Unlimited Team Members', desc: 'No per-seat pricing surprises. Add your entire engineering org, security team, and finance stakeholders — all with customized role-based dashboards.' },
     { icon: Globe, title: 'Multi-Account & Multi-Region', desc: 'Manage hundreds of AWS accounts across every region from a single control plane. Consolidate visibility across business units, products, and geographies.' },
     { icon: BarChart3, title: 'Advanced AI Insights', desc: 'Scheduled AI reports delivered weekly to your leadership team. Custom anomaly detection rules, predictive cost forecasting, and executive-ready dashboards built in.' },
-    { icon: FileText, title: 'Auto-Remediation Workflows', desc: 'Go beyond alerts. Define automated remediation policies that fix misconfigurations, enforce tagging, and right-size resources — without human intervention.' },
+    { icon: FileText, title: 'Remediation Guidance', desc: 'Go beyond alerts. DevControl finds fixes, explains them and gives you the steps. Applying fixes from DevControl is coming later and will need your explicit approval and a separate permission.' },
     { icon: Zap, title: 'Full API Access', desc: 'Integrate DevControl data into your existing BI tools, security platforms, and internal dashboards. REST API with full documentation and SDK support.' },
     { icon: Headphones, title: 'Dedicated Account Manager', desc: '24/7 priority support with a named account manager who knows your infrastructure. 99.99% uptime SLA backed by contractual guarantees.' },
   ]
@@ -42,7 +42,7 @@ export default function EnterprisePage() {
     { feature: 'Team Members', enterprise: 'Unlimited', pro: 'Up to 10' },
     { feature: 'SSO / SAML', enterprise: '✓', pro: '\u2014' },
     { feature: 'Custom Compliance', enterprise: '✓', pro: '\u2014' },
-    { feature: 'Auto-Remediation', enterprise: '✓', pro: '\u2014' },
+    { feature: 'Remediation workflows (Beta)', enterprise: '✓', pro: '\u2014' },
     { feature: 'Dedicated Account Manager', enterprise: '✓', pro: '\u2014' },
     { feature: 'SLA Guarantee', enterprise: '99.99%', pro: '99.9%' },
     { feature: 'Support', enterprise: '24/7 Priority', pro: '4hr Response' },
@@ -87,7 +87,7 @@ export default function EnterprisePage() {
             lineHeight: 1.75, maxWidth: '620px',
             margin: '0 auto 36px',
           }}>
-            Unlimited accounts, custom compliance frameworks, SSO, auto-remediation,
+            Unlimited accounts, custom compliance frameworks, SSO, remediation workflows (Beta),
             and a dedicated account manager. Everything a large engineering org needs
             to govern AWS at scale — deployed in days, not months.
           </p>

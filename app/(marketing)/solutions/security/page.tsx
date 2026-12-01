@@ -22,7 +22,7 @@ export default function SecurityCompliancePage() {
 
   const features = [
     { icon: Shield, title: 'Continuous Security Scanning', desc: 'Automated scans across all AWS resources 24/7. Every misconfiguration, exposed port, and policy violation surfaced instantly — no manual audits required.' },
-    { icon: AlertTriangle, title: 'Real-time Threat Alerts', desc: 'Instant notifications when security posture changes. Catch open S3 buckets, overpermissioned IAM roles, and unencrypted resources before attackers do.' },
+    { icon: AlertTriangle, title: 'Threat Alerts (coming soon)', desc: 'Security alerts are coming soon; DevControl does not send them today.' },
     { icon: FileText, title: 'SOC 2 Readiness & CIS Monitoring', desc: 'Technical evidence and readiness gaps for your SOC 2 program, plus continuous CIS benchmark monitoring. Know your posture in real time — DevControl supplies evidence, an independent auditor performs your SOC 2 examination.' },
     { icon: Lock, title: 'IAM Policy Analysis', desc: 'Deep analysis of every IAM role, policy, and permission. Identify over-privileged users, unused credentials, and toxic permission combinations automatically.' },
     { icon: Eye, title: 'Risk Score & Trends', desc: 'A single security score for your entire AWS estate. Track improvement over time and benchmark against industry standards with weekly trend reports.' },
