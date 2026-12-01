@@ -1542,6 +1542,9 @@ psql -v ON_ERROR_STOP=1 --single-transaction -d <database> \
   -f 202612011200_create_cost_anomalies_rollback.sql
 ```
 
+Roll it back **before** `202611141200_demo_workspace_foundation_rollback.sql`,
+which refuses while these tables carry its `demo_workspace_refuse_row` trigger.
+
 It drops the four tables (children first, each checked for the migration's
 marker, never with `CASCADE`) and deletes the `schema_migrations` row. It
 refuses, with nothing changed, if any of the four is missing or unmarked. Loses

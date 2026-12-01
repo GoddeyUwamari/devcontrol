@@ -7,6 +7,10 @@
 -- nothing reads or writes these tables then. With the flag on, turn it off and
 -- restart first, or every spend-anomaly route and run fails.
 --
+-- Order: roll this back BEFORE 202611141200_demo_workspace_foundation_rollback.sql
+-- (its demo_workspace_refuse_row triggers use that migration's function; the
+-- demo rollback refuses while they exist).
+--
 -- Loses every spend anomaly, status change, run record and credit-evidence
 -- row. Nothing else: no existing table is touched. Drops only the four tables
 -- carrying the migration's marker (their policies, indexes and triggers go
