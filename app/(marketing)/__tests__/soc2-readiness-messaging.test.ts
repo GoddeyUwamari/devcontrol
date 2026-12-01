@@ -54,7 +54,6 @@ const CORRECTED_FILES = [
   'components/landing/MarketingContent.tsx',
   'components/landing/PricingPreview.tsx',
   'components/dashboard/risk-score-trend-chart.tsx',
-  'components/dashboard/security-posture.tsx',
   'components/dashboard/PlatformPreview.tsx',
   'components/dashboard/ValuePropCards.tsx',
   'components/dashboard/FAQ.tsx',
@@ -68,7 +67,7 @@ const CORRECTED_FILES = [
 ]
 
 /** Customer-facing files from that fix that have since been deleted; they must stay deleted. */
-const RETIRED_FILES = ['components/ui/security-badge.tsx']
+const RETIRED_FILES = ['components/ui/security-badge.tsx', 'components/dashboard/security-posture.tsx']
 
 /** Strip block/line comments so historical/explanatory comments never trip a prohibited-phrase assertion. */
 function readCode(relPath: string): string {
