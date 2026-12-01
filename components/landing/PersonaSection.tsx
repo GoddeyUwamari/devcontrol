@@ -36,7 +36,7 @@ const personas = [
     hook: 'Operational tools for the people doing the work every day.',
     bullets: [
       'Detect idle and over-provisioned resources',
-      'Anomaly detection with auto-remediation workflows',
+      'Fix suggestions with step-by-step guidance',
       'Slack and Jira integrations',
     ],
     image: '/landing/personas/platform-engineers.png',

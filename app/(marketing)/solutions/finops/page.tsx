@@ -24,7 +24,7 @@ export default function FinOpsPage() {
     { icon: DollarSign, title: 'AI Cost Recommendations', desc: 'Machine learning identifies idle resources, right-sizing opportunities, and reserved instance gaps. Every recommendation comes with projected savings before you act.' },
     { icon: BarChart3, stat: '30%', statSub: 'typical cost reduction', title: 'Real-Time Spend Tracking', desc: 'Live cost breakdown by service, team, environment, and tag. Allocate every dollar of AWS spend to the right cost center — automatically, without manual tagging.' },
     { icon: Bell, stat: '< 5min', statSub: 'time to anomaly alert', title: 'Anomaly Detection & Alerts', desc: 'Instant notifications when spend spikes beyond expected thresholds. Catch runaway Lambda costs, accidental data transfer, and forgotten dev environments before month end.' },
-    { icon: TrendingDown, stat: '95%', statSub: 'forecast accuracy', title: 'Predictive Budget Forecasting', desc: 'Predict next month\'s AWS bill with 95% accuracy. Set budgets by team, product, or environment and get alerts before you breach them — not after.' },
+    { icon: TrendingDown, title: 'Predictive Budget Forecasting', desc: 'Predict next month\'s AWS bill. Set budgets by team, product, or environment and get alerts before you breach them — not after.' },
     { icon: PieChart, stat: '$800+', statSub: 'avg monthly waste found', title: 'Orphaned Resource Detection', desc: 'Find every forgotten EC2 instance, unattached EBS volume, and idle load balancer. DevControl surfaces hidden waste your team didn\'t know existed.' },
     { icon: FileText, stat: '1-click', statSub: 'report generation', title: 'Executive Cost Reports', desc: 'Weekly and monthly cost reports formatted for finance teams, board members, and investors. Export to PDF or CSV and share with stakeholders in seconds.' },
     { icon: Zap, stat: '40%', statSub: 'reserved instance savings', title: 'Reserved Instance Optimizer', desc: 'AI analyzes your workload patterns and recommends exactly which instances to commit to reserved pricing — with projected savings before you commit.' },
@@ -396,7 +396,7 @@ export default function FinOpsPage() {
                 {[
                   'Real-time spend visibility across all AWS accounts',
                   'Automated cost allocation to teams and cost centers',
-                  'Budget forecasting with 95% accuracy',
+                  'AWS spend forecasting',
                   'One-click reports for finance and board reviews',
                 ].map(point => (
                   <div key={point} style={{ display: 'flex', alignItems: 'flex-start', gap: '10px' }}>

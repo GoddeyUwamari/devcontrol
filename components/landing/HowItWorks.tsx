@@ -16,7 +16,7 @@ const steps = [
   {
     number: 3,
     title: 'Take Action',
-    description: 'Optimize costs, fix security issues, and improve performance with one-click actions.',
+    description: 'Get clear steps to optimize costs, fix security issues and improve performance.',
     icon: Zap,
   },
 ]

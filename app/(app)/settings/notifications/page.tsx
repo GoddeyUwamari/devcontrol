@@ -138,12 +138,12 @@ export default function NotificationsSettingsPage() {
               <div className="space-y-1 flex-1">
                 <div className="font-semibold text-gray-900">Anomaly Detection Alerts</div>
                 <p className="text-sm text-gray-600">
-                  Get notified immediately when our AI detects unusual patterns in your infrastructure,
-                  such as cost spikes, traffic anomalies, or performance issues.
+                  Anomaly alert emails aren&apos;t sent yet: anomaly detection isn&apos;t active today.
+                  Your choice here is saved.
                 </p>
                 <div className="flex items-center gap-2 mt-2">
                   <Check className="w-4 h-4 text-green-600" />
-                  <span className="text-xs text-gray-500">Real-time alerts</span>
+                  <span className="text-xs text-gray-500">Not sent yet</span>
                 </div>
               </div>
             </div>

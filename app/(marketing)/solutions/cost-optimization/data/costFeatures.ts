@@ -42,6 +42,6 @@ export const costFeatures = [
     icon: Trash2,
     title: 'Waste Elimination',
     description:
-      'One-click cleanup of development resources, old snapshots, and unused storage. Safe deletion with rollback protection.',
+      'Finds unused resources and gives you the steps to clean them up. Applying fixes from DevControl is coming later and will need your explicit approval and a separate permission.',
   },
 ];

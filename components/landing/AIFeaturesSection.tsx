@@ -43,7 +43,7 @@ const features = [
     icon: TrendingUp,
     title: 'Forecast Cloud Spend Before Surprises Hit',
     description:
-      'Forecast your AWS spend and prevent budget surprises with accurate forward-looking insights.',
+      'Forecast your AWS spend and prevent budget surprises with forward-looking insights.',
     highlight: false,
   },
   {

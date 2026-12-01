@@ -61,7 +61,7 @@ function IAMMock() {
       }}>
         <Lock size={13} style={{ color: '#16a34a', flexShrink: 0 }} />
         <span style={{ fontSize: '0.78rem', fontWeight: 600, color: '#15803d' }}>
-          Read-only by default — optional remediation actions require separate, explicit permission and your approval
+          Read-only by default — applying fixes from DevControl is coming later and will need a separate permission and your approval
         </span>
       </div>
       <style>{`@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }`}</style>
@@ -128,7 +128,7 @@ function AIMock() {
           </div>
           <div style={{ fontSize: '0.82rem', fontWeight: 600, color: '#0f172a', marginBottom: '3px' }}>2 S3 buckets are publicly accessible</div>
           <div style={{ fontSize: '0.75rem', color: '#1f2937', lineHeight: 1.5 }}>
-            Buckets <code style={{ background: '#f3f4f6', padding: '1px 4px', borderRadius: '3px', fontSize: '0.7rem' }}>logs-prod</code> and <code style={{ background: '#f3f4f6', padding: '1px 4px', borderRadius: '3px', fontSize: '0.7rem' }}>assets-staging</code> have public ACLs. Fix in one click.
+            Buckets <code style={{ background: '#f3f4f6', padding: '1px 4px', borderRadius: '3px', fontSize: '0.7rem' }}>logs-prod</code> and <code style={{ background: '#f3f4f6', padding: '1px 4px', borderRadius: '3px', fontSize: '0.7rem' }}>assets-staging</code> have public ACLs. See the steps to fix it.
           </div>
         </div>
       </div>
@@ -246,7 +246,7 @@ function ActionsMock() {
               fontSize: '0.7rem', fontWeight: 700, cursor: 'pointer',
               whiteSpace: 'nowrap',
             }}>
-              Fix Now
+              See steps
             </button>
           </div>
         </div>
@@ -308,7 +308,7 @@ const steps = [
   {
     eyebrow: 'Step 1 — Setup',
     title: 'Connect your AWS account in 2 minutes',
-    description: 'Deploy a read-only IAM role with one click. We never store credentials, and standard onboarding requests read-only access only — optional remediation actions require separate, explicit permission and your approval.',
+    description: 'Deploy a read-only IAM role with one click. We never store credentials, and standard onboarding requests read-only access only. Applying fixes from DevControl is coming later and will need your explicit approval and a separate permission.',
     highlights: [
       'Read-only by default — no write access without your explicit approval',
       'Works across all AWS accounts and regions',
@@ -350,7 +350,7 @@ const steps = [
     highlights: [
       'Continuous compliance monitoring',
       'PCI DSS frameworks, plus SOC 2 readiness planning',
-      'One-click remediation suggestions',
+      'Remediation suggestions',
       'Exportable evidence for your auditor',
     ],
     mockType: 'security',
@@ -371,12 +371,12 @@ const steps = [
   },
   {
     eyebrow: 'Step 6 — Take Action',
-    title: 'Fix issues and optimize with one click',
-    description: "DevControl doesn't just surface problems — it tells you exactly what to do and helps you do it safely.",
+    title: 'Know what to fix and how',
+    description: "DevControl doesn't just surface problems — it explains each fix and gives you the steps to apply it.",
     highlights: [
-      'One-click cost optimization actions',
+      'Cost optimization recommendations with steps',
       'Guided remediation for security issues',
-      'All actions logged and reversible',
+      'Applying fixes from DevControl: coming later, with your approval',
       'Team notifications via Slack + PagerDuty',
     ],
     mockType: 'actions',

@@ -24,7 +24,7 @@ export default function DevOpsPage() {
     { icon: GitBranch, title: 'Pipeline Visibility & DORA Metrics', desc: 'Track deployment frequency, lead time, change failure rate, and MTTR automatically from your existing GitHub setup. No instrumentation, no manual tracking — just real data.' },
     { icon: Shield, title: 'Infrastructure Drift Detection', desc: 'Know instantly when your live infrastructure diverges from your Terraform or CDK definitions. Get alerted before drift causes incidents, compliance failures, or surprise costs.' },
     { icon: Zap, title: 'AI-Powered Incident Intelligence', desc: 'When something breaks, DevControl shows you exactly what changed, which resources are affected, and the downstream blast radius — so you spend time fixing, not investigating.' },
-    { icon: RefreshCw, title: 'Auto-Remediation Workflows', desc: 'Define policies that automatically fix common misconfigurations, enforce tagging standards, and right-size idle resources. Let automation handle the repetitive ops work.' },
+    { icon: RefreshCw, title: 'Remediation Guidance', desc: 'DevControl finds fixes for common issues, explains them and gives you the steps. Applying fixes from DevControl is coming later and will need your explicit approval and a separate permission.' },
     { icon: Bell, title: 'Smart Alert Routing', desc: 'Route the right alerts to the right people via Slack, PagerDuty, or email. Reduce alert fatigue with intelligent thresholds that learn your infrastructure\'s normal behavior.' },
     { icon: Cloud, title: 'Multi-Account AWS Control', desc: 'Manage every AWS account and region from a single dashboard. Full resource inventory, cost breakdown, and security posture across your entire cloud estate.' },
     { icon: BarChart3, title: 'Unified Observability Dashboard', desc: 'Costs, security, performance, and DORA metrics in one place. Stop switching between 6 different tools and get the full picture of your infrastructure health instantly.' },
@@ -33,7 +33,7 @@ export default function DevOpsPage() {
   const timeline = [
     { step: '01', title: 'Connect GitHub & AWS', time: 'Day 1', desc: 'Link your repositories and AWS accounts with read-only access. DevControl immediately starts pulling deployment events, resource changes, and cost data.' },
     { step: '02', title: 'Baseline Established', time: 'Day 1', desc: 'Your DORA metrics are calculated, infrastructure inventory is complete, and security posture score is ready — all within 15 minutes of connecting.' },
-    { step: '03', title: 'Alerts & Automation Configured', time: 'Week 1', desc: 'Set up Slack alerts, configure drift detection thresholds, and define auto-remediation policies for your most common infrastructure issues.' },
+    { step: '03', title: 'Alerts Configured', time: 'Week 1', desc: 'Set up Slack alerts and configure drift detection thresholds.' },
     { step: '04', title: 'Full Team Onboarded', time: 'Week 2', desc: 'Every engineer has access to the dashboards they need. On-call rotations configured, runbooks linked to alerts, and DORA benchmarks shared with leadership.' },
   ]
 

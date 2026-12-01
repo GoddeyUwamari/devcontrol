@@ -794,7 +794,7 @@ function ComplianceResultsPage() {
 
       {/* Security / read-only footer messaging */}
       <p className="text-meta text-ink-muted text-center">
-        DevControl uses read-only access by default. Remediation actions need separate permission and your approval.
+        DevControl uses read-only access by default. Applying fixes from DevControl is coming later and will need a separate permission and your approval.
       </p>
 
       <CreateFrameworkModal open={createModalOpen} onClose={() => setCreateModalOpen(false)} onSubmit={(data) => handleCreate(data as Record<string, unknown>)} isEditing={false} />
