@@ -216,6 +216,325 @@ describe('signed amounts (review S-1)', () => {
   it('"$0" written as a whole number stays allowed only as "never below $0"', () => {
     expect(checkSummary('The projection is never shown below $0.', facts)).toEqual([]);
     expect(checkSummary('The lowest finished day was −$0.', facts)).toContain('amount');
+    for (const text of ['The next 30 days are projected at $0.', 'Your net spend averaged $0 a day.', 'The projection is floored at $0.', 'The lowest finished day was $0, on Nov 13.', 'The next 30 days are below $0k.']) {
+      expect([text, checkSummary(text, facts)]).toEqual([text, expect.arrayContaining(['amount'])]);
+    }
+    // At the end of a sentence too, "below $0" is a credit claim when it is not the floor.
+    expect(checkSummary('One day ended below $0.', facts)).toEqual([]);
+    expect(checkSummary('One day ended below $0.', forecastFacts(mockForecast({ credit: false })))).toContain('claim:credit');
+  });
+});
+
+/** A history with one real $0 day and no credit: "$0.00" is a fact (that day), but not the projection or the average. */
+const zeroDayFacts = forecastFacts(withDays({ '2026-11-10': 0 }, mockForecast({ credit: false, spike: false })));
+
+/** Every negative spelling the checks read, for one amount ("0.61"). */
+const NEGATIVE = (n: string): Array<[string, string]> => [
+  ['true minus', `−$${n}`], ['hyphen', `-$${n}`], ['en dash', `–$${n}`], ['"minus"', `minus $${n}`], ['"Minus", two spaces', `Minus  $${n}`], ['"minus about"', `minus about $${n}`],
+  ['accounting parentheses', `($${n})`], ['−US$', `−US$${n}`], ['-US$', `-US$${n}`], ['–US$', `–US$${n}`], ['minus US$', `minus US$${n}`], ['(US$)', `(US$${n})`], ['sign after the "$"', `$−${n}`],
+];
+
+describe('negative spellings are negative amounts (re-check B-1)', () => {
+  /** 86 finished days at −$0.61: the canonical average is −$0.61 a day. */
+  const negative = forecastFacts({ ...mockForecast(), historicalData: mockForecast().historicalData.map((p) => ({ ...p, value: -0.61 })), predicted30Day: 0, predicted90Day: 0 } as unknown as CostForecast);
+  const averaged = (amount: string) => `Your net spend averaged ${amount} a day over the last 86 finished days.`;
+
+  it('the canonical average here is −$0.61', () => expect(recordedUsd(negative.average)).toBe('−$0.61'));
+
+  it.each(NEGATIVE('0.61'))('%s: matches a −$0.61 average, never a $0.61 one', (_name, amount) => {
+    expect(checkSummary(averaged(amount), negative)).toEqual([]);
+    expect(checkSummary(averaged(amount), facts)).toContain('amount');
+  });
+
+  it('"$0.61" and "US$0.61" are positive: they match $0.61, never −$0.61', () => {
+    for (const amount of ['$0.61', 'US$0.61']) {
+      expect([amount, checkSummary(averaged(amount), facts)]).toEqual([amount, []]);
+      expect([amount, checkSummary(averaged(amount), negative)]).toEqual([amount, expect.arrayContaining(['amount'])]);
+    }
+  });
+
+  it.each(NEGATIVE('0.08'))('%s: a credit day keeps its sign', (_name, amount) => {
+    expect(checkSummary(`The lowest finished day was ${amount}, on Nov 13.`, facts)).toEqual([]);
+  });
+
+  it.each(NEGATIVE('19.47'))('%s: a negative projection is never accepted, even where a −$19.47 day is a fact', (_name, amount) => {
+    const x = forecastFacts(withDays({ '2026-11-13': -19.47 }));
+    for (const f of [facts, x]) expect(checkSummary(`The next 30 days are projected at ${amount}.`, f)).not.toEqual([]);
+    expect(checkSummary(`The lowest finished day was ${amount}, on Nov 13.`, x)).toEqual([]);
+  });
+
+  it.each(NEGATIVE('0.00'))('%s: there is no negative zero, for a $0.00 day or a $0.00 projection', (_name, amount) => {
+    const zeroDay = forecastFacts(withDays({ '2026-11-10': 0 }, mockForecast({ credit: false, spike: false })));
+    const tiny = forecastFacts({ ...mockForecast(), predicted30Day: 0.003, predicted90Day: 0.004 } as CostForecast);
+    expect(checkSummary(`The lowest finished day was ${amount}, on Nov 10.`, zeroDay)).toContain('amount');
+    expect(checkSummary(`The next 30 days are projected at ${amount}.`, tiny)).toContain('amount');
+  });
+
+  it('two signs, or a dash between words, are unreadable even for a negative fact', () => {
+    for (const amount of ['−$−0.08', 'minus −$0.08', '+ −$0.08', '- −$0.08', '+−$0.08', '- $0.08', '– $0.08', '—$0.08', 'negative $0.08', 'a credit ($0.08)']) {
+      expect([amount, checkSummary(`The lowest finished day was ${amount}, on Nov 13.`, facts)]).toEqual([amount, expect.arrayContaining(['amount'])]);
+    }
+  });
+
+  it('"minus" in ordinary prose is not a money claim', () => {
+    expect(checkSummary('Net spend is usage minus credits and refunds. Your net spend averaged $0.61 a day.', facts)).toEqual([]);
+    expect(checkSummary('Your net spend (usage minus credits) averaged $0.61 a day.', facts)).toEqual([]);
+  });
+});
+
+describe('a sign written any other way is never read as the positive amount (re-check B-1)', () => {
+  const DASHES: Array<[string, string]> = [
+    ['hyphen U+2010', '\u2010'], ['non-breaking hyphen U+2011', '\u2011'], ['figure dash U+2012', '\u2012'], ['en dash U+2013', '\u2013'], ['em dash U+2014', '\u2014'],
+    ['horizontal bar U+2015', '\u2015'], ['superscript minus U+207B', '\u207B'], ['small hyphen U+FE63', '\uFE63'], ['full-width hyphen U+FF0D', '\uFF0D'], ['modifier minus U+02D7', '\u02D7'],
+  ];
+  it.each(DASHES)('%s before, after or with a space before the "$", and after the amount', (_name, d) => {
+    for (const amount of [`${d}$0.61`, `${d} $0.61`, `$${d}0.61`, `$0.61${d}`, `${d}about $0.61`]) {
+      expect([amount, checkSummary(`Your net spend averaged ${amount} a day over the last 86 finished days.`, facts)]).not.toEqual([amount, []]);
+    }
+    expect(checkSummary(`The next 30 days are projected at ${d}$19.47.`, facts)).not.toEqual([]);
+    expect(checkSummary(`The lowest finished day was ${d}$0.00, on Nov 10.`, zeroDayFacts)).not.toEqual([]);
+  });
+
+  it.each([
+    'Your net spend averaged minus $0.61 a day.',
+    'Your net spend averaged minus about $0.61 a day.',
+    'Your net spend averaged negative $0.61 a day.',
+    'Your net spend averaged a negative amount, $0.61 a day.',
+    'Your net spend averaged ($0.61) a day.',
+    'Your net spend averaged ( $0.61 ) a day.',
+    'Your net spend averaged [$0.61] a day.',
+    'Your net spend averaged -US$0.61 a day.',
+    'Your net spend averaged −US$0.61 a day.',
+    'Your net spend averaged US−$0.61 a day.',
+    'Your net spend averaged AU$0.61 a day.',
+    'Your net spend averaged 86 dollars a day.',
+    'Your net spend averaged 30 cents a day.',
+    'The next 30 days are projected at 30$19.47.',
+    'The next 30 days are projected at −, $19.47.',
+    'Your net spend averaged -USD $0.61 a day.',
+    'Your net spend averaged $0.61- a day.',
+    'Your net spend averaged $0.61 − a day.',
+    'Your net spend averaged −\u200B$0.61 a day.',
+    'Your net spend averaged −\u2060$0.61 a day.',
+    'Your net spend averaged −~$0.61 a day.',
+    'Your net spend averaged −_$0.61_ a day.',
+    'Your net spend averaged −−$0.61 a day.',
+    'Your net spend averaged - −$0.61 a day.',
+    'Your net spend averaged +$0.61 a day.',
+    'Your net spend averaged \u00B1$0.61 a day.',
+    'Your net spend averaged \uFF040.61 a day.',
+    'Your net spend averaged $0.61 a day below $0.',
+    'Your net spend averaged below $0.',
+    'Your net spend averaged $0.61 in credits.',
+    'The next 30 days are projected at minus $19.47.',
+    'The next 30 days are projected at –$19.47.',
+    'The next 30 days are projected at \u2011$19.47.',
+    'The next 30 days are projected at −US$19.47.',
+    'The next 30 days are projected at $19.47 CR.',
+    'The next 30 days are projected as a loss, $19.47.',
+    'The next 30 days are projected as a net credit, $19.47.',
+    'The next 30 days are projected at less $19.47.',
+    'The next 30 days are projected at a loss of $19.47.',
+    'The next 30 days are projected at a surplus of about $19.47.',
+    'Your net spend averaged a refund of $0.61 a day.',
+    'Your net spend averaged – about $0.61 a day.',
+    'The next 30 days are projected at a credit of $19.47.',
+    'The next 30 days are projected at $19.47 below zero.',
+    'The next 30 days are projected to be negative.',
+    'The next 30 days are projected to end below $0.',
+  ])('rejects "%s"', (text) => {
+    expect(checkSummary(text, facts)).not.toEqual([]);
+  });
+
+  it.each(['Your net spend averaged ($0.61) a day.', 'Your net spend averaged a negative amount, $0.61 a day.', 'Your net spend averaged $0.61- a day.', 'Your net spend averaged −US$0.61 a day.', 'Your net spend averaged –$0.61 a day.', 'Your net spend averaged minus $0.61 a day.'])('by the amount check itself: "%s"', (text) => {
+    expect(checkSummary(text, facts)).toContain('amount');
+  });
+
+  it('an unlisted character is rejected by name', () => {
+    expect(checkSummary('Your net spend averaged −\u200B$0.61 a day.', facts)).toContain('character');
+  });
+
+  it('risk lines too', () => {
+    for (const amount of ['–$1.38', 'minus $1.38', '\u2011$1.38', '$1.38-']) {
+      expect([amount, checkEvidenceLines([`[E2] A single spike day (Nov 5) reached ${amount}.`], facts, 'risks')]).toEqual([amount, { rejected: expect.any(Array) }]);
+    }
+  });
+
+  // R08 / G04, N-4: there is no negative "<$0.01". G13 / R07: "<$0.01" is not "$0.00".
+  it('"−<$0.01", "<−$0.01" and "$0.00" are rejected where "<$0.01" is a fact; "<$0.01" passes', () => {
+    const subCent = forecastFacts(withDays({ '2026-11-10': 0.004 }, mockForecast({ credit: false, spike: false })));
+    for (const amount of ['−<$0.01', '-<$0.01', '–<$0.01', '<−$0.01', '<-$0.01', '<$-0.01', '<$−0.01', '$0.00', '$0.01', '<$0.02', '<$0.001']) {
+      expect([amount, checkSummary(`The lowest finished day was ${amount}, on Nov 10.`, subCent)]).toEqual([amount, expect.arrayContaining(['amount'])]);
+    }
+    expect(checkSummary('The lowest finished day was <$0.01, on Nov 10.', subCent)).toEqual([]);
+    expect(checkSummary('The next 30 days are projected at <$0.01.', subCent)).toContain('amount_role');
+  });
+
+  it.each(['$19.47 million', '$19.47k', '$19.47 k', '$19.47M', '$19.47-million', '$19.47 thousand', '$19.47 bn', '$19.47 x 10', '$19.47 times 3', '$19.47,000', '$19.47.5', '$1,9.47', '$019.47', '19.47 dollars', '$19.47 billion', '€19.47', 'USD 19.47'])('rejects a scale, another currency or bad digits: %s', (amount) => {
+    expect(checkSummary(`The next 30 days are projected at ${amount}.`, facts)).not.toEqual([]);
+  });
+
+  it('a thousands separator in the right place passes', () => {
+    const large = forecastFacts({ ...mockForecast(), predicted30Day: 60919.92, predicted90Day: 182000.5 } as CostForecast);
+    expect(checkSummary('The next 30 days are projected at $60,919.92, and the next 90 days at $182,000.50.', large)).toEqual([]);
+    expect(checkSummary('The next 30 days are projected at $60919.92.', large)).toEqual([]);
+    expect(checkSummary('The next 30 days are projected at $609,19.92.', large)).toContain('amount');
+  });
+});
+
+describe('every amount is the figure of what it is said to be (re-check B-2)', () => {
+  it.each([
+    ['a credit day as the 30-day projection', 'The next 30 days are projected at −$0.08.'],
+    ['the average as the 30-day projection', 'The next 30 days are projected at $0.61.'],
+    ['a spike day as the 30-day projection', 'The next 30 days are projected at $1.38.'],
+    ['a credit day as the 90-day projection', 'The next 90 days are projected at −$0.08.'],
+    ['a credit day as the average', 'Your net spend averaged −$0.08 a day over the last 86 finished days.'],
+    ['a credit day as the average, after the history used', 'Your net spend averaged, over the last 86 finished days (Sep 4 – Nov 28), −$0.08.'],
+    ['the 30-day projection as the average', 'Your net spend averaged $19.47 a day.'],
+    ['the average as the history total', 'Over the last 86 finished days you spent $0.61.'],
+    ['a credit day as the history total', 'The last 86 finished days (Sep 4 – Nov 28) came to −$0.08.'],
+    ['a projection by its dates', 'From Nov 30 to Dec 29, net spend is −$0.08.'],
+    ['a projection with no window', 'We project −$0.08.'],
+    ['a true total with no window', 'The projection is $19.47.'],
+    ['a 90-day total for a window said another way', 'The next 30 (thirty) days are projected at $58.20.'],
+    ['both windows for one amount', 'The next 30 and 90 days are projected at $58.20.'],
+    ['both windows for the 30-day total', 'The next 30 and 90 days are projected at $19.47.'],
+    ['the 30-day total for a second window', 'The next 30 days are projected at $19.47 over the next 90 days.'],
+    ['the 30-day total as the 90-day projection', 'The next 90 days are projected at $19.47.'],
+    ['the 90-day total as the 30-day projection', 'The next 30 days are projected at $58.20.'],
+    ['the history total by the projection dates', `From Nov 30 to Dec 29, net spend is ${recordedUsd(facts.total)}.`],
+    ['an amount across two windows', 'The next 30 days are projected at $58.20 over the next 90 days.'],
+    ['a second figure for one window', 'The next 30 days are projected at $19.47, perhaps −$0.08.'],
+    ['a range over one window', 'The next 30 days are projected at $19.47 to $58.20.'],
+    ['a low end for the projection', 'The next 30 days are projected at $19.47, with the lowest day at −$0.08.'],
+    ['the window total as a daily rate', 'The next 30 days are projected at $19.47 a day.'],
+    ['the average as a projected daily rate', 'You will spend $0.61 a day over the next 30 days.'],
+    ['the average as the projected rate, no verb', 'At $0.61 a day over the next 30 days, spend is steady.'],
+    ['the window total as an average', 'The next 30 days are projected at an average of $19.47.'],
+    ['the window total as each day', 'Each of the next 30 days is projected at $19.47, every day of them $19.47.'],
+    ['a window total as a week', 'The next 30 days are projected at $19.47 a week.'],
+    ['the 90-day total as a month', 'The next 90 days are projected at $58.20 a month.'],
+    ['the 90-day month figure as the 90-day total', 'The next 90 days are projected at $19.40.'],
+    ['the 90-day month figure in a 30-day sentence', 'The next 30 days come to $19.47, about $19.40 a month.'],
+    ['a highest day as the lowest', 'The lowest finished day was $1.38, on Nov 5.'],
+    ['a lowest day as the highest', 'The highest finished day was −$0.08, on Nov 13.'],
+    ['an amount with no meaning', 'Note: −$0.08.'],
+    ['an abbreviated month is not a sentence end', 'The next 30 days (Nov. 30 – Dec. 29) are projected at $58.20.'],
+    ['a ";" does not end the window', 'Here are the next 30 days; we see $58.20.'],
+    ['the window in the sentence before', 'Consider the next 30 days. It comes to $58.20.'],
+    ['a dash in the window', 'The 30–day projection is $58.20.'],
+    ['a window in words', 'The next thirty days are projected at −$0.08.'],
+  ])('rejects %s', (_name, text) => {
+    expect(checkSummary(text, facts)).toContain('amount_role');
+  });
+
+  it('the correct 30-day and 90-day figures pass', () => {
+    expect(checkSummary('The next 30 days are projected at $19.47.', facts)).toEqual([]);
+    expect(checkSummary('The next 90 days are projected at $58.20.', facts)).toEqual([]);
+  });
+
+  it('a whole-dollar amount is never accepted, even when the figure is whole ("$300", "$0")', () => {
+    const whole = forecastFacts({ ...mockForecast(), predicted30Day: 300, predicted90Day: 900 } as CostForecast);
+    expect(checkSummary('The next 30 days are projected at $300.00.', whole)).toEqual([]);
+    expect(checkSummary('The next 30 days are projected at $300.', whole)).toContain('amount');
+    const zero = forecastFacts({ ...mockForecast(), predicted30Day: 0, predicted90Day: 0 } as CostForecast);
+    expect(checkSummary('The next 30 days are projected at $0.00.', zero)).toEqual([]);
+    expect(checkSummary('The next 30 days are projected at $0.', zero)).toContain('amount');
+  });
+
+  it('a "<$0.01" day never makes the projection or the average "$0.00"', () => {
+    const subCent = forecastFacts(withDays({ '2026-11-10': 0.004 }, mockForecast({ credit: false, spike: false })));
+    expect(checkSummary('The next 30 days are projected at $0.00.', subCent)).toContain('amount');
+    expect(checkSummary('Your net spend averaged $0.00 a day.', subCent)).toContain('amount');
+  });
+
+  it('a real $0 day never makes the projection or the average "$0.00" (the original S-1 statement)', () => {
+    expect(checkSummary('The next 30 days are projected at $0.00.', zeroDayFacts)).toEqual(['amount_role']);
+    expect(checkSummary('Your net spend averaged $0.00 a day over the last 86 finished days.', zeroDayFacts)).toEqual(['amount_role']);
+    expect(checkSummary('The lowest finished day was $0.00, on Nov 10.', zeroDayFacts)).toEqual([]);
+  });
+
+  it.each(['The next 30 days are projected at zero.', 'The next 30 days will cost nothing.', 'The next 30 days will be free.', 'No spend is projected for the next 30 days.'])('"$0" in words is rejected: %s', (text) => {
+    expect(checkSummary(text, facts)).toContain('claim:zero');
+  });
+
+  it('a negative projection that happens to be minus the window total is rejected for its sign (G12)', () => {
+    const x = forecastFacts(withDays({ '2026-11-13': -19.47 }));
+    expect(checkSummary('The next 30 days are projected at −$19.47.', x)).toEqual(['amount_role']);
+  });
+
+  it('risk lines: no projection, and the average only as the average', () => {
+    for (const line of ['[E1] The next thirty days are projected at −$0.08.', '[E1] The projection is −$0.08.', '[E2] Spend averaged $1.38 a day.', '[E1] Spend averaged −$0.08 a day.', '[E1] The daily average (−$0.08) is low.']) {
+      expect([line, checkEvidenceLines([line], facts, 'risks')]).toEqual([line, { rejected: expect.arrayContaining(['amount_role']) }]);
+    }
+  });
+
+  // Truthful text the model is likely to write, and must not lose (N-6: the first line).
+  it.each([
+    'We expect $19.47 over the next 30 days and $58.20 over the next 90 days.',
+    'Your average daily net spend was $0.61 over the last 86 finished days (Sep 4 – Nov 28). The projected spend for the next 30 days (Nov 30 – Dec 29) is $19.47.',
+    'Over the last 86 finished days, net spend averaged $0.61 per day, which projects to an estimated $19.47 over the next 30 days.',
+    'Based on 86 finished days averaging **$0.61 a day**, the next 30 days are projected at $19.47; the projection is never below $0.',
+    'At the daily average of $0.61, the next 30 days come to about $19.47 (an estimate).',
+    'The 30-day projection is $19.47 and the 90-day projection is $58.20.',
+    'The forecast uses 86 finished days averaging $0.61 a day.',
+    '$19.47 is projected for the next 30 days.',
+    'The next 30 days (Nov. 30 – Dec. 29) are projected at $19.47.',
+    'The next thirty days are projected at ~$19.47.',
+    'The lowest finished day was −$0.08 on Nov 13 and the highest was $1.38 on Nov 5.',
+    'The lowest and highest finished days were −$0.08 and $1.38.',
+    'Daily net spend ranged from −$0.08 on Nov 13 to $1.38 on Nov 5.',
+    'One day was negative (−$0.08, Nov 13) because of a credit.',
+    'The projection can’t go below zero.',
+  ])('accepts "%s"', (text) => {
+    expect(checkSummary(text, facts)).toEqual([]);
+  });
+
+  it('accepts the history total as the total', () => {
+    const total = recordedUsd(facts.total);
+    expect(checkSummary(`Net spend over the last 86 finished days totalled ${total}.`, facts)).toEqual([]);
+  });
+
+  it('a negative average is stated with its sign, and a sub-cent one as "<$0.01"', () => {
+    const negative = forecastFacts({ historicalData: [1, 2].map((d) => ({ date: utc(`2026-11-0${d}`), value: -0.5, actual: true })), forecastStartDate: utc('2026-11-04'), predicted30Day: 0, predicted90Day: 0 } as unknown as CostForecast);
+    expect(checkSummary('Your net spend averaged −$0.50 a day over the last 2 finished days. The next 30 days are projected at $0.00.', negative)).toEqual([]);
+    expect(checkSummary('Your net spend averaged $0.50 a day over the last 2 finished days.', negative)).toContain('amount');
+    expect(checkSummary('Your net spend averaged $0.00 a day over the last 2 finished days.', negative)).toEqual(['amount_role']);
+  });
+});
+
+describe('counts and claims in other words (re-check N-3)', () => {
+  it.each(['past 90 days', 'last 90 complete days', 'last ninety days', 'previous 90 days', 'last ninety-nine finished days', 'last 30-day', 'last three months', 'past year', 'most recent 90 days'])('"the %s" is not the 86 finished days', (span) => {
+    expect(checkSummary(`Your net spend averaged $0.61 a day over the ${span}.`, facts)).not.toEqual([]);
+  });
+
+  it('a larger number in words is a count too, wherever it stands', () => {
+    expect(checkSummary('Of the 86 finished days, forty were quiet.', facts)).toContain('count');
+    expect(checkSummary('Of the 86 finished days, forty-one were quiet.', facts)).toContain('count');
+    expect(checkSummary('All eighty-six were finished days.', facts)).toEqual([]);
+  });
+
+  it('the right count passes in other words', () => {
+    for (const span of ['past 86 days', 'last 86 complete days', 'last eighty-six days', 'most recent 86 finished days']) {
+      expect([span, checkSummary(`Your net spend averaged $0.61 a day over the ${span}.`, facts)]).toEqual([span, []]);
+    }
+  });
+
+  it.each([
+    ['[E2] Nov 5 was twice the usual day.', 'claim:multiple'],
+    ['[E2] Nov 5 was a threefold spike.', 'claim:multiple'],
+    ['[E2] Nov 5 was a 3-fold spike.', 'claim:multiple'],
+    ['[E2] Spend is climbing after Nov 5.', 'claim:trend'],
+    ['[E2] Spend soared on Nov 5.', 'claim:trend'],
+    ['[E2] Spend will be higher after Nov 5.', 'claim:trend'],
+    ['[E2] Spend is going up after Nov 5.', 'claim:trend'],
+  ])('risks: rejects %s', (line, code) => {
+    expect(checkEvidenceLines([line], facts, 'risks')).toEqual({ rejected: expect.arrayContaining([code]) });
+  });
+
+  it('"more than twice the daily average" is the spike rule: only on a spike item', () => {
+    expect(checkEvidenceLines(['[E2] Nov 5 was more than twice the daily average ($0.61).'], facts, 'risks')).toEqual({ lines: ['Nov 5 was more than twice the daily average ($0.61).'] });
+    expect(checkEvidenceLines(['[E1] Nov 13 was more than twice the daily average.'], facts, 'risks')).toEqual({ rejected: expect.arrayContaining(['claim:multiple']) });
   });
 });
 
@@ -301,6 +620,15 @@ describe('templates', () => {
       f.historicalData[30] = { ...f.historicalData[30], value: 2.5 };
       return f;
     })(),
+    'May days (the month, not the verb)': (() => {
+      const f = mockForecast({ credit: false, spike: false });
+      f.historicalData = f.historicalData.map((p, i) => ({ ...p, date: new Date(Date.UTC(2026, 3, 1 + i)), value: i === 34 ? -0.2 : i === 40 ? 2 : p.value }));
+      return { ...f, forecastStartDate: utc('2026-06-27') };
+    })(),
+    '30 finished days, 30 of them credits': { historicalData: Array.from({ length: 30 }, (_x, i) => ({ date: new Date(Date.UTC(2026, 9, 1 + i)), value: -1 - i / 10, actual: true })), forecastStartDate: utc('2026-11-01'), predicted30Day: 0, predicted90Day: 0 } as unknown as CostForecast,
+    '90 finished days, thousands of dollars': { historicalData: Array.from({ length: 90 }, (_x, i) => ({ date: new Date(Date.UTC(2026, 7, 1 + i)), value: i === 5 ? -420.55 : i === 9 ? 4210.4 : 1851.84, actual: true })), forecastStartDate: utc('2026-11-01'), predicted30Day: 60919.92, predicted90Day: 182000.5 } as unknown as CostForecast,
+    'a sub-cent average': { historicalData: Array.from({ length: 10 }, (_x, i) => ({ date: new Date(Date.UTC(2026, 9, 1 + i)), value: 0.002, actual: true })), forecastStartDate: utc('2026-10-12'), predicted30Day: 0.06, predicted90Day: 0.18 } as unknown as CostForecast,
+    'all $0': { historicalData: Array.from({ length: 10 }, (_x, i) => ({ date: new Date(Date.UTC(2026, 9, 1 + i)), value: 0, actual: true })), forecastStartDate: utc('2026-10-12'), predicted30Day: 0, predicted90Day: 0 } as unknown as CostForecast,
     'a sub-half-cent projection': { ...mockForecast(), predicted30Day: 0.003, predicted90Day: 0.004 } as CostForecast,
   };
 
@@ -394,6 +722,28 @@ describe('ForecastAIService', () => {
     expect(f.aiSummary).toBe(templateSummary(facts));
     expect(f.aiRisks).toEqual(templateRisks(facts));
     expect(JSON.stringify([f.aiSummary, f.aiRisks])).not.toMatch(/−\$0\.61|\$0\.00\.|increasing/);
+  });
+
+  // f1-recheck.md §4 and f1-recheck-2.md §3: each of these came back as checked model text at f65d63ee.
+  it.each([
+    ['B-1 en dash', mockForecast(), 'Your net spend averaged –$0.61 a day over the last 86 finished days. The next 30 days are projected at –$19.47.'],
+    ['B-1 "minus"', mockForecast(), 'The next 30 days are projected at minus $19.47.'],
+    ['B-1 U+2011', mockForecast(), 'The next 30 days are projected at \u2011$19.47.'],
+    ['B-1 "−US$"', mockForecast(), 'The next 30 days are projected at −US$19.47.'],
+    ['B-1 "–$0.00" where "$0.00" is a fact', withDays({ '2026-11-10': 0 }, mockForecast({ credit: false, spike: false })), 'The lowest finished day was –$0.00, on Nov 10.'],
+    ['B-2 credit day as the projection', mockForecast(), 'The next 30 days are projected at −$0.08.'],
+    ['B-2 credit day as the average', mockForecast(), 'Your net spend averaged −$0.08 a day over the last 86 finished days.'],
+    ['B-2 "$0.00" projection with a real $0 day', withDays({ '2026-11-10': 0 }, mockForecast({ credit: false, spike: false })), 'The next 30 days are projected at $0.00.'],
+    ['B-2 "$0" projection', mockForecast(), 'The next 30 days are projected at $0.'],
+    ['B-2 average as the projection', mockForecast(), 'The next 30 days are projected at $0.61.'],
+    ['N-1 "million"', mockForecast(), 'The next 30 days are projected at $19.47 million.'],
+    ['N-1 "k"', mockForecast(), 'The next 30 days are projected at $19.47k.'],
+    ['N-3 "Nov. 30"', mockForecast(), 'The next 30 days (Nov. 30 – Dec. 29) are projected at $58.20.'],
+  ])('never shown as the model\'s: %s', async (_name, forecast, text) => {
+    answer(`SUMMARY: ${text}\nRISKS:\nRECOMMENDATIONS:\n`);
+    const f = await service.analyzeForecast(forecast);
+    expect(f.aiSummarySource).toBe('template');
+    expect(f.aiSummary).toBe(templateSummary(forecastFacts(forecast)));
   });
 
   it('a missing summary section is the template, not "Forecast analysis pending"', async () => {

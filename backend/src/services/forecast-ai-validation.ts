@@ -7,7 +7,9 @@
  *     history. The Forecast page has no cost-findings source, so Risks and
  *     Recommendations can only be about these items (F1 author override).
  *   - checkSummary() / checkEvidenceLines(): reject text with a dollar amount,
- *     date or count that is not a fact, a claim with no evidence behind it
+ *     date or count that is not a fact, an amount whose meaning the text does
+ *     not state or that is another fact's figure (a projection must be its
+ *     own window's total), a claim with no evidence behind it
  *     (a credit, a spike, a trend, a confidence or accuracy level, an AWS
  *     service or resource, savings, alerts, an action already taken), or an
  *     unparseable line. Rejection codes only: never the rejected text.
@@ -157,12 +159,6 @@ function shownCents(text: string): number | null {
   return (text.startsWith(MINUS) || text.startsWith('-')) && cents !== 0 ? -cents : cents;
 }
 
-/** Signed cents of an amount written in the text: the sign may sit before or after the "$". */
-const writtenCents = (negative: boolean, value: number) => {
-  const cents = Math.round(value * 100);
-  return negative && cents !== 0 ? -cents : cents;
-};
-
 function allowedFrom(
   amounts: { recorded: number[]; projected: number[] },
   days: string[],
@@ -201,32 +197,137 @@ const NO_EVIDENCE_CLAIMS: Array<[string, RegExp]> = [
  * credits stop (the approved mock): see CONDITIONAL_RISE.
  */
 const TREND_CLAIMS: Array<[string, RegExp]> = [
-  ['trend', /\b(?:increas|decreas|grow|declin|trend|ris(?:e|es|ing)\b|rose\b|fall|fell\b|drop|upward|downward|accelerat|slow(?:s|ed|ing|down)\b)/i],
-  ['multiple', /\b(?:doubl|tripl|quadrupl)\w*|\b(?:three|four|five|six|seven|eight|nine|ten|\d+(?:\.\d+)?)\s*(?:times|x)\b/i],
+  ['trend', /\b(?:increas|decreas|grow|declin|trend|ris(?:e|es|ing)\b|rose\b|fall|fell\b|drop|upward|downward|accelerat|slow(?:s|ed|ing|down)\b|climb|soar|skyrocket|balloon|escalat|plummet|plung|shr[aiu]nk|higher\b|lower\b|(?:go|goes|going|went|gone)\s+(?:up|down)\b)/i],
+  ['multiple', /\b(?:twice|thrice)\b|\b(?:\w+-)?(?:two|three|four|five|six|seven|eight|nine|ten|many|several|multi|\d)-?fold\b|\b(?:doubl|tripl|quadrupl)\w*|\b(?:three|four|five|six|seven|eight|nine|ten|\d+(?:\.\d+)?)\s*(?:times|x)\b/i],
 ];
 /** A conditional rise in a risk line ("may rise slightly", "could be higher"): not a trend claim. */
-const CONDITIONAL_RISE = /\b(?:may|might|could)\s+(?:\w+\s+)?(?:rise|increase|grow|go up|be higher)\b/gi;
+const CONDITIONAL_RISE = /\b(?:may|might|could)\s+(?:\w+\s+)?(?:rise|increase|grow|go up|be (?:(?:slightly|somewhat) )?higher)\b/gi;
+/** The spike rule itself ("more than twice the daily average"): a fact when the text is about a spike day. */
+const SPIKE_RULE = /\b(?:more than|over) twice the (?:finished-day |daily )?average\b/gi;
+/**
+ * "below $0", the only place a whole "$0" may stand (B-2). The checks read it
+ * as "below zero", so any "$0" left over is an amount, and is rejected.
+ */
+const BELOW_WHOLE_ZERO = /\b(below|under|less than)\s+\$0(?!\w|[.,]\d)/gi;
+const maskBelowZero = (text: string) => text.replace(BELOW_WHOLE_ZERO, '$1 zero');
 /** "fell below $0" is a credit claim (checked as one), not a trend claim. */
-const FELL_BELOW_ZERO = /\b(?:fell|dropped|dipped|went|goes|go)\s+below\s+(?:\$0(?![.\d])|zero)\b/gi;
+const FELL_BELOW_ZERO = /\b(?:fell|dropped|dipped|went|goes|go)\s+below\s+zero\b/gi;
 /** The projection floor ("never shown below $0", "can't go below zero"): not a claim that a day ended below $0. */
-const FLOOR_PHRASE = /\b(?:never|not|cannot|can't|won't|doesn't|does not|isn't|is not)\s+(?:\w+\s+){0,2}?(?:below|under|less than)\s+(?:\$0(?![.\d])|zero)\b/gi;
-/** A day below $0: needs a credit item. */
-const BELOW_ZERO_CLAIM = /\b(?:below|under|less than)\s+(?:\$0(?![.\d])|zero)\b|\bnegative\b|\bcredit days?\b/i;
+const FLOOR_PHRASE = /\b(?:never|not|cannot|can['’]t|won['’]t|doesn['’]t|isn['’]t)\s+(?:(?:be|is|are|go|goes|fall|falls|drop|drops|dip|dips|get|gets|shown|show|shows|displayed|allowed|projected|estimated|ever|as)\s+){0,2}?(?:below|under|less than)\s+zero\b/gi;
+/** Something below $0: needs a credit item. */
+const BELOW_ZERO = /\b(?:below|under|less than)\s+zero\b|\bnegative\b/i;
+const CREDIT_DAYS = /\bcredit days?\b/i;
+/** "Zero" in words where it is not "below zero": the same claim as "$0", and no fact is read that way. */
+const ZERO_CLAIM = /(?<!\b(?:below|under|less than)\s+)\bzero\b|\bnil\b|\bnothing\b|\b(?:for|be|is|are)\s+free\b|\bfree of charge\b|\bcost-free\b|\bno\s+(?:net\s+)?(?:spend|spending|costs?|charges?)\b/i;
 /** Recommendations have no savings or resource findings behind them. */
 const RECOMMENDATION_CLAIMS: Array<[string, RegExp]> = [
   ['savings', /\bsav(?:e|es|ed|ing|ings)\b/i],
   ['resource_action', /rightsiz|right-siz|terminat|delet|shut ?down|downsiz|purchas|\bcommit|\bstop\b|\bremove\b/i],
 ];
 
-const NUMBER_WORDS: Record<string, number> = { one: 1, single: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12 };
+const UNITS = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen'];
+const TENS = ['twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety'];
+/** A number in words, up to "ninety-nine". */
+const NUMBER_WORD = `(?:(?:${TENS.join('|')})(?:[\\s-](?:${UNITS.slice(0, 9).join('|')})\\b)?|${[...UNITS].reverse().join('|')}|single)`;
+/** A count in digits or words. */
+const COUNT = `(?:\\d[\\d,]*|${NUMBER_WORD})`;
+
+/** The value of a COUNT match. */
+function countValue(text: string): number {
+  if (/^\d/.test(text)) return Number(text.replace(/,/g, ''));
+  return text.toLowerCase().split(/[\s-]+/).reduce((sum, w) => (
+    sum + (w === 'single' ? 1 : TENS.includes(w) ? (TENS.indexOf(w) + 2) * 10 : UNITS.indexOf(w) + 1)), 0);
+}
 
 /** Strip markdown emphasis, as the page shows it. */
 const plain = (text: string) => text.replace(/\*\*(.*?)\*\*/g, '$1').replace(/\*(.*?)\*/g, '$1').trim();
 
-/** A dollar amount in the text: optional "<", a sign before or after the "$", digits, decimals. */
-const AMOUNT = /(<\s*)?([−-]\s*)?\$\s*([−-]\s*)?(\d[\d,]*)(\.\d+)?/g;
-/** Number words the checks read as counts. */
-const COUNT_WORD = 'one|single|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve';
+/** A dollar amount in the text: optional "<", a minus (true, hyphen or en dash) before or after the "$" or "US$", digits, decimals. */
+const AMOUNT = /(<\s*)?([−–-]\s*)?(?:US)?\$\s*([−–-]\s*)?(\d[\d,]*)(\.\d+)?/g;
+
+/** A fact's figure as it reads: signed cents, or 'lt' for "<$0.01". */
+type Figure = number | 'lt';
+const figure = (shown: string): Figure => shownCents(shown) ?? 'lt';
+
+interface WrittenAmount {
+  at: number;
+  end: number;
+  /** What the amount says; null when it is not written in a form a fact is shown in. */
+  figure: Figure | null;
+}
+
+// --- How an amount is written (B-1). Negative: a true minus, hyphen or en dash
+// on the amount ("−$0.61", "-$0.61", "–$0.61", "−US$0.61", "$−0.61"), "minus
+// $0.61", and accounting parentheses ("averaged ($0.61) a day"). A negative
+// amount is compared as negative, so it can only be a fact below $0. Anything
+// else around an amount that a reader could take as a sign, another currency
+// or a scale makes it unreadable, and the text is rejected: never read as the
+// positive amount.
+
+/** Characters the text may use: any other (other dashes and minus signs, zero-width, full-width, homoglyphs) is rejected. */
+const OTHER_CHARACTER = /[^\x20-\x7E\n\r\t\u00A0\u202F−–—‘’“”…≈•]/;
+/** Words that may stand between a word and its amount ("projected at about an estimated $19.47"). */
+const FILLER = '(?:(?:about|around|roughly|approximately|approx\\.?|an?|the|some|estimated|only|just|nearly|almost|net|at|worth)\\s+)*';
+/**
+ * What may lead to an unsigned amount (filler between): the start, ordinary
+ * punctuation, a verb or preposition, or a spend noun. Any other word ("less",
+ * "a loss of", "a credit of", "below") may be a sign, so it is rejected ("minus" is read first).
+ */
+const LEADS_TO_AMOUNT = new RegExp(`(?:^|[,:;.!?(]|\\b(?:is|was|were|are|be|been|to|at|from|and|or|on|in|with|uses?|using|as|that|projected|expected|forecast(?:ed)?`
+  + '|project|projects|estimate|expect|predict|see|spend|spent|cost|costs|costing|reach|reaches|reached|reaching|hit|total|totals|totall?ed|totall?ing|average|averages|averaged|averaging|days?|\\d+'
+  + `|(?:average|pace|rate|total|projection|forecast|estimate|spend|spending|cost|figure|amount|value|lowest|highest|peak|spike|low|high|day)\\s+of))\\s*${FILLER}[~≈]?\\s*$`, 'i');
+/** Right after an amount: a trailing sign or credit word, a letter or digit, a scale, or arithmetic. */
+const CHANGES_AFTER = /^(?:\w|[.,]\d|\s*[\p{Pd}−]|\s*(?:[x*^+]|times\b)|\s*(?:k|m|mm|b|bn|t|tn|mil|bil|hundreds?|thousands?|millions?|billions?|trillions?|grand|dozen|lakhs?|crores?|cr|dr)\b|\s*(?:(?:a|per)\s+day\s+)?(?:(?:in|of|as)\s+)?(?:an?\s+)?(?:credits?|refunds?|deficit|negative|below|under|beneath|less than|in the red)\b)/iu;
+/** "the daily average ($0.61)": the one place an unsigned amount may be alone in parentheses (otherwise that is accounting for a negative). */
+const AVERAGE_IN_PARENTHESES = /\bthe\s+(?:[\w-]+\s+){0,3}average\s*\($/i;
+/** "dollars", "cents" and currency codes: every amount is written with "$" (or "US$"). */
+const CURRENCY_WORD = /\b(?:dollars?|cents?|bucks|USD|EUR|GBP|CAD|AUD)(?![a-z])/i;
+/** "minus $0.61", "minus about $0.61": the word right before its amount (elsewhere it is ordinary prose). */
+const MINUS_WORD = new RegExp(`\\bminus\\s+${FILLER}$`, 'i');
+/** A verb or preposition before "($0.61)": accounting parentheses for a negative. After a noun ("a credit ($0.08)") it may be an aside, so it is unreadable. */
+const ACCOUNTING_LEAD = new RegExp(`\\b(?:is|was|were|are|be|been|to|at|projected|estimated|expected|reach(?:es|ed)?|total(?:s|l?ed)?|averages|averaged|averaging)\\s+${FILLER}\\(\\s*$`, 'i');
+
+/** Words for an amount below $0 anywhere in the text: the facts have a sign, or a credit day, and no other word for it. */
+const SIGN_NOUN = /\b(?:loss(?:es)?|deficit|surplus|shortfall|overdrawn|in the red)\b|\b(?:as|at|be|is|are|was|to|in)\s+an?\s+(?:net\s+)?(?:credit|refund)\b/i;
+
+/** The sign the text around an amount gives it ("glued": the amount's own sign); null when it cannot be read. */
+function signOf(before: string, after: string, glued: boolean): 'positive' | 'negative' | null {
+  // Directly before: the start, a space, "~", "≈" or an opening "(" ("AU$", "+$" are not the "$" amount of a fact).
+  if (!/(?:^|[\s~≈(])$/.test(before)) return null;
+  if (CHANGES_AFTER.test(after)) return null;
+  // The nearest character before: a word, a number or ordinary punctuation, never another sign.
+  const near = before.replace(/[\s~≈]+$/, '');
+  if (near !== '' && !/[A-Za-z0-9,:;.)?!(]$/.test(near)) return null;
+  if (MINUS_WORD.test(before)) return glued ? null : 'negative';
+  if (glued) return 'negative';
+  if (near.endsWith('(')) {
+    const closed = /^\s*\)/.test(after);
+    if (closed && AVERAGE_IN_PARENTHESES.test(near)) return 'positive';
+    return closed && ACCOUNTING_LEAD.test(near) ? 'negative' : null;
+  }
+  return LEADS_TO_AMOUNT.test(before) ? 'positive' : null;
+}
+
+/** Every dollar amount in the text ("below $0" already masked). */
+function writtenAmounts(text: string): WrittenAmount[] {
+  return [...text.matchAll(AMOUNT)].map((m) => {
+    const at = m.index ?? 0;
+    const end = at + m[0].length;
+    const [lt, s1, s2, whole, frac] = [m[1], m[2], m[3], m[4], m[5]];
+    const value = Number(`${whole.replace(/,/g, '')}${frac ?? ''}`);
+    const cents = Math.round(value * 100);
+    const sign = signOf(text.slice(0, at), text.slice(end), !!(s1 || s2));
+    const negative = sign === 'negative';
+    const readable = sign !== null
+      && frac?.length === 3 // two decimals: a whole-dollar amount is a rounding of a fact
+      && /^(?:0|[1-9]\d*|[1-9]\d{0,2}(?:,\d{3})+)$/.test(whole)
+      && !(s1 && s2)
+      && !/^[–-]\s/.test(s1 ?? s2 ?? '') // "day - $0.08": a dash between words, not a sign
+      && !(negative && (cents === 0 || !!lt)) // "−$0.00" and "−<$0.01" are never how a fact reads
+      && (!lt || value === 0.01);
+    return { at, end, figure: !readable ? null : lt ? 'lt' : negative ? -cents : cents };
+  });
+}
 
 /**
  * Rejection codes for one piece of text (empty = every amount, date, count and
@@ -237,49 +338,55 @@ function check(text: string, allowed: Allowed, claimSets: Array<Array<[string, R
   if (text.length === 0) return ['empty'];
   if (text.length > 900) reasons.push('too_long');
 
-  let claimText = text.replace(FELL_BELOW_ZERO, ' below zero ');
+  const masked = maskBelowZero(text);
+  let claimText = masked.replace(FELL_BELOW_ZERO, ' below zero ');
+  if (allowed.spike) claimText = claimText.replace(SPIKE_RULE, ' ');
   if (opts.conditionalRise) claimText = claimText.replace(CONDITIONAL_RISE, ' ');
   for (const set of claimSets) for (const [code, re] of set) if (re.test(claimText)) reasons.push(`claim:${code}`);
   // "never shown below $0" is the projection floor, not a claim; a day that ended (or fell) below $0 is a credit claim.
-  if (BELOW_ZERO_CLAIM.test(text.replace(FELL_BELOW_ZERO, ' below zero ').replace(FLOOR_PHRASE, ' ')) && !allowed.credit) reasons.push('claim:credit');
+  const noFloor = masked.replace(FLOOR_PHRASE, ' ');
+  if ((BELOW_ZERO.test(noFloor) || CREDIT_DAYS.test(noFloor)) && !allowed.credit) reasons.push('claim:credit');
+  // Only a finished day can be below $0: never the projection, and the average only as its own signed figure.
+  if (noFloor.replace(DATE, ' ').replace(AMOUNT, ' ').split(CLAUSE_END).some((c) => BELOW_ZERO.test(c) && (PROJECTION.test(c) || /\baverag/i.test(c) || BARE_WINDOW.test(c)))) reasons.push('claim:below_zero');
+  if (ZERO_CLAIM.test(masked)) reasons.push('claim:zero');
   if (/\bspike|\bsurge|\bjump/i.test(text) && !allowed.spike) reasons.push('claim:spike');
 
   // A "$" that is not followed by a number ("$NaN", "$undefined"), or a non-number word.
-  if (/\$(?!\s*[−-]?\s*\d)/.test(text) || /\b(?:NaN|Infinity|undefined|null)\b/.test(text)) reasons.push('amount');
+  if (/\$(?!\s*[−–-]?\s*\d)/.test(text) || /\b(?:NaN|Infinity|undefined|null)\b/.test(text)) reasons.push('amount');
+
+  if (OTHER_CHARACTER.test(text)) reasons.push('character');
+  if (CURRENCY_WORD.test(masked) || SIGN_NOUN.test(masked)) reasons.push('amount');
 
   // The finished-day count is bound to its meaning: "the last N days" / "N finished days" is exactly the facts' count.
-  for (const m of text.matchAll(new RegExp(`\\blast\\s+(\\d[\\d,]*|${COUNT_WORD})\\s+(?:finished\\s+)?days?\\b|\\b(\\d[\\d,]*|${COUNT_WORD})\\s+finished\\s+days?\\b`, 'gi'))) {
-    const n = m[1] ?? m[2];
-    if ((NUMBER_WORDS[n.toLowerCase()] ?? Number(n.replace(/,/g, ''))) !== allowed.finishedDays) reasons.push('count');
+  for (const m of text.matchAll(HISTORY_SPAN)) {
+    if (countValue(m[1] ?? m[2]) !== allowed.finishedDays) reasons.push('count');
   }
+  // The history is counted in days only.
+  if (HISTORY_PERIOD.test(text)) reasons.push('count');
 
-  let rest = text;
-  // Dollar amounts: two decimals (or exactly "$0"), each equal, WITH its sign, to a fact as the page shows it.
-  rest = rest.replace(AMOUNT, (_m, lt, s1, s2, whole: string, frac: string | undefined) => {
-    const negative = !!(s1 || s2);
-    const value = Number(`${whole.replace(/,/g, '')}${frac ?? ''}`);
-    if (lt) {
-      if (negative || frac === undefined || frac.length !== 3 || !(value === 0.01 && allowed.subCent)) reasons.push('amount');
-    } else if (frac === undefined) {
-      // "$0" (never below $0) only; any other whole-dollar amount is a rounding of a fact.
-      if (value !== 0 || negative) reasons.push('amount');
-    } else {
-      // "−$0.00" is never how a fact reads; "$0.00" only when a fact reads "$0.00".
-      const cents = writtenCents(negative, value);
-      if (frac.length !== 3 || (negative && cents === 0) || !allowed.cents.has(cents)) reasons.push('amount');
-    }
-    return ' ';
-  });
+  // Dollar amounts: each written plainly and equal, WITH its sign, to a fact as the page shows it.
+  const amounts = writtenAmounts(masked);
+  for (const a of amounts) {
+    if (a.figure === null || !(a.figure === 'lt' ? allowed.subCent : allowed.cents.has(a.figure))) reasons.push('amount');
+  }
+  let rest = masked.replace(AMOUNT, ' ');
+  // A true minus that is not an amount's sign, a dash stuck to the front of a word, or a sentence calling an unsigned amount negative.
+  if (/−/.test(rest) || /(?:^|[\s(])[–—-](?=\w)/.test(rest)) reasons.push('amount');
+  for (const sentence of sentences(noFloor)) {
+    if (/\bneg(?:ative(?:ly)?)?\b/i.test(sentence) && writtenAmounts(sentence).some((a) => !(typeof a.figure === 'number' && a.figure < 0))) reasons.push('amount');
+  }
   // Dates: "Nov 5", "November 5th", "Nov 5, 2026".
   rest = rest.replace(/\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s+(\d{4}))?/g, (_m, mon: string, d: string, y: string | undefined) => {
     if (!allowed.days.has(`${MONTHS.indexOf(mon) + 1}-${Number(d)}`)) reasons.push('date');
     if (y !== undefined && !allowed.years.has(Number(y))) reasons.push('date');
     return ' ';
   });
-  // Counts of days in words: "one day", "a single spike day".
-  for (const m of rest.matchAll(new RegExp(`\\b(${COUNT_WORD})\\s+(?:finished\\s+|credit\\s+|spike\\s+)?days?\\b`, 'gi'))) {
-    if (!allowed.counts.has(NUMBER_WORDS[m[1].toLowerCase()])) reasons.push('count');
+  // Counts in words: "one day", "a single spike day"; from thirteen up, anywhere ("ninety").
+  for (const m of rest.matchAll(new RegExp(`\\b(${NUMBER_WORD})\\b(\\s+(?:finished\\s+|credit\\s+|spike\\s+)?days?\\b)?`, 'gi'))) {
+    const n = countValue(m[1]);
+    if ((m[2] !== undefined || n > 12) && !allowed.counts.has(n)) reasons.push('count');
   }
+  if (/\b(?:hundreds?|thousands?|millions?|billions?|dozens?)\b/i.test(rest)) reasons.push('number');
   // Any other number: a whole count the facts contain.
   for (const m of rest.matchAll(/\d+(?:[.,]\d+)*/g)) {
     const n = Number(m[0].replace(/,/g, ''));
@@ -288,35 +395,156 @@ function check(text: string, allowed: Allowed, claimSets: Array<Array<[string, R
   return [...new Set(reasons)];
 }
 
-/** The 30- and 90-day window a projected amount is written next to: "the next 30 days", "30-day". */
-const WINDOW_OR_AMOUNT = /\bnext\s+(30|90|thirty|ninety)\s+days?\b|\b(30|90|thirty|ninety)-day\b|(<\s*)?([−-]\s*)?\$\s*([−-]\s*)?(\d[\d,]*)(\.\d+)?/gi;
+// ---------------------------------------------------------------------------
+// What each amount is said to be (B-2)
+// ---------------------------------------------------------------------------
+
+/** The figure each meaning has: an amount may stand only for the meaning the text gives it. */
+interface Roles {
+  next30: Set<Figure>;
+  next90: Set<Figure>;
+  /** The 90-day total "a month" (its third). */
+  month: Set<Figure>;
+  average: Set<Figure>;
+  total: Set<Figure>;
+  lowest: Set<Figure>;
+  highest: Set<Figure>;
+  /** A named finished day: any of the days' figures. */
+  day: Set<Figure>;
+}
+
+const projectedFigures = (...amounts: number[]) => new Set<Figure>(amounts.map((n) => figure(projectedUsd(n))));
+const recordedFigures = (...amounts: number[]) => new Set<Figure>(amounts.map((n) => figure(recordedUsd(n))));
+const NONE: Set<Figure> = new Set();
+
+/** "Nov 5", "Nov. 5", "November 5th, 2026". */
+const DATE = /\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s+\d{4}\b)?/g;
+const CLAUSE_END = /[,;:.!?]\s|\s[–—-]\s|\b(?:and|but|while|although|though)\b/i;
+const LOOKING_BACK = '(?:last|past|previous|prior|trailing|preceding|latest|most\\s+recent)';
+/** "the last 86 days", "86 finished days", "86 days of history": the history used. */
+const HISTORY_SPAN = new RegExp(`\\b${LOOKING_BACK}\\s+(${COUNT})[\\s-]+(?:[a-z]+[\\s-]+){0,2}?days?\\b|\\b(${COUNT})[\\s-]+(?:(?:finished|complete|completed|full|final|recorded|historical)[\\s-]+days?\\b|days?\\s+of\\s+(?:finished\\s+|recorded\\s+)?(?:history|data|spend)\\b)`, 'gi');
+const HISTORY_PERIOD = new RegExp(`\\b${LOOKING_BACK}\\s+(?:${COUNT}\\s+)?(?:weeks?|months?|quarters?|years?)\\b`, 'i');
+/** A 30- or 90-day mention that is not the history used or a count of days that ended a way (dates and the history are taken out first). */
+const BARE_WINDOW = /\b(30|90|thirty|ninety)\b(?!\s+(?:credit|spike)\b|\s+days?\s+(?:ended|were)\b)/i;
+/** Another period: "a month" is the 90-day third, the rest have no figure. */
+const OTHER_PERIOD = /\b(month|week|quarter|year|annual|fortnight)(?:s|ly)?\b/i;
+const PROJECTION = /\b(?:project|forecast|estimat|expect|predict|anticipat)\w*|\b(?:outlook|upcoming|coming|ahead|future|next|following|will|would|should|may|might|could|likely)\b/i;
+const AVERAGE = /\baverag\w*|\b(?:mean|median|typical|typically|usual|usually|normal|normally|each|every|per)\b/i;
+const DAILY = /\bdaily\b/i;
+const TOTAL = /\btotal\w*|\b(?:altogether|overall|sum)\b/i;
+const LOWEST = /\blowest\b/i;
+const HIGHEST = /\b(?:highest|peak\w*)\b/i;
+const RANGE = /\brang(?:e|es|ed|ing)\b/i;
+const DAY = /\b(?:one|single|spike|surge|credit)\s+(?:\w+\s+)?days?\b|\bspike\b|\bcredit\s+of\b/i;
+/** Straight after an amount: the rate it is, or the window it is for. */
+const A_DAY = /^\s*(?:(?:a|per|each|every)\s+day\b|\/\s*day\b|daily\b)/i;
+const A_MONTH = /^\s*(?:(?:a|per|each|every)\s+month\b|\/\s*month\b|monthly\b)/i;
+const OTHER_RATE = /^\s*(?:(?:an?|per|each|every)\s+(?!day\b|month\b)\w+|\/(?!\s*(?:day|month)\b))/i;
+const FOR_WINDOW = /^\s*(?:is\s+|are\s+)?(?:projected\s+|estimated\s+|expected\s+)?(?:over|for|in|during|across)\s+(?:the\s+)?(?:next\s+|coming\s+|upcoming\s+)?(30|90|thirty|ninety)[\s-]+days?\b/i;
+
+/** Sentences; "Nov. 30" does not end one. */
+const sentences = (text: string) => text.split(/(?<=[.!?])(?<!\b(?:Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept?|Oct|Nov|Dec)\.)\s+/);
+
+/** The last place `re` matches in the text, or −1. */
+function lastAt(text: string, re: RegExp): number {
+  let at = -1;
+  for (const m of text.matchAll(new RegExp(re.source, 'gi'))) at = m.index ?? at;
+  return at;
+}
 
 /**
- * A projected amount is bound to its window (review N-2): written next to
- * "the next 30 days" it must be the 30-day total; next to "the next 90 days",
- * the 90-day total (or its "a month" third). The nearest window mention
- * before it in the same sentence decides, else the nearest after it.
+ * Every amount is bound to the meaning the sentence gives it, and must be that
+ * meaning's own figure: a 30- or 90-day projection its window's total, an
+ * average (or "a day") the finished-day average, a total, a lowest, highest or
+ * named day theirs. An amount the sentence gives no meaning, or two, is
+ * rejected, and a sentence about the projection never holds a finished day's
+ * amount. "below $0" is already masked.
  */
-function windowRoleReasons(text: string, facts: ForecastFacts): string[] {
-  const cents = (amount: number) => shownCents(projectedUsd(amount)) as number;
-  const in30 = new Set([cents(facts.next30)]);
-  const in90 = new Set([cents(facts.next90), cents(facts.next90 / 3)]);
-  const reasons: string[] = [];
-  for (const sentence of text.split(/(?<=[.;!?])\s+/)) {
-    const windows: Array<{ at: number; days: 30 | 90 }> = [];
-    const amounts: Array<{ at: number; cents: number }> = [];
-    for (const m of sentence.matchAll(WINDOW_OR_AMOUNT)) {
-      const w = m[1] ?? m[2];
-      if (w) windows.push({ at: m.index ?? 0, days: /^(?:30|thirty)$/i.test(w) ? 30 : 90 });
-      else if (!m[3] && m[7] !== undefined) amounts.push({ at: m.index ?? 0, cents: writtenCents(!!(m[4] || m[5]), Number(`${m[6].replace(/,/g, '')}${m[7]}`)) });
-    }
-    for (const a of amounts) {
-      if (!in30.has(a.cents) && !in90.has(a.cents)) continue;
-      const w = [...windows].reverse().find((x) => x.at < a.at) ?? windows.find((x) => x.at > a.at);
-      if (w && !(w.days === 30 ? in30 : in90).has(a.cents)) reasons.push('amount_role');
+function roleReasons(text: string, roles: Roles, facts: ForecastFacts): string[] {
+  const projectionDays = new Set([facts.today, facts.next30End, facts.next90End].map(dayKey));
+  const dayFigures = new Set([facts.low.date, facts.high.date, ...facts.evidence.flatMap((e) => e.dates)].map(dayKey));
+  const windowFigures = (word: string) => (/^(?:30|thirty)$/i.test(word) ? roles.next30 : roles.next90);
+
+  for (const raw of sentences(text)) {
+    const amounts = writtenAmounts(raw);
+    if (amounts.length === 0) continue;
+    // Dates and the history used, read as cue words of the same length (so positions stay): they hold numbers of their own.
+    let projects = false;
+    const cue = (m: string, word: string) => word.padEnd(m.length, ' ').slice(0, m.length);
+    const sentence = raw
+      .replace(DATE, (m, mon: string, d: string) => {
+        const key = `${MONTHS.indexOf(mon) + 1}-${Number(d)}`;
+        if (projectionDays.has(key)) { projects = true; return cue(m, ''); }
+        return cue(m, dayFigures.has(key) ? '@' : '#');
+      })
+      .replace(HISTORY_SPAN, (m) => cue(m, '#'));
+    const words = sentence.replace(AMOUNT, ' ');
+    if (PROJECTION.test(words) || BARE_WINDOW.test(words)) projects = true;
+
+    let previous: Set<Figure> | null = null;
+    let lastWindow: Set<Figure> | null = null;
+    let from = 0;
+    for (const [i, a] of amounts.entries()) {
+      const before = sentence.slice(from, a.at);
+      const after = sentence.slice(a.end, amounts[i + 1]?.at ?? sentence.length);
+      const aDay = after.match(A_DAY);
+      const aMonth = after.match(A_MONTH);
+      const forWindow = after.match(FOR_WINDOW);
+      const attached = aDay ?? aMonth ?? forWindow;
+      from = a.end + (attached ? attached[0].length : 0);
+
+      const inBefore = [...before.matchAll(new RegExp(BARE_WINDOW.source, 'gi'))];
+      const windows = new Set(inBefore.map((m) => windowFigures(m[1])));
+      const windowAt = inBefore.at(-1)?.index ?? -1;
+      const averageAt = lastAt(before, AVERAGE);
+      const dailyAt = lastAt(before, DAILY);
+      const projectionAt = lastAt(before, PROJECTION);
+      const dayAt = Math.max(...[LOWEST, HIGHEST, RANGE, DAY, /@/].map((re) => lastAt(before, re)));
+      const later = after.match(BARE_WINDOW);
+
+      // Every set the amount must be in; one empty set (or none at all) rejects it.
+      const must: Array<Set<Figure>> = [];
+      if (OTHER_RATE.test(after) || OTHER_PERIOD.test(before)) {
+        must.push(NONE);
+      } else if (windows.size > 0) {
+        const [w] = windows;
+        must.push(windows.size > 1 ? NONE : aMonth && w === roles.next90 ? roles.month : w);
+        // "the next 30 days, at $x a day / on average / a day of": not the window's total.
+        if (aDay || averageAt > windowAt || dailyAt > windowAt || dayAt > windowAt) must.push(NONE);
+        if (forWindow) must.push(windowFigures(forWindow[1]));
+      } else if (aDay) {
+        must.push(projectionAt > averageAt || FOR_WINDOW.test(after.slice(aDay[0].length)) ? NONE : roles.average);
+      } else if (aMonth) {
+        must.push(lastWindow === roles.next90 ? roles.month : NONE);
+      } else if (averageAt >= 0 && averageAt > projectionAt) {
+        must.push(forWindow ? NONE : roles.average);
+      } else if (projects) {
+        // A projection must say its window: attached to it, earlier in the sentence, or after it.
+        must.push(dayAt >= 0 || dailyAt > projectionAt ? NONE
+          : forWindow ? windowFigures(forWindow[1])
+            : lastWindow ?? (later ? windowFigures(later[1]) : NONE));
+      } else {
+        must.push(finishedFigures(before, roles) ?? previous ?? finishedFigures(after, roles) ?? (AVERAGE.test(after) ? roles.average : NONE));
+      }
+
+      if (a.figure === null || !must.every((set) => set.has(a.figure as Figure))) return ['amount_role'];
+      previous = must[0];
+      if (windows.size === 1) [lastWindow] = windows;
+      if (forWindow) lastWindow = windowFigures(forWindow[1]);
     }
   }
-  return reasons;
+  return [];
+}
+
+/** The figures a finished-day cue allows ("the lowest", "a spike day", "on Nov 5", "in total"); null with no cue. `@` is a day with a figure, `#` the history used. */
+function finishedFigures(words: string, roles: Roles): Set<Figure> | null {
+  const named = [...(LOWEST.test(words) ? [roles.lowest] : []), ...(HIGHEST.test(words) ? [roles.highest] : [])];
+  if (named.length > 0) return new Set(named.flatMap((set) => [...set]));
+  if (DAILY.test(words) && !RANGE.test(words)) return roles.average;
+  if (TOTAL.test(words) || words.includes('#')) return roles.total;
+  // A span of days is the history used, not one day.
+  if (/@\s*[–—-]\s*@|@\s*(?:to|through|until)\s+@|\bbetween\s+@/i.test(words)) return roles.total;
+  return RANGE.test(words) || DAY.test(words) || words.includes('@') ? roles.day : null;
 }
 
 /** Rejection codes for a summary (empty = usable). */
@@ -333,8 +561,18 @@ export function checkSummary(summary: string, facts: ForecastFacts): string[] {
     facts.finishedDays,
     { credit: !!credit, spike: !!spike },
   );
+  const roles: Roles = {
+    next30: projectedFigures(facts.next30),
+    next90: projectedFigures(facts.next90),
+    month: projectedFigures(facts.next90 / 3),
+    average: recordedFigures(facts.average),
+    total: recordedFigures(facts.total),
+    lowest: recordedFigures(facts.low.amount),
+    highest: recordedFigures(facts.high.amount),
+    day: recordedFigures(facts.low.amount, facts.high.amount, ...(credit?.amounts ?? []), ...(spike?.amounts ?? [])),
+  };
   const text = plain(summary);
-  return [...new Set([...check(text, allowed, [NO_EVIDENCE_CLAIMS, TREND_CLAIMS]), ...(text ? windowRoleReasons(text, facts) : [])])];
+  return [...new Set([...check(text, allowed, [NO_EVIDENCE_CLAIMS, TREND_CLAIMS]), ...roleReasons(maskBelowZero(text), roles, facts)])];
 }
 
 /**
@@ -366,6 +604,18 @@ export function checkEvidenceLines(lines: string[], facts: ForecastFacts, list: 
       facts.finishedDays,
       { credit: item.kind === 'credit', spike: item.kind === 'spike' },
     );
+    // A line has no projected figure, and no total: its item's days and the average only.
+    const roles: Roles = {
+      next30: NONE,
+      next90: NONE,
+      month: NONE,
+      average: recordedFigures(facts.average),
+      total: NONE,
+      lowest: recordedFigures(Math.min(...item.amounts)),
+      highest: recordedFigures(Math.max(...item.amounts)),
+      day: recordedFigures(...item.amounts),
+    };
+    reasons.push(...roleReasons(maskBelowZero(text), roles, facts));
     reasons.push(...(list === 'risks'
       ? check(text, allowed, [NO_EVIDENCE_CLAIMS, TREND_CLAIMS], { conditionalRise: true })
       : check(text, allowed, [NO_EVIDENCE_CLAIMS, TREND_CLAIMS, RECOMMENDATION_CLAIMS])));
