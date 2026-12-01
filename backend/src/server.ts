@@ -29,6 +29,7 @@ import { ResourceDiscoveryJob } from './jobs/resourceDiscovery.job';
 import { RiskScoreSnapshotJob } from './jobs/risk-score-snapshot.job';
 import { ScheduledReportsJob } from './jobs/scheduled-reports.job';
 import { WeeklyAISummaryJob } from './jobs/weekly-ai-summary.job';
+import { CostAnomalyDailyJob } from './jobs/cost-anomaly-daily.job';
 import { GracePeriodEnforcementJob } from './jobs/grace-period-enforcement.job';
 import { GitHubAppEventsJob } from './jobs/github-app-events.job';
 import { CustomComplianceService } from './services/custom-compliance.service';
@@ -53,6 +54,9 @@ import {
 import { createForecastRoutes } from './routes/forecast.routes';
 import { createCustomRulesRoutes } from './routes/custom-anomaly-rules.routes';
 import { createAnomaliesRoutes } from './routes/anomalies.routes';
+import { createCostAnomaliesRoutes } from './routes/cost-anomalies.routes';
+import { setNinetyDayTrendListener } from './services/aws-cost.service';
+import { createCostAnomalyPiggyback } from './services/cost-anomalies/piggyback';
 import { createSloRoutes } from './routes/slo.routes';
 import { createDoraBenchmarksRoutes } from './routes/dora-benchmarks.routes';
 import { createSAMLRoutes } from './routes/saml.routes';
@@ -196,6 +200,13 @@ app.use('/api/webhooks', webhooksRouter)
 // auto-resolved legacy rows after 24 hours).
 app.use('/api/anomalies', createAnomaliesRoutes(pool));
 console.log('[Anomaly Detection] Routes registered');
+
+// Spend anomalies per AWS service (Anomalies PR-1): Pro-gated server-side,
+// and 503 until COST_ANOMALY_DETECTION_ENABLED is "true" (config/cost-anomalies.ts).
+app.use('/api/cost-anomalies', createCostAnomaliesRoutes());
+// Detection after each real 90-day Cost Explorer trend fetch; does nothing
+// (touches no table) while the flag is off.
+setNinetyDayTrendListener(createCostAnomalyPiggyback());
 
 // Forecast routes
 app.use('/api/forecast', createForecastRoutes(pool));
@@ -354,6 +365,11 @@ const startServer = async () => {
       const weeklyAISummaryJob = new WeeklyAISummaryJob(pool);
       weeklyAISummaryJob.start();
 
+      // Spend anomalies daily fallback (Anomalies PR-1), 20:00 UTC: does
+      // nothing while COST_ANOMALY_DETECTION_ENABLED is not "true". See
+      // jobs/cost-anomaly-daily.job.ts.
+      const costAnomalyDailyJob = new CostAnomalyDailyJob();
+      costAnomalyDailyJob.start();
 
       // Start grace period enforcement job (reconciles expired payment-failure
       // grace periods every hour -- see subscription.middleware.ts's

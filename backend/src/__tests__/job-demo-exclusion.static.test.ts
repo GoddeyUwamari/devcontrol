@@ -169,6 +169,14 @@ const INVENTORY: Record<string, Entry> = {
       { file: 'services/risk-tracking.service.ts', pattern: /function listRiskSnapshotOrganizations[\s\S]{0,300}\$\{DEMO_EXCLUSION_SQL\}/, why: 'the selection applies the helper' },
     ],
   },
+  'jobs/cost-anomaly-daily.job.ts': {
+    status: 'excluded', jobClass: 'CostAnomalyDailyJob', selection: ['jobs/cost-anomaly-daily.job.ts'],
+    reason: 'Spend-anomaly daily fallback per Pro organization (Anomalies PR-1).',
+    evidence: [
+      { file: 'jobs/cost-anomaly-daily.job.ts', pattern: /listOrganizations: listCostAnomalyDailyOrganizations/, why: 'the run selects through listCostAnomalyDailyOrganizations' },
+      { file: 'jobs/cost-anomaly-daily.job.ts', pattern: /function listCostAnomalyDailyOrganizations[\s\S]{0,500}\$\{DEMO_EXCLUSION_SQL\}/, why: 'the selection applies the helper' },
+    ],
+  },
   'jobs/scheduled-reports.job.ts': {
     status: 'excluded', jobClass: 'ScheduledReportsJob', selection: ['repositories/scheduled-reports.repository.ts'],
     reason: 'Due scheduled reports (email/Slack).',
