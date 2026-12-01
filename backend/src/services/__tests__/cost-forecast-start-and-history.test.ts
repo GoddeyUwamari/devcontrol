@@ -27,7 +27,8 @@ function trend(from: string, amount: (d: string) => number | null) {
   const days: string[] = [];
   for (let t = Date.parse(`${from}T00:00:00Z`); t <= Date.parse('2026-11-17T00:00:00Z'); t += 86_400_000) days.push(new Date(t).toISOString().slice(0, 10));
   const states = costReportStates(days.map((d) => ({ lastDay: d, lineItems: amount(d) === null ? 0 : 1, estimated: null })), NOV17);
-  return days.map((d, i) => ({ date: d, total: amount(d) ?? 0, lineItems: amount(d) === null ? 0 : 1, reportState: states[i] }));
+  // netTotal as the backend sends it (no credits here, so it equals total): the Forecast reads netTotal (F1).
+  return days.map((d, i) => ({ date: d, total: amount(d) ?? 0, netTotal: amount(d) ?? 0, lineItems: amount(d) === null ? 0 : 1, reportState: states[i] }));
 }
 
 beforeEach(() => {
@@ -62,7 +63,8 @@ describe('R3-L3: the forecast starts at today', () => {
     expect(day(f.historicalEndDate)).toBe('2026-11-16');
     expect(day(f.predictionStartDate)).toBe('2026-11-17');
     expect(day(f.forecastStartDate!)).toBe('2026-11-17');
-    expect(f.predictions).toHaveLength(30);
+    // F1: the projection always covers 90 days from today, so the 30- and 90-day totals are both complete.
+    expect(f.predictions).toHaveLength(90);
   });
 });
 
@@ -88,6 +90,10 @@ describe('R3-L4: fewer than 7 finished days', () => {
     fetchCostTrend.mockResolvedValue(trend('2026-11-06', (d) => (d <= '2026-11-13' ? 2 : null)));
     const f = await new CostForecastService({} as Pool).generateForecast('org-test', '30d', NOV17);
     expect(f.historicalData.filter((p) => p.actual !== false)).toHaveLength(7);
+    // F1 (stage-a D9): the values, not only the count. Seven points made the moving-average trend NaN.
+    expect(f.predictions.every((p) => Number.isFinite(p.value))).toBe(true);
+    expect(Number.isFinite(f.predicted30Day) && Number.isFinite(f.predicted90Day)).toBe(true);
+    expect(f.predicted30Day).toBeCloseTo(60, 9);
   });
 });
 

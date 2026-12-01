@@ -1,7 +1,6 @@
 'use client';
 
-import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
-import { useRouter } from 'next/navigation';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { forecastService } from '@/lib/services/forecast.service';
 import { CostForecast, Scenario, ScenarioType } from '@/types/forecast.types';
@@ -9,27 +8,34 @@ import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/com
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import {
-  AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip,
-  ResponsiveContainer, ReferenceLine, ComposedChart,
+  Area, XAxis, YAxis, CartesianGrid, Tooltip,
+  ResponsiveContainer, ReferenceLine, ReferenceArea, ComposedChart,
 } from 'recharts';
 import {
   TrendingUp, TrendingDown, DollarSign, AlertTriangle, Lightbulb,
-  Zap, Loader2, Brain, Minus, RefreshCw, ChevronRight, Info, Lock,
+  Zap, Loader2, Brain, RefreshCw, ChevronRight, Info, Lock,
 } from 'lucide-react';
 import { usePlan } from '@/lib/hooks/use-plan';
 import { PlanLoadingState, WorkspaceLoadError } from '@/components/plan/plan-status';
 import { tierRequiredOf, type TierRequired } from '@/lib/plan/tier-required';
 import { usePlanNotice } from '@/lib/plan/use-plan-notice';
 import { toast } from 'sonner';
-import { TREND_TOTALS_NOTE } from '@/lib/cost-trend-basis';
 import { cn } from '@/lib/utils';
 import { PAGE_SUBTITLE_CLASS, PAGE_TITLE_CLASS } from '@/components/ui/typography';
 import { CHART_TICK, CHART_TOOLTIP } from '@/lib/chart-theme';
 import awsAccountsService from '@/lib/services/aws-accounts.service';
 import { NotConnectedCard } from '@/components/aws/not-connected';
+import { forecastDay, formatProjectedUsd, formatRecordedUsd, formatSignedUsd } from '@/lib/forecast-money';
+import { buildForecastChart, forecastMethodLabel, formatYAxisTick, yAxisWidth } from './forecast-chart';
 
-/** "Nov 12": a chart category label for a UTC day. */
-const dayLabel = (d: Date | string) => new Date(d).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+/** The page subtitle (approved mock v2): the forecast is projected from net spend; the AI only writes the summary. */
+const FORECAST_SUBTITLE = 'Projections from your recent net AWS spend, with what-if scenarios';
+
+/** The basis line (founder-approved copy, F1 round 5; differs from mock v2). Forecast reads net spend, not the shared floored trend (TREND_TOTALS_NOTE is unchanged). */
+const FORECAST_BASIS = 'Projected from AWS Cost Explorer daily net spend, after credits and refunds. Days below $0 contribute $0 to the projection, and the projection is never shown below $0.';
+
+/** Below this chart width the phone layout of the chart is used (labels, ticks and the Today marker). */
+const COMPACT_CHART_WIDTH = 560;
 
 /** GET /api/forecast's 422 for fewer than 7 finished days (review R3-L4). */
 interface ShortHistory { finishedDays: number; requiredDays: number }
@@ -48,13 +54,48 @@ function isNotConnectedRefusal(error: unknown): boolean {
 const stripMarkdown = (text: string) =>
   text.replace(/\*\*(.*?)\*\*/g, '$1').replace(/\*(.*?)\*/g, '$1').trim();
 
+/**
+ * The summary's source line (review N-1): "checked" only when the backend says
+ * it checked the text (aiTextChecked, sent only by the F1 backend). An older
+ * backend's text was never checked, so the page claims no check for it.
+ */
+function summarySourceText(forecast: CostForecast): string {
+  if (forecast.aiTextChecked !== true) return "Not checked against this forecast's figures.";
+  return forecast.aiSummarySource === 'model'
+    ? 'Written by AI. Every dollar figure is checked against this forecast.'
+    : "Written from this forecast's figures.";
+}
+
+/** A scenario's percentage, or "—" when it has none (a $0.00 baseline). */
+const formatPercent = (value: number) => (Number.isFinite(value) ? `${value > 0 ? '+' : ''}${value.toFixed(1)}%` : '—');
+
+/** The "Next 30 days" label inside the shaded window (recharts passes the area's viewBox). */
+function WindowLabel({ viewBox, text }: { viewBox?: { x?: number; y?: number; width?: number }; text: string }) {
+  if (!viewBox) return null;
+  return (
+    <text x={(viewBox.x ?? 0) + (viewBox.width ?? 0) / 2} y={(viewBox.y ?? 0) + 16} textAnchor="middle" {...CHART_TICK} fill="#6D28D9" className="font-semibold">
+      {text}
+    </text>
+  );
+}
+
+/** The phone chart's x-axis tick: today reads "Today" in red; the first and last days sit at the edges. */
+function CompactTick({ x, y, payload, todayLabel, first, last }: { x?: number; y?: number; payload?: { value: string }; todayLabel: string; first?: string; last?: string }) {
+  const value = payload?.value ?? '';
+  const isToday = value === todayLabel;
+  return (
+    <text x={x} y={(y ?? 0) + 12} textAnchor={value === first ? 'start' : value === last ? 'end' : 'middle'} {...CHART_TICK} fill={isToday ? '#B91C1C' : CHART_TICK.fill} className={isToday ? 'font-semibold' : undefined}>
+      {isToday ? 'Today' : value}
+    </text>
+  );
+}
+
 export default function ForecastPage() {
   const [forecast, setForecast] = useState<CostForecast | null>(null);
   const [scenarios, setScenarios] = useState<Scenario[]>([]);
   const [selectedScenario, setSelectedScenario] = useState<Scenario | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<'forecast' | 'scenarios'>('forecast');
-  const router = useRouter();
   const plan = usePlan();
   // Only a known Pro-or-above plan loads the forecast; unknown is never treated as free.
   const isPro = plan.isKnown && plan.isPro;
@@ -97,18 +138,19 @@ export default function ForecastPage() {
 
   useEffect(() => { if (canLoadForecast) loadForecast(); }, [canLoadForecast]);
 
-  const chartContainerRef = useRef<HTMLDivElement>(null);
+  // The chart's width, from its container once it is on the page (it mounts after the forecast loads).
+  const [chartNode, setChartNode] = useState<HTMLDivElement | null>(null);
   const [chartWidth, setChartWidth] = useState(0);
-
   useEffect(() => {
-    if (!chartContainerRef.current) return;
+    // No ResizeObserver (a test DOM): the chart keeps its default width and height.
+    if (!chartNode || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver((entries) => {
       const width = entries[0]?.contentRect.width;
       if (width) setChartWidth(width);
     });
-    observer.observe(chartContainerRef.current);
+    observer.observe(chartNode);
     return () => observer.disconnect();
-  }, []);
+  }, [chartNode]);
 
   const loadForecast = async () => {
     setIsLoading(true);
@@ -149,58 +191,8 @@ export default function ForecastPage() {
     }
   };
 
-  const chartData = useMemo(() => {
-    if (!forecast) return [];
-    const combined: { date: string; fullDate: Date; historical: number | null; estimated: number | null; predicted: number | null; upper: number | null; lower: number | null }[] = [];
-
-    // A day the backend filled with the average (actual: false, review L-2) is an
-    // estimate, not spend: a hollow dot in a break of the actual line (R3-L2).
-    forecast.historicalData.forEach((p) => {
-      const monthly = Math.round((p.value || 0) * 30);
-      const isEstimate = p.actual === false;
-      combined.push({ date: dayLabel(p.date), fullDate: new Date(p.date), historical: isEstimate ? null : monthly, estimated: isEstimate ? monthly : null, predicted: null, upper: null, lower: null });
-    });
-
-    const lastHistorical = forecast.historicalData[forecast.historicalData.length - 1];
-    const lastMonthly = Math.round((lastHistorical.value || 0) * 30);
-    combined.push({ date: dayLabel(lastHistorical.date), fullDate: new Date(lastHistorical.date), historical: lastMonthly, estimated: null, predicted: lastMonthly, upper: null, lower: null });
-
-    const isDemo = forecast.organizationId === 'demo';
-    const confidenceRange = isDemo ? 0 : (forecast.confidenceInterval.upper - forecast.confidenceInterval.lower) / 90;
-
-    forecast.predictions.forEach((p, i) => {
-      const monthly = Math.round((p.value || 0) * 30);
-      const bandOffset = isDemo ? (12 + (i % 4)) : (confidenceRange * 30) / 2;
-      combined.push({ date: dayLabel(p.date), fullDate: new Date(p.date), historical: null, estimated: null, predicted: monthly, upper: Math.round(monthly + bandOffset), lower: Math.round(monthly - bandOffset) });
-    });
-
-    return combined;
-  }, [forecast]);
-
-  const getTrendIcon = () => {
-    if (!forecast) return null;
-    if (forecast.trend === 'increasing') return <TrendingUp className="w-3.5 h-3.5 text-ink-danger" />;
-    if (forecast.trend === 'decreasing') return <TrendingDown className="w-3.5 h-3.5 text-ink-success" />;
-    return <Minus className="w-3.5 h-3.5 text-gray-600" />;
-  };
-
-  const getTrendLabel = () => {
-    if (!forecast) return '';
-    const rate = Math.abs(forecast.growthRate ?? 0).toFixed(1);
-    if (forecast.trend === 'increasing') return `Increasing · +${rate}% growth`;
-    if (forecast.trend === 'decreasing') return `Decreasing · -${rate}% decline`;
-    return 'Stable · No significant growth';
-  };
-
-  const getTrendColor = () => {
-    if (!forecast) return 'text-ink-muted';
-    if (forecast.trend === 'increasing') return 'text-ink-danger';
-    if (forecast.trend === 'decreasing') return 'text-ink-success';
-    return 'text-ink-muted';
-  };
-
-  const getVolatilityLabel = () => { if (!forecast) return 'Unknown'; if (forecast.volatility < 30) return 'Low'; if (forecast.volatility < 60) return 'Medium'; return 'High'; };
-  const getVolatilityColor = () => { if (!forecast) return 'text-gray-600'; if (forecast.volatility < 30) return 'text-ink-success'; if (forecast.volatility < 60) return 'text-ink-warning'; return 'text-ink-danger'; };
+  // True $ per day, from the forecast's own values (forecast-chart.ts).
+  const chart = useMemo(() => (forecast ? buildForecastChart(forecast) : null), [forecast]);
 
   if (plan.status === 'loading') return <PlanLoadingState />;
   if (plan.status === 'error') return <WorkspaceLoadError onRetry={plan.retry} />;
@@ -214,7 +206,7 @@ export default function ForecastPage() {
       <div className="min-h-screen px-4 pt-page-top pb-6 sm:px-6 sm:pb-8 lg:px-14 lg:pb-10 max-w-[1320px] mx-auto" data-testid="forecast-not-connected">
         <div className="mb-8">
           <h1 className={cn(PAGE_TITLE_CLASS, 'mb-1')}>Cost Forecasting</h1>
-          <p className={PAGE_SUBTITLE_CLASS}>AI-powered predictions and scenario planning for your AWS costs</p>
+          <p className={PAGE_SUBTITLE_CLASS}>{FORECAST_SUBTITLE}</p>
         </div>
         <NotConnectedCard />
       </div>
@@ -280,7 +272,7 @@ export default function ForecastPage() {
           <Brain className="w-12 h-12 text-ink-muted mx-auto mb-4" />
           <h3 className="text-ui font-semibold mb-2">Not enough finished days yet</h3>
           <p className="text-ui text-ink-muted mb-4">
-            The forecast needs at least {shortHistory.requiredDays} days that AWS Cost Explorer has finished reporting.
+            The forecast needs at least {shortHistory.requiredDays} days that AWS Cost Explorer has finished reporting, counted from your first charge.
             {' '}{shortHistory.finishedDays === 1 ? 'There is 1 so far' : `There are ${shortHistory.finishedDays} so far`}. Check back in a few days.
           </p>
           <Button variant="outline" onClick={loadForecast}><RefreshCw className="w-4 h-4 mr-2" />Check again</Button>
@@ -289,7 +281,7 @@ export default function ForecastPage() {
     );
   }
 
-  if (!forecast) {
+  if (!forecast || !chart) {
     return (
       <div className="flex items-center justify-center h-[calc(100vh-200px)]">
         <Card className="p-8 text-center">
@@ -303,19 +295,24 @@ export default function ForecastPage() {
   }
 
   const isDemoMode = forecast.organizationId === 'demo';
-  const hasEstimatedDays = chartData.some(d => d.estimated !== null);
-  // The "Today" marker sits on today (forecastStartDate, review R3-L3), not on
-  // the last finished day; an older backend without it keeps the junction.
-  const todayLabel = forecast.forecastStartDate ? dayLabel(forecast.forecastStartDate) : chartData[forecast.historicalData.length]?.date;
-  const lastFinishedLabel = dayLabel(forecast.historicalEndDate);
+  const compact = chartWidth > 0 && chartWidth < COMPACT_CHART_WIDTH;
+  // The approved mock's chart proportions (800 x 292 desktop, 800 x 330 phone); 320 px before the width is known.
+  const chartHeight = chartWidth > 0 ? Math.round(chartWidth * (compact ? 330 : 292) / 800) : 320;
+  const hasEstimatedDays = chart.rows.some(d => d.estimated !== null);
+  const todayLabel = chart.todayLabel;
+  const lastFinishedLabel = chart.lastFinishedLabel;
   // Days between the last finished day and today are predicted, not history: say so.
   const historyEndsBeforeToday = !isDemoMode && !!forecast.forecastStartDate
     && new Date(forecast.historicalEndDate).getTime() < new Date(forecast.forecastStartDate).getTime() - 86_400_000;
-  const allChartValues = chartData.flatMap(d => [d.historical, d.estimated, d.predicted, d.upper, d.lower].filter((v): v is number => v !== null));
-  const minDataValue = allChartValues.length > 0 ? Math.min(...allChartValues) : 0;
-  const maxDataValue = allChartValues.length > 0 ? Math.max(...allChartValues) : 300;
-  const yMin = Math.floor((minDataValue * 0.85) / 10) * 10;
-  const yMax = Math.ceil((maxDataValue * 1.1) / 10) * 10;
+  const lowestCredit = chart.creditDays[0];
+  const history = forecast.historyUsed;
+  const range = forecast.dailyRange;
+  const historyPeriod = history ? `${forecastDay(history.startDate)} – ${forecastDay(history.endDate)}` : null;
+  const next30Label = forecast.next30Days || forecast.forecastStartDate ? `Next 30 days · ${chart.windowText}` : 'Next 30 days';
+  const generatedAt = new Date(forecast.generatedAt);
+  // Y-axis ticks: compact text at large amounts (formatYAxisTick), the axis as wide as its longest tick.
+  const yTicks = compact ? chart.yTicksCompact : chart.yTicks;
+  const yTickText = (v: number) => (compact && v === 0 ? '$0' : formatYAxisTick(v, yTicks));
 
   return (
     <div className="min-h-screen px-4 pt-page-top pb-6 sm:px-6 sm:pb-8 lg:px-14 lg:pb-10 max-w-[1320px] mx-auto">
@@ -324,67 +321,71 @@ export default function ForecastPage() {
       <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between mb-8">
         <div>
           <h1 className={cn(PAGE_TITLE_CLASS, 'mb-1')}>Cost Forecasting</h1>
-          <p className={PAGE_SUBTITLE_CLASS}>AI-powered predictions and scenario planning for your AWS costs</p>
+          <p className={PAGE_SUBTITLE_CLASS}>{FORECAST_SUBTITLE}</p>
           {!isDemoMode && (
-            <p className="text-meta text-ink-muted leading-relaxed mt-1" data-testid="forecast-basis">
-              Projected from AWS Cost Explorer daily totals · {TREND_TOTALS_NOTE}
-            </p>
+            <p className="text-meta text-ink-muted leading-relaxed mt-1.5" data-testid="forecast-basis">{FORECAST_BASIS}</p>
           )}
         </div>
         <div className="flex items-center gap-2">
-          <span className="text-meta text-ink-muted">Updated {new Date(forecast.generatedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
-          <button onClick={() => setActiveTab('scenarios')} className="bg-white border border-slate-200 text-ink-muted px-3.5 py-2 rounded-lg text-label font-medium cursor-pointer hover:border-slate-300 transition-colors whitespace-nowrap">
+          {Number.isFinite(generatedAt.getTime()) && (
+            <span className="text-meta text-ink-muted">Updated {generatedAt.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}</span>
+          )}
+          <button onClick={() => setActiveTab('scenarios')} className="bg-white border border-slate-200 text-ink-muted px-3.5 py-2 min-h-11 sm:min-h-0 rounded-lg text-label font-medium cursor-pointer hover:border-slate-300 transition-colors whitespace-nowrap">
             ⚡ What-if scenarios
           </button>
-          <button onClick={loadForecast} className="p-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 cursor-pointer transition-colors flex items-center justify-center shrink-0"><RefreshCw className="w-4 h-4 text-ink-muted" /></button>
+          <button onClick={loadForecast} aria-label="Refresh" className="w-11 h-11 sm:w-9 sm:h-9 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 cursor-pointer transition-colors flex items-center justify-center shrink-0"><RefreshCw className="w-4 h-4 text-ink-muted" /></button>
         </div>
       </div>
 
-      {/* ── KPI CARDS ── */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-7">
-        <Card className="hover:shadow-lg transition-shadow border-l-[3px] border-l-violet-600 rounded-l-none">
-          <CardContent className="pt-6">
-            <p className="text-label font-semibold text-ink-muted uppercase tracking-widest mb-2">Next 30 Days</p>
-            <p className="text-section sm:text-kpi text-slate-900 tabular-nums leading-none mb-2">${forecast.predicted30Day.toLocaleString()}</p>
-            <p className={`text-meta flex items-center gap-1 ${getTrendColor()}`}>{getTrendIcon()}{getTrendLabel()}</p>
-          </CardContent>
-        </Card>
-        <Card className="hover:shadow-lg transition-shadow">
-          <CardContent className="pt-6">
-            <p className="text-label font-semibold text-ink-muted uppercase tracking-widest mb-2">Next Quarter</p>
-            <p className="text-section sm:text-kpi text-slate-900 tabular-nums leading-none mb-2">${forecast.predictedQuarter.toLocaleString()}</p>
-            <p className="text-meta text-ink-muted">~${Math.round(forecast.predictedQuarter / 3).toLocaleString()}/month avg</p>
-          </CardContent>
-        </Card>
-        <Card className="hover:shadow-lg transition-shadow">
-          <CardContent className="pt-6">
-            <p className="text-label font-semibold text-ink-muted uppercase tracking-widest mb-2">Confidence</p>
-            <p className="text-section sm:text-kpi text-slate-900 tabular-nums leading-none mb-2">{forecast.confidence}%</p>
-            <p className="text-meta text-ink-muted">High reliability · 90 days data</p>
-          </CardContent>
-        </Card>
-        <Card className="hover:shadow-lg transition-shadow">
-          <CardContent className="pt-6">
-            <p className="text-label font-semibold text-ink-muted uppercase tracking-widest mb-2">Volatility</p>
-            <p className={`text-section sm:text-kpi leading-none mb-2 ${getVolatilityColor()}`}>{getVolatilityLabel()}</p>
-            <p className="text-meta text-ink-muted">Predictable billing ahead</p>
-          </CardContent>
-        </Card>
+      {/* ── KPI CARDS (approved mock: the 30-day figure first and largest, then 90 days, then the evidence) ── */}
+      <div className="grid grid-cols-2 lg:grid-cols-[1.3fr_1fr_1fr_1fr] gap-3 sm:gap-4 mb-6 items-stretch">
+        <div className="col-span-2 lg:col-span-1 bg-violet-50 border border-violet-200 border-l-[3px] border-l-violet-600 rounded-r-xl px-4 py-[18px] sm:px-[22px] sm:pt-[22px] sm:pb-5" data-testid="forecast-next-30">
+          <p className="text-label font-semibold uppercase tracking-[0.08em] text-violet-800 mb-2">{next30Label}</p>
+          <p className="text-kpi text-slate-900 tabular-nums leading-none mb-2">{formatProjectedUsd(forecast.predicted30Day)}</p>
+          <p className="text-meta text-violet-900">Estimate from recent net spend · never below $0 · not a bill</p>
+        </div>
+        <div className="col-span-2 lg:col-span-1 bg-white border border-slate-200 rounded-xl px-3.5 py-4 sm:px-5 sm:pt-[22px] sm:pb-5" data-testid="forecast-next-90">
+          <p className="text-label font-semibold uppercase tracking-[0.08em] text-ink-muted mb-2">Next 90 days</p>
+          <p className="text-section sm:text-kpi text-slate-900 tabular-nums leading-none mb-2">{formatProjectedUsd(forecast.predicted90Day)}</p>
+          <p className="text-meta text-ink-muted">Same estimate, 90 days · ~{formatProjectedUsd(forecast.predicted90Day / 3)} a month</p>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-xl px-3.5 py-4 sm:px-5 sm:pt-[22px] sm:pb-5" data-testid="forecast-history-used">
+          <p className="text-label font-semibold uppercase tracking-[0.08em] text-ink-muted mb-2"><span className="hidden sm:inline">Evidence · </span>History used</p>
+          <p className="text-section text-slate-900 tabular-nums leading-tight mb-2">
+            {history ? <>{history.finishedDays} <span className="hidden sm:inline">finished </span>days</> : '—'}
+          </p>
+          {historyPeriod && (
+            <p className="text-meta text-ink-muted">
+              <span className="hidden sm:inline">{historyPeriod} · later days still updating</span>
+              <span className="sm:hidden">Finished, {historyPeriod}</span>
+            </p>
+          )}
+        </div>
+        <div className="bg-white border border-slate-200 rounded-xl px-3.5 py-4 sm:px-5 sm:pt-[22px] sm:pb-5" data-testid="forecast-daily-range">
+          <p className="text-label font-semibold uppercase tracking-[0.08em] text-ink-muted mb-2"><span className="hidden sm:inline">Evidence · </span>Daily range</p>
+          <p className="text-section text-slate-900 tabular-nums leading-tight mb-2">
+            {range ? `${formatRecordedUsd(range.low)} to ${formatRecordedUsd(range.high)}` : '—'}
+          </p>
+          <p className="text-meta text-ink-muted">Lowest and highest finished day (net, past)<span className="hidden sm:inline">. Not a forecast range.</span></p>
+        </div>
       </div>
 
-      {/* ── AI SUMMARY ── */}
-      <div className="bg-white border border-slate-100 border-l-[3px] border-l-violet-600 rounded-xl p-5 sm:p-7 mb-7">
+      {/* ── FORECAST SUMMARY ── */}
+      <div className="bg-white border border-slate-100 border-l-[3px] border-l-violet-600 rounded-xl px-4 py-[18px] sm:px-7 sm:py-6 mb-7" data-testid="forecast-summary">
         <div className="flex items-start gap-4">
-          <div className="p-2 bg-gradient-to-br from-blue-500 to-purple-600 rounded-lg shrink-0">
-            <Lightbulb className="w-5 h-5 text-white" />
+          <div className="hidden sm:flex w-9 h-9 bg-violet-600 rounded-lg items-center justify-center shrink-0">
+            <Lightbulb className="w-[18px] h-[18px] text-white" />
           </div>
-          <div>
-            <h3 className="font-semibold text-slate-900 mb-2 flex flex-wrap items-center gap-2 text-ui">
-              AI Forecast Summary
-              <span className="text-label font-semibold bg-violet-100 text-violet-700 px-2.5 py-0.5 rounded-full">{forecast.forecastMethod}</span>
+          <div className="min-w-0">
+            <h3 className="font-semibold text-slate-900 mb-1 flex flex-wrap items-center gap-2 text-ui">
+              Forecast summary
+              <span className="text-label font-semibold bg-violet-100 text-violet-700 px-2.5 py-0.5 rounded-full">{forecastMethodLabel(forecast.forecastMethod)}</span>
             </h3>
+            <p className="text-meta text-ink-muted mb-2" data-testid="forecast-summary-source">
+              {summarySourceText(forecast)}
+            </p>
             <p className="text-ui text-slate-700 leading-relaxed m-0">
-              {forecast.aiSummary || 'Your AWS spend is stable due to consistent EC2 and S3 usage patterns over 90 days.'}
+              {forecast.aiSummary || 'No summary for this forecast.'}
             </p>
           </div>
         </div>
@@ -404,17 +405,19 @@ export default function ForecastPage() {
         <>
           {/* Chart + Driver panel */}
           <div className="flex flex-col lg:flex-row gap-5 mb-6 items-start">
-            <div className="flex-1 min-w-0">
+            <div className="flex-1 min-w-0 w-full">
               <Card>
                 <CardHeader>
                   <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                     <div>
-                      <CardTitle className="text-ui">Cost Forecast</CardTitle>
-                      <CardDescription className="text-meta font-medium">Historical spend with AI predictions</CardDescription>
+                      <CardTitle className="text-ui">Daily spend and projection</CardTitle>
+                      <CardDescription className="text-meta" data-testid="forecast-chart-unit">
+                        $ per day · last {chart.historyDays} finished days<span className="hidden sm:inline"> of history</span> (net of credits and refunds), then the next 30 days projected (never below $0)
+                      </CardDescription>
                     </div>
                     <div className="flex items-center gap-4 text-meta">
-                      <div className="flex items-center gap-1.5"><div className="w-3 h-3 rounded-full bg-blue-500" /><span className="text-ink-muted">Historical</span></div>
-                      <div className="flex items-center gap-1.5"><div className="w-3 h-3 rounded-full bg-violet-500" /><span className="text-ink-muted">Predicted</span></div>
+                      <div className="flex items-center gap-1.5"><div className="w-3 h-3 rounded-full bg-blue-500" /><span className="text-ink-muted">Historical (net)</span></div>
+                      <div className="flex items-center gap-1.5"><div className="w-3 h-3 rounded-full bg-violet-500" /><span className="text-ink-muted">Projected</span></div>
                       {hasEstimatedDays && (
                         <div className="flex items-center gap-1.5" data-testid="forecast-estimated-legend"><div className="w-3 h-3 rounded-full border-2 border-slate-400 bg-transparent" /><span className="text-ink-muted">Estimated (filled gap)</span></div>
                       )}
@@ -422,53 +425,94 @@ export default function ForecastPage() {
                   </div>
                 </CardHeader>
                 <CardContent>
-                  {chartData.length === 0 ? (
+                  {chart.rows.length === 0 ? (
                     <div className="h-80 flex flex-col items-center justify-center text-center gap-3">
                       <div className="w-12 h-12 rounded-xl bg-slate-100 flex items-center justify-center">
                         <Brain className="w-6 h-6 text-slate-400" />
                       </div>
                       <div>
                         <p className="text-ui font-semibold text-slate-600 mb-1">No forecast data yet</p>
-                        <p className="text-meta text-ink-muted">Connect your AWS account to generate AI-powered cost predictions</p>
+                        <p className="text-meta text-ink-muted">No finished days of cost history to draw yet</p>
                       </div>
                     </div>
                   ) : (
-                  <div ref={chartContainerRef} style={{ width: "100%", height: 320 }}>
-                  <ResponsiveContainer width={chartWidth || "100%"} height={320}>
-                    <ComposedChart data={chartData}>
-                      <defs>
-                        <linearGradient id="colorHistorical" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="5%" stopColor="#3B82F6" stopOpacity={0.4} />
-                          <stop offset="95%" stopColor="#3B82F6" stopOpacity={0} />
-                        </linearGradient>
-                        <linearGradient id="colorPredicted" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="5%" stopColor="#8B5CF6" stopOpacity={0.4} />
-                          <stop offset="95%" stopColor="#8B5CF6" stopOpacity={0} />
-                        </linearGradient>
-                      </defs>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#E5E7EB" />
-                      <XAxis dataKey="date" tick={CHART_TICK} tickLine={{ stroke: '#E5E7EB' }} interval="preserveStartEnd" />
-                      <YAxis tick={CHART_TICK} tickLine={{ stroke: '#E5E7EB' }} tickFormatter={(v: number) => v >= 1000 ? `$${(v/1000).toFixed(1)}k` : `$${v}`} domain={[yMin, yMax]} />
+                  <div ref={setChartNode} style={{ width: "100%", height: chartHeight }} role="img" aria-label="Daily net spend for the last finished days, and the next 30 days projected, in dollars per day">
+                  <ResponsiveContainer width={chartWidth || "100%"} height={chartHeight}>
+                    <ComposedChart data={chart.rows} margin={{ top: compact ? 8 : 16, right: compact ? 8 : 32, bottom: 0, left: 0 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#E5E7EB" vertical={false} />
+                      <ReferenceArea x1={todayLabel} x2={chart.windowEndLabel} fill="#8B5CF6" fillOpacity={0.04} label={<WindowLabel text={compact ? 'Next 30 days' : `Next 30 days · ${chart.windowText}`} />} />
+                      <XAxis
+                        dataKey="label"
+                        ticks={compact ? chart.xTicksCompact : chart.xTicks}
+                        interval={0}
+                        tick={compact ? <CompactTick todayLabel={todayLabel} first={chart.xTicksCompact[0]} last={chart.xTicksCompact[chart.xTicksCompact.length - 1]} /> : CHART_TICK}
+                        tickLine={{ stroke: '#E5E7EB' }}
+                      />
+                      <YAxis
+                        tick={CHART_TICK}
+                        tickLine={{ stroke: '#E5E7EB' }}
+                        ticks={yTicks}
+                        domain={chart.yDomain}
+                        tickFormatter={yTickText}
+                        interval={0}
+                        width={yAxisWidth(yTicks.map(yTickText))}
+                      />
+                      <ReferenceLine y={0} stroke="#94A3B8" />
                       <Tooltip
                         contentStyle={CHART_TOOLTIP.contentStyle}
-                        formatter={(value: any, name: any) => { if (value == null) return ['-', name ?? '']; return [`$${typeof value === 'number' ? value.toLocaleString() : value}/mo`, name === 'historical' ? 'Historical' : name === 'estimated' ? 'Estimated (filled gap)' : name === 'predicted' ? 'Predicted' : name ?? '']; }}
+                        formatter={(value: unknown, name: unknown) => {
+                          const label = name === 'historical' ? 'Historical (net)' : name === 'estimated' ? 'Estimated (filled gap)' : name === 'predicted' ? 'Projected' : String(name ?? '');
+                          if (typeof value !== 'number') return ['—', label];
+                          return [`${name === 'predicted' ? formatProjectedUsd(value) : formatRecordedUsd(value)} a day`, label];
+                        }}
                         labelStyle={CHART_TOOLTIP.labelStyle}
                       />
-                      <Area type="monotone" dataKey="upper" stroke="none" fill="#AFA9EC" fillOpacity={0.15} />
-                      <Area type="monotone" dataKey="lower" stroke="none" fill="white" fillOpacity={1} />
-                      <Area type="monotone" dataKey="historical" stroke="#3B82F6" fill="url(#colorHistorical)" strokeWidth={2} dot={false} activeDot={{ r: 4, fill: '#3B82F6' }} />
+                      <Area
+                        type="monotone"
+                        dataKey="historical"
+                        baseValue={0}
+                        stroke="#3B82F6"
+                        fill="#3B82F6"
+                        fillOpacity={0.12}
+                        strokeWidth={2}
+                        isAnimationActive={false}
+                        dot={(props: { cx?: number; cy?: number; index?: number; payload?: { label: string; historical: number | null } }) => {
+                          const row = props.payload;
+                          if (!row || row.historical === null || row.historical > -0.005 || props.cx === undefined || props.cy === undefined) return <g key={`d-${props.index}`} />;
+                          return (
+                            <g key={`d-${props.index}`}>
+                              <circle cx={props.cx} cy={props.cy} r={compact ? 3 : 3.5} fill="#3B82F6" />
+                              {!compact && lowestCredit?.label === row.label && (
+                                <text x={props.cx + 7} y={props.cy + 14} {...CHART_TICK}>credit day {formatRecordedUsd(row.historical)}</text>
+                              )}
+                            </g>
+                          );
+                        }}
+                        activeDot={{ r: 4, fill: '#3B82F6' }}
+                      />
                       {hasEstimatedDays && (
                         <Area type="monotone" dataKey="estimated" stroke="none" fill="none" isAnimationActive={false} dot={{ r: 3.5, fill: '#FFFFFF', stroke: '#64748B', strokeWidth: 1.5 }} activeDot={{ r: 4, fill: '#FFFFFF', stroke: '#64748B' }} />
                       )}
-                      <Area type="monotone" dataKey="predicted" stroke="#8B5CF6" fill="url(#colorPredicted)" strokeWidth={2} strokeDasharray="5 5" dot={false} activeDot={{ r: 4, fill: '#8B5CF6' }} />
-                      <ReferenceLine x={todayLabel} stroke="#EF4444" strokeDasharray="3 3" strokeWidth={2} label={{ value: 'Today', position: 'top', ...CHART_TICK, fill: '#B91C1C', fontWeight: 600 }} />
+                      <Area type="monotone" dataKey="predicted" baseValue={0} stroke="#8B5CF6" fill="#8B5CF6" fillOpacity={0.10} strokeWidth={2} strokeDasharray="5 5" dot={false} isAnimationActive={false} activeDot={{ r: 4, fill: '#8B5CF6' }} />
+                      <ReferenceLine x={todayLabel} stroke="#EF4444" strokeDasharray="3 3" strokeWidth={2} label={compact ? undefined : { value: 'Today', position: 'top', ...CHART_TICK, fill: '#B91C1C', fontWeight: 600 }} />
                     </ComposedChart>
                   </ResponsiveContainer>
                   </div>
                   )}
-                  {historyEndsBeforeToday && (
-                    <p className="text-meta text-ink-muted mt-2 mb-0" data-testid="forecast-history-end">
-                      Actual spend through {lastFinishedLabel}, the last day AWS Cost Explorer has finished. Later days are predicted. Next 30 days counts from today ({todayLabel}).
+                  {(historyEndsBeforeToday || (compact && lowestCredit)) && (
+                    <p className="text-meta text-ink-muted mt-2 mb-0">
+                      {compact && lowestCredit && (
+                        <span data-testid="forecast-credit-note">
+                          {chart.creditDays.length === 1
+                            ? `The dot below $0 is a credit day (${formatRecordedUsd(lowestCredit.value)}). `
+                            : `The dots below $0 are credit days (lowest ${formatRecordedUsd(lowestCredit.value)}). `}
+                        </span>
+                      )}
+                      {historyEndsBeforeToday && (
+                        <span data-testid="forecast-history-end">
+                          Actual spend through {lastFinishedLabel}, the last day AWS Cost Explorer has finished. Later days are predicted. Next 30 days counts from today ({todayLabel}).
+                        </span>
+                      )}
                     </p>
                   )}
                 </CardContent>
@@ -502,21 +546,28 @@ export default function ForecastPage() {
             )}
           </div>
 
-          {/* Risks & Recommendations */}
+          {/* Risks & Recommendations: only from evidence in the finished history (credit days, spike days); the
+              Forecast has no cost-findings source, so with none it says so instead of filling the card. */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-5 mb-6">
             <Card>
               <CardHeader>
                 <CardTitle className="flex items-center gap-2 text-ui"><AlertTriangle className="w-5 h-5 text-ink-warning" />Potential Risks</CardTitle>
               </CardHeader>
               <CardContent>
-                <ul className="list-none p-0 m-0">
-                  {forecast.aiRisks.map((risk, i, arr) => (
-                    <li key={i} className={`flex items-start gap-2 py-2 ${i < arr.length - 1 ? 'border-b border-slate-50' : ''}`}>
-                      <span className="w-2 h-2 rounded-full shrink-0 mt-1" style={{ background: risk.toLowerCase().includes('no significant') ? '#3B6D11' : '#EF9F27' }} />
-                      <span className="text-meta text-ink-muted leading-relaxed">{stripMarkdown(risk)}</span>
-                    </li>
-                  ))}
-                </ul>
+                {forecast.aiRisks.length === 0 ? (
+                  <p className="text-meta text-ink-muted leading-relaxed m-0" data-testid="forecast-risks-empty">
+                    No finished day ended below $0 or was more than twice the daily average. Resources and cost findings are not part of this forecast.
+                  </p>
+                ) : (
+                  <ul className="list-none p-0 m-0" data-testid="forecast-risks">
+                    {forecast.aiRisks.map((risk, i, arr) => (
+                      <li key={i} className={`flex items-start gap-2 py-2 ${i < arr.length - 1 ? 'border-b border-slate-50' : ''}`}>
+                        <span className="w-2 h-2 rounded-full shrink-0 mt-1 bg-[#EF9F27]" />
+                        <span className="text-meta text-ink-muted leading-relaxed">{stripMarkdown(risk)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </CardContent>
             </Card>
             <Card>
@@ -524,34 +575,41 @@ export default function ForecastPage() {
                 <CardTitle className="flex items-center gap-2 text-ui"><Lightbulb className="w-5 h-5 text-blue-600" />Recommendations</CardTitle>
               </CardHeader>
               <CardContent>
-                <ul className="flex flex-col gap-3 list-none p-0 m-0">
-                  {forecast.aiRecommendations.map((rec, index) => (
-                    <li key={index} className="flex items-start gap-3 p-3 bg-blue-50 border border-blue-100 rounded-lg">
-                      <ChevronRight className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
-                      <span className="text-ui text-slate-700 leading-relaxed">{stripMarkdown(rec)}</span>
-                    </li>
-                  ))}
-                </ul>
+                {forecast.aiRecommendations.length === 0 ? (
+                  <p className="text-meta text-ink-muted leading-relaxed m-0" data-testid="forecast-recommendations-empty">
+                    Nothing to review from the finished history. Cost findings are not part of this forecast.
+                  </p>
+                ) : (
+                  <ul className="flex flex-col gap-3 list-none p-0 m-0" data-testid="forecast-recommendations">
+                    {forecast.aiRecommendations.map((rec, index) => (
+                      <li key={index} className="flex items-start gap-3 p-3 bg-blue-50 border border-blue-100 rounded-lg">
+                        <ChevronRight className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+                        <span className="text-ui text-slate-700 leading-relaxed">{stripMarkdown(rec)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </CardContent>
             </Card>
           </div>
 
-          {/* Alert CTA */}
-          <div id="forecast-alert-cta" className="bg-violet-50 border border-violet-200 rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#534AB7" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+          {/* Alerts: not built (no create, threshold or delivery path, forecast/stage-a.md §10). A status, not a control. */}
+          <section className="bg-[#FAFAFB] border border-gray-200 rounded-xl p-4 sm:px-5 flex gap-3 sm:gap-4 items-start sm:items-center justify-between" data-testid="forecast-alerts-coming-soon" aria-label="Forecast-based budget alerts: coming soon">
+            <div className="flex gap-3 items-start sm:items-center min-w-0">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#534AB7" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="shrink-0 mt-0.5 sm:mt-0">
                 <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
                 <path d="M13.73 21a2 2 0 0 1-3.46 0" />
               </svg>
               <div>
-                <p className="text-label font-medium text-violet-900 m-0">Create forecast-based budget alert</p>
-                <p className="text-meta text-violet-600 mt-0.5 m-0">Get notified before your spend exceeds the predicted ${isDemoMode ? '195' : Math.round(forecast.predicted30Day).toLocaleString()} threshold</p>
+                <p className="text-ui sm:text-meta font-medium text-slate-700 m-0">
+                  Forecast-based budget alerts
+                  <span className="sm:hidden ml-1.5 whitespace-nowrap text-label font-semibold uppercase tracking-[0.08em] text-ink-muted">Coming soon</span>
+                </p>
+                <p className="text-meta text-ink-muted mt-0.5 m-0">Get notified before spend passes your forecast. Not available yet.</p>
               </div>
             </div>
-            <button onClick={() => router.push('/observability/alerts')} className="bg-violet-700 hover:bg-violet-800 text-white text-label font-medium px-3.5 py-2 rounded-lg border-none cursor-pointer shrink-0 transition-colors whitespace-nowrap">
-              Create alert →
-            </button>
-          </div>
+            <span className="hidden sm:inline text-label font-semibold uppercase tracking-[0.08em] text-ink-muted shrink-0">Coming soon</span>
+          </section>
         </>
       )}
 
@@ -619,12 +677,12 @@ export default function ForecastPage() {
               <CardContent>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-5 mb-5">
                   {[
-                    { label: 'Baseline (30-day)', value: `$${selectedScenario.baselineCost.toLocaleString()}`, cls: 'bg-white border border-slate-200' },
-                    { label: 'Scenario (30-day)', value: `$${selectedScenario.scenarioCost.toLocaleString()}`, cls: 'bg-white border border-slate-200' },
+                    { label: 'Baseline (30-day)', value: formatProjectedUsd(selectedScenario.baselineCost), cls: 'bg-white border border-slate-200' },
+                    { label: 'Scenario (30-day)', value: formatProjectedUsd(selectedScenario.scenarioCost), cls: 'bg-white border border-slate-200' },
                     {
                       label: 'Impact',
-                      value: `${selectedScenario.costDelta > 0 ? '+' : ''}$${selectedScenario.costDelta.toLocaleString()}`,
-                      sub: `${selectedScenario.costDelta > 0 ? '+' : ''}${selectedScenario.costDeltaPercent.toFixed(1)}%`,
+                      value: formatSignedUsd(selectedScenario.costDelta),
+                      sub: formatPercent(selectedScenario.costDeltaPercent),
                       cls: selectedScenario.costDelta > 0 ? 'bg-red-50 border border-red-200' : 'bg-green-50 border border-green-200',
                       valueColor: selectedScenario.costDelta > 0 ? 'text-ink-danger' : 'text-ink-success',
                     },
@@ -680,10 +738,10 @@ export default function ForecastPage() {
                       {scenarios.map((scenario) => (
                         <tr key={scenario.id} className={`border-b border-slate-50 cursor-pointer transition-colors ${selectedScenario?.id === scenario.id ? 'bg-violet-50' : 'hover:bg-slate-50'}`} onClick={() => setSelectedScenario(scenario)}>
                           <td className="py-3 px-4 text-ui font-semibold text-slate-900">{scenario.name}</td>
-                          <td className="py-3 px-4 text-ui text-ink-muted text-right tabular-nums">${scenario.baselineCost.toLocaleString()}</td>
-                          <td className="py-3 px-4 text-ui font-semibold text-slate-900 text-right tabular-nums">${scenario.scenarioCost.toLocaleString()}</td>
-                          <td className={`py-3 px-4 text-ui font-semibold text-right tabular-nums ${scenario.costDelta > 0 ? 'text-ink-danger' : 'text-ink-success'}`}>{scenario.costDelta > 0 ? '+' : ''}${scenario.costDelta.toLocaleString()}</td>
-                          <td className={`py-3 px-4 text-ui text-right tabular-nums ${scenario.costDelta > 0 ? 'text-ink-danger' : 'text-ink-success'}`}>{scenario.costDelta > 0 ? '+' : ''}{scenario.costDeltaPercent.toFixed(1)}%</td>
+                          <td className="py-3 px-4 text-ui text-ink-muted text-right tabular-nums">{formatProjectedUsd(scenario.baselineCost)}</td>
+                          <td className="py-3 px-4 text-ui font-semibold text-slate-900 text-right tabular-nums">{formatProjectedUsd(scenario.scenarioCost)}</td>
+                          <td className={`py-3 px-4 text-ui font-semibold text-right tabular-nums ${scenario.costDelta > 0 ? 'text-ink-danger' : 'text-ink-success'}`}>{formatSignedUsd(scenario.costDelta)}</td>
+                          <td className={`py-3 px-4 text-ui text-right tabular-nums ${scenario.costDelta > 0 ? 'text-ink-danger' : 'text-ink-success'}`}>{formatPercent(scenario.costDeltaPercent)}</td>
                         </tr>
                       ))}
                     </tbody>

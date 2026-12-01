@@ -1,16 +1,22 @@
 import { Pool } from 'pg';
 import { randomUUID } from 'crypto';
-import { CostForecast, TimeSeriesPoint, ForecastPeriod } from '../types/forecast.types';
+import { CostForecast, TimeSeriesPoint, ForecastPeriod, ForecastWindow } from '../types/forecast.types';
 import { ForecastMLService } from './forecast-ml.service';
 import awsCostService from './aws-cost.service';
+import { addDays, forecastHistoryPoints, forecastHistoryStats, forecastProjectionSeries, utcDay, utcMidnight } from './forecast-history';
+import { legacyForecastFields } from './forecast-legacy-compat';
 
 /** The forecast needs at least this many days AWS Cost Explorer has finished reporting. */
 export const MIN_FINISHED_FORECAST_DAYS = 7;
 
+/** The projection always covers at least this many days from today, so both period totals are complete. */
+const MIN_FORECAST_HORIZON_DAYS = 90;
+
 /**
  * Fewer finished days than MIN_FINISHED_FORECAST_DAYS (a newly connected
  * account): not a failure, so the API answers with this state instead of a
- * server error (review R3-L4). Filled gap days are estimates and do not count.
+ * server error (review R3-L4). Filled gap days are estimates and do not count,
+ * and neither do days before the first charge (F1).
  */
 export class InsufficientForecastHistoryError extends Error {
   readonly code = 'INSUFFICIENT_FORECAST_HISTORY';
@@ -20,11 +26,11 @@ export class InsufficientForecastHistoryError extends Error {
   }
 }
 
-/** YYYY-MM-DD (UTC) of a date. */
-const utcDay = (d: Date) => d.toISOString().slice(0, 10);
-
 /** Whole UTC days from `from` to `to` (both YYYY-MM-DD); negative when `to` is earlier. */
 const daysBetween = (from: string, to: string) => Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000);
+
+/** `days` UTC days from `today` (YYYY-MM-DD), both ends inclusive. */
+const windowFrom = (today: string, days: number): ForecastWindow => ({ start: utcMidnight(today), end: utcMidnight(addDays(today, days - 1)), days });
 
 export class CostForecastService {
   private mlService: ForecastMLService;
@@ -34,7 +40,11 @@ export class CostForecastService {
   }
 
   /**
-   * Generate cost forecast for organization
+   * The Forecast (F1 contract, forecast-history.ts): history is each finished
+   * day's net amount from the first charge; the projection is computed from
+   * the non-negative projection series (forecastProjectionSeries) and floored at $0;
+   * the 30- and 90-day totals are each summed over their own window from
+   * today (UTC), from the same daily projection the chart draws.
    */
   async generateForecast(
     organizationId: string,
@@ -43,82 +53,71 @@ export class CostForecastService {
   ): Promise<CostForecast> {
     console.log(`[Cost Forecast] Generating forecast for org ${organizationId}...`);
 
-    // Get historical cost data (last 90 days): finished days, plus estimated gap fills between them.
-    const historicalData = await this.getHistoricalCosts(organizationId, 90);
-
-    const finishedDays = historicalData.filter(p => p.actual !== false).length;
-    if (finishedDays < MIN_FINISHED_FORECAST_DAYS) {
+    // Finished days (net), plus estimated gap fills between them.
+    const historicalData = await this.getHistoricalCosts(organizationId, 90, now);
+    const stats = forecastHistoryStats(historicalData);
+    const finishedDays = stats?.finishedDays ?? 0;
+    if (!stats || finishedDays < MIN_FINISHED_FORECAST_DAYS) {
       throw new InsufficientForecastHistoryError(finishedDays);
     }
 
-    // Determine forecast days
-    const forecastDays = this.getForecastDays(period);
-
-    // History ends on the last FINISHED day (review L-2), a few days before
-    // today. The days in between are predicted too (they continue the line),
-    // but every period total starts at today (UTC): "next 30 days" is today
-    // .. today+29, not a window that began days ago (review R3-L3).
+    // History ends on the last FINISHED day (before today). The days between
+    // it and today are predicted too (they continue the line), but every
+    // period total starts at today (UTC): "next 30 days" is today .. today+29
+    // (review R3-L3).
     const today = utcDay(now);
-    const lead = Math.max(0, daysBetween(utcDay(historicalData[historicalData.length - 1].date), today) - 1);
+    const lead = daysBetween(utcDay(stats.endDate), today) - 1;
+    const horizon = Math.max(this.getForecastDays(period), MIN_FORECAST_HORIZON_DAYS);
 
-    // Generate ML predictions
-    const { predictions, confidence, confidenceInterval } =
-      this.mlService.generateForecast(historicalData, forecastDays + lead, 'ensemble');
+    // The trend models read the non-negative projection series (a day below $0
+    // contributes $0); the history, its stats and the chart keep each day's net.
+    const { predictions } = this.mlService.generateForecast(forecastProjectionSeries(historicalData), horizon + lead, 'ensemble');
     const ahead = predictions.slice(lead);
 
-    // Calculate metrics
-    const growthRate = this.mlService.calculateGrowthRate(historicalData);
-    const trend = this.mlService.detectTrend(historicalData);
-    const volatility = this.mlService.calculateVolatility(historicalData);
-
-    // Calculate specific period predictions, from today
+    const next30Days = windowFrom(today, 30);
+    const next90Days = windowFrom(today, 90);
     const predicted30Day = this.sumPredictions(ahead.slice(0, 30));
     const predicted60Day = this.sumPredictions(ahead.slice(0, 60));
     const predicted90Day = this.sumPredictions(ahead.slice(0, 90));
-    const predictedQuarter = this.sumPredictions(ahead.slice(0, 90));
-    const predictedYear = predicted90Day * 4; // Rough estimate
-
-    // Historical stats
-    const historicalTotal = historicalData.reduce((sum, p) => sum + p.value, 0);
-    const historicalAverage = historicalTotal / historicalData.length;
 
     const forecast: CostForecast = {
       id: randomUUID(),
       organizationId,
       generatedAt: new Date(),
+      basis: 'net',
 
       historicalData,
-      historicalStartDate: historicalData[0].date,
-      historicalEndDate: historicalData[historicalData.length - 1].date,
-      historicalAverage,
-      historicalTotal,
+      historicalStartDate: stats.startDate,
+      historicalEndDate: stats.endDate,
+      historicalAverage: stats.average,
+      historicalTotal: stats.total,
+      historyUsed: { finishedDays, startDate: stats.startDate, endDate: stats.endDate },
+      dailyRange: { low: stats.low.amount, lowDate: stats.low.date, high: stats.high.amount, highDate: stats.high.date },
 
       predictions,
       predictionStartDate: predictions[0].date,
-      forecastStartDate: new Date(`${today}T00:00:00.000Z`),
+      forecastStartDate: utcMidnight(today),
       predictionEndDate: predictions[predictions.length - 1].date,
+      next30Days,
+      next90Days,
       forecastPeriod: period,
       forecastMethod: 'ensemble',
 
       predicted30Day,
       predicted60Day,
       predicted90Day,
-      predictedQuarter,
-      predictedYear,
+      predictedQuarter: predicted90Day,
 
-      growthRate,
-      trend,
-      seasonality: false, // Would need more sophisticated analysis
-      volatility,
-
-      confidence,
-      confidenceInterval,
-
-      aiSummary: '', // Will be filled by AI service
+      aiSummary: '', // Filled by ForecastAIService
+      aiSummarySource: 'template',
+      aiTextChecked: false, // Set by ForecastAIService once the text is checked
       aiRisks: [],
       aiRecommendations: [],
 
-      modelVersion: '1.0.0',
+      modelVersion: '1.1.0',
+
+      // DEPRECATED, pre-F1 page only, one compatibility release (forecast-legacy-compat.ts).
+      ...legacyForecastFields(historicalData, predictions),
     };
 
     console.log(`[Cost Forecast] Forecast generated: ${predicted30Day.toFixed(2)} (30d)`);
@@ -126,62 +125,20 @@ export class CostForecastService {
   }
 
   /**
-   * Get historical daily cost data from AWS Cost Explorer (via AWSCostService.fetchCostTrend),
-   * the same live source that powers the dashboard's real cost trend chart. aws_resources
-   * has no reliable daily-cost time series — created_at is a one-time discovery timestamp,
-   * not a rolling cost date, so grouping by it never produced usable history.
+   * The Forecast's history from AWS Cost Explorer (AWSCostService.fetchCostTrend,
+   * the same live source as the dashboard's cost trend): finished days' net
+   * amounts from the first charge (forecastHistoryPoints). A failed Cost
+   * Explorer read propagates (the forecast fails as an error), so it is never
+   * mistaken for "not enough finished days yet".
    */
   private async getHistoricalCosts(
     organizationId: string,
-    days: number
+    days: number,
+    now: Date = new Date()
   ): Promise<TimeSeriesPoint[]> {
     const range = days <= 7 ? '7d' : days <= 30 ? '30d' : '90d';
-
-    // A failed Cost Explorer read propagates (the forecast fails as an
-    // error), so it is never mistaken for "not enough finished days yet".
     const trend = await awsCostService.fetchCostTrend(organizationId, range);
-
-    // Final days only (review L-2): a day Cost Explorer has not reported yet
-    // is not a $0 day of history, and a day it is still updating is a partial
-    // amount. Points from a backend without reportState count as final.
-    const dataPoints: TimeSeriesPoint[] = trend.filter(point => (point.reportState ?? 'final') === 'final').map(point => ({
-      date: new Date(point.date),
-      value: point.total,
-      actual: true,
-    }));
-
-    // Fewer final days than requested (e.g. account newly connected): fill
-    // the gaps BETWEEN real days only, labelled as estimates (fillGaps).
-    if (dataPoints.length < days && dataPoints.length > 0) {
-      return this.fillGaps(dataPoints, days);
-    }
-
-    return dataPoints;
-  }
-
-  /**
-   * Fill the missing UTC days between the first and the last real day with the
-   * real days' average, labelled `actual: false` (an estimate, never actual
-   * spend: review L-2). Never extends past the last real day, so the days
-   * Cost Explorer has not finished (dropped above) are not invented.
-   */
-  private fillGaps(data: TimeSeriesPoint[], targetDays: number): TimeSeriesPoint[] {
-    if (data.length === 0) return [];
-
-    const dayKey = (d: Date) => d.toISOString().slice(0, 10);
-    const byDay = new Map(data.map(p => [dayKey(p.date), p]));
-    const avgValue = data.reduce((sum, p) => sum + p.value, 0) / data.length;
-    const first = data[0].date.getTime();
-    const last = data[data.length - 1].date.getTime();
-
-    const filled: TimeSeriesPoint[] = [];
-    for (let i = 0; i < targetDays; i++) {
-      const date = new Date(first + i * 86_400_000);
-      if (date.getTime() > last) break;
-      filled.push(byDay.get(dayKey(date)) ?? { date, value: avgValue, actual: false });
-    }
-
-    return filled;
+    return forecastHistoryPoints(trend, now, days);
   }
 
   /**

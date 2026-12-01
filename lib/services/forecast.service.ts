@@ -1,6 +1,7 @@
 import { CostForecast, Scenario, ScenarioType, TimeSeriesPoint } from '@/types/forecast.types';
 import { demoModeService } from './demo-mode.service';
 import { responseError } from '@/lib/plan/tier-required';
+import { forecastDay, formatProjectedUsd, formatRecordedUsd } from '@/lib/forecast-money';
 
 class ForecastService {
   private baseUrl = process.env.NEXT_PUBLIC_API_URL
@@ -34,14 +35,28 @@ class ForecastService {
    * Transform API response to proper types
    */
   private transformForecast(forecast: any): CostForecast {
+    // Deploy order (F1 fix round): any backend's answer is read without crashing the page. A missing or
+    // malformed answer is an error (the page shows its error card); an older backend's answer is shown with
+    // "—" for the F1 fields it lacks and no claim that its text was checked.
+    if (!forecast || typeof forecast !== 'object' || !Array.isArray(forecast.historicalData) || !Array.isArray(forecast.predictions)
+      || !Number.isFinite(new Date(forecast.historicalEndDate).getTime())) {
+      throw new Error('Unexpected forecast response')
+    }
     return {
       ...forecast,
+      aiSummary: typeof forecast.aiSummary === 'string' ? forecast.aiSummary : '',
+      aiRisks: Array.isArray(forecast.aiRisks) ? forecast.aiRisks : [],
+      aiRecommendations: Array.isArray(forecast.aiRecommendations) ? forecast.aiRecommendations : [],
       generatedAt: new Date(forecast.generatedAt),
       historicalStartDate: new Date(forecast.historicalStartDate),
       historicalEndDate: new Date(forecast.historicalEndDate),
       predictionStartDate: new Date(forecast.predictionStartDate),
       predictionEndDate: new Date(forecast.predictionEndDate),
       ...(forecast.forecastStartDate ? { forecastStartDate: new Date(forecast.forecastStartDate) } : {}),
+      ...(forecast.historyUsed ? { historyUsed: { ...forecast.historyUsed, startDate: new Date(forecast.historyUsed.startDate), endDate: new Date(forecast.historyUsed.endDate) } } : {}),
+      ...(forecast.dailyRange ? { dailyRange: { ...forecast.dailyRange, lowDate: new Date(forecast.dailyRange.lowDate), highDate: new Date(forecast.dailyRange.highDate) } } : {}),
+      ...(forecast.next30Days ? { next30Days: { ...forecast.next30Days, start: new Date(forecast.next30Days.start), end: new Date(forecast.next30Days.end) } } : {}),
+      ...(forecast.next90Days ? { next90Days: { ...forecast.next90Days, start: new Date(forecast.next90Days.start), end: new Date(forecast.next90Days.end) } } : {}),
       historicalData: forecast.historicalData.map((p: any) => ({
         ...p,
         date: new Date(p.date),
@@ -97,113 +112,83 @@ class ForecastService {
   }
 
   /**
-   * Get demo forecast
+   * Get demo forecast: a sample account, built under the same rules as a real
+   * one (F1): 90 finished days ending yesterday, a projection from today, the
+   * 30- and 90-day totals summed over their own windows, the history used and
+   * the daily range measured from the series, and a summary written from those
+   * figures. No credit or spike days, so no risks or recommendations.
    */
   private getDemoForecast(): CostForecast {
+    const DAY = 86_400_000;
     const now = new Date();
+    const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
     const historicalData: TimeSeriesPoint[] = [];
     const predictions: TimeSeriesPoint[] = [];
 
-    // Generate 90 days historical data with realistic patterns
+    // 90 finished days, yesterday the last: a slow rise, weekends lower, some noise.
     for (let i = 90; i > 0; i--) {
-      const date = new Date(now);
-      date.setDate(date.getDate() - i);
-
-      // Base daily cost
-      const baseValue = 220;
-
-      // Upward trend
-      const trend = (90 - i) * 0.5;
-
-      // Weekly seasonality (weekends lower)
-      const dayOfWeek = date.getDay();
-      const weekendFactor = (dayOfWeek === 0 || dayOfWeek === 6) ? -15 : 0;
-
-      // Random noise
-      const noise = (Math.random() - 0.5) * 25;
-
-      historicalData.push({
-        date,
-        value: Math.max(150, baseValue + trend + weekendFactor + noise),
-        actual: true,
-      });
+      const date = new Date(today - i * DAY);
+      const weekend = date.getUTCDay() === 0 || date.getUTCDay() === 6;
+      const value = 220 + (90 - i) * 0.5 + (weekend ? -15 : 0) + (Math.random() - 0.5) * 25;
+      historicalData.push({ date, value: Math.round(value * 100) / 100, actual: true });
     }
 
-    // Generate 90 days predictions
-    for (let i = 1; i <= 90; i++) {
-      const date = new Date(now);
-      date.setDate(date.getDate() + i);
-
-      // Continue the trend
-      const baseValue = 265;
-      const trend = i * 0.6;
-
-      // Weekly pattern
-      const dayOfWeek = date.getDay();
-      const weekendFactor = (dayOfWeek === 0 || dayOfWeek === 6) ? -12 : 0;
-
-      predictions.push({
-        date,
-        value: baseValue + trend + weekendFactor,
-        actual: false,
-      });
+    // 90 projected days from today.
+    for (let i = 0; i < 90; i++) {
+      const date = new Date(today + i * DAY);
+      const weekend = date.getUTCDay() === 0 || date.getUTCDay() === 6;
+      predictions.push({ date, value: 265 + i * 0.6 + (weekend ? -12 : 0), actual: false });
     }
 
-    // Calculate totals
-    const predicted30Day = predictions.slice(0, 30).reduce((sum, p) => sum + p.value, 0);
-    const predicted60Day = predictions.slice(0, 60).reduce((sum, p) => sum + p.value, 0);
-    const predicted90Day = predictions.reduce((sum, p) => sum + p.value, 0);
+    const sum = (points: TimeSeriesPoint[]) => points.reduce((s, p) => s + p.value, 0);
+    const predicted30Day = sum(predictions.slice(0, 30));
+    const predicted60Day = sum(predictions.slice(0, 60));
+    const predicted90Day = sum(predictions);
+    const historicalTotal = sum(historicalData);
+    const historicalAverage = historicalTotal / historicalData.length;
+    const low = historicalData.reduce((a, b) => (b.value < a.value ? b : a));
+    const high = historicalData.reduce((a, b) => (b.value > a.value ? b : a));
+    const first = historicalData[0].date;
+    const last = historicalData[historicalData.length - 1].date;
+    const start = new Date(today);
+    const day = (d: Date) => forecastDay(d);
 
     return {
       id: 'demo-forecast-' + Date.now(),
       organizationId: 'demo',
       generatedAt: now,
+      basis: 'net',
 
       historicalData,
-      historicalStartDate: historicalData[0].date,
-      historicalEndDate: historicalData[historicalData.length - 1].date,
-      historicalAverage: 245,
-      historicalTotal: 22050,
+      historicalStartDate: first,
+      historicalEndDate: last,
+      historicalAverage,
+      historicalTotal,
+      historyUsed: { finishedDays: historicalData.length, startDate: first, endDate: last },
+      dailyRange: { low: low.value, lowDate: low.date, high: high.value, highDate: high.date },
 
       predictions,
       predictionStartDate: predictions[0].date,
       predictionEndDate: predictions[predictions.length - 1].date,
+      forecastStartDate: start,
+      next30Days: { start, end: new Date(today + 29 * DAY), days: 30 },
+      next90Days: { start, end: new Date(today + 89 * DAY), days: 90 },
       forecastPeriod: '90d',
       forecastMethod: 'ensemble',
 
-      predicted30Day: Math.round(predicted30Day),
-      predicted60Day: Math.round(predicted60Day),
-      predicted90Day: Math.round(predicted90Day),
-      predictedQuarter: Math.round(predicted90Day),
-      predictedYear: Math.round(predicted90Day * 4),
+      predicted30Day,
+      predicted60Day,
+      predicted90Day,
+      predictedQuarter: predicted90Day,
 
-      growthRate: 8.2,
-      trend: 'increasing',
-      seasonality: true,
-      volatility: 23,
+      aiSummary: `Your net spend averaged ${formatRecordedUsd(historicalAverage)} a day over the last ${historicalData.length} finished days (${day(first)} – ${day(last)}), after credits and refunds. `
+        + `The next 30 days (${day(start)} – ${day(new Date(today + 29 * DAY))}) are projected at an estimated ${formatProjectedUsd(predicted30Day)}, and the next 90 days at ${formatProjectedUsd(predicted90Day)}; the projection is never shown below $0.`,
+      aiSummarySource: 'template',
+      aiTextChecked: true,
+      aiRisks: [],
+      aiRecommendations: [],
 
-      confidence: 85,
-      confidenceInterval: {
-        lower: Math.round(predicted90Day * 0.92),
-        upper: Math.round(predicted90Day * 1.08),
-      },
-
-      aiSummary: 'Your AWS costs are projected to grow at 8.2% over the next 90 days, reaching approximately $' + Math.round(predicted90Day).toLocaleString() + '. This growth is driven primarily by increased Lambda invocations and database usage. The forecast shows moderate volatility with 85% confidence. Weekend usage patterns show consistent 5-7% lower costs.',
-      aiRisks: [
-        'Growth rate of 8.2% could lead to budget overruns if unchecked',
-        'Lambda costs showing accelerating growth pattern (+12% MoM)',
-        'Database instance utilization approaching 75% capacity limits',
-        'Increased API Gateway costs correlating with traffic growth',
-      ],
-      aiRecommendations: [
-        'Set budget alerts at $' + Math.round(predicted90Day * 0.9).toLocaleString() + ' (90% of quarterly forecast)',
-        'Review Lambda memory allocation - potential 20% savings identified',
-        'Consider Reserved Instances for baseline RDS capacity',
-        'Implement auto-scaling policies to control compute costs',
-        'Evaluate Savings Plans for predictable workloads',
-      ],
-
-      modelVersion: '1.0.0',
+      modelVersion: '1.1.0',
     };
   }
 

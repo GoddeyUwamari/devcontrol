@@ -69,7 +69,8 @@ function forecast() {
 }
 
 const TITLE = 'Cost Forecasting'
-const SUBTITLE = 'AI-powered predictions and scenario planning for your AWS costs'
+// F1 approved subtitle (mock v2): the same page subtitle in every state.
+const SUBTITLE = 'Projections from your recent net AWS spend, with what-if scenarios'
 const LOCK = 'On the Optimization Engine plan'
 const LOCK_TEXT = 'AI-powered forecasting is on the Optimization Engine plan.'
 

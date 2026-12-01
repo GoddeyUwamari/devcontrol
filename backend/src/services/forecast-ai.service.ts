@@ -1,144 +1,124 @@
 import { CostForecast } from '../types/forecast.types';
 import { runModel } from './ai/model-client';
+import {
+  checkEvidenceLines,
+  checkSummary,
+  factsForPrompt,
+  forecastFacts,
+  templateRecommendations,
+  templateRisks,
+  templateSummary,
+  type ForecastFacts,
+} from './forecast-ai-validation';
+
+interface ParsedAnswer {
+  summary: string;
+  risks: string[];
+  recommendations: string[];
+}
 
 export class ForecastAIService {
   /**
-   * Enrich forecast with AI analysis. Only a complete text answer is used; a
-   * truncated, refused, empty or failed one falls back to the basic analysis
-   * (model-response.ts), and the call is logged once by the model client.
+   * Explain the forecast in words (F1 §5). The model writes the summary, and
+   * risks and recommendations that each cite an evidence item; it never
+   * supplies a figure. Each part is checked against the forecast
+   * (forecast-ai-validation.ts) and replaced by the deterministic template when
+   * it fails, as is all of it when the model call fails, is truncated, refused
+   * or empty (model-response.ts; the call is logged once by the model client).
    */
   async analyzeForecast(forecast: CostForecast): Promise<CostForecast> {
-    const result = await runModel<ReturnType<ForecastAIService['parseAIResponse']>>(
+    const facts = forecastFacts(forecast);
+    const result = await runModel<ParsedAnswer>(
       'forecast',
       'forecast_ai',
-      { messages: [{ role: 'user', content: this.buildAnalysisPrompt(forecast) }] },
+      { messages: [{ role: 'user', content: this.buildAnalysisPrompt(facts) }] },
       (outcome) => (outcome.kind === 'text' ? { ok: true, value: this.parseAIResponse(outcome.text) } : { ok: false, reason: 'unexpected_tool' })
     );
 
-    if (result.ok) {
-      const parsed = result.value;
+    if (!result.ok) {
       return {
         ...forecast,
-        aiSummary: parsed.summary,
-        aiRisks: parsed.risks,
-        aiRecommendations: parsed.recommendations,
+        aiSummary: templateSummary(facts),
+        aiSummarySource: 'template',
+        aiTextChecked: true,
+        aiRisks: templateRisks(facts),
+        aiRecommendations: templateRecommendations(facts),
       };
     }
 
-    // Fallback to basic analysis
+    const parsed = result.value;
+    const summaryRejected = checkSummary(parsed.summary, facts);
+    const risks = checkEvidenceLines(parsed.risks, facts, 'risks');
+    const recommendations = checkEvidenceLines(parsed.recommendations, facts, 'recommendations');
+
+    if (summaryRejected.length > 0 || 'rejected' in risks || 'rejected' in recommendations) {
+      // Codes only: never the model's text.
+      console.warn('[Forecast AI] model text replaced by the template', {
+        summary: summaryRejected,
+        risks: 'rejected' in risks ? risks.rejected : [],
+        recommendations: 'rejected' in recommendations ? recommendations.rejected : [],
+      });
+    }
+
+    const modelSummary = summaryRejected.length === 0;
     return {
       ...forecast,
-      aiSummary: this.getFallbackSummary(forecast),
-      aiRisks: this.getFallbackRisks(forecast),
-      aiRecommendations: this.getFallbackRecommendations(forecast),
+      aiSummary: modelSummary ? stripMarkdown(parsed.summary) : templateSummary(facts),
+      aiSummarySource: modelSummary ? 'model' : 'template',
+      aiTextChecked: true,
+      aiRisks: 'lines' in risks ? risks.lines : templateRisks(facts),
+      aiRecommendations: 'lines' in recommendations ? recommendations.lines : templateRecommendations(facts),
     };
   }
 
   /**
-   * Build analysis prompt
+   * The prompt: the forecast's facts and evidence items, written as the
+   * checks expect, and the rules the checks enforce.
    */
-  private buildAnalysisPrompt(forecast: CostForecast): string {
-    return `You are an AWS cost management expert analyzing cost forecast data.
+  private buildAnalysisPrompt(facts: ForecastFacts): string {
+    return `You explain an AWS cost forecast to its owner in plain words. The figures below are final: you never compute, round differently, or add a figure.
 
-FORECAST DATA:
-Historical Average: $${forecast.historicalAverage.toFixed(2)}/day
-Historical Total (90d): $${forecast.historicalTotal.toFixed(2)}
+${factsForPrompt(facts)}
 
-Predictions:
-- Next 30 days: $${forecast.predicted30Day.toFixed(2)}
-- Next 90 days: $${forecast.predicted90Day.toFixed(2)}
-- Next Quarter: $${forecast.predictedQuarter.toFixed(2)}
-- Next Year: $${forecast.predictedYear.toFixed(2)}
+RULES:
+- Use only the facts above. Write every dollar amount exactly as given (two decimals), every date as given (for example "Nov 5"), and no other numbers except the day counts given.
+- No percentages, no trend or growth claims, no confidence or accuracy claims, no AWS service or resource names, no savings, no budgets or alerts.
+- The amounts are net of credits and refunds. The projection is an estimate and never below $0.
+- Risks and recommendations must each start with the evidence id they are about, for example "- [E1] ...", use only that item's dates and amounts (and the average), and at most one line per id. Recommendations may only be about spike days (suggest reviewing that day in Costs). If there is no evidence, write no risks and no recommendations.
 
-Trend: ${forecast.trend}
-Growth Rate: ${forecast.growthRate.toFixed(1)}%
-Volatility: ${forecast.volatility.toFixed(0)}/100
-Confidence: ${forecast.confidence}%
-Confidence Range: $${forecast.confidenceInterval.lower.toFixed(2)} - $${forecast.confidenceInterval.upper.toFixed(2)}
-
-Provide analysis in this exact format:
+Answer in this exact format:
 
 SUMMARY:
-[2-3 sentences summarizing the forecast. Mention the trend, growth rate, and key prediction.]
+[2-3 sentences: the average daily net spend, the finished days used, and the projected next 30 days.]
 
 RISKS:
-[List 3-4 specific risks based on the data. Each risk should be 1-2 sentences. Consider volatility, growth rate, and trend.]
+[Zero or more lines, each "- [E<n>] one sentence".]
 
 RECOMMENDATIONS:
-[List 3-5 specific, actionable recommendations. Each should be 1-2 sentences. Focus on cost optimization and budget management.]
-
-Be specific, quantify where possible, and provide actionable insights.`;
+[Zero or more lines, each "- [E<n>] one sentence".]`;
   }
 
   /**
-   * Parse AI response
+   * Parse the model's answer into its three parts. A missing summary is
+   * empty (the check rejects it); list lines keep their evidence tag.
    */
-  private parseAIResponse(response: string): {
-    summary: string;
-    risks: string[];
-    recommendations: string[];
-  } {
-    const summaryMatch = response.match(/SUMMARY:\s*(.*?)(?=RISKS:|$)/s);
-    const risksMatch = response.match(/RISKS:\s*(.*?)(?=RECOMMENDATIONS:|$)/s);
-    const recsMatch = response.match(/RECOMMENDATIONS:\s*(.*?)$/s);
+  private parseAIResponse(response: string): ParsedAnswer {
+    const summaryMatch = response.match(/SUMMARY:\s*([\s\S]*?)(?=RISKS:|$)/);
+    const risksMatch = response.match(/RISKS:\s*([\s\S]*?)(?=RECOMMENDATIONS:|$)/);
+    const recsMatch = response.match(/RECOMMENDATIONS:\s*([\s\S]*?)$/);
 
-    const summary = summaryMatch?.[1]?.trim() || 'Forecast analysis pending';
-
-    const risksText = risksMatch?.[1]?.trim() || '';
-    const risks = risksText
+    const lines = (text: string | undefined) => (text ?? '')
+      .trim()
       .split('\n')
-      .filter(line => line.trim().length > 0)
-      .map(line => line.replace(/^[-•]\s*/, '').trim())
-      .filter(line => line.length > 10);
+      .map((line) => line.replace(/^\s*(?:[-•*]|\d+[.)])\s*/, '').trim())
+      .filter((line) => line.length > 0 && !/^\(?none\)?\.?$/i.test(line));
 
-    const recsText = recsMatch?.[1]?.trim() || '';
-    const recommendations = recsText
-      .split('\n')
-      .filter(line => line.trim().length > 0)
-      .map(line => line.replace(/^[-•]\s*/, '').trim())
-      .filter(line => line.length > 10);
-
-    return { summary, risks, recommendations };
-  }
-
-  /**
-   * Fallback summary
-   */
-  private getFallbackSummary(forecast: CostForecast): string {
-    const direction = forecast.trend === 'increasing' ? 'increase' :
-                     forecast.trend === 'decreasing' ? 'decrease' : 'remain stable';
-
-    return `Based on ${forecast.historicalData.length} days of data, your AWS costs are expected to ${direction} at ${Math.abs(forecast.growthRate).toFixed(1)}% growth rate. Predicted spending for the next 30 days is $${forecast.predicted30Day.toFixed(2)}.`;
-  }
-
-  private getFallbackRisks(forecast: CostForecast): string[] {
-    const risks: string[] = [];
-
-    if (forecast.growthRate > 15) {
-      risks.push(`High growth rate (${forecast.growthRate.toFixed(1)}%) may lead to budget overruns`);
-    }
-
-    if (forecast.volatility > 50) {
-      risks.push('High cost volatility makes forecasting less reliable');
-    }
-
-    if (forecast.confidence < 70) {
-      risks.push('Lower confidence in predictions due to limited or inconsistent data');
-    }
-
-    return risks.length > 0 ? risks : ['No significant risks identified'];
-  }
-
-  private getFallbackRecommendations(forecast: CostForecast): string[] {
-    const recs: string[] = [];
-
-    if (forecast.growthRate > 10) {
-      recs.push('Review cost optimization opportunities to control spending growth');
-    }
-
-    recs.push('Set budget alerts at 75% and 90% of predicted spending');
-    recs.push('Review Reserved Instances to reduce baseline costs');
-
-    return recs;
+    return {
+      summary: summaryMatch?.[1]?.trim() ?? '',
+      risks: lines(risksMatch?.[1]),
+      recommendations: lines(recsMatch?.[1]),
+    };
   }
 }
+
+const stripMarkdown = (text: string) => text.replace(/\*\*(.*?)\*\*/g, '$1').replace(/\*(.*?)\*/g, '$1').trim();

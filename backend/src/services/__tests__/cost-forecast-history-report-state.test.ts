@@ -40,7 +40,8 @@ function trend(amount: (d: string) => number | null, skip: (d: string) => boolea
     if (!skip(d)) days.push(d);
   }
   const states = costReportStates(days.map((d) => ({ lastDay: d, lineItems: amount(d) === null ? 0 : 1, estimated: null })), NOW);
-  return days.map((d, i) => ({ date: d, total: amount(d) ?? 0, lineItems: amount(d) === null ? 0 : 1, reportState: states[i] }));
+  // netTotal as the backend sends it (no credits here, so it equals total): the Forecast reads netTotal (F1).
+  return days.map((d, i) => ({ date: d, total: amount(d) ?? 0, netTotal: amount(d) ?? 0, lineItems: amount(d) === null ? 0 : 1, reportState: states[i] }));
 }
 
 let service: Internals;

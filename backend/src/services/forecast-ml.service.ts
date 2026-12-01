@@ -1,51 +1,55 @@
 import { TimeSeriesPoint, ForecastMethod } from '../types/forecast.types';
 
+const DAY_MS = 86_400_000;
+
+/** The day `i` days after `last` (UTC arithmetic, so a local DST change never moves a date). */
+const dayAfter = (last: Date, i: number) => new Date(last.getTime() + i * DAY_MS);
+
 export class ForecastMLService {
   /**
-   * Generate forecast using multiple ML methods and ensemble
+   * The forward projection from a daily series (F1). The Forecast passes its
+   * non-negative projection series (forecast-history.ts
+   * forecastProjectionSeries); this method does not change its input.
+   *
+   * The model math is main's (1a3d0d50; F1 round 6, founder direction): each
+   * component (linear regression, moving average, Holt smoothing) is floored
+   * at $0 on its own, and the ensemble (0.25 / 0.25 / 0.50) floors its
+   * weighted sum again, so the projection is never below $0 (forecast
+   * rulings Q1). F1 keeps three changes that are not projection math: the
+   * moving-average trend needs two full windows (stage-a D9, founder ruling
+   * of round 6), dates step in UTC, and a non-finite value fails the
+   * forecast instead of reaching a total or the page.
    */
   generateForecast(
     historicalData: TimeSeriesPoint[],
     forecastDays: number,
     method: ForecastMethod = 'ensemble'
-  ): {
-    predictions: TimeSeriesPoint[];
-    confidence: number;
-    confidenceInterval: { lower: number; upper: number };
-  } {
+  ): { predictions: TimeSeriesPoint[] } {
     if (historicalData.length < 7) {
       throw new Error('Need at least 7 days of historical data for forecasting');
     }
 
     let predictions: TimeSeriesPoint[];
-    let confidence: number;
-
     switch (method) {
       case 'linear_regression':
         predictions = this.linearRegression(historicalData, forecastDays);
-        confidence = 75;
         break;
       case 'moving_average':
         predictions = this.movingAverage(historicalData, forecastDays);
-        confidence = 70;
         break;
       case 'exponential_smoothing':
         predictions = this.exponentialSmoothing(historicalData, forecastDays);
-        confidence = 80;
         break;
       case 'ensemble':
       default:
         predictions = this.ensemble(historicalData, forecastDays);
-        confidence = 85;
         break;
     }
 
-    const confidenceInterval = this.calculateConfidenceInterval(
-      historicalData,
-      predictions
-    );
-
-    return { predictions, confidence, confidenceInterval };
+    if (predictions.some((p) => !Number.isFinite(p.value))) {
+      throw new Error('Forecast produced a non-finite value');
+    }
+    return { predictions };
   }
 
   /**
@@ -71,27 +75,18 @@ export class ForecastMLService {
     const slope = (n * sumXY - sumX * sumY) / (n * sumXX - sumX * sumX);
     const intercept = (sumY - slope * sumX) / n;
 
-    // Generate predictions
-    const predictions: TimeSeriesPoint[] = [];
     const lastDate = new Date(historicalData[historicalData.length - 1].date);
-
+    const predictions: TimeSeriesPoint[] = [];
     for (let i = 1; i <= forecastDays; i++) {
-      const predictedValue = intercept + slope * (n + i - 1);
-      const date = new Date(lastDate);
-      date.setDate(date.getDate() + i);
-
-      predictions.push({
-        date,
-        value: Math.max(0, predictedValue), // Ensure non-negative
-        actual: false,
-      });
+      predictions.push({ date: dayAfter(lastDate, i), value: Math.max(0, intercept + slope * (n + i - 1)), actual: false });
     }
-
     return predictions;
   }
 
   /**
-   * Moving Average Forecasting
+   * Moving Average Forecasting. The trend term compares the last two FULL
+   * windows; with fewer than two full windows of history there is no trend
+   * term (it was NaN at exactly 7 points: forecast/stage-a.md D9).
    */
   private movingAverage(
     historicalData: TimeSeriesPoint[],
@@ -105,26 +100,18 @@ export class ForecastMLService {
     const recentValues = values.slice(-window);
     const average = recentValues.reduce((a, b) => a + b, 0) / recentValues.length;
 
-    // Calculate trend from last 2 windows
-    const prevWindow = values.slice(-window * 2, -window);
-    const prevAverage = prevWindow.reduce((a, b) => a + b, 0) / prevWindow.length;
-    const trend = (average - prevAverage) / window;
-
-    // Generate predictions
-    const predictions: TimeSeriesPoint[] = [];
-
-    for (let i = 1; i <= forecastDays; i++) {
-      const predictedValue = average + (trend * i);
-      const date = new Date(lastDate);
-      date.setDate(date.getDate() + i);
-
-      predictions.push({
-        date,
-        value: Math.max(0, predictedValue),
-        actual: false,
-      });
+    // Calculate trend from last 2 full windows
+    let trend = 0;
+    if (values.length >= window * 2) {
+      const prevWindow = values.slice(-window * 2, -window);
+      const prevAverage = prevWindow.reduce((a, b) => a + b, 0) / prevWindow.length;
+      trend = (average - prevAverage) / window;
     }
 
+    const predictions: TimeSeriesPoint[] = [];
+    for (let i = 1; i <= forecastDays; i++) {
+      predictions.push({ date: dayAfter(lastDate, i), value: Math.max(0, average + trend * i), actual: false });
+    }
     return predictions;
   }
 
@@ -151,27 +138,17 @@ export class ForecastMLService {
       trend = beta * (level - prevLevel) + (1 - beta) * trend;
     }
 
-    // Generate predictions
-    const predictions: TimeSeriesPoint[] = [];
     const lastDate = new Date(historicalData[historicalData.length - 1].date);
-
+    const predictions: TimeSeriesPoint[] = [];
     for (let i = 1; i <= forecastDays; i++) {
-      const predictedValue = level + (trend * i);
-      const date = new Date(lastDate);
-      date.setDate(date.getDate() + i);
-
-      predictions.push({
-        date,
-        value: Math.max(0, predictedValue),
-        actual: false,
-      });
+      predictions.push({ date: dayAfter(lastDate, i), value: Math.max(0, level + trend * i), actual: false });
     }
-
     return predictions;
   }
 
   /**
-   * Ensemble Method (combines multiple methods)
+   * Ensemble Method (combines multiple methods): the weighted sum of the
+   * floored components, floored again (main's math).
    */
   private ensemble(
     historicalData: TimeSeriesPoint[],
@@ -185,126 +162,13 @@ export class ForecastMLService {
     const weights = { lr: 0.25, ma: 0.25, es: 0.50 };
 
     const predictions: TimeSeriesPoint[] = [];
-
     for (let i = 0; i < forecastDays; i++) {
-      const value =
-        lr[i].value * weights.lr +
-        ma[i].value * weights.ma +
-        es[i].value * weights.es;
-
       predictions.push({
         date: lr[i].date,
-        value: Math.max(0, value),
+        value: Math.max(0, lr[i].value * weights.lr + ma[i].value * weights.ma + es[i].value * weights.es),
         actual: false,
       });
     }
-
     return predictions;
-  }
-
-  /**
-   * Calculate confidence intervals
-   */
-  private calculateConfidenceInterval(
-    historicalData: TimeSeriesPoint[],
-    predictions: TimeSeriesPoint[]
-  ): { lower: number; upper: number } {
-    const values = historicalData.map(p => p.value);
-    const mean = values.reduce((a, b) => a + b, 0) / values.length;
-
-    // Calculate standard deviation
-    const variance = values.reduce((sum, val) => sum + Math.pow(val - mean, 2), 0) / values.length;
-    const stdDev = Math.sqrt(variance);
-
-    // 95% confidence interval (1.96 * stdDev)
-    const margin = 1.96 * stdDev;
-
-    const avgPrediction = predictions.reduce((sum, p) => sum + p.value, 0) / predictions.length;
-
-    return {
-      lower: Math.max(0, avgPrediction - margin),
-      upper: avgPrediction + margin,
-    };
-  }
-
-  /**
-   * Remove statistical outliers via the IQR rule (values outside
-   * Q1 - 1.5*IQR .. Q3 + 1.5*IQR) so a single-day spike or drop doesn't
-   * dominate a half-window average. Falls back to the original values if
-   * filtering would remove everything (e.g. near-constant series).
-   */
-  private filterOutliers(values: number[]): number[] {
-    if (values.length < 4) return values;
-
-    const sorted = [...values].sort((a, b) => a - b);
-    const q1 = sorted[Math.floor(sorted.length * 0.25)];
-    const q3 = sorted[Math.floor(sorted.length * 0.75)];
-    const iqr = q3 - q1;
-    const lower = q1 - 1.5 * iqr;
-    const upper = q3 + 1.5 * iqr;
-
-    const filtered = values.filter(v => v >= lower && v <= upper);
-    return filtered.length > 0 ? filtered : values;
-  }
-
-  private average(values: number[]): number {
-    return values.reduce((sum, v) => sum + v, 0) / values.length;
-  }
-
-  /**
-   * Detect trend direction
-   */
-  detectTrend(data: TimeSeriesPoint[]): 'increasing' | 'decreasing' | 'stable' {
-    if (data.length < 7) return 'stable';
-
-    const firstHalf = data.slice(0, Math.floor(data.length / 2));
-    const secondHalf = data.slice(Math.floor(data.length / 2));
-
-    const firstAvg = this.average(this.filterOutliers(firstHalf.map(p => p.value)));
-    const secondAvg = this.average(this.filterOutliers(secondHalf.map(p => p.value)));
-
-    const change = ((secondAvg - firstAvg) / firstAvg) * 100;
-
-    if (change > 5) return 'increasing';
-    if (change < -5) return 'decreasing';
-    return 'stable';
-  }
-
-  /**
-   * Calculate growth rate. Uses the same first-half/second-half windowing as
-   * detectTrend() so the two stay consistent instead of diverging, and the
-   * same IQR outlier filtering so a one-off spike (e.g. a Cost Explorer
-   * anomaly) doesn't dominate the comparison and overstate the real trend.
-   */
-  calculateGrowthRate(data: TimeSeriesPoint[]): number {
-    if (data.length < 7) return 0;
-
-    const firstHalf = data.slice(0, Math.floor(data.length / 2));
-    const secondHalf = data.slice(Math.floor(data.length / 2));
-
-    const firstAvg = this.average(this.filterOutliers(firstHalf.map(p => p.value)));
-    const secondAvg = this.average(this.filterOutliers(secondHalf.map(p => p.value)));
-
-    if (firstAvg === 0) return 0;
-
-    return ((secondAvg - firstAvg) / firstAvg) * 100;
-  }
-
-  /**
-   * Calculate volatility score (0-100)
-   */
-  calculateVolatility(data: TimeSeriesPoint[]): number {
-    if (data.length < 7) return 0;
-
-    const values = data.map(p => p.value);
-    const mean = values.reduce((a, b) => a + b, 0) / values.length;
-
-    // Calculate coefficient of variation
-    const variance = values.reduce((sum, val) => sum + Math.pow(val - mean, 2), 0) / values.length;
-    const stdDev = Math.sqrt(variance);
-    const coefficientOfVariation = (stdDev / mean) * 100;
-
-    // Convert to 0-100 scale (cap at 100)
-    return Math.min(100, coefficientOfVariation);
   }
 }
