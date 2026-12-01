@@ -207,6 +207,8 @@ describe('signed amounts (review S-1)', () => {
   it('"$0.00" is accepted when a fact reads "$0.00": a projection under half a cent, or a real $0 day', () => {
     const tiny = forecastFacts({ ...mockForecast(), predicted30Day: 0.003, predicted90Day: 0.004 } as CostForecast);
     expect(checkSummary('The next 30 days are projected at $0.00.', tiny)).toEqual([]);
+    // Even where "$0.00" is a fact, "−$0.00" is never how it reads.
+    expect(checkSummary('The next 30 days are projected at −$0.00.', tiny)).toContain('amount');
     const zeroDay = forecastFacts(withDays({ '2026-11-10': 0 }, mockForecast({ credit: false, spike: false })));
     expect(checkSummary('The lowest finished day was $0.00, on Nov 10.', zeroDay)).toEqual([]);
   });
