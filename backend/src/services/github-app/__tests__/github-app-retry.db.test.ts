@@ -1237,4 +1237,99 @@ describe('lock loss (pg pool option (a)): a run whose lock connection ends stops
     expect(await lockHolderPids(CLEANUP_LOCK_KEY)).toEqual([]);
     expect(exitSpy).not.toHaveBeenCalled();
   });
+
+  // pg-pool-review-a L-2 (its test W2), with the loss strictly inside the expiry: after its first statement, before its second.
+  it('cleanup, delete mode: the lock ends during an organization\'s expiry; that expiry finishes, no retention delete starts, the next organization is untouched, the run rejects, and the next run finishes', async () => {
+    const orgs = (await Promise.all([fx.org(), fx.org()])).sort();
+    const rows = [];
+    for (const org of orgs) {
+      const c = await connected(org, { claimed: false });
+      rows.push({
+        hold: await store(fx.admin, org, c, { reason: NOT_CLAIMED_REASON, attempts: 1, age: '8 days' }),
+        unprocessed: await store(fx.admin, org, c, { age: '8 days' }),
+        old: await store(fx.admin, org, c, { status: 'processed', age: '120 days', processedAge: '120 days' }),
+      });
+    }
+    const [a, b] = rows;
+    const before = { aOld: await wholeRow(a.old), b: await Promise.all(Object.values(b).map(wholeRow)) };
+
+    // The run's first client is its lock connection, used as it is; every other one records its statements and,
+    // in the first run, ends the lock right after the first expiry statement has completed.
+    const clients: PoolClient[] = [];
+    const statements: string[] = [];
+    let deadPid: number | null = null;
+    const source: ConnectionSource = { connect: (async () => {
+      const real = await own.connect();
+      clients.push(real);
+      if (clients.length === 1) return real;
+      const query = async (text: string, values?: unknown[]) => {
+        statements.push(text);
+        const result = await real.query(text, values);
+        if (deadPid === null && /^\s*UPDATE pipeline_events\b/.test(text)) deadPid = await killLock(clients[0], CLEANUP_LOCK_KEY);
+        return result;
+      };
+      return new Proxy(real, { get: (target, prop) => {
+        if (prop === 'query') return query;
+        const value = Reflect.get(target, prop, target) as unknown;
+        return typeof value === 'function' ? value.bind(target) : value;
+      } });
+    }) as ConnectionSource['connect'] };
+    const count = (pattern: RegExp) => statements.filter((text) => pattern.test(text)).length;
+    const EXPIRY = /^\s*UPDATE pipeline_events\b/;
+    const DELETE = /\bDELETE\s+FROM\b/;
+
+    const lines: string[] = [];
+    const job = new GitHubAppEventsJob({ source, readConfig: enabledConfig, listOrganizations: async () => orgs, log: (l) => lines.push(l),
+      readRetentionMode: () => ({ mode: 'delete', warning: null }) });
+    /** One cleanup run that got its lock. Another suite's cleanup may hold it (shared database): wait in the lock's own queue until it is free. */
+    const cleanup = async () => {
+      for (const until = Date.now() + 30_000; Date.now() < until;) {
+        clients.length = 0;
+        statements.length = 0;
+        lines.length = 0;
+        const outcome = await job.runCleanup().then((result) => ({ result, failure: null }), (failure: unknown) => ({ result: null, failure }));
+        if (outcome.result === null || outcome.result.ran || outcome.result.reason !== 'lock_held') return outcome;
+        // A transaction lock in a one-statement transaction: granted once the holder is done, and gone when the statement ends.
+        await fx.admin.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [CLEANUP_LOCK_KEY]);
+      }
+      throw new Error('the cleanup run never got its lock');
+    };
+
+    const first = await cleanup();
+    expect(deadPid).not.toBeNull();
+    // The run failed as a lock loss: no result, and the line the operator sees.
+    expect(first.failure).toBeInstanceOf(EventsJobLockLostError);
+    expect(lines).toContain('[github-app-events] cleanup stopped reason=lock_lost');
+    // The expiry already started finished: its second statement ran after the loss.
+    expect(count(EXPIRY)).toBe(2);
+    expect(await rowOf(a.hold)).toMatchObject({ status: 'ignored', reason: 'hold_expired', unprocessed: false });
+    expect(await rowOf(a.unprocessed)).toMatchObject({ status: 'ignored', reason: 'hold_expired', unprocessed: false });
+    // Retention started no delete, though it saw a row to delete (a read).
+    expect(await wholeRow(a.old)).toBe(before.aOld);
+    expect(count(DELETE)).toBe(0);
+    expect(lines).toContainEqual(expect.stringMatching(
+      new RegExp(`retention org=${orgs[0]} mode=delete candidates=1 .* deleted=0 batches=0 .* stopped_early=true$`)));
+    // The next organization was not processed: no connection, no line, no change. Lock, A's expiry, A's count: three connections.
+    expect(clients).toHaveLength(3);
+    expect(lines.filter((l) => l.includes(orgs[1]))).toEqual([]);
+    expect(await Promise.all(Object.values(b).map(wholeRow))).toEqual(before.b);
+    // No connection of this run holds the lock again (another suite's may, by now), and the process never exited.
+    const pids = clients.map((c) => (c as unknown as { processID: number }).processID);
+    expect((await lockHolderPids(CLEANUP_LOCK_KEY)).filter((pid) => pids.includes(pid))).toEqual([]);
+    expect(exitSpy).not.toHaveBeenCalled();
+
+    // The next run takes the lock on a new connection and completes the rest: A's delete, all of B.
+    const next = await cleanup();
+    expect(next.failure).toBeNull();
+    expect((clients[0] as unknown as { processID: number }).processID).not.toBe(deadPid);
+    expect(next.result).toMatchObject({ ran: true, summary: {
+      claimHolds: 1, unprocessed: 1, organizations: 2, errors: 0, stoppedEarly: false,
+      retention: { mode: 'delete', candidates: 2, deleted: 2, errors: 0, stoppedEarly: false },
+    } });
+    expect(await rowOf(b.hold)).toMatchObject({ status: 'ignored', reason: 'hold_expired' });
+    expect(await rowOf(b.unprocessed)).toMatchObject({ status: 'ignored', reason: 'hold_expired' });
+    expect([await wholeRow(a.old), await wholeRow(b.old)]).toEqual([undefined, undefined]);
+    // Deleted once, and never anything else of A's.
+    expect(await Promise.all([a.hold, a.unprocessed].map(async (id) => (await rowOf(id)).reason))).toEqual(['hold_expired', 'hold_expired']);
+  });
 });

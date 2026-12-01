@@ -16,9 +16,12 @@
  * Every wait is on an event ('end' on the client, 'remove' on the pool) or
  * on the server's own view (pg_stat_activity), each with a deadline.
  */
+import dns from 'dns';
 import fs from 'fs';
 import path from 'path';
+import { inspect } from 'util';
 import { DatabaseError, Pool, PoolClient } from 'pg';
+import ts from 'typescript';
 import { describeConnectionError, pool } from '../database';
 
 jest.setTimeout(60_000);
@@ -326,5 +329,220 @@ describe('T6: what is logged, and that the pool is wired', () => {
     };
     walk(srcRoot);
     expect(offenders).toEqual(['config/database.ts']);
+  });
+});
+
+/**
+ * A fresh copy of config/database.ts with its own application pool, built by
+ * production's code from `env` (DB_* variables). The caller ends the pool.
+ */
+function isolatedDatabase(env: Record<string, string> = {}): typeof import('../database') {
+  const before = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+  let loaded: typeof import('../database') | undefined;
+  try {
+    Object.assign(process.env, env);
+    jest.isolateModules(() => {
+      loaded = jest.requireActual<typeof import('../database')>('../database');
+    });
+  } finally {
+    for (const [key, value] of Object.entries(before)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+  return loaded as typeof import('../database');
+}
+
+describe('T7: the database host, user and password themselves are never logged (pg-pool-review-a L-1)', () => {
+  // T6 looks for labels ("host:", "user:"); "user@host" has none. These values appear nowhere but in the connection's own parameters.
+  const suffix = `${process.pid}_${Date.now()}`;
+  const HOST = `pgpool-hygiene-host-${suffix.replace('_', '-')}.invalid`;
+  const USER = `pgpool_hygiene_user_${suffix}`;
+  const PASSWORD = `pgpool-hygiene-password-${suffix}`;
+
+  beforeAll(async () => {
+    // A cluster role (no table lock): LOGIN only, no privileges of its own, dropped below.
+    await admin.query(`CREATE ROLE ${USER} LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '${PASSWORD}'`);
+  });
+  afterAll(() => admin.query(`DROP ROLE IF EXISTS ${USER}`));
+
+  it('an application pool with distinctive values: no log line of any connection end carries one of them', async () => {
+    // HOST resolves to the test database's host; every other name resolves as usual.
+    const realLookup = dns.lookup as unknown as (hostname: string, ...rest: unknown[]) => unknown;
+    const lookupSpy = jest.spyOn(dns, 'lookup').mockImplementation(((hostname: string, ...rest: unknown[]) =>
+      realLookup(hostname === HOST ? DB.host : hostname, ...rest)) as never);
+    const logged: string[] = [];
+    // As Node's console would print it: an object is expanded, so an error or client dumped whole shows its fields.
+    const record = (...args: unknown[]) => {
+      logged.push(args.map((arg) => (typeof arg === 'string' ? arg : inspect(arg, { depth: Infinity, showHidden: true }))).join(' '));
+    };
+    errorSpy.mockImplementation(record);
+    const otherSpies = (['log', 'info', 'warn', 'debug'] as const).map((method) => jest.spyOn(console, method).mockImplementation(record));
+
+    const { pool: subject } = isolatedDatabase({ DB_HOST: HOST, DB_USER: USER, DB_PASSWORD: PASSWORD });
+    const subjectRemoved = (client: PoolClient) => new Promise<void>((resolve) => {
+      const onRemove = (c: PoolClient) => {
+        if (c !== client) return;
+        subject.removeListener('remove', onRemove);
+        resolve();
+      };
+      subject.on('remove', onRemove);
+    });
+    try {
+      // Idle: the connection's own listener and the pool's.
+      const idle = await subject.connect();
+      const peer = idle as unknown as { host: string; user: string; password: string };
+      // Guard: the ended connection really carries the values (pg-pool attaches it to the error it passes on).
+      expect([peer.host, peer.user, peer.password]).toEqual([HOST, USER, PASSWORD]);
+      const idlePid = await pidOf(idle);
+      idle.release();
+      const idleGone = subjectRemoved(idle);
+      await terminate(idlePid);
+      await within(idleGone, 10_000, 'the pool never removed the ended idle connection');
+
+      // Checked out and tenant-tagged, no query running; then a plain release, whose tag reset fails and is logged.
+      const tagged = await subject.connect();
+      await tagged.query("SELECT set_config('app.current_organization_id', $1, false)", ['a0000000-0000-4000-8000-00000000000a']);
+      const taggedPid = await pidOf(tagged);
+      const taggedEnd = ended(tagged);
+      await terminate(taggedPid);
+      await within(taggedEnd, 10_000, 'the checked-out connection never ended');
+      const taggedGone = subjectRemoved(tagged);
+      tagged.release();
+      await within(taggedGone, 10_000, 'the ended tagged connection was never removed');
+
+      // Checked out with a query running.
+      const busy = await subject.connect();
+      const busyPid = await pidOf(busy);
+      const busyEnd = ended(busy);
+      const running = busy.query('SELECT pg_sleep(30)').then(() => null, (error: unknown) => error);
+      await waitUntilRunning(busyPid, 'SELECT pg_sleep');
+      await terminate(busyPid);
+      const failure = await within(running, 10_000, 'the running query never settled');
+      await within(busyEnd, 10_000, 'the busy connection never ended');
+      busy.release(failure as Error);
+
+      // Ended by the server's own idle-in-transaction timeout.
+      const fenced = await subject.connect();
+      const fencedEnd = ended(fenced);
+      await fenced.query('BEGIN');
+      await fenced.query('SET LOCAL idle_in_transaction_session_timeout = 200');
+      await within(fencedEnd, 10_000, 'the server never ended the idle transaction');
+      fenced.release(true);
+    } finally {
+      otherSpies.forEach((spy) => spy.mockRestore());
+      await subject.end();
+      lookupSpy.mockRestore();
+    }
+
+    // Guard: every connection end above was logged, as code and message, on the lines checked below.
+    for (const line of [
+      '[DB] pooled connection error: code=57P01 message="terminating connection due to administrator command"',
+      '[DB] idle pooled connection removed: code=57P01 message="terminating connection due to administrator command"',
+      '[DB] Failed to clear tenant tag on release; destroying connection: Client has encountered a connection error and is not queryable',
+      '[DB] pooled connection error: code=- message="Connection terminated unexpectedly"',
+      '[DB] pooled connection error: code=25P03 message="terminating connection due to idle-in-transaction timeout"',
+    ]) {
+      expect(logged).toContain(line);
+    }
+    for (const value of [HOST, USER, PASSWORD]) {
+      expect(logged.filter((line) => line.includes(value))).toEqual([]);
+    }
+    expect(exitSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe('T8: no process-wide uncaught exception handler (founder decision 8; pg-pool-review-a L-3)', () => {
+  /**
+   * The process events (and the setter) that keep a process up after an error
+   * nothing handled. Only these names: the per-connection and pool 'error'
+   * listeners, and SIGTERM/SIGINT, are not process-wide error handlers.
+   */
+  const PROCESS_WIDE = new Set(['uncaughtException', 'unhandledRejection', 'setUncaughtExceptionCaptureCallback']);
+
+  /**
+   * Every place the code (not a comment) names one of them, as "line: name":
+   * a string, a template without substitutions, or an identifier. By name
+   * rather than by call shape, so process.on / once / addListener /
+   * prependListener, an aliased process, and an event name held in a
+   * constant are all found.
+   */
+  function processWideHandlers(source: string): string[] {
+    const file = ts.createSourceFile('scan.ts', source, ts.ScriptTarget.Latest, true);
+    const found: string[] = [];
+    const visit = (node: ts.Node): void => {
+      if ((ts.isStringLiteralLike(node) || ts.isIdentifier(node)) && PROCESS_WIDE.has(node.text)) {
+        found.push(`${file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1}: ${node.text}`);
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(file);
+    return found;
+  }
+
+  it('the scan finds every way of adding one, and not a per-connection or pool listener, a signal handler or a comment', () => {
+    expect(processWideHandlers([
+      "process.on('uncaughtException', (e) => console.error(e));",
+      'process.once("unhandledRejection", () => undefined);',
+      'process.addListener(`uncaughtException`, handler);',
+      "const p = process; p.prependListener('uncaughtException', handler);",
+      "const EVENT = 'uncaughtException' as const; process.on(EVENT, handler);",
+      "(process as NodeJS.EventEmitter)['on']('unhandledRejection', handler);",
+      'process.setUncaughtExceptionCaptureCallback(handler);',
+      'for (const [e, h] of Object.entries({ uncaughtException: handler })) process.on(e, h);',
+    ].join('\n'))).toEqual([
+      '1: uncaughtException', '2: unhandledRejection', '3: uncaughtException', '4: uncaughtException',
+      '5: uncaughtException', '6: unhandledRejection', '7: setUncaughtExceptionCaptureCallback', '8: uncaughtException',
+    ]);
+    expect(processWideHandlers([
+      "target.on('connect', (client) => { client.on('error', (error) => { console.error(error); }); });",
+      "target.on('error', (error) => { console.error(error); });",
+      "process.on('SIGTERM', shutdown); process.on('SIGINT', shutdown);",
+      "// process.on('uncaughtException', handler) is ruled out",
+      "/** no process.on('unhandledRejection') either */",
+    ].join('\n'))).toEqual([]);
+  });
+
+  it('no non-test file under backend/src names one', () => {
+    const srcRoot = path.join(__dirname, '..', '..');
+    const files: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          if (entry.name !== '__tests__' && entry.name !== 'test-utils') walk(full);
+        } else if (/\.[cm]?[jt]sx?$/.test(entry.name) && !/\.test\.[jt]sx?$/.test(entry.name)) {
+          files.push(full);
+        }
+      }
+    };
+    walk(srcRoot);
+    const relative = files.map((file) => path.relative(srcRoot, file));
+    // Guard: the walk reached the process entry point and the pool.
+    expect(relative).toEqual(expect.arrayContaining(['server.ts', path.join('config', 'database.ts')]));
+
+    const offenders = files.flatMap((file) => {
+      const source = fs.readFileSync(file, 'utf8');
+      if (![...PROCESS_WIDE].some((name) => source.includes(name))) return [];
+      return processWideHandlers(source).map((hit) => `${path.relative(srcRoot, file)}:${hit}`);
+    });
+    expect(offenders).toEqual([]);
+  });
+
+  it('loading config/database.ts and connecting adds the connection and pool listeners, and no process-wide one', async () => {
+    const counts = () => [process.listenerCount('uncaughtException'), process.listenerCount('unhandledRejection'),
+      process.hasUncaughtExceptionCaptureCallback()];
+    const before = counts();
+    const { pool: subject } = isolatedDatabase();
+    try {
+      const client = await subject.connect();
+      // The intended per-connection and pool listeners are there.
+      expect(client.listenerCount('error')).toBe(1);
+      expect(subject.listenerCount('error')).toBe(1);
+      client.release();
+    } finally {
+      await subject.end();
+    }
+    expect(counts()).toEqual(before);
   });
 });
