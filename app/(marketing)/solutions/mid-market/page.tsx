@@ -57,9 +57,9 @@ const timeline = [
   },
   {
     step: '03',
-    title: 'Configure Teams & Alerts',
+    title: 'Configure Teams',
     time: 'Week 1',
-    desc: 'Set up team namespaces, assign resource ownership, configure Slack alerts, and define cost budgets. Your whole org is onboarded in a day.',
+    desc: 'Set up team namespaces and assign resource ownership. Your whole org is onboarded in a day.',
   },
   {
     step: '04',

@@ -333,11 +333,11 @@ const steps = [
   {
     eyebrow: 'Step 3 — AI Intelligence',
     title: 'AI that explains your infrastructure in plain English',
-    description: 'Get weekly AI summaries, cost anomaly alerts, and natural language answers about your AWS environment.',
+    description: 'Get weekly AI summaries and natural language answers about your AWS environment.',
     highlights: [
       'Weekly AI briefings delivered to your inbox',
       'Ask questions in plain English — no SQL',
-      'Anomaly detection with root cause analysis',
+      'Anomaly detection (coming soon)',
       'AI-generated cost optimization reports',
     ],
     mockType: 'ai',
@@ -377,7 +377,7 @@ const steps = [
       'Cost optimization recommendations with steps',
       'Guided remediation for security issues',
       'Applying fixes from DevControl: coming later, with your approval',
-      'Team notifications via Slack + PagerDuty',
+      'Weekly summary email',
     ],
     mockType: 'actions',
     navLabel: 'Take Action',

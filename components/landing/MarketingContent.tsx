@@ -43,8 +43,8 @@ const integrations = [
   { name: 'Terraform',  desc: 'Infrastructure changes and resource tracking',             icon: Layers,       color: '#6d28d9' },
   { name: 'GitHub',     desc: 'Code ownership and deployment context',                   icon: GitBranch,    color: '#1f2937' },
   { name: 'Datadog',    desc: 'Observability signals and system health',                  icon: BarChart2,    color: '#a855f7' },
-  { name: 'PagerDuty',  desc: 'Incident context and operational risk',                   icon: AlertCircle,  color: '#16a34a' },
-  { name: 'Slack',      desc: 'Alerts and insights where your team works',               icon: MessageSquare, color: '#7c3aed' },
+  { name: 'PagerDuty',  desc: 'Coming soon',                   icon: AlertCircle,  color: '#16a34a' },
+  { name: 'Slack',      desc: 'Coming soon',               icon: MessageSquare, color: '#7c3aed' },
   { name: 'Jira',       desc: 'Engineering priorities and ownership',                    icon: Database,     color: '#7c3aed' },
 ];
 

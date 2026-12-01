@@ -23,8 +23,8 @@ export default function CostOptimizationPage() {
   const features = [
     { icon: TrendingDown, title: 'AI Cost Recommendations', desc: 'Machine learning analyzes your usage patterns and recommends right-sizing, reserved instances, and idle resource elimination automatically.' },
     { icon: BarChart3, title: 'Real-time Spend Tracking', desc: 'Live cost dashboard broken down by service, team, environment, and tag. Know exactly where every dollar goes — no surprises at month end.' },
-    { icon: AlertTriangle, title: 'Anomaly Detection', desc: 'Instant alerts when spend spikes unexpectedly. Catch runaway costs within minutes before they become a billing catastrophe.' },
-    { icon: PieChart, title: 'Budget Forecasting', desc: 'Predict next month\'s AWS bill. Set budgets by team or project and get alerts before you breach them.' },
+    { icon: AlertTriangle, title: 'Anomaly Detection (coming soon)', desc: 'Spend anomaly detection isn\'t active yet, so DevControl sends no anomaly alerts today.' },
+    { icon: PieChart, title: 'Cost Forecasting', desc: 'Predict next month\'s AWS bill from your recent daily spend.' },
     { icon: DollarSign, title: 'Orphaned Resource Detection', desc: 'Find forgotten EC2 instances, unattached EBS volumes, and idle load balancers draining your budget silently every month.' },
     { icon: Zap, title: 'Reserved Instance Optimizer', desc: 'AI identifies exactly which workloads to commit to reserved or savings plans — and how much you\'ll save before you commit.' },
   ]
@@ -278,7 +278,6 @@ export default function CostOptimizationPage() {
               <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
                 {[
                   'Real-time AWS spend visibility across all teams',
-                  'Budget alerts before overspend happens',
                   'ROI reporting for cloud investment decisions',
                   'Cost forecasts for quarterly planning',
                 ].map(point => (

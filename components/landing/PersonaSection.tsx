@@ -37,7 +37,7 @@ const personas = [
     bullets: [
       'Detect idle and over-provisioned resources',
       'Fix suggestions with step-by-step guidance',
-      'Slack and Jira integrations',
+      'Slack and Jira integrations (coming soon)',
     ],
     image: '/landing/personas/platform-engineers.png',
   },
@@ -72,8 +72,7 @@ const personas = [
     hook: 'Self-serve answers without the AWS console.',
     bullets: [
       'AI chat assistant and natural language search',
-      'Alerts scoped to their service',
-      'Slack-native, no context switching',
+      'Slack alerts (coming soon)',
     ],
     image: '/landing/personas/developers.png',
   },

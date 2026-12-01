@@ -24,7 +24,7 @@ export default function ServiceHealthPage() {
     {
       icon: Activity,
       title: 'Real-Time Uptime Monitoring',
-      desc: 'Know the moment any service goes down. DevControl tracks uptime across every service, endpoint, and dependency — with instant alerts before your customers notice.',
+      desc: 'DevControl tracks uptime across every service, endpoint, and dependency.',
     },
     {
       icon: BarChart3,
@@ -43,8 +43,8 @@ export default function ServiceHealthPage() {
     },
     {
       icon: Bell,
-      title: 'Smart Alert Routing',
-      desc: 'Route alerts to the right engineer via Slack or PagerDuty. Intelligent deduplication reduces noise so your on-call team focuses on real incidents.',
+      title: 'Alert Routing (coming soon)',
+      desc: 'Slack and PagerDuty alerts are coming soon; DevControl does not send them today.',
     },
     {
       icon: Shield,
@@ -62,7 +62,7 @@ export default function ServiceHealthPage() {
   const steps = [
     { step: '01', title: 'Connect Your Services', desc: 'Link your AWS account and GitHub. DevControl automatically discovers every service, endpoint, and dependency — no manual configuration.' },
     { step: '02', title: 'Define Your SLOs', desc: 'Set uptime targets and error budgets per service. DevControl starts tracking immediately against your defined objectives.' },
-    { step: '03', title: 'Get Alerted Instantly', desc: 'Configure Slack and PagerDuty routing. The right engineer gets alerted within seconds of any service degradation.' },
+    { step: '03', title: 'Alerts (coming soon)', desc: 'Slack and PagerDuty alerts are coming soon; DevControl does not send them today.' },
   ]
 
   return (
@@ -149,7 +149,7 @@ export default function ServiceHealthPage() {
             fontSize: '0.875rem', fontWeight: 500, color: '#0F172A',
             alignItems: 'center',
           }}>
-            {['Real-time detection', 'SLO tracking built in', 'Slack & PagerDuty alerts'].map(t => (
+            {['Real-time detection', 'SLO tracking built in'].map(t => (
               <span key={t} style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                 <span style={{ color: '#16a34a' }}>✓</span> {t}
               </span>

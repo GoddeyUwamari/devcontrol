@@ -30,7 +30,7 @@ export const enterpriseValueCards = [
     icon: Lock,
     title: 'Policy Enforcement',
     description:
-      'Define and enforce organizational policies. Real-time alerts for policy violations.',
+      'Define and enforce organizational policies.',
   },
   {
     icon: FileCheck,
