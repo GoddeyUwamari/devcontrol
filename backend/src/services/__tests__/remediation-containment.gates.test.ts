@@ -63,7 +63,9 @@ import {
   WRITE_NOT_ALLOWED_MESSAGE,
   assertActionAvailable,
   isAutomatedRemediationEnabled,
+  isCurrentGenerationWorkflow,
   stampWorkflowGeneration,
+  stripWorkflowGenerationMarkers,
 } from '../remediation.service';
 import { publicRemediationMessage } from '../remediation-public-message';
 import { eligibleStopFindingRow, isStopFindingRead } from '../../routes/__tests__/eligible-stop-finding';
@@ -823,6 +825,79 @@ describe('E2. the marker is set by the server only (ruling 2): whatever the call
 
     expect(insertedParams(pool)).toEqual({
       note: 'kept', meta: { keep: 'x' }, list: [{ keep: 'y' }],
+      resource_id: INSTANCE, region: 'us-east-1', [WORKFLOW_GENERATION_KEY]: CURRENT_WORKFLOW_GENERATION,
+    });
+  });
+});
+
+// ─── E3 ──────────────────────────────────────────────────────────────────────
+
+describe('E3. own properties only (review N-2): no inherited marker, no prototype keys from the caller', () => {
+  const inheritedMarker = () => {
+    const params = Object.create({ [WORKFLOW_GENERATION_KEY]: CURRENT_WORKFLOW_GENERATION });
+    params.resource_id = INSTANCE;
+    params.region = 'us-east-1';
+    return params as Record<string, unknown>;
+  };
+
+  it('a marker inherited through the prototype chain is not the row\'s marker', () => {
+    expect(inheritedMarker()[WORKFLOW_GENERATION_KEY]).toBe(CURRENT_WORKFLOW_GENERATION); // readable, but not own
+    expect(isCurrentGenerationWorkflow({ action_params: inheritedMarker() })).toBe(false);
+    expect(isCurrentGenerationWorkflow({ action_params: Object.create({ [WORKFLOW_GENERATION_KEY]: CURRENT_WORKFLOW_GENERATION }) })).toBe(false);
+  });
+
+  it('an own marker is current, also on an object with no prototype', () => {
+    expect(isCurrentGenerationWorkflow({ action_params: { [WORKFLOW_GENERATION_KEY]: CURRENT_WORKFLOW_GENERATION } })).toBe(true);
+    const bare = Object.create(null);
+    bare[WORKFLOW_GENERATION_KEY] = CURRENT_WORKFLOW_GENERATION;
+    expect(isCurrentGenerationWorkflow({ action_params: bare })).toBe(true);
+  });
+
+  it.each(['approve', 'execute', 'rollback'] as const)('a row whose marker is only inherited: %s refused as legacy, no credentials, no AWS call, no database write', async (operation) => {
+    const pool = fakePool(workflowRow({ action_params: inheritedMarker(), status: statusFor(operation) }));
+
+    const attempt = new RemediationService(pool, { record: jest.fn() })[operation]('wf-containment', ORG, USER);
+
+    await expect(attempt).rejects.toThrow(LEGACY_WORKFLOW_MESSAGE);
+    expectNoCredentialsAndNoAws();
+    expect(dbWrites(pool)).toEqual([]);
+  });
+
+  // JSON.parse makes "__proto__" an own key; assigning it would set the copy's prototype instead.
+  const CALLER_JSON =
+    '{"__proto__":{"workflow_generation":1,"region":"us-west-2"},"constructor":{"prototype":{"workflow_generation":1}},' +
+    '"prototype":{"workflow_generation":1},"keep":"x","meta":{"__proto__":{"z":1},"keep":"y"},"list":[{"constructor":1,"keep":"z"}]}';
+
+  it('the strip drops "__proto__", "constructor" and "prototype" keys at any depth instead of assigning through them', () => {
+    const parsed = JSON.parse(CALLER_JSON);
+    expect(Object.prototype.hasOwnProperty.call(parsed, '__proto__')).toBe(true); // the input really has the own key
+
+    const out = stripWorkflowGenerationMarkers(parsed);
+
+    expect(out).toEqual({ keep: 'x', meta: { keep: 'y' }, list: [{ keep: 'z' }] });
+    expect(Object.keys(out)).toEqual(['keep', 'meta', 'list']);
+    for (const object of [out, out.meta, out.list[0]]) {
+      expect(Object.getPrototypeOf(object)).toBe(Object.prototype);
+      for (const key of ['__proto__', 'constructor', 'prototype']) {
+        expect(Object.prototype.hasOwnProperty.call(object, key)).toBe(false);
+      }
+    }
+    expect(out[WORKFLOW_GENERATION_KEY]).toBeUndefined(); // nothing inherited either
+    expect(out.region).toBeUndefined();
+    expect(({} as Record<string, unknown>)[WORKFLOW_GENERATION_KEY]).toBeUndefined(); // no global pollution
+  });
+
+  it('createWorkflow with those keys stores only the caller\'s plain fields, the server target/region and the server marker', async () => {
+    const pool = fakePool(workflowRow({ status: 'pending_approval' }));
+
+    await new RemediationService(pool, { record: jest.fn() }).createWorkflow(ORG, {
+      recommendationId: 'rec-containment', resourceId: INSTANCE, resourceType: 'EC2', actionType: 'stop_instance',
+      actionParams: JSON.parse(CALLER_JSON), estimatedSavings: 1, riskLevel: 'low',
+    });
+
+    const insert = pool.query.mock.calls.find(([sql]: [string]) => /INSERT INTO remediation_workflows/.test(sql));
+    expect(JSON.parse(insert[1][5])).toEqual({
+      keep: 'x', meta: { keep: 'y' }, list: [{ keep: 'z' }],
       resource_id: INSTANCE, region: 'us-east-1', [WORKFLOW_GENERATION_KEY]: CURRENT_WORKFLOW_GENERATION,
     });
   });

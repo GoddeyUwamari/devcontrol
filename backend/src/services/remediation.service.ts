@@ -146,13 +146,21 @@ function isWorkflowGenerationKey(key: string): boolean {
   return key.replace(/[^a-z0-9]/gi, '').toLowerCase() === 'workflowgeneration';
 }
 
-/** The caller's value with every marker-like key removed, at any depth. */
+/**
+ * Keys never copied from the caller: assigning `__proto__` sets the copy's
+ * prototype instead of a key, and `constructor`/`prototype` name the same
+ * machinery. A request body parsed from JSON can carry them as own keys.
+ */
+const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
+
+/** The caller's value with every marker-like key (and every unsafe key) removed, at any depth. */
 export function stripWorkflowGenerationMarkers(value: unknown): any {
   if (Array.isArray(value)) return value.map(stripWorkflowGenerationMarkers);
   if (value === null || typeof value !== 'object') return value;
   const out: Record<string, unknown> = {};
   for (const [key, inner] of Object.entries(value)) {
-    if (!isWorkflowGenerationKey(key)) out[key] = stripWorkflowGenerationMarkers(inner);
+    if (isWorkflowGenerationKey(key) || UNSAFE_OBJECT_KEYS.has(key)) continue;
+    out[key] = stripWorkflowGenerationMarkers(inner);
   }
   return out;
 }
@@ -164,6 +172,8 @@ export function stampWorkflowGeneration(actionParams: Record<string, any>): Reco
 export function isCurrentGenerationWorkflow(workflow: { action_params?: unknown }): boolean {
   const params = workflow?.action_params;
   if (params === null || typeof params !== 'object' || Array.isArray(params)) return false;
+  // Own property only: a marker inherited through the prototype chain is not the row's.
+  if (!Object.prototype.hasOwnProperty.call(params, WORKFLOW_GENERATION_KEY)) return false;
   return (params as Record<string, unknown>)[WORKFLOW_GENERATION_KEY] === CURRENT_WORKFLOW_GENERATION;
 }
 
