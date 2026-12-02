@@ -10,6 +10,7 @@
 
 import { RemediationService } from '../remediation.service';
 import { eligibleStopFindingRow, isStopFindingRead } from '../../routes/__tests__/eligible-stop-finding';
+import { PLACEHOLDER_OPERATIONAL_ORG_ID, PLACEHOLDER_PROTECTED_INSTANCE_ID } from '../../routes/__tests__/remediation-test-env';
 
 /**
  * Minimal fake Pool — only .query() is used by RemediationService. The stop
@@ -106,10 +107,10 @@ describe('RemediationService safety guard (Phase 2/4)', () => {
       // independent of it and still blocks, per the "regardless of what the
       // kill-switch env var says" requirement.
       process.env.ENABLE_AUTOMATED_REMEDIATION = 'true';
-      process.env.DEVCONTROL_PROD_INSTANCE_ID = 'i-0c3e55c290844ec59';
+      process.env.DEVCONTROL_PROD_INSTANCE_ID = PLACEHOLDER_PROTECTED_INSTANCE_ID;
       delete process.env.DEVCONTROL_OPERATIONAL_ORG_ID;
 
-      const protectedWorkflow = { ...IDLE_EC2_WORKFLOW, resource_id: 'i-0c3e55c290844ec59' };
+      const protectedWorkflow = { ...IDLE_EC2_WORKFLOW, resource_id: PLACEHOLDER_PROTECTED_INSTANCE_ID };
       const pool = makeFakePool(protectedWorkflow);
       const service = new RemediationService(pool);
 
@@ -125,17 +126,17 @@ describe('RemediationService safety guard (Phase 2/4)', () => {
     it('blocks when organization_id matches DEVCONTROL_OPERATIONAL_ORG_ID, even with the kill-switch ON', async () => {
       process.env.ENABLE_AUTOMATED_REMEDIATION = 'true';
       delete process.env.DEVCONTROL_PROD_INSTANCE_ID;
-      process.env.DEVCONTROL_OPERATIONAL_ORG_ID = '347a8e90-4cf0-4fd4-8779-dc8128901fca';
+      process.env.DEVCONTROL_OPERATIONAL_ORG_ID = PLACEHOLDER_OPERATIONAL_ORG_ID;
 
       const ownOrgWorkflow = {
         ...IDLE_EC2_WORKFLOW,
-        organization_id: '347a8e90-4cf0-4fd4-8779-dc8128901fca',
+        organization_id: PLACEHOLDER_OPERATIONAL_ORG_ID,
       };
       const pool = makeFakePool(ownOrgWorkflow);
       const service = new RemediationService(pool);
 
       await expect(
-        service.execute('wf-1', '347a8e90-4cf0-4fd4-8779-dc8128901fca', 'user-1')
+        service.execute('wf-1', PLACEHOLDER_OPERATIONAL_ORG_ID, 'user-1')
       ).rejects.toThrow(/^REMEDIATION_BLOCKED:.*DEVCONTROL_OPERATIONAL_ORG_ID/);
 
       expect(pool.query).toHaveBeenCalledTimes(1);
@@ -145,8 +146,8 @@ describe('RemediationService safety guard (Phase 2/4)', () => {
       // Negative control — confirms the guard is a targeted match, not a
       // false-positive that blocks everything once the env vars are set.
       process.env.ENABLE_AUTOMATED_REMEDIATION = 'false'; // stop before any real AWS call
-      process.env.DEVCONTROL_PROD_INSTANCE_ID = 'i-0c3e55c290844ec59';
-      process.env.DEVCONTROL_OPERATIONAL_ORG_ID = '347a8e90-4cf0-4fd4-8779-dc8128901fca';
+      process.env.DEVCONTROL_PROD_INSTANCE_ID = PLACEHOLDER_PROTECTED_INSTANCE_ID;
+      process.env.DEVCONTROL_OPERATIONAL_ORG_ID = PLACEHOLDER_OPERATIONAL_ORG_ID;
 
       const pool = makeFakePool(IDLE_EC2_WORKFLOW); // resource_id/org_id both unrelated
       const service = new RemediationService(pool);
