@@ -20,7 +20,9 @@
  *      account or calls STS, and it is the only STS caller in the service.
  *   4. The entry points into the service's write paths are exactly the two
  *      HTTP routers below; no job, worker, AI tool or other module constructs
- *      RemediationService or calls its write methods. The frontend has no AWS SDK.
+ *      RemediationService or calls its write methods, or references the
+ *      module in any other form (namespace import, require, dynamic import,
+ *      re-export). The frontend has no AWS SDK.
  *   5. The allow-lists themselves: only stop_instance is allowed, and only
  *      CreateSnapshot + StopInstances (execute) and StartInstances (rollback)
  *      may be sent for it.
@@ -259,6 +261,21 @@ describe('4. the entry points are the two HTTP routers', () => {
     expect(importing).toEqual(['controllers/cost-recommendations.controller.ts', 'routes/remediation.routes.ts']);
   });
 
+  // Review N-1: any form of reference to the module -- `from` (named, namespace, default,
+  // re-export), side-effect import, require() and dynamic import() -- not only named imports.
+  it('only the two routers and two helpers reference remediation.service, and the helpers only by named import without RemediationService', () => {
+    const MODULE_REFERENCE = /(?:\bfrom|\bimport|\brequire)\s*\(?\s*['"`][^'"`]*\/remediation\.service(?:\.[cm]?[jt]s)?['"`]/g;
+    const NAMED_IMPORT = /\bimport\s+(?:type\s+)?\{([^}]*)\}\s*from\s*['"][^'"]*\/remediation\.service(?:\.[cm]?[jt]s)?['"]/g;
+    const HELPERS = ['services/remediation-public-message.ts', 'services/services-intelligence.service.ts'];
+    const referencing = files.filter((file) => file !== SERVICE_FILE && Array.from(fs.readFileSync(file, 'utf8').matchAll(MODULE_REFERENCE)).length > 0).map(rel).sort();
+    expect(referencing).toEqual(['controllers/cost-recommendations.controller.ts', 'routes/remediation.routes.ts', ...HELPERS].sort());
+    for (const helper of HELPERS) {
+      const text = fs.readFileSync(path.join(BACKEND_SRC, helper), 'utf8');
+      const named = Array.from(text.matchAll(NAMED_IMPORT));
+      expect([helper, Array.from(text.matchAll(MODULE_REFERENCE)).length]).toEqual([helper, named.length]);
+      expect([helper, named.some(([, names]) => /\bRemediationService\b/.test(names))]).toEqual([helper, false]);
+    }
+  });
 
   it('the routers expose exactly the known write paths: remediation execute/rollback/approve/create and execute-remediation', () => {
     const routes = fs.readFileSync(path.join(BACKEND_SRC, 'routes/remediation.routes.ts'), 'utf8');
