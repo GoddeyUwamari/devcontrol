@@ -4,7 +4,7 @@
  * PR-1 additions. Placeholder service names only; no account data.
  */
 import type { CostTrendPoint } from '../../aws-cost.service';
-import type { CostReportState } from '../../cost-trend-report-state';
+import { costReportStates, CostReportState, isProvisional } from '../../cost-trend-report-state';
 import { addDays } from '../rule';
 
 /** sim.py wobble(i, amp): deterministic noise in [-amp, +amp]. */
@@ -44,6 +44,30 @@ export function trendPoints(end: string, services: Record<string, Values>, state
       estimated: null,
     };
   });
+}
+
+/**
+ * The same points, each stamped with the report state the REAL costReportStates()
+ * gives at `now`, exactly as aws-cost.service.ts queryCostTrend() stamps a fetched
+ * series (lastDay = the point's date, lineItems = its SERVICE groups, Estimated
+ * recorded only). Never hand-written states: the AWS-lag tests (review S-1) run on
+ * what the service would really hand the detector.
+ */
+export function withRealStates(points: CostTrendPoint[], now: Date): CostTrendPoint[] {
+  const states = costReportStates(points.map((p) => ({ lastDay: p.date.slice(0, 10), lineItems: p.lineItems ?? 0, estimated: p.estimated ?? null })), now);
+  return points.map((p, i) => ({ ...p, reportState: states[i], provisional: isProvisional(states[i]) }));
+}
+
+/**
+ * The 91 daily points of a 90-day read made at `now` (today-90 .. today), each day's
+ * SERVICE groups from `day(date, daysBeforeToday)`, with the real report states.
+ */
+export function ninetyDayReadAt(now: Date, day: (date: string, back: number) => Record<string, number>): CostTrendPoint[] {
+  const today = now.toISOString().slice(0, 10);
+  const dates = datesEnding(today, 91);
+  const names = [...new Set(dates.flatMap((d, i) => Object.keys(day(d, 90 - i))))].sort();
+  const services: Record<string, Values> = Object.fromEntries(names.map((n) => [n, dates.map((d, i) => day(d, 90 - i)[n] ?? null)]));
+  return withRealStates(trendPoints(today, services), now);
 }
 
 // ---------------------------------------------------------------- sim.py fixtures (T = 2026-11-28, a Saturday)

@@ -16,7 +16,7 @@ import type { CostTrendPoint } from '../../aws-cost.service';
 import { DetectionResult, runDetection } from '../detector';
 import { createCostAnomalyPiggyback } from '../piggyback';
 import { addDays } from '../rule';
-import { datesEnding, steady, trendPoints, Values } from './fixtures';
+import { datesEnding, ninetyDayReadAt, steady, trendPoints, Values } from './fixtures';
 
 function dbConfig() {
   return {
@@ -652,6 +652,25 @@ describe('piggyback: detection after a real 90-day trend fetch', () => {
     const pro = await org('pro');
     const done = new Promise((resolve) => createCostAnomalyPiggyback({ ...deps, enabled: () => true, onDone: resolve })({ ...fetched(pro), account: { account_id: 'unknown' } as AwsAccountRow }));
     expect(await done).toEqual({ outcome: 'skipped', reason: 'account_id_unknown' });
+  });
+});
+
+describe('AWS lag (review S-1): late-posting credits raise nothing and leave no withdrawn trail', () => {
+  it('a credit-funded account whose credits post 2 days late: two runs, the real report states, no finding, no history', async () => {
+    const a = await org();
+    const EC2 = 'Amazon Elastic Compute Cloud - Compute';
+    // $0.02 on the read's first day, then credits cover EC2 ($0.00 net); the last two days before
+    // "today" show the gross $40 until the credits post (fetch 2: those days are $0.00 net).
+    const creditFunded = (_d: string, b: number) => ({ [EC2]: b === 0 ? 5 : b <= 2 ? 40 : b === 90 ? 0.02 : 0 });
+    const at = (iso: string) => {
+      const fetchedAt = new Date(iso);
+      return runDetection(deps, { organizationId: a, account: { account_id: ACCOUNT }, series: ninetyDayReadAt(fetchedAt, creditFunded), fetchedAt: fetchedAt.toISOString(), trigger: 'piggyback' });
+    };
+    expect(await at('2026-12-01T20:00:00Z')).toMatchObject({ outcome: 'ok', flagged: 0, inserted: 0, withdrawn: 0 });
+    expect(await at('2026-12-04T20:00:00Z')).toMatchObject({ outcome: 'ok', flagged: 0, inserted: 0, withdrawn: 0 });
+    expect(await days(a)).toEqual([]);
+    expect(await history(a)).toEqual([]);
+    expect((await runs(a)).map((r) => [r.outcome, r.flagged_days, r.finished_through])).toEqual([['ok', 0, '2026-11-27'], ['ok', 0, '2026-11-30']]);
   });
 });
 

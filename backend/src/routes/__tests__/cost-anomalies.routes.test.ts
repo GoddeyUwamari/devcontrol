@@ -35,6 +35,7 @@ const db = new Pool({ ...dbConfig(), max: 3 });
 const ACCOUNT = '123456789012';
 const OTHER_ACCOUNT = '111122223333';
 const END = '2026-11-27';
+const FETCHED_AT = '2026-12-01T20:00:00.000Z';
 const orgIds: string[] = [];
 const userIds: string[] = [];
 const suffix = () => `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -72,7 +73,8 @@ const flatZero = (jumpBack: number, to: number): Values => Array.from({ length: 
 
 async function seed(orgId: string, services: Record<string, Values>, account = ACCOUNT) {
   const r = await runDetection({ source: db, now: () => new Date(), log: () => undefined }, {
-    organizationId: orgId, account: { account_id: account }, series: trend(services), fetchedAt: new Date().toISOString(), trigger: 'daily',
+    // The fixtures' fetch time (END + 4 days, 20:00 UTC), never the real date: which days count as finished follows it (AWS lag guard).
+    organizationId: orgId, account: { account_id: account }, series: trend(services), fetchedAt: FETCHED_AT, trigger: 'daily',
   });
   if (r.outcome !== 'ok') throw new Error(`seed failed: ${JSON.stringify(r)}`);
 }

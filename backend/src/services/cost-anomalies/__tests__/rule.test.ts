@@ -9,15 +9,25 @@
 import { COST_ANOMALY_THRESHOLDS } from '../../../config/cost-anomalies';
 import { addDays, DayEvaluation, evaluateDay, median, severityOf } from '../rule';
 import { accountSeriesFrom, chartSeries, evaluateAccount } from '../series';
+import type { CostTrendPoint } from '../../aws-cost.service';
 import {
-  datesEnding, icpAccount, MONTHLY_END, monthlyFee, pyWeekday, SIM_END, SIM_FIXTURES, steady, trendPoints, Values,
+  datesEnding, icpAccount, MONTHLY_END, monthlyFee, ninetyDayReadAt, pyWeekday, SIM_END, SIM_FIXTURES, steady, trendPoints, Values,
 } from './fixtures';
 
 const S = 'Amazon Elastic Compute Cloud - Compute';
 
+/**
+ * Most fixtures here state each day's report state themselves. They are read as
+ * fetched at 20:00 UTC four days after their last date, so the AWS-lag guard keeps
+ * exactly the days they mark final. The guard itself is tested in "AWS lag" below,
+ * on the real costReportStates() output.
+ */
+const fetchedAfter = (points: ReadonlyArray<CostTrendPoint>) => new Date(`${addDays(points[points.length - 1].date.slice(0, 10), 4)}T20:00:00Z`);
+const seriesOf = (points: ReadonlyArray<CostTrendPoint>, asOf: Date = fetchedAfter(points)) => accountSeriesFrom(points, asOf);
+
 /** The service's evaluation on its last day, and how many other days of the series are flagged. */
 function verdict(values: Values, end = SIM_END) {
-  const series = accountSeriesFrom(trendPoints(end, { [S]: values }));
+  const series = seriesOf(trendPoints(end, { [S]: values }));
   const days = series.services.get(S)!;
   const all = series.finishedDays.map((d) => evaluateDay(days, d));
   const last = all[all.length - 1];
@@ -143,7 +153,7 @@ describe('credits and refunds', () => {
     const n = 60;
     const jump = (to: number): Values => Array.from({ length: n }, (_, i) => (i < 5 ? null : i === 5 ? 0.02 : i < n - 1 ? 0 : to));
     const points = trendPoints(SIM_END, { A: jump(18), B: jump(42), C: jump(130), D: jump(6), E: jump(3) });
-    const account = evaluateAccount(accountSeriesFrom(points));
+    const account = evaluateAccount(seriesOf(points));
     const last = Object.fromEntries(account.results.map((r) => [r.service, r.evaluations[r.evaluations.length - 1]]));
     expect(Object.fromEntries(Object.entries(last).map(([k, e]) => [k, e.kind === 'evaluated' ? e.severity : e.reason]))).toEqual({
       A: 'low', B: 'medium', C: 'high', D: 'low', E: null,
@@ -172,10 +182,10 @@ describe('missing days vs genuine $0 days', () => {
 
   it('a day missing from the series (or not finished) is never $0: T is not evaluated', () => {
     const points = trendPoints(SIM_END, { [S]: steady() }).filter((p) => p.date !== addDays(SIM_END, -4));
-    const days = accountSeriesFrom(points).services.get(S)!;
+    const days = seriesOf(points).services.get(S)!;
     expect(evaluateDay(days, SIM_END)).toMatchObject({ kind: 'not_evaluated', reason: 'baseline_incomplete' });
     const updating = trendPoints(SIM_END, { [S]: steady() }, { [addDays(SIM_END, -4)]: 'updating' });
-    expect(evaluateDay(accountSeriesFrom(updating).services.get(S)!, SIM_END)).toMatchObject({ kind: 'not_evaluated', reason: 'baseline_incomplete' });
+    expect(evaluateDay(seriesOf(updating).services.get(S)!, SIM_END)).toMatchObject({ kind: 'not_evaluated', reason: 'baseline_incomplete' });
   });
 
   it('updating and not-reported days are never evaluated or flagged, whatever their amount', () => {
@@ -183,7 +193,7 @@ describe('missing days vs genuine $0 days', () => {
     s.push(500, 900, 1200);
     const end = addDays(SIM_END, 3);
     const points = trendPoints(end, { [S]: s }, { [addDays(SIM_END, 1)]: 'updating', [addDays(SIM_END, 2)]: 'not_reported', [end]: 'not_reported' });
-    const series = accountSeriesFrom(points);
+    const series = seriesOf(points);
     expect(series.finishedThrough).toBe(SIM_END);
     const account = evaluateAccount(series);
     expect(account.finishedThrough).toBe(SIM_END);
@@ -194,7 +204,7 @@ describe('missing days vs genuine $0 days', () => {
   it('a point without byService (an older cache shape) is not a finished day', () => {
     const points = trendPoints(SIM_END, { [S]: steady() });
     delete (points[points.length - 1] as { byService?: unknown }).byService;
-    expect(accountSeriesFrom(points).finishedThrough).toBe(addDays(SIM_END, -1));
+    expect(seriesOf(points).finishedThrough).toBe(addDays(SIM_END, -1));
   });
 });
 
@@ -213,13 +223,13 @@ describe('a new service accumulating history', () => {
 
   it('is reported as too new with its day count and expected start date, then not once it has 14 days', () => {
     const young = trendPoints(end, { [S]: steady(), New: values.map((v, i) => (i < 50 ? null : v)) });
-    const tooNew = evaluateAccount(accountSeriesFrom(young)).tooNew;
+    const tooNew = evaluateAccount(seriesOf(young)).tooNew;
     expect(tooNew).toEqual([{ service: 'New', historyDays: 10, firstEvaluableDay: addDays(addDays(end, -9), 14) }]);
-    expect(evaluateAccount(accountSeriesFrom(trendPoints(end, { New: values }))).tooNew).toEqual([]);
+    expect(evaluateAccount(seriesOf(trendPoints(end, { New: values }))).tooNew).toEqual([]);
   });
 
   it('a service never charged is neither evaluated nor reported', () => {
-    const account = evaluateAccount(accountSeriesFrom(trendPoints(end, { [S]: steady(), Zero: Array(45).fill(0.001) })));
+    const account = evaluateAccount(seriesOf(trendPoints(end, { [S]: steady(), Zero: Array(45).fill(0.001) })));
     expect(account.results.map((r) => r.service)).toEqual([S]);
     expect(account.tooNew).toEqual([]);
     expect(account.servicesSeen).toBe(1);
@@ -302,10 +312,11 @@ describe('each check, isolated (a fixture only that check blocks)', () => {
 });
 
 describe('an ICP-sized account (~$1,000/day across 15 services) is not noisy', () => {
+  const ICP_FETCHED = new Date('2026-12-01T20:00:00Z'); // the account's last date is "today"
   it('no day of the 30 re-evaluated finished days is flagged, and every service is evaluated', () => {
     for (const seed of [20261201, 7, 99, 424242]) {
       const { points, services } = icpAccount('2026-12-01', seed);
-      const account = evaluateAccount(accountSeriesFrom(points));
+      const account = evaluateAccount(seriesOf(points, ICP_FETCHED));
       const flagged = account.results.flatMap((r) => r.evaluations.filter((e) => e.kind === 'evaluated' && e.flagged).map((e) => `${r.service} ${e.day}`));
       expect({ seed, flagged }).toEqual({ seed, flagged: [] });
       expect(account.servicesSeen).toBe(services.length);
@@ -322,7 +333,7 @@ describe('an ICP-sized account (~$1,000/day across 15 services) is not noisy', (
     const day = addDays('2026-12-01', -6);
     const p = points.find((x) => x.date === day)!;
     p.byService = p.byService!.map((s) => (s.service === 'Amazon DynamoDB' ? { ...s, amount: s.amount + 90 } : s));
-    const account = evaluateAccount(accountSeriesFrom(points));
+    const account = evaluateAccount(seriesOf(points, ICP_FETCHED));
     const flagged = account.results.flatMap((r) => r.evaluations.filter((e) => e.kind === 'evaluated' && e.flagged).map((e) => [r.service, e.day, (e as any).severity]));
     expect(flagged).toEqual([['Amazon DynamoDB', day, 'medium']]);
   });
@@ -330,21 +341,99 @@ describe('an ICP-sized account (~$1,000/day across 15 services) is not noisy', (
 
 describe('the account evaluation', () => {
   it('re-evaluates exactly the latest 30 finished days of every charged service', () => {
-    const account = evaluateAccount(accountSeriesFrom(trendPoints(SIM_END, { [S]: steady() })));
+    const account = evaluateAccount(seriesOf(trendPoints(SIM_END, { [S]: steady() })));
     expect(account.results[0].evaluations.map((e) => e.day)).toEqual(datesEnding(SIM_END, 30));
     expect(account.evaluatedFrom).toBe(addDays(SIM_END, -29));
   });
 
   it('service identity is the raw Cost Explorer SERVICE string', () => {
-    const account = evaluateAccount(accountSeriesFrom(trendPoints(SIM_END, { 'Amazon Elastic Compute Cloud - Compute': steady(), 'EC2 - Other': steady() })));
+    const account = evaluateAccount(seriesOf(trendPoints(SIM_END, { 'Amazon Elastic Compute Cloud - Compute': steady(), 'EC2 - Other': steady() })));
     expect(account.results.map((r) => r.service)).toEqual(['Amazon Elastic Compute Cloud - Compute', 'EC2 - Other']);
   });
 
   it('the chart series is the 30 finished days ending on the day, with the rule\'s baseline per day', () => {
-    const series = accountSeriesFrom(trendPoints(SIM_END, { [S]: SIM_FIXTURES.F3a_one_spike.values() }));
+    const series = seriesOf(trendPoints(SIM_END, { [S]: SIM_FIXTURES.F3a_one_spike.values() }));
     const chart = chartSeries(series, S, SIM_END);
     expect(chart).toHaveLength(30);
     expect(chart[29]).toEqual({ date: SIM_END, spend: 35, baseline: evaluated(evaluateDay(series.services.get(S)!, SIM_END)).baseline });
     expect(chart[0].date).toBe(addDays(SIM_END, -29));
+  });
+});
+
+/**
+ * Review S-1: "finished days" respect the AWS lag on every account. Each series is a
+ * 90-day read with the REAL costReportStates() at the fetch time (fixtures
+ * ninetyDayReadAt), never hand-written states. costReportStates() marks only the most
+ * recent period with line items 'updating', so a line item for today makes today-1 ..
+ * today-3 'final'; the guard in accountSeriesFrom keeps them out regardless.
+ */
+describe('AWS lag: today-3 .. today of the fetch day are never finished', () => {
+  const NOW = new Date('2026-12-01T20:00:00Z');
+  const back = (k: number) => addDays('2026-12-01', -k);
+  const EC2 = 'Amazon Elastic Compute Cloud - Compute';
+  const KMS = 'AWS Key Management Service';
+  const flaggedOf = (account: ReturnType<typeof evaluateAccount>) =>
+    account.results.flatMap((r) => r.evaluations.filter((e) => e.kind === 'evaluated' && e.flagged).map((e) => `${r.service} ${e.day} ${(e as any).severity}`));
+  const stateOf = (points: CostTrendPoint[], k: number) => points.find((p) => p.date === back(k))!.reportState;
+
+  it('A. normal lag (no line items after today-3): finished through today-4', () => {
+    const points = ninetyDayReadAt(NOW, (_d, b): Record<string, number> => (b < 3 ? {} : { [EC2]: 10 }));
+    expect([4, 3, 2, 1, 0].map((k) => stateOf(points, k))).toEqual(['final', 'updating', 'not_reported', 'not_reported', 'not_reported']);
+    expect(seriesOf(points, NOW).finishedThrough).toBe(back(4));
+  });
+
+  it('B. line items through today: the real states call today-3 .. today-1 final, yet only through today-4 is finished', () => {
+    const points = ninetyDayReadAt(NOW, (_d, b) => ({ [EC2]: b === 0 ? 1 : 10 }));
+    expect([4, 3, 2, 1, 0].map((k) => stateOf(points, k))).toEqual(['final', 'final', 'final', 'final', 'updating']);
+    const series = seriesOf(points, NOW);
+    expect(series.finishedThrough).toBe(back(4));
+    for (const k of [3, 2, 1, 0]) expect(series.finishedDays).not.toContain(back(k));
+    expect(flaggedOf(evaluateAccount(series))).toEqual([]);
+  });
+
+  it('C. a small service posts today while EC2 stops at today-3: EC2 is never counted as $0.00 on a day AWS has not reported', () => {
+    const points = ninetyDayReadAt(NOW, (_d, b): Record<string, number> => (b < 3 ? { [KMS]: 0.03 } : { [EC2]: 10, [KMS]: 0.03 }));
+    expect([4, 3, 2, 1, 0].map((k) => stateOf(points, k))).toEqual(['final', 'final', 'final', 'final', 'updating']);
+    const series = seriesOf(points, NOW);
+    expect(series.finishedThrough).toBe(back(4));
+    const ec2 = series.services.get(EC2)!;
+    // Every finished day of EC2 is a reported day ($10); none is a lag-made $0.
+    expect(series.finishedDays.filter((d) => d >= ec2.firstCharge! && ec2.spendOn(d) === 0)).toEqual([]);
+    expect(ec2.isFinished(back(2))).toBe(false);
+    expect(ec2.isFinished(back(1))).toBe(false);
+    expect(flaggedOf(evaluateAccount(series))).toEqual([]);
+  });
+
+  it('D. credit-funded account whose credits post 2 days late: no flag on the gross days, and none to withdraw once the credits post', () => {
+    // Fetch 1 (Dec 1): today-2 and today-1 show the gross $40 (credits not posted yet).
+    // EC2 is charged $0.02 on the read's first day, then credits cover it ($0.00 net) until the gross days.
+    const creditFunded = (_d: string, b: number) => ({ [EC2]: b === 0 ? 5 : b <= 2 ? 40 : b === 90 ? 0.02 : 0 });
+    const first = ninetyDayReadAt(NOW, creditFunded);
+    expect([4, 3, 2, 1, 0].map((k) => stateOf(first, k))).toEqual(['final', 'final', 'final', 'final', 'updating']);
+    const atFirst = evaluateAccount(seriesOf(first, NOW));
+    expect(atFirst.finishedThrough).toBe(back(4));
+    expect(flaggedOf(atFirst)).toEqual([]);
+    // Without the guard those gross days are final and flagged Medium (the reviewer's case D):
+    // the same series read with today-1 treated as finishable shows what the guard prevents.
+    const unguarded = evaluateAccount(accountSeriesFrom(first, new Date('2026-12-05T20:00:00Z')));
+    expect(flaggedOf(unguarded)).toEqual([`${EC2} ${back(2)} medium`, `${EC2} ${back(1)} medium`]);
+
+    // Fetch 2 (Dec 4): the credits have posted, those days net $0; still nothing flagged.
+    const LATER = new Date('2026-12-04T20:00:00Z');
+    const second = ninetyDayReadAt(LATER, creditFunded);
+    expect(second.filter((p) => p.date === back(2) || p.date === back(1)).map((p) => p.netTotal)).toEqual([0, 0]);
+    const atSecond = evaluateAccount(seriesOf(second, LATER));
+    expect(atSecond.finishedThrough).toBe('2026-11-30');
+    expect(atSecond.servicesEvaluated).toBe(1); // evaluated, not skipped
+    expect(flaggedOf(atSecond)).toEqual([]);
+  });
+
+  it('the guard follows the fetch time, not the clock; an invalid fetch time finishes nothing', () => {
+    const points = trendPoints('2026-11-30', { [S]: steady() }); // every day 'final' as given
+    expect(accountSeriesFrom(points, new Date('2026-12-01T20:00:00Z')).finishedThrough).toBe('2026-11-27');
+    expect(accountSeriesFrom(points, new Date('2026-12-01T00:00:00Z')).finishedThrough).toBe('2026-11-27');
+    expect(accountSeriesFrom(points, new Date('2026-11-30T23:59:59Z')).finishedThrough).toBe('2026-11-26');
+    expect(accountSeriesFrom(points, new Date('2026-12-04T00:00:00Z')).finishedThrough).toBe('2026-11-30');
+    expect(accountSeriesFrom(points, new Date('not a date')).finishedDays).toEqual([]);
   });
 });

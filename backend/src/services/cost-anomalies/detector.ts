@@ -91,7 +91,8 @@ export async function runDetection(deps: DetectionDeps, input: DetectionInput): 
     return { outcome: 'skipped', reason: 'account_id_unknown' };
   }
   const startedAt = deps.now();
-  const series = accountSeriesFrom(input.series);
+  // Finished days are decided as of the fetch: never today-3 .. today of that day (AWS lag).
+  const series = accountSeriesFrom(input.series, new Date(input.fetchedAt));
   const evaluation = evaluateAccount(series);
   const base: Omit<repo.RunRecord, 'outcome' | 'errorCode' | 'finishedAt'> = {
     awsAccountId,

@@ -5,17 +5,26 @@
  * reads, and the evaluation of an account's latest finished days. Pure.
  *
  * Data contract:
- *   - a day is FINISHED only when its point has reportState 'final' and a
- *     byService array (cost-trend-report-state.ts; today-3 .. today are
- *     'updating' or 'not_reported' and never used). A point without
- *     byService (an older cache shape) is not finished;
+ *   - a day is FINISHED only when ALL of these hold:
+ *       - its point has reportState 'final' (cost-trend-report-state.ts);
+ *       - it has a byService array (a point without one, an older cache
+ *         shape, is not finished);
+ *       - it is before updatingWindowStart(asOf): on or before today-4,
+ *         where today is the UTC day the series was fetched (`asOf`).
+ *     The last rule is the AWS-lag guard (review S-1). costReportStates()
+ *     marks only the single most recent period with line items 'updating',
+ *     so when any service has a line item for today, today-1 .. today-3 are
+ *     all 'final' even though Cost Explorer has not finished them: services
+ *     it has not reported yet would read as $0.00 and late credits would
+ *     raise, then withdraw, findings. today-3 .. today are therefore never
+ *     used, whatever their state;
  *   - service identity is the RAW Cost Explorer SERVICE string (byService),
  *     never the display name, the category buckets or byServiceDisplay;
  *   - on a finished day a service without a group is a genuine $0.00;
  *   - amounts are used unclamped: credit days stay negative.
  */
 import { COST_ANOMALY_THRESHOLDS, CostAnomalyThresholds } from '../../config/cost-anomalies';
-import type { CostReportState } from '../cost-trend-report-state';
+import { CostReportState, updatingWindowStart } from '../cost-trend-report-state';
 import { addDays, baselineFor, DayEvaluation, evaluateDay, historyDaysBefore, ServiceDays } from './rule';
 
 export interface TrendPointLike {
@@ -35,11 +44,18 @@ export interface AccountSeries {
   services: Map<string, ServiceDays>;
 }
 
-export function accountSeriesFrom(points: ReadonlyArray<TrendPointLike>, t: CostAnomalyThresholds = COST_ANOMALY_THRESHOLDS): AccountSeries {
+/**
+ * `asOf`: when the series was fetched from Cost Explorer (the instant its
+ * report states were decided for). Required: no caller can skip the lag
+ * guard. An invalid instant finishes no day (fails closed).
+ */
+export function accountSeriesFrom(points: ReadonlyArray<TrendPointLike>, asOf: Date, t: CostAnomalyThresholds = COST_ANOMALY_THRESHOLDS): AccountSeries {
+  // Days on or after this one (today-3 at asOf, UTC) are never finished. '' finishes nothing.
+  const lagFrom = asOf instanceof Date && Number.isFinite(asOf.getTime()) ? updatingWindowStart(asOf) : '';
   const byDay = new Map<string, Map<string, number>>();
   for (const p of points) {
     const day = typeof p.date === 'string' ? p.date.slice(0, 10) : '';
-    if (p.reportState !== 'final' || !Array.isArray(p.byService) || !DAY.test(day)) continue;
+    if (p.reportState !== 'final' || !Array.isArray(p.byService) || !DAY.test(day) || !(day < lagFrom)) continue;
     const amounts = byDay.get(day) ?? new Map<string, number>();
     for (const { service, amount } of p.byService) {
       if (typeof service !== 'string' || service === '' || !Number.isFinite(amount)) continue;
