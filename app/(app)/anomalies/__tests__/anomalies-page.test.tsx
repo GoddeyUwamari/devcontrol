@@ -129,6 +129,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers()
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
 })
 
 async function renderMain(days: AnomalyDay[] = mainDays(), api: Api = {}) {
@@ -784,5 +785,60 @@ describe('fix round 2, S-2: a withdrawn day\'s panel shows the revised spend; th
     expect(outsideHistory(panel)).toContain('Nov 20Revised $220.00')
     expect(outsideHistory(panel)).not.toMatch(/\$640\.00|\$650\.00|\$1,290\.00|High|so each is/)
     expect(within(panel).getByTestId('detail-history').textContent).toContain('Nov 20 added to this anomaly · was $650.00, High')
+  })
+})
+
+describe('fix round 2, S-3: the detail panel keeps and returns focus', () => {
+  const desktopWidth = (matches: boolean) => vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: matches && query === '(min-width: 768px)', media: query, addEventListener: () => {}, removeEventListener: () => {},
+  }))
+  const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+  async function openFromViewDetails() {
+    const opener = within(rowFor('EC2')).getByRole('button', { name: /View details/ })
+    opener.focus()
+    fireEvent.click(opener)
+    const panel = await screen.findByTestId('anomaly-detail')
+    await within(panel).findByTestId('detail-chart-desktop')
+    return { opener, panel }
+  }
+
+  it('desktop: focus starts on Close; Tab and Shift+Tab wrap inside; Escape closes and returns focus to "View details"', async () => {
+    desktopWidth(true)
+    await renderMain()
+    const { opener, panel } = await openFromViewDetails()
+    expect(document.activeElement).toBe(within(panel).getByRole('button', { name: 'Close' }))
+    const items = [...panel.querySelectorAll<HTMLElement>(FOCUSABLE)]
+    const first = items[0]
+    const last = items[items.length - 1]
+    last.focus()
+    fireEvent.keyDown(last, { key: 'Tab' })
+    expect(document.activeElement).toBe(first)
+    fireEvent.keyDown(first, { key: 'Tab', shiftKey: true })
+    expect(document.activeElement).toBe(last)
+    // Focus somehow behind the backdrop: the next Tab brings it back into the panel.
+    screen.getByTestId('account-filter').focus()
+    fireEvent.keyDown(document.activeElement!, { key: 'Tab' })
+    expect(panel.contains(document.activeElement)).toBe(true)
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    expect(screen.queryByTestId('anomaly-detail')).toBeNull()
+    expect(document.activeElement).toBe(opener)
+  })
+
+  it('desktop: Close returns focus to "View details" too', async () => {
+    desktopWidth(true)
+    await renderMain()
+    const { opener, panel } = await openFromViewDetails()
+    fireEvent.click(within(panel).getByRole('button', { name: 'Close' }))
+    expect(screen.queryByTestId('anomaly-detail')).toBeNull()
+    expect(document.activeElement).toBe(opener)
+  })
+
+  it('phone: focus starts on the back control', async () => {
+    desktopWidth(false)
+    await renderMain()
+    const { opener, panel } = await openFromViewDetails()
+    expect(document.activeElement).toBe(within(panel).getByRole('button', { name: 'Back to anomalies' }))
+    fireEvent.click(within(panel).getByRole('button', { name: 'Back to anomalies' }))
+    expect(document.activeElement).toBe(opener)
   })
 })

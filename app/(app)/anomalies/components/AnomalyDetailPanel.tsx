@@ -25,6 +25,22 @@ import { DetailChart } from './DetailChart'
 
 export type GroupAction = (spec: ActionSpec, group: AnomalyGroup) => Promise<{ ok: boolean; text: string }>
 
+/** The app's md breakpoint (Tailwind default, 768 px): the side panel above it, the full phone page below. */
+const DESKTOP_QUERY = '(min-width: 768px)'
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+
+/** Focusable elements inside `root` that are shown at this width (each breakpoint hides the other's controls). */
+function focusablesIn(root: HTMLElement): HTMLElement[] {
+  const shown = (el: HTMLElement) => {
+    for (let n: HTMLElement | null = el; n && n !== root.parentElement; n = n.parentElement) {
+      const style = window.getComputedStyle(n)
+      if (style.display === 'none' || style.visibility === 'hidden') return false
+    }
+    return true
+  }
+  return [...root.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(shown)
+}
+
 export function AnomalyDetailPanel({ group, account, detail, chart, detailState, onRetry, nextDay, creditSince, nameOf, onAction, onClose }: {
   group: AnomalyGroup
   account: string
@@ -43,14 +59,41 @@ export function AnomalyDetailPanel({ group, account, detail, chart, detailState,
 }) {
   const closeRef = useRef<HTMLButtonElement>(null)
   const backRef = useRef<HTMLButtonElement>(null)
+  const dialogRef = useRef<HTMLElement>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null)
 
+  // S-3: a modal dialog. Focus starts on Close (desktop) or the back control (phone), Tab and Shift+Tab stay inside it,
+  // Escape closes it, and closing returns focus to the control that opened it ("View details").
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
+    const opener = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { onClose(); return }
+      const root = dialogRef.current
+      if (e.key !== 'Tab' || !root) return
+      const items = focusablesIn(root)
+      if (items.length === 0) { e.preventDefault(); return }
+      const first = items[0]
+      const last = items[items.length - 1]
+      const active = document.activeElement
+      if (!(active instanceof Node) || !root.contains(active)) {
+        e.preventDefault()
+        ;(e.shiftKey ? last : first).focus()
+      } else if (e.shiftKey && active === first) {
+        e.preventDefault()
+        last.focus()
+      } else if (!e.shiftKey && active === last) {
+        e.preventDefault()
+        first.focus()
+      }
+    }
     document.addEventListener('keydown', onKey)
-    ;(closeRef.current?.offsetParent ? closeRef.current : backRef.current)?.focus()
-    return () => document.removeEventListener('keydown', onKey)
+    const desktop = typeof window.matchMedia === 'function' && window.matchMedia(DESKTOP_QUERY).matches
+    ;(desktop ? closeRef.current : backRef.current)?.focus()
+    return () => {
+      document.removeEventListener('keydown', onKey)
+      if (opener?.isConnected) opener.focus()
+    }
   }, [onClose])
 
   const label = serviceLabel(group.service)
@@ -96,7 +139,7 @@ export function AnomalyDetailPanel({ group, account, detail, chart, detailState,
 
   return (
     <div className="fixed inset-0 z-[60] flex justify-end md:bg-[rgba(15,23,42,0.35)]" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose() }}>
-      <aside role="dialog" aria-modal="true" aria-labelledby={titleId} aria-label="Anomaly details" data-testid="anomaly-detail"
+      <aside ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={titleId} aria-label="Anomaly details" data-testid="anomaly-detail"
         className="flex h-full w-full flex-col overflow-y-auto bg-white text-ink md:max-w-[660px] md:shadow-[-8px_0_24px_rgba(15,23,42,0.12)]">
 
         {/* Phone: back header */}
