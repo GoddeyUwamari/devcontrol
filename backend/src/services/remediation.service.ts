@@ -330,7 +330,7 @@ interface WriteGuard {
  * a Stop-flow change for a later PR, stage-a.md §8 / R19).
  * Listed by class name, not by class: the static SDK scans
  * (helpers/aws-sdk-scan.ts) model a command class only where it is
- * constructed, and every write here is a `new XCommand(...)` literal passed
+ * constructed, and every write here is a command literal (`new` + class) passed
  * straight to sendWrite() (pinned by remediation-containment.static.test.ts).
  */
 export const ALLOWED_WRITE_COMMANDS: Readonly<Partial<Record<ActionType, Readonly<Record<WriteOperation, readonly string[]>>>>> = {

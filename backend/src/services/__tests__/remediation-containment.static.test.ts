@@ -4,9 +4,13 @@
  * Reads the source, not the running service, so it fails as soon as a change
  * adds an AWS write or a way to reach one that this inventory does not list:
  *
- *   1. Every mutating AWS SDK command constructed anywhere in backend/src is
- *      one of the twelve pinned below, all in remediation.service.ts. A new
- *      write command anywhere fails until it is reviewed and listed here.
+ *   1. Every AWS SDK command constructed anywhere in backend/src whose verb is
+ *      not on an explicit READ-verb list (READ_VERBS below) counts as a write,
+ *      and every write is one of the twelve pinned below, all in
+ *      remediation.service.ts (plus the one reviewed non-customer exception,
+ *      platform STS AssumeRole). Unknown verbs are writes, so a new command
+ *      anywhere (PurgeQueue, SuspendProcesses, ...) fails until it is reviewed
+ *      and listed here.
  *   2. In remediation.service.ts, every one of those writes is constructed as
  *      the command argument of this.sendWrite(...) -- the one chokepoint that
  *      re-runs the execution gate (kill-switch first) and the per-action write
@@ -53,11 +57,22 @@ function sourceFiles(dir: string, extensions = ['.ts']): string[] {
 const rel = (file: string) => path.relative(BACKEND_SRC, file);
 
 /**
- * An AWS SDK command whose name starts with a verb that changes state. Reads
- * (Describe/Get/List/Search/Lookup/...) and STS AssumeRole are not writes.
+ * The verbs that only read (review S-1, founder ruling 2026-12-02). A command
+ * is a read only if its name starts with one of these as a whole word (the
+ * next character is an upper-case letter, or the name ends there):
+ * DescribeInstances, ListBuckets, GetCostAndUsage, HeadObject,
+ * LookupEvents, SearchResources, SelectObjectContent, Scan, Query,
+ * BatchGetItem. Every other command -- whatever its verb, known or new --
+ * is treated as a write. Add a verb here only after checking that no AWS
+ * command starting with it changes state.
  */
-const WRITE_VERB =
-  /^(Stop|Start|Terminate|Delete|Modify|Create|Put|Release|Detach|Attach|Update|Reboot|Associate|Disassociate|Revoke|Authorize|Run|Send|Tag|Untag|Remove|Add|Register|Deregister|Set|Restore|Copy|Import|Reset|Cancel|Invoke|Publish|Upload|Write|Batch|Execute|Apply|Allocate|Replace|Purchase|Enable|Disable|Rotate|Restart|Reject|Accept|Assign|Unassign|Move|Promote|Failover|Rebuild|Resize|Revert|Change|Merge|Complete|Abort|Begin|Commit|Rollback|Unmonitor|Monitor|Request|Provision|Deprovision|Unlock|Lock|Archive|Unarchive)/;
+const READ_VERBS = ['Describe', 'List', 'Get', 'Head', 'Lookup', 'Search', 'Select', 'Scan', 'Query', 'BatchGet'] as const;
+const READ_VERB = new RegExp(`^(${READ_VERBS.join('|')})(?=[A-Z]|$)`);
+
+/** `name` is the command's name without the `Command` suffix. */
+function isWriteCommand(name: string): boolean {
+  return !READ_VERB.test(name);
+}
 
 const COMMAND_CONSTRUCTION = /new\s+([A-Z][A-Za-z0-9]*)Command\s*\(/g;
 
@@ -65,10 +80,20 @@ function writeConstructions(file: string): Array<{ name: string; index: number }
   const text = fs.readFileSync(file, 'utf8');
   const found: Array<{ name: string; index: number }> = [];
   for (const match of text.matchAll(COMMAND_CONSTRUCTION)) {
-    if (WRITE_VERB.test(match[1])) found.push({ name: `${match[1]}Command`, index: match.index ?? 0 });
+    if (isWriteCommand(match[1])) found.push({ name: `${match[1]}Command`, index: match.index ?? 0 });
   }
   return found;
 }
+
+/**
+ * Non-read commands outside remediation.service.ts that were reviewed and are
+ * not changes to a customer's resources. Pinned exactly, so the list cannot
+ * grow silently.
+ */
+const REVIEWED_NON_CUSTOMER_WRITES = [
+  // Platform credential vending (STS): returns temporary credentials, changes no resource.
+  'services/platform-sts.ts: AssumeRoleCommand',
+];
 
 /** The twelve write constructions that exist today, all in remediation.service.ts (stage-a.md §2.4). */
 const PINNED_WRITES = [
@@ -94,11 +119,23 @@ describe('1. every mutating AWS command in backend/src is pinned and lives in re
     expect(files).toContain(SERVICE_FILE);
   });
 
-  it('no file but remediation.service.ts constructs a write command', () => {
+  it('the classifier: only the listed read verbs are reads; every other verb, known or new, is a write', () => {
+    for (const read of ['DescribeInstances', 'ListBuckets', 'GetCostAndUsage', 'HeadObject', 'LookupEvents', 'SearchResources', 'SelectObjectContent', 'Scan', 'Query', 'BatchGetItem']) {
+      expect([read, isWriteCommand(read)]).toEqual([read, false]);
+    }
+    // The review's probe verbs (SQS PurgeQueue, Auto Scaling SuspendProcesses) and others the old deny-list missed.
+    for (const write of ['PurgeQueue', 'SuspendProcesses', 'ResumeProcesses', 'PauseCluster', 'ExportImage', 'Subscribe', 'ShareDirectory',
+      'TransferDomain', 'IncreaseReplicationFactor', 'RetireGrant', 'EnterStandby', 'CloseAccount', 'ConfirmSubscription', 'BatchWriteItem',
+      'AssumeRole', 'StopInstances', 'Getaway', 'Listen', 'Describes', 'Scanner', 'X']) {
+      expect([write, isWriteCommand(write)]).toEqual([write, true]);
+    }
+  });
+
+  it('no file but remediation.service.ts constructs a write command (except the reviewed platform STS call)', () => {
     const elsewhere = files
       .filter((file) => file !== SERVICE_FILE)
       .flatMap((file) => writeConstructions(file).map(({ name }) => `${rel(file)}: ${name}`));
-    expect(elsewhere).toEqual([]);
+    expect(elsewhere).toEqual(REVIEWED_NON_CUSTOMER_WRITES);
   });
 
   it('remediation.service.ts constructs exactly the pinned writes', () => {
@@ -221,6 +258,7 @@ describe('4. the entry points are the two HTTP routers', () => {
       .sort();
     expect(importing).toEqual(['controllers/cost-recommendations.controller.ts', 'routes/remediation.routes.ts']);
   });
+
 
   it('the routers expose exactly the known write paths: remediation execute/rollback/approve/create and execute-remediation', () => {
     const routes = fs.readFileSync(path.join(BACKEND_SRC, 'routes/remediation.routes.ts'), 'utf8');
