@@ -37,7 +37,6 @@ const ACTION_LABELS: Record<string, string> = {
   rightsize_instance:        'Rightsize EC2 Instance',
   delete_snapshot:           'Delete Snapshot',
   delete_unattached_volume:  'Delete Unattached Volume',
-  enable_s3_lifecycle:       'Enable S3 Lifecycle Policy',
   downgrade_rds_instance:    'Downgrade RDS Instance',
   delete_unused_elasticip:   'Release Elastic IP',
 };
@@ -89,7 +88,8 @@ function WorkflowDetailPanel({
   workflow: RemediationWorkflow;
   onClose: () => void;
   onApprove: () => void;
-  onReject: () => void;
+  /** Called with the reason typed into this panel (stage-a.md R21: it used to be dropped). */
+  onReject: (reason: string) => void;
   onExecute: () => void;
   onRollback: () => void;
   isActing: boolean;
@@ -265,7 +265,7 @@ function WorkflowDetailPanel({
                       Cancel
                     </button>
                     <button
-                      onClick={onReject}
+                      onClick={() => onReject(rejectReason.trim())}
                       disabled={!rejectReason.trim() || isActing}
                       style={{ flex: 2, padding: '9px', background: '#DC2626', color: '#fff', border: 'none', borderRadius: 8, fontSize: '0.875rem', fontWeight: 600, cursor: 'pointer', opacity: (!rejectReason.trim() || isActing) ? 0.6 : 1 }}
                     >
@@ -373,7 +373,6 @@ export default function RemediationPage() {
 
   const [tab, setTab] = useState<TabFilter>('all');
   const [selected, setSelected] = useState<RemediationWorkflow | null>(null);
-  const [rejectReason, setRejectReason] = useState('');
   const [actingId, setActingId] = useState<string | null>(null);
   // Set when an action was refused for the plan.
   const [actionTierRequired, setActionTierRequired] = useState<TierRequired | null>(null);
@@ -402,9 +401,25 @@ export default function RemediationPage() {
     // Poll while executing; not once the server has refused for the plan.
     refetchInterval: (query) => (tierRequiredOf(query.state.error) ? false : 10000),
   });
-  const { data: workflows = [], isLoading, refetch } = listQuery;
-  // Failed with nothing loaded yet: an error, never an empty list.
-  const listFailed = listQuery.isError && listQuery.data === undefined;
+  // The KPI row counts every workflow, whatever tab is open (stage-a.md §2.1: it
+  // used to count the current tab's list, so "Pending" read Completed 0). On the
+  // All tab this is the same query and cache entry as the list.
+  const countsQuery = useQuery<RemediationWorkflow[]>({
+    queryKey: ['remediation', 'all'],
+    queryFn: () => remediationService.list(undefined),
+    enabled: isEnterprise,
+    refetchInterval: (query) => (tierRequiredOf(query.state.error) ? false : 10000),
+  });
+  const { data: workflows = [], isLoading } = listQuery;
+  const allWorkflows = countsQuery.data ?? [];
+  const refetch = () => {
+    listQuery.refetch();
+    if (tab !== 'all') countsQuery.refetch();
+  };
+  // Failed with nothing loaded yet: an error, never an empty list or zero counts.
+  const listFailed =
+    (listQuery.isError && listQuery.data === undefined) ||
+    (countsQuery.isError && countsQuery.data === undefined);
 
   // Fetch full workflow (with audit log) when panel opens
   const detailQuery = useQuery<RemediationWorkflow>({
@@ -416,7 +431,7 @@ export default function RemediationPage() {
 
   // The server refused for the plan (e.g. a restricted or changed plan): its gate.
   const tierRequired =
-    tierRequiredOf(listQuery.error) ?? tierRequiredOf(detailQuery.error) ?? actionTierRequired;
+    tierRequiredOf(listQuery.error) ?? tierRequiredOf(countsQuery.error) ?? tierRequiredOf(detailQuery.error) ?? actionTierRequired;
   const planNotice = usePlanNotice(tierRequired);
 
   const panelWorkflow = detail ?? selected;
@@ -444,17 +459,17 @@ export default function RemediationPage() {
   };
 
   const handleApprove = mutate(() => remediationService.approve(panelWorkflow!.id));
-  const handleReject  = mutate(() => remediationService.reject(panelWorkflow!.id, rejectReason));
+  const handleReject  = (reason: string) => mutate(() => remediationService.reject(panelWorkflow!.id, reason))();
   const handleExecute = mutate(() => remediationService.execute(panelWorkflow!.id));
   const handleRollback = mutate(() => remediationService.rollback(panelWorkflow!.id));
 
-  // KPI counts
-  const pending   = workflows.filter((w) => w.status === 'pending_approval').length;
-  const approved  = workflows.filter((w) => w.status === 'approved').length;
-  const completed = workflows.filter((w) => w.status === 'completed').length;
-  const failedCount = workflows.filter((w) => w.status === 'failed').length;
+  // KPI counts: from every workflow, not the open tab's list.
+  const pending   = allWorkflows.filter((w) => w.status === 'pending_approval').length;
+  const approved  = allWorkflows.filter((w) => w.status === 'approved').length;
+  const completed = allWorkflows.filter((w) => w.status === 'completed').length;
+  const failedCount = allWorkflows.filter((w) => w.status === 'failed').length;
   // Ruling Q5: only completed workflows' estimates above $0 count; with none, "None yet", never "$0/mo".
-  const savings   = workflows
+  const savings   = allWorkflows
     .filter((w) => w.status === 'completed')
     .map((w) => Number(w.estimated_savings))
     .filter((v) => Number.isFinite(v) && v > 0)
