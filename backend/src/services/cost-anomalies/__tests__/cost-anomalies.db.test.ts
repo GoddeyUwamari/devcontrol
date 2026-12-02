@@ -106,7 +106,7 @@ async function history(organizationId: string) {
   const { rows } = await admin.query(
     `SELECT d.service, to_char(d.usage_day, 'YYYY-MM-DD') AS day, h.actor_type, h.actor_user_id::text AS actor_user_id, h.from_status, h.to_status, h.reason
        FROM cost_anomaly_status_history h JOIN cost_anomaly_days d ON d.id = h.anomaly_day_id
-      WHERE h.organization_id = $1 ORDER BY h.created_at, h.id`,
+      WHERE h.organization_id = $1 ORDER BY h.seq`,
     [organizationId]
   );
   return rows;
@@ -652,6 +652,50 @@ describe('piggyback: detection after a real 90-day trend fetch', () => {
     const pro = await org('pro');
     const done = new Promise((resolve) => createCostAnomalyPiggyback({ ...deps, enabled: () => true, onDone: resolve })({ ...fetched(pro), account: { account_id: 'unknown' } as AwsAccountRow }));
     expect(await done).toEqual({ outcome: 'skipped', reason: 'account_id_unknown' });
+  });
+});
+
+describe('status history order under contention (review N-2)', () => {
+  it('a person\'s change committed while a detection waits on the account lock comes before that detection\'s withdrawal', async () => {
+    const a = await org();
+    const u = await user();
+    await detect(a, trend({ S: spiky({ 2: 45 }) }));
+    const [day] = await days(a);
+    const key = `cost_anomaly:${a}:${ACCOUNT}`;
+    const holder = await admin.connect();
+    let held = false;
+    try {
+      await holder.query('SELECT pg_advisory_lock(hashtextextended($1, 0))', [key]);
+      held = true;
+      // A revision that withdraws the day: its transaction begins, then waits on the account lock.
+      const revising = detect(a, trend({ S: spiky({ 2: 11 }) }));
+      const waiting = async () => (await admin.query(
+        `SELECT count(*)::int AS n FROM pg_locks
+          WHERE locktype = 'advisory' AND NOT granted
+            AND classid::bigint = ((hashtextextended($1, 0) >> 32) & 4294967295) AND objid::bigint = (hashtextextended($1, 0) & 4294967295)`,
+        [key])).rows[0].n > 0;
+      for (const until = Date.now() + 20_000; !(await waiting());) {
+        if (Date.now() > until) throw new Error('the detection never waited on the account lock');
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      // Meanwhile a person acknowledges the day, and commits.
+      await asUser(a, (c) => repo.changeStatusByUser(c, a, day.id, u, 'acknowledged', ['open'], null));
+      await holder.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [key]);
+      held = false;
+      expect(await revising).toMatchObject({ outcome: 'ok', withdrawn: 1 });
+    } finally {
+      if (held) await holder.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [key]).catch(() => undefined);
+      holder.release();
+    }
+    // What the API shows (historyFor): the order the changes happened, and times that agree with it.
+    const shown = (await asUser(a, (c) => repo.historyFor(c, a, [day.id]))) as repo.HistoryRow[];
+    expect(shown.map((h) => [h.actor === 'system' ? 'system' : 'user', h.from, h.to])).toEqual([
+      ['system', null, 'open'],
+      ['user', 'open', 'acknowledged'],
+      ['system', 'acknowledged', 'withdrawn'],
+    ]);
+    const times = shown.map((h) => Date.parse(h.at));
+    expect([...times].sort((x, y) => x - y)).toEqual(times);
   });
 });
 

@@ -151,10 +151,15 @@ CREATE INDEX cost_anomaly_days_org_day_idx ON public.cost_anomaly_days (organiza
 -- ---------------------------------------------------------------------------
 -- Status history: every change, append-only. actor_type 'system' (detection,
 -- withdrawal, re-qualification) or 'user' (actor_user_id; NULL once that user
--- is deleted). from_status NULL on first detection.
+-- is deleted). from_status NULL on first detection. Order = seq: assigned
+-- when the entry is written, which for one day is after that day's row lock,
+-- so it is the order the changes happened even when a transaction that began
+-- earlier (a detection waiting on its lock) writes after a person's change.
+-- created_at is the write time (clock_timestamp()), not the transaction start.
 -- ---------------------------------------------------------------------------
 CREATE TABLE public.cost_anomaly_status_history (
   id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  seq              BIGINT GENERATED ALWAYS AS IDENTITY,
   organization_id  UUID NOT NULL REFERENCES public.organizations(id) ON DELETE CASCADE,
   anomaly_day_id   UUID NOT NULL,
   actor_type       VARCHAR(8) NOT NULL CHECK (actor_type IN ('system', 'user')),
@@ -164,13 +169,14 @@ CREATE TABLE public.cost_anomaly_status_history (
   reason           VARCHAR(32) NOT NULL CHECK (reason ~ '^[a-z_]{1,32}$'),
   note             VARCHAR(500),
   details          JSONB CHECK (jsonb_typeof(details) = 'object'),
-  created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  created_at       TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+  CONSTRAINT cost_anomaly_status_history_seq_key UNIQUE (seq),
   CONSTRAINT cost_anomaly_status_history_day_fk FOREIGN KEY (anomaly_day_id, organization_id)
     REFERENCES public.cost_anomaly_days (id, organization_id) ON DELETE CASCADE,
   CONSTRAINT cost_anomaly_status_history_actor CHECK (actor_type = 'user' OR actor_user_id IS NULL),
   CONSTRAINT cost_anomaly_status_history_changed CHECK (from_status IS DISTINCT FROM to_status)
 );
-CREATE INDEX cost_anomaly_status_history_day_idx ON public.cost_anomaly_status_history (organization_id, anomaly_day_id, created_at);
+CREATE INDEX cost_anomaly_status_history_day_idx ON public.cost_anomaly_status_history (organization_id, anomaly_day_id, seq);
 
 -- ---------------------------------------------------------------------------
 -- Credit evidence per (organization, AWS account, service): whether the latest
@@ -223,6 +229,8 @@ REVOKE ALL ON TABLE public.cost_anomaly_runs FROM PUBLIC, devcontrol;
 REVOKE ALL ON TABLE public.cost_anomaly_days FROM PUBLIC, devcontrol;
 REVOKE ALL ON TABLE public.cost_anomaly_status_history FROM PUBLIC, devcontrol;
 REVOKE ALL ON TABLE public.cost_anomaly_credit_evidence FROM PUBLIC, devcontrol;
+-- The history's identity sequence: an INSERT draws from it without any privilege on it.
+REVOKE ALL ON SEQUENCE public.cost_anomaly_status_history_seq_seq FROM PUBLIC, devcontrol;
 GRANT SELECT, INSERT ON TABLE public.cost_anomaly_runs TO devcontrol;
 GRANT SELECT, INSERT, UPDATE ON TABLE public.cost_anomaly_days TO devcontrol;
 GRANT SELECT, INSERT ON TABLE public.cost_anomaly_status_history TO devcontrol;
@@ -289,4 +297,12 @@ BEGIN
       RAISE EXCEPTION 'demo_workspace_refuse_row trigger missing on % -- refusing to commit.', t;
     END IF;
   END LOOP;
+  IF pg_get_serial_sequence('public.cost_anomaly_status_history', 'seq') IS DISTINCT FROM 'public.cost_anomaly_status_history_seq_seq' THEN
+    RAISE EXCEPTION 'cost_anomaly_status_history.seq is not backed by its identity sequence -- refusing to commit.';
+  END IF;
+  IF has_sequence_privilege('devcontrol', 'public.cost_anomaly_status_history_seq_seq', 'USAGE')
+     OR has_sequence_privilege('devcontrol', 'public.cost_anomaly_status_history_seq_seq', 'SELECT')
+     OR has_sequence_privilege('devcontrol', 'public.cost_anomaly_status_history_seq_seq', 'UPDATE') THEN
+    RAISE EXCEPTION 'devcontrol holds a privilege on the history sequence -- refusing to commit.';
+  END IF;
 END $$;

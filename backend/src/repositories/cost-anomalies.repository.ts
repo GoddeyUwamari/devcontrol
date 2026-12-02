@@ -328,12 +328,13 @@ export interface HistoryRow {
   at: string;
 }
 
+/** The days' history in the order the changes happened (seq: assigned at write time, under the day's row lock; never the transaction start). */
 export async function historyFor(client: Queryable, organizationId: string, dayIds: string[]): Promise<HistoryRow[]> {
   const { rows } = await client.query(
     `SELECT anomaly_day_id::text AS day_id, actor_type, actor_user_id::text AS actor_user_id, from_status, to_status, reason, note, details, created_at
        FROM cost_anomaly_status_history
       WHERE organization_id = $1 AND anomaly_day_id = ANY($2::uuid[])
-      ORDER BY created_at, id`,
+      ORDER BY seq`,
     [organizationId, dayIds]
   );
   return rows.map((r) => ({
