@@ -37,6 +37,37 @@ const ROLLBACK_SQL = fs.readFileSync(path.join(ADMIN_DIR, '202612011200_create_c
 const TABLE = /cost_anomaly_(runs|days|status_history|credit_evidence)/;
 const SRC = path.join(__dirname, '../..');
 
+/**
+ * The one place outside the repository allowed to name the tables in code:
+ * the AI-evidence inventory, which must classify every table
+ * (ai/evidence/__tests__/completeness.test.ts) and lists these four as NOT
+ * evidence. Allowed: that file only, inside that object literal only, and
+ * only as its `cost_anomaly_<table>: '<reason>',` keys. Any other mention,
+ * in that file or anywhere else, still fails the guard.
+ */
+const ALLOWED_LISTING = { file: 'services/ai/evidence/data-sources.ts', list: 'EXCLUDED_TABLES' } as const;
+const ALLOWED_KEY = /^[ \t]*cost_anomaly_(runs|days|status_history|credit_evidence): '[^'\n]*',[ \t]*$/gm;
+
+/** The allowed object literal's text (from its declaration to its closing `};`), or null when absent. */
+function allowedBlockBounds(code: string): { start: number; end: number } | null {
+  const start = code.indexOf(`export const ${ALLOWED_LISTING.list}: Readonly<Record<string, string>> = {`);
+  if (start < 0) return null;
+  const end = code.indexOf('\n};', start);
+  return end < 0 ? null : { start, end };
+}
+function allowedBlockOf(code: string): string | null {
+  const b = allowedBlockBounds(code);
+  return b ? code.slice(b.start, b.end) : null;
+}
+
+/** Whether `code` (comments already removed) names a table anywhere the allowance does not cover. */
+function namesTablesOutsideAllowance(rel: string, code: string): boolean {
+  if (rel !== ALLOWED_LISTING.file) return TABLE.test(code);
+  const b = allowedBlockBounds(code);
+  if (b === null) return TABLE.test(code);
+  return TABLE.test(code.slice(0, b.start) + code.slice(b.start, b.end).replace(ALLOWED_KEY, '') + code.slice(b.end));
+}
+
 function dbConfig() {
   return {
     host: process.env.DB_HOST || 'localhost',
@@ -181,8 +212,33 @@ describe('statically: only the repository names the tables, behind flag-gated ca
   const rel = (f: string) => path.relative(SRC, f).split(path.sep).join('/');
   const code = (f: string) => withoutComments(fs.readFileSync(f, 'utf8'));
 
-  it('no source file but the repository names a cost_anomaly_* table in code', () => {
-    expect(files(SRC).filter((f) => TABLE.test(code(f))).map(rel)).toEqual(['repositories/cost-anomalies.repository.ts']);
+  it('no source file but the repository names a cost_anomaly_* table in code (the AI-evidence exclusion keys excepted)', () => {
+    expect(files(SRC).filter((f) => namesTablesOutsideAllowance(rel(f), code(f))).map(rel)).toEqual(['repositories/cost-anomalies.repository.ts']);
+  });
+
+  it('the one allowance is exactly the four table keys of EXCLUDED_TABLES in services/ai/evidence/data-sources.ts', () => {
+    const source = code(path.join(SRC, ALLOWED_LISTING.file));
+    const block = allowedBlockOf(source);
+    expect(block).not.toBeNull();
+    expect([...(block as string).matchAll(ALLOWED_KEY)].map((m) => m[1]).sort()).toEqual(['credit_evidence', 'days', 'runs', 'status_history']);
+    // Without the allowance the file would fail the guard: the allowance is what lets it pass.
+    expect(TABLE.test(source)).toBe(true);
+    expect(namesTablesOutsideAllowance(ALLOWED_LISTING.file, source)).toBe(false);
+  });
+
+  it('the guard still fails for anything else: a new unlisted file, a copy of the listing elsewhere, a statement in the allowed file', () => {
+    const real = code(path.join(SRC, ALLOWED_LISTING.file));
+    // A new, unlisted file that names a table, in SQL or in a plain string.
+    expect(namesTablesOutsideAllowance('services/new-thing.ts', `export const q = 'SELECT count(*) FROM cost_anomaly_days';\n`)).toBe(true);
+    expect(namesTablesOutsideAllowance('jobs/other.job.ts', 'const t = `cost_anomaly_status_history`;\n')).toBe(true);
+    // The exact allowed listing, copied into any other file.
+    expect(namesTablesOutsideAllowance('services/ai/evidence/data-sources-copy.ts', real)).toBe(true);
+    expect(namesTablesOutsideAllowance('services/new-thing.ts', real)).toBe(true);
+    // The allowed file, with a table named anywhere outside that list's keys.
+    expect(namesTablesOutsideAllowance(ALLOWED_LISTING.file, `${real}\nexport const q = 'SELECT 1 FROM cost_anomaly_runs';\n`)).toBe(true);
+    expect(namesTablesOutsideAllowance(ALLOWED_LISTING.file, real.replace('users: ', "users_note: 'cost_anomaly_days',\n  users: "))).toBe(true);
+    // The allowed file with the list renamed: no allowance at all.
+    expect(namesTablesOutsideAllowance(ALLOWED_LISTING.file, real.replace(`export const ${ALLOWED_LISTING.list}:`, 'export const OTHER_TABLES:'))).toBe(true);
   });
 
   it('the repository is imported only by the detector, the daily job and the router; the detector only by the piggyback and the job', () => {
