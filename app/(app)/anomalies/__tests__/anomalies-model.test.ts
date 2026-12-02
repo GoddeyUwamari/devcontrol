@@ -9,6 +9,7 @@ import {
   ACTIONS, DEFAULT_FILTERS, accountLabel, actionResultText, changeLabel, creditBanner, creditBannerCandidates, creditBannerText,
   creditSentence, filterDays, formatAxisMoney, formatMoney, formatPct, formatSignedMoney, groupDays, groupDaysLabel, groupsForTab,
   historyLines, howFoundText, pageState, rangeLabel, severityCountsLabel, spendChanges, summaryOf, tabCounts, withdrawnSentence, DEFAULT_THRESHOLDS,
+  checkedAt, connectedCoverage, lastFailure, pageFinishedThrough,
   type TrendPoint,
 } from '../anomalies-model'
 import { ACCOUNT_A, ACCOUNT_B, EC2, LAMBDA, RDS, S3, VPC, coverage, day, mainDays, run } from './anomalies-fixtures'
@@ -200,7 +201,7 @@ describe('spend changes by service (existing 90-day trend)', () => {
 
   it('the latest finished day vs the mean of the 7 finished days before it; updating days are not used', () => {
     const pts = points(30, (i) => [{ service: S3, amount: i === 26 ? 56 : 38.9 }, { service: EC2, amount: i === 26 ? 322 : 759.4 }], ['updating', 'not_reported', 'not_reported'])
-    const r = spendChanges(pts)!
+    const r = spendChanges(pts, '2026-11-27')!
     expect(r.day).toBe('2026-11-27')
     expect(r.rows.map((x) => x.service)).toEqual([S3, EC2])
     expect(changeLabel(r.rows[0])).toBe('+$17.10 · +44%')
@@ -209,7 +210,7 @@ describe('spend changes by service (existing 90-day trend)', () => {
 
   it('a service absent on a finished day spent $0.00; a service new in the window has no average', () => {
     const pts = points(20, (i) => (i >= 17 ? [{ service: LAMBDA, amount: 5 }, { service: S3, amount: 1 }] : [{ service: S3, amount: 1 }]))
-    const r = spendChanges(pts)!
+    const r = spendChanges(pts, '2026-11-20')!
     const lambda = r.rows.find((x) => x.service === LAMBDA)!
     expect(lambda.average).toBeNull()
     expect(lambda.newDays).toBe(2)
@@ -218,8 +219,39 @@ describe('spend changes by service (existing 90-day trend)', () => {
   })
 
   it('no finished day with 7 finished days before it: nothing to compare', () => {
-    expect(spendChanges(points(5, () => [{ service: S3, amount: 1 }]))).toBeNull()
-    expect(spendChanges([])).toBeNull()
+    expect(spendChanges(points(5, () => [{ service: S3, amount: 1 }]), '2026-11-05')).toBeNull()
+    expect(spendChanges([], '2026-11-05')).toBeNull()
+  })
+
+  // Fix round 2, B-1: a 'final' trend day after PR-1's finished-through day may still be partly reported.
+  it('never compares a day after the finished-through day, even when the trend calls it final', () => {
+    // Nov 1..30 all 'final'; PR-1 finished through Nov 26 (Nov 27..30 are partly reported: S3 reads $0.00).
+    const pts = points(30, (i) => (i >= 26 ? [{ service: EC2, amount: 120 }] : [{ service: S3, amount: 38.9 }, { service: EC2, amount: 300 }]))
+    const r = spendChanges(pts, '2026-11-26')!
+    expect(r.day).toBe('2026-11-26')
+    expect(r.rows.map(changeLabel)).toEqual(['No change', 'No change'])
+    // No finished-through day (no successful run for the connected account): nothing is compared.
+    expect(spendChanges(pts, null)).toBeNull()
+  })
+})
+
+// Fix round 2, S-1: the header reads only the connected account's runs.
+describe('the connected account\'s runs (header)', () => {
+  const oldRun = run({ awsAccountId: ACCOUNT_B, finishedAt: '2026-10-31T03:00:00.000Z', ceFetchedAt: '2026-10-31T03:00:00.000Z', finishedThrough: '2026-10-28' })
+  const cov = [coverage({ awsAccountId: ACCOUNT_B, lastDetection: run({ awsAccountId: ACCOUNT_B, outcome: 'failed', finishedAt: '2026-11-01T03:00:00.000Z' }), lastSuccessfulDetection: oldRun }), coverage()]
+
+  it('after a reconnect to another account: finished-through, checked and failed-check come from the connected one only', () => {
+    expect(connectedCoverage(cov, ACCOUNT_A).map((c) => c.awsAccountId)).toEqual([ACCOUNT_A])
+    expect(pageFinishedThrough(cov, ACCOUNT_A)).toBe('2026-11-27')
+    expect(checkedAt(connectedCoverage(cov, ACCOUNT_A))).toBe('2026-12-01T12:00:00.000Z')
+    expect(lastFailure(connectedCoverage(cov, ACCOUNT_A))).toBeNull()
+  })
+
+  it('no connected account (or the accounts list did not load): no account\'s runs, nothing finished', () => {
+    expect(connectedCoverage(cov, null)).toEqual([])
+    expect(pageFinishedThrough(cov, null)).toBeNull()
+    // The connected account has no successful run yet: nothing finished, never the old account's day.
+    expect(pageFinishedThrough([cov[0], coverage({ lastSuccessfulDetection: null })], ACCOUNT_A)).toBeNull()
   })
 })
 

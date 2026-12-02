@@ -15,8 +15,8 @@ import { organizationsService } from '@/lib/services/organizations.service'
 import costAnomaliesService, { type AnomalyDetail, type AnomalyList, statusOf } from '@/lib/services/cost-anomalies.service'
 import {
   type AnomalyGroup, type Filters, type TabKey, DEFAULT_FILTERS, PERIODS, TABS,
-  accountLabel, actionResultText, addDays, checkedAt, detailChartPoints, coverageFor, creditBanner, creditBannerCandidates, creditBannerText,
-  dayLabel, failureReason, filterDays, finishedThrough, formatMoney, groupDays, groupOf, groupsForTab, lastFailure,
+  accountLabel, actionResultText, checkedAt, connectedCoverage, detailChartPoints, coverageFor, creditBanner, creditBannerCandidates, creditBannerText,
+  dayLabel, failureReason, filterDays, formatMoney, groupDays, groupOf, groupsForTab, lastFailure, nextUnflaggedDay, pageFinishedThrough,
   pageState, relativeTime, serviceLabel, servicesChecked, severityCountsLabel, spendChanges, summaryOf, tabCounts, tooNewServices,
   type TrendPoint, type ActionSpec, SEVERITY_LABEL,
 } from '../anomalies-model'
@@ -70,15 +70,18 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
   })
   const toggle = (key: string) => setExpanded((s) => { const n = new Set(s); if (n.has(key)) n.delete(key); else n.add(key); return n })
 
-  const through = finishedThrough(coverage)
-  const checked = checkedAt(coverage)
-  const failedAt = lastFailure(coverage)
+  // The header's run lines read the CONNECTED account's runs only, never an account the organization used to have (S-1).
+  // `through` is the page's one finished-through day: nothing below treats a later day as finished (B-1).
+  const connectedRuns = connectedCoverage(list.coverage, accounts.connectedAccountId)
+  const through = pageFinishedThrough(list.coverage, accounts.connectedAccountId)
+  const checked = checkedAt(connectedRuns)
+  const failedAt = lastFailure(connectedRuns)
   const tooNew = tooNewServices(coverage)
   const evaluated = servicesChecked(coverage)
 
   // "Spend changes by service": the existing 90-day trend (connected account only).
   const trend = useQuery({ queryKey: TREND_KEY, queryFn: fetchTrend, staleTime: 5 * 60_000, refetchOnWindowFocus: false, retry: false })
-  const changes = useMemo(() => (trend.data ? spendChanges(trend.data) : null), [trend.data])
+  const changes = useMemo(() => (trend.data ? spendChanges(trend.data, through) : null), [trend.data, through])
   const connectedName = accounts.connectedAccountId ? accountName(accounts.connectedAccountId) : null
 
   // State D: credit evidence for the services of a "rose together" day, from each one's detail (no extra endpoint).
@@ -114,19 +117,14 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
     return m?.fullName?.trim() || 'a team member'
   }, [members.data])
 
-  const nextDay = useMemo(() => {
-    if (!panelGroup || !trend.data || panelGroup.awsAccountId !== accounts.connectedAccountId) return null
-    const day = addDays(panelGroup.lastDay, 1)
-    const flaggedNext = list.days.some((d) => d.awsAccountId === panelGroup.awsAccountId && d.service === panelGroup.service && d.usageDay === day && d.status !== 'withdrawn')
-    const p = trend.data.find((x) => x.date === day)
-    if (flaggedNext || !p || p.reportState !== 'final' || !p.byService) return null
-    return { day, spend: p.byService.filter((g) => g.service === panelGroup.service).reduce((s, g) => s + g.amount, 0) }
-  }, [panelGroup, trend.data, list.days, accounts.connectedAccountId])
+  const nextDay = useMemo(() => (panelGroup ? nextUnflaggedDay(panelGroup, trend.data, list.days, accounts.connectedAccountId, through) : null),
+    [panelGroup, trend.data, list.days, accounts.connectedAccountId, through])
 
-  // The chart through the latest finished day (F-8): the stored chart, extended from the trend only for its account + service.
+  // The chart through the page's finished-through day (F-8, B-1): the stored chart, extended from the trend only for its
+  // account + service.
   const chart = useMemo(() => (panelGroup && detail.data
-    ? detailChartPoints(detail.data.chart, trend.data, panelGroup, accounts.connectedAccountId)
-    : null), [panelGroup, detail.data, trend.data, accounts.connectedAccountId])
+    ? detailChartPoints(detail.data.chart, trend.data, panelGroup, accounts.connectedAccountId, through)
+    : null), [panelGroup, detail.data, trend.data, accounts.connectedAccountId, through])
 
   const onAction = useCallback(async (spec: ActionSpec, group: AnomalyGroup) => {
     const targets = group.days.filter((d) => (spec.from as readonly string[]).includes(d.status))
@@ -179,9 +177,9 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#047857" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 6L9 17l-5-5" /></svg>
               Checked {relativeTime(checked)}
             </span>
-          ) : (
+          ) : accounts.connectedAccountId !== null ? (
             <span className="mt-1 text-meta font-medium text-ink-muted md:mt-0 md:text-label" data-testid="checked-at">Not checked yet</span>
-          )}
+          ) : null}
           {failedAt && (
             <span className="mt-1 text-meta text-ink-warning md:mt-0 md:text-right md:text-label font-normal" data-testid="check-failed">
               The last check didn&apos;t finish ({relativeTime(failedAt)}){checked ? '; showing the one above' : ''}.

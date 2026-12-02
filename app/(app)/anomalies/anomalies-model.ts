@@ -306,6 +306,33 @@ export function coverageFor(list: AnomalyList, account: Filters['account']): Acc
   return account === 'all' ? list.coverage : list.coverage.filter((c) => c.awsAccountId === account)
 }
 
+/**
+ * The connected AWS account's coverage, and nothing else (fix round 2, S-1).
+ * An organization has ONE AWS account (aws_accounts UNIQUE org_id), so any
+ * other account in coverage is one it used to have: PR-1 keeps its latest
+ * runs forever. The header's "Checked", "Finished days through" and failed-check
+ * lines read only this, whatever the account select shows. [] when no account
+ * is connected or the accounts list didn't load.
+ */
+export function connectedCoverage(coverage: ReadonlyArray<AccountCoverage>, connectedAccountId: string | null): AccountCoverage[] {
+  return connectedAccountId === null ? [] : coverage.filter((c) => c.awsAccountId === connectedAccountId)
+}
+
+/**
+ * The page's ONE finished-through day (fix round 2, B-1): PR-1's own answer,
+ * the connected account's latest successful detection's `finishedThrough`.
+ * The header shows it, and nothing on the page treats a later day as finished:
+ * the detail chart's appended days, the "next day … was not flagged" sentence
+ * and "Spend changes by service" are all capped at it. PR-1's lag rule (a
+ * trend day is finished only when 'final', with byService, and before
+ * today−3) is never re-implemented here: the trend's 'final' alone is not
+ * enough, because today−3..today−1 read 'final' once today has line items.
+ * null when the connected account has no successful run: nothing is finished.
+ */
+export function pageFinishedThrough(coverage: ReadonlyArray<AccountCoverage>, connectedAccountId: string | null): string | null {
+  return finishedThrough(connectedCoverage(coverage, connectedAccountId))
+}
+
 /** The latest finished day every shown account has been checked through: the earliest of their latest successful runs. */
 export function finishedThrough(coverage: ReadonlyArray<AccountCoverage>): string | null {
   const days = coverage.map((c) => c.lastSuccessfulDetection?.finishedThrough).filter((d): d is string => !!d)
@@ -479,12 +506,16 @@ const AVERAGE_DAYS = 7
 /**
  * The latest finished day against the mean of the 7 finished days before it,
  * per raw SERVICE (a service without a group on a finished day spent $0.00).
- * null when there is no finished day with 7 finished days before it.
+ * A finished day is a 'final' point with byService ON OR BEFORE `through`
+ * (pageFinishedThrough: PR-1's finished-through day for the connected
+ * account); a later 'final' day may still be partly reported (B-1). null when
+ * `through` is null or there is no finished day with 7 finished days before it.
  * Rows: services charged (|amount| ≥ $0.005) on the day or in its 7 days;
  * largest increases first, services too new for an average last.
  */
-export function spendChanges(points: ReadonlyArray<TrendPoint>): SpendChanges | null {
-  const finished = points.filter((p) => p.reportState === 'final' && Array.isArray(p.byService))
+export function spendChanges(points: ReadonlyArray<TrendPoint>, through: string | null): SpendChanges | null {
+  if (through === null) return null
+  const finished = points.filter((p) => p.reportState === 'final' && Array.isArray(p.byService) && p.date.slice(0, 10) <= through)
   if (finished.length === 0) return null
   const last = finished[finished.length - 1]
   const byDate = new Map(finished.map((p) => [p.date, p]))
@@ -557,7 +588,8 @@ function medianOf(values: number[]): number {
  * stored chart unchanged.
  *
  * Appended days follow PR-1's series.ts and rule.ts baselineFor: finished =
- * reportState 'final' with a byService array; a finished day without the
+ * reportState 'final' with a byService array, on or before `through` (PR-1's
+ * finished-through day for the account, fix round 2 B-1); a finished day without the
  * service is $0.00; the baseline is the median of the 14 calendar days before
  * (all finished and on or after the service's first charge, with at least 14
  * finished days of history), else null.
@@ -567,14 +599,16 @@ export function detailChartPoints(
   trend: ReadonlyArray<TrendPoint> | undefined,
   finding: { awsAccountId: string; service: string },
   trendAccountId: string | null,
+  /** pageFinishedThrough: no day after it is drawn (B-1); null draws the stored chart only. */
+  through: string | null,
 ): ChartPoint[] {
   const unchanged = [...stored]
-  if (stored.length === 0 || !trend || trendAccountId === null || finding.awsAccountId !== trendAccountId) return unchanged
+  if (stored.length === 0 || !trend || trendAccountId === null || finding.awsAccountId !== trendAccountId || through === null) return unchanged
 
   const spendBy = new Map<string, number>()
   for (const p of trend) {
     const date = typeof p.date === 'string' ? p.date.slice(0, 10) : ''
-    if (p.reportState !== 'final' || !Array.isArray(p.byService) || !TREND_DAY.test(date)) continue
+    if (p.reportState !== 'final' || !Array.isArray(p.byService) || !TREND_DAY.test(date) || date > through) continue
     let amount = spendBy.get(date) ?? 0
     for (const g of p.byService) if (g.service === finding.service && Number.isFinite(g.amount)) amount += g.amount
     spendBy.set(date, amount)
@@ -593,6 +627,29 @@ export function detailChartPoints(
     return medianOf(window.map((x) => spendBy.get(x) as number))
   }
   return [...unchanged, ...after.map((date) => ({ date, spend: spendBy.get(date) as number, baseline: baselineFor(date) }))]
+}
+
+/**
+ * The first day after a group, for "{day} was {spend} and was not flagged."
+ * Only for the connected account (the trend is its series), only when that
+ * day is on or before `through` (pageFinishedThrough: PR-1 evaluated it, B-1),
+ * is a 'final' trend point with byService, and no non-withdrawn day of the
+ * same account and service is stored for it. Otherwise null: no sentence.
+ */
+export function nextUnflaggedDay(
+  group: Pick<AnomalyGroup, 'awsAccountId' | 'service' | 'lastDay'>,
+  trend: ReadonlyArray<TrendPoint> | undefined,
+  days: ReadonlyArray<AnomalyDay>,
+  connectedAccountId: string | null,
+  through: string | null,
+): { day: string; spend: number } | null {
+  if (!trend || through === null || group.awsAccountId !== connectedAccountId) return null
+  const day = addDays(group.lastDay, 1)
+  if (day > through) return null
+  const flaggedNext = days.some((d) => d.awsAccountId === group.awsAccountId && d.service === group.service && d.usageDay === day && d.status !== 'withdrawn')
+  const p = trend.find((x) => x.date === day)
+  if (flaggedNext || !p || p.reportState !== 'final' || !p.byService) return null
+  return { day, spend: p.byService.filter((g) => g.service === group.service).reduce((s, g) => s + g.amount, 0) }
 }
 
 // ─── Detail: "How this was found" and history ─────────────────────────────

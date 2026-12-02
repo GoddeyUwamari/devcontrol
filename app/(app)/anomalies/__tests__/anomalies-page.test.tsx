@@ -34,7 +34,9 @@ vi.mock('@/lib/services/organizations.service', () => ({
 }))
 
 const accounts = vi.hoisted(() => ({ value: {} as unknown }))
-vi.mock('@/lib/services/aws-accounts.service', () => ({ default: { getAccountsAndConnection: async () => accounts.value } }))
+vi.mock('@/lib/services/aws-accounts.service', () => ({
+  default: { getAccountsAndConnection: async () => { if (accounts.value instanceof Error) throw accounts.value; return accounts.value } },
+}))
 
 // Today's page (LegacyAnomaliesPage) when the switch is off or the plan is below Pro.
 vi.mock('@/lib/services/anomaly.service', () => ({
@@ -618,3 +620,117 @@ describe('/anomalies: organization isolation', () => {
   })
 })
 
+
+// ─── Fix round 2 ───────────────────────────────────────────────────────────
+
+/**
+ * B-1, the reviewer's reproduction: today (Dec 2) already has line items, so the trend says 'final' for Nov 29..Dec 1
+ * although Cost Explorer has reported only part of them (EC2 $120 against its usual $300, S3 not at all). The connected
+ * account's latest run (PR-1) finished through Nov 28: the header's day, and the last day anything on the page treats as
+ * finished.
+ */
+function laggedTrend() {
+  const out: Array<{ date: string; reportState: string; byService: Array<{ service: string; amount: number }> }> = []
+  for (let i = 60; i >= 0; i--) {
+    const date = new Date(Date.UTC(2026, 11, 2 - i)).toISOString().slice(0, 10)
+    const ec2 = ({ '2026-11-24': 1410, '2026-11-25': 1380, '2026-11-26': 1290 } as Record<string, number>)[date] ?? 300
+    out.push(date >= '2026-11-29'
+      ? { date, reportState: date === '2026-12-02' ? 'updating' : 'final', byService: [{ service: EC2, amount: 120 }] }
+      : { date, reportState: 'final', byService: [{ service: EC2, amount: ec2 }, { service: S3, amount: 38.9 }] })
+  }
+  return out
+}
+
+describe('fix round 2, B-1: nothing after the finished-through day is treated as finished', () => {
+  const laggedDays = () => [
+    ...mainDays().filter((d) => d.service === EC2),
+    day({ id: '00000000-0000-4000-8000-0000000000a8', service: S3, usageDay: '2026-11-28', spend: 56, baseline: 36, severity: 'low' }),
+  ]
+  async function renderLagged() {
+    vi.setSystemTime(new Date('2026-12-02T10:00:00.000Z'))
+    const days = laggedDays()
+    const cov = [coverage({ lastDetection: run({ finishedThrough: '2026-11-28' }), lastSuccessfulDetection: run({ finishedThrough: '2026-11-28' }) })]
+    const answer = { ...list(days, cov), period: { days: 90, fromDay: '2026-08-31', throughDay: '2026-11-28' } }
+    await renderMain(days, { list: async () => ok(answer), trend: async () => ok(laggedTrend()) })
+  }
+  const partlyReported = /Nov 29|Nov 30|Dec 1\b/
+  /** What the panel draws and says about the days (the history's own timestamps are when things happened, not usage days). */
+  const drawnAndSaid = (panel: HTMLElement) => ['detail-chart-desktop', 'detail-chart-phone', 'how-found', 'how-found-phone']
+    .map((id) => { const el = within(panel).getByTestId(id); return `${el.getAttribute('aria-label') ?? ''} ${el.textContent}` }).join(' ')
+
+  it('header, detail chart, next-day sentence: through Nov 28, never Nov 29..Dec 1', async () => {
+    await renderLagged()
+    expect(screen.getByTestId('finished-through').textContent).toBe('Finished days through Nov 28 (UTC); later days are still updating.')
+    const panel = await openRow('EC2')
+    for (const variant of ['desktop', 'phone'] as const) {
+      const aria = within(panel).getByTestId(`detail-chart-${variant}`).getAttribute('aria-label')!
+      expect(aria).toBe('EC2 daily spend over 32 finished days, Oct 28 to Nov 28, flagged on Nov 24–26, highest $1,410.00')
+    }
+    expect(panel.textContent).toContain('last 32 finished days')
+    expect(within(panel).getByTestId('how-found').textContent).toMatch(/Nov 27 was \$300\.00 and was not flagged\.$/)
+    expect(within(panel).getByTestId('how-found-phone').textContent).toMatch(/Nov 27 was \$300\.00 and was not flagged\.$/)
+    expect(drawnAndSaid(panel)).not.toMatch(partlyReported)
+    expect(drawnAndSaid(panel)).not.toContain('$120.00')
+  })
+
+  it('a group ending on the finished-through day: no "next day … was not flagged" (PR-1 never evaluated Nov 29)', async () => {
+    await renderLagged()
+    const panel = await openRow('S3')
+    expect(within(panel).getByTestId('how-found').textContent).not.toMatch(/was not flagged/)
+    expect(within(panel).getByTestId('how-found-phone').textContent).not.toMatch(/was not flagged/)
+    expect(drawnAndSaid(panel)).not.toMatch(partlyReported)
+  })
+
+  it('"Spend changes by service" compares Nov 28, not Dec 1\'s partial day', async () => {
+    await renderLagged()
+    const rows = await screen.findAllByTestId('spend-change-row')
+    expect(screen.getByTestId('spend-changes-caption').textContent).toMatch(/^Nov 28 against each service's 7-day average/)
+    const section = screen.getByTestId('spend-changes')
+    expect(section.textContent).not.toMatch(partlyReported)
+    expect(section.textContent).not.toContain('−$128.57')
+    // S3 isn't reported at all on Nov 29..Dec 1; on Nov 28 it is its usual $38.90, not a fall to $0.00.
+    expect(rows.find((r) => r.textContent!.includes('S3'))!.textContent).toContain('No change')
+  })
+})
+
+describe('fix round 2, S-1: the header reads only the connected account\'s runs', () => {
+  /** The organization reconnected a different AWS account: B's rows stay in coverage (PR-1 keeps its latest runs). */
+  const oldCoverage = () => coverage({
+    awsAccountId: ACCOUNT_B,
+    lastDetection: run({ awsAccountId: ACCOUNT_B, outcome: 'failed', finishedAt: '2026-11-01T03:00:00.000Z', ceFetchedAt: null, finishedThrough: null }),
+    lastSuccessfulDetection: run({ awsAccountId: ACCOUNT_B, finishedAt: '2026-10-31T03:00:00.000Z', ceFetchedAt: '2026-10-31T03:00:00.000Z', finishedThrough: '2026-10-28' }),
+  })
+  beforeEach(() => {
+    // aws_accounts is UNIQUE per organization: after the reconnect only the new account (A) is listed.
+    accounts.value = { accounts: [{ id: 3, account_id: ACCOUNT_A, nickname: 'Production', status: 'active' }], connection: 'connected' }
+  })
+
+  it('after a reconnect to a different account: "Checked" and "Finished days through" are the connected account\'s, whatever is selected', async () => {
+    const days = mainDays()
+    await renderMain(days, { list: async () => ok(list(days, [oldCoverage(), coverage()])) })
+    const header = () => [screen.getByTestId('finished-through').textContent, screen.getByTestId('checked-at').textContent]
+    expect(header()).toEqual(['Finished days through Nov 27 (UTC); later days are still updating.', expect.stringMatching(/^Checked today, /)])
+    // The old account's failed run is not this account's check.
+    expect(screen.queryByTestId('check-failed')).toBeNull()
+    expect(document.body.textContent).not.toMatch(/Oct 28|Oct 31/)
+    // Choosing the old account in the select never brings its runs into the header.
+    fireEvent.change(screen.getByTestId('account-filter'), { target: { value: ACCOUNT_B } })
+    expect(header()).toEqual(['Finished days through Nov 27 (UTC); later days are still updating.', expect.stringMatching(/^Checked today, /)])
+    expect(document.body.textContent).not.toMatch(/Oct 28|Oct 31/)
+  })
+
+  it('the connected account has no successful run yet: "Not checked yet", never the old account\'s dates', async () => {
+    const fresh = coverage({ lastDetection: null, lastSuccessfulDetection: null })
+    await renderMain([], { list: async () => ok(list([], [oldCoverage(), fresh])) })
+    expect(screen.getByTestId('checked-at').textContent).toBe('Not checked yet')
+    expect(screen.queryByTestId('finished-through')).toBeNull()
+    expect(document.body.textContent).not.toMatch(/Oct 28|Oct 31/)
+  })
+
+  it('the accounts list did not load: no account is known to be connected, so no run dates at all', async () => {
+    accounts.value = new Error('accounts failed')
+    await renderMain(mainDays())
+    expect(screen.queryByTestId('finished-through')).toBeNull()
+    expect(screen.queryByTestId('checked-at')).toBeNull()
+  })
+})
