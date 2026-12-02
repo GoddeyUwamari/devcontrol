@@ -11,9 +11,15 @@
  *     answers the legacy /api/anomalies routes as before, and
  *     /api/cost-anomalies with 402 below Pro and 503 for Pro;
  *   - a real 90-day trend fetch through AWSCostService (Cost Explorer itself
- *     stubbed) returns its series, and the listener does nothing;
+ *     stubbed), for a connection whose account id is a valid 12-digit
+ *     (documented placeholder) id, so detection WOULD run: the listener
+ *     server.ts registered is invoked, checks the flag, and does nothing;
  *   - the daily job's run, as started by server.ts, does nothing;
  *   - none of it names a cost_anomaly_* table, and nothing failed.
+ * Positive control, same test: with the tables re-applied and the flag on,
+ * the same fetch through the same registered listener DOES run detection and
+ * write to the tables. So the "nothing" above is the flag's doing, not an
+ * unusable account or a listener that was never registered.
  * Statically: only the repository names the tables, and only the flag-gated
  * entry points reach it.
  */
@@ -34,6 +40,7 @@ const ADMIN_DIR = path.join(__dirname, '../../../../database/migrations-admin');
 const MIGRATION_FILE = '202612011200_create_cost_anomalies.sql';
 const MIGRATION_SQL = fs.readFileSync(path.join(ADMIN_DIR, MIGRATION_FILE), 'utf8');
 const ROLLBACK_SQL = fs.readFileSync(path.join(ADMIN_DIR, '202612011200_create_cost_anomalies_rollback.sql'), 'utf8');
+const PLACEHOLDER_ACCOUNT = '123456789012'; // documented placeholder (aws-account-id-literals)
 const TABLE = /cost_anomaly_(runs|days|status_history|credit_evidence)/;
 const SRC = path.join(__dirname, '../..');
 
@@ -81,6 +88,16 @@ function dbConfig() {
 const admin = new Pool({ ...dbConfig(), max: 2 });
 const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 let hadLedgerRow = false;
+const tablesPresent = async () =>
+  (await admin.query(`SELECT count(*)::int AS n FROM pg_class WHERE relname ~ '^cost_anomaly_' AND relkind = 'r' AND relnamespace = 'public'::regnamespace`)).rows[0].n as number;
+
+async function waitFor(what: string, done: () => boolean | Promise<boolean>, ms = 30_000): Promise<void> {
+  const until = Date.now() + ms;
+  while (!(await done())) {
+    if (Date.now() > until) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
 const orgIds: string[] = [];
 const userIds: string[] = [];
 
@@ -105,12 +122,13 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  delete process.env.COST_ANOMALY_DETECTION_ENABLED;
   await admin.query('DELETE FROM organization_memberships WHERE organization_id = ANY($1)', [orgIds]).catch(() => undefined);
   await admin.query('DELETE FROM aws_accounts WHERE org_id = ANY($1)', [orgIds]).catch(() => undefined);
   await admin.query('DELETE FROM organizations WHERE id = ANY($1)', [orgIds]).catch(() => undefined);
   await admin.query('DELETE FROM users WHERE id = ANY($1)', [userIds]).catch(() => undefined);
-  // Put the schema back exactly as the bootstrap left it.
-  await adminTx(MIGRATION_SQL);
+  // Put the schema back exactly as the bootstrap left it (the positive control may already have re-applied it).
+  if ((await tablesPresent()) === 0) await adminTx(MIGRATION_SQL);
   if (hadLedgerRow) {
     await admin.query(`INSERT INTO schema_migrations (migration_name, checksum) VALUES ($1, 'restored-by-cost-anomalies-flag-off-test') ON CONFLICT (migration_name) DO NOTHING`, [MIGRATION_FILE]);
   }
@@ -128,7 +146,7 @@ describe('flag off, tables absent: nothing touches them', () => {
     expect(costAnomalyDetectionEnabled({ COST_ANOMALY_DETECTION_ENABLED: 'true' })).toBe(true);
   });
 
-  it('the real app, a real 90-day trend fetch and the daily job run, and no statement names a cost_anomaly_* table', async () => {
+  it('the real app, a real 90-day trend fetch and the daily job run, and no statement names a cost_anomaly_* table; with the flag on, the same fetch does', async () => {
     const statements: string[] = [];
     const original = Client.prototype.query as (...a: unknown[]) => unknown;
     const spy = jest.spyOn(Client.prototype, 'query').mockImplementation(function (this: Client, ...args: any[]) {
@@ -143,6 +161,8 @@ describe('flag off, tables absent: nothing touches them', () => {
     const { runCostAnomalyDaily, CostAnomalyDailyJob } = await import('../../jobs/cost-anomaly-daily.job');
     const { trendPoints, steady } = await import('../cost-anomalies/__tests__/fixtures');
     const { pool: appPool } = await import('../../config/database');
+    const flagConfig = await import('../../config/cost-anomalies');
+    const flagChecks = jest.spyOn(flagConfig, 'costAnomalyDetectionEnabled');
 
     const server = http.createServer(app);
     await new Promise<void>((resolve) => server.listen(0, resolve));
@@ -175,16 +195,23 @@ describe('flag off, tables absent: nothing touches them', () => {
       expect((await off.json()).code).toBe('COST_ANOMALIES_NOT_ENABLED');
       expect((await get(pro, '/api/cost-anomalies/00000000-0000-4000-8000-000000000000')).status).toBe(503);
 
-      // A real 90-day trend fetch: the listener server.ts registered runs and does nothing.
+      // A real 90-day trend fetch for a usable account (the documented 12-digit placeholder,
+      // so detection would run if the flag let it): the listener server.ts registered is
+      // invoked, checks the flag, and does nothing.
       await ensureSharedFixtureTable(admin, 'aws_accounts');
+      await admin.query('DELETE FROM aws_accounts WHERE account_id = $1', [PLACEHOLDER_ACCOUNT]);
       await admin.query(
         `INSERT INTO aws_accounts (org_id, role_arn, account_id, external_id, region, status) VALUES ($1, 'arn:aws:iam::123456789012:role/DevControlRole', $2, 'placeholder-external-id', 'us-east-1', 'active')`,
-        [pro.id, `ca-off-${suffix}`.slice(0, 32)]);
+        [pro.id, PLACEHOLDER_ACCOUNT]);
       const series = trendPoints('2026-11-27', { S: steady() });
       const create = jest.spyOn(awsCost.AWSCostService, 'createForOrg').mockResolvedValue({ queryCostTrend: async () => series } as never);
+      flagChecks.mockClear();
       const fetched = await awsCost.default.fetchCostTrend(pro.id, '90d');
       expect(create).toHaveBeenCalledTimes(1);
       expect(fetched).toBe(series);
+      // The registered listener ran (synchronously, inside the fetch) and asked the flag.
+      expect(flagChecks).toHaveBeenCalledTimes(1);
+      expect(flagChecks.mock.results[0].value).toBe(false);
       await new Promise((r) => setTimeout(r, 200)); // any background work would have started by now
 
       // The daily job, as server.ts starts it, and one run.
@@ -195,7 +222,28 @@ describe('flag off, tables absent: nothing touches them', () => {
 
       expect(statements.length).toBeGreaterThan(5);
       expect(statements.filter((s) => TABLE.test(s))).toEqual([]);
+      expect(await tablesPresent()).toBe(0);
+
+      // Positive control: the tables back, the flag on, the same kind of fetch (a fresh
+      // service instance, so its cache is empty and Cost Explorer is "called" again).
+      // The same registered listener now runs detection and writes to the tables.
+      await adminTx(MIGRATION_SQL);
+      statements.length = 0;
+      process.env.COST_ANOMALY_DETECTION_ENABLED = 'true';
+      flagChecks.mockClear();
+      await new awsCost.AWSCostService().fetchCostTrend(pro.id, '90d');
+      expect(create).toHaveBeenCalledTimes(2);
+      expect(flagChecks).toHaveBeenCalledTimes(1);
+      expect(flagChecks.mock.results[0].value).toBe(true);
+      await waitFor('the detection run row', () => statements.some((s) => /INSERT INTO cost_anomaly_runs/.test(s)));
+      delete process.env.COST_ANOMALY_DETECTION_ENABLED;
+      expect(statements.filter((s) => TABLE.test(s)).length).toBeGreaterThan(1);
+      await waitFor('the committed run', async () =>
+        (await admin.query(`SELECT count(*)::int AS n FROM cost_anomaly_runs WHERE organization_id = $1`, [pro.id])).rows[0].n > 0);
+      expect((await admin.query(`SELECT kind, run_trigger, outcome, aws_account_id FROM cost_anomaly_runs WHERE organization_id = $1`, [pro.id])).rows)
+        .toEqual([{ kind: 'detection', run_trigger: 'piggyback', outcome: 'ok', aws_account_id: PLACEHOLDER_ACCOUNT }]);
     } finally {
+      delete process.env.COST_ANOMALY_DETECTION_ENABLED;
       spy.mockRestore();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       await appPool.end();
