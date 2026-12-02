@@ -9,7 +9,7 @@
  * ("+339%"), "—" when the baseline was under $0.01.
  */
 import type {
-  AccountCoverage, AnomalyDay, AnomalyList, AnomalySeverity, AnomalyStatus, CreditEvidence, HistoryEntry,
+  AccountCoverage, AnomalyDay, AnomalyList, AnomalySeverity, AnomalyStatus, ChartPoint, CreditEvidence, HistoryEntry,
 } from '@/lib/services/cost-anomalies.service'
 import { serviceLabel } from '@/lib/aws-service-names'
 
@@ -526,6 +526,73 @@ export function changeLabel(row: SpendChangeRow): string {
 /** An increase worth the amber colour: at least $5 and 25 % (or no usual spend to compare with). */
 export function isNotableIncrease(row: SpendChangeRow): boolean {
   return row.change !== null && row.change >= 5 && (row.pct === null || row.pct >= 0.25)
+}
+
+// ─── Detail chart through the latest finished day (fix round 1, F-8) ─────
+
+/** PR-1's rule constants the chart's baseline line reads (backend config/cost-anomalies.ts). */
+const CHART_BASELINE_DAYS = 14
+const CHART_MIN_HISTORY_DAYS = 14
+const TREND_DAY = /^\d{4}-\d{2}-\d{2}$/
+
+function medianOf(values: number[]): number {
+  const s = [...values].sort((a, b) => a - b)
+  const mid = Math.floor(s.length / 2)
+  return s.length % 2 === 1 ? s[mid] : (s[mid - 1] + s[mid]) / 2
+}
+
+/**
+ * The detail chart's points. The finding's stored chart (PR-1: the 30
+ * finished days ending on the finding's day), then each later finished day
+ * through the latest one, read from the 90-day cost trend the page already
+ * loads, so the chart shows what happened after the flagged days. No request
+ * is added.
+ *
+ * The trend is the exact series PR-1's detection reads (DAILY UnblendedCost
+ * grouped by raw SERVICE, unclamped, for the organization's one active AWS
+ * account; 409, so no data, when there is more than one). So it is extended
+ * ONLY when the finding's account is that account (`trendAccountId`), and only
+ * with the finding's own raw service. Anything else, an empty stored chart,
+ * or a gap between the stored days and the trend's finished days returns the
+ * stored chart unchanged.
+ *
+ * Appended days follow PR-1's series.ts and rule.ts baselineFor: finished =
+ * reportState 'final' with a byService array; a finished day without the
+ * service is $0.00; the baseline is the median of the 14 calendar days before
+ * (all finished and on or after the service's first charge, with at least 14
+ * finished days of history), else null.
+ */
+export function detailChartPoints(
+  stored: ReadonlyArray<ChartPoint>,
+  trend: ReadonlyArray<TrendPoint> | undefined,
+  finding: { awsAccountId: string; service: string },
+  trendAccountId: string | null,
+): ChartPoint[] {
+  const unchanged = [...stored]
+  if (stored.length === 0 || !trend || trendAccountId === null || finding.awsAccountId !== trendAccountId) return unchanged
+
+  const spendBy = new Map<string, number>()
+  for (const p of trend) {
+    const date = typeof p.date === 'string' ? p.date.slice(0, 10) : ''
+    if (p.reportState !== 'final' || !Array.isArray(p.byService) || !TREND_DAY.test(date)) continue
+    let amount = spendBy.get(date) ?? 0
+    for (const g of p.byService) if (g.service === finding.service && Number.isFinite(g.amount)) amount += g.amount
+    spendBy.set(date, amount)
+  }
+  const finishedDays = [...spendBy.keys()].sort()
+  const last = stored[stored.length - 1].date
+  const after = finishedDays.filter((d) => d > last)
+  if (after.length === 0 || after.some((d, i) => d !== addDays(last, i + 1))) return unchanged
+
+  const firstCharge = finishedDays.find((d) => Math.abs(spendBy.get(d) as number) >= ZERO) ?? null
+  const baselineFor = (d: string): number | null => {
+    if (firstCharge === null) return null
+    if (finishedDays.filter((x) => x >= firstCharge && x < d).length < CHART_MIN_HISTORY_DAYS) return null
+    const window = Array.from({ length: CHART_BASELINE_DAYS }, (_, i) => addDays(d, i - CHART_BASELINE_DAYS))
+    if (!window.every((x) => spendBy.has(x) && x >= firstCharge)) return null
+    return medianOf(window.map((x) => spendBy.get(x) as number))
+  }
+  return [...unchanged, ...after.map((date) => ({ date, spend: spendBy.get(date) as number, baseline: baselineFor(date) }))]
 }
 
 // ─── Detail: "How this was found" and history ─────────────────────────────

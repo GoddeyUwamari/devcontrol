@@ -2,9 +2,11 @@
 
 /**
  * The detail panel's chart (mock Detail / PhoneDetail): a service's daily net
- * spend over the 30 finished days stored with the finding, the rule's baseline
- * for each day as a dashed line (the median of its 14 finished days before;
- * absent where that window was incomplete), and the group's days as red points.
+ * spend over the 30 finished days stored with the finding, extended through the
+ * latest finished day when the page's trend is that account's
+ * (detailChartPoints), the rule's baseline for each day as a dashed line (the
+ * median of its 14 finished days before; absent where that window was
+ * incomplete), and the group's days as red points.
  */
 import type { ChartPoint } from '@/lib/services/cost-anomalies.service'
 import { dayLabel, formatAxisMoney, formatMoney, rangeLabel } from '../anomalies-model'

@@ -527,6 +527,56 @@ describe('/anomalies: the detail panel', () => {
   })
 })
 
+// ─── Fix round 1, F-8: the chart through the latest finished day ──────────
+
+/** 60 finished days through Nov 27 for the connected account (A): EC2 ~$310 with Nov 24–26 flagged and $322 on Nov 27; RDS and S3 alongside. */
+function longTrend() {
+  const out: Array<{ date: string; reportState: string; byService?: Array<{ service: string; amount: number }> }> = []
+  for (let i = 59; i >= 0; i--) {
+    const date = new Date(Date.UTC(2026, 10, 27 - i)).toISOString().slice(0, 10)
+    const ec2 = ({ '2026-11-24': 1410, '2026-11-25': 1380, '2026-11-26': 1290, '2026-11-27': 322 } as Record<string, number>)[date] ?? 300 + ((i * 7) % 23)
+    out.push({ date, reportState: 'final', byService: [{ service: EC2, amount: ec2 }, { service: RDS, amount: 2000 }, { service: S3, amount: 38.9 }] })
+  }
+  out.push({ date: '2026-11-28', reportState: 'updating', byService: [{ service: EC2, amount: 5000 }] })
+  return out
+}
+
+async function openRow(label: string) {
+  fireEvent.click(within(rowFor(label)).getByRole('button', { name: /View details/ }))
+  const panel = await screen.findByTestId('anomaly-detail')
+  await within(panel).findByTestId('detail-chart-desktop')
+  return panel
+}
+
+describe('/anomalies: detail chart through the latest finished day (F-8)', () => {
+  it('desktop and phone charts run to the latest finished day, flagged days marked, baseline line kept', async () => {
+    await renderMain(mainDays(), { trend: async () => ok(longTrend()) })
+    const panel = await openRow('EC2')
+    for (const variant of ['desktop', 'phone'] as const) {
+      const chart = within(panel).getByTestId(`detail-chart-${variant}`)
+      expect(chart.getAttribute('aria-label')).toBe('EC2 daily spend over 31 finished days, Oct 28 to Nov 27, flagged on Nov 24–26, highest $1,410.00')
+      expect(within(chart).getAllByTestId('chart-flagged')).toHaveLength(3)
+      const baselines = within(chart).getAllByTestId('chart-baseline')
+      // One dashed run across all 31 days: the latest finished day has its baseline too.
+      expect(baselines).toHaveLength(1)
+      expect(baselines[0].getAttribute('points')!.trim().split(/\s+/)).toHaveLength(31)
+    }
+    expect(panel.textContent).toContain('$ per day · last 31 finished days · dashed line = baseline (14-day median)')
+    expect(panel.textContent).toContain('Last 31 finished days · dashed = baseline')
+    // No request was added: the trend is read once, by the page, with the existing range.
+    expect(http.get.mock.calls.filter(([u]) => u === '/api/platform/costs/trend')).toEqual([['/api/platform/costs/trend', { params: { range: '90d' } }]])
+  })
+
+  it('a finding on another AWS account keeps its stored chart (the trend is the connected account\'s)', async () => {
+    await renderMain(mainDays(), { trend: async () => ok(longTrend()) })
+    const panel = await openRow('RDS')
+    for (const variant of ['desktop', 'phone'] as const) {
+      const chart = within(panel).getByTestId(`detail-chart-${variant}`)
+      expect(chart.getAttribute('aria-label')).toBe('RDS daily spend over 29 finished days, Oct 28 to Nov 25, flagged on Nov 25, highest $221.00')
+    }
+  })
+})
+
 describe('/anomalies: organization isolation', () => {
   it('no request names an organization: the API scopes every read and action by the signed-in token', async () => {
     await renderMain()

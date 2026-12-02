@@ -14,7 +14,7 @@
 import { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { cn } from '@/lib/utils'
-import type { AnomalyDetail, AnomalyStatus, CreditEvidence } from '@/lib/services/cost-anomalies.service'
+import type { AnomalyDetail, AnomalyStatus, ChartPoint, CreditEvidence } from '@/lib/services/cost-anomalies.service'
 import {
   type ActionSpec, type AnomalyGroup, COST_EXPLORER_URL, actionsFor, creditSentence, dayLabel, formatMoney,
   formatSignedMoney, historyLines, historyTime, howFoundText, rangeLabel, serviceLabel, thresholdsOf, whereToLook, withdrawnSentence,
@@ -24,10 +24,12 @@ import { DetailChart } from './DetailChart'
 
 export type GroupAction = (spec: ActionSpec, group: AnomalyGroup) => Promise<{ ok: boolean; text: string }>
 
-export function AnomalyDetailPanel({ group, account, detail, detailState, onRetry, nextDay, creditSince, nameOf, onAction, onClose }: {
+export function AnomalyDetailPanel({ group, account, detail, chart, detailState, onRetry, nextDay, creditSince, nameOf, onAction, onClose }: {
   group: AnomalyGroup
   account: string
   detail: AnomalyDetail | undefined
+  /** The chart's points: the stored chart, through the latest finished day when the trend is this account's (detailChartPoints). */
+  chart: ChartPoint[] | null
   detailState: 'loading' | 'error' | 'ready'
   onRetry: () => void
   /** The first finished day after the group, when the page's trend has it for this account and service. */
@@ -138,13 +140,13 @@ export function AnomalyDetailPanel({ group, account, detail, detailState, onRetr
           <div className="rounded-xl border border-[#E2E8F0] p-3.5 md:p-4">
             <p className="m-0 mb-0.5 text-ui font-semibold md:text-meta">{label} daily net spend<span className="hidden md:inline"> · {account}</span></p>
             <p className="m-0 mb-2.5 text-label text-ink-muted md:mb-3 font-normal">
-              <span className="hidden md:inline">$ per day · last {detail?.chart.length ?? 30} finished days · dashed line = baseline (14-day median)</span>
-              <span className="md:hidden">Last {detail?.chart.length ?? 30} finished days · dashed = baseline</span>
+              <span className="hidden md:inline">$ per day · last {chart?.length ?? 30} finished days · dashed line = baseline (14-day median)</span>
+              <span className="md:hidden">Last {chart?.length ?? 30} finished days · dashed = baseline</span>
             </p>
-            {detailState === 'ready' && detail ? (
+            {detailState === 'ready' && chart ? (
               <>
-                <div className="hidden md:block"><DetailChart points={detail.chart} flagged={flagged} service={label} variant="desktop" /></div>
-                <div className="md:hidden"><DetailChart points={detail.chart} flagged={flagged} service={label} variant="phone" /></div>
+                <div className="hidden md:block"><DetailChart points={chart} flagged={flagged} service={label} variant="desktop" /></div>
+                <div className="md:hidden"><DetailChart points={chart} flagged={flagged} service={label} variant="phone" /></div>
               </>
             ) : <DetailStatus state={detailState} onRetry={onRetry} />}
           </div>

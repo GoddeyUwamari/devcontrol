@@ -15,7 +15,7 @@ import { organizationsService } from '@/lib/services/organizations.service'
 import costAnomaliesService, { type AnomalyDetail, type AnomalyList, statusOf } from '@/lib/services/cost-anomalies.service'
 import {
   type AnomalyGroup, type Filters, type TabKey, DEFAULT_FILTERS, PERIODS, TABS,
-  accountLabel, actionResultText, addDays, checkedAt, coverageFor, creditBanner, creditBannerCandidates, creditBannerText,
+  accountLabel, actionResultText, addDays, checkedAt, detailChartPoints, coverageFor, creditBanner, creditBannerCandidates, creditBannerText,
   dayLabel, failureReason, filterDays, finishedThrough, formatMoney, groupDays, groupOf, groupsForTab, lastFailure,
   pageState, relativeTime, serviceLabel, servicesChecked, severityCountsLabel, spendChanges, summaryOf, tabCounts, tooNewServices,
   type TrendPoint, type ActionSpec, SEVERITY_LABEL,
@@ -122,6 +122,11 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
     if (flaggedNext || !p || p.reportState !== 'final' || !p.byService) return null
     return { day, spend: p.byService.filter((g) => g.service === panelGroup.service).reduce((s, g) => s + g.amount, 0) }
   }, [panelGroup, trend.data, list.days, accounts.connectedAccountId])
+
+  // The chart through the latest finished day (F-8): the stored chart, extended from the trend only for its account + service.
+  const chart = useMemo(() => (panelGroup && detail.data
+    ? detailChartPoints(detail.data.chart, trend.data, panelGroup, accounts.connectedAccountId)
+    : null), [panelGroup, detail.data, trend.data, accounts.connectedAccountId])
 
   const onAction = useCallback(async (spec: ActionSpec, group: AnomalyGroup) => {
     const targets = group.days.filter((d) => (spec.from as readonly string[]).includes(d.status))
@@ -317,6 +322,7 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
           group={panelGroup}
           account={accountName(panelGroup.awsAccountId)}
           detail={detail.data}
+          chart={chart}
           detailState={detail.isError ? 'error' : detail.data ? 'ready' : 'loading'}
           onRetry={() => detail.refetch()}
           nextDay={nextDay}
