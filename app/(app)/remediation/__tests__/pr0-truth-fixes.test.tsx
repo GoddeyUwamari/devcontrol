@@ -105,14 +105,28 @@ describe('/remediation PR-0 truth fixes', () => {
     const counts = () => [kpi('Pending Approval'), kpi('Approved'), kpi('Completed'), kpi('Failed')]
     await waitFor(() => expect(counts()).toEqual(['1', '0', '2', '1']))
 
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Pending' })) })
-    // The list now shows only the pending row; the counts do not change.
-    await waitFor(() => expect(screen.queryByText('i-0done1')).toBeNull())
-    expect(screen.getByText('i-0pending')).toBeTruthy()
-    expect(counts()).toEqual(['1', '0', '2', '1'])
+    // Each filtered tab lists only its rows; the counts never change.
+    const TABS: Array<[string, string[]]> = [
+      ['Pending', ['i-0pending']],
+      ['Completed', ['i-0done1', 'i-0done2']],
+      ['Failed', ['i-0failed']],
+      ['Approved', []],
+    ]
+    for (const [tabName, shown] of TABS) {
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: tabName })) })
+      await waitFor(() => {
+        for (const w of ALL) {
+          if (shown.includes(w.resource_id)) expect(screen.queryByText(w.resource_id)).not.toBeNull()
+          else expect(screen.queryByText(w.resource_id)).toBeNull()
+        }
+      })
+      expect(counts()).toEqual(['1', '0', '2', '1'])
+    }
   })
 
-  it('if the unfiltered count query fails, the page shows the load error, never zero counts', async () => {
+  // The counts query shares its cache entry with the All tab's list, which the page always opens on,
+  // so it cannot fail alone before loading once; this pins the shared failure path.
+  it('if the unfiltered list (the counts) fails to load, the page shows the load error, never zero counts', async () => {
     stubList({ allFails: true })
 
     await renderWithKnownPlan(<RemediationPage />, 'enterprise')
