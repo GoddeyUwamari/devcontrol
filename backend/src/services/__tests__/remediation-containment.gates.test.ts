@@ -63,6 +63,7 @@ import {
   WRITE_NOT_ALLOWED_MESSAGE,
   assertActionAvailable,
   isAutomatedRemediationEnabled,
+  stampWorkflowGeneration,
 } from '../remediation.service';
 import { publicRemediationMessage } from '../remediation-public-message';
 import { eligibleStopFindingRow, isStopFindingRead } from '../../routes/__tests__/eligible-stop-finding';
@@ -805,6 +806,14 @@ describe('E2. the marker is set by the server only (ruling 2): whatever the call
     };
     walk(stored, '$');
     expect(markerKeys).toEqual([`$.${WORKFLOW_GENERATION_KEY}`]);
+  });
+
+  // Second layer, on its own: createWorkflow strips first, so the stamp never sees a
+  // caller marker there; if the strip were ever lost, the stamp must still win.
+  it.each([99, 0, '1', null])('the stamp alone overwrites a marker already present (%p)', (value) => {
+    expect(stampWorkflowGeneration({ [WORKFLOW_GENERATION_KEY]: value, keep: 'x' })).toEqual({
+      keep: 'x', [WORKFLOW_GENERATION_KEY]: CURRENT_WORKFLOW_GENERATION,
+    });
   });
 
   it('other caller fields are kept (only marker keys are stripped)', async () => {
