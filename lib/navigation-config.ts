@@ -23,7 +23,6 @@ import {
   Shield,
   Zap,
   Building2,
-  Brain,
   type LucideIcon,
 } from 'lucide-react';
 
@@ -97,6 +96,12 @@ export const appNav: NavGroup = {
           description: 'AWS resource discovery and tracking',
         },
         {
+          label: 'Anomaly Detection',
+          href: '/anomalies',
+          icon: Activity,
+          description: 'Unusual daily AWS spend by service',
+        },
+        {
           label: 'Teams',
           href: '/teams',
           icon: Users,
@@ -132,13 +137,6 @@ export const appNav: NavGroup = {
           icon: DollarSign,
           badge: 'AI',
           description: 'Automated cost reduction',
-        },
-        {
-          label: 'Anomaly Detection',
-          href: '/anomalies',
-          icon: Brain,
-          badge: 'AI',
-          description: 'AI-powered anomaly detection',
         },
         {
           label: 'Cost Forecast',
