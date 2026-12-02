@@ -541,7 +541,7 @@ describe('execute acts on the workflow’s one target', () => {
 
     const response = await act(home, 'admin', id, 'execute');
 
-    expect(response.status).toBe(500);
+    expect(response.status).toBe(403);
     expect(await response.text()).toBe(SELF_PROTECTION_BODY);
     expectReasonLoggedOnly('execute', 'DEVCONTROL_PROD_INSTANCE_ID');
     expectNoAwsCall();
@@ -759,7 +759,7 @@ describe('rollback obeys the same safety boundary as execute', () => {
 
     const response = await act(home, 'admin', id, 'rollback');
 
-    expect(response.status).toBe(400);
+    expect(response.status).toBe(403);
     expect(await response.text()).toBe(SELF_PROTECTION_BODY);
     expectReasonLoggedOnly('rollback', 'DEVCONTROL_PROD_INSTANCE_ID');
     expectNoAwsCall();
@@ -773,7 +773,7 @@ describe('rollback obeys the same safety boundary as execute', () => {
 
     const response = await act(home, 'admin', id, 'rollback');
 
-    expect(response.status).toBe(400);
+    expect(response.status).toBe(403);
     expect(await response.text()).toBe(SELF_PROTECTION_BODY);
     expectReasonLoggedOnly('rollback', 'DEVCONTROL_OPERATIONAL_ORG_ID');
     expectNoAwsCall();
@@ -786,7 +786,7 @@ describe('rollback obeys the same safety boundary as execute', () => {
 
     const response = await act(home, 'admin', id, 'rollback');
 
-    expect(response.status).toBe(400);
+    expect(response.status).toBe(403);
     expect(await response.text()).toBe(SELF_PROTECTION_BODY);
     expectReasonLoggedOnly('rollback', 'App=DevControl');
     expect(awsCommands(DescribeInstancesCommand)[0].input.InstanceIds).toEqual([resourceId]);

@@ -31,7 +31,7 @@ import { RDSClient } from '@aws-sdk/client-rds';
 import costRecommendationsRoutes from '../cost-recommendations.routes';
 import { createRemediationRoutes } from '../remediation.routes';
 import * as platformSts from '../../services/platform-sts';
-import { LEGACY_WORKFLOW_MESSAGE, PROTECTED_RESOURCE_MESSAGE } from '../../services/remediation.service';
+import { EXECUTION_ROLE_MISSING_MESSAGE, LEGACY_WORKFLOW_MESSAGE, PROTECTED_RESOURCE_MESSAGE } from '../../services/remediation.service';
 import { pool as appPool } from '../../config/database';
 import { RoleGateOrg, createRoleGateHarness } from './role-gate-harness';
 import { ensureSharedFixtureTable } from './shared-fixture-tables';
@@ -379,8 +379,50 @@ describe('self-protection unset (kill-switch ON)', () => {
 
     const response = await act(id, action);
 
-    expect(response.status).toBeGreaterThanOrEqual(400);
+    expect(response.status).toBe(403);
     expect((await response.json()).error).toBe("This action isn't allowed on this resource.");
+    expectNoCredentialsAndNoAws();
+  });
+});
+
+describe('no dedicated execution role (kill-switch ON, every other gate satisfied): nothing runs', () => {
+  // The real check, without the stand-in: no organization has an execution role until PR-1.
+  beforeEach(() => {
+    setFlag('true');
+    executionRole.mockRestore();
+  });
+
+  it('POST /:id/execute: 403 naming the missing execution role, workflow still approved, no credentials, no AWS', async () => {
+    const { id } = await insertWorkflow('approved');
+
+    const response = await act(id, 'execute');
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ success: false, error: EXECUTION_ROLE_MISSING_MESSAGE });
+    expect((await workflowRow(id)).status).toBe('approved');
+    expectNoCredentialsAndNoAws();
+  });
+
+  it('POST /:id/rollback: 403 naming the missing execution role, workflow still completed, no credentials, no AWS', async () => {
+    const { id } = await insertWorkflow('completed');
+
+    const response = await act(id, 'rollback');
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ success: false, error: EXECUTION_ROLE_MISSING_MESSAGE });
+    expect((await workflowRow(id)).status).toBe('completed');
+    expectNoCredentialsAndNoAws();
+  });
+
+  it('POST /cost-recommendations/:id/execute-remediation: 403, recommendation ACTIVE, no credentials, no AWS', async () => {
+    const resourceId = instanceId();
+    const recommendationId = await insertEligibleStopFinding(pool, org.orgId, resourceId, { awsRegion: 'us-east-1' });
+
+    const response = await executeRemediation(recommendationId);
+
+    expect(response.status).toBe(403);
+    expect((await response.json()).error).toBe(EXECUTION_ROLE_MISSING_MESSAGE);
+    expect(await recommendationStatus(recommendationId)).toBe('ACTIVE');
     expectNoCredentialsAndNoAws();
   });
 });
