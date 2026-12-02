@@ -235,6 +235,46 @@ describe('kill-switch off or malformed: no entry point fetches credentials or ca
   });
 });
 
+describe('the workflow marker is set by the server only', () => {
+  it('a create request that supplies the marker (anywhere) stores only the server-set one', async () => {
+    const resourceId = instanceId();
+    const recommendationId = await insertEligibleStopFinding(pool, org.orgId, resourceId, { awsRegion: 'us-east-1' });
+
+    const created = await sendAs(org.orgId, org.member, 'POST', '/remediation', {
+      recommendationId, resourceId, resourceType: 'EC2', actionType: 'stop_instance', riskLevel: 'low', estimatedSavings: 1,
+      workflow_generation: 1,
+      workflowGeneration: 1,
+      actionParams: { workflow_generation: 99, workflowGeneration: 1, WORKFLOW_GENERATION: 1, meta: { workflow_generation: 1 } },
+    }, 'member');
+
+    expect(created.status).toBe(201);
+    const { id } = (await created.json()).data;
+    const row = await workflowRow(id);
+    expect(row.action_params).toEqual({ resource_id: resourceId, region: 'us-east-1', meta: {}, workflow_generation: 1 });
+    expect(Object.keys(row).filter((key) => key.replace(/[^a-z0-9]/gi, '').toLowerCase() === 'workflowgeneration')).toEqual([]);
+    expectNoCredentialsAndNoAws();
+  });
+
+  it.each([
+    ['no marker', { }],
+    ['only a caller-style near-miss marker', { workflowGeneration: 1 }],
+  ])('a stored row with %s is refused at execute (409), row unchanged', async (_label, extra) => {
+    setFlag('true');
+    const { id, resourceId } = await insertWorkflow('approved', { legacy: true });
+    await pool.query('UPDATE remediation_workflows SET action_params = $1 WHERE id = $2', [
+      JSON.stringify({ resource_id: resourceId, region: 'us-east-1', ...extra }), id,
+    ]);
+    const before = await workflowRow(id);
+
+    const response = await act(id, 'execute');
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ success: false, error: LEGACY_WORKFLOW_MESSAGE });
+    expect(await workflowRow(id)).toEqual(before);
+    expectNoCredentialsAndNoAws();
+  });
+});
+
 describe('only stop_instance can be created (kill-switch ON)', () => {
   it.each(['rightsize_instance', 'delete_snapshot', 'delete_unattached_volume', 'enable_s3_lifecycle', 'downgrade_rds_instance', 'delete_unused_elasticip', 'terminate_instance'])(
     'POST /api/remediation %s: 400 ACTION_UNAVAILABLE, nothing written',

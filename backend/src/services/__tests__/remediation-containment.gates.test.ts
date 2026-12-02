@@ -422,6 +422,8 @@ describe('E. rows written before PR-0 are never approved, executed or rolled bac
     ['marker 0', { resource_id: INSTANCE, region: 'us-east-1', [WORKFLOW_GENERATION_KEY]: 0 }],
     ["marker '1' (a string)", { resource_id: INSTANCE, region: 'us-east-1', [WORKFLOW_GENERATION_KEY]: String(CURRENT_WORKFLOW_GENERATION) }],
     ['a later generation', { resource_id: INSTANCE, region: 'us-east-1', [WORKFLOW_GENERATION_KEY]: CURRENT_WORKFLOW_GENERATION + 1 }],
+    ['only a near-miss spelling (workflowGeneration: 1)', { resource_id: INSTANCE, region: 'us-east-1', workflowGeneration: CURRENT_WORKFLOW_GENERATION }],
+    ['the marker nested, not at the top', { resource_id: INSTANCE, region: 'us-east-1', meta: { [WORKFLOW_GENERATION_KEY]: CURRENT_WORKFLOW_GENERATION } }],
     ['no action_params at all', null],
   ];
 
@@ -762,5 +764,57 @@ describe('I. no dedicated execution role, no execution (the read role is never u
   it('the refusal is a fixed sentence the caller may see, naming the missing execution role', () => {
     expect(EXECUTION_ROLE_MISSING_MESSAGE).toMatch(/^REMEDIATION_BLOCKED: No dedicated remediation execution role is configured/);
     expect(publicRemediationMessage(new Error(EXECUTION_ROLE_MISSING_MESSAGE), 'fallback')).toBe(EXECUTION_ROLE_MISSING_MESSAGE);
+  });
+});
+
+describe('E2. the marker is set by the server only (ruling 2): whatever the caller sends is stripped', () => {
+  const insertedParams = (pool: { query: jest.Mock }) => {
+    const insert = pool.query.mock.calls.find(([sql]: [string]) => /INSERT INTO remediation_workflows/.test(sql));
+    return JSON.parse(insert[1][5]);
+  };
+  const create = (pool: any, actionParams: Record<string, unknown>) =>
+    new RemediationService(pool, { record: jest.fn() }).createWorkflow(ORG, {
+      recommendationId: 'rec-containment', resourceId: INSTANCE, resourceType: 'EC2', actionType: 'stop_instance',
+      actionParams, estimatedSavings: 1, riskLevel: 'low',
+    });
+
+  it.each([
+    ['the marker itself, current value', { [WORKFLOW_GENERATION_KEY]: CURRENT_WORKFLOW_GENERATION }],
+    ['camelCase', { workflowGeneration: 1 }],
+    ['upper case', { WORKFLOW_GENERATION: 1 }],
+    ['kebab case', { 'workflow-generation': 1 }],
+    ['padded', { ' workflow_generation ': 1 }],
+    ['nested in an object', { meta: { workflow_generation: 1, keep: 'x' } }],
+    ['nested in an array', { list: [{ workflowGeneration: 1, keep: 'y' }] }],
+  ])('%s: stored params carry only the server-set marker', async (_label, supplied) => {
+    const pool = fakePool(workflowRow({ status: 'pending_approval' }));
+
+    await create(pool, supplied as Record<string, unknown>);
+
+    const stored = insertedParams(pool);
+    expect(stored[WORKFLOW_GENERATION_KEY]).toBe(CURRENT_WORKFLOW_GENERATION);
+    const markerKeys: string[] = [];
+    const walk = (value: unknown, at: string) => {
+      if (Array.isArray(value)) value.forEach((inner, i) => walk(inner, `${at}[${i}]`));
+      else if (value && typeof value === 'object') {
+        for (const [key, inner] of Object.entries(value)) {
+          if (key.replace(/[^a-z0-9]/gi, '').toLowerCase() === 'workflowgeneration') markerKeys.push(`${at}.${key}`);
+          walk(inner, `${at}.${key}`);
+        }
+      }
+    };
+    walk(stored, '$');
+    expect(markerKeys).toEqual([`$.${WORKFLOW_GENERATION_KEY}`]);
+  });
+
+  it('other caller fields are kept (only marker keys are stripped)', async () => {
+    const pool = fakePool(workflowRow({ status: 'pending_approval' }));
+
+    await create(pool, { note: 'kept', meta: { workflow_generation: 1, keep: 'x' }, list: [{ keep: 'y', workflowGeneration: 1 }] });
+
+    expect(insertedParams(pool)).toEqual({
+      note: 'kept', meta: { keep: 'x' }, list: [{ keep: 'y' }],
+      resource_id: INSTANCE, region: 'us-east-1', [WORKFLOW_GENERATION_KEY]: CURRENT_WORKFLOW_GENERATION,
+    });
   });
 });

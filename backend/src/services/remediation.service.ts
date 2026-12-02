@@ -130,14 +130,32 @@ export function assertActionAvailable(actionType: string): void {
 
 // Rows written before PR-0 (remediation containment) never reach AWS through
 // this code. A workflow this code creates carries action_params.workflow_generation
-// = CURRENT_WORKFLOW_GENERATION, set by the server (any value the caller sends is
-// overwritten). approve, execute, rollback and every AWS write refuse a row
-// without it. A later PR that changes what a workflow must carry raises the
-// number, which retires this PR's rows the same way.
+// = CURRENT_WORKFLOW_GENERATION, set by the server only: createWorkflow() first
+// strips every marker the caller sent (any spelling, at any depth of
+// actionParams), then stamps its own as the last step. approve, execute,
+// rollback and every AWS write refuse a row without it. A later PR that changes
+// what a workflow must carry raises the number, which retires this PR's rows
+// the same way. (PR-1 moves the marker to a server-only column.)
 export const WORKFLOW_GENERATION_KEY = 'workflow_generation';
 export const CURRENT_WORKFLOW_GENERATION = 1;
 export const LEGACY_WORKFLOW_MESSAGE =
   "REMEDIATION_BLOCKED: This workflow was created before DevControl's current safety checks, so it can't be approved, executed or rolled back. No change was made in AWS.";
+
+/** A key that names the marker, whatever its case or separators (workflow_generation, workflowGeneration, WORKFLOW-GENERATION...). */
+function isWorkflowGenerationKey(key: string): boolean {
+  return key.replace(/[^a-z0-9]/gi, '').toLowerCase() === 'workflowgeneration';
+}
+
+/** The caller's value with every marker-like key removed, at any depth. */
+export function stripWorkflowGenerationMarkers(value: unknown): any {
+  if (Array.isArray(value)) return value.map(stripWorkflowGenerationMarkers);
+  if (value === null || typeof value !== 'object') return value;
+  const out: Record<string, unknown> = {};
+  for (const [key, inner] of Object.entries(value)) {
+    if (!isWorkflowGenerationKey(key)) out[key] = stripWorkflowGenerationMarkers(inner);
+  }
+  return out;
+}
 
 export function stampWorkflowGeneration(actionParams: Record<string, any>): Record<string, any> {
   return { ...actionParams, [WORKFLOW_GENERATION_KEY]: CURRENT_WORKFLOW_GENERATION };
@@ -907,12 +925,15 @@ export class RemediationService {
     context?: RemediationRequestContext
   ) {
     assertActionAvailable(data.actionType);
-    // Stamped by the server: a caller-supplied workflow_generation is overwritten.
-    const actionParams = await this.bindTargetRegion(
-      organizationId,
-      data.resourceId,
-      data.recommendationId,
-      stampWorkflowGeneration(bindActionTarget(data.resourceId, data.actionParams))
+    // The marker is the server's alone: whatever the caller sent is stripped
+    // first, and the current one is stamped last.
+    const actionParams = stampWorkflowGeneration(
+      await this.bindTargetRegion(
+        organizationId,
+        data.resourceId,
+        data.recommendationId,
+        bindActionTarget(data.resourceId, stripWorkflowGenerationMarkers(data.actionParams ?? {}))
+      )
     );
 
     // Before anything is written: no draft for a stop that could never run.
