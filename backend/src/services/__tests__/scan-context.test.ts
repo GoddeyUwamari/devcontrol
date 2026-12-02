@@ -30,6 +30,7 @@ import { ScanContext, CREDENTIAL_REFRESH_WINDOW_MS } from '../scan-context';
 import { stubScanSource, PLACEHOLDER_ACCOUNT_ROW } from './helpers/scan-source';
 import { AWSCostService } from '../aws-cost.service';
 import { RemediationService } from '../remediation.service';
+import { configureSelfProtectionPlaceholders, currentWorkflowParams } from '../../routes/__tests__/remediation-test-env';
 import costOptimizationService from '../cost-optimization.service';
 import { AwsAccountAmbiguousError } from '../../repositories/aws-accounts.repository';
 import { ResourceDiscoveryJob } from '../../jobs/resourceDiscovery.job';
@@ -114,10 +115,22 @@ describe('two eligible accounts fail closed before any STS call', () => {
   });
 
   it('remediation credentials', async () => {
-    const assumeRole = jest.spyOn(platformSts, 'assumeRoleAsPlatform');
-    const service = new RemediationService({ query: mockPoolQuery } as any);
-    await expect((service as any).getAWSCredentials('org-scan')).rejects.toBeInstanceOf(AwsAccountAmbiguousError);
-    expect(assumeRole).not.toHaveBeenCalled();
+    // A workflow that passes the execution gate (remediation PR-0), so the call reaches the account lookup.
+    const env = { ...process.env };
+    process.env.ENABLE_AUTOMATED_REMEDIATION = 'true';
+    configureSelfProtectionPlaceholders();
+    try {
+      const assumeRole = jest.spyOn(platformSts, 'assumeRoleAsPlatform');
+      const service = new RemediationService({ query: mockPoolQuery } as any);
+      const workflow = {
+        id: 'wf-scan', organization_id: 'org-scan', resource_id: 'i-1234567890abcdef0', action_type: 'stop_instance',
+        action_params: currentWorkflowParams({ resource_id: 'i-1234567890abcdef0' }),
+      };
+      await expect((service as any).getAWSCredentials(workflow, 'execute')).rejects.toBeInstanceOf(AwsAccountAmbiguousError);
+      expect(assumeRole).not.toHaveBeenCalled();
+    } finally {
+      process.env = env;
+    }
   });
 
   it('the cron job counts the organization as failed and never starts discovery', async () => {

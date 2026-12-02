@@ -31,11 +31,6 @@ import {
   ALLOWED_ACTIONS,
   ALLOWED_WRITE_COMMANDS,
 } from '../remediation.service';
-import {
-  CreateSnapshotCommand,
-  StartInstancesCommand,
-  StopInstancesCommand,
-} from '@aws-sdk/client-ec2';
 
 const BACKEND_SRC = path.resolve(__dirname, '../..');
 const REPO_ROOT = path.resolve(BACKEND_SRC, '../..');
@@ -152,6 +147,9 @@ describe('2. in remediation.service.ts every write goes through sendWrite()', ()
     expect(gate).toBeGreaterThan(-1);
     expect(allow).toBeGreaterThan(gate);
     expect(send).toBeGreaterThan(allow);
+    // The list is the workflow's own action's, for this operation (equivalent today, when only
+    // stop_instance passes the gate; it matters as soon as a second action is allowed).
+    expect(body).toContain('ALLOWED_WRITE_COMMANDS[guard.workflow.action_type]?.[guard.operation]');
   });
 
   it('the execution gate checks the kill-switch first', () => {
@@ -238,7 +236,7 @@ describe('5. the allow-lists', () => {
 
   it('only stop_instance has writes: CreateSnapshot + StopInstances to execute, StartInstances to roll back', () => {
     expect(Object.keys(ALLOWED_WRITE_COMMANDS)).toEqual(['stop_instance']);
-    expect(ALLOWED_WRITE_COMMANDS.stop_instance?.execute).toEqual([CreateSnapshotCommand, StopInstancesCommand]);
-    expect(ALLOWED_WRITE_COMMANDS.stop_instance?.rollback).toEqual([StartInstancesCommand]);
+    expect(ALLOWED_WRITE_COMMANDS.stop_instance?.execute).toEqual(['CreateSnapshotCommand', 'StopInstancesCommand']);
+    expect(ALLOWED_WRITE_COMMANDS.stop_instance?.rollback).toEqual(['StartInstancesCommand']);
   });
 });

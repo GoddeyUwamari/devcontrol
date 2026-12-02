@@ -486,6 +486,18 @@ describe('F. the chokepoints re-check on their own', () => {
     expect(client.send).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['a plain object', {}],
+    ['an object with no prototype', Object.create(null)],
+    ['a look-alike with a name property', { name: 'StopInstancesCommand', input: { InstanceIds: [INSTANCE] } }],
+  ])('sendWrite() refuses %s in place of a command', async (_label, command) => {
+    const service = new RemediationService(fakePool(workflowRow()), { record: jest.fn() });
+    const client = { send: jest.fn() };
+
+    await expect((service as any).sendWrite(guard(), client, command)).rejects.toThrow(WRITE_NOT_ALLOWED_MESSAGE);
+    expect(client.send).not.toHaveBeenCalled();
+  });
+
   it.each(REFUSED_ACTIONS)('sendWrite() refuses any write for a %s workflow', async (action) => {
     const service = new RemediationService(fakePool(workflowRow()), { record: jest.fn() });
     const client = { send: jest.fn() };

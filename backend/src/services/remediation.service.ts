@@ -294,7 +294,6 @@ interface WriteGuard {
   operation: WriteOperation;
 }
 
-type CommandClass = abstract new (...args: any[]) => object;
 
 /**
  * Every mutating AWS command this service may send, by action and operation.
@@ -303,11 +302,15 @@ type CommandClass = abstract new (...args: any[]) => object;
  * sendWrite(), so they stay refused even if one were reached.
  * stop_instance keeps today's pre-stop root-volume snapshot (dropping it is
  * a Stop-flow change for a later PR, stage-a.md §8 / R19).
+ * Listed by class name, not by class: the static SDK scans
+ * (helpers/aws-sdk-scan.ts) model a command class only where it is
+ * constructed, and every write here is a `new XCommand(...)` literal passed
+ * straight to sendWrite() (pinned by remediation-containment.static.test.ts).
  */
-export const ALLOWED_WRITE_COMMANDS: Readonly<Partial<Record<ActionType, Readonly<Record<WriteOperation, readonly CommandClass[]>>>>> = {
+export const ALLOWED_WRITE_COMMANDS: Readonly<Partial<Record<ActionType, Readonly<Record<WriteOperation, readonly string[]>>>>> = {
   stop_instance: {
-    execute: [CreateSnapshotCommand, StopInstancesCommand],
-    rollback: [StartInstancesCommand],
+    execute: ['CreateSnapshotCommand', 'StopInstancesCommand'],
+    rollback: ['StartInstancesCommand'],
   },
 };
 
@@ -544,12 +547,13 @@ export class RemediationService {
     const allowed = Object.prototype.hasOwnProperty.call(ALLOWED_WRITE_COMMANDS, guard.workflow.action_type)
       ? ALLOWED_WRITE_COMMANDS[guard.workflow.action_type]?.[guard.operation] ?? []
       : [];
-    if (!allowed.some((type) => command instanceof type)) {
+    const commandName = Object.getPrototypeOf(command)?.constructor?.name;
+    if (typeof commandName !== 'string' || !allowed.includes(commandName)) {
       console.error('[Remediation] write refused:', {
         workflowId: guard.workflow.id,
         actionType: guard.workflow.action_type,
         operation: guard.operation,
-        command: command.constructor?.name ?? 'unknown',
+        command: typeof commandName === 'string' ? commandName : 'unknown',
       });
       throw new Error(WRITE_NOT_ALLOWED_MESSAGE);
     }
