@@ -335,6 +335,16 @@ describe('/anomalies: states A–E', () => {
     expect(screen.getByTestId('card-services').textContent).toContain('With 14+ finished days; 2 too new')
   })
 
+  // Fix round 2, S-4: with services too new to check, State A claims only the services that were checked.
+  it('A with services too new to check: "Every service checked stayed …", and the note naming them is shown', async () => {
+    const tooNew = [{ service: 'Amazon Simple Queue Service', historyDays: 6, firstEvaluableDay: '2026-12-05' }]
+    await renderMain([], { list: async () => ok(list([], [coverage({ servicesTooNew: tooNew })])) })
+    expect(screen.getByTestId('nothing-unusual').textContent).toBe(
+      'No unusual daily spend in the last 30 finished daysEvery service checked stayed within its usual range. Spend changes by service are still shown below.')
+    expect(screen.getByTestId('nothing-unusual').textContent).not.toContain('Every service stayed')
+    expect(screen.getByTestId('too-new').textContent).toBe("1 service has fewer than 14 finished days and isn't checked yet: SQS.")
+  })
+
   const zeroBaseline = () => [EC2, RDS, S3].map((service, i) => day({
     id: `00000000-0000-4000-8000-00000000f0${i}`, service, usageDay: '2026-06-01', spend: 120, baseline: 0, above: 120, severity: 'high',
   }))

@@ -232,7 +232,8 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
               body="No check has finished for this account yet. Checks run when DevControl reads daily spend from AWS Cost Explorer, at least once a day." />
           ) : accountDays.length === 0 ? (
             <StatePanel tone="green" title={`No unusual daily spend in the last ${Math.min(30, list.period.days)} finished days`}
-              body="Every service stayed within its usual range. Spend changes by service are still shown below." testId="nothing-unusual" />
+              body={`${tooNew.length > 0 ? 'Every service checked stayed' : 'Every service stayed'} within its usual range. Spend changes by service are still shown below.`}
+              testId="nothing-unusual" />
           ) : (
             <section className={cn(CARD, 'overflow-hidden')} aria-labelledby="anomalies-heading">
               <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#F1F5F9] px-4 py-3.5 md:px-5 md:py-4">
