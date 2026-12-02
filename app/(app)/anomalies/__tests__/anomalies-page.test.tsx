@@ -1,0 +1,552 @@
+/**
+ * /anomalies with detection on (Anomalies PR-2, mock-v3). The page through its
+ * real services: @/lib/api is answered per URL, so every figure below comes
+ * from a synthetic /api/cost-anomalies answer (anomalies-fixtures.ts) and the
+ * existing 90-day cost trend. Covers grouping, group totals and %, tabs and
+ * counts, filters, states A–E, flag off (503), the plan states, the detail
+ * panel, group actions (one call per day, partial failure) and organization
+ * isolation (the API scopes by token; a 404 is shown as not loaded).
+ */
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { render as rtlRender, screen, within, fireEvent, waitFor } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import type { AnomalyDay } from '@/lib/services/cost-anomalies.service'
+import { axiosError, tierRequiredBody } from '@/lib/plan/__tests__/tier-required-fixture'
+import {
+  ACCOUNT_A, ACCOUNT_B, EC2, RDS, S3, coverage, day, detailFor, list, mainDays, run,
+} from './anomalies-fixtures'
+
+// ─── The API, per URL ─────────────────────────────────────────────────────
+type Handler = (url: string, config?: unknown) => Promise<unknown>
+const http = vi.hoisted(() => ({
+  get: vi.fn() as unknown as ReturnType<typeof vi.fn>,
+  post: vi.fn() as unknown as ReturnType<typeof vi.fn>,
+}))
+vi.mock('@/lib/api', () => ({ default: http, api: http }))
+
+const plan = vi.hoisted(() => ({ value: {} as Record<string, unknown> }))
+vi.mock('@/lib/hooks/use-plan', () => ({ usePlan: () => plan.value }))
+
+const ORG_ID = 'org-under-test'
+vi.mock('@/lib/contexts/auth-context', () => ({ useAuth: () => ({ organization: { id: 'org-under-test' } }) }))
+vi.mock('@/lib/services/organizations.service', () => ({
+  organizationsService: { getMembers: vi.fn(async () => [{ id: 'user-1', fullName: 'Test Member' }]) },
+}))
+
+const accounts = vi.hoisted(() => ({ value: {} as unknown }))
+vi.mock('@/lib/services/aws-accounts.service', () => ({ default: { getAccountsAndConnection: async () => accounts.value } }))
+
+// Today's page (LegacyAnomaliesPage) when the switch is off or the plan is below Pro.
+vi.mock('@/lib/services/anomaly.service', () => ({
+  anomalyService: {
+    getAnomalies: vi.fn(async () => ({ anomalies: [], stats: { active: 0, critical: 0, warning: 0, info: 0 } })),
+    getLastScan: vi.fn(async () => null),
+    triggerScan: vi.fn(),
+  },
+}))
+vi.mock('@/lib/services/custom-anomaly-rules.service', () => ({ default: { getRules: vi.fn(async () => []) } }))
+vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn(), info: vi.fn() }) }))
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn(), back: vi.fn(), prefetch: vi.fn() }),
+  usePathname: () => '/anomalies',
+  useSearchParams: () => new URLSearchParams(),
+}))
+
+import AnomaliesPage from '../page'
+
+const ok = (data: unknown) => ({ data: { success: true, data } })
+const notEnabled = () => axiosError(503, { success: false, code: 'COST_ANOMALIES_NOT_ENABLED' })
+const LEGACY_TEXT = 'Anomaly detection on measured AWS data is coming soon. Nothing is being monitored here yet.'
+
+/** The cost trend: EC2 $400/day (Nov 27 $322), S3 $38.90/day (Nov 27 $56.00): all final. */
+function trend() {
+  return Array.from({ length: 8 }, (_, i) => {
+    const date = `2026-11-${20 + i}`
+    const last = i === 7
+    return { date, reportState: 'final', byService: [{ service: EC2, amount: last ? 322 : 400 }, { service: S3, amount: last ? 56 : 38.9 }] }
+  })
+}
+
+interface Api {
+  list?: () => Promise<unknown>
+  detail?: (id: string) => Promise<unknown>
+  trend?: () => Promise<unknown>
+  act?: (id: string, action: string) => Promise<unknown>
+}
+
+function serve(api: Api, days: AnomalyDay[]) {
+  const get: Handler = async (url) => {
+    if (url === '/api/cost-anomalies') return (api.list ?? (async () => ok(list(days))))()
+    if (url === '/api/platform/costs/trend') return (api.trend ?? (async () => ok(trend())))()
+    const m = /^\/api\/cost-anomalies\/([^/]+)$/.exec(url)
+    if (m) {
+      const id = decodeURIComponent(m[1])
+      if (api.detail) return api.detail(id)
+      const d = days.find((x) => x.id === id)
+      if (!d) throw axiosError(404, { success: false, error: 'Not found' })
+      const group = days.filter((x) => x.awsAccountId === d.awsAccountId && x.service === d.service && x.status === d.status)
+      return ok(detailFor(group))
+    }
+    throw new Error(`unexpected GET ${url}`)
+  }
+  http.get.mockImplementation(get)
+  http.post.mockImplementation(async (url: string) => {
+    const m = /^\/api\/cost-anomalies\/([^/]+)\/([a-z-]+)$/.exec(url)
+    if (!m) throw new Error(`unexpected POST ${url}`)
+    if (api.act) return api.act(decodeURIComponent(m[1]), m[2])
+    return ok({ day: days.find((d) => d.id === m[1]) })
+  })
+}
+
+function render(ui: React.ReactElement) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  return rtlRender(<QueryClientProvider client={client}>{ui}</QueryClientProvider>)
+}
+
+const listCalls = () => http.get.mock.calls.filter(([u]) => u === '/api/cost-anomalies')
+const table = () => screen.getByTestId('anomalies-table')
+const groupRows = () => within(table()).queryAllByTestId('anomaly-group-row')
+const rowFor = (label: string) => groupRows().find((r) => r.textContent!.includes(label))!
+const cell = (row: HTMLElement, testId: string) => within(row).getByTestId(testId).textContent
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  // Only Date is faked: "Checked today" and the history times read the clock; timers stay real.
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date('2026-12-01T15:00:00.000Z'))
+  plan.value = { status: 'known', isKnown: true, isPro: true, isEnterprise: false, tier: 'pro', retry: vi.fn() }
+  accounts.value = {
+    accounts: [
+      { id: 1, account_id: ACCOUNT_A, nickname: 'Production', status: 'active' },
+      { id: 2, account_id: ACCOUNT_B, nickname: 'Staging', status: 'active' },
+    ],
+    connection: 'connected',
+  }
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+})
+afterEach(() => {
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+})
+
+async function renderMain(days: AnomalyDay[] = mainDays(), api: Api = {}) {
+  serve(api, days)
+  render(<AnomaliesPage />)
+  await screen.findByTestId('anomalies-page')
+}
+
+// ─── Main board ────────────────────────────────────────────────────────────
+
+describe('/anomalies: the main board', () => {
+  it('header: finished-through day, Checked today, account filter with both accounts', async () => {
+    await renderMain()
+    expect(screen.getByTestId('finished-through').textContent).toBe('Finished days through Nov 27 (UTC); later days are still updating.')
+    expect(screen.getByTestId('checked-at').textContent).toMatch(/^Checked today, /)
+    const options = within(screen.getByTestId('account-filter')).getAllByRole('option').map((o) => o.textContent)
+    expect(options).toEqual(['All accounts (2)', 'Production', 'Staging'])
+  })
+
+  it('summary cards come from the open days of the last 30 finished days', async () => {
+    await renderMain()
+    expect(screen.getByTestId('card-open').textContent).toContain('3')
+    expect(screen.getByTestId('card-open').textContent).toContain('5 flagged days · last 30 finished days')
+    expect(screen.getByTestId('card-severity').textContent).toContain('1 high · 1 medium · 1 low')
+    expect(screen.getByTestId('card-above').textContent).toContain('$3,283.00')
+    expect(screen.getByTestId('card-services').textContent).toContain('EC2 · RDS · S3 · in 2 accounts')
+  })
+
+  it('groups consecutive days: one EC2 row for Nov 24–26 with totals, baseline per day and group %', async () => {
+    await renderMain()
+    const labels = groupRows().map((r) => r.textContent)
+    expect(labels).toHaveLength(3)
+    const ec2 = rowFor('EC2')
+    expect(ec2.textContent).toContain('Nov 24–26 · 3 days')
+    expect(cell(ec2, 'group-spend')).toBe('$4,080.00')
+    expect(cell(ec2, 'group-baseline')).toBe('$310.00')
+    expect(cell(ec2, 'group-above')).toBe('+$3,150.00')
+    // above ÷ (baseline × days) = 3150 ÷ 930
+    expect(cell(ec2, 'group-pct')).toBe('+339%')
+    const rds = rowFor('RDS')
+    expect(rds.textContent).toContain('Staging')
+    expect(cell(rds, 'group-pct')).toBe('+105%')
+    expect(cell(rowFor('S3'), 'group-above')).toBe('+$20.00')
+    // Highest severity first.
+    expect(labels[0]).toContain('EC2')
+  })
+
+  it('the first multi-day group starts expanded; its chevron collapses and expands the day rows', async () => {
+    await renderMain()
+    const dayRows = () => within(table()).queryAllByTestId('anomaly-day-row')
+    expect(dayRows().map((r) => r.textContent)).toEqual([
+      expect.stringContaining('Nov 24'), expect.stringContaining('Nov 25'), expect.stringContaining('Nov 26'),
+    ])
+    expect(dayRows()[0].textContent).toContain('$1,410.00')
+    expect(dayRows()[0].textContent).toContain('+355%')
+    fireEvent.click(within(table()).getByRole('button', { name: 'Collapse EC2 days' }))
+    expect(dayRows()).toHaveLength(0)
+    fireEvent.click(within(table()).getByRole('button', { name: 'Expand EC2 days' }))
+    expect(dayRows()).toHaveLength(3)
+  })
+
+  it('tabs carry group counts and show their rows; withdrawn rows say what AWS revised', async () => {
+    await renderMain()
+    expect(screen.getByTestId('tab-open').textContent).toBe('Open (3)')
+    expect(screen.getByTestId('tab-acknowledged').textContent).toBe('Acknowledged (0)')
+    expect(screen.getByTestId('tab-resolved').textContent).toBe('Resolved (2)')
+    expect(screen.getByTestId('tab-withdrawn').textContent).toBe('Withdrawn (1)')
+    expect(screen.getByTestId('tab-all').textContent).toBe('All')
+
+    fireEvent.click(screen.getByTestId('tab-resolved'))
+    expect(groupRows().map((r) => r.textContent)).toEqual([expect.stringContaining('S3'), expect.stringContaining('Lambda')])
+
+    fireEvent.click(screen.getByTestId('tab-withdrawn'))
+    expect(groupRows()).toHaveLength(1)
+    expect(within(groupRows()[0]).getByTestId('withdrawn-sentence').textContent)
+      .toBe("AWS revised this day from $64.00 to $31.00, below the rule's threshold. Kept for your records.")
+    expect(within(groupRows()[0]).queryByTestId('group-spend')).toBeNull()
+
+    fireEvent.click(screen.getByTestId('tab-acknowledged'))
+    expect(screen.getByTestId('anomalies-table-empty').textContent).toBe('No acknowledged anomalies for these filters.')
+
+    fireEvent.click(screen.getByTestId('tab-all'))
+    expect(groupRows()).toHaveLength(6)
+  })
+
+  it('filters: severity, service, period and account narrow the rows and the counts', async () => {
+    await renderMain()
+    fireEvent.change(screen.getByTestId('severity-filter'), { target: { value: 'high' } })
+    expect(groupRows().map((r) => r.textContent)).toEqual([expect.stringContaining('EC2')])
+    expect(screen.getByTestId('tab-open').textContent).toBe('Open (1)')
+    fireEvent.change(screen.getByTestId('severity-filter'), { target: { value: 'all' } })
+
+    fireEvent.change(screen.getByTestId('service-filter'), { target: { value: S3 } })
+    expect(groupRows()).toHaveLength(1)
+    expect(screen.getByTestId('tab-resolved').textContent).toBe('Resolved (1)')
+    fireEvent.change(screen.getByTestId('service-filter'), { target: { value: 'all' } })
+
+    // Last 7 days through Nov 27: from Nov 21; the resolved and withdrawn days are older.
+    fireEvent.change(screen.getByTestId('period-filter'), { target: { value: '7' } })
+    expect(screen.getByTestId('tab-resolved').textContent).toBe('Resolved (0)')
+    expect(screen.getByTestId('tab-withdrawn').textContent).toBe('Withdrawn (0)')
+    expect(screen.getByTestId('tab-open').textContent).toBe('Open (3)')
+    fireEvent.change(screen.getByTestId('period-filter'), { target: { value: '30' } })
+
+    fireEvent.change(screen.getByTestId('account-filter'), { target: { value: ACCOUNT_B } })
+    expect(groupRows().map((r) => r.textContent)).toEqual([expect.stringContaining('RDS')])
+    expect(screen.getByTestId('card-above').textContent).toContain('$113.00')
+    expect(screen.getByTestId('card-services').textContent).toContain('RDS · in 1 account')
+  })
+
+  it('"Spend changes by service" from the existing cost trend: latest finished day vs its 7-day average', async () => {
+    await renderMain()
+    const rows = await screen.findAllByTestId('spend-change-row')
+    expect(rows[0].textContent).toContain('S3')
+    expect(rows[0].textContent).toContain('+$17.10 · +44%')
+    expect(rows[1].textContent).toContain('EC2')
+    expect(rows[1].textContent).toContain('−$78.00 · −20%')
+    expect(screen.getByTestId('spend-changes-caption').textContent).toContain('Production')
+    expect(http.get).toHaveBeenCalledWith('/api/platform/costs/trend', { params: { range: '90d' } })
+  })
+
+  it('never shows "-$0.00" or a raw float', async () => {
+    const days = [day({ service: EC2, usageDay: '2026-11-27', spend: 40.004, baseline: 12.3333333, severity: 'low' })]
+    await renderMain(days)
+    const text = document.body.textContent!
+    expect(text).not.toMatch(/-\$0\.00|−\$0\.00/)
+    expect(text).not.toMatch(/\d\.\d{3,}/)
+    expect(cell(rowFor('EC2'), 'group-spend')).toBe('$40.00')
+    expect(cell(rowFor('EC2'), 'group-baseline')).toBe('$12.33')
+  })
+
+  it('the footnote says detection is a fixed rule and AI decides nothing', async () => {
+    await renderMain()
+    expect(screen.getByTestId('footnote').textContent).toContain("Detection is a fixed rule; AI doesn't decide what is flagged")
+    expect(document.body.textContent).not.toMatch(/AI (detected|found|flagged)|machine learning/i)
+  })
+})
+
+// ─── States A–E ────────────────────────────────────────────────────────────
+
+describe('/anomalies: states A–E', () => {
+  it('not checked yet (no finished check; not a mock board): no figures, "Not checked yet"', async () => {
+    const cov = [coverage({ lastDetection: null, lastSuccessfulDetection: null })]
+    await renderMain([], { list: async () => ok(list([], cov)) })
+    expect(screen.getByTestId('checked-at').textContent).toBe('Not checked yet')
+    expect(screen.queryByTestId('finished-through')).toBeNull()
+    expect(screen.getByTestId('state-panel').textContent).toContain('Not checked yet')
+    expect(screen.getByTestId('card-open').textContent).toContain('—')
+    expect(screen.queryByTestId('anomalies-table')).toBeNull()
+  })
+
+  it('B: collecting history — progress and when checks start; no cards or table', async () => {
+    const r = run({ accountHistoryDays: 9 })
+    const cov = [coverage({ lastDetection: r, lastSuccessfulDetection: r, collectingHistory: { historyDays: 9, requiredDays: 14 } })]
+    await renderMain([], { list: async () => ok(list([], cov)) })
+    const panel = screen.getByTestId('collecting-history')
+    expect(panel.textContent).toContain('Collecting history: 9 of 14 finished days')
+    expect(panel.textContent).toContain('Checks start around Dec 6.')
+    expect(screen.queryByTestId('summary-cards')).toBeNull()
+    expect(screen.queryByTestId('anomalies-table')).toBeNull()
+    expect(screen.getByTestId('spend-changes')).toBeTruthy()
+  })
+
+  it('A: enough history, nothing unusual: the green panel and the quiet cards', async () => {
+    await renderMain([], { list: async () => ok(list([], [coverage()])) })
+    expect(screen.getByTestId('nothing-unusual').textContent).toBe(
+      'No unusual daily spend in the last 30 finished daysEvery service stayed within its usual range. Spend changes by service are still shown below.')
+    expect(screen.getByTestId('card-open').textContent).toContain('0')
+    expect(screen.getByTestId('card-open').textContent).toContain('Checked the last 30 finished days')
+    expect(screen.getByTestId('card-severity').textContent).toContain('NoneNo day flagged')
+    expect(screen.getByTestId('card-above').textContent).toContain('Nothing flaggedShown when a day is flagged')
+    expect(screen.getByTestId('card-services').textContent).toContain('14')
+    expect(screen.getByTestId('card-services').textContent).toContain('All with 14+ finished days')
+    expect(screen.queryByTestId('too-new')).toBeNull()
+    expect(screen.queryByTestId('anomalies-table')).toBeNull()
+  })
+
+  it('C: some services too new to check: named, and counted on the services card', async () => {
+    const tooNew = [
+      { service: 'Amazon Simple Queue Service', historyDays: 6, firstEvaluableDay: '2026-12-05' },
+      { service: 'Amazon Bedrock', historyDays: 3, firstEvaluableDay: '2026-12-08' },
+    ]
+    await renderMain([], { list: async () => ok(list([], [coverage({ servicesTooNew: tooNew })])) })
+    expect(screen.getByTestId('too-new').textContent).toBe("2 services have fewer than 14 finished days and aren't checked yet: Bedrock, SQS.")
+    expect(screen.getByTestId('card-services').textContent).toContain('With 14+ finished days; 2 too new')
+  })
+
+  const zeroBaseline = () => [EC2, RDS, S3].map((service, i) => day({
+    id: `00000000-0000-4000-8000-00000000f0${i}`, service, usageDay: '2026-06-01', spend: 120, baseline: 0, above: 120, severity: 'high',
+  }))
+
+  it('D: three services rising together from $0.00 with credits recorded against each → the credits banner', async () => {
+    vi.setSystemTime(new Date('2026-06-03T15:00:00.000Z'))
+    const days = zeroBaseline()
+    const cov = [coverage({ lastSuccessfulDetection: run({ finishedThrough: '2026-06-01', finishedAt: '2026-06-03T12:00:00.000Z', ceFetchedAt: '2026-06-03T12:00:00.000Z' }) })]
+    const detail = async (id: string) => {
+      const d = days.find((x) => x.id === id)!
+      return ok(detailFor([d], { creditEvidence: { state: 'recorded', lastCreditMonth: '2026-05-01', checkedAt: '2026-06-03T12:00:00.000Z' } }))
+    }
+    await renderMain(days, { list: async () => ({ data: { success: true, data: { ...list(days, cov), period: { days: 90, fromDay: '2026-03-04', throughDay: '2026-06-01' } } } }), detail })
+    const banner = await screen.findByTestId('credit-banner')
+    expect(banner.textContent).toContain('3 services rose together on Jun 1: EC2, RDS and S3 (Production)')
+    expect(banner.textContent).toContain('Credits were last recorded against each of these services in May.')
+    // Group % is not shown against a $0.00 baseline.
+    expect(cell(rowFor('EC2'), 'group-pct')).toBe('—')
+  })
+
+  it('D: no banner when credits were not recorded against every one of them', async () => {
+    vi.setSystemTime(new Date('2026-06-03T15:00:00.000Z'))
+    const days = zeroBaseline()
+    const detail = async (id: string) => {
+      const d = days.find((x) => x.id === id)!
+      return ok(detailFor([d], d.service === S3 ? { creditEvidence: { state: 'not_recorded', checkedAt: '2026-06-03T12:00:00.000Z' } }
+        : { creditEvidence: { state: 'recorded', lastCreditMonth: '2026-05-01', checkedAt: '2026-06-03T12:00:00.000Z' } }))
+    }
+    await renderMain(days, { list: async () => ({ data: { success: true, data: { ...list(days), period: { days: 90, fromDay: '2026-03-04', throughDay: '2026-06-01' } } } }), detail })
+    await waitFor(() => expect(http.get.mock.calls.filter(([u]) => String(u).startsWith('/api/cost-anomalies/')).length).toBe(3))
+    await new Promise((r) => setTimeout(r, 20))
+    expect(screen.queryByTestId('credit-banner')).toBeNull()
+  })
+
+  it('E: a withdrawn day is struck through, says what AWS revised it to, and offers no action', async () => {
+    const days = mainDays().filter((d) => d.status === 'withdrawn')
+    await renderMain(days)
+    fireEvent.click(screen.getByTestId('tab-withdrawn'))
+    expect(within(groupRows()[0]).getByTestId('withdrawn-sentence').textContent).toContain('from $64.00 to $31.00')
+    expect(groupRows()[0].textContent).toContain('Withdrawn Nov 24')
+    fireEvent.click(within(groupRows()[0]).getByRole('button', { name: /View details/ }))
+    const panel = await screen.findByTestId('anomaly-detail')
+    expect(within(panel).getByTestId('detail-withdrawn').textContent).toContain('from $64.00 to $31.00')
+    expect(within(panel).queryByTestId('detail-actions')).toBeNull()
+  })
+
+  it('a failed latest check is said, with the last good one still shown', async () => {
+    const cov = [coverage({ lastDetection: run({ outcome: 'failed', finishedAt: '2026-12-01T14:00:00.000Z', errorCode: 'CE_THROTTLED' }) })]
+    await renderMain(mainDays().filter((d) => d.awsAccountId === ACCOUNT_A), { list: async () => ok(list(mainDays().filter((d) => d.awsAccountId === ACCOUNT_A), cov)) })
+    expect(screen.getByTestId('check-failed').textContent).toMatch(/^The last check didn't finish \(today, .*\); showing the one above\.$/)
+  })
+})
+
+// ─── Flag off, plan and load states ───────────────────────────────────────
+
+describe('/anomalies: flag off, plan and load states', () => {
+  it('flag off (503 COST_ANOMALIES_NOT_ENABLED): today\'s page, unchanged', async () => {
+    serve({ list: async () => { throw notEnabled() } }, [])
+    render(<AnomaliesPage />)
+    expect(await screen.findByText(LEGACY_TEXT)).toBeTruthy()
+    expect(screen.queryByTestId('anomalies-page')).toBeNull()
+    expect(screen.queryByTestId('anomalies-error')).toBeNull()
+    expect(listCalls()).toHaveLength(1)
+  })
+
+  it('another 503 is an error with Try again, not today\'s page', async () => {
+    let calls = 0
+    serve({ list: async () => { calls += 1; if (calls === 1) throw axiosError(503, { success: false, code: 'SERVICE_UNAVAILABLE' }); return ok(list(mainDays())) } }, mainDays())
+    render(<AnomaliesPage />)
+    const error = await screen.findByTestId('anomalies-error')
+    expect(error.textContent).toContain("Couldn't load anomalies")
+    expect(screen.queryByText(LEGACY_TEXT)).toBeNull()
+    fireEvent.click(within(error).getByRole('button', { name: 'Try again' }))
+    expect(await screen.findByTestId('anomalies-page')).toBeTruthy()
+  })
+
+  it('402 TIER_REQUIRED: today\'s plan lock with the server\'s plan', async () => {
+    serve({ list: async () => { throw axiosError(402, tierRequiredBody('pro')) } }, [])
+    render(<AnomaliesPage />)
+    expect(await screen.findByText('This feature is on the Optimization Engine plan.')).toBeTruthy()
+    expect(screen.queryByTestId('anomalies-page')).toBeNull()
+  })
+
+  it('below Pro: today\'s page and no /api/cost-anomalies request', async () => {
+    plan.value = { status: 'known', isKnown: true, isPro: false, isEnterprise: false, tier: 'starter', retry: vi.fn() }
+    serve({}, mainDays())
+    render(<AnomaliesPage />)
+    await waitFor(() => expect(screen.queryByTestId('plan-loading')).toBeNull())
+    expect(screen.queryByTestId('anomalies-page')).toBeNull()
+    expect(listCalls()).toHaveLength(0)
+  })
+
+  it('plan loading: the loading state and no request', async () => {
+    plan.value = { status: 'loading', isKnown: false, isPro: false, isEnterprise: false, tier: 'free', retry: vi.fn() }
+    serve({}, mainDays())
+    render(<AnomaliesPage />)
+    expect(screen.getByTestId('plan-loading')).toBeTruthy()
+    expect(listCalls()).toHaveLength(0)
+  })
+
+  it('while the list loads: the loading state', async () => {
+    serve({ list: () => new Promise(() => {}) }, [])
+    render(<AnomaliesPage />)
+    expect(screen.getByTestId('plan-loading')).toBeTruthy()
+    await waitFor(() => expect(listCalls()).toHaveLength(1))
+    expect(screen.getByTestId('plan-loading')).toBeTruthy()
+  })
+
+  it('no AWS account connected: the header and the shared not-connected card', async () => {
+    accounts.value = { accounts: [], connection: 'not_connected' }
+    serve({ list: async () => ok(list([], [])) }, [])
+    render(<AnomaliesPage />)
+    expect(await screen.findByRole('heading', { name: 'Anomaly Detection' })).toBeTruthy()
+    expect(screen.queryByTestId('anomalies-page')).toBeNull()
+    expect(screen.queryByTestId('anomalies-table')).toBeNull()
+    expect(document.body.textContent).toMatch(/Connect/i)
+  })
+})
+
+// ─── Detail panel and actions ─────────────────────────────────────────────
+
+async function openEc2() {
+  fireEvent.click(within(rowFor('EC2')).getByRole('button', { name: /View details/ }))
+  const panel = await screen.findByTestId('anomaly-detail')
+  await within(panel).findByTestId('detail-chart-desktop')
+  return panel
+}
+
+describe('/anomalies: the detail panel', () => {
+  it('figures, chart with the flagged days, how it was found, source and history, from the stored numbers', async () => {
+    await renderMain()
+    const panel = await openEc2()
+    expect(within(panel).getByRole('heading', { name: 'EC2 spend, Nov 24–26 (3 days)' })).toBeTruthy()
+    const figures = within(panel).getByTestId('detail-figures').textContent!
+    expect(figures).toContain('$4,080.00')
+    expect(figures).toContain('$310.00/day')
+    expect(figures).toContain('+$3,150.00')
+    expect(within(within(panel).getByTestId('detail-chart-desktop')).getAllByTestId('chart-flagged')).toHaveLength(3)
+    expect(within(panel).getByTestId('how-found').textContent).toBe(
+      'Each day was compared with the median of the 14 finished days before it ($310.00). '
+      + 'Nov 24 was $1,100.00 (355%) above, Nov 25 $1,070.00 (345%) and Nov 26 $980.00 (316%), each at least $100 and 200% above, so each is High. '
+      + 'They are grouped because they are consecutive. Nov 27 was $322.00 and was not flagged.')
+    expect(within(panel).getByTestId('detail-source').textContent).toBe(
+      `Source: AWS Cost Explorer, daily spend for ${EC2} in the Production account. No credits were recorded against EC2 since Aug 1.`)
+    const history = within(panel).getByTestId('detail-history').textContent!
+    expect(history).toContain('Flagged once Nov 24 was finished')
+    expect(history).toContain('No one has acknowledged or resolved it yet.')
+    expect(within(panel).getByTestId('detail-actions').textContent).toBe('AcknowledgeMark resolvedNot an anomaly')
+  })
+
+  it('on top of the app\'s floating widgets (they are z-50), and the phone has the compact sentence', async () => {
+    await renderMain()
+    const panel = await openEc2()
+    expect(panel.parentElement!.className).toContain('z-[60]')
+    expect(within(panel).getByTestId('how-found-phone').textContent).toBe(
+      'Each day was compared with the median of the 14 finished days before it ($310.00). '
+      + 'All three were at least $100 and 200% above, so each is High. Nov 27 was $322.00 and was not flagged.')
+  })
+
+  it('Escape and Close close it', async () => {
+    await renderMain()
+    await openEc2()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.queryByTestId('anomaly-detail')).toBeNull()
+    await openEc2()
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    expect(screen.queryByTestId('anomaly-detail')).toBeNull()
+  })
+
+  it('a group action is one call per day; success names every day', async () => {
+    await renderMain()
+    const panel = await openEc2()
+    fireEvent.click(within(within(panel).getByTestId('detail-actions')).getByRole('button', { name: 'Acknowledge' }))
+    const result = await within(panel).findByTestId('action-result')
+    expect(result.getAttribute('role')).toBe('status')
+    expect(result.textContent).toBe('Acknowledged: Nov 24, Nov 25 and Nov 26.')
+    expect(http.post.mock.calls.map(([u, body]) => [u, body])).toEqual([
+      ['/api/cost-anomalies/00000000-0000-4000-8000-0000000000e1/acknowledge', {}],
+      ['/api/cost-anomalies/00000000-0000-4000-8000-0000000000e2/acknowledge', {}],
+      ['/api/cost-anomalies/00000000-0000-4000-8000-0000000000e3/acknowledge', {}],
+    ])
+    // The list is read again after the change.
+    await waitFor(() => expect(listCalls().length).toBeGreaterThanOrEqual(2))
+  })
+
+  it('partial failure: names the days that changed and the one that did not; never a success; the panel moves to the failed day', async () => {
+    await renderMain(mainDays(), {
+      act: async (id) => {
+        if (id.endsWith('e2')) throw axiosError(409, { success: false, error: 'Conflict', status: 'acknowledged' })
+        return ok({ day: null })
+      },
+    })
+    const panel = await openEc2()
+    fireEvent.click(within(within(panel).getByTestId('detail-actions')).getByRole('button', { name: 'Acknowledge' }))
+    const result = await screen.findByTestId('action-result')
+    expect(result.getAttribute('role')).toBe('alert')
+    expect(result.textContent).toBe('Acknowledged: Nov 24 and Nov 26. Not changed: Nov 25 (it is already acknowledged). Nothing else was changed; try again.')
+    expect(screen.queryByRole('status', { name: /Acknowledged: Nov 24, Nov 25/ })).toBeNull()
+    expect(http.post).toHaveBeenCalledTimes(3)
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'EC2 spend, Nov 25' })).toBeTruthy())
+  })
+
+  it('every day failing: an alert, no success text', async () => {
+    await renderMain(mainDays(), { act: async () => { throw axiosError(403, { success: false }) } })
+    const panel = await openEc2()
+    fireEvent.click(within(within(panel).getByTestId('detail-actions')).getByRole('button', { name: 'Mark resolved' }))
+    const result = await within(panel).findByTestId('action-result')
+    expect(result.getAttribute('role')).toBe('alert')
+    expect(result.textContent).toBe("Not changed: Nov 24 (your role can't change statuses), Nov 25 (your role can't change statuses) and Nov 26 (your role can't change statuses). Nothing else was changed; try again.")
+    expect(result.textContent).not.toMatch(/^Marked resolved/)
+  })
+})
+
+describe('/anomalies: organization isolation', () => {
+  it('no request names an organization: the API scopes every read and action by the signed-in token', async () => {
+    await renderMain()
+    const panel = await openEc2()
+    fireEvent.click(within(within(panel).getByTestId('detail-actions')).getByRole('button', { name: 'Acknowledge' }))
+    await within(panel).findByTestId('action-result')
+    const requests = [...http.get.mock.calls, ...http.post.mock.calls].map((c) => JSON.stringify(c))
+    expect(requests.length).toBeGreaterThan(4)
+    for (const r of requests) {
+      expect(r).not.toContain(ORG_ID)
+      expect(r).not.toMatch(/organi[sz]ation/i)
+    }
+  })
+
+  it("another organization's finding (404) is never shown: the panel says it couldn't load the details", async () => {
+    await renderMain(mainDays(), { detail: async () => { throw axiosError(404, { success: false, error: 'Not found' }) } })
+    fireEvent.click(within(rowFor('EC2')).getByRole('button', { name: /View details/ }))
+    const panel = await screen.findByTestId('anomaly-detail')
+    expect((await within(panel).findAllByText(/Couldn't load the details\./)).length).toBeGreaterThan(0)
+    expect(within(panel).queryByTestId('detail-chart-desktop')).toBeNull()
+  })
+})
+

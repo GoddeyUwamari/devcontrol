@@ -12,6 +12,8 @@ const REMOVED: Record<string, string[]> = {
   'components/dashboard/cost-opportunity-card.tsx': ['Executive ROI Summary', 'View report →', 'Monthly savings realized'],
   // The tile subtitles stay in the code behind ANOMALY_DETECTION_ACTIVE (not rendered while it is
   // false; anomalies-not-active.test.tsx pins the rendered page), so only the count is scanned here.
+  // Anomalies PR-2: today's page moved to LegacyAnomaliesPage.tsx (shown while detection is off); both files are scanned.
+  'app/(app)/anomalies/LegacyAnomaliesPage.tsx': ['rules active'],
   'app/(app)/anomalies/page.tsx': ['rules active'],
   'components/layout/top-nav.tsx': ['Real-time spend tracking', 'AI savings recommendations', 'Predictive budget forecasting', 'Detected threats and issues'],
   'app/(app)/developers/page.tsx': [

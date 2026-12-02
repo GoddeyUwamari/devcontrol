@@ -10,6 +10,17 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render as rtlRender, screen, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
+// Anomalies PR-2: /anomalies asks /api/cost-anomalies first. With the backend switch off (503
+// COST_ANOMALIES_NOT_ENABLED) it shows today's page unchanged, which is what this file tests.
+const costList = vi.hoisted(() => vi.fn(async () => {
+  throw Object.assign(new Error('not enabled'), { response: { status: 503, data: { success: false, code: 'COST_ANOMALIES_NOT_ENABLED' } } })
+}))
+vi.mock('@/lib/services/cost-anomalies.service', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/services/cost-anomalies.service')>()
+  const svc = { ...actual.costAnomaliesService, list: costList }
+  return { ...actual, costAnomaliesService: svc, default: svc }
+})
+
 // The page reads the AWS connection state with react-query (PR4c), so it renders inside a client.
 function render(ui: React.ReactElement) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
