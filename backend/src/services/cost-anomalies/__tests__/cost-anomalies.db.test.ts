@@ -37,7 +37,16 @@ const orgIds: string[] = [];
 const userIds: string[] = [];
 const suffix = () => `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 const logs: string[] = [];
-const deps = { source: app, now: () => new Date(), log: (l: string) => logs.push(l) };
+/**
+ * Every detection in this file runs on the fixtures' clock: UTC day 2026-12-01, the day
+ * the daily job's fakes (now: () => NOW) also run on. One shared clock, so "already ran
+ * today" never depends on the date the suite runs (review B-2). It ticks 1 ms per read
+ * so run rows keep a strict order (latestRuns, ORDER BY finished_at) and never leaves
+ * NOW's UTC day.
+ */
+let tick = 0;
+const fixtureClock = () => new Date(NOW.getTime() + (tick += 1));
+const deps = { source: app, now: fixtureClock, log: (l: string) => logs.push(l) };
 
 async function grant(sql: string) {
   for (let attempt = 1; ; attempt += 1) {
