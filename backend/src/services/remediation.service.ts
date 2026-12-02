@@ -1579,3 +1579,18 @@ export class RemediationService {
     return { log };
   }
 }
+
+/**
+ * Whether execute and rollback could run for an organization right now: the
+ * kill-switch is on AND the organization has a dedicated execution role -- the
+ * execution gate's own two answers, read from the same places. Anything that
+ * reports "execution enabled" (services intelligence) reports this, never the
+ * kill-switch alone. False for every organization until PR-1 configures
+ * execution roles. (PR-1: when the role lookup needs the pool or becomes
+ * async, this changes with it.)
+ */
+export function isRemediationExecutionEffective(organizationId: string): boolean {
+  if (!isAutomatedRemediationEnabled()) return false;
+  // The gate's role check is private so that only the gate decides; this report reads the same method.
+  return RemediationService.prototype['hasDedicatedExecutionRole']({ organization_id: organizationId } as WriteGateWorkflow) === true;
+}

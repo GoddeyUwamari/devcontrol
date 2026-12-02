@@ -38,6 +38,7 @@ import cloudwatchRoutes from '../cloudwatch.routes';
 import { MEMBERSHIP_REVOKED_CODE } from '../../middleware/auth.middleware';
 import { ISSUE_EC2_IDLE_INSTANCE, ISSUE_S3_LIFECYCLE_OPTIMIZATION } from '../../config/optimization-rules';
 import { pool as appPool } from '../../config/database';
+import { standInForExecutionRole } from './remediation-test-env';
 import { authService } from '../../services/auth.service';
 import { AWSClientFactory } from '../../services/aws-client-factory.service';
 import awsCostService from '../../services/aws-cost.service';
@@ -408,13 +409,23 @@ describe('authorization: any active membership, by current membership', () => {
 describe('remediation_execution_enabled', () => {
   const original = process.env.ENABLE_AUTOMATED_REMEDIATION;
   afterEach(() => {
+    jest.restoreAllMocks();
     if (original === undefined) delete process.env.ENABLE_AUTOMATED_REMEDIATION;
     else process.env.ENABLE_AUTOMATED_REMEDIATION = original;
   });
 
-  it('is true only when ENABLE_AUTOMATED_REMEDIATION is exactly "true"', async () => {
+  // Review N-4: the effective state. Every execute is refused today (no execution role), so false.
+  it('is false with ENABLE_AUTOMATED_REMEDIATION "true", because no organization has an execution role yet', async () => {
+    process.env.ENABLE_AUTOMATED_REMEDIATION = 'true';
+    expect((await intelligence(a, 'viewer')).remediation_execution_enabled).toBe(false);
+  });
+
+  it('is true only when the flag is exactly "true" AND the organization has an execution role (PR-1 stand-in)', async () => {
+    standInForExecutionRole();
     process.env.ENABLE_AUTOMATED_REMEDIATION = 'true';
     expect((await intelligence(a, 'viewer')).remediation_execution_enabled).toBe(true);
+    process.env.ENABLE_AUTOMATED_REMEDIATION = 'false';
+    expect((await intelligence(a, 'viewer')).remediation_execution_enabled).toBe(false);
   });
 
   it.each([undefined, 'false', 'TRUE', 'True', ' true', 'true ', '1', 'yes', ''])('is false for %p', async (value) => {
