@@ -376,7 +376,7 @@ describe('/anomalies: states A–E', () => {
     expect(groupRows()[0].textContent).toContain('Withdrawn Nov 24')
     fireEvent.click(within(groupRows()[0]).getByRole('button', { name: /View details/ }))
     const panel = await screen.findByTestId('anomaly-detail')
-    expect(within(panel).getByTestId('detail-withdrawn').textContent).toContain('from $64.00 to $31.00')
+    expect(within(panel).getByTestId('detail-withdrawn').textContent).toBe('AWS revised this day and it no longer meets the rule. Kept for your records.')
     expect(within(panel).queryByTestId('detail-actions')).toBeNull()
   })
 
@@ -732,5 +732,57 @@ describe('fix round 2, S-1: the header reads only the connected account\'s runs'
     await renderMain(mainDays())
     expect(screen.queryByTestId('finished-through')).toBeNull()
     expect(screen.queryByTestId('checked-at')).toBeNull()
+  })
+})
+
+describe('fix round 2, S-2: a withdrawn day\'s panel shows the revised spend; the flagged figures are history only', () => {
+  async function openWithdrawn(days: AnomalyDay[]) {
+    await renderMain(days)
+    fireEvent.click(screen.getByTestId('tab-withdrawn'))
+    fireEvent.click(within(groupRows()[0]).getByRole('button', { name: /View details/ }))
+    const panel = await screen.findByTestId('anomaly-detail')
+    await within(panel).findByTestId('detail-chart-desktop')
+    return panel
+  }
+  /** The panel's text outside its History section. */
+  const outsideHistory = (panel: HTMLElement) => {
+    const copy = panel.cloneNode(true) as HTMLElement
+    copy.querySelector('[data-testid="detail-history"]')!.remove()
+    return copy.textContent!
+  }
+
+  it('desktop and phone: "Revised spend $31.00" is the main figure, it no longer meets the rule, and "was $64.00, Medium" is history', async () => {
+    const panel = await openWithdrawn(mainDays().filter((d) => d.status === 'withdrawn'))
+    const figures = within(panel).getByTestId('detail-figures').textContent!
+    expect(figures).toBe('Revised spend$31.00Baseline$24.00/day')
+    expect(within(panel).getByTestId('detail-withdrawn').textContent).toContain('it no longer meets the rule')
+    const how = 'When it was flagged, Nov 19 was compared with the median of the 14 finished days before it ($24.00). AWS later revised it to $31.00, and it no longer meets the rule.'
+    expect(within(panel).getByTestId('how-found').textContent).toMatch(new RegExp(`^${how.replace(/[.$()]/g, '\\$&')}`))
+    expect(within(panel).getByTestId('how-found-phone').textContent).toMatch(new RegExp(`^${how.replace(/[.$()]/g, '\\$&')}`))
+    // Never the flagged figures or severity as current: not in the figures, the sentences, the chart or a pill.
+    expect(outsideHistory(panel)).not.toMatch(/\$64\.00|\+\$40\.00|167%|Medium|so it is/)
+    expect(within(panel).queryByTestId('severity-pill')).toBeNull()
+    for (const variant of ['desktop', 'phone'] as const) {
+      const chart = within(panel).getByTestId(`detail-chart-${variant}`)
+      expect(within(chart).queryAllByTestId('chart-flagged')).toHaveLength(0)
+      expect(within(chart).getAllByTestId('chart-withdrawn')).toHaveLength(1)
+      expect(chart.getAttribute('aria-label')).toMatch(/, Nov 19 revised by AWS and no longer flagged$/)
+    }
+    // History, desktop and phone: the figures from when it was flagged, as history.
+    const history = within(panel).getByTestId('detail-history').textContent!
+    expect(history.match(/Flagged once Nov 19 was finished · was \$64\.00, Medium/g)).toHaveLength(2)
+  })
+
+  it('phone Days list of a withdrawn group: revised amounts only', async () => {
+    const days = [
+      day({ id: '00000000-0000-4000-8000-0000000000c1', service: EC2, usageDay: '2026-11-19', spend: 640, baseline: 200, severity: 'high', status: 'withdrawn', withdrawnAt: '2026-11-24T08:00:00.000Z', revisedSpend: 210, statusBeforeWithdrawal: 'open' }),
+      day({ id: '00000000-0000-4000-8000-0000000000c2', service: EC2, usageDay: '2026-11-20', spend: 650, baseline: 200, severity: 'high', status: 'withdrawn', withdrawnAt: '2026-11-24T08:00:00.000Z', revisedSpend: 220, statusBeforeWithdrawal: 'open' }),
+    ]
+    const panel = await openWithdrawn(days)
+    expect(within(panel).getByTestId('detail-figures').textContent).toBe('Revised spend, 2 days$430.00Baseline$200.00/day')
+    expect(outsideHistory(panel)).toContain('Nov 19Revised $210.00')
+    expect(outsideHistory(panel)).toContain('Nov 20Revised $220.00')
+    expect(outsideHistory(panel)).not.toMatch(/\$640\.00|\$650\.00|\$1,290\.00|High|so each is/)
+    expect(within(panel).getByTestId('detail-history').textContent).toContain('Nov 20 added to this anomaly · was $650.00, High')
   })
 })

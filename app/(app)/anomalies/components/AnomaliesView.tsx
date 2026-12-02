@@ -17,7 +17,7 @@ import {
   type AnomalyGroup, type Filters, type TabKey, DEFAULT_FILTERS, PERIODS, TABS,
   accountLabel, actionResultText, checkedAt, connectedCoverage, detailChartPoints, coverageFor, creditBanner, creditBannerCandidates, creditBannerText,
   dayLabel, failureReason, filterDays, formatMoney, groupDays, groupOf, groupsForTab, lastFailure, nextUnflaggedDay, pageFinishedThrough,
-  pageState, relativeTime, serviceLabel, servicesChecked, severityCountsLabel, spendChanges, summaryOf, tabCounts, tooNewServices,
+  pageState, relativeTime, serviceLabel, servicesChecked, severityCountsLabel, spendChanges, summaryOf, tabCounts, tooNewServices, withdrawnChartPoints,
   type TrendPoint, type ActionSpec, SEVERITY_LABEL,
 } from '../anomalies-model'
 import { AnomaliesList, AnomaliesTable } from './AnomaliesTable'
@@ -121,10 +121,12 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
     [panelGroup, trend.data, list.days, accounts.connectedAccountId, through])
 
   // The chart through the page's finished-through day (F-8, B-1): the stored chart, extended from the trend only for its
-  // account + service.
-  const chart = useMemo(() => (panelGroup && detail.data
-    ? detailChartPoints(detail.data.chart, trend.data, panelGroup, accounts.connectedAccountId, through)
-    : null), [panelGroup, detail.data, trend.data, accounts.connectedAccountId, through])
+  // account + service. A withdrawn group's days are drawn at their revised spend (S-2).
+  const chart = useMemo(() => {
+    if (!panelGroup || !detail.data) return null
+    const points = detailChartPoints(detail.data.chart, trend.data, panelGroup, accounts.connectedAccountId, through)
+    return panelGroup.status === 'withdrawn' ? withdrawnChartPoints(points, panelGroup.days) : points
+  }, [panelGroup, detail.data, trend.data, accounts.connectedAccountId, through])
 
   const onAction = useCallback(async (spec: ActionSpec, group: AnomalyGroup) => {
     const targets = group.days.filter((d) => (spec.from as readonly string[]).includes(d.status))

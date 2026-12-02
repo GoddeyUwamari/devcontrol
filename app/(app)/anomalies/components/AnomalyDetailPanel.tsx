@@ -17,7 +17,8 @@ import { cn } from '@/lib/utils'
 import type { AnomalyDetail, AnomalyStatus, ChartPoint, CreditEvidence } from '@/lib/services/cost-anomalies.service'
 import {
   type ActionSpec, type AnomalyGroup, COST_EXPLORER_URL, actionsFor, creditSentence, dayLabel, formatMoney,
-  formatSignedMoney, historyLines, historyTime, howFoundText, rangeLabel, serviceLabel, thresholdsOf, whereToLook, withdrawnSentence,
+  formatSignedMoney, historyLines, historyTime, howFoundText, rangeLabel, revisedTotal, serviceLabel, thresholdsOf, whereToLook,
+  withdrawnHowFoundText, withdrawnPanelNote,
 } from '../anomalies-model'
 import { ABOVE_TEXT, EYEBROW, SeverityPill, StatusLabel } from './bits'
 import { DetailChart } from './DetailChart'
@@ -66,6 +67,7 @@ export function AnomalyDetailPanel({ group, account, detail, chart, detailState,
   const credit = detail ? creditSentence(evidence, detail.creditNote, group.service, creditSince) : null
   const look = whereToLook(group.service)
   const actions = actionsFor(group.status)
+  const revised = withdrawn ? revisedTotal(group.days) : null
   const titleId = 'anomaly-detail-title'
 
   const run = async (spec: ActionSpec) => {
@@ -110,7 +112,8 @@ export function AnomalyDetailPanel({ group, account, detail, chart, detailState,
           <div className="flex items-start justify-between gap-4">
             <div>
               <div className="mb-2 flex flex-wrap items-center gap-2 md:mb-1.5">
-                <SeverityPill severity={group.severity} size="panel" struck={withdrawn} />
+                {/* S-2: a withdrawn group's severity is history only (see History), never shown as current. */}
+                {!withdrawn && <SeverityPill severity={group.severity} size="panel" />}
                 <StatusLabel status={group.status} withdrawnAt={withdrawn ? group.days[n - 1].withdrawnAt : null} className="text-meta md:text-label font-normal" />
                 <span className="hidden text-label text-ink-muted md:inline font-normal">· {account} account</span>
               </div>
@@ -125,16 +128,24 @@ export function AnomalyDetailPanel({ group, account, detail, chart, detailState,
 
           {withdrawn && (
             <p className="m-0 rounded-[10px] border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-3 text-meta text-ink-muted" data-testid="detail-withdrawn">
-              {n === 1 ? withdrawnSentence(group.days[0]) : 'AWS revised these days and they no longer meet the rule. Kept for your records.'}
+              {withdrawnPanelNote(n)}
             </p>
           )}
 
           {/* Figures */}
-          <div className="grid grid-cols-2 gap-2.5 md:grid-cols-3 md:gap-3" data-testid="detail-figures">
-            <Figure label={n > 1 ? `Spend, ${n} days` : 'Spend that day'} value={formatMoney(group.spend)} />
-            <Figure label="Baseline" value={`${formatMoney(group.baselinePerDay)}/day`} />
-            <Figure label="Above baseline" value={formatSignedMoney(group.above)} tone={withdrawn ? undefined : group.severity} wide />
-          </div>
+          {withdrawn ? (
+            // S-2: the revised spend is the main figure; the figures from when it was flagged are in History only.
+            <div className="grid grid-cols-2 gap-2.5 md:gap-3" data-testid="detail-figures">
+              <Figure label={n > 1 ? `Revised spend, ${n} days` : 'Revised spend'} value={revised === null ? 'Not recorded' : formatMoney(revised)} />
+              <Figure label="Baseline" value={`${formatMoney(group.baselinePerDay)}/day`} />
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-2.5 md:grid-cols-3 md:gap-3" data-testid="detail-figures">
+              <Figure label={n > 1 ? `Spend, ${n} days` : 'Spend that day'} value={formatMoney(group.spend)} />
+              <Figure label="Baseline" value={`${formatMoney(group.baselinePerDay)}/day`} />
+              <Figure label="Above baseline" value={formatSignedMoney(group.above)} tone={group.severity} wide />
+            </div>
+          )}
 
           {/* Chart */}
           <div className="rounded-xl border border-[#E2E8F0] p-3.5 md:p-4">
@@ -145,8 +156,8 @@ export function AnomalyDetailPanel({ group, account, detail, chart, detailState,
             </p>
             {detailState === 'ready' && chart ? (
               <>
-                <div className="hidden md:block"><DetailChart points={chart} flagged={flagged} service={label} variant="desktop" /></div>
-                <div className="md:hidden"><DetailChart points={chart} flagged={flagged} service={label} variant="phone" /></div>
+                <div className="hidden md:block"><DetailChart points={chart} flagged={flagged} withdrawn={withdrawn} service={label} variant="desktop" /></div>
+                <div className="md:hidden"><DetailChart points={chart} flagged={flagged} withdrawn={withdrawn} service={label} variant="phone" /></div>
               </>
             ) : <DetailStatus state={detailState} onRetry={onRetry} />}
           </div>
@@ -156,12 +167,17 @@ export function AnomalyDetailPanel({ group, account, detail, chart, detailState,
             <section className="md:hidden">
               <p className={cn(EYEBROW, 'mb-2')}>Days</p>
               <div className="flex flex-col gap-1.5 text-ui tabular-nums">
-                {group.days.map((d) => (
+                {group.days.map((d) => (withdrawn ? (
+                  <p key={d.id} className="m-0 flex justify-between">
+                    <span>{dayLabel(d.usageDay)}</span>
+                    <span className="text-ink-muted">Revised {d.revisedSpend === null ? '—' : formatMoney(d.revisedSpend)}</span>
+                  </p>
+                ) : (
                   <p key={d.id} className="m-0 flex justify-between">
                     <span>{dayLabel(d.usageDay)} · {formatMoney(d.spend)}</span>
-                    <span className={withdrawn ? 'text-ink-muted' : ABOVE_TEXT[d.severity]}>{formatSignedMoney(d.above)}</span>
+                    <span className={ABOVE_TEXT[d.severity]}>{formatSignedMoney(d.above)}</span>
                   </p>
-                ))}
+                )))}
               </div>
             </section>
           )}
@@ -169,8 +185,12 @@ export function AnomalyDetailPanel({ group, account, detail, chart, detailState,
           {/* How this was found */}
           <section className="flex flex-col gap-1.5">
             <p className={EYEBROW}>How this was found</p>
-            <p className="m-0 hidden text-meta leading-[1.6] text-slate-700 md:block" data-testid="how-found">{howFoundText(group.days, thresholds, nextDay)}</p>
-            <p className="m-0 text-ui leading-[1.6] text-slate-700 md:hidden" data-testid="how-found-phone">{howFoundText(group.days, thresholds, nextDay, true)}</p>
+            <p className="m-0 hidden text-meta leading-[1.6] text-slate-700 md:block" data-testid="how-found">
+              {withdrawn ? withdrawnHowFoundText(group.days, nextDay) : howFoundText(group.days, thresholds, nextDay)}
+            </p>
+            <p className="m-0 text-ui leading-[1.6] text-slate-700 md:hidden" data-testid="how-found-phone">
+              {withdrawn ? withdrawnHowFoundText(group.days, nextDay) : howFoundText(group.days, thresholds, nextDay, true)}
+            </p>
             <p className="m-0 hidden text-label text-ink-muted md:block font-normal" data-testid="detail-source">
               Source: AWS Cost Explorer, daily spend for {group.service} in the {account} account.{credit ? ` ${credit}` : ''}
             </p>

@@ -6,7 +6,9 @@
  * latest finished day when the page's trend is that account's
  * (detailChartPoints), the rule's baseline for each day as a dashed line (the
  * median of its 14 finished days before; absent where that window was
- * incomplete), and the group's days as red points.
+ * incomplete), and the group's days as red points. A withdrawn group's days
+ * (drawn at their revised spend, withdrawnChartPoints) are hollow grey points:
+ * no longer flagged (fix round 2, S-2).
  */
 import type { ChartPoint } from '@/lib/services/cost-anomalies.service'
 import { dayLabel, formatAxisMoney, formatMoney, rangeLabel } from '../anomalies-model'
@@ -18,9 +20,11 @@ export function niceTop(max: number): number {
   return Math.ceil(max / magnitude) * magnitude
 }
 
-export function DetailChart({ points, flagged, service, variant }: {
+export function DetailChart({ points, flagged, withdrawn = false, service, variant }: {
   points: ChartPoint[]
   flagged: ReadonlySet<string>
+  /** The group was withdrawn: its days are marked as revised, not flagged. */
+  withdrawn?: boolean
   service: string
   variant: 'desktop' | 'phone'
 }) {
@@ -56,7 +60,8 @@ export function DetailChart({ points, flagged, service, variant }: {
   const labelY = marked.length ? Math.max(12, Math.min(...marked.map(({ p }) => y(p.spend))) - 14) : 0
   const mid = Math.floor((points.length - 1) / 2)
   const aria = `${service} daily spend over ${points.length} finished days, ${dayLabel(points[0].date)} to ${dayLabel(points[points.length - 1].date)}`
-    + (label ? `, flagged on ${label}, highest ${formatMoney(Math.max(...marked.map(({ p }) => p.spend)))}` : '')
+    + (label && withdrawn ? `, ${label} revised by AWS and no longer flagged` : '')
+    + (label && !withdrawn ? `, flagged on ${label}, highest ${formatMoney(Math.max(...marked.map(({ p }) => p.spend)))}` : '')
 
   return (
     <svg role="img" aria-label={aria} viewBox={`0 0 ${W} ${H}`} className="block h-auto w-full" data-testid={`detail-chart-${variant}`}>
@@ -70,8 +75,10 @@ export function DetailChart({ points, flagged, service, variant }: {
         <polyline key={i} fill="none" stroke="#7C3AED" strokeDasharray={desktop ? '5 4' : '4 3'} strokeWidth="1.5" points={pts} data-testid="chart-baseline" />
       ))}
       <polyline fill="none" stroke="#3B82F6" strokeWidth="2" points={line} />
-      {marked.map(({ p, i }) => <circle key={p.date} cx={x(i)} cy={y(p.spend)} r={desktop ? 4.5 : 4} fill="#DC2626" data-testid="chart-flagged" />)}
-      {desktop && label && <text x={labelX} y={labelY} textAnchor="middle" fontSize="11" fontWeight="600" fill="#B91C1C">{label}</text>}
+      {marked.map(({ p, i }) => (withdrawn
+        ? <circle key={p.date} cx={x(i)} cy={y(p.spend)} r={desktop ? 4.5 : 4} fill="#FFFFFF" stroke="#64748B" strokeWidth="1.5" data-testid="chart-withdrawn" />
+        : <circle key={p.date} cx={x(i)} cy={y(p.spend)} r={desktop ? 4.5 : 4} fill="#DC2626" data-testid="chart-flagged" />))}
+      {desktop && label && <text x={labelX} y={labelY} textAnchor="middle" fontSize="11" fontWeight="600" fill={withdrawn ? '#475569' : '#B91C1C'}>{label}</text>}
       <text x={left} y={H - 10} fontSize="10" fill="#64748B">{dayLabel(points[0].date)}</text>
       {desktop && points.length > 2 && <text x={x(mid)} y={H - 10} textAnchor="middle" fontSize="10" fill="#64748B">{dayLabel(points[mid].date)}</text>}
       <text x={desktop ? x(points.length - 1) : right - 16} y={H - 10} textAnchor="end" fontSize="10" fill="#64748B">{dayLabel(points[points.length - 1].date)}</text>

@@ -476,6 +476,57 @@ export function withdrawnSentence(d: AnomalyDay, flagFloor: { minAbove: number; 
   return `AWS revised this day from ${formatMoney(d.spend)} to ${formatMoney(d.revisedSpend)}, ${reason}. Kept for your records.`
 }
 
+/**
+ * A withdrawn group in the detail panel (fix round 2, S-2). AWS revised the
+ * days and they no longer meet the rule, so the panel's current figures are
+ * the revised ones; the figures and severity from when the days were flagged
+ * appear only as history ("was $64.00, Medium"), never as current figures or
+ * "so it is Medium".
+ */
+export function withdrawnPanelNote(n: number): string {
+  return n === 1
+    ? 'AWS revised this day and it no longer meets the rule. Kept for your records.'
+    : 'AWS revised these days and they no longer meet the rule. Kept for your records.'
+}
+
+/** Σ revised spend of a withdrawn group; null when any day's revised spend wasn't recorded. */
+export function revisedTotal(days: ReadonlyArray<AnomalyDay>): number | null {
+  return days.every((d) => d.revisedSpend !== null) ? sum(days.map((d) => d.revisedSpend as number)) : null
+}
+
+/** "How this was found" for a withdrawn group: past tense, the revised amounts, no original figure or severity. */
+export function withdrawnHowFoundText(days: ReadonlyArray<AnomalyDay>, nextDay: { day: string; spend: number } | null): string {
+  const parts: string[] = []
+  if (days.length === 1) {
+    const d = days[0]
+    parts.push(`When it was flagged, ${dayLabel(d.usageDay)} was compared with the median of the 14 finished days before it (${formatMoney(d.baseline)}).`)
+    parts.push(d.revisedSpend === null
+      ? 'AWS later revised the day, and it no longer meets the rule.'
+      : `AWS later revised it to ${formatMoney(d.revisedSpend)}, and it no longer meets the rule.`)
+  } else {
+    const sameBaseline = days.every((d) => Math.abs(d.baseline - days[0].baseline) < ZERO)
+    parts.push(sameBaseline
+      ? `When they were flagged, each day was compared with the median of the 14 finished days before it (${formatMoney(days[0].baseline)}).`
+      : 'When they were flagged, each day was compared with the median of the 14 finished days before it.')
+    parts.push(days.every((d) => d.revisedSpend !== null)
+      ? `AWS later revised ${listLabel(days.map((d) => `${dayLabel(d.usageDay)} to ${formatMoney(d.revisedSpend as number)}`))}, and they no longer meet the rule.`
+      : 'AWS later revised these days, and they no longer meet the rule.')
+  }
+  if (nextDay) parts.push(`${dayLabel(nextDay.day)} was ${formatMoney(nextDay.spend)} and was not flagged.`)
+  return parts.join(' ')
+}
+
+/**
+ * The chart of a withdrawn group: each of its days drawn at its revised spend
+ * (PR-1's stored chart still holds the amount from when it was flagged). A day
+ * without a recorded revised spend keeps the stored amount (PR-1 always
+ * records one when it withdraws a day).
+ */
+export function withdrawnChartPoints(points: ReadonlyArray<ChartPoint>, days: ReadonlyArray<AnomalyDay>): ChartPoint[] {
+  const revised = new Map(days.filter((d) => d.revisedSpend !== null).map((d) => [d.usageDay, d.revisedSpend as number]))
+  return points.map((p) => (revised.has(p.date) ? { ...p, spend: revised.get(p.date) as number } : p))
+}
+
 // ─── "Spend changes by service" (existing 90-day trend; no new request) ───
 
 /** One GET /api/platform/costs/trend point, the fields read here. */
@@ -758,6 +809,8 @@ const USER_VERB: Partial<Record<AnomalyStatus, string>> = {
 export function historyLines(entries: ReadonlyArray<HistoryEntry>, days: ReadonlyArray<AnomalyDay>,
   nameOf: (actor: string) => string, compact: boolean): HistoryLine[] {
   const dayOf = new Map(days.map((d) => [d.id, d.usageDay]))
+  // S-2: a withdrawn day's figures from when it was flagged are history only.
+  const wasOf = new Map(days.filter((d) => d.status === 'withdrawn').map((d) => [d.id, ` · was ${formatMoney(d.spend)}, ${SEVERITY_LABEL[d.severity]}`]))
   const mine = entries.filter((e) => dayOf.has(e.dayId)).sort((a, b) => a.at.localeCompare(b.at))
   const firstDay = [...dayOf.values()].sort()[0]
   const lines: HistoryLine[] = []
@@ -776,7 +829,8 @@ export function historyLines(entries: ReadonlyArray<HistoryEntry>, days: Readonl
     let text: string
     if (e.actor === 'system') {
       if (e.reason === 'detected') {
-        text = day === firstDay ? `Flagged once ${dayLabel(day)} was finished` : compact ? `${dayLabel(day)} added` : `${dayLabel(day)} added to this anomaly`
+        text = (day === firstDay ? `Flagged once ${dayLabel(day)} was finished` : compact ? `${dayLabel(day)} added` : `${dayLabel(day)} added to this anomaly`)
+          + (wasOf.get(e.dayId) ?? '')
       } else if (e.reason === 'no_longer_qualifies') {
         text = `AWS revised ${dayLabel(day)}; it no longer meets the rule (withdrawn)`
       } else if (e.reason === 'requalified') {

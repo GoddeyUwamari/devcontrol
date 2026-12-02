@@ -9,7 +9,7 @@ import {
   ACTIONS, DEFAULT_FILTERS, accountLabel, actionResultText, changeLabel, creditBanner, creditBannerCandidates, creditBannerText,
   creditSentence, filterDays, formatAxisMoney, formatMoney, formatPct, formatSignedMoney, groupDays, groupDaysLabel, groupsForTab,
   historyLines, howFoundText, pageState, rangeLabel, severityCountsLabel, spendChanges, summaryOf, tabCounts, withdrawnSentence, DEFAULT_THRESHOLDS,
-  checkedAt, connectedCoverage, lastFailure, pageFinishedThrough,
+  checkedAt, connectedCoverage, lastFailure, pageFinishedThrough, revisedTotal, withdrawnChartPoints, withdrawnHowFoundText, withdrawnPanelNote,
   type TrendPoint,
 } from '../anomalies-model'
 import { ACCOUNT_A, ACCOUNT_B, EC2, LAMBDA, RDS, S3, VPC, coverage, day, mainDays, run } from './anomalies-fixtures'
@@ -252,6 +252,36 @@ describe('the connected account\'s runs (header)', () => {
     expect(pageFinishedThrough(cov, null)).toBeNull()
     // The connected account has no successful run yet: nothing finished, never the old account's day.
     expect(pageFinishedThrough([cov[0], coverage({ lastSuccessfulDetection: null })], ACCOUNT_A)).toBeNull()
+  })
+})
+
+// Fix round 2, S-2: a withdrawn group's current figures are the revised ones; the flagged figures are history only.
+describe('withdrawn detail (S-2)', () => {
+  const w = mainDays().find((d) => d.status === 'withdrawn')!
+
+  it('note, revised total and "how this was found" never give the flagged figures or severity as current', () => {
+    expect(withdrawnPanelNote(1)).toBe('AWS revised this day and it no longer meets the rule. Kept for your records.')
+    expect(revisedTotal([w])).toBe(31)
+    expect(revisedTotal([w, { ...w, revisedSpend: null }])).toBeNull()
+    const text = withdrawnHowFoundText([w], null)
+    expect(text).toBe('When it was flagged, Nov 19 was compared with the median of the 14 finished days before it ($24.00). AWS later revised it to $31.00, and it no longer meets the rule.')
+    expect(text).not.toMatch(/\$64\.00|\$40\.00|Medium|so it is/)
+    const two = [w, { ...w, id: 'w2', usageDay: '2026-11-20', spend: 70, revisedSpend: 26 }]
+    expect(withdrawnHowFoundText(two, null)).toBe('When they were flagged, each day was compared with the median of the 14 finished days before it ($24.00). '
+      + 'AWS later revised Nov 19 to $31.00 and Nov 20 to $26.00, and they no longer meet the rule.')
+  })
+
+  it('history keeps the flagged figures, as history: "was $64.00, Medium"', () => {
+    const entries = [{ dayId: w.id, actor: 'system', from: null, to: 'open' as const, reason: 'detected', note: null, details: null, at: '2026-11-20T12:00:00.000Z' }]
+    expect(historyLines(entries, [w], () => 'x', false)[0].text).toBe('Flagged once Nov 19 was finished · was $64.00, Medium')
+    expect(historyLines(entries, [w], () => 'x', true)[0].text).toBe('Flagged once Nov 19 was finished · was $64.00, Medium')
+    // An open day's history is unchanged.
+    expect(historyLines(entries, [{ ...w, status: 'open' }], () => 'x', false)[0].text).toBe('Flagged once Nov 19 was finished')
+  })
+
+  it('the chart draws the withdrawn day at its revised spend', () => {
+    const pts = [{ date: '2026-11-18', spend: 24, baseline: 24 }, { date: '2026-11-19', spend: 64, baseline: 24 }]
+    expect(withdrawnChartPoints(pts, [w])).toEqual([{ date: '2026-11-18', spend: 24, baseline: 24 }, { date: '2026-11-19', spend: 31, baseline: 24 }])
   })
 })
 
