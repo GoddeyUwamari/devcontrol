@@ -9,11 +9,18 @@
  * - A workflow row must carry the current workflow_generation to be approved,
  *   executed or rolled back. Tests that write a row directly (to put it in a
  *   given state) stamp it with currentWorkflowParams().
+ * - Execution and rollback need a dedicated execution role for the
+ *   organization, and nothing configures one yet (PR-1 builds it), so with the
+ *   real code every execute and rollback is refused. Tests of the code behind
+ *   that gate (tag guard, write allow-list, stop flow, status bookkeeping)
+ *   call standInForExecutionRole() in a beforeEach; the refusal itself is
+ *   tested without it (remediation-containment.gates.test.ts section I and
+ *   remediation-containment.routes.test.ts).
  *
  * The placeholders are documentation-style values, so the repository's
  * ID-literal guard (config/__tests__/aws-account-id-literals.test.ts) accepts them.
  */
-import { CURRENT_WORKFLOW_GENERATION, WORKFLOW_GENERATION_KEY } from '../../services/remediation.service';
+import { CURRENT_WORKFLOW_GENERATION, RemediationService, WORKFLOW_GENERATION_KEY } from '../../services/remediation.service';
 
 export const PLACEHOLDER_PROTECTED_INSTANCE_ID = 'i-0bbbbbbbbbbbbbbbb';
 export const PLACEHOLDER_OPERATIONAL_ORG_ID = '00000000-0000-4000-8000-0000000000ff';
@@ -27,4 +34,13 @@ export function configureSelfProtectionPlaceholders(): void {
 /** action_params as RemediationService.createWorkflow() stores them: stamped with the current generation. */
 export function currentWorkflowParams<T extends Record<string, unknown>>(params: T): T & { workflow_generation: number } {
   return { ...params, [WORKFLOW_GENERATION_KEY]: CURRENT_WORKFLOW_GENERATION } as T & { workflow_generation: number };
+}
+
+/**
+ * Test-only stand-in for PR-1's per-organization execution role: every
+ * organization is treated as having one. Restored by jest.restoreAllMocks().
+ * Production code has no way to make this true.
+ */
+export function standInForExecutionRole(): jest.SpyInstance {
+  return jest.spyOn(RemediationService.prototype as any, 'hasDedicatedExecutionRole').mockReturnValue(true);
 }

@@ -153,6 +153,14 @@ function assertCurrentGeneration(workflow: { action_params?: unknown }): void {
   if (!isCurrentGenerationWorkflow(workflow)) throw new Error(LEGACY_WORKFLOW_MESSAGE);
 }
 
+// DevControl never changes a customer's AWS resources with the read/connection
+// role it scans with (founder ruling, 2026-12-01). Execution and rollback need
+// a separate execution role configured for the organization. Nothing configures
+// one yet (PR-1 builds the role and its per-organization record), so every
+// execute and rollback is refused, whatever ENABLE_AUTOMATED_REMEDIATION says.
+export const EXECUTION_ROLE_MISSING_MESSAGE =
+  "REMEDIATION_BLOCKED: No dedicated remediation execution role is configured for this organization. DevControl doesn't make changes with your read-only connection role, so no change was made in AWS.";
+
 /**
  * Whether the global kill-switch allows real AWS execution: only the exact
  * string 'true'. Read at call time. The one definition of the setting --
@@ -515,10 +523,25 @@ export class RemediationService {
   }
 
   /**
+   * Whether the workflow's organization has a dedicated remediation execution
+   * role configured. No such configuration exists yet: PR-1 builds the role,
+   * its per-organization record and the credential path that uses it, and
+   * replaces this body. Until then it is false for every organization, so the
+   * execution gate refuses every execute and rollback. (Tests that exercise the
+   * code behind the gate stand in for PR-1 by stubbing this method; see
+   * routes/__tests__/remediation-test-env.ts. Pinned to `return false;` by
+   * remediation-containment.static.test.ts.)
+   */
+  private hasDedicatedExecutionRole(_workflow: WriteGateWorkflow): boolean {
+    return false;
+  }
+
+  /**
    * Everything that must hold before DevControl may fetch credentials for, or
    * send a write to, a workflow's AWS account -- all checks that need no AWS
    * call, in a fixed order: the kill-switch, self-protection configured and not
-   * matched, the action allowed, one target, and a row written by this code.
+   * matched, the action allowed, one target, a row written by this code, and a
+   * dedicated execution role for the organization (never the read role).
    * execute() and rollback() run it before anything reaches AWS;
    * getAWSCredentials() and sendWrite() run it again, so no future caller can
    * reach credentials or a write without it.
@@ -530,6 +553,7 @@ export class RemediationService {
     assertActionAvailable(workflow.action_type);
     assertTargetBound(workflow);
     assertCurrentGeneration(workflow);
+    if (this.hasDedicatedExecutionRole(workflow) !== true) throw new Error(EXECUTION_ROLE_MISSING_MESSAGE);
   }
 
   /**
@@ -1074,7 +1098,8 @@ export class RemediationService {
     }
 
     // Global kill-switch first, then the rest of the execution gate (self-
-    // protection configured, allowed action, one target, a current row) --
+    // protection configured, allowed action, one target, a current row, a
+    // dedicated execution role for the organization) --
     // before the region binding, the account read, any status change, the
     // credential fetch or any AWS call.
     this.assertExecutionGate(workflow, 'execute');

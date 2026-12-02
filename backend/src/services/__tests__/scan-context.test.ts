@@ -30,7 +30,7 @@ import { ScanContext, CREDENTIAL_REFRESH_WINDOW_MS } from '../scan-context';
 import { stubScanSource, PLACEHOLDER_ACCOUNT_ROW } from './helpers/scan-source';
 import { AWSCostService } from '../aws-cost.service';
 import { RemediationService } from '../remediation.service';
-import { configureSelfProtectionPlaceholders, currentWorkflowParams } from '../../routes/__tests__/remediation-test-env';
+import { configureSelfProtectionPlaceholders, currentWorkflowParams, standInForExecutionRole } from '../../routes/__tests__/remediation-test-env';
 import costOptimizationService from '../cost-optimization.service';
 import { AwsAccountAmbiguousError } from '../../repositories/aws-accounts.repository';
 import { ResourceDiscoveryJob } from '../../jobs/resourceDiscovery.job';
@@ -119,6 +119,7 @@ describe('two eligible accounts fail closed before any STS call', () => {
     const env = { ...process.env };
     process.env.ENABLE_AUTOMATED_REMEDIATION = 'true';
     configureSelfProtectionPlaceholders();
+    standInForExecutionRole(); // stands in for PR-1's execution role (see remediation-test-env.ts)
     try {
       const assumeRole = jest.spyOn(platformSts, 'assumeRoleAsPlatform');
       const service = new RemediationService({ query: mockPoolQuery } as any);

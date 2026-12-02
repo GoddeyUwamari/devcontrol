@@ -36,13 +36,14 @@ import { pool as appPool } from '../../config/database';
 import { RoleGateOrg, createRoleGateHarness } from './role-gate-harness';
 import { ensureSharedFixtureTable } from './shared-fixture-tables';
 import { insertEligibleStopFinding } from './eligible-stop-finding';
-import { configureSelfProtectionPlaceholders, currentWorkflowParams } from './remediation-test-env';
+import { configureSelfProtectionPlaceholders, currentWorkflowParams, standInForExecutionRole } from './remediation-test-env';
 
 const harness = createRoleGateHarness('remediation-containment');
 const { pool, sendAs } = harness;
 const ORIGINAL_ENV = { ...process.env };
 
 let org: RoleGateOrg;
+let executionRole: jest.SpyInstance;
 let assumeRole: jest.SpyInstance;
 let stsSend: jest.SpyInstance;
 let ec2Send: jest.SpyInstance;
@@ -140,6 +141,9 @@ beforeEach(() => {
   jest.spyOn(console, 'log').mockImplementation(() => {});
   delete process.env.ENABLE_AUTOMATED_REMEDIATION;
   configureSelfProtectionPlaceholders();
+  // Stands in for PR-1's execution role, so the tests below reach the gates behind it;
+  // the 'no dedicated execution role' block removes it and runs the real check.
+  executionRole = standInForExecutionRole();
   instanceTags = [];
 
   assumeRole = jest.spyOn(platformSts, 'assumeRoleAsPlatform').mockResolvedValue({

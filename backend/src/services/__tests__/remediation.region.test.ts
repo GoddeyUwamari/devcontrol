@@ -28,7 +28,7 @@ import {
   REGION_AMBIGUOUS_MESSAGE,
 } from '../remediation.service';
 import { eligibleStopFindingRow, isStopFindingRead } from '../../routes/__tests__/eligible-stop-finding';
-import { configureSelfProtectionPlaceholders, currentWorkflowParams } from '../../routes/__tests__/remediation-test-env';
+import { configureSelfProtectionPlaceholders, currentWorkflowParams, standInForExecutionRole } from '../../routes/__tests__/remediation-test-env';
 
 /** What the stubbed EC2 client answers: the instance the tag guard looks up (no tags), else `{}`. */
 function ec2Answer(command: unknown) {
@@ -92,6 +92,7 @@ beforeEach(() => {
   process.env.AWS_REGION = 'ap-south-1';
   // Self-protection fails closed when unset (PR-0); placeholders match nothing here.
   configureSelfProtectionPlaceholders();
+  standInForExecutionRole(); // stands in for PR-1's execution role (see remediation-test-env.ts)
   jest.spyOn(console, 'error').mockImplementation(() => {});
   jest.spyOn(console, 'log').mockImplementation(() => {});
 });

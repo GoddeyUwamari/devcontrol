@@ -35,7 +35,7 @@ jest.mock('../../middleware/rateLimiter', () => ({
 
 import { createRemediationRoutes } from '../../routes/remediation.routes';
 import { PLACEHOLDER_ACCOUNT_ROW } from './helpers/scan-source';
-import { configureSelfProtectionPlaceholders, currentWorkflowParams } from '../../routes/__tests__/remediation-test-env';
+import { configureSelfProtectionPlaceholders, currentWorkflowParams, standInForExecutionRole } from '../../routes/__tests__/remediation-test-env';
 
 const RIGHTSIZE_WORKFLOW = {
   id: 'wf-rs',
@@ -93,6 +93,7 @@ describe('rightsize_instance is unavailable in RemediationService', () => {
     // unset since PR-0; the placeholders match nothing here.)
     process.env.ENABLE_AUTOMATED_REMEDIATION = 'true';
     configureSelfProtectionPlaceholders();
+    standInForExecutionRole(); // stands in for PR-1's execution role (see remediation-test-env.ts)
     ec2Send = jest.spyOn(EC2Client.prototype, 'send').mockImplementation(async () => ({}) as any);
   });
 
@@ -176,6 +177,7 @@ describe('other remediation actions are unaffected', () => {
   beforeEach(() => {
     process.env.ENABLE_AUTOMATED_REMEDIATION = 'true';
     configureSelfProtectionPlaceholders();
+    standInForExecutionRole(); // stands in for PR-1's execution role (see remediation-test-env.ts)
   });
 
   afterEach(() => {

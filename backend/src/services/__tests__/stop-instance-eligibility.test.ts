@@ -25,7 +25,7 @@ import { RemediationService } from '../remediation.service';
 import { publicRemediationMessage } from '../remediation-public-message';
 import costOptimizationService from '../cost-optimization.service';
 import { eligibleStopFindingRow, isStopFindingRead } from '../../routes/__tests__/eligible-stop-finding';
-import { configureSelfProtectionPlaceholders, currentWorkflowParams } from '../../routes/__tests__/remediation-test-env';
+import { configureSelfProtectionPlaceholders, currentWorkflowParams, standInForExecutionRole } from '../../routes/__tests__/remediation-test-env';
 import { lowActivityMetadata } from './helpers/low-activity-fixture';
 import { fakeAutoScaling, fakeClassicElb, fakeCloudWatch, fakeEc2, fakeElb } from './helpers/low-activity-aws';
 
@@ -231,6 +231,7 @@ beforeEach(() => {
   process.env.ENABLE_AUTOMATED_REMEDIATION = 'true';
   // Self-protection fails closed when unset (PR-0); placeholders match nothing here.
   configureSelfProtectionPlaceholders();
+  standInForExecutionRole(); // stands in for PR-1's execution role (see remediation-test-env.ts)
   jest.spyOn(console, 'error').mockImplementation(() => {});
   jest.spyOn(console, 'log').mockImplementation(() => {});
   // The tag guard's DescribeInstances finds the instance (no tags); every other command answers {}.

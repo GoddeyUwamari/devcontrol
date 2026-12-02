@@ -26,6 +26,15 @@
  *      safety snapshot fails; a non-stop workflow is never "rolled back".
  *   H. Positive control: with every gate satisfied, a stop and its rollback do
  *      reach the (stubbed) EC2 API -- so the refusals above are not vacuous.
+ *   I. No dedicated execution role, no execution (founder ruling 2026-12-01):
+ *      the read/connection role is never used to change anything. No
+ *      organization has an execution role until PR-1, so with the kill-switch
+ *      ON and every other gate satisfied, execute and rollback are still
+ *      refused, before credentials, and every chokepoint refuses on its own.
+ *
+ * Sections A-H test the code behind that last gate step, so their beforeEach
+ * stands in for PR-1's execution role (standInForExecutionRole()); section I
+ * removes the stand-in and runs the real check.
  */
 import { STSClient } from '@aws-sdk/client-sts';
 import {
@@ -45,6 +54,7 @@ import {
   RemediationService,
   ActionType,
   CURRENT_WORKFLOW_GENERATION,
+  EXECUTION_ROLE_MISSING_MESSAGE,
   LEGACY_WORKFLOW_MESSAGE,
   PROTECTED_RESOURCE_MESSAGE,
   SELF_PROTECTION_PUBLIC_MESSAGE,
@@ -61,6 +71,7 @@ import {
   PLACEHOLDER_PROTECTED_INSTANCE_ID,
   configureSelfProtectionPlaceholders,
   currentWorkflowParams,
+  standInForExecutionRole,
 } from '../../routes/__tests__/remediation-test-env';
 
 const ORG = 'org-containment';
@@ -120,6 +131,7 @@ function fakePool(row: Record<string, unknown>) {
 const dbWrites = (pool: { query: jest.Mock }) =>
   pool.query.mock.calls.filter(([sql]: [string]) => /^\s*(INSERT|UPDATE|DELETE)/.test(sql)).map(([sql]: [string]) => sql.trim().split(/\s+/).slice(0, 3).join(' '));
 
+let executionRole: jest.SpyInstance;
 let assumeRole: jest.SpyInstance;
 let stsSend: jest.SpyInstance;
 let ec2Send: jest.SpyInstance;
@@ -155,6 +167,7 @@ const ENV_BEFORE = { ...process.env };
 beforeEach(() => {
   process.env.ENABLE_AUTOMATED_REMEDIATION = 'true';
   configureSelfProtectionPlaceholders();
+  executionRole = standInForExecutionRole();
   jest.spyOn(console, 'error').mockImplementation(() => {});
   jest.spyOn(console, 'log').mockImplementation(() => {});
 
@@ -563,6 +576,18 @@ describe('F. the chokepoints re-check on their own', () => {
     expectNoAwsWrite();
   });
 
+  it('execute: the execution role withdrawn after the gate passed (during the handler’s read) stops the write', async () => {
+    onDescribe = (count) => {
+      if (count === 2) executionRole.mockReturnValue(false);
+    };
+    const pool = fakePool(workflowRow());
+
+    await expect(new RemediationService(pool, { record: jest.fn() }).execute('wf-containment', ORG, USER)).rejects.toThrow(EXECUTION_ROLE_MISSING_MESSAGE);
+
+    expect(ec2Commands(DescribeInstancesCommand)).toHaveLength(2);
+    expectNoAwsWrite();
+  });
+
   it('rollback: the kill-switch turned off during the tag read stops the start', async () => {
     onDescribe = () => {
       process.env.ENABLE_AUTOMATED_REMEDIATION = 'false';
@@ -653,5 +678,89 @@ describe('H. positive control: every gate satisfied', () => {
     expect(starts).toHaveLength(1);
     expect(starts[0].input.InstanceIds).toEqual([INSTANCE]);
     expect(pool.query.mock.calls.some(([sql, values]: [string, unknown[]]) => /UPDATE remediation_workflows/.test(sql) && values[0] === 'rolled_back')).toBe(true);
+  });
+});
+
+// ─── I ───────────────────────────────────────────────────────────────────────
+
+describe('I. no dedicated execution role, no execution (the read role is never used to write)', () => {
+  // The real check: no stand-in. The kill-switch is ON (beforeEach), self-protection is
+  // configured, the action is allowed, the target bound and the row current -- the same
+  // workflow section H executes once the stand-in is in place.
+  beforeEach(() => executionRole.mockRestore());
+
+  it('no organization has a dedicated execution role yet', () => {
+    const service = new RemediationService(fakePool(workflowRow()), { record: jest.fn() }) as any;
+    for (const organization_id of [ORG, PLACEHOLDER_OPERATIONAL_ORG_ID, '00000000-0000-4000-8000-00000000000a', '']) {
+      expect(service.hasDedicatedExecutionRole(workflowRow({ organization_id }))).toBe(false);
+    }
+  });
+
+  it.each(['execute', 'rollback'] as const)(
+    'flag true and every other gate satisfied: %s is still refused, with no credentials, no AWS call and no database write',
+    async (operation) => {
+      expect(process.env.ENABLE_AUTOMATED_REMEDIATION).toBe('true');
+      const pool = fakePool(workflowRow({ status: statusFor(operation) }));
+
+      await expect(new RemediationService(pool, { record: jest.fn() })[operation]('wf-containment', ORG, USER)).rejects.toThrow(
+        EXECUTION_ROLE_MISSING_MESSAGE
+      );
+
+      expectNoCredentialsAndNoAws();
+      expect(dbWrites(pool)).toEqual([]);
+      expect(pool.query.mock.calls.some(([sql]: [string]) => /FROM aws_accounts/.test(sql))).toBe(false);
+    }
+  );
+
+  it.each(['execute', 'rollback'] as const)('getAWSCredentials() for %s refuses before reading the account or calling STS', async (operation) => {
+    const pool = fakePool(workflowRow());
+
+    await expect((new RemediationService(pool, { record: jest.fn() }) as any).getAWSCredentials(workflowRow(), operation)).rejects.toThrow(
+      EXECUTION_ROLE_MISSING_MESSAGE
+    );
+    expect(pool.query).not.toHaveBeenCalled();
+    expectNoCredentialsAndNoAws();
+  });
+
+  it.each([
+    ['execute', new StopInstancesCommand({ InstanceIds: [INSTANCE] })],
+    ['execute', new CreateSnapshotCommand({ VolumeId: 'vol-0aaaaaaaaaaaaaaaa' })],
+    ['rollback', new StartInstancesCommand({ InstanceIds: [INSTANCE] })],
+  ] as const)('sendWrite() refuses an allow-listed %s write and sends nothing', async (operation, command) => {
+    const client = { send: jest.fn() };
+
+    await expect(
+      (new RemediationService(fakePool(workflowRow()), { record: jest.fn() }) as any).sendWrite({ workflow: workflowRow(), operation }, client, command)
+    ).rejects.toThrow(EXECUTION_ROLE_MISSING_MESSAGE);
+    expect(client.send).not.toHaveBeenCalled();
+  });
+
+  it('dispatchAction() refuses before the stop handler', async () => {
+    const service = new RemediationService(fakePool(workflowRow()), { record: jest.fn() }) as any;
+    const stop = jest.spyOn(service, 'stopInstance');
+    const creds = { accessKeyId: 'x', secretAccessKey: 'y', sessionToken: 'z' };
+
+    await expect(
+      service.dispatchAction('stop_instance', creds, workflowRow().action_params, '', 'wf-containment', { workflow: workflowRow(), operation: 'execute' })
+    ).rejects.toThrow(EXECUTION_ROLE_MISSING_MESSAGE);
+    expect(stop).not.toHaveBeenCalled();
+    expectNoCredentialsAndNoAws();
+  });
+
+  it('it is the last gate step: the more specific refusals (legacy row, self-protection unset) still answer first', async () => {
+    const legacy = fakePool(workflowRow({ action_params: { resource_id: INSTANCE, region: 'us-east-1' } }));
+    await expect(new RemediationService(legacy, { record: jest.fn() }).execute('wf-containment', ORG, USER)).rejects.toThrow(LEGACY_WORKFLOW_MESSAGE);
+
+    delete process.env.DEVCONTROL_PROD_INSTANCE_ID;
+    const unconfigured = fakePool(workflowRow());
+    await expect(new RemediationService(unconfigured, { record: jest.fn() }).execute('wf-containment', ORG, USER)).rejects.toThrow(
+      /^REMEDIATION_BLOCKED: Unable to verify/
+    );
+    expectNoCredentialsAndNoAws();
+  });
+
+  it('the refusal is a fixed sentence the caller may see, naming the missing execution role', () => {
+    expect(EXECUTION_ROLE_MISSING_MESSAGE).toMatch(/^REMEDIATION_BLOCKED: No dedicated remediation execution role is configured/);
+    expect(publicRemediationMessage(new Error(EXECUTION_ROLE_MISSING_MESSAGE), 'fallback')).toBe(EXECUTION_ROLE_MISSING_MESSAGE);
   });
 });

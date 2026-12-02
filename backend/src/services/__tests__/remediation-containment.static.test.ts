@@ -161,6 +161,22 @@ describe('2. in remediation.service.ts every write goes through sendWrite()', ()
       expect(body).toContain(check);
     }
   });
+
+  // Founder ruling 2026-12-01: never execute with the read/connection role.
+  it('the execution gate ends with the dedicated-execution-role check', () => {
+    const start = text.indexOf('private assertExecutionGate(');
+    const body = text.slice(start, text.indexOf('\n  }\n', start));
+    const lastLine = body.split('\n').map((line) => line.trim()).filter(Boolean).pop();
+    expect(lastLine).toBe('if (this.hasDedicatedExecutionRole(workflow) !== true) throw new Error(EXECUTION_ROLE_MISSING_MESSAGE);');
+  });
+
+  it('no organization has an execution role until PR-1: hasDedicatedExecutionRole() is `return false;`', () => {
+    const matches = Array.from(text.matchAll(/private hasDedicatedExecutionRole\(/g));
+    expect(matches).toHaveLength(1);
+    const start = text.indexOf('{', matches[0].index);
+    const body = text.slice(start + 1, text.indexOf('\n  }\n', start)).trim();
+    expect(body).toBe('return false;');
+  });
 });
 
 describe('3. credentials are fetched only behind the execution gate', () => {

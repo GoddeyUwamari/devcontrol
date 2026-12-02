@@ -31,7 +31,7 @@ import { AwsAccountAmbiguousError, AWS_ACCOUNT_AMBIGUOUS_MESSAGE } from '../../r
 import { pool as appPool } from '../../config/database';
 import { ensureSharedFixtureTable } from './shared-fixture-tables';
 import { insertEligibleStopFinding } from './eligible-stop-finding';
-import { configureSelfProtectionPlaceholders, currentWorkflowParams } from './remediation-test-env';
+import { configureSelfProtectionPlaceholders, currentWorkflowParams, standInForExecutionRole } from './remediation-test-env';
 
 // Listeners issue their own fire-and-forget queries; irrelevant here.
 jest.mock('../../services/onboardingEvents', () => ({ emitOnboardingEvent: jest.fn() }));
@@ -150,6 +150,7 @@ beforeEach(() => {
   process.env.ENABLE_AUTOMATED_REMEDIATION = 'true';
   // Self-protection fails closed when unset (PR-0); placeholders match nothing here.
   configureSelfProtectionPlaceholders();
+  standInForExecutionRole(); // stands in for PR-1's execution role (see remediation-test-env.ts)
 });
 
 afterEach(() => {

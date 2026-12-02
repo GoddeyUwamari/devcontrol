@@ -30,7 +30,7 @@ import { pool as appPool } from '../../config/database';
 import { RoleGateOrg, createRoleGateHarness } from './role-gate-harness';
 import { ensureSharedFixtureTable } from './shared-fixture-tables';
 import { insertEligibleStopFinding } from './eligible-stop-finding';
-import { configureSelfProtectionPlaceholders, currentWorkflowParams } from './remediation-test-env';
+import { configureSelfProtectionPlaceholders, currentWorkflowParams, standInForExecutionRole } from './remediation-test-env';
 
 const harness = createRoleGateHarness('execute-remediation-dry-run');
 const { pool, sendAs } = harness;
@@ -130,6 +130,7 @@ beforeEach(() => {
   delete process.env.ENABLE_AUTOMATED_REMEDIATION;
   // Self-protection fails closed when unset (PR-0); placeholders match nothing here.
   configureSelfProtectionPlaceholders();
+  standInForExecutionRole(); // stands in for PR-1's execution role (see remediation-test-env.ts)
   process.env.AWS_ACCESS_KEY_ID = 'dummy-access-key';
   process.env.AWS_SECRET_ACCESS_KEY = 'dummy-secret-key';
 

@@ -31,7 +31,7 @@ import { pool as appPool } from '../../config/database';
 import { RoleGateOrg, createRoleGateHarness } from './role-gate-harness';
 import { ensureSharedFixtureTable } from './shared-fixture-tables';
 import { ELIGIBLE_STOP_METADATA, insertEligibleStopFinding } from './eligible-stop-finding';
-import { configureSelfProtectionPlaceholders, currentWorkflowParams } from './remediation-test-env';
+import { configureSelfProtectionPlaceholders, currentWorkflowParams, standInForExecutionRole } from './remediation-test-env';
 import { lowActivityMetadata } from '../../services/__tests__/helpers/low-activity-fixture';
 
 const harness = createRoleGateHarness('stop-instance-workflow-refusal');
@@ -155,6 +155,7 @@ beforeEach(() => {
   process.env.ENABLE_AUTOMATED_REMEDIATION = 'true';
   // Self-protection fails closed when unset (PR-0); placeholders match nothing here.
   configureSelfProtectionPlaceholders();
+  standInForExecutionRole(); // stands in for PR-1's execution role (see remediation-test-env.ts)
 
   stsSend = jest.spyOn(STSClient.prototype, 'send').mockImplementation(async () => ({
     Credentials: { AccessKeyId: 'stub-key', SecretAccessKey: 'stub-secret', SessionToken: 'stub-token' },
