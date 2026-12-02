@@ -59,7 +59,7 @@ export class ScheduledReportsService {
 
     // Single held client for the whole run: org context below is session-scoped
     // (is_local = false) and threaded through every query on this connection, same
-    // pattern as RiskTrackingService.storeAllOrganizationSnapshots() / AnomalyDetectionJob
+    // pattern as RiskTrackingService.storeAllOrganizationSnapshots() / the former AnomalyDetectionJob
     // .runDetection() / WeeklyAISummaryJob.sendSummaryForOrganization() (a1f894b, 3687608,
     // 7b699fc). pool.query() per-call would silently drop the context on a different
     // pooled connection.

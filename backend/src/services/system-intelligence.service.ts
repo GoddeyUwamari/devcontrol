@@ -354,16 +354,25 @@ export class SystemIntelligenceService {
             client
           )
 
-      // Get critical anomalies
-      const anomalyResult =
-        await client.query(
-          `SELECT COUNT(*) as count
-           FROM anomaly_detections
-           WHERE organization_id = $1
-             AND severity = 'critical'
-             AND status = 'active'`,
-          [organizationId]
-        )
+      // Critical anomalies -- only read while anomaly detection is running,
+      // exactly like the cost component's count above. With detection off no
+      // anomaly_detections row is evidence of anything, and since the retired
+      // 15-minute job no longer ages 'active' rows out, an old row would
+      // otherwise read as "critical issue active" forever (anomalies PR-1
+      // review S-3).
+      let criticalAnomalies = 0
+      if (ANOMALY_DETECTION_ACTIVE) {
+        const anomalyResult =
+          await client.query(
+            `SELECT COUNT(*) as count
+             FROM anomaly_detections
+             WHERE organization_id = $1
+               AND severity = 'critical'
+               AND status = 'active'`,
+            [organizationId]
+          )
+        criticalAnomalies = parseInt(anomalyResult.rows[0]?.count ?? '0')
+      }
 
       // Get critical account security findings — without this, criticalIssues
       // only reflected anomaly_detections, so "No critical issues" could show
@@ -379,10 +388,7 @@ export class SystemIntelligenceService {
           [organizationId]
         )
 
-      const criticalIssues = parseInt(
-        anomalyResult.rows[0]
-          ?.count ?? '0'
-      ) + parseInt(
+      const criticalIssues = criticalAnomalies + parseInt(
         criticalFindingsResult.rows[0]
           ?.count ?? '0'
       )

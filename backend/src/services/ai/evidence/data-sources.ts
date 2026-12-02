@@ -120,6 +120,11 @@ export const EXCLUDED_TABLES: Readonly<Record<string, string>> = {
   services_backup_20251228: 'one-off migration backup',
   aws_org_external_ids: 'connection setup material, never evidence',
   aws_connection_checks: 'connection health and the saved connect checks, shown on the Connect AWS page; not AI evidence (AWS connect PR D1a)',
+  // Spend anomalies (Anomalies PR-1): deterministic detection, deliberately kept away from every AI path.
+  cost_anomaly_runs: 'spend-anomaly run records; not AI evidence (Anomalies PR-1: no AI in detection, severity, withdrawal or resolution)',
+  cost_anomaly_days: 'spend-anomaly findings; not AI evidence until a reviewed provider is added (Anomalies PR-1)',
+  cost_anomaly_status_history: 'spend-anomaly status changes; not AI evidence (Anomalies PR-1)',
+  cost_anomaly_credit_evidence: 'per-service credit evidence for the spend-anomaly note; not AI evidence (Anomalies PR-1)',
   aws_preserved_customer_decisions: 'decisions kept across a reconnect; they reach AI through S6 and S7 once restored',
   nl_query_analytics: 'Ask AI usage analytics (the questions asked), never evidence',
   admin_migration_prior_state: 'administrative migration bookkeeping',

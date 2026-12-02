@@ -217,6 +217,42 @@ describe('Security component evidence state', () => {
     const result: ComponentScore = await (new SystemIntelligenceService() as any).computeSecurityScore(ORG);
     expect(result).toMatchObject({ score: 72, ready: false, state: 'unavailable' });
   });
+
+  // Anomalies PR-1 review S-3: nothing ages legacy 'active' rows out any more, so the
+  // critical anomaly count is gated on ANOMALY_DETECTION_ACTIVE like the cost component's.
+  // anomaly_detections answers 3 critical active rows whenever it is read.
+  const answerThreeCriticalAnomalies = () =>
+    mockClientQuery.mockImplementation(async (sql: string) =>
+      String(sql).includes('anomaly_detections') ? { rowCount: 1, rows: [{ count: '3' }] } : { rowCount: 1, rows: [{ count: '0' }] });
+  const anomalyReads = () => mockClientQuery.mock.calls.filter(([sql]) => String(sql).includes('anomaly_detections'));
+
+  it('detection off: the critical anomaly count is never read, and stale critical rows never reach the detail', async () => {
+    expect(ANOMALY_DETECTION_ACTIVE).toBe(false);
+    answerThreeCriticalAnomalies();
+    jest.spyOn(RiskTrackingService.prototype, 'calculateCurrentRiskScore').mockResolvedValue({ score: 72, isPreliminary: false } as any);
+    const result: ComponentScore = await (new SystemIntelligenceService() as any).computeSecurityScore(ORG);
+    expect(anomalyReads()).toEqual([]);
+    expect(result).toMatchObject({ score: 72, detail: 'Score 72/100 · No critical issues' });
+  });
+
+  it('detection on: critical active anomalies are read and counted, as before', async () => {
+    let Service!: typeof SystemIntelligenceService;
+    let Risk!: typeof RiskTrackingService;
+    await jest.isolateModulesAsync(async () => {
+      jest.doMock('../anomaly-detection.service', () => ({
+        ...jest.requireActual('../anomaly-detection.service'),
+        ANOMALY_DETECTION_ACTIVE: true,
+      }));
+      Service = (await import('../system-intelligence.service')).SystemIntelligenceService;
+      Risk = (await import('../risk-tracking.service')).RiskTrackingService;
+    });
+    answerThreeCriticalAnomalies();
+    jest.spyOn(Risk.prototype, 'calculateCurrentRiskScore').mockResolvedValue({ score: 72, isPreliminary: false } as any);
+    const result: ComponentScore = await (new Service() as any).computeSecurityScore(ORG);
+    expect(anomalyReads()).toHaveLength(1);
+    expect(String(anomalyReads()[0][0])).toMatch(/severity = 'critical'\s+AND status = 'active'/);
+    expect(result).toMatchObject({ score: 72, detail: '3 critical issues active · Score 72/100' });
+  });
 });
 
 describe('Composite evidence state', () => {

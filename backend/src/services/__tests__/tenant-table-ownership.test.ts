@@ -118,6 +118,8 @@ const EXPECTED_CORRECT = [
   'cost_analysis_runs', 'customer_evidence', 'organization_optimization_rule_configs', 'refunds', 'slo_definitions',
   // AWS connect PR D1a (admin migration 202611111200):
   'aws_connection_checks',
+  // Anomalies PR-1 (admin migration 202612011200); behaviour as devcontrol in cost-anomalies.db.test.ts:
+  'cost_anomaly_runs', 'cost_anomaly_days', 'cost_anomaly_status_history', 'cost_anomaly_credit_evidence',
 ];
 
 /** The nine tables of C-G and devcontrol's exact privileges on each, derived from the application's statements. */

@@ -38,7 +38,7 @@ jest.mock('../config/database', () => {
 
 import { DEMO_EXCLUSION_SQL, excludeDemoOrganizationSql, isDemoOrganization, DemoOrganizationLookupError } from '../demo/demo-workspace';
 import { listRiskSnapshotOrganizations } from '../services/risk-tracking.service';
-import { listAnomalyDetectionOrganizations } from '../jobs/anomaly-detection.job';
+import { listCostAnomalyDailyOrganizations } from '../jobs/cost-anomaly-daily.job';
 import { listScanRecoveryOrganizations } from '../services/custom-compliance.service';
 import { listActivationFunnelOrganizations } from '../services/activationFunnel.service';
 import { GracePeriodEnforcementJob } from '../jobs/grace-period-enforcement.job';
@@ -130,11 +130,23 @@ describe('demo-workspace helper', () => {
 describe('org-selecting jobs leave the demo out and keep the real organization', () => {
   it.each([
     ['RiskScoreSnapshotJob (listRiskSnapshotOrganizations)', (c: Client) => listRiskSnapshotOrganizations(c as never)],
-    ['AnomalyDetectionJob (listAnomalyDetectionOrganizations)', (c: Client) => listAnomalyDetectionOrganizations(c as never)],
     ['startup scan recovery (listScanRecoveryOrganizations)', (c: Client) => listScanRecoveryOrganizations(c as never)],
   ])('%s', async (_label, select) => {
     await withOrgs(async ({ client, demo, real }) => {
       const ids = (await select(client)).map((r: { id: string }) => r.id);
+      expect(ids).toContain(real);
+      expect(ids).not.toContain(demo);
+    });
+  });
+
+  it('CostAnomalyDailyJob (listCostAnomalyDailyOrganizations): Pro and above only, never the demo', async () => {
+    await withOrgs(async ({ client, demo, real }) => {
+      const source = { connect: async () => ({ query: client.query.bind(client), release: () => undefined }) };
+      expect(await listCostAnomalyDailyOrganizations(source as never)).not.toContain(real); // free
+      // The demo organization can hold no paid plan (organizations_demo_holds_no_billing_or_credentials); the
+      // selection leaves it out by DEMO_EXCLUSION_SQL as well (the static inventory checks that).
+      await client.query(`UPDATE organizations SET subscription_tier = 'pro' WHERE id = $1`, [real]);
+      const ids = await listCostAnomalyDailyOrganizations(source as never);
       expect(ids).toContain(real);
       expect(ids).not.toContain(demo);
     });

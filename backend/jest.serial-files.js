@@ -51,6 +51,8 @@ const SERIAL_TEST_FILES = [
   'src/services/__tests__/check-compatibility.test.ts',
   'src/services/__tests__/checkout-reservation-migration.test.ts',
   'src/services/__tests__/compliance-framework-security-foundation-migration.test.ts',
+  'src/services/__tests__/cost-anomalies-flag-off.test.ts',
+  'src/services/__tests__/cost-anomalies-migration.test.ts',
   'src/services/__tests__/custom-anomaly-rules.service.test.ts',
   'src/services/__tests__/deactivate-published-default-admin-migration.test.ts',
   'src/services/__tests__/demo-workspace-foundation-migration.test.ts',

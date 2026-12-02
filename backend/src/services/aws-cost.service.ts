@@ -130,6 +130,38 @@ export async function getCostAndUsageAllPages(client: CostExplorerClient, input:
 
 export type CostTrendRange = '7d' | '30d' | '90d' | '6mo' | '1yr'
 
+/**
+ * Called after every REAL 90-day trend fetch (never on a cache hit), with the
+ * series just fetched and the connection whose credentials fetched it. The
+ * spend-anomaly detector (services/cost-anomalies/piggyback.ts, registered by
+ * server.ts) runs on it: no extra Cost Explorer request. A listener must not
+ * throw and must not hold up the fetch; its errors are logged and dropped, and
+ * the fetch's result is returned whatever it does.
+ */
+export type NinetyDayTrendListener = (fetched: {
+  organizationId: string
+  account: AwsAccountRow
+  series: CostTrendPoint[]
+  fetchedAt: string
+}) => void
+
+let ninetyDayTrendListener: NinetyDayTrendListener | null = null
+
+/** Registers (or, with null, removes) the one 90-day trend listener. */
+export function setNinetyDayTrendListener(listener: NinetyDayTrendListener | null): void {
+  ninetyDayTrendListener = listener
+}
+
+function notifyNinetyDayTrendFetched(fetched: Parameters<NinetyDayTrendListener>[0]): void {
+  const listener = ninetyDayTrendListener
+  if (!listener) return
+  try {
+    listener(fetched)
+  } catch (error) {
+    console.error('[cost-trend] 90-day trend listener failed:', error instanceof Error ? error.message : 'unknown error')
+  }
+}
+
 export interface CostTrendPoint {
   date: string
   compute: number
@@ -599,7 +631,9 @@ class AWSCostService {
   // 5-minute poll; uncached it would re-run STS AssumeRole + GetCostAndUsageCommand far more
   // often than the data actually changes. (System Intelligence reads only the inventory
   // run-rate, never Cost Explorer.) No background job reads Cost Explorer except the Monday
-  // weekly email (the trend). This cache lives in process memory: a restart empties it.
+  // weekly email (the trend) and, only while COST_ANOMALY_DETECTION_ENABLED is "true", the
+  // spend-anomaly daily fallback (jobs/cost-anomaly-daily.job.ts: at most one 90-day trend
+  // read and one credit-evidence read per Pro organization per day). This cache lives in process memory: a restart empties it.
   // TTL matches the 4h staleTime already used for cost data on the frontend (dashboard/page.tsx).
   private monthlyCostCache: Map<string, MonthlyCostCacheEntry> = new Map()
   private static readonly MONTHLY_COST_CACHE_TTL = 4 * 60 * 60 * 1000
@@ -925,6 +959,11 @@ class AWSCostService {
   private async cachedCostTrend(organizationId: string, range: CostTrendRange, now: Date): Promise<CostTrendPoint[]> {
     // The connection first (costCacheKey): none throws AWS_NOT_CONNECTED, as before.
     const account = await requireEligibleAwsAccount(this.dbPool || pool, organizationId)
+    return this.cachedCostTrendFor(organizationId, account, range, now)
+  }
+
+  /** cachedCostTrend() for a connection row the caller already read. */
+  private async cachedCostTrendFor(organizationId: string, account: AwsAccountRow, range: CostTrendRange, now: Date): Promise<CostTrendPoint[]> {
     // The period is fixed here, once: the key and the query below both use it.
     // Its end is tomorrow (UTC), so each point's reportState (and `provisional`),
     // computed at fetch time, never outlives the day it was computed for.
@@ -944,7 +983,11 @@ class AWSCostService {
       const orgService = await AWSCostService.createForOrg(organizationId, this.dbPool || pool, account)
       const result = await orgService.queryCostTrend(period, now)
       pruneExpired(this.costTrendCache, AWSCostService.MONTHLY_COST_CACHE_TTL, Date.now())
-      this.costTrendCache.set(cacheKey, { data: result, timestamp: Date.now() })
+      const timestamp = Date.now()
+      this.costTrendCache.set(cacheKey, { data: result, timestamp })
+      if (range === '90d') {
+        notifyNinetyDayTrendFetched({ organizationId, account, series: result, fetchedAt: new Date(timestamp).toISOString() })
+      }
       return result
     })().finally(() => {
       this.costTrendInFlight.delete(cacheKey)
@@ -952,6 +995,56 @@ class AWSCostService {
 
     this.costTrendInFlight.set(cacheKey, fetchPromise)
     return fetchPromise
+  }
+
+  /**
+   * The 90-day trend (fetchCostTrend('90d'): same cache, same single request)
+   * together with the connection row it belongs to and when that series was
+   * actually fetched from Cost Explorer. For the spend-anomaly daily fallback,
+   * which stores the account and the fetch time with its run.
+   */
+  async fetchNinetyDayTrendWithConnection(organizationId: string): Promise<{ series: CostTrendPoint[]; account: AwsAccountRow; fetchedAt: string }> {
+    this.requireOrganizationId(organizationId)
+    const account = await requireEligibleAwsAccount(this.dbPool || pool, organizationId)
+    const now = new Date()
+    const series = await this.cachedCostTrendFor(organizationId, account, '90d', now)
+    const period = trendPeriodUtc('90d', now)
+    const cached = this.costTrendCache.get(AWSCostService.trendCacheKey(organizationId, awsConnectionIdentity(account), '90d', period))
+    return { series, account, fetchedAt: new Date(cached ? cached.timestamp : Date.now()).toISOString() }
+  }
+
+  /**
+   * The spend-anomaly credit-evidence read (Anomalies PR-1; one per
+   * organization per day, from the daily job only): MONTHLY UnblendedCost,
+   * GroupBy RECORD_TYPE then SERVICE, over `period` (every page). Never
+   * cached, never used for any spend figure. A group without the metric fails
+   * the read (CostMetricMissingError), never $0.
+   */
+  async fetchCreditRecordTypes(
+    organizationId: string,
+    account: AwsAccountRow,
+    period: { start: string; end: string }
+  ): Promise<Array<{ month: string; recordType: string; service: string; amount: number }>> {
+    this.requireOrganizationId(organizationId)
+    const orgService = await AWSCostService.createForOrg(organizationId, this.dbPool || pool, account)
+    const results = await getCostAndUsageAllPages(orgService.customerCostExplorer(), {
+      TimePeriod: { Start: period.start, End: period.end },
+      Granularity: Granularity.MONTHLY,
+      Metrics: [Metric.UNBLENDED_COST],
+      GroupBy: [
+        { Type: 'DIMENSION', Key: 'RECORD_TYPE' },
+        { Type: 'DIMENSION', Key: 'SERVICE' },
+      ],
+    })
+    return results.flatMap((result) => {
+      const month = (result.TimePeriod?.Start || '').slice(0, 7) + '-01'
+      return (result.Groups ?? []).map((group) => ({
+        month,
+        recordType: group.Keys?.[0] || '',
+        service: group.Keys?.[1] || '',
+        amount: costMetricAmount(group),
+      }))
+    })
   }
 
   /**

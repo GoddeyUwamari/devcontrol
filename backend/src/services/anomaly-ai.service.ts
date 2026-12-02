@@ -9,7 +9,7 @@ export class AnomalyAIService {
   }
 
   /**
-   * Primary entry point called by AnomalyDetectionJob.
+   * Entry point for POST /api/anomalies/scan (the 15-minute AnomalyDetectionJob that also called it was retired in Anomalies PR-1).
    * Validates statistical candidates with Claude, filters false positives,
    * classifies into 4 detection types, scores severity, and enriches with
    * actionable executive-grade insights.

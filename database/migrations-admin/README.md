@@ -98,8 +98,9 @@ Currently: **`202608221231_enable_rls_on_anomaly_rules.sql`**,
 **`202611111200_create_aws_connection_checks.sql`**,
 **`202611121200_add_users_previous_login_at.sql`**,
 **`202611161200_add_aws_connection_checks_home_region_proposal.sql`**,
-**`202611201200_create_github_app_ingestion.sql`**, and
-**`202611301200_github_held_delivery_retention.sql`**.
+**`202611201200_create_github_app_ingestion.sql`**,
+**`202611301200_github_held_delivery_retention.sql`**, and
+**`202612011200_create_cost_anomalies.sql`**.
 
 `202611111200_create_aws_connection_checks.sql` (AWS connect PR D1a) creates
 the tenant table `aws_connection_checks`, one row per AWS connection: health
@@ -1482,3 +1483,70 @@ psql -v ON_ERROR_STOP=1 --single-transaction -d <database> \
 It restores the D8a function exactly (checked by hash) and both D8a comments,
 and deletes the `schema_migrations` row. It refuses, with nothing changed, if
 the functions or comments are not this migration's. No row changes.
+
+## Classification -- `202612011200_create_cost_anomalies.sql`
+
+Anomalies PR-1: spend anomalies per AWS service, detected from the daily
+`UnblendedCost` per `SERVICE` that DevControl already reads. One transaction,
+as `postgres`, 3 s lock timeout. **Four tenant tables**, `postgres`-owned, row
+level security enabled and forced, one tenant policy each (`organization_id` =
+`app.current_organization_id`), `demo_workspace_refuse_row` triggers
+(202611141200), and **no `DELETE` for `devcontrol` on any of them**:
+
+- `cost_anomaly_days`: one row per (organization, AWS account, service,
+  finished UTC day), `UNIQUE` on those four columns: the canonical identity.
+  Status `open | acknowledged | resolved | not_anomaly | withdrawn`; the
+  figures and evidence a finding is shown with (spend, baseline median, the 14
+  baseline dates, thresholds, rule version, severity, check outcomes, first
+  detected, last evaluated). A day that no longer qualifies is marked
+  `withdrawn` with `withdrawn_at` and the revised spend, never deleted.
+  `SELECT, INSERT, UPDATE`.
+- `cost_anomaly_status_history`: every status change (actor `system` or a user
+  id, from, to, reason, time). A composite foreign key to
+  `cost_anomaly_days (id, organization_id)`, so an entry can never name another
+  organization's finding. Append-only: `SELECT, INSERT`.
+- `cost_anomaly_runs`: one row per detection or credit-evidence run (outcome,
+  error code, finished-through day, services evaluated, services with too
+  little history). Written once: `SELECT, INSERT`.
+- `cost_anomaly_credit_evidence`: per (organization, AWS account, service),
+  whether the latest monthly `RECORD_TYPE` read saw Credit lines and the last
+  month it did, tied to that read's run (composite foreign key).
+  `SELECT, INSERT, UPDATE`.
+
+It refuses to run unless `organizations` and `users` exist with `uuid` ids,
+`demo_workspace_refuse_row()` exists and none of the four tables does. Its
+self-check refuses to commit unless each table is owned by the runner, forced,
+has exactly one policy, the exact privileges above, nothing for `PUBLIC` and
+its demo trigger.
+
+Additive: no existing table, column or row changes. Locks: `SHARE ROW
+EXCLUSIVE` on `organizations` and `users` for the foreign keys (catalog only,
+milliseconds once granted).
+
+**Safe under the release already running and under PR-1 with its flag off.**
+Nothing reads or writes these tables while `COST_ANOMALY_DETECTION_ENABLED` is
+not `"true"` (`backend/src/config/cost-anomalies.ts`, default off): every
+`/api/cost-anomalies` route answers 503 after authentication and the Pro gate,
+no detection runs, and the daily job does nothing
+(`cost-anomalies-flag-off.test.ts` proves it with the tables absent). PR-1 can
+therefore be merged before this migration is applied. **Apply it, separately
+authorized, before the flag is turned on.**
+
+### Rollback
+
+`202612011200_create_cost_anomalies_rollback.sql`, manual only, as `postgres`,
+in one transaction, with the flag off:
+
+```bash
+psql -v ON_ERROR_STOP=1 --single-transaction -d <database> \
+  -f 202612011200_create_cost_anomalies_rollback.sql
+```
+
+Roll it back **before** `202611141200_demo_workspace_foundation_rollback.sql`,
+which refuses while these tables carry its `demo_workspace_refuse_row` trigger.
+
+It drops the four tables (children first, each checked for the migration's
+marker, never with `CASCADE`) and deletes the `schema_migrations` row. It
+refuses, with nothing changed, if any of the four is missing or unmarked. Loses
+every finding, status change, run record and credit-evidence row; nothing
+else.

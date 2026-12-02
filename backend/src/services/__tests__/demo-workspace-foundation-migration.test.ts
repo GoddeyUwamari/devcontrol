@@ -38,13 +38,18 @@ const D8A_MIGRATION_SQL = fs.readFileSync(path.join(ADMIN_DIR, '202611201200_cre
 const D8A_ROLLBACK_SQL = fs.readFileSync(path.join(ADMIN_DIR, '202611201200_create_github_app_ingestion_rollback.sql'), 'utf8');
 const R2_MIGRATION_SQL = fs.readFileSync(path.join(ADMIN_DIR, '202611301200_github_held_delivery_retention.sql'), 'utf8');
 const R2_ROLLBACK_SQL = fs.readFileSync(path.join(ADMIN_DIR, '202611301200_github_held_delivery_retention_rollback.sql'), 'utf8');
+// Anomalies PR-1 attaches demo_workspace_refuse_row to its four tables too: rolled back first, re-applied last.
+const CA_MIGRATION_SQL = fs.readFileSync(path.join(ADMIN_DIR, '202612011200_create_cost_anomalies.sql'), 'utf8');
+const CA_ROLLBACK_SQL = fs.readFileSync(path.join(ADMIN_DIR, '202612011200_create_cost_anomalies_rollback.sql'), 'utf8');
 async function rollBackDependents(client: { query: (sql: string) => Promise<unknown> }): Promise<void> {
+  await client.query(relaxed(CA_ROLLBACK_SQL));
   await client.query(relaxed(R2_ROLLBACK_SQL));
   await client.query(relaxed(D8A_ROLLBACK_SQL));
 }
 async function reapplyDependents(client: { query: (sql: string) => Promise<unknown> }): Promise<void> {
   await client.query(relaxed(D8A_MIGRATION_SQL));
   await client.query(relaxed(R2_MIGRATION_SQL));
+  await client.query(relaxed(CA_MIGRATION_SQL));
 }
 const MARKER = '[202611141200_demo_workspace_foundation]';
 const INTEGRATION_TABLES = [
