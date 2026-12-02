@@ -17,7 +17,7 @@
  * are backed by the shared eligible-finding fixture (FP PR 2a), so the stop
  * rule never decides these tests.
  */
-import { EC2Client } from '@aws-sdk/client-ec2';
+import { EC2Client, DescribeInstancesCommand } from '@aws-sdk/client-ec2';
 import { S3Client } from '@aws-sdk/client-s3';
 import * as platformSts from '../platform-sts';
 import {
@@ -28,6 +28,12 @@ import {
   REGION_AMBIGUOUS_MESSAGE,
 } from '../remediation.service';
 import { eligibleStopFindingRow, isStopFindingRead } from '../../routes/__tests__/eligible-stop-finding';
+import { configureSelfProtectionPlaceholders, currentWorkflowParams } from '../../routes/__tests__/remediation-test-env';
+
+/** What the stubbed EC2 client answers: the instance the tag guard looks up (no tags), else `{}`. */
+function ec2Answer(command: unknown) {
+  return command instanceof DescribeInstancesCommand ? { Reservations: [{ Instances: [{ Tags: [] }] }] } : {};
+}
 
 const WORKFLOW = {
   id: 'wf-region',
@@ -36,7 +42,7 @@ const WORKFLOW = {
   resource_id: 'i-1234567890abcdef0',
   resource_type: 'EC2',
   action_type: 'stop_instance',
-  action_params: { resource_id: 'i-1234567890abcdef0', region: 'eu-west-1' } as Record<string, unknown>,
+  action_params: currentWorkflowParams({ resource_id: 'i-1234567890abcdef0', region: 'eu-west-1' }) as Record<string, unknown>,
   estimated_savings: 5,
   risk_level: 'low',
   status: 'approved',
@@ -84,8 +90,8 @@ beforeEach(() => {
   process.env.ENABLE_AUTOMATED_REMEDIATION = 'true';
   process.env.AWS_DEFAULT_REGION = 'ap-south-1';
   process.env.AWS_REGION = 'ap-south-1';
-  delete process.env.DEVCONTROL_PROD_INSTANCE_ID;
-  delete process.env.DEVCONTROL_OPERATIONAL_ORG_ID;
+  // Self-protection fails closed when unset (PR-0); placeholders match nothing here.
+  configureSelfProtectionPlaceholders();
   jest.spyOn(console, 'error').mockImplementation(() => {});
   jest.spyOn(console, 'log').mockImplementation(() => {});
 });
@@ -112,7 +118,7 @@ describe('creation binds the resource region', () => {
 
     await new RemediationService(pool).createWorkflow('org-region', draft());
 
-    expect(insertedActionParams(pool)).toEqual({ resource_id: WORKFLOW.resource_id, region: 'eu-west-1' });
+    expect(insertedActionParams(pool)).toEqual(currentWorkflowParams({ resource_id: WORKFLOW.resource_id, region: 'eu-west-1' }));
   });
 
   it("takes the recommendation's region when the inventory does not hold the resource", async () => {
@@ -120,7 +126,7 @@ describe('creation binds the resource region', () => {
 
     await new RemediationService(pool).createWorkflow('org-region', draft({}, 'rec-1'));
 
-    expect(insertedActionParams(pool)).toEqual({ resource_id: WORKFLOW.resource_id, region: 'us-west-2' });
+    expect(insertedActionParams(pool)).toEqual(currentWorkflowParams({ resource_id: WORKFLOW.resource_id, region: 'us-west-2' }));
   });
 
   it('refuses a supplied region that contradicts the inventory, writing nothing', async () => {
@@ -146,7 +152,7 @@ describe('creation binds the resource region', () => {
 
     await new RemediationService(pool).createWorkflow('org-region', draft({ region: 'eu-west-1' }));
 
-    expect(insertedActionParams(pool)).toEqual({ resource_id: WORKFLOW.resource_id });
+    expect(insertedActionParams(pool)).toEqual(currentWorkflowParams({ resource_id: WORKFLOW.resource_id }));
   });
 
   it("keeps a supplied region that matches the recommendation's region", async () => {
@@ -154,7 +160,7 @@ describe('creation binds the resource region', () => {
 
     await new RemediationService(pool).createWorkflow('org-region', draft({ region: 'us-west-2' }, 'rec-1'));
 
-    expect(insertedActionParams(pool)).toEqual({ resource_id: WORKFLOW.resource_id, region: 'us-west-2' });
+    expect(insertedActionParams(pool)).toEqual(currentWorkflowParams({ resource_id: WORKFLOW.resource_id, region: 'us-west-2' }));
   });
 
   it('refuses a recommendation for another resource, writing nothing', async () => {
@@ -190,7 +196,7 @@ describe('execute and rollback refuse an unknown region before any AWS call', ()
     ['missing', { resource_id: WORKFLOW.resource_id }],
     ['not a region', { resource_id: WORKFLOW.resource_id, region: 'us-west-2-lax-1' }],
   ])('execute: region %s -> REMEDIATION_BLOCKED, no credentials, no EC2 call, status unchanged', async (_label, actionParams) => {
-    const pool = fakePool({ ...WORKFLOW, action_params: actionParams });
+    const pool = fakePool({ ...WORKFLOW, action_params: currentWorkflowParams(actionParams) });
     const service = new RemediationService(pool);
     const getCreds = jest.spyOn(service as any, 'getAWSCredentials');
     const ec2Send = jest.spyOn(EC2Client.prototype, 'send');
@@ -205,7 +211,7 @@ describe('execute and rollback refuse an unknown region before any AWS call', ()
   });
 
   it('rollback: a missing region -> REMEDIATION_BLOCKED, no credentials, no EC2 call', async () => {
-    const pool = fakePool({ ...WORKFLOW, status: 'completed', action_params: { resource_id: WORKFLOW.resource_id } });
+    const pool = fakePool({ ...WORKFLOW, status: 'completed', action_params: currentWorkflowParams({ resource_id: WORKFLOW.resource_id }) });
     const service = new RemediationService(pool);
     const getCreds = jest.spyOn(service as any, 'getAWSCredentials');
     const ec2Send = jest.spyOn(EC2Client.prototype, 'send');
@@ -217,7 +223,7 @@ describe('execute and rollback refuse an unknown region before any AWS call', ()
   });
 
   it.each(['execute', 'rollback'] as const)('%s: a region the inventory contradicts -> REMEDIATION_BLOCKED, no credentials', async (operation) => {
-    const workflow = { ...WORKFLOW, status: operation === 'execute' ? 'approved' : 'completed', action_params: { resource_id: WORKFLOW.resource_id, region: 'us-east-1' } };
+    const workflow = { ...WORKFLOW, status: operation === 'execute' ? 'approved' : 'completed', action_params: currentWorkflowParams({ resource_id: WORKFLOW.resource_id, region: 'us-east-1' }) };
     const pool = fakePool(workflow, ['eu-west-1']);
     const service = new RemediationService(pool);
     const getCreds = jest.spyOn(service as any, 'getAWSCredentials');
@@ -230,7 +236,7 @@ describe('execute and rollback refuse an unknown region before any AWS call', ()
 });
 
 describe('execute and rollback bind a missing region from the inventory', () => {
-  const noRegion = { resource_id: WORKFLOW.resource_id };
+  const noRegion = currentWorkflowParams({ resource_id: WORKFLOW.resource_id });
   const statusFor = (operation: 'execute' | 'rollback') => (operation === 'execute' ? 'approved' : 'completed');
 
   function regionUpdates(pool: { query: jest.Mock }) {
@@ -244,9 +250,9 @@ describe('execute and rollback bind a missing region from the inventory', () => 
         Credentials: { AccessKeyId: 'ASIATEMP', SecretAccessKey: 'temp-secret', SessionToken: 'temp-token' },
       } as any);
       const regions: string[] = [];
-      jest.spyOn(EC2Client.prototype as any, 'send').mockImplementation(async function (this: any) {
+      jest.spyOn(EC2Client.prototype as any, 'send').mockImplementation(async function (this: any, command: unknown) {
         regions.push(await this.config.region());
-        return {};
+        return ec2Answer(command);
       });
       const pool = fakePool({ ...WORKFLOW, status: statusFor(operation), action_params: noRegion }, ['eu-west-1']);
 
@@ -293,9 +299,9 @@ describe("action clients use the workflow's region, never AWS_DEFAULT_REGION", (
   /** Records the region of every client that sends, answering each command with `{}`. */
   function recordRegions<T extends { send: unknown }>(Client: { prototype: T }) {
     const regions: string[] = [];
-    jest.spyOn(Client.prototype as any, 'send').mockImplementation(async function (this: any) {
+    jest.spyOn(Client.prototype as any, 'send').mockImplementation(async function (this: any, command: unknown) {
       regions.push(await this.config.region());
-      return {};
+      return ec2Answer(command);
     });
     return regions;
   }
@@ -313,21 +319,27 @@ describe("action clients use the workflow's region, never AWS_DEFAULT_REGION", (
     expect(new Set(regions)).toEqual(new Set(['eu-west-1']));
   });
 
-  it('execute (enable_s3_lifecycle): the S3 call goes to the bucket region, not AWS_DEFAULT_REGION', async () => {
-    stubAssumeRole();
-    recordRegions(EC2Client);
+  // PR-0: enable_s3_lifecycle is no longer allowed (stage-a.md R1), so no S3
+  // client sends at all -- refused before credentials, whatever the region.
+  it('execute (enable_s3_lifecycle): refused before credentials; no S3 or EC2 call in any region', async () => {
+    const assumeRole = stubAssumeRole();
+    const ec2Regions = recordRegions(EC2Client);
     const s3Regions = recordRegions(S3Client);
     const bucketWorkflow = {
       ...WORKFLOW,
       resource_id: 'eu-logs-bucket',
       resource_type: 'S3',
       action_type: 'enable_s3_lifecycle',
-      action_params: { resource_id: 'eu-logs-bucket', region: 'eu-west-1' },
+      action_params: currentWorkflowParams({ resource_id: 'eu-logs-bucket', region: 'eu-west-1' }),
     };
     const pool = fakePool(bucketWorkflow, ['eu-west-1']);
 
-    await new RemediationService(pool).execute(bucketWorkflow.id, 'org-region', 'user-1');
+    await expect(new RemediationService(pool).execute(bucketWorkflow.id, 'org-region', 'user-1')).rejects.toThrow(
+      /^ACTION_UNAVAILABLE: S3 lifecycle changes aren't available/
+    );
 
-    expect(s3Regions).toEqual(['eu-west-1']);
+    expect(assumeRole).not.toHaveBeenCalled();
+    expect(s3Regions).toEqual([]);
+    expect(ec2Regions).toEqual([]);
   });
 });

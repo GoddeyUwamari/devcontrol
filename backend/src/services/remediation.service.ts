@@ -81,26 +81,76 @@ interface WorkflowRow {
   updated_at: Date;
 }
 
-// Actions DevControl will not create, approve, execute, or roll back.
-// rightsize_instance stops an EC2 instance, changes its type to a
-// caller-supplied target, and restarts it -- and DevControl has no validated
-// rightsizing recommendation to base that target on yet. This is "currently
-// unavailable", not "no rightsizing opportunity exists". The implementation
-// (rightsizeInstance) is kept for when a validated recommendation exists.
-// downgrade_rds_instance modifies a DB instance's class, and its only source --
-// the oversized-RDS detector -- was retired for having no utilisation data, so
-// it is unavailable for the same reason (downgradeRDSInstance is kept likewise).
+// The actions DevControl may create, approve, execute or roll back: an
+// allow-list, so an action not named here -- including one added to ActionType
+// later, or a string that is not an action at all -- is refused. Founder ruling
+// (2026-12-01): stopping an idle EC2 instance is the only action allowed first.
+//
+// Every other action is refused at create, approve, execute, dispatch and
+// rollback, before any status change, credential fetch or AWS call. Their
+// implementations are kept, unreachable, for the later PRs that may enable
+// them with their own checks (stage-a.md §4, §24):
+// - rightsize_instance changes an instance type to a caller-supplied target;
+//   DevControl has no validated rightsizing recommendation to base it on.
+// - downgrade_rds_instance: its only source, the oversized-RDS detector, was
+//   retired for having no utilisation data.
+// - delete_snapshot and delete_unused_elasticip cannot be undone.
+// - delete_unattached_volume needs a completed, retained snapshot first.
+// - enable_s3_lifecycle replaces a bucket's lifecycle rules and expires its
+//   objects, with no finding behind it.
 export const ACTION_UNAVAILABLE_PREFIX = 'ACTION_UNAVAILABLE:';
-const UNAVAILABLE_ACTIONS: Partial<Record<ActionType, string>> = {
+export const ALLOWED_ACTIONS: readonly ActionType[] = ['stop_instance'];
+const UNAVAILABLE_ACTIONS: Readonly<Record<string, string>> = {
   rightsize_instance:
     'EC2 rightsizing remediation is currently unavailable. DevControl does not yet have a validated rightsizing recommendation to base an instance-type change on.',
   downgrade_rds_instance:
     'RDS instance downgrade remediation is currently unavailable. DevControl does not yet have a validated, utilisation-based RDS sizing recommendation to base an instance-class change on.',
+  delete_snapshot:
+    "Deleting snapshots isn't available from DevControl. It can't be undone, so it stays a step you take yourself in AWS.",
+  delete_unattached_volume:
+    "Deleting volumes isn't available from DevControl yet.",
+  enable_s3_lifecycle:
+    "S3 lifecycle changes aren't available from DevControl. This action would replace the bucket's lifecycle rules and expire its objects.",
+  delete_unused_elasticip:
+    "Releasing Elastic IPs isn't available from DevControl. It can't be undone, so it stays a step you take yourself in AWS.",
 };
+const UNKNOWN_ACTION_REASON = "This remediation action isn't available.";
+
+export function isActionAllowed(actionType: unknown): actionType is ActionType {
+  return typeof actionType === 'string' && (ALLOWED_ACTIONS as readonly string[]).includes(actionType);
+}
 
 export function assertActionAvailable(actionType: string): void {
-  const reason = UNAVAILABLE_ACTIONS[actionType as ActionType];
-  if (reason) throw new Error(`${ACTION_UNAVAILABLE_PREFIX} ${reason}`);
+  if (isActionAllowed(actionType)) return;
+  const reason = Object.prototype.hasOwnProperty.call(UNAVAILABLE_ACTIONS, actionType)
+    ? UNAVAILABLE_ACTIONS[actionType]
+    : UNKNOWN_ACTION_REASON;
+  throw new Error(`${ACTION_UNAVAILABLE_PREFIX} ${reason}`);
+}
+
+// Rows written before PR-0 (remediation containment) never reach AWS through
+// this code. A workflow this code creates carries action_params.workflow_generation
+// = CURRENT_WORKFLOW_GENERATION, set by the server (any value the caller sends is
+// overwritten). approve, execute, rollback and every AWS write refuse a row
+// without it. A later PR that changes what a workflow must carry raises the
+// number, which retires this PR's rows the same way.
+export const WORKFLOW_GENERATION_KEY = 'workflow_generation';
+export const CURRENT_WORKFLOW_GENERATION = 1;
+export const LEGACY_WORKFLOW_MESSAGE =
+  "REMEDIATION_BLOCKED: This workflow was created before DevControl's current safety checks, so it can't be approved, executed or rolled back. No change was made in AWS.";
+
+export function stampWorkflowGeneration(actionParams: Record<string, any>): Record<string, any> {
+  return { ...actionParams, [WORKFLOW_GENERATION_KEY]: CURRENT_WORKFLOW_GENERATION };
+}
+
+export function isCurrentGenerationWorkflow(workflow: { action_params?: unknown }): boolean {
+  const params = workflow?.action_params;
+  if (params === null || typeof params !== 'object' || Array.isArray(params)) return false;
+  return (params as Record<string, unknown>)[WORKFLOW_GENERATION_KEY] === CURRENT_WORKFLOW_GENERATION;
+}
+
+function assertCurrentGeneration(workflow: { action_params?: unknown }): void {
+  if (!isCurrentGenerationWorkflow(workflow)) throw new Error(LEGACY_WORKFLOW_MESSAGE);
 }
 
 /**
@@ -183,6 +233,40 @@ export function isSelfProtectionRefusal(message: unknown): boolean {
   );
 }
 
+// A customer's own opt-out: a resource tagged devcontrol:protect, with any value
+// (an empty one included), is never changed (founder ruling, 2026-12-01). The key
+// is matched without regard to case or surrounding spaces, so a near-miss
+// spelling protects too. Checked live, immediately before any AWS write.
+export const PROTECT_TAG_KEY = 'devcontrol:protect';
+export const PROTECTED_RESOURCE_MESSAGE =
+  'REMEDIATION_BLOCKED: This resource is tagged devcontrol:protect. DevControl made no change.';
+
+export function isProtectTag(tag: { Key?: string } | null | undefined): boolean {
+  return typeof tag?.Key === 'string' && tag.Key.trim().toLowerCase() === PROTECT_TAG_KEY;
+}
+
+/** The variables layer 1 compares against. Unset or blank means the guard cannot run. */
+const SELF_PROTECTION_ENV_VARS = ['DEVCONTROL_PROD_INSTANCE_ID', 'DEVCONTROL_OPERATIONAL_ORG_ID'] as const;
+
+function selfProtectionValue(name: (typeof SELF_PROTECTION_ENV_VARS)[number]): string | undefined {
+  const value = process.env[name]?.trim();
+  return value ? value : undefined;
+}
+
+/**
+ * Self-protection must be configured before anything can reach AWS: with either
+ * variable unset or blank, layer 1 could not tell DevControl's own
+ * infrastructure from a customer's, so execution is refused (fail closed).
+ */
+export function assertSelfProtectionConfigured(): void {
+  const missing = SELF_PROTECTION_ENV_VARS.filter((name) => !selfProtectionValue(name));
+  if (missing.length > 0) {
+    throw new Error(
+      `${SELF_PROTECTION_UNVERIFIED_PREFIX} the target is not DevControl operational infrastructure (${missing.join(', ')} not set)`
+    );
+  }
+}
+
 /** An AWS region name, such as us-east-1 or us-gov-west-1. */
 const AWS_REGION_PATTERN = /^[a-z]{2}(-[a-z]+)+-\d+$/;
 
@@ -197,6 +281,41 @@ export interface RemediationRequestContext {
 }
 
 type StopStage = 'create' | 'approve' | 'execute' | 'dispatch';
+
+/** The two operations that can write to AWS. */
+type WriteOperation = 'execute' | 'rollback';
+
+/** The workflow fields the execution gate reads. */
+type WriteGateWorkflow = Pick<WorkflowRow, 'id' | 'organization_id' | 'resource_id' | 'action_type' | 'action_params'>;
+
+/** What sendWrite() needs to re-check before a mutating call. */
+interface WriteGuard {
+  workflow: WriteGateWorkflow;
+  operation: WriteOperation;
+}
+
+type CommandClass = abstract new (...args: any[]) => object;
+
+/**
+ * Every mutating AWS command this service may send, by action and operation.
+ * sendWrite() refuses any other. Only allowed actions (ALLOWED_ACTIONS) are
+ * listed; the handlers of the others still route their writes through
+ * sendWrite(), so they stay refused even if one were reached.
+ * stop_instance keeps today's pre-stop root-volume snapshot (dropping it is
+ * a Stop-flow change for a later PR, stage-a.md §8 / R19).
+ */
+export const ALLOWED_WRITE_COMMANDS: Readonly<Partial<Record<ActionType, Readonly<Record<WriteOperation, readonly CommandClass[]>>>>> = {
+  stop_instance: {
+    execute: [CreateSnapshotCommand, StopInstancesCommand],
+    rollback: [StartInstancesCommand],
+  },
+};
+
+export const VOLUME_SNAPSHOT_FAILED_MESSAGE =
+  'REMEDIATION_BLOCKED: The safety snapshot of this volume could not be created, so the volume was not deleted.';
+
+export const WRITE_NOT_ALLOWED_MESSAGE =
+  "REMEDIATION_BLOCKED: This AWS change isn't allowed for this workflow. No AWS action was taken.";
 
 /** What dispatchAction needs to judge a stop again immediately before the AWS call. */
 interface StopGuard {
@@ -302,13 +421,15 @@ export class RemediationService {
   ): void {
     const reasons: string[] = [];
 
-    const protectedInstanceId = process.env.DEVCONTROL_PROD_INSTANCE_ID;
-    if (protectedInstanceId && resourceId === protectedInstanceId) {
+    // A match blocks even with the kill-switch off. An unset variable cannot
+    // match; assertExecutionGate() refuses that case before any AWS call.
+    const protectedInstanceId = selfProtectionValue('DEVCONTROL_PROD_INSTANCE_ID');
+    if (protectedInstanceId && resourceId.trim() === protectedInstanceId) {
       reasons.push('resource_id matches DEVCONTROL_PROD_INSTANCE_ID');
     }
 
-    const protectedOrgId = process.env.DEVCONTROL_OPERATIONAL_ORG_ID;
-    if (protectedOrgId && organizationId === protectedOrgId) {
+    const protectedOrgId = selfProtectionValue('DEVCONTROL_OPERATIONAL_ORG_ID');
+    if (protectedOrgId && organizationId.trim() === protectedOrgId) {
       reasons.push('organization_id matches DEVCONTROL_OPERATIONAL_ORG_ID');
     }
 
@@ -320,20 +441,30 @@ export class RemediationService {
   }
 
   /**
-   * Live tag check — only meaningful for EC2 instance resource IDs. Fails
-   * closed: if the lookup can't be completed, we cannot confirm the resource
-   * is safe, so execution is blocked rather than proceeding blind.
+   * Live tag check, immediately before any AWS write: refuses DevControl's own
+   * infrastructure (App=DevControl) and any resource the customer tagged
+   * devcontrol:protect. Fails closed: a target that is not an EC2 instance ID
+   * (the only allowed action stops instances), an instance the lookup does not
+   * return, or a lookup that fails all block, because the tags could not be read.
    */
   private async assertNotDevControlInfrastructureByTag(
     ec2: EC2Client,
     resourceId: string
   ): Promise<void> {
-    if (!/^i-[0-9a-f]+$/i.test(resourceId)) return; // not an EC2 instance ID — tag check N/A
+    if (!/^i-[0-9a-f]+$/i.test(resourceId)) {
+      throw new Error(
+        `${SELF_PROTECTION_UNVERIFIED_PREFIX} the target is not DevControl operational infrastructure or protected (not an EC2 instance ID)`
+      );
+    }
 
-    let tags: Array<{ Key?: string; Value?: string }> = [];
+    let tags: Array<{ Key?: string; Value?: string }>;
     try {
       const desc = await ec2.send(new DescribeInstancesCommand({ InstanceIds: [resourceId] }));
-      tags = desc.Reservations?.[0]?.Instances?.[0]?.Tags || [];
+      const instance = desc.Reservations?.[0]?.Instances?.[0];
+      if (!instance) {
+        throw new Error('instance not returned');
+      }
+      tags = instance.Tags ?? [];
     } catch (err: any) {
       throw new Error(
         `${SELF_PROTECTION_UNVERIFIED_PREFIX} ${resourceId} is not DevControl operational infrastructure (tag lookup failed: ${err.message})`
@@ -345,6 +476,10 @@ export class RemediationService {
       throw new Error(
         `${SELF_PROTECTION_BLOCKED_PREFIX} (resource tag App=DevControl present)`
       );
+    }
+
+    if (tags.some(isProtectTag)) {
+      throw new Error(PROTECTED_RESOURCE_MESSAGE);
     }
   }
 
@@ -365,7 +500,7 @@ export class RemediationService {
 
   // The global kill-switch. Off by default so real AWS execution ships inert
   // until explicitly enabled; applies to rollback as much as to execution.
-  private assertAutomatedRemediationEnabled(workflow: WorkflowRow, operation: string): void {
+  private assertAutomatedRemediationEnabled(workflow: WriteGateWorkflow, operation: string): void {
     if (!isAutomatedRemediationEnabled()) {
       console.log(
         `[REMEDIATION BLOCKED] Dry-run mode enabled — workflow ${workflow.id} ` +
@@ -374,6 +509,51 @@ export class RemediationService {
       );
       throw new Error('DRY_RUN_MODE: Automated remediation is disabled. No AWS action was taken.');
     }
+  }
+
+  /**
+   * Everything that must hold before DevControl may fetch credentials for, or
+   * send a write to, a workflow's AWS account -- all checks that need no AWS
+   * call, in a fixed order: the kill-switch, self-protection configured and not
+   * matched, the action allowed, one target, and a row written by this code.
+   * execute() and rollback() run it before anything reaches AWS;
+   * getAWSCredentials() and sendWrite() run it again, so no future caller can
+   * reach credentials or a write without it.
+   */
+  private assertExecutionGate(workflow: WriteGateWorkflow, operation: WriteOperation): void {
+    this.assertAutomatedRemediationEnabled(workflow, operation);
+    assertSelfProtectionConfigured();
+    this.assertNotDevControlInfrastructureByIdentifiers(workflow.organization_id, workflow.resource_id);
+    assertActionAvailable(workflow.action_type);
+    assertTargetBound(workflow);
+    assertCurrentGeneration(workflow);
+  }
+
+  /**
+   * The only way this service sends a mutating AWS command. It re-runs the
+   * execution gate and then allows only the commands listed for the
+   * workflow's action and operation in ALLOWED_WRITE_COMMANDS; anything else is
+   * refused without being sent. Reads (Describe*) go to the client directly.
+   */
+  private async sendWrite(
+    guard: WriteGuard,
+    client: { send: (command: any) => Promise<any> },
+    command: object
+  ): Promise<any> {
+    this.assertExecutionGate(guard.workflow, guard.operation);
+    const allowed = Object.prototype.hasOwnProperty.call(ALLOWED_WRITE_COMMANDS, guard.workflow.action_type)
+      ? ALLOWED_WRITE_COMMANDS[guard.workflow.action_type]?.[guard.operation] ?? []
+      : [];
+    if (!allowed.some((type) => command instanceof type)) {
+      console.error('[Remediation] write refused:', {
+        workflowId: guard.workflow.id,
+        actionType: guard.workflow.action_type,
+        operation: guard.operation,
+        command: command.constructor?.name ?? 'unknown',
+      });
+      throw new Error(WRITE_NOT_ALLOWED_MESSAGE);
+    }
+    return client.send(command);
   }
 
   private async updateStatus(
@@ -430,14 +610,21 @@ export class RemediationService {
 
   /**
    * Assume the account's AWS role (the org's one eligible account unless
-   * given) and return temporary credentials.
-   * Validates the role is still assumable before execution.
+   * given) and return temporary credentials for one workflow's operation.
+   * The execution gate runs first, so with the kill-switch off (or any other
+   * gate failing) no account is read and no STS call is made.
    */
-  private async getAWSCredentials(organizationId: string, resolved?: AwsAccountRow): Promise<{
+  private async getAWSCredentials(
+    workflow: WriteGateWorkflow,
+    operation: WriteOperation,
+    resolved?: AwsAccountRow
+  ): Promise<{
     accessKeyId: string;
     secretAccessKey: string;
     sessionToken: string;
   }> {
+    this.assertExecutionGate(workflow, operation);
+    const organizationId = workflow.organization_id;
     const account = resolved ?? (await this.resolveAccount(organizationId));
     const { role_arn: roleArn, external_id: externalId } = account;
 
@@ -692,11 +879,12 @@ export class RemediationService {
     context?: RemediationRequestContext
   ) {
     assertActionAvailable(data.actionType);
+    // Stamped by the server: a caller-supplied workflow_generation is overwritten.
     const actionParams = await this.bindTargetRegion(
       organizationId,
       data.resourceId,
       data.recommendationId,
-      bindActionTarget(data.resourceId, data.actionParams)
+      stampWorkflowGeneration(bindActionTarget(data.resourceId, data.actionParams))
     );
 
     // Before anything is written: no draft for a stop that could never run.
@@ -751,6 +939,8 @@ export class RemediationService {
     const workflow = await this.getWorkflow(workflowId, organizationId);
     assertActionAvailable(workflow.action_type);
     if (workflow.status !== 'pending_approval') throw new Error(`Cannot approve workflow in status: ${workflow.status}`);
+    // A row written before this code is never approved: it would become executable.
+    assertCurrentGeneration(workflow);
     if (workflow.action_type === 'stop_instance') {
       await this.assertStopEligible({
         organizationId,
@@ -879,8 +1069,11 @@ export class RemediationService {
       });
     }
 
-    // Global kill-switch — must be checked before any AWS SDK call fires.
-    this.assertAutomatedRemediationEnabled(workflow, 'execute');
+    // Global kill-switch first, then the rest of the execution gate (self-
+    // protection configured, allowed action, one target, a current row) --
+    // before the region binding, the account read, any status change, the
+    // credential fetch or any AWS call.
+    this.assertExecutionGate(workflow, 'execute');
 
     // ...and act in that resource's region, which must be established.
     const region = await this.resolveTargetRegion(workflow, organizationId);
@@ -905,24 +1098,32 @@ export class RemediationService {
     let rollbackAvailable = false;
 
     try {
-      const creds = await this.getAWSCredentials(organizationId, account);
+      const creds = await this.getAWSCredentials(workflow, 'execute', account);
       const params = workflow.action_params as Record<string, any>;
 
       log = this.appendLog(log, `AWS credentials obtained via STS AssumeRole`);
 
-      // Self-protection guard, layer 2 — live tag check. Runs after credentials
-      // are obtained (it needs an EC2 client) but strictly before any mutating
-      // command below, so a tag match still blocks even though the kill-switch
-      // was enabled to get this far.
+      // Self-protection guard, layer 2 — live tag check (App=DevControl and
+      // devcontrol:protect). Runs after credentials are obtained (it needs an
+      // EC2 client) but strictly before any mutating command below, so a tag
+      // match still blocks even though the kill-switch was enabled to get this far.
       await this.assertNotDevControlInfrastructureByTag(this.makeEC2Client(creds, region), workflow.resource_id);
 
-      const result = await this.dispatchAction(workflow.action_type, creds, params, log, workflowId, {
-        organizationId,
-        workflow,
-        actorId: executedBy,
-        ipAddress,
-        context,
-      });
+      const result = await this.dispatchAction(
+        workflow.action_type,
+        creds,
+        params,
+        log,
+        workflowId,
+        { workflow, operation: 'execute' },
+        {
+          organizationId,
+          workflow,
+          actorId: executedBy,
+          ipAddress,
+          context,
+        }
+      );
       log = result.log;
       rollbackSnapshotId = result.rollbackSnapshotId;
       rollbackAvailable = result.rollbackAvailable ?? false;
@@ -975,8 +1176,17 @@ export class RemediationService {
     params: Record<string, any>,
     log: string,
     workflowId: string,
+    writeGuard: WriteGuard,
     stopGuard?: StopGuard
   ): Promise<{ log: string; rollbackSnapshotId?: string; rollbackAvailable?: boolean }> {
+    // Defense in depth: the action must be allowed, and the same gate execute()
+    // ran must pass for this exact workflow and action, before any handler.
+    // Every handler's writes go through sendWrite() too.
+    assertActionAvailable(actionType);
+    if (!writeGuard?.workflow || writeGuard.workflow.action_type !== actionType) {
+      throw new Error(WRITE_NOT_ALLOWED_MESSAGE);
+    }
+    this.assertExecutionGate(writeGuard.workflow, writeGuard.operation);
     switch (actionType) {
       case 'stop_instance':
         // Judged again immediately before the AWS call, from a fresh read of
@@ -992,21 +1202,28 @@ export class RemediationService {
           ipAddress: stopGuard.ipAddress,
           context: stopGuard.context,
         });
-        return this.stopInstance(creds, params, log, workflowId);
+        return this.stopInstance(creds, params, log, workflowId, writeGuard);
+      // The cases below are refused by the gate above while their actions are
+      // not in ALLOWED_ACTIONS; each repeats the check so a handler is never
+      // the first place a refusal could happen.
       case 'rightsize_instance':
-        assertActionAvailable(actionType); // never reaches rightsizeInstance while unavailable
-        return this.rightsizeInstance(creds, params, log, workflowId);
+        assertActionAvailable(actionType);
+        return this.rightsizeInstance(creds, params, log, workflowId, writeGuard);
       case 'delete_snapshot':
-        return this.deleteSnapshot(creds, params, log);
+        assertActionAvailable(actionType);
+        return this.deleteSnapshot(creds, params, log, writeGuard);
       case 'delete_unattached_volume':
-        return this.deleteUnattachedVolume(creds, params, log, workflowId);
+        assertActionAvailable(actionType);
+        return this.deleteUnattachedVolume(creds, params, log, workflowId, writeGuard);
       case 'enable_s3_lifecycle':
-        return this.enableS3Lifecycle(creds, params, log);
+        assertActionAvailable(actionType);
+        return this.enableS3Lifecycle(creds, params, log, writeGuard);
       case 'downgrade_rds_instance':
-        assertActionAvailable(actionType); // never reaches downgradeRDSInstance while unavailable
-        return this.downgradeRDSInstance(creds, params, log);
+        assertActionAvailable(actionType);
+        return this.downgradeRDSInstance(creds, params, log, writeGuard);
       case 'delete_unused_elasticip':
-        return this.deleteUnusedElasticIP(creds, params, log);
+        assertActionAvailable(actionType);
+        return this.deleteUnusedElasticIP(creds, params, log, writeGuard);
       default:
         throw new Error(`Unknown action type: ${actionType}`);
     }
@@ -1017,41 +1234,41 @@ export class RemediationService {
   async rollback(workflowId: string, organizationId: string, executedBy: string, ipAddress?: string) {
     const workflow = await this.getWorkflow(workflowId, organizationId);
     assertActionAvailable(workflow.action_type);
+    // Only a stop has a real undo (start the instance again). Nothing else is
+    // ever marked rolled back: a deleted volume used to be marked "rolled_back"
+    // while nothing in AWS was restored (stage-a.md §9, R8).
+    if (workflow.action_type !== 'stop_instance') throw new Error('Rollback is not available for this workflow');
     if (!workflow.rollback_available) throw new Error('Rollback is not available for this workflow');
     if (workflow.status !== 'completed') throw new Error('Can only rollback completed workflows');
 
-    // The same safety boundary as execute(), in the same order:
-    // self-protection layer 1, one target, then the kill-switch -- all before
-    // the credential fetch or any AWS call.
+    // The same safety boundary as execute(): self-protection layer 1 and one
+    // target, then the execution gate (kill-switch first) -- all before the
+    // region binding, the credential fetch or any AWS call.
     this.assertNotDevControlInfrastructureByIdentifiers(workflow.organization_id, workflow.resource_id);
     assertTargetBound(workflow);
-    this.assertAutomatedRemediationEnabled(workflow, 'rollback');
+    this.assertExecutionGate(workflow, 'rollback');
     const region = await this.resolveTargetRegion(workflow, organizationId);
 
     const account = await this.resolveAccount(organizationId);
-    const creds = await this.getAWSCredentials(organizationId, account);
+    const creds = await this.getAWSCredentials(workflow, 'rollback', account);
     let log = this.appendLog(workflow.execution_log, `Rollback initiated by ${executedBy}`);
 
     try {
-      // Self-protection layer 2 — live tag check, before any mutating command.
+      // Self-protection layer 2 — live tag check (App=DevControl and
+      // devcontrol:protect), before any mutating command.
       await this.assertNotDevControlInfrastructureByTag(
         this.makeEC2Client(creds, region),
         workflow.resource_id
       );
 
-      if (workflow.action_type === 'stop_instance') {
-        // Rollback: restart the instance
-        const ec2 = this.makeEC2Client(creds, region);
-        await ec2.send(new StartInstancesCommand({ InstanceIds: [workflow.resource_id] }));
-        log = this.appendLog(log, `Instance ${workflow.resource_id} start command issued`);
-      } else if (workflow.action_type === 'delete_unattached_volume') {
-        // Rollback: inform that snapshot exists but volume recreation is manual
-        log = this.appendLog(
-          log,
-          `Rollback: snapshot ${workflow.rollback_snapshot_id} is available in AWS. ` +
-          `Restore by creating a new volume from this snapshot via the AWS Console.`
-        );
-      }
+      // Rollback: restart the instance
+      const ec2 = this.makeEC2Client(creds, region);
+      await this.sendWrite(
+        { workflow, operation: 'rollback' },
+        ec2,
+        new StartInstancesCommand({ InstanceIds: [workflow.resource_id] })
+      );
+      log = this.appendLog(log, `Instance ${workflow.resource_id} start command issued`);
 
       await this.updateStatus(
         workflowId,
@@ -1080,7 +1297,8 @@ export class RemediationService {
     creds: Awaited<ReturnType<typeof this.getAWSCredentials>>,
     params: Record<string, any>,
     log: string,
-    workflowId: string
+    workflowId: string,
+    guard: WriteGuard
   ) {
     const ec2 = this.makeEC2Client(creds, params.region);
     const instanceId = params.resource_id;
@@ -1100,7 +1318,7 @@ export class RemediationService {
 
       if (rootVolume?.Ebs?.VolumeId) {
         log = this.appendLog(log, `Creating pre-stop snapshot of root volume ${rootVolume.Ebs.VolumeId}...`);
-        const snapResult = await ec2.send(new CreateSnapshotCommand({
+        const snapResult = await this.sendWrite(guard, ec2, new CreateSnapshotCommand({
           VolumeId: rootVolume.Ebs.VolumeId,
           Description: `DevControl pre-stop snapshot — ${workflowId}`,
           TagSpecifications: [{
@@ -1120,7 +1338,7 @@ export class RemediationService {
     }
 
     // Stop the instance
-    await ec2.send(new StopInstancesCommand({ InstanceIds: [instanceId] }));
+    await this.sendWrite(guard, ec2, new StopInstancesCommand({ InstanceIds: [instanceId] }));
     log = this.appendLog(log, `StopInstances command issued for ${instanceId}`);
 
     return { log, rollbackSnapshotId, rollbackAvailable };
@@ -1130,7 +1348,8 @@ export class RemediationService {
     creds: Awaited<ReturnType<typeof this.getAWSCredentials>>,
     params: Record<string, any>,
     log: string,
-    workflowId: string
+    workflowId: string,
+    guard: WriteGuard
   ) {
     const ec2 = this.makeEC2Client(creds, params.region);
     const instanceId = params.resource_id;
@@ -1140,20 +1359,20 @@ export class RemediationService {
 
     // Step 1: Stop
     log = this.appendLog(log, `Stopping ${instanceId} before resize...`);
-    await ec2.send(new StopInstancesCommand({ InstanceIds: [instanceId] }));
+    await this.sendWrite(guard, ec2, new StopInstancesCommand({ InstanceIds: [instanceId] }));
 
     // Step 2: Modify instance type
     // Wait a moment for the stop to propagate (production would use waiters)
     await new Promise((r) => setTimeout(r, 5000));
     log = this.appendLog(log, `Changing instance type to ${targetType}...`);
-    await ec2.send(new ModifyInstanceAttributeCommand({
+    await this.sendWrite(guard, ec2, new ModifyInstanceAttributeCommand({
       InstanceId: instanceId,
       InstanceType: { Value: targetType },
     }));
 
     // Step 3: Start
     log = this.appendLog(log, `Starting ${instanceId} with new instance type...`);
-    await ec2.send(new StartInstancesCommand({ InstanceIds: [instanceId] }));
+    await this.sendWrite(guard, ec2, new StartInstancesCommand({ InstanceIds: [instanceId] }));
     log = this.appendLog(log, `Instance ${instanceId} restarted as ${targetType}`);
 
     return { log };
@@ -1162,13 +1381,14 @@ export class RemediationService {
   private async deleteSnapshot(
     creds: Awaited<ReturnType<typeof this.getAWSCredentials>>,
     params: Record<string, any>,
-    log: string
+    log: string,
+    guard: WriteGuard
   ) {
     const ec2 = this.makeEC2Client(creds, params.region);
     const snapshotId = params.resource_id;
 
     log = this.appendLog(log, `Deleting snapshot ${snapshotId}...`);
-    await ec2.send(new DeleteSnapshotCommand({ SnapshotId: snapshotId }));
+    await this.sendWrite(guard, ec2, new DeleteSnapshotCommand({ SnapshotId: snapshotId }));
     log = this.appendLog(log, `Snapshot ${snapshotId} deleted successfully`);
 
     return { log };
@@ -1178,7 +1398,8 @@ export class RemediationService {
     creds: Awaited<ReturnType<typeof this.getAWSCredentials>>,
     params: Record<string, any>,
     log: string,
-    workflowId: string
+    workflowId: string,
+    guard: WriteGuard
   ) {
     const ec2 = this.makeEC2Client(creds, params.region);
     const volumeId = params.resource_id;
@@ -1197,7 +1418,7 @@ export class RemediationService {
 
     log = this.appendLog(log, `Creating pre-deletion snapshot of ${volumeId}...`);
     try {
-      const snapResult = await ec2.send(new CreateSnapshotCommand({
+      const snapResult = await this.sendWrite(guard, ec2, new CreateSnapshotCommand({
         VolumeId: volumeId,
         Description: `DevControl pre-deletion snapshot — ${workflowId}`,
         TagSpecifications: [{
@@ -1212,11 +1433,16 @@ export class RemediationService {
       rollbackAvailable = true;
       log = this.appendLog(log, `Rollback snapshot created: ${rollbackSnapshotId}`);
     } catch (snapErr: any) {
-      log = this.appendLog(log, `Warning: snapshot creation failed: ${snapErr.message}`);
+      // No safety copy, no deletion (stage-a.md R2): the volume is kept.
+      log = this.appendLog(log, `Snapshot creation failed: ${snapErr.message}`);
+      throw new Error(VOLUME_SNAPSHOT_FAILED_MESSAGE);
+    }
+    if (!rollbackSnapshotId) {
+      throw new Error(VOLUME_SNAPSHOT_FAILED_MESSAGE);
     }
 
     log = this.appendLog(log, `Deleting volume ${volumeId}...`);
-    await ec2.send(new DeleteVolumeCommand({ VolumeId: volumeId }));
+    await this.sendWrite(guard, ec2, new DeleteVolumeCommand({ VolumeId: volumeId }));
     log = this.appendLog(log, `Volume ${volumeId} deleted successfully`);
 
     return { log, rollbackSnapshotId, rollbackAvailable };
@@ -1225,13 +1451,14 @@ export class RemediationService {
   private async enableS3Lifecycle(
     creds: Awaited<ReturnType<typeof this.getAWSCredentials>>,
     params: Record<string, any>,
-    log: string
+    log: string,
+    guard: WriteGuard
   ) {
     const s3 = this.makeS3Client(creds, params.region);
     const bucket = params.resource_id;
 
     log = this.appendLog(log, `Applying lifecycle policy to bucket ${bucket}...`);
-    await s3.send(new PutBucketLifecycleConfigurationCommand({
+    await this.sendWrite(guard, s3, new PutBucketLifecycleConfigurationCommand({
       Bucket: bucket,
       LifecycleConfiguration: {
         Rules: [{
@@ -1253,7 +1480,8 @@ export class RemediationService {
   private async downgradeRDSInstance(
     creds: Awaited<ReturnType<typeof this.getAWSCredentials>>,
     params: Record<string, any>,
-    log: string
+    log: string,
+    guard: WriteGuard
   ) {
     const rds = this.makeRDSClient(creds, params.region);
     const dbIdentifier = params.resource_id;
@@ -1262,7 +1490,7 @@ export class RemediationService {
     if (!targetClass) throw new Error('action_params.target_instance_class is required');
 
     log = this.appendLog(log, `Modifying RDS instance ${dbIdentifier} to ${targetClass}...`);
-    await rds.send(new ModifyDBInstanceCommand({
+    await this.sendWrite(guard, rds, new ModifyDBInstanceCommand({
       DBInstanceIdentifier: dbIdentifier,
       DBInstanceClass: targetClass,
       ApplyImmediately: false, // Apply during maintenance window
@@ -1278,13 +1506,14 @@ export class RemediationService {
   private async deleteUnusedElasticIP(
     creds: Awaited<ReturnType<typeof this.getAWSCredentials>>,
     params: Record<string, any>,
-    log: string
+    log: string,
+    guard: WriteGuard
   ) {
     const ec2 = this.makeEC2Client(creds, params.region);
     const allocationId = params.resource_id;
 
     log = this.appendLog(log, `Releasing Elastic IP allocation ${allocationId}...`);
-    await ec2.send(new ReleaseAddressCommand({ AllocationId: allocationId }));
+    await this.sendWrite(guard, ec2, new ReleaseAddressCommand({ AllocationId: allocationId }));
     log = this.appendLog(log, `Elastic IP ${allocationId} released successfully`);
 
     return { log };

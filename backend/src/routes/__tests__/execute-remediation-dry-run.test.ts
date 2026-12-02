@@ -30,6 +30,7 @@ import { pool as appPool } from '../../config/database';
 import { RoleGateOrg, createRoleGateHarness } from './role-gate-harness';
 import { ensureSharedFixtureTable } from './shared-fixture-tables';
 import { insertEligibleStopFinding } from './eligible-stop-finding';
+import { configureSelfProtectionPlaceholders, currentWorkflowParams } from './remediation-test-env';
 
 const harness = createRoleGateHarness('execute-remediation-dry-run');
 const { pool, sendAs } = harness;
@@ -79,7 +80,7 @@ async function insertWorkflow(status: string): Promise<string> {
     `INSERT INTO remediation_workflows
        (organization_id, resource_id, resource_type, action_type, action_params, risk_level, status)
      VALUES ($1, $2, 'EC2', 'stop_instance', $3, 'low', $4) RETURNING id`,
-    [org.orgId, resourceId, JSON.stringify({ resource_id: resourceId, region: 'us-east-1' }), status]
+    [org.orgId, resourceId, JSON.stringify(currentWorkflowParams({ resource_id: resourceId, region: 'us-east-1' })), status]
   );
   return rows[0].id as string;
 }
@@ -127,8 +128,8 @@ beforeEach(() => {
   jest.spyOn(console, 'log').mockImplementation(() => {});
 
   delete process.env.ENABLE_AUTOMATED_REMEDIATION;
-  delete process.env.DEVCONTROL_PROD_INSTANCE_ID;
-  delete process.env.DEVCONTROL_OPERATIONAL_ORG_ID;
+  // Self-protection fails closed when unset (PR-0); placeholders match nothing here.
+  configureSelfProtectionPlaceholders();
   process.env.AWS_ACCESS_KEY_ID = 'dummy-access-key';
   process.env.AWS_SECRET_ACCESS_KEY = 'dummy-secret-key';
 

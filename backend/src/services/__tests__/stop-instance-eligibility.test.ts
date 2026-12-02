@@ -11,7 +11,7 @@
  * Mock-only: a fake Pool and spied SDK clients, no network. The routes and
  * live Postgres are covered in routes/__tests__/stop-instance-*.test.ts.
  */
-import { EC2Client, StopInstancesCommand, CreateSnapshotCommand } from '@aws-sdk/client-ec2';
+import { EC2Client, StopInstancesCommand, CreateSnapshotCommand, DescribeInstancesCommand } from '@aws-sdk/client-ec2';
 import {
   STOP_ELIGIBLE_IDLE_RULE_VERSIONS,
   STOP_NOT_ELIGIBLE_PREFIX,
@@ -25,6 +25,7 @@ import { RemediationService } from '../remediation.service';
 import { publicRemediationMessage } from '../remediation-public-message';
 import costOptimizationService from '../cost-optimization.service';
 import { eligibleStopFindingRow, isStopFindingRead } from '../../routes/__tests__/eligible-stop-finding';
+import { configureSelfProtectionPlaceholders, currentWorkflowParams } from '../../routes/__tests__/remediation-test-env';
 import { lowActivityMetadata } from './helpers/low-activity-fixture';
 import { fakeAutoScaling, fakeClassicElb, fakeCloudWatch, fakeEc2, fakeElb } from './helpers/low-activity-aws';
 
@@ -188,7 +189,7 @@ const APPROVED_STOP = {
   resource_id: INSTANCE,
   resource_type: 'EC2',
   action_type: 'stop_instance',
-  action_params: { resource_id: INSTANCE, region: 'us-east-1' },
+  action_params: currentWorkflowParams({ resource_id: INSTANCE, region: 'us-east-1' }),
   estimated_savings: 5,
   risk_level: 'low',
   status: 'approved',
@@ -228,11 +229,14 @@ let ec2Send: jest.SpyInstance;
 
 beforeEach(() => {
   process.env.ENABLE_AUTOMATED_REMEDIATION = 'true';
-  delete process.env.DEVCONTROL_PROD_INSTANCE_ID;
-  delete process.env.DEVCONTROL_OPERATIONAL_ORG_ID;
+  // Self-protection fails closed when unset (PR-0); placeholders match nothing here.
+  configureSelfProtectionPlaceholders();
   jest.spyOn(console, 'error').mockImplementation(() => {});
   jest.spyOn(console, 'log').mockImplementation(() => {});
-  ec2Send = jest.spyOn(EC2Client.prototype, 'send').mockImplementation(async () => ({}) as any);
+  // The tag guard's DescribeInstances finds the instance (no tags); every other command answers {}.
+  ec2Send = jest.spyOn(EC2Client.prototype, 'send').mockImplementation(async (command: unknown) =>
+    (command instanceof DescribeInstancesCommand ? { Reservations: [{ Instances: [{ Tags: [] }] }] } : {}) as any
+  );
 });
 
 afterEach(() => {
@@ -413,9 +417,11 @@ describe('immediately before the AWS call the finding is read again', () => {
   it('the dispatcher refuses a stop it is given no context for', async () => {
     const service = new RemediationService(fakePool(APPROVED_STOP, [finding()]), { record: jest.fn() });
     const stop = jest.spyOn(service as any, 'stopInstance');
+    // The write guard (PR-0) is given and passes, so the missing stop context is what refuses.
+    const writeGuard = { workflow: APPROVED_STOP, operation: 'execute' };
 
     await expect(
-      (service as any).dispatchAction('stop_instance', { accessKeyId: 'x', secretAccessKey: 'y', sessionToken: 'z' }, APPROVED_STOP.action_params, '', WF)
+      (service as any).dispatchAction('stop_instance', { accessKeyId: 'x', secretAccessKey: 'y', sessionToken: 'z' }, APPROVED_STOP.action_params, '', WF, writeGuard)
     ).rejects.toThrow(STOP_NOT_ELIGIBLE_PREFIX);
     expect(stop).not.toHaveBeenCalled();
   });
@@ -433,17 +439,21 @@ describe('unaffected', () => {
     expect(ec2Send.mock.calls.some(([c]) => c.constructor.name === 'StartInstancesCommand')).toBe(true);
   });
 
+  // PR-0: every action but stop_instance is refused at creation, before the
+  // stop rule could read a finding and before anything is written.
   it.each(['delete_snapshot', 'enable_s3_lifecycle', 'delete_unused_elasticip', 'delete_unattached_volume'])(
-    '%s is created with no finding and never reads one',
+    '%s is refused at creation without reading a finding or writing a row',
     async (actionType) => {
       const pool = fakePool({ ...APPROVED_STOP, action_type: actionType, recommendation_id: null }, [null]);
 
-      await new RemediationService(pool, { record: jest.fn() }).createWorkflow(ORG, {
-        resourceId: INSTANCE, resourceType: 'EC2', actionType: actionType as any, actionParams: {}, estimatedSavings: 0, riskLevel: 'low',
-      });
+      await expect(
+        new RemediationService(pool, { record: jest.fn() }).createWorkflow(ORG, {
+          resourceId: INSTANCE, resourceType: 'EC2', actionType: actionType as any, actionParams: {}, estimatedSavings: 0, riskLevel: 'low',
+        })
+      ).rejects.toThrow(/^ACTION_UNAVAILABLE:/);
 
       expect(pool.findingReads()).toBe(0);
-      expect(pool.query.mock.calls.some(([sql]: [string]) => /INSERT INTO remediation_workflows/.test(sql))).toBe(true);
+      expect(pool.query).not.toHaveBeenCalled();
     }
   );
 });

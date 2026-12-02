@@ -32,6 +32,7 @@ import { pool as appPool } from '../../config/database';
 import { RoleGateOrg, createRoleGateHarness } from './role-gate-harness';
 import { ensureSharedFixtureTable } from './shared-fixture-tables';
 import { insertEligibleStopFinding } from './eligible-stop-finding';
+import { configureSelfProtectionPlaceholders, currentWorkflowParams } from './remediation-test-env';
 
 const harness = createRoleGateHarness('stop-instance-execute-remediation');
 const { pool, sendAs } = harness;
@@ -167,8 +168,8 @@ beforeEach(() => {
   jest.spyOn(console, 'error').mockImplementation(() => {});
   jest.spyOn(console, 'log').mockImplementation(() => {});
   process.env.ENABLE_AUTOMATED_REMEDIATION = 'true';
-  delete process.env.DEVCONTROL_PROD_INSTANCE_ID;
-  delete process.env.DEVCONTROL_OPERATIONAL_ORG_ID;
+  // Self-protection fails closed when unset (PR-0); placeholders match nothing here.
+  configureSelfProtectionPlaceholders();
 
   stsSend = jest.spyOn(STSClient.prototype, 'send').mockImplementation(async () => ({
     Credentials: { AccessKeyId: 'stub-key', SecretAccessKey: 'stub-secret', SessionToken: 'stub-token' },
@@ -270,7 +271,7 @@ describe('the workflow path refuses every stop referencing the history', () => {
       `INSERT INTO remediation_workflows
          (organization_id, recommendation_id, resource_id, resource_type, action_type, action_params, risk_level, status)
        VALUES ($1, $2, $3, 'EC2', 'stop_instance', $4, 'low', 'approved') RETURNING id`,
-      [org.orgId, historyIds[HISTORY_ROWS - 1], historyInstance, JSON.stringify({ resource_id: historyInstance, region: 'us-east-1' })]
+      [org.orgId, historyIds[HISTORY_ROWS - 1], historyInstance, JSON.stringify(currentWorkflowParams({ resource_id: historyInstance, region: 'us-east-1' }))]
     );
 
     const response = await sendAs(org.orgId, org.admin, 'POST', `/remediation/${rows[0].id}/execute`);
@@ -345,7 +346,7 @@ describe('history', () => {
       `INSERT INTO remediation_workflows
          (organization_id, recommendation_id, resource_id, resource_type, action_type, action_params, risk_level, status)
        VALUES ($1, $2, $3, 'EC2', 'stop_instance', $4, 'low', 'pending_approval') RETURNING id`,
-      [org.orgId, historyIds[0], historyInstance, JSON.stringify({ resource_id: historyInstance, region: 'us-east-1' })]
+      [org.orgId, historyIds[0], historyInstance, JSON.stringify(currentWorkflowParams({ resource_id: historyInstance, region: 'us-east-1' }))]
     );
 
     expect((await executeRemediation(historyActiveId)).status).toBe(403);

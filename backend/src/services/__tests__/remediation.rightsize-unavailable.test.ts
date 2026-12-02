@@ -35,6 +35,7 @@ jest.mock('../../middleware/rateLimiter', () => ({
 
 import { createRemediationRoutes } from '../../routes/remediation.routes';
 import { PLACEHOLDER_ACCOUNT_ROW } from './helpers/scan-source';
+import { configureSelfProtectionPlaceholders, currentWorkflowParams } from '../../routes/__tests__/remediation-test-env';
 
 const RIGHTSIZE_WORKFLOW = {
   id: 'wf-rs',
@@ -43,7 +44,7 @@ const RIGHTSIZE_WORKFLOW = {
   resource_id: 'i-rightsizetarget1',
   resource_type: 'EC2',
   action_type: 'rightsize_instance',
-  action_params: { resource_id: 'i-rightsizetarget1', region: 'us-east-1', target_instance_type: 't3.nano' },
+  action_params: currentWorkflowParams({ resource_id: 'i-rightsizetarget1', region: 'us-east-1', target_instance_type: 't3.nano' }),
   estimated_savings: 20,
   risk_level: 'medium',
   status: 'approved',
@@ -59,7 +60,7 @@ const STOP_WORKFLOW = {
   recommendation_id: 'rec-stop',
   resource_id: 'i-stoptarget1',
   action_type: 'stop_instance',
-  action_params: { resource_id: 'i-stoptarget1', region: 'us-east-1' },
+  action_params: currentWorkflowParams({ resource_id: 'i-stoptarget1', region: 'us-east-1' }),
 };
 
 /** Fake Pool: answers the workflow SELECT with `row`; records every query. */
@@ -88,10 +89,10 @@ describe('rightsize_instance is unavailable in RemediationService', () => {
 
   beforeEach(() => {
     // Kill-switch ON and no self-protection match: the rightsize guard, not the
-    // dry-run switch, must be what stops it.
+    // dry-run switch, must be what stops it. (Self-protection fails closed when
+    // unset since PR-0; the placeholders match nothing here.)
     process.env.ENABLE_AUTOMATED_REMEDIATION = 'true';
-    delete process.env.DEVCONTROL_PROD_INSTANCE_ID;
-    delete process.env.DEVCONTROL_OPERATIONAL_ORG_ID;
+    configureSelfProtectionPlaceholders();
     ec2Send = jest.spyOn(EC2Client.prototype, 'send').mockImplementation(async () => ({}) as any);
   });
 
@@ -174,8 +175,7 @@ describe('other remediation actions are unaffected', () => {
 
   beforeEach(() => {
     process.env.ENABLE_AUTOMATED_REMEDIATION = 'true';
-    delete process.env.DEVCONTROL_PROD_INSTANCE_ID;
-    delete process.env.DEVCONTROL_OPERATIONAL_ORG_ID;
+    configureSelfProtectionPlaceholders();
   });
 
   afterEach(() => {
@@ -213,13 +213,15 @@ describe('other remediation actions are unaffected', () => {
     expect(completed[1]).toEqual(expect.arrayContaining([true, 'snap-1']));
   });
 
+  // Was delete_snapshot's handler; since PR-0 only stop_instance runs, so a stop
+  // handler that returns no rollback data (no root volume to snapshot) stands in.
   it('a handler that returns no rollback data still records rollback_available = false (unchanged by the dispatcher extraction)', async () => {
-    const pool = makeFakePool({ ...STOP_WORKFLOW, action_type: 'delete_snapshot', resource_id: 'snap-x', action_params: { resource_id: 'snap-x', region: 'us-east-1' } });
+    const pool = makeFakePool(STOP_WORKFLOW);
     const service = new RemediationService(pool);
     jest.spyOn(service as any, 'getAWSCredentials').mockResolvedValue({ accessKeyId: 'x', secretAccessKey: 'y', sessionToken: 'z', region: 'us-east-1' });
     jest.spyOn(service as any, 'resolveAccount').mockResolvedValue(PLACEHOLDER_ACCOUNT_ROW);
     jest.spyOn(service as any, 'assertNotDevControlInfrastructureByTag').mockResolvedValue(undefined);
-    jest.spyOn(service as any, 'deleteSnapshot').mockResolvedValue({ log: 'deleted' });
+    jest.spyOn(service as any, 'stopInstance').mockResolvedValue({ log: 'stopped' });
 
     await service.execute('wf-stop', 'org-normal', 'user-1');
 

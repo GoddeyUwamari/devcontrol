@@ -14,7 +14,7 @@
  */
 import { randomUUID } from 'crypto';
 import { Pool } from 'pg';
-import { EC2Client } from '@aws-sdk/client-ec2';
+import { EC2Client, DescribeInstancesCommand } from '@aws-sdk/client-ec2';
 import * as platformSts from '../platform-sts';
 import {
   RemediationService,
@@ -25,6 +25,12 @@ import {
 import { pool as appPool } from '../../config/database';
 import { ensureSharedFixtureTable } from '../../routes/__tests__/shared-fixture-tables';
 import { eligibleStopFindingRow, isStopFindingRead } from '../../routes/__tests__/eligible-stop-finding';
+import { configureSelfProtectionPlaceholders, currentWorkflowParams } from '../../routes/__tests__/remediation-test-env';
+
+/** What the stubbed EC2 client answers: the instance the tag guard looks up (no tags), else `{}`. */
+function ec2Answer(command: unknown) {
+  return command instanceof DescribeInstancesCommand ? { Reservations: [{ Instances: [{ Tags: [] }] }] } : {};
+}
 
 const RESOURCE_ID = 'i-1234567890abcdef0';
 const WORKFLOW = {
@@ -35,7 +41,7 @@ const WORKFLOW = {
   resource_id: RESOURCE_ID,
   resource_type: 'EC2',
   action_type: 'stop_instance',
-  action_params: { resource_id: RESOURCE_ID } as Record<string, unknown>,
+  action_params: currentWorkflowParams({ resource_id: RESOURCE_ID }) as Record<string, unknown>,
   estimated_savings: 5,
   risk_level: 'low',
   status: 'approved',
@@ -69,8 +75,8 @@ const ENV_BEFORE = { ...process.env };
 
 beforeEach(() => {
   process.env.ENABLE_AUTOMATED_REMEDIATION = 'true';
-  delete process.env.DEVCONTROL_PROD_INSTANCE_ID;
-  delete process.env.DEVCONTROL_OPERATIONAL_ORG_ID;
+  // Self-protection fails closed when unset (PR-0); placeholders match nothing here.
+  configureSelfProtectionPlaceholders();
   jest.spyOn(console, 'error').mockImplementation(() => {});
   jest.spyOn(console, 'log').mockImplementation(() => {});
 });
@@ -85,7 +91,7 @@ describe('execute binds a missing region with a guarded write', () => {
     jest.spyOn(platformSts, 'assumeRoleAsPlatform').mockResolvedValue({
       Credentials: { AccessKeyId: 'ASIATEMP', SecretAccessKey: 'temp-secret', SessionToken: 'temp-token' },
     } as any);
-    jest.spyOn(EC2Client.prototype as any, 'send').mockResolvedValue({});
+    jest.spyOn(EC2Client.prototype as any, 'send').mockImplementation(async (command: unknown) => ec2Answer(command));
     const pool = fakePool(1, null);
 
     await new RemediationService(pool).execute(WORKFLOW.id, 'org-binding', 'user-1');
@@ -117,9 +123,9 @@ describe('execute binds a missing region with a guarded write', () => {
       Credentials: { AccessKeyId: 'ASIATEMP', SecretAccessKey: 'temp-secret', SessionToken: 'temp-token' },
     } as any);
     const regions: string[] = [];
-    jest.spyOn(EC2Client.prototype as any, 'send').mockImplementation(async function (this: any) {
+    jest.spyOn(EC2Client.prototype as any, 'send').mockImplementation(async function (this: any, command: unknown) {
       regions.push(await this.config.region());
-      return {};
+      return ec2Answer(command);
     });
     const pool = fakePool(0, 'eu-west-1');
 
@@ -175,7 +181,7 @@ describe('two bindings race on live Postgres', () => {
     const { rows } = await db.query(
       `INSERT INTO remediation_workflows (organization_id, resource_id, resource_type, action_type, action_params, risk_level, status)
        VALUES ($1, $2, 'EC2', 'stop_instance', $3, 'low', 'approved') RETURNING *`,
-      [orgId, RESOURCE_ID, JSON.stringify({ resource_id: RESOURCE_ID })]
+      [orgId, RESOURCE_ID, JSON.stringify(currentWorkflowParams({ resource_id: RESOURCE_ID }))]
     );
     return { orgId, workflow: rows[0] };
   }
