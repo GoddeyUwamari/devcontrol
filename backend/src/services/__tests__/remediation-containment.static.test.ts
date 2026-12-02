@@ -1,0 +1,244 @@
+/**
+ * Remediation containment (PR-0), static inventory.
+ *
+ * Reads the source, not the running service, so it fails as soon as a change
+ * adds an AWS write or a way to reach one that this inventory does not list:
+ *
+ *   1. Every mutating AWS SDK command constructed anywhere in backend/src is
+ *      one of the twelve pinned below, all in remediation.service.ts. A new
+ *      write command anywhere fails until it is reviewed and listed here.
+ *   2. In remediation.service.ts, every one of those writes is constructed as
+ *      the command argument of this.sendWrite(...) -- the one chokepoint that
+ *      re-runs the execution gate (kill-switch first) and the per-action write
+ *      allow-list. The only direct client.send calls are Describe* reads and
+ *      the single send inside sendWrite.
+ *   3. getAWSCredentials() runs the execution gate before it reads the
+ *      account or calls STS, and it is the only STS caller in the service.
+ *   4. The entry points into the service's write paths are exactly the two
+ *      HTTP routers below; no job, worker, AI tool or other module constructs
+ *      RemediationService or calls its write methods. The frontend has no AWS SDK.
+ *   5. The allow-lists themselves: only stop_instance is allowed, and only
+ *      CreateSnapshot + StopInstances (execute) and StartInstances (rollback)
+ *      may be sent for it.
+ *
+ * The runtime behaviour of each gate is tested in
+ * remediation-containment.gates.test.ts and
+ * routes/__tests__/remediation-containment.routes.test.ts.
+ */
+import fs from 'fs';
+import path from 'path';
+import {
+  ALLOWED_ACTIONS,
+  ALLOWED_WRITE_COMMANDS,
+} from '../remediation.service';
+import {
+  CreateSnapshotCommand,
+  StartInstancesCommand,
+  StopInstancesCommand,
+} from '@aws-sdk/client-ec2';
+
+const BACKEND_SRC = path.resolve(__dirname, '../..');
+const REPO_ROOT = path.resolve(BACKEND_SRC, '../..');
+const SERVICE_FILE = path.join(BACKEND_SRC, 'services/remediation.service.ts');
+
+/** Source files (not tests) under `dir`, recursively. */
+function sourceFiles(dir: string, extensions = ['.ts']): string[] {
+  const out: string[] = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === 'node_modules' || entry.name === '__tests__' || entry.name === '__mocks__' || entry.name.startsWith('.')) continue;
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...sourceFiles(full, extensions));
+    else if (extensions.some((ext) => entry.name.endsWith(ext)) && !/\.(test|spec)\.tsx?$/.test(entry.name) && !entry.name.endsWith('.d.ts')) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+const rel = (file: string) => path.relative(BACKEND_SRC, file);
+
+/**
+ * An AWS SDK command whose name starts with a verb that changes state. Reads
+ * (Describe/Get/List/Search/Lookup/...) and STS AssumeRole are not writes.
+ */
+const WRITE_VERB =
+  /^(Stop|Start|Terminate|Delete|Modify|Create|Put|Release|Detach|Attach|Update|Reboot|Associate|Disassociate|Revoke|Authorize|Run|Send|Tag|Untag|Remove|Add|Register|Deregister|Set|Restore|Copy|Import|Reset|Cancel|Invoke|Publish|Upload|Write|Batch|Execute|Apply|Allocate|Replace|Purchase|Enable|Disable|Rotate|Restart|Reject|Accept|Assign|Unassign|Move|Promote|Failover|Rebuild|Resize|Revert|Change|Merge|Complete|Abort|Begin|Commit|Rollback|Unmonitor|Monitor|Request|Provision|Deprovision|Unlock|Lock|Archive|Unarchive)/;
+
+const COMMAND_CONSTRUCTION = /new\s+([A-Z][A-Za-z0-9]*)Command\s*\(/g;
+
+function writeConstructions(file: string): Array<{ name: string; index: number }> {
+  const text = fs.readFileSync(file, 'utf8');
+  const found: Array<{ name: string; index: number }> = [];
+  for (const match of text.matchAll(COMMAND_CONSTRUCTION)) {
+    if (WRITE_VERB.test(match[1])) found.push({ name: `${match[1]}Command`, index: match.index ?? 0 });
+  }
+  return found;
+}
+
+/** The twelve write constructions that exist today, all in remediation.service.ts (stage-a.md §2.4). */
+const PINNED_WRITES = [
+  'CreateSnapshotCommand', // stop_instance pre-stop root snapshot
+  'CreateSnapshotCommand', // delete_unattached_volume safety snapshot (action refused)
+  'DeleteSnapshotCommand', // delete_snapshot (action refused)
+  'DeleteVolumeCommand', // delete_unattached_volume (action refused)
+  'ModifyDBInstanceCommand', // downgrade_rds_instance (action refused)
+  'ModifyInstanceAttributeCommand', // rightsize_instance (action refused)
+  'PutBucketLifecycleConfigurationCommand', // enable_s3_lifecycle (action refused)
+  'ReleaseAddressCommand', // delete_unused_elasticip (action refused)
+  'StartInstancesCommand', // rollback of stop_instance
+  'StartInstancesCommand', // rightsize_instance restart (action refused)
+  'StopInstancesCommand', // stop_instance
+  'StopInstancesCommand', // rightsize_instance stop (action refused)
+].sort();
+
+describe('1. every mutating AWS command in backend/src is pinned and lives in remediation.service.ts', () => {
+  const files = sourceFiles(BACKEND_SRC);
+
+  it('scans a plausible number of source files (the walk itself works)', () => {
+    expect(files.length).toBeGreaterThan(100);
+    expect(files).toContain(SERVICE_FILE);
+  });
+
+  it('no file but remediation.service.ts constructs a write command', () => {
+    const elsewhere = files
+      .filter((file) => file !== SERVICE_FILE)
+      .flatMap((file) => writeConstructions(file).map(({ name }) => `${rel(file)}: ${name}`));
+    expect(elsewhere).toEqual([]);
+  });
+
+  it('remediation.service.ts constructs exactly the pinned writes', () => {
+    expect(writeConstructions(SERVICE_FILE).map(({ name }) => name).sort()).toEqual(PINNED_WRITES);
+  });
+
+  it('no aggregated AWS service client, aws-sdk v2 or AWS CLI subprocess can send writes another way', () => {
+    const offenders: string[] = [];
+    for (const file of files) {
+      const text = fs.readFileSync(file, 'utf8');
+      // v3 aggregated clients (new EC2(), new S3(), ...) expose write methods directly.
+      if (/new\s+(EC2|S3|RDS|IAM|Lambda|ECS|EKS|SSM|AutoScaling|CloudFormation|STS|DynamoDB|ElasticLoadBalancingV2|CloudWatch)\s*\(/.test(text)) offenders.push(`${rel(file)}: aggregated client`);
+      if (/from\s+['"]aws-sdk['"]|require\(\s*['"]aws-sdk['"]\s*\)/.test(text)) offenders.push(`${rel(file)}: aws-sdk v2`);
+      if (/(exec|execFile|spawn|execSync|spawnSync)\s*\([^)]*['"`]aws\s/.test(text)) offenders.push(`${rel(file)}: aws CLI`);
+    }
+    expect(offenders).toEqual([]);
+  });
+});
+
+describe('2. in remediation.service.ts every write goes through sendWrite()', () => {
+  const text = fs.readFileSync(SERVICE_FILE, 'utf8');
+
+  it('each write command is constructed as an argument of this.sendWrite(...)', () => {
+    const outside = writeConstructions(SERVICE_FILE).filter(({ index }) => {
+      // The text between the nearest preceding statement boundary and the construction.
+      const before = text.slice(Math.max(0, index - 400), index);
+      const statement = before.slice(Math.max(before.lastIndexOf(';'), before.lastIndexOf('{\n')) + 1);
+      return !/this\.sendWrite\(/.test(statement);
+    });
+    expect(outside.map(({ name, index }) => `${name} at offset ${index}`)).toEqual([]);
+  });
+
+  it('the only direct .send( calls are Describe* reads and the one inside sendWrite()', () => {
+    const sends = Array.from(text.matchAll(/\.send\(([^)]*)/g)).map((match) => match[1].trim());
+    const reads = sends.filter((arg) => /^new Describe[A-Za-z]*Command/.test(arg));
+    const chokepoint = sends.filter((arg) => arg === 'command');
+    expect(chokepoint).toHaveLength(1);
+    expect(sends.length).toBe(reads.length + chokepoint.length);
+  });
+
+  it('sendWrite() runs the execution gate before its allow-list check and before sending', () => {
+    const body = text.slice(text.indexOf('private async sendWrite('), text.indexOf('private async sendWrite(') + 1500);
+    const gate = body.indexOf('this.assertExecutionGate(guard.workflow, guard.operation)');
+    const allow = body.indexOf('ALLOWED_WRITE_COMMANDS');
+    const send = body.indexOf('client.send(command)');
+    expect(gate).toBeGreaterThan(-1);
+    expect(allow).toBeGreaterThan(gate);
+    expect(send).toBeGreaterThan(allow);
+  });
+
+  it('the execution gate checks the kill-switch first', () => {
+    const start = text.indexOf('private assertExecutionGate(');
+    const body = text.slice(start, text.indexOf('\n  }\n', start));
+    const firstCall = body.split('\n').map((line) => line.trim()).find((line) => line.startsWith('this.') || line.startsWith('assert'));
+    expect(firstCall).toBe('this.assertAutomatedRemediationEnabled(workflow, operation);');
+    for (const check of ['assertSelfProtectionConfigured()', 'assertNotDevControlInfrastructureByIdentifiers(', 'assertActionAvailable(', 'assertTargetBound(', 'assertCurrentGeneration(']) {
+      expect(body).toContain(check);
+    }
+  });
+});
+
+describe('3. credentials are fetched only behind the execution gate', () => {
+  const text = fs.readFileSync(SERVICE_FILE, 'utf8');
+
+  it('assumeRoleAsPlatform is called once, in getAWSCredentials, after the gate and before nothing else', () => {
+    const calls = Array.from(text.matchAll(/assumeRoleAsPlatform\(/g));
+    expect(calls).toHaveLength(1);
+    const start = text.indexOf('private async getAWSCredentials(');
+    const body = text.slice(start, text.indexOf('assumeRoleAsPlatform(', start));
+    const gate = body.indexOf('this.assertExecutionGate(workflow, operation);');
+    const account = body.indexOf('resolveAccount(');
+    expect(gate).toBeGreaterThan(-1);
+    expect(account).toBeGreaterThan(gate);
+  });
+
+  it('execute() and rollback() each fetch credentials only through getAWSCredentials, after their own gate', () => {
+    for (const method of ['async execute(', 'async rollback(']) {
+      const start = text.indexOf(method);
+      const end = text.indexOf('\n  }\n', start);
+      const body = text.slice(start, end);
+      const gate = body.indexOf('this.assertExecutionGate(workflow,');
+      const creds = body.indexOf('this.getAWSCredentials(');
+      expect(gate).toBeGreaterThan(-1);
+      expect(creds).toBeGreaterThan(gate);
+    }
+  });
+});
+
+describe('4. the entry points are the two HTTP routers', () => {
+  const files = sourceFiles(BACKEND_SRC);
+
+  it('only remediation.routes.ts and cost-recommendations.controller.ts construct RemediationService', () => {
+    const constructing = files.filter((file) => /new\s+RemediationService\s*\(/.test(fs.readFileSync(file, 'utf8'))).map(rel).sort();
+    expect(constructing).toEqual(['controllers/cost-recommendations.controller.ts', 'routes/remediation.routes.ts']);
+  });
+
+  it('no job, worker, AI or other service module imports RemediationService', () => {
+    const importing = files
+      .filter((file) => /import\s*\{[^}]*\bRemediationService\b[^}]*\}\s*from\s*['"][^'"]*remediation\.service['"]/.test(fs.readFileSync(file, 'utf8')))
+      .map(rel)
+      .sort();
+    expect(importing).toEqual(['controllers/cost-recommendations.controller.ts', 'routes/remediation.routes.ts']);
+  });
+
+  it('the routers expose exactly the known write paths: remediation execute/rollback/approve/create and execute-remediation', () => {
+    const routes = fs.readFileSync(path.join(BACKEND_SRC, 'routes/remediation.routes.ts'), 'utf8');
+    const posts = Array.from(routes.matchAll(/router\.post\(\s*'([^']+)'/g)).map((m) => m[1]).sort();
+    expect(posts).toEqual(['/', '/:id/approve', '/:id/execute', '/:id/reject', '/:id/rollback']);
+    const serviceCalls = Array.from(routes.matchAll(/service\.(\w+)\(/g)).map((m) => m[1]).sort();
+    expect(serviceCalls).toEqual(['approve', 'createWorkflow', 'execute', 'getWorkflowWithAudit', 'listWorkflows', 'reject', 'rollback']);
+
+    const controller = fs.readFileSync(path.join(BACKEND_SRC, 'controllers/cost-recommendations.controller.ts'), 'utf8');
+    const controllerCalls = Array.from(controller.matchAll(/remediationService\.(\w+)\(/g)).map((m) => m[1]).sort();
+    expect(controllerCalls).toEqual(['approve', 'closeUnexecuted', 'createWorkflow', 'execute']);
+  });
+
+  it('the frontend has no AWS SDK (no browser path can sign an AWS request)', () => {
+    const roots = ['app', 'lib', 'components', 'hooks'].map((dir) => path.join(REPO_ROOT, dir)).filter((dir) => fs.existsSync(dir));
+    expect(roots.length).toBeGreaterThan(0);
+    const offenders = roots
+      .flatMap((dir) => sourceFiles(dir, ['.ts', '.tsx', '.js', '.mjs']))
+      .filter((file) => /@aws-sdk\/|from\s+['"]aws-sdk['"]/.test(fs.readFileSync(file, 'utf8')))
+      .map((file) => path.relative(REPO_ROOT, file));
+    expect(offenders).toEqual([]);
+  });
+});
+
+describe('5. the allow-lists', () => {
+  it('only stop_instance is an allowed action', () => {
+    expect(ALLOWED_ACTIONS).toEqual(['stop_instance']);
+  });
+
+  it('only stop_instance has writes: CreateSnapshot + StopInstances to execute, StartInstances to roll back', () => {
+    expect(Object.keys(ALLOWED_WRITE_COMMANDS)).toEqual(['stop_instance']);
+    expect(ALLOWED_WRITE_COMMANDS.stop_instance?.execute).toEqual([CreateSnapshotCommand, StopInstancesCommand]);
+    expect(ALLOWED_WRITE_COMMANDS.stop_instance?.rollback).toEqual([StartInstancesCommand]);
+  });
+});
