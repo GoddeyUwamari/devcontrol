@@ -398,7 +398,9 @@ export async function latestRuns(client: Queryable, organizationId: string): Pro
     monthsFrom: r.months_from,
     monthsTo: r.months_to,
   });
-  const [latest, latestOk] = await Promise.all([select(false), select(true)]);
+  // One after the other: both run on the caller's single client (pg 9 no longer queues concurrent queries on a client).
+  const latest = await select(false);
+  const latestOk = await select(true);
   return { latest: latest.rows.map(map), latestOk: latestOk.rows.map(map) };
 }
 

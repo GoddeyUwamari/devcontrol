@@ -5,8 +5,7 @@
 -- (organization, AWS account, service, finished day), with the evidence a
 -- finding is shown with, a status history, a record of every detection and
 -- credit-evidence run, and per-service credit evidence from one monthly
--- RECORD_TYPE read. Private notes: anomalies/stage-a.md, anomalies/pr1-build.md
--- (founder rulings of 2026-12-01).
+-- RECORD_TYPE read (Anomalies PR-1 founder rulings of 2026-12-01).
 --
 -- ADMINISTRATIVE (database/migrations-admin/README.md): every new object is
 -- created by postgres. Each of the four tables is a tenant table with row

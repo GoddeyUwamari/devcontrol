@@ -232,7 +232,8 @@ describe('GET / (list)', () => {
     expect((await get('period=7')).days.every((d: any) => d.usageDay >= addDays(END, -6))).toBe(true);
     expect((await get('period=7')).days.some((d: any) => d.usageDay === addDays(END, -8))).toBe(false);
     expect((await get('status=withdrawn')).days).toEqual([]);
-    for (const bad of ['status=deleted', 'severity=critical', 'account=12', 'period=45', 'status=open&status=resolved', `service=${'x'.repeat(300)}`]) {
+    for (const bad of ['status=deleted', 'severity=critical', 'account=12', 'period=45', 'status=open&status=resolved', `service=${'x'.repeat(300)}`,
+      'service=%00', 'service=Amazon%00EC2', 'service=a%1Fb', 'service=a%7Fb', 'status=open%00']) {
       expect((await send(pro, pro.viewer, 'GET', `/?${bad}`)).status).toBe(400);
     }
   });
@@ -291,6 +292,13 @@ describe('GET /:id (detail)', () => {
     const { data } = await (await send(org, org.viewer, 'GET', `/${d.id}`)).json();
     expect(data.creditEvidence).toEqual({ state: 'unknown' });
     expect(data.creditNote).toBeNull();
+  });
+
+  it('the history reader never returns another organization\'s history, even when handed its day id (review RV5)', async () => {
+    const theirs = (await dayIds(other.id))[0].id;
+    // This pool is a superuser (no row level security): only the query's own organization filter stands here.
+    expect((await repo.historyFor(db, other.id, [theirs])).length).toBeGreaterThan(0);
+    expect(await repo.historyFor(db, pro.id, [theirs])).toEqual([]);
   });
 
   it('another organization\'s id, an unknown id and a non-UUID all answer 404 with the same body', async () => {
@@ -361,7 +369,19 @@ describe('status actions', () => {
     expect(res.status).toBe(403);
     expect((await send(pro, pro.member, 'POST', `/${d.id}/acknowledge`, { note: 'x'.repeat(501) })).status).toBe(400);
     expect((await send(pro, pro.member, 'POST', `/${d.id}/acknowledge`, { note: 42 })).status).toBe(400);
+    for (const note of ['bad\u0000byte', '\u0000', 'bell\u0007', 'esc\u001b[0m', 'del\u007f']) {
+      expect({ note, status: (await send(pro, pro.member, 'POST', `/${d.id}/acknowledge`, { note })).status }).toEqual({ note, status: 400 });
+    }
     expect((await dayIds(pro.id))[0].status).toBe(d.status);
+  });
+
+  it('a note may carry line breaks and tabs', async () => {
+    const org = await makeOrg('pro');
+    await seed(org.id, { S: spiky({ 0: 45 }) });
+    const [d] = await dayIds(org.id);
+    expect((await send(org, org.member, 'POST', `/${d.id}/acknowledge`, { note: 'line one\nline two\r\n\tindented' })).status).toBe(200);
+    expect((await db.query(`SELECT note FROM cost_anomaly_status_history WHERE anomaly_day_id = $1 AND actor_type = 'user'`, [d.id])).rows)
+      .toEqual([{ note: 'line one\nline two\r\n\tindented' }]);
   });
 });
 

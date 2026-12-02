@@ -130,11 +130,16 @@ export function groupDays(days: ReadonlyArray<repo.StoredDay>): DayGroup[] {
   }).sort((a, b) => b.lastDay.localeCompare(a.lastDay) || a.service.localeCompare(b.service));
 }
 
+/** Control characters: never in a filter value. PostgreSQL cannot even store U+0000, so it would answer 500, not 400. */
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
+/** In a note, line breaks and tabs are fine; every other control character is refused. */
+const NOTE_CONTROL_CHARS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
+
 type ListQuery = { statuses: repo.AnomalyStatus[]; severities: Severity[]; awsAccountId: string | null; service: string | null; period: number };
 
 function parseList(q: Request['query']): ListQuery | null {
   const values = [q.status, q.severity, q.account, q.service, q.period];
-  if (values.some((v) => v !== undefined && typeof v !== 'string')) return null;
+  if (values.some((v) => v !== undefined && (typeof v !== 'string' || CONTROL_CHARS.test(v)))) return null;
   const [status, severity, account, service, period] = values as Array<string | undefined>;
 
   let statuses = DEFAULT_STATUSES;
@@ -292,7 +297,7 @@ export function createCostAnomaliesRoutes(overrides: Partial<CostAnomaliesRouteD
       const id = req.params.id;
       if (!UUID.test(id)) return notFound(res);
       const note = req.body?.note;
-      if (note !== undefined && note !== null && (typeof note !== 'string' || note.length > 500)) return badRequest(res);
+      if (note !== undefined && note !== null && (typeof note !== 'string' || note.length > 500 || NOTE_CONTROL_CHARS.test(note))) return badRequest(res);
       try {
         const result = await withOrgTransaction(deps.source, organizationId, (client) =>
           repo.changeStatusByUser(client, organizationId, id, userId, action.to, action.from, typeof note === 'string' && note.trim() ? note.trim() : null));
