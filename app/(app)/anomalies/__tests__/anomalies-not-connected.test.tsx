@@ -16,6 +16,17 @@ import { api } from '@/lib/api'
 import { accountsResponse, type ConnectionMode } from '@/components/aws/__tests__/accounts-wire'
 import AnomaliesPage from '../page'
 
+// Anomalies PR-2: /anomalies asks /api/cost-anomalies first. With the backend switch off (503
+// COST_ANOMALIES_NOT_ENABLED) it shows today's page unchanged, which is what this file tests.
+const costList = vi.hoisted(() => vi.fn(async () => {
+  throw Object.assign(new Error('not enabled'), { response: { status: 503, data: { success: false, code: 'COST_ANOMALIES_NOT_ENABLED' } } })
+}))
+vi.mock('@/lib/services/cost-anomalies.service', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/services/cost-anomalies.service')>()
+  const svc = { ...actual.costAnomaliesService, list: costList }
+  return { ...actual, costAnomaliesService: svc, default: svc }
+})
+
 const m = vi.hoisted(() => ({ tier: 'free' as 'free' | 'pro', connection: 'not_connected' as string }))
 
 vi.mock('@/lib/hooks/use-plan', () => ({

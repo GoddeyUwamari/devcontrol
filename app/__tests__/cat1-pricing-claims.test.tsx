@@ -77,6 +77,7 @@ const PLAN_FILES = [
   'app/(app)/costs/efficiency/page.tsx',
   'app/(app)/ai-reports/page.tsx',
   'app/(app)/anomalies/page.tsx',
+  'app/(app)/anomalies/LegacyAnomaliesPage.tsx',
   'app/(app)/anomalies/rules/page.tsx',
   'app/(app)/settings/sso/page.tsx',
   'app/(app)/cost-optimization/controls/page.tsx',

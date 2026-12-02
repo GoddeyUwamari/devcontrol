@@ -9,6 +9,17 @@ import {
   describePlanStates, fakeOrgSources, flush, org, renderWithAuth, seedSession,
 } from '@/lib/contexts/__tests__/org-load-harness'
 
+// Anomalies PR-2: /anomalies asks /api/cost-anomalies first. With the backend switch off (503
+// COST_ANOMALIES_NOT_ENABLED) it shows today's page unchanged, which is what this file tests.
+const costList = vi.hoisted(() => vi.fn(async () => {
+  throw Object.assign(new Error('not enabled'), { response: { status: 503, data: { success: false, code: 'COST_ANOMALIES_NOT_ENABLED' } } })
+}))
+vi.mock('@/lib/services/cost-anomalies.service', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/services/cost-anomalies.service')>()
+  const svc = { ...actual.costAnomaliesService, list: costList }
+  return { ...actual, costAnomaliesService: svc, default: svc }
+})
+
 const getAnomalies = vi.hoisted(() => vi.fn(async () => ({ anomalies: [], stats: { active: 0, critical: 0, warning: 0, info: 0 } })))
 const getLastScan = vi.hoisted(() => vi.fn(async () => null))
 const getRules = vi.hoisted(() => vi.fn(async () => []))
@@ -31,14 +42,14 @@ vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), err
 
 import AnomaliesPage from '../page'
 
-const reset = () => { getAnomalies.mockClear(); getLastScan.mockClear(); getRules.mockClear() }
+const reset = () => { getAnomalies.mockClear(); getLastScan.mockClear(); getRules.mockClear(); costList.mockClear() }
 
 describePlanStates('/anomalies', {
   render: () => <AnomaliesPage />,
   entitledTier: 'pro',
   notEntitledTier: 'starter',
   reset,
-  paidCalls: () => getAnomalies.mock.calls.length + getLastScan.mock.calls.length + getRules.mock.calls.length,
+  paidCalls: () => getAnomalies.mock.calls.length + getLastScan.mock.calls.length + getRules.mock.calls.length + costList.mock.calls.length,
   content: /Anomaly detection on measured data isn/,
   gate: 'On the Optimization Engine plan',
 })
