@@ -31,6 +31,7 @@ import { AwsAccountAmbiguousError, AWS_ACCOUNT_AMBIGUOUS_MESSAGE } from '../../r
 import { pool as appPool } from '../../config/database';
 import { ensureSharedFixtureTable } from './shared-fixture-tables';
 import { insertEligibleStopFinding } from './eligible-stop-finding';
+import { configureSelfProtectionPlaceholders, currentWorkflowParams, standInForExecutionRole } from './remediation-test-env';
 
 // Listeners issue their own fire-and-forget queries; irrelevant here.
 jest.mock('../../services/onboardingEvents', () => ({ emitOnboardingEvent: jest.fn() }));
@@ -106,7 +107,7 @@ async function workflow(orgId: string, status: string): Promise<string> {
     `INSERT INTO remediation_workflows
        (organization_id, recommendation_id, resource_id, resource_type, action_type, action_params, risk_level, status, rollback_available)
      VALUES ($1, $4, 'i-1234567890abcdef0', 'EC2', 'stop_instance', $2, 'low', $3, true) RETURNING id`,
-    [orgId, JSON.stringify({ resource_id: 'i-1234567890abcdef0', region: 'us-east-1' }), status, recommendationId]
+    [orgId, JSON.stringify(currentWorkflowParams({ resource_id: 'i-1234567890abcdef0', region: 'us-east-1' })), status, recommendationId]
   );
   return rows[0].id as string;
 }
@@ -147,8 +148,9 @@ beforeEach(() => {
   jest.spyOn(console, 'log').mockImplementation(() => {});
   jest.spyOn(console, 'warn').mockImplementation(() => {});
   process.env.ENABLE_AUTOMATED_REMEDIATION = 'true';
-  delete process.env.DEVCONTROL_PROD_INSTANCE_ID;
-  delete process.env.DEVCONTROL_OPERATIONAL_ORG_ID;
+  // Self-protection fails closed when unset (PR-0); placeholders match nothing here.
+  configureSelfProtectionPlaceholders();
+  standInForExecutionRole(); // stands in for PR-1's execution role (see remediation-test-env.ts)
 });
 
 afterEach(() => {

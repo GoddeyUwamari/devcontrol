@@ -101,7 +101,6 @@ const KNOWN_UNRESOLVED: Record<string, Partial<Record<Kind, number>>> = {
   // the founder's decision; the repeats follow whatever is decided there.
   '.github/workflows/ci.yml': { resourceId: 17 },
   'backend/src/services/__tests__/deploy-safety.test.ts': { resourceId: 3 },
-  'backend/src/services/__tests__/remediation.safety.test.ts': { resourceId: 3, uuid: 4 },
   'backend/src/services/__tests__/wait-for-ssm-command.test.ts': { resourceId: 2 },
   'components/dashboard/__tests__/resource-checks-section.test.tsx': { resourceId: 3 },
   // An organization ID in applied migrations. database/migrate.js refuses to

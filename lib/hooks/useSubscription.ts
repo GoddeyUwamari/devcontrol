@@ -18,7 +18,6 @@ export interface SubscriptionFeatures {
   canViewRiskScore: boolean;
   maxBulkActions: number | 'unlimited';
   canExportReports: boolean;
-  canAutoRemediate: boolean;
 
   // General
   tier: SubscriptionTier;
@@ -37,7 +36,6 @@ const TIER_FEATURES: Record<SubscriptionTier, Omit<SubscriptionFeatures, 'tier' 
     canViewRiskScore: false,
     maxBulkActions: 5,
     canExportReports: false,
-    canAutoRemediate: false,
   },
   starter: {
     maxResources: 50,
@@ -47,7 +45,6 @@ const TIER_FEATURES: Record<SubscriptionTier, Omit<SubscriptionFeatures, 'tier' 
     canViewRiskScore: false,
     maxBulkActions: 10,
     canExportReports: false,
-    canAutoRemediate: false,
   },
   pro: {
     maxResources: 'unlimited',
@@ -57,7 +54,6 @@ const TIER_FEATURES: Record<SubscriptionTier, Omit<SubscriptionFeatures, 'tier' 
     canViewRiskScore: true,
     maxBulkActions: 'unlimited',
     canExportReports: true,
-    canAutoRemediate: false,
   },
   enterprise: {
     maxResources: 'unlimited',
@@ -67,7 +63,6 @@ const TIER_FEATURES: Record<SubscriptionTier, Omit<SubscriptionFeatures, 'tier' 
     canViewRiskScore: true,
     maxBulkActions: 'unlimited',
     canExportReports: true,
-    canAutoRemediate: true,
   },
 };
 

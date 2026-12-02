@@ -28,6 +28,7 @@ jest.mock('../../middleware/rateLimiter', () => ({
 }));
 
 import { createRemediationRoutes } from '../../routes/remediation.routes';
+import { configureSelfProtectionPlaceholders } from '../../routes/__tests__/remediation-test-env';
 
 const RDS_WORKFLOW = {
   id: 'wf-rds',
@@ -65,8 +66,8 @@ describe('downgrade_rds_instance is unavailable in RemediationService', () => {
     // Kill-switch ON and no self-protection match: the unavailable guard, not
     // the dry-run switch, must be what stops it.
     process.env.ENABLE_AUTOMATED_REMEDIATION = 'true';
-    delete process.env.DEVCONTROL_PROD_INSTANCE_ID;
-    delete process.env.DEVCONTROL_OPERATIONAL_ORG_ID;
+    // Self-protection fails closed when unset (PR-0); placeholders match nothing here.
+    configureSelfProtectionPlaceholders();
     rdsSend = jest.spyOn(RDSClient.prototype, 'send').mockImplementation(async () => ({}) as any);
   });
 

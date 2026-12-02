@@ -327,9 +327,11 @@ export interface ServicesIntelligence {
   /** null = no connected account and no discovery job. */
   discovery: Discovery | null;
   /**
-   * Whether the remediation service's global kill-switch currently allows
-   * real execution. Informational: it grants nothing, and execution is still
-   * checked when it is attempted.
+   * Whether execute and rollback could run for this organization now: the
+   * global kill-switch is on AND the organization has a dedicated execution
+   * role. False whenever execution would be refused (today always: no
+   * organization has an execution role until PR-1). Informational: it grants
+   * nothing, and execution is still checked when it is attempted.
    */
   remediation_execution_enabled: boolean;
   health: HealthFreshness;

@@ -48,6 +48,7 @@ import { authService } from '../../services/auth.service';
 import { pool as appPool } from '../../config/database';
 import { ensureSharedFixtureTable } from './shared-fixture-tables';
 import { insertEligibleStopFinding } from './eligible-stop-finding';
+import { configureSelfProtectionPlaceholders, currentWorkflowParams, standInForExecutionRole } from './remediation-test-env';
 
 function dbConfig() {
   return {
@@ -155,7 +156,11 @@ async function insertInventoryInstance(orgId: string, resourceId: string, region
   );
 }
 
-/** A stored workflow, written directly so it can be in any state. */
+/**
+ * A stored workflow, written directly so it can be in any state. Stamped with
+ * the current workflow_generation, as createWorkflow() stores it (PR-0: an
+ * unstamped row is legacy and is refused; see remediation-containment.test.ts).
+ */
 async function insertWorkflow(
   orgId: string,
   overrides: {
@@ -175,7 +180,7 @@ async function insertWorkflow(
     [
       orgId,
       resourceId,
-      JSON.stringify(overrides.actionParams ?? { resource_id: resourceId, region: 'us-east-1' }),
+      JSON.stringify(currentWorkflowParams(overrides.actionParams ?? { resource_id: resourceId, region: 'us-east-1' })),
       overrides.status ?? 'pending_approval',
       overrides.rollbackAvailable ?? false,
       recommendationId,
@@ -265,8 +270,9 @@ beforeEach(() => {
   jest.spyOn(console, 'log').mockImplementation(() => {});
 
   delete process.env.ENABLE_AUTOMATED_REMEDIATION;
-  delete process.env.DEVCONTROL_PROD_INSTANCE_ID;
-  delete process.env.DEVCONTROL_OPERATIONAL_ORG_ID;
+  // Self-protection fails closed when unset (PR-0); placeholders match nothing here.
+  configureSelfProtectionPlaceholders();
+  standInForExecutionRole(); // stands in for PR-1's execution role (see remediation-test-env.ts)
 
   instanceTags = [];
   stsSend = jest.spyOn(STSClient.prototype, 'send').mockImplementation(async () => ({
@@ -380,17 +386,22 @@ describe('POST /api/remediation: recommendation ownership', () => {
     }
   );
 
-  // A stop needs a finding (FP PR 2a: refused, see stop-instance-eligibility.test.ts);
-  // any other action may still be drafted without one.
-  it.each([undefined, null])('still creates a non-stop workflow with no recommendation (%p)', async (recommendationId) => {
+  // A stop needs a finding (FP PR 2a: refused, see stop-instance-eligibility.test.ts).
+  // Every other action is refused outright since PR-0 (only stop_instance is
+  // allowed), with or without a recommendation, writing nothing.
+  it.each([undefined, null])('refuses a non-stop workflow with no recommendation (%p) with 400, writing nothing', async (recommendationId) => {
+    const before = await rowCounts(home.orgId);
+
     const response = await create(
       home,
       'member',
       draft({ resourceId: 'remediation-integrity-bucket', resourceType: 'S3', actionType: 'enable_s3_lifecycle', recommendationId })
     );
 
-    expect(response.status).toBe(201);
-    expect((await response.json()).data.recommendation_id).toBeNull();
+    expect(response.status).toBe(400);
+    expect((await response.json()).error).toMatch(/^ACTION_UNAVAILABLE: S3 lifecycle changes aren't available/);
+    expect(await rowCounts(home.orgId)).toEqual(before);
+    expectNoAwsCall();
   });
 });
 
@@ -408,7 +419,7 @@ describe('POST /api/remediation: one target', () => {
     expect(response.status).toBe(201);
     const { data } = await response.json();
     expect(data.resource_id).toBe(resourceId);
-    expect(data.action_params).toEqual({ resource_id: resourceId, region: 'eu-west-1' });
+    expect(data.action_params).toEqual(currentWorkflowParams({ resource_id: resourceId, region: 'eu-west-1' }));
   });
 
   // The resource is not in the inventory and its recommendation has no region,
@@ -421,7 +432,7 @@ describe('POST /api/remediation: one target', () => {
       const response = await create(home, 'member', await eligibleDraft(home.orgId, { resourceId, actionParams }));
 
       expect(response.status).toBe(201);
-      expect((await response.json()).data.action_params).toEqual({ resource_id: resourceId });
+      expect((await response.json()).data.action_params).toEqual(currentWorkflowParams({ resource_id: resourceId }));
     }
   );
 
@@ -473,7 +484,7 @@ describe('execute acts on the workflow’s one target', () => {
     await insertInventoryInstance(home.orgId, resourceId, 'us-east-1');
     const created = await create(home, 'member', await eligibleDraft(home.orgId, { resourceId }));
     const { id, action_params } = (await created.json()).data;
-    expect(action_params).toEqual({ resource_id: resourceId, region: 'us-east-1' });
+    expect(action_params).toEqual(currentWorkflowParams({ resource_id: resourceId, region: 'us-east-1' }));
     expect((await act(home, 'admin', id, 'approve')).status).toBe(200);
 
     const response = await act(home, 'owner', id, 'execute');
@@ -530,7 +541,7 @@ describe('execute acts on the workflow’s one target', () => {
 
     const response = await act(home, 'admin', id, 'execute');
 
-    expect(response.status).toBe(500);
+    expect(response.status).toBe(403);
     expect(await response.text()).toBe(SELF_PROTECTION_BODY);
     expectReasonLoggedOnly('execute', 'DEVCONTROL_PROD_INSTANCE_ID');
     expectNoAwsCall();
@@ -737,7 +748,7 @@ describe('rollback obeys the same safety boundary as execute', () => {
     expect(response.status).toBe(200);
     expect(awsCommands(StartInstancesCommand)).toHaveLength(1);
     const row = await workflowRow(id);
-    expect(row.action_params).toEqual({ resource_id: resourceId, region: 'eu-west-1' });
+    expect(row.action_params).toEqual(currentWorkflowParams({ resource_id: resourceId, region: 'eu-west-1' }));
     expect(row.status).toBe('rolled_back');
   });
 
@@ -748,7 +759,7 @@ describe('rollback obeys the same safety boundary as execute', () => {
 
     const response = await act(home, 'admin', id, 'rollback');
 
-    expect(response.status).toBe(400);
+    expect(response.status).toBe(403);
     expect(await response.text()).toBe(SELF_PROTECTION_BODY);
     expectReasonLoggedOnly('rollback', 'DEVCONTROL_PROD_INSTANCE_ID');
     expectNoAwsCall();
@@ -762,7 +773,7 @@ describe('rollback obeys the same safety boundary as execute', () => {
 
     const response = await act(home, 'admin', id, 'rollback');
 
-    expect(response.status).toBe(400);
+    expect(response.status).toBe(403);
     expect(await response.text()).toBe(SELF_PROTECTION_BODY);
     expectReasonLoggedOnly('rollback', 'DEVCONTROL_OPERATIONAL_ORG_ID');
     expectNoAwsCall();
@@ -775,7 +786,7 @@ describe('rollback obeys the same safety boundary as execute', () => {
 
     const response = await act(home, 'admin', id, 'rollback');
 
-    expect(response.status).toBe(400);
+    expect(response.status).toBe(403);
     expect(await response.text()).toBe(SELF_PROTECTION_BODY);
     expectReasonLoggedOnly('rollback', 'App=DevControl');
     expect(awsCommands(DescribeInstancesCommand)[0].input.InstanceIds).toEqual([resourceId]);

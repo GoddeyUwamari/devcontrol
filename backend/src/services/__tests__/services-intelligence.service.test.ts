@@ -8,7 +8,8 @@
  */
 import { ISSUE_EC2_IDLE_INSTANCE, ISSUE_S3_LIFECYCLE_OPTIMIZATION } from '../../config/optimization-rules';
 import { ServicesIntelligenceRows } from '../../repositories/services-intelligence.repository';
-import { isAutomatedRemediationEnabled } from '../remediation.service';
+import { isAutomatedRemediationEnabled, isRemediationExecutionEffective } from '../remediation.service';
+import { standInForExecutionRole } from '../../routes/__tests__/remediation-test-env';
 import { ELIGIBLE_STOP_METADATA } from '../../routes/__tests__/eligible-stop-finding';
 import { GENERIC_RESOURCE_TYPES } from '../resourceExplorer.service';
 import {
@@ -550,9 +551,13 @@ describe('remediation eligibility', () => {
 });
 
 describe('remediation_execution_enabled', () => {
-  it('is true when ENABLE_AUTOMATED_REMEDIATION is exactly "true"', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  // Review N-4: the field is the effective state, not the kill-switch alone.
+  it('is false with ENABLE_AUTOMATED_REMEDIATION "true", because no organization has an execution role yet (every execute is refused)', () => {
     setRemediationSetting('true');
-    expect(compose().remediation_execution_enabled).toBe(true);
+    expect(isAutomatedRemediationEnabled()).toBe(true);
+    expect(compose().remediation_execution_enabled).toBe(false);
   });
 
   it.each([undefined, 'false', 'TRUE', 'True', ' true', 'true ', '1', 'yes', 'on', ''])('is false for %p', (value) => {
@@ -560,12 +565,25 @@ describe('remediation_execution_enabled', () => {
     expect(compose().remediation_execution_enabled).toBe(false);
   });
 
-  it.each([undefined, 'true', 'false', 'TRUE', '1'])('for %p it is the remediation service\'s own answer', (value) => {
+  it('is true only when the kill-switch is "true" AND the organization has an execution role (PR-1 stand-in)', () => {
+    standInForExecutionRole();
+    setRemediationSetting('true');
+    expect(compose().remediation_execution_enabled).toBe(true);
+  });
+
+  it.each([undefined, 'false', 'TRUE', '1'])('with an execution role but the kill-switch %p, it is false', (value) => {
+    standInForExecutionRole();
     setRemediationSetting(value);
-    expect(compose().remediation_execution_enabled).toBe(isAutomatedRemediationEnabled());
+    expect(compose().remediation_execution_enabled).toBe(false);
+  });
+
+  it.each([undefined, 'true', 'false', 'TRUE', '1'])('for %p it is the remediation service\'s own effective answer', (value) => {
+    setRemediationSetting(value);
+    expect(compose().remediation_execution_enabled).toBe(isRemediationExecutionEffective(ORG));
   });
 
   it('is read per request, not captured at load', () => {
+    standInForExecutionRole();
     setRemediationSetting('true');
     expect(compose().remediation_execution_enabled).toBe(true);
     setRemediationSetting('false');

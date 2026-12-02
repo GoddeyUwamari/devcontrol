@@ -14,7 +14,7 @@
  *     recommendations. It creates, schedules, and executes nothing.
  */
 import { ISSUE_EC2_IDLE_INSTANCE } from '../config/optimization-rules';
-import { ActionType, assertActionAvailable, isAutomatedRemediationEnabled } from './remediation.service';
+import { ActionType, assertActionAvailable, isRemediationExecutionEffective } from './remediation.service';
 import { judgeStopEligibility } from './stop-instance-eligibility';
 import { GENERIC_RESOURCE_TYPES } from './resourceExplorer.service';
 import { CloudWatchMetrics, CloudWatchServiceHealth, cloudWatchService } from './cloudwatch.service';
@@ -574,7 +574,8 @@ export function composeServicesIntelligence(
     generated_at: generatedAt.toISOString(),
     organization_id: organizationId,
     discovery: buildDiscovery(rows),
-    remediation_execution_enabled: isAutomatedRemediationEnabled(),
+    // The effective state: false whenever execute/rollback would be refused (kill-switch off or no execution role).
+    remediation_execution_enabled: isRemediationExecutionEffective(organizationId),
     health: {
       evaluated_at: evaluation ? evaluation.capturedAt : null,
       source: evaluation ? RESOURCE_HEALTH_SOURCE : null,

@@ -40,6 +40,9 @@ import {
   ACTION_UNAVAILABLE_PREFIX,
   REGION_MISMATCH_PREFIX,
   REGION_UNKNOWN_MESSAGE,
+  EXECUTION_ROLE_MISSING_MESSAGE,
+  LEGACY_WORKFLOW_MESSAGE,
+  PROTECTED_RESOURCE_MESSAGE,
 } from '../../services/remediation.service';
 
 const WORKFLOW_ID = '00000000-0000-4000-8000-00000000000c';
@@ -201,21 +204,21 @@ describe('self-protection refusals: one fixed sentence; the reason is logged onl
 
     const result = await act('execute');
 
-    expect(result.status).toBe(500);
+    expect(result.status).toBe(403);
     expect(JSON.parse(result.text)).toEqual({ success: false, error: SELF_PROTECTION });
     expect(result.text).not.toMatch(/DEVCONTROL_|App=DevControl|REMEDIATION_BLOCKED|i-1234567890abcdef0/);
     expect(result.text).not.toMatch(LEAKS);
     expect(loggedFor('execute')[0][1].message).toMatch(/^REMEDIATION_BLOCKED: /);
   });
 
-  it('rollback answers the same sentence with its own status', async () => {
-    throwFrom('rollback', new Error(reasons[0]));
+  it.each(reasons)('rollback answers the same sentence, also 403: %s', async (reason) => {
+    throwFrom('rollback', new Error(reason));
 
     const result = await act('rollback');
 
-    expect(result.status).toBe(400);
+    expect(result.status).toBe(403);
     expect(JSON.parse(result.text)).toEqual({ success: false, error: SELF_PROTECTION });
-    expect(loggedFor('rollback')[0][1].message).toContain('DEVCONTROL_PROD_INSTANCE_ID');
+    expect(loggedFor('rollback')[0][1].message).toMatch(/^REMEDIATION_BLOCKED: /);
   });
 });
 
@@ -227,6 +230,12 @@ describe('refusals written by the service keep their text and status', () => {
     ['execute', 'Workflow must be approved before executing. Current status: failed', 400],
     ['execute', `${ACTION_UNAVAILABLE_PREFIX} EC2 rightsizing remediation is currently unavailable.`, 400],
     ['execute', REGION_UNKNOWN_MESSAGE, 409],
+    ['execute', EXECUTION_ROLE_MISSING_MESSAGE, 403],
+    ['rollback', EXECUTION_ROLE_MISSING_MESSAGE, 403],
+    ['execute', LEGACY_WORKFLOW_MESSAGE, 409],
+    ['rollback', LEGACY_WORKFLOW_MESSAGE, 409],
+    ['execute', PROTECTED_RESOURCE_MESSAGE, 403],
+    ['rollback', PROTECTED_RESOURCE_MESSAGE, 403],
     ['execute', 'No active AWS account configured. Connect an AWS account first.', 500],
     ['rollback', 'Can only rollback completed workflows', 400],
   ];

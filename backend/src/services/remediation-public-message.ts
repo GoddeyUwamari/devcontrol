@@ -15,6 +15,11 @@ import {
   REGION_INVENTORY_MISMATCH_MESSAGE,
   REGION_BINDING_CONFLICT_MESSAGE,
   SELF_PROTECTION_PUBLIC_MESSAGE,
+  LEGACY_WORKFLOW_MESSAGE,
+  PROTECTED_RESOURCE_MESSAGE,
+  EXECUTION_ROLE_MISSING_MESSAGE,
+  VOLUME_SNAPSHOT_FAILED_MESSAGE,
+  WRITE_NOT_ALLOWED_MESSAGE,
   isSelfProtectionRefusal,
 } from './remediation.service';
 import { safeErrorFields } from '../utils/safe-error-log';
@@ -36,6 +41,11 @@ const PUBLIC_REFUSALS = new Set<string>([
   'Can only rollback completed workflows',
   'No active AWS account configured. Connect an AWS account first.',
   'Failed to obtain temporary AWS credentials',
+  LEGACY_WORKFLOW_MESSAGE,
+  PROTECTED_RESOURCE_MESSAGE,
+  EXECUTION_ROLE_MISSING_MESSAGE,
+  VOLUME_SNAPSHOT_FAILED_MESSAGE,
+  WRITE_NOT_ALLOWED_MESSAGE,
 ]);
 
 const PUBLIC_REFUSAL_PATTERNS: RegExp[] = [

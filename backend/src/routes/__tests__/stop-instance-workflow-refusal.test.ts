@@ -31,6 +31,7 @@ import { pool as appPool } from '../../config/database';
 import { RoleGateOrg, createRoleGateHarness } from './role-gate-harness';
 import { ensureSharedFixtureTable } from './shared-fixture-tables';
 import { ELIGIBLE_STOP_METADATA, insertEligibleStopFinding } from './eligible-stop-finding';
+import { configureSelfProtectionPlaceholders, currentWorkflowParams, standInForExecutionRole } from './remediation-test-env';
 import { lowActivityMetadata } from '../../services/__tests__/helpers/low-activity-fixture';
 
 const harness = createRoleGateHarness('stop-instance-workflow-refusal');
@@ -74,7 +75,7 @@ async function insertWorkflow(status: string, recommendationId: string | null, r
     `INSERT INTO remediation_workflows
        (organization_id, recommendation_id, resource_id, resource_type, action_type, action_params, risk_level, status, rollback_available)
      VALUES ($1, $2, $3, 'EC2', 'stop_instance', $4, 'low', $5, $6) RETURNING id`,
-    [org.orgId, recommendationId, resourceId, JSON.stringify({ resource_id: resourceId, region: 'us-east-1' }), status, rollbackAvailable]
+    [org.orgId, recommendationId, resourceId, JSON.stringify(currentWorkflowParams({ resource_id: resourceId, region: 'us-east-1' })), status, rollbackAvailable]
   );
   return { id: rows[0].id as string, resourceId };
 }
@@ -152,8 +153,9 @@ beforeEach(() => {
   jest.spyOn(console, 'error').mockImplementation(() => {});
   jest.spyOn(console, 'log').mockImplementation(() => {});
   process.env.ENABLE_AUTOMATED_REMEDIATION = 'true';
-  delete process.env.DEVCONTROL_PROD_INSTANCE_ID;
-  delete process.env.DEVCONTROL_OPERATIONAL_ORG_ID;
+  // Self-protection fails closed when unset (PR-0); placeholders match nothing here.
+  configureSelfProtectionPlaceholders();
+  standInForExecutionRole(); // stands in for PR-1's execution role (see remediation-test-env.ts)
 
   stsSend = jest.spyOn(STSClient.prototype, 'send').mockImplementation(async () => ({
     Credentials: { AccessKeyId: 'stub-key', SecretAccessKey: 'stub-secret', SessionToken: 'stub-token' },
@@ -455,18 +457,16 @@ describe('unaffected', () => {
     expect((await workflowRow(id)).status).toBe('rolled_back');
   });
 
-  it('another action is created and approved with no finding, and execute still answers the kill-switch', async () => {
+  // PR-0: only stop_instance is allowed, so another action is refused before
+  // the stop rule is consulted -- no finding read, no stop refusal audited.
+  it('another action is refused at creation without reading a finding, and reaches no AWS', async () => {
     delete process.env.ENABLE_AUTOMATED_REMEDIATION;
     const since = await dbNow();
+
     const created = await create({ resourceId: 'snap-0123456789abcdef0', resourceType: 'EBS', actionType: 'delete_snapshot' });
-    expect(created.status).toBe(201);
-    const { id } = (await created.json()).data;
-    expect((await act(id, 'approve')).status).toBe(200);
 
-    const response = await act(id, 'execute');
-
-    expect(response.status).toBe(400);
-    expect((await response.json()).error).toMatch(/^DRY_RUN_MODE:/);
+    expect(created.status).toBe(400);
+    expect((await created.json()).error).toMatch(/^ACTION_UNAVAILABLE: Deleting snapshots isn't available from DevControl/);
     expect(await refusalsSince(since)).toEqual([]);
     expectNoAwsCall();
   });

@@ -19,7 +19,11 @@ import {
   ACTION_UNAVAILABLE_PREFIX,
   TARGET_MISMATCH_PREFIX,
   REGION_MISMATCH_PREFIX,
+  LEGACY_WORKFLOW_MESSAGE,
+  PROTECTED_RESOURCE_MESSAGE,
+  EXECUTION_ROLE_MISSING_MESSAGE,
   isRegionBlocked,
+  isSelfProtectionRefusal,
 } from '../services/remediation.service';
 import { logRemediationError, publicRemediationMessage as publicMessage } from '../services/remediation-public-message';
 import { isStopRefusal } from '../services/stop-instance-eligibility';
@@ -198,7 +202,10 @@ export function createRemediationRoutes(pool: Pool): Router {
       res.json({ success: true, data: workflow });
     } catch (err: any) {
       logRemediationError('approve', req.params.id, err);
-      const status = isStopRefusal(err?.message) ? 403 : err?.message?.includes('not found') ? 404 : 400;
+      const status =
+        isStopRefusal(err?.message) ? 403 :
+        err?.message === LEGACY_WORKFLOW_MESSAGE ? 409 :
+        err?.message?.includes('not found') ? 404 : 400;
       res.status(status).json({ success: false, error: publicMessage(err, 'Failed to approve workflow') });
     }
   });
@@ -247,12 +254,18 @@ export function createRemediationRoutes(pool: Pool): Router {
           return;
         }
         const message: string = typeof err?.message === 'string' ? err.message : '';
+        // 403: refused for what the target or the organization is; 409: the
+        // stored row cannot be acted on in its current state.
         const status =
+          isSelfProtectionRefusal(message) ? 403 :
+          message === EXECUTION_ROLE_MISSING_MESSAGE ? 403 :
           message.includes('not found') ? 404 :
           message.includes('must be approved') ? 400 :
           message.startsWith('DRY_RUN_MODE') ? 400 :
           message.startsWith(ACTION_UNAVAILABLE_PREFIX) ? 400 :
           isStopRefusal(message) ? 403 :
+          message === PROTECTED_RESOURCE_MESSAGE ? 403 :
+          message === LEGACY_WORKFLOW_MESSAGE ? 409 :
           isRegionBlocked(message) ? 409 : 500;
         res.status(status).json({ success: false, error: publicMessage(err, 'Failed to execute workflow') });
       }
@@ -279,7 +292,11 @@ export function createRemediationRoutes(pool: Pool): Router {
       }
       const message: string = typeof err?.message === 'string' ? err.message : '';
       const status =
+        isSelfProtectionRefusal(message) ? 403 :
+        message === EXECUTION_ROLE_MISSING_MESSAGE ? 403 :
         message.includes('not found') ? 404 :
+        message === PROTECTED_RESOURCE_MESSAGE ? 403 :
+        message === LEGACY_WORKFLOW_MESSAGE ? 409 :
         isRegionBlocked(message) ? 409 : 400;
       res.status(status).json({ success: false, error: publicMessage(err, 'Failed to roll back workflow') });
     }
