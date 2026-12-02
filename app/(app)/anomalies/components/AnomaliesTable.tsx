@@ -78,7 +78,9 @@ export function AnomaliesTable({ groups, accountName, expanded, onToggle, onOpen
                   <td className={cn(TD, 'whitespace-nowrap py-3.5 font-semibold', withdrawn && 'text-ink-muted')}>
                     {multi ? (
                       <button type="button" aria-expanded={isOpen} aria-label={`${isOpen ? 'Collapse' : 'Expand'} ${label} days`} onClick={() => onToggle(g.key)}
-                        className="mr-1.5 inline-flex h-4 w-4 cursor-pointer items-center justify-center border-none bg-transparent p-0 align-middle">
+                        className="relative mr-1.5 inline-flex h-4 w-4 cursor-pointer items-center justify-center border-none bg-transparent p-0 align-middle before:absolute before:-inset-1 before:content-['']"
+                        data-testid="group-toggle">
+                        {/* N-5: drawn at 16 px as the mock; the ::before extends the hit area to 24 × 24 px (WCAG 2.5.8) without moving anything. */}
                         <Chevron open={isOpen} />
                       </button>
                     ) : <span className="mr-1.5 inline-block w-4 align-middle" />}

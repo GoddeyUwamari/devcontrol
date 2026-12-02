@@ -852,3 +852,40 @@ describe('fix round 2, S-3: the detail panel keeps and returns focus', () => {
     expect(document.activeElement).toBe(opener)
   })
 })
+
+describe('fix round 2, nits', () => {
+  it('N-2: when a re-read leaves the open panel\'s days with different statuses, it shows one status only', async () => {
+    let reads = 0
+    const days = mainDays()
+    const acknowledgedElsewhere = days.map((d) => (d.id.endsWith('e1') ? { ...d, status: 'acknowledged' as const } : d))
+    await renderMain(days, {
+      list: async () => { reads += 1; return ok(list(reads === 1 ? days : acknowledgedElsewhere)) },
+      act: async () => { throw axiosError(500, { success: false }) },
+    })
+    const panel = await openEc2()
+    fireEvent.click(within(within(panel).getByTestId('detail-actions')).getByRole('button', { name: 'Mark resolved' }))
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'EC2 spend, Nov 24' })).toBeTruthy())
+    expect(within(screen.getByTestId('anomaly-detail')).getByTestId('status-label').textContent).toBe('Acknowledged')
+    expect(within(screen.getByTestId('anomaly-detail')).getByTestId('detail-actions').textContent).toBe('Mark resolvedNot an anomaly')
+  })
+
+  it('N-5: the expand chevron is drawn at 16 px with a 24 px hit area', async () => {
+    await renderMain()
+    const toggle = within(rowFor('EC2')).getByTestId('group-toggle')
+    expect(toggle.className.split(/\s+/)).toEqual(expect.arrayContaining(['h-4', 'w-4', 'relative', 'before:absolute', 'before:-inset-1']))
+  })
+
+  it('N-7: a group with unequal baselines shows above ÷ (baseline per day × days), not the mean of the daily %', async () => {
+    const days = [
+      day({ service: EC2, usageDay: '2026-11-24', spend: 400, baseline: 100, severity: 'high' }),
+      day({ service: EC2, usageDay: '2026-11-25', spend: 500, baseline: 200, severity: 'high' }),
+    ]
+    await renderMain(days)
+    const ec2 = rowFor('EC2')
+    expect(cell(ec2, 'group-spend')).toBe('$900.00')
+    expect(cell(ec2, 'group-baseline')).toBe('$150.00')
+    expect(cell(ec2, 'group-above')).toBe('+$600.00')
+    // 600 ÷ (150 × 2) = +200%; the mean of +300% and +150% would be +225%.
+    expect(cell(ec2, 'group-pct')).toBe('+200%')
+  })
+})

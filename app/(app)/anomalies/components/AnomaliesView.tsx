@@ -98,8 +98,11 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
     return creditBanner(c, evidence)
   }).filter((b): b is NonNullable<typeof b> => b !== null)
 
-  // Detail panel: tracked by its day ids, so it follows the days through status changes.
-  const panelDays = panelIds ? list.days.filter((d) => panelIds.includes(d.id)) : []
+  // Detail panel: tracked by its day ids, so it follows the days through status changes. One status per panel (N-2): if a
+  // re-read leaves its days with different statuses, it keeps the days with the status of the first one it opened on.
+  const tracked = panelIds ? list.days.filter((d) => panelIds.includes(d.id)) : []
+  const lead = tracked.find((d) => d.id === panelIds?.[0]) ?? tracked[0]
+  const panelDays = lead ? tracked.filter((d) => d.status === lead.status) : []
   const panelGroup: AnomalyGroup | null = panelDays.length ? groupOf(panelDays) : null
   const detailId = panelGroup?.days[0].id ?? null
   const detail = useQuery({
