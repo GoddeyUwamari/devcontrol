@@ -263,6 +263,24 @@ describe('/anomalies: the main board', () => {
     expect(screen.getByTestId('footnote').textContent).toContain("Detection is a fixed rule; AI doesn't decide what is flagged")
     expect(document.body.textContent).not.toMatch(/AI (detected|found|flagged)|machine learning/i)
   })
+
+  // Fix round 1, F-12 (founder-approved wording): the sentence names all five of PR-1's checks: the $5 and 50% floors,
+  // the noise check ("usual day-to-day swings"), the same-weekday guard and the 1st-of-month guard.
+  it('desktop rule sentence: the floors, the noise check, weekday and start-of-month patterns, and the severity thresholds', async () => {
+    await renderMain()
+    const desktop = screen.getByTestId('rule-sentence-desktop')
+    expect(desktop.textContent).toBe("A day is flagged when a service's spend is at least $5 and 50% above the median of its 14 finished days before, and stands out from its usual day-to-day swings and its normal weekday and start-of-month patterns. Medium: $25 and 100% above. High: $100 and 200% above.")
+    expect(desktop.className.split(/\s+/)).toEqual(expect.arrayContaining(['hidden', 'md:inline']))
+  })
+
+  it('phone rule sentence: the compact version names the same checks', async () => {
+    await renderMain()
+    const phone = screen.getByTestId('rule-sentence-phone')
+    expect(phone.textContent).toBe("Flagged when a service's day is at least $5 and 50% above the median of its 14 finished days before, and stands out from its usual day-to-day swings, weekday and start-of-month patterns.")
+    expect(phone.className.split(/\s+/)).toContain('md:hidden')
+    // Both live in the board's header paragraph, one per breakpoint.
+    expect(phone.parentElement).toBe(screen.getByTestId('rule-sentence-desktop').parentElement)
+  })
 })
 
 // ─── States A–E ────────────────────────────────────────────────────────────

@@ -239,8 +239,8 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
                 <div className="min-w-0 flex-[1_1_420px]">
                   <h2 id="anomalies-heading" className="m-0 mb-1 text-card-title font-semibold">Anomalies</h2>
                   <p className="m-0 text-meta leading-[1.5] text-ink-muted md:text-label font-normal">
-                    <span className="hidden md:inline">A day is flagged when a service&apos;s spend is at least $5 and 50% above the median of its 14 finished days before. Medium: $25 and 100% above. High: $100 and 200% above.</span>
-                    <span className="md:hidden">Flagged when a service&apos;s day is at least $5 and 50% above the median of its 14 finished days before.</span>
+                    <span className="hidden md:inline" data-testid="rule-sentence-desktop">A day is flagged when a service&apos;s spend is at least $5 and 50% above the median of its 14 finished days before, and stands out from its usual day-to-day swings and its normal weekday and start-of-month patterns. Medium: $25 and 100% above. High: $100 and 200% above.</span>
+                    <span className="md:hidden" data-testid="rule-sentence-phone">Flagged when a service&apos;s day is at least $5 and 50% above the median of its 14 finished days before, and stands out from its usual day-to-day swings, weekday and start-of-month patterns.</span>
                   </p>
                 </div>
                 {/* Desktop: tabs and filters */}
