@@ -3,13 +3,18 @@
 import { Suspense, useState, useEffect, useMemo } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { AlertCircle, Clock, Sparkles, ArrowRight, RefreshCw } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Clock, ArrowRight, RefreshCw } from 'lucide-react';
 import { alertHistoryService } from '@/lib/services/alert-history.service';
 import { Alert, AlertFilters as AlertFiltersType, DateRangeOption } from '@/lib/types';
 import { subDays, format } from 'date-fns';
 import { toast } from 'sonner';
 import { useDemoMode } from '@/components/demo/demo-mode-toggle';
 import { useSalesDemo } from '@/lib/demo/sales-demo-data';
+import { usePlan } from '@/lib/hooks/use-plan';
+import { feature, includes } from '@/lib/plan/plan-catalog';
+import costAnomaliesService from '@/lib/services/cost-anomalies.service';
+import awsAccountsService from '@/lib/services/aws-accounts.service';
+import { COMING_SOON } from '@/lib/features/coming-soon';
 
 function generateTrendData(days: number) {
   const data = [];
@@ -40,6 +45,11 @@ const getDemoCostImpact = (a: Alert) => a.status === 'resolved' || a.status === 
 // names no internal mechanism and points at the live alerts source.
 const NO_ORG_ALERTS_NOTE = "Alert history isn't available here yet, so an empty list doesn't mean your services are healthy. See Operational Health for your active CloudWatch alarms.";
 
+// The Anomalies page's list query and cache entry (its LIST_KEY): it answers
+// only while the detector is on (503 COST_ANOMALIES_NOT_ENABLED while off) and
+// for a plan the server serves (402 otherwise).
+const ANOMALY_LIST_KEY = ['cost-anomalies', 'list'] as const;
+
 export default function AlertsPage() {
   return (
     <Suspense fallback={<div className="p-12 text-center text-slate-500">Loading...</div>}>
@@ -63,6 +73,32 @@ function AlertsContent() {
   const demoMode = useDemoMode();
   const salesDemoMode = useSalesDemo((state) => state.enabled);
   const isDemoActive = demoMode || salesDemoMode;
+
+  // "Anomaly detection is on" only when it is: the plan includes it (catalog tier),
+  // an AWS account is connected, and the detector answered. Off, refused, failed,
+  // unknown or still loading: no row.
+  const plan = usePlan();
+  const planIncludesAnomalies = plan.isKnown && includes(plan.tier, feature('anomaly-detection'));
+  // The app's AWS-connection signal: the same query and cache entry as Anomalies,
+  // Costs and Cost Optimization. Only the server's 'connected' counts; loading,
+  // failed or ambiguous is not known to be connected.
+  const { data: awsAccounts } = useQuery({
+    queryKey: ['aws-accounts'],
+    queryFn: awsAccountsService.getAccountsAndConnection,
+    staleTime: 30_000,
+    refetchOnWindowFocus: false,
+    enabled: !isDemoActive && planIncludesAnomalies,
+  });
+  const awsConnected = awsAccounts?.connection === 'connected';
+  const anomalies = useQuery({
+    queryKey: ANOMALY_LIST_KEY,
+    queryFn: costAnomaliesService.list,
+    enabled: !isDemoActive && planIncludesAnomalies && awsConnected,
+    retry: false,
+    refetchOnWindowFocus: false,
+    staleTime: 60_000,
+  });
+  const anomalyDetectionOn = planIncludesAnomalies && awsConnected && anomalies.isSuccess;
 
   useEffect(() => {
     const urlDateRange = searchParams.get('dateRange') as DateRangeOption;
@@ -127,11 +163,10 @@ function AlertsContent() {
         </div>
       </div>
 
-      {/* AI Insight banner */}
+      {/* Summary banner */}
       <div className="bg-white rounded-xl border border-slate-100 px-4 sm:px-6 py-4 mb-6 flex items-start gap-3.5">
-        <div className="w-8 h-8 rounded-lg bg-violet-600 flex items-center justify-center shrink-0"><Sparkles size={13} className="text-white" /></div>
         <div className="flex-1">
-          <p className="text-xs font-semibold text-violet-600 uppercase tracking-widest mb-1">AI Insight</p>
+          <p className="text-xs font-semibold text-slate-500 uppercase tracking-widest mb-1">Summary</p>
           <p className="text-sm text-slate-700 leading-relaxed">
             {isDemoActive
               ? '2 critical alerts firing. API Gateway latency spike detected in us-east-1 — P99 latency at 2,400ms. EC2 CPU spike sustained for 8 minutes. Estimated cost impact if unresolved: $168/month.'
@@ -181,30 +216,21 @@ function AlertsContent() {
         </div>
       )}
 
-      {/* Recommended safeguards (real mode, no alerts) */}
-      {!isDemoActive && displayAlerts.length === 0 && (
-        <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 mb-5">
-          <div className="flex items-center justify-between mb-4">
-            <span className="text-sm font-semibold text-slate-900">Recommended safeguards</span>
-            <button className="bg-violet-700 text-white text-xs font-medium px-3.5 py-1.5 rounded-lg border-none cursor-pointer hover:bg-violet-800 transition-colors">Apply all</button>
-          </div>
+      {/* Safeguards in place (real mode, no alerts): only what is on for this organization */}
+      {!isDemoActive && displayAlerts.length === 0 && anomalyDetectionOn && (
+        <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 mb-5" data-testid="safeguards-in-place">
+          <p className="text-sm font-semibold text-slate-900 mb-4">Safeguards in place</p>
           <div className="flex flex-col gap-2">
-            {[
-              { title: 'Set cost spike alert (>20% increase)', sub: 'Get notified before bills spike unexpectedly', btn: 'Set up →', href: '/settings' },
-              { title: 'Enable anomaly detection', sub: 'AI-powered detection of unusual patterns', btn: 'Enable →', href: '/settings' },
-              { title: 'Configure Slack escalation', sub: 'Route critical alerts to your team instantly', btn: 'Configure →', href: '/settings' },
-            ].map((item, i) => (
-              <div key={i} className="flex items-center justify-between bg-slate-50 rounded-lg px-3.5 py-3">
-                <div className="flex items-start gap-2.5">
-                  <span className="text-green-600 font-bold text-sm mt-0.5">→</span>
-                  <div>
-                    <p className="text-xs font-medium text-slate-900 mb-0.5">{item.title}</p>
-                    <p className="text-xs text-slate-500">{item.sub}</p>
-                  </div>
+            <div className="flex items-center justify-between bg-slate-50 rounded-lg px-3.5 py-3">
+              <div className="flex items-start gap-2.5">
+                <CheckCircle2 size={14} className="text-green-600 shrink-0 mt-px" aria-hidden="true" data-testid="safeguard-status-icon" />
+                <div>
+                  <p className="text-xs font-medium text-slate-900 mb-0.5">Anomaly detection is on</p>
+                  <p className="text-xs text-slate-500">Unusual daily AWS spend by service</p>
                 </div>
-                <button onClick={() => router.push(item.href)} className="text-xs text-violet-700 bg-violet-50 border-none rounded px-2.5 py-1 cursor-pointer shrink-0 hover:bg-violet-100 transition-colors">{item.btn}</button>
               </div>
-            ))}
+              <a href="/anomalies" className="text-xs text-violet-700 bg-violet-50 rounded px-2.5 py-1 shrink-0 no-underline hover:bg-violet-100 transition-colors">View anomalies →</a>
+            </div>
           </div>
         </div>
       )}
@@ -308,15 +334,14 @@ function AlertsContent() {
         <p className="text-sm font-semibold text-slate-900 mb-4">Get notified where your team works</p>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           {[
-            { icon: <span className="text-white text-sm font-bold">#</span>, iconBg: 'bg-[#4A154B]', name: 'Slack', sub: 'Not connected', btn: 'Connect Slack' },
-            { icon: <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><rect x="1" y="3" width="14" height="10" rx="1.5" stroke="white" strokeWidth="1.5" fill="none"/><path d="M1.5 4L8 9.5L14.5 4" stroke="white" strokeWidth="1.5" strokeLinecap="round"/></svg>, iconBg: 'bg-violet-700', name: 'Email', sub: 'Configure in settings', btn: 'Set up email' },
-            { icon: <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M5 3L1 8l4 5M11 3l4 5-4 5" stroke="white" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/></svg>, iconBg: 'bg-emerald-600', name: 'Webhooks', sub: 'Not configured', btn: 'Add webhook' },
-          ].map(({ icon, iconBg, name, sub, btn }) => (
+            { icon: <span className="text-white text-sm font-bold">#</span>, iconBg: 'bg-[#4A154B]', name: 'Slack' },
+            { icon: <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><rect x="1" y="3" width="14" height="10" rx="1.5" stroke="white" strokeWidth="1.5" fill="none"/><path d="M1.5 4L8 9.5L14.5 4" stroke="white" strokeWidth="1.5" strokeLinecap="round"/></svg>, iconBg: 'bg-violet-700', name: 'Email' },
+            { icon: <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M5 3L1 8l4 5M11 3l4 5-4 5" stroke="white" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/></svg>, iconBg: 'bg-emerald-600', name: 'Webhooks' },
+          ].map(({ icon, iconBg, name }) => (
             <div key={name} className="bg-slate-50 rounded-xl p-4">
               <div className={`w-8 h-8 rounded-lg ${iconBg} flex items-center justify-center mb-2`}>{icon}</div>
               <p className="text-sm font-semibold text-slate-900 mb-1">{name}</p>
-              <p className="text-xs text-slate-500 mb-2.5">{sub}</p>
-              <button onClick={() => router.push('/settings')} className="text-xs text-violet-700 bg-violet-50 border-none rounded px-2.5 py-1 cursor-pointer hover:bg-violet-100 transition-colors block">{btn}</button>
+              <span className="inline-block text-xs font-medium px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 whitespace-nowrap">{COMING_SOON}</span>
             </div>
           ))}
         </div>
