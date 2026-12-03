@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { describe, it, expect } from 'vitest'
 import { render, screen, within } from '@testing-library/react'
 import { DashboardUnconnectedPreview } from '../dashboard-unconnected-preview'
+import { RESOURCE_CHECKS_TITLE } from '../resource-checks-section'
 import { PAGE_SUBTITLE_CLASS, PAGE_TITLE_CLASS } from '@/components/ui/typography'
 import { HERO_FORBIDDEN, SAMPLE_CAPTION, SAMPLE_PANEL_TITLE, SAMPLE_TAG, expectApprovedSamplePanel, expectNoGeneratedContent, expectNoStylesheets, heroWords, samplePanelProblems, withoutValidSamplePanel } from './sample-panel'
 
@@ -18,7 +19,8 @@ const CARD_ORDER = [
   ['Security', 'Security Posture'],
   ['Urgent', 'Top Risk'],
   ['Posture', 'Infrastructure Posture'],
-  ['Uptime', 'Resource checks'],
+  // Mock v3: the preview card is "Monitoring"; the shared Resource checks title is unchanged (checked below).
+  ['Uptime', 'Monitoring'],
   ['Ask', 'AI assistant'],
   ['Weekly', 'Weekly summary'],
 ]
@@ -134,9 +136,9 @@ describe('layout', () => {
   it.each([true, false])('there is no workspace label (owner: %s)', (owner) => {
     renderPreview(owner)
     expect(screen.queryByTestId('preview-workspace')).not.toBeInTheDocument()
-    // The only uppercase labels left are the card tags and the sample tag.
+    // The only uppercase labels left are the sample tag, the cards' eyebrow (mock v3) and the card tags.
     const uppercase = [...document.querySelectorAll('[class~="uppercase"]')].map((node) => node.getAttribute('data-testid'))
-    expect(uppercase).toEqual(['sample-panel-tag', ...Array(8).fill('preview-tag')])
+    expect(uppercase).toEqual(['sample-panel-tag', 'preview-covers-eyebrow', ...Array(8).fill('preview-tag')])
   })
 
   it.each([true, false])('renders no numbers outside the sample panel: only the score scale and the three step numbers contain a digit (owner: %s)', (owner) => {
@@ -321,18 +323,56 @@ describe('responsive behaviour', () => {
     renderPreview(owner)
     const covers = screen.getByTestId('preview-covers')
     expect(covers.tagName).toBe('SECTION')
-    // The heading, the lead, then the cards: nothing else in the section.
-    expect([...covers.children].map((child) => child.tagName + (child.getAttribute('data-testid') ? `#${child.getAttribute('data-testid')}` : ''))).toEqual(['H2', 'P', 'UL#preview-cards'])
-    const [heading, lead] = [...covers.children] as HTMLElement[]
+    // The eyebrow, the heading, the lead, then the cards: nothing else in the section.
+    expect([...covers.children].map((child) => child.tagName + (child.getAttribute('data-testid') ? `#${child.getAttribute('data-testid')}` : ''))).toEqual(['P#preview-covers-eyebrow', 'H2', 'P', 'UL#preview-cards'])
+    const [eyebrow, heading, lead] = [...covers.children] as HTMLElement[]
+    // Mock v3: a small purple uppercase eyebrow, in the cards' tag style (label role, uppercase, accent colour), not a heading.
+    expect(eyebrow.textContent).toBe('What you get')
+    expect(eyebrow.className.split(/\s+/)).toEqual(['text-label', 'uppercase', 'tracking-[0.04em]', 'leading-none', 'mt-0', 'mb-1.5'])
+    expect(eyebrow.style.color).toBe('var(--text-accent)')
+    expect(eyebrow.style.color).toBe(screen.getAllByTestId('preview-tag')[0].style.color)
+    expect(screen.queryByRole('heading', { name: 'What you get' })).toBeNull()
     expect(heading.textContent).toBe('What DevControl covers')
     expect(lead.textContent).toBe('Explore the cost, security, and infrastructure insights available in DevControl.')
     // Not the sample panel's title, which names the panel only.
     expect(heading.textContent).not.toBe(SAMPLE_PANEL_TITLE)
     expect(heading.className.split(/\s+/)).toEqual(['text-section', 'text-ink', 'mt-0', 'mb-1.5'])
     expect(lead.className.split(/\s+/)).toEqual(['text-body', 'text-ink-muted', 'mt-0', 'mb-5'])
-    // 40px above (collapsing with the hero's mb-6), as above "How connecting works"; 6px to the lead, as in the band; 20px to the cards.
-    expect(covers.className.split(/\s+/)).toEqual(['mt-10'])
+    // Mock v3: 48px above on a phone and 72px from lg (each collapsing with the hero's mb-6); 6px to the lead, as in the band; 20px to the cards.
+    expect(covers.className.split(/\s+/)).toEqual(['mt-12', 'lg:mt-18'])
     expect(screen.getByTestId('dashboard-preview').className).toContain('mb-10')
+  })
+})
+
+describe('mock v3 copy', () => {
+  it.each([true, false])('the Uptime card is titled "Monitoring" in the preview only; the shared Resource checks title is unchanged (owner: %s)', (owner) => {
+    renderPreview(owner)
+    const card = screen.getAllByTestId('preview-card').find((c) => within(c).getByTestId('preview-tag').textContent === 'Uptime')!
+    expect(within(card).getByRole('heading', { level: 3 }).textContent).toBe('Monitoring')
+    expect(within(card).getByTestId('preview-subtitle').textContent).toBe('Catch trouble before your customers do.')
+    expect(within(card).getAllByTestId('preview-shows').map((line) => line.textContent)).toEqual([
+      'See which servers are failing their AWS status checks',
+      'Know when a resource crosses a CloudWatch alarm threshold',
+    ])
+    expect(RESOURCE_CHECKS_TITLE).toBe('Resource checks')
+    expect(screen.queryByText(RESOURCE_CHECKS_TITLE)).toBeNull()
+  })
+
+  it.each([true, false])('"How connecting works" reads the Launch stack steps, exactly and in order (owner: %s)', (owner) => {
+    renderPreview(owner)
+    const steps = screen.getAllByTestId('connecting-step')
+    expect(steps.map((step) => step.lastElementChild!.textContent)).toEqual([
+      "Launch DevControl's CloudFormation stack in your AWS account. It creates a read-only role that you own.",
+      "Copy the role ARN from the stack's Outputs into DevControl. We verify access before saving.",
+      'Your first scan runs automatically. On a new AWS account, cost data can take about a day to arrive from AWS.',
+    ])
+  })
+
+  it('contrast: the accent eyebrow meets WCAG AA (4.5:1) on the page background, in light and dark', () => {
+    renderPreview()
+    const { light, dark } = tokens()
+    expect(screen.getByTestId('preview-covers-eyebrow').style.color).toBe('var(--text-accent)')
+    for (const theme of [light, dark]) expect(contrast(theme['--text-accent'], theme['--surface-1'])).toBeGreaterThanOrEqual(4.5)
   })
 })
 

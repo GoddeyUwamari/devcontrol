@@ -1,7 +1,6 @@
 import Link from 'next/link'
 import { CircleCheck, Lock } from 'lucide-react'
 import { INFRASTRUCTURE_POSTURE_LABEL } from '@/lib/infrastructure-posture'
-import { RESOURCE_CHECKS_TITLE } from './resource-checks-section'
 import { Num, PAGE_SUBTITLE_CLASS, PAGE_TITLE_CLASS } from '@/components/ui/typography'
 import { cn } from '@/lib/utils'
 import { PlanLabel } from '@/components/plan/plan-label'
@@ -74,7 +73,9 @@ const CARDS: PreviewItem[] = [
   },
   {
     tag: 'Uptime',
-    title: RESOURCE_CHECKS_TITLE,
+    // The preview's own title, matching the live dashboard's Monitoring row (mock v3). The shared
+    // RESOURCE_CHECKS_TITLE stays as it is for the Resource checks section.
+    title: 'Monitoring',
     subtitle: 'Catch trouble before your customers do.',
     shows: [
       'See which servers are failing their AWS status checks',
@@ -104,10 +105,11 @@ const CARDS: PreviewItem[] = [
   },
 ]
 
+/** The Launch stack flow (mock v3): the stack creates the role, its Outputs give the ARN. */
 const STEPS = [
-  'Create a read-only IAM role in your AWS account using the policy we provide.',
-  'Paste the role ARN into DevControl. We verify access before saving.',
-  'Your first scan runs automatically. Cost data can take a day or two to arrive from AWS.',
+  "Launch DevControl's CloudFormation stack in your AWS account. It creates a read-only role that you own.",
+  "Copy the role ARN from the stack's Outputs into DevControl. We verify access before saving.",
+  'Your first scan runs automatically. On a new AWS account, cost data can take about a day to arrive from AWS.',
 ]
 
 interface SampleRow {
@@ -288,8 +290,10 @@ export function DashboardUnconnectedPreview({ canConnectAws }: { canConnectAws: 
           <SamplePanel />
         </div>
 
-        {/* The cards' own heading, so their titles sit under it (h3) in the page outline. */}
-        <section className="mt-10" aria-labelledby="preview-covers-title" data-testid="preview-covers">
+        {/* The cards' own heading, so their titles sit under it (h3) in the page outline. 48px above on a phone, 72px from lg (mock v3), collapsing with the hero's mb-6. */}
+        <section className="mt-12 lg:mt-18" aria-labelledby="preview-covers-title" data-testid="preview-covers">
+          {/* The eyebrow takes the cards' tag style: the label role, uppercase, in the accent colour. */}
+          <p className={`${LABEL} mt-0 mb-1.5`} style={{ color: 'var(--text-accent)' }} data-testid="preview-covers-eyebrow">What you get</p>
           <h2 id="preview-covers-title" className="text-section text-ink mt-0 mb-1.5">What DevControl covers</h2>
           <p className="text-body text-ink-muted mt-0 mb-5">Explore the cost, security, and infrastructure insights available in DevControl.</p>
           <ul className="list-none p-0 mt-0 mb-5 grid grid-cols-1 md:grid-cols-2 gap-5" data-testid="preview-cards">
