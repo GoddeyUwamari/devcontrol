@@ -32,6 +32,7 @@ import {
   type CostMonthReasonCode,
   type CostMonthState,
 } from '../services/cost-month-state';
+import { COST_EXPLORER_NOT_READY_REASON, classifyCostExplorerError, isCostExplorerNotReady } from '../services/cost-explorer-errors';
 import { DORAMetricsRepository } from './dora-metrics.repository';
 import { DORAMetricsService } from '../services/dora-metrics.service';
 import { AWSResourcesRepository } from './awsResources.repository';
@@ -493,11 +494,17 @@ export class AIChatContextRepository {
       // no active aws_accounts row -- nothing to query, not a failed query. A
       // response without the requested cost metric is unavailable, never $0
       // (DAY1-D17).
+      // Cost Explorer not enabled, or its data not ready yet (F2/F3, classifyCostExplorerError on
+      // the month to date): unavailable with its own code, never "the request failed". Every other
+      // failure, throttling included, keeps today's code and text (F6).
+      const ceKind = classifyCostExplorerError(error, 'month_to_date');
       costExplorer = String(error?.message ?? '').startsWith('AWS_NOT_CONNECTED')
         ? { state: 'unavailable', reason: 'no connected AWS account', code: 'not_connected' }
         : isCostMetricMissingError(error)
           ? { state: 'unavailable', reason: 'the Cost Explorer response did not include the expected cost metric', code: 'cost_metric_missing' }
-          : { state: 'error', reason: 'the Cost Explorer request failed', code: 'cost_explorer_failed' };
+          : isCostExplorerNotReady(ceKind)
+            ? { state: 'unavailable', reason: COST_EXPLORER_NOT_READY_REASON, code: ceKind === 'not_enabled' ? 'cost_explorer_not_enabled' : 'cost_explorer_not_ready' }
+            : { state: 'error', reason: 'the Cost Explorer request failed', code: 'cost_explorer_failed' };
     }
     // No usable Cost Explorer month: the month state says why, never a number.
     const unusableMonth = (code: CostMonthReasonCode, text: string): CostMonthState =>

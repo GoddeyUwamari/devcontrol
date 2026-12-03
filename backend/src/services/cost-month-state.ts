@@ -73,7 +73,13 @@ export type CostMonthReasonCode =
   | 'cost_explorer_failed'
   | 'cost_metric_missing'
   | 'not_connected'
-  | 'estimate_only';
+  | 'estimate_only'
+  // Cost Explorer not-ready fix (F2/F3/F6): the month to date failed because Cost Explorer
+  // isn't enabled for the account (AWS's exact "not enabled" phrase), or its data isn't
+  // ready yet (DataUnavailableException / BillingViewHealthStatusException). Pages show one
+  // state for both.
+  | 'cost_explorer_not_enabled'
+  | 'cost_explorer_not_ready';
 
 export interface CostMonthPeriod {
   /** 'YYYY-MM' of the UTC calendar month. */
