@@ -24,7 +24,7 @@ describe('cn() and the app type roles', () => {
 
   it('keeps a role size next to an ink colour (stock tailwind-merge drops the size as a colour)', () => {
     expect(twMerge('text-ui text-ink-success')).toBe('text-ink-success')
-    expect(ROLES).toHaveLength(9)
+    expect(ROLES).toHaveLength(10)
     for (const role of ROLES) {
       expect(cn(`text-${role}`, 'text-ink-muted'), role).toBe(`text-${role} text-ink-muted`)
       expect(cn(`text-${role} text-white`), role).toBe(`text-${role} text-white`)
@@ -35,6 +35,7 @@ describe('cn() and the app type roles', () => {
     expect(cn('text-label font-semibold', 'text-xs')).toBe('font-semibold text-xs')
     expect(cn('text-sm', 'text-ui')).toBe('text-ui')
     expect(cn('text-ui', 'text-meta')).toBe('text-meta')
+    expect(cn('text-section text-ink', 'text-heading')).toBe('text-ink text-heading')
     expect(cn('text-title text-ink', 'sm:text-title', 'sm:text-kpi')).toBe('text-title text-ink sm:text-kpi')
   })
 

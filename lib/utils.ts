@@ -7,7 +7,7 @@ import { extendTailwindMerge } from "tailwind-merge"
  * given too. Marketing and sign-in code use none of these names, and
  * app/__tests__/cn-marketing-equivalence.test.ts checks that their merges are unchanged.
  */
-export const APP_TEXT_ROLES = ["title", "subtitle", "section", "card-title", "body", "ui", "meta", "label", "kpi"]
+export const APP_TEXT_ROLES = ["title", "subtitle", "heading", "section", "card-title", "body", "ui", "meta", "label", "kpi"]
 export const APP_SPACING = ["page-top"]
 
 const twMerge = extendTailwindMerge({

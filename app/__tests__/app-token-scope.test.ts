@@ -37,7 +37,7 @@ const APP_ONLY = (file: string) => APP_CLOSURE.has(file) && !NON_APP_CLOSURE.has
 
 describe('app tokens stay in app code', () => {
   it('the token names come from the block', () => {
-    expect(TEXT).toEqual(['title', 'subtitle', 'section', 'card-title', 'body', 'ui', 'meta', 'label', 'kpi'])
+    expect(TEXT).toEqual(['title', 'subtitle', 'heading', 'section', 'card-title', 'body', 'ui', 'meta', 'label', 'kpi'])
     expect(COLOR).toContain('ink-muted')
     expect(COLOR).toHaveLength(11)
     expect(SPACING).toEqual(['page-top'])

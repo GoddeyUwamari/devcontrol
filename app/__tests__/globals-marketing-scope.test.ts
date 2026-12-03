@@ -156,6 +156,25 @@ describe('the APP SURFACE block in app/globals.css', () => {
     })
     expect(values).toEqual({ base: '1.5rem', '(width >= 40rem)': '2rem', '(width >= 64rem)': '2.5rem' })
   })
+
+  it('the heading role is 20/28 px below lg and 22/30 px from lg (64rem), 600 weight, -0.01em, all under [data-surface="app"]', () => {
+    const values: Record<string, Record<string, string>> = {}
+    appBlock().walkDecls(/^--app-text-heading/, (decl) => {
+      const rule = decl.parent as Rule
+      expect(rule.selectors.map((s) => s.trim()), decl.prop).toEqual(['[data-surface="app"]'])
+      const media = rule.parent
+      ;(values[media?.type === 'atrule' ? (media as AtRule).params : 'base'] ??= {})[decl.prop] = decl.value
+    })
+    expect(values).toEqual({
+      base: {
+        '--app-text-heading': '1.25rem',
+        '--app-text-heading--line-height': '1.75rem',
+        '--app-text-heading--font-weight': '600',
+        '--app-text-heading--letter-spacing': '-0.01em',
+      },
+      '(width >= 64rem)': { '--app-text-heading': '1.375rem', '--app-text-heading--line-height': '1.875rem' },
+    })
+  })
 })
 
 // The block may re-point a few existing tokens for the app (typography plan T1): only these, each only in

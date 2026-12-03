@@ -27,6 +27,15 @@ describe('D2: every panel heading is the section role (18 px); the mock\'s eyebr
   })
 })
 
+describe('not-connected preview: the "What DevControl covers" heading is the heading role (20 px, 22 px from lg; mock v3)', () => {
+  it('dashboard-unconnected-preview.tsx', () => {
+    const preview = src('dashboard-unconnected-preview.tsx')
+    expect(preview).toContain('<h2 id="preview-covers-title" className="text-heading text-ink mt-0 mb-1.5">What DevControl covers</h2>')
+    // The only use of the role in the file.
+    expect(preview.match(/\btext-heading\b/g)).toHaveLength(1)
+  })
+})
+
 describe('match-mock final round: the Recent activity title is the mock\'s 16 px (a typography-strict exception, approved Nov 29)', () => {
   it('recent-activity-card.tsx', () => {
     expect(src('recent-activity-card.tsx')).toContain('<h3 className="text-[16px] font-semibold text-ink m-0 mb-2" data-testid="recent-activity-title">{RECENT_ACTIVITY_TITLE}</h3>')
