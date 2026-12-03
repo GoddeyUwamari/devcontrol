@@ -149,7 +149,8 @@ export function ConnectSetup({ initData, initError, onConnected, onAlreadyConnec
     <>
       <p className="text-body text-ink-body mb-5">
         After creating the role, paste the Role ARN below. Its name must start with DevControlRole, so it looks like:{' '}
-        <code className="font-mono text-meta text-ink-accent">arn:aws:iam::123456789012:role/DevControlRole</code>
+        {/* break-words: wraps only when the example can't fit on a line of its own (390px), so desktop is unchanged. */}
+        <code className="font-mono text-meta text-ink-accent break-words" data-testid="role-arn-example">arn:aws:iam::123456789012:role/DevControlRole</code>
       </p>
       <div className="mb-4">
         <input

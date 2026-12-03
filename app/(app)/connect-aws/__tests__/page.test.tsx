@@ -310,6 +310,18 @@ describe('Connect AWS page: the CloudFormation card', () => {
     expect(hint.className).not.toMatch(/(^| )hidden( |$)/)
   })
 
+  it('copy bundle follow-up: the example role ARN can wrap (overflow-wrap), so it never runs past the card on a phone', async () => {
+    mockConnectInit.mockResolvedValue(WITH_LAUNCH_STACK)
+    renderPage()
+    const card = await screen.findByTestId('cloudformation-card')
+    const example = within(card).getByTestId('role-arn-example')
+    expect(example.textContent).toBe('arn:aws:iam::123456789012:role/DevControlRole')
+    // break-words (overflow-wrap: break-word), not break-all: it only breaks when the ARN can't fit on a line of its
+    // own, so wide screens lay out exactly as before (measured in the 1280/390 shots; jsdom has no layout).
+    expect(example.className.split(' ')).toContain('break-words')
+    expect(example.className).not.toMatch(/break-all|truncate|overflow-hidden/)
+  })
+
   it('F3 S-1: "Template v1 · View template", View template opens the hosted template in a new tab', async () => {
     mockConnectInit.mockResolvedValue(WITH_LAUNCH_STACK)
     renderPage()
