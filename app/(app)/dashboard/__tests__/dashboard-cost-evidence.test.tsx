@@ -264,14 +264,14 @@ const PREVIEW_CARDS: Array<[string, string, string, string[], string | null]> = 
   ['Security', 'Security Posture', 'Know where you are exposed before someone else does.', ['See your security risks ranked from most to least serious', 'Get one score out of 100, with the reasons behind it', 'Check your resources against security best practices'], null],
   ['Urgent', 'Top Risk', 'The one problem to address first.', ['Your most serious security finding, front and center', 'A direct link to the exact finding, so you can act on it'], null],
   ['Posture', 'Infrastructure Posture', 'One honest score for your connected account.', ['A single score that combines cost, security and alert coverage', 'See which area is pulling your score down', 'Clear notes wherever the data is only partial'], null],
-  ['Uptime', 'Resource checks', 'Catch trouble before your customers do.', ['See which servers are failing their AWS status checks', 'Know when a resource crosses a CloudWatch alarm threshold'], null],
+  ['Uptime', 'Monitoring', 'Catch trouble before your customers do.', ['See which servers are failing their AWS status checks', 'Know when a resource crosses a CloudWatch alarm threshold'], null],
   ['Ask', 'AI assistant', 'Ask questions about your spend and security.', ['Ask in plain English, no dashboards to learn', 'Answers come from your own account data', 'It tells you plainly when the data is not available'], 'Optimization Engine'],
   ['Weekly', 'Weekly summary', 'Your AWS week in one email.', ['Spend compared with the previous week', 'New security findings and deployments at a glance', 'Sent to your workspace owner every week'], null],
 ]
 const STEPS = [
-  'Create a read-only IAM role in your AWS account using the policy we provide.',
-  'Paste the role ARN into DevControl. We verify access before saving.',
-  'Your first scan runs automatically. Cost data can take a day or two to arrive from AWS.',
+  "Launch DevControl's CloudFormation stack in your AWS account. It creates a read-only role that you own.",
+  "Copy the role ARN from the stack's Outputs into DevControl. We verify access before saving.",
+  'Your first scan runs automatically. On a new AWS account, cost data can take about a day to arrive from AWS.',
 ]
 /** Anything that would read as a figure, amount, share or placeholder. */
 const FABRICATED_VALUE = /\d|\$|%|—|\bN\/A\b/
@@ -323,10 +323,11 @@ function expectPreviewAndSteps() {
   // The hero: the copy, then the sample panel (shown to every role), exactly as approved.
   const hero = within(preview).getByTestId('preview-hero')
   expect([...hero.children].map((child) => child.getAttribute('data-testid'))).toEqual(['preview-hero-copy', 'sample-panel'])
-  // Then the cards' section: its heading and lead, then the cards.
+  // Then the cards' section: its eyebrow (mock v3), heading and lead, then the cards.
   const covers = within(preview).getByTestId('preview-covers')
   expect(hero.nextElementSibling).toBe(covers)
-  expect([...covers.children].map((child) => child.tagName + (child.getAttribute('data-testid') ? `#${child.getAttribute('data-testid')}` : ''))).toEqual(['H2', 'P', 'UL#preview-cards'])
+  expect([...covers.children].map((child) => child.tagName + (child.getAttribute('data-testid') ? `#${child.getAttribute('data-testid')}` : ''))).toEqual(['P#preview-covers-eyebrow', 'H2', 'P', 'UL#preview-cards'])
+  expect(within(covers).getByTestId('preview-covers-eyebrow').textContent).toBe('What you get')
   expectApprovedSamplePanel(document.body)
   expect(heroWords(hero)).not.toMatch(HERO_FORBIDDEN)
   // No ::before / ::after or CSS content anywhere in the preview: no text the word guards cannot see.
