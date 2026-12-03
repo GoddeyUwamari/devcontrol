@@ -29,6 +29,7 @@ import { describeSavingsTotal } from '@/lib/savings-basis'
 import { PAGE_SUBTITLE_CLASS, PAGE_TITLE_CLASS } from '@/components/ui/typography'
 import { CHART_TICK } from '@/lib/chart-theme'
 import { describeSpend, formatUsd, roundCents } from '../cost-display'
+import { CostExplorerNotReadyNote, costExplorerNotReady, STATUS_COST_EXPLORER_NOT_READY, withNotReadySpend } from '../CostExplorerNotReady'
 import Link from 'next/link'
 import { isNotReportedYet, isStillUpdating, STILL_UPDATING_LEGEND, stillUpdatingTooltip, TREND_TOTALS_NOTE, unreportedTrendNote, type CostReportState } from '@/lib/cost-trend-basis'
 
@@ -334,7 +335,9 @@ export default function EfficiencyPage() {
   // figures only, with their basis and K of N; an unpriced resource is never $0.
   const model = buildEfficiencyModel(isDemoActive ? DEMO_EFFICIENCY_RESOURCES : resources, isDemoActive ? DEMO_WASTEFUL_SAVINGS : {})
   // Source A — the Total Spend KPI, with its provenance (see costSummary above).
-  const realSpend = describeSpend(costSummary?.spend, { isLoading: costSummaryLoading, isError: costSummaryError })
+  // Copy bundle item 5: Cost Explorer isn't enabled or its data isn't ready yet: the Connect page's copy and state.
+  const ceNotReady = costExplorerNotReady(costSummary, { isError: costSummaryError, isDemo: isDemoActive })
+  const realSpend = withNotReadySpend(describeSpend(costSummary?.spend, { isLoading: costSummaryLoading, isError: costSummaryError, costExplorerCode: costSummary?.costExplorerCode }), ceNotReady)
 
   // Real-mode KPI cards. No period-over-period deltas are computed for real data,
   // so none is shown (a 0 here used to render as a fabricated "0% vs previous").
@@ -459,6 +462,8 @@ export default function EfficiencyPage() {
         )}
       </div>
 
+      {!connectionLoading && !notConnected && ceNotReady && <CostExplorerNotReadyNote className="mb-6" />}
+
       {connectionLoading ? <NotConnectedLoading tiles={4} /> : (<>
 
       {/* ── KPI CARDS ── */}
@@ -534,7 +539,7 @@ export default function EfficiencyPage() {
             <div style={{ padding: '48px 0', textAlign: 'center' }}>
               <p className="text-meta text-ink-muted">
                 {!isDemoActive && realCostTrendError
-                  ? 'The spend trend could not be retrieved from AWS Cost Explorer.'
+                  ? (ceNotReady ? STATUS_COST_EXPLORER_NOT_READY : 'The spend trend could not be retrieved from AWS Cost Explorer.')
                   : 'No cost trend data available yet'}
               </p>
             </div>

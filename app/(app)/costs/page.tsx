@@ -35,6 +35,7 @@ import { formatSavingsCurrency } from '@/lib/utils'
 import { PAGE_SUBTITLE_CLASS, PAGE_TITLE_CLASS } from '@/components/ui/typography'
 import { CHART_TICK, CHART_TOOLTIP } from '@/lib/chart-theme'
 import { DEFAULT_PRICE_SUFFIX, countSubCentFigures, formatRecommendationSavings, isDefaultPriceEstimate } from '@/lib/savings-basis'
+import { CostExplorerNotReadyNote, costExplorerNotReady, STATUS_COST_EXPLORER_NOT_READY, withNotReadySpend } from './CostExplorerNotReady'
 import { describeMonthOverMonth, describeSpend, MOM_BASIS_LABEL, MOM_NET_NOTE, noFinalDayThisMonth, previousMonthLine, roundCents } from './cost-display'
 import { isNotReportedYet, isStillUpdating, NOT_REPORTED_TOOLTIP, STILL_UPDATING_LEGEND, TREND_TOTALS_NOTE, unreportedTrendNote } from '@/lib/cost-trend-basis'
 import { costsTrendChartData, costsTrendTooltipLines, type CostsTrendRow } from './trend-chart-data'
@@ -280,9 +281,11 @@ export default function CostsPage() {
   // Whether the trend has real Cost Explorer points to show; an empty or failed series is never drawn as $0.
   const hasTrendData = isDemoActive || (!costTrendLoading && !costTrendError && costTrend.length > 0)
 
+  // Copy bundle item 5: Cost Explorer isn't enabled or its data isn't ready yet: the Connect page's copy and state.
+  const ceNotReady = costExplorerNotReady(costSummary, { isError: costSummaryError, isDemo: isDemoActive })
   const spend = isDemoActive
     ? { ...describeSpend(demo?.spendSection, { isLoading: false, isError: false }), sub: 'Demo data' }
-    : describeSpend(costSummary?.spend, { isLoading: costSummaryLoading, isError: costSummaryError })
+    : withNotReadySpend(describeSpend(costSummary?.spend, { isLoading: costSummaryLoading, isError: costSummaryError, costExplorerCode: costSummary?.costExplorerCode }), ceNotReady)
   // Month-over-month is FIXED to this month's finished days vs the same days last month (the
   // backend's comparison over a 90-day trend, costSummary.monthOverMonth), independent of the
   // chart range. Shown in a neutral colour whichever way it moves (founder ruling Q3).
@@ -573,6 +576,8 @@ export default function CostsPage() {
         )}
       </div>
 
+      {accountConnected && ceNotReady && <CostExplorerNotReadyNote className="mb-6" />}
+
       {connectionLoading ? <NotConnectedLoading tiles={5} /> : (<>
 
       {/* ── KPI ROW: shown once (spec item 6); five tiles (founder D1) ── */}
@@ -695,7 +700,7 @@ export default function CostsPage() {
           <div className={`${notConnected ? 'py-6' : 'h-60'} flex items-center justify-center text-center px-4`}>
             <p className="text-meta text-ink-muted m-0">
               {costTrendError
-                ? 'The spend trend could not be retrieved from AWS Cost Explorer.'
+                ? (ceNotReady ? STATUS_COST_EXPLORER_NOT_READY : 'The spend trend could not be retrieved from AWS Cost Explorer.')
                 : 'No AWS Cost Explorer spend data is available for this range.'}
             </p>
           </div>
@@ -878,7 +883,7 @@ export default function CostsPage() {
         showBasis={!notConnected && !isDemoActive}
         message={
           !isDemoActive && costTrendLoading ? 'Loading…'
-            : costTrendError ? 'Cost by service could not be retrieved from AWS Cost Explorer.'
+            : costTrendError ? (ceNotReady ? STATUS_COST_EXPLORER_NOT_READY : 'Cost by service could not be retrieved from AWS Cost Explorer.')
             : !hasTrendData ? 'No AWS Cost Explorer spend data is available for this range.'
             : 'Cost by AWS service is not available for this range.'
         }
