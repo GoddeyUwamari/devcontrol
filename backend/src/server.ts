@@ -55,7 +55,8 @@ import { createForecastRoutes } from './routes/forecast.routes';
 import { createCustomRulesRoutes } from './routes/custom-anomaly-rules.routes';
 import { createAnomaliesRoutes } from './routes/anomalies.routes';
 import { createCostAnomaliesRoutes } from './routes/cost-anomalies.routes';
-import { setNinetyDayTrendListener } from './services/aws-cost.service';
+import { setCostReadSucceededListener, setNinetyDayTrendListener } from './services/aws-cost.service';
+import { afterCostExplorerReadSucceeded } from './services/cost-explorer-ready';
 import { createCostAnomalyPiggyback } from './services/cost-anomalies/piggyback';
 import { createSloRoutes } from './routes/slo.routes';
 import { createDoraBenchmarksRoutes } from './routes/dora-benchmarks.routes';
@@ -207,6 +208,10 @@ app.use('/api/cost-anomalies', createCostAnomaliesRoutes());
 // Detection after each real 90-day Cost Explorer trend fetch; does nothing
 // (touches no table) while the flag is off.
 setNinetyDayTrendListener(createCostAnomalyPiggyback());
+// Cost Explorer not-ready fix (F4/F7): after each successful Cost Explorer read, a saved
+// not_ready Cost Explorer check for that connection becomes verified (no AWS request), and
+// a home-region proposal never made is retried once. Never delays or fails the read.
+setCostReadSucceededListener((read) => afterCostExplorerReadSucceeded(read));
 
 // Forecast routes
 app.use('/api/forecast', createForecastRoutes(pool));

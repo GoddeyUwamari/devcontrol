@@ -839,7 +839,8 @@ describe('Connect AWS page: fix text per action', () => {
   it.each([
     ['ce:GetCostAndUsage', 'denied', "To fix: this permission comes from the DevControlReadExtras inline policy. Check that it's attached and that its JSON matches the policy on this page."],
     ['resource-explorer-2:Search', 'denied', "To fix: this permission comes from the DevControlReadExtras inline policy. Check that it's attached and that its JSON matches the policy on this page."],
-    ['ce:GetCostAndUsage', 'not_verified', "To check: this permission comes from DevControlReadExtras. Check that it's attached."],
+    // Cost Explorer not-ready fix, F6 (Dec 2): the `other` hint now says Cost Explorer may not be set up yet.
+    ['ce:GetCostAndUsage', 'not_verified', "To check: this permission comes from DevControlReadExtras. If it's attached, Cost Explorer may not be set up in this account yet."],
     ['resource-explorer-2:Search', 'not_verified', 'To check: this permission comes from DevControlReadExtras. If it is attached, Resource Explorer may not be set up in this account.'],
     // Region-access PR 1 N-1: the Resource Explorer calls made before the Search come from ViewOnlyAccess only.
     ['resource-explorer-2:GetIndex', 'denied', "To fix: ViewOnlyAccess allows this. Check that it's attached to the role."],

@@ -174,7 +174,14 @@ export class StatsController {
       // The month state's reason as a code and words, in every state. A section
       // without data (e.g. DAY1-D17 cost_metric_missing) keeps only its words.
       const monthStateReason = costs.monthState?.reason ?? null;
-      res.json({ success: true, data: { spend, monthOverMonth, monthStateReason } });
+      // Cost Explorer not-ready fix (F6): only when Cost Explorer isn't enabled or its data isn't
+      // ready yet, that code (cost_explorer_not_enabled / cost_explorer_not_ready), also when an
+      // inventory estimate stands in (monthStateReason then says estimate_only). The Dashboard,
+      // "What this scan covers" and the Infrastructure overview word both as one state. Absent
+      // otherwise, so every other response is byte-for-byte what it was.
+      const ceCode = costs.costExplorer?.code;
+      const notReady = ceCode === 'cost_explorer_not_enabled' || ceCode === 'cost_explorer_not_ready' ? { costExplorerCode: ceCode } : {};
+      res.json({ success: true, data: { spend, monthOverMonth, monthStateReason, ...notReady } });
     } catch (error: any) {
       // The raw failure can carry SQL or AWS detail: server log only.
       console.error('[Stats Controller] Cost summary error:', error?.message ?? error);

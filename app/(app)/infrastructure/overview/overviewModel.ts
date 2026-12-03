@@ -32,7 +32,7 @@ import type { AccountSecurityFinding, ComplianceSeverity } from '@/lib/services/
 import type { CostSummary, RecommendationStats } from '@/lib/types'
 import type { SeverityLevel } from '@/lib/utils/severity-colors'
 import { describeCeilings, describeCeilingsWithoutEstimate, NO_DOLLAR_ESTIMATE, NONE_FOUND } from '@/lib/savings-basis'
-import { formatUsd, NO_BILLED_DAYS_YET, spendDaysLabel } from '../../costs/cost-display'
+import { COST_EXPLORER_NOT_READY_TEXT, formatUsd, isCostExplorerNotReadyCode, NO_BILLED_DAYS_YET, spendDaysLabel } from '../../costs/cost-display'
 import { describeServicesSpend, SPEND_UNAVAILABLE_TEXT } from '../../services/SummaryTiles'
 import { SEVERITY_LABEL, STATUS_LABEL, typeLabel } from '../../services/AttentionTable'
 import { footerText, type Rich } from '../../services/regionCoverage'
@@ -536,7 +536,8 @@ function spendTile(i: OverviewInputs): Tile {
   const spend = describeServicesSpend({ loading: i.costSummary.status === 'loading', error: i.costSummary.status === 'error', summary })
   if (spend.kind === 'loading') return { ...base, value: '…', captions: [], line: null }
   if (spend.kind === 'unavailable') {
-    const reason = summary?.spend?.reason
+    // F6 (Cost Explorer not-ready fix): why there is no billed figure, when Cost Explorer isn't ready yet.
+    const reason = isCostExplorerNotReadyCode(summary?.costExplorerCode) ? COST_EXPLORER_NOT_READY_TEXT : summary?.spend?.reason
     return { ...base, value: SPEND_UNAVAILABLE_TEXT, captions: reason ? [[reason]] : [], line: reason ? [reason] : null }
   }
   const asOf = summary?.spend.asOf
@@ -749,7 +750,7 @@ export function costByService(cost: Loadable<CostSummary>): CostByServiceView {
     return { status: 'unavailable', sub: null, asOf, rows: [], unavailable: `No billed days yet this month${days ? ` (${days}, UTC)` : ''}. Services appear here once AWS Cost Explorer reports them.` }
   }
   if (spend.kind !== 'billed' || !Array.isArray(top)) {
-    const reason = summary?.spend?.reason || OVERVIEW_COPY.costExplorerNotYet
+    const reason = (isCostExplorerNotReadyCode(summary?.costExplorerCode) ? COST_EXPLORER_NOT_READY_TEXT : null) || summary?.spend?.reason || OVERVIEW_COPY.costExplorerNotYet
     return { status: 'unavailable', sub: null, asOf: null, rows: [], unavailable: `${OVERVIEW_COPY.costByServiceUnavailable}${reason}` }
   }
   const data = summary!.spend.data!

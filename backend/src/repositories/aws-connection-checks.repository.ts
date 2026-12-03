@@ -33,7 +33,13 @@ import {
   type HealthRow,
 } from '../services/connection-health';
 import type { PolicyCompareResult } from '../services/connect-policy-compare';
-import { knownRefusedAction, type PermissionCheckEntry } from '../services/connect-permission-check';
+import {
+  COST_EXPLORER_ACTION,
+  isKnownPermissionStatus,
+  knownNotVerifiedCause,
+  knownRefusedAction,
+  type PermissionCheckEntry,
+} from '../services/connect-permission-check';
 import type { SourceStatus } from '../services/source-outcome';
 import { insertAuditEventInTransaction, type AuditRequestContext } from '../services/auditEvents.service';
 
@@ -118,10 +124,15 @@ export interface ConnectionChecksRow extends HealthRow {
 
 type Db = Pick<ClientBase, 'query'>;
 
-/** The fields of a permission entry that are stored and served: action, status, and a known refusedAction (knownRefusedAction). */
-function savedPermissionEntry({ action, status, refusedAction }: PermissionCheckEntry): PermissionCheckEntry {
+/**
+ * The fields of a permission entry that are stored and served: action, status, a known
+ * refusedAction (knownRefusedAction) and a known not_verified cause (knownNotVerifiedCause).
+ */
+function savedPermissionEntry({ action, status, refusedAction, cause }: PermissionCheckEntry): PermissionCheckEntry {
   const refused = knownRefusedAction(action, status, refusedAction);
-  return refused ? { action, status, refusedAction: refused } : { action, status };
+  if (refused) return { action, status, refusedAction: refused };
+  const known = knownNotVerifiedCause(action, status, cause);
+  return known ? { action, status, cause: known } : { action, status };
 }
 
 /** PostgreSQL's undefined_table: the migration is not applied yet. */
@@ -417,8 +428,6 @@ export interface ConnectionChecksView {
 
 const iso = (d: Date | string | null) => (d ? new Date(d).toISOString() : null);
 
-const PERMISSION_STATUSES = new Set(['verified', 'denied', 'not_verified']);
-
 export function connectionChecksView(row: ConnectionChecksRow | null, now: Date): ConnectionChecksView {
   const health = displayHealth(
     row
@@ -439,7 +448,7 @@ export function connectionChecksView(row: ConnectionChecksRow | null, now: Date)
     row?.permission_results && row.permission_checked_at && Array.isArray(row.permission_results)
       ? {
           checks: row.permission_results
-            .filter((c) => c && typeof c.action === 'string' && PERMISSION_STATUSES.has(c.status))
+            .filter((c) => c && typeof c.action === 'string' && isKnownPermissionStatus(c.action, c.status))
             .map(savedPermissionEntry),
           checkedAt: iso(row.permission_checked_at)!,
           trigger: row.permission_trigger as PermissionTrigger,
@@ -556,6 +565,79 @@ export async function saveHomeRegionProposal(
           SET home_region_proposal_state = $3, home_region_proposal = $4::jsonb, home_region_proposed_at = $5, updated_at = now()
         WHERE organization_id = $1 AND aws_account_id = $2 AND home_region_proposal_state IS NULL`,
       [organizationId, awsAccountRowId, saved.state, saved.proposal === null ? null : JSON.stringify(saved.proposal), saved.at]
+    );
+    return (result.rowCount ?? 0) > 0;
+  });
+}
+
+/**
+ * Cost Explorer not-ready fix, F7 (the S-2 retry): saves a proposal evaluated after the
+ * connection's saved Cost Explorer check went from not_ready to verified, fenced on that
+ * connection, only while no proposal was ever made for it (none saved, or the connect-time
+ * one was unavailable). A proposed, split, no_signal, accepted, dismissed or superseded
+ * proposal is never replaced. True when it was saved.
+ */
+export async function saveRetriedHomeRegionProposal(
+  organizationId: string,
+  identity: string,
+  awsAccountRowId: string,
+  saved: { state: 'proposed' | 'split' | 'no_signal'; proposal: StoredHomeRegionProposal; at: Date },
+  source: FenceConnectionSource = defaultPool
+): Promise<boolean> {
+  return withConnectionFence(source, organizationId, identity, async (client) => {
+    const result = await client.query(
+      `UPDATE aws_connection_checks
+          SET home_region_proposal_state = $3, home_region_proposal = $4::jsonb, home_region_proposed_at = $5, updated_at = now()
+        WHERE organization_id = $1 AND aws_account_id = $2
+          AND (home_region_proposal_state IS NULL OR home_region_proposal_state = 'unavailable')`,
+      [organizationId, awsAccountRowId, saved.state, JSON.stringify(saved.proposal), saved.at]
+    );
+    return (result.rowCount ?? 0) > 0;
+  });
+}
+
+/** Whether no home-region proposal was ever made for the connection (F7): none saved, or unavailable. */
+export function homeRegionProposalNeverMade(row: Pick<HomeRegionProposalRow, 'state'> | null): boolean {
+  return row === null || row.state === null || row.state === 'unavailable';
+}
+
+/**
+ * Cost Explorer not-ready fix, F4: a successful Cost Explorer read for the connection turns its
+ * saved ce:GetCostAndUsage not_ready entry into verified. No AWS request. The read was made with
+ * the connection's own role, so it is evidence for that action.
+ *
+ *   - One connection only: the organization AND its aws_accounts row the read used, fenced on
+ *     that row's identity (a connection that changed meanwhile gets nothing: ConnectionChangedError).
+ *   - Only a not_ready ce:GetCostAndUsage entry changes; every other entry (denied included) is
+ *     kept as it is, in its order. Idempotent: once nothing is not_ready, nothing is written.
+ *   - Monotonic: never over a check saved after the read started (`readStartedAt`). The check's
+ *     own date and trigger are kept (the other five entries were not checked again).
+ *
+ * True when this call changed the entry.
+ */
+export async function markCostExplorerCheckVerified(
+  organizationId: string,
+  identity: string,
+  awsAccountRowId: string,
+  readStartedAt: Date,
+  source: FenceConnectionSource = defaultPool
+): Promise<boolean> {
+  return withConnectionFence(source, organizationId, identity, async (client) => {
+    const result = await client.query(
+      `UPDATE aws_connection_checks
+          SET permission_results = (
+                SELECT jsonb_agg(
+                         CASE WHEN entry->>'action' = $3 AND entry->>'status' = 'not_ready'
+                              THEN jsonb_build_object('action', entry->'action', 'status', 'verified')
+                              ELSE entry END
+                         ORDER BY position)
+                  FROM jsonb_array_elements(permission_results) WITH ORDINALITY AS entries(entry, position)),
+              updated_at = now()
+        WHERE organization_id = $1 AND aws_account_id = $2
+          AND jsonb_typeof(permission_results) = 'array'
+          AND permission_results @> jsonb_build_array(jsonb_build_object('action', $3::text, 'status', 'not_ready'))
+          AND permission_checked_at <= $4`,
+      [organizationId, awsAccountRowId, COST_EXPLORER_ACTION, readStartedAt]
     );
     return (result.rowCount ?? 0) > 0;
   });

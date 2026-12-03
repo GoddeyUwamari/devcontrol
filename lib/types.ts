@@ -664,6 +664,12 @@ export interface CostMonthOverMonthEvidence {
 export interface CostSummary {
   spend: ContextSection<CostSpendEvidence>;
   monthOverMonth: ContextSection<CostMonthOverMonthEvidence>;
+  /**
+   * Cost Explorer not-ready fix (F6): present only when Cost Explorer isn't enabled for the account
+   * or its data isn't ready yet (backend stats.controller getCostSummary). Both codes read as one state
+   * (isCostExplorerNotReadyCode).
+   */
+  costExplorerCode?: 'cost_explorer_not_enabled' | 'cost_explorer_not_ready' | (string & {});
 }
 
 // Cost Metrics

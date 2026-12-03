@@ -162,6 +162,42 @@ function notifyNinetyDayTrendFetched(fetched: Parameters<NinetyDayTrendListener>
   }
 }
 
+/**
+ * Cost Explorer not-ready fix (F4/F7): called after every REAL Cost Explorer read that
+ * succeeded (month to date, any trend range, the credit-evidence read; never on a cache
+ * hit, never on a failure), with the connection row whose credentials made it, when the
+ * read started, and that read's own Cost Explorer client. server.ts registers
+ * afterCostExplorerReadSucceeded (cost-explorer-ready.ts): a saved not_ready Cost Explorer
+ * check becomes verified, and a home-region proposal never made is retried once. The
+ * listener is not awaited: it never delays or fails the read; its errors are logged by
+ * name and dropped.
+ */
+export type CostReadSucceededListener = (read: {
+  organizationId: string
+  account: AwsAccountRow
+  readStartedAt: Date
+  costExplorer: CostExplorerClient
+}) => unknown
+
+let costReadSucceededListener: CostReadSucceededListener | null = null
+
+/** Registers (or, with null, removes) the one successful-read listener. */
+export function setCostReadSucceededListener(listener: CostReadSucceededListener | null): void {
+  costReadSucceededListener = listener
+}
+
+function notifyCostReadSucceeded(read: Parameters<CostReadSucceededListener>[0]): void {
+  const listener = costReadSucceededListener
+  if (!listener) return
+  const logFailure = (error: unknown) =>
+    console.error('[cost-read] successful-read listener failed:', error instanceof Error ? error.name : 'unknown error')
+  try {
+    Promise.resolve(listener(read)).catch(logFailure)
+  } catch (error) {
+    logFailure(error)
+  }
+}
+
 export interface CostTrendPoint {
   date: string
   compute: number
@@ -696,6 +732,17 @@ class AWSCostService {
     return instance
   }
 
+  /**
+   * F4/F7: this instance's Cost Explorer read for `account` succeeded (notifyCostReadSucceeded,
+   * not awaited). `readStartedAt` is when the read began, before its AssumeRole.
+   */
+  private static costReadSucceeded(orgService: AWSCostService, organizationId: string, account: AwsAccountRow, readStartedAt: Date): void {
+    // Static, reading the instance's client defensively: an instance without a client (or a test's
+    // stand-in for createForOrg) tells no one, and never fails the read.
+    const client = orgService?.costExplorerClient
+    if (client) notifyCostReadSucceeded({ organizationId, account, readStartedAt, costExplorer: client })
+  }
+
   /** An organization-scoped operation was called without an organization: never answered from anywhere else. */
   private requireOrganizationId(organizationId: unknown): asserts organizationId is string {
     if (typeof organizationId !== 'string' || organizationId.trim() === '') {
@@ -759,6 +806,7 @@ class AWSCostService {
     const fetchPromise = (async () => {
       const orgService = await AWSCostService.createForOrg(organizationId, this.dbPool || pool, account)
       const result = await orgService.queryMonthlyCosts(period, now)
+      AWSCostService.costReadSucceeded(orgService, organizationId, account, now)
       // Stamped once, right here, at the moment the real Cost Explorer call
       // actually succeeded -- not when a later cache hit happens to be read.
       const fetchedAt = new Date().toISOString()
@@ -982,6 +1030,7 @@ class AWSCostService {
     const fetchPromise = (async () => {
       const orgService = await AWSCostService.createForOrg(organizationId, this.dbPool || pool, account)
       const result = await orgService.queryCostTrend(period, now)
+      AWSCostService.costReadSucceeded(orgService, organizationId, account, now)
       pruneExpired(this.costTrendCache, AWSCostService.MONTHLY_COST_CACHE_TTL, Date.now())
       const timestamp = Date.now()
       this.costTrendCache.set(cacheKey, { data: result, timestamp })
@@ -1026,6 +1075,7 @@ class AWSCostService {
     period: { start: string; end: string }
   ): Promise<Array<{ month: string; recordType: string; service: string; amount: number }>> {
     this.requireOrganizationId(organizationId)
+    const readStartedAt = new Date()
     const orgService = await AWSCostService.createForOrg(organizationId, this.dbPool || pool, account)
     const results = await getCostAndUsageAllPages(orgService.customerCostExplorer(), {
       TimePeriod: { Start: period.start, End: period.end },
@@ -1036,6 +1086,7 @@ class AWSCostService {
         { Type: 'DIMENSION', Key: 'SERVICE' },
       ],
     })
+    AWSCostService.costReadSucceeded(orgService, organizationId, account, readStartedAt)
     return results.flatMap((result) => {
       const month = (result.TimePeriod?.Start || '').slice(0, 7) + '-01'
       return (result.Groups ?? []).map((group) => ({

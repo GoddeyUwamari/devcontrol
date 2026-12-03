@@ -409,6 +409,79 @@ describe('Resource Explorer prerequisite refused (region-access PR 1 review N-1)
   });
 });
 
+describe('Cost Explorer not ready (Cost Explorer not-ready fix, F2/F5): not_ready is saved and served', () => {
+  const NOT_ENABLED = 'User not enabled for cost explorer access';
+  const ceEntryOf = (checksList: Array<Record<string, unknown>>) => checksList.find((c) => c.action === 'ce:GetCostAndUsage');
+  const ceFails = (error: Error) => (probes.costExplorer.send as jest.Mock).mockRejectedValue(error);
+
+  it('connect: not enabled is not_ready in the response, the row and the reload (GET /checks on another instance)', async () => {
+    ceFails(Object.assign(new Error(NOT_ENABLED), { name: 'AccessDeniedException', $metadata: { httpStatusCode: 400 } }));
+    const who = await insertOrg();
+    actAs(who);
+    const res = await connect(roleArnFor(uniqueAccountId()));
+    expect(res.status).toBe(201);
+    const expected = { action: 'ce:GetCostAndUsage', status: 'not_ready' };
+    expect(ceEntryOf(res.body.permissionCheck.checks)).toEqual(expected);
+    expect(ceEntryOf(res.body.checks.permissionCheck.checks)).toEqual(expected);
+    expect(ceEntryOf((await checksRow(who.orgId)).permission_results)).toEqual(expected);
+    const reload = await checks(app2.url);
+    expect(reload.body.data.permissionCheck.checks).toEqual([
+      { action: 'ec2:DescribeRegions', status: 'verified' },
+      { action: 's3:ListAllMyBuckets', status: 'verified' },
+      { action: 'lambda:ListFunctions', status: 'verified' },
+      { action: 'cloudwatch:GetMetricData', status: 'verified' },
+      expected,
+      // This suite's Resource Explorer stub answers GetIndex with no index: not_verified, as before.
+      { action: 'resource-explorer-2:Search', status: 'not_verified' },
+    ]);
+    expect(JSON.stringify([res.body, reload.body])).not.toMatch(/not enabled for cost explorer/i);
+  });
+
+  it('Check again: data not ready (DataUnavailableException) is saved as not_ready and served', async () => {
+    const who = await connected();
+    ceFails(Object.assign(new Error('The requested data is unavailable.'), { name: 'DataUnavailableException', $metadata: { httpStatusCode: 400 } }));
+    const res = await checkAgain();
+    expect(res.status).toBe(200);
+    expect(ceEntryOf(res.body.data.permissionCheck.checks)).toEqual({ action: 'ce:GetCostAndUsage', status: 'not_ready' });
+    expect(await checksRow(who.orgId)).toMatchObject({ permission_trigger: 'check_again' });
+    expect(ceEntryOf((await checksRow(who.orgId)).permission_results)).toEqual({ action: 'ce:GetCostAndUsage', status: 'not_ready' });
+    expect(ceEntryOf((await checks(app2.url)).body.data.permissionCheck.checks)).toEqual({ action: 'ce:GetCostAndUsage', status: 'not_ready' });
+  });
+
+  it('Check again: a real denial stays denied (the fail-safe), throttling is not_verified with cause transient', async () => {
+    await connected();
+    ceFails(Object.assign(new Error('User: arn:aws:sts::111122223333:assumed-role/R/S is not authorized to perform: ce:GetCostAndUsage'), { name: 'AccessDeniedException', $metadata: { httpStatusCode: 403 } }));
+    const denied = await checkAgain();
+    expect(ceEntryOf(denied.body.data.permissionCheck.checks)).toEqual({ action: 'ce:GetCostAndUsage', status: 'denied' });
+    expect(JSON.stringify(denied.body)).not.toMatch(/not authorized|111122223333/);
+
+    await connected();
+    ceFails(Object.assign(new Error('Rate exceeded'), { name: 'ThrottlingException', $metadata: { httpStatusCode: 400 } }));
+    const busy = await checkAgain();
+    expect(ceEntryOf(busy.body.data.permissionCheck.checks)).toEqual({ action: 'ce:GetCostAndUsage', status: 'not_verified', cause: 'transient' });
+    expect(ceEntryOf((await checks(app2.url)).body.data.permissionCheck.checks)).toEqual({ action: 'ce:GetCostAndUsage', status: 'not_verified', cause: 'transient' });
+  });
+
+  it('a stored not_ready on another action, an unknown status, or an unknown cause is never served', async () => {
+    const who = await connected();
+    await pool.query(`UPDATE aws_connection_checks SET permission_results = $2::jsonb WHERE organization_id = $1`, [who.orgId, JSON.stringify([
+      { action: 'ce:GetCostAndUsage', status: 'not_ready' },
+      { action: 's3:ListAllMyBuckets', status: 'not_ready' },
+      { action: 'lambda:ListFunctions', status: 'pending' },
+      { action: 'cloudwatch:GetMetricData', status: 'not_verified', cause: 'transient' },
+      { action: 'ec2:DescribeRegions', status: 'denied', cause: 'transient' },
+      { action: 'resource-explorer-2:Search', status: 'verified' },
+    ])]);
+    const res = await checks();
+    expect(res.body.data.permissionCheck.checks).toEqual([
+      { action: 'ce:GetCostAndUsage', status: 'not_ready' },
+      { action: 'cloudwatch:GetMetricData', status: 'not_verified' },
+      { action: 'ec2:DescribeRegions', status: 'denied' },
+      { action: 'resource-explorer-2:Search', status: 'verified' },
+    ]);
+  });
+});
+
 describe('GET /api/aws/accounts/checks and connection.health', () => {
   it('after a reload (another app instance): the saved results; never the role ID; checkAgain for the owner only', async () => {
     const who = await connected();

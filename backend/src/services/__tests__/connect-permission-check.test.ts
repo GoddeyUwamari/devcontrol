@@ -6,8 +6,11 @@
 import { DescribeRegionsCommand } from '@aws-sdk/client-ec2';
 import { GetCostAndUsageCommand } from '@aws-sdk/client-cost-explorer';
 import { GetDefaultViewCommand, GetIndexCommand, SearchCommand } from '@aws-sdk/client-resource-explorer-2';
+import { CostExplorerServiceException, DataUnavailableException } from '@aws-sdk/client-cost-explorer';
 import {
   PERMISSION_CHECKS,
+  isKnownPermissionStatus,
+  knownNotVerifiedCause,
   knownRefusedAction,
   permissionStatusOf,
   runPermissionCheck,
@@ -294,5 +297,103 @@ describe('knownRefusedAction (what is stored and served as refusedAction)', () =
     for (const value of ['resource-explorer-2:Search', 's3:ListAllMyBuckets', 'User: arn:aws:sts::123456789012:x', '', null, undefined, 7, {}]) {
       expect(knownRefusedAction(SEARCH, 'denied', value)).toBeUndefined();
     }
+  });
+});
+
+describe('runPermissionCheck: the Cost Explorer probe (Cost Explorer not-ready fix, F1/F2/F5/F6)', () => {
+  const NOT_ENABLED = 'User not enabled for cost explorer access';
+  const SCP_DENIAL = 'User: arn:aws:sts::111122223333:assumed-role/DevControlRole/x is not authorized to perform: ce:GetCostAndUsage with an explicit deny in a service control policy';
+  const plain = (name: string, message: string, status = 400) => Object.assign(new Error(message), { name, $metadata: { httpStatusCode: status } });
+  const ceEntry = async (error: unknown) => {
+    const c = clients({ costExplorer: jest.fn().mockRejectedValue(error) });
+    const report = await runPermissionCheck({ credentials: creds, region: 'us-east-1', context: 'test org', clients: c });
+    return { report, entry: report.checks.find((e) => e.action === 'ce:GetCostAndUsage')! };
+  };
+
+  it.each([
+    ['not enabled (AccessDeniedException + the exact phrase, 400)', plain('AccessDeniedException', NOT_ENABLED, 400), { action: 'ce:GetCostAndUsage', status: 'not_ready' }],
+    ['not enabled, 403, upper case', plain('AccessDeniedException', NOT_ENABLED.toUpperCase(), 403), { action: 'ce:GetCostAndUsage', status: 'not_ready' }],
+    ['not enabled, the SDK service exception', new CostExplorerServiceException({ name: 'AccessDeniedException', $fault: 'client', message: NOT_ENABLED, $metadata: { httpStatusCode: 400 } }), { action: 'ce:GetCostAndUsage', status: 'not_ready' }],
+    ['data not ready (DataUnavailableException)', new DataUnavailableException({ $metadata: { httpStatusCode: 400 }, message: 'The requested data is unavailable.' }), { action: 'ce:GetCostAndUsage', status: 'not_ready' }],
+    ['data not ready (BillingViewHealthStatusException)', plain('BillingViewHealthStatusException', 'x'), { action: 'ce:GetCostAndUsage', status: 'not_ready' }],
+    ['an IAM denial', plain('AccessDeniedException', 'User: arn:aws:sts::111122223333:assumed-role/R/S is not authorized to perform: ce:GetCostAndUsage', 403), { action: 'ce:GetCostAndUsage', status: 'denied' }],
+    ['an SCP denial', plain('AccessDeniedException', SCP_DENIAL, 403), { action: 'ce:GetCostAndUsage', status: 'denied' }],
+    ['the fail-safe: a reworded denial', plain('AccessDeniedException', 'Cost Explorer is disabled', 400), { action: 'ce:GetCostAndUsage', status: 'denied' }],
+    ['the fail-safe: an empty denial', plain('AccessDeniedException', '', 400), { action: 'ce:GetCostAndUsage', status: 'denied' }],
+    ['throttling', plain('ThrottlingException', 'Rate exceeded'), { action: 'ce:GetCostAndUsage', status: 'not_verified', cause: 'transient' }],
+    ['LimitExceededException', plain('LimitExceededException', 'x'), { action: 'ce:GetCostAndUsage', status: 'not_verified', cause: 'transient' }],
+    ['a 503', plain('ServiceUnavailable', 'x', 503), { action: 'ce:GetCostAndUsage', status: 'not_verified', cause: 'transient' }],
+    ['ECONNRESET', Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }), { action: 'ce:GetCostAndUsage', status: 'not_verified', cause: 'transient' }],
+    ['UnrecognizedClientException', plain('UnrecognizedClientException', 'x'), { action: 'ce:GetCostAndUsage', status: 'not_verified' }],
+    ['an unknown error', plain('SomethingElse', 'x'), { action: 'ce:GetCostAndUsage', status: 'not_verified' }],
+  ])('%s', async (_label, error, expected) => {
+    const { entry } = await ceEntry(error);
+    expect(entry).toEqual(expected);
+  });
+
+  it('the probe\'s own timeout is transient', async () => {
+    jest.useFakeTimers();
+    try {
+      const c = clients({ costExplorer: jest.fn().mockReturnValue(new Promise(() => {})) });
+      const pending = runPermissionCheck({ credentials: creds, region: 'us-east-1', context: 'test', clients: c, timeoutMs: 5_000 });
+      await jest.advanceTimersByTimeAsync(5_000);
+      const report = await pending;
+      expect(report.checks.find((e) => e.action === 'ce:GetCostAndUsage')).toEqual({ action: 'ce:GetCostAndUsage', status: 'not_verified', cause: 'transient' });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('the other five probes are unaffected: the same errors on them keep the narrow rule, with no cause', async () => {
+    const c = clients({
+      s3: jest.fn().mockRejectedValue(plain('AccessDenied', NOT_ENABLED, 403)),
+      lambda: jest.fn().mockRejectedValue(plain('ThrottlingException', 'x')),
+      cloudWatch: jest.fn().mockRejectedValue(plain('DataUnavailableException', 'x')),
+      costExplorer: jest.fn().mockRejectedValue(plain('AccessDeniedException', NOT_ENABLED)),
+    });
+    const report = await runPermissionCheck({ credentials: creds, region: 'us-east-1', context: 'test', clients: c });
+    expect(report.checks).toEqual([
+      { action: 'ec2:DescribeRegions', status: 'verified' },
+      { action: 's3:ListAllMyBuckets', status: 'denied' },
+      { action: 'lambda:ListFunctions', status: 'not_verified' },
+      { action: 'cloudwatch:GetMetricData', status: 'not_verified' },
+      { action: 'ce:GetCostAndUsage', status: 'not_ready' },
+      { action: 'resource-explorer-2:Search', status: 'verified' },
+    ]);
+  });
+
+  it('logs the error name and the kind, never the AWS message', async () => {
+    await ceEntry(plain('AccessDeniedException', NOT_ENABLED));
+    await ceEntry(plain('AccessDeniedException', SCP_DENIAL, 403));
+    await ceEntry(plain('ThrottlingException', 'Rate exceeded for 111122223333'));
+    const lines = warnSpy.mock.calls.map((call) => call.join(' ')).filter((line) => line.includes('ce:GetCostAndUsage'));
+    expect(lines).toEqual([
+      '[Connect AWS] Permission check ce:GetCostAndUsage: not_ready (AccessDeniedException, not_enabled) for test org',
+      '[Connect AWS] Permission check ce:GetCostAndUsage: denied (AccessDeniedException, denied) for test org',
+      '[Connect AWS] Permission check ce:GetCostAndUsage: not_verified (ThrottlingException, transient) for test org',
+    ]);
+    const all = JSON.stringify(warnSpy.mock.calls);
+    expect(all).not.toMatch(/not enabled for cost explorer|not authorized|service control policy|111122223333|Rate exceeded/i);
+  });
+
+  it('the report never carries the AWS message', async () => {
+    const { report } = await ceEntry(plain('AccessDeniedException', NOT_ENABLED));
+    expect(JSON.stringify(report)).not.toMatch(/not enabled for cost explorer/i);
+  });
+});
+
+describe('isKnownPermissionStatus and knownNotVerifiedCause (what readers keep)', () => {
+  it('not_ready only on ce:GetCostAndUsage; the three states on every action; anything else dropped', () => {
+    expect(isKnownPermissionStatus('ce:GetCostAndUsage', 'not_ready')).toBe(true);
+    for (const action of ACTIONS.filter((a) => a !== 'ce:GetCostAndUsage')) expect(isKnownPermissionStatus(action, 'not_ready')).toBe(false);
+    for (const action of ACTIONS) for (const status of ['verified', 'denied', 'not_verified']) expect(isKnownPermissionStatus(action, status)).toBe(true);
+    for (const status of ['pending', 'waiting', 'NOT_READY', '', null, undefined, 1]) expect(isKnownPermissionStatus('ce:GetCostAndUsage', status)).toBe(false);
+  });
+  it('cause: transient only, on a not_verified ce:GetCostAndUsage entry only', () => {
+    expect(knownNotVerifiedCause('ce:GetCostAndUsage', 'not_verified', 'transient')).toBe('transient');
+    expect(knownNotVerifiedCause('ce:GetCostAndUsage', 'denied', 'transient')).toBeUndefined();
+    expect(knownNotVerifiedCause('ce:GetCostAndUsage', 'not_ready', 'transient')).toBeUndefined();
+    expect(knownNotVerifiedCause('s3:ListAllMyBuckets', 'not_verified', 'transient')).toBeUndefined();
+    for (const value of ['Rate exceeded', 'other', '', null, undefined, {}]) expect(knownNotVerifiedCause('ce:GetCostAndUsage', 'not_verified', value)).toBeUndefined();
   });
 });

@@ -113,7 +113,8 @@ export function computeDashboardSpendCard(params: {
 }): DashboardSpendCard {
   const { costSummary, isLoading, isError } = params
   const status = { isLoading, isError }
-  const spend = describeSpend(costSummary?.spend, status)
+  // F6: the not-ready wording on the tile and, through its caption, in "What this scan covers".
+  const spend = describeSpend(costSummary?.spend, { ...status, costExplorerCode: costSummary?.costExplorerCode })
   const noFinishedDay = noFinalDayThisMonth(costSummary?.spend)
   const mom = describeMonthOverMonth(costSummary?.monthOverMonth, status, { noFinishedDay })
 

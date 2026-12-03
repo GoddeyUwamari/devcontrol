@@ -30,6 +30,19 @@ interface QueryStatus {
   isLoading: boolean
   /** The request itself failed (no section came back). */
   isError: boolean
+  /** The summary's costExplorerCode (CostSummary), when the caller words the Cost Explorer not-ready state (F6). */
+  costExplorerCode?: string | null
+}
+
+/**
+ * Cost Explorer not-ready fix (founder ruling F6, Dec 2): Cost Explorer isn't enabled for the account
+ * or its data isn't ready yet. One state for both codes (F2), on the Dashboard spend tile, "What this
+ * scan covers" and the Infrastructure overview. Every other failure keeps its own wording.
+ */
+export const COST_EXPLORER_NOT_READY_TEXT = "AWS Cost Explorer isn't ready for this account yet (it can take about a day after it's turned on)"
+export const COST_EXPLORER_NOT_READY_SUB = `Not available · ${COST_EXPLORER_NOT_READY_TEXT}`
+export function isCostExplorerNotReadyCode(code: string | null | undefined): boolean {
+  return code === 'cost_explorer_not_enabled' || code === 'cost_explorer_not_ready'
 }
 
 export interface SpendDisplay {
@@ -85,9 +98,12 @@ export function statsHasSpendFigure(stats: { monthlyAwsCost: number; costSource?
   return stats.monthlyAwsCost > 0 && (stats.costEstimateCoverage?.pricedResources ?? 0) > 0
 }
 
-export function describeSpend(section: ContextSection<CostSpendEvidence> | undefined, { isLoading, isError }: QueryStatus): SpendDisplay {
+export function describeSpend(section: ContextSection<CostSpendEvidence> | undefined, { isLoading, isError, costExplorerCode }: QueryStatus): SpendDisplay {
   const missing = (sub: string): SpendDisplay => ({ label: ACTUAL_SPEND_LABEL, value: '—', sub, amount: null, provenance: null })
   if (isLoading) return missing('Loading…')
+  const notReady = !isError && isCostExplorerNotReadyCode(costExplorerCode)
+  // No estimate either: say why there is no figure (F6), not "Could not be retrieved".
+  if (notReady && section && !section.data) return missing(COST_EXPLORER_NOT_READY_SUB)
   if (isError || !section || section.state === 'error') return missing('Could not be retrieved')
   if ((section.state !== 'available' && section.state !== 'partial') || !section.data) {
     return missing('Not available · no AWS Cost Explorer data or inventory estimate')
@@ -101,7 +117,7 @@ export function describeSpend(section: ContextSection<CostSpendEvidence> | undef
     return {
       label: ESTIMATED_RUN_RATE_LABEL,
       value: `${formatUsd(amount)}/mo`,
-      sub: `${estimateCoverageSub(coverage)} (Cost Explorer unavailable)`,
+      sub: `${estimateCoverageSub(coverage)} (${notReady ? 'Cost Explorer not ready yet' : 'Cost Explorer unavailable'})`,
       amount,
       provenance: 'estimated',
     }
