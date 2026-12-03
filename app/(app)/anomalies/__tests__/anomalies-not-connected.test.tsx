@@ -21,6 +21,8 @@ import AnomaliesPage from '../page'
 const costList = vi.hoisted(() => vi.fn(async () => {
   throw Object.assign(new Error('not enabled'), { response: { status: 503, data: { success: false, code: 'COST_ANOMALIES_NOT_ENABLED' } } })
 }))
+// Copy bundle item 4: the page keys its organization-scoped queries by the organization's id.
+vi.mock('@/lib/contexts/auth-context', () => ({ useAuth: () => ({ organization: { id: 'org-placeholder' } }) }))
 vi.mock('@/lib/services/cost-anomalies.service', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/services/cost-anomalies.service')>()
   const svc = { ...actual.costAnomaliesService, list: costList }
