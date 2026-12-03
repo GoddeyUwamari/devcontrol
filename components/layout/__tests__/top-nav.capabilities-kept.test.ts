@@ -23,7 +23,7 @@ type Entry = { href?: string; badge?: string; desc?: string }
 const desktop = navItems.flatMap((item): Entry[] => item.children ?? [item])
 const mobile = mobileSections.flatMap((section) => section.items)
 
-const COMING_SOON_HREFS = ['/costs/by-team', '/anomalies', '/anomalies/rules', '/developers']
+const COMING_SOON_HREFS = ['/costs/by-team', '/anomalies/rules', '/developers']
 
 describe('no capability left the navigation', () => {
   it('desktop: every entry at 5dd5e593 is still there (a capability must stay listed as Coming soon)', () => {
@@ -36,11 +36,20 @@ describe('no capability left the navigation', () => {
     for (const href of MOBILE_HREFS_AT_5DD5E593) expect(hrefs, `missing ${href}`).toContain(href)
   })
 
-  it('the four not-ready items carry "Coming soon" on desktop and in the phone drawer', () => {
+  it('the three not-ready items carry "Coming soon" on desktop and in the phone drawer', () => {
     for (const href of COMING_SOON_HREFS) {
       expect(desktop.find((c) => c.href === href)?.badge, href).toBe('Coming soon')
       expect(mobile.find((i) => i.href === href)?.badge, href).toBe('Coming soon')
     }
+  })
+
+  it('Anomalies is available: still listed on desktop and in the phone drawer, with no badge', () => {
+    const d = desktop.find((c) => c.href === '/anomalies')
+    const m = mobile.find((i) => i.href === '/anomalies')
+    expect(d, 'desktop /anomalies').toBeDefined()
+    expect(m, 'mobile /anomalies').toBeDefined()
+    expect(d?.badge).toBeUndefined()
+    expect(m?.badge).toBeUndefined()
   })
 
   it('the corrected descriptions make no real-time, AI or "detected threats" claim', () => {

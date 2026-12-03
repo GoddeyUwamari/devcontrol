@@ -332,3 +332,18 @@ describe('anomaly-detection catalog entry (F-7)', () => {
     expect(f.label).not.toMatch(/cpu|invocation|error[- ]?rate/i)
   })
 })
+
+// Detector flag on in production: anomaly detection is available; custom anomaly rules are still not built.
+describe('anomaly availability', () => {
+  it("'anomaly-detection' is verified with no badge", () => {
+    const f = feature('anomaly-detection')
+    expect(f.status).toBe('verified')
+    expect(f.badge).toBeUndefined()
+  })
+
+  it("'custom-anomaly-rules' is still coming soon", () => {
+    const f = feature('custom-anomaly-rules')
+    expect(f.status).toBe('coming_soon')
+    expect(f.badge).toBe('Coming soon')
+  })
+})
