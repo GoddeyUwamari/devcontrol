@@ -200,9 +200,10 @@ describe('a connected account: unchanged', () => {
     expect(res.body).toEqual(FAILED);
     expect(aws.createForOrg).toHaveBeenCalledTimes(1);
     expect(controllerErrors()).toEqual([
-      // A plain Error, by name only (S-1: never the message): not AwsAccountNotConnectedError,
-      // which would log as 'AwsAccountNotConnectedError (code=AWS_NOT_CONNECTED)'.
-      ['[Forecast Controller] Error:', 'Error'],
+      // A plain Error, by name and its leading code only (S-1: never the rest of the message):
+      // not AwsAccountNotConnectedError, which would log as
+      // 'AwsAccountNotConnectedError (tag=AWS_NOT_CONNECTED, code=AWS_NOT_CONNECTED)'.
+      ['[Forecast Controller] Error:', 'Error (tag=AWS_NOT_CONNECTED)'],
     ]);
   });
 

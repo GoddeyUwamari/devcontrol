@@ -169,7 +169,7 @@ describe('a connected organization whose discovery fails: an error, and a user-s
     expect(rows).toEqual([{ status: 'failed', error_message: DISCOVERY_FAILED_MESSAGE }]);
     expectUserSafe(rows[0].error_message);
     // Still an error in the server log, with the error class; never AWS's text, the ARN or the account ID (S-1).
-    expect(errorLines(error)).toContain(`[Resource Discovery Job] Failed for org ${org.id} (Error)`);
+    expect(errorLines(error)).toContain(`[Resource Discovery Job] Failed for org ${org.id} (Error (tag=AWS_NOT_CONNECTED))`);
     const logText = [error, warn].flatMap((spy) => spy.mock.calls).map((args) => args.map((a: unknown) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' ')).join('\n');
     expect(logText).not.toContain(raw);
     expect(logText).not.toContain('is not authorized to perform');

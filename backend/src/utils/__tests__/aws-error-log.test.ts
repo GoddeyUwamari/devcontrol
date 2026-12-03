@@ -93,12 +93,51 @@ describe('awsErrorForLog', () => {
     expect(awsErrorForLog({ $metadata: null })).toBe('Error');
   });
 
-  it('never reads the message, the stack, the cause or $response', () => {
+  it('never reads the message (beyond a leading code), the stack, the cause or $response', () => {
     const e = sdkError('AccessDeniedException', ROLE_ARN, { status: 403 });
     Object.assign(e, { cause: new Error(ROLE_ARN), $response: { body: `${ACCOUNT} ${EMAIL}` }, stack: `AccessDeniedException: ${ROLE_ARN}\n    at x (f.ts:1:1)` });
     const line = awsErrorForLog(e);
     expect(line).toBe('AccessDeniedException (http=403, fault=client)');
     expectLogSafe(line, ROLE_ARN);
+  });
+});
+
+describe('awsErrorForLog: DevControl\'s leading code token', () => {
+  it('logs only the token before the colon, never what follows', () => {
+    const e = new Error(`AWS_NOT_CONNECTED: org ${ROLE_ARN.replace('DevControlReadOnly', 'x')} has not connected (${EMAIL})`);
+    const line = awsErrorForLog(e);
+    expect(line).toBe('Error (tag=AWS_NOT_CONNECTED)');
+    expect(line).toContain('AWS_NOT_CONNECTED');
+    expectLogSafe(line, e.message);
+    expect(line).not.toContain('has not connected');
+  });
+
+  it('keeps the token alongside the SDK fields, and the code when it differs', () => {
+    const e = Object.assign(new Error(`PLATFORM_AWS_CREDENTIALS_UNAVAILABLE: ${ROLE_ARN}`), { name: 'PlatformAwsCredentialsUnavailableError', code: 'PLATFORM_AWS_CREDENTIALS_UNAVAILABLE', $metadata: { httpStatusCode: 403 } });
+    expect(awsErrorForLog(e)).toBe('PlatformAwsCredentialsUnavailableError (tag=PLATFORM_AWS_CREDENTIALS_UNAVAILABLE, code=PLATFORM_AWS_CREDENTIALS_UNAVAILABLE, http=403)');
+  });
+
+  it.each([
+    ['mixed-case AWS text', `AccessDenied: User ${SESSION_ARN} is not authorized`, 'AccessDeniedException'],
+    ['a lowercase prefix', `aws_not_connected: org ${ROLE_ARN}`, 'Error'],
+    ['a token with no colon', 'AWS_NOT_CONNECTED', 'Error'],
+    ['a token after leading text', `failed: AWS_NOT_CONNECTED: ${ROLE_ARN}`, 'Error'],
+    ['a two-character token', `OK: ${ROLE_ARN}`, 'Error'],
+    ['a token holding an account-ID-like run', `A${ACCOUNT}: ${ROLE_ARN}`, 'Error'],
+  ])('%s: no token and no message', (_label, message, name) => {
+    const e = Object.assign(new Error(message), { name });
+    const line = awsErrorForLog(e);
+    expect(line).toBe(name);
+    expectLogSafe(line, message);
+  });
+
+  it('a token-only message logs the token', () => {
+    expect(awsErrorForLog(new Error('DRY_RUN_MODE:'))).toBe('Error (tag=DRY_RUN_MODE)');
+    expect(awsErrorLogFields(new Error('COST_CHECKS_FAILED: no cost check completed'))).toEqual({ name: 'Error', tag: 'COST_CHECKS_FAILED' });
+  });
+
+  it('never reads a thrown string, even one that starts with a token', () => {
+    expect(awsErrorForLog(`AWS_NOT_CONNECTED: ${ROLE_ARN}`)).toBe('non-error value (string)');
   });
 });
 
