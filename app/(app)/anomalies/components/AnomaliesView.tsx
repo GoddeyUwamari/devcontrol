@@ -302,6 +302,7 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
       <SpendChangesSection
         state={trend.isLoading ? { kind: 'loading' } : trend.isError ? { kind: 'error' } : { kind: 'ready', data: changes }}
         account={connectedName}
+        servicesChecked={state.kind === 'checked' && summary.openGroups === 0 ? evaluated : null}
       />
 
       {/* Coming later */}
