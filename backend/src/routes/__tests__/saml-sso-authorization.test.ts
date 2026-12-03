@@ -27,6 +27,8 @@ import { Pool } from 'pg';
 import { ensureSharedFixtureTable } from './shared-fixture-tables';
 import { signSamlPost } from '@node-saml/node-saml/lib/saml-post-signing';
 import { createSAMLRoutes } from '../saml.routes';
+import { applyBodyParsing } from '../../middleware/body-parsing';
+import { errorHandler } from '../../middleware/error-handler';
 import { samlService, samlCallbackUrl, SAML_CLOCK_SKEW_MS } from '../../services/saml.service';
 import { authService } from '../../services/auth.service';
 
@@ -166,10 +168,13 @@ beforeAll(async () => {
   // Shared with other suites: ensured here, never dropped (shared-fixture-tables.ts).
   await ensureSharedFixtureTable(pool, 'sso_configurations');
 
+  // The production body parsers (express.urlencoded's 100 kB default cap)
+  // and error handler (a rejected body becomes a fixed 4xx JSON reply), as
+  // server.ts mounts them.
   const app = express();
-  app.use(express.json());
-  app.use(express.urlencoded({ extended: true }));
+  applyBodyParsing(app);
   app.use('/api/auth/saml', createSAMLRoutes());
+  app.use(errorHandler);
   server = http.createServer(app);
   await new Promise<void>((resolve) => server.listen(0, resolve));
   const address = server.address();
@@ -579,6 +584,152 @@ describe('SAML callback -- protocol validation', () => {
       body: '',
     });
     expect(new URL(res.headers.get('location')!).pathname).toBe('/login');
+  });
+});
+
+// ─── Tampered and hostile XML (dependency batch A1) ─────────────────────────
+//
+// The callback is reachable before login, and node-saml parses the posted XML
+// with @xmldom/xmldom before it checks any signature. A response altered
+// after signing must fail the signature check; a hostile document must be
+// refused within a bounded time, without taking the process down, and
+// without burning the user's real login.
+
+/** The form body postCallback sends; under 100 kB it reaches the XML parser. */
+function callbackBodyLength(samlResponse: string): number {
+  return new URLSearchParams({ SAMLResponse: samlResponse }).toString().length;
+}
+const BODY_CAP_BYTES = 100 * 1024; // express.urlencoded's default limit
+
+/** Decode a built response, replace exactly one occurrence, re-encode. */
+function tamper(samlResponse: string, from: string, to: string): string {
+  const xml = Buffer.from(samlResponse, 'base64').toString('utf8');
+  expect(xml.split(from)).toHaveLength(2);
+  return Buffer.from(xml.replace(from, to), 'utf8').toString('base64');
+}
+
+/**
+ * Each of these took 7-29 s per request to parse on @xmldom/xmldom 0.8.11
+ * (deepUnclosed ~29 s, malformedRecovery ~25 s, endTagWhitespace ~7 s, measured
+ * with DOMParser.parseFromString directly); 0.8.15 parses each in
+ * milliseconds. The bound is loose for a loaded CI runner but far below that.
+ */
+const HOSTILE_XML_BOUND_MS = 5000;
+const OPEN_RESPONSE =
+  '<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" ID="_hostile" Version="2.0">';
+/** Each builder gets a genuinely signed response for the same login, as XML. */
+const HOSTILE_XML: Array<[string, (signedXml: string) => string]> = [
+  ['truncated (half of a genuinely signed response)', (signedXml) => signedXml.slice(0, Math.floor(signedXml.length / 2))],
+  ['not XML at all', () => 'not xml at all \u0000\u0001'],
+  ['deeply nested elements (9000 levels)', () => OPEN_RESPONSE + '<a>'.repeat(9000) + '</a>'.repeat(9000) + '</samlp:Response>'],
+  ['deeply nested, never closed (18000 levels)', () => OPEN_RESPONSE + '<a>'.repeat(18000)],
+  ['10000 duplicate attributes on one element', () => OPEN_RESPONSE + '<x' + ' a="1"'.repeat(10000) + '/></samlp:Response>'],
+  [
+    '2800 nested elements each declaring a new namespace prefix',
+    () => OPEN_RESPONSE + Array.from({ length: 2800 }, (_, i) => `<p${i}:e xmlns:p${i}="u">`).join('') + '</samlp:Response>',
+  ],
+  ['an end tag followed by 65000 spaces', () => OPEN_RESPONSE + '<a></a' + ' '.repeat(65000) + 'x</samlp:Response>'],
+  ['16000 malformed start tags (error-recovery path)', () => OPEN_RESPONSE + '<a <'.repeat(16000) + '</samlp:Response>'],
+  [
+    'nested internal entities (billion-laughs shape)',
+    () =>
+      '<?xml version="1.0"?><!DOCTYPE r [<!ENTITY a "' + 'x'.repeat(100) + '">' +
+      '<!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;"><!ENTITY c "&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;">' +
+      '<!ENTITY d "&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;">]>' + OPEN_RESPONSE + '&d;&d;&d;</samlp:Response>',
+  ],
+];
+
+describe('SAML callback -- tampered and hostile XML', () => {
+  it.each([
+    ['email attribute', (victim: string, attacker: string) => [
+      `<saml:AttributeValue>${victim}</saml:AttributeValue>`, `<saml:AttributeValue>${attacker}</saml:AttributeValue>`,
+    ]],
+    ['NameID', (victim: string, attacker: string) => [`>${victim}</saml:NameID>`, `>${attacker}</saml:NameID>`]],
+  ] as const)('(b) a signed assertion whose %s is changed after signing is rejected', async (_label, edit) => {
+    const org = await ssoOrg();
+    const requestId = await initiate(org.orgId);
+    // Signed for the viewer; the owner's email substituted afterwards.
+    const signed = buildResponse(org.orgId, { email: org.viewer.email, inResponseTo: requestId });
+    const [from, to] = edit(org.viewer.email, org.owner.email);
+    const result = await postCallback(org.orgId, tamper(signed, from, to));
+
+    expectRejected(result);
+    expect(await sessionCount(org.owner.id)).toBe(0);
+    expect(await sessionCount(org.viewer.id)).toBe(0);
+    expect(await requestIdOutstanding(requestId)).toBe(true);
+    // The untampered original still signs the viewer in, as the viewer.
+    const genuine = await postCallback(org.orgId, signed);
+    expect(genuine.succeeded).toBe(true);
+    expect(genuine.token).toMatchObject({ userId: org.viewer.id, role: 'viewer' });
+  });
+
+  it('(b) changing both the attribute and the NameID after signing is rejected', async () => {
+    const org = await ssoOrg();
+    const requestId = await initiate(org.orgId);
+    const signed = buildResponse(org.orgId, { email: org.viewer.email, inResponseTo: requestId });
+    const swapped = Buffer.from(
+      Buffer.from(signed, 'base64').toString('utf8').split(org.viewer.email).join(org.owner.email),
+      'utf8'
+    ).toString('base64');
+    expectRejected(await postCallback(org.orgId, swapped));
+    expect(await sessionCount(org.owner.id)).toBe(0);
+  });
+
+  it.each(HOSTILE_XML)(
+    '(e) %s: rejected within the bound, process unharmed, real login intact',
+    async (_label, build) => {
+      const org = await ssoOrg();
+      const requestId = await initiate(org.orgId);
+      const signedXml = Buffer.from(
+        buildResponse(org.orgId, { email: org.member.email, inResponseTo: requestId }),
+        'base64'
+      ).toString('utf8');
+      const samlResponse = Buffer.from(build(signedXml), 'utf8').toString('base64');
+      // Under the body cap, so it reaches the XML parser, not the 413 path.
+      expect(callbackBodyLength(samlResponse)).toBeLessThan(BODY_CAP_BYTES);
+
+      const started = Date.now();
+      const result = await postCallback(org.orgId, samlResponse);
+      const elapsed = Date.now() - started;
+
+      expectRejected(result);
+      expect(elapsed).toBeLessThan(HOSTILE_XML_BOUND_MS);
+      expect(await requestIdOutstanding(requestId)).toBe(true);
+      // Same server, same process: the real login still completes.
+      const genuine = await postCallback(org.orgId, buildResponse(org.orgId, { email: org.member.email, inResponseTo: requestId }));
+      expect(genuine.succeeded).toBe(true);
+    }
+  );
+
+  it('(e) an oversized body is refused by the body parser (413) before any XML is parsed', async () => {
+    const org = await ssoOrg();
+    const requestId = await initiate(org.orgId);
+    // A genuinely signed response, padded past the cap with a signed attribute.
+    const oversized = buildResponse(org.orgId, {
+      email: org.member.email,
+      inResponseTo: requestId,
+      extraAttributes: { padding: 'x'.repeat(BODY_CAP_BYTES) },
+    });
+    expect(callbackBodyLength(oversized)).toBeGreaterThan(BODY_CAP_BYTES);
+    const parseSpy = jest.spyOn(samlService, 'validateCallback');
+
+    const started = Date.now();
+    const res = await fetch(`${baseUrl}/callback?orgId=${org.orgId}`, {
+      method: 'POST',
+      redirect: 'manual',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ SAMLResponse: oversized }).toString(),
+    });
+    expect(Date.now() - started).toBeLessThan(HOSTILE_XML_BOUND_MS);
+
+    expect(res.status).toBe(413);
+    expect(res.headers.get('location')).toBeNull();
+    expect(await res.json()).toEqual({ success: false, error: 'Request body too large', code: 'PAYLOAD_TOO_LARGE' });
+    expect(parseSpy).not.toHaveBeenCalled();
+    expect(await sessionCount(org.member.id)).toBe(0);
+    expect(await requestIdOutstanding(requestId)).toBe(true);
+    const genuine = await postCallback(org.orgId, buildResponse(org.orgId, { email: org.member.email, inResponseTo: requestId }));
+    expect(genuine.succeeded).toBe(true);
   });
 });
 

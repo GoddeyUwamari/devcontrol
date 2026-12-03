@@ -146,6 +146,23 @@ function buildSAMLInstance(config: SSOConfiguration): SAML {
 }
 
 /**
+ * Refuse a response that is not well-formed XML before node-saml sees it.
+ * node-saml already rejects any response whose parse reports an xmldom error
+ * or fatal error, but its handler lets the parse run to the end first, and
+ * on @xmldom/xmldom 0.8.15 that can take quadratic time: 18000 unclosed start
+ * tags (54 kB, under the body cap) report one error each, and the callback
+ * took ~20 s to refuse them -- before login. Stopping at the first error
+ * refuses the same documents, at once. The message is fixed: xmldom's quotes
+ * the input.
+ */
+function assertWellFormedXml(xml: string): void {
+  const stop = (): never => {
+    throw new SSOAuthenticationError('SAML response is not well-formed XML');
+  };
+  new DOMParser({ errorHandler: { error: stop, fatalError: stop } }).parseFromString(xml, 'text/xml');
+}
+
+/**
  * node-saml validates the signature, audience, issuer and timestamps but
  * never compares the response's Destination or the SubjectConfirmationData
  * Recipient to our ACS URL. Run only AFTER validatePostResponseAsync has
@@ -327,6 +344,8 @@ export const samlService = {
     if (typeof samlResponse !== 'string' || samlResponse.length === 0) {
       throw new SSOAuthenticationError('Missing SAMLResponse');
     }
+    // node-saml decodes the same way (validatePostResponseAsync).
+    assertWellFormedXml(Buffer.from(samlResponse, 'base64').toString('utf8'));
 
     const saml = buildSAMLInstance(config);
     let profile: SAMLProfile | null;
