@@ -3,7 +3,7 @@
  * DevControl relies on, made with the temporary credentials of the connect
  * flow's own AssumeRole. It warns, it never blocks a connection.
  *
- * Each tested operation ends in exactly one of three states:
+ * Each tested operation ends in exactly one of these states:
  *   verified      the call succeeded.
  *   denied        the call failed with an authorization error AWS attributes to
  *                 permissions (AccessDenied, AccessDeniedException,
@@ -14,6 +14,19 @@
  *                 (for example no Resource Explorer index or default view in the
  *                 home region: no Search is then made), a missing credential,
  *                 or any error that is not an authorization error.
+ *   not_ready     ce:GetCostAndUsage only (Cost Explorer not-ready fix, F2/F5):
+ *                 Cost Explorer isn't available for the account yet, never
+ *                 enabled or its data not prepared (classifyCostExplorerError:
+ *                 not_enabled or data_not_ready). Not a permission result: it
+ *                 counts neither as passed nor as failed. The first successful
+ *                 cost read for the connection turns it into verified
+ *                 (cost-explorer-ready.ts, F4).
+ *
+ * The Cost Explorer probe is classified by classifyCostExplorerError (read
+ * 'connect_check'), whose fail-safe keeps today's rule: a denial without AWS's
+ * exact "not enabled" phrase is denied (F1). A `transient` failure (throttling, a
+ * 5xx, a timeout, a network error) is not_verified with `cause: 'transient'`, so
+ * the page can say AWS was busy; anything else is not_verified with no cause.
  *
  * It tests the operations listed in PERMISSION_CHECKS and nothing else. It is
  * not an inventory of the role's permissions: service control policies,
@@ -32,7 +45,8 @@
  *
  * No result carries an AWS message, ARN, account metadata or credential: only
  * the action name, its state and, for a refused prerequisite, that call's
- * action name. Errors are logged by name only.
+ * action name. Errors are logged by name only (for Cost Explorer, with the kind
+ * classifyCostExplorerError gave; never the AWS message it read).
  *
  * Optional capabilities (C4b, J-8): compute-optimizer:GetEnrollmentStatus, which
  * only role contract v2 grants, is probed only while the EC2 rightsizing gate is on
@@ -60,8 +74,15 @@ import { projectLambdaFunction } from './aws-response-projections';
 import { ComputeOptimizerClient, GetEnrollmentStatusCommand } from '@aws-sdk/client-compute-optimizer';
 import { computeOptimizerAvailableIn } from './compute-optimizer-ec2-source';
 import { isEc2RightsizingEnabled } from '../config/ec2-rightsizing-rule';
+import { classifyCostExplorerError, isCostExplorerNotReady, type CostExplorerErrorKind } from './cost-explorer-errors';
 
-export type PermissionStatus = 'verified' | 'denied' | 'not_verified';
+export type PermissionStatus = 'verified' | 'denied' | 'not_verified' | 'not_ready';
+
+/** The one action that can be not_ready, or carry a not_verified cause (Cost Explorer not-ready fix). */
+export const COST_EXPLORER_ACTION = 'ce:GetCostAndUsage';
+
+/** Why a not_verified Cost Explorer entry could not be checked, when the page words it apart (F6). */
+export type NotVerifiedCause = 'transient';
 
 /** The IAM actions this check tests, in display order. */
 export type CheckedAction =
@@ -85,6 +106,23 @@ export interface PermissionCheckEntry {
    * Absent otherwise.
    */
   refusedAction?: PrerequisiteAction;
+  /** Only on a not_verified ce:GetCostAndUsage entry that AWS didn't answer (knownNotVerifiedCause). Absent otherwise. */
+  cause?: NotVerifiedCause;
+}
+
+/**
+ * Whether a stored or received status is one a reader keeps for `action`: the three
+ * permission states for every action, and not_ready for ce:GetCostAndUsage only. A
+ * reader drops any other entry (an unknown status, or not_ready on another action).
+ */
+export function isKnownPermissionStatus(action: unknown, status: unknown): status is PermissionStatus {
+  if (status === 'verified' || status === 'denied' || status === 'not_verified') return true;
+  return status === 'not_ready' && action === COST_EXPLORER_ACTION;
+}
+
+/** A stored or received entry's `cause`, kept only as 'transient' on a not_verified ce:GetCostAndUsage entry. */
+export function knownNotVerifiedCause(action: unknown, status: unknown, value: unknown): NotVerifiedCause | undefined {
+  return action === COST_EXPLORER_ACTION && status === 'not_verified' && value === 'transient' ? 'transient' : undefined;
 }
 
 /**
@@ -259,9 +297,16 @@ export const PERMISSION_CHECKS: readonly Probe[] = [
 /** Error names AWS uses for "your permissions do not allow this". Deliberately not every 403. */
 const PERMISSION_DENIED_NAMES = new Set(['AccessDenied', 'AccessDeniedException', 'UnauthorizedOperation']);
 
-export function permissionStatusOf(error: unknown): PermissionStatus {
+export function permissionStatusOf(error: unknown): 'denied' | 'not_verified' {
   const e = (error ?? {}) as { name?: unknown; Code?: unknown; code?: unknown };
   return [e.name, e.Code, e.code].some((n) => typeof n === 'string' && PERMISSION_DENIED_NAMES.has(n)) ? 'denied' : 'not_verified';
+}
+
+/** The ce:GetCostAndUsage probe's entry for a failure, from its kind (classifyCostExplorerError, 'connect_check'). */
+export function costExplorerProbeOutcome(kind: CostExplorerErrorKind): { status: PermissionStatus; cause?: NotVerifiedCause } {
+  if (isCostExplorerNotReady(kind)) return { status: 'not_ready' };
+  if (kind === 'denied') return { status: 'denied' };
+  return kind === 'transient' ? { status: 'not_verified', cause: 'transient' } : { status: 'not_verified' };
 }
 
 /**
@@ -374,15 +419,19 @@ export async function runPermissionCheck(params: {
       ]);
       return { action, status: 'verified' };
     } catch (error: unknown) {
-      const status = permissionStatusOf(error);
+      // Cost Explorer: the shared classifier, which reads the AWS message in memory only. Its kind is
+      // logged beside the name; the message never is (F1). Every other probe: the narrow rule, as before.
+      const kind = action === COST_EXPLORER_ACTION ? classifyCostExplorerError(error, 'connect_check') : null;
+      const { status, cause } = kind ? costExplorerProbeOutcome(kind) : { status: permissionStatusOf(error), cause: undefined };
       const name = (error as { name?: unknown } | null)?.name;
       const failedAt = error !== null && typeof error === 'object' ? prerequisiteOf.get(error) : undefined;
       console.warn(
         `[Connect AWS] Permission check ${action}: ${status} (${typeof name === 'string' ? name.slice(0, 64) : 'unknown error'}`
-        + `${failedAt ? ` at ${failedAt}` : ''}) for ${params.context}`
+        + `${kind ? `, ${kind}` : ''}${failedAt ? ` at ${failedAt}` : ''}) for ${params.context}`
       );
       const refusedAction = knownRefusedAction(action, status, failedAt);
-      return refusedAction ? { action, status, refusedAction } : { action, status };
+      if (refusedAction) return { action, status, refusedAction };
+      return cause ? { action, status, cause } : { action, status };
     } finally {
       if (timer) clearTimeout(timer);
     }

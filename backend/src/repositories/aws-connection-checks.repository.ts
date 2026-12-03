@@ -33,7 +33,12 @@ import {
   type HealthRow,
 } from '../services/connection-health';
 import type { PolicyCompareResult } from '../services/connect-policy-compare';
-import { knownRefusedAction, type PermissionCheckEntry } from '../services/connect-permission-check';
+import {
+  isKnownPermissionStatus,
+  knownNotVerifiedCause,
+  knownRefusedAction,
+  type PermissionCheckEntry,
+} from '../services/connect-permission-check';
 import type { SourceStatus } from '../services/source-outcome';
 import { insertAuditEventInTransaction, type AuditRequestContext } from '../services/auditEvents.service';
 
@@ -118,10 +123,15 @@ export interface ConnectionChecksRow extends HealthRow {
 
 type Db = Pick<ClientBase, 'query'>;
 
-/** The fields of a permission entry that are stored and served: action, status, and a known refusedAction (knownRefusedAction). */
-function savedPermissionEntry({ action, status, refusedAction }: PermissionCheckEntry): PermissionCheckEntry {
+/**
+ * The fields of a permission entry that are stored and served: action, status, a known
+ * refusedAction (knownRefusedAction) and a known not_verified cause (knownNotVerifiedCause).
+ */
+function savedPermissionEntry({ action, status, refusedAction, cause }: PermissionCheckEntry): PermissionCheckEntry {
   const refused = knownRefusedAction(action, status, refusedAction);
-  return refused ? { action, status, refusedAction: refused } : { action, status };
+  if (refused) return { action, status, refusedAction: refused };
+  const known = knownNotVerifiedCause(action, status, cause);
+  return known ? { action, status, cause: known } : { action, status };
 }
 
 /** PostgreSQL's undefined_table: the migration is not applied yet. */
@@ -417,8 +427,6 @@ export interface ConnectionChecksView {
 
 const iso = (d: Date | string | null) => (d ? new Date(d).toISOString() : null);
 
-const PERMISSION_STATUSES = new Set(['verified', 'denied', 'not_verified']);
-
 export function connectionChecksView(row: ConnectionChecksRow | null, now: Date): ConnectionChecksView {
   const health = displayHealth(
     row
@@ -439,7 +447,7 @@ export function connectionChecksView(row: ConnectionChecksRow | null, now: Date)
     row?.permission_results && row.permission_checked_at && Array.isArray(row.permission_results)
       ? {
           checks: row.permission_results
-            .filter((c) => c && typeof c.action === 'string' && PERMISSION_STATUSES.has(c.status))
+            .filter((c) => c && typeof c.action === 'string' && isKnownPermissionStatus(c.action, c.status))
             .map(savedPermissionEntry),
           checkedAt: iso(row.permission_checked_at)!,
           trigger: row.permission_trigger as PermissionTrigger,

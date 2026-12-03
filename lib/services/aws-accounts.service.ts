@@ -31,8 +31,12 @@ export interface ConnectAwsPayload {
   nickname?: string
 }
 
-/** One operation the post-connect permission check tested (backend connect-permission-check.ts). */
-export type PermissionCheckStatus = 'verified' | 'denied' | 'not_verified'
+/**
+ * One operation the post-connect permission check tested (backend connect-permission-check.ts).
+ * not_ready (Cost Explorer not-ready fix, F5): ce:GetCostAndUsage only. Cost Explorer isn't available
+ * for the account yet: waiting on AWS, neither passed nor failed.
+ */
+export type PermissionCheckStatus = 'verified' | 'denied' | 'not_verified' | 'not_ready'
 export interface PermissionCheckEntry {
   action: string
   status: PermissionCheckStatus
@@ -41,6 +45,8 @@ export interface PermissionCheckEntry {
    * made before it (the Resource Explorer check's GetIndex or GetDefaultView, region-access PR 1 N-1).
    */
   refusedAction?: string
+  /** Only 'transient', only on a not_verified ce:GetCostAndUsage entry: AWS didn't answer the check (F6). */
+  cause?: 'transient'
 }
 export interface PermissionCheckReport {
   checks: PermissionCheckEntry[]
@@ -272,21 +278,32 @@ export const NO_CONNECTION_CHECKS: ConnectionChecks = {
 
 const LAST_RESULTS: readonly string[] = ['ok', 'failing', 'lost']
 const PERMISSION_STATUSES: readonly string[] = ['verified', 'denied', 'not_verified']
+/** The one action that can be not_ready or carry a cause (backend COST_EXPLORER_ACTION). */
+const COST_EXPLORER_ACTION = 'ce:GetCostAndUsage'
+
+/** A status the page keeps for `action`: the three permission states, and not_ready on ce:GetCostAndUsage only. */
+function knownStatus(action: string, status: unknown): boolean {
+  return PERMISSION_STATUSES.includes(status as string) || (status === 'not_ready' && action === COST_EXPLORER_ACTION)
+}
 /** The only refusedAction values the backend sends (connect-permission-check.ts PREREQUISITE_ACTIONS). */
 const REFUSED_PREREQUISITES: readonly string[] = ['resource-explorer-2:GetIndex', 'resource-explorer-2:GetDefaultView']
 
-/** One saved permission entry as the page uses it: a refusedAction is kept only on a denied Resource Explorer entry, and only when known. */
-function permissionEntry({ action, status, refusedAction }: PermissionCheckEntry): PermissionCheckEntry {
-  return action === 'resource-explorer-2:Search' && status === 'denied' && typeof refusedAction === 'string' && REFUSED_PREREQUISITES.includes(refusedAction)
-    ? { action, status, refusedAction }
-    : { action, status }
+/**
+ * One saved permission entry as the page uses it: a refusedAction is kept only on a denied Resource
+ * Explorer entry, and only when known; a cause only as 'transient' on a not_verified Cost Explorer entry.
+ */
+function permissionEntry({ action, status, refusedAction, cause }: PermissionCheckEntry): PermissionCheckEntry {
+  if (action === 'resource-explorer-2:Search' && status === 'denied' && typeof refusedAction === 'string' && REFUSED_PREREQUISITES.includes(refusedAction)) {
+    return { action, status, refusedAction }
+  }
+  return action === COST_EXPLORER_ACTION && status === 'not_verified' && cause === 'transient' ? { action, status, cause } : { action, status }
 }
 
 /** The permission entries the page renders: each with a string action and a known status, through permissionEntry. */
 function permissionEntries(checks: readonly unknown[]): PermissionCheckEntry[] {
   return checks
     .filter((c): c is PermissionCheckEntry =>
-      !!c && typeof (c as PermissionCheckEntry).action === 'string' && PERMISSION_STATUSES.includes((c as PermissionCheckEntry).status))
+      !!c && typeof (c as PermissionCheckEntry).action === 'string' && knownStatus((c as PermissionCheckEntry).action, (c as PermissionCheckEntry).status))
     .map(permissionEntry)
 }
 
