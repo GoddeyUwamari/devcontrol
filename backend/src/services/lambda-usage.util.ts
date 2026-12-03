@@ -44,7 +44,8 @@
  * each other's usage data out of this in-process cache.
  */
 import { CloudWatchClient, GetMetricStatisticsCommand, Statistic } from '@aws-sdk/client-cloudwatch';
-import { errorNameOf, regionSafe } from './region-log-context';
+import { regionSafe } from './region-log-context';
+import { awsErrorForLog } from '../utils/aws-error-log';
 
 export const LAMBDA_USAGE_WINDOW_DAYS = 30;
 
@@ -138,7 +139,7 @@ export async function getLambdaUsageOverWindow(
   } catch (error: any) {
     console.error(
       `Error fetching CloudWatch usage for Lambda function ${regionSafe(functionName, 'in this region')}:`,
-      regionSafe(error?.message || error, errorNameOf(error))
+      awsErrorForLog(error)
     );
     return null;
   }

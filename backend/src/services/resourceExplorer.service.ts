@@ -17,7 +17,7 @@ import { failedSourceStatus, type SourceStatus } from './source-outcome';
 import { GetDefaultViewCommand, GetIndexCommand, ResourceExplorer2Client, SearchCommand, Resource as REResource } from '@aws-sdk/client-resource-explorer-2';
 import { ResourceType, TagsState } from '../types/aws-resources.types';
 import { listAllPages } from '../utils/awsCallPolicy';
-import { errorNameOf, regionSafe } from './region-log-context';
+import { awsErrorForLog } from '../utils/aws-error-log';
 
 /**
  * Resource types whose deep CloudWatch monitoring (see cloudwatch.service.ts's
@@ -131,7 +131,7 @@ export type SearchResult =
       error: string;
       /** The AWS error, classified as a scan source outcome (source-outcome.ts); AWS connect PR D1. */
       status: SourceStatus;
-      /** The error itself, for a multi-region scan's reason code (region-run.ts). Never logged or stored. */
+      /** The error itself, for a multi-region scan's reason code (region-run.ts). Never stored; logged only through awsErrorForLog. */
       cause?: unknown;
     };
 
@@ -260,7 +260,7 @@ export class ResourceExplorerService {
       }
       return { success: true, resources, complete };
     } catch (error: any) {
-      console.error(`[ResourceExplorer] Search failed for region ${region}:`, regionSafe(error.message, errorNameOf(error)));
+      console.error(`[ResourceExplorer] Search failed for region ${region}:`, awsErrorForLog(error));
       return { success: false, error: error.message || 'Unknown Resource Explorer error', status: failedSourceStatus(error), cause: error };
     }
   }

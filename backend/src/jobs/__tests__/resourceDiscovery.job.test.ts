@@ -270,9 +270,8 @@ describe('ResourceDiscoveryJob — which organizations are scanned, and how each
     const summary = await job.scanOrganizations([orgA, orgB]);
 
     expect(summary).toEqual({ scanned: 1, skipped: 0, inactive: 0, failed: 1, locked: 0, platformFailed: 0, notAttempted: 0 });
-    expect(logged(error)).toEqual([
-      `[Resource Discovery Job] Failed for org ${orgA.id} (Error): AWS_NOT_CONNECTED: org ${orgA.id} has not connected an AWS account`,
-    ]);
+    // S-1: the error's name only, never its message (an AWS error's names ARNs and account IDs).
+    expect(logged(error)).toEqual([`[Resource Discovery Job] Failed for org ${orgA.id} (Error)`]);
     expect(warn).not.toHaveBeenCalled();
     expect(mockDiscoverAllResources).toHaveBeenCalledWith(orgB.id);
     expect(mockComputeAndPersistEvidence).not.toHaveBeenCalledWith(orgA.id, expect.anything());

@@ -6,17 +6,14 @@ import { ScenarioPlanningService } from '../services/scenario-planning.service';
 import { releaseRequestConnection } from '../middleware/request-lifecycle';
 import { isAwsAccountNotConnected } from '../repositories/aws-accounts.repository';
 import { AWS_NOT_CONNECTED_CODE, FORECAST_NOT_CONNECTED_MESSAGE } from '../services/aws-connection-messages';
+import { awsErrorForLog } from '../utils/aws-error-log';
 
 /**
- * Logs a failed forecast without the error object. The response never
- * carries the error's text: AWS errors can name accounts and roles.
+ * Logs a failed forecast through awsErrorForLog: never the error object or its
+ * message, in the log or the response. AWS errors can name accounts and roles.
  */
-function logForecastError(label: string, error: any): void {
-  console.error(`[Forecast Controller] ${label}:`, {
-    name: error?.name,
-    code: error?.code,
-    message: error?.message,
-  });
+function logForecastError(label: string, error: unknown): void {
+  console.error(`[Forecast Controller] ${label}:`, awsErrorForLog(error));
 }
 
 export class ForecastController {

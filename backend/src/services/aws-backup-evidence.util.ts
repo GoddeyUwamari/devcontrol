@@ -29,7 +29,8 @@
  */
 import { BackupClient, ListRecoveryPointsByResourceCommand } from '@aws-sdk/client-backup';
 import { listAllPages } from '../utils/awsCallPolicy';
-import { errorNameOf, regionSafe } from './region-log-context';
+import { regionSafe } from './region-log-context';
+import { awsErrorForLog } from '../utils/aws-error-log';
 
 // AWS Backup's RecoveryPointStatus values that represent a real, usable backup -- see
 // RecoveryPointStatus in @aws-sdk/client-backup: AVAILABLE and COMPLETED are the only
@@ -74,10 +75,10 @@ export async function checkAwsBackupRecoveryPoints(
     if (isAccessDenied) {
       console.error(
         `[AWS Backup] Access denied checking recovery points for ${regionSafe(resourceArn, 'a resource')} -- IAM permission likely missing:`,
-        regionSafe(err?.message || err, errorNameOf(err))
+        awsErrorForLog(err)
       );
     } else {
-      console.error(`[AWS Backup] Failed to check recovery points for ${regionSafe(resourceArn, 'a resource')}:`, regionSafe(err?.message || err, errorNameOf(err)));
+      console.error(`[AWS Backup] Failed to check recovery points for ${regionSafe(resourceArn, 'a resource')}:`, awsErrorForLog(err));
     }
     return null;
   }

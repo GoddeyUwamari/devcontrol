@@ -34,6 +34,7 @@ import { RiskTrackingService }
   from './risk-tracking.service'
 import { CostRecommendationsRepository }
   from '../repositories/cost-recommendations.repository'
+import { awsErrorForLog } from '../utils/aws-error-log'
 
 // ── Types ────────────────────────────────
 
@@ -307,7 +308,7 @@ export class SystemIntelligenceService {
     } catch (err) {
       console.error(
         '[Intelligence] Cost score error:',
-        err
+        awsErrorForLog(err)
       )
       return {
         score: 0,

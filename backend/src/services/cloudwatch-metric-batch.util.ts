@@ -18,6 +18,7 @@
  */
 import { CloudWatchClient, GetMetricDataCommand, MetricDataResult, StatusCode } from '@aws-sdk/client-cloudwatch'
 import { isAccessDeniedError, isThrottlingError, listAllPages, Listing } from '../utils/awsCallPolicy'
+import { awsErrorForLog } from '../utils/aws-error-log'
 
 export type BatchDimension = { Name: string; Value: string }
 
@@ -175,7 +176,7 @@ async function fetchChunk(
       return { items: response.MetricDataResults ?? [], nextToken: response.NextToken }
     })
   } catch (err) {
-    console.error('[CloudWatch] GetMetricData batch request failed:', err)
+    console.error('[CloudWatch] GetMetricData batch request failed:', awsErrorForLog(err))
     // Every id in this chunk stays null (already pre-seeded in fetchMetricDataBatch) --
     // other chunks are unaffected, since this catch only wraps this one chunk's requests.
     // The whole request failed, so no query in it completed, whatever an earlier page said.

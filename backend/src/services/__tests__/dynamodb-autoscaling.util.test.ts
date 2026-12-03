@@ -105,7 +105,8 @@ describe('describeDynamoDBAutoscaling', () => {
   });
 
   it('reports AUTOSCALING_UNKNOWN -- never DISABLED -- when the API call fails', async () => {
-    const send = jest.fn().mockRejectedValueOnce(new Error('AccessDeniedException'));
+    // S-1: the reason is only ever logged, so it is the error's name, never AWS's message.
+    const send = jest.fn().mockRejectedValueOnce(Object.assign(new Error(`User: arn:aws:sts::111122223333:assumed-role/DevControlRole/s is not authorized to perform: application-autoscaling:DescribeScalableTargets`), { name: 'AccessDeniedException' }));
     const client = withMockedSend(send);
 
     const result = await describeDynamoDBAutoscaling(client, 'no-permission-table');

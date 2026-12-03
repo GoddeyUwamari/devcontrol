@@ -208,6 +208,7 @@ import {
 } from './dynamodb-capacity-analysis.util';
 import { classifyCheckFailure, type CheckFailureReason } from './cost-analysis-outcome';
 import { centsText, modeledAdvantageBelowFloorReason, modeledCostDifferenceText, modeledOnDemandCostText, roundsToZeroCents } from './dynamodb-cost-text';
+import { awsErrorForLog } from '../utils/aws-error-log';
 
 // Enterprise Workstream 3B: the low-usage threshold (default 10, same
 // heuristic rationale this comment previously documented -- 30-day window,
@@ -691,7 +692,7 @@ class CostOptimizationService {
         homeRegion: clients.region,
       };
     } catch (error) {
-      console.error('Error analyzing resources:', error);
+      console.error('Error analyzing resources:', awsErrorForLog(error));
       throw error;
     }
   }
@@ -1739,7 +1740,7 @@ class CostOptimizationService {
 
       return { success: true, issues };
     } catch (error) {
-      console.error('Error detecting unused Elastic IPs:', error);
+      console.error('Error detecting unused Elastic IPs:', awsErrorForLog(error));
       return { success: false, issues: [], failureReason: classifyCheckFailure(error) };
     }
   }
@@ -1799,7 +1800,7 @@ class CostOptimizationService {
 
       return { success: true, issues };
     } catch (error) {
-      console.error('Error detecting unattached EBS volumes:', error);
+      console.error('Error detecting unattached EBS volumes:', awsErrorForLog(error));
       return { success: false, issues: [], failureReason: classifyCheckFailure(error) };
     }
   }
@@ -1894,7 +1895,7 @@ class CostOptimizationService {
 
       return { success: true, issues };
     } catch (error) {
-      console.error('Error detecting gp2-to-gp3 migration opportunities:', error);
+      console.error('Error detecting gp2-to-gp3 migration opportunities:', awsErrorForLog(error));
       return { success: false, issues: [], failureReason: classifyCheckFailure(error) };
     }
   }
@@ -1978,7 +1979,7 @@ class CostOptimizationService {
           const location = await s3Client.send(new GetBucketLocationCommand({ Bucket: bucket.Name }));
           bucketRegion = regionFromLocationConstraint(location.LocationConstraint);
         } catch (error: any) {
-          console.error(`Error reading the region of bucket ${bucket.Name}; skipped:`, error?.name || error);
+          console.error(`Error reading the region of bucket ${bucket.Name}; skipped:`, awsErrorForLog(error));
           unknownResourceIds.push(bucket.Name);
           continue;
         }
@@ -2042,7 +2043,7 @@ class CostOptimizationService {
 
       return { success: true, issues, unknownResourceIds };
     } catch (error) {
-      console.error('Error detecting S3 lifecycle optimization opportunities:', error);
+      console.error('Error detecting S3 lifecycle optimization opportunities:', awsErrorForLog(error));
       return { success: false, issues: [], failureReason: classifyCheckFailure(error) };
     }
   }
@@ -2087,7 +2088,7 @@ class CostOptimizationService {
 
       return latest.Average != null ? latest.Average / (1024 * 1024 * 1024) : null;
     } catch (error) {
-      console.error(`Error fetching BucketSizeBytes for ${bucketName}:`, error);
+      console.error(`Error fetching BucketSizeBytes for ${bucketName}:`, awsErrorForLog(error));
       return null;
     }
   }
@@ -2182,7 +2183,7 @@ class CostOptimizationService {
 
       return { success: true, issues, unknownResourceIds };
     } catch (error) {
-      console.error('Error detecting low-usage Lambda functions:', error);
+      console.error('Error detecting low-usage Lambda functions:', awsErrorForLog(error));
       return { success: false, issues: [], failureReason: classifyCheckFailure(error) };
     }
   }
@@ -2439,7 +2440,7 @@ class CostOptimizationService {
 
       return { success: true, issues, unknownResourceIds };
     } catch (error) {
-      console.error('Error detecting DynamoDB capacity optimization opportunities:', error);
+      console.error('Error detecting DynamoDB capacity optimization opportunities:', awsErrorForLog(error));
       return { success: false, issues: [], failureReason: classifyCheckFailure(error) };
     } finally {
       if (client) client.release();
@@ -2911,7 +2912,7 @@ class CostOptimizationService {
 
       return { success: true, issues, unknownResourceIds };
     } catch (error) {
-      console.error('Error detecting DynamoDB on-demand vs provisioned optimization opportunities:', error);
+      console.error('Error detecting DynamoDB on-demand vs provisioned optimization opportunities:', awsErrorForLog(error));
       return { success: false, issues: [], failureReason: classifyCheckFailure(error) };
     } finally {
       if (client) client.release();
@@ -3273,7 +3274,7 @@ class CostOptimizationService {
 
       return { success: true, issues };
     } catch (error) {
-      console.error('Error detecting RI opportunities:', error);
+      console.error('Error detecting RI opportunities:', awsErrorForLog(error));
       return { success: false, issues: [], failureReason: classifyCheckFailure(error) };
     }
   }

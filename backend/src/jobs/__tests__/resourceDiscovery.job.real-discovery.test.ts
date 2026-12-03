@@ -168,11 +168,12 @@ describe('a connected organization whose discovery fails: an error, and a user-s
     const rows = await jobRows(org.id);
     expect(rows).toEqual([{ status: 'failed', error_message: DISCOVERY_FAILED_MESSAGE }]);
     expectUserSafe(rows[0].error_message);
-    // Still an error in the server log, with the error class; the AWS text stays in the log.
-    expect(errorLines(error)).toContain(
-      `[Resource Discovery Job] Failed for org ${org.id} (Error): AWS_NOT_CONNECTED: org ${org.id} has not connected an AWS account`
-    );
-    expect(errorLines(error).some((line) => line.includes(raw))).toBe(true);
+    // Still an error in the server log, with the error class; never AWS's text, the ARN or the account ID (S-1).
+    expect(errorLines(error)).toContain(`[Resource Discovery Job] Failed for org ${org.id} (Error)`);
+    const logText = [error, warn].flatMap((spy) => spy.mock.calls).map((args) => args.map((a: unknown) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' ')).join('\n');
+    expect(logText).not.toContain(raw);
+    expect(logText).not.toContain('is not authorized to perform');
+    expect(logText).not.toContain('111122223333');
   });
 
   it('the platform identity is unavailable: platform_failed, the job row stores the platform message, not the internal tag', async () => {

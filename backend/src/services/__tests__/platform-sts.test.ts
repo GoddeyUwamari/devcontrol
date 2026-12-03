@@ -145,10 +145,11 @@ describe('assumeRoleAsPlatform', () => {
     expect(consoleError).toHaveBeenCalledTimes(1);
     const [line, detail] = consoleError.mock.calls[0];
     expect(line).toBe(`[${PLATFORM_AWS_CREDENTIALS_UNAVAILABLE}] Unit test org 1: platform AWS identity unavailable`);
-    expect(detail).toEqual({ region: 'us-east-1', name: 'CredentialsProviderError', message: 'Could not load credentials from any providers' });
+    // S-1: the error's name only, never AWS's message.
+    expect(detail).toEqual({ region: 'us-east-1', name: 'CredentialsProviderError' });
   });
 
-  it.each(PLATFORM_SIDE_DENIALS)('an AccessDenied from %s: PlatformAwsCredentialsUnavailableError, logged under PLATFORM_AWS_IAM_DENIED with the AWS message', async (_label, name, message) => {
+  it.each(PLATFORM_SIDE_DENIALS)('an AccessDenied from %s: PlatformAwsCredentialsUnavailableError, logged under PLATFORM_AWS_IAM_DENIED by name, never the AWS message', async (_label, name, message) => {
     const denied = sdkError(name, message);
     jest.spyOn(STSClient.prototype, 'send').mockImplementation(async () => { throw denied; });
 
@@ -160,7 +161,9 @@ describe('assumeRoleAsPlatform', () => {
     expect(consoleError).toHaveBeenCalledTimes(1);
     const [line, detail] = consoleError.mock.calls[0];
     expect(line).toBe(`[${PLATFORM_AWS_IAM_DENIED}] Unit test org 2: the platform's IAM policies refused sts:AssumeRole`);
-    expect(detail).toEqual({ region: 'us-east-1', name, message });
+    expect(detail).toEqual({ region: 'us-east-1', name });
+    expect(JSON.stringify(consoleError.mock.calls)).not.toContain(message);
+    expect(JSON.stringify(consoleError.mock.calls)).not.toMatch(/arn:|[0-9]{12}/);
   });
 
   it.each(ORGANIZATION_SIDE_DENIALS)('an AccessDenied from %s: rethrown unchanged for the existing handling, nothing logged here', async (_label, name, message) => {

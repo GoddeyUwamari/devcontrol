@@ -17,6 +17,7 @@ import {
   type InventoryScope,
   type SectionMeta,
 } from './ai-context-contract'
+import { awsErrorForLog } from '../utils/aws-error-log'
 
 /**
  * Tier 0 observability readiness, measured from evidence only.
@@ -451,7 +452,7 @@ export class ObservabilityReadinessService {
       clients = await AWSClientFactory.createClients(organizationId)
       if (!clients.enabled) throw new Error('AWS clients are not enabled')
     } catch (err) {
-      console.error('[Readiness] AWS credentials failed:', err instanceof Error ? err.message : err)
+      console.error('[Readiness] AWS credentials failed:', awsErrorForLog(err))
       if (isPlatformAwsCredentialsUnavailable(err)) {
         return this.failedResult(true, null, 'DevControl could not reach AWS (not a problem with the connected role)')
       }
@@ -489,7 +490,7 @@ export class ObservabilityReadinessService {
       try {
         alarms = await describeAllMetricAlarms(clients.cloudWatch)
       } catch (err) {
-        console.error('[Readiness] DescribeAlarms failed:', err instanceof Error ? err.message : err)
+        console.error('[Readiness] DescribeAlarms failed:', awsErrorForLog(err))
         alarmsError = true
       }
     }

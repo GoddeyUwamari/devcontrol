@@ -432,11 +432,9 @@ describe('forecast failures', () => {
     expect(response.status).toBe(500);
     expect(JSON.parse(text)).toEqual({ success: false, error: message });
     expect(text).not.toMatch(/arn:|123456789012|SENTINEL/);
-    expect(console.error).toHaveBeenCalledWith(`[Forecast Controller] ${label}:`, {
-      name: 'AccessDeniedException',
-      code: undefined,
-      message: AWS_TEXT,
-    });
+    // S-1: the server log names the error, never AWS's text.
+    expect(console.error).toHaveBeenCalledWith(`[Forecast Controller] ${label}:`, 'AccessDeniedException');
+    expect(JSON.stringify((console.error as jest.Mock).mock.calls)).not.toContain(AWS_TEXT);
   });
 
   it('a scenario without a type is a 400 in the usual shape', async () => {

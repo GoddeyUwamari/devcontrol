@@ -37,6 +37,7 @@
 import { assumeRoleAsPlatform, isPlatformAwsCredentialsUnavailable } from './platform-sts';
 import { isThrottlingError } from '../utils/awsCallPolicy';
 import { roleUniqueIdOf } from './connection-health';
+import { awsErrorForLog } from '../utils/aws-error-log';
 
 /** The AssumeRole request and response, as platform-sts.ts (the one STS module) types them. */
 type AssumeRoleCommandInput = Parameters<typeof assumeRoleAsPlatform>[1];
@@ -162,18 +163,15 @@ async function attemptWithTimeout(assume: AssumeFn, input: AssumeRoleCommandInpu
 }
 
 /**
- * A retried attempt is logged by name only. The attempt the check gives up on is
- * logged as before this module existed, AWS's message included: server log only,
- * where it shows which policy refused. It names the platform principal and the
- * role ARN, never the ExternalId.
+ * Every attempt is logged through awsErrorForLog: the error's name, code, HTTP status,
+ * fault and request ID, never AWS's message (S-1). That message names the platform
+ * principal, the role ARN and the account ID.
  */
 function logAttempt(context: string, attempt: number, kind: AssumeRoleErrorKind, error: unknown, final: boolean): void {
-  const e = (error ?? {}) as { name?: unknown; Code?: unknown; message?: unknown; $metadata?: { httpStatusCode?: unknown; requestId?: unknown } };
-  const fields = { name: e.name, code: e.Code, httpStatusCode: e.$metadata?.httpStatusCode, requestId: e.$metadata?.requestId };
   if (final) {
-    console.error('[Connect AWS] STS validation failed:', { ...fields, message: e.message, kind, attempts: attempt, context });
+    console.error('[Connect AWS] STS validation failed:', { error: awsErrorForLog(error), kind, attempts: attempt, context });
   } else {
-    console.error(`[Connect AWS] Role check attempt ${attempt} failed (${kind}), retrying, for ${context}:`, fields);
+    console.error(`[Connect AWS] Role check attempt ${attempt} failed (${kind}), retrying, for ${context}:`, awsErrorForLog(error));
   }
 }
 

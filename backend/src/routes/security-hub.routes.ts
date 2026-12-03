@@ -16,6 +16,7 @@ import { SecurityHubSyncService } from '../services/security-hub-sync.service';
 import { SecurityHubComplianceService } from '../services/security-hub-compliance.service';
 import { SecurityHubStateRepository } from '../repositories/security-hub-state.repository';
 import { AWS_NOT_CONNECTED_CODE, AWS_NOT_CONNECTED_MESSAGE } from '../services/aws-connection-messages';
+import { awsErrorForLog } from '../utils/aws-error-log';
 
 const router = Router();
 const syncService = new SecurityHubSyncService();
@@ -79,7 +80,7 @@ router.post('/sync', requireEntitlement('securityHubSync'), requireAdmin, standa
     }
     res.json({ success: true, message: 'Security Hub sync completed', outcome });
   } catch (error: unknown) {
-    console.error('[SecurityHub] Error running sync:', error);
+    console.error('[SecurityHub] Error running sync:', awsErrorForLog(error));
     res.status(500).json({ success: false, error: error instanceof Error ? error.message : 'Unknown error' });
   }
 });

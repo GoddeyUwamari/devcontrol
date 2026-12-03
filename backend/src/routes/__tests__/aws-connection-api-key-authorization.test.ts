@@ -603,8 +603,12 @@ describe('AWS account connection -- the role refuses: 422 advice, never the raw 
     expect(text).not.toMatch(/\b\d{12}\b/);
     expect(text).not.toContain('is not authorized to perform');
     await expectNoBinding(org.orgId);
-    // The full AWS message stays in the server log.
-    expect(logged).toHaveBeenCalledWith('[Connect AWS] STS validation failed:', expect.objectContaining({ name: 'AccessDenied', message: raw }));
+    // S-1: the server log names the error, never AWS's message, the role ARN or the account ID.
+    expect(logged).toHaveBeenCalledWith('[Connect AWS] STS validation failed:', expect.objectContaining({ error: 'AccessDenied', kind: 'trust_denied' }));
+    const logText = logged.mock.calls.map((args) => args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' ')).join('\n');
+    expect(logText).not.toContain('is not authorized to perform');
+    expect(logText).not.toContain(roleArn);
+    expect(logText).not.toContain(accountId);
   });
 });
 

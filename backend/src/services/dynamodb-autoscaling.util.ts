@@ -55,6 +55,7 @@
  */
 import { ApplicationAutoScalingClient, DescribeScalableTargetsCommand } from '@aws-sdk/client-application-auto-scaling';
 import { DynamoDBAutoscalingState } from './dynamodb-table.util';
+import { awsErrorForLog } from '../utils/aws-error-log';
 
 const DYNAMODB_TABLE_READ_DIMENSION = 'dynamodb:table:ReadCapacityUnits';
 const DYNAMODB_TABLE_WRITE_DIMENSION = 'dynamodb:table:WriteCapacityUnits';
@@ -95,6 +96,6 @@ export async function describeDynamoDBAutoscaling(
       config: { autoscaling_state, read_capacity_autoscaled, write_capacity_autoscaled },
     };
   } catch (error: any) {
-    return { status: 'unavailable', reason: error?.message || error?.name || 'Unknown error' };
+    return { status: 'unavailable', reason: awsErrorForLog(error) };
   }
 }

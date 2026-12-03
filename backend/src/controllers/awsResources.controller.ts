@@ -9,6 +9,7 @@ import { ExportFormat, ExportColumn } from '../types/export.types';
 import { isScanAlreadyRunning } from '../services/scan-session';
 import { hasEligibleAwsAccount, isAwsAccountNotConnected } from '../repositories/aws-accounts.repository';
 import { AWS_NOT_CONNECTED_CODE, SCAN_NOT_CONNECTED_MESSAGE } from '../services/aws-connection-messages';
+import { awsErrorForLog } from '../utils/aws-error-log';
 
 export class AWSResourcesController {
   private repository: AWSResourcesRepository;
@@ -232,7 +233,7 @@ export class AWSResourcesController {
           }
           // The account went between the check above and the scan: refused, nothing written.
           if (isAwsAccountNotConnected(error)) return;
-          console.error('[Discovery] Failed:', error);
+          console.error('[Discovery] Failed:', awsErrorForLog(error));
         });
 
       res.json({

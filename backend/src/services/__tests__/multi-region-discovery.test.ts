@@ -1739,12 +1739,19 @@ describe('PR 1b L-3: a region run\'s logs carry no AWS message, account ID or re
     }, 60_000);
   });
 
-  it('flag off: the same home Search refusal is logged with AWS\'s text, exactly as before (logs unchanged without the flag)', async () => {
+  it('flag off: the same home Search refusal is logged by error name only, never AWS\'s text (S-1)', async () => {
     const orgId = await insertOrg({ flag: false });
     mockAws(answers(HOME));
     await service().discoverAllResources(orgId);
     const searchLine = (console.error as jest.Mock).mock.calls.find((args) => String(args[0]).startsWith('[ResourceExplorer] Search failed for region us-east-1'));
-    expect(searchLine).toEqual([`[ResourceExplorer] Search failed for region us-east-1:`, scpDenied().message]);
+    expect(searchLine).toEqual([`[ResourceExplorer] Search failed for region us-east-1:`, 'AccessDeniedException']);
+    // S-1: without the flag, no line of the scan carries the account ID or AWS's refusal text either.
+    const logs = [console.error, console.warn, console.log]
+      .flatMap((fn) => (fn as jest.Mock).mock.calls)
+      .map((args) => args.map((a: unknown) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' '))
+      .join('\n');
+    expect(logs).not.toContain(scpDenied().message);
+    expect(logs).not.toContain('assumed-role');
   }, 30_000);
 });
 
