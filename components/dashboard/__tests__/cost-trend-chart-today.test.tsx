@@ -4,7 +4,7 @@
  * 2026-11-18 15:00 UTC (today = Nov 18), pinned by
  * backend/src/controllers/__tests__/today-bar-shared-states.test.ts:
  *   partial    today updating $0.22     -> lighter bar, "Today · $0.22 so far · still updating" (T2)
- *   absent     today not reported       -> hatched, "Today · not reported yet" (T3)
+ *   absent     today not reported       -> a short hatched stub, "Today's costs aren't reported…" (T3, launch fix 11)
  *   zero       today updating $0.00     -> no visible bar, tooltip reachable by keyboard (TB-D3)
  *   quiet      today final $0           -> never a finished day: "Today · $0.00 so far" (TB-D2)
  *   stopped3   no data Nov 15-18        -> Nov 14 updating, Nov 15-18 hatched
@@ -93,9 +93,9 @@ describe('partial: today still updating (T2)', () => {
 })
 
 describe('absent: today not reported (T3)', () => {
-  it('today is a hatched placeholder, tooltip "Today · not reported yet", no amount', async () => {
+  it('today is a hatched stub, the stub tooltip (launch fix 11), no amount', async () => {
     show(fixture('absent'), TODAY_INDEX)
-    expect(await todayTooltip()).toBe('Today · not reported yet')
+    expect(await todayTooltip()).toBe("Today's costs aren't reported by AWS Cost Explorer yet. No data, not $0.")  // launch fix 11: the stub's tooltip
     expect(screen.getAllByTestId('cost-trend-not-reported-placeholder')).toHaveLength(1)
   })
 
@@ -147,9 +147,9 @@ describe('quiet: the backend calls today final $0 (no charges in 30 days): never
 })
 
 describe('stopped accounts: a day with no Cost Explorer data is a gap, never a $0 bar (T5)', () => {
-  it('stopped10: all 7 days hatched, nothing painted, today "Today · not reported yet"', async () => {
+  it('stopped10: all 7 days hatched, nothing painted, the today stub tooltip (launch fix 11)', async () => {
     const { container } = show(fixture('stopped10'), TODAY_INDEX)
-    expect(await todayTooltip()).toBe('Today · not reported yet')
+    expect(await todayTooltip()).toBe("Today's costs aren't reported by AWS Cost Explorer yet. No data, not $0.")  // launch fix 11: the stub's tooltip
     expect(screen.getAllByTestId('cost-trend-not-reported-placeholder')).toHaveLength(7)
     expect(painted(container)).toHaveLength(0)
   })

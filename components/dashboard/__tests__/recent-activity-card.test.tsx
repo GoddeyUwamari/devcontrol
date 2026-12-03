@@ -187,19 +187,20 @@ describe('rows in the mock\'s style (match-mock fix round item 7): dot, bold tit
     { type: 'optimization' as const, message: 'Cost opportunity found', dot: 'bg-violet-600', sub: /^optimization · low$/i, severity: 'low' },
     { type: 'score' as const, message: 'Security score updated', dot: 'bg-slate-500', sub: /^Historical snapshot$/, severity: undefined },
     // Security-finding events are the neutral grey, detected or resolved (the feed can't tell them apart).
-    { type: 'security' as const, message: 'Security finding detected · medium iam issue', dot: 'bg-slate-500', sub: /^security · medium$/i, severity: 'medium' },
+    // Launch fix 6: the severity and "IAM" are cased for display (the dot still from the type alone).
+    { type: 'security' as const, message: 'Security finding detected · medium iam issue', shown: 'Security finding detected · Medium IAM issue', dot: 'bg-slate-500', sub: /^security · medium$/i, severity: 'medium' },
     { type: 'anomaly' as const, message: 'Anomaly', dot: 'bg-amber-600', sub: /^anomaly · medium$/i, severity: 'medium' },
     // Type only, the message is never parsed: a resolved finding is the same neutral grey.
-    { type: 'security' as const, message: 'Security finding resolved · high iam issue', dot: 'bg-slate-500', sub: /^security · high$/i, severity: 'high' },
-  ])('$type "$message" → $dot dot, the unchanged message and subline', ({ type, message, dot, sub, severity }) => {
+    { type: 'security' as const, message: 'Security finding resolved · high iam issue', shown: 'Security finding resolved · High IAM issue', dot: 'bg-slate-500', sub: /^security · high$/i, severity: 'high' },
+  ] as Array<{ type: ActivityEvent['type']; message: string; shown?: string; dot: string; sub: RegExp; severity?: string }>)('$type "$message" → $dot dot, the display message and subline', ({ type, message, shown, dot, sub, severity }) => {
     render(card([at(type, message, severity)]))
-    const row = rowOf(message)
+    const row = rowOf(shown ?? message)
     const dotEl = within(row).getByTestId('activity-dot')
     expect(dotEl.className.split(/\s+/)).toEqual(expect.arrayContaining([dot, 'w-2', 'h-2', 'rounded-full']))
     expect(dotEl).toHaveAttribute('aria-hidden', 'true')
     expect(row.className.split(/\s+/)).toEqual(expect.arrayContaining(['border-t']))
     const [title, subline] = row.children[1].children
-    expect(title.textContent).toBe(message)
+    expect(title.textContent).toBe(shown ?? message)
     expect(title.className).toContain('font-semibold')
     expect(subline).toHaveTextContent(sub)
     expect(row.lastElementChild!.textContent).toMatch(/ago$/)

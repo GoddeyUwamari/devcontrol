@@ -24,6 +24,23 @@ export const SECURITY_STATUS_BADGE: Record<SystemIntelligenceComponentScore['sta
   risk: { label: 'At risk', direction: 'down', color: 'var(--text-danger)' },
 }
 
+/**
+ * The Security posture bar's colour (launch fix 10): the Security page's own score bands
+ * (app/(app)/security/page.tsx scoreColor: 80 and above #059669, 70 and above #D97706, below
+ * #DC2626), drawn with the fill tokens that carry exactly those colours (--fill-success,
+ * --fill-warning, --fill-danger in globals.css, with their dark-mode values). The thresholds are
+ * that page's, never new ones: security-bar-band.test.ts holds the two in step.
+ */
+export const SECURITY_SCORE_BANDS: ReadonlyArray<{ min: number; fillClassName: string; band: 'success' | 'warning' | 'danger' }> = [
+  { min: 80, fillClassName: 'bg-[var(--fill-success)]', band: 'success' },
+  { min: 70, fillClassName: 'bg-[var(--fill-warning)]', band: 'warning' },
+  { min: Number.NEGATIVE_INFINITY, fillClassName: 'bg-[var(--fill-danger)]', band: 'danger' },
+]
+
+export function securityScoreBand(score: number): (typeof SECURITY_SCORE_BANDS)[number] {
+  return SECURITY_SCORE_BANDS.find((b) => score >= b.min) ?? SECURITY_SCORE_BANDS[SECURITY_SCORE_BANDS.length - 1]
+}
+
 type SeverityCounts = { critical: number; high: number; medium: number; low: number }
 
 /**

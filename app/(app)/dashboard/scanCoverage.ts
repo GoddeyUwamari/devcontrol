@@ -1,6 +1,6 @@
 /**
  * "What this scan covers" (PR A, design §8; match-mock): one row per area, in
- * the mock's order (Costs, Resources, Security, Alerts, Not checked), each
+ * the mock's order (Costs, Resources, Security, Alerts, Live health), each
  * from data the page already loads, in its existing wording, with a status
  * chip mapped from the row's existing state (Checked / Partly checked / Not
  * checked, or no chip when the state is unknown). Costs and Resources are left
@@ -25,7 +25,8 @@
  * - Alerts: the alert coverage component (describePostureComponent): its score
  *   and reason, "Not yet available" / "Could not be retrieved", or "Unavailable"
  *   when the System Intelligence response is missing. Chip from the same state.
- * - Not checked: what DevControl does not check (static, the mock's text).
+ * - Live health (launch fix 8; was labelled "Not checked"): what DevControl does
+ *   not check (static, the mock's text), its chip Not checked.
  */
 import type { ServicesCoverage } from '@/lib/services/aws-services.service'
 import type { SystemIntelligenceResult } from '@/lib/services/system-intelligence.service'
@@ -44,6 +45,8 @@ export const SCAN_COVERAGE_STATUS_LABEL: Record<ScanCoverageStatus, string> = {
 }
 
 export const SECURITY_COVERAGE_LINE = 'Account and resource checks'
+/** The not-checked row's label (launch fix 8): what the row is about; its chip still says "Not checked". */
+export const LIVE_HEALTH_LABEL = 'Live health'
 export const NOT_CHECKED_LINE = 'Latency, error rates, application health, resources not reporting telemetry'
 export const SEE_REGIONS = 'See regions'
 
@@ -104,7 +107,7 @@ export function scanCoverageRows(i: {
   const alerts = alertRow(i.intelligence)
   if (alerts) rows.push({ key: 'alerts', label: 'Alerts', ...alerts })
 
-  rows.push({ key: 'not-checked', label: 'Not checked', status: 'not_checked', lines: [NOT_CHECKED_LINE] })
+  rows.push({ key: 'not-checked', label: LIVE_HEALTH_LABEL, status: 'not_checked', lines: [NOT_CHECKED_LINE] })
   return rows
 }
 

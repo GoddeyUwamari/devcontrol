@@ -157,9 +157,9 @@ describe('Nov 14-16 and today (not reported): a light hatched placeholder', () =
     expect(centres.map((c) => Math.round(c))).toEqual(['Nov 14', 'Nov 15', 'Nov 16', 'Today'].map((d) => Math.round(tickX[d])))
   })
 
-  it('today (Nov 17) tooltip: "Today · not reported yet", no amount (T3)', async () => {
+  it('today (Nov 17) tooltip: the stub text, not reported yet, no data, not $0 (T3, launch fix 11), no amount', async () => {
     show(DAYS.indexOf('2026-11-17'))
-    expect((await screen.findByTestId('cost-trend-today-tooltip')).textContent).toBe('Today · not reported yet')
+    expect((await screen.findByTestId('cost-trend-today-tooltip')).textContent).toBe("Today's costs aren't reported by AWS Cost Explorer yet. No data, not $0.")  // launch fix 11: the stub's tooltip
   })
 
   it.each(['2026-11-14', '2026-11-15', '2026-11-16'])('%s tooltip: "Not reported yet by AWS Cost Explorer", no amount', async (date) => {

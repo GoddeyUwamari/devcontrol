@@ -664,7 +664,8 @@ describe('PR-ICONS-b page: data freshness block', () => {
     renderDashboard()
     await settled()
     const row = screen.getByTestId('data-freshness')
-    for (const cls of ['rounded-xl', 'border', 'border-border', 'bg-[var(--surface-2)]', 'text-meta']) expect(row.className.split(/\s+/)).toContain(cls)
+    // Launch fix 4: a full-width card like its neighbours (rounded-2xl).
+    for (const cls of ['rounded-2xl', 'border', 'border-border', 'bg-[var(--surface-2)]', 'text-meta']) expect(row.className.split(/\s+/)).toContain(cls)
     expect(row.className).not.toContain('text-ink-muted')
     const label = screen.getByTestId('data-freshness-label')
     expect(label.textContent).toBe('Data freshness')

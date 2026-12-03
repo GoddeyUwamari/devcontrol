@@ -38,13 +38,13 @@ function rows(i: Partial<Parameters<typeof scanCoverageRows>[0]> = {}): ScanCove
 }
 const row = (rs: ScanCoverageRow[], key: ScanCoverageRow['key']) => rs.find((r) => r.key === key)
 
-describe('order and the static Not checked row', () => {
-  it('Costs, Resources, Security, Alerts, Not checked (the mock\'s order)', () => {
-    expect(rows().map((r) => r.label)).toEqual(['Costs', 'Resources', 'Security', 'Alerts', 'Not checked'])
+describe('order and the static Live health row (launch fix 8: labelled Live health, chip still Not checked)', () => {
+  it('Costs, Resources, Security, Alerts, Live health (the mock\'s order)', () => {
+    expect(rows().map((r) => r.label)).toEqual(['Costs', 'Resources', 'Security', 'Alerts', 'Live health'])
   })
 
-  it('Not checked states what DevControl does not check, with the grey chip', () => {
-    expect(row(rows(), 'not-checked')).toEqual({ key: 'not-checked', label: 'Not checked', status: 'not_checked', lines: [NOT_CHECKED_LINE] })
+  it('Live health states what DevControl does not check, with the grey Not checked chip', () => {
+    expect(row(rows(), 'not-checked')).toEqual({ key: 'not-checked', label: 'Live health', status: 'not_checked', lines: [NOT_CHECKED_LINE] })
     expect(NOT_CHECKED_LINE).toBe('Latency, error rates, application health, resources not reporting telemetry')
   })
 })

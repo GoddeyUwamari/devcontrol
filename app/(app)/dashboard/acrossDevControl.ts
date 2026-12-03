@@ -83,3 +83,17 @@ export function complianceRowFacts(i: {
     { key: 'custom-frameworks', label: 'Custom frameworks', text: i.customFrameworksLoading ? null : i.customFrameworksText },
   ]
 }
+
+export type RowChip = { label: string; tone: 'success' | 'warning' | 'danger' }
+
+/** The DORA row's pill (launch fix 5): green "Last deploy succeeded" only when the latest deploy succeeded; otherwise none. */
+export function doraRowChip(i: { isDemoActive: boolean; loaded: boolean; failed: boolean; lastDeploySucceeded: boolean }): RowChip | null {
+  if (i.isDemoActive || !i.loaded || i.failed || !i.lastDeploySucceeded) return null
+  return { label: 'Last deploy succeeded', tone: 'success' }
+}
+
+/** The Compliance row's pill (launch fix 5): red "N High" from the real resource-compliance High count; none when 0 or unknown. */
+export function complianceRowChip(highCount: number | null | undefined): RowChip | null {
+  if (typeof highCount !== 'number' || !Number.isFinite(highCount) || highCount <= 0) return null
+  return { label: `${highCount} High`, tone: 'danger' }
+}

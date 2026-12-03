@@ -123,7 +123,9 @@ export function useEngineeringHealth(isDemoActive: boolean) {
         : statsData ? 'No finished deployment recorded' : '',
     },
   ]
-  return { planRequired, failed, loaded, noneRecorded, withoutResult, realRows }
+  // The latest finished deployment succeeded (the Dashboard's DORA row pill, launch fix 5): only a loaded 'success'.
+  const lastDeploySucceeded = lastDeployment?.status === 'success'
+  return { planRequired, failed, loaded, noneRecorded, withoutResult, realRows, lastDeploySucceeded }
 }
 
 export function EngineeringHealthCard({ isDemoActive, doraRows }: EngineeringHealthCardProps) {

@@ -21,7 +21,7 @@ import {
   ReferenceLine,
   ReferenceArea,
 } from 'recharts';
-import { isNotReportedYet, isStillUpdating, NO_CHARGES_NOTE, NOT_REPORTED_LEGEND, NOT_REPORTED_TOOLTIP, STILL_UPDATING_LEGEND, stillUpdatingTooltip, TODAY_NOT_REPORTED_TOOLTIP, todaySoFarTooltip, todayUpdatingTooltip, type CostReportState } from '@/lib/cost-trend-basis';
+import { isNotReportedYet, isStillUpdating, NO_CHARGES_NOTE, NOT_REPORTED_LEGEND, NOT_REPORTED_TOOLTIP, STILL_UPDATING_LEGEND, stillUpdatingTooltip, todaySoFarTooltip, todayUpdatingTooltip, type CostReportState } from '@/lib/cost-trend-basis';
 import { isUtcToday, sevenDayPoints, TODAY_LABEL, trendDateLabel, xAxisInterval } from './cost-trend-window';
 import { KEEP_CLEAR_OF_FLOATING } from '@/lib/floating-keep-clear';
 
@@ -106,6 +106,22 @@ export const PHONE_TOTAL_NOTE_DAILY = 'Daily total · days below $0 show as $0';
 export const PHONE_TOTAL_NOTE_MONTHLY = 'Monthly total · months below $0 show as $0';
 /** The "Not reported yet" legend entry's tooltip. */
 export const NOT_REPORTED_INFO = 'Not reported by AWS Cost Explorer yet. No data, not $0.';
+/** Today, not reported yet (launch fix 11): its stub's tooltip. */
+export const TODAY_NOT_REPORTED_STUB_TOOLTIP = "Today's costs aren't reported by AWS Cost Explorer yet. No data, not $0.";
+/**
+ * Today, not reported yet (launch fix 11): a short hatched stub of fixed height (px) at the foot of
+ * the plot, never a full-height column (which read as the week's biggest spend). It is drawn over the
+ * plot area, so it never enters the y-axis scale.
+ */
+export const TODAY_STUB_HEIGHT = 10;
+export const TODAY_STUB_HEIGHT_PHONE = 8;
+
+/** The stub's box in a plot band: the bar's width (10% category gap each side), `stubHeight` tall, on the band's floor. */
+export function todayStubRect(band: { x: number; y: number; width: number; height: number }, stubHeight: number) {
+  const inset = band.width * 0.1;
+  const h = Math.min(stubHeight, band.height);
+  return { x: band.x + inset, y: band.y + band.height - h, width: band.width - 2 * inset, height: h };
+}
 
 /** The range toggle, top right on the title's row. */
 export const COST_TREND_RANGE_OPTIONS = [
@@ -246,7 +262,15 @@ export function CostTrendChart({
       // Today, one line: still updating, not reported yet, or (a final $0 from the backend) "so far".
       const point = payload[0].payload;
       const soFar = formatNet(point);
-      const text = isNotReportedYet(point) ? TODAY_NOT_REPORTED_TOOLTIP : isStillUpdating(point) ? todayUpdatingTooltip(soFar) : todaySoFarTooltip(soFar);
+      if (isNotReportedYet(point)) {
+        // The stub's own words (launch fix 11).
+        return (
+          <div className="bg-white border border-gray-200 rounded-lg shadow-lg p-4 max-w-[15rem]" data-testid="cost-trend-today-tooltip">
+            <p className="text-ui text-ink m-0">{TODAY_NOT_REPORTED_STUB_TOOLTIP}</p>
+          </div>
+        );
+      }
+      const text = isStillUpdating(point) ? todayUpdatingTooltip(soFar) : todaySoFarTooltip(soFar);
       const rest = text.slice(TODAY_LABEL.length);
       return (
         <div className="bg-white border border-gray-200 rounded-lg shadow-lg p-4 max-w-[15rem]" data-testid="cost-trend-today-tooltip">
@@ -474,6 +498,9 @@ export function CostTrendChart({
   // Not-reported periods are drawn as a light hatched placeholder (round 2): never a $0 bar. Their
   // legend entry (row 2) explains them; there is no separate footnote line (PR A).
   const notReportedDates = shown.filter((d) => isNotReportedYet(d)).map((d) => d.date);
+  // Today, not reported yet: the short stub (launch fix 11); every other not-reported day keeps its full-height placeholder.
+  const notReportedToday = notReportedDates.filter((date) => isToday(date));
+  const notReportedEarlier = notReportedDates.filter((date) => !isToday(date));
   // Every drawn day a reported $0 (the backend's final, or updating at $0.00): say so, as the
   // chart is otherwise an empty grid. Never with a hatched day or any amount; daily views only;
   // a point without a reportState (an older backend) is not "reported" here.
@@ -522,6 +549,29 @@ export function CostTrendChart({
         strokeWidth={1}
         data-testid="cost-trend-not-reported-placeholder"
       />
+    );
+  };
+
+  // Today's stub: the same hatch and outline as the placeholder, a fixed height on the plot's floor.
+  const TodayNotReportedStub = (props: { x?: number; y?: number; width?: number; height?: number }) => {
+    const { x = 0, y = 0, width = 0, height = 0 } = props;
+    if (!(width > 0) || !(height > 0)) return <g />;
+    const r = todayStubRect({ x, y, width, height }, isPhone ? TODAY_STUB_HEIGHT_PHONE : TODAY_STUB_HEIGHT);
+    return (
+      <rect
+        x={r.x}
+        y={r.y}
+        width={r.width}
+        height={r.height}
+        rx={2}
+        fill={`url(#${hatchId})`}
+        style={{ stroke: 'var(--app-chart-placeholder-hatch)' }}
+        strokeWidth={1}
+        data-testid="cost-trend-not-reported-placeholder"
+        data-today-stub=""
+      >
+        <title>{TODAY_NOT_REPORTED_STUB_TOOLTIP}</title>
+      </rect>
     );
   };
 
@@ -627,8 +677,11 @@ export function CostTrendChart({
                 full-height block, which showed through today's lighter bar). */}
             <Tooltip content={<CustomTooltip />} cursor={{ fill: 'var(--app-chart-placeholder-fill)' }} />
 
-            {notReportedDates.map((date) => (
+            {notReportedEarlier.map((date) => (
               <ReferenceArea key={date} x1={date} x2={date} ifOverflow="hidden" shape={NotReportedPlaceholder} />
+            ))}
+            {notReportedToday.map((date) => (
+              <ReferenceArea key={date} x1={date} x2={date} ifOverflow="hidden" shape={TodayNotReportedStub} />
             ))}
 
             {/* Forecast separator line */}

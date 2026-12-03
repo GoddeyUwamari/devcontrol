@@ -34,7 +34,7 @@ import { parseAwsConnection, parseConnectionHealth, type AwsAccountsAndConnectio
 import { computeDashboardSpendCard, DEMO_SPEND_CHANGE_LINE } from './dashboardSpendCard'
 import { dataFreshnessSegments, headerStatusLine, serviceStatusView } from './dashboardFreshness'
 import { useNowEachLocalDay } from '../services/useNowEachLocalDay'
-import { computeSecurityEvidence, computeSecurityHealthKpi, resourceComplianceLine, resourceIssueCount, SECURITY_STATUS_BADGE, securityKpiCaption, securityOpenCountsBadge, securityScopeCaption } from './securityHealthKpi'
+import { computeSecurityEvidence, computeSecurityHealthKpi, resourceComplianceLine, resourceIssueCount, SECURITY_STATUS_BADGE, securityKpiCaption, securityOpenCountsBadge, securityScopeCaption, securityScoreBand } from './securityHealthKpi'
 import { costLimitationCaptions, postureCompositionCaption, postureStatusLabel } from '@/lib/infrastructure-posture'
 import { EvidenceSection } from '@/components/dashboard/evidence-info'
 import { describePostureComponent, POSTURE_COMPONENT_ORDER, PostureEvidence } from '@/components/dashboard/posture-evidence'
@@ -57,7 +57,7 @@ import { REGION_COVERAGE_HREF, regionsPartlyChecked } from './regionPartial'
 import { scanCoverageRows } from './scanCoverage'
 import { lastCompletedScanIso } from '@/lib/scan-time'
 import { formatLocalWhen } from '@/lib/utils/localTime'
-import { sparklinePath, spendSparklineValues } from './spendSparkline'
+import { sparklinePath, spendSparkline as spendSparklineOf } from './spendSparkline'
 
 type CostRange = '7d' | '30d' | '90d' | '6mo' | '1yr'
 
@@ -395,9 +395,9 @@ export default function DashboardPage() {
     refetchOnWindowFocus: false, refetchOnMount: false, retry: false,
     enabled: !isDemoActive && hasBillingData && !!organization?.id,
   })
-  // The spend tile's sparkline (month-to-date daily nets, spendSparkline.ts): the chart's own
-  // 30D entry (same key, same request), which always reaches back to the 1st of the month (the
-  // backend's 30d is today-30 .. today, served from its cached 90d series). Billed spend only.
+  // The spend tile's sparkline (the last 14 complete days' nets, spendSparkline.ts, launch fix 9): the
+  // chart's own 30D entry (same key, same request; the backend's 30d is today-30 .. today, served from
+  // its cached 90d series), so it crosses month boundaries with no request of its own. Billed spend only.
   const billedSpend = !isDemoActive && costSummary?.spend?.provenance === 'actual'
   const { data: monthTrendData } = useQuery<CostTrendResponse>({
     queryKey: ['cost-trend', 'dashboard', '30d', organization?.id, utcDay],
@@ -406,9 +406,10 @@ export default function DashboardPage() {
     refetchOnWindowFocus: false, refetchOnMount: false, retry: false,
     enabled: billedSpend && hasBillingData && !!organization?.id,
   })
-  const sparkMonth = costSummary?.spend?.data?.monthState?.period?.month ?? utcDay.slice(0, 7)
-  const sparkValues = billedSpend && monthTrendData ? spendSparklineValues(monthTrendData.points, sparkMonth) : null
-  const spendSparkline = sparkValues ? sparklinePath(sparkValues) : null
+  const sparkline = billedSpend && monthTrendData ? spendSparklineOf(monthTrendData.points, utcDay) : null
+  const spendSparkline = sparkline === null ? null
+    : sparkline.kind === 'line' ? { path: sparklinePath(sparkline.values), caption: sparkline.caption }
+    : { note: sparkline.note }
   const costTrend = costTrendData?.points ?? []
 
   // Real mode: the backend's month-to-date vs same-days-last-month comparison, never
@@ -616,7 +617,7 @@ export default function DashboardPage() {
               }
               caption={spendCard?.caption}
               secondaryCaption={spendCard?.previousMonth}
-              sparklinePath={spendSparkline}
+              sparkline={spendSparkline}
               demo={isDemoActive}
               info={spendCard?.evidence ? {
                 align: 'start',
@@ -644,10 +645,10 @@ export default function DashboardPage() {
               badges={securityBadge ? [securityBadge] : undefined}
               caption={securityCaption}
               demo={isDemoActive}
-              // The mock's bar: dark slate on a light slate track, 6 px.
+              // The mock's bar on a light slate track, 6 px; its colour from the Security page's score bands (launch fix 10).
               progress={securityKpi.score === null || !securityKpi.badge ? undefined : {
                 value: securityKpi.score,
-                fillClassName: 'bg-slate-700',
+                fillClassName: securityScoreBand(securityKpi.score).fillClassName,
                 trackClassName: 'h-1.5 bg-slate-100',
                 ariaValueText: `${securityKpi.score} of 100, ${securityKpi.badge.label}`,
               }}
@@ -771,22 +772,25 @@ export default function DashboardPage() {
             customFrameworksLoading={!isDemoActive && customFrameworksLoading}
             customFrameworksError={customFrameworksError}
             customFrameworksCount={isDemoActive ? null : customFrameworks.length}
+            complianceHighCount={isDemoActive || securityFindingsLoading || resourceComplianceError ? null : (resourceStats?.compliance_stats?.by_severity?.high ?? null)}
           />
 
-          {/* ── WHAT THIS SCAN COVERS + DATA FRESHNESS (left) · RECENT ACTIVITY (right) ── */}
-          {/* The mock's layout: desktop, What this scan covers with Data freshness directly under
-              it, Recent activity beside them; phone (one column, DOM order), What this scan covers,
-              Recent activity, then Data freshness. All three are real-data-only (absent in demo mode). */}
+          {/* ── WHAT THIS SCAN COVERS (left) · RECENT ACTIVITY (right), then DATA FRESHNESS (full width) ── */}
+          {/* Launch fix 4: Data freshness is its own full-width card below the two, its lines in two
+              columns at desktop (lg); phone (one column, DOM order): What this scan covers, Recent
+              activity, then Data freshness, the last card. All three are real-data-only (absent in demo mode). */}
           {!isDemoActive && (
-            <div className="grid grid-cols-1 lg:grid-cols-2 lg:grid-rows-[auto_1fr] gap-6 mb-6 items-start" data-testid="coverage-activity-row">
-              <div className="min-w-0 lg:col-start-1 lg:row-start-1" data-testid="coverage-column">
-                <ScanCoverageCard rows={scanRows} />
+            <>
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6 items-start" data-testid="coverage-activity-row">
+                <div className="min-w-0" data-testid="coverage-column">
+                  <ScanCoverageCard rows={scanRows} />
+                </div>
+                <div className="min-w-0" data-testid="activity-column">
+                  <RecentActivityCard isDemoActive={isDemoActive} data={activityFeedData} isLoading={activityFeedLoading} isError={activityFeedError} />
+                </div>
               </div>
-              <div className="min-w-0 lg:col-start-2 lg:row-start-1 lg:row-span-2" data-testid="activity-column">
-                <RecentActivityCard isDemoActive={isDemoActive} data={activityFeedData} isLoading={activityFeedLoading} isError={activityFeedError} />
-              </div>
-              <DataFreshnessCard segments={freshness} serviceStatus={serviceStatus} className="min-w-0 lg:col-start-1 lg:row-start-2" />
-            </div>
+              <DataFreshnessCard segments={freshness} serviceStatus={serviceStatus} className="mb-6" />
+            </>
           )}
 
           <DashboardFooter />

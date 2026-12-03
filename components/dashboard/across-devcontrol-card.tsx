@@ -11,7 +11,7 @@ import { useInViewOnce, useResourceChecks } from '@/lib/hooks/useResourceChecks'
 import { resourceChecksView } from './resource-checks-section'
 import { RECORD_DEPLOYMENT_HREF, useEngineeringHealth } from './engineering-health-card'
 import { DemoTag } from './demo-tag'
-import { complianceRowFacts, type ComplianceFact, COMPLIANCE_HREF, DORA_METRICS_HREF, doraRowText, MONITORING_HREF, monitoringRowParts } from '@/app/(app)/dashboard/acrossDevControl'
+import { complianceRowChip, complianceRowFacts, type ComplianceFact, COMPLIANCE_HREF, DORA_METRICS_HREF, doraRowChip, doraRowText, MONITORING_HREF, monitoringRowParts } from '@/app/(app)/dashboard/acrossDevControl'
 import { UNAVAILABLE } from '@/app/(app)/dashboard/dashboardCompliance'
 
 export const ACROSS_DEVCONTROL_TITLE = 'Across DevControl'
@@ -93,7 +93,7 @@ function MonitoringRow({ organizationId, aboveLoaded, onCapturedAt }: {
 
 /** DORA metrics (renamed from Engineering health): the plan-required state below Pro, where GET /api/metrics/dora is never requested. */
 function DoraRow({ isDemoActive, demoText }: { isDemoActive: boolean; demoText: string | null }) {
-  const { planRequired, failed, loaded, noneRecorded, realRows } = useEngineeringHealth(isDemoActive)
+  const { planRequired, failed, loaded, noneRecorded, realRows, lastDeploySucceeded } = useEngineeringHealth(isDemoActive)
   const figures = doraRowText(realRows, planRequired)
   let status: ReactNode
   if (isDemoActive) status = demoText
@@ -110,7 +110,7 @@ function DoraRow({ isDemoActive, demoText }: { isDemoActive: boolean; demoText: 
   else if (!loaded) status = 'Loading…'
   else status = figures ?? 'No finished deployment recorded'
   return (
-    <Row icon={Rocket} category="DevOps" title={DORA_METRICS_TITLE} href={DORA_METRICS_HREF} linkLabel="Open DORA metrics" testId="across-dora" demo={isDemoActive}>
+    <Row icon={Rocket} category="DevOps" title={DORA_METRICS_TITLE} href={DORA_METRICS_HREF} linkLabel="Open DORA metrics" testId="across-dora" demo={isDemoActive} chip={doraRowChip({ isDemoActive, loaded, failed, lastDeploySucceeded })}>
       {planRequired && <PlanRequiredNotice requiredTier={PLAN_ENTITLEMENTS.doraMetrics} testId="across-dora-plan" className="mb-1" />}
       <span data-state={isDemoActive ? 'demo' : noneRecorded ? 'none' : failed ? 'error' : loaded ? 'loaded' : 'loading'}>{status}</span>
     </Row>
@@ -129,6 +129,8 @@ export function ComplianceRow(props: {
   customFrameworksError: boolean
   /** The configured custom frameworks' count (real mode): "N custom framework(s)" when above 0. */
   customFrameworksCount?: number | null
+  /** The resource-compliance High count (real mode, loaded): the row's red "N High" pill when above 0 (launch fix 5). Omitted: no pill. */
+  highCount?: number | null
   demo: boolean
 }) {
   // A failed request is "Unavailable", never that fact's empty or not-evaluated text.
@@ -151,7 +153,7 @@ export function ComplianceRow(props: {
     { fact: byKey['custom-frameworks'], label: countText && byKey['custom-frameworks'].text !== null ? null : 'Custom frameworks:', text: byKey['custom-frameworks'].text === null ? null : countText ?? byKey['custom-frameworks'].text },
   ]
   return (
-    <Row icon={ListChecks} category="Security" title="Compliance" href={COMPLIANCE_HREF} linkLabel="Open compliance" testId="across-compliance" demo={props.demo}>
+    <Row icon={ListChecks} category="Security" title="Compliance" href={COMPLIANCE_HREF} linkLabel="Open compliance" testId="across-compliance" demo={props.demo} chip={props.demo ? null : complianceRowChip(props.highCount)}>
       <p className="m-0">
         {parts.map(({ fact, label, text }, i) => (
           <span key={fact.key}>
@@ -189,6 +191,8 @@ export function AcrossDevControlCard(props: {
   customFrameworksLoading: boolean
   customFrameworksError: boolean
   customFrameworksCount?: number | null
+  /** Resource compliance's High count, once loaded (null while loading, failed or not reported). */
+  complianceHighCount?: number | null
 }) {
   // The mock: the section label outside the card, then one card of rows.
   return (
@@ -207,6 +211,7 @@ export function AcrossDevControlCard(props: {
           customFrameworksLoading={props.customFrameworksLoading}
           customFrameworksError={props.customFrameworksError}
           customFrameworksCount={props.customFrameworksCount}
+          highCount={props.complianceHighCount}
           demo={props.isDemoActive}
         />
       </ul>
