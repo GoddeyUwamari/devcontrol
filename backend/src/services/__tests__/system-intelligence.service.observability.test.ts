@@ -26,6 +26,7 @@ function readiness(state: ContextDataState, score: number | null, reason: string
     state,
     reason,
     readiness_score: score,
+    measured: null,
     status: score === null ? null : score >= 85 ? 'Ready' : score >= 65 ? 'Partially Ready' : 'At Risk',
     discovery_run: null,
     scope: { kind: 'resource_inventory', connectedAccountId: '111122223333', discoveryRegion: 'us-east-1' },

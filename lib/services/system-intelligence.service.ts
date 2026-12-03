@@ -25,6 +25,8 @@ export interface SystemIntelligenceComponentScore {
  */
 export interface ObservabilityComponentScore extends Omit<SystemIntelligenceComponentScore, 'score'> {
   score: number | null;
+  /** What the score measured (backend readiness `measured`): types counted, covered of in-scope resources, what is not measured. Only with a score. */
+  measured?: { types: string[]; covered: number; inScope: number; notMeasured: string[] };
 }
 
 /**
@@ -35,6 +37,8 @@ export interface ObservabilityComponentScore extends Omit<SystemIntelligenceComp
 export interface CostComponentScore extends Omit<SystemIntelligenceComponentScore, 'score'> {
   score: number | null;
   insufficientData?: boolean;
+  /** Whether the live spend-anomaly detector is checking the connected account (backend cost-anomalies/detection-state.ts). */
+  anomalyDetection?: 'on' | 'collecting' | 'not_run' | 'off' | 'unknown';
 }
 
 export interface SystemIntelligenceResult {

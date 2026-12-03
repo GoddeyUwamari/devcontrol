@@ -94,7 +94,8 @@ function MonitoringRow({ organizationId, aboveLoaded, onCapturedAt }: {
 /** DORA metrics (renamed from Engineering health): the plan-required state below Pro, where GET /api/metrics/dora is never requested. */
 function DoraRow({ isDemoActive, demoText }: { isDemoActive: boolean; demoText: string | null }) {
   const { planRequired, failed, loaded, noneRecorded, realRows, lastDeploySucceeded } = useEngineeringHealth(isDemoActive)
-  const figures = doraRowText(realRows, planRequired)
+  const chip = doraRowChip({ isDemoActive, loaded, failed, lastDeploySucceeded })
+  const figures = doraRowText(realRows, planRequired, chip !== null)
   let status: ReactNode
   if (isDemoActive) status = demoText
   else if (noneRecorded) {
@@ -110,7 +111,7 @@ function DoraRow({ isDemoActive, demoText }: { isDemoActive: boolean; demoText: 
   else if (!loaded) status = 'Loading…'
   else status = figures ?? 'No finished deployment recorded'
   return (
-    <Row icon={Rocket} category="DevOps" title={DORA_METRICS_TITLE} href={DORA_METRICS_HREF} linkLabel="Open DORA metrics" testId="across-dora" demo={isDemoActive} chip={doraRowChip({ isDemoActive, loaded, failed, lastDeploySucceeded })}>
+    <Row icon={Rocket} category="DevOps" title={DORA_METRICS_TITLE} href={DORA_METRICS_HREF} linkLabel="Open DORA metrics" testId="across-dora" demo={isDemoActive} chip={chip}>
       {planRequired && <PlanRequiredNotice requiredTier={PLAN_ENTITLEMENTS.doraMetrics} testId="across-dora-plan" className="mb-1" />}
       <span data-state={isDemoActive ? 'demo' : noneRecorded ? 'none' : failed ? 'error' : loaded ? 'loaded' : 'loading'}>{status}</span>
     </Row>

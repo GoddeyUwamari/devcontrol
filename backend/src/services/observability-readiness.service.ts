@@ -307,6 +307,13 @@ export interface ReadinessResult {
   reason: string | null
   /** EC2/RDS alert coverage percent; null whenever nothing was measured. Never 0 from a failure. */
   readiness_score: number | null
+  /**
+   * What readiness_score measured, as numbers (dashboard launch fixes item 2):
+   * the resource types counted, covered and in-scope resources of those types,
+   * and the components not measured at all. The same values the reason states.
+   * null whenever readiness_score is null.
+   */
+  measured: AlertCoverageMeasured | null
   status: 'Ready' | 'Partially Ready' | 'At Risk' | null
   discovery_run: DiscoveryRunSummary | null
   scope: InventoryScope | null
@@ -330,8 +337,19 @@ export interface ReadinessResult {
 
 const COVERAGE_TYPES: CoverageResourceType[] = ['ec2', 'rds']
 
+/** What readiness does not measure yet, in its own words (reason sentence and `measured.notMeasured`). */
+export const NOT_MEASURED_COMPONENTS = ['monitoring coverage', 'signal freshness', 'response setup', 'ALB/Lambda alert coverage'] as const
+
 const NOT_SUPPORTED_COMPONENTS =
-  'monitoring coverage, signal freshness, response setup, and ALB/Lambda alert coverage'
+  `${NOT_MEASURED_COMPONENTS.slice(0, -1).join(', ')}, and ${NOT_MEASURED_COMPONENTS[NOT_MEASURED_COMPONENTS.length - 1]}`
+
+export interface AlertCoverageMeasured {
+  /** The resource types counted, e.g. ['EC2'] or ['EC2', 'RDS']. */
+  types: string[]
+  covered: number
+  inScope: number
+  notMeasured: string[]
+}
 
 /** A section whose collection failed for a known, customer-safe reason. */
 function failedSection<T>(meta: SectionMeta, reason: string): ContextSection<T> {
@@ -605,12 +623,13 @@ export class ObservabilityReadinessService {
     const alarmSection = this.buildAlarmSection(classified, inScopeIds, alarms, alarmsError, gates, scope, asOf)
     const components = unsupportedComponents(scope, sections)
 
-    const { state, reason, score } = this.combine(sections)
+    const { state, reason, score, measured } = this.combine(sections)
     return {
       connected: true,
       state,
       reason,
       readiness_score: score,
+      measured,
       status: score === null ? null : scoreStatus(score),
       discovery_run: run
         ? { id: run.id, status: run.status, startedAt: run.startedAt.toISOString(), completedAt: run.completedAt.toISOString() }
@@ -687,13 +706,13 @@ export class ObservabilityReadinessService {
    * the whole score null with that state; so does having nothing in scope.
    */
   private combine(sections: Record<CoverageResourceType, ContextSection<TypeAlertCoverage>>): {
-    state: ContextDataState; reason: string | null; score: number | null
+    state: ContextDataState; reason: string | null; score: number | null; measured: AlertCoverageMeasured | null
   } {
     const evaluated = COVERAGE_TYPES.map(t => sections[t]).filter(s => s.state !== 'not_supported')
     const failed = evaluated.find(s => s.state === 'error')
-    if (failed) return { state: 'error', reason: failed.reason, score: null }
+    if (failed) return { state: 'error', reason: failed.reason, score: null, measured: null }
     const missing = evaluated.find(s => s.state === 'unavailable' || s.data === null)
-    if (missing) return { state: 'unavailable', reason: missing.reason, score: null }
+    if (missing) return { state: 'unavailable', reason: missing.reason, score: null, measured: null }
 
     const applicable = evaluated.filter(s => s.data?.applicable)
     if (applicable.length === 0) {
@@ -703,15 +722,18 @@ export class ObservabilityReadinessService {
           ? 'neither EC2 nor RDS is included in this organization\'s discovery plan'
           : 'no EC2 or RDS resources are in scope, so alert coverage is not applicable',
         score: null,
+        measured: null,
       }
     }
     const inScope = applicable.reduce((n, s) => n + (s.data?.inScope ?? 0), 0)
     const covered = applicable.reduce((n, s) => n + (s.data?.covered ?? 0), 0)
-    const types = applicable.map(s => TYPE_LABEL[s.data!.resourceType]).join(' and ')
+    const typeLabels = applicable.map(s => TYPE_LABEL[s.data!.resourceType])
+    const types = typeLabels.join(' and ')
     return {
       state: 'partial',
       reason: `Measures ${types} alert coverage only (${covered} of ${inScope} in-scope resources covered); ${NOT_SUPPORTED_COMPONENTS} are not supported yet.`,
       score: Math.round((covered / inScope) * 100),
+      measured: { types: typeLabels, covered, inScope, notMeasured: [...NOT_MEASURED_COMPONENTS] },
     }
   }
 
@@ -753,6 +775,7 @@ export class ObservabilityReadinessService {
       state: 'error',
       reason,
       readiness_score: null,
+      measured: null,
       status: null,
       discovery_run: null,
       scope,

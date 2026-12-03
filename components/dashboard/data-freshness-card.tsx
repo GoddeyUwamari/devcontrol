@@ -10,6 +10,7 @@ const DESKTOP_COLUMN: Record<FreshnessSegment['key'], string> = {
   resources: 'lg:col-start-1',
   service: 'lg:col-start-1',
   alerts: 'lg:col-start-2',
+  anomalies: 'lg:col-start-2',
 }
 
 /**

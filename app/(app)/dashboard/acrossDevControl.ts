@@ -50,13 +50,17 @@ export function monitoringRowParts(view: ResourceChecksView): { text: string; ch
   }
 }
 
-/** The DORA row's figures: "4.2/day deployment frequency · 8.3% change failure rate · Last deploy 2 days ago (Succeeded)". */
-export function doraRowText(rows: ReadonlyArray<{ key: string; label: string; value: string; sub: string }>, planRequired: boolean): string | null {
+/**
+ * The DORA row's figures: "4.2/day deployment frequency · 8.3% change failure rate · Last deploy 2 days ago (Failed)".
+ * `statusInPill` (launch fixes item 5 follow-up): the row's pill already says "Last deploy succeeded", so the
+ * last deploy's "(Succeeded)" is left out of the text; any other status stays.
+ */
+export function doraRowText(rows: ReadonlyArray<{ key: string; label: string; value: string; sub: string }>, planRequired: boolean, statusInPill = false): string | null {
   const parts: string[] = []
   for (const row of rows) {
     if (planRequired && row.key !== 'last-deploy') continue
     if (row.value === '—') continue
-    if (row.key === 'last-deploy') parts.push(`${row.label} ${row.value}${row.sub ? ` (${row.sub})` : ''}`)
+    if (row.key === 'last-deploy') parts.push(`${row.label} ${row.value}${row.sub && !statusInPill ? ` (${row.sub})` : ''}`)
     else parts.push(`${row.value} ${row.label.toLowerCase()}`)
   }
   return parts.length > 0 ? parts.join(' · ') : null

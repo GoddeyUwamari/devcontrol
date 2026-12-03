@@ -35,7 +35,11 @@ import { computeDashboardSpendCard, DEMO_SPEND_CHANGE_LINE } from './dashboardSp
 import { dataFreshnessSegments, headerStatusLine, serviceStatusView } from './dashboardFreshness'
 import { useNowEachLocalDay } from '../services/useNowEachLocalDay'
 import { computeSecurityEvidence, computeSecurityHealthKpi, resourceComplianceLine, resourceIssueCount, SECURITY_STATUS_BADGE, securityKpiCaption, securityOpenCountsBadge, securityScopeCaption, securityScoreBand } from './securityHealthKpi'
-import { costLimitationCaptions, postureCompositionCaption, postureStatusLabel } from '@/lib/infrastructure-posture'
+import { postureCompositionCaption, postureStatusLabel } from '@/lib/infrastructure-posture'
+import { usePlan } from '@/lib/hooks/use-plan'
+import costAnomaliesService from '@/lib/services/cost-anomalies.service'
+import { anomalyCoverage } from './anomalyCoverage'
+import { postureBreakdownLabel } from './postureBreakdown'
 import { EvidenceSection } from '@/components/dashboard/evidence-info'
 import { describePostureComponent, POSTURE_COMPONENT_ORDER, PostureEvidence } from '@/components/dashboard/posture-evidence'
 import { toneStatusKind } from '@/components/dashboard/evidence-badge'
@@ -116,7 +120,6 @@ const SPEND_TILE_TITLE: Record<string, string> = {
 const SECURITY_TILE_TITLE = 'Security posture'
 const INFRASTRUCTURE_TILE_TITLE = 'Infrastructure posture'
 /** The Infrastructure tile's breakdown labels where the mock words them differently (sentence case); the panel keeps its own. */
-const BREAKDOWN_LABEL: Partial<Record<(typeof POSTURE_COMPONENT_ORDER)[number], string>> = { observability: 'Alert coverage' }
 
 type CostTrendResponse = { points: TrendPoint[]; otherServices: string[] }
 
@@ -364,6 +367,21 @@ export default function DashboardPage() {
     connectionFailed: awsAccountsError && awsAccounts === undefined,
   })
   const isAwsConnected = awsConnection === 'connected'
+
+  // Launch fixes item 3: the Anomalies row and freshness line, from the Anomalies page's own request
+  // (costAnomaliesService.list) under the dashboard's organization-keyed form of its key: the page's
+  // invalidations of ['cost-anomalies', 'list'] reach it by prefix. The page's plan gate: a known plan, Pro or above.
+  const plan = usePlan()
+  const anomalyPlan = !plan.isKnown ? 'unknown' as const : plan.isPro ? 'included' as const : 'not_included' as const
+  const { data: anomalyList, error: anomalyError } = useQuery({
+    queryKey: ['cost-anomalies', 'list', organization?.id],
+    queryFn: costAnomaliesService.list,
+    enabled: !!organization?.id && !isDemoActive && isAwsConnected && anomalyPlan === 'included',
+    retry: false,
+    refetchOnWindowFocus: false,
+    staleTime: 60_000,
+  })
+  const connectedAccountId = isAwsConnected ? awsAccounts?.accounts.find((a) => a.status === 'active')?.account_id ?? null : null
   // Only an owner can connect AWS. The role is the access token's claim (display
   // only); until it is known, or if it is absent, the non-owner version is shown.
   const isOwner = useCurrentRole() === 'owner'
@@ -544,8 +562,9 @@ export default function DashboardPage() {
   // "Last scan finished <time> · runs every 6 hours": Services' scan line and the cadence rule.
   const headerLine = isDemoActive ? null : headerStatusLine({ coverage, now })
   const partlyChecked = !isDemoActive && regionsPartlyChecked(coverage)
+  const anomalies = anomalyCoverage({ isDemoActive, plan: anomalyPlan, list: anomalyList, error: anomalyError, connectedAccountId, now })
   const freshness = isDemoActive ? [] : dataFreshnessSegments({
-    costSummary, costSummaryError, coverage, cloudwatchCapturedAt, serviceCheckedAt: systemHealth?.lastUpdate, serviceStatus, now,
+    costSummary, costSummaryError, coverage, cloudwatchCapturedAt, serviceCheckedAt: systemHealth?.lastUpdate, serviceStatus, anomalies: anomalies.freshness, now,
   })
   const scanRows = isDemoActive ? [] : scanCoverageRows({
     coverage,
@@ -557,6 +576,7 @@ export default function DashboardPage() {
     costSpend: costSummary?.spend,
     scanTime: coverage ? formatLocalWhen(lastCompletedScanIso(coverage), now) : null,
     intelligence: { loading: systemIntelligenceLoading || !organization?.id, components: systemIntelligence?.components },
+    anomalies: anomalies.row,
   })
 
   const spendTitle = spendCard ? (SPEND_TILE_TITLE[spendCard.label] ?? spendCard.label) : SPEND_TILE_TITLE[ACTUAL_SPEND_LABEL]
@@ -699,11 +719,11 @@ export default function DashboardPage() {
                   <ul className="list-none m-0 p-0 flex flex-col gap-1">
                     {POSTURE_COMPONENT_ORDER.map((key) => {
                       const d = describePostureComponent(key, postureComponents[key], SECURITY_STATUS_BADGE)
-                      const limitations = key === 'cost' && d.score !== null ? costLimitationCaptions(postureComponents.cost.reason) : []
-                      const label = BREAKDOWN_LABEL[key] ?? d.label
+                      // Launch fixes items 1-2: the cost row's detector state, the alert coverage row's scope and count.
+                      const label = postureBreakdownLabel(key, postureComponents)
                       return (
                         <li key={key} className="flex items-center justify-between gap-2 text-label font-normal" data-testid={`posture-breakdown-${key}`}>
-                          <span className="text-ink-muted">{[label, ...limitations].join(' · ')}</span>
+                          <span className="text-ink-muted">{label}</span>
                           <span className={d.score === null ? 'text-ink-muted' : 'font-semibold text-ink tabular-nums'}>
                             {d.score !== null ? d.scoreText : d.missingText}
                           </span>

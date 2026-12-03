@@ -29,7 +29,7 @@ import { AcrossDevControlCard, ComplianceRow } from '@/components/dashboard/acro
 import { DataFreshnessCard } from '@/components/dashboard/data-freshness-card'
 import { RecentActivityCard } from '@/components/dashboard/recent-activity-card'
 import { ScanCoverageCard } from '@/components/dashboard/scan-coverage-card'
-import { complianceRowChip, doraRowChip } from '../acrossDevControl'
+import { complianceRowChip, doraRowChip, doraRowText } from '../acrossDevControl'
 import { activityDisplayMessage, costActivityMessage, securityActivityMessage } from '../activityMessage'
 import { LIVE_HEALTH_LABEL, NOT_CHECKED_LINE, scanCoverageRows } from '../scanCoverage'
 import { SECURITY_SCORE_BANDS, securityScoreBand } from '../securityHealthKpi'
@@ -120,6 +120,20 @@ describe('fix 5: every Across DevControl row has a status pill when its data say
       card(true)
       expect(screen.queryByTestId('across-dora-chip')).toBeNull()
       expect(doraRowChip({ isDemoActive: false, loaded: true, failed: false, lastDeploySucceeded: true })).toEqual({ label: 'Last deploy succeeded', tone: 'success' })
+    })
+
+    it('follow-up: the text drops "(Succeeded)" once the pill says it; any other status stays in the text', () => {
+      const view = card()
+      const row = screen.getByTestId('across-dora')
+      expect(row).toHaveTextContent('Last deploy 7 hours ago')
+      expect(row).not.toHaveTextContent('(Succeeded)')
+      view.unmount()
+      dora.value = { ...dora.value, realRows: [{ key: 'last-deploy', label: 'Last deploy', value: '7 hours ago', sub: 'Failed' }], lastDeploySucceeded: false }
+      card()
+      expect(screen.getByTestId('across-dora')).toHaveTextContent('Last deploy 7 hours ago (Failed)')
+      expect(screen.queryByTestId('across-dora-chip')).toBeNull()
+      expect(doraRowText([{ key: 'last-deploy', label: 'Last deploy', value: '2 days ago', sub: 'Succeeded' }], false)).toBe('Last deploy 2 days ago (Succeeded)')
+      expect(doraRowText([{ key: 'last-deploy', label: 'Last deploy', value: '2 days ago', sub: 'Succeeded' }], false, true)).toBe('Last deploy 2 days ago')
     })
   })
 })
