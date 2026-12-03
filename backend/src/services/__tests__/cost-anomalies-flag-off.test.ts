@@ -308,7 +308,12 @@ describe('statically: only the repository names the tables, behind flag-gated ca
     const order = ['router.use(authenticateToken)', "router.use(requireTier('pro'))", 'if (!deps.enabled())', "router.get('/'"].map((s) => routes.indexOf(s));
     expect(order.every((i) => i >= 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
+    // detection-state.ts: like the router, the plan first (organizations only), then the flag, before any run read.
     const state = code(path.join(SRC, 'services/cost-anomalies/detection-state.ts'));
-    expect(state).toMatch(/export async function anomalyDetectionState\([^)]*\)[^{]*\{\s*const deps = [^;]+;\s*if \(!deps\.enabled\(\)\) return 'off';/);
+    const body = state.slice(state.indexOf('export async function anomalyDetectionState('));
+    const steps = ['deps.entitled(organizationId)', "if (!deps.enabled()) return 'off';", 'findEligibleAwsAccount(', 'latestRuns('].map((s) => body.indexOf(s));
+    expect(steps.every((i) => i >= 0)).toBe(true);
+    expect([...steps].sort((a, b) => a - b)).toEqual(steps);
+    expect(body.slice(0, steps[1])).not.toMatch(/cost_anomaly|latestRuns|withOrgClient/);
   });
 });

@@ -38,7 +38,7 @@ export interface CostComponentScore extends Omit<SystemIntelligenceComponentScor
   score: number | null;
   insufficientData?: boolean;
   /** Whether the live spend-anomaly detector is checking the connected account (backend cost-anomalies/detection-state.ts). */
-  anomalyDetection?: 'on' | 'collecting' | 'not_run' | 'off' | 'unknown';
+  anomalyDetection?: 'on' | 'collecting' | 'not_run' | 'off' | 'not_on_plan' | 'unknown';
 }
 
 export interface SystemIntelligenceResult {

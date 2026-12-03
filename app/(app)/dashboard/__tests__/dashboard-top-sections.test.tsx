@@ -1091,6 +1091,24 @@ describe('launch fixes items 1–3 through the page (founder rulings Dec 3)', ()
     expect(freshnessText()).not.toMatch(/Anomalies/)
   })
 
+  it('review finding: below the plan the tile and the row agree ("anomaly detection not on your plan" / "Not on your plan"), never "on"', async () => {
+    onPlan('starter')
+    connectedAccount()
+    const NOT_ON_PLAN = `Based on AWS Cost Explorer billed spend for the last 30 days. Anomaly detection is not on your plan.`
+    intelligenceSpy.mockResolvedValue({
+      ...TRUTH_INTELLIGENCE, composite_reason: `Cost: ${NOT_ON_PLAN} Alert Coverage: ${ALERT_REASON}`,
+      components: { ...TRUTH_INTELLIGENCE.components, cost: component('Cost Efficiency', 100, 'good', { state: 'partial', reason: NOT_ON_PLAN, costSource: 'actual', anomalyDetection: 'not_on_plan' }) },
+    } as never)
+    renderDashboard()
+    await settled()
+    const cost = within(kpi('/infrastructure')).getByTestId('posture-breakdown-cost')
+    await waitFor(() => expect(cost.firstElementChild!.textContent).toBe('Cost · anomaly detection not on your plan'))
+    expect(cost.lastElementChild!.textContent).toBe('100')
+    const row = await screen.findByTestId('scan-coverage-anomalies')
+    expect(within(row).getByTestId('scan-coverage-anomalies-status')).toHaveTextContent(/^Not on your plan$/)
+    expect(document.body.textContent).not.toMatch(/anomaly detection on(?! your)/)
+  })
+
   it('item 3, detector off (503 not enabled): no Anomalies row and no freshness line', async () => {
     onPlan('pro')
     connectedAccount()

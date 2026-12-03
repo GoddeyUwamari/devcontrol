@@ -57,6 +57,13 @@ describe('item 1: the Cost row follows the live detector', () => {
     }
   })
 
+  it('below the plan (review finding): "Cost · anomaly detection not on your plan", as the Anomalies row; never "on", no upsell', () => {
+    const c = components({ cost: { anomalyDetection: 'not_on_plan', state: 'partial', reason: `${BASIS} Anomaly detection is not on your plan.` } })
+    const label = postureBreakdownLabel('cost', c)
+    expect(label).toBe('Cost · anomaly detection not on your plan')
+    expect(label).not.toMatch(/anomaly detection on$|upgrade|plans/i)
+  })
+
   it('no cost score: the plain label (no caption over "Insufficient data")', () => {
     expect(postureBreakdownLabel('cost', components({ cost: { score: null, ready: true, anomalyDetection: 'on', insufficientData: true } }))).toBe('Cost')
   })
@@ -183,7 +190,7 @@ describe('item 3: the Anomalies row and freshness line', () => {
       costSummary: undefined, costSummaryError: false, coverage: undefined, cloudwatchCapturedAt: NOW - 60_000, serviceCheckedAt: null, anomalies: text, now: NOW,
     })
     expect(segments.map((s) => s.key)).toEqual(['alerts', 'anomalies'])
-    render(<DataFreshnessCard segments={segments} />)
+    render(<DataFreshnessCard segments={segments} serviceStatus={{ state: 'operational', color: 'var(--text-success)' }} />)
     const item = screen.getByText('Anomalies:', { exact: false }).closest('li')!
     expect(item).toHaveTextContent(`Anomalies: ${text}`)
     expect(item.className.split(/\s+/)).toContain('lg:col-start-2')

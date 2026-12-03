@@ -23,11 +23,11 @@ import { CostRecommendationsRepository } from '../../repositories/cost-recommend
 import { ANOMALY_DETECTION_ACTIVE } from '../anomaly-detection.service';
 import type { AnomalyDetectionState } from '../cost-anomalies/detection-state';
 
-const ORG = '7c1e4a2b-9d3f-4b6a-8e5c-2f0d1a3b4c5d';
+const ORG = '00000000-0000-4000-8000-0000000000a1';
 const BASIS = 'Based on AWS Cost Explorer billed spend for the last 30 days';
 const ALERT_REASON =
   'Measures EC2 alert coverage only (1 of 1 in-scope resources covered); monitoring coverage, signal freshness, response setup, and ALB/Lambda alert coverage are not supported yet.';
-const STATES: AnomalyDetectionState[] = ['on', 'collecting', 'not_run', 'off', 'unknown'];
+const STATES: AnomalyDetectionState[] = ['on', 'collecting', 'not_run', 'off', 'not_on_plan', 'unknown'];
 
 function mockCostInputs(opts: { billed: number; savings: number }) {
   jest.spyOn(CostRecommendationsRepository.prototype, 'getStats').mockResolvedValue({
@@ -73,6 +73,7 @@ describe('the cost component reads the live detector, per organization', () => {
   it('every other state keeps a true sentence and stays partial', async () => {
     const expected: Record<Exclude<AnomalyDetectionState, 'on'>, string> = {
       off: 'Anomaly checks not yet active',
+      not_on_plan: 'Anomaly detection is not on your plan',
       not_run: "Anomaly checks haven't run yet",
       collecting: 'Anomaly checks are collecting history',
       unknown: "Anomaly check status couldn't be read",
@@ -90,7 +91,7 @@ describe('the cost component reads the live detector, per organization', () => {
   it('the cost score is the same in every state (300 / (300 + 100) = 75; no anomaly term, no anomaly rows read)', async () => {
     const scores = []
     for (const state of STATES) scores.push((await cost(state)).score);
-    expect(scores).toEqual([75, 75, 75, 75, 75]);
+    expect(scores).toEqual([75, 75, 75, 75, 75, 75]);
     expect(mockQuery.mock.calls.some(([sql]) => String(sql).includes('anomaly_detections'))).toBe(false);
   });
 });
@@ -116,7 +117,7 @@ describe('the composite: no score changes; Partial only for a reason that remain
     const scores = [];
     for (const state of STATES) scores.push((await intelligence(state)).system_score);
     // 75*0.30 + 88*0.40 + 100*0.30 = 87.7 -> 88
-    expect(scores).toEqual([88, 88, 88, 88, 88]);
+    expect(scores).toEqual([88, 88, 88, 88, 88, 88]);
   });
 
   it('detector on: Cost is no longer named in the Partial reason; Partial stays for alert coverage\'s scope', async () => {

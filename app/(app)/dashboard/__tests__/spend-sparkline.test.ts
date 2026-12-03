@@ -35,6 +35,14 @@ describe('spendSparkline: the last 14 complete days', () => {
     expect(s.values).toEqual(Array.from({ length: 14 }, (_, i) => 1 + (i + 15) / 10))
   })
 
+  it('review: "complete" is the backend\'s reportState, never AWS\'s month-long Estimated flag (recorded only, cost-trend-report-state.ts R-1)', () => {
+    // Every day of the month flagged Estimated by Cost Explorer, as AWS does until the month closes: Dec 1 still counts.
+    const points = [...run('2026-12-01', 29), day('2026-12-02', 0.5, { reportState: 'updating' }), day(TODAY, 0, { reportState: 'not_reported', lineItems: 0 })]
+      .map((p) => ({ ...p, estimated: true, ceEstimated: true }))
+    const s = spendSparkline(points, TODAY)
+    expect(s.kind === 'line' && s.caption).toBe('Daily spend · last 14 complete days (Nov 18 – Dec 1)')
+  })
+
   it('reads netTotal, never the clamped total: a credit day stays negative', () => {
     const points = run('2026-12-01', 7).map((p, i) => (i === 3 ? { ...p, netTotal: -0.4, total: 0 } : i === 4 ? { ...p, netTotal: 1, total: 5 } : p))
     const s = spendSparkline(points, TODAY)

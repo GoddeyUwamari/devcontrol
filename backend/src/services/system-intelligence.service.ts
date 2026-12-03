@@ -107,6 +107,8 @@ export const ANOMALY_LIMITATION: Record<AnomalyDetectionState, string | null> = 
   collecting: 'Anomaly checks are collecting history',
   not_run: "Anomaly checks haven't run yet",
   off: 'Anomaly checks not yet active',
+  // Item 3's wording for the same plan rule (the dashboard row's "Not on your plan"); no upsell.
+  not_on_plan: 'Anomaly detection is not on your plan',
   unknown: "Anomaly check status couldn't be read",
 }
 
