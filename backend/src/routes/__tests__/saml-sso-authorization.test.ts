@@ -27,6 +27,8 @@ import { Pool } from 'pg';
 import { ensureSharedFixtureTable } from './shared-fixture-tables';
 import { signSamlPost } from '@node-saml/node-saml/lib/saml-post-signing';
 import { createSAMLRoutes } from '../saml.routes';
+import { applyBodyParsing } from '../../middleware/body-parsing';
+import { errorHandler } from '../../middleware/error-handler';
 import { samlService, samlCallbackUrl, SAML_CLOCK_SKEW_MS } from '../../services/saml.service';
 import { authService } from '../../services/auth.service';
 
@@ -166,10 +168,13 @@ beforeAll(async () => {
   // Shared with other suites: ensured here, never dropped (shared-fixture-tables.ts).
   await ensureSharedFixtureTable(pool, 'sso_configurations');
 
+  // The production body parsers (express.urlencoded's 100 kB default cap)
+  // and error handler (a rejected body becomes a fixed 4xx JSON reply), as
+  // server.ts mounts them.
   const app = express();
-  app.use(express.json());
-  app.use(express.urlencoded({ extended: true }));
+  applyBodyParsing(app);
   app.use('/api/auth/saml', createSAMLRoutes());
+  app.use(errorHandler);
   server = http.createServer(app);
   await new Promise<void>((resolve) => server.listen(0, resolve));
   const address = server.address();
@@ -266,16 +271,19 @@ function buildResponse(orgId: string, opts: ResponseOptions): string {
     `</saml:Assertion></samlp:Response>`;
 
   const key = opts.signingKey === undefined ? idpKey : opts.signingKey;
-  if (key) {
-    const signing = { privateKey: key, signatureAlgorithm: 'sha256' as const, digestAlgorithm: 'sha256' };
-    xml = signSamlPost(xml, '/*[local-name(.)="Response"]/*[local-name(.)="Assertion"]', signing);
-    xml = signSamlPost(
-      xml,
-      '/*[local-name(.)="Response" and namespace-uri(.)="urn:oasis:names:tc:SAML:2.0:protocol"]',
-      signing
-    );
-  }
+  if (key) xml = signAsIdp(xml, key);
   return Buffer.from(xml, 'utf8').toString('base64');
+}
+
+/** Sign the assertion, then the enveloping Response, as an IdP does. */
+function signAsIdp(xml: string, key = idpKey): string {
+  const signing = { privateKey: key, signatureAlgorithm: 'sha256' as const, digestAlgorithm: 'sha256' };
+  const signed = signSamlPost(xml, '/*[local-name(.)="Response"]/*[local-name(.)="Assertion"]', signing);
+  return signSamlPost(
+    signed,
+    '/*[local-name(.)="Response" and namespace-uri(.)="urn:oasis:names:tc:SAML:2.0:protocol"]',
+    signing
+  );
 }
 
 interface CallbackResult {
@@ -579,6 +587,320 @@ describe('SAML callback -- protocol validation', () => {
       body: '',
     });
     expect(new URL(res.headers.get('location')!).pathname).toBe('/login');
+  });
+});
+
+// ─── IdP-shaped valid responses (dependency batch A1 review, N-1) ───────────
+//
+// buildResponse emits one shape: minified, samlp:/saml: prefixes, no XML
+// declaration, comments, CDATA or entities. Real IdPs send all of those. The
+// callback's well-formedness pre-check (saml.service.ts assertWellFormedXml)
+// and node-saml must accept every one of these, so a check that refuses valid
+// XML (e.g. anything with a comment) fails here instead of locking IdPs out.
+// Shapes follow the A1 reviewer's template; all values are fictional.
+
+interface IdpCtx {
+  orgId: string;
+  requestId: string;
+  email: string;
+  now: number;
+}
+
+const SAML_P = 'urn:oasis:names:tc:SAML:2.0:protocol';
+const SAML_A = 'urn:oasis:names:tc:SAML:2.0:assertion';
+const isoAt = (ms: number) => new Date(ms).toISOString();
+const audienceFor = (orgId: string) => `${process.env.BACKEND_URL || 'http://localhost:8080'}/saml/${orgId}`;
+
+/** Okta-like: saml2p/saml2 prefixes, XML declaration, prefixes redeclared, xsi:type values. */
+function oktaLike(c: IdpCtx): string {
+  const acs = samlCallbackUrl(c.orgId);
+  const nooa = isoAt(c.now + 300000);
+  const id = () => `id${crypto.randomUUID().replace(/-/g, '')}`;
+  const xsi = 'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="xs:string"';
+  return (
+    `<?xml version="1.0" encoding="UTF-8"?><saml2p:Response xmlns:saml2p="${SAML_P}" Destination="${acs}" ID="${id()}" InResponseTo="${c.requestId}" IssueInstant="${isoAt(c.now)}" Version="2.0" xmlns:xs="http://www.w3.org/2001/XMLSchema">` +
+    `<saml2:Issuer xmlns:saml2="${SAML_A}" Format="urn:oasis:names:tc:SAML:2.0:nameid-format:entity">${IDP_ENTITY_ID}</saml2:Issuer>` +
+    `<saml2p:Status xmlns:saml2p="${SAML_P}"><saml2p:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Success"/></saml2p:Status>` +
+    `<saml2:Assertion xmlns:saml2="${SAML_A}" ID="${id()}" IssueInstant="${isoAt(c.now)}" Version="2.0" xmlns:xs="http://www.w3.org/2001/XMLSchema">` +
+    `<saml2:Issuer Format="urn:oasis:names:tc:SAML:2.0:nameid-format:entity" xmlns:saml2="${SAML_A}">${IDP_ENTITY_ID}</saml2:Issuer>` +
+    `<saml2:Subject xmlns:saml2="${SAML_A}"><saml2:NameID Format="urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified">${c.email}</saml2:NameID>` +
+    `<saml2:SubjectConfirmation Method="urn:oasis:names:tc:SAML:2.0:cm:bearer"><saml2:SubjectConfirmationData InResponseTo="${c.requestId}" NotOnOrAfter="${nooa}" Recipient="${acs}"/></saml2:SubjectConfirmation></saml2:Subject>` +
+    `<saml2:Conditions NotBefore="${isoAt(c.now - 60000)}" NotOnOrAfter="${nooa}" xmlns:saml2="${SAML_A}"><saml2:AudienceRestriction><saml2:Audience>${audienceFor(c.orgId)}</saml2:Audience></saml2:AudienceRestriction></saml2:Conditions>` +
+    `<saml2:AuthnStatement AuthnInstant="${isoAt(c.now)}" SessionIndex="${id()}" xmlns:saml2="${SAML_A}"><saml2:AuthnContext><saml2:AuthnContextClassRef>urn:oasis:names:tc:SAML:2.0:ac:classes:PasswordProtectedTransport</saml2:AuthnContextClassRef></saml2:AuthnContext></saml2:AuthnStatement>` +
+    `<saml2:AttributeStatement xmlns:saml2="${SAML_A}"><saml2:Attribute Name="email" NameFormat="urn:oasis:names:tc:SAML:2.0:attrname-format:unspecified"><saml2:AttributeValue ${xsi}>${c.email}</saml2:AttributeValue></saml2:Attribute>` +
+    `<saml2:Attribute Name="groups"><saml2:AttributeValue ${xsi}>Everyone</saml2:AttributeValue><saml2:AttributeValue ${xsi}>Engineering</saml2:AttributeValue></saml2:Attribute></saml2:AttributeStatement>` +
+    `</saml2:Assertion></saml2p:Response>`
+  );
+}
+
+/** Entra ID / ADFS-like: default namespaces (Issuer, Assertion unprefixed), claim-URI attribute names. */
+function entraLike(c: IdpCtx): string {
+  const acs = samlCallbackUrl(c.orgId);
+  const nooa = isoAt(c.now + 300000);
+  const claim = (uri: string, v: string) => `<Attribute Name="${uri}"><AttributeValue>${v}</AttributeValue></Attribute>`;
+  return (
+    `<samlp:Response ID="_${crypto.randomUUID()}" Version="2.0" IssueInstant="${isoAt(c.now)}" Destination="${acs}" InResponseTo="${c.requestId}" xmlns:samlp="${SAML_P}">` +
+    `<Issuer xmlns="${SAML_A}">${IDP_ENTITY_ID}</Issuer><samlp:Status><samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Success"/></samlp:Status>` +
+    `<Assertion ID="_${crypto.randomUUID()}" IssueInstant="${isoAt(c.now)}" Version="2.0" xmlns="${SAML_A}"><Issuer>${IDP_ENTITY_ID}</Issuer>` +
+    `<Subject><NameID Format="urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress">${c.email}</NameID><SubjectConfirmation Method="urn:oasis:names:tc:SAML:2.0:cm:bearer"><SubjectConfirmationData InResponseTo="${c.requestId}" NotOnOrAfter="${nooa}" Recipient="${acs}"/></SubjectConfirmation></Subject>` +
+    `<Conditions NotBefore="${isoAt(c.now - 60000)}" NotOnOrAfter="${nooa}"><AudienceRestriction><Audience>${audienceFor(c.orgId)}</Audience></AudienceRestriction></Conditions>` +
+    `<AttributeStatement>` +
+    claim('http://schemas.microsoft.com/identity/claims/tenantid', '00000000-0000-0000-0000-000000000000') +
+    claim('http://schemas.xmlsoap.org/ws/2005/05/identity/claims/emailaddress', c.email) +
+    claim('http://schemas.xmlsoap.org/ws/2005/05/identity/claims/name', c.email) +
+    `</AttributeStatement>` +
+    `<AuthnStatement AuthnInstant="${isoAt(c.now)}" SessionIndex="_${crypto.randomUUID()}"><AuthnContext><AuthnContextClassRef>urn:oasis:names:tc:SAML:2.0:ac:classes:Password</AuthnContextClassRef></AuthnContext></AuthnStatement>` +
+    `</Assertion></samlp:Response>`
+  );
+}
+
+interface GenericShape {
+  /** XML declaration before everything. */
+  decl?: string;
+  /** Line ending; empty = minified. */
+  nl?: string;
+  /** Indent unit when nl is set. */
+  indent?: string;
+  /** Comments before the root, between elements and after the root. */
+  comments?: boolean;
+  /** Raw XML content of the displayName AttributeValue. */
+  nameXml?: string;
+  /** Extra Attribute elements, raw XML. */
+  extraAttrXml?: string;
+}
+
+/** A saml:/samlp: response whose whitespace, comments and character data vary. */
+function genericShape(c: IdpCtx, o: GenericShape = {}): string {
+  const acs = samlCallbackUrl(c.orgId);
+  const nooa = isoAt(c.now + 300000);
+  const nl = o.nl ?? '';
+  const I = (n: number) => (nl ? (o.indent ?? '  ').repeat(n) : '');
+  const cm = (t: string) => (o.comments ? `<!-- ${t} -->` : '');
+  return (
+    (o.decl ?? '') + cm('IdP build 1.2.3') + nl +
+    `<samlp:Response xmlns:samlp="${SAML_P}" xmlns:saml="${SAML_A}" ID="_r${crypto.randomUUID()}" Version="2.0" IssueInstant="${isoAt(c.now)}" Destination="${acs}" InResponseTo="${c.requestId}">${nl}` +
+    `${I(1)}<saml:Issuer>${IDP_ENTITY_ID}</saml:Issuer>${nl}${I(1)}${cm('status')}${nl}` +
+    `${I(1)}<samlp:Status>${nl}${I(2)}<samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Success"/>${nl}${I(1)}</samlp:Status>${nl}` +
+    `${I(1)}<saml:Assertion ID="_a${crypto.randomUUID()}" Version="2.0" IssueInstant="${isoAt(c.now)}">${nl}` +
+    `${I(2)}<saml:Issuer>${IDP_ENTITY_ID}</saml:Issuer>${nl}${I(2)}${cm('subject follows')}${nl}` +
+    `${I(2)}<saml:Subject>${nl}${I(3)}<saml:NameID Format="urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress">${c.email}</saml:NameID>${nl}` +
+    `${I(3)}<saml:SubjectConfirmation Method="urn:oasis:names:tc:SAML:2.0:cm:bearer">${nl}${I(4)}<saml:SubjectConfirmationData NotOnOrAfter="${nooa}" Recipient="${acs}" InResponseTo="${c.requestId}"/>${nl}${I(3)}</saml:SubjectConfirmation>${nl}${I(2)}</saml:Subject>${nl}` +
+    `${I(2)}<saml:Conditions NotBefore="${isoAt(c.now - 60000)}" NotOnOrAfter="${nooa}">${nl}${I(3)}<saml:AudienceRestriction>${nl}${I(4)}<saml:Audience>${audienceFor(c.orgId)}</saml:Audience>${nl}${I(3)}</saml:AudienceRestriction>${nl}${I(2)}</saml:Conditions>${nl}` +
+    `${I(2)}<saml:AuthnStatement AuthnInstant="${isoAt(c.now)}" SessionIndex="_s1">${nl}${I(3)}<saml:AuthnContext><saml:AuthnContextClassRef>urn:oasis:names:tc:SAML:2.0:ac:classes:PasswordProtectedTransport</saml:AuthnContextClassRef></saml:AuthnContext>${nl}${I(2)}</saml:AuthnStatement>${nl}` +
+    `${I(2)}<saml:AttributeStatement>${nl}${I(3)}${cm('attributes')}${nl}` +
+    `${I(3)}<saml:Attribute Name="email">${nl}${I(4)}<saml:AttributeValue>${c.email}</saml:AttributeValue>${nl}${I(3)}</saml:Attribute>${nl}` +
+    `${I(3)}<saml:Attribute Name="displayName"><saml:AttributeValue>${o.nameXml ?? 'Plain Name'}</saml:AttributeValue></saml:Attribute>${nl}` +
+    (o.extraAttrXml ?? '') +
+    `${I(2)}</saml:AttributeStatement>${nl}${I(1)}</saml:Assertion>${nl}</samlp:Response>${nl}${cm('end')}`
+  );
+}
+
+const XML_DECL = '<?xml version="1.0" encoding="UTF-8"?>';
+
+/** [label, unsigned builder, expected display name (null: not asserted)]. */
+const IDP_SHAPED_RESPONSES: Array<[string, (c: IdpCtx) => string, string | null]> = [
+  ['Okta-like (saml2p/saml2, XML declaration, xsi:type, redeclared prefixes)', oktaLike, null],
+  ['Entra/ADFS-like (default namespaces, claim URIs)', entraLike, null],
+  ['XML comments before the root, between elements and after the root', (c) => genericShape(c, { comments: true, decl: XML_DECL }), 'Plain Name'],
+  ['pretty-printed, 2-space indent, LF', (c) => genericShape(c, { nl: '\n', indent: '  ' }), 'Plain Name'],
+  ['pretty-printed, tab indent, CRLF line endings', (c) => genericShape(c, { nl: '\r\n', indent: '\t' }), 'Plain Name'],
+  ['CDATA in an attribute value', (c) => genericShape(c, { nameXml: '<![CDATA[Jane & <Doe> "Q" ]]>' }), 'Jane & <Doe> "Q" '],
+  [
+    'encoded characters (&amp; &lt; &#233; &#x1F600; &quot;) and raw UTF-8',
+    (c) => genericShape(c, { nameXml: 'Ren&#233;e &amp; O&apos;Brien &lt;ops&gt; &#x1F600; &quot;José 日本&quot;' }),
+    'Renée & O\'Brien <ops> 😀 "José 日本"',
+  ],
+  [
+    'Google-like, larger: xs:anyType and 40 group values',
+    (c) =>
+      genericShape(c, {
+        extraAttrXml:
+          '<saml:Attribute Name="groups">' +
+          Array.from(
+            { length: 40 },
+            (_, i) =>
+              `<saml:AttributeValue xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="xs:anyType">group-${i}@example.com</saml:AttributeValue>`
+          ).join('') +
+          '</saml:Attribute>',
+      }),
+    'Plain Name',
+  ],
+  [
+    'all combined: XML declaration, comments, CRLF and tabs, CDATA, entities',
+    (c) => genericShape(c, { decl: XML_DECL, comments: true, nl: '\r\n', indent: '\t', nameXml: 'A&amp;B <![CDATA[<x>]]> &#233;' }),
+    'A&B <x> é',
+  ],
+];
+
+describe('SAML callback -- IdP-shaped valid responses are accepted', () => {
+  it.each(IDP_SHAPED_RESPONSES)(
+    '(a) %s: signs in as the right user, nothing refused',
+    async (_label, build, expectedName) => {
+      const org = await ssoOrg();
+      const requestId = await initiate(org.orgId);
+      const signedXml = signAsIdp(build({ orgId: org.orgId, requestId, email: org.viewer.email, now: Date.now() }));
+      const rejections: string[] = [];
+      jest.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+        rejections.push(args.map(String).join(' '));
+      });
+      const validate = jest.spyOn(samlService, 'validateCallback');
+
+      const result = await postCallback(org.orgId, Buffer.from(signedXml, 'utf8').toString('base64'));
+
+      expect(rejections).toEqual([]);
+      expect(result.succeeded).toBe(true);
+      expect(result.token).toMatchObject({ userId: org.viewer.id, organizationId: org.orgId, role: 'viewer', type: 'access' });
+      const identity = await (validate.mock.results[0].value as Promise<{ email: string; name: string }>);
+      expect(identity.email).toBe(org.viewer.email);
+      if (expectedName != null) expect(identity.name).toBe(expectedName);
+      expect(await requestIdOutstanding(requestId)).toBe(false);
+    }
+  );
+});
+
+// ─── Tampered and hostile XML (dependency batch A1) ─────────────────────────
+//
+// The callback is reachable before login, and node-saml parses the posted XML
+// with @xmldom/xmldom before it checks any signature. A response altered
+// after signing must fail the signature check; a hostile document must be
+// refused within a bounded time, without taking the process down, and
+// without burning the user's real login.
+
+/** The form body postCallback sends; under 100 kB it reaches the XML parser. */
+function callbackBodyLength(samlResponse: string): number {
+  return new URLSearchParams({ SAMLResponse: samlResponse }).toString().length;
+}
+const BODY_CAP_BYTES = 100 * 1024; // express.urlencoded's default limit
+
+/** Decode a built response, replace exactly one occurrence, re-encode. */
+function tamper(samlResponse: string, from: string, to: string): string {
+  const xml = Buffer.from(samlResponse, 'base64').toString('utf8');
+  expect(xml.split(from)).toHaveLength(2);
+  return Buffer.from(xml.replace(from, to), 'utf8').toString('base64');
+}
+
+/**
+ * Each of these took 7-29 s per request to parse on @xmldom/xmldom 0.8.11
+ * (deepUnclosed ~29 s, malformedRecovery ~25 s, endTagWhitespace ~7 s, measured
+ * with DOMParser.parseFromString directly); 0.8.15 parses each in
+ * milliseconds. The bound is loose for a loaded CI runner but far below that.
+ */
+const HOSTILE_XML_BOUND_MS = 5000;
+const OPEN_RESPONSE =
+  '<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" ID="_hostile" Version="2.0">';
+/** Each builder gets a genuinely signed response for the same login, as XML. */
+const HOSTILE_XML: Array<[string, (signedXml: string) => string]> = [
+  ['truncated (half of a genuinely signed response)', (signedXml) => signedXml.slice(0, Math.floor(signedXml.length / 2))],
+  ['not XML at all', () => 'not xml at all \u0000\u0001'],
+  ['deeply nested elements (9000 levels)', () => OPEN_RESPONSE + '<a>'.repeat(9000) + '</a>'.repeat(9000) + '</samlp:Response>'],
+  ['deeply nested, never closed (18000 levels)', () => OPEN_RESPONSE + '<a>'.repeat(18000)],
+  ['10000 duplicate attributes on one element', () => OPEN_RESPONSE + '<x' + ' a="1"'.repeat(10000) + '/></samlp:Response>'],
+  [
+    '2800 nested elements each declaring a new namespace prefix',
+    () => OPEN_RESPONSE + Array.from({ length: 2800 }, (_, i) => `<p${i}:e xmlns:p${i}="u">`).join('') + '</samlp:Response>',
+  ],
+  ['an end tag followed by 65000 spaces', () => OPEN_RESPONSE + '<a></a' + ' '.repeat(65000) + 'x</samlp:Response>'],
+  ['16000 malformed start tags (error-recovery path)', () => OPEN_RESPONSE + '<a <'.repeat(16000) + '</samlp:Response>'],
+  [
+    'nested internal entities (billion-laughs shape)',
+    () =>
+      '<?xml version="1.0"?><!DOCTYPE r [<!ENTITY a "' + 'x'.repeat(100) + '">' +
+      '<!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;"><!ENTITY c "&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;">' +
+      '<!ENTITY d "&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;">]>' + OPEN_RESPONSE + '&d;&d;&d;</samlp:Response>',
+  ],
+];
+
+describe('SAML callback -- tampered and hostile XML', () => {
+  it.each([
+    ['email attribute', (victim: string, attacker: string) => [
+      `<saml:AttributeValue>${victim}</saml:AttributeValue>`, `<saml:AttributeValue>${attacker}</saml:AttributeValue>`,
+    ]],
+    ['NameID', (victim: string, attacker: string) => [`>${victim}</saml:NameID>`, `>${attacker}</saml:NameID>`]],
+  ] as const)('(b) a signed assertion whose %s is changed after signing is rejected', async (_label, edit) => {
+    const org = await ssoOrg();
+    const requestId = await initiate(org.orgId);
+    // Signed for the viewer; the owner's email substituted afterwards.
+    const signed = buildResponse(org.orgId, { email: org.viewer.email, inResponseTo: requestId });
+    const [from, to] = edit(org.viewer.email, org.owner.email);
+    const result = await postCallback(org.orgId, tamper(signed, from, to));
+
+    expectRejected(result);
+    expect(await sessionCount(org.owner.id)).toBe(0);
+    expect(await sessionCount(org.viewer.id)).toBe(0);
+    expect(await requestIdOutstanding(requestId)).toBe(true);
+    // The untampered original still signs the viewer in, as the viewer.
+    const genuine = await postCallback(org.orgId, signed);
+    expect(genuine.succeeded).toBe(true);
+    expect(genuine.token).toMatchObject({ userId: org.viewer.id, role: 'viewer' });
+  });
+
+  it('(b) changing both the attribute and the NameID after signing is rejected', async () => {
+    const org = await ssoOrg();
+    const requestId = await initiate(org.orgId);
+    const signed = buildResponse(org.orgId, { email: org.viewer.email, inResponseTo: requestId });
+    const swapped = Buffer.from(
+      Buffer.from(signed, 'base64').toString('utf8').split(org.viewer.email).join(org.owner.email),
+      'utf8'
+    ).toString('base64');
+    expectRejected(await postCallback(org.orgId, swapped));
+    expect(await sessionCount(org.owner.id)).toBe(0);
+  });
+
+  it.each(HOSTILE_XML)(
+    '(e) %s: rejected within the bound, process unharmed, real login intact',
+    async (_label, build) => {
+      const org = await ssoOrg();
+      const requestId = await initiate(org.orgId);
+      const signedXml = Buffer.from(
+        buildResponse(org.orgId, { email: org.member.email, inResponseTo: requestId }),
+        'base64'
+      ).toString('utf8');
+      const samlResponse = Buffer.from(build(signedXml), 'utf8').toString('base64');
+      // Under the body cap, so it reaches the XML parser, not the 413 path.
+      expect(callbackBodyLength(samlResponse)).toBeLessThan(BODY_CAP_BYTES);
+
+      const started = Date.now();
+      const result = await postCallback(org.orgId, samlResponse);
+      const elapsed = Date.now() - started;
+
+      expectRejected(result);
+      expect(elapsed).toBeLessThan(HOSTILE_XML_BOUND_MS);
+      expect(await requestIdOutstanding(requestId)).toBe(true);
+      // Same server, same process: the real login still completes.
+      const genuine = await postCallback(org.orgId, buildResponse(org.orgId, { email: org.member.email, inResponseTo: requestId }));
+      expect(genuine.succeeded).toBe(true);
+    }
+  );
+
+  it('(e) an oversized body is refused by the body parser (413) before any XML is parsed', async () => {
+    const org = await ssoOrg();
+    const requestId = await initiate(org.orgId);
+    // A genuinely signed response, padded past the cap with a signed attribute.
+    const oversized = buildResponse(org.orgId, {
+      email: org.member.email,
+      inResponseTo: requestId,
+      extraAttributes: { padding: 'x'.repeat(BODY_CAP_BYTES) },
+    });
+    expect(callbackBodyLength(oversized)).toBeGreaterThan(BODY_CAP_BYTES);
+    const parseSpy = jest.spyOn(samlService, 'validateCallback');
+
+    const started = Date.now();
+    const res = await fetch(`${baseUrl}/callback?orgId=${org.orgId}`, {
+      method: 'POST',
+      redirect: 'manual',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ SAMLResponse: oversized }).toString(),
+    });
+    expect(Date.now() - started).toBeLessThan(HOSTILE_XML_BOUND_MS);
+
+    expect(res.status).toBe(413);
+    expect(res.headers.get('location')).toBeNull();
+    expect(await res.json()).toEqual({ success: false, error: 'Request body too large', code: 'PAYLOAD_TOO_LARGE' });
+    expect(parseSpy).not.toHaveBeenCalled();
+    expect(await sessionCount(org.member.id)).toBe(0);
+    expect(await requestIdOutstanding(requestId)).toBe(true);
+    const genuine = await postCallback(org.orgId, buildResponse(org.orgId, { email: org.member.email, inResponseTo: requestId }));
+    expect(genuine.succeeded).toBe(true);
   });
 });
 
