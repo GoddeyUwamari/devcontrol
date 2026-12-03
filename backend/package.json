@@ -55,7 +55,7 @@
     "handlebars": "^4.7.10",
     "helmet": "^7.1.0",
     "jsonwebtoken": "^9.0.3",
-    "jspdf": "^4.0.0",
+    "jspdf": "^4.2.1",
     "jspdf-autotable": "^5.0.7",
     "morgan": "^1.12.1",
     "node-cron": "^4.2.1",
