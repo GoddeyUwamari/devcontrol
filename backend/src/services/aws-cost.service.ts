@@ -736,8 +736,11 @@ class AWSCostService {
    * F4/F7: this instance's Cost Explorer read for `account` succeeded (notifyCostReadSucceeded,
    * not awaited). `readStartedAt` is when the read began, before its AssumeRole.
    */
-  private costReadSucceeded(organizationId: string, account: AwsAccountRow, readStartedAt: Date): void {
-    if (this.costExplorerClient) notifyCostReadSucceeded({ organizationId, account, readStartedAt, costExplorer: this.costExplorerClient })
+  private static costReadSucceeded(orgService: AWSCostService, organizationId: string, account: AwsAccountRow, readStartedAt: Date): void {
+    // Static, reading the instance's client defensively: an instance without a client (or a test's
+    // stand-in for createForOrg) tells no one, and never fails the read.
+    const client = orgService?.costExplorerClient
+    if (client) notifyCostReadSucceeded({ organizationId, account, readStartedAt, costExplorer: client })
   }
 
   /** An organization-scoped operation was called without an organization: never answered from anywhere else. */
@@ -803,7 +806,7 @@ class AWSCostService {
     const fetchPromise = (async () => {
       const orgService = await AWSCostService.createForOrg(organizationId, this.dbPool || pool, account)
       const result = await orgService.queryMonthlyCosts(period, now)
-      orgService.costReadSucceeded(organizationId, account, now)
+      AWSCostService.costReadSucceeded(orgService, organizationId, account, now)
       // Stamped once, right here, at the moment the real Cost Explorer call
       // actually succeeded -- not when a later cache hit happens to be read.
       const fetchedAt = new Date().toISOString()
@@ -1027,7 +1030,7 @@ class AWSCostService {
     const fetchPromise = (async () => {
       const orgService = await AWSCostService.createForOrg(organizationId, this.dbPool || pool, account)
       const result = await orgService.queryCostTrend(period, now)
-      orgService.costReadSucceeded(organizationId, account, now)
+      AWSCostService.costReadSucceeded(orgService, organizationId, account, now)
       pruneExpired(this.costTrendCache, AWSCostService.MONTHLY_COST_CACHE_TTL, Date.now())
       const timestamp = Date.now()
       this.costTrendCache.set(cacheKey, { data: result, timestamp })
@@ -1083,7 +1086,7 @@ class AWSCostService {
         { Type: 'DIMENSION', Key: 'SERVICE' },
       ],
     })
-    orgService.costReadSucceeded(organizationId, account, readStartedAt)
+    AWSCostService.costReadSucceeded(orgService, organizationId, account, readStartedAt)
     return results.flatMap((result) => {
       const month = (result.TimePeriod?.Start || '').slice(0, 7) + '-01'
       return (result.Groups ?? []).map((group) => ({
