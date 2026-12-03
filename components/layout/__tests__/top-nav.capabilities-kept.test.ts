@@ -48,6 +48,6 @@ describe('no capability left the navigation', () => {
     expect(desc('/costs')).toBe('Spend from AWS Cost Explorer')
     expect(desc('/cost-optimization')).toBe('Savings recommendations')
     expect(desc('/forecast')).toBe('Forecast future AWS spend')
-    expect(desc('/anomalies')).toBe('Cost and usage anomaly detection')
+    expect(desc('/anomalies')).toBe('Unusual daily AWS spend by service')
   })
 })

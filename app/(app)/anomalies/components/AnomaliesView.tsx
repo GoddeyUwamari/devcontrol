@@ -318,7 +318,7 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
       </section>
 
       <p className="m-0 text-meta leading-[1.5] text-ink-muted md:text-label font-normal" data-testid="footnote">
-        Credits AWS records without a service aren&apos;t included in any service&apos;s figures. Detection is a fixed rule; AI doesn&apos;t decide what is flagged<span className="hidden md:inline"> or how severe it is</span>.
+        Credits AWS records without a service aren&apos;t included in any service&apos;s figures. Detection is a fixed rule; AI doesn&apos;t decide what is flagged<span className="hidden md:inline"> or how severe it is</span>. Works alongside AWS Cost Anomaly Detection, with lower thresholds than AWS&apos;s default alert configuration and a note when credits may have ended.
       </p>
 
       {panelGroup && (

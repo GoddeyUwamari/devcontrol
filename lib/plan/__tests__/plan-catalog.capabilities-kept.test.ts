@@ -322,3 +322,13 @@ describe('no listed capability disappears', () => {
     expect(allTargets.filter((t) => t.startsWith('DROPPED:')).length).toBe(2)
   })
 })
+
+// F-7: detection is a fixed rule on daily spend by service; the entry claims no AI and none of the retired signal types.
+describe('anomaly-detection catalog entry (F-7)', () => {
+  it('has no ai flag and its label does not mention CPU, invocation or error-rate', () => {
+    const f = feature('anomaly-detection')
+    expect(f.ai).toBeFalsy()
+    expect(f.label).toBe('Anomaly detection: unusual daily AWS spend by service')
+    expect(f.label).not.toMatch(/cpu|invocation|error[- ]?rate/i)
+  })
+})
