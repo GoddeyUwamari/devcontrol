@@ -79,7 +79,7 @@ export function serviceStatusView(health: Pick<SystemHealth, 'status' | 'lastUpd
 
 // ── Data freshness (DAY1-D8, DB-D9, DB-D10) ──
 
-export interface FreshnessSegment { key: 'costs' | 'resources' | 'alerts' | 'service'; label: string; text: string }
+export interface FreshnessSegment { key: 'costs' | 'resources' | 'alerts' | 'anomalies' | 'service'; label: string; text: string }
 
 /** The discovery job's interval (resourceDiscovery.job.ts `0 *\/6 * * *`), never a clock time. */
 export const SCAN_CADENCE = 'every 6 hours'
@@ -112,6 +112,8 @@ export function dataFreshnessSegments(i: {
   serviceCheckedAt: string | null | undefined
   /** The /health check's status (serviceStatusView): the service line's value. */
   serviceStatus?: Pick<ServiceStatusView, 'value'>
+  /** Launch fixes item 3: the Anomalies line's text (anomalyCoverage.ts), or null for none. */
+  anomalies?: string | null
   now: number
 }): FreshnessSegment[] {
   const segments: FreshnessSegment[] = []
@@ -146,6 +148,8 @@ export function dataFreshnessSegments(i: {
 
   const alerts = i.cloudwatchCapturedAt === null ? null : formatLocalWhen(i.cloudwatchCapturedAt, i.now)
   if (alerts) segments.push({ key: 'alerts', label: 'Alerts', text: `CloudWatch · checked ${alerts}` })
+
+  if (i.anomalies) segments.push({ key: 'anomalies', label: 'Anomalies', text: i.anomalies })
 
   const service = formatLocalWhen(i.serviceCheckedAt, i.now)
   if (i.serviceStatus) {

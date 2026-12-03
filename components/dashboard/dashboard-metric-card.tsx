@@ -26,8 +26,11 @@ interface DashboardMetricCardProps {
    * value, in neutral grey whatever its direction (PR A); omitted when there is no comparison.
    */
   changeLine?: { label: string; direction: 'up' | 'down' | 'flat'; testId?: string }
-  /** The mock's sparkline under the captions (path in a 300 × 40 box); omitted when there is no daily data. */
-  sparklinePath?: string | null
+  /**
+   * The spend tile's daily line at the foot of the card (launch fix 9): the path in a 300 × 40 box on a
+   * $0 baseline, with its caption; or, with too little history, only the note. Omitted with no daily data.
+   */
+  sparkline?: { path: string; caption: string } | { note: string } | null
   /** Score bar; omitted whenever there is no real score. */
   progress?: { value: number; fillClassName: string; ariaValueText: string; trackClassName?: string }
   /** Content inside the tile under the captions (the Infrastructure tile's component breakdown). */
@@ -47,7 +50,7 @@ interface DashboardMetricCardProps {
  * a sparkline when the caller has daily data, and a score bar. Detailed evidence lives in the info
  * panel, not on the face. Neither the card nor its title is a link.
  */
-export function DashboardMetricCard({ icon: Icon, iconColor, iconBackground, label, value, valueSuffix, badges, changeLine, caption, secondaryCaption, sparklinePath, progress, children, demo = false, info, link }: DashboardMetricCardProps) {
+export function DashboardMetricCard({ icon: Icon, iconColor, iconBackground, label, value, valueSuffix, badges, changeLine, caption, secondaryCaption, sparkline, progress, children, demo = false, info, link }: DashboardMetricCardProps) {
   return (
     <div className="relative bg-[var(--surface-2)] rounded-2xl border border-border p-5 h-full flex flex-col" data-testid="kpi-card">
       <div className="flex items-center justify-between gap-2 mb-4">
@@ -84,13 +87,25 @@ export function DashboardMetricCard({ icon: Icon, iconColor, iconBackground, lab
       </div>
       {caption && <p className="text-meta text-ink-muted leading-snug mt-2.5 mb-0" data-testid="kpi-caption">{caption}</p>}
       {secondaryCaption && <p className="text-meta text-ink-muted leading-snug mt-1 mb-0" data-testid="kpi-secondary-caption">{secondaryCaption}</p>}
-      {sparklinePath && (
-        <svg viewBox="0 0 300 40" width="100%" height="40" preserveAspectRatio="none" aria-hidden="true" className="block mt-2.5" data-testid="kpi-sparkline">
-          <path d={sparklinePath} fill="none" stroke="var(--text-accent)" strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
-        </svg>
-      )}
       {children}
       <div className="mt-auto">
+        {/* The mock's 11 px #94A3B8 caption is the app's label role in muted ink (typography-strict: no
+            arbitrary sizes, no text below AA). */}
+        {sparkline && (
+          <div className="flex flex-col gap-1 mt-2.5" data-testid="kpi-sparkline-block">
+            {'path' in sparkline ? (
+              <>
+                <svg viewBox="0 0 300 40" width="100%" preserveAspectRatio="none" aria-hidden="true" className="block h-8 sm:h-10" data-testid="kpi-sparkline">
+                  <line x1={0} y1={39.5} x2={300} y2={39.5} stroke="var(--border)" strokeWidth={1} vectorEffect="non-scaling-stroke" data-testid="kpi-sparkline-baseline" />
+                  <path d={sparkline.path} fill="none" stroke="var(--text-accent)" strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
+                </svg>
+                <p className="text-label font-normal leading-snug text-ink-muted m-0" data-testid="kpi-sparkline-caption">{sparkline.caption}</p>
+              </>
+            ) : (
+              <p className="text-label font-normal leading-snug text-ink-muted m-0" data-testid="kpi-sparkline-note">{sparkline.note}</p>
+            )}
+          </div>
+        )}
         {progress && (
           <Progress
             value={progress.value}

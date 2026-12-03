@@ -49,6 +49,10 @@ function mockCostInputs(opts: { runRate: number; scanRan?: boolean; savings?: nu
       return opts.scanRan === false ? { rowCount: 0, rows: [] } : { rowCount: 1, rows: [{ '?column?': 1 }] };
     }
     if (sql.includes('anomaly_detections')) return { rowCount: 1, rows: [{ count: String(opts.anomalyRows ?? 0) }] };
+    // The detector state's plan read (launch fixes review): a Pro organization, so "off" below is the detector switch's doing.
+    if (sql.includes('FROM organizations')) {
+      return { rowCount: 1, rows: [{ subscription_tier: 'pro', billing_lifecycle_state: null, grace_period_ends_at: null, stripe_subscription_id: null, subscription_status: null }] };
+    }
     throw new Error(`unexpected query: ${sql}`);
   });
   // F-13 (amended, fix round 1): the spend input is Cost Explorer's trailing 30 days (fetchCostTrend

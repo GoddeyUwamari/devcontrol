@@ -1,6 +1,6 @@
 /**
  * "What this scan covers" (PR A, design §8; match-mock): one row per area, in
- * the mock's order (Costs, Resources, Security, Alerts, Not checked), each
+ * the mock's order (Costs, Resources, Security, Alerts, Live health), each
  * from data the page already loads, in its existing wording, with a status
  * chip mapped from the row's existing state (Checked / Partly checked / Not
  * checked, or no chip when the state is unknown). Costs and Resources are left
@@ -22,10 +22,18 @@
  *   (complianceScanPending). Chip: Partly checked when pending or the component's
  *   evidence is partial; Checked with a ready score; Not checked otherwise; no
  *   chip while loading or when the response is missing ("Unavailable").
- * - Alerts: the alert coverage component (describePostureComponent): its score
- *   and reason, "Not yet available" / "Could not be retrieved", or "Unavailable"
+ * - Anomalies (launch fixes item 3): between Costs and Resources, built by
+ *   anomalyCoverage.ts from the existing /api/cost-anomalies list; absent when
+ *   that says nothing (detector off, plan unknown, loading).
+ * - Alerts: the alert coverage component (describePostureComponent). With a
+ *   score (launch fixes item 2): what it measures and what it doesn't, from the
+ *   component's `measured` numbers ("EC2 alarms only: 1 of 1 in-scope resource
+ *   covered. Monitoring coverage, … aren't measured yet."), never the bare
+ *   "100/100 · Partial"; a backend without `measured`, its reason. Without a
+ *   score: "Not yet available" / "Could not be retrieved", or "Unavailable"
  *   when the System Intelligence response is missing. Chip from the same state.
- * - Not checked: what DevControl does not check (static, the mock's text).
+ * - Live health (launch fix 8; was labelled "Not checked"): what DevControl does
+ *   not check (static, the mock's text), its chip Not checked.
  */
 import type { ServicesCoverage } from '@/lib/services/aws-services.service'
 import type { SystemIntelligenceResult } from '@/lib/services/system-intelligence.service'
@@ -35,20 +43,23 @@ import { complianceScanPending, SECURITY_STATUS_BADGE } from './securityHealthKp
 import { REGION_COVERAGE_HREF, regionPartialSentence, resourcesCoverageLines } from './regionPartial'
 import { multiRegionOf, organisingLine, REDESIGN_COPY } from '../services/redesignModel'
 
-export type ScanCoverageStatus = 'checked' | 'partial' | 'not_checked'
+export type ScanCoverageStatus = 'checked' | 'partial' | 'not_checked' | 'not_on_plan'
 
 export const SCAN_COVERAGE_STATUS_LABEL: Record<ScanCoverageStatus, string> = {
   checked: 'Checked',
   partial: 'Partly checked',
   not_checked: 'Not checked',
+  not_on_plan: 'Not on your plan',
 }
 
 export const SECURITY_COVERAGE_LINE = 'Account and resource checks'
+/** The not-checked row's label (launch fix 8): what the row is about; its chip still says "Not checked". */
+export const LIVE_HEALTH_LABEL = 'Live health'
 export const NOT_CHECKED_LINE = 'Latency, error rates, application health, resources not reporting telemetry'
 export const SEE_REGIONS = 'See regions'
 
 export interface ScanCoverageRow {
-  key: 'costs' | 'resources' | 'security' | 'alerts' | 'not-checked'
+  key: 'costs' | 'anomalies' | 'resources' | 'security' | 'alerts' | 'not-checked'
   label: string
   /** null: the state is not known (loading, or the response is missing): no chip. */
   status: ScanCoverageStatus | null
@@ -69,10 +80,13 @@ export function scanCoverageRows(i: {
   /** The last finished scan's time ("today, 1:00 PM"), the same one the freshness line states; null when unknown. */
   scanTime?: string | null
   intelligence: { loading: boolean; components: Components }
+  /** The Anomalies row (anomalyCoverage.ts), or null for none. */
+  anomalies?: ScanCoverageRow | null
 }): ScanCoverageRow[] {
   const rows: ScanCoverageRow[] = []
 
   if (i.costSource) rows.push({ key: 'costs', label: 'Costs', status: costStatus(i.costSpend), lines: [i.costSource] })
+  if (i.anomalies) rows.push(i.anomalies)
 
   const resources = resourcesCoverageLines(i.coverage)
   if (i.coverage && resources.length > 0) {
@@ -104,7 +118,7 @@ export function scanCoverageRows(i: {
   const alerts = alertRow(i.intelligence)
   if (alerts) rows.push({ key: 'alerts', label: 'Alerts', ...alerts })
 
-  rows.push({ key: 'not-checked', label: 'Not checked', status: 'not_checked', lines: [NOT_CHECKED_LINE] })
+  rows.push({ key: 'not-checked', label: LIVE_HEALTH_LABEL, status: 'not_checked', lines: [NOT_CHECKED_LINE] })
   return rows
 }
 
@@ -135,9 +149,37 @@ function alertRow({ loading, components }: { loading: boolean; components: Compo
   if (loading) return null
   if (!components?.observability) return { status: null, lines: ['Unavailable'] }
   const d = describePostureComponent('observability', components.observability, SECURITY_STATUS_BADGE)
-  const head = d.score !== null ? `${d.label} ${d.scoreText}/100${d.partial ? ' · Partial' : ''}` : `${d.label}: ${d.missingText}`
+  const reason = components.observability.reason
   const status: ScanCoverageStatus | null = d.score !== null ? (d.partial ? 'partial' : 'checked')
     : components.observability.state === 'error' ? null
     : 'not_checked'
-  return { status, lines: [head, ...(components.observability.reason ? [components.observability.reason] : [])] }
+  if (d.score === null) return { status, lines: [`${d.label}: ${d.missingText}`, ...(reason ? [reason] : [])] }
+  const measured = components.observability.measured
+  if (measured) return { status, lines: [alertCoverageMeasuredLine(measured)] }
+  return { status, lines: reason ? [reason] : [] }
+}
+
+type Measured = NonNullable<NonNullable<Components>['observability']['measured']>
+
+/** "A, B and C". */
+function listOf(items: string[]): string {
+  return items.length <= 1 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`
+}
+
+/** "EC2/RDS alarms" from the measured types (the posture row's scope too). */
+export function alertCoverageScope(measured: Pick<Measured, 'types'>): string {
+  return `${measured.types.join('/')} alarms`
+}
+
+/**
+ * What alert coverage measures and what it doesn't, in the backend's own terms
+ * (launch fixes item 2): "EC2 alarms only: 1 of 1 in-scope resource covered.
+ * Monitoring coverage, signal freshness, response setup and ALB/Lambda alert
+ * coverage aren't measured yet."
+ */
+export function alertCoverageMeasuredLine(m: Measured): string {
+  const head = `${alertCoverageScope(m)} only: ${m.covered} of ${m.inScope} in-scope ${m.inScope === 1 ? 'resource' : 'resources'} covered.`
+  if (m.notMeasured.length === 0) return head
+  const rest = listOf(m.notMeasured)
+  return `${head} ${rest.charAt(0).toUpperCase()}${rest.slice(1)} aren't measured yet.`
 }

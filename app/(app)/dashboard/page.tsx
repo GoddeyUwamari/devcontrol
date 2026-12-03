@@ -34,8 +34,12 @@ import { parseAwsConnection, parseConnectionHealth, type AwsAccountsAndConnectio
 import { computeDashboardSpendCard, DEMO_SPEND_CHANGE_LINE } from './dashboardSpendCard'
 import { dataFreshnessSegments, headerStatusLine, serviceStatusView } from './dashboardFreshness'
 import { useNowEachLocalDay } from '../services/useNowEachLocalDay'
-import { computeSecurityEvidence, computeSecurityHealthKpi, resourceComplianceLine, resourceIssueCount, SECURITY_STATUS_BADGE, securityKpiCaption, securityOpenCountsBadge, securityScopeCaption } from './securityHealthKpi'
-import { costLimitationCaptions, postureCompositionCaption, postureStatusLabel } from '@/lib/infrastructure-posture'
+import { computeSecurityEvidence, computeSecurityHealthKpi, resourceComplianceLine, resourceIssueCount, SECURITY_STATUS_BADGE, securityKpiCaption, securityOpenCountsBadge, securityScopeCaption, securityScoreBand } from './securityHealthKpi'
+import { postureCompositionCaption, postureStatusLabel } from '@/lib/infrastructure-posture'
+import { usePlan } from '@/lib/hooks/use-plan'
+import costAnomaliesService from '@/lib/services/cost-anomalies.service'
+import { anomalyCoverage } from './anomalyCoverage'
+import { postureBreakdownLabel } from './postureBreakdown'
 import { EvidenceSection } from '@/components/dashboard/evidence-info'
 import { describePostureComponent, POSTURE_COMPONENT_ORDER, PostureEvidence } from '@/components/dashboard/posture-evidence'
 import { toneStatusKind } from '@/components/dashboard/evidence-badge'
@@ -57,7 +61,7 @@ import { REGION_COVERAGE_HREF, regionsPartlyChecked } from './regionPartial'
 import { scanCoverageRows } from './scanCoverage'
 import { lastCompletedScanIso } from '@/lib/scan-time'
 import { formatLocalWhen } from '@/lib/utils/localTime'
-import { sparklinePath, spendSparklineValues } from './spendSparkline'
+import { sparklinePath, spendSparkline as spendSparklineOf } from './spendSparkline'
 
 type CostRange = '7d' | '30d' | '90d' | '6mo' | '1yr'
 
@@ -116,7 +120,6 @@ const SPEND_TILE_TITLE: Record<string, string> = {
 const SECURITY_TILE_TITLE = 'Security posture'
 const INFRASTRUCTURE_TILE_TITLE = 'Infrastructure posture'
 /** The Infrastructure tile's breakdown labels where the mock words them differently (sentence case); the panel keeps its own. */
-const BREAKDOWN_LABEL: Partial<Record<(typeof POSTURE_COMPONENT_ORDER)[number], string>> = { observability: 'Alert coverage' }
 
 type CostTrendResponse = { points: TrendPoint[]; otherServices: string[] }
 
@@ -364,6 +367,21 @@ export default function DashboardPage() {
     connectionFailed: awsAccountsError && awsAccounts === undefined,
   })
   const isAwsConnected = awsConnection === 'connected'
+
+  // Launch fixes item 3: the Anomalies row and freshness line, from the Anomalies page's own request
+  // (costAnomaliesService.list) under the dashboard's organization-keyed form of its key: the page's
+  // invalidations of ['cost-anomalies', 'list'] reach it by prefix. The page's plan gate: a known plan, Pro or above.
+  const plan = usePlan()
+  const anomalyPlan = !plan.isKnown ? 'unknown' as const : plan.isPro ? 'included' as const : 'not_included' as const
+  const { data: anomalyList, error: anomalyError } = useQuery({
+    queryKey: ['cost-anomalies', 'list', organization?.id],
+    queryFn: costAnomaliesService.list,
+    enabled: !!organization?.id && !isDemoActive && isAwsConnected && anomalyPlan === 'included',
+    retry: false,
+    refetchOnWindowFocus: false,
+    staleTime: 60_000,
+  })
+  const connectedAccountId = isAwsConnected ? awsAccounts?.accounts.find((a) => a.status === 'active')?.account_id ?? null : null
   // Only an owner can connect AWS. The role is the access token's claim (display
   // only); until it is known, or if it is absent, the non-owner version is shown.
   const isOwner = useCurrentRole() === 'owner'
@@ -395,9 +413,9 @@ export default function DashboardPage() {
     refetchOnWindowFocus: false, refetchOnMount: false, retry: false,
     enabled: !isDemoActive && hasBillingData && !!organization?.id,
   })
-  // The spend tile's sparkline (month-to-date daily nets, spendSparkline.ts): the chart's own
-  // 30D entry (same key, same request), which always reaches back to the 1st of the month (the
-  // backend's 30d is today-30 .. today, served from its cached 90d series). Billed spend only.
+  // The spend tile's sparkline (the last 14 complete days' nets, spendSparkline.ts, launch fix 9): the
+  // chart's own 30D entry (same key, same request; the backend's 30d is today-30 .. today, served from
+  // its cached 90d series), so it crosses month boundaries with no request of its own. Billed spend only.
   const billedSpend = !isDemoActive && costSummary?.spend?.provenance === 'actual'
   const { data: monthTrendData } = useQuery<CostTrendResponse>({
     queryKey: ['cost-trend', 'dashboard', '30d', organization?.id, utcDay],
@@ -406,9 +424,10 @@ export default function DashboardPage() {
     refetchOnWindowFocus: false, refetchOnMount: false, retry: false,
     enabled: billedSpend && hasBillingData && !!organization?.id,
   })
-  const sparkMonth = costSummary?.spend?.data?.monthState?.period?.month ?? utcDay.slice(0, 7)
-  const sparkValues = billedSpend && monthTrendData ? spendSparklineValues(monthTrendData.points, sparkMonth) : null
-  const spendSparkline = sparkValues ? sparklinePath(sparkValues) : null
+  const sparkline = billedSpend && monthTrendData ? spendSparklineOf(monthTrendData.points, utcDay) : null
+  const spendSparkline = sparkline === null ? null
+    : sparkline.kind === 'line' ? { path: sparklinePath(sparkline.values), caption: sparkline.caption }
+    : { note: sparkline.note }
   const costTrend = costTrendData?.points ?? []
 
   // Real mode: the backend's month-to-date vs same-days-last-month comparison, never
@@ -543,8 +562,9 @@ export default function DashboardPage() {
   // "Last scan finished <time> · runs every 6 hours": Services' scan line and the cadence rule.
   const headerLine = isDemoActive ? null : headerStatusLine({ coverage, now })
   const partlyChecked = !isDemoActive && regionsPartlyChecked(coverage)
+  const anomalies = anomalyCoverage({ isDemoActive, plan: anomalyPlan, list: anomalyList, error: anomalyError, connectedAccountId, now })
   const freshness = isDemoActive ? [] : dataFreshnessSegments({
-    costSummary, costSummaryError, coverage, cloudwatchCapturedAt, serviceCheckedAt: systemHealth?.lastUpdate, serviceStatus, now,
+    costSummary, costSummaryError, coverage, cloudwatchCapturedAt, serviceCheckedAt: systemHealth?.lastUpdate, serviceStatus, anomalies: anomalies.freshness, now,
   })
   const scanRows = isDemoActive ? [] : scanCoverageRows({
     coverage,
@@ -556,6 +576,7 @@ export default function DashboardPage() {
     costSpend: costSummary?.spend,
     scanTime: coverage ? formatLocalWhen(lastCompletedScanIso(coverage), now) : null,
     intelligence: { loading: systemIntelligenceLoading || !organization?.id, components: systemIntelligence?.components },
+    anomalies: anomalies.row,
   })
 
   const spendTitle = spendCard ? (SPEND_TILE_TITLE[spendCard.label] ?? spendCard.label) : SPEND_TILE_TITLE[ACTUAL_SPEND_LABEL]
@@ -616,7 +637,7 @@ export default function DashboardPage() {
               }
               caption={spendCard?.caption}
               secondaryCaption={spendCard?.previousMonth}
-              sparklinePath={spendSparkline}
+              sparkline={spendSparkline}
               demo={isDemoActive}
               info={spendCard?.evidence ? {
                 align: 'start',
@@ -644,10 +665,10 @@ export default function DashboardPage() {
               badges={securityBadge ? [securityBadge] : undefined}
               caption={securityCaption}
               demo={isDemoActive}
-              // The mock's bar: dark slate on a light slate track, 6 px.
+              // The mock's bar on a light slate track, 6 px; its colour from the Security page's score bands (launch fix 10).
               progress={securityKpi.score === null || !securityKpi.badge ? undefined : {
                 value: securityKpi.score,
-                fillClassName: 'bg-slate-700',
+                fillClassName: securityScoreBand(securityKpi.score).fillClassName,
                 trackClassName: 'h-1.5 bg-slate-100',
                 ariaValueText: `${securityKpi.score} of 100, ${securityKpi.badge.label}`,
               }}
@@ -698,11 +719,11 @@ export default function DashboardPage() {
                   <ul className="list-none m-0 p-0 flex flex-col gap-1">
                     {POSTURE_COMPONENT_ORDER.map((key) => {
                       const d = describePostureComponent(key, postureComponents[key], SECURITY_STATUS_BADGE)
-                      const limitations = key === 'cost' && d.score !== null ? costLimitationCaptions(postureComponents.cost.reason) : []
-                      const label = BREAKDOWN_LABEL[key] ?? d.label
+                      // Launch fixes items 1-2: the cost row's detector state, the alert coverage row's scope and count.
+                      const label = postureBreakdownLabel(key, postureComponents)
                       return (
                         <li key={key} className="flex items-center justify-between gap-2 text-label font-normal" data-testid={`posture-breakdown-${key}`}>
-                          <span className="text-ink-muted">{[label, ...limitations].join(' · ')}</span>
+                          <span className="text-ink-muted">{label}</span>
                           <span className={d.score === null ? 'text-ink-muted' : 'font-semibold text-ink tabular-nums'}>
                             {d.score !== null ? d.scoreText : d.missingText}
                           </span>
@@ -771,22 +792,25 @@ export default function DashboardPage() {
             customFrameworksLoading={!isDemoActive && customFrameworksLoading}
             customFrameworksError={customFrameworksError}
             customFrameworksCount={isDemoActive ? null : customFrameworks.length}
+            complianceHighCount={isDemoActive || securityFindingsLoading || resourceComplianceError ? null : (resourceStats?.compliance_stats?.by_severity?.high ?? null)}
           />
 
-          {/* ── WHAT THIS SCAN COVERS + DATA FRESHNESS (left) · RECENT ACTIVITY (right) ── */}
-          {/* The mock's layout: desktop, What this scan covers with Data freshness directly under
-              it, Recent activity beside them; phone (one column, DOM order), What this scan covers,
-              Recent activity, then Data freshness. All three are real-data-only (absent in demo mode). */}
+          {/* ── WHAT THIS SCAN COVERS (left) · RECENT ACTIVITY (right), then DATA FRESHNESS (full width) ── */}
+          {/* Launch fix 4: Data freshness is its own full-width card below the two, its lines in two
+              columns at desktop (lg); phone (one column, DOM order): What this scan covers, Recent
+              activity, then Data freshness, the last card. All three are real-data-only (absent in demo mode). */}
           {!isDemoActive && (
-            <div className="grid grid-cols-1 lg:grid-cols-2 lg:grid-rows-[auto_1fr] gap-6 mb-6 items-start" data-testid="coverage-activity-row">
-              <div className="min-w-0 lg:col-start-1 lg:row-start-1" data-testid="coverage-column">
-                <ScanCoverageCard rows={scanRows} />
+            <>
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6 items-start" data-testid="coverage-activity-row">
+                <div className="min-w-0" data-testid="coverage-column">
+                  <ScanCoverageCard rows={scanRows} />
+                </div>
+                <div className="min-w-0" data-testid="activity-column">
+                  <RecentActivityCard isDemoActive={isDemoActive} data={activityFeedData} isLoading={activityFeedLoading} isError={activityFeedError} />
+                </div>
               </div>
-              <div className="min-w-0 lg:col-start-2 lg:row-start-1 lg:row-span-2" data-testid="activity-column">
-                <RecentActivityCard isDemoActive={isDemoActive} data={activityFeedData} isLoading={activityFeedLoading} isError={activityFeedError} />
-              </div>
-              <DataFreshnessCard segments={freshness} serviceStatus={serviceStatus} className="min-w-0 lg:col-start-1 lg:row-start-2" />
-            </div>
+              <DataFreshnessCard segments={freshness} serviceStatus={serviceStatus} className="mb-6" />
+            </>
           )}
 
           <DashboardFooter />

@@ -50,13 +50,17 @@ export function monitoringRowParts(view: ResourceChecksView): { text: string; ch
   }
 }
 
-/** The DORA row's figures: "4.2/day deployment frequency · 8.3% change failure rate · Last deploy 2 days ago (Succeeded)". */
-export function doraRowText(rows: ReadonlyArray<{ key: string; label: string; value: string; sub: string }>, planRequired: boolean): string | null {
+/**
+ * The DORA row's figures: "4.2/day deployment frequency · 8.3% change failure rate · Last deploy 2 days ago (Failed)".
+ * `statusInPill` (launch fixes item 5 follow-up): the row's pill already says "Last deploy succeeded", so the
+ * last deploy's "(Succeeded)" is left out of the text; any other status stays.
+ */
+export function doraRowText(rows: ReadonlyArray<{ key: string; label: string; value: string; sub: string }>, planRequired: boolean, statusInPill = false): string | null {
   const parts: string[] = []
   for (const row of rows) {
     if (planRequired && row.key !== 'last-deploy') continue
     if (row.value === '—') continue
-    if (row.key === 'last-deploy') parts.push(`${row.label} ${row.value}${row.sub ? ` (${row.sub})` : ''}`)
+    if (row.key === 'last-deploy') parts.push(`${row.label} ${row.value}${row.sub && !statusInPill ? ` (${row.sub})` : ''}`)
     else parts.push(`${row.value} ${row.label.toLowerCase()}`)
   }
   return parts.length > 0 ? parts.join(' · ') : null
@@ -82,4 +86,18 @@ export function complianceRowFacts(i: {
     { key: 'resource-compliance', label: 'Resource compliance', text: i.resourceComplianceLoading ? null : i.resourceComplianceText },
     { key: 'custom-frameworks', label: 'Custom frameworks', text: i.customFrameworksLoading ? null : i.customFrameworksText },
   ]
+}
+
+export type RowChip = { label: string; tone: 'success' | 'warning' | 'danger' }
+
+/** The DORA row's pill (launch fix 5): green "Last deploy succeeded" only when the latest deploy succeeded; otherwise none. */
+export function doraRowChip(i: { isDemoActive: boolean; loaded: boolean; failed: boolean; lastDeploySucceeded: boolean }): RowChip | null {
+  if (i.isDemoActive || !i.loaded || i.failed || !i.lastDeploySucceeded) return null
+  return { label: 'Last deploy succeeded', tone: 'success' }
+}
+
+/** The Compliance row's pill (launch fix 5): red "N High" from the real resource-compliance High count; none when 0 or unknown. */
+export function complianceRowChip(highCount: number | null | undefined): RowChip | null {
+  if (typeof highCount !== 'number' || !Number.isFinite(highCount) || highCount <= 0) return null
+  return { label: `${highCount} High`, tone: 'danger' }
 }

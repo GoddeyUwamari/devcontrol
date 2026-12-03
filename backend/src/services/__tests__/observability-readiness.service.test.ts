@@ -664,3 +664,35 @@ describe('production-shaped evidence', () => {
     });
   });
 });
+
+// ── Dashboard launch fixes item 2: what the score measured, as numbers ──
+
+describe('measured: the scored alert coverage as numbers (types, covered, in scope, not measured)', () => {
+  const NOT_MEASURED = ['monitoring coverage', 'signal freshness', 'response setup', 'ALB/Lambda alert coverage'];
+
+  it('EC2 only: the same counts the reason states, and the reason is byte-identical to before', async () => {
+    const { result } = await readiness({
+      inventory: [resourceRow(CURRENT_EC2), resourceRow(SECOND_EC2, { status: 'stopped' })],
+      alarmPages: [[ec2Alarm('web-cpu-high', CURRENT_EC2)]],
+    });
+    expect(result.readiness_score).toBe(50);
+    expect(result.measured).toEqual({ types: ['EC2'], covered: 1, inScope: 2, notMeasured: NOT_MEASURED });
+    expect(result.reason).toBe('Measures EC2 alert coverage only (1 of 2 in-scope resources covered); monitoring coverage, signal freshness, response setup, and ALB/Lambda alert coverage are not supported yet.');
+  });
+
+  it('EC2 and RDS both in scope: both types, counts summed', async () => {
+    const { result } = await readiness({
+      inventory: [resourceRow(CURRENT_EC2), resourceRow(RDS_ID, { type: 'rds' })],
+      alarmPages: [[ec2Alarm('web-cpu-high', CURRENT_EC2), rdsAlarm('db-cpu-high', RDS_ID)]],
+    });
+    expect(result.readiness_score).toBe(100);
+    expect(result.measured).toEqual({ types: ['EC2', 'RDS'], covered: 2, inScope: 2, notMeasured: NOT_MEASURED });
+    expect(result.reason).toMatch(/^Measures EC2 and RDS alert coverage only \(2 of 2 in-scope resources covered\);/);
+  });
+
+  it('nothing scored (no in-scope resources, or a discovery error): measured is null, never zeros', async () => {
+    const empty = await readiness({ inventory: [] });
+    expect(empty.result.readiness_score).toBeNull();
+    expect(empty.result.measured).toBeNull();
+  });
+});

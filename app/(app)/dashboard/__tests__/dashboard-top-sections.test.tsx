@@ -27,6 +27,8 @@ import { activityFeedService } from '@/lib/services/activity-feed.service'
 import { soc2Service } from '@/lib/services/soc2.service'
 import { complianceFrameworksService } from '@/lib/services/compliance-frameworks.service'
 import awsServicesService from '@/lib/services/aws-services.service'
+import costAnomaliesService from '@/lib/services/cost-anomalies.service'
+import { ACCOUNT_A, coverage as anomalyCoverageFixture, list as anomalyListFixture, mainDays } from '../../anomalies/__tests__/anomalies-fixtures'
 import { SERVICE_LIMIT_CONTACT_HREF } from '@/lib/service-limit/copy'
 import { DAY2_CHARGE } from '../../costs/__tests__/month-state-fixtures'
 import { liveMultiRegionCoverage } from './__fixtures__/multi-region-partial'
@@ -36,8 +38,10 @@ vi.mock('next/navigation', () => {
   return { useRouter: () => router, usePathname: () => '/dashboard', useSearchParams: () => new URLSearchParams() }
 })
 vi.mock('@/lib/hooks/useWebSocket', () => ({ useWebSocket: () => ({ socket: null, isConnected: false }) }))
+// The organization the page sees; launch fixes items 1-3 set a known plan (`extra` + `status`). Default: as before (plan not known).
+const auth = vi.hoisted(() => ({ extra: {} as Record<string, unknown>, status: undefined as string | undefined }))
 vi.mock('@/lib/contexts/auth-context', () => ({
-  useAuth: () => ({ organization: { id: 'org-test', name: 'Org Test' }, user: { id: 'u' } }),
+  useAuth: () => ({ organization: { id: 'org-test', name: 'Org Test', ...auth.extra }, organizationStatus: auth.status, user: { id: 'u' } }),
 }))
 
 const COST_REASON = 'Based on monthly run-rate estimate from resource inventory. Anomaly checks not yet active.'
@@ -96,6 +100,8 @@ let costSummarySpy: ReturnType<typeof vi.fn>
 let aiSummarySpy: ReturnType<typeof vi.fn>
 
 beforeEach(() => {
+  auth.extra = {}
+  auth.status = undefined
   localStorage.clear()
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -181,15 +187,16 @@ describe('1. section order (PR A, design §1–10)', () => {
       screen.getByTestId('dashboard-footer'),
     ]
     for (let i = 1; i < order.length; i++) expect(precedes(order[i - 1], order[i]), `#${i}`).toBe(true)
-    // match-mock, desktop: What this scan covers with Data freshness directly under it in the left column,
-    // Recent activity in the right column across both rows.
+    // Launch fix 4, desktop: What this scan covers and Recent activity side by side, then Data freshness
+    // as its own full-width card below them (outside their two-column row); phone: DOM order, freshness last.
     const row = screen.getByTestId('coverage-activity-row')
-    expect(row.className.split(/\s+/)).toEqual(expect.arrayContaining(['lg:grid-cols-2', 'lg:grid-rows-[auto_1fr]']))
-    expect(screen.getByTestId('coverage-column').className.split(/\s+/)).toEqual(expect.arrayContaining(['lg:col-start-1', 'lg:row-start-1']))
+    expect(row.className.split(/\s+/)).toEqual(expect.arrayContaining(['lg:grid-cols-2']))
     expect(within(screen.getByTestId('coverage-column')).getByTestId('scan-coverage')).toBeInTheDocument()
-    expect(screen.getByTestId('data-freshness').className.split(/\s+/)).toEqual(expect.arrayContaining(['lg:col-start-1', 'lg:row-start-2']))
-    expect(screen.getByTestId('activity-column').className.split(/\s+/)).toEqual(expect.arrayContaining(['lg:col-start-2', 'lg:row-start-1', 'lg:row-span-2']))
-    for (const child of [screen.getByTestId('coverage-column'), screen.getByTestId('activity-column'), screen.getByTestId('data-freshness')]) expect(child.parentElement).toBe(row)
+    for (const child of [screen.getByTestId('coverage-column'), screen.getByTestId('activity-column')]) expect(child.parentElement).toBe(row)
+    const freshnessCard = screen.getByTestId('data-freshness')
+    expect(row.contains(freshnessCard)).toBe(false)
+    expect(freshnessCard.parentElement).toBe(row.parentElement)
+    expect(row.nextElementSibling).toBe(freshnessCard)
     // Approved removals: no Top risk card, no separate posture or resource checks sections, no service status card.
     for (const id of ['top-risk-card', 'risk-status-row', 'posture-section', 'resource-checks-section', 'system-health-card']) expect(screen.queryByTestId(id)).toBeNull()
     expect(screen.queryByText('Engineering Health')).not.toBeInTheDocument()
@@ -727,7 +734,8 @@ describe('13. the DevControl service status line (PR A: in Data freshness)', () 
     await settled()
     const line = await screen.findByTestId('freshness-service')
     await waitFor(() => expect(line.textContent).toMatch(new RegExp(`^DevControl service: ${value} · Checked `)))
-    expect(document.body.textContent).not.toMatch(/Live|Platform API/)
+    // "Live health" is What this scan covers' row label (launch fix 8), not a live-channel status.
+    expect(document.body.textContent).not.toMatch(/Live(?! health)|Platform API/)
   })
 
   it('still checking: "Checking…", with no time', async () => {
@@ -834,11 +842,15 @@ describe('the data freshness row', () => {
   })
 })
 
-describe('the spend sparkline (match-mock item 7)', () => {
+describe('the spend sparkline (launch fix 9: the last 14 complete days)', () => {
   const NOV = (amount = 17.88) => actualSpend(amount, true, { kind: 'range', start: '2026-11-01', endExclusive: '2026-11-30' })
   const withMonthState = (spend: CostSummary['spend']) => ({ ...spend, data: { ...spend.data!, monthState: { state: 'month_to_date', amount: spend.data!.amount, amountUsable: true, period: { month: '2026-11', start: '2026-11-01', endExclusive: '2026-12-01', calendar: 'UTC' } } } }) as CostSummary['spend']
   const point = (date: string, netTotal: number | null, extra: Record<string, unknown> = {}) =>
-    ({ date, compute: Math.max(0, netTotal ?? 0), storage: 0, database: 0, network: 0, other: 0, total: Math.max(0, netTotal ?? 0), netTotal, reportState: 'final', ...extra })
+    ({ date, compute: Math.max(0, netTotal ?? 0), storage: 0, database: 0, network: 0, other: 0, total: Math.max(0, netTotal ?? 0), netTotal, reportState: 'final', lineItems: 5, ...extra })
+  // The page keys on the real UTC day (useUtcDay), so the series is laid out around it.
+  const utcDaysAgo = (n: number) => { const d = new Date(); return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - n)).toISOString().slice(0, 10) }
+  const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+  const label = (iso: string) => `${MONTHS[Number(iso.slice(5, 7)) - 1]} ${Number(iso.slice(8, 10))}`
   const trendFetch = (byRange: Record<string, unknown[]>) => vi.stubGlobal('fetch', vi.fn(async (url: string) => ({
     ok: true,
     json: async () => {
@@ -849,41 +861,48 @@ describe('the spend sparkline (match-mock item 7)', () => {
   })))
   const trendRanges = () => (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.map((c) => String(c[0])).filter((u) => u.includes('/api/platform/costs/trend')).map((u) => u.match(/range=(\w+)/)?.[1])
 
-  it('month-to-date days from the chart\'s own 30D request: nets (a credit day below the line), not-reported days omitted, no forecast', async () => {
+  it("the chart's own 30D request: 14 complete days' nets, the updating day and today left out, the dated caption, a $0 baseline, no forecast", async () => {
     costSummarySpy.mockResolvedValue({ spend: withMonthState(NOV()), monthOverMonth: mom(2.9, 0.5, true) })
+    // today-20 .. today-2 final (19 days, today-2 a $4 day), today-1 updating ($50 so far), today not reported.
+    const finals = Array.from({ length: 19 }, (_, i) => point(utcDaysAgo(20 - i), i === 18 ? 4 : 1))
     trendFetch({
-      '7d': [point('2026-11-27', 1)],
-      '30d': [point('2026-10-31', 50), point('2026-11-01', 0.6), point('2026-11-02', -0.4), point('2026-11-03', 1.6), point('2026-11-04', 0, { reportState: 'not_reported' })],
+      '7d': [point(utcDaysAgo(1), 1)],
+      '30d': [...finals, point(utcDaysAgo(1), 50, { reportState: 'updating' }), point(utcDaysAgo(0), 0, { reportState: 'not_reported', lineItems: 0 })],
     })
     renderDashboard()
     await settled()
     const svg = await within(kpi('/costs')).findByTestId('kpi-sparkline')
-    // Oct 31 is last month; Nov 4 is not reported: three days, the -$0.40 credit day at the bottom (never clamped to $0).
-    expect(svg.querySelector('path')!.getAttribute('d')).toBe('M0.0 20.0 L150.0 38.0 L300.0 2.0')
-    expect(svg.getAttribute('viewBox')).toBe('0 0 300 40')
+    const d = svg.querySelector('path')!.getAttribute('d')!
+    // 14 points, today-15 .. today-2; scaled from $0, so the $1 days sit at three quarters down, the $4 day at the top.
+    expect(d.split(/[ML]/).filter(Boolean)).toHaveLength(14)
+    expect(d.startsWith('M0.0 29.0 ')).toBe(true)
+    expect(d.endsWith('L300.0 2.0')).toBe(true)
+    expect(svg.querySelector('[data-testid="kpi-sparkline-baseline"]')).not.toBeNull()
     expect(svg.querySelector('path')!.getAttribute('stroke')).toBe('var(--text-accent)')
-    expect(svg.querySelectorAll('path')).toHaveLength(1)
+    expect(within(kpi('/costs')).getByTestId('kpi-sparkline-caption')).toHaveTextContent(`Daily spend · last 14 complete days (${label(utcDaysAgo(15))} – ${label(utcDaysAgo(2))})`)
     expect(kpi('/costs').textContent).not.toMatch(/forecast|projected/i)
     expect(trendRanges()).toEqual(expect.arrayContaining(['7d', '30d']))
   })
 
-  it('no daily data (an empty series, or one day): no sparkline', async () => {
+  it('fewer than 7 complete days: no line, the note, never $0 padding', async () => {
     costSummarySpy.mockResolvedValue({ spend: withMonthState(NOV()), monthOverMonth: mom(2.9, 0.5, true) })
-    trendFetch({ '30d': [point('2026-11-01', 3)] })
+    trendFetch({ '30d': [
+      ...Array.from({ length: 10 }, (_, i) => point(utcDaysAgo(20 - i), 0, { lineItems: 0 })),
+      ...Array.from({ length: 6 }, (_, i) => point(utcDaysAgo(7 - i), 2)),
+    ] })
     renderDashboard()
     await settled()
-    await waitFor(() => expect(trendRanges()).toContain('30d'))
-    await act(async () => {})
+    expect(await within(kpi('/costs')).findByTestId('kpi-sparkline-note')).toHaveTextContent('Daily trend shows once AWS has 7 complete days of costs')
     expect(within(kpi('/costs')).queryByTestId('kpi-sparkline')).toBeNull()
   })
 
-  it('an inventory estimate: no sparkline, and no 30D request for it', async () => {
+  it('an inventory estimate: no sparkline or note, and no 30D request for it', async () => {
     costSummarySpy.mockResolvedValue({ spend: estimatedSpend(42.5), monthOverMonth: mom(-7, -0.7, false) })
     trendFetch({ '30d': [point('2026-11-01', 1), point('2026-11-02', 2)] })
     renderDashboard()
     await waitFor(() => expect(within(kpi('/costs')).getByText('$42.50/mo')).toBeInTheDocument())
     await act(async () => {})
-    expect(within(kpi('/costs')).queryByTestId('kpi-sparkline')).toBeNull()
+    expect(within(kpi('/costs')).queryByTestId('kpi-sparkline-block')).toBeNull()
     expect(trendRanges()).not.toContain('30d')
   })
 })
@@ -959,12 +978,13 @@ describe('match-mock fix round', () => {
     expect(pills[2].style.background).toBe('var(--bg-warning)')
   })
 
-  it('item 2: the Security tile bar is dark slate on a light slate track', async () => {
+  it('item 2 (launch fix 10): the Security tile bar on a light slate track, coloured by the Security page bands (57: below 70, red)', async () => {
     renderDashboard()
     await settled()
     const bar = within(kpi('/security')).getByRole('progressbar')
     expect(classes(bar)).toEqual(expect.arrayContaining(['bg-slate-100', 'h-1.5']))
-    expect(bar.querySelector('.bg-slate-700')).not.toBeNull()
+    expect(classes(bar.firstElementChild as HTMLElement)).toContain('bg-[var(--fill-danger)]')
+    expect(bar.querySelector('.bg-slate-700')).toBeNull()
   })
 
   it('item 12: a partial composite shows "Partial" alone, never with the tier badge; no progress bar; plain values with no "/100" and no per-row chips', async () => {
@@ -996,5 +1016,108 @@ describe('match-mock fix round', () => {
     await settled()
     expect(screen.getByTestId('recent-activity-title').textContent).toBe('Recent activity')
     expect(screen.queryByText('Recent Activity')).toBeNull()
+  })
+})
+
+describe('launch fixes items 1–3 through the page (founder rulings Dec 3)', () => {
+  const ALERT_REASON = 'Measures EC2 alert coverage only (1 of 1 in-scope resources covered); monitoring coverage, signal freshness, response setup, and ALB/Lambda alert coverage are not supported yet.'
+  const TRUTH_INTELLIGENCE = {
+    ...PARTIAL_INTELLIGENCE, system_score: 95, status: 'Healthy', composite_reason: `Alert Coverage: ${ALERT_REASON}`,
+    components: {
+      cost: component('Cost Efficiency', 100, 'good', { state: 'available', reason: null, costSource: 'actual', anomalyDetection: 'on' }),
+      security: component('Security Posture', 88, 'good'),
+      observability: component('Observability', 100, 'good', {
+        state: 'partial', reason: ALERT_REASON,
+        measured: { types: ['EC2'], covered: 1, inScope: 1, notMeasured: ['monitoring coverage', 'signal freshness', 'response setup', 'ALB/Lambda alert coverage'] },
+      }),
+    },
+  }
+  const onPlan = (tier: 'free' | 'starter' | 'pro') => {
+    auth.extra = { subscriptionTier: tier, effectiveTier: tier }
+    auth.status = 'ready'
+  }
+  const connectedAccount = () => vi.stubGlobal('fetch', vi.fn(async (url: string) => ({
+    ok: true,
+    json: async () => (String(url).includes('/api/aws/accounts') ? { data: [{ id: 'acct', account_id: ACCOUNT_A, status: 'active' }], connection: { state: 'connected' } } : { data: [] }),
+  })))
+  const freshnessText = () => screen.queryByTestId('data-freshness-list')?.textContent ?? ''
+
+  it('items 1–2: "Cost · anomaly detection on" and "Alert coverage · EC2 alarms, 1 of 1 resource" beside the unchanged scores; Alerts row without "100/100 · Partial"', async () => {
+    intelligenceSpy.mockResolvedValue(TRUTH_INTELLIGENCE as never)
+    renderDashboard()
+    await settled()
+    const tile = kpi('/infrastructure')
+    await waitFor(() => expect(within(tile).getByTestId('posture-breakdown-cost').firstElementChild!.textContent).toBe('Cost · anomaly detection on'))
+    const alerts = within(tile).getByTestId('posture-breakdown-observability')
+    expect(alerts.firstElementChild!.textContent).toBe('Alert coverage · EC2 alarms, 1 of 1 resource')
+    expect(alerts.lastElementChild!.textContent).toBe('100')
+    expect(within(tile).getByTestId('posture-breakdown-cost').lastElementChild!.textContent).toBe('100')
+    // The composite stays Partial: alert coverage's scope is a real remaining reason.
+    expect(within(tile).getByTestId('posture-partial')).toBeInTheDocument()
+    const row = await screen.findByTestId('scan-coverage-alerts')
+    expect(row.textContent).not.toMatch(/100\/100|Partial ·/)
+    expect(row).toHaveTextContent("EC2 alarms only: 1 of 1 in-scope resource covered. Monitoring coverage, signal freshness, response setup and ALB/Lambda alert coverage aren't measured yet.")
+  })
+
+  it('item 3, on the plan: the Anomalies row after Costs and its freshness line, from the Anomalies page\'s request under an organization-keyed key', async () => {
+    onPlan('pro')
+    connectedAccount()
+    const listSpy = vi.spyOn(costAnomaliesService, 'list').mockResolvedValue(anomalyListFixture(mainDays(), [anomalyCoverageFixture()]))
+    renderDashboard()
+    await settled()
+    const row = await screen.findByTestId('scan-coverage-anomalies')
+    await waitFor(() => expect(within(row).getByTestId('scan-coverage-anomalies-status')).toHaveTextContent('Checked'))
+    expect(row).toHaveTextContent('Unusual daily AWS spend by service · 14 services checked, 2 open · daily')
+    const keys = [...screen.getByTestId('scan-coverage').querySelectorAll('dl > div')].map((el) => el.getAttribute('data-testid'))
+    expect(keys.indexOf('scan-coverage-anomalies')).toBe(keys.indexOf('scan-coverage-costs') + 1)
+    expect(listSpy).toHaveBeenCalledTimes(1)
+    expect(client.getQueryCache().find({ queryKey: ['cost-anomalies', 'list', 'org-test'], exact: true })).toBeDefined()
+    expect(client.getQueryCache().find({ queryKey: ['cost-anomalies', 'list'], exact: true })).toBeUndefined()
+    await waitFor(() => expect(freshnessText()).toMatch(/Anomalies: checked daily · last run /))
+  })
+
+  it('item 3, below the plan: "Not on your plan", "Unusual daily spend by service", no link or button, no request, no freshness line', async () => {
+    onPlan('starter')
+    connectedAccount()
+    const listSpy = vi.spyOn(costAnomaliesService, 'list')
+    renderDashboard()
+    await settled()
+    const row = await screen.findByTestId('scan-coverage-anomalies')
+    expect(within(row).getByTestId('scan-coverage-anomalies-status')).toHaveTextContent(/^Not on your plan$/)
+    expect(row).toHaveTextContent('Unusual daily spend by service')
+    expect(within(row).queryByRole('link')).toBeNull()
+    expect(within(row).queryByRole('button')).toBeNull()
+    expect(listSpy).not.toHaveBeenCalled()
+    expect(freshnessText()).not.toMatch(/Anomalies/)
+  })
+
+  it('review finding: below the plan the tile and the row agree ("anomaly detection not on your plan" / "Not on your plan"), never "on"', async () => {
+    onPlan('starter')
+    connectedAccount()
+    const NOT_ON_PLAN = `Based on AWS Cost Explorer billed spend for the last 30 days. Anomaly detection is not on your plan.`
+    intelligenceSpy.mockResolvedValue({
+      ...TRUTH_INTELLIGENCE, composite_reason: `Cost: ${NOT_ON_PLAN} Alert Coverage: ${ALERT_REASON}`,
+      components: { ...TRUTH_INTELLIGENCE.components, cost: component('Cost Efficiency', 100, 'good', { state: 'partial', reason: NOT_ON_PLAN, costSource: 'actual', anomalyDetection: 'not_on_plan' }) },
+    } as never)
+    renderDashboard()
+    await settled()
+    const cost = within(kpi('/infrastructure')).getByTestId('posture-breakdown-cost')
+    await waitFor(() => expect(cost.firstElementChild!.textContent).toBe('Cost · anomaly detection not on your plan'))
+    expect(cost.lastElementChild!.textContent).toBe('100')
+    const row = await screen.findByTestId('scan-coverage-anomalies')
+    expect(within(row).getByTestId('scan-coverage-anomalies-status')).toHaveTextContent(/^Not on your plan$/)
+    expect(document.body.textContent).not.toMatch(/anomaly detection on(?! your)/)
+  })
+
+  it('item 3, detector off (503 not enabled): no Anomalies row and no freshness line', async () => {
+    onPlan('pro')
+    connectedAccount()
+    const listSpy = vi.spyOn(costAnomaliesService, 'list').mockRejectedValue({ response: { status: 503, data: { code: 'COST_ANOMALIES_NOT_ENABLED' } } })
+    renderDashboard()
+    await settled()
+    await waitFor(() => expect(listSpy).toHaveBeenCalled())
+    await waitFor(() => expect(screen.getByTestId('scan-coverage')).toBeInTheDocument())
+    expect(screen.queryByTestId('scan-coverage-anomalies')).toBeNull()
+    expect(freshnessText()).not.toMatch(/Anomalies/)
   })
 })

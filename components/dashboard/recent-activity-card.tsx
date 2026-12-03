@@ -3,6 +3,7 @@ import { formatDistanceToNow } from 'date-fns'
 import { Activity as ActivityIcon } from 'lucide-react'
 import { Skeleton } from '@/components/ui/skeleton'
 import type { ActivityEventType, ActivityEvent } from '@/lib/services/activity-feed.service'
+import { activityDisplayMessage } from '@/app/(app)/dashboard/activityMessage'
 
 interface RecentActivityCardProps {
   isDemoActive: boolean
@@ -78,7 +79,9 @@ export function RecentActivityCard({ isDemoActive, data, isLoading, isError }: R
             <div key={`${event.type}-${event.timestamp}-${i}`} className="flex gap-3 py-[11px] border-t border-slate-100" data-testid="activity-row">
               <span aria-hidden="true" className={`shrink-0 w-2 h-2 mt-1.5 rounded-full ${activityDotClass(event)}`} data-testid="activity-dot" />
               <span className="flex-1 min-w-0 flex flex-col gap-0.5">
-                <span className="text-meta font-semibold text-ink leading-snug line-clamp-1" title={event.message}>{event.message}</span>
+                {/* Display wording (activityMessage.ts, launch fixes 6-7); the full stored message is the title.
+                    A cost opportunity wraps rather than being cut off. */}
+                <span className={`text-meta font-semibold text-ink leading-snug${event.type === 'optimization' ? '' : ' line-clamp-1'}`} title={event.message} data-testid="activity-message">{activityDisplayMessage(event)}</span>
                 {/* 'score' events are periodic historical snapshots (risk_score_history),
                     not the live current score shown in the Security Posture KPI -- the two
                     can legitimately differ. Label this explicitly rather than the generic

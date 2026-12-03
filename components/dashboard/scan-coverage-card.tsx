@@ -9,6 +9,8 @@ const CHIP: Record<ScanCoverageStatus, { color: string; className: string }> = {
   checked: { color: 'var(--app-color-ink-success-strong)', className: 'bg-[var(--bg-success)]' },
   partial: { color: 'var(--app-color-ink-warning-strong)', className: 'bg-[var(--bg-warning)]' },
   not_checked: { color: 'var(--text-secondary)', className: 'bg-slate-100' },
+  // Launch fixes item 3: grey, as Not checked; no link, no upsell.
+  not_on_plan: { color: 'var(--text-secondary)', className: 'bg-slate-100' },
 }
 
 /** One line; the partly-checked sentence's lead in bold, as in the mock. */

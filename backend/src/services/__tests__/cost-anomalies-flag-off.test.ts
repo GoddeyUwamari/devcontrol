@@ -289,10 +289,12 @@ describe('statically: only the repository names the tables, behind flag-gated ca
     expect(namesTablesOutsideAllowance(ALLOWED_LISTING.file, real.replace(`export const ${ALLOWED_LISTING.list}:`, 'export const OTHER_TABLES:'))).toBe(true);
   });
 
-  it('the repository is imported only by the detector, the daily job and the router; the detector only by the piggyback and the job', () => {
+  it('the repository is imported only by the detector, the daily job, the router and the detection-state read; the detector only by the piggyback and the job', () => {
     const importers = (module: RegExp) => files(SRC).filter((f) => module.test(code(f))).map(rel).sort();
+    // detection-state.ts (dashboard launch fixes item 1): System Intelligence's read of the connected
+    // account's latest runs; flag-gated first, like the others (next test).
     expect(importers(/from '[./]+(repositories\/)?cost-anomalies\.repository'/)).toEqual([
-      'jobs/cost-anomaly-daily.job.ts', 'routes/cost-anomalies.routes.ts', 'services/cost-anomalies/detector.ts',
+      'jobs/cost-anomaly-daily.job.ts', 'routes/cost-anomalies.routes.ts', 'services/cost-anomalies/detection-state.ts', 'services/cost-anomalies/detector.ts',
     ]);
     expect(importers(/from '[./]+(services\/cost-anomalies\/)?detector'/)).toEqual(['jobs/cost-anomaly-daily.job.ts', 'services/cost-anomalies/piggyback.ts']);
   });
@@ -306,5 +308,12 @@ describe('statically: only the repository names the tables, behind flag-gated ca
     const order = ['router.use(authenticateToken)', "router.use(requireTier('pro'))", 'if (!deps.enabled())', "router.get('/'"].map((s) => routes.indexOf(s));
     expect(order.every((i) => i >= 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
+    // detection-state.ts: like the router, the plan first (organizations only), then the flag, before any run read.
+    const state = code(path.join(SRC, 'services/cost-anomalies/detection-state.ts'));
+    const body = state.slice(state.indexOf('export async function anomalyDetectionState('));
+    const steps = ['deps.entitled(organizationId)', "if (!deps.enabled()) return 'off';", 'findEligibleAwsAccount(', 'latestRuns('].map((s) => body.indexOf(s));
+    expect(steps.every((i) => i >= 0)).toBe(true);
+    expect([...steps].sort((a, b) => a - b)).toEqual(steps);
+    expect(body.slice(0, steps[1])).not.toMatch(/cost_anomaly|latestRuns|withOrgClient/);
   });
 });

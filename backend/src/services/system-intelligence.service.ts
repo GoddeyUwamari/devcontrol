@@ -3,12 +3,14 @@ import { pool } from '../config/database'
 import { currentConnectionIdentity } from './aws-connection-fence'
 import {
   ObservabilityReadinessService,
+  type AlertCoverageMeasured,
 } from './observability-readiness.service'
 import { CloudWatchService }
   from './cloudwatch.service'
 import awsCostService from './aws-cost.service'
 import type { ContextDataState, SpendProvenance } from './ai-context-contract'
 import { ANOMALY_DETECTION_ACTIVE } from './anomaly-detection.service'
+import { anomalyDetectionState, type AnomalyDetectionState } from './cost-anomalies/detection-state'
 import { formatSavingsCurrency } from '../utils/formatSavingsCurrency'
 
 /** The cost component's basis sentence (without its period), as written into its reason. */
@@ -75,6 +77,8 @@ export interface ComponentScore {
 export interface ObservabilityComponentScore
   extends Omit<ComponentScore, 'score'> {
   score: number | null
+  // What the score measured, as numbers (readiness `measured`); only with a score.
+  measured?: AlertCoverageMeasured
 }
 
 /**
@@ -86,6 +90,26 @@ export interface CostComponentScore
   extends Omit<ComponentScore, 'score'> {
   score: number | null
   insufficientData?: boolean
+  // Whether the live spend-anomaly detector is checking the connected
+  // account (cost-anomalies/detection-state.ts). Decides the anomaly
+  // limitation below; never changes the score.
+  anomalyDetection?: AnomalyDetectionState
+}
+
+/**
+ * The cost component's anomaly limitation for each detector state (dashboard
+ * launch fixes item 1): none when the live detector is checking the connected
+ * account; otherwise what is true. The legacy constant ANOMALY_DETECTION_ACTIVE
+ * still decides only the anomaly_detections reads and the score blend.
+ */
+export const ANOMALY_LIMITATION: Record<AnomalyDetectionState, string | null> = {
+  on: null,
+  collecting: 'Anomaly checks are collecting history',
+  not_run: "Anomaly checks haven't run yet",
+  off: 'Anomaly checks not yet active',
+  // Item 3's wording for the same plan rule (the dashboard row's "Not on your plan"); no upsell.
+  not_on_plan: 'Anomaly detection is not on your plan',
+  unknown: "Anomaly check status couldn't be read",
 }
 
 export interface SystemDriver {
@@ -194,6 +218,11 @@ export class SystemIntelligenceService {
 
       const costAnalysisRan = (scanResult.rowCount ?? 0) > 0
 
+      // The live detector's state for the connected account: only the limitation
+      // sentence reads it (the score below does not). The legacy flag, when on,
+      // keeps its own behaviour: no limitation.
+      const anomalyDetection: AnomalyDetectionState = ANOMALY_DETECTION_ACTIVE ? 'on' : await anomalyDetectionState(organizationId)
+
       // Spend = AWS Cost Explorer billed spend for the trailing 30 days -- the
       // same window Cost Intelligence uses (the last 30 points of the 30d
       // trend; days Cost Explorer has not reported add nothing) -- when Cost
@@ -279,7 +308,7 @@ export class SystemIntelligenceService {
       // What the score above does not stand on -- labels only. A partial reason
       // also names the basis the score does stand on (the run-rate estimate).
       const limitations = [
-        !ANOMALY_DETECTION_ACTIVE && 'Anomaly checks not yet active',
+        ANOMALY_LIMITATION[anomalyDetection],
       ].filter((l): l is string => typeof l === 'string')
       const reasonSentences = [COST_BILLED_BASIS, ...limitations]
 
@@ -295,6 +324,7 @@ export class SystemIntelligenceService {
           : score >= 55 ? 'warning'
           : 'risk',
         ready: costAnalysisRan,
+        anomalyDetection,
         ...(monthlySpend !== undefined ? { monthlySpend } : {}),
         ...(costSource !== undefined ? { costSource } : {}),
         ...(!costAnalysisRan
@@ -507,6 +537,7 @@ export class SystemIntelligenceService {
       ready: true,
       state: readiness.state,
       reason: readiness.reason,
+      ...(readiness.measured ? { measured: readiness.measured } : {}),
     }
   }
 

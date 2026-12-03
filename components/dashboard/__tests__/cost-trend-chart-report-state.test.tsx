@@ -8,7 +8,7 @@
  *     backend Nov 14 listed every service at $0.00);
  *   - Nov 16 is today at the evidence's clock: the 7-day view draws the 7 UTC
  *     days ending today, Nov 10-16 (today-bar T1); today is not reported, so
- *     it is hatched too, labelled "Today", tooltip "Today · not reported yet" (T3);
+ *     it is hatched too, labelled "Today", tooltip "Today's costs aren't reported…" (T3, launch fix 11);
  *   - Nov 13 (updating): a lighter bar, tooltip "Still updating · $0.06 so far.
  *     AWS Cost Explorer may still add charges.", legend "Latest days still updating";
  *   - Nov 10-12 (final): unchanged; Nov 9 (today-7) is not drawn.
@@ -72,9 +72,9 @@ describe('real evidence 2026-11-16 (7d)', () => {
     expect(screen.queryByText('Not reported yet by AWS Cost Explorer')).toBeNull()
   })
 
-  it('Nov 16 (today, not reported): hatched, labelled "Today", tooltip "Today · not reported yet" (T3)', async () => {
+  it('Nov 16 (today, not reported): hatched, labelled "Today", the stub tooltip (T3, launch fix 11)', async () => {
     const { container } = show(indexOf('2026-11-16'))
-    expect((await screen.findByTestId('cost-trend-today-tooltip')).textContent).toBe('Today · not reported yet')
+    expect((await screen.findByTestId('cost-trend-today-tooltip')).textContent).toBe("Today's costs aren't reported by AWS Cost Explorer yet. No data, not $0.")  // launch fix 11: the stub's tooltip
     const ticks = [...container.querySelectorAll('.recharts-xAxis-tick-labels .recharts-cartesian-axis-tick-value')].map((t) => t.textContent)
     expect(ticks).toEqual(['Nov 10', 'Nov 11', 'Nov 12', 'Nov 13', 'Nov 14', 'Nov 15', 'Today'])
     expect(screen.getAllByTestId('cost-trend-not-reported-placeholder')).toHaveLength(3)
