@@ -32,6 +32,8 @@ export const CF_INTRO = 'The stack creates one IAM role using the same recommend
 export const CF_STEP1_TITLE = 'Launch the stack in your AWS account'
 export const CF_STEP1_BODY = 'Sign in to the AWS account you want to connect. The console opens with your External ID and role name already filled in. Tick the IAM acknowledgement, then create the stack.'
 export const CF_LAUNCH = 'Launch stack ↗'
+/** Copy bundle item 6: under Launch stack, on phone widths only. */
+export const CF_LAUNCH_PHONE_HINT = 'Easier on a computer: the AWS console works best in a desktop browser.'
 /** S-1 (PR D2): the template version under Launch stack, and its View template link. */
 export const cfTemplateVersion = (version: string) => `Template v${version}`
 export const CF_TEMPLATE_SEPARATOR = ' · '

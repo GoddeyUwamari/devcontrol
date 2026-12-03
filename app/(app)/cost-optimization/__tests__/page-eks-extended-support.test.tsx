@@ -132,7 +132,8 @@ describe('EKS extended support: findings on the page', () => {
     const card = cards.find((c) => within(c).queryByText('EKS Extended Support'))!
     expect(within(card).getByTestId('service-chip')).toHaveTextContent('EKS')
     expect(within(card).getByTestId('opportunity-meta')).toHaveTextContent('EKS extended support')
-    expect(within(card).getByTestId('resource-region')).toHaveTextContent('cluster-placeholder-a · cluster-placeholder-a · eu-west-2')
+    // Copy bundle item 1a: the cluster's name equals its ID, so it is shown once.
+    expect(within(card).getByTestId('resource-region')).toHaveTextContent(/^cluster-placeholder-a · eu-west-2$/)
     expect(card).toHaveTextContent(DESCRIPTION)
     expect(card).toHaveTextContent('$365/mo')
     expect(card).toHaveTextContent(/high/i)

@@ -18,10 +18,12 @@ import { CARD } from './bits'
 const DESKTOP_ROWS = 5
 const PHONE_ROWS = 3
 
-export function SpendChangesSection({ state, account }: {
+export function SpendChangesSection({ state, account, servicesChecked = null }: {
   state: { kind: 'loading' } | { kind: 'error' } | { kind: 'ready'; data: SpendChanges | null }
   /** The connected account's name, or null when unknown. */
   account: string | null
+  /** The "Services checked" card's count when that card is shown; null otherwise. */
+  servicesChecked?: number | null
 }) {
   const [showAll, setShowAll] = useState(false)
   const heading = <h2 className="m-0 mb-0.5 text-card-title font-semibold">Spend changes by service</h2>
@@ -41,6 +43,11 @@ export function SpendChangesSection({ state, account }: {
   }
 
   const { day, rows } = state.data
+  // Copy bundle item 3a: the card counts every service the detector checked (14+ finished days, any spend); this list
+  // has only the services with charges on the day or the 7 finished days before it (anomalies-model spendChanges).
+  const notListed = servicesChecked !== null && rows.length < servicesChecked
+    ? `Services with no charges on ${dayLabel(day)} or the 7 finished days before it aren't listed, so this shows fewer than the ${servicesChecked} services checked.`
+    : null
   const desktopRows = showAll ? rows : rows.slice(0, DESKTOP_ROWS)
   const phoneRows = showAll ? rows : rows.slice(0, PHONE_ROWS)
   const changeColor = (r: (typeof rows)[number]) => (isNotableIncrease(r) ? 'text-ink-warning' : 'text-ink-muted')
@@ -92,6 +99,7 @@ export function SpendChangesSection({ state, account }: {
             <p className="m-0 px-5 pb-3.5 pt-2.5 text-label text-ink-muted font-normal">
               Showing {desktopRows.length} of {rows.length} {rows.length === 1 ? 'service' : 'services'}{toggle(DESKTOP_ROWS)}
             </p>
+            {notListed && <p className="m-0 -mt-2 px-5 pb-3.5 text-label text-ink-muted font-normal" data-testid="spend-changes-not-listed">{notListed}</p>}
           </div>
 
           <div className="md:hidden" data-testid="spend-changes-phone">
@@ -111,6 +119,7 @@ export function SpendChangesSection({ state, account }: {
             <p className="m-0 px-4 pb-3.5 pt-2.5 text-meta text-ink-muted">
               {phoneRows.length} of {rows.length} {rows.length === 1 ? 'service' : 'services'}{toggle(PHONE_ROWS)}
             </p>
+            {notListed && <p className="m-0 -mt-2 px-4 pb-3.5 text-meta text-ink-muted" data-testid="spend-changes-not-listed">{notListed}</p>}
           </div>
         </>
       )}

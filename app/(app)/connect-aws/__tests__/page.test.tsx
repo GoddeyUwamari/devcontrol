@@ -294,6 +294,34 @@ describe('Connect AWS page: the CloudFormation card', () => {
     expect(screen.getByText(MANUAL_SUMMARY).closest('details')?.hasAttribute('open')).toBe(false)
   })
 
+  it('copy bundle item 6: under Launch stack, a muted hint shown on phone widths only (hidden from sm up)', async () => {
+    mockConnectInit.mockResolvedValue(WITH_LAUNCH_STACK)
+    renderPage()
+    const card = await screen.findByTestId('cloudformation-card')
+    const launch = within(card).getByRole('link', { name: 'Launch stack ↗' })
+    const hint = within(card).getByTestId('cloudformation-phone-hint')
+    expect(hint.textContent).toBe('Easier on a computer: the AWS console works best in a desktop browser.')
+    // Directly under the button, before the template line; the button and the External ID block are unchanged.
+    expect(launch.nextElementSibling).toBe(hint)
+    expect(hint.nextElementSibling).toBe(within(card).getByTestId('cloudformation-template'))
+    expect(launch.className).toBe('inline-flex items-center rounded-xl bg-violet-600 px-4 py-2.5 text-ui font-semibold text-white hover:bg-violet-700')
+    // Phone only: display none from the sm breakpoint (640px) up; muted.
+    expect(hint.className.split(' ')).toEqual(expect.arrayContaining(['sm:hidden', 'text-meta', 'text-ink-muted']))
+    expect(hint.className).not.toMatch(/(^| )hidden( |$)/)
+  })
+
+  it('copy bundle follow-up: the example role ARN can wrap (overflow-wrap), so it never runs past the card on a phone', async () => {
+    mockConnectInit.mockResolvedValue(WITH_LAUNCH_STACK)
+    renderPage()
+    const card = await screen.findByTestId('cloudformation-card')
+    const example = within(card).getByTestId('role-arn-example')
+    expect(example.textContent).toBe('arn:aws:iam::123456789012:role/DevControlRole')
+    // break-words (overflow-wrap: break-word), not break-all: it only breaks when the ARN can't fit on a line of its
+    // own, so wide screens lay out exactly as before (measured in the 1280/390 shots; jsdom has no layout).
+    expect(example.className.split(' ')).toContain('break-words')
+    expect(example.className).not.toMatch(/break-all|truncate|overflow-hidden/)
+  })
+
   it('F3 S-1: "Template v1 · View template", View template opens the hosted template in a new tab', async () => {
     mockConnectInit.mockResolvedValue(WITH_LAUNCH_STACK)
     renderPage()

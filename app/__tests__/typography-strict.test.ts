@@ -23,6 +23,8 @@ const COSTS = [
   'app/(app)/costs/CostDriversCard.tsx',
   'app/(app)/costs/OpportunitiesCard.tsx',
   'app/(app)/costs/PageCoverageCard.tsx',
+  // Copy bundle item 5: the Cost Explorer not-ready note (Costs, By Team, Efficiency).
+  'app/(app)/costs/CostExplorerNotReady.tsx',
   'app/(app)/forecast/page.tsx',
 ]
 

@@ -3,8 +3,9 @@
  * say "Not active" instead of a number, there is no Run Scan, the page and the
  * custom-rules header carry "Coming soon", and the rules count says the rules
  * are saved but not running. Nothing changes about who sees what: the rules
- * section, its Enterprise badge and New Rule stay for every plan that sees the
- * page today.
+ * section and its Enterprise badge stay for every plan that sees the page
+ * today. Founder ruling (Dec 1, confirmed Dec 3): no plan can create a rule
+ * (New Rule removed; see anomalies-custom-rules-coming-soon.test.tsx).
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render as rtlRender, screen, within } from '@testing-library/react'
@@ -15,6 +16,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 const costList = vi.hoisted(() => vi.fn(async () => {
   throw Object.assign(new Error('not enabled'), { response: { status: 503, data: { success: false, code: 'COST_ANOMALIES_NOT_ENABLED' } } })
 }))
+// Copy bundle item 4: the page keys its organization-scoped queries by the organization's id.
+vi.mock('@/lib/contexts/auth-context', () => ({ useAuth: () => ({ organization: { id: 'org-placeholder' } }) }))
 vi.mock('@/lib/services/cost-anomalies.service', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/services/cost-anomalies.service')>()
   const svc = { ...actual.costAnomaliesService, list: costList }
@@ -101,17 +104,17 @@ describe('/anomalies while detection is inactive', () => {
 
     expect(rulesHeader().textContent).toContain('2 rules saved · not running yet')
     expect(rulesHeader().textContent).toContain('Coming soon')
-    expect(rulesHeader().textContent).toContain('Revenue Protection')
+    expect(rulesHeader().textContent).toContain('Revenue Protection plan')
     expect(document.body.textContent).not.toMatch(/rules active/)
   })
 
-  it('Optimization Engine: the section, its badge, the count and New Rule are all still there (no tier change, nothing hidden)', async () => {
+  it('Optimization Engine: the section, its badge and the count are all still there; no New Rule (founder ruling)', async () => {
     render(<AnomaliesPage />)
     await screen.findByText('No anomalies recorded')
 
-    expect(rulesHeader().textContent).toContain('Revenue Protection')
+    expect(rulesHeader().textContent).toContain('Revenue Protection plan')
     expect(rulesHeader().textContent).toContain('Coming soon')
     expect(rulesHeader().textContent).toContain('0 rules saved · not running yet')
-    expect(within(rulesHeader().parentElement!.parentElement!).getByRole('button', { name: /New Rule/ })).toBeInTheDocument()
+    expect(within(rulesHeader().parentElement!.parentElement!).queryByRole('button', { name: /New Rule/ })).toBeNull()
   })
 })

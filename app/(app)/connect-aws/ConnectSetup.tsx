@@ -53,6 +53,7 @@ import {
   TRY_AGAIN,
   blocksFullList,
   notAssumableCauses,
+  CF_LAUNCH_PHONE_HINT,
 } from './connectAwsCopy'
 import { connectErrorView, type ConnectErrorView } from './connectAwsErrors'
 import { usableLaunchStack } from './launchStackUrl'
@@ -148,7 +149,8 @@ export function ConnectSetup({ initData, initError, onConnected, onAlreadyConnec
     <>
       <p className="text-body text-ink-body mb-5">
         After creating the role, paste the Role ARN below. Its name must start with DevControlRole, so it looks like:{' '}
-        <code className="font-mono text-meta text-ink-accent">arn:aws:iam::123456789012:role/DevControlRole</code>
+        {/* break-words: wraps only when the example can't fit on a line of its own (390px), so desktop is unchanged. */}
+        <code className="font-mono text-meta text-ink-accent break-words" data-testid="role-arn-example">arn:aws:iam::123456789012:role/DevControlRole</code>
       </p>
       <div className="mb-4">
         <input
@@ -294,6 +296,8 @@ export function ConnectSetup({ initData, initError, onConnected, onAlreadyConnec
               >
                 {CF_LAUNCH}
               </a>
+              {/* Copy bundle item 6: phone widths only (below sm); hidden from sm up, so desktop is unchanged. */}
+              <p className="mt-2 text-meta text-ink-muted sm:hidden" data-testid="cloudformation-phone-hint">{CF_LAUNCH_PHONE_HINT}</p>
               <p className="mt-3 text-meta text-ink-muted" data-testid="cloudformation-template">
                 {cfTemplateVersion(cloudFormation.templateVersion)}
                 {cloudFormation.templateUrl && (

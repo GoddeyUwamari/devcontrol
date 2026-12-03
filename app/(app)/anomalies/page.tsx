@@ -17,13 +17,14 @@
 import { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { usePlan } from '@/lib/hooks/use-plan'
+import { useAuth } from '@/lib/contexts/auth-context'
 import { PlanLoadingState, WorkspaceLoadError } from '@/components/plan/plan-status'
 import { tierRequiredOf } from '@/lib/plan/tier-required'
 import awsAccountsService from '@/lib/services/aws-accounts.service'
 import { NotConnectedCard } from '@/components/aws/not-connected'
 import costAnomaliesService, { isNotEnabled } from '@/lib/services/cost-anomalies.service'
 import LegacyAnomaliesPage from './LegacyAnomaliesPage'
-import { AnomaliesView, LIST_KEY } from './components/AnomaliesView'
+import { AnomaliesView, listKey } from './components/AnomaliesView'
 
 function Header() {
   return (
@@ -40,20 +41,23 @@ export default function AnomaliesPage() {
   const plan = usePlan()
   // Only a known Pro-or-above plan asks the API; unknown is never treated as free.
   const isPro = plan.isKnown && plan.isPro
+  // Copy bundle item 4: both organization-scoped queries are keyed by the organization's id, the dashboard's keys
+  // (['aws-accounts', orgId], ['cost-anomalies', 'list', orgId]), so a switch never shows the previous one's answer.
+  const orgId = useAuth().organization?.id ?? null
 
-  // The same query and cache entry as today's page, Costs and Cost Optimization (PR4c).
+  // The dashboard's query and cache entry (organization-keyed); invalidating ['aws-accounts'] still reaches it.
   const { data: awsAccounts, isError: accountsError } = useQuery({
-    queryKey: ['aws-accounts'],
+    queryKey: ['aws-accounts', orgId],
     queryFn: awsAccountsService.getAccountsAndConnection,
     staleTime: 30_000,
     refetchOnWindowFocus: false,
-    enabled: plan.isKnown,
+    enabled: plan.isKnown && orgId !== null,
   })
 
   const list = useQuery({
-    queryKey: LIST_KEY,
+    queryKey: listKey(orgId),
     queryFn: costAnomaliesService.list,
-    enabled: isPro,
+    enabled: isPro && orgId !== null,
     retry: false,
     refetchOnWindowFocus: false,
     staleTime: 60_000,
@@ -78,7 +82,7 @@ export default function AnomaliesPage() {
   if (required) return <LegacyAnomaliesPage tierRequired={required} />
 
   const connectionLoading = awsAccounts === undefined && !accountsError
-  if (list.isLoading || connectionLoading) return <PlanLoadingState />
+  if (orgId === null || list.isLoading || connectionLoading) return <PlanLoadingState />
 
   if (list.isError || !list.data) {
     return (

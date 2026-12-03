@@ -22,6 +22,7 @@ import { PAGE_SUBTITLE_CLASS, PAGE_TITLE_CLASS } from '@/components/ui/typograph
 import { CHART_TICK } from '@/lib/chart-theme'
 import { annualizeMonthly } from '@/lib/utils'
 import { describeSpend } from '../cost-display'
+import { CostExplorerNotReadyNote, costExplorerNotReady, STATUS_COST_EXPLORER_NOT_READY, withNotReadySpend } from '../CostExplorerNotReady'
 import { demoAttributionCsv, demoAttributionCsvFilename } from './demo-attribution-csv'
 
 // ── Demo data ─────────────────────────────────────────────────────────────────
@@ -120,7 +121,9 @@ export default function CostsByTeamPage() {
   const data = isDemoActive ? DEMO_DATA : null
   const totalCost = data?.total_monthly_cost ?? 0
   const isAwsConnected = isDemoActive || awsConnection?.connection === 'connected'
-  const spend = describeSpend(costSummary?.spend, { isLoading: summaryLoading, isError: summaryError })
+  // Copy bundle item 5: Cost Explorer isn't enabled or its data isn't ready yet: the Connect page's copy and state.
+  const ceNotReady = costExplorerNotReady(costSummary, { isError: summaryError, isDemo: isDemoActive })
+  const spend = withNotReadySpend(describeSpend(costSummary?.spend, { isLoading: summaryLoading, isError: summaryError, costExplorerCode: costSummary?.costExplorerCode }), ceNotReady)
 
   if (!isDemoActive && plan.status === 'loading') return <PlanLoadingState />
   if (!isDemoActive && plan.status === 'error') return <WorkspaceLoadError onRetry={plan.retry} />
@@ -309,6 +312,7 @@ export default function CostsByTeamPage() {
         </>
       ) : (
         <>
+          {isAwsConnected && ceNotReady && <CostExplorerNotReadyNote className="mb-6" />}
           {/* ── SPEND (labeled by its source) ── */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
             <div className="bg-white border border-gray-100 rounded-xl p-4" data-testid="by-team-spend-card">

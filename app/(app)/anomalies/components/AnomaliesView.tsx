@@ -25,9 +25,15 @@ import { AnomalyDetailPanel } from './AnomalyDetailPanel'
 import { CARD, EYEBROW, SeverityPill } from './bits'
 import { SpendChangesSection } from './SpendChangesSection'
 
-export const DETAIL_KEY = (id: string) => ['cost-anomalies', 'detail', id] as const
+/**
+ * Copy bundle item 4: every organization-scoped query here is keyed by the organization's id, the dashboard's
+ * shape (['cost-anomalies', 'list', orgId]), so another organization's cached answer is never shown. LIST_KEY is the
+ * organization-less prefix: invalidating it (or ['cost-anomalies']) still reaches every organization's list.
+ */
 export const LIST_KEY = ['cost-anomalies', 'list'] as const
-export const TREND_KEY = ['cost-anomalies', 'trend-90d'] as const
+export const listKey = (orgId: string | null | undefined) => [...LIST_KEY, orgId ?? null] as const
+export const DETAIL_KEY = (orgId: string | null | undefined, id: string) => ['cost-anomalies', 'detail', orgId ?? null, id] as const
+export const TREND_KEY = (orgId: string | null | undefined) => ['cost-anomalies', 'trend-90d', orgId ?? null] as const
 
 const SELECT = 'h-[34px] rounded-lg border border-[#E2E8F0] bg-white px-2.5 font-[inherit] text-label text-slate-700 font-normal'
 
@@ -80,7 +86,8 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
   const evaluated = servicesChecked(coverage)
 
   // "Spend changes by service": the existing 90-day trend (connected account only).
-  const trend = useQuery({ queryKey: TREND_KEY, queryFn: fetchTrend, staleTime: 5 * 60_000, refetchOnWindowFocus: false, retry: false })
+  const orgId = organization?.id ?? null
+  const trend = useQuery({ queryKey: TREND_KEY(orgId), queryFn: fetchTrend, enabled: orgId !== null, staleTime: 5 * 60_000, refetchOnWindowFocus: false, retry: false })
   const changes = useMemo(() => (trend.data ? spendChanges(trend.data, through) : null), [trend.data, through])
   const connectedName = accounts.connectedAccountId ? accountName(accounts.connectedAccountId) : null
 
@@ -88,7 +95,7 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
   const candidates = useMemo(() => creditBannerCandidates(accountDays).slice(0, 2), [accountDays])
   const candidateDayIds = candidates.flatMap((c) => [...new Map(c.days.map((d) => [d.service, d.id])).values()])
   const evidenceQueries = useQueries({
-    queries: candidateDayIds.map((id) => ({ queryKey: DETAIL_KEY(id), queryFn: () => costAnomaliesService.detail(id), staleTime: 60_000, retry: false })),
+    queries: candidateDayIds.map((id) => ({ queryKey: DETAIL_KEY(orgId, id), queryFn: () => costAnomaliesService.detail(id), enabled: orgId !== null, staleTime: 60_000, retry: false })),
   })
   const banners = candidates.map((c) => {
     const evidence = new Map(c.days.map((d) => {
@@ -106,8 +113,8 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
   const panelGroup: AnomalyGroup | null = panelDays.length ? groupOf(panelDays) : null
   const detailId = panelGroup?.days[0].id ?? null
   const detail = useQuery({
-    queryKey: DETAIL_KEY(detailId ?? 'none'), queryFn: () => costAnomaliesService.detail(detailId as string),
-    enabled: detailId !== null, retry: false,
+    queryKey: DETAIL_KEY(orgId, detailId ?? 'none'), queryFn: () => costAnomaliesService.detail(detailId as string),
+    enabled: detailId !== null && orgId !== null, retry: false,
   })
   const members = useQuery({
     queryKey: ['cost-anomalies', 'members', organization?.id ?? 'none'],
@@ -302,6 +309,7 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
       <SpendChangesSection
         state={trend.isLoading ? { kind: 'loading' } : trend.isError ? { kind: 'error' } : { kind: 'ready', data: changes }}
         account={connectedName}
+        servicesChecked={state.kind === 'checked' && summary.openGroups === 0 ? evaluated : null}
       />
 
       {/* Coming later */}
