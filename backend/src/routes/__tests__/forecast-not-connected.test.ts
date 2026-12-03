@@ -200,11 +200,10 @@ describe('a connected account: unchanged', () => {
     expect(res.body).toEqual(FAILED);
     expect(aws.createForOrg).toHaveBeenCalledTimes(1);
     expect(controllerErrors()).toEqual([
-      // This error's own message, which AwsAccountNotConnectedError's ("...org <id> has
-      // not connected an AWS account...") does not match.
-      ['[Forecast Controller] Error:', expect.objectContaining({
-        message: 'AWS_NOT_CONNECTED: no organization AWS credentials on this cost service instance',
-      })],
+      // A plain Error, by name and its leading code only (S-1: never the rest of the message):
+      // not AwsAccountNotConnectedError, which would log as
+      // 'AwsAccountNotConnectedError (tag=AWS_NOT_CONNECTED, code=AWS_NOT_CONNECTED)'.
+      ['[Forecast Controller] Error:', 'Error (tag=AWS_NOT_CONNECTED)'],
     ]);
   });
 

@@ -31,6 +31,7 @@
  */
 import { RDSClient, DescribeDBClustersCommand } from '@aws-sdk/client-rds';
 import { listAllPages } from '../utils/awsCallPolicy';
+import { awsErrorForLog } from '../utils/aws-error-log';
 
 // 'aurora' (the legacy bare engine name, pre-dating the aurora-mysql/
 // aurora-postgresql split) is included defensively even though current AWS
@@ -85,6 +86,6 @@ export async function describeAuroraClusters(client: RDSClient): Promise<Describ
     }
     return { status: 'described', clustersById };
   } catch (error: any) {
-    return { status: 'unavailable', reason: error?.message || error?.name || 'Unknown error', error };
+    return { status: 'unavailable', reason: awsErrorForLog(error), error };
   }
 }

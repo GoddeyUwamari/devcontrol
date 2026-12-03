@@ -228,6 +228,7 @@ import {
   addToS3EvaluationTally,
   formatS3EvaluationTally,
 } from './s3-security-evaluation';
+import { awsErrorForLog, errorStackFrames } from '../utils/aws-error-log';
 
 /**
  * Resource types allowed by subscription tier
@@ -527,7 +528,7 @@ export class AWSResourceDiscoveryService {
         console.error(`❌ [Discovery] ${prefix} discovery failed in ${ctx.region} (${failure.reason}, ${error?.name ?? 'Error'})`);
       } else {
         outcome.status = failedSourceStatus(error);
-        console.error(`❌ [Discovery] ${prefix} discovery failed:`, error.message);
+        console.error(`❌ [Discovery] ${prefix} discovery failed:`, awsErrorForLog(error));
       }
       ctx.errors.push(`${prefix}: ${error.message}`);
     }
@@ -693,7 +694,7 @@ export class AWSResourceDiscoveryService {
         }
       } catch (error: any) {
         abortIfLeaseLost(error);
-        console.error(`❌ [Discovery] DynamoDB enrichment failed:`, ctx.run ? error?.name : error.message);
+        console.error(`❌ [Discovery] DynamoDB enrichment failed:`, awsErrorForLog(error));
         ctx.errors.push(`DynamoDB enrichment: ${error.message}`);
       }
 
@@ -705,7 +706,7 @@ export class AWSResourceDiscoveryService {
         }
       } catch (error: any) {
         abortIfLeaseLost(error);
-        console.error(`❌ [Discovery] Aurora cluster enrichment failed:`, ctx.run ? error?.name : error.message);
+        console.error(`❌ [Discovery] Aurora cluster enrichment failed:`, awsErrorForLog(error));
         ctx.errors.push(`Aurora cluster enrichment: ${error.message}`);
       }
 
@@ -747,7 +748,7 @@ export class AWSResourceDiscoveryService {
       // error name: GetIndex, GetDefaultView or Search), never AWS text (region-access PR 1).
       console.error(
         `❌ [Discovery] Resource Explorer search failed, skipping generic inventory + reconciliation:`,
-        ctx.run ? `${region} (${outcome.reason}, ${outcome.diagnostic})` : searchResult.error
+        ctx.run ? `${region} (${outcome.reason}, ${outcome.diagnostic})` : awsErrorForLog(searchResult.cause)
       );
       if (outcome.operation && outcome.reason === REGION_CODE_THROTTLED) {
         // Region-access PR (b), B5: a throttle is never a refusal; said once, by call name only.
@@ -1148,7 +1149,7 @@ export class AWSResourceDiscoveryService {
     const iamStartedAt = new Date();
     const iamObservation = await scanner.checkIAMSecurity(homeClients.iam!).catch((error: any) => {
       if (isScanDeadline(error)) return { category: 'iam' as const, complete: false, issues: [] };
-      console.error(`❌ [Discovery] IAM security scan failed:`, error.message);
+      console.error(`❌ [Discovery] IAM security scan failed:`, awsErrorForLog(error));
       args.errors.push(`IAM security scan: ${error.message}`);
       return { category: 'iam' as const, complete: false, issues: [] };
     });
@@ -1783,7 +1784,7 @@ export class AWSResourceDiscoveryService {
         } catch (error: any) {
           abortIfLeaseLost(error);
           s3Outcome.status = failedSourceStatus(error);
-          console.error(`❌ [Discovery] S3 discovery failed:`, error.message);
+          console.error(`❌ [Discovery] S3 discovery failed:`, awsErrorForLog(error));
           errors.push(`S3: ${error.message}`);
         }
       } else {
@@ -1813,7 +1814,7 @@ export class AWSResourceDiscoveryService {
         } catch (error: any) {
           abortIfLeaseLost(error);
           cloudFrontOutcome.status = failedSourceStatus(error);
-          console.error(`❌ [Discovery] CloudFront discovery failed:`, error.message);
+          console.error(`❌ [Discovery] CloudFront discovery failed:`, awsErrorForLog(error));
           errors.push(`CloudFront: ${error.message}`);
         }
       } else {
@@ -2022,7 +2023,7 @@ export class AWSResourceDiscoveryService {
                 s3Evaluation = result!.evaluation;
                 baselineIssues.push(...result!.issues);
               } catch (error: any) {
-                console.error(`[Discovery] S3 security evaluation failed for ${resource.resource_arn}:`, error.message);
+                console.error(`[Discovery] S3 security evaluation failed for ${resource.resource_arn}:`, awsErrorForLog(error));
                 s3Evaluation = unknownS3Evaluation('evaluation failed');
                 baselineIssues.push(...carryForwardUnverifiedS3Findings(resource.compliance_issues, s3Evaluation, 'exception'));
               }
@@ -2071,7 +2072,7 @@ export class AWSResourceDiscoveryService {
           // PR 1b, M-2: not a failure; compliance_scan_completed stays false.
           console.warn(`⚠️  [Discovery] scan_deadline: compliance scan ${scanDeadline?.timeouts.at(-1)?.phase ?? 'not finished'}`);
         } else {
-          console.error(`❌ [Discovery] Compliance scan failed:`, error.message);
+          console.error(`❌ [Discovery] Compliance scan failed:`, awsErrorForLog(error));
           errors.push(`Compliance scan: ${error.message}`);
         }
       }
@@ -2116,7 +2117,7 @@ export class AWSResourceDiscoveryService {
           const networkingObservation = await scanner
             .checkSecurityGroups(awsClients.ec2!, awsClients.region, awsClients.accountId)
             .catch((error: any) => {
-              console.error(`❌ [Discovery] Security group scan failed:`, error.message);
+              console.error(`❌ [Discovery] Security group scan failed:`, awsErrorForLog(error));
               errors.push(`Security group scan: ${error.message}`);
               return { category: 'networking' as const, complete: false, issues: [] };
             });
@@ -2130,7 +2131,7 @@ export class AWSResourceDiscoveryService {
           const iamObservation = await scanner
             .checkIAMSecurity(awsClients.iam!)
             .catch((error: any) => {
-              console.error(`❌ [Discovery] IAM security scan failed:`, error.message);
+              console.error(`❌ [Discovery] IAM security scan failed:`, awsErrorForLog(error));
               errors.push(`IAM security scan: ${error.message}`);
               return { category: 'iam' as const, complete: false, issues: [] };
             });
@@ -2172,7 +2173,7 @@ export class AWSResourceDiscoveryService {
         );
       } catch (error: any) {
         abortIfLeaseLost(error);
-        console.error(`❌ [Discovery] Account-level security scan failed:`, error.message);
+        console.error(`❌ [Discovery] Account-level security scan failed:`, awsErrorForLog(error));
         errors.push(`Account-level security scan: ${error.message}`);
         complianceScanCompleted = false;
         securityAuditService
@@ -2338,7 +2339,7 @@ export class AWSResourceDiscoveryService {
           // PR 1b, M-2: not a failure; cost_analysis_completed stays false.
           console.warn(`⚠️  [Discovery] scan_deadline: cost optimization analysis ${costMayStart ? 'stopped; nothing it found was stored' : 'not started'}`);
         } else {
-          console.error(`❌ [Discovery] Cost optimization analysis failed:`, error.message);
+          console.error(`❌ [Discovery] Cost optimization analysis failed:`, awsErrorForLog(error));
           errors.push(`Cost analysis: ${error.message}`);
         }
       }
@@ -2402,7 +2403,8 @@ export class AWSResourceDiscoveryService {
       if (errors.length > 0) {
         console.log(`  - Errors encountered: ${errors.length}`);
         errors.forEach((err, idx) => {
-          console.log(`    ${idx + 1}. ${err}`);
+          // The step label only ("S3", "Cost analysis", ...): the text after it can be AWS's message (S-1).
+          console.log(`    ${idx + 1}. ${err.split(':', 1)[0]}`);
         });
       }
       if (jobWarningCodes.length > 0) {
@@ -2513,8 +2515,9 @@ export class AWSResourceDiscoveryService {
         });
         throw error;
       }
-      console.error(`\n❌ [Discovery] Fatal error during discovery:`, error.message);
-      console.error(`Stack trace:`, error.stack);
+      // The error's name and its stack frames only: never its message (S-1).
+      console.error(`\n❌ [Discovery] Fatal error during discovery:`, awsErrorForLog(error));
+      console.error(`Stack trace:`, errorStackFrames(error));
 
       // Update job as failed. error_message is shown to the organization
       // (GET /api/aws-resources/discovery/jobs), so it carries a fixed message,
@@ -3043,7 +3046,7 @@ export class AWSResourceDiscoveryService {
           isPublic = null;
         }
       } catch (error: any) {
-        console.error(`[S3 Discovery] Error processing bucket ${bucket.Name}:`, error.message);
+        console.error(`[S3 Discovery] Error processing bucket ${bucket.Name}:`, awsErrorForLog(error));
       }
       if (!located) unlocatedBucketArns?.add(`arn:aws:s3:::${bucket.Name}`);
 
@@ -3693,7 +3696,7 @@ export class AWSResourceDiscoveryService {
           }
         }
       } catch (error: any) {
-        console.error(`[Discovery] DescribeVolumes failed for ${chunk.length} volume(s):`, regionSafe(error.message, errorNameOf(error)));
+        console.error(`[Discovery] DescribeVolumes failed for ${chunk.length} volume(s):`, awsErrorForLog(error));
       }
     }
 
@@ -3746,7 +3749,7 @@ export class AWSResourceDiscoveryService {
       }
       return groups;
     } catch (error: any) {
-      console.error(`[Discovery] DescribeSecurityGroups failed in ${region}; instance exposure recorded as unknown:`, regionSafe(error.message, errorNameOf(error)));
+      console.error(`[Discovery] DescribeSecurityGroups failed in ${region}; instance exposure recorded as unknown:`, awsErrorForLog(error));
       return null;
     }
   }
@@ -3916,7 +3919,7 @@ export class AWSResourceDiscoveryService {
     } catch (error: any) {
       // A failed or partial listing is not the account's list: rethrown so the caller
       // records the failure, upserts nothing from it, and never treats it as complete.
-      console.error('[Lambda Discovery] Error:', regionSafe(error.message, errorNameOf(error)));
+      console.error('[Lambda Discovery] Error:', awsErrorForLog(error));
       throw error;
     }
 
@@ -3991,7 +3994,7 @@ export class AWSResourceDiscoveryService {
     } catch (error: any) {
       // A failed or partial listing is not the account's list: rethrown so the caller
       // records the failure, upserts nothing from it, and never treats it as complete.
-      console.error('[Load Balancer Discovery] Error:', regionSafe(error.message, errorNameOf(error)));
+      console.error('[Load Balancer Discovery] Error:', awsErrorForLog(error));
       throw error;
     }
 
@@ -4070,7 +4073,7 @@ export class AWSResourceDiscoveryService {
     } catch (error: any) {
       // A failed or partial listing is not the account's list: rethrown so the caller
       // records the failure, upserts nothing from it, and never reconciles from it.
-      console.error('[CloudFront Discovery] Error:', error.message);
+      console.error('[CloudFront Discovery] Error:', awsErrorForLog(error));
       throw error;
     }
 

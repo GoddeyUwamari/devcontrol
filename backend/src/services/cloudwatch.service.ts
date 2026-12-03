@@ -30,6 +30,7 @@ import {
 } from './observability-states'
 import { recordObservations, readInventoryCapped, ObservationWrite } from '../repositories/observability-observations.repository'
 import { buildLbResponseTime, failedLbResponseTime, LbResponseTimeBlock, requestsTableMetric } from './observability-lb-response-time'
+import { awsErrorForLog } from '../utils/aws-error-log'
 
 export type MonitoringRange = '5m' | '15m' | '1h' | '3h' | '24h' | '7d'
 
@@ -956,7 +957,7 @@ export class CloudWatchService {
       }
       return points.reduce((sum, p) => sum + (p.Average ?? 0), 0) / points.length
     } catch (err) {
-      console.error(`[CloudWatch] ${namespace}/${metricName} fetch failed:`, err)
+      console.error(`[CloudWatch] ${namespace}/${metricName} fetch failed:`, awsErrorForLog(err))
       return null
     }
   }
@@ -1297,7 +1298,7 @@ export class CloudWatchService {
         ],
       }
     } catch (err) {
-      console.error(`[ECS] DescribeServices failed for ${parsed.cluster}/${parsed.service}:`, err)
+      console.error(`[ECS] DescribeServices failed for ${parsed.cluster}/${parsed.service}:`, awsErrorForLog(err))
       record(describeFailureOutcome(err))
       return {
         resourceId: resource.resource_id,
@@ -1430,7 +1431,7 @@ export class CloudWatchService {
         metrics: [{ label: 'Health issues', value: issues.length }],
       }
     } catch (err) {
-      console.error(`[EKS] DescribeCluster failed for ${resource.resource_id}:`, err)
+      console.error(`[EKS] DescribeCluster failed for ${resource.resource_id}:`, awsErrorForLog(err))
       record(describeFailureOutcome(err))
       return {
         resourceId: resource.resource_id,
@@ -1496,7 +1497,7 @@ export class CloudWatchService {
         // evaluated from resource.status alone, never silently dropped) — other chunks
         // already fetched, or not yet attempted, are unaffected, mirroring
         // fetchMetricDataBatch's per-chunk failure isolation.
-        console.error('[EBS] DescribeVolumeStatus failed for a chunk of volumes:', err)
+        console.error('[EBS] DescribeVolumeStatus failed for a chunk of volumes:', awsErrorForLog(err))
         const outcome = describeFailureOutcome(err)
         for (const id of chunkIds) failureByVolumeId.set(id, outcome)
       }
@@ -1997,7 +1998,7 @@ export class CloudWatchService {
       // null reads as "not connected"; the platform's own identity being
       // unavailable is not that, so it propagates as an error instead.
       if (isPlatformAwsCredentialsUnavailable(err)) throw err
-      console.error('[CloudWatch] Failed to create AWS clients:', err)
+      console.error('[CloudWatch] Failed to create AWS clients:', awsErrorForLog(err))
       return null
     }
     if (!clients.enabled) return null
@@ -2091,7 +2092,7 @@ export class CloudWatchService {
         )
         return evaluations.map((r) => r.service)
       } catch (err) {
-        console.error('[CloudWatch] EC2 evaluation block failed unexpectedly:', err)
+        console.error('[CloudWatch] EC2 evaluation block failed unexpectedly:', awsErrorForLog(err))
         failedBlocks.add('ec2')
         return []
       }
@@ -2106,7 +2107,7 @@ export class CloudWatchService {
         )
         return evaluations.map((r) => r.service)
       } catch (err) {
-        console.error('[CloudWatch] RDS evaluation block failed unexpectedly:', err)
+        console.error('[CloudWatch] RDS evaluation block failed unexpectedly:', awsErrorForLog(err))
         failedBlocks.add('rds')
         return []
       }
@@ -2119,7 +2120,7 @@ export class CloudWatchService {
         )
         return evaluations.map((r) => r.service)
       } catch (err) {
-        console.error('[CloudWatch] Lambda evaluation block failed unexpectedly:', err)
+        console.error('[CloudWatch] Lambda evaluation block failed unexpectedly:', awsErrorForLog(err))
         failedBlocks.add('lambda')
         return []
       }
@@ -2132,7 +2133,7 @@ export class CloudWatchService {
         )
         return evaluations.map((r) => r.service)
       } catch (err) {
-        console.error('[CloudWatch] DynamoDB evaluation block failed unexpectedly:', err)
+        console.error('[CloudWatch] DynamoDB evaluation block failed unexpectedly:', awsErrorForLog(err))
         failedBlocks.add('dynamodb')
         return []
       }
@@ -2143,7 +2144,7 @@ export class CloudWatchService {
       try {
         return await Promise.all(ecsServicesInventory.map((svc) => this.evaluateEcsService(regional.ecs(svc.region), svc, evidence)))
       } catch (err) {
-        console.error('[CloudWatch] ECS evaluation block failed unexpectedly:', err)
+        console.error('[CloudWatch] ECS evaluation block failed unexpectedly:', awsErrorForLog(err))
         failedBlocks.add('ecs')
         return []
       }
@@ -2154,7 +2155,7 @@ export class CloudWatchService {
       try {
         return await Promise.all(eksClustersInventory.map((cluster) => this.evaluateEksService(regional.eks(cluster.region), cluster, evidence)))
       } catch (err) {
-        console.error('[CloudWatch] EKS evaluation block failed unexpectedly:', err)
+        console.error('[CloudWatch] EKS evaluation block failed unexpectedly:', awsErrorForLog(err))
         failedBlocks.add('eks')
         return []
       }
@@ -2167,7 +2168,7 @@ export class CloudWatchService {
       try {
         return await this.evaluateInRegions(clients.region, ebsVolumes, (rows, region) => this.evaluateEbsVolumes(regional.ec2(region), rows, evidence))
       } catch (err) {
-        console.error('[CloudWatch] EBS evaluation block failed unexpectedly:', err)
+        console.error('[CloudWatch] EBS evaluation block failed unexpectedly:', awsErrorForLog(err))
         failedBlocks.add('ebs')
         return []
       }
@@ -2181,7 +2182,7 @@ export class CloudWatchService {
         const cloudWatchUsEast1 = clients.getCloudWatchClientForRegion('us-east-1')
         return await this.evaluateCloudFrontDistributions(cloudWatchUsEast1, cloudfrontDistributions, currentStart, now, periodSeconds, evidence)
       } catch (err) {
-        console.error('[CloudWatch] CloudFront evaluation block failed unexpectedly:', err)
+        console.error('[CloudWatch] CloudFront evaluation block failed unexpectedly:', awsErrorForLog(err))
         failedBlocks.add('cloudfront')
         return []
       }
@@ -2197,7 +2198,7 @@ export class CloudWatchService {
           this.evaluateAuroraClusters(regional.rds(region), regional.cloudWatch(region), rows, currentStart, now, periodSeconds, evidence)
         )
       } catch (err) {
-        console.error('[CloudWatch] Aurora evaluation block failed unexpectedly:', err)
+        console.error('[CloudWatch] Aurora evaluation block failed unexpectedly:', awsErrorForLog(err))
         failedBlocks.add('aurora')
         return []
       }
@@ -2298,7 +2299,7 @@ export class CloudWatchService {
 
         return { services: albServices, avgResponseTimeMs, requestsPerMinute, errorRate, trendPercent, responseTimeHistory }
       } catch (err) {
-        console.error('[CloudWatch] ALB evaluation block failed unexpectedly:', err)
+        console.error('[CloudWatch] ALB evaluation block failed unexpectedly:', awsErrorForLog(err))
         failedBlocks.add('load-balancer')
         return empty
       }
@@ -2318,7 +2319,7 @@ export class CloudWatchService {
       const cost = await awsCostService.fetchMonthlyCosts(organizationId)
       monthlyCost = cost.total
     } catch (err) {
-      console.error('[CloudWatch] Monthly cost fetch failed:', err)
+      console.error('[CloudWatch] Monthly cost fetch failed:', awsErrorForLog(err))
     }
 
     // Ordering is an explicit preserved response contract (EC2, ALB, RDS, Lambda,
@@ -2644,7 +2645,7 @@ export class CloudWatchService {
     } catch (err) {
       // null evaluates as aws_not_connected; see computeMetrics().
       if (isPlatformAwsCredentialsUnavailable(err)) throw err
-      console.error('[CloudWatch] SLO: failed to create AWS clients:', err)
+      console.error('[CloudWatch] SLO: failed to create AWS clients:', awsErrorForLog(err))
       return null
     }
     if (!clients.enabled) return null

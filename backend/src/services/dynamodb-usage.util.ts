@@ -50,6 +50,7 @@
  * can never read each other's usage data out of this in-process cache.
  */
 import { CloudWatchClient, GetMetricStatisticsCommand, Statistic } from '@aws-sdk/client-cloudwatch';
+import { awsErrorForLog } from '../utils/aws-error-log';
 
 const DYNAMODB_USAGE_CACHE_TTL_MS = 15 * 60 * 1000;
 
@@ -201,7 +202,7 @@ export async function getDynamoDBCapacityUsage(
     if (key !== null) usageCache.set(key, { data: usage, timestamp: Date.now() });
     return { status: 'fetched', usage };
   } catch (error: any) {
-    console.error(`Error fetching CloudWatch capacity usage for DynamoDB table ${tableName}:`, error?.message || error);
-    return { status: 'unavailable', reason: error?.message || error?.name || 'Unknown error' };
+    console.error(`Error fetching CloudWatch capacity usage for DynamoDB table ${tableName}:`, awsErrorForLog(error));
+    return { status: 'unavailable', reason: awsErrorForLog(error) };
   }
 }

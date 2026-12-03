@@ -45,6 +45,7 @@ import { roleUniqueIdOf } from './connection-health';
 import { inspect } from 'util';
 import { awsConnectionIdentity, homeRegionOf, requireEligibleAwsAccount, type AwsAccountRow } from '../repositories/aws-accounts.repository';
 import { parseAccountIdFromArn } from '../utils/awsAccountId';
+import { awsErrorForLog } from '../utils/aws-error-log';
 
 export interface AWSClients {
   costExplorer: CostExplorerClient;
@@ -372,8 +373,8 @@ export class AWSClientFactory {
       // The platform's own identity is unavailable: not the organization's
       // connection, so never reported as AWS_NOT_CONNECTED.
       if (isPlatformAwsCredentialsUnavailable(err)) throw err;
-      const msg = err instanceof Error ? err.message : String(err);
-      console.error(`[AWSClientFactory] AssumeRole failed for org ${organizationId}:`, msg);
+      // The error's name only, never AWS's message: it names the role ARN and the account ID (S-1).
+      console.error(`[AWSClientFactory] AssumeRole failed for org ${organizationId}:`, awsErrorForLog(err));
       throw new AwsAssumeRoleFailedError(organizationId, classifyAssumeRoleError(err), attemptedAt, account);
     }
   }
@@ -385,8 +386,7 @@ export class AWSClientFactory {
       await clients.s3.send(new (await import('@aws-sdk/client-s3')).ListBucketsCommand({}));
       return true;
     } catch (error: unknown) {
-      const msg = error instanceof Error ? error.message : String(error);
-      console.error(`AWS credential validation failed for org ${organizationId}:`, msg);
+      console.error(`AWS credential validation failed for org ${organizationId}:`, awsErrorForLog(error));
       return false;
     }
   }

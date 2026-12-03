@@ -302,7 +302,10 @@ describe('a 500 carries a fixed message, never the AWS error', () => {
       message: 'Monthly cost data is unavailable right now. Please try again later.',
     });
     expectNothingInternal(body);
-    // The real error is in the server log.
-    expect(logged).toHaveBeenCalledWith('Error fetching monthly costs:', raw);
+    // S-1: the server log names the error, never AWS's message, an ARN or an account ID.
+    expect(logged).toHaveBeenCalledWith('Error fetching monthly costs:', 'AccessDenied');
+    const logText = JSON.stringify(logged.mock.calls);
+    expect(logText).not.toContain(RAW_AWS_MESSAGE);
+    expect(logText).not.toMatch(/arn:|[0-9]{12}/);
   });
 });

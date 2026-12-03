@@ -20,6 +20,7 @@ import {
 } from './cost-month-state'
 import { costReportStates, isProvisional, type CostReportState } from './cost-trend-report-state'
 import { aggregateInventoryRows, inventoryCostColumns, type InventoryCostTotal } from './inventory-cost'
+import { awsErrorForLog } from '../utils/aws-error-log'
 
 
 
@@ -891,7 +892,7 @@ class AWSCostService {
         }, now),
       }
     } catch (error) {
-      console.error('Error fetching monthly costs:', error)
+      console.error('Error fetching monthly costs:', awsErrorForLog(error))
       throw error
     }
   }

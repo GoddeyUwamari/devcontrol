@@ -40,6 +40,7 @@
  * manual capacity change -- the exact recency threshold is not decided here.
  */
 import { DynamoDBClient, DescribeTableCommand } from '@aws-sdk/client-dynamodb';
+import { awsErrorForLog } from '../utils/aws-error-log';
 
 export type DynamoDBBillingMode = 'PROVISIONED' | 'PAY_PER_REQUEST' | 'UNKNOWN';
 
@@ -134,6 +135,6 @@ export async function describeDynamoDBTable(
 
     return { status: 'described', config };
   } catch (error: any) {
-    return { status: 'unavailable', reason: error?.message || error?.name || 'Unknown error' };
+    return { status: 'unavailable', reason: awsErrorForLog(error) };
   }
 }

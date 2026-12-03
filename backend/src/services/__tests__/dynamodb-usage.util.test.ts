@@ -120,12 +120,17 @@ describe('getDynamoDBCapacityUsage', () => {
   });
 
   it('a CloudWatch API failure returns unavailable, never a fabricated/zero-filled series', async () => {
-    const send = jest.fn().mockRejectedValueOnce(new Error('Throttling: rate exceeded'));
+    const send = jest.fn().mockRejectedValueOnce(Object.assign(new Error('Rate exceeded for account 111122223333'), { name: 'ThrottlingException' }));
     const client = withMockedSend(send);
+    const logged = jest.spyOn(console, 'error').mockImplementation(() => {});
 
     const result = await getDynamoDBCapacityUsage(client, 'org-6', 'connection-placeholder', 'unavailable-table', 1, 3600);
 
-    expect(result).toEqual({ status: 'unavailable', reason: 'Throttling: rate exceeded' });
+    // S-1: the reason and the log line carry the error's name, never AWS's message.
+    expect(result).toEqual({ status: 'unavailable', reason: 'ThrottlingException' });
+    expect(logged).toHaveBeenCalledWith('Error fetching CloudWatch capacity usage for DynamoDB table unavailable-table:', 'ThrottlingException');
+    expect(JSON.stringify(logged.mock.calls)).not.toMatch(/Rate exceeded|111122223333/);
+    logged.mockRestore();
   });
 
   it('caches a successful fetch for the same (org, table, window, period) so a second call does not re-hit CloudWatch', async () => {

@@ -236,12 +236,15 @@ describe('describeDynamoDBTable', () => {
   });
 
   it('returns unavailable, never a fabricated config, when DescribeTable throws', async () => {
-    const send = jest.fn().mockRejectedValueOnce(new Error('AccessDeniedException'));
+    const message = `User: arn:aws:sts::111122223333:assumed-role/DevControlRole/s is not authorized to perform: dynamodb:DescribeTable`;
+    const send = jest.fn().mockRejectedValueOnce(Object.assign(new Error(message), { name: 'AccessDeniedException' }));
     const client = withMockedSend(send);
 
     const result = await describeDynamoDBTable(client, 'no-permission-table');
 
+    // S-1: the reason is only ever logged, so it is the error's name, never AWS's message.
     expect(result).toEqual({ status: 'unavailable', reason: 'AccessDeniedException' });
+    expect(JSON.stringify(result)).not.toMatch(/arn:|111122223333|not authorized/);
   });
 
   it('returns unavailable when the response has no Table at all', async () => {

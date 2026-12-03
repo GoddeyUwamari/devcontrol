@@ -44,6 +44,7 @@ import { collectEvidence, sectionOf } from '../services/ai/evidence/registry';
 import { defaultEvidenceRegistry } from '../services/ai/evidence/providers';
 import { topicsForConversation } from '../services/ai/evidence/select';
 import { aggregateInventoryRows, inventoryCostColumns, inventoryRunRateCoverageText, PRICED_RESOURCES_UNIT } from '../services/inventory-cost';
+import { awsErrorForLog } from '../utils/aws-error-log';
 
 const INVENTORY_SOURCE = 'DevControl resource inventory (periodic AWS discovery)';
 
@@ -489,7 +490,7 @@ export class AIChatContextRepository {
         ? { state: 'available', reason: null, code: null }
         : { state: 'error', reason: 'Cost Explorer returned no usable total', code: 'cost_explorer_failed' };
     } catch (error: any) {
-      console.error('[AI Chat Context] Error getting live cost data:', error.message);
+      console.error('[AI Chat Context] Error getting live cost data:', awsErrorForLog(error));
       // AWSCostService.createForOrg() throws AWS_NOT_CONNECTED when the org has
       // no active aws_accounts row -- nothing to query, not a failed query. A
       // response without the requested cost metric is unavailable, never $0
@@ -519,7 +520,7 @@ export class AIChatContextRepository {
         daily = costTrend;
         comparison = this.computeMonthOverMonthComparison(costTrend, await awsCostService.getCostTrendFetchedAt(organizationId, '90d'));
       } catch (error: any) {
-        console.error('[AI Chat Context] Error getting cost trend:', error.message);
+        console.error('[AI Chat Context] Error getting cost trend:', awsErrorForLog(error));
         comparison = { ...emptyComparison('error', 'the Cost Explorer daily trend request failed'), finishedThrough: costFinishedThrough() };
       }
 

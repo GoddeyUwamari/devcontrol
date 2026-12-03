@@ -62,6 +62,7 @@ import {
   readHomeRegionChange,
 } from '../services/home-region.service'
 import { invalidateNLQueryCacheForOrganization } from '../services/nl-query.service'
+import { awsErrorForLog } from '../utils/aws-error-log'
 
 const router = Router()
 const discoveryService = new AWSResourceDiscoveryService(pool)
@@ -286,7 +287,7 @@ router.get('/costs/monthly', async (req: Request, res: Response) => {
   } catch (error) {
     // The real error stays in the server log: AWS messages can name ARNs and
     // account IDs, so the response carries only a fixed message.
-    console.error('Error fetching monthly costs:', error)
+    console.error('Error fetching monthly costs:', awsErrorForLog(error))
     res.status(500).json({
       error: 'Failed to fetch monthly costs',
       message: 'Monthly cost data is unavailable right now. Please try again later.',
@@ -546,7 +547,7 @@ async function connectAdmitted(req: Request, res: Response, orgId: string, decod
         console.log(`[Connect AWS] Initial discovery skipped for org ${orgId}: a scan for this account is already running`)
         return
       }
-      console.error(`[Connect AWS] Initial discovery failed for org ${orgId}:`, err)
+      console.error(`[Connect AWS] Initial discovery failed for org ${orgId}:`, awsErrorForLog(err))
     })
 
     // A warning for the owner, never a block: the connection is already saved.
@@ -595,7 +596,7 @@ async function connectAdmitted(req: Request, res: Response, orgId: string, decod
       message: 'AWS account connected successfully',
     })
   } catch (dbError: any) {
-    console.error('[aws/accounts POST]', dbError)
+    console.error('[aws/accounts POST]', awsErrorForLog(dbError))
     return res.status(500).json({
       success: false,
       code: 'SAVE_FAILED',

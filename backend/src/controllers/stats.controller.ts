@@ -8,6 +8,7 @@ import { pool } from '../config/database';
 import { NO_LIFECYCLE_RESOURCE_TYPES, NOT_APPLICABLE_STATUS, UNKNOWN_STATUS } from '../utils/resourceLifecycle';
 import awsCostService, { CostTrendRange, otherServicesFrom } from '../services/aws-cost.service';
 import { monthOverMonthSection, spendSection } from '../services/cost-context-sections';
+import { awsErrorForLog } from '../utils/aws-error-log';
 
 const deploymentsRepo = new DeploymentsRepository();
 const VALID_TREND_RANGES: CostTrendRange[] = ['7d', '30d', '90d', '6mo', '1yr'];
@@ -132,7 +133,7 @@ export class StatsController {
       const data = await awsCostService.fetchCostTrend(organizationId, rangeParam as CostTrendRange);
       res.json({ success: true, data, otherServices: otherServicesFrom(data) });
     } catch (error: any) {
-      console.error('Error fetching cost trend:', error);
+      console.error('Error fetching cost trend:', awsErrorForLog(error));
       if (isAwsAccountAmbiguous(error)) {
         res.status(409).json({ success: false, error: AWS_ACCOUNT_AMBIGUOUS_MESSAGE });
         return;

@@ -34,6 +34,7 @@ import {
   waitForScanSession,
 } from '../services/scan-session';
 import { EMPTY_RECONCILE_COUNTS, ReconcileCounts, addReconcileCounts, summarizeDetectors } from '../services/cost-analysis-outcome';
+import { awsErrorForLog } from '../utils/aws-error-log';
 
 const repository = new CostRecommendationsRepository();
 const analysisRunsRepository = new CostAnalysisRunsRepository();
@@ -669,7 +670,7 @@ export class CostRecommendationsController {
       );
       res.json(response);
     } catch (error: any) {
-      console.error('Error analyzing AWS resources:', error);
+      console.error('Error analyzing AWS resources:', awsErrorForLog(error));
 
       // Real error preserved server-side for diagnostics; never marked
       // completed. A lost lease is an interruption, anything else a failure.

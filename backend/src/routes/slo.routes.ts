@@ -6,6 +6,7 @@ import { requireMember } from '../middleware/rbac.middleware'
 import { requireEnterprise } from '../middleware/subscription.middleware'
 import { SUPPORTED_SLIS, SUPPORTED_WINDOWS } from '../services/slo-evaluation'
 import { isPlatformAwsCredentialsUnavailable, PLATFORM_AWS_UNAVAILABLE_MESSAGE } from '../services/platform-sts'
+import { awsErrorForLog } from '../utils/aws-error-log'
 
 /**
  * SLO 3A API. Every route enforces authenticateToken + requireEnterprise server-side —
@@ -108,7 +109,7 @@ export const createSloRoutes = (pool: Pool): Router => {
       if (isPlatformAwsCredentialsUnavailable(err)) {
         return res.status(503).json({ success: false, message: PLATFORM_AWS_UNAVAILABLE_MESSAGE })
       }
-      console.error('[SLO EVALUATE]', err)
+      console.error('[SLO EVALUATE]', awsErrorForLog(err))
       const status = err instanceof SloNotFoundError ? 404 : 500
       return res.status(status).json({ success: false, message: err.message ?? 'Failed to evaluate SLO' })
     }
@@ -128,7 +129,7 @@ export const createSloRoutes = (pool: Pool): Router => {
       if (isPlatformAwsCredentialsUnavailable(err)) {
         return res.status(503).json({ success: false, message: PLATFORM_AWS_UNAVAILABLE_MESSAGE })
       }
-      console.error('[SLO EVALUATE ALL]', err)
+      console.error('[SLO EVALUATE ALL]', awsErrorForLog(err))
       return res.status(500).json({ success: false, message: 'Failed to evaluate SLOs' })
     }
   })

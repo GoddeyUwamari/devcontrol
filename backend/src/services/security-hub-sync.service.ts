@@ -26,6 +26,7 @@ import { SecurityHubClientService } from './security-hub-client.service';
 import { SecurityHubStateRepository } from '../repositories/security-hub-state.repository';
 import { SecurityHubFindingsRepository } from '../repositories/security-hub-findings.repository';
 import { SecurityHubCapabilityResult, SecurityHubSyncStatus } from '../types/security-hub-foundation.types';
+import { awsErrorForLog } from '../utils/aws-error-log';
 
 export interface SecurityHubSyncOutcome {
   capability: SecurityHubCapabilityResult;
@@ -156,7 +157,7 @@ export class SecurityHubSyncService {
         pagesProcessed: 0,
         findingsCount: 0,
       });
-      console.error(`[SecurityHubSync] sync.error org=${organizationId} reason=no_aws_client`, message);
+      console.error(`[SecurityHubSync] sync.error org=${organizationId} reason=no_aws_client`, awsErrorForLog(err));
       return { capability, syncStatus: 'FAILED', pagesProcessed: 0, findingsCount: 0, error: message };
     }
 
@@ -204,7 +205,7 @@ export class SecurityHubSyncService {
         pagesProcessed: 0,
         findingsCount: 0,
       });
-      console.error(`[SecurityHubSync] sync.error org=${organizationId} reason=standards_discovery_failed`, message);
+      console.error(`[SecurityHubSync] sync.error org=${organizationId} reason=standards_discovery_failed`, awsErrorForLog(err));
       return { capability, syncStatus: 'FAILED', pagesProcessed: 0, findingsCount: 0, error: message };
     }
 
@@ -241,7 +242,7 @@ export class SecurityHubSyncService {
       syncError = err instanceof Error ? err.message : String(err);
       console.error(
         `[SecurityHubSync] sync.partial_failure org=${organizationId} pagesProcessed=${pagesProcessed}`,
-        syncError
+        awsErrorForLog(err)
       );
     }
 

@@ -22,6 +22,7 @@ import { ScanRegionsChecked, isMultiRegionDiscoveryOn, readScanRegionsChecked } 
 import { INLINE_TAG_TYPES } from '../services/complianceScanner';
 import { displayIssue } from '../services/finding-display';
 import { inventoryCost, inventoryCostColumns } from '../services/inventory-cost';
+import { awsErrorForLog } from '../utils/aws-error-log';
 
 const router = Router();
 const controller = new ServicesController();
@@ -891,7 +892,7 @@ router.post('/discover', authenticateToken, requireMember, checkDiscoveryLimit, 
       res.status(409).json({ success: false, code: AWS_NOT_CONNECTED_CODE, error: SCAN_NOT_CONNECTED_MESSAGE });
       return;
     }
-    console.error('[Services/discover]', err);
+    console.error('[Services/discover]', awsErrorForLog(err));
     if (isScanBusy(err)) {
       res.status(409).json({ success: false, error: SCAN_BUSY_MESSAGE });
       return;

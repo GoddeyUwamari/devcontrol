@@ -36,6 +36,7 @@ import { countEligibleAwsAccounts, AwsAccountAmbiguousError } from '../repositor
 import { isPlatformAwsCredentialsUnavailable, PLATFORM_AWS_UNAVAILABLE_MESSAGE } from '../services/platform-sts'
 import { clampPageSize, InvalidCursorError } from '../services/cloudwatch-pagination.util'
 import { InvalidTableQueryError, parseTableQuery, tableOf, TableQuery } from '../services/observability-table'
+import { awsErrorForLog } from '../utils/aws-error-log'
 
 const router = Router()
 
@@ -172,7 +173,7 @@ router.get('/resources', authenticateToken, async (req, res) => {
     if (err instanceof AwsAccountAmbiguousError) {
       return res.json({ success: true, data: { ...multipleAccounts, account_count: null } })
     }
-    console.error('[Observability] resources failed:', err)
+    console.error('[Observability] resources failed:', awsErrorForLog(err))
     return res.json({ success: true, data: { status: 'failed', reason: 'query_failed', account_count: 1, multiple_accounts: false, ...empty } })
   }
 })

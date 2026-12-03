@@ -208,13 +208,15 @@ describe('checkConnectRole', () => {
     expect(assume).not.toHaveBeenCalled();
   });
 
-  it('logs never carry the ExternalId; only the final attempt carries the AWS message (server log only)', async () => {
+  it('logs never carry the ExternalId or the AWS message: every attempt is logged by name, status and request ID (S-1)', async () => {
     await run(jest.fn().mockRejectedValue(awsError('AccessDenied', { $metadata: { httpStatusCode: 403, requestId: 'req-1' } })));
     const calls = errorSpy.mock.calls;
     expect(calls).toHaveLength(5);
     expect(JSON.stringify(calls)).not.toContain(EXTERNAL_ID);
-    for (const call of calls.slice(0, 4)) expect(JSON.stringify(call)).not.toContain('not authorized');
+    expect(JSON.stringify(calls)).not.toContain('not authorized');
+    expect(JSON.stringify(calls)).not.toContain(AWS_MESSAGE);
+    expect(calls[0][1]).toBe('AccessDenied (http=403, requestId=req-1)');
     expect(calls[4][0]).toBe('[Connect AWS] STS validation failed:');
-    expect(calls[4][1]).toMatchObject({ name: 'AccessDenied', requestId: 'req-1', message: AWS_MESSAGE, attempts: 5 });
+    expect(calls[4][1]).toMatchObject({ error: 'AccessDenied (http=403, requestId=req-1)', attempts: 5 });
   });
 });

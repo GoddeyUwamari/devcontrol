@@ -41,7 +41,7 @@ import {
   s3FindingsFromEvaluation,
   carryForwardUnverifiedS3Findings,
 } from './s3-security-evaluation';
-import { errorNameOf, regionSafe } from './region-log-context';
+import { awsErrorForLog } from '../utils/aws-error-log';
 
 /**
  * The resource types whose is_encrypted discovery reads from AWS. For every other
@@ -664,7 +664,7 @@ export class ComplianceScannerService {
       });
       if (!listing.complete) complete = false;
     } catch (error: any) {
-      console.error('[Compliance] checkSecurityGroups failed (partial results may still be usable):', regionSafe(error.message, errorNameOf(error)));
+      console.error('[Compliance] checkSecurityGroups failed (partial results may still be usable):', awsErrorForLog(error));
       complete = false;
       failure = error;
     }
@@ -772,7 +772,7 @@ export class ComplianceScannerService {
           } catch (error: any) {
             console.error(
               `[Compliance] checkIAMSecurity failed for user ${user.UserName} (partial results may still be usable):`,
-              error.message
+              awsErrorForLog(error)
             );
             complete = false;
           }
@@ -781,7 +781,7 @@ export class ComplianceScannerService {
       });
       if (!listing.complete) complete = false;
     } catch (error: any) {
-      console.error('[Compliance] checkIAMSecurity failed (partial results may still be usable):', error.message);
+      console.error('[Compliance] checkIAMSecurity failed (partial results may still be usable):', awsErrorForLog(error));
       complete = false;
     }
 

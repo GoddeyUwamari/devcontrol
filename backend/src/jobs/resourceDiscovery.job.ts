@@ -5,6 +5,7 @@ import { Soc2EvidenceService } from '../services/soc2-evidence.service';
 import { isPlatformAwsCredentialsUnavailable, isPlatformCredentialFailure } from '../services/platform-sts';
 import { awsConnectionIdentity, readAwsAccountConnection } from '../repositories/aws-accounts.repository';
 import { LeaseSession, LeaseTiming, isScanAlreadyRunning, onTaggedConnection, openDiscoveryJobSession } from '../services/scan-session';
+import { awsErrorForLog } from '../utils/aws-error-log';
 
 /** One scheduled run's outcome per organization. Every organization lands in exactly one count. */
 export interface DiscoveryRunSummary {
@@ -86,7 +87,7 @@ export class ResourceDiscoveryJob {
         await this.runDiscoveryForAllOrganizations();
         console.log('[Resource Discovery Job] Scan completed successfully');
       } catch (error: any) {
-        console.error('[Resource Discovery Job] Error during scan:', error.message);
+        console.error('[Resource Discovery Job] Error during scan:', awsErrorForLog(error));
       }
     });
 
@@ -217,7 +218,7 @@ export class ResourceDiscoveryJob {
           } else {
             credentialFailureStreak = 0;
             summary.failed++;
-            console.error(`[Resource Discovery Job] Failed for org ${org.id} (${error?.name ?? 'Error'}):`, error?.message);
+            console.error(`[Resource Discovery Job] Failed for org ${org.id} (${awsErrorForLog(error)})`);
           }
           // Continue with next organization even if this one fails -- and skip SOC 2
           // computation for it this cycle (below): discoverAllResources() throwing here

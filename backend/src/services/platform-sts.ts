@@ -82,6 +82,17 @@ export function isPlatformIamDenial(err: unknown): boolean {
 }
 
 /**
+ * An error's name for the log, by utils/aws-error-log.ts's rule (sanitisedErrorName:
+ * letters and digits, at most 64, no run of four digits; otherwise 'Error'). Inlined, not
+ * imported: this module keeps no local imports (platform-sts.test.ts loads it on its own
+ * in a child process). Never the message (S-1).
+ */
+function logSafeName(err: unknown): string {
+  const name = (err as { name?: unknown } | null | undefined)?.name;
+  return typeof name === 'string' && /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(name) && !/[0-9]{4}/.test(name) ? name : 'Error';
+}
+
+/**
  * sts:AssumeRole as the platform, on a new region-only STS client. `context`
  * names the caller in the log line; it must carry no secret. `abortSignal`,
  * when given, cancels the request (the SDK then rejects with an AbortError).
@@ -107,14 +118,13 @@ export async function assumeRoleAsPlatform(
       ? await client.send(command, { abortSignal: options.abortSignal })
       : await client.send(command);
   } catch (err: unknown) {
-    const { name, message } = (err ?? {}) as { name?: string; message?: string };
+    // The error's name only, never AWS's message: it names the platform's own principal (S-1).
     if (isPlatformIamDenial(err)) {
-      // Server log only: the AWS message names the platform's own principal.
-      console.error(`[${PLATFORM_AWS_IAM_DENIED}] ${context}: the platform's IAM policies refused sts:AssumeRole`, { region, name, message });
+      console.error(`[${PLATFORM_AWS_IAM_DENIED}] ${context}: the platform's IAM policies refused sts:AssumeRole`, { region, name: logSafeName(err) });
       throw new PlatformAwsCredentialsUnavailableError(err);
     }
     if (!isPlatformCredentialFailure(err)) throw err;
-    console.error(`[${PLATFORM_AWS_CREDENTIALS_UNAVAILABLE}] ${context}: platform AWS identity unavailable`, { region, name, message });
+    console.error(`[${PLATFORM_AWS_CREDENTIALS_UNAVAILABLE}] ${context}: platform AWS identity unavailable`, { region, name: logSafeName(err) });
     throw new PlatformAwsCredentialsUnavailableError(err);
   }
 }
