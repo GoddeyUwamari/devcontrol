@@ -53,6 +53,7 @@ import {
   TRY_AGAIN,
   blocksFullList,
   notAssumableCauses,
+  CF_LAUNCH_PHONE_HINT,
 } from './connectAwsCopy'
 import { connectErrorView, type ConnectErrorView } from './connectAwsErrors'
 import { usableLaunchStack } from './launchStackUrl'
@@ -294,6 +295,8 @@ export function ConnectSetup({ initData, initError, onConnected, onAlreadyConnec
               >
                 {CF_LAUNCH}
               </a>
+              {/* Copy bundle item 6: phone widths only (below sm); hidden from sm up, so desktop is unchanged. */}
+              <p className="mt-2 text-meta text-ink-muted sm:hidden" data-testid="cloudformation-phone-hint">{CF_LAUNCH_PHONE_HINT}</p>
               <p className="mt-3 text-meta text-ink-muted" data-testid="cloudformation-template">
                 {cfTemplateVersion(cloudFormation.templateVersion)}
                 {cloudFormation.templateUrl && (
