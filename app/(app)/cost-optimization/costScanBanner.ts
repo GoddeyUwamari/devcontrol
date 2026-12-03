@@ -162,7 +162,11 @@ export function resultBannerContent(result: CostRunResult): ResultBannerContent 
  * (fix round S-2): "2 checks couldn't run", "4 resources couldn't be fully checked", or both
  * ("2 checks couldn't run · 4 resources couldn't be fully checked"); null when it had none.
  */
-export function lastAnalysisProblem(scan: Pick<CostScanState, 'key' | 'failedChecks' | 'uncheckedResources'>): string | null {
+export function lastAnalysisProblem(
+  scan: Pick<CostScanState, 'key' | 'failedChecks' | 'uncheckedResources'>,
+  /** Copy bundle item 1d: which types couldn't be fully checked ("(S3: 2, RDS: 1)", costOptimizationCopy uncheckedByService). */
+  uncheckedDetail: string | null = null,
+): string | null {
   if (scan.key === 'failed' || scan.key === 'interrupted') return "didn't finish"
   const finished = scan.key === 'partial' || scan.key.startsWith('completed')
   if (!finished) return null
@@ -172,7 +176,7 @@ export function lastAnalysisProblem(scan: Pick<CostScanState, 'key' | 'failedChe
     parts.push(n !== null && n > 0 ? `${n} check${plural(n, '', 's')} couldn't run` : "some checks couldn't run")
   }
   const unchecked = scan.uncheckedResources
-  if (unchecked !== null && unchecked > 0) parts.push(resourcesNotFullyChecked(unchecked))
+  if (unchecked !== null && unchecked > 0) parts.push(uncheckedDetail ? `${resourcesNotFullyChecked(unchecked)} ${uncheckedDetail}` : resourcesNotFullyChecked(unchecked))
   return parts.length > 0 ? parts.join(' · ') : null
 }
 

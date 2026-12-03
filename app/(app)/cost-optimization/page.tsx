@@ -81,6 +81,7 @@ import {
   costChecksRegionLine,
   coverageCardLine,
   coverageLine,
+  displayDescription,
   found,
   noFilterMatches,
   nothingFoundSomeUncheckedBody,
@@ -93,6 +94,7 @@ import {
   summaryNew,
   summaryOpen,
   summaryUpperBoundOnly,
+  uncheckedByService,
 } from './costOptimizationCopy';
 
 // Fetching more than this in one page is an edge case; the KPI tile (sourced
@@ -444,8 +446,12 @@ export default function CostOptimizationPage() {
   const savingsTotal = describeSavingsTotal(statsAvailable ? stats : null, { partialRun: scan.key === 'partial', format: formatWholeDollars, openSubCent });
   const bySeverity = statsAvailable ? stats.bySeverity : null;
 
+  // Copy bundle item 1d: the resources the latest run couldn't fully check, named by type ("(S3: 2, RDS: 1)") from
+  // that run's own per-check counts and the registry's service names; null keeps the line as it was.
+  const serviceDisplayName = (service: string) => ruleCatalog.summary.services.find((s) => s.service === service)?.displayName || service;
+  const uncheckedDetail = uncheckedByService(analysisRuns?.[0]?.checks, ruleCatalog.rules, serviceDisplayName, scan.uncheckedResources);
   // Ruling 1a: a run that failed or had gaps says so on the Last analysis line, never in a banner.
-  const lastProblem = lastAnalysisProblem(scan);
+  const lastProblem = lastAnalysisProblem(scan, uncheckedDetail);
 
   const canRunScan = !runRunning && !isDemoActive && awsConnected !== false;
 
@@ -526,7 +532,8 @@ export default function CostOptimizationPage() {
             against the categories below. Figures are estimated potential savings, not realized or billed savings.
           </p>
           {!isDemoActive && !connectionLoading && (
-            <p className="text-meta text-ink-muted mt-2 flex flex-wrap items-center gap-x-1.5" data-testid="last-analysis">
+            // Copy bundle item 1c: a 4px gap, one space wide at this size (a 6px gap read as a double space: "Last analysis  2 hours ago").
+            <p className="text-meta text-ink-muted mt-2 flex flex-wrap items-center gap-x-1" data-testid="last-analysis">
               <span>{LAST_ANALYSIS}</span>
               {scan.key === 'loading' ? <Skeleton className="h-4 w-28" /> : scan.key === 'status_unavailable' ? (
                 // Ruling 1c: a small inline error with Retry, not a banner.
@@ -738,7 +745,7 @@ export default function CostOptimizationPage() {
                         : <CheckCircle2 size={28} className="text-green-700 mb-3" aria-hidden="true" />}
                       <h2 className="text-ui font-semibold text-slate-900 mb-2">{NOTHING_TO_ACT_ON}</h2>
                       <p className="text-ui text-ink-muted" data-testid="empty-all-checks-body">
-                        {runCounts.unknown > 0 ? nothingFoundSomeUncheckedBody(runCounts.unknown) : nothingToActOnBody(runCounts.checksTotal)}
+                        {runCounts.unknown > 0 ? nothingFoundSomeUncheckedBody(runCounts.unknown, uncheckedDetail) : nothingToActOnBody(runCounts.checksTotal)}
                       </p>
                       <div className="flex flex-wrap gap-x-5 gap-y-1 mt-3">
                         {catalogLoaded && (
@@ -815,11 +822,12 @@ export default function CostOptimizationPage() {
                           <div className="min-w-0">
                             <h3 className="text-ui font-semibold text-slate-900">{displayIssue(rec) || '—'}</h3>
                             <p className="font-mono text-meta text-ink-muted break-all mt-0.5" data-testid="resource-region">
-                              {[rec.resourceName, rec.resourceId || '—', rec.awsRegion].filter(Boolean).map((part, index) => (
+                              {/* A name equal to the ID (an S3 bucket, an untagged volume) is shown once, as the ID. */}
+                              {[rec.resourceName !== rec.resourceId ? rec.resourceName : null, rec.resourceId || '—', rec.awsRegion].filter(Boolean).map((part, index) => (
                                 <span key={index}>{index > 0 && ' · '}<span>{part}</span></span>
                               ))}
                             </p>
-                            {rec.description && <p className="text-meta text-ink-muted leading-relaxed mt-2">{rec.description}</p>}
+                            {rec.description && <p className="text-meta text-ink-muted leading-relaxed mt-2">{displayDescription(rec.description)}</p>}
                           </div>
                           <OpportunitySavings rec={rec} />
                         </div>

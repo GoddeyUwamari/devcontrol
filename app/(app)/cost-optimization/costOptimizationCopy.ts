@@ -24,8 +24,46 @@ export const nothingToActOnBody = (checks: number) =>
  * "passed all N active checks" would not be true, so it says what was and wasn't checked, then keeps the
  * schedule sentence (founder ruling, Nov 24). `unchecked` is the run record's unknown_resource_count.
  */
-export const nothingFoundSomeUncheckedBody = (unchecked: number) =>
-  `No opportunities found in the resources DevControl could check. ${unchecked} resource${plural(unchecked, '', 's')} couldn't be fully checked. DevControl runs the checks again on a schedule and lists anything new here.`
+export const nothingFoundSomeUncheckedBody = (unchecked: number, byService: string | null = null) =>
+  `No opportunities found in the resources DevControl could check. ${unchecked} resource${plural(unchecked, '', 's')} couldn't be fully checked${byService ? ` ${byService}` : ''}. DevControl runs the checks again on a schedule and lists anything new here.`
+
+/** One check of the latest run, as far as naming its unchecked resources goes. */
+interface UncheckedCheck { rule_id: string | null; issue: string; unknown: number }
+/** A registry rule: its id, issue and service. */
+interface RuleService { id: string; issue?: string; service: string }
+
+/**
+ * Copy bundle item 1d: which resources "couldn't be fully checked", by type. From the latest run's own per-check
+ * `unknown` counts and the rule registry's service display names (both already on the page): "(S3)" for one
+ * service, "(S3: 2, RDS: 1)" for several, largest first. No IDs or names. Null (the line stays as it was) when a
+ * check can't be matched to a rule, or the per-check counts don't add up to the run's recorded total.
+ */
+export function uncheckedByService(
+  checks: readonly UncheckedCheck[] | null | undefined,
+  rules: readonly RuleService[],
+  displayName: (service: string) => string,
+  total: number | null,
+): string | null {
+  if (!Array.isArray(checks) || total === null || total <= 0) return null
+  const counts = new Map<string, number>()
+  for (const check of checks) {
+    if (!(check.unknown > 0)) continue
+    // The backend's own match (cost-run-result.ts): the rule id, or the issue for a check recorded without one.
+    const rule = rules.find((r) => (check.rule_id ? r.id === check.rule_id : r.issue === check.issue))
+    if (!rule) return null
+    const name = displayName(rule.service)
+    counts.set(name, (counts.get(name) ?? 0) + check.unknown)
+  }
+  if ([...counts.values()].reduce((sum, n) => sum + n, 0) !== total) return null
+  const ordered = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+  return ordered.length === 1 ? `(${ordered[0][0]})` : `(${ordered.map(([name, n]) => `${name}: ${n}`).join(', ')})`
+}
+
+/**
+ * Copy bundle item 1b: the finding text the backend writes uses " -- " as a dash. Shown with the page's own dash,
+ * "—" (the same character as its "—" for a missing value), never a literal "--".
+ */
+export const displayDescription = (text: string) => text.replace(/\s--\s/g, ' — ')
 export const SEE_WHATS_CHECKED = "See what's checked"
 export const VIEW_COSTS = 'View costs →'
 

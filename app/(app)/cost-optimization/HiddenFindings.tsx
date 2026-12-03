@@ -161,7 +161,8 @@ function HiddenItem({ item, actions, inGroup }: { item: HiddenFinding; actions: 
           {inGroup && <p className="text-meta text-ink-muted mb-2" data-testid="still-detected-meta">{stillDetectedMeta(item)}</p>}
           <div className={cn('flex flex-wrap gap-1.5', !inGroup && 'mb-2')}>
             <Chip>{item.resourceId}</Chip>
-            {item.resourceName && <Chip>{item.resourceName}</Chip>}
+            {/* A name equal to the ID (an S3 bucket, an untagged volume) is shown once. */}
+            {item.resourceName && item.resourceName !== item.resourceId && <Chip>{item.resourceName}</Chip>}
             {item.resourceType && <Chip>{item.resourceType}</Chip>}
             {item.awsRegion && <Chip>{item.awsRegion}</Chip>}
           </div>
