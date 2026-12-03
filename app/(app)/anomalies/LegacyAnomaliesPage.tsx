@@ -11,11 +11,11 @@ import { usePlanNotice } from '@/lib/plan/use-plan-notice';
 import { AnomalyDetection, AnomalyStats } from '@/types/anomaly.types';
 import {
   AlertTriangle, AlertCircle, RefreshCw, Brain,
-  CheckCheck, Flag, ChevronDown, MoreHorizontal, Plus, Trash2,
+  CheckCheck, Flag, ChevronDown, MoreHorizontal, Trash2,
   ToggleLeft, ToggleRight, Settings, Lock,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import customAnomalyRulesService, { CustomAnomalyRule, CreateRulePayload } from '@/lib/services/custom-anomaly-rules.service';
+import customAnomalyRulesService, { CustomAnomalyRule } from '@/lib/services/custom-anomaly-rules.service';
 import { PAGE_SUBTITLE_CLASS, PAGE_TITLE_CLASS } from '@/components/ui/typography';
 import { ANOMALY_DETECTION_ACTIVE, COMING_SOON } from '@/lib/features/coming-soon';
 import awsAccountsService from '@/lib/services/aws-accounts.service';
@@ -56,9 +56,6 @@ export default function LegacyAnomaliesPage({ tierRequired: initialTierRequired 
   const [lastScanTime, setLastScanTime] = useState<Date | null>(null);
   const [lastScanLoading, setLastScanLoading] = useState(true);
   const [rules, setRules] = useState<CustomAnomalyRule[]>([]);
-  const [showCreateRule, setShowCreateRule] = useState(false);
-  const [rulesLoading, setRulesLoading] = useState(false);
-  const [newRule, setNewRule] = useState<CreateRulePayload>({ name: '', metric: 'cost', condition: 'greater_than', threshold: 0, timeWindow: '1h', severity: 'warning' });
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
   // PR4c empty states: the server's connection state (the same query and cache entry as Costs and Cost
@@ -119,19 +116,6 @@ export default function LegacyAnomaliesPage({ tierRequired: initialTierRequired 
   const handleAcknowledge = async (id: string) => { setActionLoading(id + '-ack'); try { await anomalyService.acknowledge(id); await loadAnomalies(); } catch (e) { logError('Failed to acknowledge anomaly', e); } finally { setActionLoading(null); } };
   const handleResolve = async (id: string) => { setActionLoading(id + '-res'); try { await anomalyService.resolve(id); await loadAnomalies(); } catch (e) { logError('Failed to resolve anomaly', e); } finally { setActionLoading(null); } };
   const handleFalsePositive = async (id: string) => { setActionLoading(id + '-fp'); try { await anomalyService.markFalsePositive(id); await loadAnomalies(); } catch (e) { logError('Failed to mark anomaly as false positive', e); } finally { setActionLoading(null); } };
-
-  const handleCreateRule = async () => {
-    if (!newRule.name.trim()) { toast.error('Rule name is required'); return; }
-    if (!newRule.threshold) { toast.error('Threshold is required'); return; }
-    setRulesLoading(true);
-    try {
-      const rule = await customAnomalyRulesService.createRule(newRule);
-      setRules(r => [rule, ...r]); setShowCreateRule(false);
-      setNewRule({ name: '', metric: 'cost', condition: 'greater_than', threshold: 0, timeWindow: '1h', severity: 'warning' });
-      toast.success('Rule created');
-    } catch (err: any) { toast.error(err?.response?.data?.message ?? 'Failed to create rule'); }
-    finally { setRulesLoading(false); }
-  };
 
   const handleToggleRule = async (id: string, enabled: boolean) => {
     try { await customAnomalyRulesService.toggleRule(id, enabled); setRules(r => r.map(rule => rule.id === id ? { ...rule, enabled } : rule)); }
@@ -512,65 +496,22 @@ export default function LegacyAnomaliesPage({ tierRequired: initialTierRequired 
         <div className="flex items-center justify-between px-4 sm:px-5 py-3.5 bg-white border border-slate-200 rounded-t-xl border-b-0">
           <div className="flex flex-wrap items-center gap-2.5">
             <h2 className="text-ui font-semibold text-ink-muted">Custom Detection Rules</h2>
-            <span className="text-label px-2 py-0.5 rounded-full bg-violet-50 text-violet-600 uppercase tracking-[0.04em]">Revenue Protection</span>
+            {/* Founder ruling (Dec 1, confirmed Dec 3): rules can't be created on any plan until they run. The plan badge,
+                then the "Coming soon" chip, so "coming soon" is said once. */}
+            <span className="text-label px-2 py-0.5 rounded-full bg-violet-50 text-violet-600 uppercase tracking-[0.04em]" data-testid="custom-rules-badge">Revenue Protection plan</span>
             {!ANOMALY_DETECTION_ACTIVE && (
               <span className="text-label font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 whitespace-nowrap">{COMING_SOON}</span>
             )}
             {/* Rules are stored, never evaluated. */}
             <span className="text-meta text-ink-muted">{rules.length} rules saved · not running yet</span>
           </div>
-          <button onClick={() => setShowCreateRule(true)} className="flex items-center gap-1.5 bg-violet-600 hover:bg-violet-700 text-white px-3 py-1.5 rounded-lg text-label border-none cursor-pointer transition-colors">
-            <Plus size={11} /> New Rule
-          </button>
         </div>
 
-        {showCreateRule && (
-          <div className="bg-white border border-violet-200 rounded-xl p-5 sm:p-6 mb-4 mt-1">
-            <h3 className="text-ui font-semibold text-slate-900 mb-5">Create Detection Rule</h3>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-4">
-              {[
-                { label: 'Rule Name *', type: 'text', value: newRule.name, onChange: (v: string) => setNewRule(r => ({ ...r, name: v })), placeholder: 'e.g. High EC2 Cost Alert' },
-              ].map(({ label, type, value, onChange, placeholder }) => (
-                <div key={label}>
-                  <label className="text-label text-ink-muted uppercase tracking-[0.04em] block mb-1.5">{label}</label>
-                  <input type={type} value={value as string} onChange={e => onChange(e.target.value)} placeholder={placeholder} className="w-full px-3 py-2.5 rounded-lg border border-slate-200 text-ui text-slate-900 outline-none focus:border-violet-500 transition-colors box-border" />
-                </div>
-              ))}
-              {[
-                { label: 'Metric *', value: newRule.metric, onChange: (v: string) => setNewRule(r => ({ ...r, metric: v })), options: [['cost', 'Cost ($)'], ['cpu', 'CPU Utilization (%)'], ['memory', 'Memory Utilization (%)'], ['error_rate', 'Error Rate (%)'], ['invocations', 'Invocations']] },
-                { label: 'Condition *', value: newRule.condition, onChange: (v: string) => setNewRule(r => ({ ...r, condition: v as CreateRulePayload['condition'] })), options: [['greater_than', 'Greater than'], ['less_than', 'Less than'], ['percent_change_up', '% increase above'], ['percent_change_down', '% decrease below']] },
-                { label: 'Time Window', value: newRule.timeWindow, onChange: (v: string) => setNewRule(r => ({ ...r, timeWindow: v })), options: [['1h', 'Last 1 hour'], ['6h', 'Last 6 hours'], ['24h', 'Last 24 hours'], ['7d', 'Last 7 days']] },
-                { label: 'Severity', value: newRule.severity, onChange: (v: string) => setNewRule(r => ({ ...r, severity: v as CustomAnomalyRule['severity'] })), options: [['info', 'Info'], ['warning', 'Warning'], ['critical', 'Critical']] },
-              ].map(({ label, value, onChange, options }) => (
-                <div key={label}>
-                  <label className="text-label text-ink-muted uppercase tracking-[0.04em] block mb-1.5">{label}</label>
-                  <select value={value} onChange={e => onChange(e.target.value)} className="w-full px-3 py-2.5 rounded-lg border border-slate-200 text-ui text-slate-900 bg-white outline-none focus:border-violet-500 transition-colors box-border">
-                    {options.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-                  </select>
-                </div>
-              ))}
-              <div>
-                <label className="text-label text-ink-muted uppercase tracking-[0.04em] block mb-1.5">Threshold *</label>
-                <input type="number" value={newRule.threshold} onChange={e => setNewRule(r => ({ ...r, threshold: parseFloat(e.target.value) || 0 }))} placeholder="e.g. 500" className="w-full px-3 py-2.5 rounded-lg border border-slate-200 text-ui text-slate-900 outline-none focus:border-violet-500 transition-colors box-border" />
-              </div>
-            </div>
-            <div className="flex gap-2.5 justify-end">
-              <button onClick={() => setShowCreateRule(false)} className="px-4 py-2.5 rounded-lg border border-slate-200 bg-white text-ink-muted text-label cursor-pointer hover:bg-slate-50 transition-colors">Cancel</button>
-              <button onClick={handleCreateRule} disabled={rulesLoading} className={`px-4 py-2.5 rounded-lg border-none text-white text-label transition-colors ${rulesLoading ? 'bg-violet-400 cursor-not-allowed' : 'bg-violet-600 hover:bg-violet-700 cursor-pointer'}`}>
-                {rulesLoading ? 'Creating...' : 'Create Rule'}
-              </button>
-            </div>
-          </div>
-        )}
-
-        {rules.length === 0 && !showCreateRule ? (
+        {rules.length === 0 ? (
           <div className="bg-white border border-slate-200 border-t-0 rounded-b-xl px-5 py-6 text-center">
             <div className="w-9 h-9 rounded-lg bg-violet-50 flex items-center justify-center mx-auto mb-2.5"><Settings size={15} className="text-violet-600" /></div>
             <p className="text-ui font-semibold text-slate-900 mb-1.5">No custom rules yet</p>
-            <p className="text-meta text-ink-muted leading-relaxed mb-4 max-w-sm mx-auto">Custom rules aren&apos;t currently evaluated, and no default detection is running. Rules you create are saved but not run.</p>
-            <button onClick={() => setShowCreateRule(true)} className="inline-flex items-center gap-1.5 bg-violet-600 hover:bg-violet-700 text-white px-4 py-2.5 rounded-lg text-label border-none cursor-pointer transition-colors">
-              <Plus size={12} /> Create First Rule
-            </button>
+            <p className="text-meta text-ink-muted leading-relaxed max-w-sm mx-auto">Custom rules aren&apos;t currently evaluated, and no default detection is running. Rules can&apos;t be created until they run against your AWS data.</p>
           </div>
         ) : (
           <div className="flex flex-col gap-2.5 mt-1">

@@ -128,7 +128,8 @@ describe('PR4c: /anomalies connected is unchanged', () => {
     expect(screen.getByText('0 active anomalies')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Resolve selected' })).toBeInTheDocument()
     expect(screen.getByText('Custom Detection Rules')).toBeInTheDocument()
-    expect(within(screen.getByText('Custom Detection Rules').parentElement!.parentElement!).getByRole('button', { name: /New Rule/ })).toBeInTheDocument()
+    // Founder ruling (Dec 1, confirmed Dec 3): no plan can create a rule; the section stays, without New Rule.
+    expect(within(screen.getByText('Custom Detection Rules').parentElement!.parentElement!).queryByRole('button', { name: /New Rule/ })).toBeNull()
     expect(screen.queryByTestId('not-connected-card')).toBeNull()
   })
 })
