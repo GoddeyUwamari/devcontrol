@@ -271,16 +271,19 @@ function buildResponse(orgId: string, opts: ResponseOptions): string {
     `</saml:Assertion></samlp:Response>`;
 
   const key = opts.signingKey === undefined ? idpKey : opts.signingKey;
-  if (key) {
-    const signing = { privateKey: key, signatureAlgorithm: 'sha256' as const, digestAlgorithm: 'sha256' };
-    xml = signSamlPost(xml, '/*[local-name(.)="Response"]/*[local-name(.)="Assertion"]', signing);
-    xml = signSamlPost(
-      xml,
-      '/*[local-name(.)="Response" and namespace-uri(.)="urn:oasis:names:tc:SAML:2.0:protocol"]',
-      signing
-    );
-  }
+  if (key) xml = signAsIdp(xml, key);
   return Buffer.from(xml, 'utf8').toString('base64');
+}
+
+/** Sign the assertion, then the enveloping Response, as an IdP does. */
+function signAsIdp(xml: string, key = idpKey): string {
+  const signing = { privateKey: key, signatureAlgorithm: 'sha256' as const, digestAlgorithm: 'sha256' };
+  const signed = signSamlPost(xml, '/*[local-name(.)="Response"]/*[local-name(.)="Assertion"]', signing);
+  return signSamlPost(
+    signed,
+    '/*[local-name(.)="Response" and namespace-uri(.)="urn:oasis:names:tc:SAML:2.0:protocol"]',
+    signing
+  );
 }
 
 interface CallbackResult {
@@ -585,6 +588,174 @@ describe('SAML callback -- protocol validation', () => {
     });
     expect(new URL(res.headers.get('location')!).pathname).toBe('/login');
   });
+});
+
+// ─── IdP-shaped valid responses (dependency batch A1 review, N-1) ───────────
+//
+// buildResponse emits one shape: minified, samlp:/saml: prefixes, no XML
+// declaration, comments, CDATA or entities. Real IdPs send all of those. The
+// callback's well-formedness pre-check (saml.service.ts assertWellFormedXml)
+// and node-saml must accept every one of these, so a check that refuses valid
+// XML (e.g. anything with a comment) fails here instead of locking IdPs out.
+// Shapes follow the A1 reviewer's template; all values are fictional.
+
+interface IdpCtx {
+  orgId: string;
+  requestId: string;
+  email: string;
+  now: number;
+}
+
+const SAML_P = 'urn:oasis:names:tc:SAML:2.0:protocol';
+const SAML_A = 'urn:oasis:names:tc:SAML:2.0:assertion';
+const isoAt = (ms: number) => new Date(ms).toISOString();
+const audienceFor = (orgId: string) => `${process.env.BACKEND_URL || 'http://localhost:8080'}/saml/${orgId}`;
+
+/** Okta-like: saml2p/saml2 prefixes, XML declaration, prefixes redeclared, xsi:type values. */
+function oktaLike(c: IdpCtx): string {
+  const acs = samlCallbackUrl(c.orgId);
+  const nooa = isoAt(c.now + 300000);
+  const id = () => `id${crypto.randomUUID().replace(/-/g, '')}`;
+  const xsi = 'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="xs:string"';
+  return (
+    `<?xml version="1.0" encoding="UTF-8"?><saml2p:Response xmlns:saml2p="${SAML_P}" Destination="${acs}" ID="${id()}" InResponseTo="${c.requestId}" IssueInstant="${isoAt(c.now)}" Version="2.0" xmlns:xs="http://www.w3.org/2001/XMLSchema">` +
+    `<saml2:Issuer xmlns:saml2="${SAML_A}" Format="urn:oasis:names:tc:SAML:2.0:nameid-format:entity">${IDP_ENTITY_ID}</saml2:Issuer>` +
+    `<saml2p:Status xmlns:saml2p="${SAML_P}"><saml2p:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Success"/></saml2p:Status>` +
+    `<saml2:Assertion xmlns:saml2="${SAML_A}" ID="${id()}" IssueInstant="${isoAt(c.now)}" Version="2.0" xmlns:xs="http://www.w3.org/2001/XMLSchema">` +
+    `<saml2:Issuer Format="urn:oasis:names:tc:SAML:2.0:nameid-format:entity" xmlns:saml2="${SAML_A}">${IDP_ENTITY_ID}</saml2:Issuer>` +
+    `<saml2:Subject xmlns:saml2="${SAML_A}"><saml2:NameID Format="urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified">${c.email}</saml2:NameID>` +
+    `<saml2:SubjectConfirmation Method="urn:oasis:names:tc:SAML:2.0:cm:bearer"><saml2:SubjectConfirmationData InResponseTo="${c.requestId}" NotOnOrAfter="${nooa}" Recipient="${acs}"/></saml2:SubjectConfirmation></saml2:Subject>` +
+    `<saml2:Conditions NotBefore="${isoAt(c.now - 60000)}" NotOnOrAfter="${nooa}" xmlns:saml2="${SAML_A}"><saml2:AudienceRestriction><saml2:Audience>${audienceFor(c.orgId)}</saml2:Audience></saml2:AudienceRestriction></saml2:Conditions>` +
+    `<saml2:AuthnStatement AuthnInstant="${isoAt(c.now)}" SessionIndex="${id()}" xmlns:saml2="${SAML_A}"><saml2:AuthnContext><saml2:AuthnContextClassRef>urn:oasis:names:tc:SAML:2.0:ac:classes:PasswordProtectedTransport</saml2:AuthnContextClassRef></saml2:AuthnContext></saml2:AuthnStatement>` +
+    `<saml2:AttributeStatement xmlns:saml2="${SAML_A}"><saml2:Attribute Name="email" NameFormat="urn:oasis:names:tc:SAML:2.0:attrname-format:unspecified"><saml2:AttributeValue ${xsi}>${c.email}</saml2:AttributeValue></saml2:Attribute>` +
+    `<saml2:Attribute Name="groups"><saml2:AttributeValue ${xsi}>Everyone</saml2:AttributeValue><saml2:AttributeValue ${xsi}>Engineering</saml2:AttributeValue></saml2:Attribute></saml2:AttributeStatement>` +
+    `</saml2:Assertion></saml2p:Response>`
+  );
+}
+
+/** Entra ID / ADFS-like: default namespaces (Issuer, Assertion unprefixed), claim-URI attribute names. */
+function entraLike(c: IdpCtx): string {
+  const acs = samlCallbackUrl(c.orgId);
+  const nooa = isoAt(c.now + 300000);
+  const claim = (uri: string, v: string) => `<Attribute Name="${uri}"><AttributeValue>${v}</AttributeValue></Attribute>`;
+  return (
+    `<samlp:Response ID="_${crypto.randomUUID()}" Version="2.0" IssueInstant="${isoAt(c.now)}" Destination="${acs}" InResponseTo="${c.requestId}" xmlns:samlp="${SAML_P}">` +
+    `<Issuer xmlns="${SAML_A}">${IDP_ENTITY_ID}</Issuer><samlp:Status><samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Success"/></samlp:Status>` +
+    `<Assertion ID="_${crypto.randomUUID()}" IssueInstant="${isoAt(c.now)}" Version="2.0" xmlns="${SAML_A}"><Issuer>${IDP_ENTITY_ID}</Issuer>` +
+    `<Subject><NameID Format="urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress">${c.email}</NameID><SubjectConfirmation Method="urn:oasis:names:tc:SAML:2.0:cm:bearer"><SubjectConfirmationData InResponseTo="${c.requestId}" NotOnOrAfter="${nooa}" Recipient="${acs}"/></SubjectConfirmation></Subject>` +
+    `<Conditions NotBefore="${isoAt(c.now - 60000)}" NotOnOrAfter="${nooa}"><AudienceRestriction><Audience>${audienceFor(c.orgId)}</Audience></AudienceRestriction></Conditions>` +
+    `<AttributeStatement>` +
+    claim('http://schemas.microsoft.com/identity/claims/tenantid', '00000000-0000-0000-0000-000000000000') +
+    claim('http://schemas.xmlsoap.org/ws/2005/05/identity/claims/emailaddress', c.email) +
+    claim('http://schemas.xmlsoap.org/ws/2005/05/identity/claims/name', c.email) +
+    `</AttributeStatement>` +
+    `<AuthnStatement AuthnInstant="${isoAt(c.now)}" SessionIndex="_${crypto.randomUUID()}"><AuthnContext><AuthnContextClassRef>urn:oasis:names:tc:SAML:2.0:ac:classes:Password</AuthnContextClassRef></AuthnContext></AuthnStatement>` +
+    `</Assertion></samlp:Response>`
+  );
+}
+
+interface GenericShape {
+  /** XML declaration before everything. */
+  decl?: string;
+  /** Line ending; empty = minified. */
+  nl?: string;
+  /** Indent unit when nl is set. */
+  indent?: string;
+  /** Comments before the root, between elements and after the root. */
+  comments?: boolean;
+  /** Raw XML content of the displayName AttributeValue. */
+  nameXml?: string;
+  /** Extra Attribute elements, raw XML. */
+  extraAttrXml?: string;
+}
+
+/** A saml:/samlp: response whose whitespace, comments and character data vary. */
+function genericShape(c: IdpCtx, o: GenericShape = {}): string {
+  const acs = samlCallbackUrl(c.orgId);
+  const nooa = isoAt(c.now + 300000);
+  const nl = o.nl ?? '';
+  const I = (n: number) => (nl ? (o.indent ?? '  ').repeat(n) : '');
+  const cm = (t: string) => (o.comments ? `<!-- ${t} -->` : '');
+  return (
+    (o.decl ?? '') + cm('IdP build 1.2.3') + nl +
+    `<samlp:Response xmlns:samlp="${SAML_P}" xmlns:saml="${SAML_A}" ID="_r${crypto.randomUUID()}" Version="2.0" IssueInstant="${isoAt(c.now)}" Destination="${acs}" InResponseTo="${c.requestId}">${nl}` +
+    `${I(1)}<saml:Issuer>${IDP_ENTITY_ID}</saml:Issuer>${nl}${I(1)}${cm('status')}${nl}` +
+    `${I(1)}<samlp:Status>${nl}${I(2)}<samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Success"/>${nl}${I(1)}</samlp:Status>${nl}` +
+    `${I(1)}<saml:Assertion ID="_a${crypto.randomUUID()}" Version="2.0" IssueInstant="${isoAt(c.now)}">${nl}` +
+    `${I(2)}<saml:Issuer>${IDP_ENTITY_ID}</saml:Issuer>${nl}${I(2)}${cm('subject follows')}${nl}` +
+    `${I(2)}<saml:Subject>${nl}${I(3)}<saml:NameID Format="urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress">${c.email}</saml:NameID>${nl}` +
+    `${I(3)}<saml:SubjectConfirmation Method="urn:oasis:names:tc:SAML:2.0:cm:bearer">${nl}${I(4)}<saml:SubjectConfirmationData NotOnOrAfter="${nooa}" Recipient="${acs}" InResponseTo="${c.requestId}"/>${nl}${I(3)}</saml:SubjectConfirmation>${nl}${I(2)}</saml:Subject>${nl}` +
+    `${I(2)}<saml:Conditions NotBefore="${isoAt(c.now - 60000)}" NotOnOrAfter="${nooa}">${nl}${I(3)}<saml:AudienceRestriction>${nl}${I(4)}<saml:Audience>${audienceFor(c.orgId)}</saml:Audience>${nl}${I(3)}</saml:AudienceRestriction>${nl}${I(2)}</saml:Conditions>${nl}` +
+    `${I(2)}<saml:AuthnStatement AuthnInstant="${isoAt(c.now)}" SessionIndex="_s1">${nl}${I(3)}<saml:AuthnContext><saml:AuthnContextClassRef>urn:oasis:names:tc:SAML:2.0:ac:classes:PasswordProtectedTransport</saml:AuthnContextClassRef></saml:AuthnContext>${nl}${I(2)}</saml:AuthnStatement>${nl}` +
+    `${I(2)}<saml:AttributeStatement>${nl}${I(3)}${cm('attributes')}${nl}` +
+    `${I(3)}<saml:Attribute Name="email">${nl}${I(4)}<saml:AttributeValue>${c.email}</saml:AttributeValue>${nl}${I(3)}</saml:Attribute>${nl}` +
+    `${I(3)}<saml:Attribute Name="displayName"><saml:AttributeValue>${o.nameXml ?? 'Plain Name'}</saml:AttributeValue></saml:Attribute>${nl}` +
+    (o.extraAttrXml ?? '') +
+    `${I(2)}</saml:AttributeStatement>${nl}${I(1)}</saml:Assertion>${nl}</samlp:Response>${nl}${cm('end')}`
+  );
+}
+
+const XML_DECL = '<?xml version="1.0" encoding="UTF-8"?>';
+
+/** [label, unsigned builder, expected display name (null: not asserted)]. */
+const IDP_SHAPED_RESPONSES: Array<[string, (c: IdpCtx) => string, string | null]> = [
+  ['Okta-like (saml2p/saml2, XML declaration, xsi:type, redeclared prefixes)', oktaLike, null],
+  ['Entra/ADFS-like (default namespaces, claim URIs)', entraLike, null],
+  ['XML comments before the root, between elements and after the root', (c) => genericShape(c, { comments: true, decl: XML_DECL }), 'Plain Name'],
+  ['pretty-printed, 2-space indent, LF', (c) => genericShape(c, { nl: '\n', indent: '  ' }), 'Plain Name'],
+  ['pretty-printed, tab indent, CRLF line endings', (c) => genericShape(c, { nl: '\r\n', indent: '\t' }), 'Plain Name'],
+  ['CDATA in an attribute value', (c) => genericShape(c, { nameXml: '<![CDATA[Jane & <Doe> "Q" ]]>' }), 'Jane & <Doe> "Q" '],
+  [
+    'encoded characters (&amp; &lt; &#233; &#x1F600; &quot;) and raw UTF-8',
+    (c) => genericShape(c, { nameXml: 'Ren&#233;e &amp; O&apos;Brien &lt;ops&gt; &#x1F600; &quot;José 日本&quot;' }),
+    'Renée & O\'Brien <ops> 😀 "José 日本"',
+  ],
+  [
+    'Google-like, larger: xs:anyType and 40 group values',
+    (c) =>
+      genericShape(c, {
+        extraAttrXml:
+          '<saml:Attribute Name="groups">' +
+          Array.from(
+            { length: 40 },
+            (_, i) =>
+              `<saml:AttributeValue xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="xs:anyType">group-${i}@example.com</saml:AttributeValue>`
+          ).join('') +
+          '</saml:Attribute>',
+      }),
+    'Plain Name',
+  ],
+  [
+    'all combined: XML declaration, comments, CRLF and tabs, CDATA, entities',
+    (c) => genericShape(c, { decl: XML_DECL, comments: true, nl: '\r\n', indent: '\t', nameXml: 'A&amp;B <![CDATA[<x>]]> &#233;' }),
+    'A&B <x> é',
+  ],
+];
+
+describe('SAML callback -- IdP-shaped valid responses are accepted', () => {
+  it.each(IDP_SHAPED_RESPONSES)(
+    '(a) %s: signs in as the right user, nothing refused',
+    async (_label, build, expectedName) => {
+      const org = await ssoOrg();
+      const requestId = await initiate(org.orgId);
+      const signedXml = signAsIdp(build({ orgId: org.orgId, requestId, email: org.viewer.email, now: Date.now() }));
+      const rejections: string[] = [];
+      jest.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+        rejections.push(args.map(String).join(' '));
+      });
+      const validate = jest.spyOn(samlService, 'validateCallback');
+
+      const result = await postCallback(org.orgId, Buffer.from(signedXml, 'utf8').toString('base64'));
+
+      expect(rejections).toEqual([]);
+      expect(result.succeeded).toBe(true);
+      expect(result.token).toMatchObject({ userId: org.viewer.id, organizationId: org.orgId, role: 'viewer', type: 'access' });
+      const identity = await (validate.mock.results[0].value as Promise<{ email: string; name: string }>);
+      expect(identity.email).toBe(org.viewer.email);
+      if (expectedName != null) expect(identity.name).toBe(expectedName);
+      expect(await requestIdOutstanding(requestId)).toBe(false);
+    }
+  );
 });
 
 // ─── Tampered and hostile XML (dependency batch A1) ─────────────────────────
