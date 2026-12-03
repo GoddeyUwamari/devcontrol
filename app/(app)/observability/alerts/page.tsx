@@ -3,7 +3,7 @@
 import { Suspense, useState, useEffect, useMemo } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { AlertCircle, Clock, ArrowRight, RefreshCw } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Clock, ArrowRight, RefreshCw } from 'lucide-react';
 import { alertHistoryService } from '@/lib/services/alert-history.service';
 import { Alert, AlertFilters as AlertFiltersType, DateRangeOption } from '@/lib/types';
 import { subDays, format } from 'date-fns';
@@ -13,6 +13,7 @@ import { useSalesDemo } from '@/lib/demo/sales-demo-data';
 import { usePlan } from '@/lib/hooks/use-plan';
 import { feature, includes } from '@/lib/plan/plan-catalog';
 import costAnomaliesService from '@/lib/services/cost-anomalies.service';
+import awsAccountsService from '@/lib/services/aws-accounts.service';
 import { COMING_SOON } from '@/lib/features/coming-soon';
 
 function generateTrendData(days: number) {
@@ -73,19 +74,31 @@ function AlertsContent() {
   const salesDemoMode = useSalesDemo((state) => state.enabled);
   const isDemoActive = demoMode || salesDemoMode;
 
-  // "Anomaly detection is on" only when it is: the plan includes it (catalog tier)
-  // and the detector answered. Off, refused, failed or still loading: no row.
+  // "Anomaly detection is on" only when it is: the plan includes it (catalog tier),
+  // an AWS account is connected, and the detector answered. Off, refused, failed,
+  // unknown or still loading: no row.
   const plan = usePlan();
   const planIncludesAnomalies = plan.isKnown && includes(plan.tier, feature('anomaly-detection'));
+  // The app's AWS-connection signal: the same query and cache entry as Anomalies,
+  // Costs and Cost Optimization. Only the server's 'connected' counts; loading,
+  // failed or ambiguous is not known to be connected.
+  const { data: awsAccounts } = useQuery({
+    queryKey: ['aws-accounts'],
+    queryFn: awsAccountsService.getAccountsAndConnection,
+    staleTime: 30_000,
+    refetchOnWindowFocus: false,
+    enabled: !isDemoActive && planIncludesAnomalies,
+  });
+  const awsConnected = awsAccounts?.connection === 'connected';
   const anomalies = useQuery({
     queryKey: ANOMALY_LIST_KEY,
     queryFn: costAnomaliesService.list,
-    enabled: !isDemoActive && planIncludesAnomalies,
+    enabled: !isDemoActive && planIncludesAnomalies && awsConnected,
     retry: false,
     refetchOnWindowFocus: false,
     staleTime: 60_000,
   });
-  const anomalyDetectionOn = planIncludesAnomalies && anomalies.isSuccess;
+  const anomalyDetectionOn = planIncludesAnomalies && awsConnected && anomalies.isSuccess;
 
   useEffect(() => {
     const urlDateRange = searchParams.get('dateRange') as DateRangeOption;
@@ -210,7 +223,7 @@ function AlertsContent() {
           <div className="flex flex-col gap-2">
             <div className="flex items-center justify-between bg-slate-50 rounded-lg px-3.5 py-3">
               <div className="flex items-start gap-2.5">
-                <span className="text-green-600 font-bold text-sm mt-0.5">→</span>
+                <CheckCircle2 size={14} className="text-green-600 shrink-0 mt-px" aria-hidden="true" data-testid="safeguard-status-icon" />
                 <div>
                   <p className="text-xs font-medium text-slate-900 mb-0.5">Anomaly detection is on</p>
                   <p className="text-xs text-slate-500">Unusual daily AWS spend by service</p>

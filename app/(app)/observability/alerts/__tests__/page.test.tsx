@@ -40,6 +40,17 @@ vi.mock('@/lib/services/cost-anomalies.service', async (importOriginal) => {
   const svc = { ...actual.costAnomaliesService, list: () => mockAnomalyList() }
   return { ...actual, costAnomaliesService: svc, default: svc }
 })
+// GET /api/aws/accounts (the app's shared ['aws-accounts'] connection query). Default: one connected account.
+const mockAccounts = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/services/aws-accounts.service', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/services/aws-accounts.service')>()
+  const svc = { ...actual.default, getAccountsAndConnection: () => mockAccounts() }
+  return { ...actual, default: svc }
+})
+const accounts = (connection: 'connected' | 'not_connected' | 'ambiguous') => ({
+  accounts: connection === 'not_connected' ? [] : [{ id: 'acct-a', account_id: '000000000000', nickname: 'Sample', status: 'active' }],
+  connection,
+})
 const ANOMALY_LIST = { ruleVersion: 'v1', period: { days: 90, fromDay: '2026-09-01', throughDay: '2026-11-30' }, days: [], truncated: false, coverage: [] }
 const httpError = (status: number, code: string) => Object.assign(new Error(code), { response: { status, data: { success: false, code } } })
 
@@ -69,6 +80,7 @@ beforeEach(() => {
   mockGetAlertHistory.mockResolvedValue({ success: true, data: [] })
   mockPlan.current = { isKnown: true, tier: 'starter' }
   mockAnomalyList.mockResolvedValue(ANOMALY_LIST)
+  mockAccounts.mockResolvedValue(accounts('connected'))
 })
 
 describe('Active Alerts -- no alerts', () => {
@@ -240,6 +252,80 @@ describe('Active Alerts -- Safeguards in place', () => {
     expect((await screen.findAllByText('High CPU')).length).toBeGreaterThan(0)
     await waitFor(() => expect(mockAnomalyList).toHaveBeenCalled())
     expect(screen.queryByTestId('safeguards-in-place')).not.toBeInTheDocument()
+  })
+})
+
+describe('Active Alerts -- Safeguards in place needs a connected AWS account', () => {
+  it('Pro + connected account + detector on: the row shows a check icon, no arrow bullet, and one link', async () => {
+    mockPlan.current = { isKnown: true, tier: 'pro' }
+    renderPage()
+
+    const section = await screen.findByTestId('safeguards-in-place')
+    const row = within(section).getByText('Anomaly detection is on').closest('div.flex.items-center') as HTMLElement
+    const icon = within(row).getByTestId('safeguard-status-icon')
+    expect(icon.tagName.toLowerCase()).toBe('svg')
+    expect(icon).toHaveClass('lucide-circle-check')
+    expect(icon).toHaveAttribute('aria-hidden', 'true')
+    expect(icon.getAttribute('class')).not.toMatch(/violet/)
+    // The only arrow left is the link's own text; no "→" bullet.
+    expect(row.textContent!.match(/→/g)).toHaveLength(1)
+    expect(within(row).getByRole('link', { name: 'View anomalies →' })).toHaveAttribute('href', '/anomalies')
+    expect(within(section).queryAllByRole('link')).toHaveLength(1)
+    // The app's shared connection query and cache entry; one request each.
+    expect(mockAccounts).toHaveBeenCalledTimes(1)
+    expect(client.getQueryCache().find({ queryKey: ['aws-accounts'], exact: true })?.state.status).toBe('success')
+    expect(mockAnomalyList).toHaveBeenCalledTimes(1)
+  })
+
+  it('Pro + no connected account: no section, and no anomaly request', async () => {
+    mockPlan.current = { isKnown: true, tier: 'pro' }
+    mockAccounts.mockResolvedValue(accounts('not_connected'))
+    renderPage()
+
+    await waitFor(() => expect(mockAccounts).toHaveBeenCalled())
+    await waitFor(() => expect(client.getQueryCache().find({ queryKey: ['aws-accounts'], exact: true })?.state.status).toBe('success'))
+    await expectNoSafeguards()
+    expect(mockAnomalyList).not.toHaveBeenCalled()
+  })
+
+  it('Pro + account state still loading: no section, and no anomaly request', async () => {
+    mockPlan.current = { isKnown: true, tier: 'pro' }
+    mockAccounts.mockReturnValue(new Promise(() => {}))
+    renderPage()
+
+    await waitFor(() => expect(mockAccounts).toHaveBeenCalled())
+    await expectNoSafeguards()
+    expect(client.getQueryCache().find({ queryKey: ['aws-accounts'], exact: true })?.state.status).toBe('pending')
+    expect(mockAnomalyList).not.toHaveBeenCalled()
+  })
+
+  it('Pro + account check failed: no section, and no anomaly request', async () => {
+    mockPlan.current = { isKnown: true, tier: 'pro' }
+    mockAccounts.mockRejectedValue(new Error('Network Error'))
+    renderPage()
+
+    await waitFor(() => expect(client.getQueryCache().find({ queryKey: ['aws-accounts'], exact: true })?.state.status).toBe('error'))
+    await expectNoSafeguards()
+    expect(mockAnomalyList).not.toHaveBeenCalled()
+  })
+
+  it('Pro + account state unknown (ambiguous): no section, and no anomaly request', async () => {
+    mockPlan.current = { isKnown: true, tier: 'pro' }
+    mockAccounts.mockResolvedValue(accounts('ambiguous'))
+    renderPage()
+
+    await waitFor(() => expect(client.getQueryCache().find({ queryKey: ['aws-accounts'], exact: true })?.state.status).toBe('success'))
+    await expectNoSafeguards()
+    expect(mockAnomalyList).not.toHaveBeenCalled()
+  })
+
+  it.each(['free', 'starter'])('a %s organization: no account check either', async (tier) => {
+    mockPlan.current = { isKnown: true, tier }
+    renderPage()
+
+    await expectNoSafeguards()
+    expect(mockAccounts).not.toHaveBeenCalled()
+    expect(mockAnomalyList).not.toHaveBeenCalled()
   })
 })
 
