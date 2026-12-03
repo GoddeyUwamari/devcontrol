@@ -421,7 +421,7 @@ function InfrastructureContent() {
   const totalResources   = isDemoActive ? demoTotal      : (statsLoading ? null : (apiStats?.total          ?? 0))
   // Source A — the same figure Dashboard/costs pages use, labeled by its costSource:
   // Cost Explorer month-to-date spend, or an inventory run-rate that is never called spend.
-  const spendDisplay = describeSpend(costSummary?.spend, { isLoading: costSummaryLoading, isError: costSummaryError })
+  const spendDisplay = describeSpend(costSummary?.spend, { isLoading: costSummaryLoading, isError: costSummaryError, costExplorerCode: costSummary?.costExplorerCode })
   // A failed stats request is unknown (null -> "—"), never 0.
   const activeCount      = isDemoActive ? demoActive     : (statsLoading || (statsError && !apiStats) ? null : (apiStats?.healthy         ?? 0))
   const warningCount     = isDemoActive ? demoWarning    : (statsLoading || (statsError && !apiStats) ? null : (apiStats?.needs_attention ?? 0))
