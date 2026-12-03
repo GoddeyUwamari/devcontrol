@@ -704,7 +704,7 @@ describe('strict typography for the pages on the app type scale', () => {
       expect(findingsIn(`className="sm:${cls}"`).map((f) => f.rule), `sm:${cls}`).toContain(rule)
     }
     // The role and ink tokens that replace them are not findings.
-    const roles = ['title', 'subtitle', 'section', 'card-title', 'body', 'ui', 'meta', 'label', 'kpi'].map((r) => `${t}-${r}`)
+    const roles = ['title', 'subtitle', 'heading', 'section', 'card-title', 'body', 'ui', 'meta', 'label', 'kpi'].map((r) => `${t}-${r}`)
     const inks = ['', '-body', '-muted', '-success', '-warning', '-danger', '-info', '-accent', '-success-strong'].map((i) => `${t}-ink${i}`)
     expect(findingsIn(`className="${[...roles, ...inks, 'font-semibold', 'font-medium', 'font-normal', 'tabular-nums', 'pt-page-top'].join(' ')}"`)).toEqual([])
   })

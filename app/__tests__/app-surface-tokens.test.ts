@@ -18,7 +18,7 @@ const START = '/* === APP SURFACE (typography plan) === */'
 const END = '/* === END APP SURFACE === */'
 const block = css.slice(css.indexOf(START), css.indexOf(END) + END.length)
 
-const TEXT_ROLES = ['title', 'subtitle', 'section', 'card-title', 'body', 'ui', 'meta', 'label', 'kpi']
+const TEXT_ROLES = ['title', 'subtitle', 'heading', 'section', 'card-title', 'body', 'ui', 'meta', 'label', 'kpi']
 const INKS = [
   'ink', 'ink-body', 'ink-muted', 'ink-success', 'ink-success-strong', 'ink-warning', 'ink-warning-strong',
   'ink-danger', 'ink-danger-strong', 'ink-info', 'ink-accent',

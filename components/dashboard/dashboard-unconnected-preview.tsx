@@ -294,7 +294,7 @@ export function DashboardUnconnectedPreview({ canConnectAws }: { canConnectAws: 
         <section className="mt-12 lg:mt-18" aria-labelledby="preview-covers-title" data-testid="preview-covers">
           {/* The eyebrow takes the cards' tag style: the label role, uppercase, in the accent colour. */}
           <p className={`${LABEL} mt-0 mb-1.5`} style={{ color: 'var(--text-accent)' }} data-testid="preview-covers-eyebrow">What you get</p>
-          <h2 id="preview-covers-title" className="text-section text-ink mt-0 mb-1.5">What DevControl covers</h2>
+          <h2 id="preview-covers-title" className="text-heading text-ink mt-0 mb-1.5">What DevControl covers</h2>
           <p className="text-body text-ink-muted mt-0 mb-5">Explore the cost, security, and infrastructure insights available in DevControl.</p>
           <ul className="list-none p-0 mt-0 mb-5 grid grid-cols-1 md:grid-cols-2 gap-5" data-testid="preview-cards">
             {CARDS.map((item) => <PreviewCard key={item.title} {...item} />)}

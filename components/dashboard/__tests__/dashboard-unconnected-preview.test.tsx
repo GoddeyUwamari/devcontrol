@@ -274,9 +274,9 @@ describe('responsive behaviour', () => {
     // No Tailwind size scale, no pixel sizes (the old 30 / 44 px headline), no bold: sizes and weights come from the roles.
     expect(tokens.filter((c) => /^(?:[\w-]+:)?text-(?:xs|sm|base|lg|xl|\dxl|\[\d[^\]]*\])$/.test(c))).toEqual([])
     expect(tokens.filter((c) => /^(?:[\w-]+:)?font-(?:bold|extrabold|black)$/.test(c))).toEqual([])
-    // title 28, section 18, card title 15, subtitle 15, body 15, controls and rows 14, caption 13, labels 12.
-    const roles = new Set(tokens.filter((c) => /^text-(?:title|subtitle|section|card-title|body|ui|meta|label|kpi)$/.test(c)))
-    expect([...roles].sort()).toEqual(['text-body', 'text-card-title', 'text-label', 'text-meta', 'text-section', 'text-subtitle', 'text-title', 'text-ui'])
+    // title 28, heading 20/22, section 18, card title 15, subtitle 15, body 15, controls and rows 14, caption 13, labels 12.
+    const roles = new Set(tokens.filter((c) => /^text-(?:title|subtitle|heading|section|card-title|body|ui|meta|label|kpi)$/.test(c)))
+    expect([...roles].sort()).toEqual(['text-body', 'text-card-title', 'text-heading', 'text-label', 'text-meta', 'text-section', 'text-subtitle', 'text-title', 'text-ui'])
   })
 
   it("the title and lead take PageHeader's classes, from the shared constants, so they cannot drift", () => {
@@ -319,7 +319,7 @@ describe('responsive behaviour', () => {
     for (const card of screen.getAllByTestId('preview-card')) expect(card.className).toMatch(/\bp-7\b/)
   })
 
-  it.each([true, false])('the cards have their own heading and lead, in the section and body roles, spaced like the rest of the page (owner: %s)', (owner) => {
+  it.each([true, false])('the cards have their own heading and lead, in the heading and body roles, spaced like the rest of the page (owner: %s)', (owner) => {
     renderPreview(owner)
     const covers = screen.getByTestId('preview-covers')
     expect(covers.tagName).toBe('SECTION')
@@ -336,7 +336,8 @@ describe('responsive behaviour', () => {
     expect(lead.textContent).toBe('Explore the cost, security, and infrastructure insights available in DevControl.')
     // Not the sample panel's title, which names the panel only.
     expect(heading.textContent).not.toBe(SAMPLE_PANEL_TITLE)
-    expect(heading.className.split(/\s+/)).toEqual(['text-section', 'text-ink', 'mt-0', 'mb-1.5'])
+    // Mock v3: 20 px on a phone, 22 px from lg -- the heading role (founder-approved, between section and title).
+    expect(heading.className.split(/\s+/)).toEqual(['text-heading', 'text-ink', 'mt-0', 'mb-1.5'])
     expect(lead.className.split(/\s+/)).toEqual(['text-body', 'text-ink-muted', 'mt-0', 'mb-5'])
     // Mock v3: 48px above on a phone and 72px from lg (each collapsing with the hero's mb-6); 6px to the lead, as in the band; 20px to the cards.
     expect(covers.className.split(/\s+/)).toEqual(['mt-12', 'lg:mt-18'])
