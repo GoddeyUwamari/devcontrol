@@ -267,6 +267,16 @@ describe('/anomalies: the main board', () => {
     expect(document.body.textContent).not.toMatch(/AI (detected|found|flagged)|machine learning/i)
   })
 
+  // F-7 (founder-approved wording): one sentence after the existing text, outside the desktop-only span, so it shows on phone too.
+  it('the footnote ends with the AWS Cost Anomaly Detection sentence on desktop and phone', async () => {
+    await renderMain()
+    const footnote = screen.getByTestId('footnote')
+    const sentence = "Works alongside AWS Cost Anomaly Detection, with lower thresholds than AWS's default alert configuration and a note when credits may have ended."
+    expect(footnote.textContent!.endsWith(`or how severe it is. ${sentence}`)).toBe(true)
+    const desktopOnly = footnote.querySelector('.hidden.md\\:inline')
+    expect(desktopOnly?.textContent).toBe(' or how severe it is')
+  })
+
   // Fix round 1, F-12 (founder-approved wording): the sentence names all five of PR-1's checks: the $5 and 50% floors,
   // the noise check ("usual day-to-day swings"), the same-weekday guard and the 1st-of-month guard.
   it('desktop rule sentence: the floors, the noise check, weekday and start-of-month patterns, and the severity thresholds', async () => {
