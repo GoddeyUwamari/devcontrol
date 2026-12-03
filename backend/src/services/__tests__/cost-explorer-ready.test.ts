@@ -192,6 +192,14 @@ describe('F4: a successful cost read turns a saved not_ready Cost Explorer check
     expect(await row(a.orgId)).toEqual(before);
   });
 
+  it('entry by entry: in a stored list with both a denied and a not_ready Cost Explorer entry, only the not_ready one flips', async () => {
+    // The probe never writes two Cost Explorer entries; the stored JSONB is still read defensively.
+    const mixed = [{ action: 'ce:GetCostAndUsage', status: 'denied' }, ...results({ status: 'not_ready' })] as PermissionCheckEntry[];
+    const a = await connection({ permission: mixed });
+    expect((await read(a.orgId, a.account)).flipped).toBe(true);
+    expect((await row(a.orgId)).permission_results).toEqual([{ action: 'ce:GetCostAndUsage', status: 'denied' }, ...results({ status: 'verified' })]);
+  });
+
   it('no saved check, or a check saved after the read started (a newer Check again): nothing changes', async () => {
     const none = await connection({ permission: null });
     expect((await read(none.orgId, none.account)).flipped).toBe(false);
