@@ -13,7 +13,9 @@ import { isServicesRedesignEnabled } from '../services/servicesRedesignFlag'
 import {
   ATTENTION_BODY,
   ATTENTION_TITLE,
+  AWS_BUSY_HELP,
   CONNECTED_TITLE,
+  COST_EXPLORER_NOT_READY_HELP,
   CONTINUE_TO_DASHBOARD,
   COPY_INLINE_POLICY,
   COVERAGE_ERROR,
@@ -42,6 +44,8 @@ import {
   ROW_S3_OTHER_REGIONS,
   ROW_TOTAL,
   SCP_NOTE,
+  STATUS_AWS_BUSY,
+  STATUS_COST_EXPLORER_NOT_READY,
   STATUS_DENIED,
   STATUS_NOT_CHECKED,
   TABLE_LAST_SCAN,
@@ -149,7 +153,11 @@ export function ConnectedView({ account, justConnected, orgId, onGoToDashboard, 
       ? { checks: justConnected.permissionCheck.checks, at: justConnected.receivedAt }
       : null
   const checks = permission?.checks ?? null
-  const attention = (checks ?? []).filter((check) => check.status !== 'verified')
+  // F5 (Cost Explorer not-ready fix): a not_ready entry waits on AWS. It is neither passed nor in the
+  // amber "need attention" panel (so never the DevControlReadExtras hint, the inline JSON or the SCP
+  // note), and it leaves "Go to dashboard" the main action.
+  const attention = (checks ?? []).filter((check) => check.status !== 'verified' && check.status !== 'not_ready')
+  const waiting = (checks ?? []).filter((check) => check.status === 'not_ready')
   const passed = (checks ?? []).filter((check) => check.status === 'verified')
   // The action whose policy the row points at: the refused prerequisite call when there is one (N-1).
   const refusedOf = (check: PermissionCheckEntry) => check.refusedAction ?? check.action
@@ -210,7 +218,7 @@ export function ConnectedView({ account, justConnected, orgId, onGoToDashboard, 
           )}
           {permission && checks ? (
             <Fact label={FACT_PERMISSIONS} testId="fact-permissions">
-              {permissionsValue(passed.length, checks.length, formatScanTime(permission.at, now))}
+              {permissionsValue(passed.length, checks.length, formatScanTime(permission.at, now), waiting.length)}
               {attention.length === 0 && <p className="mt-1 text-meta text-ink-muted font-normal">{PERMISSIONS_NOTE}</p>}
             </Fact>
           ) : saved && (
@@ -243,9 +251,9 @@ export function ConnectedView({ account, justConnected, orgId, onGoToDashboard, 
                   <span className="font-medium text-ink">{PERMISSION_CHECK_LABELS[check.action] ?? check.action}</span>{' '}
                   <code className="font-mono text-meta text-ink-accent">{refusedOf(check)}</code>
                   {' — '}
-                  {check.status === 'denied' ? STATUS_DENIED : STATUS_NOT_CHECKED}
+                  {check.status === 'denied' ? STATUS_DENIED : check.cause === 'transient' ? STATUS_AWS_BUSY : STATUS_NOT_CHECKED}
                   <span data-testid="permission-fix" className="block text-meta text-ink-muted mt-0.5">
-                    {permissionFixText(refusedOf(check), check.status === 'denied' ? 'denied' : 'not_verified')}
+                    {check.cause === 'transient' ? AWS_BUSY_HELP : permissionFixText(refusedOf(check), check.status === 'denied' ? 'denied' : 'not_verified')}
                   </span>
                 </li>
               ))}
@@ -275,6 +283,22 @@ export function ConnectedView({ account, justConnected, orgId, onGoToDashboard, 
             >
               {CONTINUE_TO_DASHBOARD}
             </button>
+          </div>
+        )}
+
+        {waiting.length > 0 && (
+          <div role="note" data-testid="permission-pending" className="mt-5 px-4 py-3 bg-blue-50 border border-blue-200 rounded-xl">
+            <ul className="space-y-2.5">
+              {waiting.map((check) => (
+                <li key={check.action} className="text-ui text-ink-body">
+                  <span className="font-medium text-ink">{PERMISSION_CHECK_LABELS[check.action] ?? check.action}</span>{' '}
+                  <code className="font-mono text-meta text-ink-accent">{check.action}</code>
+                  {' — '}
+                  {STATUS_COST_EXPLORER_NOT_READY}
+                  <span data-testid="permission-pending-help" className="block text-meta text-ink-muted mt-0.5">{COST_EXPLORER_NOT_READY_HELP}</span>
+                </li>
+              ))}
+            </ul>
           </div>
         )}
 

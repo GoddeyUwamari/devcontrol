@@ -95,7 +95,9 @@ export const HOME_REGION_SUGGESTION_LINK = 'Review it in Services & Ownership �
 export const FACT_CONNECTION = 'Connection'
 export const connectionValue = (date: string) => `Connected · ${date}`
 export const FACT_PERMISSIONS = 'Permission checks'
-export const permissionsValue = (passed: number, total: number, date: string) => `${passed} of ${total} passed · checked ${date}`
+/** F5 (Cost Explorer not-ready fix, Dec 2): a not_ready entry is counted apart, "1 waiting on AWS", never as passed or failed. */
+export const permissionsValue = (passed: number, total: number, date: string, waiting = 0) =>
+  `${passed} of ${total} passed${waiting > 0 ? ` · ${waiting} waiting on AWS` : ''} · checked ${date}`
 export const PERMISSIONS_NOTE = 'Six of the permissions DevControl uses. Not a full review of your role.'
 export const FACT_DISCOVERY = 'Discovery'
 
@@ -199,6 +201,15 @@ export const passedLine = (labels: readonly string[]) => `${labels.join(' · ')}
 export const SCP_NOTE = "If the policy is already attached, an AWS Organizations service control policy or a permissions boundary may block the call. DevControl can't see those."
 export const CONTINUE_TO_DASHBOARD = 'Continue to dashboard →'
 
+// Cost Explorer not-ready fix (founder rulings F2, F5, F6, Dec 2). A not_ready Cost Explorer check is
+// not a permission problem: its own neutral note, never the amber panel, the DevControlReadExtras hint,
+// the inline policy JSON or the SCP note. One state for "never enabled" and "data not ready" (F2).
+export const STATUS_COST_EXPLORER_NOT_READY = "Cost Explorer isn't available for this AWS account yet."
+export const COST_EXPLORER_NOT_READY_HELP = "This usually means Cost Explorer isn't set up or its data isn't ready yet, not a problem with your role. If Cost Explorer has never been opened in this account, open it once: in the AWS Billing and Cost Management console, choose Cost Explorer, then Launch Cost Explorer. AWS can't turn it on through its API. After that, AWS takes about a day to prepare the data. In an AWS Organizations member account, your management account controls access to Cost Explorer. DevControl updates this check the next time it reads your costs successfully. You can also use Check again."
+/** F6: a Cost Explorer check AWS didn't answer (throttling, a 5xx, a timeout, a network error). */
+export const STATUS_AWS_BUSY = "AWS was busy and didn't answer this check. It may still work."
+export const AWS_BUSY_HELP = 'Use Check again in a few minutes.'
+
 /** The actions only DevControlReadExtras grants; SecurityAudit and ViewOnlyAccess both grant the other four. */
 export const INLINE_POLICY_ACTIONS: readonly string[] = ['ce:GetCostAndUsage', 'resource-explorer-2:Search']
 
@@ -214,9 +225,9 @@ export function permissionFixText(action: string, status: 'denied' | 'not_verifi
   if (status === 'denied' && VIEW_ONLY_ACCESS_ACTIONS.includes(action)) return "To fix: ViewOnlyAccess allows this. Check that it's attached to the role."
   if (INLINE_POLICY_ACTIONS.includes(action)) {
     if (status === 'denied') return "To fix: this permission comes from the DevControlReadExtras inline policy. Check that it's attached and that its JSON matches the policy on this page."
-    return action === 'resource-explorer-2:Search'
-      ? 'To check: this permission comes from DevControlReadExtras. If it is attached, Resource Explorer may not be set up in this account.'
-      : "To check: this permission comes from DevControlReadExtras. Check that it's attached."
+    if (action === 'resource-explorer-2:Search') return 'To check: this permission comes from DevControlReadExtras. If it is attached, Resource Explorer may not be set up in this account.'
+    // F6 (Dec 2): the `other` hint for Cost Explorer.
+    return "To check: this permission comes from DevControlReadExtras. If it's attached, Cost Explorer may not be set up in this account yet."
   }
   return status === 'denied'
     ? "To fix: SecurityAudit and ViewOnlyAccess both allow this. Check that they're attached to the role."
