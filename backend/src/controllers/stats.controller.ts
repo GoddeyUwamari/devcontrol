@@ -9,6 +9,7 @@ import { NO_LIFECYCLE_RESOURCE_TYPES, NOT_APPLICABLE_STATUS, UNKNOWN_STATUS } fr
 import awsCostService, { CostTrendRange, otherServicesFrom } from '../services/aws-cost.service';
 import { monthOverMonthSection, spendSection } from '../services/cost-context-sections';
 import { awsErrorForLog } from '../utils/aws-error-log';
+import { FARGATE_SPEND_NOT_ENABLED, fargateSpendBreakdownEnabled } from '../config/fargate-spend';
 
 const deploymentsRepo = new DeploymentsRepository();
 const VALID_TREND_RANGES: CostTrendRange[] = ['7d', '30d', '90d', '6mo', '1yr'];
@@ -146,6 +147,46 @@ export class StatsController {
         return;
       }
       res.status(502).json({ success: false, error: 'The AWS Cost Explorer trend could not be retrieved' });
+    }
+  }
+
+  /**
+   * GET /api/platform/costs/fargate
+   * The Fargate billed spend breakdown (ECS/Fargate plan item 3): the ECS line of the UTC
+   * month to date split by usage type, account level only (AWSCostService.fetchFargateSpend,
+   * services/fargate-spend.ts). Plan gating as the Costs page's other spend views
+   * (/costs/trend, /costs/summary): authentication only, every plan.
+   *
+   * - Flag off (FARGATE_SPEND_BREAKDOWN_ENABLED not exactly "true"): 503
+   *   FARGATE_SPEND_NOT_ENABLED, before any read.
+   * - No connected account: { success: true, data: null, reason: 'not_connected' }.
+   * - More than one eligible account: 409, as the trend.
+   * - Any other failure: 502. Never an empty or $0 breakdown.
+   */
+  async getFargateSpend(req: Request, res: Response): Promise<void> {
+    if (!fargateSpendBreakdownEnabled()) {
+      res.status(503).json({ success: false, code: FARGATE_SPEND_NOT_ENABLED, error: 'The Fargate spend breakdown is not available yet' });
+      return;
+    }
+    const organizationId = (req as any).user?.organizationId;
+    if (!organizationId) {
+      res.status(401).json({ success: false, error: 'Unauthorized - organization context required' });
+      return;
+    }
+    try {
+      const data = await awsCostService.fetchFargateSpend(organizationId);
+      res.json({ success: true, data });
+    } catch (error: any) {
+      if (isAwsAccountAmbiguous(error)) {
+        res.status(409).json({ success: false, error: AWS_ACCOUNT_AMBIGUOUS_MESSAGE });
+        return;
+      }
+      if (String(error?.message ?? '').startsWith('AWS_NOT_CONNECTED')) {
+        res.json({ success: true, data: null, reason: 'not_connected' });
+        return;
+      }
+      console.error('Error fetching Fargate spend:', awsErrorForLog(error));
+      res.status(502).json({ success: false, error: 'The Fargate spend breakdown could not be retrieved' });
     }
   }
 

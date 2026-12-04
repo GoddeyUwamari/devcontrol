@@ -21,6 +21,9 @@ import {
 import { costReportStates, isProvisional, type CostReportState } from './cost-trend-report-state'
 import { aggregateInventoryRows, inventoryCostColumns, type InventoryCostTotal } from './inventory-cost'
 import { awsErrorForLog } from '../utils/aws-error-log'
+import { ECS_COST_EXPLORER_SERVICE, FARGATE_SPEND_NOT_ENABLED, fargateSpendBreakdownEnabled } from '../config/fargate-spend'
+import { buildFargateSpend, type FargateSpend } from './fargate-spend'
+import { usageTypeForLog } from './fargate-usage-types'
 
 
 
@@ -64,6 +67,11 @@ interface MonthlyCostCacheEntry {
 
 interface CostTrendCacheEntry {
   data: CostTrendPoint[]
+  timestamp: number
+}
+
+interface FargateSpendCacheEntry {
+  data: FargateSpend
   timestamp: number
 }
 
@@ -697,6 +705,12 @@ class AWSCostService {
   // all wait on the one 90d fetch.
   private costTrendInFlight: Map<string, Promise<CostTrendPoint[]>> = new Map()
 
+  // Per-org+connection cache for fetchFargateSpend (costCacheKey, keyed by its month-to-date
+  // period), with the same TTL and in-flight dedup as the caches above: one extra Cost Explorer
+  // request per fill, only while FARGATE_SPEND_BREAKDOWN_ENABLED is "true".
+  private fargateSpendCache: Map<string, FargateSpendCacheEntry> = new Map()
+  private fargateSpendInFlight: Map<string, Promise<FargateSpend>> = new Map()
+
   // Builds no AWS client: there is no cost data without an organization, and
   // an organization's clients come only from createForOrg().
   constructor(private dbPool?: Pool) {}
@@ -1061,6 +1075,80 @@ class AWSCostService {
     const period = trendPeriodUtc('90d', now)
     const cached = this.costTrendCache.get(AWSCostService.trendCacheKey(organizationId, awsConnectionIdentity(account), '90d', period))
     return { series, account, fetchedAt: new Date(cached ? cached.timestamp : Date.now()).toISOString() }
+  }
+
+  /**
+   * Fargate billed spend breakdown (ECS/Fargate plan item 3; fargate-spend.ts): the ECS
+   * SERVICE line of the UTC month to date, split by usage type into Fargate components,
+   * account level only. Refuses (FARGATE_SPEND_NOT_ENABLED) before any read while the flag
+   * is off.
+   *
+   * Requests: the account's day states come from the 90d SERVICE series (cachedCostTrendFor:
+   * the same entry and request the Costs page's 30d/7d/3M views already use, CE-2), read
+   * first, so a failure there spends nothing on the ECS read. Then ONE GetCostAndUsage
+   * (every page) per fill of this entry, cached for MONTHLY_COST_CACHE_TTL under the
+   * month-to-date period (so a new UTC day is a new entry); concurrent callers share one
+   * in-flight fetch; errors are never stored.
+   */
+  async fetchFargateSpend(organizationId: string): Promise<FargateSpend> {
+    if (!fargateSpendBreakdownEnabled()) {
+      throw new Error(`${FARGATE_SPEND_NOT_ENABLED}: the Fargate spend breakdown is not enabled`)
+    }
+    this.requireOrganizationId(organizationId)
+
+    // The connection first (costCacheKey): none throws AWS_NOT_CONNECTED, as everywhere else.
+    const account = await requireEligibleAwsAccount(this.dbPool || pool, organizationId)
+    const now = new Date()
+    const period = monthToDatePeriodUtc(now)
+    const key = costCacheKey(organizationId, awsConnectionIdentity(account), ['fargate_spend', period.start, period.end])
+
+    const cached = this.fargateSpendCache.get(key)
+    if (cached && Date.now() - cached.timestamp < AWSCostService.MONTHLY_COST_CACHE_TTL) {
+      return cached.data
+    }
+    const inFlight = this.fargateSpendInFlight.get(key)
+    if (inFlight) {
+      return inFlight
+    }
+
+    const fetchPromise = (async () => {
+      // The account's day states, exactly as the Costs page's 30d view shows them. The month
+      // to date always lies inside today-30 .. today.
+      const accountDays = thirtyDayTrendFrom(await this.cachedCostTrendFor(organizationId, account, THIRTY_DAY_TREND_SOURCE, now), now)
+
+      const orgService = await AWSCostService.createForOrg(organizationId, this.dbPool || pool, account)
+      let results: ResultByTime[]
+      try {
+        results = await getCostAndUsageAllPages(orgService.customerCostExplorer(), {
+          TimePeriod: { Start: period.start, End: period.end },
+          Granularity: Granularity.DAILY,
+          Metrics: [Metric.UNBLENDED_COST],
+          Filter: { Dimensions: { Key: 'SERVICE', Values: [ECS_COST_EXPLORER_SERVICE] } },
+          GroupBy: [
+            { Type: 'DIMENSION', Key: 'RECORD_TYPE' },
+            { Type: 'DIMENSION', Key: 'USAGE_TYPE' },
+          ],
+        })
+      } catch (error) {
+        console.error('[fargate-spend] Cost Explorer read failed:', awsErrorForLog(error))
+        throw error
+      }
+      AWSCostService.costReadSucceeded(orgService, organizationId, account, now)
+
+      const spend = buildFargateSpend({ period, results, accountDays, fetchedAt: new Date().toISOString() })
+      // S-1: an unrecognised usage type is logged by its name only (no amount, account or org).
+      for (const name of spend.unrecognisedUsageTypes) {
+        console.warn('[fargate-spend] unrecognised ECS usage type, counted as Other Fargate:', usageTypeForLog(name))
+      }
+      pruneExpired(this.fargateSpendCache, AWSCostService.MONTHLY_COST_CACHE_TTL, Date.now())
+      this.fargateSpendCache.set(key, { data: spend, timestamp: Date.now() })
+      return spend
+    })().finally(() => {
+      this.fargateSpendInFlight.delete(key)
+    })
+
+    this.fargateSpendInFlight.set(key, fetchPromise)
+    return fetchPromise
   }
 
   /**

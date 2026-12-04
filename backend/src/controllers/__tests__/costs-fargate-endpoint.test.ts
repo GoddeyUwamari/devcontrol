@@ -1,0 +1,103 @@
+/**
+ * GET /api/platform/costs/fargate (StatsController.getFargateSpend):
+ *   - flag off: 503 FARGATE_SPEND_NOT_ENABLED and the service is never called;
+ *   - flag on: the breakdown, unchanged; no connected account -> data null with
+ *     reason not_connected; ambiguous account -> 409; any other failure -> 502
+ *     (never an empty or $0 breakdown).
+ * The route itself: authentication only, like /costs/trend and /costs/summary.
+ * No AWS and no database: the cost service is stubbed. Figures are fixtures.
+ */
+import fs from 'fs';
+import path from 'path';
+import { Request, Response } from 'express';
+import { StatsController } from '../stats.controller';
+import awsCostService from '../../services/aws-cost.service';
+import { FARGATE_SPEND_BREAKDOWN_ENABLED_ENV } from '../../config/fargate-spend';
+import { AWS_ACCOUNT_AMBIGUOUS_MESSAGE, AwsAccountAmbiguousError } from '../../repositories/aws-accounts.repository';
+import type { FargateSpend } from '../../services/fargate-spend';
+
+const ORG_ID = '00000000-0000-0000-0000-0000000000f1';
+
+function mockReqRes(organizationId: string | null = ORG_ID) {
+  const req = { user: organizationId ? { organizationId } : undefined, query: {} } as unknown as Request;
+  const json = jest.fn();
+  const status = jest.fn().mockReturnValue({ json });
+  const res = { json, status } as unknown as Response;
+  return { req, res, json, status };
+}
+
+const SPEND = { period: { start: '2026-12-01', end: '2026-12-05' }, fetchedAt: '2026-12-04T10:00:00.000Z', days: [], totals: null, byUsageType: [], dayCounts: { final: 0, updating: 0, notReported: 0 }, lineItems: 0, unrecognisedUsageTypes: [] } as FargateSpend;
+
+let fetch: jest.SpyInstance;
+
+beforeEach(() => {
+  jest.spyOn(console, 'error').mockImplementation(() => {});
+  fetch = jest.spyOn(awsCostService, 'fetchFargateSpend');
+});
+
+afterEach(() => {
+  delete process.env[FARGATE_SPEND_BREAKDOWN_ENABLED_ENV];
+  jest.restoreAllMocks();
+});
+
+describe('flag off', () => {
+  it('503 FARGATE_SPEND_NOT_ENABLED, and the cost service is never called', async () => {
+    const { req, res, status, json } = mockReqRes();
+    await new StatsController().getFargateSpend(req, res);
+    expect(status).toHaveBeenCalledWith(503);
+    expect(json).toHaveBeenCalledWith({ success: false, code: 'FARGATE_SPEND_NOT_ENABLED', error: 'The Fargate spend breakdown is not available yet' });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('flag on', () => {
+  beforeEach(() => {
+    process.env[FARGATE_SPEND_BREAKDOWN_ENABLED_ENV] = 'true';
+  });
+
+  it('returns the breakdown unchanged', async () => {
+    fetch.mockResolvedValue(SPEND);
+    const { req, res, json } = mockReqRes();
+    await new StatsController().getFargateSpend(req, res);
+    expect(fetch).toHaveBeenCalledWith(ORG_ID);
+    expect(json).toHaveBeenCalledWith({ success: true, data: SPEND });
+  });
+
+  it('no organization: 401, no read', async () => {
+    const { req, res, status } = mockReqRes(null);
+    await new StatsController().getFargateSpend(req, res);
+    expect(status).toHaveBeenCalledWith(401);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('no connected account: data null with reason not_connected', async () => {
+    fetch.mockRejectedValue(new Error('AWS_NOT_CONNECTED: no eligible account'));
+    const { req, res, json } = mockReqRes();
+    await new StatsController().getFargateSpend(req, res);
+    expect(json).toHaveBeenCalledWith({ success: true, data: null, reason: 'not_connected' });
+  });
+
+  it('more than one eligible account: 409', async () => {
+    fetch.mockRejectedValue(new AwsAccountAmbiguousError(ORG_ID, 2));
+    const { req, res, status, json } = mockReqRes();
+    await new StatsController().getFargateSpend(req, res);
+    expect(status).toHaveBeenCalledWith(409);
+    expect(json).toHaveBeenCalledWith({ success: false, error: AWS_ACCOUNT_AMBIGUOUS_MESSAGE });
+  });
+
+  it('any other failure: 502, never an empty breakdown', async () => {
+    fetch.mockRejectedValue(new Error('ThrottlingException'));
+    const { req, res, status, json } = mockReqRes();
+    await new StatsController().getFargateSpend(req, res);
+    expect(status).toHaveBeenCalledWith(502);
+    expect(json).toHaveBeenCalledWith({ success: false, error: 'The Fargate spend breakdown could not be retrieved' });
+  });
+});
+
+describe('route', () => {
+  it('is registered with authentication only, as /costs/trend and /costs/summary', () => {
+    const src = fs.readFileSync(path.join(__dirname, '..', '..', 'routes', 'platform.routes.ts'), 'utf8');
+    expect(src).toContain("router.get('/costs/fargate', authenticateToken, (req, res) => controller.getFargateSpend(req, res));");
+    expect(src).toContain("router.get('/costs/trend', authenticateToken, (req, res) => controller.getCostTrend(req, res));");
+  });
+});
