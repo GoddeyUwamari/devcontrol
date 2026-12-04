@@ -16,7 +16,8 @@
  */
 import type { ObservabilityMetric, ObservabilityRow, ResourcesData, ResourcesOk, Source, TableBlock, TableQuery } from './observabilityTypes'
 import { formatCheckTime, relativeTime, type Tone } from './operationalHealthModel'
-import { KEY_METRICS, LB_FIVE_XX, NO_HEALTH_METRIC_TYPES, ROW_REASON, ROW_STATUS, TABLE_COPY, TYPE_LABEL, TYPE_NAME, TYPE_ORDER } from './operationalHealthCopy'
+import { DISCOVERY_COPY, KEY_METRICS, LB_FIVE_XX, NO_HEALTH_METRIC_TYPES, ROW_REASON, ROW_STATUS, TABLE_COPY, TYPE_LABEL, TYPE_NAME, TYPE_ORDER } from './operationalHealthCopy'
+import type { ExplorerEvidence } from './discoveryEvidence'
 
 export const FIRST_PAGE: TableQuery = { q: '', filter: 'all', page: 1 }
 
@@ -249,7 +250,11 @@ export function pagerOf(table: TableBlock): PagerView | null {
  * (another table query): while the new one loads, its filter buttons, footer
  * and pager stay.
  */
-export function tableView(source: Source<ResourcesData>, requested: TableQuery, now?: Date, previous?: Source<ResourcesData>): TableView {
+export function tableView(
+  source: Source<ResourcesData>, requested: TableQuery, now: Date | undefined, previous: Source<ResourcesData> | undefined,
+  /** The home region's Resource Explorer evidence (discoveryEvidence.ts); null when the plan doesn't list its types. */
+  explorer: ExplorerEvidence | null,
+): TableView {
   if (source.state === 'loading') {
     const prev = previous?.state === 'ok' && previous.data.status === 'ok' ? previous.data.table : undefined
     return { state: 'loading', filters: prev ? filterButtons(prev.facets, requested.filter) : null, pager: prev ? pagerOf(prev) : null }
@@ -267,12 +272,16 @@ export function tableView(source: Source<ResourcesData>, requested: TableQuery, 
   if (ok.collection === 'partial') captions.push(TABLE_COPY.partial)
   const filters = filterButtons(table.facets, table.query.filter)
 
+  // "No resources found in {region}" only when every listing, Resource Explorer's included, is proven complete.
+  const explorerUnproven = explorer?.state === 'incomplete'
   if (table.facets.all === 0 && !table.query.q) {
+    if (ok.inventory_capped === false && explorer?.state === 'loading') return { state: 'loading', filters, pager: null }
     // An empty, incomplete inventory says "discovery didn't finish" once, in the body.
-    const text = ok.inventory_capped === false ? TABLE_COPY.emptyIn(ok.region) : TABLE_COPY.emptyIncomplete
+    const text = ok.inventory_capped !== false ? TABLE_COPY.emptyIncomplete : explorerUnproven ? DISCOVERY_COPY.tableEmpty(ok.region) : TABLE_COPY.emptyIn(ok.region)
     return { state: 'ok', filters, captions, body: { kind: 'empty_inventory', text } }
   }
   if (ok.inventory_capped !== false) captions.unshift(TABLE_COPY.incomplete)
+  else if (explorerUnproven) captions.unshift(DISCOVERY_COPY.tableIncomplete(ok.region))
   if (table.total === 0) {
     const q = table.query.q
     const filtered = table.query.filter !== 'all'

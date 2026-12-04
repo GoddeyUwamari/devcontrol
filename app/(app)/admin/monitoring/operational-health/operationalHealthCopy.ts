@@ -191,7 +191,62 @@ export const STATE_LABEL = {
   none_set: 'None set',
   not_in_plan: 'Not included in your plan',
   checking: 'Checking…',
+  partly_checked: 'Partly checked',
 } as const
+
+// ---------------------------------------------------------------- Resource Explorer discovery (ECS, EKS, DynamoDB, Aurora)
+
+/**
+ * Founder-approved (Dec 3, discovery states §5 and rulings 1-4): what a type that only Resource Explorer lists
+ * says when the home region's search didn't run in full (discoveryEvidence.ts). The causes reuse the approved
+ * Resource Explorer sentences' words (services/coverage.ts); the fixes name the AWS console step and what
+ * DevControl checks once it's done (CHECKED_SIGNALS). `region` is always the workspace's home region as the
+ * server sent it (the resources answer's `region`), never a literal.
+ */
+export const DISCOVERY_COPY = {
+  /** The cause, as the start of a sentence. */
+  cause: {
+    no_index: (region: string) => `Resource Explorer isn't turned on in ${region}`,
+    no_view: (region: string) => `Resource Explorer has no default view in ${region}`,
+    denied: (region: string) => `AWS refused DevControl's access to Resource Explorer in ${region}`,
+    throttled: (region: string) => `AWS was busy and limited our Resource Explorer requests in ${region}`,
+    failed: (region: string) => `Resource Explorer ran into an error in ${region}`,
+    truncated: (region: string) => `Resource Explorer's results for ${region} were cut off`,
+    home_not_checked: (region: string) => `${region} couldn't be checked in the last scan`,
+  },
+  /** Couldn't check: none listed, so none can be claimed. */
+  couldntList: (plural: string) => `so DevControl couldn't list ${plural} there.`,
+  /** Partly checked: some listed (by an earlier scan, or before the cut-off). */
+  mayBeIncomplete: (plural: string) => `so the ${plural} listed may be incomplete or out of date.`,
+  /** The customer's fix, and what DevControl checks once it's done. */
+  fix: {
+    no_index: (region: string, plural: string, signals: string) =>
+      `To fix this, turn on Resource Explorer in ${region}, with a default view there, in the AWS Resource Explorer console. Scans after that list your ${plural} and check their ${signals}.`,
+    no_view: (region: string, plural: string, signals: string) =>
+      `To fix this, create a default view for ${region} in the AWS Resource Explorer console. Scans after that list your ${plural} and check their ${signals}.`,
+    // Ruling 3: the Connect AWS page's permission checks include Resource Explorer (connect-permission-check.ts
+    // CheckedAction 'resource-explorer-2:Search', labelled "Search Resource Explorer"; its button is CHECK_AGAIN).
+    denied: () => 'Use Check again on the Connect AWS page to see which permission checks fail.',
+    throttled: () => 'The next scan tries again.',
+    failed: () => 'The next scan tries again.',
+  } as Partial<Record<string, (region: string, plural: string, signals: string) => string>>,
+  /** Not confirmed (no gap known, nothing proves the search complete): the existing D12 sentence, or why it's unknown. */
+  notFinished: "Discovery didn't finish, so we can't say none exist.",
+  unknown: "DevControl couldn't confirm what the last scan listed, so we can't say none exist.",
+  /** The banner's unconfirmed line and the table's caption and empty text, while the search isn't confirmed complete. */
+  bannerLine: (passing: number, measured: number, region: string) =>
+    `${passing.toLocaleString()} of ${measured.toLocaleString()} measured resources are passing, but DevControl couldn't confirm that ECS, EKS, DynamoDB and Aurora were all listed in ${region}.`,
+  tableIncomplete: (region: string) => `This list may be incomplete: DevControl couldn't confirm that ECS, EKS, DynamoDB and Aurora were all listed in ${region}.`,
+  tableEmpty: (region: string) => `No resources found yet. DevControl couldn't confirm that ECS, EKS, DynamoDB and Aurora were all listed in ${region}, so some may be missing.`,
+  /** The by-type card's first detail while its list may be incomplete. */
+  typeCardDetail: 'Partly checked',
+} as const
+
+/**
+ * What the fix sentence says DevControl checks ("check their …"): MEASURED_BY, except where a sentence reads
+ * better than the list (ruling 4: Aurora "CPU and replica lag"). The row labels keep MEASURED_BY.
+ */
+export const CHECKED_SIGNALS: Record<string, string> = { ...MEASURED_BY, aurora: 'CPU and replica lag' }
 
 // ---------------------------------------------------------------- resource checks table (O2)
 

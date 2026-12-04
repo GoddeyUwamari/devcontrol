@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '@/lib/api'
+import type { ServicesCoverage } from '@/lib/services/aws-services.service'
 import type { AlarmsData, MonitoringRange, ResourcesData, Source, TableQuery } from './observabilityTypes'
 import { FIRST_PAGE } from './resourceTableModel'
 
@@ -36,6 +37,10 @@ const sameTable = (a: TableQuery, b: TableQuery) => a.q === b.q && a.filter === 
  *   and visibility cycles keep it. An answer is applied only if its echo has the
  *   q and filter asked for; a page the server clamped is adopted without
  *   another request.
+ * - Discovery states (Dec 3): each cycle also reads GET /api/services/coverage, the
+ *   answer the Services page and the other pages read (discoveryEvidence.ts). It settles
+ *   on its own, outside the cycle's settle (a slow answer never holds the poll), and the
+ *   last answer stays on screen until the next one, as alarms do.
  */
 export function useOperationalHealthData(range: MonitoringRange) {
   // Stored with the range and table query it was loaded for: under any other range it reads
@@ -44,6 +49,7 @@ export function useOperationalHealthData(range: MonitoringRange) {
   const [loaded, setLoaded] = useState<{ range: MonitoringRange; table: TableQuery; source: Source<ResourcesData> } | null>(null)
   const [table, setTableState] = useState<TableQuery>(FIRST_PAGE)
   const [alarms, setAlarms] = useState<Source<AlarmsData>>({ state: 'loading' })
+  const [coverage, setCoverage] = useState<Source<ServicesCoverage>>({ state: 'loading' })
   const [busy, setBusy] = useState(false)
 
   const seq = useRef(0)
@@ -128,6 +134,19 @@ export function useOperationalHealthData(range: MonitoringRange) {
         setAlarms({ state: 'error', kind: statusOf(err) === 503 ? 'unavailable' : 'failed' })
       })
 
+    // Not awaited below: the cycle settles without it.
+    api
+      .get<{ success: boolean; coverage?: ServicesCoverage }>('/api/services/coverage', { signal: ctrl.signal })
+      .then((res) => {
+        if (!current()) return
+        const data = res.data?.success ? res.data.coverage : undefined
+        setCoverage(data ? { state: 'ok', data } : { state: 'error', kind: 'failed' })
+      })
+      .catch((err) => {
+        if (!current()) return
+        setCoverage({ state: 'error', kind: statusOf(err) === 503 ? 'unavailable' : 'failed' })
+      })
+
     void Promise.all([resourcesDone, alarmsDone]).then(() => {
       if (mine !== seq.current || !mounted.current) return
       inFlight.current = false
@@ -206,5 +225,5 @@ export function useOperationalHealthData(range: MonitoringRange) {
       })
   }, [])
 
-  return { resources, alarms, busy, refresh, retryAlarms, table, tableSource, setTable }
+  return { resources, alarms, coverage, busy, refresh, retryAlarms, table, tableSource, setTable }
 }
