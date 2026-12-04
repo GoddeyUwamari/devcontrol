@@ -1,0 +1,101 @@
+/**
+ * ECS UI follow-up on /admin/monitoring's Resource Checks table (copy §4): each ECS
+ * service shows its state as the check chip and its launch type as a second chip; a
+ * couldn't-check service shows "Undetermined" with DevControl's reason, in place of
+ * "No telemetry received". Fixtures only.
+ */
+import { describe, expect, it } from 'vitest'
+import { render, screen, within } from '@testing-library/react'
+import { ServiceHealthTable } from '../ServiceHealthTable'
+import { mapServiceRow } from '@/lib/resource-checks'
+
+const ecsBlock = (state: string, stateReason: string, over: Record<string, unknown> = {}) => ({
+  state, stateReason, launchType: 'fargate', launchTypeUnknownReason: null, capacityProviders: [],
+  desiredCount: 2, runningCount: 2, pendingCount: 0, deployment: null, ...over,
+})
+const raw = (name: string, status: string, monitored: boolean, ecs?: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({
+  resourceId: `arn:aws:ecs:us-east-1:123456789012:service/c/${name}`, name, description: 'ECS · c', resourceType: 'ecs', status,
+  uptime: null, responseTimeMs: null, errorRate: null, critical: false, monitored, ...(ecs ? { ecs } : {}), ...extra,
+})
+
+const renderRows = (rows: unknown[]) => render(<ServiceHealthTable services={rows.map(mapServiceRow)} rangeLabel="1h" />)
+const rowOf = (name: string) => screen.getByText(name).closest('.px-6') as HTMLElement
+
+describe('ECS rows: state chip and launch type chip', () => {
+  it.each([
+    ['running', 'healthy', true, ecsBlock('running', 'tasks_meet_desired'), 'Running', 'bg-green-500'],
+    ['deploying', 'degraded', true, ecsBlock('deploying', 'rollout_in_progress'), 'Deploying', 'bg-amber-500'],
+    ['below desired', 'degraded', true, ecsBlock('degraded', 'tasks_below_desired'), 'Fewer tasks than desired', 'bg-amber-500'],
+    ['no tasks', 'critical', true, ecsBlock('degraded', 'no_tasks_running'), 'No tasks running', 'bg-red-600'],
+    ['deployment tasks failing', 'degraded', true, ecsBlock('degraded', 'deployment_tasks_failing'), 'Deployment tasks failing', 'bg-amber-500'],
+    ['deployment failed', 'critical', true, ecsBlock('deployment_failed', 'rollout_failed'), 'Deployment failed', 'bg-red-600'],
+    ['scaled to zero', 'unknown', true, ecsBlock('scaled_to_zero', 'desired_zero'), 'Scaled to zero', 'bg-gray-300'],
+    ['being deleted', 'unknown', true, ecsBlock('deleting', 'service_draining'), 'Being deleted', 'bg-gray-300'],
+    ['deleted', 'unknown', true, ecsBlock('inactive', 'service_inactive'), 'Deleted', 'bg-gray-300'],
+  ])('%s', (name, status, monitored, ecs, label, dot) => {
+    renderRows([raw(name, status, monitored, ecs)])
+    const row = rowOf(name)
+    expect(within(row).getByTestId('check-result')).toHaveTextContent(label)
+    expect(within(row).getByTestId('launch-type')).toHaveTextContent('Fargate')
+    expect(row.querySelector('.rounded-full.w-3')!.className).toContain(dot)
+    expect(within(row).queryByText('No telemetry received')).toBeNull()
+    expect(within(row).queryByTestId('ecs-couldnt-check')).toBeNull()
+  })
+
+  it.each([
+    ['Fargate Spot', { launchType: 'fargate_spot' }],
+    ['EC2', { launchType: 'ec2' }],
+    ['Fargate and Fargate Spot', { launchType: 'mixed', capacityProviders: [{ kind: 'fargate', weight: 1, base: 0 }, { kind: 'fargate_spot', weight: 1, base: 0 }] }],
+  ])('launch type "%s"', (text, over) => {
+    renderRows([raw('svc', 'healthy', true, ecsBlock('running', 'tasks_meet_desired', over))])
+    expect(screen.getByTestId('launch-type')).toHaveTextContent(text)
+  })
+
+  it('no launch type chip when ECS named none (D3), nor for a custom capacity provider', () => {
+    renderRows([
+      raw('a', 'healthy', true, ecsBlock('running', 'tasks_meet_desired', { launchType: 'unknown', launchTypeUnknownReason: 'not_returned' })),
+      raw('b', 'healthy', true, ecsBlock('running', 'tasks_meet_desired', { launchType: 'unknown', launchTypeUnknownReason: 'custom_capacity_provider', capacityProviders: [{ kind: 'custom', weight: 1, base: 0 }] })),
+    ])
+    expect(screen.queryByTestId('launch-type')).toBeNull()
+    expect(screen.getAllByTestId('check-result').map((c) => c.textContent)).toEqual(['Running', 'Running'])
+  })
+})
+
+describe('couldn\'t check: listed as Undetermined, with DevControl\'s reason', () => {
+  it.each([
+    ['counts_missing', "Couldn't check: ECS didn't return the desired and running task counts"],
+    ['api_error', "Couldn't check: DevControl couldn't reach ECS for this service"],
+    ['status_unrecognized', "Couldn't check: ECS returned a service status DevControl doesn't recognise"],
+  ])('%s', (reason, text) => {
+    renderRows([raw('svc', 'unknown', false, ecsBlock('couldnt_check', reason))])
+    const row = rowOf('svc')
+    expect(within(row).getByTestId('check-result')).toHaveTextContent('Undetermined')
+    expect(within(row).getByTestId('ecs-couldnt-check')).toHaveTextContent(text)
+    expect(within(row).queryByText('No telemetry received')).toBeNull()
+    const dot = row.querySelector('.rounded-full.w-3')!
+    expect(dot.className).toContain('bg-gray-300')
+    expect(dot.getAttribute('title')).toBe(text)
+  })
+
+  it('S-1: AWS text on the row is never shown', () => {
+    renderRows([raw('svc', 'unknown', false, ecsBlock('couldnt_check', 'describe_failure', { failures: [{ reason: 'SENTINEL' }] }), { reason: 'SENTINEL legacy reason' })])
+    expect(document.body.textContent).not.toContain('SENTINEL')
+    expect(document.body.innerHTML).not.toContain('SENTINEL')
+  })
+})
+
+describe('rows without a state block read exactly as before', () => {
+  it('an unmonitored ECS row keeps "No telemetry received" and its inventory tooltip', () => {
+    renderRows([raw('old', 'unknown', false)])
+    const row = rowOf('old')
+    expect(within(row).getByText('No telemetry received')).toBeInTheDocument()
+    expect(within(row).queryByTestId('check-result')).toBeNull()
+    expect(within(row).queryByTestId('launch-type')).toBeNull()
+    expect(row.querySelector('.rounded-full.w-3')!.getAttribute('title')).toBe('No telemetry was received for this resource in this window — status from inventory only')
+  })
+
+  it('a monitored ECS row keeps its check label', () => {
+    renderRows([raw('old', 'down', true)])
+    expect(screen.getByTestId('check-result')).toHaveTextContent('Service inactive')
+  })
+})

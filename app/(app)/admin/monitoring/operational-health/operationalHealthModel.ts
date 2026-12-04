@@ -36,6 +36,7 @@ import {
   type MonitorRowDef,
   DISCOVERY_COPY,
   CHECKED_SIGNALS,
+  ECS_ROW,
 } from './operationalHealthCopy'
 import { isKnownGap, RESOURCE_EXPLORER_TYPES, type ExplorerEvidence, type ExplorerGap } from './discoveryEvidence'
 import type { CheckAgainRole } from './useCheckAgainRole'
@@ -411,7 +412,7 @@ function typeCard(type: string, b: Breakdown, explorer: ExplorerEvidence): TypeC
   if (b.failing > 0) details.push(`${n(b.failing)} failing`)
   if (b.needs_attention > 0) details.push(`${n(b.needs_attention)} ${b.needs_attention === 1 ? 'needs' : 'need'} attention`)
   if (b.check_unknown > 0) details.push(`${n(b.check_unknown)} can't be checked`)
-  if (b.stopped > 0) details.push(`${n(b.stopped)} stopped`)
+  if (b.stopped > 0) details.push(type === 'ecs' ? ECS_ROW.typeCardStopped(n(b.stopped)) : `${n(b.stopped)} stopped`)
   if (b.no_activity + b.not_enough_traffic > 0) details.push(`${n(b.no_activity + b.not_enough_traffic)} no activity`)
   if (b.not_measured > 0) details.push(`${n(b.not_measured)} not measured`)
   if (b.outside_scope > 0) details.push(`${n(b.outside_scope)} outside this account or region`)

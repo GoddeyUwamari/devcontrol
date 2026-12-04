@@ -12,6 +12,7 @@
  *   their existing states (dashboardCompliance.ts, securityHealthKpi.ts).
  */
 import type { ResourceChecksView } from '@/components/dashboard/resource-checks-section'
+import { ecsNeutralCountParts } from '@/lib/ecs-service-state'
 
 export const MONITORING_HREF = '/admin/monitoring'
 export const DORA_METRICS_HREF = '/app/dora-metrics'
@@ -30,6 +31,7 @@ export function monitoringRowText(view: ResourceChecksView): string {
   if (view.caption) parts.push(view.caption)
   parts.push(view.withIssues > 0 ? `${view.withIssues} need attention` : 'No issues detected')
   if (view.undetermined > 0) parts.push(`${view.undetermined} undetermined`)
+  parts.push(...ecsNeutralCountParts(view))
   return parts.join(' · ')
 }
 
@@ -44,6 +46,7 @@ export function monitoringRowParts(view: ResourceChecksView): { text: string; ch
   const parts = [`${view.reporting} ${plural(view.reporting, 'resource', 'resources')} monitored`]
   if (view.caption) parts.push(view.caption)
   if (view.undetermined > 0) parts.push(`${view.undetermined} undetermined`)
+  parts.push(...ecsNeutralCountParts(view))
   return {
     text: parts.join(' · '),
     chip: { label: `${view.withIssues} need attention`, tone: view.withIssues === 0 ? 'success' : view.issueTone ?? 'warning' },

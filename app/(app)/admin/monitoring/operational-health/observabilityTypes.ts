@@ -63,6 +63,8 @@ export interface ObservabilityRow {
   last_seen: string | null
   last_seen_source: 'datapoint' | 'observation' | null
   metrics: ObservabilityMetric[]
+  /** ECS rows only (ECS UI follow-up, D5b): codes for the service's state and launch type; read through lib/ecs-service-state.ts. */
+  ecs?: { state: string; state_reason: string; launch_type: string; capacity_kinds: string[] }
 }
 
 /** The Resource checks table's request (O2): sent as table=1&q=&filter=&page=. */

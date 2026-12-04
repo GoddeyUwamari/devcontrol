@@ -61,9 +61,11 @@ const OWNER_FIX = 'Use Check again on the Connect AWS page to see which permissi
 const MEMBER_FIX = 'Ask your workspace owner to use Check again on the Connect AWS page to see which permission checks fail.'
 
 const TYPES = [
-  { type: 'ecs', plural: 'ECS services', signals: 'running and desired tasks' },
-  { type: 'eks', plural: 'EKS clusters', signals: 'cluster status, health issues' },
-  { type: 'dynamodb', plural: 'DynamoDB tables', signals: 'system errors, throttled requests' },
+  // ECS UI follow-up D4 (Dec 4): the fix sentence says "task counts and deployments".
+  { type: 'ecs', plural: 'ECS services', signals: 'task counts and deployments' },
+  // Review N-2 (Dec 4): EKS and DynamoDB in the same plain sentence form as Aurora.
+  { type: 'eks', plural: 'EKS clusters', signals: 'cluster status and health issues' },
+  { type: 'dynamodb', plural: 'DynamoDB tables', signals: 'system errors and throttled requests' },
   // Ruling 4: the fix sentence says "CPU and replica lag"; the row label keeps "CPU, replica lag".
   { type: 'aurora', plural: 'Aurora clusters', signals: 'CPU and replica lag' },
 ]

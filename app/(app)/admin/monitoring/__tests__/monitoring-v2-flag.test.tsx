@@ -5,7 +5,7 @@
  *   module-load counter stays at 0, and the same counter reaches 1 with the flag on, so the probe is live.
  *   Each test re-registers the mock with vi.doMock after vi.resetModules(), so the counter is per test;
  * - the legacy page is the page at a93daef: the file differs from it only by two imports, the rename of
- *   MonitoringPage to MonitoringContent, the wrapper, and the failed-request fix.
+ *   MonitoringPage to MonitoringContent, the wrapper, the failed-request fix and the ECS counts (Dec 4).
  * The legacy render and its requests are pinned for every off value by monitoring-flag-off.test.tsx.
  */
 const m = vi.hoisted(() => ({ v2Loads: 0, demo: false, salesDemo: false, log: [] as string[] }))
@@ -132,12 +132,33 @@ describe('MonitoringContent is the page at a93daef', () => {
     ],
   ]
 
-  it('the file is a93daef plus exactly the two imports, the rename, the wrapper and the failed-request fix', () => {
+  // The second approved change (ECS UI follow-up, copy approved Dec 4, ui-followup-copy.md §3): the three count
+  // strings also name ECS services scaled to zero or deleted (lib/resource-checks.ts notCountedParts). Line-neutral.
+  const ECS_COUNTS: Array<[string, string]> = [
+    [
+      "import { checkCountsFrom, mapServiceRow, notCountedParts, requestCloudWatchMetrics, RESOURCE_CHECKS_DEFAULT_RANGE, type HealthSummary, type PaginationMeta, type ServiceHealth, type SystemStatus } from '@/lib/resource-checks'\n",
+      "import { checkCountsFrom, mapServiceRow, requestCloudWatchMetrics, RESOURCE_CHECKS_DEFAULT_RANGE, type HealthSummary, type PaginationMeta, type ServiceHealth, type SystemStatus } from '@/lib/resource-checks'\n",
+    ],
+    [
+      "                {notCountedParts(checkCounts).map((part) => <span key={part}> · {part}</span>)}\n",
+      "                {checkCounts.undetermined > 0 && <> · {checkCounts.undetermined} undetermined</>}\n",
+    ],
+    [
+      "                        ? `No issues detected in the latest resource checks: ${checkCounts.noIssues} of ${checkCounts.reporting} resource${checkCounts.reporting !== 1 ? 's' : ''} reporting telemetry${notCountedParts(checkCounts).length > 0 ? ` (${notCountedParts(checkCounts).join(', ')})` : ''}.${alerts.length > 0 ? ` ${alerts.length} active alert${alerts.length !== 1 ? 's' : ''}.` : ''}`\n",
+      "                        ? `No issues detected in the latest resource checks: ${checkCounts.noIssues} of ${checkCounts.reporting} resource${checkCounts.reporting !== 1 ? 's' : ''} reporting telemetry${checkCounts.undetermined > 0 ? ` (${checkCounts.undetermined} undetermined)` : ''}.${alerts.length > 0 ? ` ${alerts.length} active alert${alerts.length !== 1 ? 's' : ''}.` : ''}`\n",
+    ],
+    [
+      "              { label: 'Resource Checks', value: checkCounts && checkCounts.reporting > 0 ? `${checkCounts.noIssues} of ${checkCounts.reporting}` : '—', sub: checkCounts && checkCounts.reporting > 0 ? ['with no issues detected', ...notCountedParts(checkCounts)].join(' · ') : 'No resources reporting telemetry', color: checkCounts && checkCounts.reporting > 0 ? 'text-slate-900' : 'text-slate-300' },\n",
+      "              { label: 'Resource Checks', value: checkCounts && checkCounts.reporting > 0 ? `${checkCounts.noIssues} of ${checkCounts.reporting}` : '—', sub: checkCounts && checkCounts.reporting > 0 ? `with no issues detected${checkCounts.undetermined > 0 ? ` · ${checkCounts.undetermined} undetermined` : ''}` : 'No resources reporting telemetry', color: checkCounts && checkCounts.reporting > 0 ? 'text-slate-900' : 'text-slate-300' },\n",
+    ],
+  ]
+
+  it('the file is a93daef plus exactly the two imports, the rename, the wrapper, the failed-request fix and the ECS counts', () => {
     expect(source.split(ADDED_IMPORTS)).toHaveLength(2)
     expect(source.split('function MonitoringContent() {\n')).toHaveLength(2)
     expect(WRAPPER.test(source)).toBe(true)
-    for (const [now] of FAILED_REQUEST_FIX) expect(source.split(now)).toHaveLength(2)
-    const restored = FAILED_REQUEST_FIX.reduce((text, [now, then]) => text.replace(now, then), source)
+    for (const [now] of [...FAILED_REQUEST_FIX, ...ECS_COUNTS]) expect(source.split(now)).toHaveLength(2)
+    const restored = [...FAILED_REQUEST_FIX, ...ECS_COUNTS].reduce((text, [now, then]) => text.replace(now, then), source)
       .replace(ADDED_IMPORTS, '')
       .replace('function MonitoringContent() {\n', 'export default function MonitoringPage() {\n')
       .replace(WRAPPER, '')

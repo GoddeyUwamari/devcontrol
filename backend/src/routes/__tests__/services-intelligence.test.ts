@@ -847,7 +847,7 @@ function evaluatorRow(resourceDbId: string, overrides: Partial<CloudWatchService
 async function dashboardLoadsResourceChecks(orgId: string, userId: string, services: CloudWatchServiceHealth[]): Promise<string> {
   const capturedAt = new Date().toISOString();
   const compute = jest.spyOn(CloudWatchService.prototype as any, 'computeMetrics').mockResolvedValueOnce({
-    healthSummary: { total: 0, healthy: 0, degraded: 0, critical: 0, down: 0, monitored: 0 },
+    healthSummary: { total: 0, healthy: 0, degraded: 0, critical: 0, down: 0, monitored: 0, ecs: { scaledToZero: 0, deleting: 0, inactive: 0 } },
     services,
     capturedAt,
   });
@@ -1240,7 +1240,7 @@ describe('resource health: agreement with the Dashboard evaluator', () => {
 
     // The counts the Dashboard shows (healthSummary, as checkCountsFrom reads it).
     const summary = shown.healthSummary;
-    expect(summary).toEqual({ total: 16, monitored: 10, healthy: 4, degraded: 2, critical: 1, down: 2 });
+    expect(summary).toEqual({ total: 16, monitored: 10, healthy: 4, degraded: 2, critical: 1, down: 2, ecs: { scaledToZero: 0, deleting: 0, inactive: 0 } });
     const states = [...byId.values()].map((h) => h.state);
     const count = (state: string) => states.filter((s) => s === state).length;
     expect({ passing: count('checks_passing'), failing: count('check_failing'), noSignal: count('no_signal'), notSupported: count('not_supported') })

@@ -16,8 +16,9 @@
  */
 import type { ObservabilityMetric, ObservabilityRow, ResourcesData, ResourcesOk, Source, TableBlock, TableQuery } from './observabilityTypes'
 import { formatCheckTime, relativeTime, type Tone } from './operationalHealthModel'
-import { DISCOVERY_COPY, KEY_METRICS, LB_FIVE_XX, NO_HEALTH_METRIC_TYPES, ROW_REASON, ROW_STATUS, TABLE_COPY, TYPE_LABEL, TYPE_NAME, TYPE_ORDER } from './operationalHealthCopy'
+import { DISCOVERY_COPY, ECS_ROW, KEY_METRICS, LB_FIVE_XX, NO_HEALTH_METRIC_TYPES, ROW_REASON, ROW_STATUS, TABLE_COPY, TYPE_LABEL, TYPE_NAME, TYPE_ORDER } from './operationalHealthCopy'
 import type { ExplorerEvidence } from './discoveryEvidence'
+import { ecsCouldntCheckText, ecsLaunchTypeText, ecsViewFromObservabilityRow, type EcsView } from '@/lib/ecs-service-state'
 
 export const FIRST_PAGE: TableQuery = { q: '', filter: 'all', page: 1 }
 
@@ -31,6 +32,42 @@ export interface StatusView {
 
 /** Label, reason line and tone for a row. `range` and `region` are the response's own. */
 export function statusView(row: ObservabilityRow, range: string, region: string): StatusView {
+  const base = baseStatusView(row, range, region)
+  const ecs = row.resource_type === 'ecs' ? ecsViewFromObservabilityRow(row.ecs) : undefined
+  return ecs ? ecsStatusView(row, ecs, base) : base
+}
+
+/**
+ * An ECS row's wording from its state (ECS_ROW). Only where the state and check_status agree; the
+ * label (except the neutral states') and the tone stay check_status's. Any other pair reads as
+ * check_status alone: never a guess.
+ */
+function ecsStatusView(row: ObservabilityRow, ecs: EcsView, base: StatusView): StatusView {
+  const s = row.check_status
+  switch (ecs.state) {
+    case 'scaled_to_zero': {
+      if (s !== 'stopped') return base
+      const running = find(row, 'Running')
+      return { label: ECS_ROW.label.scaled_to_zero, reason: running && running.value > 0 ? ECS_ROW.reason.scaled_to_zero_stopping : ECS_ROW.reason.scaled_to_zero, tone: base.tone }
+    }
+    case 'deleting':
+    case 'inactive':
+      return s === 'stopped' ? { label: ECS_ROW.label[ecs.state], reason: ECS_ROW.reason[ecs.state], tone: base.tone } : base
+    case 'deploying':
+      return s === 'needs_attention' ? { ...base, reason: ECS_ROW.reason.deploying } : base
+    case 'degraded':
+      return s === 'needs_attention' || s === 'failing' ? { ...base, reason: ECS_ROW.reason[ecs.stateReason as 'tasks_below_desired' | 'no_tasks_running' | 'deployment_tasks_failing'] } : base
+    case 'deployment_failed':
+      return s === 'failing' ? { ...base, reason: ECS_ROW.reason.deployment_failed } : base
+    case 'couldnt_check':
+      // A query that failed, was denied or throttled keeps its own, more specific reason.
+      return s === 'unknown' && row.unknown_reason === 'not_supported' ? { ...base, reason: ecsCouldntCheckText(ecs) } : base
+    default:
+      return base
+  }
+}
+
+function baseStatusView(row: ObservabilityRow, range: string, region: string): StatusView {
   const detail = row.status_detail
   switch (row.check_status) {
     case 'failing':
@@ -175,12 +212,20 @@ export interface RowView {
   lastSeen: LastSeenView | null
 }
 
+/** "ECS · Fargate" for an ECS service whose launch type ECS named; the type alone otherwise. */
+function typeText(row: ObservabilityRow): string {
+  const type = TYPE_NAME[row.resource_type] ?? row.resource_type
+  const ecs = row.resource_type === 'ecs' ? ecsViewFromObservabilityRow(row.ecs) : undefined
+  const launchType = ecs ? ecsLaunchTypeText(ecs) : null
+  return launchType ? `${type} · ${launchType}` : type
+}
+
 export function rowView(row: ObservabilityRow, index: number, range: string, region: string, now?: Date): RowView {
   return {
     key: `${row.resource_type}:${row.resource_id}:${index}`,
     name: row.name,
     id: row.name === row.resource_id ? null : row.resource_id,
-    type: TYPE_NAME[row.resource_type] ?? row.resource_type,
+    type: typeText(row),
     status: statusView(row, range, region),
     metric: keyMetricText(row),
     lastSeen: lastSeenView(row.last_seen, row.last_seen_source, now),

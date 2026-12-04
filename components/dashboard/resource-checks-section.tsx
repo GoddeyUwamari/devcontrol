@@ -9,6 +9,7 @@ import { Num } from '@/components/ui/typography'
 import { StatusIcon } from '@/components/ui/status-icon'
 import { checkResultLabel, resourceTypeLabel } from '@/components/monitoring/ServiceHealthTable'
 import { useInViewOnce, useResourceChecks, type ResourceChecksState } from '@/lib/hooks/useResourceChecks'
+import { ecsLaunchTypeText, ecsNeutralCountParts, ECS_NEUTRAL_COUNTING_NOTE } from '@/lib/ecs-service-state'
 import { checkCountsFrom, mapServiceRow, type CloudWatchMetricsData, type HealthSummary, type PaginationMeta, type ServiceHealth } from '@/lib/resource-checks'
 import { EvidenceBadge, NEUTRAL_COLOR, toneFillClass } from './evidence-badge'
 import { EvidenceInfo, EvidenceSection } from './evidence-info'
@@ -24,6 +25,8 @@ export interface ResourceCheckRow {
   resourceType: string
   typeLabel: string
   shortId: string
+  /** ECS only: the launch type ("Fargate"), null when ECS didn't name one or for any other type. */
+  launchType: string | null
   label: string
   /** Status of the row as the backend reported it -- only used to color its chip. */
   status: ServiceHealth['status']
@@ -41,6 +44,9 @@ export type ResourceChecksView =
     withIssues: number
     /** K: resources reporting telemetry whose check produced no result. */
     undetermined: number
+    /** ECS services scaled to zero, and being deleted or deleted (D2): counted on their own, never in K. */
+    scaledToZero: number
+    deleted: number
     /** 'danger' when any result is critical or down, else 'warning'; null when all pass. */
     issueTone: 'warning' | 'danger' | null
     caption: string | null
@@ -109,7 +115,8 @@ export function resourceChecksView(state: ResourceChecksState): ResourceChecksVi
     const row = mapServiceRow(raw)
     const label = checkResultLabel(row)
     if (!label || !row.resourceType) return
-    rows.push({ key: `${row.resourceType}:${row.resourceId ?? row.name}:${i}`, resourceType: row.resourceType, typeLabel: resourceTypeLabel(row.resourceType), shortId: shortResourceId(row.resourceId ?? row.name, row.name), label, status: row.status })
+    const launchType = row.resourceType === 'ecs' && row.ecs ? ecsLaunchTypeText(row.ecs) : null
+    rows.push({ key: `${row.resourceType}:${row.resourceId ?? row.name}:${i}`, resourceType: row.resourceType, typeLabel: resourceTypeLabel(row.resourceType), shortId: shortResourceId(row.resourceId ?? row.name, row.name), launchType, label, status: row.status })
   })
 
   const pagination: PaginationMeta | undefined = data.pagination
@@ -127,6 +134,8 @@ export function resourceChecksView(state: ResourceChecksState): ResourceChecksVi
     reporting: counts.reporting,
     withIssues: counts.withIssues,
     undetermined: counts.undetermined,
+    scaledToZero: counts.scaledToZero,
+    deleted: counts.deleted,
     issueTone: counts.withIssues === 0 ? null : summary.critical + summary.down > 0 ? 'danger' : 'warning',
     caption,
     rows: shown,
@@ -160,7 +169,7 @@ function SectionInfo() {
         <p className="m-0">The latest check result for each discovered AWS resource that reports telemetry: {lowerFirst(RESOURCE_CHECKS_SCOPE)}</p>
       </EvidenceSection>
       <EvidenceSection heading="How results are counted">
-        <p className="m-0">“N of M”: N resources have no issues detected; M is every resource reporting telemetry. A resource whose check produced no result is included in M, shown as undetermined, and never counted as passing.</p>
+        <p className="m-0">“N of M”: N resources have no issues detected; M is every resource reporting telemetry. A resource whose check produced no result is included in M, shown as undetermined, and never counted as passing. {ECS_NEUTRAL_COUNTING_NOTE}</p>
       </EvidenceSection>
       <EvidenceSection heading="Separate from the posture score">
         <p className="m-0">Resource check results are not included in the Infrastructure Posture score.</p>
@@ -174,8 +183,8 @@ function SectionInfo() {
 
 function SummaryCard({ view }: { view: ResourceChecksView }) {
   const noIssues = view.kind === 'results' && view.withIssues === 0
-  // N = M > 0: every resource reporting telemetry passed its check.
-  const allPass = noIssues && view.kind === 'results' && view.undetermined === 0
+  // N = M > 0: every resource reporting telemetry passed its check (a scaled-to-zero or deleted ECS service did not).
+  const allPass = noIssues && view.kind === 'results' && view.undetermined === 0 && view.scaledToZero === 0 && view.deleted === 0
   const issueColor = view.kind === 'results' && view.issueTone ? TONE_COLOR[view.issueTone] : NEUTRAL_COLOR
   const hasIssues = view.kind === 'results' && view.withIssues > 0
 
@@ -201,6 +210,7 @@ function SummaryCard({ view }: { view: ResourceChecksView }) {
                 ? <EvidenceBadge label="No issues detected" color={TONE_COLOR.success} testId="resource-checks-chip" />
                 : <EvidenceBadge label={`${view.withIssues} with issues detected`} color={TONE_COLOR.danger} testId="resource-checks-chip" />}
               {view.undetermined > 0 && <EvidenceBadge label={`${view.undetermined} undetermined`} color={NEUTRAL_COLOR} testId="resource-checks-undetermined" />}
+              {ecsNeutralCountParts(view).map((part) => <EvidenceBadge key={part} label={part} color={NEUTRAL_COLOR} testId="resource-checks-neutral" />)}
             </div>
             <div className="mt-4">
               <Progress
@@ -238,7 +248,7 @@ function DetailsPanel({ view }: { view: ResourceChecksView }) {
                   <Server size={14} strokeWidth={DASHBOARD_ICON_STROKE} aria-hidden="true" className="text-ink-muted" />
                 </span>
                 <span className="min-w-0 flex-1 flex flex-col items-start gap-1 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
-                  <span className="text-ui text-ink max-w-full truncate">{row.typeLabel} · {row.shortId}</span>
+                  <span className="text-ui text-ink max-w-full truncate">{[row.typeLabel, row.launchType, row.shortId].filter(Boolean).join(' · ')}</span>
                   <EvidenceBadge label={row.label} color={rowChipColor(row)} testId="resource-checks-row-result" />
                 </span>
               </li>

@@ -1,6 +1,6 @@
 import { CloudWatchClient, GetMetricStatisticsCommand } from '@aws-sdk/client-cloudwatch'
 import { ECSClient, DescribeServicesCommand } from '@aws-sdk/client-ecs'
-import { ecsCouldntCheck, evaluateEcsServiceState, isEcsNeutralState, legacyEcsReasonOf, legacyEcsStatusOf, type EcsServiceHealthDetail } from './ecs-service-health'
+import { ecsCouldntCheck, evaluateEcsServiceState, isEcsNeutralState, legacyEcsReasonOf, legacyEcsStatusOf, type EcsServiceHealthDetail, type EcsServiceState } from './ecs-service-health'
 import { EKSClient, DescribeClusterCommand } from '@aws-sdk/client-eks'
 import { EC2Client, paginateDescribeVolumeStatus, VolumeStatusItem } from '@aws-sdk/client-ec2'
 import { RDSClient } from '@aws-sdk/client-rds'
@@ -209,6 +209,10 @@ export interface CloudWatchHealthSummary {
   critical: number
   down: number
   monitored: number
+  // ECS UI follow-up (founder-approved D5a, 2026-12-04): the monitored ECS services in each
+  // neutral state (ECS_NEUTRAL_STATES). They are monitored and in no status bucket, so the
+  // Dashboard shows them on their own instead of as undetermined. Additive.
+  ecs: { scaledToZero: number; deleting: number; inactive: number }
 }
 
 // Phase 2D: same precedence the frontend used to compute client-side from `services`
@@ -226,6 +230,9 @@ export type CloudWatchSystemStatus = 'healthy' | 'degraded' | 'critical' | 'down
 export function isEcsCouldntCheckRow(row: Pick<CloudWatchServiceHealth, 'resourceType' | 'ecs'>): boolean {
   return row.resourceType === 'ecs' && row.ecs?.state === 'couldnt_check'
 }
+
+const isEcsStateRow = (row: Pick<CloudWatchServiceHealth, 'resourceType' | 'ecs'>, state: EcsServiceState) =>
+  row.resourceType === 'ecs' && row.ecs?.state === state
 
 /**
  * The complete-fleet healthSummary / systemStatus (see computeMetrics()). Only monitored
@@ -246,6 +253,11 @@ export function fleetHealthOf(allServices: Pick<CloudWatchServiceHealth, 'status
     critical: monitoredServices.filter((s) => s.status === 'critical').length,
     down: monitoredServices.filter((s) => s.status === 'down').length,
     monitored: monitoredServices.length,
+    ecs: {
+      scaledToZero: monitoredServices.filter((s) => isEcsStateRow(s, 'scaled_to_zero')).length,
+      deleting: monitoredServices.filter((s) => isEcsStateRow(s, 'deleting')).length,
+      inactive: monitoredServices.filter((s) => isEcsStateRow(s, 'inactive')).length,
+    },
   }
   const systemStatus: CloudWatchSystemStatus = monitoredServices.some((s) => s.status === 'down')
     ? 'down'
