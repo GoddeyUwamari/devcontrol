@@ -173,6 +173,9 @@ export function resourceHealthFrom(
       ? { state: 'check_failing', checks: check('failing'), reasons: [], ...evaluated }
       : noSignal('not_running');
   }
+  // An ECS service scaled to zero (desired 0) runs nothing by choice: not running,
+  // never passing and never failing (its legacy status is 'unknown').
+  if (row.resourceType === 'ecs' && row.ecs?.state === 'scaled_to_zero') return noSignal('not_running');
   if (!row.monitored) return noSignal('no_telemetry');
   if (row.status === 'healthy') return { state: 'checks_passing', checks: check('passing'), reasons: [], ...evaluated };
   if (row.status === 'degraded' || row.status === 'critical') {

@@ -1,5 +1,6 @@
 import { CloudWatchClient, GetMetricStatisticsCommand } from '@aws-sdk/client-cloudwatch'
 import { ECSClient, DescribeServicesCommand } from '@aws-sdk/client-ecs'
+import { ecsCouldntCheck, evaluateEcsServiceState, legacyEcsReasonOf, legacyEcsStatusOf, type EcsServiceHealthDetail } from './ecs-service-health'
 import { EKSClient, DescribeClusterCommand } from '@aws-sdk/client-eks'
 import { EC2Client, paginateDescribeVolumeStatus, VolumeStatusItem } from '@aws-sdk/client-ec2'
 import { RDSClient } from '@aws-sdk/client-rds'
@@ -100,6 +101,10 @@ export interface CloudWatchServiceHealth {
   // every capability's healthRule() and by evaluateEcsService()/evaluateEksService().
   resourceDbId: string
   resourceSortName: string | null
+  // ECS rows only (additive): the service's explicit state, launch type and the evidence
+  // behind them, codes only -- see ecs-service-health.ts. `status`, `reason`, `signals`
+  // and `metrics` above are still populated from it for existing consumers.
+  ecs?: EcsServiceHealthDetail
 }
 
 export interface CloudWatchMetrics {
@@ -1190,131 +1195,74 @@ export class CloudWatchService {
    * getMetrics() can unify it with every CloudWatch-backed type with no special casing
    * downstream — the shared *output* contract is what matters, not a shared internal
    * execution engine that ECS doesn't naturally fit.
+   *
+   * The state itself (running, scaled to zero, degraded, deploying, deployment failed,
+   * couldn't check...) and the launch type come from evaluateEcsServiceState() in
+   * ecs-service-health.ts, a pure function of the same DescribeServices response; the
+   * row's legacy status/reason/signals/metrics are derived from it, and it is returned
+   * as-is under `ecs`. No AWS text (failure reasons, rollout reasons, events) is returned.
    */
   private async evaluateEcsService(client: ECSClient, resource: InventoryRow, evidence?: EvidenceSink): Promise<CloudWatchServiceHealth> {
     const parsed = parseEcsClusterAndService(resource.resource_arn)
-    const record = (describe: QueryOutcome | null, unsupported = false) =>
-      evidence?.set(resource.id, { kind: 'point_in_time', queries: describe ? { describe } : {}, newestDatapointAt: null, unsupported })
-
-    if (!parsed) {
-      record(null, true)
+    // Scaled to zero is recorded as a deliberate stop (neutral in Operational Health) and
+    // couldn't check as unsupported (never passing). A call that failed records only its
+    // outcome, as before.
+    const record = (describe: QueryOutcome | null, detail: EcsServiceHealthDetail | null) =>
+      evidence?.set(resource.id, {
+        kind: 'point_in_time',
+        queries: describe ? { describe } : {},
+        newestDatapointAt: null,
+        unsupported: detail?.state === 'couldnt_check',
+        ...(detail?.state === 'scaled_to_zero' ? { stopped: true } : {}),
+      })
+    const rowFor = (detail: EcsServiceHealthDetail, description: string): CloudWatchServiceHealth => {
+      const { status, monitored } = legacyEcsStatusOf(detail)
+      const counted = detail.state !== 'couldnt_check'
+      const metrics: ServiceMetric[] = []
+      if (counted && detail.runningCount !== null) metrics.push({ label: 'Running', value: detail.runningCount })
+      if (counted && detail.desiredCount !== null) metrics.push({ label: 'Desired', value: detail.desiredCount })
+      if (counted && detail.pendingCount !== null) metrics.push({ label: 'Pending', value: detail.pendingCount })
       return {
         resourceId: resource.resource_id,
         resourceDbId: resource.id,
         resourceSortName: resource.resource_name,
         name: resource.resource_name || resource.resource_id,
-        description: 'ECS service',
-        resourceType: 'ecs',
-        status: 'unknown',
-        uptime: null,
-        responseTimeMs: null,
-        errorRate: null,
-        critical: false,
-        monitored: false,
-        reason: 'Could not determine cluster/service from resource ARN',
-      }
-    }
-
-    try {
-      const response = await client.send(
-        new DescribeServicesCommand({ cluster: parsed.cluster, services: [parsed.service] })
-      )
-
-      const svc = response.services?.[0]
-      const hasFailure = (response.failures?.length ?? 0) > 0
-
-      if (!svc || hasFailure) {
-        record('complete', true)
-        return {
-          resourceId: resource.resource_id,
-          resourceDbId: resource.id,
-          resourceSortName: resource.resource_name,
-          name: resource.resource_name || resource.resource_id,
-          description: `ECS · ${parsed.cluster}`,
-          resourceType: 'ecs',
-          status: 'unknown',
-          uptime: null,
-          responseTimeMs: null,
-          errorRate: null,
-          critical: false,
-          monitored: false,
-          reason: hasFailure
-            ? (response.failures?.[0]?.reason ?? 'ECS reported a failure describing this service')
-            : 'ECS service not found',
-        }
-      }
-
-      const desiredCount = svc.desiredCount ?? 0
-      const runningCount = svc.runningCount ?? 0
-      const pendingCount = svc.pendingCount ?? 0
-      const ecsStatus = svc.status
-
-      // Service lifecycle state (ACTIVE/DRAINING/INACTIVE) is a different concept from
-      // task health (running vs. desired count) — a DRAINING service is often a
-      // deliberate, in-progress scale-down or deployment, not a failure, so it's
-      // Degraded rather than Down. INACTIVE means genuinely deleted/deactivated.
-      let status: CloudWatchServiceHealth['status']
-      let reason: string | null
-      if (ecsStatus === 'INACTIVE') {
-        status = 'down'
-        reason = 'ECS service is inactive'
-      } else if (ecsStatus === 'DRAINING') {
-        status = 'degraded'
-        reason = 'ECS service is draining (scale-down or deployment in progress)'
-      } else if (runningCount === 0 && desiredCount > 0) {
-        status = 'critical'
-        reason = 'No tasks running for a service with a nonzero desired count'
-      } else if (runningCount < desiredCount) {
-        status = 'degraded'
-        reason = `Running ${runningCount} of ${desiredCount} desired tasks`
-      } else if (ecsStatus === 'ACTIVE') {
-        status = 'healthy'
-        reason = null
-      } else {
-        status = 'unknown'
-        reason = `Unrecognized ECS service status: ${ecsStatus ?? 'none'}`
-      }
-      record('complete', status === 'unknown')
-
-      return {
-        resourceId: resource.resource_id,
-        resourceDbId: resource.id,
-        resourceSortName: resource.resource_name,
-        name: resource.resource_name || resource.resource_id,
-        description: `ECS · ${parsed.cluster}`,
+        description,
         resourceType: 'ecs',
         status,
         uptime: null,
         responseTimeMs: null,
         errorRate: null,
         critical: false,
-        monitored: true,
-        reason,
-        signals: { desiredCount, runningCount, pendingCount },
-        metrics: [
-          { label: 'Running', value: runningCount },
-          { label: 'Desired', value: desiredCount },
-          { label: 'Pending', value: pendingCount },
-        ],
+        monitored,
+        reason: legacyEcsReasonOf(detail),
+        ...(counted
+          ? {
+              signals: { desiredCount: detail.desiredCount, runningCount: detail.runningCount, pendingCount: detail.pendingCount },
+              metrics,
+            }
+          : {}),
+        ecs: detail,
       }
+    }
+
+    if (!parsed) {
+      const detail = ecsCouldntCheck('arn_unparsed')
+      record(null, detail)
+      return rowFor(detail, 'ECS service')
+    }
+
+    try {
+      const response = await client.send(
+        new DescribeServicesCommand({ cluster: parsed.cluster, services: [parsed.service] })
+      )
+      const detail = evaluateEcsServiceState(response)
+      record('complete', detail)
+      return rowFor(detail, `ECS · ${parsed.cluster}`)
     } catch (err) {
       console.error(`[ECS] DescribeServices failed for ${parsed.cluster}/${parsed.service}:`, awsErrorForLog(err))
-      record(describeFailureOutcome(err))
-      return {
-        resourceId: resource.resource_id,
-        resourceDbId: resource.id,
-        resourceSortName: resource.resource_name,
-        name: resource.resource_name || resource.resource_id,
-        description: `ECS · ${parsed.cluster}`,
-        resourceType: 'ecs',
-        status: 'unknown',
-        uptime: null,
-        responseTimeMs: null,
-        errorRate: null,
-        critical: false,
-        monitored: false,
-        reason: 'Failed to reach the ECS API for this service',
-      }
+      record(describeFailureOutcome(err), null)
+      return rowFor(ecsCouldntCheck('api_error'), `ECS · ${parsed.cluster}`)
     }
   }
 

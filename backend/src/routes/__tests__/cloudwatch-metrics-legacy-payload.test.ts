@@ -8,6 +8,10 @@
  * exact JSON text, so a changed value, an added or removed key, or a changed
  * key order all fail it.
  *
+ * One deliberate addition since (ECS status semantics, 2026-12-03): the ECS row's
+ * additive `ecs` block, added to the file by hand. Every other byte is still the
+ * pre-OB2 capture.
+ *
  * The fleet covers every resource type and state the observability contract
  * distinguishes (running, stopped, denied, outside region, outside account,
  * idle, not measured, point-in-time), including the api-gateway and s3 rows
