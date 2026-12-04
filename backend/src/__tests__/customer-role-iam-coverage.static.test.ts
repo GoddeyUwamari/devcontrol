@@ -701,6 +701,40 @@ describe('customer role contract v2 (Compute Optimizer PR-1): DevControlComputeO
   });
 });
 
+describe('offline policy lint (scripts/lint-customer-role-policies.py): the allowlist, the pins and the CI step', () => {
+  const REPO = path.join(__dirname, '..', '..', '..');
+  const script = fs.readFileSync(path.join(REPO, 'scripts', 'lint-customer-role-policies.py'), 'utf8');
+  const requirements = fs.readFileSync(path.join(REPO, 'scripts', 'policy-lint-requirements.txt'), 'utf8');
+  const ci = fs.readFileSync(path.join(REPO, '.github', 'workflows', 'ci.yml'), 'utf8');
+
+  it('allow-lists exactly the four forward Deny wildcards, which are Deny-only and match no SAR action', () => {
+    const tuple = /ALLOWED_UNKNOWN_DENY_ACTIONS = \(([^)]*)\)/.exec(script);
+    expect(tuple).toBeTruthy();
+    const allowed = [...tuple![1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
+    expect(allowed).toEqual(['compute-optimizer:Create*', 'compute-optimizer:Start*', 'compute-optimizer:Tag*', 'compute-optimizer:Untag*']);
+    const sarActions = Object.keys(sar.actions).map((a) => `compute-optimizer:${a}`);
+    const matchingNothing = coStatements().filter((s) => s.Effect === 'Deny').flatMap((s) => s.Action)
+      .filter((p) => !sarActions.some((a) => wildcardMatch(p, a, true)));
+    expect(matchingNothing).toEqual(allowed);
+    expect(coStatements().filter((s) => s.Effect === 'Allow').flatMap((s) => s.Action).filter((a) => allowed.includes(a))).toEqual([]);
+  });
+
+  it('every requirement is pinned by version and SHA-256', () => {
+    const entries = requirements.replace(/\\\n/g, ' ').split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
+    expect(entries.length).toBeGreaterThanOrEqual(2);
+    expect(entries.filter((e) => !/^[A-Za-z0-9._-]+==[^\s]+( +--hash=sha256:[0-9a-f]{64})+$/.test(e))).toEqual([]);
+    expect(entries.map((e) => e.split('==')[0].toLowerCase())).toEqual(expect.arrayContaining(['cfn-lint', 'parliament']));
+  });
+
+  it('CI installs the linters by hash, wheels only, and runs the lint and its self-test', () => {
+    const lintJob = /\n  lint:\n[\s\S]*?(?=\n  \S)/.exec(ci)![0];
+    expect(lintJob).toContain('pip" install --disable-pip-version-check --quiet --require-hashes --only-binary=:all: -r scripts/policy-lint-requirements.txt');
+    expect(lintJob).toMatch(/python3 scripts\/lint-customer-role-policies\.py\n/);
+    expect(lintJob).toContain('python3 scripts/lint-customer-role-policies.py --self-test');
+    expect(lintJob).not.toMatch(/lint-customer-role-policies\.py[^\n]*\|\| true/);
+  });
+});
+
 describe('customer role: scanner and evaluator self-checks', () => {
   it('finds aliased commands and paginators, ignores comments and type uses', () => {
     const { uses, unmodeled } = scanSource('x.ts', [
