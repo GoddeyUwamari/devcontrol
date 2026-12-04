@@ -9,7 +9,7 @@
  * All figures are fixtures.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { ResourceChecksSection, resourceChecksView, type ResourceChecksView } from '../resource-checks-section'
 import { monitoringRowParts, monitoringRowText } from '@/app/(app)/dashboard/acrossDevControl'
 import { checkCountsFrom, mapServiceRow } from '@/lib/resource-checks'
@@ -189,6 +189,12 @@ describe('the rendered section', () => {
     for (const i of [2, 3, 4, 5]) expect(chip(i).getAttribute('style')).toBe(neutral)
     for (const b of screen.getAllByTestId('resource-checks-neutral')) expect(b.getAttribute('style')).toBe(neutral)
     expect(screen.queryByTestId('resource-checks-more')).toBeNull()
+
+    // The info panel's counting note (copy §3).
+    fireEvent.click(screen.getByTestId('evidence-info-button'))
+    expect(document.body.textContent).toContain(
+      'A resource whose check produced no result is included in M, shown as undetermined, and never counted as passing. An ECS service scaled to zero or deleted is included in M and shown on its own, never as passing or as an issue.',
+    )
   })
 
   it('no issues, nothing undetermined, one service scaled to zero: not every resource passed, so never the success icon', async () => {
