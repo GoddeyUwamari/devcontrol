@@ -9,6 +9,11 @@
  * and the demo cases also with the flag on (demo mode keeps the legacy page
  * until O4).
  *
+ * One approved amendment since (ECS UI follow-up, Dec 4: /admin/monitoring must not scroll sideways at
+ * 390 px): the .html snapshots gained below-sm (max-sm:) class tokens on the Resource Checks rows and the
+ * range buttons. Every other byte, and every .requests.txt, is unchanged; with those tokens taken out each
+ * snapshot equals its previous version byte for byte (review-logs/ecs-fargate/ui-followup-build.md §8).
+ *
  * Determinism: the zone is pinned to UTC, the clock is frozen before the page
  * module loads, and Math.random is fixed (the demo chart reads it). Only Date
  * is faked; the page's own timers run for real and are stopped by unmounting.

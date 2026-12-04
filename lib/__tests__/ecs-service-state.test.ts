@@ -7,6 +7,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   ECS_COULDNT_CHECK_REASON,
+  ecsAllNeutralLine,
   ecsCouldntCheckText,
   ecsLaunchTypeText,
   ecsListLabel,
@@ -116,5 +117,15 @@ describe('neutral count parts (D2)', () => {
     [{ scaledToZero: 3, deleted: 1 }, ['3 scaled to zero', '1 deleted']],
   ])('%j → %j', (counts, parts) => {
     expect(ecsNeutralCountParts(counts)).toEqual(parts)
+  })
+})
+
+describe('all scaled to zero or deleted (founder-approved line; singular for 1)', () => {
+  it.each([
+    [1, '1 ECS service, scaled to zero or deleted · nothing running to check'],
+    [2, '2 ECS services, all scaled to zero or deleted · nothing running to check'],
+    [12, '12 ECS services, all scaled to zero or deleted · nothing running to check'],
+  ])('%i → %s', (n, line) => {
+    expect(ecsAllNeutralLine(n)).toBe(line)
   })
 })

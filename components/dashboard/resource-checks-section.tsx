@@ -9,7 +9,7 @@ import { Num } from '@/components/ui/typography'
 import { StatusIcon } from '@/components/ui/status-icon'
 import { checkResultLabel, resourceTypeLabel } from '@/components/monitoring/ServiceHealthTable'
 import { useInViewOnce, useResourceChecks, type ResourceChecksState } from '@/lib/hooks/useResourceChecks'
-import { ecsLaunchTypeText, ecsNeutralCountParts, ECS_NEUTRAL_COUNTING_NOTE } from '@/lib/ecs-service-state'
+import { ecsAllNeutralLine, ecsLaunchTypeText, ecsNeutralCountParts, ECS_NEUTRAL_COUNTING_NOTE } from '@/lib/ecs-service-state'
 import { checkCountsFrom, mapServiceRow, type CloudWatchMetricsData, type HealthSummary, type PaginationMeta, type ServiceHealth } from '@/lib/resource-checks'
 import { EvidenceBadge, NEUTRAL_COLOR, toneFillClass } from './evidence-badge'
 import { EvidenceInfo, EvidenceSection } from './evidence-info'
@@ -34,7 +34,8 @@ export interface ResourceCheckRow {
 
 /** What the section shows, derived only from the canonical response. */
 export type ResourceChecksView =
-  | { kind: 'line'; line: 'Loading…' | 'Could not be retrieved' | 'Not connected' | 'No check results yet' }
+  /** The last form: every reporting resource is an ECS service scaled to zero or deleted (ecsAllNeutralLine). */
+  | { kind: 'line'; line: 'Loading…' | 'Could not be retrieved' | 'Not connected' | 'No check results yet' | ReturnType<typeof ecsAllNeutralLine> }
   | {
     kind: 'results'
     /** N: resources whose check passed. */
@@ -105,7 +106,13 @@ export function resourceChecksView(state: ResourceChecksState): ResourceChecksVi
   // The same counts /admin/monitoring shows: M includes undetermined resources, which
   // are never counted as passing and are shown separately.
   const counts = checkCountsFrom(summary)
-  if (counts.noIssues + counts.withIssues === 0) return { kind: 'line', line: 'No check results yet' }
+  if (counts.noIssues + counts.withIssues === 0) {
+    // Only ECS services scaled to zero or deleted reported: each has a result, nothing is running to
+    // check. Any undetermined resource among them keeps "No check results yet" (it has none).
+    const neutral = counts.scaledToZero + counts.deleted
+    if (neutral > 0 && neutral === counts.reporting) return { kind: 'line', line: ecsAllNeutralLine(neutral) }
+    return { kind: 'line', line: 'No check results yet' }
+  }
 
   // Rows are the checked resources on the response's page: checkResultLabel gives no
   // label to a resource with no telemetry, so never-checked ones are left out.

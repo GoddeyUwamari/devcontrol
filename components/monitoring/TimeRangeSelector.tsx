@@ -25,7 +25,8 @@ export function TimeRangeSelector({ selected, onChange, onRefresh }: TimeRangeSe
   ]
 
   return (
-    <div className="flex items-center gap-2 bg-white border rounded-lg p-1">
+    // Below sm the buttons wrap so a phone never scrolls sideways; sm and up is unchanged.
+    <div className="flex items-center gap-2 bg-white border rounded-lg p-1 max-sm:flex-wrap">
       {ranges.map((range) => (
         <button
           key={range.value}

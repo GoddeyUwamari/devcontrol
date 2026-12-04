@@ -7,6 +7,7 @@
 import { describe, expect, it } from 'vitest'
 import { render, screen, within } from '@testing-library/react'
 import { ServiceHealthTable } from '../ServiceHealthTable'
+import { TimeRangeSelector } from '../TimeRangeSelector'
 import { mapServiceRow } from '@/lib/resource-checks'
 
 const ecsBlock = (state: string, stateReason: string, over: Record<string, unknown> = {}) => ({
@@ -97,5 +98,32 @@ describe('rows without a state block read exactly as before', () => {
   it('a monitored ECS row keeps its check label', () => {
     renderRows([raw('old', 'down', true)])
     expect(screen.getByTestId('check-result')).toHaveTextContent('Service inactive')
+  })
+})
+
+describe('phone widths (below sm): rows and the range buttons wrap; sm and up is unchanged', () => {
+  // The browser check (no horizontal scroll at 390, byte-identical 1280 render) is the screenshot run:
+  // ui-followup-shots/shoot.mjs exits 1 on any scroll wider than the viewport. This pins the classes it relies on.
+  const classesOf = (el: Element | null) => (el?.getAttribute('class') ?? '').split(/\s+/)
+
+  it('a row stacks, its name and chips wrap, and its metrics wrap under the name, only below sm', () => {
+    renderRows([raw('a-service-with-a-long-name', 'unknown', true, ecsBlock('scaled_to_zero', 'desired_zero', { launchType: 'mixed', capacityProviders: [{ kind: 'fargate', weight: 1, base: 0 }, { kind: 'fargate_spot', weight: 1, base: 0 }] }))])
+    const chip = screen.getByTestId('check-result')
+    const chips = chip.parentElement!
+    const row = chips.parentElement!.parentElement!.parentElement!
+    const metrics = row.children[1]
+    expect(classesOf(row)).toEqual(['flex', 'items-center', 'justify-between', 'max-sm:flex-col', 'max-sm:items-start', 'max-sm:gap-3'])
+    expect(classesOf(chips)).toEqual(['flex', 'items-center', 'gap-2', 'max-sm:flex-wrap'])
+    expect(classesOf(metrics)).toEqual(['flex', 'items-center', 'gap-8', 'max-sm:flex-wrap', 'max-sm:gap-x-6', 'max-sm:gap-y-2', 'max-sm:pl-7'])
+    // Every added class is a below-sm variant, so the layout from sm up is the one before.
+    for (const el of [row, chips, metrics, row.children[0], chips.parentElement!, chips.querySelector('h4')!]) {
+      for (const c of classesOf(el)) if (!['flex', 'items-center', 'justify-between', 'gap-2', 'gap-4', 'gap-8', 'font-semibold', 'text-gray-900'].includes(c)) expect(c).toMatch(/^max-sm:/)
+    }
+  })
+
+  it('the range buttons wrap below sm', () => {
+    render(<TimeRangeSelector selected="1h" onChange={() => {}} onRefresh={() => {}} />)
+    const group = screen.getByRole('button', { name: 'Last 1h' }).parentElement
+    expect(classesOf(group)).toEqual(['flex', 'items-center', 'gap-2', 'bg-white', 'border', 'rounded-lg', 'p-1', 'max-sm:flex-wrap'])
   })
 })

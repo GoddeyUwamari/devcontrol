@@ -137,5 +137,16 @@ export function ecsNeutralCountParts(counts: { scaledToZero: number; deleted: nu
   return parts
 }
 
+/**
+ * The Dashboard's line when every reporting resource is an ECS service scaled to zero or deleted
+ * (founder-approved Dec 4): there is a result for each, but nothing running to check, so never
+ * "No check results yet". Singular for 1.
+ */
+export function ecsAllNeutralLine(n: number): string {
+  return n === 1
+    ? '1 ECS service, scaled to zero or deleted · nothing running to check'
+    : `${n} ECS services, all scaled to zero or deleted · nothing running to check`
+}
+
 /** The Resource checks info panel's counting note for the neutral states. */
 export const ECS_NEUTRAL_COUNTING_NOTE = 'An ECS service scaled to zero or deleted is included in M and shown on its own, never as passing or as an issue.'

@@ -216,9 +216,10 @@ export function ServiceHealthTable({ services, loading = false, rangeLabel }: Se
               key={service.name}
               className="px-6 py-4 hover:bg-gray-50 cursor-pointer transition-colors"
             >
-              <div className="flex items-center justify-between">
+              {/* Below sm the row stacks and wraps so a phone never scrolls sideways; sm and up is unchanged. */}
+              <div className="flex items-center justify-between max-sm:flex-col max-sm:items-start max-sm:gap-3">
                 {/* Left: Service Info */}
-                <div className="flex items-center gap-4">
+                <div className="flex items-center gap-4 max-sm:min-w-0 max-sm:max-w-full">
                   {/* Status Dot */}
                   <div
                     className={cn(
@@ -235,9 +236,9 @@ export function ServiceHealthTable({ services, loading = false, rangeLabel }: Se
                   />
 
                   {/* Service Name + Tags */}
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <h4 className="font-semibold text-gray-900">
+                  <div className="max-sm:min-w-0">
+                    <div className="flex items-center gap-2 max-sm:flex-wrap">
+                      <h4 className="font-semibold text-gray-900 max-sm:[overflow-wrap:anywhere]">
                         {service.name}
                       </h4>
                       {service.critical && (
@@ -282,7 +283,7 @@ export function ServiceHealthTable({ services, loading = false, rangeLabel }: Se
                 </div>
 
                 {/* Right: Metrics */}
-                <div className="flex items-center gap-8">
+                <div className="flex items-center gap-8 max-sm:flex-wrap max-sm:gap-x-6 max-sm:gap-y-2 max-sm:pl-7">
                   {/* Uptime */}
                   <div className="text-right">
                     <div className="text-sm font-semibold text-gray-900">

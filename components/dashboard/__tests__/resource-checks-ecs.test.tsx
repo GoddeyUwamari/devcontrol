@@ -144,6 +144,39 @@ describe('Dashboard counts (copy §3, D2)', () => {
   })
 })
 
+describe('only ECS services scaled to zero or deleted reported (founder-approved line, Dec 4)', () => {
+  const only = (ecs: Record<string, number>, extra: Record<string, number> = {}) => {
+    const neutral = ecs.scaledToZero + ecs.deleting + ecs.inactive
+    return viewOf([], { total: neutral, healthy: 0, degraded: 0, critical: 0, down: 0, monitored: neutral, ecs, ...extra })
+  }
+
+  it.each([
+    [{ scaledToZero: 2, deleting: 0, inactive: 0 }, '2 ECS services, all scaled to zero or deleted · nothing running to check'],
+    [{ scaledToZero: 1, deleting: 1, inactive: 1 }, '3 ECS services, all scaled to zero or deleted · nothing running to check'],
+    [{ scaledToZero: 0, deleting: 0, inactive: 1 }, '1 ECS service, scaled to zero or deleted · nothing running to check'],
+    [{ scaledToZero: 1, deleting: 0, inactive: 0 }, '1 ECS service, scaled to zero or deleted · nothing running to check'],
+  ])('%j → "%s", never "No check results yet"', (ecs, line) => {
+    const view = only(ecs)
+    expect(view).toEqual({ kind: 'line', line })
+    // The Monitoring row shows the same line, with no chip (there is no count to show).
+    expect(monitoringRowParts(view)).toEqual({ text: line, chip: null })
+    expect(monitoringRowText(view)).toBe(line)
+  })
+
+  it('an undetermined resource among them has no result: "No check results yet" stays', () => {
+    expect(only({ scaledToZero: 1, deleting: 0, inactive: 0 }, { monitored: 2, total: 2 })).toEqual({ kind: 'line', line: 'No check results yet' })
+  })
+
+  it('with any passing or failing resource, the counts show as before', () => {
+    expect(only({ scaledToZero: 2, deleting: 0, inactive: 0 }, { healthy: 1, monitored: 3, total: 3 })).toMatchObject({ kind: 'results', passing: 1, reporting: 3, scaledToZero: 2 })
+    expect(only({ scaledToZero: 2, deleting: 0, inactive: 0 }, { critical: 1, monitored: 3, total: 3 })).toMatchObject({ kind: 'results', withIssues: 1, scaledToZero: 2 })
+  })
+
+  it('nothing reporting at all: "No check results yet" (unchanged)', () => {
+    expect(viewOf([], { total: 2, healthy: 0, degraded: 0, critical: 0, down: 0, monitored: 0, ecs: { scaledToZero: 0, deleting: 0, inactive: 0 } })).toEqual({ kind: 'line', line: 'No check results yet' })
+  })
+})
+
 describe('the rendered section', () => {
   class EnterAtOnce {
     constructor(private cb: IntersectionObserverCallback) {}
@@ -214,6 +247,26 @@ describe('the rendered section', () => {
     expect(screen.queryByTestId('resource-checks-undetermined')).toBeNull()
     expect(screen.getAllByTestId('resource-checks-neutral').map((b) => b.textContent)).toEqual(['1 scaled to zero'])
     expect(screen.queryByTestId('resource-checks-icon-pass')).toBeNull()
+    expect(screen.getByTestId('resource-checks-icon-neutral')).toBeInTheDocument()
+  })
+
+  it('renders the all-scaled-to-zero line in the summary and details, never "No check results yet"', async () => {
+    const body = {
+      success: true,
+      data: {
+        healthSummary: { total: 2, healthy: 0, degraded: 0, critical: 0, down: 0, monitored: 2, ecs: { scaledToZero: 1, deleting: 0, inactive: 1 } },
+        services: [ecsRow('svc-zero', 'unknown', true, ecsBlock('scaled_to_zero', 'desired_zero')), ecsRow('svc-gone', 'unknown', true, ecsBlock('inactive', 'service_inactive'))],
+        pagination: { shown: 2, total: 2, hasMore: false, cursor: null }, capturedAt: new Date().toISOString(),
+      },
+    }
+    vi.stubGlobal('IntersectionObserver', EnterAtOnce)
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => body })))
+    render(<ResourceChecksSection isDemoActive={false} organizationId="org-1" />)
+    const line = '2 ECS services, all scaled to zero or deleted · nothing running to check'
+    await waitFor(() => expect(screen.getByTestId('resource-checks-state')).toHaveTextContent(line))
+    expect(screen.getByTestId('resource-checks-details-state')).toHaveTextContent(line)
+    expect(document.body.textContent).not.toContain('No check results yet')
+    // Neither passing nor an issue: the neutral icon.
     expect(screen.getByTestId('resource-checks-icon-neutral')).toBeInTheDocument()
   })
 
