@@ -1,0 +1,21 @@
+# Offline policy linters for scripts/lint-customer-role-policies.py (CI lint job and local runs).
+# The two tools and every transitive dependency, pinned (pip freeze, 2026-12-04).
+boto3==1.44.19
+botocore==1.44.19
+cfn-lint==1.61.0
+jmespath==1.1.0
+json-cfg==0.4.2
+jsonpatch==1.48
+jsonpointer==3.12
+kwonly-args==1.0.10
+mpmath==1.3.0
+networkx==3.6.1
+parliament==1.6.4
+python-dateutil==2.9.0.post0
+PyYAML==6.0.4
+regex==2026.12.2
+s3transfer==0.19.3
+six==1.17.0
+sympy==1.14.0
+typing_extensions==4.16.0
+urllib3==2.8.0
