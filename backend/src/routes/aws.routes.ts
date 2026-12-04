@@ -274,7 +274,7 @@ async function comparePoliciesWith(
   context: string
 ): Promise<PolicyCompareResult> {
   const iam = iamClientFor(credentials)
-  if (!iam) return { unreadable: true, contractVersion: CUSTOMER_ROLE_CONTRACT_VERSION }
+  if (!iam) return { unreadable: true, contractVersion: CUSTOMER_ROLE_CONTRACT_VERSION, roleContractVersion: 'unknown' }
   return compareRolePolicies({ iam, roleArn: account.role_arn, accountId: account.account_id ?? '', context })
 }
 
