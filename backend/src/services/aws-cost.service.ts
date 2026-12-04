@@ -21,6 +21,15 @@ import {
 import { costReportStates, isProvisional, type CostReportState } from './cost-trend-report-state'
 import { aggregateInventoryRows, inventoryCostColumns, type InventoryCostTotal } from './inventory-cost'
 import { awsErrorForLog } from '../utils/aws-error-log'
+import {
+  ECS_COST_EXPLORER_SERVICE,
+  FARGATE_SPEND_FAILURE_TTL_MS,
+  FARGATE_SPEND_NOT_ENABLED,
+  FARGATE_SPEND_RECENTLY_FAILED,
+  fargateSpendBreakdownEnabled,
+} from '../config/fargate-spend'
+import { buildFargateSpend, type FargateSpend } from './fargate-spend'
+import { classifyUsageType, usageTypeForLog } from './fargate-usage-types'
 
 
 
@@ -67,6 +76,17 @@ interface CostTrendCacheEntry {
   timestamp: number
 }
 
+interface FargateSpendCacheEntry {
+  data: FargateSpend
+  timestamp: number
+}
+
+/** A failed Fargate fill (M-3): when it failed and how long it is held, nothing else. Never data, never $0. */
+interface FargateSpendFailureEntry {
+  timestamp: number
+  holdMs: number
+}
+
 /**
  * The key of every cost cache and in-flight entry (AWS connect PR B): the
  * organization AND its connection identity (awsConnectionIdentity of the
@@ -102,6 +122,14 @@ function pruneExpired<T extends { timestamp: number }>(cache: Map<string, T>, tt
  */
 export const MAX_COST_EXPLORER_PAGES = 20
 
+/**
+ * The refusal of a read that keeps paging past MAX_COST_EXPLORER_PAGES. A class of its own
+ * so a caller can tell it from other failures (the Fargate negative cache holds it for
+ * 4 h, Q-F7); the message and the name ('Error') are unchanged for every other caller and
+ * log line.
+ */
+export class CostExplorerPageCapError extends Error {}
+
 export async function getCostAndUsageAllPages(client: CostExplorerClient, input: GetCostAndUsageCommandInput): Promise<ResultByTime[]> {
   const merged: ResultByTime[] = []
   const byPeriod = new Map<string, ResultByTime>()
@@ -109,7 +137,7 @@ export async function getCostAndUsageAllPages(client: CostExplorerClient, input:
   let pages = 0
   do {
     if (pages === MAX_COST_EXPLORER_PAGES) {
-      throw new Error(`Cost Explorer returned more than ${MAX_COST_EXPLORER_PAGES} pages; the result was not used`)
+      throw new CostExplorerPageCapError(`Cost Explorer returned more than ${MAX_COST_EXPLORER_PAGES} pages; the result was not used`)
     }
     const page = await client.send(new GetCostAndUsageCommand(token ? { ...input, NextPageToken: token } : input))
     pages++
@@ -697,6 +725,15 @@ class AWSCostService {
   // all wait on the one 90d fetch.
   private costTrendInFlight: Map<string, Promise<CostTrendPoint[]>> = new Map()
 
+  // Per-org+connection cache for fetchFargateSpend (costCacheKey, keyed by its month-to-date
+  // period), with the same TTL and in-flight dedup as the caches above: one extra Cost Explorer
+  // request per fill, only while FARGATE_SPEND_BREAKDOWN_ENABLED is "true".
+  private fargateSpendCache: Map<string, FargateSpendCacheEntry> = new Map()
+  private fargateSpendInFlight: Map<string, Promise<FargateSpend>> = new Map()
+  // The negative cache (M-3), same key: a failed fill is not retried for its holdMs (Q-F7: a
+  // 20-page refusal for MONTHLY_COST_CACHE_TTL, any other failure for FARGATE_SPEND_FAILURE_TTL_MS).
+  private fargateSpendFailures: Map<string, FargateSpendFailureEntry> = new Map()
+
   // Builds no AWS client: there is no cost data without an organization, and
   // an organization's clients come only from createForOrg().
   constructor(private dbPool?: Pool) {}
@@ -1061,6 +1098,101 @@ class AWSCostService {
     const period = trendPeriodUtc('90d', now)
     const cached = this.costTrendCache.get(AWSCostService.trendCacheKey(organizationId, awsConnectionIdentity(account), '90d', period))
     return { series, account, fetchedAt: new Date(cached ? cached.timestamp : Date.now()).toISOString() }
+  }
+
+  /**
+   * Fargate billed spend breakdown (ECS/Fargate plan item 3; fargate-spend.ts): the ECS
+   * SERVICE line of the UTC month to date, split by usage type into Fargate components,
+   * account level only. Refuses (FARGATE_SPEND_NOT_ENABLED) before any read while the flag
+   * is off.
+   *
+   * Requests: the account's day states come from the 90d SERVICE series (cachedCostTrendFor:
+   * the same entry and request the Costs page's 30d/7d/3M views already use, CE-2), read
+   * first, so a failure there spends nothing on the ECS read. Then ONE GetCostAndUsage
+   * (every page) per fill of this entry, cached for MONTHLY_COST_CACHE_TTL under the
+   * month-to-date period (so a new UTC day is a new entry); concurrent callers share one
+   * in-flight fetch. A failed fill is never stored as data; its time is stored under the
+   * same key (M-3), and calls in the hold window are refused with FARGATE_SPEND_RECENTLY_FAILED
+   * before any request, so a failing or page-capped read is not billed again on every page
+   * load. The window: a read refused past MAX_COST_EXPLORER_PAGES (CostExplorerPageCapError,
+   * which will keep failing as the month to date only grows) is held as long as a success,
+   * MONTHLY_COST_CACHE_TTL (4 h, Q-F7); any other failure FARGATE_SPEND_FAILURE_TTL_MS (30 min).
+   */
+  async fetchFargateSpend(organizationId: string): Promise<FargateSpend> {
+    if (!fargateSpendBreakdownEnabled()) {
+      throw new Error(`${FARGATE_SPEND_NOT_ENABLED}: the Fargate spend breakdown is not enabled`)
+    }
+    this.requireOrganizationId(organizationId)
+
+    // The connection first (costCacheKey): none throws AWS_NOT_CONNECTED, as everywhere else.
+    const account = await requireEligibleAwsAccount(this.dbPool || pool, organizationId)
+    const now = new Date()
+    const period = monthToDatePeriodUtc(now)
+    const key = costCacheKey(organizationId, awsConnectionIdentity(account), ['fargate_spend', period.start, period.end])
+
+    const cached = this.fargateSpendCache.get(key)
+    if (cached && Date.now() - cached.timestamp < AWSCostService.MONTHLY_COST_CACHE_TTL) {
+      return cached.data
+    }
+    const inFlight = this.fargateSpendInFlight.get(key)
+    if (inFlight) {
+      return inFlight
+    }
+    const failed = this.fargateSpendFailures.get(key)
+    if (failed && Date.now() - failed.timestamp < failed.holdMs) {
+      throw new Error(`${FARGATE_SPEND_RECENTLY_FAILED}: the last read failed less than ${failed.holdMs / 60000} minutes ago; not retried yet`)
+    }
+
+    const fetchPromise = (async () => {
+      // The account's day states, exactly as the Costs page's 30d view shows them. The month
+      // to date always lies inside today-30 .. today.
+      const accountDays = thirtyDayTrendFrom(await this.cachedCostTrendFor(organizationId, account, THIRTY_DAY_TREND_SOURCE, now), now)
+
+      const orgService = await AWSCostService.createForOrg(organizationId, this.dbPool || pool, account)
+      let results: ResultByTime[]
+      try {
+        results = await getCostAndUsageAllPages(orgService.customerCostExplorer(), {
+          TimePeriod: { Start: period.start, End: period.end },
+          Granularity: Granularity.DAILY,
+          Metrics: [Metric.UNBLENDED_COST],
+          Filter: { Dimensions: { Key: 'SERVICE', Values: [ECS_COST_EXPLORER_SERVICE] } },
+          GroupBy: [
+            { Type: 'DIMENSION', Key: 'RECORD_TYPE' },
+            { Type: 'DIMENSION', Key: 'USAGE_TYPE' },
+          ],
+        })
+      } catch (error) {
+        console.error('[fargate-spend] Cost Explorer read failed:', awsErrorForLog(error))
+        throw error
+      }
+      AWSCostService.costReadSucceeded(orgService, organizationId, account, now)
+
+      const spend = buildFargateSpend({ period, results, accountDays, fetchedAt: new Date().toISOString() })
+      // S-1: an unrecognised usage type is logged by its name only (no amount, account or org),
+      // with the bucket it was counted in (other_fargate or other_ecs).
+      for (const name of spend.unrecognisedUsageTypes) {
+        console.warn(`[fargate-spend] unrecognised ECS usage type, counted as ${classifyUsageType(name).component}:`, usageTypeForLog(name))
+      }
+      pruneExpired(this.fargateSpendCache, AWSCostService.MONTHLY_COST_CACHE_TTL, Date.now())
+      this.fargateSpendCache.set(key, { data: spend, timestamp: Date.now() })
+      this.fargateSpendFailures.delete(key)
+      return spend
+    })().catch((error: unknown) => {
+      // M-3: remember the failure (its time and hold only), so the next calls in the window
+      // spend nothing. Q-F7: the 20-page refusal is held as long as a success would be cached.
+      const holdMs = error instanceof CostExplorerPageCapError ? AWSCostService.MONTHLY_COST_CACHE_TTL : FARGATE_SPEND_FAILURE_TTL_MS
+      const failedAt = Date.now()
+      for (const [k, entry] of this.fargateSpendFailures) {
+        if (failedAt - entry.timestamp >= entry.holdMs) this.fargateSpendFailures.delete(k)
+      }
+      this.fargateSpendFailures.set(key, { timestamp: failedAt, holdMs })
+      throw error
+    }).finally(() => {
+      this.fargateSpendInFlight.delete(key)
+    })
+
+    this.fargateSpendInFlight.set(key, fetchPromise)
+    return fetchPromise
   }
 
   /**

@@ -30,7 +30,7 @@ jest.mock('@aws-sdk/client-cost-explorer', () => ({
 jest.mock('../../config/database', () => ({ pool: { query: jest.fn() } }));
 
 import type { Pool } from 'pg';
-import { AWSCostService, MAX_COST_EXPLORER_PAGES, monthlyCostsRequestPeriodUtc } from '../aws-cost.service';
+import { AWSCostService, CostExplorerPageCapError, MAX_COST_EXPLORER_PAGES, monthlyCostsRequestPeriodUtc } from '../aws-cost.service';
 import { ACCOUNT_ROW, ceLedgerResponse, type CeInput } from '../../controllers/__tests__/dashboard-money-fixtures';
 
 const ORG = ACCOUNT_ROW.org_id;
@@ -223,6 +223,16 @@ describe('pagination', () => {
     mockCostExplorerSend.mockImplementation(async (command: Sent) => ({ ...ceLedgerResponse(command.input, '2026-11-11'), NextPageToken: 'again' }));
     await expect(service.fetchMonthlyCosts(ORG)).rejects.toThrow(`more than ${MAX_COST_EXPLORER_PAGES} pages`);
     expect(mockCostExplorerSend).toHaveBeenCalledTimes(MAX_COST_EXPLORER_PAGES);
+  });
+
+  it('the refusal is a CostExplorerPageCapError (Q-F7), with the same message and the plain name Error for logs', async () => {
+    at('2026-11-12T12:00:00Z');
+    mockCostExplorerSend.mockImplementation(async (command: Sent) => ({ ...ceLedgerResponse(command.input, '2026-11-11'), NextPageToken: 'again' }));
+    const error = await service.fetchMonthlyCosts(ORG).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(CostExplorerPageCapError);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).name).toBe('Error');
+    expect((error as Error).message).toBe(`Cost Explorer returned more than ${MAX_COST_EXPLORER_PAGES} pages; the result was not used`);
   });
 });
 
