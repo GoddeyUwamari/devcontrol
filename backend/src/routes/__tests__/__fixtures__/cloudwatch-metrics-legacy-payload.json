@@ -277,7 +277,18 @@
             "label": "Pending",
             "value": 0
           }
-        ]
+        ],
+        "ecs": {
+          "state": "running",
+          "stateReason": "tasks_meet_desired",
+          "launchType": "unknown",
+          "launchTypeUnknownReason": "not_returned",
+          "capacityProviders": [],
+          "desiredCount": 2,
+          "runningCount": 2,
+          "pendingCount": 0,
+          "deployment": null
+        }
       },
       {
         "resourceId": "k8s",

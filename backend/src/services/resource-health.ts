@@ -20,6 +20,7 @@
  * is itself a failure (FAILED_LIFECYCLE_STATES), which is check_failing.
  */
 import type { CloudWatchMetrics, CloudWatchServiceHealth } from './cloudwatch.service';
+import { isEcsNeutralState } from './ecs-service-health';
 
 export type ResourceHealthState = 'checks_passing' | 'check_failing' | 'no_signal' | 'not_supported';
 export type CheckResult = 'passing' | 'failing' | 'undetermined';
@@ -173,6 +174,9 @@ export function resourceHealthFrom(
       ? { state: 'check_failing', checks: check('failing'), reasons: [], ...evaluated }
       : noSignal('not_running');
   }
+  // An ECS service in a neutral state (scaled to zero, deleting, inactive) runs nothing
+  // by choice: not running, never passing and never failing (legacy status 'unknown').
+  if (row.resourceType === 'ecs' && isEcsNeutralState(row.ecs?.state)) return noSignal('not_running');
   if (!row.monitored) return noSignal('no_telemetry');
   if (row.status === 'healthy') return { state: 'checks_passing', checks: check('passing'), reasons: [], ...evaluated };
   if (row.status === 'degraded' || row.status === 'critical') {

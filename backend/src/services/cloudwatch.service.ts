@@ -1,5 +1,6 @@
 import { CloudWatchClient, GetMetricStatisticsCommand } from '@aws-sdk/client-cloudwatch'
 import { ECSClient, DescribeServicesCommand } from '@aws-sdk/client-ecs'
+import { ecsCouldntCheck, evaluateEcsServiceState, isEcsNeutralState, legacyEcsReasonOf, legacyEcsStatusOf, type EcsServiceHealthDetail } from './ecs-service-health'
 import { EKSClient, DescribeClusterCommand } from '@aws-sdk/client-eks'
 import { EC2Client, paginateDescribeVolumeStatus, VolumeStatusItem } from '@aws-sdk/client-ec2'
 import { RDSClient } from '@aws-sdk/client-rds'
@@ -100,6 +101,10 @@ export interface CloudWatchServiceHealth {
   // every capability's healthRule() and by evaluateEcsService()/evaluateEksService().
   resourceDbId: string
   resourceSortName: string | null
+  // ECS rows only (additive): the service's explicit state, launch type and the evidence
+  // behind them, codes only -- see ecs-service-health.ts. `status`, `reason`, `signals`
+  // and `metrics` above are still populated from it for existing consumers.
+  ecs?: EcsServiceHealthDetail
 }
 
 export interface CloudWatchMetrics {
@@ -210,6 +215,47 @@ export interface CloudWatchHealthSummary {
 // (down > critical > degraded > healthy), now computed server-side from the complete
 // evaluated fleet's monitored resources -- see computeMetrics().
 export type CloudWatchSystemStatus = 'healthy' | 'degraded' | 'critical' | 'down'
+
+/**
+ * An ECS row DevControl couldn't check (unrecognised or missing status, missing counts,
+ * service not found, API error, unparsed ARN). The row stays `monitored: false` (no live
+ * signal), but the fleet counts include it as monitored, and its status is always
+ * 'unknown', so the Dashboard shows it as "undetermined", never as discovered only.
+ * Founder ruling, 2026-12-03 (ECS status semantics, N-2).
+ */
+export function isEcsCouldntCheckRow(row: Pick<CloudWatchServiceHealth, 'resourceType' | 'ecs'>): boolean {
+  return row.resourceType === 'ecs' && row.ecs?.state === 'couldnt_check'
+}
+
+/**
+ * The complete-fleet healthSummary / systemStatus (see computeMetrics()). Only monitored
+ * rows contribute a status; precedence down > critical > degraded > healthy. An ECS row
+ * in couldn't check also counts as monitored (isEcsCouldntCheckRow); its status is
+ * 'unknown', so it falls in no bucket and never changes systemStatus. Exported so the
+ * counts a row produces can be tested directly.
+ */
+export function fleetHealthOf(allServices: Pick<CloudWatchServiceHealth, 'status' | 'monitored' | 'resourceType' | 'ecs'>[]): {
+  healthSummary: CloudWatchHealthSummary
+  systemStatus: CloudWatchSystemStatus
+} {
+  const monitoredServices = allServices.filter((s) => s.monitored || isEcsCouldntCheckRow(s))
+  const healthSummary: CloudWatchHealthSummary = {
+    total: allServices.length,
+    healthy: monitoredServices.filter((s) => s.status === 'healthy').length,
+    degraded: monitoredServices.filter((s) => s.status === 'degraded').length,
+    critical: monitoredServices.filter((s) => s.status === 'critical').length,
+    down: monitoredServices.filter((s) => s.status === 'down').length,
+    monitored: monitoredServices.length,
+  }
+  const systemStatus: CloudWatchSystemStatus = monitoredServices.some((s) => s.status === 'down')
+    ? 'down'
+    : monitoredServices.some((s) => s.status === 'critical')
+      ? 'critical'
+      : monitoredServices.some((s) => s.status === 'degraded')
+        ? 'degraded'
+        : 'healthy'
+  return { healthSummary, systemStatus }
+}
 
 interface InventoryRow {
   // Phase 2D: the raw aws_resources.id UUID primary key -- distinct from resource_id
@@ -1190,131 +1236,74 @@ export class CloudWatchService {
    * getMetrics() can unify it with every CloudWatch-backed type with no special casing
    * downstream — the shared *output* contract is what matters, not a shared internal
    * execution engine that ECS doesn't naturally fit.
+   *
+   * The state itself (running, scaled to zero, degraded, deploying, deployment failed,
+   * couldn't check...) and the launch type come from evaluateEcsServiceState() in
+   * ecs-service-health.ts, a pure function of the same DescribeServices response; the
+   * row's legacy status/reason/signals/metrics are derived from it, and it is returned
+   * as-is under `ecs`. No AWS text (failure reasons, rollout reasons, events) is returned.
    */
   private async evaluateEcsService(client: ECSClient, resource: InventoryRow, evidence?: EvidenceSink): Promise<CloudWatchServiceHealth> {
     const parsed = parseEcsClusterAndService(resource.resource_arn)
-    const record = (describe: QueryOutcome | null, unsupported = false) =>
-      evidence?.set(resource.id, { kind: 'point_in_time', queries: describe ? { describe } : {}, newestDatapointAt: null, unsupported })
-
-    if (!parsed) {
-      record(null, true)
+    // The neutral states (scaled to zero, deleting, inactive) are recorded as a deliberate
+    // stop (Stopped in Operational Health) and couldn't check as unsupported (never
+    // passing). A call that failed records only its outcome, as before.
+    const record = (describe: QueryOutcome | null, detail: EcsServiceHealthDetail | null) =>
+      evidence?.set(resource.id, {
+        kind: 'point_in_time',
+        queries: describe ? { describe } : {},
+        newestDatapointAt: null,
+        unsupported: detail?.state === 'couldnt_check',
+        ...(isEcsNeutralState(detail?.state) ? { stopped: true } : {}),
+      })
+    const rowFor = (detail: EcsServiceHealthDetail, description: string): CloudWatchServiceHealth => {
+      const { status, monitored } = legacyEcsStatusOf(detail)
+      const counted = detail.state !== 'couldnt_check'
+      const metrics: ServiceMetric[] = []
+      if (counted && detail.runningCount !== null) metrics.push({ label: 'Running', value: detail.runningCount })
+      if (counted && detail.desiredCount !== null) metrics.push({ label: 'Desired', value: detail.desiredCount })
+      if (counted && detail.pendingCount !== null) metrics.push({ label: 'Pending', value: detail.pendingCount })
       return {
         resourceId: resource.resource_id,
         resourceDbId: resource.id,
         resourceSortName: resource.resource_name,
         name: resource.resource_name || resource.resource_id,
-        description: 'ECS service',
-        resourceType: 'ecs',
-        status: 'unknown',
-        uptime: null,
-        responseTimeMs: null,
-        errorRate: null,
-        critical: false,
-        monitored: false,
-        reason: 'Could not determine cluster/service from resource ARN',
-      }
-    }
-
-    try {
-      const response = await client.send(
-        new DescribeServicesCommand({ cluster: parsed.cluster, services: [parsed.service] })
-      )
-
-      const svc = response.services?.[0]
-      const hasFailure = (response.failures?.length ?? 0) > 0
-
-      if (!svc || hasFailure) {
-        record('complete', true)
-        return {
-          resourceId: resource.resource_id,
-          resourceDbId: resource.id,
-          resourceSortName: resource.resource_name,
-          name: resource.resource_name || resource.resource_id,
-          description: `ECS · ${parsed.cluster}`,
-          resourceType: 'ecs',
-          status: 'unknown',
-          uptime: null,
-          responseTimeMs: null,
-          errorRate: null,
-          critical: false,
-          monitored: false,
-          reason: hasFailure
-            ? (response.failures?.[0]?.reason ?? 'ECS reported a failure describing this service')
-            : 'ECS service not found',
-        }
-      }
-
-      const desiredCount = svc.desiredCount ?? 0
-      const runningCount = svc.runningCount ?? 0
-      const pendingCount = svc.pendingCount ?? 0
-      const ecsStatus = svc.status
-
-      // Service lifecycle state (ACTIVE/DRAINING/INACTIVE) is a different concept from
-      // task health (running vs. desired count) — a DRAINING service is often a
-      // deliberate, in-progress scale-down or deployment, not a failure, so it's
-      // Degraded rather than Down. INACTIVE means genuinely deleted/deactivated.
-      let status: CloudWatchServiceHealth['status']
-      let reason: string | null
-      if (ecsStatus === 'INACTIVE') {
-        status = 'down'
-        reason = 'ECS service is inactive'
-      } else if (ecsStatus === 'DRAINING') {
-        status = 'degraded'
-        reason = 'ECS service is draining (scale-down or deployment in progress)'
-      } else if (runningCount === 0 && desiredCount > 0) {
-        status = 'critical'
-        reason = 'No tasks running for a service with a nonzero desired count'
-      } else if (runningCount < desiredCount) {
-        status = 'degraded'
-        reason = `Running ${runningCount} of ${desiredCount} desired tasks`
-      } else if (ecsStatus === 'ACTIVE') {
-        status = 'healthy'
-        reason = null
-      } else {
-        status = 'unknown'
-        reason = `Unrecognized ECS service status: ${ecsStatus ?? 'none'}`
-      }
-      record('complete', status === 'unknown')
-
-      return {
-        resourceId: resource.resource_id,
-        resourceDbId: resource.id,
-        resourceSortName: resource.resource_name,
-        name: resource.resource_name || resource.resource_id,
-        description: `ECS · ${parsed.cluster}`,
+        description,
         resourceType: 'ecs',
         status,
         uptime: null,
         responseTimeMs: null,
         errorRate: null,
         critical: false,
-        monitored: true,
-        reason,
-        signals: { desiredCount, runningCount, pendingCount },
-        metrics: [
-          { label: 'Running', value: runningCount },
-          { label: 'Desired', value: desiredCount },
-          { label: 'Pending', value: pendingCount },
-        ],
+        monitored,
+        reason: legacyEcsReasonOf(detail),
+        ...(counted
+          ? {
+              signals: { desiredCount: detail.desiredCount, runningCount: detail.runningCount, pendingCount: detail.pendingCount },
+              metrics,
+            }
+          : {}),
+        ecs: detail,
       }
+    }
+
+    if (!parsed) {
+      const detail = ecsCouldntCheck('arn_unparsed')
+      record(null, detail)
+      return rowFor(detail, 'ECS service')
+    }
+
+    try {
+      const response = await client.send(
+        new DescribeServicesCommand({ cluster: parsed.cluster, services: [parsed.service] })
+      )
+      const detail = evaluateEcsServiceState(response)
+      record('complete', detail)
+      return rowFor(detail, `ECS · ${parsed.cluster}`)
     } catch (err) {
       console.error(`[ECS] DescribeServices failed for ${parsed.cluster}/${parsed.service}:`, awsErrorForLog(err))
-      record(describeFailureOutcome(err))
-      return {
-        resourceId: resource.resource_id,
-        resourceDbId: resource.id,
-        resourceSortName: resource.resource_name,
-        name: resource.resource_name || resource.resource_id,
-        description: `ECS · ${parsed.cluster}`,
-        resourceType: 'ecs',
-        status: 'unknown',
-        uptime: null,
-        responseTimeMs: null,
-        errorRate: null,
-        critical: false,
-        monitored: false,
-        reason: 'Failed to reach the ECS API for this service',
-      }
+      record(describeFailureOutcome(err), null)
+      return rowFor(ecsCouldntCheck('api_error'), `ECS · ${parsed.cluster}`)
     }
   }
 
@@ -2352,22 +2341,7 @@ export class CloudWatchService {
     // resources contribute a status" rule, same down > critical > degraded > healthy
     // systemStatus precedence -- moved server-side because that derivation stops being
     // correct once services[] is only a page rather than the whole fleet.
-    const monitoredServices = allServices.filter((s) => s.monitored)
-    const healthSummary: CloudWatchHealthSummary = {
-      total: allServices.length,
-      healthy: monitoredServices.filter((s) => s.status === 'healthy').length,
-      degraded: monitoredServices.filter((s) => s.status === 'degraded').length,
-      critical: monitoredServices.filter((s) => s.status === 'critical').length,
-      down: monitoredServices.filter((s) => s.status === 'down').length,
-      monitored: monitoredServices.length,
-    }
-    const systemStatus: CloudWatchSystemStatus = monitoredServices.some((s) => s.status === 'down')
-      ? 'down'
-      : monitoredServices.some((s) => s.status === 'critical')
-        ? 'critical'
-        : monitoredServices.some((s) => s.status === 'degraded')
-          ? 'degraded'
-          : 'healthy'
+    const { healthSummary, systemStatus } = fleetHealthOf(allServices)
 
     const observability = await this.buildObservabilitySnapshot({
       organizationId,
