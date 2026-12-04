@@ -217,15 +217,28 @@ export interface CloudWatchHealthSummary {
 export type CloudWatchSystemStatus = 'healthy' | 'degraded' | 'critical' | 'down'
 
 /**
- * The complete-fleet healthSummary / systemStatus (see computeMetrics()). Only monitored
- * rows contribute a status; precedence down > critical > degraded > healthy. Exported
- * so the counts a row's `monitored` / `status` produce can be tested directly.
+ * An ECS row DevControl couldn't check (unrecognised or missing status, missing counts,
+ * service not found, API error, unparsed ARN). The row stays `monitored: false` (no live
+ * signal), but the fleet counts include it as monitored, and its status is always
+ * 'unknown', so the Dashboard shows it as "undetermined", never as discovered only.
+ * Founder ruling, 2026-12-03 (ECS status semantics, N-2).
  */
-export function fleetHealthOf(allServices: Pick<CloudWatchServiceHealth, 'status' | 'monitored'>[]): {
+export function isEcsCouldntCheckRow(row: Pick<CloudWatchServiceHealth, 'resourceType' | 'ecs'>): boolean {
+  return row.resourceType === 'ecs' && row.ecs?.state === 'couldnt_check'
+}
+
+/**
+ * The complete-fleet healthSummary / systemStatus (see computeMetrics()). Only monitored
+ * rows contribute a status; precedence down > critical > degraded > healthy. An ECS row
+ * in couldn't check also counts as monitored (isEcsCouldntCheckRow); its status is
+ * 'unknown', so it falls in no bucket and never changes systemStatus. Exported so the
+ * counts a row produces can be tested directly.
+ */
+export function fleetHealthOf(allServices: Pick<CloudWatchServiceHealth, 'status' | 'monitored' | 'resourceType' | 'ecs'>[]): {
   healthSummary: CloudWatchHealthSummary
   systemStatus: CloudWatchSystemStatus
 } {
-  const monitoredServices = allServices.filter((s) => s.monitored)
+  const monitoredServices = allServices.filter((s) => s.monitored || isEcsCouldntCheckRow(s))
   const healthSummary: CloudWatchHealthSummary = {
     total: allServices.length,
     healthy: monitoredServices.filter((s) => s.status === 'healthy').length,

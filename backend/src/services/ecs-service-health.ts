@@ -334,8 +334,9 @@ export function legacyEcsStatusOf(detail: EcsServiceHealthDetail): { status: Leg
       return { status: 'critical', monitored: true }
     case 'couldnt_check':
     default:
-      // Includes status_unrecognized (e.g. a status AWS adds later): not monitored, so it
-      // is in neither the Dashboard's monitored nor its undetermined count.
+      // Includes status_unrecognized (e.g. a status AWS adds later). Not monitored (no
+      // live signal), but the fleet counts still show it as undetermined on the
+      // Dashboard: see isEcsCouldntCheckRow / fleetHealthOf in cloudwatch.service.ts.
       return { status: 'unknown', monitored: false }
   }
 }

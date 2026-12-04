@@ -261,14 +261,12 @@ describe('founder ruling: a routine rolling deploy at full capacity reads Runnin
   })
 })
 
-describe('an unrecognised service status is couldn\'t check, and leaves the Dashboard counts', () => {
-  // Before this branch: status 'unknown' with monitored TRUE, so the fleet healthSummary
-  // counted it in `monitored`, and the Dashboard (lib/resource-checks.ts checkCountsFrom:
-  // undetermined = monitored - healthy - degraded - critical - down) showed it as
-  // "1 undetermined". Now it is not monitored: in `total` only, so in neither count.
+describe('founder ruling (N-2): an ECS service in couldn\'t check is counted as undetermined on the Dashboard, never discovered only', () => {
+  // The Dashboard (lib/resource-checks.ts checkCountsFrom) derives
+  // undetermined = monitored - healthy - degraded - critical - down from healthSummary.
   const undetermined = (h: ReturnType<typeof fleetHealthOf>['healthSummary']) => Math.max(0, h.monitored - h.healthy - h.degraded - h.critical - h.down)
 
-  it('PAUSED: unmonitored, no signals, in total but not in monitored or undetermined', async () => {
+  it('PAUSED (unrecognised status): couldn\'t check, and counted as undetermined', async () => {
     const { row, evidence, ohRow } = await evaluate({ services: [svc({ status: 'PAUSED' })], failures: [] })
     expect(row).toMatchObject({ status: 'unknown', monitored: false, reason: 'Unrecognized ECS service status' })
     expect(row.ecs).toMatchObject({ state: 'couldnt_check', stateReason: 'status_unrecognized' })
@@ -280,15 +278,42 @@ describe('an unrecognised service status is couldn\'t check, and leaves the Dash
     expect(health).toMatchObject({ state: 'no_signal', reasons: [{ kind: 'no_telemetry' }] })
 
     const { row: running } = await evaluate({ services: [svc()], failures: [] })
-    const now = fleetHealthOf([running, row])
-    expect(now.healthSummary).toEqual({ total: 2, healthy: 1, degraded: 0, critical: 0, down: 0, monitored: 1 })
-    expect(undetermined(now.healthSummary)).toBe(0)
-    expect(now.systemStatus).toBe('healthy')
+    const fleet = fleetHealthOf([running, row])
+    expect(fleet.healthSummary).toEqual({ total: 2, healthy: 1, degraded: 0, critical: 0, down: 0, monitored: 2 })
+    expect(undetermined(fleet.healthSummary)).toBe(1)
+    // Undetermined only: never a failure, so the overall status is unchanged.
+    expect(fleet.systemStatus).toBe('healthy')
+  })
 
-    // The pre-change row shape for the same service, through the same summary: counted.
-    const before = fleetHealthOf([running, { status: 'unknown', monitored: true }])
-    expect(before.healthSummary.monitored).toBe(2)
-    expect(undetermined(before.healthSummary)).toBe(1)
+  it.each([
+    ['status missing', { services: [svc({ status: undefined })], failures: [] }, 'status_missing'],
+    ['counts missing', { services: [svc({ desiredCount: undefined })], failures: [] }, 'counts_missing'],
+    ['counts unreadable', { services: [svc({ runningCount: -1 })], failures: [] }, 'counts_invalid'],
+    ['service not found', { services: [], failures: [{ reason: 'MISSING' }] }, 'service_not_found'],
+    ['another describe failure', { services: [], failures: [{ reason: 'OTHER' }] }, 'describe_failure'],
+    ['API error', Object.assign(new Error('denied'), { name: 'AccessDeniedException' }), 'api_error'],
+  ])('%s: counted as undetermined', async (_name, result, reason) => {
+    const { row } = await evaluate(result)
+    expect(row.ecs).toMatchObject({ state: 'couldnt_check', stateReason: reason })
+    const fleet = fleetHealthOf([row])
+    expect(fleet.healthSummary).toEqual({ total: 1, healthy: 0, degraded: 0, critical: 0, down: 0, monitored: 1 })
+    expect(undetermined(fleet.healthSummary)).toBe(1)
+    expect(fleet.systemStatus).toBe('healthy')
+  })
+
+  it('an old-format ARN (no call made) is counted as undetermined too', async () => {
+    const { row } = await evaluate({}, { resource_arn: `arn:aws:ecs:us-east-1:${ACCOUNT}:service/example-service` })
+    expect(row.ecs!.stateReason).toBe('arn_unparsed')
+    expect(undetermined(fleetHealthOf([row]).healthSummary)).toBe(1)
+  })
+
+  it('scoped to ECS couldn\'t check: other unmonitored rows stay discovered only', () => {
+    const fleet = fleetHealthOf([
+      { status: 'unknown', monitored: false, resourceType: 'eks' },
+      { status: 'unknown', monitored: false, resourceType: 'ec2' },
+      { status: 'unknown', monitored: false, resourceType: 'ecs' },
+    ])
+    expect(fleet.healthSummary).toEqual({ total: 3, healthy: 0, degraded: 0, critical: 0, down: 0, monitored: 0 })
   })
 })
 
