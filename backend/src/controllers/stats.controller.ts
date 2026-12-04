@@ -161,7 +161,9 @@ export class StatsController {
    *   FARGATE_SPEND_NOT_ENABLED, before any read.
    * - No connected account: { success: true, data: null, reason: 'not_connected' }.
    * - More than one eligible account: 409, as the trend.
-   * - Any other failure: 502. Never an empty or $0 breakdown.
+   * - Any other failure: 502. Never an empty or $0 breakdown. That includes a call
+   *   inside the negative-cache window after a failed read (FARGATE_SPEND_RECENTLY_FAILED,
+   *   M-3), which makes no Cost Explorer request.
    */
   async getFargateSpend(req: Request, res: Response): Promise<void> {
     if (!fargateSpendBreakdownEnabled()) {

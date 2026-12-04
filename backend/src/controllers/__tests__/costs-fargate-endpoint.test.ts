@@ -3,7 +3,8 @@
  *   - flag off: 503 FARGATE_SPEND_NOT_ENABLED and the service is never called;
  *   - flag on: the breakdown, unchanged; no connected account -> data null with
  *     reason not_connected; ambiguous account -> 409; any other failure -> 502
- *     (never an empty or $0 breakdown).
+ *     (never an empty or $0 breakdown), including a call refused by the
+ *     negative cache after a failed read (FARGATE_SPEND_RECENTLY_FAILED, M-3).
  * The route itself: authentication only, like /costs/trend and /costs/summary.
  * No AWS and no database: the cost service is stubbed. Figures are fixtures.
  */
@@ -14,7 +15,7 @@ import { StatsController } from '../stats.controller';
 import awsCostService from '../../services/aws-cost.service';
 import { FARGATE_SPEND_BREAKDOWN_ENABLED_ENV } from '../../config/fargate-spend';
 import { AWS_ACCOUNT_AMBIGUOUS_MESSAGE, AwsAccountAmbiguousError } from '../../repositories/aws-accounts.repository';
-import type { FargateSpend } from '../../services/fargate-spend';
+import { FARGATE_SPEND_BASIS, FARGATE_SPEND_BUCKETS, type FargateSpend } from '../../services/fargate-spend';
 
 const ORG_ID = '00000000-0000-0000-0000-0000000000f1';
 
@@ -26,7 +27,7 @@ function mockReqRes(organizationId: string | null = ORG_ID) {
   return { req, res, json, status };
 }
 
-const SPEND = { period: { start: '2026-12-01', end: '2026-12-05' }, fetchedAt: '2026-12-04T10:00:00.000Z', days: [], totals: null, byUsageType: [], dayCounts: { final: 0, updating: 0, notReported: 0 }, lineItems: 0, unrecognisedUsageTypes: [] } as FargateSpend;
+const SPEND = { period: { start: '2026-12-01', end: '2026-12-05' }, basis: FARGATE_SPEND_BASIS, buckets: FARGATE_SPEND_BUCKETS, fetchedAt: '2026-12-04T10:00:00.000Z', days: [], totals: null, byUsageType: [], dayCounts: { final: 0, updating: 0, notReported: 0 }, lineItems: 0, unrecognisedUsageTypes: [] } as FargateSpend;
 
 let fetch: jest.SpyInstance;
 
@@ -83,6 +84,14 @@ describe('flag on', () => {
     await new StatsController().getFargateSpend(req, res);
     expect(status).toHaveBeenCalledWith(409);
     expect(json).toHaveBeenCalledWith({ success: false, error: AWS_ACCOUNT_AMBIGUOUS_MESSAGE });
+  });
+
+  it('a call refused by the negative cache: 502 with the same body, never data or $0', async () => {
+    fetch.mockRejectedValue(new Error('FARGATE_SPEND_RECENTLY_FAILED: the last read failed less than 30 minutes ago; not retried yet'));
+    const { req, res, status, json } = mockReqRes();
+    await new StatsController().getFargateSpend(req, res);
+    expect(status).toHaveBeenCalledWith(502);
+    expect(json).toHaveBeenCalledWith({ success: false, error: 'The Fargate spend breakdown could not be retrieved' });
   });
 
   it('any other failure: 502, never an empty breakdown', async () => {

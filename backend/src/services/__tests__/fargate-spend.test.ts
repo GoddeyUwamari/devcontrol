@@ -2,10 +2,12 @@
  * buildFargateSpend (fargate-spend.ts), pure: net of credits and refunds by
  * the netTotal rule, components before adjustments, report states from the
  * account's 30d view, no $0 for a not-reported day, unknown usage types kept
- * as Other Fargate. Every figure is a fixture.
+ * as Other Fargate (Fargate shape) or Other ECS (never in the Fargate total;
+ * fix round H-1), every bucket's verification (M-1) and the stated basis
+ * (M-2). Every figure is a fixture.
  */
 import type { ResultByTime } from '@aws-sdk/client-cost-explorer';
-import { buildFargateSpend, type FargateSpend } from '../fargate-spend';
+import { buildFargateSpend, FARGATE_SPEND_BASIS, FARGATE_SPEND_BUCKETS, type FargateSpend } from '../fargate-spend';
 import type { CostReportState } from '../cost-trend-report-state';
 
 type G = [recordType: string, usageType: string, amount: string];
@@ -87,7 +89,8 @@ describe('net of credits and refunds (netTotal rule)', () => {
     const t = spend.totals!;
     const everyGroup = 10 + 2.5 + 1.25 + 0.1 - 12 + 3 + 0.75 + 4 - 4 - 1 + 0.4 + 2 + 0.5 + 1 + 0.3;
     expect(t.ecsNet).toBeCloseTo(everyGroup, 9);
-    expect(t.fargateUsage + t.ecsNotFargate + t.adjustments.reduce((s, a) => s + a.amount, 0)).toBeCloseTo(t.ecsNet, 9);
+    expect(t.otherEcs).toBe(0);
+    expect(t.fargateUsage + t.ecsNotFargate + t.otherEcs + t.adjustments.reduce((s, a) => s + a.amount, 0)).toBeCloseTo(t.ecsNet, 9);
     expect(t.fargateUsage).toBeCloseTo(10 + 2.5 + 1.25 + 0.1 + 3 + 0.75 + 4 + 2 + 0.5 + 1, 9);
     expect(spend.days.map((d) => d.net)).toEqual([expect.closeTo(1.85, 9), expect.closeTo(3.15, 9), expect.closeTo(3.8, 9), 0]);
   });
@@ -100,7 +103,7 @@ describe('net of credits and refunds (netTotal rule)', () => {
   });
 
   it('byUsageType lists usage records only, by |amount|, with architecture and OS', () => {
-    expect(spend.byUsageType[0]).toEqual({ usageType: 'USE1-Fargate-vCPU-Hours:perCPU', component: 'vcpu', architecture: 'x86', os: 'linux', amount: 14 });
+    expect(spend.byUsageType[0]).toEqual({ usageType: 'USE1-Fargate-vCPU-Hours:perCPU', component: 'vcpu', architecture: 'x86', os: 'linux', verification: 'verified', amount: 14 });
     expect(spend.byUsageType.find((r) => r.usageType === 'EU-Fargate-ARM-vCPU-Hours:perCPU')).toMatchObject({ architecture: 'arm', os: 'linux' });
     expect(spend.byUsageType.find((r) => r.usageType === 'USE1-Fargate-Windows-OS-Hours:perCPU')).toMatchObject({ component: 'windows_os_license', os: 'windows' });
     expect(spend.byUsageType.some((r) => r.usageType === '')).toBe(false);
@@ -178,7 +181,39 @@ describe('unrecognised usage types: Other Fargate, never dropped', () => {
     expect(spend.totals!.fargateUsage).toBe(6.5);
     expect(spend.totals!.ecsNet).toBe(6.5);
     expect(spend.unrecognisedUsageTypes).toEqual(['APS1-Fargate-NewThing', 'USE1-Fargate-GPU-Hours']);
-    expect(spend.byUsageType.find((r) => r.usageType === 'USE1-Fargate-GPU-Hours')).toEqual({ usageType: 'USE1-Fargate-GPU-Hours', component: 'other_fargate', architecture: null, os: null, amount: 5 });
+    expect(spend.byUsageType.find((r) => r.usageType === 'USE1-Fargate-GPU-Hours')).toEqual({ usageType: 'USE1-Fargate-GPU-Hours', component: 'other_fargate', architecture: null, os: null, verification: 'unrecognised', amount: 5 });
+    expect(spend.totals!.otherEcs).toBe(0);
+  });
+
+  it('H-1 (reviewer probe P5): an unknown name without the Fargate shape is Other ECS and never raises the Fargate total', () => {
+    const spend = build(
+      [
+        result('2026-12-01', [['Usage', 'USE1-ECS-SomeNewNonFargate-Hours', '5.00'], ['Usage', 'USE1-Fargate-GB-Hours', '1.00']]),
+        result('2026-12-02', [['Usage', 'USE1-ECS-Managed-Instances:c5.large', '2.00'], ['Usage', 'USE1-Fargate-GPU-Hours', '0.50'], ['Credit', 'USE1-ECS-SomeNewNonFargate-Hours', '-1.00']]),
+      ],
+      ALL_FINAL
+    );
+    const t = spend.totals!;
+    expect(t.components.other_ecs).toBe(7);
+    expect(t.otherEcs).toBe(7);
+    expect(t.components.other_fargate).toBe(0.5);
+    expect(t.fargateUsage).toBe(1.5);
+    expect(t.ecsNotFargate).toBe(0);
+    // Both Other buckets stay in the ECS net, and in the unrecognised list.
+    expect(t.ecsNet).toBe(7.5);
+    expect(t.fargateUsage + t.ecsNotFargate + t.otherEcs + t.adjustments.reduce((s, a) => s + a.amount, 0)).toBe(t.ecsNet);
+    expect(spend.unrecognisedUsageTypes).toEqual(['USE1-ECS-Managed-Instances:c5.large', 'USE1-ECS-SomeNewNonFargate-Hours', 'USE1-Fargate-GPU-Hours']);
+    expect(spend.byUsageType.find((r) => r.usageType === 'USE1-ECS-SomeNewNonFargate-Hours')).toEqual({ usageType: 'USE1-ECS-SomeNewNonFargate-Hours', component: 'other_ecs', architecture: null, os: null, verification: 'unrecognised', amount: 5 });
+    expect(spend.days[0].components).toMatchObject({ other_ecs: 5, other_fargate: 0, memory: 1 });
+  });
+
+  it('H-1: a made-up non-Fargate name added to a day leaves the Fargate total exactly where it was', () => {
+    const base: G[] = [['Usage', 'USE1-Fargate-vCPU-Hours:perCPU', '3.00'], ['Usage', 'USE1-Fargate-GB-Hours', '1.00']];
+    const without = build([result('2026-12-01', base)], { '2026-12-01': 'final' });
+    const withIt = build([result('2026-12-01', [...base, ['Usage', 'USE1-ECS-MadeUpMeter-Hours', '40.00']])], { '2026-12-01': 'final' });
+    expect(withIt.totals!.fargateUsage).toBe(without.totals!.fargateUsage);
+    expect(withIt.totals!.ecsNet).toBe(without.totals!.ecsNet + 40);
+    expect(withIt.totals!.otherEcs).toBe(40);
   });
 
   it('an unknown record type is an adjustment under its own name, still in the net', () => {
@@ -186,6 +221,75 @@ describe('unrecognised usage types: Other Fargate, never dropped', () => {
     expect(spend.totals!.adjustments).toEqual([{ recordType: 'Some New Discount', amount: -0.5 }]);
     expect(spend.totals!.ecsNet).toBe(1.5);
     expect(spend.unrecognisedUsageTypes).toEqual([]);
+  });
+});
+
+describe('verification in the response (M-1, reviewer probe P6): the Spot buckets are unverified', () => {
+  const spend = build(
+    [result('2026-12-01', [['Usage', 'USE1-SpotUsage-Fargate-GB-Hours', '2.00'], ['Usage', 'USE1-SpotUsage-Fargate-ARM-vCPU-Hours:perCPU', '1.00'], ['Usage', 'USE1-Fargate-GB-Hours', '0.50']])],
+    { '2026-12-01': 'final' }
+  );
+
+  it('every bucket carries whether it is Fargate and its verification, in display order', () => {
+    expect(spend.buckets).toEqual([
+      { component: 'vcpu', fargate: true, verification: 'verified' },
+      { component: 'memory', fargate: true, verification: 'verified' },
+      { component: 'ephemeral_storage', fargate: true, verification: 'verified' },
+      { component: 'spot_vcpu', fargate: true, verification: 'unverified' },
+      { component: 'spot_memory', fargate: true, verification: 'unverified' },
+      { component: 'windows_os_license', fargate: true, verification: 'verified' },
+      { component: 'other_fargate', fargate: true, verification: 'unrecognised' },
+      { component: 'ecs_not_fargate', fargate: false, verification: 'verified' },
+      { component: 'other_ecs', fargate: false, verification: 'unrecognised' },
+    ]);
+    expect(spend.buckets).toBe(FARGATE_SPEND_BUCKETS);
+    expect(Object.keys(spend.totals!.components)).toEqual(spend.buckets.map((b) => b.component));
+  });
+
+  it('Spot rows are unverified; on-demand rows verified', () => {
+    expect(spend.totals!.components.spot_memory).toBe(2);
+    expect(spend.byUsageType.map((r) => [r.usageType, r.component, r.verification])).toEqual([
+      ['USE1-SpotUsage-Fargate-GB-Hours', 'spot_memory', 'unverified'],
+      ['USE1-SpotUsage-Fargate-ARM-vCPU-Hours:perCPU', 'spot_vcpu', 'unverified'],
+      ['USE1-Fargate-GB-Hours', 'memory', 'verified'],
+    ]);
+  });
+
+  it('the serialised response never calls a Spot bucket or row verified', () => {
+    const json = JSON.parse(JSON.stringify(spend)) as FargateSpend;
+    for (const b of json.buckets) if (b.component.startsWith('spot_')) expect(b.verification).toBe('unverified');
+    for (const r of json.byUsageType) if (r.component.startsWith('spot_')) expect(r.verification).toBe('unverified');
+  });
+
+  it('buckets are present even when nothing is reported yet', () => {
+    const none = build([result('2026-12-01', [])], { '2026-12-01': 'not_reported' });
+    expect(none.totals).toBeNull();
+    expect(none.buckets).toBe(FARGATE_SPEND_BUCKETS);
+  });
+});
+
+describe('the accounting basis is stated (M-2): components before credits, refunds and Savings Plans; net after', () => {
+  it('every response carries the basis, which says the components do not sum to the net', () => {
+    const spend = build([result('2026-12-01', [['Usage', 'USE1-Fargate-GB-Hours', '1.00'], ['SavingsPlanNegation', 'USE1-Fargate-GB-Hours', '-0.40']])], { '2026-12-01': 'final' });
+    expect(spend.basis).toEqual({
+      components: 'usage_before_credits_refunds_savings_plans',
+      net: 'net_after_credits_refunds_savings_plans',
+      componentsSumToNet: false,
+      metric: 'UnblendedCost',
+      currency: 'USD',
+      rounding: 'unrounded',
+    });
+    expect(spend.basis).toBe(FARGATE_SPEND_BASIS);
+    // And indeed they don't: the components are 1.00, the net 0.60.
+    expect(spend.totals!.fargateUsage).toBe(1);
+    expect(spend.totals!.ecsNet).toBeCloseTo(0.6, 9);
+    const none = build([result('2026-12-01', [])], { '2026-12-01': 'not_reported' });
+    expect(none.basis).toBe(FARGATE_SPEND_BASIS);
+  });
+
+  it('the basis cannot be changed by a caller', () => {
+    expect(Object.isFrozen(FARGATE_SPEND_BASIS)).toBe(true);
+    expect(Object.isFrozen(FARGATE_SPEND_BUCKETS)).toBe(true);
   });
 });
 

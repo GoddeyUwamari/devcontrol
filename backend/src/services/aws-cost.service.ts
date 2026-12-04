@@ -21,9 +21,15 @@ import {
 import { costReportStates, isProvisional, type CostReportState } from './cost-trend-report-state'
 import { aggregateInventoryRows, inventoryCostColumns, type InventoryCostTotal } from './inventory-cost'
 import { awsErrorForLog } from '../utils/aws-error-log'
-import { ECS_COST_EXPLORER_SERVICE, FARGATE_SPEND_NOT_ENABLED, fargateSpendBreakdownEnabled } from '../config/fargate-spend'
+import {
+  ECS_COST_EXPLORER_SERVICE,
+  FARGATE_SPEND_FAILURE_TTL_MS,
+  FARGATE_SPEND_NOT_ENABLED,
+  FARGATE_SPEND_RECENTLY_FAILED,
+  fargateSpendBreakdownEnabled,
+} from '../config/fargate-spend'
 import { buildFargateSpend, type FargateSpend } from './fargate-spend'
-import { usageTypeForLog } from './fargate-usage-types'
+import { classifyUsageType, usageTypeForLog } from './fargate-usage-types'
 
 
 
@@ -72,6 +78,11 @@ interface CostTrendCacheEntry {
 
 interface FargateSpendCacheEntry {
   data: FargateSpend
+  timestamp: number
+}
+
+/** A failed Fargate fill (M-3): when it failed, and nothing else. Never data, never $0. */
+interface FargateSpendFailureEntry {
   timestamp: number
 }
 
@@ -710,6 +721,8 @@ class AWSCostService {
   // request per fill, only while FARGATE_SPEND_BREAKDOWN_ENABLED is "true".
   private fargateSpendCache: Map<string, FargateSpendCacheEntry> = new Map()
   private fargateSpendInFlight: Map<string, Promise<FargateSpend>> = new Map()
+  // The negative cache (M-3), same key: a failed fill is not retried for FARGATE_SPEND_FAILURE_TTL_MS.
+  private fargateSpendFailures: Map<string, FargateSpendFailureEntry> = new Map()
 
   // Builds no AWS client: there is no cost data without an organization, and
   // an organization's clients come only from createForOrg().
@@ -1088,7 +1101,10 @@ class AWSCostService {
    * first, so a failure there spends nothing on the ECS read. Then ONE GetCostAndUsage
    * (every page) per fill of this entry, cached for MONTHLY_COST_CACHE_TTL under the
    * month-to-date period (so a new UTC day is a new entry); concurrent callers share one
-   * in-flight fetch; errors are never stored.
+   * in-flight fetch. A failed fill is never stored as data; its time is stored under the
+   * same key for FARGATE_SPEND_FAILURE_TTL_MS (M-3), and calls in that window are refused
+   * with FARGATE_SPEND_RECENTLY_FAILED before any request, so a failing or page-capped read
+   * is not billed again on every page load.
    */
   async fetchFargateSpend(organizationId: string): Promise<FargateSpend> {
     if (!fargateSpendBreakdownEnabled()) {
@@ -1109,6 +1125,10 @@ class AWSCostService {
     const inFlight = this.fargateSpendInFlight.get(key)
     if (inFlight) {
       return inFlight
+    }
+    const failed = this.fargateSpendFailures.get(key)
+    if (failed && Date.now() - failed.timestamp < FARGATE_SPEND_FAILURE_TTL_MS) {
+      throw new Error(`${FARGATE_SPEND_RECENTLY_FAILED}: the last read failed less than ${FARGATE_SPEND_FAILURE_TTL_MS / 60000} minutes ago; not retried yet`)
     }
 
     const fetchPromise = (async () => {
@@ -1136,14 +1156,21 @@ class AWSCostService {
       AWSCostService.costReadSucceeded(orgService, organizationId, account, now)
 
       const spend = buildFargateSpend({ period, results, accountDays, fetchedAt: new Date().toISOString() })
-      // S-1: an unrecognised usage type is logged by its name only (no amount, account or org).
+      // S-1: an unrecognised usage type is logged by its name only (no amount, account or org),
+      // with the bucket it was counted in (other_fargate or other_ecs).
       for (const name of spend.unrecognisedUsageTypes) {
-        console.warn('[fargate-spend] unrecognised ECS usage type, counted as Other Fargate:', usageTypeForLog(name))
+        console.warn(`[fargate-spend] unrecognised ECS usage type, counted as ${classifyUsageType(name).component}:`, usageTypeForLog(name))
       }
       pruneExpired(this.fargateSpendCache, AWSCostService.MONTHLY_COST_CACHE_TTL, Date.now())
       this.fargateSpendCache.set(key, { data: spend, timestamp: Date.now() })
+      this.fargateSpendFailures.delete(key)
       return spend
-    })().finally(() => {
+    })().catch((error: unknown) => {
+      // M-3: remember the failure (its time only), so the next calls in the window spend nothing.
+      pruneExpired(this.fargateSpendFailures, FARGATE_SPEND_FAILURE_TTL_MS, Date.now())
+      this.fargateSpendFailures.set(key, { timestamp: Date.now() })
+      throw error
+    }).finally(() => {
       this.fargateSpendInFlight.delete(key)
     })
 

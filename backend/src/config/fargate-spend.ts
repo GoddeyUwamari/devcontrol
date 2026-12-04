@@ -21,6 +21,26 @@ export function fargateSpendBreakdownEnabled(env: NodeJS.ProcessEnv = process.en
 export const FARGATE_SPEND_NOT_ENABLED = 'FARGATE_SPEND_NOT_ENABLED';
 
 /**
+ * The short negative cache (fix round M-3). A fill that fails (the 90d read,
+ * AssumeRole, the ECS read, a read refused past 20 pages, a group without the
+ * metric) is remembered for this long per organization + connection + period,
+ * and calls in that window fail at once with FARGATE_SPEND_RECENTLY_FAILED,
+ * without any Cost Explorer request. The failure is stored as a time only:
+ * never as data, never as $0.
+ *
+ * 30 minutes bounds a failing read to 48 fills per UTC day per process
+ * (at most 48 × 20 = 960 billed pages, USD 9.60, if the page were reloaded
+ * through every window of the day; uncached it was every load), while a fixed
+ * role or a transient throttle is retried within half an hour. A reconnect
+ * (a new connection identity) is not held back at all
+ * (fargate-spend-build.md, fix round, M-3).
+ */
+export const FARGATE_SPEND_FAILURE_TTL_MS = 30 * 60 * 1000;
+
+/** The error code of a call refused by the negative cache. */
+export const FARGATE_SPEND_RECENTLY_FAILED = 'FARGATE_SPEND_RECENTLY_FAILED';
+
+/**
  * The Cost Explorer SERVICE dimension value the read is filtered to. The same
  * raw string the by-service trend already maps to "ECS"
  * (aws-cost.service.ts SERVICE_DISPLAY_NAMES), and the `servicename` of every

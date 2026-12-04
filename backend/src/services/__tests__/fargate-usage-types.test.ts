@@ -2,7 +2,9 @@
  * Fargate usage-type classifier (fargate-usage-types.ts): every known name,
  * with and without each region prefix in AWS's public AmazonECS price list
  * (offer 20261125150250), ARM, Windows, Spot and non-Fargate ECS names, and
- * unknown names, which are 'other_fargate', never guessed.
+ * unknown names, never guessed: 'other_fargate' only with the Fargate shape,
+ * else 'other_ecs', which is not a Fargate bucket (fix round H-1). Every
+ * bucket's verification: the Spot buckets are 'unverified' (M-1).
  */
 import {
   ALL_COMPONENTS,
@@ -11,6 +13,8 @@ import {
   FARGATE_USAGE_TYPES,
   isUsageRecordType,
   usageTypeForLog,
+  verificationOf,
+  COMPONENT_VERIFICATION,
   type FargateComponent,
 } from '../fargate-usage-types';
 
@@ -81,37 +85,55 @@ describe('classifyUsageType: every known name, with every price-list region pref
   });
 });
 
-describe('classifyUsageType: anything else is Other Fargate, never guessed', () => {
-  const UNKNOWN = [
+describe('classifyUsageType: an unknown name with the Fargate shape is Other Fargate, never guessed', () => {
+  // At most one region prefix, then "Fargate-" or "SpotUsage-Fargate-" (case-sensitive).
+  const UNKNOWN_FARGATE_SHAPE = [
     'USE1-Fargate-GPU-Hours', // a new Fargate meter
     'USE1-Fargate-vCPU-Hours:perCPU-v2', // a known name with a suffix
     'USE1-Fargate-vCPU-Hours', // a known name missing ":perCPU"
+    'SpotUsage-Fargate-Windows-GB-Hours', // Spot is Linux only
+    'USE1-SpotUsage-Fargate-vCPU-Hours', // a Spot spelling other than the four in the table
+    'EU-SpotUsage-Fargate-GPU-Hours',
+    'USE1-Fargate-Windows-ARM-GB-Hours',
+    'USE1-Fargate-GB-Hours ', // trailing space: still starts with the shape
+    'Fargate-NewThing', // no prefix (us-east-1 may carry none)
+    'APS10-Fargate-NewThing',
+  ];
+  for (const name of UNKNOWN_FARGATE_SHAPE) {
+    it(JSON.stringify(name), () => {
+      expect(classifyUsageType(name)).toEqual({ component: 'other_fargate', architecture: null, os: null, recognised: false, naming: null });
+    });
+  }
+});
+
+describe('classifyUsageType: an unknown name without the Fargate shape is Other ECS, never Fargate (H-1)', () => {
+  const UNKNOWN_NOT_FARGATE = [
+    'USE1-ECS-SomeNewNonFargate-Hours', // the reviewer's probe P5: "Fargate" inside the name is not the shape
+    'USE1-ECS-SomeNewMeter-Hours', // a new ECS meter
+    'USE1-ECS-Managed-Instances:-management-hours',
+    'USE1-ECS-Managed-Instances:c5.large', // a Managed Instances spelling the pattern doesn't accept
+    'USE1-SpotUsage:m5.large', // EC2 Spot naming, not Fargate
+    'USE1-SomethingFargate-Hours',
     'use1-Fargate-GB-Hours', // lower-case prefix: Cost Explorer values are case-sensitive
     'USE1-fargate-gb-hours',
     'USE1-USE2-Fargate-GB-Hours', // two prefixes
     'X-Fargate-GB-Hours', // a one-letter "prefix"
     'USE123-Fargate-GB-Hours', // three digits
     'USE1-',
-    'USE1-SpotUsage:m5.large', // EC2 Spot naming, not Fargate
-    'SpotUsage-Fargate-Windows-GB-Hours', // Spot is Linux only
-    'USE1-Fargate-Windows-ARM-GB-Hours',
-    'USE1-ECS-Managed-Instances:-management-hours',
-    'USE1-ECS-Managed-Instances:c5.large',
-    'Fargate',
-    ' USE1-Fargate-GB-Hours',
-    'USE1-Fargate-GB-Hours ',
+    'Fargate', // no "-" after it
+    ' USE1-Fargate-GB-Hours', // leading space
     'NoUsageType',
     '',
   ];
-  for (const name of UNKNOWN) {
+  for (const name of UNKNOWN_NOT_FARGATE) {
     it(JSON.stringify(name), () => {
-      expect(classifyUsageType(name)).toEqual({ component: 'other_fargate', architecture: null, os: null, recognised: false, naming: null });
+      expect(classifyUsageType(name)).toEqual({ component: 'other_ecs', architecture: null, os: null, recognised: false, naming: null });
     });
   }
 
-  it('a non-string never throws', () => {
-    expect(classifyUsageType(undefined as unknown as string).component).toBe('other_fargate');
-    expect(classifyUsageType(null as unknown as string).component).toBe('other_fargate');
+  it('a non-string never throws, and is Other ECS', () => {
+    expect(classifyUsageType(undefined as unknown as string).component).toBe('other_ecs');
+    expect(classifyUsageType(null as unknown as string).component).toBe('other_ecs');
   });
 
   it('a name on Object.prototype is not a table entry', () => {
@@ -121,9 +143,11 @@ describe('classifyUsageType: anything else is Other Fargate, never guessed', () 
 });
 
 describe('components and record types', () => {
-  it('Fargate components are every component but ecs_not_fargate, Other Fargate included', () => {
+  it('Fargate components are every component but ecs_not_fargate and other_ecs; Other Fargate is one', () => {
     expect(FARGATE_COMPONENTS).toEqual(['vcpu', 'memory', 'ephemeral_storage', 'spot_vcpu', 'spot_memory', 'windows_os_license', 'other_fargate']);
-    expect(ALL_COMPONENTS).toEqual([...FARGATE_COMPONENTS, 'ecs_not_fargate']);
+    expect(FARGATE_COMPONENTS).not.toContain('other_ecs');
+    expect(FARGATE_COMPONENTS).not.toContain('ecs_not_fargate');
+    expect(ALL_COMPONENTS).toEqual([...FARGATE_COMPONENTS, 'ecs_not_fargate', 'other_ecs']);
   });
 
   it('usage record types are split into components; every other record type is an adjustment', () => {
@@ -137,5 +161,44 @@ describe('components and record types', () => {
     expect(usageTypeForLog('USE1-Fargate-GPU-Hours')).toBe('USE1-Fargate-GPU-Hours');
     expect(usageTypeForLog('A\nB\u001b[31mC ')).toBe('A?B?[31mC?');
     expect(usageTypeForLog('x'.repeat(500))).toHaveLength(120);
+  });
+
+  it('usageTypeForLog drops every run of six or more digits (S-1), and keeps shorter ones', () => {
+    expect(usageTypeForLog('USE1-ECS-111122223333-Hours')).toBe('USE1-ECS-#-Hours');
+    expect(usageTypeForLog('A123456B1234567C')).toBe('A#B#C');
+    expect(usageTypeForLog('APS10-Fargate-12345-Hours')).toBe('APS10-Fargate-12345-Hours');
+    // A control character splitting a run doesn't hide the digits on either side of it.
+    expect(usageTypeForLog('x123456\n789012')).toBe('x#?#');
+    expect(usageTypeForLog(`${'x'.repeat(115)}111122223333`)).toBe(`${'x'.repeat(115)}#`);
+  });
+});
+
+describe('verification (M-1): the Spot buckets are unverified, never verified Fargate Spot', () => {
+  it('per bucket', () => {
+    expect(COMPONENT_VERIFICATION).toEqual({
+      vcpu: 'verified',
+      memory: 'verified',
+      ephemeral_storage: 'verified',
+      spot_vcpu: 'unverified',
+      spot_memory: 'unverified',
+      windows_os_license: 'verified',
+      other_fargate: 'unrecognised',
+      ecs_not_fargate: 'verified',
+      other_ecs: 'unrecognised',
+    });
+  });
+
+  it('per name: price-list names verified, the four Spot names unverified, unknown names unrecognised', () => {
+    for (const [name, , , , naming] of KNOWN) {
+      for (const prefix of PREFIXES) {
+        expect([prefix + name, verificationOf(classifyUsageType(prefix + name))]).toEqual([prefix + name, naming === 'aws_price_list' ? 'verified' : 'unverified']);
+      }
+    }
+    const spot = KNOWN.filter(([, component]) => component === 'spot_vcpu' || component === 'spot_memory').map(([name]) => name);
+    expect(spot).toHaveLength(4);
+    for (const name of spot) expect(verificationOf(classifyUsageType(`USE1-${name}`))).toBe('unverified');
+    expect(verificationOf(classifyUsageType('USE1-Fargate-GPU-Hours'))).toBe('unrecognised');
+    expect(verificationOf(classifyUsageType('USE1-ECS-SomeNewNonFargate-Hours'))).toBe('unrecognised');
+    expect(verificationOf(classifyUsageType('ECS-Managed-Instances:c5.large-management-hours'))).toBe('verified');
   });
 });

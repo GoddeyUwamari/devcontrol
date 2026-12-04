@@ -7,9 +7,14 @@
  *     page's trend already uses: after the page's 30d trend, the breakdown
  *     adds exactly one request;
  *   - cache: no extra request within the 4 h window; a new one after it or
- *     after 00:00 UTC; concurrent callers share one fetch; failures are not
- *     stored; a failed account read spends nothing on the ECS read;
- *   - S-1: an unknown usage type is logged by its name only.
+ *     after 00:00 UTC; concurrent callers share one fetch; a failed account
+ *     read spends nothing on the ECS read;
+ *   - the negative cache (fix round M-3): a failed fill is never stored as
+ *     data, but calls within 30 min of it are refused with no request; per
+ *     organization and connection;
+ *   - S-1: an unknown usage type is logged by its name only, long digit runs dropped;
+ *   - the reviewer's probes P1-P6 (fargate-spend-review.md), adopted with the
+ *     fixed behaviour for P3-P6.
  * Cost Explorer, STS and the database are stubs (no AWS or database call). Figures are fixtures.
  */
 const mockCostExplorerSend = jest.fn();
@@ -31,7 +36,7 @@ jest.mock('../../config/database', () => ({ pool: { query: jest.fn() } }));
 import type { Pool } from 'pg';
 import { Metric } from '@aws-sdk/client-cost-explorer';
 import { AWSCostService } from '../aws-cost.service';
-import { FARGATE_SPEND_BREAKDOWN_ENABLED_ENV } from '../../config/fargate-spend';
+import { FARGATE_SPEND_BREAKDOWN_ENABLED_ENV, FARGATE_SPEND_FAILURE_TTL_MS } from '../../config/fargate-spend';
 import { ACCOUNT_ROW, ceLedgerResponse, type CeInput } from '../../controllers/__tests__/dashboard-money-fixtures';
 
 const ORG = ACCOUNT_ROW.org_id;
@@ -146,7 +151,7 @@ describe('the request and the result', () => {
   it('S-1: an unknown usage type is logged by its name only (no amount, org or account)', async () => {
     at('2026-12-04T10:00:00Z');
     await service.fetchFargateSpend(ORG);
-    expect(warn.mock.calls).toEqual([['[fargate-spend] unrecognised ECS usage type, counted as Other Fargate:', 'USE1-Fargate-GPU-Hours']]);
+    expect(warn.mock.calls).toEqual([['[fargate-spend] unrecognised ECS usage type, counted as other_fargate:', 'USE1-Fargate-GPU-Hours']]);
     const logged = JSON.stringify(warn.mock.calls);
     expect(logged).not.toContain(ORG);
     expect(logged).not.toContain(ACCOUNT_ROW.account_id);
@@ -202,15 +207,20 @@ describe('cache reuse: the existing Cost Explorer cache rules', () => {
     expect(ecsReads()).toHaveLength(1);
   });
 
-  it('a failed ECS read is not cached: the next call asks again', async () => {
+  it('a failed ECS read is never stored as data: within 30 min the call is refused with no request; at 30 min it asks again', async () => {
     at('2026-12-04T10:00:00Z');
     mockCostExplorerSend.mockImplementationOnce(async (command: Sent) => ceLedgerResponse(command.input, '2026-12-01'));
     mockCostExplorerSend.mockImplementationOnce(async () => {
       throw Object.assign(new Error('Rate exceeded'), { name: 'LimitExceededException' });
     });
     await expect(service.fetchFargateSpend(ORG)).rejects.toThrow('Rate exceeded');
-    await service.fetchFargateSpend(ORG);
+    at('2026-12-04T10:29:59Z');
+    await expect(service.fetchFargateSpend(ORG)).rejects.toThrow(/^FARGATE_SPEND_RECENTLY_FAILED/);
+    expect(ecsReads()).toHaveLength(1);
+    at('2026-12-04T10:30:00Z');
+    const spend = await service.fetchFargateSpend(ORG);
     expect(ecsReads()).toHaveLength(2);
+    expect(spend.totals!.ecsNet).toBe(7.5);
   });
 
   it('a failed account (90d) read spends nothing on the ECS read', async () => {
@@ -228,5 +238,204 @@ describe('cache reuse: the existing Cost Explorer cache rules', () => {
     poolQuery.mockImplementation(async () => ({ rows: [{ ...ACCOUNT_ROW, id: 'acct-row-2', role_arn: 'arn:aws:iam::111122223333:role/devcontrol-readonly', account_id: '111122223333' }] }));
     await service.fetchFargateSpend(ORG);
     expect(ecsReads()).toHaveLength(2);
+  });
+});
+
+describe('the negative cache (M-3): a failed fill is not billed again on every page load', () => {
+  it('the window is 30 minutes', () => {
+    expect(FARGATE_SPEND_FAILURE_TTL_MS).toBe(30 * 60 * 1000);
+  });
+
+  it('a failed account (90d) read is remembered too: the next call makes no request at all', async () => {
+    at('2026-12-04T10:00:00Z');
+    mockCostExplorerSend.mockImplementationOnce(async () => {
+      throw new Error('AccessDeniedException');
+    });
+    await expect(service.fetchFargateSpend(ORG)).rejects.toThrow('AccessDeniedException');
+    expect(mockCostExplorerSend).toHaveBeenCalledTimes(1);
+    at('2026-12-04T10:10:00Z');
+    await expect(service.fetchFargateSpend(ORG)).rejects.toThrow(/^FARGATE_SPEND_RECENTLY_FAILED/);
+    expect(mockCostExplorerSend).toHaveBeenCalledTimes(1);
+  });
+
+  it('the refusal is an error, never data and never $0, and names no organization or account', async () => {
+    at('2026-12-04T10:00:00Z');
+    mockCostExplorerSend.mockImplementation(async (command: Sent) => {
+      if (isEcsRead(command.input)) throw new Error('ThrottlingException');
+      return ceLedgerResponse(command.input, '2026-12-01');
+    });
+    await expect(service.fetchFargateSpend(ORG)).rejects.toThrow('ThrottlingException');
+    const refused = await service.fetchFargateSpend(ORG).then(
+      (value) => ({ resolved: true as const, value }),
+      (error: Error) => ({ resolved: false as const, error })
+    );
+    expect(refused.resolved).toBe(false);
+    const message = (refused as { error: Error }).error.message;
+    expect(message).toMatch(/^FARGATE_SPEND_RECENTLY_FAILED: /);
+    expect(message).not.toContain(ORG);
+    expect(message).not.toContain(ACCOUNT_ROW.account_id);
+  });
+
+  it('concurrent callers of a failing fill share one read and all see its error', async () => {
+    at('2026-12-04T10:00:00Z');
+    mockCostExplorerSend.mockImplementation(async (command: Sent) => {
+      if (isEcsRead(command.input)) throw new Error('ThrottlingException');
+      return ceLedgerResponse(command.input, '2026-12-01');
+    });
+    const all = await Promise.allSettled([service.fetchFargateSpend(ORG), service.fetchFargateSpend(ORG), service.fetchFargateSpend(ORG)]);
+    expect(all.map((r) => r.status)).toEqual(['rejected', 'rejected', 'rejected']);
+    expect(all.map((r) => (r as PromiseRejectedResult).reason.message)).toEqual(['ThrottlingException', 'ThrottlingException', 'ThrottlingException']);
+    expect(ecsReads()).toHaveLength(1);
+  });
+
+  it('a connection change is not held back by the old connection\'s failure', async () => {
+    at('2026-12-04T10:00:00Z');
+    mockCostExplorerSend.mockImplementationOnce(async () => {
+      throw new Error('AccessDeniedException');
+    });
+    await expect(service.fetchFargateSpend(ORG)).rejects.toThrow('AccessDeniedException');
+    poolQuery.mockImplementation(async () => ({ rows: [{ ...ACCOUNT_ROW, id: 'acct-row-2', role_arn: 'arn:aws:iam::111122223333:role/devcontrol-readonly', account_id: '111122223333' }] }));
+    const spend = await service.fetchFargateSpend(ORG);
+    expect(spend.totals!.ecsNet).toBe(7.5);
+    expect(ecsReads()).toHaveLength(1);
+  });
+
+  it('after the window, a good read is cached as usual: served from the 4 h cache', async () => {
+    at('2026-12-04T10:00:00Z');
+    mockCostExplorerSend.mockImplementationOnce(async () => {
+      throw new Error('AccessDeniedException');
+    });
+    await expect(service.fetchFargateSpend(ORG)).rejects.toThrow('AccessDeniedException');
+    at('2026-12-04T10:30:00Z');
+    const first = await service.fetchFargateSpend(ORG);
+    at('2026-12-04T11:00:00Z');
+    expect(await service.fetchFargateSpend(ORG)).toBe(first);
+    expect(ecsReads()).toHaveLength(1);
+  });
+});
+
+describe('S-1: the unknown-name log', () => {
+  it('drops long digit runs, and names the bucket (other_ecs for a name without the Fargate shape)', async () => {
+    at('2026-12-04T10:00:00Z');
+    mockCostExplorerSend.mockImplementation(async (command: Sent) => {
+      if (!isEcsRead(command.input)) return ceLedgerResponse(command.input, '2026-12-01');
+      const out = ecsResponse(command.input);
+      out.ResultsByTime.forEach((r, i) => {
+        r.Groups = i === 0 ? [{ Keys: ['Usage', 'USE1-ECS-111122223333-Hours'], Metrics: { UnblendedCost: { Amount: '0.75', Unit: 'USD' } } }] : [];
+      });
+      return out;
+    });
+    await service.fetchFargateSpend(ORG);
+    expect(warn.mock.calls).toEqual([['[fargate-spend] unrecognised ECS usage type, counted as other_ecs:', 'USE1-ECS-#-Hours']]);
+    expect(JSON.stringify(warn.mock.calls)).not.toMatch(/[0-9]{6,}/);
+  });
+});
+
+/**
+ * The reviewer's probes (review-logs/ecs-fargate/fargate-spend-review.md §2, artifacts
+ * fargate.probe.test.ts), adopted as committed tests. P1 and P2 pinned behaviour that was
+ * already right; P3-P6 pinned the findings and now assert the fixed behaviour.
+ */
+describe('reviewer probes P1-P6', () => {
+  type In = Input & { NextPageToken?: string };
+  const ORG_B = '00000000-0000-4000-8000-0000000000b2';
+  const ROW_B = { ...ACCOUNT_ROW, id: 'acct-row-b', org_id: ORG_B, account_id: '111122223333', role_arn: 'arn:aws:iam::111122223333:role/devcontrol-readonly' };
+  const g = (rt: string, ut: string, amt: string) => ({ Keys: [rt, ut], Metrics: { UnblendedCost: { Amount: amt, Unit: 'USD' } } });
+  function days(input: In, groupsFor: (d: string) => unknown[]) {
+    const out = [];
+    let d = input.TimePeriod.Start;
+    while (d < input.TimePeriod.End) {
+      const [y, m, dd] = d.split('-').map(Number);
+      const n = new Date(Date.UTC(y, m - 1, dd + 1)).toISOString().slice(0, 10);
+      out.push({ TimePeriod: { Start: d, End: n }, Total: {}, Groups: groupsFor(d) });
+      d = n;
+    }
+    return out;
+  }
+  let ecsImpl: (i: In) => unknown;
+
+  beforeEach(() => {
+    at('2026-12-04T10:00:00Z');
+    ecsImpl = (i) => ({ ResultsByTime: days(i, (d) => (d <= '2026-12-01' ? [g('Usage', 'USE1-Fargate-vCPU-Hours:perCPU', '1.00')] : [])) });
+    mockCostExplorerSend.mockImplementation(async (c: { input: In }) => (isEcsRead(c.input) ? ecsImpl(c.input) : ceLedgerResponse(c.input, '2026-12-01')));
+    poolQuery.mockImplementation(async (_sql: string, params: unknown[]) => ({ rows: [params[0] === ORG_B ? ROW_B : ACCOUNT_ROW] }));
+  });
+
+  it("P1 tenant isolation: org B never receives org A's cached entry", async () => {
+    const a = await service.fetchFargateSpend(ORG);
+    ecsImpl = (i) => ({ ResultsByTime: days(i, (d) => (d <= '2026-12-01' ? [g('Usage', 'USE1-Fargate-GB-Hours', '7.00')] : [])) });
+    const b = await service.fetchFargateSpend(ORG_B);
+    expect(b).not.toBe(a);
+    expect(ecsReads()).toHaveLength(2);
+    expect(a.totals!.components.vcpu).toBe(1);
+    expect(b.totals!.components.memory).toBe(7);
+    expect(b.totals!.components.vcpu).toBe(0);
+  });
+
+  it("P1b tenant isolation of the negative cache: org A's failure never refuses org B", async () => {
+    ecsImpl = () => {
+      throw new Error('ThrottlingException');
+    };
+    await expect(service.fetchFargateSpend(ORG)).rejects.toThrow('ThrottlingException');
+    ecsImpl = (i) => ({ ResultsByTime: days(i, (d) => (d <= '2026-12-01' ? [g('Usage', 'USE1-Fargate-GB-Hours', '7.00')] : [])) });
+    const b = await service.fetchFargateSpend(ORG_B);
+    expect(b.totals!.components.memory).toBe(7);
+    await expect(service.fetchFargateSpend(ORG)).rejects.toThrow(/^FARGATE_SPEND_RECENTLY_FAILED/);
+    expect(ecsReads()).toHaveLength(2);
+  });
+
+  it('P2 pagination: every NextPageToken page is requested and merged into the same day', async () => {
+    ecsImpl = (i) =>
+      i.NextPageToken === 'p2'
+        ? { ResultsByTime: days(i, (d) => (d === '2026-12-01' ? [g('Usage', 'USE1-Fargate-GB-Hours', '2.00')] : [])) }
+        : { ResultsByTime: days(i, (d) => (d === '2026-12-01' ? [g('Usage', 'USE1-Fargate-vCPU-Hours:perCPU', '1.00')] : [])), NextPageToken: 'p2' };
+    const s = await service.fetchFargateSpend(ORG);
+    expect(ecsReads().map((i) => (i as In).NextPageToken)).toEqual([undefined, 'p2']);
+    expect(s.days[0]).toMatchObject({ date: '2026-12-01', lineItems: 2, net: 3 });
+    expect(s.totals!.components).toMatchObject({ vcpu: 1, memory: 2 });
+  });
+
+  it('P3 a read that pages past 20 is refused; within 30 min the next call spends nothing; after it, one more 20-page attempt', async () => {
+    ecsImpl = (i) => ({ ResultsByTime: days(i, () => []), NextPageToken: 'more' });
+    await expect(service.fetchFargateSpend(ORG)).rejects.toThrow(/more than 20 pages/);
+    expect(ecsReads()).toHaveLength(20);
+    for (const t of ['2026-12-04T10:00:01Z', '2026-12-04T10:15:00Z', '2026-12-04T10:29:59Z']) {
+      at(t);
+      await expect(service.fetchFargateSpend(ORG)).rejects.toThrow(/^FARGATE_SPEND_RECENTLY_FAILED/);
+    }
+    expect(ecsReads()).toHaveLength(20);
+    at('2026-12-04T10:30:00Z');
+    await expect(service.fetchFargateSpend(ORG)).rejects.toThrow(/more than 20 pages/);
+    expect(ecsReads()).toHaveLength(40);
+  });
+
+  it('P4 a complete read with a metric-less group fails; the next call within 30 min makes no request', async () => {
+    ecsImpl = (i) => ({ ResultsByTime: days(i, (d) => (d === '2026-12-01' ? [{ Keys: ['Usage', 'USE1-Fargate-GB-Hours'], Metrics: {} }] : [])) });
+    await expect(service.fetchFargateSpend(ORG)).rejects.toThrow(/COST_METRIC_MISSING/);
+    await expect(service.fetchFargateSpend(ORG)).rejects.toThrow(/^FARGATE_SPEND_RECENTLY_FAILED/);
+    expect(ecsReads()).toHaveLength(1);
+  });
+
+  it('P5 an unrecognised name with no Fargate shape is Other ECS: it never raises the Fargate total', async () => {
+    ecsImpl = (i) => ({ ResultsByTime: days(i, (d) => (d === '2026-12-01' ? [g('Usage', 'USE1-ECS-SomeNewNonFargate-Hours', '5.00')] : [])) });
+    const s = await service.fetchFargateSpend(ORG);
+    expect(s.totals!.components.other_fargate).toBe(0);
+    expect(s.totals!.components.other_ecs).toBe(5);
+    expect(s.totals!.fargateUsage).toBe(0);
+    expect(s.totals!.otherEcs).toBe(5);
+    expect(s.totals!.ecsNotFargate).toBe(0);
+    expect(s.totals!.ecsNet).toBe(5);
+  });
+
+  it('P6 the API carries the verification of the Spot buckets: unverified, never verified Fargate Spot', async () => {
+    ecsImpl = (i) => ({ ResultsByTime: days(i, (d) => (d === '2026-12-01' ? [g('Usage', 'USE1-SpotUsage-Fargate-GB-Hours', '2.00')] : [])) });
+    const s = JSON.parse(JSON.stringify(await service.fetchFargateSpend(ORG)));
+    expect(s.totals.components.spot_memory).toBe(2);
+    expect(s.byUsageType[0]).toEqual({ usageType: 'USE1-SpotUsage-Fargate-GB-Hours', component: 'spot_memory', architecture: 'x86', os: 'linux', verification: 'unverified', amount: 2 });
+    expect(s.buckets.filter((b: { component: string }) => b.component.startsWith('spot_'))).toEqual([
+      { component: 'spot_vcpu', fargate: true, verification: 'unverified' },
+      { component: 'spot_memory', fargate: true, verification: 'unverified' },
+    ]);
+    expect(s.basis).toMatchObject({ components: 'usage_before_credits_refunds_savings_plans', net: 'net_after_credits_refunds_savings_plans', componentsSumToNet: false });
   });
 });

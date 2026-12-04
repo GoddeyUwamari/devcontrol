@@ -20,12 +20,19 @@
  *     are split into components by usage type (fargate-usage-types.ts). Every
  *     other record type (Credit, Refund, SavingsPlanNegation, Tax, ...) is an
  *     adjustment, kept under its own name. Components are therefore usage
- *     BEFORE credits, refunds and Savings Plans; the net is after them.
- *   - The net is the netTotal rule: the unclamped sum of every group (so it
- *     can be negative), equal to the ECS line of the by-service trend for the
- *     same days. Nothing is floored, rounded or dropped here.
- *   - Unrecognised usage types are 'other_fargate': counted, never dropped,
- *     never guessed; their names are returned so the caller logs them (S-1).
+ *     BEFORE credits, refunds and Savings Plans; the net is after them. The
+ *     two are on different bases (M-2): the response says so in `basis`, and
+ *     the components are never to be presented as reconciling to the net.
+ *   - The net is the netTotal rule: the unclamped sum of every ECS group (so
+ *     it can be negative), on the same metric and record types as the
+ *     by-service trend. Nothing is floored, rounded or dropped here; amounts
+ *     are unrounded.
+ *   - Unrecognised usage types are 'other_fargate' (Fargate shape) or
+ *     'other_ecs' (anything else, never in the Fargate total; H-1): counted,
+ *     never dropped, never guessed; their names are returned so the caller
+ *     logs them (S-1).
+ *   - Every bucket and every byUsageType row carries its verification (M-1):
+ *     the four Fargate Spot names are 'unverified', never verified Fargate Spot.
  */
 import type { ResultByTime } from '@aws-sdk/client-cost-explorer';
 import { costMetricAmount } from './cost-month-state';
@@ -33,11 +40,14 @@ import type { CostReportState } from './cost-trend-report-state';
 import {
   ALL_COMPONENTS,
   classifyUsageType,
+  COMPONENT_VERIFICATION,
   FARGATE_COMPONENTS,
   isUsageRecordType,
+  verificationOf,
   type CpuArchitecture,
   type FargateComponent,
   type FargateOs,
+  type UsageTypeVerification,
 } from './fargate-usage-types';
 
 export type ComponentAmounts = Record<FargateComponent, number>;
@@ -61,26 +71,69 @@ export interface FargateUsageTypeAmount {
   component: FargateComponent;
   architecture: CpuArchitecture | null;
   os: FargateOs | null;
-  /** Usage records only, over reported days. */
+  /** How far this name is confirmed (M-1): the Spot names are 'unverified'. */
+  verification: UsageTypeVerification;
+  /** Usage records only, over reported days. Before credits, refunds and Savings Plans. */
   amount: number;
 }
 
+/** One bucket of `totals.components`, in display order (M-1). Static: the same in every response. */
+export interface FargateSpendBucket {
+  component: FargateComponent;
+  /** true when the bucket counts towards `totals.fargateUsage`. False for 'ecs_not_fargate' and 'other_ecs'. */
+  fargate: boolean;
+  /** 'unverified' buckets are never shown as verified (the Spot buckets until V-1). */
+  verification: UsageTypeVerification;
+}
+
+/**
+ * The accounting basis of the amounts (M-2), stated in the response so no
+ * reader has to infer it:
+ *   - components (and fargateUsage, ecsNotFargate, otherEcs, byUsageType) are
+ *     usage BEFORE credits, refunds and Savings Plans;
+ *   - net (days[].net, totals.ecsNet) is AFTER them: every ECS record type;
+ *   - the components do not sum to the net, and are never to be presented as
+ *     reconciling to it;
+ *   - amounts are unrounded USD.
+ */
+export const FARGATE_SPEND_BASIS = Object.freeze({
+  components: 'usage_before_credits_refunds_savings_plans',
+  net: 'net_after_credits_refunds_savings_plans',
+  componentsSumToNet: false,
+  metric: 'UnblendedCost',
+  currency: 'USD',
+  rounding: 'unrounded',
+} as const);
+
+export type FargateSpendBasis = typeof FARGATE_SPEND_BASIS;
+
+/** The buckets in display order, with their verification. */
+export const FARGATE_SPEND_BUCKETS: readonly FargateSpendBucket[] = Object.freeze(
+  ALL_COMPONENTS.map((component) => Object.freeze({ component, fargate: FARGATE_COMPONENTS.includes(component), verification: COMPONENT_VERIFICATION[component] }))
+);
+
 export interface FargateSpendTotals {
-  /** Usage over reported days, by component (before adjustments). */
+  /** Usage over reported days, by component: before credits, refunds and Savings Plans (basis.components). */
   components: ComponentAmounts;
-  /** Sum of the Fargate components (every component but ecs_not_fargate), 'other_fargate' included. */
+  /** Sum of the Fargate buckets (buckets[].fargate), 'other_fargate' included; never 'ecs_not_fargate' or 'other_ecs'. Usage basis. */
   fargateUsage: number;
-  /** Recognised ECS charges that are not Fargate (EC2 launch-type metering, ECS Anywhere, Managed Instances). */
+  /** Recognised ECS charges that are not Fargate (EC2 launch-type metering, ECS Anywhere, Managed Instances). Usage basis. */
   ecsNotFargate: number;
-  /** Adjustments by RECORD_TYPE, as Cost Explorer names them, largest |amount| first. */
+  /** Unrecognised ECS usage types without the Fargate shape ('other_ecs'; H-1). Usage basis; never in fargateUsage. */
+  otherEcs: number;
+  /** Credits, refunds, Savings Plans negation, tax and every other non-usage RECORD_TYPE, as Cost Explorer names them, largest |amount| first. */
   adjustments: Array<{ recordType: string; amount: number }>;
-  /** fargateUsage + ecsNotFargate + every adjustment: the ECS line's net over reported days. */
+  /** The ECS line's net over reported days: every ECS group, unclamped (basis.net). A different basis from the components. */
   ecsNet: number;
 }
 
 export interface FargateSpend {
   /** The UTC month to date: start inclusive, end exclusive (tomorrow). */
   period: { start: string; end: string };
+  /** What the amounts mean (M-2): components before credits, refunds and Savings Plans; net after. */
+  basis: FargateSpendBasis;
+  /** Every bucket of the components, in display order, with whether it is Fargate and its verification (M-1). */
+  buckets: readonly FargateSpendBucket[];
   /** When Cost Explorer answered the read (set by the service). */
   fetchedAt: string;
   days: FargateSpendDay[];
@@ -91,7 +144,7 @@ export interface FargateSpend {
   dayCounts: { final: number; updating: number; notReported: number };
   /** ECS groups over reported days; 0 = no ECS charges at all in the reported days. */
   lineItems: number;
-  /** Names that landed in 'other_fargate', sorted. Never amounts. */
+  /** Names that landed in 'other_fargate' or 'other_ecs', sorted (byUsageType says which). Never amounts. */
   unrecognisedUsageTypes: string[];
 }
 
@@ -171,7 +224,7 @@ export function buildFargateSpend(input: {
         if (!cls.recognised) unrecognised.add(usageType);
         components[cls.component] += amount;
         totals[cls.component] += amount;
-        const row = byUsageType.get(usageType) ?? { usageType, component: cls.component, architecture: cls.architecture, os: cls.os, amount: 0 };
+        const row = byUsageType.get(usageType) ?? { usageType, component: cls.component, architecture: cls.architecture, os: cls.os, verification: verificationOf(cls), amount: 0 };
         row.amount += amount;
         byUsageType.set(usageType, row);
       }
@@ -185,12 +238,14 @@ export function buildFargateSpend(input: {
 
   return {
     period: { ...input.period },
+    basis: FARGATE_SPEND_BASIS,
+    buckets: FARGATE_SPEND_BUCKETS,
     fetchedAt: input.fetchedAt,
     days,
     totals:
       reportedDays === 0
         ? null
-        : { components: totals, fargateUsage, ecsNotFargate: totals.ecs_not_fargate, adjustments, ecsNet },
+        : { components: totals, fargateUsage, ecsNotFargate: totals.ecs_not_fargate, otherEcs: totals.other_ecs, adjustments, ecsNet },
     byUsageType: reportedDays === 0 ? [] : [...byUsageType.values()].sort(byMagnitude),
     dayCounts,
     lineItems,
