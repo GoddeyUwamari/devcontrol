@@ -224,12 +224,19 @@ export const DISCOVERY_COPY = {
       `To fix this, turn on Resource Explorer in ${region}, with a default view there, in the AWS Resource Explorer console. Scans after that list your ${plural} and check their ${signals}.`,
     no_view: (region: string, plural: string, signals: string) =>
       `To fix this, create a default view for ${region} in the AWS Resource Explorer console. Scans after that list your ${plural} and check their ${signals}.`,
-    // Ruling 3: the Connect AWS page's permission checks include Resource Explorer (connect-permission-check.ts
-    // CheckedAction 'resource-explorer-2:Search', labelled "Search Resource Explorer"; its button is CHECK_AGAIN).
-    denied: () => 'Use Check again on the Connect AWS page to see which permission checks fail.',
     throttled: () => 'The next scan tries again.',
     failed: () => 'The next scan tries again.',
   } as Partial<Record<string, (region: string, plural: string, signals: string) => string>>,
+  /**
+   * The refused-access fix (ruling 3): the Connect AWS page's permission checks include Resource Explorer
+   * (connect-permission-check.ts CheckedAction 'resource-explorer-2:Search', "Search Resource Explorer"; the
+   * button is CHECK_AGAIN). Check again is owner-only (ConnectedView.tsx isOwner), so anyone else, and an
+   * unknown role, is told to ask the owner (useCheckAgainRole.ts).
+   */
+  deniedFix: {
+    owner: 'Use Check again on the Connect AWS page to see which permission checks fail.',
+    other: 'Ask your workspace owner to use Check again on the Connect AWS page to see which permission checks fail.',
+  },
   /** Not confirmed (no gap known, nothing proves the search complete): the existing D12 sentence, or why it's unknown. */
   notFinished: "Discovery didn't finish, so we can't say none exist.",
   unknown: "DevControl couldn't confirm what the last scan listed, so we can't say none exist.",

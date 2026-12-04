@@ -8,6 +8,7 @@ import { describe, it, expect } from 'vitest'
 import { bannerView, monitorView, typeCards, type MonitorRow } from '../operational-health/operationalHealthModel'
 import { tableView } from '../operational-health/resourceTableModel'
 import type { ExplorerEvidence, ExplorerGap } from '../operational-health/discoveryEvidence'
+import type { CheckAgainRole } from '../operational-health/useCheckAgainRole'
 import type { AlarmsData, Breakdown, PlanInfo, ResourcesData, SloState, Source, TableBlock } from '../operational-health/observabilityTypes'
 
 const ZERO: Breakdown = {
@@ -52,9 +53,12 @@ const gapOf = (gap: ExplorerGap): ExplorerEvidence => ({ state: 'incomplete', ga
 const KNOWN_GAPS: ExplorerGap[] = ['no_index', 'no_view', 'denied', 'throttled', 'failed', 'truncated', 'home_not_checked']
 const ALL_GAPS: ExplorerGap[] = [...KNOWN_GAPS, 'not_finished', 'unknown']
 
-const rows = (r: Source<ResourcesData>, e: ExplorerEvidence, plan: PlanInfo = PRO): MonitorRow[] =>
-  monitorView(r, ALARMS, SLO, plan, SEE, e).groups.flatMap((g) => g.rows)
-const row = (r: Source<ResourcesData>, e: ExplorerEvidence, type: string, plan: PlanInfo = PRO) => rows(r, e, plan).find((x) => x.key === `type:${type}`)!
+const rows = (r: Source<ResourcesData>, e: ExplorerEvidence, plan: PlanInfo = PRO, role?: CheckAgainRole): MonitorRow[] =>
+  monitorView(r, ALARMS, SLO, plan, SEE, e, role).groups.flatMap((g) => g.rows)
+const row = (r: Source<ResourcesData>, e: ExplorerEvidence, type: string, plan: PlanInfo = PRO, role?: CheckAgainRole) =>
+  rows(r, e, plan, role).find((x) => x.key === `type:${type}`)!
+const OWNER_FIX = 'Use Check again on the Connect AWS page to see which permission checks fail.'
+const MEMBER_FIX = 'Ask your workspace owner to use Check again on the Connect AWS page to see which permission checks fail.'
 
 const TYPES = [
   { type: 'ecs', plural: 'ECS services', signals: 'running and desired tasks' },
@@ -101,9 +105,35 @@ describe.each(TYPES)('$type: the four discovery states', ({ type, plural, signal
   it('a failed, refused or throttled Resource Explorer call → Couldn\'t check, never none found', () => {
     expect(row(none, gapOf('failed'), type).reason).toBe(`Resource Explorer ran into an error in us-east-1, so DevControl couldn't list ${plural} there. The next scan tries again.`)
     expect(row(none, gapOf('throttled'), type).reason).toBe(`AWS was busy and limited our Resource Explorer requests in us-east-1, so DevControl couldn't list ${plural} there. The next scan tries again.`)
-    expect(row(none, gapOf('denied'), type).reason).toBe(
-      `AWS refused DevControl's access to Resource Explorer in us-east-1, so DevControl couldn't list ${plural} there. Use Check again on the Connect AWS page to see which permission checks fail.`
+    expect(row(none, gapOf('denied'), type, PRO, 'owner').reason).toBe(
+      `AWS refused DevControl's access to Resource Explorer in us-east-1, so DevControl couldn't list ${plural} there. ${OWNER_FIX}`
     )
+  })
+
+  describe('refused access: the fix follows who can use Check again (owner only, as on the Connect AWS page)', () => {
+    const cause = `AWS refused DevControl's access to Resource Explorer in us-east-1`
+    it('owner → "Use Check again …" (none listed and listed)', () => {
+      expect(row(none, gapOf('denied'), type, PRO, 'owner').reason).toBe(`${cause}, so DevControl couldn't list ${plural} there. ${OWNER_FIX}`)
+      expect(row(found, gapOf('denied'), type, PRO, 'owner')).toMatchObject({
+        state: 'partly_checked',
+        reason: `${cause}, so the ${plural} listed may be incomplete or out of date. ${OWNER_FIX}`,
+      })
+    })
+    it('member (not the owner) → "Ask your workspace owner to use Check again …"', () => {
+      expect(row(none, gapOf('denied'), type, PRO, 'not_owner').reason).toBe(`${cause}, so DevControl couldn't list ${plural} there. ${MEMBER_FIX}`)
+      expect(row(found, gapOf('denied'), type, PRO, 'not_owner').reason).toBe(`${cause}, so the ${plural} listed may be incomplete or out of date. ${MEMBER_FIX}`)
+    })
+    it('unknown role, given or left out → the member wording, never the owner\'s', () => {
+      for (const role of ['unknown', undefined] as const) {
+        expect(row(none, gapOf('denied'), type, PRO, role).reason).toBe(`${cause}, so DevControl couldn't list ${plural} there. ${MEMBER_FIX}`)
+        expect(row(found, gapOf('denied'), type, PRO, role).reason).toBe(`${cause}, so the ${plural} listed may be incomplete or out of date. ${MEMBER_FIX}`)
+      }
+    })
+    it('the role changes only the refused-access sentence', () => {
+      for (const g of KNOWN_GAPS.filter((x) => x !== 'denied'))
+        for (const r of [none, found])
+          expect(row(r, gapOf(g), type, PRO, 'owner').reason).toBe(row(r, gapOf(g), type, PRO, 'not_owner').reason)
+    })
   })
 
   it('scan cut-off: the home region not checked, or the scan not finished → Couldn\'t check, never none found', () => {

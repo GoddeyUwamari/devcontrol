@@ -9,6 +9,7 @@ import { bannerView, headerView, isNotConnected, monitorView, tilesView, typeCar
 import { DEFAULT_RANGE } from './operationalHealthCopy'
 import { useOperationalHealthData } from './useOperationalHealthData'
 import { explorerTypesInPlan, resourceExplorerEvidence } from './discoveryEvidence'
+import { useCheckAgainRole } from './useCheckAgainRole'
 import { useSloSummary } from './useSloSummary'
 import { HealthHeader } from './HealthHeader'
 import { HealthBanner } from './HealthBanner'
@@ -44,7 +45,10 @@ export default function OperationalHealthV2() {
   // weigh it when the plan's discovery lists those types.
   const explorer = resourceExplorerEvidence(resources.state === 'ok' && resources.data.status === 'ok' ? resources.data.inventory_capped : null, coverage)
   const explorerForPage = explorerTypesInPlan(plan) ? explorer : null
-  const monitor = monitorView(resources, alarms, slo, plan, SEE_PLANS, explorer)
+  // A refused search's fix names Check again for the owner only (the Connect AWS page's rule); the role is read
+  // only while that reason can show.
+  const checkAgain = useCheckAgainRole(explorerForPage?.state === 'incomplete' && explorerForPage.gap === 'denied')
+  const monitor = monitorView(resources, alarms, slo, plan, SEE_PLANS, explorer, checkAgain)
   // PR3: no AWS account. No banner; the shared not-connected card sits below the tiles (header, tiles, card, What we
   // monitor, as the other not-connected pages). The header keeps its title and description, the tiles their "—",
   // What we monitor its rows; Active alarms and Resource checks have nothing to list.

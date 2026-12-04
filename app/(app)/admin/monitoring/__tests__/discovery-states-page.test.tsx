@@ -24,7 +24,12 @@ vi.mock('@/lib/api', () => {
       config?.signal?.addEventListener('abort', () => reject(Object.assign(new Error('canceled'), { name: 'CanceledError' })))
     })
   const api = { get, post: get, put: get, delete: get, patch: get }
-  return { default: api, api }
+  // The real helper (lib/api.ts): the Check again role reads GET /api/aws/accounts/checks through it.
+  const handleApiResponse = (response: { data: { success: boolean; message?: string; data: unknown } }) => {
+    if (!response.data.success) throw new Error(response.data.message || 'API request failed')
+    return response.data.data
+  }
+  return { default: api, api, handleApiResponse }
 })
 vi.mock('@/lib/hooks/use-plan', () => ({ usePlan: () => ({ status: m.plan.status, tier: m.plan.tier, isKnown: m.plan.status === 'known' }) }))
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
@@ -174,6 +179,55 @@ describe('flagged: another region\'s Resource Explorer gap', () => {
   it('a code from another region only leaves the home region\'s answer: "No … found"', async () => {
     await mount(resources(), flaggedCoverage({ warnings: ['resource_explorer_no_view'], other: { state: 'checked_with_warnings', error_code: 'resource_explorer_no_view' } }))
     expect(monitorRow('ecs')).toHaveAttribute('data-state', 'none_found')
+  })
+})
+
+describe('refused access: the fix sentence follows the Connect AWS page\'s Check again rule (owner only)', () => {
+  const CHECKS = { health: { state: 'not_checked_yet', lastResult: null, checkedAt: null, failingSince: null }, roleReplacedAt: null, permissionCheck: null, policyCheck: null, refusedSources: null }
+  const OWNER_FIX = 'Use Check again on the Connect AWS page to see which permission checks fail.'
+  const MEMBER_FIX = 'Ask your workspace owner to use Check again on the Connect AWS page to see which permission checks fail.'
+  const denied = () => homeOnlyCoverage({ warnings: ['resource_explorer_denied'] })
+  const checksCalls = () => m.calls.filter((c) => c.path === '/api/aws/accounts/checks')
+
+  it('owner (GET /checks carries checkAgain) → "Use Check again …" on all four types', async () => {
+    await mount(resources(), denied())
+    expect(checksCalls()).toHaveLength(1)
+    await answer('/api/aws/accounts/checks', ok({ ...CHECKS, checkAgain: { availableAt: null } }))
+    for (const { type } of TYPES) {
+      expect(monitorRow(type)).toHaveTextContent(OWNER_FIX)
+      expect(monitorRow(type)).not.toHaveTextContent('Ask your workspace owner')
+    }
+  })
+
+  it('member (no checkAgain) → "Ask your workspace owner …"', async () => {
+    await mount(resources(), denied())
+    await answer('/api/aws/accounts/checks', ok(CHECKS))
+    for (const { type } of TYPES) expect(monitorRow(type)).toHaveTextContent(MEMBER_FIX)
+  })
+
+  it('unknown role (the read failed, or not answered yet) → the member wording, never the owner\'s', async () => {
+    await mount(resources(), denied())
+    for (const { type } of TYPES) expect(monitorRow(type)).toHaveTextContent(MEMBER_FIX)
+    await answer('/api/aws/accounts/checks', Object.assign(new Error('500'), { response: { status: 500 } }), true)
+    for (const { type } of TYPES) {
+      expect(monitorRow(type)).toHaveTextContent(MEMBER_FIX)
+      expect(monitorRow(type)).not.toHaveTextContent(/^.*\. Use Check again/)
+    }
+  })
+
+  it('no refused-access reason → the role is never requested', async () => {
+    await mount(resources(), homeOnlyCoverage({ warnings: ['resource_explorer_no_view'] }))
+    expect(checksCalls()).toHaveLength(0)
+  })
+
+  it('the role is read once, not again on Refresh', async () => {
+    await mount(resources(), denied())
+    fireEvent.click(screen.getByRole('button', { name: /Refresh/ }))
+    await flush()
+    await answer('/api/observability/resources', ok(resources()))
+    await answer('/api/observability/alarms', ok(ALARMS_OK))
+    await answer('/api/services/coverage', coverageOk(denied()))
+    expect(checksCalls()).toHaveLength(1)
   })
 })
 
