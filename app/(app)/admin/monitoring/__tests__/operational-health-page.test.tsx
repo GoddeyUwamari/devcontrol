@@ -11,6 +11,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, act, fireEvent, within } from '@testing-library/react'
 import OperationalHealthV2 from '../operational-health/OperationalHealthV2'
+import { homeOnlyCoverage } from './__fixtures__/discovery-coverage'
 
 type Call = { path: string; signal?: AbortSignal; resolve: (v: unknown) => void; reject: (e: unknown) => void }
 
@@ -75,10 +76,15 @@ async function answer(prefix: string, value: unknown, fail = false) {
   await flush()
 }
 
-/** Answers both page requests of the current cycle. */
-async function settle(resources: unknown = resourcesOk(), alarms: unknown = ALARMS_OK) {
+/** The coverage answer of a scan that completed with no warning: discovery, Resource Explorer's included, is complete. */
+const COVERAGE_COMPLETE = homeOnlyCoverage()
+const coverageOk = (coverage: unknown) => ({ data: { success: true, coverage } })
+
+/** Answers the page requests of the current cycle (coverage too, discovery states, Dec 3). */
+async function settle(resources: unknown = resourcesOk(), alarms: unknown = ALARMS_OK, coverage: unknown = COVERAGE_COMPLETE) {
   await answer('/api/observability/resources', ok(resources))
   await answer('/api/observability/alarms', ok(alarms))
+  await answer('/api/services/coverage', coverageOk(coverage))
 }
 
 async function advance(ms: number) {
@@ -108,7 +114,7 @@ describe('requests', () => {
   it('mount: one resources (1h, 1 legacy row plus the table) and one alarms request; no legacy route, no SLO request below Enterprise', async () => {
     render(<OperationalHealthV2 />)
     await flush()
-    expect(paths().sort()).toEqual(['/api/observability/alarms', '/api/observability/resources?range=1h&pageSize=1&table=1&filter=all&page=1&lb_response_time=1'])
+    expect(paths().sort()).toEqual(['/api/observability/alarms', '/api/observability/resources?range=1h&pageSize=1&table=1&filter=all&page=1&lb_response_time=1', '/api/services/coverage'])
     await settle()
     expect(global.fetch).not.toHaveBeenCalled()
     expect(paths().some((p) => p.startsWith('/api/cloudwatch') || p.startsWith('/api/prometheus') || p.startsWith('/api/alerts'))).toBe(false)
@@ -466,6 +472,7 @@ describe('rendering', () => {
     await flush()
     await answer('/api/observability/resources', ok(resourcesOk()))
     await answer('/api/observability/alarms', httpError(500), true)
+    await answer('/api/services/coverage', coverageOk(COVERAGE_COMPLETE))
     const before = resourceCalls().length
     fireEvent.click(within(screen.getByTestId('tile-alarms')).getByRole('button', { name: 'Retry' }))
     await flush()

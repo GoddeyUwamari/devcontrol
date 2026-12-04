@@ -33,6 +33,8 @@ export const STATE_CHIP: Record<MonitorState, ChipKind> = {
   not_in_plan: 'none',
   checking: 'none',
   on_plan: 'none',
+  // Listed, but discovery has a known gap: amber like "Couldn't check", never the green of a complete check.
+  partly_checked: 'warning',
 }
 
 function Chip({ kind, children }: { kind: ChipKind; children: React.ReactNode }) {

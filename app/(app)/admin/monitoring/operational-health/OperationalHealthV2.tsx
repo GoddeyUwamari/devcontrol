@@ -8,6 +8,8 @@ import type { MonitoringRange, PlanInfo } from './observabilityTypes'
 import { bannerView, headerView, isNotConnected, monitorView, tilesView, typeCards } from './operationalHealthModel'
 import { DEFAULT_RANGE } from './operationalHealthCopy'
 import { useOperationalHealthData } from './useOperationalHealthData'
+import { explorerTypesInPlan, resourceExplorerEvidence } from './discoveryEvidence'
+import { useCheckAgainRole } from './useCheckAgainRole'
 import { useSloSummary } from './useSloSummary'
 import { HealthHeader } from './HealthHeader'
 import { HealthBanner } from './HealthBanner'
@@ -33,12 +35,20 @@ import { responseTimeView } from './responseTimeModel'
  */
 export default function OperationalHealthV2() {
   const [range, setRange] = useState<MonitoringRange>(DEFAULT_RANGE)
-  const { resources, alarms, busy, refresh, retryAlarms, table, tableSource, setTable } = useOperationalHealthData(range)
+  const { resources, alarms, coverage, busy, refresh, retryAlarms, table, tableSource, setTable } = useOperationalHealthData(range)
   const planHook = usePlan()
   const plan: PlanInfo = { status: planHook.status, tier: planHook.tier }
   const { slo, retry: retrySlo } = useSloSummary(plan)
 
-  const monitor = monitorView(resources, alarms, slo, plan, SEE_PLANS)
+  // ECS, EKS, DynamoDB and Aurora: whether the home region's Resource Explorer search is proven complete
+  // (discoveryEvidence.ts), from the same coverage answer the Services page reads. The banner and table only
+  // weigh it when the plan's discovery lists those types.
+  const explorer = resourceExplorerEvidence(resources.state === 'ok' && resources.data.status === 'ok' ? resources.data.inventory_capped : null, coverage)
+  const explorerForPage = explorerTypesInPlan(plan) ? explorer : null
+  // A refused search's fix names Check again for the owner only (the Connect AWS page's rule); the role is read
+  // only while that reason can show.
+  const checkAgain = useCheckAgainRole(explorerForPage?.state === 'incomplete' && explorerForPage.gap === 'denied')
+  const monitor = monitorView(resources, alarms, slo, plan, SEE_PLANS, explorer, checkAgain)
   // PR3: no AWS account. No banner; the shared not-connected card sits below the tiles (header, tiles, card, What we
   // monitor, as the other not-connected pages). The header keeps its title and description, the tiles their "—",
   // What we monitor its rows; Active alarms and Resource checks have nothing to list.
@@ -52,12 +62,12 @@ export default function OperationalHealthV2() {
     // The app's standard page width and gutters (as Infrastructure and Security), so the pages line up.
     <main data-testid="health-page" className="mx-auto flex max-w-[1320px] flex-col gap-5 px-4 py-6 sm:px-6 sm:py-8 lg:px-14 lg:py-10">
       <HealthHeader view={headerView(resources, alarms)} range={range} onRange={onRange} onRefresh={refresh} busy={busy} notConnected={notConnected} />
-      {!notConnected && <HealthBanner banner={bannerView(resources, alarms)} onRetry={refresh} />}
+      {!notConnected && <HealthBanner banner={bannerView(resources, alarms, explorerForPage)} onRetry={refresh} />}
       <HealthTiles tiles={tilesView(resources, alarms)} onRetry={refresh} onRetryAlarms={retryAlarms} notConnected={notConnected} />
       {notConnected && <NotConnectedCard />}
       {!notConnected && <ActiveAlarms view={alarmsListView(alarms, resources)} onRetry={retryAlarms} />}
-      <TypeCards cards={typeCards(resources)} />
-      {!notConnected && <ResourceTable view={tableView(tableSource.source, tableSource.query, undefined, resources)} query={table} onQuery={setTable} onRetry={refresh} />}
+      <TypeCards cards={typeCards(resources, explorer)} />
+      {!notConnected && <ResourceTable view={tableView(tableSource.source, tableSource.query, undefined, resources, explorerForPage)} query={table} onQuery={setTable} onRetry={refresh} />}
       <ResponseTimeChart view={responseTimeView(resources)} />
       <WhatWeMonitor groups={monitor.groups} planNote={monitor.planNote} seePlans={SEE_PLANS} onRetryAlarms={retryAlarms} onRetrySlo={retrySlo} notConnected={notConnected} />
       <RelatedLinks />

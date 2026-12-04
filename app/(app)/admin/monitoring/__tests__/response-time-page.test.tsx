@@ -14,6 +14,7 @@ import { join } from 'node:path'
 import type { ReactNode } from 'react'
 import { render, screen, act, fireEvent, within } from '@testing-library/react'
 import OperationalHealthV2 from '../operational-health/OperationalHealthV2'
+import { homeOnlyCoverage } from './__fixtures__/discovery-coverage'
 
 const m = vi.hoisted(() => {
   process.env.TZ = 'UTC'
@@ -110,6 +111,7 @@ async function mountWith(resources: unknown) {
   await flush()
   await answer('/api/observability/resources', ok(resources))
   await answer('/api/observability/alarms', ok(ALARMS_OK))
+  await answer('/api/services/coverage', { data: { success: true, coverage: homeOnlyCoverage() } })
 }
 
 const chart = () => screen.queryByTestId('lb-response-time')
@@ -131,7 +133,7 @@ describe('one resources answer', () => {
     await mountWith(res())
     expect(resourceCalls()).toHaveLength(1)
     expect(new URL(resourceCalls()[0].path, 'http://x').searchParams.get('lb_response_time')).toBe('1')
-    expect(m.calls.map((c) => c.path.split('?')[0]).sort()).toEqual(['/api/observability/alarms', '/api/observability/resources'])
+    expect(m.calls.map((c) => c.path.split('?')[0]).sort()).toEqual(['/api/observability/alarms', '/api/observability/resources', '/api/services/coverage'])
   })
 
   it('the chart component and its model import no request client', () => {

@@ -17,6 +17,10 @@ import {
   typeCards,
 } from '../operational-health/operationalHealthModel'
 import type { AlarmsData, Breakdown, PlanInfo, ResourcesData, SloState, Source } from '../operational-health/observabilityTypes'
+import type { ExplorerEvidence } from '../operational-health/discoveryEvidence'
+
+/** These tests are about other states: the home region's Resource Explorer search is proven complete. */
+const EXPLORER_COMPLETE: ExplorerEvidence = { state: 'complete' }
 
 const ZERO: Breakdown = {
   count: 0, measured: 0, passing: 0, needs_attention: 0, failing: 0, check_unknown: 0, check_failed: 0,
@@ -78,59 +82,59 @@ const loading = { state: 'loading' } as const
 
 describe('banner (D3 order)', () => {
   it('no banner until both sources answered', () => {
-    expect(bannerView(loading, okAlarms())).toBeNull()
-    expect(bannerView(healthy(), loading)).toBeNull()
+    expect(bannerView(loading, okAlarms(), EXPLORER_COMPLETE)).toBeNull()
+    expect(bannerView(healthy(), loading, EXPLORER_COMPLETE)).toBeNull()
   })
 
   it('not connected: neutral, Connect AWS', () => {
-    const b = bannerView(notOk('not_connected'), alarmsError('not_connected'))!
+    const b = bannerView(notOk('not_connected'), alarmsError('not_connected'), EXPLORER_COMPLETE)!
     expect(b).toMatchObject({ kind: 'not_connected', tone: 'neutral', headline: "CloudWatch isn't connected yet", action: { kind: 'link', href: '/connect-aws' } })
   })
 
   it('several accounts: the D4 wording, no account label', () => {
-    const b = bannerView(notOk('multiple_accounts'), alarmsError('multiple_accounts'))!
+    const b = bannerView(notOk('multiple_accounts'), alarmsError('multiple_accounts'), EXPLORER_COMPLETE)!
     expect(b.kind).toBe('multiple_accounts')
     expect([b.headline, ...b.lines].join(' ')).toBe('More than one AWS account is connected. This page checks one account, so nothing is shown yet.')
     expect(b.action).toBeNull()
   })
 
   it('issues: failing is danger and names the counts', () => {
-    const b = bannerView(okResources({ ec2: bd({ passing: 1, failing: 2, needs_attention: 1 }) }), okAlarms(1))!
+    const b = bannerView(okResources({ ec2: bd({ passing: 1, failing: 2, needs_attention: 1 }) }), okAlarms(1), EXPLORER_COMPLETE)!
     expect(b).toMatchObject({ kind: 'issues', tone: 'danger', headline: '3 resources need attention' })
     expect(b.lines[0]).toBe('2 failing · 1 needs attention · 1 CloudWatch alarm in ALARM')
   })
 
   it('O4: issues with resources needing attention add "They\'re listed first below." after the counts', () => {
-    const b = bannerView(okResources({ ec2: bd({ passing: 1, failing: 2, needs_attention: 1 }) }), okAlarms(1))!
+    const b = bannerView(okResources({ ec2: bd({ passing: 1, failing: 2, needs_attention: 1 }) }), okAlarms(1), EXPLORER_COMPLETE)!
     expect(b.lines).toEqual(['2 failing · 1 needs attention · 1 CloudWatch alarm in ALARM', "They're listed first below."])
-    const withFailedSource = bannerView(okResources({ ec2: bd({ failing: 1 }) }), alarmsError('failed'))!
+    const withFailedSource = bannerView(okResources({ ec2: bd({ failing: 1 }) }), alarmsError('failed'), EXPLORER_COMPLETE)!
     expect(withFailedSource.lines).toEqual(['1 failing', "They're listed first below.", "Some checks couldn't load, so there may be more."])
   })
 
   it('O4: alarm-only issues don\'t claim resources are listed first', () => {
-    const b = bannerView(healthy(), okAlarms(2))!
+    const b = bannerView(healthy(), okAlarms(2), EXPLORER_COMPLETE)!
     expect(b.kind).toBe('issues')
     expect(b.lines).not.toContain("They're listed first below.")
   })
 
   it('issues: needs attention alone is warning', () => {
-    expect(bannerView(okResources({ ec2: bd({ passing: 1, needs_attention: 1 }) }), okAlarms())!).toMatchObject({ kind: 'issues', tone: 'warning' })
+    expect(bannerView(okResources({ ec2: bd({ passing: 1, needs_attention: 1 }) }), okAlarms(), EXPLORER_COMPLETE)!).toMatchObject({ kind: 'issues', tone: 'warning' })
   })
 
   it('issues: an alarm in ALARM alone, with "at least" when the list is incomplete', () => {
-    const b = bannerView(healthy(), okAlarms(500, 1000, { in_alarm_complete: false }))!
+    const b = bannerView(healthy(), okAlarms(500, 1000, { in_alarm_complete: false }), EXPLORER_COMPLETE)!
     expect(b).toMatchObject({ kind: 'issues', tone: 'warning', headline: 'at least 500 CloudWatch alarms are in ALARM' })
   })
 
   it('issues beat a failed source (a known problem beats missing data), with the source named', () => {
-    const b = bannerView(okResources({ ec2: bd({ failing: 1 }) }), alarmsError('failed'))!
+    const b = bannerView(okResources({ ec2: bd({ failing: 1 }) }), alarmsError('failed'), EXPLORER_COMPLETE)!
     expect(b.kind).toBe('issues')
     expect(b.lines).toContain("Some checks couldn't load, so there may be more.")
     expect(b.action).toEqual({ kind: 'retry' })
   })
 
   it('an alarm in ALARM is an issue even when resources failed', () => {
-    expect(bannerView({ state: 'error', kind: 'failed' }, okAlarms(2))!.kind).toBe('issues')
+    expect(bannerView({ state: 'error', kind: 'failed' }, okAlarms(2), EXPLORER_COMPLETE)!.kind).toBe('issues')
   })
 
   it.each([
@@ -142,57 +146,57 @@ describe('banner (D3 order)', () => {
     ['alarms request failed', healthy(), { state: 'error', kind: 'failed' } as Source<AlarmsData>],
     ['collection partial', okResources({ ec2: bd({ passing: 2 }) }, { collection: 'partial' }), okAlarms()],
   ])('a source failed (%s): warning with Retry, never green', (_name, resources, alarms) => {
-    const b = bannerView(resources, alarms)!
+    const b = bannerView(resources, alarms, EXPLORER_COMPLETE)!
     expect(b).toMatchObject({ kind: 'source_failed', tone: 'warning', headline: "Some checks couldn't load", action: { kind: 'retry' } })
   })
 
   it.each(['not_connected', 'multiple_accounts'])('F1: alarms %s with healthy ok resources: a source that didn’t load, never green or "no alarms"', (reason) => {
-    const b = bannerView(healthy(), alarmsError(reason))!
+    const b = bannerView(healthy(), alarmsError(reason), EXPLORER_COMPLETE)!
     expect(b).toMatchObject({ kind: 'source_failed', tone: 'warning', action: { kind: 'retry' } })
     expect([b.headline, ...b.lines].join(' ')).not.toMatch(/no CloudWatch alarms are in ALARM/)
   })
 
   it.each(['not_connected', 'multiple_accounts'])('F1: alarms %s with a failing resource: issues, and says more may be missing', (reason) => {
-    const b = bannerView(okResources({ ec2: bd({ failing: 1 }) }), alarmsError(reason))!
+    const b = bannerView(okResources({ ec2: bd({ failing: 1 }) }), alarmsError(reason), EXPLORER_COMPLETE)!
     expect(b.kind).toBe('issues')
     expect(b.lines).toContain("Some checks couldn't load, so there may be more.")
   })
 
   it('F3: an ok answer without fleet_summary / type_breakdown (older backend) is a failed source, never a crash', () => {
     const old = { state: 'ok', data: { status: 'ok', region: 'us-east-1', account_count: 1, multiple_accounts: false, range: '1h', collection: 'complete', checked_at: null, captured_at: '2026-10-29T14:59:00.000Z', inventory_capped: false, inventory_capped_reasons: [] } } as unknown as Source<ResourcesData>
-    expect(bannerView(old, okAlarms())!.kind).toBe('source_failed')
-    expect(typeCards(old)).toBeNull()
+    expect(bannerView(old, okAlarms(), EXPLORER_COMPLETE)!.kind).toBe('source_failed')
+    expect(typeCards(old, EXPLORER_COMPLETE)).toBeNull()
     expect(tilesView(old, okAlarms()).checks).toMatchObject({ state: 'unavailable', retry: true })
     expect(headerView(old, okAlarms()).pill).toEqual({ tone: 'warning', text: "Couldn't check" })
-    expect(rowOf(monitorView(old, okAlarms(), { state: 'none' }, known('pro'), SEE), 'type:ec2').state).toBe('couldnt_check')
+    expect(rowOf(monitorView(old, okAlarms(), { state: 'none' }, known('pro'), SEE, EXPLORER_COMPLETE), 'type:ec2').state).toBe('couldnt_check')
   })
 
   it('a failed source beats telemetry missing', () => {
-    expect(bannerView(okResources({ ec2: bd({ passing: 1, check_unknown: 1, reporting: 1, no_telemetry: 1 }) }, { collection: 'partial' }), okAlarms())!.kind).toBe('source_failed')
+    expect(bannerView(okResources({ ec2: bd({ passing: 1, check_unknown: 1, reporting: 1, no_telemetry: 1 }) }, { collection: 'partial' }), okAlarms(), EXPLORER_COMPLETE)!.kind).toBe('source_failed')
   })
 
   it('telemetry missing: names reporting of measured', () => {
-    const b = bannerView(okResources({ rds: bd({ passing: 1, check_unknown: 1, reporting: 1, no_telemetry: 1 }) }), okAlarms())!
+    const b = bannerView(okResources({ rds: bd({ passing: 1, check_unknown: 1, reporting: 1, no_telemetry: 1 }) }), okAlarms(), EXPLORER_COMPLETE)!
     expect(b).toMatchObject({ kind: 'telemetry_missing', tone: 'warning', headline: '1 of 2 measured resources reporting telemetry' })
   })
 
   it('nothing measured: neutral, never green (only stopped and not-measured rows)', () => {
-    const b = bannerView(okResources({ ec2: bd({ stopped: 2 }), s3: bd({ not_measured: 3 }) }), okAlarms())!
+    const b = bannerView(okResources({ ec2: bd({ stopped: 2 }), s3: bd({ not_measured: 3 }) }), okAlarms(), EXPLORER_COMPLETE)!
     expect(b).toMatchObject({ kind: 'nothing_measured', tone: 'neutral', headline: 'Nothing measured yet' })
   })
 
   it('green: every measured resource passing, alarms complete with 0 in ALARM, discovery complete; scope named', () => {
-    const b = bannerView(healthy(), okAlarms(0, 3))!
+    const b = bannerView(healthy(), okAlarms(0, 3), EXPLORER_COMPLETE)!
     expect(b).toMatchObject({ kind: 'green', tone: 'success', headline: 'No issues detected in measured checks' })
     expect(b.lines[0]).toMatch(/^3 of 3 measured resources are passing, and no CloudWatch alarms are in ALARM\./)
   })
 
   it('green with exactly one measured resource', () => {
-    expect(bannerView(okResources({ ec2: bd({ passing: 1 }) }), okAlarms(0, 0))!.kind).toBe('green')
+    expect(bannerView(okResources({ ec2: bd({ passing: 1 }) }), okAlarms(0, 0), EXPLORER_COMPLETE)!.kind).toBe('green')
   })
 
   it('stopped and idle resources never turn it red or amber, and are not counted as passing', () => {
-    const b = bannerView(okResources({ ec2: bd({ passing: 1, stopped: 3 }), lambda: bd({ no_activity: 2 }) }), okAlarms())!
+    const b = bannerView(okResources({ ec2: bd({ passing: 1, stopped: 3 }), lambda: bd({ no_activity: 2 }) }), okAlarms(), EXPLORER_COMPLETE)!
     expect(b.kind).toBe('green')
     expect(b.lines[0]).toContain('1 of 1 measured resources are passing')
     expect(b.lines[0]).toContain('5 stopped or idle resources aren’t counted.')
@@ -205,7 +209,7 @@ describe('banner (D3 order)', () => {
     ['one measured row has no check result', okResources({ ec2: bd({ passing: 1, check_unknown: 1, reporting: 2 }) }), okAlarms(), 'telemetry_missing'],
     ['zero measured', okResources({}), okAlarms(), 'nothing_measured'],
   ])('green blocked: %s', (_name, resources, alarms, kind) => {
-    const b = bannerView(resources, alarms)!
+    const b = bannerView(resources, alarms, EXPLORER_COMPLETE)!
     expect(b.kind).not.toBe('green')
     if (kind) expect(b.kind).toBe(kind)
   })
@@ -293,20 +297,20 @@ describe('tiles: error is "—", never 0', () => {
 
 describe('by resource type', () => {
   it('pill "<n> of <n> passing" coloured by the worst state, with the text naming it', () => {
-    const cards = typeCards(okResources({ lambda: bd({ passing: 1, needs_attention: 1 }), ec2: bd({ passing: 2, failing: 1, stopped: 1 }), ebs: bd({ passing: 1 }) }))!
+    const cards = typeCards(okResources({ lambda: bd({ passing: 1, needs_attention: 1 }), ec2: bd({ passing: 2, failing: 1, stopped: 1 }), ebs: bd({ passing: 1 }) }), EXPLORER_COMPLETE)!
     expect(cards.map((c) => c.type)).toEqual(['ec2', 'lambda', 'ebs'])
     expect(cards[0]).toMatchObject({ title: 'EC2 · 4', pill: { tone: 'danger', text: '2 of 3 passing' }, detail: '1 failing · 1 stopped', measuredBy: 'status checks, CPU' })
     expect(cards[1].pill).toEqual({ tone: 'warning', text: '1 of 2 passing' })
     expect(cards[2].pill).toEqual({ tone: 'success', text: '1 of 1 passing' })
   })
   it('not-measured types say so, and empty types are hidden', () => {
-    const cards = typeCards(okResources({ s3: bd({ not_measured: 2 }), rds: ZERO }))!
+    const cards = typeCards(okResources({ s3: bd({ not_measured: 2 }), rds: ZERO }), EXPLORER_COMPLETE)!
     expect(cards).toHaveLength(1)
     // O4 decision 7: S3 has no AWS health metric, so it says so rather than "Not measured yet".
     expect(cards[0]).toMatchObject({ title: 'S3 · 2', pill: { tone: 'neutral', text: 'No health metric' }, measuredBy: null })
   })
   it('no cards when resources did not load', () => {
-    expect(typeCards({ state: 'error', kind: 'failed' })).toBeNull()
+    expect(typeCards({ state: 'error', kind: 'failed' }, EXPLORER_COMPLETE)).toBeNull()
   })
 })
 
@@ -318,19 +322,19 @@ describe('what we monitor', () => {
   const slo: SloState = { state: 'none' }
 
   it('groups in order, every row has a state', () => {
-    const v = monitorView(healthy(), okAlarms(), slo, known('pro'), SEE)
+    const v = monitorView(healthy(), okAlarms(), slo, known('pro'), SEE, EXPLORER_COMPLETE)
     expect(v.groups.map((g) => g.title)).toEqual(['Compute', 'Storage and databases', 'Traffic', 'Alerting', 'Configuration'])
     expect(v.planNote).toBe(false)
   })
   it('monitored, none found (discovery complete), not measured, static not measured (D9)', () => {
-    const v = monitorView(healthy(), okAlarms(), slo, known('pro'), SEE)
+    const v = monitorView(healthy(), okAlarms(), slo, known('pro'), SEE, EXPLORER_COMPLETE)
     expect(rowOf(v, 'type:ec2')).toMatchObject({ state: 'monitored', label: 'EC2 · status checks, CPU', service: 'EC2', signals: 'status checks, CPU' })
     expect(rowOf(v, 'type:lambda')).toMatchObject({ state: 'none_found', stateText: 'No functions found' })
     expect(rowOf(v, 'type:api-gateway').state).toBe('not_measured')
     for (const label of ['ElastiCache', 'SQS', 'SNS']) expect(rowOf(v, `static:${label}`)).toMatchObject({ state: 'not_measured', stateText: 'Not measured yet', reason: null })
   })
   it('O4: Traffic splits the load balancer into response time and 5xx rate rows, in order, with one state', () => {
-    const v = monitorView(healthy(), okAlarms(), slo, known('pro'), SEE)
+    const v = monitorView(healthy(), okAlarms(), slo, known('pro'), SEE, EXPLORER_COMPLETE)
     const traffic = v.groups.find((g) => g.title === 'Traffic')!
     expect(traffic.rows.map((r) => r.label)).toEqual([
       'Load balancers · response time (average)',
@@ -347,10 +351,10 @@ describe('what we monitor', () => {
 
   it('O4 decision 7: S3 says "No health metric" (card and row); API Gateway stays "Not measured yet"', () => {
     const resources = okResources({ s3: bd({ not_measured: 2 }), 'api-gateway': bd({ not_measured: 1 }) })
-    const v = monitorView(resources, okAlarms(), slo, known('pro'), SEE)
+    const v = monitorView(resources, okAlarms(), slo, known('pro'), SEE, EXPLORER_COMPLETE)
     expect(rowOf(v, 'type:s3')).toMatchObject({ state: 'not_measured', stateText: 'No health metric', label: 'S3' })
     expect(rowOf(v, 'type:api-gateway')).toMatchObject({ state: 'not_measured', stateText: 'Not measured yet' })
-    const cards = typeCards(resources)!
+    const cards = typeCards(resources, EXPLORER_COMPLETE)!
     expect(cards.find((c) => c.type === 's3')!.pill).toEqual({ tone: 'neutral', text: 'No health metric' })
     expect(cards.find((c) => c.type === 'api-gateway')!.pill).toEqual({ tone: 'neutral', text: 'Not measured yet' })
   })
@@ -365,7 +369,7 @@ describe('what we monitor', () => {
     ['Free plan', healthy(), known('free'), 'not_in_plan'],
     ['plan loading', healthy(), { status: 'loading', tier: 'free' }, 'checking'],
   ])('O4: both load balancer rows share the type state (%s)', (_name, resources, plan, state) => {
-    const v = monitorView(resources, okAlarms(), slo, plan, SEE)
+    const v = monitorView(resources, okAlarms(), slo, plan, SEE, EXPLORER_COMPLETE)
     const rt = rowOf(v, 'type:load-balancer')
     const fiveXx = rowOf(v, 'type:load-balancer:5xx')
     expect(rt.state).toBe(state)
@@ -376,19 +380,19 @@ describe('what we monitor', () => {
 
   it('D12: discovery not confirmed complete never says "No <type> found"', () => {
     for (const capped of [true, null]) {
-      const row = rowOf(monitorView(okResources({ ec2: bd({ passing: 1 }) }, { inventory_capped: capped }), okAlarms(), slo, known('pro'), SEE), 'type:lambda')
+      const row = rowOf(monitorView(okResources({ ec2: bd({ passing: 1 }) }, { inventory_capped: capped }), okAlarms(), slo, known('pro'), SEE, EXPLORER_COMPLETE), 'type:lambda')
       expect(row.state).toBe('couldnt_check')
       expect(row.stateText).not.toMatch(/found/)
     }
   })
   it('D8: Free plan, known: skipped types are "Not included in your plan", plus the plan note', () => {
-    const v = monitorView(healthy(), okAlarms(), slo, known('free'), SEE)
+    const v = monitorView(healthy(), okAlarms(), slo, known('free'), SEE, EXPLORER_COMPLETE)
     for (const t of ['lambda', 'load-balancer', 'ecs', 'eks', 'dynamodb', 'cloudfront', 'aurora']) expect(rowOf(v, `type:${t}`)).toMatchObject({ state: 'not_in_plan', stateText: 'Not included in your plan' })
     expect(rowOf(v, 'type:ec2').state).toBe('monitored')
     expect(v.planNote).toBe(true)
   })
   it('F2: plan loading: types the Free plan skips say Checking…, never "No … found"; no plan note', () => {
-    const v = monitorView(healthy(), okAlarms(), slo, { status: 'loading', tier: 'free' }, SEE)
+    const v = monitorView(healthy(), okAlarms(), slo, { status: 'loading', tier: 'free' }, SEE, EXPLORER_COMPLETE)
     expect(v.planNote).toBe(false)
     for (const t of ['lambda', 'load-balancer', 'ecs', 'eks', 'dynamodb', 'cloudfront', 'aurora']) {
       expect(rowOf(v, `type:${t}`)).toMatchObject({ state: 'checking', stateText: 'Checking…' })
@@ -398,7 +402,7 @@ describe('what we monitor', () => {
     expect(rowOf(v, 'type:rds').state).toBe('none_found')
   })
   it('F2: plan failed to load: Couldn’t check with the reason, never "No … found"; no plan note', () => {
-    const v = monitorView(healthy(), okAlarms(), slo, { status: 'error', tier: 'free' }, SEE)
+    const v = monitorView(healthy(), okAlarms(), slo, { status: 'error', tier: 'free' }, SEE, EXPLORER_COMPLETE)
     expect(v.planNote).toBe(false)
     for (const t of ['lambda', 'load-balancer', 'ecs', 'eks', 'dynamodb', 'cloudfront', 'aurora']) {
       expect(rowOf(v, `type:${t}`)).toMatchObject({ state: 'couldnt_check', reason: "Your plan couldn't be loaded." })
@@ -406,13 +410,13 @@ describe('what we monitor', () => {
   })
   it('F2: a known paid plan still says "No … found" when discovery completed', () => {
     for (const tier of ['starter', 'pro', 'enterprise'] as const) {
-      expect(rowOf(monitorView(healthy(), okAlarms(), slo, known(tier), SEE), 'type:lambda')).toMatchObject({ state: 'none_found', stateText: 'No functions found' })
+      expect(rowOf(monitorView(healthy(), okAlarms(), slo, known(tier), SEE, EXPLORER_COMPLETE), 'type:lambda')).toMatchObject({ state: 'none_found', stateText: 'No functions found' })
     }
   })
   it('no activity, couldn’t check (all queries failed), only outside scope', () => {
     const v = monitorView(
       okResources({ lambda: bd({ no_activity: 2 }), ec2: bd({ check_unknown: 2, check_failed: 2, reporting: 0, unknown: 2 }), rds: bd({ outside_scope: 1 }) }),
-      okAlarms(), slo, known('pro'), SEE
+      okAlarms(), slo, known('pro'), SEE, EXPLORER_COMPLETE
     )
     expect(rowOf(v, 'type:lambda').state).toBe('no_activity')
     expect(rowOf(v, 'type:ec2')).toMatchObject({ state: 'couldnt_check', reason: 'The checks failed or were denied.' })
@@ -420,31 +424,31 @@ describe('what we monitor', () => {
   })
   it('F5: Couldn’t check follows check results, not telemetry', () => {
     // Every measured row unknown/no_telemetry: the checks ran; there's no result, nothing failed.
-    const noTelemetry = rowOf(monitorView(okResources({ rds: bd({ check_unknown: 2, reporting: 0, no_telemetry: 2 }) }), okAlarms(), slo, known('pro'), SEE), 'type:rds')
+    const noTelemetry = rowOf(monitorView(okResources({ rds: bd({ check_unknown: 2, reporting: 0, no_telemetry: 2 }) }), okAlarms(), slo, known('pro'), SEE, EXPLORER_COMPLETE), 'type:rds')
     expect(noTelemetry).toMatchObject({ state: 'monitored', reason: 'No check result yet.' })
     // Telemetry unknown but the checks didn't fail (not_supported): not "failed or denied".
-    const notSupported = rowOf(monitorView(okResources({ ec2: bd({ check_unknown: 1, reporting: 0, unknown: 1 }) }), okAlarms(), slo, known('pro'), SEE), 'type:ec2')
+    const notSupported = rowOf(monitorView(okResources({ ec2: bd({ check_unknown: 1, reporting: 0, unknown: 1 }) }), okAlarms(), slo, known('pro'), SEE, EXPLORER_COMPLETE), 'type:ec2')
     expect(notSupported.state).toBe('monitored')
     // Every measured check failed or was denied, whatever the telemetry says.
-    const failed = rowOf(monitorView(okResources({ ec2: bd({ check_unknown: 2, check_failed: 2, reporting: 2 }) }), okAlarms(), slo, known('pro'), SEE), 'type:ec2')
+    const failed = rowOf(monitorView(okResources({ ec2: bd({ check_unknown: 2, check_failed: 2, reporting: 2 }) }), okAlarms(), slo, known('pro'), SEE, EXPLORER_COMPLETE), 'type:ec2')
     expect(failed).toMatchObject({ state: 'couldnt_check', reason: 'The checks failed or were denied.' })
     // Some failed, some judged: monitored.
-    expect(rowOf(monitorView(okResources({ ec2: bd({ passing: 1, check_unknown: 1, check_failed: 1 }) }), okAlarms(), slo, known('pro'), SEE), 'type:ec2').state).toBe('monitored')
+    expect(rowOf(monitorView(okResources({ ec2: bd({ passing: 1, check_unknown: 1, check_failed: 1 }) }), okAlarms(), slo, known('pro'), SEE, EXPLORER_COMPLETE), 'type:ec2').state).toBe('monitored')
   })
 
   it('resources failed: type rows can’t be checked, with the reason', () => {
-    const row = rowOf(monitorView({ state: 'error', kind: 'failed' }, okAlarms(), slo, known('pro'), SEE), 'type:ec2')
+    const row = rowOf(monitorView({ state: 'error', kind: 'failed' }, okAlarms(), slo, known('pro'), SEE, EXPLORER_COMPLETE), 'type:ec2')
     expect(row).toMatchObject({ state: 'couldnt_check', reason: "Resource checks couldn't load." })
   })
   it('alarms: monitored, none set, couldn’t check with Retry (never 0)', () => {
-    expect(rowOf(monitorView(healthy(), okAlarms(0, 3), slo, known('pro'), SEE), 'alarms').state).toBe('monitored')
-    expect(rowOf(monitorView(healthy(), okAlarms(0, 0), slo, known('pro'), SEE), 'alarms').state).toBe('none_set')
-    expect(rowOf(monitorView(healthy(), alarmsError('failed'), slo, known('pro'), SEE), 'alarms')).toMatchObject({ state: 'couldnt_check', retry: 'alarms' })
+    expect(rowOf(monitorView(healthy(), okAlarms(0, 3), slo, known('pro'), SEE, EXPLORER_COMPLETE), 'alarms').state).toBe('monitored')
+    expect(rowOf(monitorView(healthy(), okAlarms(0, 0), slo, known('pro'), SEE, EXPLORER_COMPLETE), 'alarms').state).toBe('none_set')
+    expect(rowOf(monitorView(healthy(), alarmsError('failed'), slo, known('pro'), SEE, EXPLORER_COMPLETE), 'alarms')).toMatchObject({ state: 'couldnt_check', retry: 'alarms' })
   })
 })
 
 describe('SLO row (D13)', () => {
-  const view = (s: SloState) => rowOf(monitorView(healthy(), okAlarms(), s, known('enterprise'), SEE), 'slos')
+  const view = (s: SloState) => rowOf(monitorView(healthy(), okAlarms(), s, known('enterprise'), SEE, EXPLORER_COMPLETE), 'slos')
   it('maps plan and result', () => {
     expect(sloStateFor({ status: 'loading', tier: 'free' }, { state: 'idle' })).toEqual({ state: 'loading' })
     expect(sloStateFor({ status: 'error', tier: 'free' }, { state: 'idle' })).toEqual({ state: 'plan_error' })
@@ -471,25 +475,25 @@ describe('tidy: the green banner names its coverage boundary', () => {
     `${passing} of ${measured} measured resources are passing, and no CloudWatch alarms are in ALARM. Some resource types and signals aren’t measured yet; see "What we monitor".`
 
   it('keeps the measured-checks headline and sentence unchanged, then adds "{m} of {t} resources have health checks."', () => {
-    const b = bannerView(healthy(), okAlarms(0, 3))!
+    const b = bannerView(healthy(), okAlarms(0, 3), EXPLORER_COMPLETE)!
     expect(b).toMatchObject({ kind: 'green', headline: 'No issues detected in measured checks' })
     expect(b.lines).toEqual([OLD_LINE(3, 3), '3 of 3 resources have health checks.'])
   })
 
   it('with S3 buckets: the S3 clause, and the buckets count in the total, never in the measured', () => {
-    const b = bannerView(okResources({ ec2: bd({ passing: 2 }), s3: bd({ not_measured: 4 }) }), okAlarms())!
+    const b = bannerView(okResources({ ec2: bd({ passing: 2 }), s3: bd({ not_measured: 4 }) }), okAlarms(), EXPLORER_COMPLETE)!
     expect(b.kind).toBe('green')
     expect(b.lines).toEqual([OLD_LINE(2, 2), '2 of 6 resources have health checks; S3 buckets have no health metric.'])
   })
 
   it('stopped, idle and outside-scope resources are in the total but never counted as having health checks', () => {
-    const b = bannerView(okResources({ ec2: bd({ passing: 1, stopped: 3 }), lambda: bd({ no_activity: 2 }), rds: bd({ outside_scope: 1 }) }), okAlarms())!
+    const b = bannerView(okResources({ ec2: bd({ passing: 1, stopped: 3 }), lambda: bd({ no_activity: 2 }), rds: bd({ outside_scope: 1 }) }), okAlarms(), EXPLORER_COMPLETE)!
     expect(b.kind).toBe('green')
     expect(b.lines.at(-1)).toBe('1 of 7 resources have health checks.')
   })
 
   it('one resource: singular', () => {
-    expect(bannerView(okResources({ ec2: bd({ passing: 1 }) }), okAlarms())!.lines.at(-1)).toBe('1 of 1 resource has health checks.')
+    expect(bannerView(okResources({ ec2: bd({ passing: 1 }) }), okAlarms(), EXPLORER_COMPLETE)!.lines.at(-1)).toBe('1 of 1 resource has health checks.')
   })
 
   it.each<[string, Source<ResourcesData>, Source<AlarmsData>]>([
@@ -499,7 +503,7 @@ describe('tidy: the green banner names its coverage boundary', () => {
     ['nothing measured', okResources({ s3: bd({ not_measured: 2 }) }), okAlarms()],
     ['telemetry missing', okResources({ rds: bd({ passing: 1, check_unknown: 1, reporting: 1, no_telemetry: 1 }) }), okAlarms()],
   ])('other banners are unchanged: no coverage sentence (%s)', (_name, resources, alarms) => {
-    const b = bannerView(resources, alarms)!
+    const b = bannerView(resources, alarms, EXPLORER_COMPLETE)!
     expect(b.kind).not.toBe('green')
     expect(b.lines.join(' ')).not.toMatch(/have health checks|has health checks/)
   })
@@ -546,7 +550,7 @@ describe('tidy: "What we monitor" keeps every check and status from before', () 
 
   it.each(Object.keys(CASES))('%s: the same groups, rows, states, reasons, links and retries; only the agreed text changes', (name) => {
     const [r, a, slo, plan] = CASES[name]
-    const after = monitorView(r, a, slo, plan, SEE).groups
+    const after = monitorView(r, a, slo, plan, SEE, EXPLORER_COMPLETE).groups
     const expected = BEFORE[name].map((g) => ({
       title: g.title,
       rows: g.rows.map((row) => ({ ...row, label: labelAfter(row.label as string), stateText: textAfter(row.stateText as string) })),
@@ -558,7 +562,7 @@ describe('tidy: "What we monitor" keeps every check and status from before', () 
 
   it.each(Object.keys(CASES))('%s: no unmeasured category is ever monitored or passing', (name) => {
     const [r, a, slo, plan] = CASES[name]
-    const rows = monitorView(r, a, slo, plan, SEE).groups.flatMap((g) => g.rows)
+    const rows = monitorView(r, a, slo, plan, SEE, EXPLORER_COMPLETE).groups.flatMap((g) => g.rows)
     for (const key of ['type:s3', 'type:api-gateway', 'static:ElastiCache', 'static:Network and Gateway Load Balancers', 'static:SQS', 'static:SNS']) {
       const row = rows.find((x) => x.key === key)!
       expect(row.state).toBe('not_measured')
@@ -568,7 +572,7 @@ describe('tidy: "What we monitor" keeps every check and status from before', () 
   })
 
   it('shorter labels (mock §3)', () => {
-    const rows = monitorView(healthy(), okAlarms(), { state: 'none' }, known('pro'), SEE).groups.flatMap((g) => g.rows)
+    const rows = monitorView(healthy(), okAlarms(), { state: 'none' }, known('pro'), SEE, EXPLORER_COMPLETE).groups.flatMap((g) => g.rows)
     const row = (key: string) => rows.find((x) => x.key === key)!
     expect(row('type:load-balancer').label).toBe('Load balancers · response time (average)')
     expect(row('type:load-balancer:5xx').label).toBe('Load balancers · 5xx rate')

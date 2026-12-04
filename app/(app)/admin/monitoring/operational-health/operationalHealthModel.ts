@@ -13,6 +13,11 @@
  *       a neutral "can't confirm".
  *   D8  Free plan: types its discovery skips say "Not included in your plan".
  *   D12 "No <type> found" only when inventory_capped is exactly false.
+ *
+ * Discovery states (Dec 3, ops-health discovery states): ECS, EKS, DynamoDB and
+ * Aurora are listed only by the home region's Resource Explorer search, so their
+ * rows also need that search proven complete (discoveryEvidence.ts): found,
+ * none found, partly checked (listed, but a known gap) or couldn't check.
  */
 import { PLAN_DISPLAY_NAME } from '@/lib/plan/plan-names'
 import type { AlarmsData, Breakdown, PlanInfo, ResourcesData, ResourcesOk, SloState, Source } from './observabilityTypes'
@@ -29,7 +34,11 @@ import {
   TYPE_ORDER,
   TYPE_PLURAL,
   type MonitorRowDef,
+  DISCOVERY_COPY,
+  CHECKED_SIGNALS,
 } from './operationalHealthCopy'
+import { isKnownGap, RESOURCE_EXPLORER_TYPES, type ExplorerEvidence, type ExplorerGap } from './discoveryEvidence'
+import type { CheckAgainRole } from './useCheckAgainRole'
 
 export type Tone = 'danger' | 'warning' | 'success' | 'neutral'
 
@@ -122,8 +131,11 @@ function scopeExtras(f: Breakdown): string {
   return parts.join(' ')
 }
 
-/** Null while either source is still on its first load. */
-export function bannerView(resources: Source<ResourcesData>, alarms: Source<AlarmsData>): BannerView | null {
+/**
+ * Null while either source is still on its first load. `explorer`: the home region's Resource Explorer
+ * evidence, or null when the plan's discovery doesn't list the types it covers (Free).
+ */
+export function bannerView(resources: Source<ResourcesData>, alarms: Source<AlarmsData>, explorer: ExplorerEvidence | null): BannerView | null {
   if (resources.state === 'loading' || alarms.state === 'loading') return null
 
   if (resources.state === 'ok' && resources.data.status === 'not_connected') {
@@ -218,6 +230,17 @@ export function bannerView(resources: Source<ResourcesData>, alarms: Source<Alar
       tone: 'neutral',
       headline: "We can't confirm every resource was found",
       lines: [`${n(fleet.passing)} of ${n(fleet.measured)} measured resources are passing, but resource discovery didn't finish or was capped.`],
+      action: null,
+    }
+  }
+  // Nor while the types only Resource Explorer lists aren't proven listed (never green on an unproven search).
+  if (explorer?.state === 'loading') return null
+  if (explorer?.state === 'incomplete') {
+    return {
+      kind: 'unconfirmed',
+      tone: 'neutral',
+      headline: "We can't confirm every resource was found",
+      lines: [DISCOVERY_COPY.bannerLine(fleet.passing, fleet.measured, r!.region)],
       action: null,
     }
   }
@@ -376,10 +399,15 @@ export interface TypeCard {
 /** "No health metric" for a type AWS gives no health signal for (S3), else "Not measured yet". */
 const notMeasuredLabel = (type: string) => (NO_HEALTH_METRIC_TYPES.has(type) ? STATE_LABEL.no_health_metric : STATE_LABEL.not_measured)
 
-/** Worst state first: failing, needs attention, can't be checked, passing. Text carries the meaning. */
-function typeCard(type: string, b: Breakdown): TypeCard {
+/**
+ * Worst state first: failing, needs attention, can't be checked, passing. Text carries the meaning. A type
+ * only Resource Explorer lists says "Partly checked" first while its list has a known gap (the count is
+ * what was listed, not a verified total).
+ */
+function typeCard(type: string, b: Breakdown, explorer: ExplorerEvidence): TypeCard {
   const title = `${TYPE_LABEL[type] ?? type} · ${n(b.count)}`
   const details: string[] = []
+  if (RESOURCE_EXPLORER_TYPES.has(type) && isKnownGap(explorer)) details.push(DISCOVERY_COPY.typeCardDetail)
   if (b.failing > 0) details.push(`${n(b.failing)} failing`)
   if (b.needs_attention > 0) details.push(`${n(b.needs_attention)} ${b.needs_attention === 1 ? 'needs' : 'need'} attention`)
   if (b.check_unknown > 0) details.push(`${n(b.check_unknown)} can't be checked`)
@@ -399,12 +427,12 @@ function typeCard(type: string, b: Breakdown): TypeCard {
   return { type, title, pill: { tone, text: `${n(b.passing)} of ${n(b.measured)} passing` }, detail: details.join(' · ') || null, measuredBy }
 }
 
-export function typeCards(resources: Source<ResourcesData>): TypeCard[] | null {
+export function typeCards(resources: Source<ResourcesData>, explorer: ExplorerEvidence): TypeCard[] | null {
   const r = resourcesOk(resources)
   if (!r) return null
   const types = Object.keys(r.type_breakdown).filter((t) => r.type_breakdown[t].count > 0)
   types.sort((x, y) => (TYPE_ORDER.indexOf(x) + 1 || 99) - (TYPE_ORDER.indexOf(y) + 1 || 99))
-  return types.map((t) => typeCard(t, r.type_breakdown[t]))
+  return types.map((t) => typeCard(t, r.type_breakdown[t], explorer))
 }
 
 // ---------------------------------------------------------------- what we monitor
@@ -420,6 +448,7 @@ export type MonitorState =
   | 'not_in_plan'
   | 'checking'
   | 'on_plan'
+  | 'partly_checked'
 
 export interface MonitorRow {
   key: string
@@ -441,7 +470,27 @@ export interface MonitorGroup {
 
 const rowLabel = (service: string, signals: string | null) => (signals ? `${service} · ${signals}` : service)
 
-function typeRow(type: string, resources: Source<ResourcesData>, plan: PlanInfo, signal?: { signals?: string; key?: string }): MonitorRow {
+/**
+ * Why a type only Resource Explorer lists can't be counted as searched in full: the cause, then (none listed)
+ * "couldn't list" or (some listed) "may be incomplete", then the fix when there is one. A refused search's
+ * fix depends on who can use Check again: the owner uses it; anyone else (or an unknown role) asks the owner.
+ */
+function explorerReason(type: string, gap: ExplorerGap, region: string, listed: boolean, checkAgain: CheckAgainRole): string {
+  if (gap === 'not_finished') return DISCOVERY_COPY.notFinished
+  if (gap === 'unknown') return DISCOVERY_COPY.unknown
+  const plural = TYPE_PLURAL[type] ?? type
+  const lead = `${DISCOVERY_COPY.cause[gap](region)}, ${listed ? DISCOVERY_COPY.mayBeIncomplete(plural) : DISCOVERY_COPY.couldntList(plural)}`
+  const fix =
+    gap === 'denied'
+      ? checkAgain === 'owner' ? DISCOVERY_COPY.deniedFix.owner : DISCOVERY_COPY.deniedFix.other
+      : DISCOVERY_COPY.fix[gap]?.(region, plural, CHECKED_SIGNALS[type] ?? '')
+  return fix ? `${lead} ${fix}` : lead
+}
+
+function typeRow(
+  type: string, resources: Source<ResourcesData>, plan: PlanInfo, explorer: ExplorerEvidence, checkAgain: CheckAgainRole,
+  signal?: { signals?: string; key?: string },
+): MonitorRow {
   const key = signal?.key ?? `type:${type}`
   const service = TYPE_LABEL[type] ?? type
   const signals = signal?.signals ?? MEASURED_BY[type] ?? null
@@ -469,19 +518,32 @@ function typeRow(type: string, resources: Source<ResourcesData>, plan: PlanInfo,
   }
 
   const b = r.type_breakdown[type]
+  const viaExplorer = RESOURCE_EXPLORER_TYPES.has(type)
   if (!b || b.count === 0) {
+    // None found only when the search that lists the type is proven complete; zero rows alone prove nothing.
+    if (viaExplorer && explorer.state === 'loading') return row('checking', STATE_LABEL.checking)
+    if (viaExplorer && explorer.state === 'incomplete') return row('couldnt_check', STATE_LABEL.couldnt_check, explorerReason(type, explorer.gap, r.region, false, checkAgain))
     if (r.inventory_capped === false) return row('none_found', STATE_LABEL.none_found(TYPE_PLURAL[type] ?? type))
-    return row('couldnt_check', STATE_LABEL.couldnt_check, "Discovery didn't finish, so we can't say none exist.")
+    return row('couldnt_check', STATE_LABEL.couldnt_check, DISCOVERY_COPY.notFinished)
   }
+  // Rows exist. A known gap in the search makes a found state "Partly checked": the rows stay, the row says why.
+  const gap = viaExplorer && explorer.state === 'incomplete' && isKnownGap(explorer) ? explorer.gap : null
+  const partly = (found: MonitorRow): MonitorRow =>
+    gap && (found.state === 'monitored' || found.state === 'no_activity')
+      ? row('partly_checked', STATE_LABEL.partly_checked, explorerReason(type, gap, r.region, true, checkAgain))
+      : found
   if (b.not_measured === b.count) return row('not_measured', STATE_LABEL.not_measured)
   if (b.measured > 0) {
     // F5: from check results, not telemetry. Couldn't check only when every measured check failed or was denied.
     if (b.check_failed === b.measured) return row('couldnt_check', STATE_LABEL.couldnt_check, 'The checks failed or were denied.')
-    if (b.passing + b.needs_attention + b.failing === 0) return row('monitored', STATE_LABEL.monitored, 'No check result yet.')
-    return row('monitored', STATE_LABEL.monitored)
+    if (b.passing + b.needs_attention + b.failing === 0) return partly(row('monitored', STATE_LABEL.monitored, 'No check result yet.'))
+    return partly(row('monitored', STATE_LABEL.monitored))
   }
-  if (b.no_activity + b.not_enough_traffic > 0 && b.stopped === 0) return row('no_activity', STATE_LABEL.no_activity)
-  if (b.stopped > 0) return row('monitored', STATE_LABEL.monitored)
+  if (b.no_activity + b.not_enough_traffic > 0 && b.stopped === 0) return partly(row('no_activity', STATE_LABEL.no_activity))
+  if (b.stopped > 0) return partly(row('monitored', STATE_LABEL.monitored))
+  // Only outside the checked account or region: none in scope. With a known gap in the home region's search,
+  // that gap is why none were listed here.
+  if (gap) return row('couldnt_check', STATE_LABEL.couldnt_check, explorerReason(type, gap, r.region, false, checkAgain))
   return row('couldnt_check', STATE_LABEL.couldnt_check, 'Found only outside the checked account or region.')
 }
 
@@ -537,12 +599,15 @@ export function monitorView(
   alarms: Source<AlarmsData>,
   slo: SloState,
   plan: PlanInfo,
-  seePlans: { label: string; href: string }
+  seePlans: { label: string; href: string },
+  explorer: ExplorerEvidence,
+  /** Who can use Check again (useCheckAgainRole.ts); unknown is worded as a member. */
+  checkAgain: CheckAgainRole = 'unknown'
 ): { groups: MonitorGroup[]; planNote: boolean } {
   const rowFor = (def: MonitorRowDef): MonitorRow => {
     switch (def.kind) {
       case 'type':
-        return typeRow(def.type, resources, plan, def)
+        return typeRow(def.type, resources, plan, explorer, checkAgain, def)
       case 'static_not_measured':
         return staticNotMeasured(def.label)
       case 'alarms':

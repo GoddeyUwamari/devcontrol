@@ -7,6 +7,10 @@
 import { describe, it, expect, vi } from 'vitest'
 import type { ObservabilityMetric, ObservabilityRow, ResourcesData, Source, TableBlock } from '../operational-health/observabilityTypes'
 import { filterButtons, keyMetricText, lastSeenView, metricWindow, rowView, statusView, tableView, FIRST_PAGE } from '../operational-health/resourceTableModel'
+import type { ExplorerEvidence } from '../operational-health/discoveryEvidence'
+
+/** These tests are about other states: the home region's Resource Explorer search is proven complete. */
+const EXPLORER_COMPLETE: ExplorerEvidence = { state: 'complete' }
 
 vi.hoisted(() => {
   process.env.TZ = 'UTC'
@@ -197,21 +201,21 @@ describe('tableView', () => {
   })
 
   it('loading, request error and a failed sweep: never an empty table', () => {
-    expect(tableView({ state: 'loading' }, FIRST_PAGE)).toEqual({ state: 'loading', filters: null, pager: null })
-    expect(tableView({ state: 'error', kind: 'failed' }, FIRST_PAGE)).toEqual({ state: 'error' })
-    expect(tableView({ state: 'error', kind: 'unavailable' }, FIRST_PAGE)).toEqual({ state: 'error' })
-    expect(tableView({ state: 'ok', data: { status: 'failed', reason: 'query_failed', region: null, account_count: 1 } }, FIRST_PAGE)).toEqual({ state: 'error' })
+    expect(tableView({ state: 'loading' }, FIRST_PAGE, undefined, undefined, EXPLORER_COMPLETE)).toEqual({ state: 'loading', filters: null, pager: null })
+    expect(tableView({ state: 'error', kind: 'failed' }, FIRST_PAGE, undefined, undefined, EXPLORER_COMPLETE)).toEqual({ state: 'error' })
+    expect(tableView({ state: 'error', kind: 'unavailable' }, FIRST_PAGE, undefined, undefined, EXPLORER_COMPLETE)).toEqual({ state: 'error' })
+    expect(tableView({ state: 'ok', data: { status: 'failed', reason: 'query_failed', region: null, account_count: 1 } }, FIRST_PAGE, undefined, undefined, EXPLORER_COMPLETE)).toEqual({ state: 'error' })
   })
 
   it('an ok answer without a table, or answering another q or filter, is an error', () => {
-    expect(tableView(ok(undefined), FIRST_PAGE)).toEqual({ state: 'error' })
-    expect(tableView(ok(block({}, { q: 'web' })), FIRST_PAGE)).toEqual({ state: 'error' })
-    expect(tableView(ok(block({}, { filter: 'ec2' })), FIRST_PAGE)).toEqual({ state: 'error' })
+    expect(tableView(ok(undefined), FIRST_PAGE, undefined, undefined, EXPLORER_COMPLETE)).toEqual({ state: 'error' })
+    expect(tableView(ok(block({}, { q: 'web' })), FIRST_PAGE, undefined, undefined, EXPLORER_COMPLETE)).toEqual({ state: 'error' })
+    expect(tableView(ok(block({}, { filter: 'ec2' })), FIRST_PAGE, undefined, undefined, EXPLORER_COMPLETE)).toEqual({ state: 'error' })
   })
 
   it('not connected and several accounts: one neutral line, as the banner says (D11)', () => {
-    expect(tableView({ state: 'ok', data: { status: 'not_connected', region: null, account_count: 0 } }, FIRST_PAGE)).toEqual({ state: 'notice', text: 'Connect AWS to see resource checks.' })
-    expect(tableView({ state: 'ok', data: { status: 'multiple_accounts', region: null, account_count: 2 } }, FIRST_PAGE)).toEqual({
+    expect(tableView({ state: 'ok', data: { status: 'not_connected', region: null, account_count: 0 } }, FIRST_PAGE, undefined, undefined, EXPLORER_COMPLETE)).toEqual({ state: 'notice', text: 'Connect AWS to see resource checks.' })
+    expect(tableView({ state: 'ok', data: { status: 'multiple_accounts', region: null, account_count: 2 } }, FIRST_PAGE, undefined, undefined, EXPLORER_COMPLETE)).toEqual({
       state: 'notice',
       text: 'More than one AWS account is connected, so nothing is shown yet.',
     })
@@ -219,7 +223,7 @@ describe('tableView', () => {
 
   it('no resources: "No resources found" only when discovery finished; an incomplete one says so once (no caption)', () => {
     const empty = block({ rows: [], total: 0, pages: 0, facets: { all: 0, attention: 0, types: {} } })
-    const view = (capped: boolean | null) => tableView(ok(empty, { inventory_capped: capped }), FIRST_PAGE)
+    const view = (capped: boolean | null) => tableView(ok(empty, { inventory_capped: capped }), FIRST_PAGE, undefined, undefined, EXPLORER_COMPLETE)
     const body = (capped: boolean | null) => {
       const v = view(capped)
       return v.state === 'ok' ? v.body : null
@@ -235,7 +239,7 @@ describe('tableView', () => {
 
   it('no match for a search, a filter, or both, with the way back', () => {
     const none = (q: string, filter: string) => {
-      const v = tableView(ok(block({ rows: [], total: 0, pages: 0, facets: { all: q ? 0 : 3, attention: 0, types: q ? {} : { ec2: 3 } } }, { q, filter })), { q, filter, page: 1 })
+      const v = tableView(ok(block({ rows: [], total: 0, pages: 0, facets: { all: q ? 0 : 3, attention: 0, types: q ? {} : { ec2: 3 } } }, { q, filter })), { q, filter, page: 1 }, undefined, undefined, EXPLORER_COMPLETE)
       return v.state === 'ok' ? v.body : null
     }
     expect(none('zzz', 'all')).toEqual({ kind: 'no_match', text: 'No resources match “zzz”.', clearSearch: true, showAll: false })
@@ -245,28 +249,28 @@ describe('tableView', () => {
 
   it('rows: footer from the server’s page and total; captions for incomplete discovery and partial collection', () => {
     const rows = Array.from({ length: 25 }, (_, i) => row({ name: `r-${i}`, resource_id: `id-${i}` }))
-    const v = tableView(ok(block({ rows, total: 57, pages: 3 }, { page: 2 }), { inventory_capped: null, collection: 'partial' }), { q: '', filter: 'all', page: 2 }, NOW)
+    const v = tableView(ok(block({ rows, total: 57, pages: 3 }, { page: 2 }), { inventory_capped: null, collection: 'partial' }), { q: '', filter: 'all', page: 2 }, NOW, undefined, EXPLORER_COMPLETE)
     expect(v.state).toBe('ok')
     if (v.state !== 'ok' || v.body.kind !== 'rows') throw new Error('rows expected')
     expect(v.body.footer).toBe('Showing 26–50 of 57 resources · most urgent first')
     expect([v.body.page, v.body.pages, v.body.rows.length]).toEqual([2, 3, 25])
     expect(v.captions).toEqual(["This list may be incomplete: discovery didn't finish.", "Some checks didn't complete; those rows say why."])
 
-    const one = tableView(ok(block()), FIRST_PAGE)
+    const one = tableView(ok(block()), FIRST_PAGE, undefined, undefined, EXPLORER_COMPLETE)
     if (one.state !== 'ok' || one.body.kind !== 'rows') throw new Error('rows expected')
     expect(one.body.footer).toBe('Showing 1 of 1 resource · most urgent first')
     expect(one.captions).toEqual([])
   })
 
   it('a capped inventory (inventory_capped true) with rows shows the "may be incomplete" line', () => {
-    const v = tableView(ok(block(), { inventory_capped: true }), FIRST_PAGE)
+    const v = tableView(ok(block(), { inventory_capped: true }), FIRST_PAGE, undefined, undefined, EXPLORER_COMPLETE)
     expect(v.state === 'ok' ? v.captions : null).toEqual(["This list may be incomplete: discovery didn't finish."])
-    const noMatch = tableView(ok(block({ rows: [], total: 0, pages: 0 }, { q: 'zzz' }), { inventory_capped: true }), { q: 'zzz', filter: 'all', page: 1 })
+    const noMatch = tableView(ok(block({ rows: [], total: 0, pages: 0 }, { q: 'zzz' }), { inventory_capped: true }), { q: 'zzz', filter: 'all', page: 1 }, undefined, undefined, EXPLORER_COMPLETE)
     expect(noMatch.state === 'ok' ? noMatch.captions : null).toEqual(["This list may be incomplete: discovery didn't finish."])
   })
 
   it('while another query loads, the previous answer’s filter buttons, footer and pager stay, with the new filter pressed', () => {
-    const v = tableView({ state: 'loading' }, { q: '', filter: 'ec2', page: 1 }, NOW, ok(block()))
+    const v = tableView({ state: 'loading' }, { q: '', filter: 'ec2', page: 1 }, NOW, ok(block()), EXPLORER_COMPLETE)
     expect(v).toEqual({
       state: 'loading',
       filters: [
@@ -276,14 +280,14 @@ describe('tableView', () => {
       ],
       pager: { footer: 'Showing 1 of 1 resource · most urgent first', page: 1, pages: 1 },
     })
-    expect(tableView({ state: 'loading' }, FIRST_PAGE, NOW, { state: 'error', kind: 'failed' })).toEqual({ state: 'loading', filters: null, pager: null })
+    expect(tableView({ state: 'loading' }, FIRST_PAGE, NOW, { state: 'error', kind: 'failed' }, EXPLORER_COMPLETE)).toEqual({ state: 'loading', filters: null, pager: null })
     // A previous answer with no rows has no pager to keep.
     const empty = block({ rows: [], total: 0, pages: 0, facets: { all: 0, attention: 0, types: {} } })
-    expect(tableView({ state: 'loading' }, FIRST_PAGE, NOW, ok(empty))).toMatchObject({ state: 'loading', pager: null })
+    expect(tableView({ state: 'loading' }, FIRST_PAGE, NOW, ok(empty), EXPLORER_COMPLETE)).toMatchObject({ state: 'loading', pager: null })
   })
 
   it('a clamped page is shown as the server applied it', () => {
-    const v = tableView(ok(block({ total: 26, pages: 2 }, { page: 2 })), { q: '', filter: 'all', page: 5 })
+    const v = tableView(ok(block({ total: 26, pages: 2 }, { page: 2 })), { q: '', filter: 'all', page: 5 }, undefined, undefined, EXPLORER_COMPLETE)
     if (v.state !== 'ok' || v.body.kind !== 'rows') throw new Error('rows expected')
     expect([v.body.page, v.body.footer]).toEqual([2, 'Showing 26 of 26 resources · most urgent first'])
   })
