@@ -55,6 +55,7 @@
  * adds states beside them.
  */
 import type { QueryOutcome } from './cloudwatch-metric-batch.util'
+import { ecsPlacingKinds, type EcsCapacityProviderKind, type EcsLaunchType, type EcsServiceHealthDetail, type EcsServiceState, type EcsStateReason } from './ecs-service-health'
 
 export type CheckStatus = 'passing' | 'needs_attention' | 'failing' | 'stopped' | 'not_measured' | 'unknown'
 export type UnknownReason =
@@ -93,6 +94,18 @@ export interface ObservabilityRow {
   last_seen: string | null
   last_seen_source: 'datapoint' | 'observation' | null
   metrics: ObservabilityMetric[]
+  // ECS rows only (ECS UI follow-up, founder-approved D5b, 2026-12-04; additive): the
+  // service's state and launch type from the same evaluation, codes only (no AWS text).
+  // The page words the row from it; check_status above is unchanged by it.
+  ecs?: ObservabilityEcs
+}
+
+export interface ObservabilityEcs {
+  state: EcsServiceState
+  state_reason: EcsStateReason
+  launch_type: EcsLaunchType
+  /** The kinds of the capacity providers that place tasks (ecsPlacingKinds); never provider names. */
+  capacity_kinds: EcsCapacityProviderKind[]
 }
 
 export interface TypeSummary {
@@ -158,6 +171,7 @@ export interface EvaluatedRowView {
   status: 'healthy' | 'degraded' | 'critical' | 'down' | 'unknown'
   responseTimeMs: number | null
   metrics?: Array<{ label: string; value: number; unit?: string }>
+  ecs?: Pick<EcsServiceHealthDetail, 'state' | 'stateReason' | 'launchType' | 'capacityProviders'>
 }
 
 export interface InventoryView {
@@ -579,6 +593,17 @@ export function observabilityRowFor(
     last_seen: lastSeen ? lastSeen.toISOString() : null,
     last_seen_source: lastSeenSource,
     metrics: row && inScope ? labelledMetrics(resource.resource_type, row, evidence, ctx.rangeLabel, resource.metadata, rateJudgedFor(resource, evidence, verdict)) : [],
+    ...(resource.resource_type === 'ecs' && row?.ecs && inScope ? { ecs: observabilityEcsOf(row.ecs) } : {}),
+  }
+}
+
+/** The OH row's ecs block: codes from the evaluation, built field by field (no AWS text). */
+function observabilityEcsOf(ecs: NonNullable<EvaluatedRowView['ecs']>): ObservabilityEcs {
+  return {
+    state: ecs.state,
+    state_reason: ecs.stateReason,
+    launch_type: ecs.launchType,
+    capacity_kinds: ecsPlacingKinds(ecs.capacityProviders),
   }
 }
 

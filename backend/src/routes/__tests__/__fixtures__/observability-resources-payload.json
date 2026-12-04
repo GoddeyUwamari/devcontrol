@@ -550,7 +550,13 @@
                 "statistic": null,
                 "window": "current"
               }
-            ]
+            ],
+            "ecs": {
+              "state": "running",
+              "state_reason": "tasks_meet_desired",
+              "launch_type": "unknown",
+              "capacity_kinds": []
+            }
           },
           {
             "resource_id": "k8s",
@@ -2112,7 +2118,13 @@
                 "statistic": null,
                 "window": "current"
               }
-            ]
+            ],
+            "ecs": {
+              "state": "running",
+              "state_reason": "tasks_meet_desired",
+              "launch_type": "unknown",
+              "capacity_kinds": []
+            }
           },
           {
             "resource_id": "k8s",
@@ -2796,7 +2808,13 @@
                 "statistic": null,
                 "window": "current"
               }
-            ]
+            ],
+            "ecs": {
+              "state": "running",
+              "state_reason": "tasks_meet_desired",
+              "launch_type": "unknown",
+              "capacity_kinds": []
+            }
           },
           {
             "resource_id": "k8s",
@@ -3480,7 +3498,13 @@
                 "statistic": null,
                 "window": "current"
               }
-            ]
+            ],
+            "ecs": {
+              "state": "running",
+              "state_reason": "tasks_meet_desired",
+              "launch_type": "unknown",
+              "capacity_kinds": []
+            }
           },
           {
             "resource_id": "k8s",
@@ -4164,7 +4188,13 @@
                 "statistic": null,
                 "window": "current"
               }
-            ]
+            ],
+            "ecs": {
+              "state": "running",
+              "state_reason": "tasks_meet_desired",
+              "launch_type": "unknown",
+              "capacity_kinds": []
+            }
           },
           {
             "resource_id": "k8s",

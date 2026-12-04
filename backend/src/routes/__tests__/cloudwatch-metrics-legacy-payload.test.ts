@@ -12,6 +12,10 @@
  * additive `ecs` block, added to the file by hand. Every other byte is still the
  * pre-OB2 capture.
  *
+ * A second one (ECS UI follow-up, founder D5a, 2026-12-04): `healthSummary.ecs`
+ * ({ scaledToZero, deleting, inactive }), regenerated with WRITE_LEGACY_PAYLOAD=1;
+ * a deep JSON diff against the previous file shows that key as the only change.
+ *
  * The fleet covers every resource type and state the observability contract
  * distinguishes (running, stopped, denied, outside region, outside account,
  * idle, not measured, point-in-time), including the api-gateway and s3 rows

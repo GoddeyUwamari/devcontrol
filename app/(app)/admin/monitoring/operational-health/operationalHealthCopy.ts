@@ -120,7 +120,7 @@ export const MEASURED_BY: Record<string, string> = {
   rds: 'instance status, CPU, connections, free storage',
   lambda: 'errors, duration, throttles',
   dynamodb: 'system errors, throttled requests',
-  ecs: 'running and desired tasks',
+  ecs: 'running and desired tasks, deployments',
   eks: 'cluster status, health issues',
   ebs: 'volume status',
   cloudfront: 'error rates (total, 4xx, 5xx)',
@@ -250,10 +250,17 @@ export const DISCOVERY_COPY = {
 } as const
 
 /**
- * What the fix sentence says DevControl checks ("check their …"): MEASURED_BY, except where a sentence reads
- * better than the list (ruling 4: Aurora "CPU and replica lag"). The row labels keep MEASURED_BY.
+ * What the fix sentence says DevControl checks ("check their …"): MEASURED_BY, in sentence form (ruling 4:
+ * Aurora "CPU and replica lag"; review N-2, Dec 4: EKS and DynamoDB the same way; ECS UI follow-up D4: ECS).
+ * The row labels keep MEASURED_BY.
  */
-export const CHECKED_SIGNALS: Record<string, string> = { ...MEASURED_BY, aurora: 'CPU and replica lag' }
+export const CHECKED_SIGNALS: Record<string, string> = {
+  ...MEASURED_BY,
+  aurora: 'CPU and replica lag',
+  eks: 'cluster status and health issues',
+  dynamodb: 'system errors and throttled requests',
+  ecs: 'task counts and deployments',
+}
 
 // ---------------------------------------------------------------- resource checks table (O2)
 
@@ -303,6 +310,28 @@ export const ROW_STATUS = {
   not_measured: 'Not measured yet',
   /** A not-measured row of a type AWS gives no health metric for (S3, O4 decision 7). */
   no_health_metric: 'No health metric',
+} as const
+
+/**
+ * ECS rows (ECS UI follow-up, founder-approved Dec 4): the state the backend sent (row.ecs) words the row;
+ * check_status still decides its tone, filter and order. Labels replace "Stopped" for the neutral states;
+ * reasons replace the generic ones. The Key metric column already shows Running and Desired, so no counts here.
+ */
+export const ECS_ROW = {
+  label: { scaled_to_zero: 'Scaled to zero', deleting: 'Being deleted', inactive: 'Deleted' },
+  reason: {
+    deploying: 'A deployment is in progress',
+    tasks_below_desired: 'Fewer tasks running than desired',
+    no_tasks_running: 'No tasks running',
+    deployment_tasks_failing: 'Tasks in the current deployment are failing',
+    deployment_failed: 'The latest deployment failed to roll out',
+    scaled_to_zero: 'Desired task count is 0',
+    scaled_to_zero_stopping: 'Desired task count is 0; its tasks are stopping',
+    deleting: 'ECS is deleting this service and stopping its tasks',
+    inactive: 'ECS lists this service as deleted',
+  },
+  /** The by-type card's detail for ECS's stopped rows (every one is a neutral ECS state). */
+  typeCardStopped: (n: string) => `${n} scaled to zero or deleted`,
 } as const
 
 /** Reason lines; every one restates a field the backend sent (o2-step1.md §2.2, decision D4). */

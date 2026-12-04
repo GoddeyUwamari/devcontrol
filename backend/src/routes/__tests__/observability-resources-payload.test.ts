@@ -9,6 +9,12 @@
  * to that file as exact JSON text, so a changed value, an added or removed key,
  * or a changed key order all fail it.
  *
+ * One deliberate addition since (ECS UI follow-up, founder D5b, 2026-12-04): the
+ * ECS row's additive `ecs` block ({ state, state_reason, launch_type,
+ * capacity_kinds }), regenerated with WRITE_OBS_RESOURCES_PAYLOAD=1; a deep JSON
+ * diff against the previous file shows that key, on the ECS row of each answer,
+ * as the only change.
+ *
  * The requests include the table parameters (q, filter, page) and table values
  * other than 1: before O2 they were ignored, and without table=1 they still are.
  */

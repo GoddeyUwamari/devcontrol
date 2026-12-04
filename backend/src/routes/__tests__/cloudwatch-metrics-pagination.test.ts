@@ -125,7 +125,7 @@ function fleetFixture(orgTag: string, count: number): CloudWatchMetrics {
       cloudfront: { shown: 0, total: 0 },
       aurora: { shown: 0, total: 0 },
     },
-    healthSummary: { total: count, healthy: count, degraded: 0, critical: 0, down: 0, monitored: count },
+    healthSummary: { total: count, healthy: count, degraded: 0, critical: 0, down: 0, monitored: count, ecs: { scaledToZero: 0, deleting: 0, inactive: 0 } },
     systemStatus: 'healthy',
     services,
     capturedAt: new Date().toISOString(),
@@ -192,7 +192,7 @@ describe('GET /api/cloudwatch/metrics — Phase 2D pagination', () => {
     expect(res.status).toBe(200);
     expect(body.data.services).toHaveLength(25); // DEFAULT_PAGE_SIZE
     expect(body.data.pagination).toEqual({ shown: 25, total: 60, hasMore: true, cursor: expect.any(String) });
-    expect(body.data.healthSummary).toEqual({ total: 60, healthy: 60, degraded: 0, critical: 0, down: 0, monitored: 60 });
+    expect(body.data.healthSummary).toEqual({ total: 60, healthy: 60, degraded: 0, critical: 0, down: 0, monitored: 60, ecs: { scaledToZero: 0, deleting: 0, inactive: 0 } });
     expect(body.data.systemStatus).toBe('healthy');
   });
 

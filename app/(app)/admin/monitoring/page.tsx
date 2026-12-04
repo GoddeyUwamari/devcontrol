@@ -15,7 +15,7 @@ import { ErrorBoundary } from '@/components/error-boundary'
 import { useDemoMode } from '@/components/demo/demo-mode-toggle'
 import { useSalesDemo } from '@/lib/demo/sales-demo-data'
 import { alertHistoryService } from '@/lib/services/alert-history.service'
-import { checkCountsFrom, mapServiceRow, requestCloudWatchMetrics, RESOURCE_CHECKS_DEFAULT_RANGE, type HealthSummary, type PaginationMeta, type ServiceHealth, type SystemStatus } from '@/lib/resource-checks'
+import { allNeutralLine, checkCountsFrom, mapServiceRow, notCountedParts, requestCloudWatchMetrics, RESOURCE_CHECKS_DEFAULT_RANGE, type HealthSummary, type PaginationMeta, type ServiceHealth, type SystemStatus } from '@/lib/resource-checks'
 import { logError } from '@/lib/safe-log'
 import dynamic from 'next/dynamic'
 import { isObservabilityV2Enabled } from './observabilityV2Flag'
@@ -66,7 +66,7 @@ function healthSummaryDotColor(status: 'healthy' | 'degraded' | 'critical' | 'do
 
 function checkSummaryLabel(status: 'healthy' | 'degraded' | 'critical' | 'down', counts: CheckCounts): string {
   if (status !== 'healthy') return systemStatusBannerStyle(status).label
-  return counts.noIssues > 0 ? 'No issues detected' : 'No check results yet'
+  return counts.noIssues > 0 ? 'No issues detected' : (allNeutralLine(counts) ?? 'No check results yet')
 }
 
 function MonitoringContent() {
@@ -487,7 +487,7 @@ function MonitoringContent() {
               </span>
               <span className="text-sm text-slate-500">
                 · {checkCounts.reporting} resource{checkCounts.reporting !== 1 ? 's' : ''} reporting telemetry · {checkCounts.noIssues} with no issues detected · {checkCounts.withIssues} with issues
-                {checkCounts.undetermined > 0 && <> · {checkCounts.undetermined} undetermined</>}
+                {notCountedParts(checkCounts).map((part) => <span key={part}> · {part}</span>)}
               </span>
             </div>
           )}
@@ -590,9 +590,9 @@ function MonitoringContent() {
                           ? 'Order Processor is degraded with 1.23% error rate and 458ms response time — 2 active alerts. Root cause likely upstream dependency or resource constraint. Payment API and User Service remain healthy at 99.99% uptime.'
                           : 'One or more resources have a check issue. Review Resource Checks below for details.')
                       : checkCounts && checkCounts.noIssues > 0
-                        ? `No issues detected in the latest resource checks: ${checkCounts.noIssues} of ${checkCounts.reporting} resource${checkCounts.reporting !== 1 ? 's' : ''} reporting telemetry${checkCounts.undetermined > 0 ? ` (${checkCounts.undetermined} undetermined)` : ''}.${alerts.length > 0 ? ` ${alerts.length} active alert${alerts.length !== 1 ? 's' : ''}.` : ''}`
+                        ? `No issues detected in the latest resource checks: ${checkCounts.noIssues} of ${checkCounts.reporting} resource${checkCounts.reporting !== 1 ? 's' : ''} reporting telemetry${notCountedParts(checkCounts).length > 0 ? ` (${notCountedParts(checkCounts).join(', ')})` : ''}.${alerts.length > 0 ? ` ${alerts.length} active alert${alerts.length !== 1 ? 's' : ''}.` : ''}`
                         : checkCounts && checkCounts.reporting > 0
-                          ? `${checkCounts.reporting} resource${checkCounts.reporting !== 1 ? 's are' : ' is'} reporting telemetry, but no check has produced a result yet.`
+                          ? (allNeutralLine(checkCounts) ?? `${checkCounts.reporting} resource${checkCounts.reporting !== 1 ? 's are' : ' is'} reporting telemetry, but no check has produced a result yet.`)
                           : 'No resources are reporting telemetry yet. Connect AWS or run resource discovery to start resource checks.'}
               </p>
             </div>
@@ -619,7 +619,7 @@ function MonitoringContent() {
               count, and monthly cost (unchanged). */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-7">
             {[
-              { label: 'Resource Checks', value: checkCounts && checkCounts.reporting > 0 ? `${checkCounts.noIssues} of ${checkCounts.reporting}` : '—', sub: checkCounts && checkCounts.reporting > 0 ? `with no issues detected${checkCounts.undetermined > 0 ? ` · ${checkCounts.undetermined} undetermined` : ''}` : 'No resources reporting telemetry', color: checkCounts && checkCounts.reporting > 0 ? 'text-slate-900' : 'text-slate-300' },
+              { label: 'Resource Checks', value: checkCounts && checkCounts.reporting > 0 ? `${checkCounts.noIssues} of ${checkCounts.reporting}` : '—', sub: checkCounts && checkCounts.reporting > 0 ? ['with no issues detected', ...notCountedParts(checkCounts)].join(' · ') : 'No resources reporting telemetry', color: checkCounts && checkCounts.reporting > 0 ? 'text-slate-900' : 'text-slate-300' },
               { label: 'Reporting Telemetry', value: (checkCounts?.reporting ?? 0).toLocaleString(), sub: (checkCounts?.discovered ?? 0) === 0 ? 'Run discovery to add resources' : `of ${checkCounts!.discovered.toLocaleString()} discovered resource${checkCounts!.discovered !== 1 ? 's' : ''}`, color: (checkCounts?.reporting ?? 0) === 0 ? 'text-slate-300' : 'text-slate-900' },
               { label: 'Active Alerts', value: alertsState === 'present' ? alerts.length.toLocaleString() : '—', sub: alertsEmptyMessage ?? 'Needs attention', color: alertsState === 'present' ? 'text-red-600' : 'text-slate-300' },
               { label: 'Monthly Cost', value: monthlyCost, sub: monthlyCost === '--' ? 'Cost data unavailable' : 'Current monthly spend', color: monthlyCost === '--' ? 'text-slate-300' : 'text-slate-900' },

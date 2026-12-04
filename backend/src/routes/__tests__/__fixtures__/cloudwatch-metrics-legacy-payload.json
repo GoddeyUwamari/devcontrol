@@ -76,7 +76,12 @@
       "degraded": 1,
       "critical": 0,
       "down": 0,
-      "monitored": 9
+      "monitored": 9,
+      "ecs": {
+        "scaledToZero": 0,
+        "deleting": 0,
+        "inactive": 0
+      }
     },
     "systemStatus": "degraded",
     "services": [

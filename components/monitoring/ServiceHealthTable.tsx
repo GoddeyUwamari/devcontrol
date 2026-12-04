@@ -3,6 +3,7 @@
 import { useMemo, useState } from 'react'
 import { ChevronRight, Loader2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { ecsCouldntCheckText, ecsLaunchTypeText, ecsListLabel, type EcsView } from '@/lib/ecs-service-state'
 
 interface ServiceMetric {
   label: string
@@ -25,6 +26,8 @@ interface ServiceHealth {
   // neither) keep working unchanged.
   resourceType?: string
   metrics?: ServiceMetric[]
+  // ECS UI follow-up: an ECS service's state and launch type (lib/resource-checks.ts mapServiceRow).
+  ecs?: EcsView
 }
 
 interface ServiceHealthTableProps {
@@ -82,7 +85,11 @@ const DOWN_LABELS: Record<string, string> = {
   ecs: 'Service inactive',
 }
 
-export function checkResultLabel(service: Pick<ServiceHealth, 'status' | 'monitored' | 'resourceType' | 'uptime'>): string | null {
+export function checkResultLabel(service: Pick<ServiceHealth, 'status' | 'monitored' | 'resourceType' | 'uptime' | 'ecs'>): string | null {
+  // ECS (ECS UI follow-up): the service's state. A couldn't-check service is listed as
+  // "Undetermined" though not monitored, because the fleet counts include it (founder
+  // ruling, count-vs-list); any other unmonitored row still gets no label.
+  if (service.resourceType === 'ecs' && service.ecs && (service.monitored !== false || service.ecs.state === 'couldnt_check')) return ecsListLabel(service.ecs)
   if (service.monitored === false || !service.resourceType) return null
   const type = service.resourceType
   const { status } = service
@@ -201,14 +208,18 @@ export function ServiceHealthTable({ services, loading = false, rangeLabel }: Se
             <p className="text-sm text-gray-600">No services found</p>
           </div>
         ) : (
-          filteredServices.map((service) => (
+          filteredServices.map((service) => {
+            const ecsCouldntCheck = service.resourceType === 'ecs' && service.ecs?.state === 'couldnt_check' ? ecsCouldntCheckText(service.ecs) : null
+            const launchType = service.resourceType === 'ecs' && service.ecs ? ecsLaunchTypeText(service.ecs) : null
+            return (
             <div
               key={service.name}
               className="px-6 py-4 hover:bg-gray-50 cursor-pointer transition-colors"
             >
-              <div className="flex items-center justify-between">
+              {/* Below sm the row stacks and wraps so a phone never scrolls sideways; sm and up is unchanged. */}
+              <div className="flex items-center justify-between max-sm:flex-col max-sm:items-start max-sm:gap-3">
                 {/* Left: Service Info */}
-                <div className="flex items-center gap-4">
+                <div className="flex items-center gap-4 max-sm:min-w-0 max-sm:max-w-full">
                   {/* Status Dot */}
                   <div
                     className={cn(
@@ -221,13 +232,13 @@ export function ServiceHealthTable({ services, loading = false, rangeLabel }: Se
                       service.monitored !== false && service.status === 'down' && "bg-red-900",
                       service.monitored !== false && service.status === 'unknown' && "bg-gray-300"
                     )}
-                    title={service.monitored === false ? 'No telemetry was received for this resource in this window — status from inventory only' : undefined}
+                    title={ecsCouldntCheck ?? (service.monitored === false ? 'No telemetry was received for this resource in this window — status from inventory only' : undefined)}
                   />
 
                   {/* Service Name + Tags */}
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <h4 className="font-semibold text-gray-900">
+                  <div className="max-sm:min-w-0">
+                    <div className="flex items-center gap-2 max-sm:flex-wrap">
+                      <h4 className="font-semibold text-gray-900 max-sm:[overflow-wrap:anywhere]">
                         {service.name}
                       </h4>
                       {service.critical && (
@@ -235,7 +246,7 @@ export function ServiceHealthTable({ services, loading = false, rangeLabel }: Se
                           Core Service
                         </span>
                       )}
-                      {service.monitored === false && (
+                      {service.monitored === false && !ecsCouldntCheck && (
                         <span className="px-2 py-0.5 bg-gray-100 text-gray-500 text-xs rounded-full font-medium">
                           No telemetry received
                         </span>
@@ -245,7 +256,17 @@ export function ServiceHealthTable({ services, loading = false, rangeLabel }: Se
                           {checkResultLabel(service)}
                         </span>
                       )}
+                      {launchType && (
+                        <span data-testid="launch-type" className="px-2 py-0.5 bg-gray-100 text-gray-700 text-xs rounded-full font-medium">
+                          {launchType}
+                        </span>
+                      )}
                     </div>
+                    {ecsCouldntCheck && (
+                      <p data-testid="ecs-couldnt-check" className="text-xs text-gray-500">
+                        {ecsCouldntCheck}
+                      </p>
+                    )}
                     {service.description && (
                       <p className="text-xs text-gray-500">
                         {service.description}
@@ -262,7 +283,7 @@ export function ServiceHealthTable({ services, loading = false, rangeLabel }: Se
                 </div>
 
                 {/* Right: Metrics */}
-                <div className="flex items-center gap-8">
+                <div className="flex items-center gap-8 max-sm:flex-wrap max-sm:gap-x-6 max-sm:gap-y-2 max-sm:pl-7">
                   {/* Uptime */}
                   <div className="text-right">
                     <div className="text-sm font-semibold text-gray-900">
@@ -316,7 +337,8 @@ export function ServiceHealthTable({ services, loading = false, rangeLabel }: Se
                 </div>
               )}
             </div>
-          ))
+            )
+          })
         )}
       </div>
     </div>

@@ -517,6 +517,8 @@ describe('tidy: "What we monitor" keeps every check and status from before', () 
   const LABEL_AFTER: Record<string, string> = {
     'Load balancer response time (average)': 'Load balancers · response time (average)',
     'Load balancer 5xx rate': 'Load balancers · 5xx rate',
+    // ECS UI follow-up D4 (Dec 4): deployment state now decides Failing, so ECS names it.
+    'ECS: running and desired tasks': 'ECS · running and desired tasks, deployments',
   }
   const labelAfter = (label: string) => LABEL_AFTER[label] ?? label.replace(/^([^:]+): /, '$1 · ')
   const textAfter = (text: string) => (text === 'No CloudFront distributions found' ? 'No distributions found' : text)

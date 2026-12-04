@@ -6,6 +6,8 @@
  * nothing here re-derives a resource's status.
  */
 
+import { ecsAllNeutralLine, ecsNeutralCountParts, ecsViewFromMetricsRow, type EcsView } from './ecs-service-state'
+
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8080'
 
 /** The range /admin/monitoring opens with. Callers that share it share the backend's cache entry. */
@@ -27,12 +29,18 @@ export interface ServiceHealth {
   resourceType?: string; metrics?: ServiceMetric[]
   /** The AWS-side identifier (e.g. an EC2 instance id). */
   resourceId?: string
+  /** ECS rows only: the service's state and launch type (lib/ecs-service-state.ts), when the backend sent one this page recognises. */
+  ecs?: EcsView
 }
 
 // CloudWatch Scalability Phase 2D: complete-fleet aggregate health, computed server-side
 // from every evaluated resource (see cloudwatch.service.ts's computeMetrics()) -- never
 // derived client-side from `services` anymore, since that's now only a bounded page.
-export interface HealthSummary { total: number; healthy: number; degraded: number; critical: number; down: number; monitored: number }
+export interface HealthSummary {
+  total: number; healthy: number; degraded: number; critical: number; down: number; monitored: number
+  /** ECS UI follow-up (D5a): monitored ECS services in each neutral state; in `monitored`, in no status bucket. */
+  ecs?: { scaledToZero: number; deleting: number; inactive: number }
+}
 export type SystemStatus = 'healthy' | 'degraded' | 'critical' | 'down'
 export interface PaginationMeta { shown: number; total: number; hasMore: boolean; cursor: string | null }
 
@@ -41,17 +49,44 @@ export interface PaginationMeta { shown: number; total: number; hasMore: boolean
 // for EC2/EBS, thresholds for ALB/Lambda/Aurora...), so a mixed fleet is
 // reported as "N of M with no issues detected" -- never as a health
 // percentage. A resource whose check produced no result ('unknown') is
-// counted as undetermined, never as passing.
-export interface CheckCounts { reporting: number; noIssues: number; withIssues: number; undetermined: number; discovered: number }
+// counted as undetermined, never as passing. An ECS service scaled to zero or
+// deleted (being deleted + deleted) is counted on its own (ECS UI follow-up, D2),
+// never as undetermined, passing or an issue; a missing or unreadable count is 0, so
+// those services stay undetermined rather than vanish.
+export interface CheckCounts { reporting: number; noIssues: number; withIssues: number; undetermined: number; scaledToZero: number; deleted: number; discovered: number }
+const countOf = (v: unknown) => (typeof v === 'number' && Number.isInteger(v) && v > 0 ? v : 0)
 export function checkCountsFrom(summary: HealthSummary): CheckCounts {
   const withIssues = summary.degraded + summary.critical + summary.down
+  const scaledToZero = countOf(summary.ecs?.scaledToZero)
+  const deleted = countOf(summary.ecs?.deleting) + countOf(summary.ecs?.inactive)
   return {
     reporting: summary.monitored,
     noIssues: summary.healthy,
     withIssues,
-    undetermined: Math.max(0, summary.monitored - summary.healthy - withIssues),
+    undetermined: Math.max(0, summary.monitored - summary.healthy - withIssues - scaledToZero - deleted),
+    scaledToZero,
+    deleted,
     discovered: summary.total,
   }
+}
+
+/**
+ * The reporting resources in neither count, as /admin/monitoring words them: "1 undetermined",
+ * then "1 scaled to zero" and "1 deleted" (ECS UI follow-up, D2); each only when > 0.
+ */
+export function notCountedParts(counts: CheckCounts): string[] {
+  return [...(counts.undetermined > 0 ? [`${counts.undetermined} undetermined`] : []), ...ecsNeutralCountParts(counts)]
+}
+
+/**
+ * The founder-approved line (Dec 4) for a fleet whose every reporting resource is an ECS service
+ * scaled to zero or deleted: no passing or failing result, and none undetermined. Null otherwise,
+ * so the caller keeps its own wording ("No check results yet" when something has no result).
+ * One rule for the Dashboard and /admin/monitoring.
+ */
+export function allNeutralLine(counts: CheckCounts): string | null {
+  const neutral = counts.scaledToZero + counts.deleted
+  return counts.noIssues + counts.withIssues === 0 && neutral > 0 && neutral === counts.reporting ? ecsAllNeutralLine(neutral) : null
 }
 
 // CloudWatch Scalability Phase 2D: shared mapper so the first page and subsequent pages
@@ -72,6 +107,7 @@ export const mapServiceRow = (s: any): ServiceHealth => ({
   resourceType: s.resourceType,
   metrics: Array.isArray(s.metrics) ? s.metrics : undefined,
   resourceId: typeof s.resourceId === 'string' ? s.resourceId : undefined,
+  ...(s.resourceType === 'ecs' ? { ecs: ecsViewFromMetricsRow(s.ecs) } : {}),
 })
 
 function authToken(): string | null | undefined {

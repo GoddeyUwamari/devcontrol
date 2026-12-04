@@ -155,6 +155,16 @@ function providerKind(name: string): EcsCapacityProviderKind {
   return 'custom'
 }
 
+/**
+ * The kinds of the providers that place tasks, in strategy order, each once. A provider with
+ * weight 0 and base 0 places no tasks, so it doesn't make a strategy mixed; when none places
+ * any, every listed provider counts. The one rule behind `mixed` and the kinds a page names.
+ */
+export function ecsPlacingKinds(capacityProviders: readonly EcsCapacityProvider[]): EcsCapacityProviderKind[] {
+  const placing = capacityProviders.filter((p) => (p.weight ?? 0) > 0 || (p.base ?? 0) > 0)
+  return [...new Set((placing.length > 0 ? placing : capacityProviders).map((p) => p.kind))]
+}
+
 /** Launch type from the strategy (when the service has one) or launchType, as returned. */
 export function ecsLaunchTypeOf(svc: Pick<Service, 'launchType' | 'capacityProviderStrategy'>): Pick<EcsServiceHealthDetail, 'launchType' | 'launchTypeUnknownReason' | 'capacityProviders'> {
   const strategy: CapacityProviderStrategyItem[] = isList(svc.capacityProviderStrategy) ? svc.capacityProviderStrategy : []
@@ -163,9 +173,7 @@ export function ecsLaunchTypeOf(svc: Pick<Service, 'launchType' | 'capacityProvi
     .map((item) => ({ kind: providerKind(item.capacityProvider as string), weight: optionalCount(item.weight), base: optionalCount(item.base) }))
 
   if (capacityProviders.length > 0) {
-    // A provider with weight 0 and base 0 places no tasks; it doesn't make a strategy mixed.
-    const placing = capacityProviders.filter((p) => (p.weight ?? 0) > 0 || (p.base ?? 0) > 0)
-    const kinds = new Set((placing.length > 0 ? placing : capacityProviders).map((p) => p.kind))
+    const kinds = new Set(ecsPlacingKinds(capacityProviders))
     if (kinds.size > 1) return { launchType: 'mixed', launchTypeUnknownReason: null, capacityProviders }
     const [kind] = [...kinds]
     if (kind === 'custom') return { launchType: 'unknown', launchTypeUnknownReason: 'custom_capacity_provider', capacityProviders }

@@ -14,6 +14,7 @@ import { resourceHealthFrom } from '../resource-health'
 const ACCOUNT = '123456789012'
 const ARN = `arn:aws:ecs:us-east-1:${ACCOUNT}:service/example-cluster/example-service`
 const SWEEP = new Date('2026-12-01T10:00:00.000Z')
+const NO_NEUTRAL = { scaledToZero: 0, deleting: 0, inactive: 0 }
 
 const resource = {
   id: '00000000-0000-4000-8000-0000000000e1',
@@ -279,7 +280,7 @@ describe('founder ruling (N-2): an ECS service in couldn\'t check is counted as 
 
     const { row: running } = await evaluate({ services: [svc()], failures: [] })
     const fleet = fleetHealthOf([running, row])
-    expect(fleet.healthSummary).toEqual({ total: 2, healthy: 1, degraded: 0, critical: 0, down: 0, monitored: 2 })
+    expect(fleet.healthSummary).toEqual({ total: 2, healthy: 1, degraded: 0, critical: 0, down: 0, monitored: 2, ecs: NO_NEUTRAL })
     expect(undetermined(fleet.healthSummary)).toBe(1)
     // Undetermined only: never a failure, so the overall status is unchanged.
     expect(fleet.systemStatus).toBe('healthy')
@@ -296,7 +297,7 @@ describe('founder ruling (N-2): an ECS service in couldn\'t check is counted as 
     const { row } = await evaluate(result)
     expect(row.ecs).toMatchObject({ state: 'couldnt_check', stateReason: reason })
     const fleet = fleetHealthOf([row])
-    expect(fleet.healthSummary).toEqual({ total: 1, healthy: 0, degraded: 0, critical: 0, down: 0, monitored: 1 })
+    expect(fleet.healthSummary).toEqual({ total: 1, healthy: 0, degraded: 0, critical: 0, down: 0, monitored: 1, ecs: NO_NEUTRAL })
     expect(undetermined(fleet.healthSummary)).toBe(1)
     expect(fleet.systemStatus).toBe('healthy')
   })
@@ -313,7 +314,7 @@ describe('founder ruling (N-2): an ECS service in couldn\'t check is counted as 
       { status: 'unknown', monitored: false, resourceType: 'ec2' },
       { status: 'unknown', monitored: false, resourceType: 'ecs' },
     ])
-    expect(fleet.healthSummary).toEqual({ total: 3, healthy: 0, degraded: 0, critical: 0, down: 0, monitored: 0 })
+    expect(fleet.healthSummary).toEqual({ total: 3, healthy: 0, degraded: 0, critical: 0, down: 0, monitored: 0, ecs: NO_NEUTRAL })
   })
 })
 
@@ -344,5 +345,103 @@ describe('one neutral list: evidence, Operational Health, SI and the legacy stat
       ohStopped: ohRow.check_status === 'stopped',
       siNotRunning: health.state === 'no_signal' && health.reasons.some((r) => r.kind === 'not_running'),
     }).toEqual({ legacyNeutral: neutral, stoppedEvidence: neutral, ohStopped: neutral, siNotRunning: neutral })
+  })
+})
+
+describe('ECS UI follow-up (founder D5a): healthSummary.ecs counts the neutral states, so the Dashboard shows them on their own', () => {
+  const undetermined = (h: ReturnType<typeof fleetHealthOf>['healthSummary']) =>
+    Math.max(0, h.monitored - h.healthy - h.degraded - h.critical - h.down - h.ecs.scaledToZero - h.ecs.deleting - h.ecs.inactive)
+
+  it('one service per state: each neutral state in its own count; the counts add up to monitored', async () => {
+    const responses = [
+      svc(),
+      svc({ desiredCount: 0, runningCount: 0 }),
+      svc({ desiredCount: 0, runningCount: 2 }),
+      svc({ status: 'DRAINING' }),
+      svc({ status: 'INACTIVE' }),
+      svc({ runningCount: 1 }),
+      svc({ runningCount: 1, deployments: [primary({ rolloutState: 'IN_PROGRESS' })] }),
+      svc({ deployments: [primary({ rolloutState: 'FAILED' })] }),
+      svc({ status: 'PAUSED' }),
+    ]
+    const rows = await Promise.all(responses.map(async (r) => (await evaluate({ services: [r], failures: [] })).row))
+    const { healthSummary: h, systemStatus } = fleetHealthOf(rows)
+    expect(h).toEqual({ total: 9, healthy: 1, degraded: 2, critical: 1, down: 0, monitored: 9, ecs: { scaledToZero: 2, deleting: 1, inactive: 1 } })
+    // Couldn't check (PAUSED) is the one undetermined service; no neutral state is in it.
+    expect(undetermined(h)).toBe(1)
+    expect(systemStatus).toBe('critical')
+  })
+
+  it('counts only monitored ECS rows in that state: other types and unmonitored rows never', () => {
+    const neutral = { state: 'scaled_to_zero' } as CloudWatchServiceHealth['ecs']
+    const { healthSummary: h } = fleetHealthOf([
+      { status: 'unknown', monitored: true, resourceType: 'ecs', ecs: neutral },
+      { status: 'unknown', monitored: false, resourceType: 'ecs', ecs: neutral },
+      { status: 'unknown', monitored: true, resourceType: 'eks', ecs: neutral },
+      { status: 'unknown', monitored: true, resourceType: 'ecs' },
+    ])
+    expect(h.ecs).toEqual({ scaledToZero: 1, deleting: 0, inactive: 0 })
+    expect(h.monitored).toBe(3)
+  })
+
+  it('an empty fleet reports zeros, never a missing key', () => {
+    expect(fleetHealthOf([]).healthSummary.ecs).toEqual(NO_NEUTRAL)
+  })
+})
+
+describe('ECS UI follow-up (founder D5b): the Operational Health row carries the ECS state and launch type, codes only', () => {
+  it.each([
+    ['running on Fargate', svc(), { state: 'running', state_reason: 'tasks_meet_desired', launch_type: 'fargate', capacity_kinds: [] }],
+    ['scaled to zero', svc({ desiredCount: 0, runningCount: 0 }), { state: 'scaled_to_zero', state_reason: 'desired_zero', launch_type: 'fargate', capacity_kinds: [] }],
+    ['deleting', svc({ status: 'DRAINING' }), { state: 'deleting', state_reason: 'service_draining', launch_type: 'fargate', capacity_kinds: [] }],
+    ['inactive', svc({ status: 'INACTIVE' }), { state: 'inactive', state_reason: 'service_inactive', launch_type: 'fargate', capacity_kinds: [] }],
+    ['deploying on EC2', svc({ launchType: 'EC2', runningCount: 1, deployments: [primary({ rolloutState: 'IN_PROGRESS' })] }), { state: 'deploying', state_reason: 'rollout_in_progress', launch_type: 'ec2', capacity_kinds: [] }],
+    ['degraded', svc({ runningCount: 0 }), { state: 'degraded', state_reason: 'no_tasks_running', launch_type: 'fargate', capacity_kinds: [] }],
+    ['deployment failed', svc({ deployments: [primary({ rolloutState: 'FAILED' })] }), { state: 'deployment_failed', state_reason: 'rollout_failed', launch_type: 'fargate', capacity_kinds: [] }],
+    ['couldn\'t check', svc({ desiredCount: undefined }), { state: 'couldnt_check', state_reason: 'counts_missing', launch_type: 'fargate', capacity_kinds: [] }],
+    [
+      'mixed Fargate and Fargate Spot',
+      svc({ launchType: undefined, capacityProviderStrategy: [{ capacityProvider: 'FARGATE', weight: 1 }, { capacityProvider: 'FARGATE_SPOT', weight: 3 }] }),
+      { state: 'running', state_reason: 'tasks_meet_desired', launch_type: 'mixed', capacity_kinds: ['fargate', 'fargate_spot'] },
+    ],
+    [
+      'a weight-0 provider places no tasks',
+      svc({ launchType: undefined, capacityProviderStrategy: [{ capacityProvider: 'FARGATE', weight: 1 }, { capacityProvider: 'FARGATE_SPOT', weight: 0 }] }),
+      { state: 'running', state_reason: 'tasks_meet_desired', launch_type: 'fargate', capacity_kinds: ['fargate'] },
+    ],
+  ])('%s', async (_name, service, ecs) => {
+    const { ohRow } = await evaluate({ services: [service], failures: [] })
+    expect(ohRow.ecs).toEqual(ecs)
+    // Built field by field: exactly these keys, after every existing key.
+    expect(Object.keys(ohRow).slice(-1)).toEqual(['ecs'])
+    expect(Object.keys(ohRow.ecs!)).toEqual(['state', 'state_reason', 'launch_type', 'capacity_kinds'])
+  })
+
+  it('an API error still carries the couldn\'t-check codes', async () => {
+    const { ohRow } = await evaluate(Object.assign(new Error('denied'), { name: 'AccessDeniedException' }))
+    expect(ohRow.ecs).toMatchObject({ state: 'couldnt_check', state_reason: 'api_error' })
+  })
+
+  it('never a capacity provider name, rollout reason or event text', async () => {
+    const { ohRow } = await evaluate({
+      services: [svc({
+        launchType: undefined,
+        capacityProviderStrategy: [{ capacityProvider: 'SENTINEL-asg-provider', weight: 1 }],
+        deployments: [primary({ rolloutState: 'FAILED', rolloutStateReason: 'SENTINEL rollout reason' })],
+        events: [{ message: 'SENTINEL event' }],
+      })],
+      failures: [],
+    })
+    expect(ohRow.ecs).toEqual({ state: 'deployment_failed', state_reason: 'rollout_failed', launch_type: 'unknown', capacity_kinds: ['custom'] })
+    expect(JSON.stringify(ohRow)).not.toContain('SENTINEL')
+  })
+
+  it('only on ECS rows, and not on a row outside the queried region', async () => {
+    const { row } = await evaluate({ services: [svc()], failures: [] })
+    const outside = observabilityRowFor({ ...resource, region: 'eu-west-1' }, row, undefined, ctx)
+    expect(outside.unknown_reason).toBe('outside_region')
+    expect('ecs' in outside).toBe(false)
+    const asEks = observabilityRowFor({ ...resource, resource_type: 'eks' }, row, undefined, ctx)
+    expect('ecs' in asEks).toBe(false)
   })
 })
