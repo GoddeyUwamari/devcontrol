@@ -1,0 +1,154 @@
+{
+  "_source": "AWS Service Authorization Reference, 'Actions, resources, and condition keys for AWS Compute Optimizer', https://docs.aws.amazon.com/service-authorization/latest/reference/list_compute-optimizer.html (public documentation; read 2026-12-04). Resource types: none (Resource must be \"*\"). Condition key: compute-optimizer:ResourceType only.",
+  "retrievedOn": "2026-12-04",
+  "actions": {
+    "DeleteRecommendationPreferences": "Write",
+    "DescribeRecommendationExportJobs": "List",
+    "ExportAutoScalingGroupRecommendations": "Write",
+    "ExportEBSVolumeRecommendations": "Write",
+    "ExportEC2InstanceRecommendations": "Write",
+    "ExportECSServiceRecommendations": "Write",
+    "ExportIdleRecommendations": "Write",
+    "ExportLambdaFunctionRecommendations": "Write",
+    "ExportLicenseRecommendations": "Write",
+    "ExportRDSDatabaseRecommendations": "Write",
+    "GetAutoScalingGroupRecommendations": "List",
+    "GetEBSVolumeRecommendations": "List",
+    "GetEC2InstanceRecommendations": "List",
+    "GetEC2RecommendationProjectedMetrics": "List",
+    "GetECSServiceRecommendationProjectedMetrics": "List",
+    "GetECSServiceRecommendations": "List",
+    "GetEffectiveRecommendationPreferences": "Read",
+    "GetEnrollmentStatus": "List",
+    "GetEnrollmentStatusesForOrganization": "List",
+    "GetIdleRecommendations": "List",
+    "GetLambdaFunctionRecommendations": "List",
+    "GetLicenseRecommendations": "List",
+    "GetRDSDatabaseRecommendationProjectedMetrics": "List",
+    "GetRDSDatabaseRecommendations": "List",
+    "GetRecommendationPreferences": "Read",
+    "GetRecommendationSummaries": "List",
+    "PutRecommendationPreferences": "Write",
+    "UpdateEnrollmentStatus": "Write"
+  },
+  "operationActions": {
+    "DeleteRecommendationPreferences": [
+      "compute-optimizer:DeleteRecommendationPreferences"
+    ],
+    "DescribeRecommendationExportJobs": [
+      "compute-optimizer:DescribeRecommendationExportJobs"
+    ],
+    "ExportAutoScalingGroupRecommendations": [
+      "autoscaling:DescribeAutoScalingGroups",
+      "compute-optimizer:ExportAutoScalingGroupRecommendations",
+      "compute-optimizer:GetAutoScalingGroupRecommendations"
+    ],
+    "ExportEBSVolumeRecommendations": [
+      "compute-optimizer:ExportEBSVolumeRecommendations",
+      "compute-optimizer:GetEBSVolumeRecommendations",
+      "ec2:DescribeVolumes"
+    ],
+    "ExportEC2InstanceRecommendations": [
+      "compute-optimizer:ExportEC2InstanceRecommendations",
+      "compute-optimizer:GetEC2InstanceRecommendations",
+      "ec2:DescribeInstances"
+    ],
+    "ExportECSServiceRecommendations": [
+      "compute-optimizer:ExportECSServiceRecommendations",
+      "compute-optimizer:GetECSServiceRecommendations",
+      "ecs:ListClusters",
+      "ecs:ListServices"
+    ],
+    "ExportIdleRecommendations": [
+      "compute-optimizer:ExportIdleRecommendations",
+      "compute-optimizer:GetIdleRecommendations"
+    ],
+    "ExportLambdaFunctionRecommendations": [
+      "compute-optimizer:ExportLambdaFunctionRecommendations",
+      "compute-optimizer:GetLambdaFunctionRecommendations",
+      "lambda:ListFunctions",
+      "lambda:ListProvisionedConcurrencyConfigs"
+    ],
+    "ExportLicenseRecommendations": [
+      "compute-optimizer:ExportLicenseRecommendations",
+      "compute-optimizer:GetLicenseRecommendations",
+      "ec2:DescribeInstances"
+    ],
+    "ExportRDSDatabaseRecommendations": [
+      "compute-optimizer:ExportRDSDatabaseRecommendations",
+      "compute-optimizer:GetRDSDatabaseRecommendations",
+      "rds:DescribeDBClusters",
+      "rds:DescribeDBInstances"
+    ],
+    "GetAutoScalingGroupRecommendations": [
+      "autoscaling:DescribeAutoScalingGroups",
+      "compute-optimizer:GetAutoScalingGroupRecommendations"
+    ],
+    "GetEBSVolumeRecommendations": [
+      "compute-optimizer:GetEBSVolumeRecommendations",
+      "ec2:DescribeVolumes"
+    ],
+    "GetEC2InstanceRecommendations": [
+      "compute-optimizer:GetEC2InstanceRecommendations",
+      "ec2:DescribeInstances"
+    ],
+    "GetEC2RecommendationProjectedMetrics": [
+      "compute-optimizer:GetEC2RecommendationProjectedMetrics",
+      "ec2:DescribeInstances"
+    ],
+    "GetECSServiceRecommendationProjectedMetrics": [
+      "compute-optimizer:GetECSServiceRecommendationProjectedMetrics"
+    ],
+    "GetECSServiceRecommendations": [
+      "compute-optimizer:GetECSServiceRecommendations",
+      "ecs:ListClusters",
+      "ecs:ListServices"
+    ],
+    "GetEffectiveRecommendationPreferences": [
+      "autoscaling:DescribeAutoScalingGroups",
+      "autoscaling:DescribeAutoScalingInstances",
+      "compute-optimizer:GetEffectiveRecommendationPreferences",
+      "ec2:DescribeInstances"
+    ],
+    "GetEnrollmentStatus": [
+      "compute-optimizer:GetEnrollmentStatus"
+    ],
+    "GetEnrollmentStatusesForOrganization": [
+      "compute-optimizer:GetEnrollmentStatusesForOrganization",
+      "organizations:ListAccounts"
+    ],
+    "GetIdleRecommendations": [
+      "compute-optimizer:GetIdleRecommendations"
+    ],
+    "GetLambdaFunctionRecommendations": [
+      "compute-optimizer:GetLambdaFunctionRecommendations",
+      "lambda:ListFunctions",
+      "lambda:ListProvisionedConcurrencyConfigs"
+    ],
+    "GetLicenseRecommendations": [
+      "compute-optimizer:GetLicenseRecommendations",
+      "ec2:DescribeInstances"
+    ],
+    "GetRDSDatabaseRecommendationProjectedMetrics": [
+      "compute-optimizer:GetRDSDatabaseRecommendationProjectedMetrics",
+      "rds:DescribeDBInstances"
+    ],
+    "GetRDSDatabaseRecommendations": [
+      "compute-optimizer:GetRDSDatabaseRecommendations",
+      "rds:DescribeDBClusters",
+      "rds:DescribeDBInstances"
+    ],
+    "GetRecommendationPreferences": [
+      "compute-optimizer:GetRecommendationPreferences"
+    ],
+    "GetRecommendationSummaries": [
+      "compute-optimizer:GetRecommendationSummaries"
+    ],
+    "PutRecommendationPreferences": [
+      "compute-optimizer:PutRecommendationPreferences"
+    ],
+    "UpdateEnrollmentStatus": [
+      "compute-optimizer:UpdateEnrollmentStatus"
+    ]
+  }
+}

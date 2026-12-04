@@ -1,6 +1,6 @@
 {
   "AWSTemplateFormatVersion": "2010-09-09",
-  "Description": "DevControl read-only access, template v2. Creates one IAM role that DevControl's AWS account can assume only with your External ID. Permissions: the AWS managed policies SecurityAudit and ViewOnlyAccess, and the inline policy DevControlReadExtras.",
+  "Description": "DevControl read-only access, template v2. Creates one IAM role that DevControl's AWS account can assume only with your External ID. Permissions: the AWS managed policies SecurityAudit and ViewOnlyAccess, and the inline policies DevControlReadExtras and DevControlComputeOptimizerRead.",
   "Parameters": {
     "ExternalId": {
       "Type": "String",
@@ -77,17 +77,6 @@
                   }
                 },
                 {
-                  "Sid": "DevControlComputeOptimizerRead",
-                  "Effect": "Allow",
-                  "Action": [
-                    "compute-optimizer:GetEnrollmentStatus",
-                    "compute-optimizer:GetEC2InstanceRecommendations",
-                    "compute-optimizer:GetECSServiceRecommendations",
-                    "compute-optimizer:GetRDSDatabaseRecommendations"
-                  ],
-                  "Resource": "*"
-                },
-                {
                   "Sid": "DevControlDenyContentAdjacentReads",
                   "Effect": "Deny",
                   "Action": [
@@ -116,6 +105,25 @@
                     "cleanrooms:GetProtectedQuery"
                   ],
                   "Resource": "*"
+                }
+              ]
+            }
+          },
+          {
+            "PolicyName": "DevControlComputeOptimizerRead",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Sid": "DevControlComputeOptimizerRead",
+                  "Effect": "Allow",
+                  "Action": [
+                    "compute-optimizer:GetEnrollmentStatus",
+                    "compute-optimizer:GetEC2InstanceRecommendations",
+                    "compute-optimizer:GetECSServiceRecommendations",
+                    "compute-optimizer:GetIdleRecommendations"
+                  ],
+                  "Resource": "*"
                 },
                 {
                   "Sid": "DevControlDenyComputeOptimizerWrites",
@@ -124,7 +132,22 @@
                     "compute-optimizer:UpdateEnrollmentStatus",
                     "compute-optimizer:PutRecommendationPreferences",
                     "compute-optimizer:DeleteRecommendationPreferences",
-                    "compute-optimizer:Export*"
+                    "compute-optimizer:ExportAutoScalingGroupRecommendations",
+                    "compute-optimizer:ExportEBSVolumeRecommendations",
+                    "compute-optimizer:ExportEC2InstanceRecommendations",
+                    "compute-optimizer:ExportECSServiceRecommendations",
+                    "compute-optimizer:ExportIdleRecommendations",
+                    "compute-optimizer:ExportLambdaFunctionRecommendations",
+                    "compute-optimizer:ExportLicenseRecommendations",
+                    "compute-optimizer:ExportRDSDatabaseRecommendations",
+                    "compute-optimizer:Update*",
+                    "compute-optimizer:Put*",
+                    "compute-optimizer:Delete*",
+                    "compute-optimizer:Export*",
+                    "compute-optimizer:Create*",
+                    "compute-optimizer:Start*",
+                    "compute-optimizer:Tag*",
+                    "compute-optimizer:Untag*"
                   ],
                   "Resource": "*"
                 }
