@@ -6,11 +6,11 @@
  *
  * States, highest precedence first:
  *   couldnt_check      the service, its status or its task counts could not be read
- *   inactive           AWS status INACTIVE (the service was deleted)
- *   deleting           AWS status DRAINING (deleted; its tasks are being stopped)
+ *   inactive           AWS status INACTIVE (the service was deleted); neutral
+ *   deleting           AWS status DRAINING (deleted; its tasks are being stopped); neutral
  *   deployment_failed  the PRIMARY (latest) deployment's rolloutState is FAILED
  *                      (the deployment circuit breaker stopped it)
- *   scaled_to_zero     desired count 0: never "running", never a failure, even
+ *   scaled_to_zero     desired count 0: neutral, never "running", never a failure, even
  *                      while tasks are still stopping (running > 0)
  *   deploying          a deployment is in progress: PRIMARY rolloutState
  *                      IN_PROGRESS, more than one PRIMARY/ACTIVE deployment, or
@@ -289,10 +289,23 @@ export function evaluateEcsServiceState(response: DescribeResponse): EcsServiceH
 export type LegacyStatus = 'healthy' | 'degraded' | 'critical' | 'down' | 'unknown'
 
 /**
+ * The neutral states (founder ruling 2, 2026-12-03): nothing is meant to run, so the
+ * service is neither passing nor failing. Scaled to zero (desired 0), and a service that
+ * was deleted (DRAINING: its tasks are stopping; INACTIVE: gone). Operational Health
+ * reads them as stopped, Services Intelligence as not running.
+ */
+export const ECS_NEUTRAL_STATES: ReadonlySet<EcsServiceState> = new Set<EcsServiceState>(['scaled_to_zero', 'deleting', 'inactive'])
+
+export function isEcsNeutralState(state: EcsServiceState | undefined): boolean {
+  return state !== undefined && ECS_NEUTRAL_STATES.has(state)
+}
+
+/**
  * The legacy `status` / `monitored` pair for existing consumers. Changed from the
  * pre-state mapping only where that answer was wrong: scaled to zero and unreadable
  * counts were "healthy"; a failed rollout was "healthy"; a deployment starting from 0
- * running was "critical". Everything else keeps its old value.
+ * running was "critical"; a deleted service (DRAINING / INACTIVE) was degraded / down.
+ * Everything else keeps its old value.
  */
 export function legacyEcsStatusOf(detail: EcsServiceHealthDetail): { status: LegacyStatus; monitored: boolean } {
   const running = detail.runningCount ?? 0
@@ -301,8 +314,10 @@ export function legacyEcsStatusOf(detail: EcsServiceHealthDetail): { status: Leg
     case 'running':
       return { status: 'healthy', monitored: true }
     case 'scaled_to_zero':
-      // Neutral: neither a passing nor a failing check. Operational Health reads it as
-      // stopped through the evaluator's evidence.
+    case 'deleting':
+    case 'inactive':
+      // Neutral: neither a passing nor a failing check, still a live control-plane read.
+      // Operational Health reads these as stopped through the evaluator's evidence.
       return { status: 'unknown', monitored: true }
     case 'degraded':
       return { status: running === 0 ? 'critical' : 'degraded', monitored: true }
@@ -310,10 +325,6 @@ export function legacyEcsStatusOf(detail: EcsServiceHealthDetail): { status: Leg
       return { status: running >= desired ? 'healthy' : 'degraded', monitored: true }
     case 'deployment_failed':
       return { status: 'critical', monitored: true }
-    case 'deleting':
-      return { status: 'degraded', monitored: true }
-    case 'inactive':
-      return { status: 'down', monitored: true }
     case 'couldnt_check':
     default:
       return { status: 'unknown', monitored: false }

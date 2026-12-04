@@ -3,8 +3,10 @@
  * DescribeServices-shaped responses. Placeholders only; no AWS call.
  */
 import {
+  ECS_NEUTRAL_STATES,
   ECS_SERVICE_STATES,
   ECS_STATE_REASON_TEXT,
+  isEcsNeutralState,
   ecsCouldntCheck,
   ecsLaunchTypeOf,
   evaluateEcsServiceState,
@@ -83,10 +85,12 @@ const TABLE: Row[] = [
   ['couldn\'t check: no service returned', { services: [], failures: [] }, 'couldnt_check', 'service_not_found', 'unknown', false],
   ['couldn\'t check: services and failures absent', {}, 'couldnt_check', 'service_not_found', 'unknown', false],
 
-  // lifecycle
-  ['deleting: DRAINING', one(svc({ status: 'DRAINING', desiredCount: 0, runningCount: 1 })), 'deleting', 'service_draining', 'degraded', true],
-  ['inactive: INACTIVE', one(svc({ status: 'INACTIVE', desiredCount: 0, runningCount: 0 })), 'inactive', 'service_inactive', 'down', true],
-  ['inactive: INACTIVE with counts missing', one(svc({ status: 'INACTIVE', desiredCount: undefined, runningCount: undefined })), 'inactive', 'service_inactive', 'down', true],
+  // lifecycle: a deleted service is neutral (founder ruling 2), never a failure
+  ['deleting: DRAINING, tasks still stopping', one(svc({ status: 'DRAINING', desiredCount: 0, runningCount: 1 })), 'deleting', 'service_draining', 'unknown', true],
+  ['deleting: DRAINING with counts still at 2 of 2', one(svc({ status: 'DRAINING' })), 'deleting', 'service_draining', 'unknown', true],
+  ['deleting: DRAINING beats a failed rollout', one(svc({ status: 'DRAINING', deployments: [primary({ rolloutState: 'FAILED' })] })), 'deleting', 'service_draining', 'unknown', true],
+  ['inactive: INACTIVE', one(svc({ status: 'INACTIVE', desiredCount: 0, runningCount: 0 })), 'inactive', 'service_inactive', 'unknown', true],
+  ['inactive: INACTIVE with counts missing', one(svc({ status: 'INACTIVE', desiredCount: undefined, runningCount: undefined })), 'inactive', 'service_inactive', 'unknown', true],
 ]
 
 describe('evaluateEcsServiceState: states', () => {
@@ -118,6 +122,28 @@ describe('regression: "healthy when scaled to zero" (pre-state mapping)', () => 
   ])('%s is never healthy and never a failure', (_name, counts) => {
     const { status } = legacyEcsStatusOf(evaluateEcsServiceState(one(svc(counts))))
     expect(status).toBe('unknown')
+  })
+})
+
+describe('neutral states (founder ruling 2): scaled to zero, deleting, inactive', () => {
+  it('are exactly these three', () => {
+    expect([...ECS_NEUTRAL_STATES].sort()).toEqual(['deleting', 'inactive', 'scaled_to_zero'])
+    for (const state of ECS_SERVICE_STATES) expect(isEcsNeutralState(state)).toBe(ECS_NEUTRAL_STATES.has(state))
+    expect(isEcsNeutralState(undefined)).toBe(false)
+  })
+
+  it.each([
+    ['DRAINING (was degraded)', { status: 'DRAINING', desiredCount: 0, runningCount: 1 }],
+    ['INACTIVE (was down)', { status: 'INACTIVE', desiredCount: 0, runningCount: 0 }],
+  ])('a deleted service, %s, is neither healthy nor any failure status, and still monitored', (_name, fields) => {
+    expect(legacyEcsStatusOf(evaluateEcsServiceState(one(svc(fields))))).toEqual({ status: 'unknown', monitored: true })
+  })
+
+  it('every non-neutral state is unchanged by the ruling', () => {
+    const legacy = (fields: Record<string, unknown>) => legacyEcsStatusOf(evaluateEcsServiceState(one(svc(fields)))).status
+    expect(legacy({})).toBe('healthy')
+    expect(legacy({ runningCount: 1 })).toBe('degraded')
+    expect(legacy({ deployments: [primary({ rolloutState: 'FAILED' })] })).toBe('critical')
   })
 })
 
@@ -230,6 +256,8 @@ describe('legacyEcsReasonOf', () => {
     expect(ECS_STATE_REASON_TEXT.service_not_found).toBe('ECS service not found')
     expect(ECS_STATE_REASON_TEXT.api_error).toBe('Failed to reach the ECS API for this service')
     expect(ECS_STATE_REASON_TEXT.service_inactive).toBe('ECS service is inactive')
+    // Reworded: AWS uses DRAINING only for a service being deleted.
+    expect(ECS_STATE_REASON_TEXT.service_draining).toBe('ECS service is being deleted (its tasks are draining)')
     expect(ECS_STATE_REASON_TEXT.no_tasks_running).toBe('No tasks running for a service with a nonzero desired count')
   })
 })

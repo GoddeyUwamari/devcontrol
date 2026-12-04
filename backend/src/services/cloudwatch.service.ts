@@ -1,6 +1,6 @@
 import { CloudWatchClient, GetMetricStatisticsCommand } from '@aws-sdk/client-cloudwatch'
 import { ECSClient, DescribeServicesCommand } from '@aws-sdk/client-ecs'
-import { ecsCouldntCheck, evaluateEcsServiceState, legacyEcsReasonOf, legacyEcsStatusOf, type EcsServiceHealthDetail } from './ecs-service-health'
+import { ecsCouldntCheck, evaluateEcsServiceState, isEcsNeutralState, legacyEcsReasonOf, legacyEcsStatusOf, type EcsServiceHealthDetail } from './ecs-service-health'
 import { EKSClient, DescribeClusterCommand } from '@aws-sdk/client-eks'
 import { EC2Client, paginateDescribeVolumeStatus, VolumeStatusItem } from '@aws-sdk/client-ec2'
 import { RDSClient } from '@aws-sdk/client-rds'
@@ -1204,16 +1204,16 @@ export class CloudWatchService {
    */
   private async evaluateEcsService(client: ECSClient, resource: InventoryRow, evidence?: EvidenceSink): Promise<CloudWatchServiceHealth> {
     const parsed = parseEcsClusterAndService(resource.resource_arn)
-    // Scaled to zero is recorded as a deliberate stop (neutral in Operational Health) and
-    // couldn't check as unsupported (never passing). A call that failed records only its
-    // outcome, as before.
+    // The neutral states (scaled to zero, deleting, inactive) are recorded as a deliberate
+    // stop (Stopped in Operational Health) and couldn't check as unsupported (never
+    // passing). A call that failed records only its outcome, as before.
     const record = (describe: QueryOutcome | null, detail: EcsServiceHealthDetail | null) =>
       evidence?.set(resource.id, {
         kind: 'point_in_time',
         queries: describe ? { describe } : {},
         newestDatapointAt: null,
         unsupported: detail?.state === 'couldnt_check',
-        ...(detail?.state === 'scaled_to_zero' ? { stopped: true } : {}),
+        ...(isEcsNeutralState(detail?.state) ? { stopped: true } : {}),
       })
     const rowFor = (detail: EcsServiceHealthDetail, description: string): CloudWatchServiceHealth => {
       const { status, monitored } = legacyEcsStatusOf(detail)

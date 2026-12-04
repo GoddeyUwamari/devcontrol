@@ -197,6 +197,22 @@ describe('regression: scaled to zero was "healthy" (Operational Health Passing, 
   })
 })
 
+describe('founder ruling 2: a deleted service (DRAINING / INACTIVE) is neutral like scaled to zero', () => {
+  it.each([
+    ['DRAINING', { status: 'DRAINING', desiredCount: 0, runningCount: 1 }, 'deleting', 'ECS service is being deleted (its tasks are draining)'],
+    ['INACTIVE', { status: 'INACTIVE', desiredCount: 0, runningCount: 0 }, 'inactive', 'ECS service is inactive'],
+  ])('%s', async (_name, fields, state, reason) => {
+    const { row, evidence, ohRow } = await evaluate({ services: [svc(fields)], failures: [] })
+    expect(row).toMatchObject({ status: 'unknown', monitored: true, reason })
+    expect(row.ecs!.state).toBe(state)
+    expect(evidence).toMatchObject({ queries: { describe: 'complete' }, stopped: true, unsupported: false })
+    expect(ohRow.check_status).toBe('stopped')
+    const health = resourceHealthFrom({ type: 'ecs', lifecycleState: 'unknown', metadataType: null }, { capturedAt: SWEEP.toISOString() }, row)
+    expect(health.state).toBe('no_signal')
+    expect(health.reasons).toEqual([{ kind: 'not_running' }])
+  })
+})
+
 describe('Operational Health and SI verdicts per state (through the unchanged consumers)', () => {
   const si = (row: CloudWatchServiceHealth) => resourceHealthFrom({ type: 'ecs', lifecycleState: 'unknown', metadataType: null }, { capturedAt: SWEEP.toISOString() }, row).state
   it.each([
@@ -207,8 +223,9 @@ describe('Operational Health and SI verdicts per state (through the unchanged co
     ['deploying below desired', svc({ runningCount: 0, deployments: [primary({ rolloutState: 'IN_PROGRESS' })] }), 'needs_attention', 'check_failing'],
     ['deployment failed', svc({ deployments: [primary({ rolloutState: 'FAILED' })] }), 'failing', 'check_failing'],
     ['couldn\'t check', svc({ runningCount: undefined }), 'unknown', 'no_signal'],
-    ['deleting', svc({ status: 'DRAINING' }), 'needs_attention', 'check_failing'],
-    ['inactive', svc({ status: 'INACTIVE' }), 'failing', 'no_signal'],
+    ['scaled to zero', svc({ desiredCount: 0, runningCount: 0 }), 'stopped', 'no_signal'],
+    ['deleting (was needs_attention / check_failing)', svc({ status: 'DRAINING' }), 'stopped', 'no_signal'],
+    ['inactive (was failing / no_signal)', svc({ status: 'INACTIVE' }), 'stopped', 'no_signal'],
   ])('%s', async (_name, service, ohStatus, siState) => {
     const { row, ohRow } = await evaluate({ services: [service], failures: [] })
     expect(ohRow.check_status).toBe(ohStatus)
