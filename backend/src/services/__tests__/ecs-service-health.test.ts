@@ -56,12 +56,14 @@ const TABLE: Row[] = [
   // deploying
   ['deploying: rollout in progress, 1 of 2', one(svc({ runningCount: 1, deployments: [primary({ rolloutState: 'IN_PROGRESS' })] })), 'deploying', 'rollout_in_progress', 'degraded', true],
   ['deploying: first deployment of a new service, 0 of 2 (was critical)', one(svc({ runningCount: 0, deployments: [primary({ rolloutState: 'IN_PROGRESS' })] })), 'deploying', 'rollout_in_progress', 'degraded', true],
-  ['deploying: rollout in progress, 4 of 2 (old and new tasks)', one(svc({ runningCount: 4, deployments: [primary({ rolloutState: 'IN_PROGRESS' }), active()] })), 'deploying', 'rollout_in_progress', 'healthy', true],
-  ['deploying: failed tasks but already at desired', one(svc({ deployments: [primary({ rolloutState: 'IN_PROGRESS', failedTasks: 2 })] })), 'deploying', 'rollout_in_progress', 'healthy', true],
+  // A deployment already at full capacity is Running (founder ruling, 2026-12-03).
+  ['running: rollout in progress, 4 of 2 (old and new tasks)', one(svc({ runningCount: 4, deployments: [primary({ rolloutState: 'IN_PROGRESS' }), active()] })), 'running', 'tasks_meet_desired', 'healthy', true],
+  ['running: rollout in progress with failed tasks, already at desired', one(svc({ deployments: [primary({ rolloutState: 'IN_PROGRESS', failedTasks: 2 })] })), 'running', 'tasks_meet_desired', 'healthy', true],
   ['deploying: two live deployments, no rolloutState (Classic LB)', one(svc({ runningCount: 1, deployments: [primary({ rolloutState: undefined }), active({ rolloutState: undefined })] })), 'deploying', 'deployments_overlapping', 'degraded', true],
   ['deploying: failed rollout, then a new deployment (latest wins)', one(svc({ runningCount: 1, deployments: [primary({ rolloutState: 'IN_PROGRESS' }), active({ rolloutState: 'FAILED', failedTasks: 5 })] })), 'deploying', 'rollout_in_progress', 'degraded', true],
   ['deploying: CODE_DEPLOY, two live task sets', one(svc({ runningCount: 1, deployments: undefined, taskSets: [{ status: 'PRIMARY', stabilityStatus: 'STEADY_STATE' }, { status: 'ACTIVE', stabilityStatus: 'STEADY_STATE' }] })), 'deploying', 'task_set_stabilizing', 'degraded', true],
-  ['deploying: CODE_DEPLOY, one task set stabilizing', one(svc({ deployments: [], taskSets: [{ status: 'PRIMARY', stabilityStatus: 'STABILIZING' }] })), 'deploying', 'task_set_stabilizing', 'healthy', true],
+  ['running: CODE_DEPLOY, one task set stabilizing at 2 of 2', one(svc({ deployments: [], taskSets: [{ status: 'PRIMARY', stabilityStatus: 'STABILIZING' }] })), 'running', 'tasks_meet_desired', 'healthy', true],
+  ['deploying: CODE_DEPLOY, one task set stabilizing at 1 of 2', one(svc({ runningCount: 1, deployments: [], taskSets: [{ status: 'PRIMARY', stabilityStatus: 'STABILIZING' }] })), 'deploying', 'task_set_stabilizing', 'degraded', true],
 
   // deployment failed
   ['deployment failed: latest rollout FAILED at 2 of 2 (was healthy)', one(svc({ deployments: [primary({ rolloutState: 'FAILED', failedTasks: 3 })] })), 'deployment_failed', 'rollout_failed', 'critical', true],
@@ -144,6 +146,53 @@ describe('neutral states (founder ruling 2): scaled to zero, deleting, inactive'
     expect(legacy({})).toBe('healthy')
     expect(legacy({ runningCount: 1 })).toBe('degraded')
     expect(legacy({ deployments: [primary({ rolloutState: 'FAILED' })] })).toBe('critical')
+  })
+})
+
+describe('founder ruling: a deployment already at full capacity is Running', () => {
+  it.each([
+    ['rolling update, 2 of 2', { deployments: [primary({ rolloutState: 'IN_PROGRESS' }), active()] }, 'deployments'],
+    ['rolling update, 4 of 2 (old and new tasks)', { runningCount: 4, deployments: [primary({ rolloutState: 'IN_PROGRESS' }), active()] }, 'deployments'],
+    ['Classic LB overlap, 2 of 2', { deployments: [primary({ rolloutState: undefined }), active({ rolloutState: undefined })] }, 'deployments'],
+    ['CODE_DEPLOY, two live task sets at 2 of 2', { deployments: undefined, taskSets: [{ status: 'PRIMARY', stabilityStatus: 'STEADY_STATE' }, { status: 'ACTIVE', stabilityStatus: 'STEADY_STATE' }] }, 'task_sets'],
+  ])('%s: Running, reason null, the deployment still reported in progress', (_name, fields, source) => {
+    const detail = evaluateEcsServiceState(one(svc(fields)))
+    expect(detail.state).toBe('running')
+    expect(detail.stateReason).toBe('tasks_meet_desired')
+    expect(detail.deployment).toMatchObject({ source, inProgress: true })
+    expect(legacyEcsStatusOf(detail)).toEqual({ status: 'healthy', monitored: true })
+    expect(legacyEcsReasonOf(detail)).toBeNull()
+  })
+
+  it('one task below desired during the same deployment is Deploying', () => {
+    const detail = evaluateEcsServiceState(one(svc({ runningCount: 1, deployments: [primary({ rolloutState: 'IN_PROGRESS' }), active()] })))
+    expect(detail.state).toBe('deploying')
+    expect(legacyEcsStatusOf(detail)).toEqual({ status: 'degraded', monitored: true })
+  })
+})
+
+describe('one neutral list: the legacy status reads ECS_NEUTRAL_STATES, the list the screens use', () => {
+  const detailIn = (state: EcsServiceState) => ({ ...ecsCouldntCheck('api_error'), state, desiredCount: 2, runningCount: 1 })
+
+  it('for every state, legacy unknown-and-monitored holds exactly when the state is in the shared list', () => {
+    for (const state of ECS_SERVICE_STATES) {
+      const neutralInLegacy = JSON.stringify(legacyEcsStatusOf(detailIn(state))) === JSON.stringify({ status: 'unknown', monitored: true })
+      expect([state, neutralInLegacy]).toEqual([state, isEcsNeutralState(state)])
+    }
+  })
+
+  it('a state added to the shared list becomes neutral in the legacy status too (no second list)', () => {
+    const shared = ECS_NEUTRAL_STATES as Set<EcsServiceState>
+    for (const state of ECS_SERVICE_STATES.filter((s) => !ECS_NEUTRAL_STATES.has(s))) {
+      expect(legacyEcsStatusOf(detailIn(state))).not.toEqual({ status: 'unknown', monitored: true })
+      shared.add(state)
+      try {
+        expect([state, legacyEcsStatusOf(detailIn(state))]).toEqual([state, { status: 'unknown', monitored: true }])
+      } finally {
+        shared.delete(state)
+      }
+    }
+    expect([...ECS_NEUTRAL_STATES].sort()).toEqual(['deleting', 'inactive', 'scaled_to_zero'])
   })
 })
 
@@ -249,6 +298,17 @@ describe('legacyEcsReasonOf', () => {
     )
     expect(legacyEcsReasonOf(evaluateEcsServiceState(one(svc({ desiredCount: 0, runningCount: 0 }))))).toBe(ECS_STATE_REASON_TEXT.desired_zero)
     expect(legacyEcsReasonOf(evaluateEcsServiceState(one(svc({ deployments: [primary({ rolloutState: 'FAILED' })] }))))).toBe(ECS_STATE_REASON_TEXT.rollout_failed)
+  })
+
+  it.each([
+    ['rolling update, 1 of 2', { runningCount: 1, deployments: [primary({ rolloutState: 'IN_PROGRESS' })] }, 'A deployment is in progress (1 of 2 tasks running)'],
+    ['new service, 0 of 3', { desiredCount: 3, runningCount: 0, deployments: [primary({ rolloutState: 'IN_PROGRESS' })] }, 'A deployment is in progress (0 of 3 tasks running)'],
+    ['Classic LB overlap, 1 of 2', { runningCount: 1, deployments: [primary({ rolloutState: undefined }), active({ rolloutState: undefined })] }, 'A deployment is in progress (1 of 2 tasks running)'],
+    ['CODE_DEPLOY, 1 of 2', { runningCount: 1, deployments: undefined, taskSets: [{ status: 'PRIMARY', stabilityStatus: 'STABILIZING' }] }, 'A deployment is in progress (1 of 2 tasks running)'],
+  ])('a deployment below desired keeps its counts in the reason: %s', (_name, fields, reason) => {
+    const detail = evaluateEcsServiceState(one(svc(fields)))
+    expect(detail.state).toBe('deploying')
+    expect(legacyEcsReasonOf(detail)).toBe(reason)
   })
 
   it('keeps the pre-state wording for the cases that existed before', () => {

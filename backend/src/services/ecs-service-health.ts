@@ -12,13 +12,16 @@
  *                      (the deployment circuit breaker stopped it)
  *   scaled_to_zero     desired count 0: neutral, never "running", never a failure, even
  *                      while tasks are still stopping (running > 0)
- *   deploying          a deployment is in progress: PRIMARY rolloutState
+ *   deploying          a deployment is in progress (PRIMARY rolloutState
  *                      IN_PROGRESS, more than one PRIMARY/ACTIVE deployment, or
  *                      (CODE_DEPLOY/EXTERNAL) a task set STABILIZING or more than one
- *                      PRIMARY/ACTIVE task set
+ *                      PRIMARY/ACTIVE task set) and running < desired
  *   degraded           running < desired outside a deployment, or during one while
  *                      the PRIMARY deployment reports failed tasks
- *   running            desired > 0 and running >= desired, nothing above
+ *   running            desired > 0 and running >= desired, nothing above. This includes
+ *                      a deployment in progress that is already at full capacity
+ *                      (founder ruling, 2026-12-03): a routine rolling deploy reads
+ *                      Running, not Deploying; `deployment.inProgress` still says so
  *
  * Launch type comes from the service's capacityProviderStrategy when it has one,
  * else its launchType. A custom capacity provider can be an EC2 Auto Scaling
@@ -275,6 +278,9 @@ export function evaluateEcsServiceState(response: DescribeResponse): EcsServiceH
 
   if (deployment?.inProgress) {
     if (running < desired && (deployment.primaryFailedTasks ?? 0) > 0) return result('degraded', 'deployment_tasks_failing')
+    // Already at full capacity: Running (founder ruling). The deployment evidence still
+    // carries inProgress: true.
+    if (running >= desired) return result('running', 'tasks_meet_desired')
     const why: EcsStateReason =
       deployment.source === 'task_sets' ? 'task_set_stabilizing'
         : deployment.primaryRolloutState === 'in_progress' ? 'rollout_in_progress'
@@ -304,29 +310,32 @@ export function isEcsNeutralState(state: EcsServiceState | undefined): boolean {
  * The legacy `status` / `monitored` pair for existing consumers. Changed from the
  * pre-state mapping only where that answer was wrong: scaled to zero and unreadable
  * counts were "healthy"; a failed rollout was "healthy"; a deployment starting from 0
- * running was "critical"; a deleted service (DRAINING / INACTIVE) was degraded / down.
- * Everything else keeps its old value.
+ * running was "critical"; a deleted service (DRAINING / INACTIVE) was degraded / down;
+ * an unrecognised status was "unknown" but monitored (now not monitored, like every
+ * other couldn't-check row). Everything else keeps its old value.
  */
 export function legacyEcsStatusOf(detail: EcsServiceHealthDetail): { status: LegacyStatus; monitored: boolean } {
+  // Neutral: neither a passing nor a failing check, still a live control-plane read.
+  // Read from ECS_NEUTRAL_STATES, the one list the evaluator's `stopped` evidence
+  // (Operational Health) and Services Intelligence also use; no state is listed again here.
+  if (isEcsNeutralState(detail.state)) return { status: 'unknown', monitored: true }
   const running = detail.runningCount ?? 0
-  const desired = detail.desiredCount ?? 0
   switch (detail.state) {
     case 'running':
       return { status: 'healthy', monitored: true }
-    case 'scaled_to_zero':
-    case 'deleting':
-    case 'inactive':
-      // Neutral: neither a passing nor a failing check, still a live control-plane read.
-      // Operational Health reads these as stopped through the evaluator's evidence.
-      return { status: 'unknown', monitored: true }
     case 'degraded':
       return { status: running === 0 ? 'critical' : 'degraded', monitored: true }
     case 'deploying':
-      return { status: running >= desired ? 'healthy' : 'degraded', monitored: true }
+      // Deploying is below desired by definition (a deployment at full capacity is
+      // Running), so it is degraded, never critical: a deployment starting from 0
+      // running is expected, not an outage.
+      return { status: 'degraded', monitored: true }
     case 'deployment_failed':
       return { status: 'critical', monitored: true }
     case 'couldnt_check':
     default:
+      // Includes status_unrecognized (e.g. a status AWS adds later): not monitored, so it
+      // is in neither the Dashboard's monitored nor its undetermined count.
       return { status: 'unknown', monitored: false }
   }
 }
@@ -334,6 +343,10 @@ export function legacyEcsStatusOf(detail: EcsServiceHealthDetail): { status: Leg
 /** The legacy `reason` line: DevControl's wording, with counts DevControl read. */
 export function legacyEcsReasonOf(detail: EcsServiceHealthDetail): string | null {
   if (detail.state === 'running') return null
+  if (detail.state === 'deploying') {
+    // Counts are proven non-null for deploying (couldn't check returns earlier).
+    return `${ECS_STATE_REASON_TEXT[detail.stateReason]} (${detail.runningCount} of ${detail.desiredCount} tasks running)`
+  }
   if (detail.stateReason === 'tasks_below_desired' || detail.stateReason === 'deployment_tasks_failing') {
     const counts = `Running ${detail.runningCount} of ${detail.desiredCount} desired tasks`
     return detail.stateReason === 'tasks_below_desired' ? counts : `${counts}; ${ECS_STATE_REASON_TEXT.deployment_tasks_failing.toLowerCase()}`

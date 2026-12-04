@@ -216,6 +216,34 @@ export interface CloudWatchHealthSummary {
 // evaluated fleet's monitored resources -- see computeMetrics().
 export type CloudWatchSystemStatus = 'healthy' | 'degraded' | 'critical' | 'down'
 
+/**
+ * The complete-fleet healthSummary / systemStatus (see computeMetrics()). Only monitored
+ * rows contribute a status; precedence down > critical > degraded > healthy. Exported
+ * so the counts a row's `monitored` / `status` produce can be tested directly.
+ */
+export function fleetHealthOf(allServices: Pick<CloudWatchServiceHealth, 'status' | 'monitored'>[]): {
+  healthSummary: CloudWatchHealthSummary
+  systemStatus: CloudWatchSystemStatus
+} {
+  const monitoredServices = allServices.filter((s) => s.monitored)
+  const healthSummary: CloudWatchHealthSummary = {
+    total: allServices.length,
+    healthy: monitoredServices.filter((s) => s.status === 'healthy').length,
+    degraded: monitoredServices.filter((s) => s.status === 'degraded').length,
+    critical: monitoredServices.filter((s) => s.status === 'critical').length,
+    down: monitoredServices.filter((s) => s.status === 'down').length,
+    monitored: monitoredServices.length,
+  }
+  const systemStatus: CloudWatchSystemStatus = monitoredServices.some((s) => s.status === 'down')
+    ? 'down'
+    : monitoredServices.some((s) => s.status === 'critical')
+      ? 'critical'
+      : monitoredServices.some((s) => s.status === 'degraded')
+        ? 'degraded'
+        : 'healthy'
+  return { healthSummary, systemStatus }
+}
+
 interface InventoryRow {
   // Phase 2D: the raw aws_resources.id UUID primary key -- distinct from resource_id
   // (the AWS-side identifier, e.g. an EC2 instance id). Used only as the deterministic
@@ -2300,22 +2328,7 @@ export class CloudWatchService {
     // resources contribute a status" rule, same down > critical > degraded > healthy
     // systemStatus precedence -- moved server-side because that derivation stops being
     // correct once services[] is only a page rather than the whole fleet.
-    const monitoredServices = allServices.filter((s) => s.monitored)
-    const healthSummary: CloudWatchHealthSummary = {
-      total: allServices.length,
-      healthy: monitoredServices.filter((s) => s.status === 'healthy').length,
-      degraded: monitoredServices.filter((s) => s.status === 'degraded').length,
-      critical: monitoredServices.filter((s) => s.status === 'critical').length,
-      down: monitoredServices.filter((s) => s.status === 'down').length,
-      monitored: monitoredServices.length,
-    }
-    const systemStatus: CloudWatchSystemStatus = monitoredServices.some((s) => s.status === 'down')
-      ? 'down'
-      : monitoredServices.some((s) => s.status === 'critical')
-        ? 'critical'
-        : monitoredServices.some((s) => s.status === 'degraded')
-          ? 'degraded'
-          : 'healthy'
+    const { healthSummary, systemStatus } = fleetHealthOf(allServices)
 
     const observability = await this.buildObservabilitySnapshot({
       organizationId,

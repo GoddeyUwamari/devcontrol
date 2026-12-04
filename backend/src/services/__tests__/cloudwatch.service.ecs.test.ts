@@ -6,7 +6,8 @@
  * database. Placeholder identifiers only.
  */
 import { ECSClient } from '@aws-sdk/client-ecs'
-import { CloudWatchService, type CloudWatchServiceHealth } from '../cloudwatch.service'
+import { CloudWatchService, fleetHealthOf, type CloudWatchServiceHealth } from '../cloudwatch.service'
+import { ECS_SERVICE_STATES, isEcsNeutralState } from '../ecs-service-health'
 import { observabilityRowFor, type EvidenceSink, type InventoryView, type RowContext } from '../observability-states'
 import { resourceHealthFrom } from '../resource-health'
 
@@ -219,7 +220,7 @@ describe('Operational Health and SI verdicts per state (through the unchanged co
     ['running', svc(), 'passing', 'checks_passing'],
     ['degraded 1 of 2', svc({ runningCount: 1 }), 'needs_attention', 'check_failing'],
     ['degraded 0 of 2', svc({ runningCount: 0 }), 'failing', 'check_failing'],
-    ['deploying at desired', svc({ runningCount: 3, deployments: [primary({ rolloutState: 'IN_PROGRESS' }), { status: 'ACTIVE' }] }), 'passing', 'checks_passing'],
+    ['deployment in progress at desired (Running)', svc({ runningCount: 3, deployments: [primary({ rolloutState: 'IN_PROGRESS' }), { status: 'ACTIVE' }] }), 'passing', 'checks_passing'],
     ['deploying below desired', svc({ runningCount: 0, deployments: [primary({ rolloutState: 'IN_PROGRESS' })] }), 'needs_attention', 'check_failing'],
     ['deployment failed', svc({ deployments: [primary({ rolloutState: 'FAILED' })] }), 'failing', 'check_failing'],
     ['couldn\'t check', svc({ runningCount: undefined }), 'unknown', 'no_signal'],
@@ -230,5 +231,93 @@ describe('Operational Health and SI verdicts per state (through the unchanged co
     const { row, ohRow } = await evaluate({ services: [service], failures: [] })
     expect(ohRow.check_status).toBe(ohStatus)
     expect(si(row)).toBe(siState)
+  })
+})
+
+describe('founder ruling: a routine rolling deploy at full capacity reads Running, not Deploying', () => {
+  it('desired 2, running 4 (old and new tasks), PRIMARY IN_PROGRESS', async () => {
+    const { row, evidence, ohRow } = await evaluate({
+      services: [svc({ runningCount: 4, deployments: [primary({ rolloutState: 'IN_PROGRESS' }), { status: 'ACTIVE', rolloutState: 'COMPLETED' }] })],
+      failures: [],
+    })
+    expect(row).toMatchObject({ status: 'healthy', monitored: true, reason: null })
+    expect(row.ecs).toMatchObject({
+      state: 'running',
+      stateReason: 'tasks_meet_desired',
+      deployment: { inProgress: true, primaryRolloutState: 'in_progress', activeDeployments: 2 },
+    })
+    expect(evidence).not.toHaveProperty('stopped')
+    expect(ohRow.check_status).toBe('passing')
+  })
+
+  it('the same deploy at 1 of 2 is Deploying, with the counts in the reason', async () => {
+    const { row, ohRow } = await evaluate({
+      services: [svc({ runningCount: 1, deployments: [primary({ rolloutState: 'IN_PROGRESS' }), { status: 'ACTIVE', rolloutState: 'COMPLETED' }] })],
+      failures: [],
+    })
+    expect(row).toMatchObject({ status: 'degraded', monitored: true, reason: 'A deployment is in progress (1 of 2 tasks running)' })
+    expect(row.ecs!.state).toBe('deploying')
+    expect(ohRow.check_status).toBe('needs_attention')
+  })
+})
+
+describe('an unrecognised service status is couldn\'t check, and leaves the Dashboard counts', () => {
+  // Before this branch: status 'unknown' with monitored TRUE, so the fleet healthSummary
+  // counted it in `monitored`, and the Dashboard (lib/resource-checks.ts checkCountsFrom:
+  // undetermined = monitored - healthy - degraded - critical - down) showed it as
+  // "1 undetermined". Now it is not monitored: in `total` only, so in neither count.
+  const undetermined = (h: ReturnType<typeof fleetHealthOf>['healthSummary']) => Math.max(0, h.monitored - h.healthy - h.degraded - h.critical - h.down)
+
+  it('PAUSED: unmonitored, no signals, in total but not in monitored or undetermined', async () => {
+    const { row, evidence, ohRow } = await evaluate({ services: [svc({ status: 'PAUSED' })], failures: [] })
+    expect(row).toMatchObject({ status: 'unknown', monitored: false, reason: 'Unrecognized ECS service status' })
+    expect(row.ecs).toMatchObject({ state: 'couldnt_check', stateReason: 'status_unrecognized' })
+    expect(row.signals).toBeUndefined()
+    expect(row.metrics).toBeUndefined()
+    expect(evidence).toMatchObject({ queries: { describe: 'complete' }, unsupported: true })
+    expect(ohRow).toMatchObject({ check_status: 'unknown', unknown_reason: 'not_supported' })
+    const health = resourceHealthFrom({ type: 'ecs', lifecycleState: 'unknown', metadataType: null }, { capturedAt: SWEEP.toISOString() }, row)
+    expect(health).toMatchObject({ state: 'no_signal', reasons: [{ kind: 'no_telemetry' }] })
+
+    const { row: running } = await evaluate({ services: [svc()], failures: [] })
+    const now = fleetHealthOf([running, row])
+    expect(now.healthSummary).toEqual({ total: 2, healthy: 1, degraded: 0, critical: 0, down: 0, monitored: 1 })
+    expect(undetermined(now.healthSummary)).toBe(0)
+    expect(now.systemStatus).toBe('healthy')
+
+    // The pre-change row shape for the same service, through the same summary: counted.
+    const before = fleetHealthOf([running, { status: 'unknown', monitored: true }])
+    expect(before.healthSummary.monitored).toBe(2)
+    expect(undetermined(before.healthSummary)).toBe(1)
+  })
+})
+
+describe('one neutral list: evidence, Operational Health, SI and the legacy status agree for every state', () => {
+  const RESPONSE_PER_STATE: Record<string, unknown> = {
+    running: svc(),
+    scaled_to_zero: svc({ desiredCount: 0, runningCount: 0 }),
+    degraded: svc({ runningCount: 1 }),
+    deploying: svc({ runningCount: 1, deployments: [primary({ rolloutState: 'IN_PROGRESS' })] }),
+    deployment_failed: svc({ deployments: [primary({ rolloutState: 'FAILED' })] }),
+    couldnt_check: svc({ status: 'PAUSED' }),
+    deleting: svc({ status: 'DRAINING' }),
+    inactive: svc({ status: 'INACTIVE' }),
+  }
+
+  it('covers every state', () => {
+    expect(Object.keys(RESPONSE_PER_STATE).sort()).toEqual([...ECS_SERVICE_STATES].sort())
+  })
+
+  it.each([...ECS_SERVICE_STATES])('%s', async (state) => {
+    const { row, evidence, ohRow } = await evaluate({ services: [RESPONSE_PER_STATE[state]], failures: [] })
+    expect(row.ecs!.state).toBe(state)
+    const neutral = isEcsNeutralState(state)
+    const health = resourceHealthFrom({ type: 'ecs', lifecycleState: 'unknown', metadataType: null }, { capturedAt: SWEEP.toISOString() }, row)
+    expect({
+      legacyNeutral: row.status === 'unknown' && row.monitored === true,
+      stoppedEvidence: evidence?.stopped === true,
+      ohStopped: ohRow.check_status === 'stopped',
+      siNotRunning: health.state === 'no_signal' && health.reasons.some((r) => r.kind === 'not_running'),
+    }).toEqual({ legacyNeutral: neutral, stoppedEvidence: neutral, ohStopped: neutral, siNotRunning: neutral })
   })
 })
