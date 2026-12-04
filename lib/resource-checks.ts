@@ -6,7 +6,7 @@
  * nothing here re-derives a resource's status.
  */
 
-import { ecsNeutralCountParts, ecsViewFromMetricsRow, type EcsView } from './ecs-service-state'
+import { ecsAllNeutralLine, ecsNeutralCountParts, ecsViewFromMetricsRow, type EcsView } from './ecs-service-state'
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8080'
 
@@ -76,6 +76,17 @@ export function checkCountsFrom(summary: HealthSummary): CheckCounts {
  */
 export function notCountedParts(counts: CheckCounts): string[] {
   return [...(counts.undetermined > 0 ? [`${counts.undetermined} undetermined`] : []), ...ecsNeutralCountParts(counts)]
+}
+
+/**
+ * The founder-approved line (Dec 4) for a fleet whose every reporting resource is an ECS service
+ * scaled to zero or deleted: no passing or failing result, and none undetermined. Null otherwise,
+ * so the caller keeps its own wording ("No check results yet" when something has no result).
+ * One rule for the Dashboard and /admin/monitoring.
+ */
+export function allNeutralLine(counts: CheckCounts): string | null {
+  const neutral = counts.scaledToZero + counts.deleted
+  return counts.noIssues + counts.withIssues === 0 && neutral > 0 && neutral === counts.reporting ? ecsAllNeutralLine(neutral) : null
 }
 
 // CloudWatch Scalability Phase 2D: shared mapper so the first page and subsequent pages

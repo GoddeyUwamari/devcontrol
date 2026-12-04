@@ -15,7 +15,7 @@ import { ErrorBoundary } from '@/components/error-boundary'
 import { useDemoMode } from '@/components/demo/demo-mode-toggle'
 import { useSalesDemo } from '@/lib/demo/sales-demo-data'
 import { alertHistoryService } from '@/lib/services/alert-history.service'
-import { checkCountsFrom, mapServiceRow, notCountedParts, requestCloudWatchMetrics, RESOURCE_CHECKS_DEFAULT_RANGE, type HealthSummary, type PaginationMeta, type ServiceHealth, type SystemStatus } from '@/lib/resource-checks'
+import { allNeutralLine, checkCountsFrom, mapServiceRow, notCountedParts, requestCloudWatchMetrics, RESOURCE_CHECKS_DEFAULT_RANGE, type HealthSummary, type PaginationMeta, type ServiceHealth, type SystemStatus } from '@/lib/resource-checks'
 import { logError } from '@/lib/safe-log'
 import dynamic from 'next/dynamic'
 import { isObservabilityV2Enabled } from './observabilityV2Flag'
@@ -66,7 +66,7 @@ function healthSummaryDotColor(status: 'healthy' | 'degraded' | 'critical' | 'do
 
 function checkSummaryLabel(status: 'healthy' | 'degraded' | 'critical' | 'down', counts: CheckCounts): string {
   if (status !== 'healthy') return systemStatusBannerStyle(status).label
-  return counts.noIssues > 0 ? 'No issues detected' : 'No check results yet'
+  return counts.noIssues > 0 ? 'No issues detected' : (allNeutralLine(counts) ?? 'No check results yet')
 }
 
 function MonitoringContent() {
@@ -592,7 +592,7 @@ function MonitoringContent() {
                       : checkCounts && checkCounts.noIssues > 0
                         ? `No issues detected in the latest resource checks: ${checkCounts.noIssues} of ${checkCounts.reporting} resource${checkCounts.reporting !== 1 ? 's' : ''} reporting telemetry${notCountedParts(checkCounts).length > 0 ? ` (${notCountedParts(checkCounts).join(', ')})` : ''}.${alerts.length > 0 ? ` ${alerts.length} active alert${alerts.length !== 1 ? 's' : ''}.` : ''}`
                         : checkCounts && checkCounts.reporting > 0
-                          ? `${checkCounts.reporting} resource${checkCounts.reporting !== 1 ? 's are' : ' is'} reporting telemetry, but no check has produced a result yet.`
+                          ? (allNeutralLine(checkCounts) ?? `${checkCounts.reporting} resource${checkCounts.reporting !== 1 ? 's are' : ' is'} reporting telemetry, but no check has produced a result yet.`)
                           : 'No resources are reporting telemetry yet. Connect AWS or run resource discovery to start resource checks.'}
               </p>
             </div>

@@ -9,8 +9,8 @@ import { Num } from '@/components/ui/typography'
 import { StatusIcon } from '@/components/ui/status-icon'
 import { checkResultLabel, resourceTypeLabel } from '@/components/monitoring/ServiceHealthTable'
 import { useInViewOnce, useResourceChecks, type ResourceChecksState } from '@/lib/hooks/useResourceChecks'
-import { ecsAllNeutralLine, ecsLaunchTypeText, ecsNeutralCountParts, ECS_NEUTRAL_COUNTING_NOTE } from '@/lib/ecs-service-state'
-import { checkCountsFrom, mapServiceRow, type CloudWatchMetricsData, type HealthSummary, type PaginationMeta, type ServiceHealth } from '@/lib/resource-checks'
+import { ecsLaunchTypeText, ecsNeutralCountParts, ECS_NEUTRAL_COUNTING_NOTE, type ecsAllNeutralLine } from '@/lib/ecs-service-state'
+import { allNeutralLine, checkCountsFrom, mapServiceRow, type CloudWatchMetricsData, type HealthSummary, type PaginationMeta, type ServiceHealth } from '@/lib/resource-checks'
 import { EvidenceBadge, NEUTRAL_COLOR, toneFillClass } from './evidence-badge'
 import { EvidenceInfo, EvidenceSection } from './evidence-info'
 
@@ -108,10 +108,8 @@ export function resourceChecksView(state: ResourceChecksState): ResourceChecksVi
   const counts = checkCountsFrom(summary)
   if (counts.noIssues + counts.withIssues === 0) {
     // Only ECS services scaled to zero or deleted reported: each has a result, nothing is running to
-    // check. Any undetermined resource among them keeps "No check results yet" (it has none).
-    const neutral = counts.scaledToZero + counts.deleted
-    if (neutral > 0 && neutral === counts.reporting) return { kind: 'line', line: ecsAllNeutralLine(neutral) }
-    return { kind: 'line', line: 'No check results yet' }
+    // check (allNeutralLine). Any undetermined resource among them keeps "No check results yet" (it has none).
+    return { kind: 'line', line: allNeutralLine(counts) ?? 'No check results yet' }
   }
 
   // Rows are the checked resources on the response's page: checkResultLabel gives no

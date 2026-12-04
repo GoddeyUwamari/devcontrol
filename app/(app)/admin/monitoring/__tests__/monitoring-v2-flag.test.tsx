@@ -132,12 +132,18 @@ describe('MonitoringContent is the page at a93daef', () => {
     ],
   ]
 
-  // The second approved change (ECS UI follow-up, copy approved Dec 4, ui-followup-copy.md §3): the three count
-  // strings also name ECS services scaled to zero or deleted (lib/resource-checks.ts notCountedParts). Line-neutral.
+  // The second approved change (ECS UI follow-up, copy approved Dec 4, ui-followup-copy.md §3 and the all-neutral
+  // line, build §8.2/§8.6): the three count strings also name ECS services scaled to zero or deleted
+  // (lib/resource-checks.ts notCountedParts), and a fleet of only those reads allNeutralLine instead of
+  // "No check results yet" / "…no check has produced a result yet.". Line-neutral.
   const ECS_COUNTS: Array<[string, string]> = [
     [
-      "import { checkCountsFrom, mapServiceRow, notCountedParts, requestCloudWatchMetrics, RESOURCE_CHECKS_DEFAULT_RANGE, type HealthSummary, type PaginationMeta, type ServiceHealth, type SystemStatus } from '@/lib/resource-checks'\n",
+      "import { allNeutralLine, checkCountsFrom, mapServiceRow, notCountedParts, requestCloudWatchMetrics, RESOURCE_CHECKS_DEFAULT_RANGE, type HealthSummary, type PaginationMeta, type ServiceHealth, type SystemStatus } from '@/lib/resource-checks'\n",
       "import { checkCountsFrom, mapServiceRow, requestCloudWatchMetrics, RESOURCE_CHECKS_DEFAULT_RANGE, type HealthSummary, type PaginationMeta, type ServiceHealth, type SystemStatus } from '@/lib/resource-checks'\n",
+    ],
+    [
+      "  return counts.noIssues > 0 ? 'No issues detected' : (allNeutralLine(counts) ?? 'No check results yet')\n",
+      "  return counts.noIssues > 0 ? 'No issues detected' : 'No check results yet'\n",
     ],
     [
       "                {notCountedParts(checkCounts).map((part) => <span key={part}> · {part}</span>)}\n",
@@ -146,6 +152,10 @@ describe('MonitoringContent is the page at a93daef', () => {
     [
       "                        ? `No issues detected in the latest resource checks: ${checkCounts.noIssues} of ${checkCounts.reporting} resource${checkCounts.reporting !== 1 ? 's' : ''} reporting telemetry${notCountedParts(checkCounts).length > 0 ? ` (${notCountedParts(checkCounts).join(', ')})` : ''}.${alerts.length > 0 ? ` ${alerts.length} active alert${alerts.length !== 1 ? 's' : ''}.` : ''}`\n",
       "                        ? `No issues detected in the latest resource checks: ${checkCounts.noIssues} of ${checkCounts.reporting} resource${checkCounts.reporting !== 1 ? 's' : ''} reporting telemetry${checkCounts.undetermined > 0 ? ` (${checkCounts.undetermined} undetermined)` : ''}.${alerts.length > 0 ? ` ${alerts.length} active alert${alerts.length !== 1 ? 's' : ''}.` : ''}`\n",
+    ],
+    [
+      "                          ? (allNeutralLine(checkCounts) ?? `${checkCounts.reporting} resource${checkCounts.reporting !== 1 ? 's are' : ' is'} reporting telemetry, but no check has produced a result yet.`)\n",
+      "                          ? `${checkCounts.reporting} resource${checkCounts.reporting !== 1 ? 's are' : ' is'} reporting telemetry, but no check has produced a result yet.`\n",
     ],
     [
       "              { label: 'Resource Checks', value: checkCounts && checkCounts.reporting > 0 ? `${checkCounts.noIssues} of ${checkCounts.reporting}` : '—', sub: checkCounts && checkCounts.reporting > 0 ? ['with no issues detected', ...notCountedParts(checkCounts)].join(' · ') : 'No resources reporting telemetry', color: checkCounts && checkCounts.reporting > 0 ? 'text-slate-900' : 'text-slate-300' },\n",
