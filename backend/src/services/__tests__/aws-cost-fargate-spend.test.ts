@@ -10,8 +10,9 @@
  *     after 00:00 UTC; concurrent callers share one fetch; a failed account
  *     read spends nothing on the ECS read;
  *   - the negative cache (fix round M-3): a failed fill is never stored as
- *     data, but calls within 30 min of it are refused with no request; per
- *     organization and connection;
+ *     data, but calls within 30 min of it are refused with no request (4 h for
+ *     a read refused past 20 pages, Q-F7); per organization, connection and
+ *     period;
  *   - S-1: an unknown usage type is logged by its name only, long digit runs dropped;
  *   - the reviewer's probes P1-P6 (fargate-spend-review.md), adopted with the
  *     fixed behaviour for P3-P6.
@@ -395,16 +396,16 @@ describe('reviewer probes P1-P6', () => {
     expect(s.totals!.components).toMatchObject({ vcpu: 1, memory: 2 });
   });
 
-  it('P3 a read that pages past 20 is refused; within 30 min the next call spends nothing; after it, one more 20-page attempt', async () => {
+  it('P3 a read that pages past 20 is refused; for 4 h (Q-F7) the next calls spend nothing; at 4 h, one more 20-page attempt', async () => {
     ecsImpl = (i) => ({ ResultsByTime: days(i, () => []), NextPageToken: 'more' });
     await expect(service.fetchFargateSpend(ORG)).rejects.toThrow(/more than 20 pages/);
     expect(ecsReads()).toHaveLength(20);
-    for (const t of ['2026-12-04T10:00:01Z', '2026-12-04T10:15:00Z', '2026-12-04T10:29:59Z']) {
+    for (const t of ['2026-12-04T10:00:01Z', '2026-12-04T10:30:00Z', '2026-12-04T12:00:00Z', '2026-12-04T13:59:59Z']) {
       at(t);
-      await expect(service.fetchFargateSpend(ORG)).rejects.toThrow(/^FARGATE_SPEND_RECENTLY_FAILED/);
+      await expect(service.fetchFargateSpend(ORG)).rejects.toThrow(/^FARGATE_SPEND_RECENTLY_FAILED: the last read failed less than 240 minutes ago/);
     }
     expect(ecsReads()).toHaveLength(20);
-    at('2026-12-04T10:30:00Z');
+    at('2026-12-04T14:00:00Z');
     await expect(service.fetchFargateSpend(ORG)).rejects.toThrow(/more than 20 pages/);
     expect(ecsReads()).toHaveLength(40);
   });
@@ -412,8 +413,13 @@ describe('reviewer probes P1-P6', () => {
   it('P4 a complete read with a metric-less group fails; the next call within 30 min makes no request', async () => {
     ecsImpl = (i) => ({ ResultsByTime: days(i, (d) => (d === '2026-12-01' ? [{ Keys: ['Usage', 'USE1-Fargate-GB-Hours'], Metrics: {} }] : [])) });
     await expect(service.fetchFargateSpend(ORG)).rejects.toThrow(/COST_METRIC_MISSING/);
-    await expect(service.fetchFargateSpend(ORG)).rejects.toThrow(/^FARGATE_SPEND_RECENTLY_FAILED/);
+    at('2026-12-04T10:29:59Z');
+    await expect(service.fetchFargateSpend(ORG)).rejects.toThrow(/^FARGATE_SPEND_RECENTLY_FAILED: the last read failed less than 30 minutes ago/);
     expect(ecsReads()).toHaveLength(1);
+    // Not a page-cap refusal: held 30 min, not 4 h.
+    at('2026-12-04T10:30:00Z');
+    await expect(service.fetchFargateSpend(ORG)).rejects.toThrow(/COST_METRIC_MISSING/);
+    expect(ecsReads()).toHaveLength(2);
   });
 
   it('P5 an unrecognised name with no Fargate shape is Other ECS: it never raises the Fargate total', async () => {
@@ -437,5 +443,70 @@ describe('reviewer probes P1-P6', () => {
       { component: 'spot_memory', fargate: true, verification: 'unverified' },
     ]);
     expect(s.basis).toMatchObject({ components: 'usage_before_credits_refunds_savings_plans', net: 'net_after_credits_refunds_savings_plans', componentsSumToNet: false });
+  });
+
+  describe('Q-F7: the 20-page refusal is held 4 h, every other failure 30 min', () => {
+    const pageCapped = (i: In) => ({ ResultsByTime: days(i, () => []), NextPageToken: 'more' });
+
+    it('the hold is told apart by the error type, not by its text: a plain Error with the same message is held 30 min', async () => {
+      ecsImpl = () => {
+        throw new Error('Cost Explorer returned more than 20 pages; the result was not used');
+      };
+      await expect(service.fetchFargateSpend(ORG)).rejects.toThrow(/more than 20 pages/);
+      at('2026-12-04T10:30:00Z');
+      ecsImpl = (i) => ({ ResultsByTime: days(i, (d) => (d <= '2026-12-01' ? [g('Usage', 'USE1-Fargate-vCPU-Hours:perCPU', '1.00')] : [])) });
+      const s = await service.fetchFargateSpend(ORG);
+      expect(s.totals!.components.vcpu).toBe(1);
+      expect(ecsReads()).toHaveLength(2);
+    });
+
+    it('each failure gets its own hold: after a page-cap hold ends, a throttle is held 30 min', async () => {
+      ecsImpl = pageCapped;
+      await expect(service.fetchFargateSpend(ORG)).rejects.toThrow(/more than 20 pages/);
+      at('2026-12-04T14:00:00Z');
+      ecsImpl = () => {
+        throw new Error('ThrottlingException');
+      };
+      await expect(service.fetchFargateSpend(ORG)).rejects.toThrow('ThrottlingException');
+      at('2026-12-04T14:29:59Z');
+      await expect(service.fetchFargateSpend(ORG)).rejects.toThrow(/^FARGATE_SPEND_RECENTLY_FAILED: the last read failed less than 30 minutes ago/);
+      at('2026-12-04T14:30:00Z');
+      ecsImpl = (i) => ({ ResultsByTime: days(i, (d) => (d <= '2026-12-01' ? [g('Usage', 'USE1-Fargate-vCPU-Hours:perCPU', '1.00')] : [])) });
+      await expect(service.fetchFargateSpend(ORG)).resolves.toMatchObject({ totals: { components: { vcpu: 1 } } });
+      expect(ecsReads()).toHaveLength(20 + 1 + 1);
+    });
+
+    it('the 4 h hold is per organization: org A\'s page cap never refuses org B', async () => {
+      ecsImpl = pageCapped;
+      await expect(service.fetchFargateSpend(ORG)).rejects.toThrow(/more than 20 pages/);
+      ecsImpl = (i) => ({ ResultsByTime: days(i, (d) => (d <= '2026-12-01' ? [g('Usage', 'USE1-Fargate-GB-Hours', '7.00')] : [])) });
+      at('2026-12-04T11:00:00Z');
+      await expect(service.fetchFargateSpend(ORG_B)).resolves.toMatchObject({ totals: { components: { memory: 7 } } });
+      await expect(service.fetchFargateSpend(ORG)).rejects.toThrow(/^FARGATE_SPEND_RECENTLY_FAILED/);
+      expect(ecsReads()).toHaveLength(21);
+    });
+
+    it('the 4 h hold is per connection: a reconnect is read at once', async () => {
+      ecsImpl = pageCapped;
+      await expect(service.fetchFargateSpend(ORG)).rejects.toThrow(/more than 20 pages/);
+      poolQuery.mockImplementation(async () => ({ rows: [{ ...ACCOUNT_ROW, id: 'acct-row-2', role_arn: 'arn:aws:iam::111122223333:role/devcontrol-readonly', account_id: '111122223333' }] }));
+      ecsImpl = (i) => ({ ResultsByTime: days(i, (d) => (d <= '2026-12-01' ? [g('Usage', 'USE1-Fargate-GB-Hours', '7.00')] : [])) });
+      at('2026-12-04T11:00:00Z');
+      await expect(service.fetchFargateSpend(ORG)).resolves.toMatchObject({ totals: { components: { memory: 7 } } });
+      expect(ecsReads()).toHaveLength(21);
+    });
+
+    it('the 4 h hold is per period: after 00:00 UTC (a new month-to-date period) the read is tried again', async () => {
+      at('2026-12-04T22:00:00Z');
+      ecsImpl = pageCapped;
+      await expect(service.fetchFargateSpend(ORG)).rejects.toThrow(/more than 20 pages/);
+      at('2026-12-04T23:59:59Z');
+      await expect(service.fetchFargateSpend(ORG)).rejects.toThrow(/^FARGATE_SPEND_RECENTLY_FAILED/);
+      expect(ecsReads()).toHaveLength(20);
+      at('2026-12-05T00:00:00Z');
+      await expect(service.fetchFargateSpend(ORG)).rejects.toThrow(/more than 20 pages/);
+      expect(ecsReads()).toHaveLength(40);
+      expect(ecsReads()[20].TimePeriod).toEqual({ Start: '2026-12-01', End: '2026-12-06' });
+    });
   });
 });

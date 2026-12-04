@@ -81,9 +81,10 @@ interface FargateSpendCacheEntry {
   timestamp: number
 }
 
-/** A failed Fargate fill (M-3): when it failed, and nothing else. Never data, never $0. */
+/** A failed Fargate fill (M-3): when it failed and how long it is held, nothing else. Never data, never $0. */
 interface FargateSpendFailureEntry {
   timestamp: number
+  holdMs: number
 }
 
 /**
@@ -121,6 +122,14 @@ function pruneExpired<T extends { timestamp: number }>(cache: Map<string, T>, tt
  */
 export const MAX_COST_EXPLORER_PAGES = 20
 
+/**
+ * The refusal of a read that keeps paging past MAX_COST_EXPLORER_PAGES. A class of its own
+ * so a caller can tell it from other failures (the Fargate negative cache holds it for
+ * 4 h, Q-F7); the message and the name ('Error') are unchanged for every other caller and
+ * log line.
+ */
+export class CostExplorerPageCapError extends Error {}
+
 export async function getCostAndUsageAllPages(client: CostExplorerClient, input: GetCostAndUsageCommandInput): Promise<ResultByTime[]> {
   const merged: ResultByTime[] = []
   const byPeriod = new Map<string, ResultByTime>()
@@ -128,7 +137,7 @@ export async function getCostAndUsageAllPages(client: CostExplorerClient, input:
   let pages = 0
   do {
     if (pages === MAX_COST_EXPLORER_PAGES) {
-      throw new Error(`Cost Explorer returned more than ${MAX_COST_EXPLORER_PAGES} pages; the result was not used`)
+      throw new CostExplorerPageCapError(`Cost Explorer returned more than ${MAX_COST_EXPLORER_PAGES} pages; the result was not used`)
     }
     const page = await client.send(new GetCostAndUsageCommand(token ? { ...input, NextPageToken: token } : input))
     pages++
@@ -721,7 +730,8 @@ class AWSCostService {
   // request per fill, only while FARGATE_SPEND_BREAKDOWN_ENABLED is "true".
   private fargateSpendCache: Map<string, FargateSpendCacheEntry> = new Map()
   private fargateSpendInFlight: Map<string, Promise<FargateSpend>> = new Map()
-  // The negative cache (M-3), same key: a failed fill is not retried for FARGATE_SPEND_FAILURE_TTL_MS.
+  // The negative cache (M-3), same key: a failed fill is not retried for its holdMs (Q-F7: a
+  // 20-page refusal for MONTHLY_COST_CACHE_TTL, any other failure for FARGATE_SPEND_FAILURE_TTL_MS).
   private fargateSpendFailures: Map<string, FargateSpendFailureEntry> = new Map()
 
   // Builds no AWS client: there is no cost data without an organization, and
@@ -1102,9 +1112,11 @@ class AWSCostService {
    * (every page) per fill of this entry, cached for MONTHLY_COST_CACHE_TTL under the
    * month-to-date period (so a new UTC day is a new entry); concurrent callers share one
    * in-flight fetch. A failed fill is never stored as data; its time is stored under the
-   * same key for FARGATE_SPEND_FAILURE_TTL_MS (M-3), and calls in that window are refused
-   * with FARGATE_SPEND_RECENTLY_FAILED before any request, so a failing or page-capped read
-   * is not billed again on every page load.
+   * same key (M-3), and calls in the hold window are refused with FARGATE_SPEND_RECENTLY_FAILED
+   * before any request, so a failing or page-capped read is not billed again on every page
+   * load. The window: a read refused past MAX_COST_EXPLORER_PAGES (CostExplorerPageCapError,
+   * which will keep failing as the month to date only grows) is held as long as a success,
+   * MONTHLY_COST_CACHE_TTL (4 h, Q-F7); any other failure FARGATE_SPEND_FAILURE_TTL_MS (30 min).
    */
   async fetchFargateSpend(organizationId: string): Promise<FargateSpend> {
     if (!fargateSpendBreakdownEnabled()) {
@@ -1127,8 +1139,8 @@ class AWSCostService {
       return inFlight
     }
     const failed = this.fargateSpendFailures.get(key)
-    if (failed && Date.now() - failed.timestamp < FARGATE_SPEND_FAILURE_TTL_MS) {
-      throw new Error(`${FARGATE_SPEND_RECENTLY_FAILED}: the last read failed less than ${FARGATE_SPEND_FAILURE_TTL_MS / 60000} minutes ago; not retried yet`)
+    if (failed && Date.now() - failed.timestamp < failed.holdMs) {
+      throw new Error(`${FARGATE_SPEND_RECENTLY_FAILED}: the last read failed less than ${failed.holdMs / 60000} minutes ago; not retried yet`)
     }
 
     const fetchPromise = (async () => {
@@ -1166,9 +1178,14 @@ class AWSCostService {
       this.fargateSpendFailures.delete(key)
       return spend
     })().catch((error: unknown) => {
-      // M-3: remember the failure (its time only), so the next calls in the window spend nothing.
-      pruneExpired(this.fargateSpendFailures, FARGATE_SPEND_FAILURE_TTL_MS, Date.now())
-      this.fargateSpendFailures.set(key, { timestamp: Date.now() })
+      // M-3: remember the failure (its time and hold only), so the next calls in the window
+      // spend nothing. Q-F7: the 20-page refusal is held as long as a success would be cached.
+      const holdMs = error instanceof CostExplorerPageCapError ? AWSCostService.MONTHLY_COST_CACHE_TTL : FARGATE_SPEND_FAILURE_TTL_MS
+      const failedAt = Date.now()
+      for (const [k, entry] of this.fargateSpendFailures) {
+        if (failedAt - entry.timestamp >= entry.holdMs) this.fargateSpendFailures.delete(k)
+      }
+      this.fargateSpendFailures.set(key, { timestamp: failedAt, holdMs })
       throw error
     }).finally(() => {
       this.fargateSpendInFlight.delete(key)

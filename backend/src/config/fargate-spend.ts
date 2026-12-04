@@ -22,18 +22,20 @@ export const FARGATE_SPEND_NOT_ENABLED = 'FARGATE_SPEND_NOT_ENABLED';
 
 /**
  * The short negative cache (fix round M-3). A fill that fails (the 90d read,
- * AssumeRole, the ECS read, a read refused past 20 pages, a group without the
- * metric) is remembered for this long per organization + connection + period,
+ * AssumeRole, the ECS read, a group without the metric) is remembered for this
+ * long per organization + connection + period. A read refused past 20 pages
+ * (CostExplorerPageCapError) is held longer, for the success cache's 4 h
+ * (MONTHLY_COST_CACHE_TTL, founder Q-F7): it will keep failing for the rest of
+ * the month, since a month to date only grows.
  * and calls in that window fail at once with FARGATE_SPEND_RECENTLY_FAILED,
  * without any Cost Explorer request. The failure is stored as a time only:
  * never as data, never as $0.
  *
- * 30 minutes bounds a failing read to 48 fills per UTC day per process
- * (at most 48 × 20 = 960 billed pages, USD 9.60, if the page were reloaded
- * through every window of the day; uncached it was every load), while a fixed
- * role or a transient throttle is retried within half an hour. A reconnect
- * (a new connection identity) is not held back at all
- * (fargate-spend-build.md, fix round, M-3).
+ * 30 minutes bounds any other failing read to 48 fills per UTC day per
+ * process, while a fixed role or a transient throttle is retried within half
+ * an hour; the 4 h hold bounds the 20-page refusal to 6 × 20 = 120 billed
+ * pages (USD 1.20), the cost of a success at 20 pages. A reconnect (a new
+ * connection identity) is not held back at all (fargate-spend-build.md §13).
  */
 export const FARGATE_SPEND_FAILURE_TTL_MS = 30 * 60 * 1000;
 
