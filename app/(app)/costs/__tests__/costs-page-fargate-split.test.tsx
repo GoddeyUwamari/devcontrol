@@ -13,6 +13,8 @@
  */
 import { cloneElement } from 'react'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+// Whole-page renders: the default 5 s is too close on a loaded machine (seen in the mutant runs).
+vi.setConfig({ testTimeout: 20_000 })
 vi.mock('@/lib/contexts/auth-context', () => ({ useAuth: () => ({ organization: { id: 'org-test', name: 'Org Test' }, user: { id: 'u' } }) }))
 const m = vi.hoisted(() => ({ demo: false, connection: 'connected' as string }))
 vi.mock('recharts', async (importOriginal) => {
