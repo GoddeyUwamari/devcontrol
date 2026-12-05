@@ -25,7 +25,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { QueryClient, QueryClientProvider, focusManager, onlineManager } from '@tanstack/react-query'
 import CostsPage from '../page'
 import { expectNoMoneyZero } from '@/lib/__tests__/support/no-money-zero'
-import { EXTRA_ROWS, MAIN, NO_FARGATE_USAGE, NO_FARGATE_USAGE_OTHER_ECS_ONLY, NO_SPEND, NOTHING_REPORTED, SPOT, UPDATING_ONLY_X86, trendWithEcs } from './fargate-fixtures'
+import { EXTRA_ROWS, MAIN, NO_FARGATE_USAGE, NO_FARGATE_USAGE_EC2_ONLY, NO_FARGATE_USAGE_OTHER_ECS_ONLY, NO_SPEND, NOTHING_REPORTED, SPOT, UPDATING_ONLY_X86, trendWithEcs } from './fargate-fixtures'
 
 vi.mock('next/link', () => ({ default: ({ href, children, ...rest }: any) => <a href={href} {...rest}>{children}</a> }))
 vi.mock('@/lib/hooks/use-plan', () => ({ usePlan: () => ({ isPro: true }) }))
@@ -717,7 +717,11 @@ describe('N-3: an ECS month to date below zero', () => {
 })
 
 describe('N-4: a successful answer with no Fargate usage in the reported days', () => {
-  it('"AWS reported no Fargate usage for December 2026.", the ECS-not-Fargate row, the footer; no $0.00 Fargate figure', async () => {
+  /** The card body's parts, in document order (the head and the footer aside). */
+  const order = (c: HTMLElement) => [...c.querySelectorAll('[data-testid="fargate-no-usage"], [data-testid="fargate-net"], [data-testid^="fargate-row-"]')]
+    .map((el) => el.getAttribute('data-testid')).filter((id) => id !== 'fargate-row-amount')
+
+  it('the message, ECS-not-Fargate, the net box, Other ECS, the footer, in that order; no Fargate usage figure, no $0', async () => {
     answers = [ok(NO_FARGATE_USAGE)]
     renderPage()
     await settled()
@@ -726,15 +730,36 @@ describe('N-4: a successful answer with no Fargate usage in the reported days', 
     const c = card()!
     const t = within(c)
     expect(t.getByRole('heading', { name: 'Fargate (ECS) · December 2026' })).toBeTruthy()
+    expect(t.getByTestId('fargate-billed-by-aws')).toBeTruthy()
+    expect(t.getByTestId('fargate-freshness').textContent).toBe('AWS data through Dec 2 (final) · Dec 3 still updating · Dec 4 not reported yet')
+    expect(order(c)).toEqual(['fargate-no-usage', 'fargate-row-ecs_not_fargate', 'fargate-net', 'fargate-row-other_ecs'])
     expect(t.getByTestId('fargate-no-usage').textContent).toBe('AWS reported no Fargate usage for December 2026.')
     const notFargate = t.getByTestId('fargate-row-ecs_not_fargate')
     expect(within(notFargate).getByText("ECS charges that aren't Fargate")).toBeTruthy()
     expect(within(notFargate).getByTestId('fargate-row-amount').textContent).toBe('$7.30')
-    expect(t.getByTestId('fargate-footer').textContent).toBe('Both totals include Dec 3, which AWS may still change. No amount is shown for Dec 4.Loaded on request: 1 Cost Explorer request (USD 0.01 to your AWS account), reused for up to 4 hours')
-    // No breakdown: no usage total, rows, bars or net box; and no $0 of any kind.
-    for (const id of ['fargate-usage', 'fargate-usage-total', 'fargate-net', 'fargate-bar', 'fargate-row-vcpu', 'fargate-row-other_ecs']) expect(t.queryByTestId(id)).toBeNull()
-    expect(c.textContent).not.toContain('Fargate usage breakdown')
+    // The net box, as on the opened card.
+    const net = t.getByTestId('fargate-net')
+    expect(within(net).getByText('Total ECS net cost')).toBeTruthy()
+    expect(within(net).getByText('After credits, refunds and Savings Plans')).toBeTruthy()
+    expect(within(net).getByTestId('fargate-net-total').textContent).toBe('$9.40')
+    expect(within(net).getByText('so far, includes Dec 3')).toBeTruthy()
+    expect(within(net).getByText("A different basis from the Fargate usage breakdown. The two aren't meant to add up or reconcile.")).toBeTruthy()
+    const otherEcs = t.getByTestId('fargate-row-other_ecs')
+    expect(within(otherEcs).getByText('Other ECS charges')).toBeTruthy()
+    expect(within(otherEcs).getByTestId('fargate-row-amount').textContent).toBe('$2.10')
+    expect(within(otherEcs).getByTestId('fargate-other-ecs-names').querySelector('summary')!.textContent).toBe("1 ECS usage type DevControl doesn't recognise yet")
+    // The footer comes last.
+    const footer = t.getByTestId('fargate-footer')
+    expect(footer.textContent).toBe('Both totals include Dec 3, which AWS may still change. No amount is shown for Dec 4.Loaded on request: 1 Cost Explorer request (USD 0.01 to your AWS account), reused for up to 4 hours')
+    expect(otherEcs.compareDocumentPosition(footer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    // Only the Fargate usage figures are gone: no usage total, rows or bars; and no $0 of any kind.
+    for (const id of ['fargate-usage', 'fargate-usage-total', 'fargate-bar', 'fargate-row-vcpu', 'fargate-row-other_fargate', 'fargate-architecture']) expect(t.queryByTestId(id)).toBeNull()
+    // The usage column's title is gone (the net box's own sentence still names the breakdown: its copy is unchanged).
+    expect(t.queryByText('Fargate usage breakdown')).toBeNull()
+    expect(t.queryByText('Before credits, refunds and Savings Plans')).toBeNull()
     expectNoMoneyZero(c.textContent)
+    // Nothing joins the rows to the net here either.
+    for (const joiner of ['→', '⇒', '->', '=', '+', 'matches', 'reconciles to', 'adds up to']) expect(c.textContent).not.toContain(joiner)
     // Collapse works as on the opened card, and showing again makes no request.
     fireEvent.click(t.getAllByRole('button', { name: 'Collapse breakdown' })[0])
     expect(card()!.getAttribute('data-state')).toBe('collapsed')
@@ -743,16 +768,29 @@ describe('N-4: a successful answer with no Fargate usage in the reported days', 
     expect(fargateCalls()).toBe(1)
   })
 
-  it('"ECS charges that aren\'t Fargate" at $0: the message and the footer only', async () => {
+  it('"ECS charges that aren\'t Fargate" at $0: the message, the net box, Other ECS, the footer', async () => {
     answers = [ok(NO_FARGATE_USAGE_OTHER_ECS_ONLY)]
     renderPage()
     await settled()
     await openCard()
     await waitFor(() => expect(card()!.getAttribute('data-state')).toBe('no-fargate-usage'))
-    const t = within(card()!)
-    expect(t.getByTestId('fargate-no-usage').textContent).toBe('AWS reported no Fargate usage for December 2026.')
-    expect(t.queryByTestId('fargate-row-ecs_not_fargate')).toBeNull()
-    expect(t.getByTestId('fargate-footer')).toBeTruthy()
-    expectNoMoneyZero(card()!.textContent)
+    const c = card()!
+    expect(order(c)).toEqual(['fargate-no-usage', 'fargate-net', 'fargate-row-other_ecs'])
+    expect(within(c).getByTestId('fargate-net-total').textContent).toBe('$2.10')
+    expect(within(c).getByTestId('fargate-footer')).toBeTruthy()
+    expectNoMoneyZero(c.textContent)
+  })
+
+  it('"Other ECS charges" at $0: the message, ECS-not-Fargate, the net box, the footer', async () => {
+    answers = [ok(NO_FARGATE_USAGE_EC2_ONLY)]
+    renderPage()
+    await settled()
+    await openCard()
+    await waitFor(() => expect(card()!.getAttribute('data-state')).toBe('no-fargate-usage'))
+    const c = card()!
+    expect(order(c)).toEqual(['fargate-no-usage', 'fargate-row-ecs_not_fargate', 'fargate-net'])
+    expect(within(c).getByTestId('fargate-net-total').textContent).toBe('$5.30')
+    expect(within(c).getByTestId('fargate-footer')).toBeTruthy()
+    expectNoMoneyZero(c.textContent)
   })
 })

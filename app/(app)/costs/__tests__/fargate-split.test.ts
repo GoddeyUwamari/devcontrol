@@ -6,7 +6,7 @@
 import { describe, it, expect } from 'vitest'
 import * as copy from '../fargate-split'
 import { dayList, ecsMonthToDate, fargateSplitView, noFargateSpend, showsAsZero } from '../fargate-split'
-import { BUCKETS, EXTRA_ROWS, MAIN, MAIN_ROWS, NO_FARGATE_USAGE, NO_FARGATE_USAGE_OTHER_ECS_ONLY, NO_SPEND, NOTHING_REPORTED, SPOT, fargateSpend, trendWithEcs, usage } from './fargate-fixtures'
+import { BUCKETS, EXTRA_ROWS, MAIN, MAIN_ROWS, NO_FARGATE_USAGE, NO_FARGATE_USAGE_EC2_ONLY, NO_FARGATE_USAGE_OTHER_ECS_ONLY, NO_SPEND, NOTHING_REPORTED, SPOT, fargateSpend, trendWithEcs, usage } from './fargate-fixtures'
 
 /**
  * Every customer-facing string, as it appears in the mock files (Main.dc.html, Phone.dc.html, States.dc.html),
@@ -199,23 +199,33 @@ describe('founder ruling N-3: the collapsed line for an ECS month to date below 
   })
 })
 
-describe('founder ruling N-4: Fargate usage zero in the reported days', () => {
-  it('the message with the heading\'s period, the ECS-not-Fargate row, the footer; no Fargate figure', () => {
+describe('founder rulings N-4: Fargate usage zero in the reported days', () => {
+  it('only the Fargate usage figures give way to the message: the ECS-not-Fargate row, the net, Other ECS and the footer stay', () => {
     const v = fargateSplitView(NO_FARGATE_USAGE)
     expect(v).toEqual({
       kind: 'no_fargate_usage',
       title: 'Fargate (ECS) · December 2026',
       freshness: { lead: 'AWS data through Dec 2 (final)', rest: ['Dec 3 still updating', 'Dec 4 not reported yet'] },
       message: 'AWS reported no Fargate usage for December 2026.',
-      ecsRows: [{ key: 'ecs_not_fargate', label: "ECS charges that aren't Fargate", detail: 'EC2 launch type, ECS Anywhere, Managed Instances', amount: '$7.30', names: [] }],
+      notFargateRow: { key: 'ecs_not_fargate', label: "ECS charges that aren't Fargate", detail: 'EC2 launch type, ECS Anywhere, Managed Instances', amount: '$7.30', names: [] },
+      ecsNet: '$9.40',
+      soFar: 'so far, includes Dec 3',
+      otherEcsRow: { key: 'other_ecs', label: 'Other ECS charges', detail: 'not recognised yet, not counted as Fargate', amount: '$2.10', names: [{ usageType: 'USE1-ECS-Example-Hours', amount: '$2.10' }] },
       footer: { days: 'Both totals include Dec 3, which AWS may still change. No amount is shown for Dec 4.', request: 'Loaded on request: 1 Cost Explorer request (USD 0.01 to your AWS account), reused for up to 4 hours' },
     })
     expect(noFargateSpend(NO_FARGATE_USAGE)).toBe(false)
   })
-  it('"ECS charges that aren\'t Fargate" at $0: no row', () => {
+  it('"ECS charges that aren\'t Fargate" at $0: no such row; the net and Other ECS stay', () => {
     const v = fargateSplitView(NO_FARGATE_USAGE_OTHER_ECS_ONLY)
     if (v.kind !== 'no_fargate_usage') throw new Error('expected no_fargate_usage')
-    expect(v.ecsRows).toEqual([])
+    expect(v.notFargateRow).toBeNull()
+    expect([v.ecsNet, v.otherEcsRow?.amount]).toEqual(['$2.10', '$2.10'])
+  })
+  it('"Other ECS charges" at $0: no such row; the net is after credits', () => {
+    const v = fargateSplitView(NO_FARGATE_USAGE_EC2_ONLY)
+    if (v.kind !== 'no_fargate_usage') throw new Error('expected no_fargate_usage')
+    expect(v.otherEcsRow).toBeNull()
+    expect([v.notFargateRow?.amount, v.ecsNet]).toEqual(['$7.30', '$5.30'])
   })
   it('a Fargate usage that would print as -$0.00 is "no usage" too; a positive sub-cent one is a breakdown ("<$0.01")', () => {
     const nearZero = (fargateUsage: number) => ({ ...NO_FARGATE_USAGE, totals: { ...NO_FARGATE_USAGE.totals!, fargateUsage } })

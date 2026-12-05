@@ -107,6 +107,8 @@ export const NO_FARGATE_USAGE = fargateSpend([
   usage('USE1-ECS-EC2-vCPU-Hours', 'ecs_not_fargate', 7.3),
   usage('USE1-ECS-Example-Hours', 'other_ecs', 2.1),
 ])
+/** N-4 with "Other ECS charges" at $0: EC2 launch type only, after a credit (net $5.30). */
+export const NO_FARGATE_USAGE_EC2_ONLY = fargateSpend([usage('USE1-ECS-EC2-vCPU-Hours', 'ecs_not_fargate', 7.3)], { adjustment: -2 })
 /** N-4 with "ECS charges that aren't Fargate" at $0: only an unrecognised ECS name. */
 export const NO_FARGATE_USAGE_OTHER_ECS_ONLY = fargateSpend([usage('USE1-ECS-Example-Hours', 'other_ecs', 2.1)])
 

@@ -153,6 +153,18 @@ export function FargateSplitCard({ state, onShow, onCollapse }: { state: Fargate
       {collapseButton('hidden sm:inline-flex items-center')}
     </div>
   )
+  // The ECS net: its own figure on its own basis, in its own box. Nothing joins it to the rows (ruling 8).
+  const netBox = (
+    <div className="rounded-[10px] border border-slate-200 bg-slate-50 p-3.5 sm:p-4 flex flex-col gap-1.5" data-testid="fargate-net">
+      <span className="text-ui font-semibold text-slate-900">{FARGATE_NET_TITLE}</span>
+      <span className="text-meta text-ink-muted">{FARGATE_NET_BASIS}</span>
+      <span className="flex flex-wrap items-baseline gap-x-2">
+        <b className="text-heading text-slate-900 tabular-nums" data-testid="fargate-net-total">{view.ecsNet}</b>
+        {view.soFar && <span className="text-meta text-ink-muted">{view.soFar}</span>}
+      </span>
+      <span className="text-meta text-ink-muted">{FARGATE_NET_NOT_RECONCILED}</span>
+    </div>
+  )
   const footer = (
     <div className="border-t border-slate-200 pt-3 sm:pt-3.5 flex flex-col gap-1.5 sm:flex-row sm:flex-wrap sm:justify-between sm:gap-x-6 sm:gap-y-2 text-meta text-ink-muted" data-testid="fargate-footer">
       {view.footer.days && <span>{view.footer.days}</span>}
@@ -161,12 +173,17 @@ export function FargateSplitCard({ state, onShow, onCollapse }: { state: Fargate
   )
 
   if (view.kind === 'no_fargate_usage') {
-    // Reported days, Fargate usage $0: no breakdown and no $0.00 Fargate figure (founder ruling N-4).
+    // Reported days, Fargate usage $0 (founder rulings N-4): the message instead of the Fargate usage figures, then the
+    // ECS rows and the net in the ruled order. One column, as wide as the opened card's net column on desktop.
     return (
       <section id={FARGATE_CARD_ID} aria-labelledby={HEADING_ID} className={`${SECTION} p-4 sm:p-6 flex flex-col gap-4 sm:gap-5`} data-testid="fargate-card" data-state="no-fargate-usage">
         {header}
-        <p className="m-0 text-ui text-slate-700" data-testid="fargate-no-usage">{view.message}</p>
-        {view.ecsRows.map((row) => <EcsRow key={row.key} row={row} />)}
+        <div className="flex flex-col gap-3.5 min-w-0 lg:w-1/2" data-testid="fargate-no-usage-body">
+          <p className="m-0 text-ui text-slate-700" data-testid="fargate-no-usage">{view.message}</p>
+          {view.notFargateRow && <EcsRow row={view.notFargateRow} />}
+          {netBox}
+          {view.otherEcsRow && <EcsRow row={view.otherEcsRow} />}
+        </div>
         {footer}
         {collapseButton('sm:hidden w-full')}
       </section>
@@ -212,17 +229,9 @@ export function FargateSplitCard({ state, onShow, onCollapse }: { state: Fargate
           {view.architectureNote && <p className="m-0 text-meta text-ink-muted" data-testid="fargate-architecture">{view.architectureNote}</p>}
         </div>
 
-        {/* The ECS net: its own figure on its own basis, in its own box. Nothing joins it to the rows (ruling 8). */}
+        {/* The ECS net box and the ECS rows outside the Fargate total. */}
         <div className="flex flex-col gap-3.5 min-w-0">
-          <div className="rounded-[10px] border border-slate-200 bg-slate-50 p-3.5 sm:p-4 flex flex-col gap-1.5" data-testid="fargate-net">
-            <span className="text-ui font-semibold text-slate-900">{FARGATE_NET_TITLE}</span>
-            <span className="text-meta text-ink-muted">{FARGATE_NET_BASIS}</span>
-            <span className="flex flex-wrap items-baseline gap-x-2">
-              <b className="text-heading text-slate-900 tabular-nums" data-testid="fargate-net-total">{view.ecsNet}</b>
-              {view.soFar && <span className="text-meta text-ink-muted">{view.soFar}</span>}
-            </span>
-            <span className="text-meta text-ink-muted">{FARGATE_NET_NOT_RECONCILED}</span>
-          </div>
+          {netBox}
           {view.ecsRows.map((row) => <EcsRow key={row.key} row={row} />)}
         </div>
       </div>

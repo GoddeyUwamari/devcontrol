@@ -169,15 +169,19 @@ export interface FargateEcsRow {
 export type FargateSplitView =
   | { kind: 'nothing_reported'; month: string }
   /**
-   * Founder ruling N-4: reported days, and the Fargate usage shows as $0. No breakdown and no $0.00 Fargate figure:
-   * the message, the "ECS charges that aren't Fargate" row when it is not $0, and the footer.
+   * Founder rulings N-4 (Dec 5): reported days, and the Fargate usage shows as $0. Only the Fargate usage figures are
+   * replaced, by the message; no $0.00 Fargate figure. In order: the message, the "ECS charges that aren't Fargate"
+   * row (when not $0), the ECS net box, the "Other ECS charges" row (when not $0), the footer.
    */
   | {
       kind: 'no_fargate_usage'
       title: string
       freshness: { lead: string | null; rest: string[] }
       message: string
-      ecsRows: FargateEcsRow[]
+      notFargateRow: FargateEcsRow | null
+      ecsNet: string
+      soFar: string | null
+      otherEcsRow: FargateEcsRow | null
       footer: { days: string | null; request: string }
     }
   | {
@@ -214,21 +218,6 @@ export function fargateSplitView(data: FargateSpend): FargateSplitView {
   const { month, monthYear } = monthOf(data.period.start)
   const totals = data.totals
   if (!totals) return { kind: 'nothing_reported', month }
-
-  // ── No Fargate usage in the reported days (founder ruling N-4): no $0.00 breakdown. "Exactly zero" is read as
-  // what the page's formatter would print as $0.00 (or -$0.00), so no $0.00 Fargate figure can render either way.
-  if (showsAsZero(totals.fargateUsage)) {
-    const { freshness, footer } = dayLines(data)
-    const notFargate = totals.components.ecs_not_fargate
-    return {
-      kind: 'no_fargate_usage',
-      title: fargateOpenedTitle(monthYear),
-      freshness,
-      message: fargateNoUsage(monthYear),
-      ecsRows: showsAsZero(notFargate) ? [] : [{ key: 'ecs_not_fargate', label: FARGATE_ECS_NOT_FARGATE_LABEL, detail: FARGATE_ECS_NOT_FARGATE_DETAIL, amount: formatFargateAmount(notFargate), names: [] }],
-      footer,
-    }
-  }
 
   // ── Fold every 'unverified' bucket or name into an Other row (ruling 5): Fargate buckets into Other
   // Fargate charges, a non-Fargate one into Other ECS charges (none today), so the Fargate total stays the API's.
@@ -291,6 +280,24 @@ export function fargateSplitView(data: FargateSpend): FargateSplitView {
   if (!showsAsZero(otherEcs)) ecsRows.push({ key: 'other_ecs', label: FARGATE_OTHER_ECS_LABEL, detail: FARGATE_OTHER_ECS_DETAIL, amount: formatFargateAmount(otherEcs), names: names.other_ecs })
 
   const { freshness, soFar, footer } = dayLines(data)
+
+  // ── No Fargate usage in the reported days (founder rulings N-4): only the Fargate usage figures give way to the
+  // message; the ECS rows and the net are the opened card's own. "Exactly zero" is read as what the page's formatter
+  // would print as $0.00 (or -$0.00), so no $0.00 Fargate figure can render either way.
+  if (showsAsZero(fargateTotal)) {
+    return {
+      kind: 'no_fargate_usage',
+      title: fargateOpenedTitle(monthYear),
+      freshness,
+      message: fargateNoUsage(monthYear),
+      notFargateRow: ecsRows.find((r) => r.key === 'ecs_not_fargate') ?? null,
+      ecsNet: formatFargateAmount(totals.ecsNet),
+      soFar,
+      otherEcsRow: ecsRows.find((r) => r.key === 'other_ecs') ?? null,
+      footer,
+    }
+  }
+
   return {
     kind: 'opened',
     title: fargateOpenedTitle(monthYear),
