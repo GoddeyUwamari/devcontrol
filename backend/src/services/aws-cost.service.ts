@@ -94,10 +94,27 @@ interface FargateSpendFailureEntry {
   holdMs: number
 }
 
-/** The billing-scope read's result: a scope and counts only, never an account ID or name. */
+/**
+ * The billing-scope read's result: a scope and counts only, never an account ID or name.
+ * - `timestamp` / `holdMs`: the entry answers startBillingScopeRead's "already read?" only while
+ *   younger than holdMs. A decided scope is held for its whole UTC day (the key is day-bound); an
+ *   empty answer (unknown: no groups yet) only for the month-to-date TTL, stamped with the fill's
+ *   start, so the next month-to-date fill reads again (review L-2).
+ * - `stale`: Check again marked it (review L-3). It still answers readers (the last known value keeps
+ *   driving the copy), but the next month-to-date fill reads the scope again and replaces it.
+ */
 interface BillingScopeCacheEntry {
   data: BillingScope
   timestamp: number
+  holdMs: number
+  stale: boolean
+}
+
+/** A billing-scope read in progress (review N-3): started, not awaited, by a month-to-date fill. */
+interface BillingScopeRead {
+  promise: Promise<void>
+  /** Check again ran while this read was in flight: its result is stored as stale. */
+  superseded: boolean
 }
 
 /** A UTC day, in ms: the billing-scope entry's key is day-bound, so nothing older is ever read. */
@@ -751,13 +768,18 @@ class AWSCostService {
   private fargateSpendFailures: Map<string, FargateSpendFailureEntry> = new Map()
 
   // Billing scope (billing-scope.ts), per org + connection + UTC day (billingScopeKey): at most
-  // ONE successful read per UTC day. The read is made only inside a real month-to-date fill
-  // (monthlyCostsFor), on that fill's credentials, after its query succeeded; a page load that
-  // is answered from monthlyCostCache never reads it. Readers use cachedBillingScope(), which
-  // never sends a request. A failed read is held (billingScopeFailures, the Fargate M-3
-  // pattern): BILLING_SCOPE_FAILURE_TTL_MS, or the success TTL for the 20-page refusal.
+  // ONE successful read per UTC day that decides a scope. The read is started only by a real
+  // month-to-date fill (monthlyCostsFor), on that fill's credentials, after its query succeeded,
+  // and is not awaited (review N-3); a page load answered from monthlyCostCache never reads it.
+  // An empty answer is re-read by the next fill (review L-2); Check again marks the entry stale
+  // (review L-3). Readers use cachedBillingScope(), which never sends a request. A failed read is
+  // held (billingScopeFailures, the Fargate M-3 pattern): BILLING_SCOPE_FAILURE_TTL_MS, or the
+  // success TTL for the 20-page refusal.
   private billingScopeCache: Map<string, BillingScopeCacheEntry> = new Map()
   private billingScopeFailures: Map<string, FargateSpendFailureEntry> = new Map()
+  // Review N-3: the read runs after the month-to-date result is returned, not awaited by the
+  // request. One read in flight per key at most: a fill that finds one starts no other.
+  private billingScopeInFlight: Map<string, BillingScopeRead> = new Map()
 
   // Builds no AWS client: there is no cost data without an organization, and
   // an organization's clients come only from createForOrg().
@@ -871,8 +893,9 @@ class AWSCostService {
       const result = await orgService.queryMonthlyCosts(period, now)
       AWSCostService.costReadSucceeded(orgService, organizationId, account, now)
       // Billing scope: at most once per UTC day, and only here, where Cost Explorer was just
-      // read with these same credentials. Never fails or changes the month to date.
-      await this.refreshBillingScope(orgService, organizationId, account, connection, now)
+      // read with these same credentials. Started, NOT awaited (review N-3): the month to date
+      // is returned without waiting for it. It never fails or changes the month to date.
+      this.startBillingScopeRead(orgService, organizationId, account, connection, now)
       // Stamped once, right here, at the moment the real Cost Explorer call
       // actually succeeded -- not when a later cache hit happens to be read.
       const fetchedAt = new Date().toISOString()
@@ -968,29 +991,46 @@ class AWSCostService {
   }
 
   /**
-   * The billing-scope read (billing-scope.ts), from monthlyCostsFor() only: skipped when
-   * today's entry exists or a failure is held; otherwise ONE GetCostAndUsage (every page)
-   * on `orgService`'s credentials. Never throws: a failure is logged by name only, held,
-   * and leaves the scope unknown.
+   * The billing-scope read (billing-scope.ts), from monthlyCostsFor() only, after its month-to-date
+   * query succeeded. Starts nothing when a read for this key is in flight, today's entry is still
+   * held and not stale, or a failure is held; otherwise starts ONE GetCostAndUsage (every page) on
+   * `orgService`'s credentials and returns at once, without waiting for it (review N-3). The read
+   * never rejects: a failure is logged by name only and held, and leaves the entry as it was (the
+   * scope unknown, or the last known value after Check again).
    */
-  private async refreshBillingScope(orgService: AWSCostService, organizationId: string, account: AwsAccountRow, connection: string, now: Date): Promise<void> {
+  private startBillingScopeRead(orgService: AWSCostService, organizationId: string, account: AwsAccountRow, connection: string, now: Date): void {
     const key = AWSCostService.billingScopeKey(organizationId, connection, now)
-    if (this.billingScopeCache.has(key)) return
+    if (this.billingScopeInFlight.has(key)) return
+    const entry = this.billingScopeCache.get(key)
+    if (entry && !entry.stale && Date.now() - entry.timestamp < entry.holdMs) return
     const failed = this.billingScopeFailures.get(key)
     if (failed && Date.now() - failed.timestamp < failed.holdMs) return
 
-    const monthToDate = monthToDatePeriodUtc(now)
+    const read: BillingScopeRead = { promise: Promise.resolve(), superseded: false }
+    read.promise = this.readBillingScope(orgService, account, key, now, read)
+      .catch(() => { /* readBillingScope handles its own errors; never an unhandled rejection */ })
+      .finally(() => { if (this.billingScopeInFlight.get(key) === read) this.billingScopeInFlight.delete(key) })
+    this.billingScopeInFlight.set(key, read)
+  }
+
+  private async readBillingScope(orgService: AWSCostService, account: AwsAccountRow, key: string, fillStartedAt: Date, read: BillingScopeRead): Promise<void> {
+    const monthToDate = monthToDatePeriodUtc(fillStartedAt)
     try {
       const results = await getCostAndUsageAllPages(orgService.customerCostExplorer(), billingScopeRequest(monthToDate))
       const data = billingScopeFromResults(results, monthToDate, account.account_id)
-      pruneExpired(this.billingScopeCache, DAY_MS, Date.now())
-      this.billingScopeCache.set(key, { data, timestamp: Date.now() })
+      const at = Date.now()
+      pruneExpired(this.billingScopeCache, DAY_MS, at)
+      // An empty answer (no groups yet) decides nothing: held only as long as the month to date,
+      // from the fill's start, so the next fill re-reads (review L-2). A decided scope: the UTC day.
+      this.billingScopeCache.set(key, data.scope === 'unknown'
+        ? { data, timestamp: fillStartedAt.getTime(), holdMs: AWSCostService.MONTHLY_COST_CACHE_TTL, stale: read.superseded }
+        : { data, timestamp: at, holdMs: DAY_MS, stale: read.superseded })
       this.billingScopeFailures.delete(key)
     } catch (error) {
       console.error('[billing-scope] Cost Explorer read failed:', awsErrorForLog(error))
       const failedAt = Date.now()
-      for (const [k, entry] of this.billingScopeFailures) {
-        if (failedAt - entry.timestamp >= entry.holdMs) this.billingScopeFailures.delete(k)
+      for (const [k, failure] of this.billingScopeFailures) {
+        if (failedAt - failure.timestamp >= failure.holdMs) this.billingScopeFailures.delete(k)
       }
       const holdMs = error instanceof CostExplorerPageCapError ? AWSCostService.MONTHLY_COST_CACHE_TTL : BILLING_SCOPE_FAILURE_TTL_MS
       this.billingScopeFailures.set(key, { timestamp: failedAt, holdMs })
@@ -998,16 +1038,27 @@ class AWSCostService {
   }
 
   /**
-   * Check again (founder ruling Q7, 2026-12-05): forget the billing scope of this
-   * organization's `connection`, every UTC day's entry and any held failure, so the next
-   * month-to-date fill reads it again. Other connections and organizations are untouched.
-   * Sends nothing.
+   * Resolves when every billing-scope read in flight has finished (they never reject). The request
+   * path never waits for one (review N-3); tests use this to observe a read's result.
+   */
+  async settleBillingScopeReads(): Promise<void> {
+    while (this.billingScopeInFlight.size > 0) {
+      await Promise.all([...this.billingScopeInFlight.values()].map((r) => r.promise))
+    }
+  }
+
+  /**
+   * Check again (founder ruling Q7, 2026-12-05; review L-3): mark this organization's `connection`
+   * billing scope stale, every UTC day's entry, and forget its held failures, so the next
+   * month-to-date fill reads it again. The entry is NOT deleted: until that read replaces it, the
+   * last known value keeps driving the copy. A read already in flight is marked superseded, so what
+   * it stores is stale too. Other connections and organizations are untouched. Sends nothing.
    */
   clearBillingScope(organizationId: string, connection: string): void {
     const prefix = costCacheKey(organizationId, connection, ['billing_scope']).slice(0, -1) + ','
-    for (const map of [this.billingScopeCache, this.billingScopeFailures] as Map<string, unknown>[]) {
-      for (const key of [...map.keys()]) if (key.startsWith(prefix)) map.delete(key)
-    }
+    for (const [key, entry] of this.billingScopeCache) if (key.startsWith(prefix)) entry.stale = true
+    for (const [key, read] of this.billingScopeInFlight) if (key.startsWith(prefix)) read.superseded = true
+    for (const key of [...this.billingScopeFailures.keys()]) if (key.startsWith(prefix)) this.billingScopeFailures.delete(key)
   }
 
   /**

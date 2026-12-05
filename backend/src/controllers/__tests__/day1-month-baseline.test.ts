@@ -102,7 +102,7 @@ function pin(name: string, value: unknown): void {
 }
 
 function clearCostCaches(): void {
-  for (const key of ['monthlyCostCache', 'monthlyCostInFlight', 'costTrendCache', 'costTrendInFlight', 'billingScopeCache', 'billingScopeFailures']) {
+  for (const key of ['monthlyCostCache', 'monthlyCostInFlight', 'costTrendCache', 'costTrendInFlight', 'billingScopeCache', 'billingScopeFailures', 'billingScopeInFlight']) {
     ((awsCostService as unknown as Record<string, Map<string, unknown>>)[key]).clear();
   }
 }

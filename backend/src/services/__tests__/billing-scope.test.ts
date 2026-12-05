@@ -6,6 +6,11 @@
  *   - the request: ONE MONTHLY GetCostAndUsage grouped by LINKED_ACCOUNT, no filter, made only
  *     inside a real month-to-date fill on that fill's client, at most once per UTC day; a cache
  *     hit and every reader (cachedBillingScope) send nothing;
+ *   - the read is started after the month-to-date read and not awaited: the cost response never
+ *     waits for it (review N-3); one read in flight per connection and day;
+ *   - an empty answer (no groups yet) is re-read by the next month-to-date fill (review L-2);
+ *   - Check again marks the scope stale: the last known value stays until a re-read replaces it
+ *     (review L-3);
  *   - a failed read is held 30 minutes (the 20-page refusal 4 h), never fails the month to date,
  *     and is logged by error name only;
  *   - only counts leave the read: no linked account ID or name reaches the cache, the cost
@@ -45,6 +50,7 @@ import { consolidatedBillingLine } from '../ai-chat.service';
 import { renderProviderProse } from '../ai/evidence/render';
 import { collectSection, type CostExplorerScope } from '../ai-context-contract';
 import { AIChatContextRepository } from '../../repositories/ai-chat-context.repository';
+import { awsConnectionIdentity } from '../../repositories/aws-accounts.repository';
 import { StatsController } from '../../controllers/stats.controller';
 import { ACCOUNT_ROW, ceLedgerResponse, isBillingScopeInput, type CeInput } from '../../controllers/__tests__/dashboard-money-fixtures';
 
@@ -83,6 +89,19 @@ function answer(scope: readonly string[] | Error) {
     if (scope instanceof Error) throw scope;
     return linkedAccountResponse(command.input, scope);
   });
+}
+
+/** A month-to-date fill, then the billing-scope read it started (the request itself does not wait for it, review N-3). */
+async function fill(svc: AWSCostService): Promise<void> {
+  await svc.fetchMonthlyCosts(ORG);
+  await svc.settleBillingScopeReads();
+}
+
+/** A promise settled from outside: holds a Cost Explorer answer back until the test releases it. */
+function deferred<T>() {
+  let resolve!: (v: T) => void;
+  const promise = new Promise<T>((r) => { resolve = r; });
+  return { promise, resolve };
 }
 
 const throttled = () => Object.assign(new Error(`Rate exceeded for account ${MEMBERS[0]}`), { name: 'ThrottlingException' });
@@ -177,7 +196,7 @@ describe('the read: when it is made, and how often', () => {
 
   it('a month-to-date fill makes one scope read, on the request shape above, after the spend read', async () => {
     answer([CONNECTED, member(1)]);
-    await service.fetchMonthlyCosts(ORG);
+    await fill(service);
     expect(mockCostExplorerSend.mock.calls.map(([c]) => (c as Sent).input.GroupBy?.[0]?.Key)).toEqual(['SERVICE', 'LINKED_ACCOUNT']);
     const scopeInput = (mockCostExplorerSend.mock.calls[1][0] as Sent).input;
     expect(scopeInput).toEqual(billingScopeRequest({ start: '2026-12-01', end: '2026-12-05' }));
@@ -195,7 +214,7 @@ describe('the read: when it is made, and how often', () => {
     answer([CONNECTED, ...MEMBERS.slice(0, 4)]);
     for (let minute = 0; minute < 24 * 60; minute += 10) {
       at(new Date(Date.UTC(2026, 11, 4, 0, minute)).toISOString());
-      await service.fetchMonthlyCosts(ORG);
+      await fill(service);
       expect(await service.cachedBillingScope(ORG)).toEqual({ scope: 'consolidated', accountCount: 5, linkedAccountCount: 4 });
     }
     expect(spendSends()).toBe(6);
@@ -205,10 +224,10 @@ describe('the read: when it is made, and how often', () => {
   it('a new UTC day: one more read (the key is the connection and the day)', async () => {
     answer([CONNECTED]);
     at('2026-12-04T23:59:00Z');
-    await service.fetchMonthlyCosts(ORG);
+    await fill(service);
     at('2026-12-05T00:01:00Z');
     expect(await service.cachedBillingScope(ORG)).toEqual(UNKNOWN_BILLING_SCOPE);
-    await service.fetchMonthlyCosts(ORG);
+    await fill(service);
     expect(await service.cachedBillingScope(ORG)).toEqual({ scope: 'single_account' });
     expect(scopeSends()).toBe(2);
   });
@@ -217,12 +236,12 @@ describe('the read: when it is made, and how often', () => {
     let row: typeof ACCOUNT_ROW = ACCOUNT_ROW;
     service = new AWSCostService({ query: jest.fn(async () => ({ rows: [row] })) } as unknown as Pool);
     answer([CONNECTED, member(1)]);
-    await service.fetchMonthlyCosts(ORG);
+    await fill(service);
     expect(await service.cachedBillingScope(ORG)).toMatchObject({ scope: 'consolidated' });
     row = { ...ACCOUNT_ROW, id: 'acct-row-2' };
     expect(await service.cachedBillingScope(ORG)).toEqual(UNKNOWN_BILLING_SCOPE);
     answer([CONNECTED]);
-    await service.fetchMonthlyCosts(ORG);
+    await fill(service);
     expect(await service.cachedBillingScope(ORG)).toEqual({ scope: 'single_account' });
     expect(scopeSends()).toBe(2);
   });
@@ -234,45 +253,242 @@ describe('the read: when it is made, and how often', () => {
   });
 });
 
-describe('Check again clears the cached scope for that connection (ruling Q7)', () => {
-  const cacheOf = (svc: AWSCostService) => (svc as unknown as { billingScopeCache: Map<string, unknown>; billingScopeFailures: Map<string, unknown>; monthlyCostCache: Map<string, unknown> });
+describe('Check again marks the cached scope stale for that connection (ruling Q7, review L-3)', () => {
+  type Entry = { data: unknown; timestamp: number; holdMs: number; stale: boolean };
+  const cacheOf = (svc: AWSCostService) => (svc as unknown as { billingScopeCache: Map<string, Entry>; billingScopeFailures: Map<string, unknown>; monthlyCostCache: Map<string, unknown> });
+  const identityOf = (svc: AWSCostService) => JSON.parse([...cacheOf(svc).billingScopeCache.keys()][0])[1] as string;
 
-  it('forgets this connection\'s entry and held failure (every day), sends nothing; the next fill reads it again the same day', async () => {
+  it('consolidated copy stays after Check again; the next fill re-reads, and single_account replaces it', async () => {
     const service = new AWSCostService({ query: jest.fn(async () => ({ rows: [ACCOUNT_ROW] })) } as unknown as Pool);
-    answer([CONNECTED]);
-    await service.fetchMonthlyCosts(ORG);
-    expect(await service.cachedBillingScope(ORG)).toEqual({ scope: 'single_account' });
-    // A held failure for an earlier day of the same connection is forgotten too.
-    const identity = JSON.parse([...cacheOf(service).billingScopeCache.keys()][0])[1] as string;
+    answer([CONNECTED, member(1), member(2)]);
+    await fill(service);
+    const consolidated = { scope: 'consolidated', accountCount: 3, linkedAccountCount: 2 };
+    expect(await service.cachedBillingScope(ORG)).toEqual(consolidated);
+    const identity = identityOf(service);
+    // A held failure for an earlier day of the same connection is forgotten.
     cacheOf(service).billingScopeFailures.set(JSON.stringify([ORG, identity, 'billing_scope', '2026-12-03']), { timestamp: Date.now(), holdMs: BILLING_SCOPE_FAILURE_TTL_MS });
     const sendsBefore = mockCostExplorerSend.mock.calls.length;
 
     service.clearBillingScope(ORG, identity);
     expect(mockCostExplorerSend.mock.calls.length).toBe(sendsBefore);
-    expect(cacheOf(service).billingScopeCache.size).toBe(0);
     expect(cacheOf(service).billingScopeFailures.size).toBe(0);
+    // Not deleted: the last known value keeps driving the copy, marked stale.
+    expect([...cacheOf(service).billingScopeCache.values()].map((e) => e.stale)).toEqual([true]);
+    for (const minutes of [1, 120, 239]) {
+      at(new Date(Date.UTC(2026, 11, 4, 15, minutes)).toISOString());
+      await fill(service); // answered from the 4 h month-to-date cache: no fill, no read
+      expect(await service.cachedBillingScope(ORG)).toEqual(consolidated);
+    }
+    expect(scopeSends()).toBe(1);
+
+    // The members left the bill since: the next month-to-date fill (same UTC day) reads it again.
+    answer([CONNECTED]);
+    at('2026-12-04T19:00:00Z');
+    await fill(service);
+    expect(scopeSends()).toBe(2);
+    expect(await service.cachedBillingScope(ORG)).toEqual({ scope: 'single_account' });
+    expect([...cacheOf(service).billingScopeCache.values()].map((e) => e.stale)).toEqual([false]);
+    // Re-read once, then held for the day again.
+    at('2026-12-04T23:30:00Z');
+    await fill(service);
+    expect(scopeSends()).toBe(2);
+  });
+
+  it('a re-read after Check again that fails keeps the last known value (stale), and the next fill after the hold reads again', async () => {
+    const service = new AWSCostService({ query: jest.fn(async () => ({ rows: [ACCOUNT_ROW] })) } as unknown as Pool);
+    answer([CONNECTED, member(1)]);
+    await fill(service);
+    service.clearBillingScope(ORG, identityOf(service));
+    answer(throttled());
+    cacheOf(service).monthlyCostCache.clear();
+    await fill(service);
+    expect(scopeSends()).toBe(2);
+    expect(await service.cachedBillingScope(ORG)).toEqual({ scope: 'consolidated', accountCount: 2, linkedAccountCount: 1 });
+    answer([CONNECTED]);
+    at('2026-12-04T15:31:00Z');
+    cacheOf(service).monthlyCostCache.clear();
+    await fill(service);
+    expect(scopeSends()).toBe(3);
+    expect(await service.cachedBillingScope(ORG)).toEqual({ scope: 'single_account' });
+  });
+
+  it('Check again while a read is in flight: what that read stores is stale, so the next fill reads again', async () => {
+    const service = new AWSCostService({ query: jest.fn(async () => ({ rows: [ACCOUNT_ROW] })) } as unknown as Pool);
+    const held = deferred<unknown>();
+    mockCostExplorerSend.mockImplementation(async (command: Sent) => (
+      isBillingScopeInput(command.input) ? held.promise : ceLedgerResponse(command.input, '2026-12-03')));
+    await service.fetchMonthlyCosts(ORG);
+    const identity = JSON.parse([...(service as unknown as { billingScopeInFlight: Map<string, unknown> }).billingScopeInFlight.keys()][0])[1] as string;
+    service.clearBillingScope(ORG, identity);
+    held.resolve(linkedAccountResponse(billingScopeRequest({ start: '2026-12-01', end: '2026-12-05' }) as CeInput, [CONNECTED, member(1)]));
+    await service.settleBillingScopeReads();
+    expect(await service.cachedBillingScope(ORG)).toEqual({ scope: 'consolidated', accountCount: 2, linkedAccountCount: 1 });
+    expect([...cacheOf(service).billingScopeCache.values()].map((e) => e.stale)).toEqual([true]);
+    answer([CONNECTED]);
+    cacheOf(service).monthlyCostCache.clear();
+    await fill(service);
+    expect(scopeSends()).toBe(2);
+    expect(await service.cachedBillingScope(ORG)).toEqual({ scope: 'single_account' });
+  });
+
+  it('another connection of the same organization, and another organization, are untouched', () => {
+    const service = new AWSCostService({ query: jest.fn() } as unknown as Pool);
+    const entry = () => ({ data: { scope: 'single_account' }, timestamp: Date.now(), holdMs: 24 * 60 * 60 * 1000, stale: false });
+    const keep1 = JSON.stringify([ORG, 'other-connection', 'billing_scope', '2026-12-04']);
+    const keep2 = JSON.stringify(['another-org', 'conn-1', 'billing_scope', '2026-12-04']);
+    const mark = JSON.stringify([ORG, 'conn-1', 'billing_scope', '2026-12-04']);
+    const markEarlier = JSON.stringify([ORG, 'conn-1', 'billing_scope', '2026-12-03']);
+    // A connection whose identity merely starts with the cleared one's is not it.
+    const prefixLike = JSON.stringify([ORG, 'conn-10', 'billing_scope', '2026-12-04']);
+    for (const k of [keep1, keep2, mark, markEarlier, prefixLike]) cacheOf(service).billingScopeCache.set(k, entry());
+    service.clearBillingScope(ORG, 'conn-1');
+    const staleKeys = [...cacheOf(service).billingScopeCache].filter(([, e]) => e.stale).map(([k]) => k);
+    expect(staleKeys.sort()).toEqual([mark, markEarlier].sort());
+    expect(cacheOf(service).billingScopeCache.size).toBe(5);
+  });
+});
+
+describe('an empty answer (no groups yet) is re-read by the next fill (review L-2)', () => {
+  let service: AWSCostService;
+  beforeEach(() => {
+    service = new AWSCostService({ query: jest.fn(async () => ({ rows: [ACCOUNT_ROW] })) } as unknown as Pool);
+  });
+
+  it('Dec 1 00:30 empty, then data: the 04:31 fill re-reads and the scope is consolidated; no read between fills, none after', async () => {
+    answer([]);
+    at('2026-12-01T00:30:00Z');
+    await fill(service);
+    expect(scopeSends()).toBe(1);
     expect(await service.cachedBillingScope(ORG)).toEqual(UNKNOWN_BILLING_SCOPE);
 
-    // The member joined the bill since: the next month-to-date fill (same UTC day) reads the scope again.
-    answer([CONNECTED, member(1)]);
-    cacheOf(service).monthlyCostCache.clear();
+    // Cost Explorer now has groups; page loads inside the month-to-date cache send nothing.
+    answer([CONNECTED, member(1), member(2)]);
+    for (const t of ['2026-12-01T01:00:00Z', '2026-12-01T03:00:00Z', '2026-12-01T04:29:00Z']) {
+      at(t);
+      await fill(service);
+    }
+    expect(scopeSends()).toBe(1);
+
+    at('2026-12-01T04:31:00Z');
+    await fill(service);
+    expect(scopeSends()).toBe(2);
+    expect(await service.cachedBillingScope(ORG)).toEqual({ scope: 'consolidated', accountCount: 3, linkedAccountCount: 2 });
+
+    // Decided: held for the rest of the UTC day.
+    for (let minute = 4 * 60 + 40; minute < 24 * 60; minute += 30) {
+      at(new Date(Date.UTC(2026, 11, 1, 0, minute)).toISOString());
+      await fill(service);
+    }
+    expect(scopeSends()).toBe(2);
+    expect(await service.cachedBillingScope(ORG)).toEqual({ scope: 'consolidated', accountCount: 3, linkedAccountCount: 2 });
+  });
+
+  it('the empty answer is stamped with the fill\'s start, not the read\'s end: a slow read still lets the next fill re-read', async () => {
+    const held = deferred<unknown>();
+    mockCostExplorerSend.mockImplementation(async (command: Sent) => (
+      isBillingScopeInput(command.input) ? held.promise : ceLedgerResponse(command.input, '2026-12-03')));
+    at('2026-12-01T00:30:00Z');
     await service.fetchMonthlyCosts(ORG);
+    at('2026-12-01T00:31:00Z'); // the scope read answers a minute later
+    held.resolve(linkedAccountResponse(billingScopeRequest({ start: '2026-12-01', end: '2026-12-02' }) as CeInput, []));
+    await service.settleBillingScopeReads();
+    expect(await service.cachedBillingScope(ORG)).toEqual(UNKNOWN_BILLING_SCOPE);
+
+    answer([CONNECTED, member(1)]);
+    at('2026-12-01T04:30:30Z'); // the month to date (00:30) has expired; the empty answer must have too
+    await fill(service);
     expect(scopeSends()).toBe(2);
     expect(await service.cachedBillingScope(ORG)).toEqual({ scope: 'consolidated', accountCount: 2, linkedAccountCount: 1 });
   });
 
-  it('another connection of the same organization, and another organization, keep their entries', () => {
-    const service = new AWSCostService({ query: jest.fn() } as unknown as Pool);
-    const entry = { data: { scope: 'single_account' }, timestamp: Date.now() };
-    const keep1 = JSON.stringify([ORG, 'other-connection', 'billing_scope', '2026-12-04']);
-    const keep2 = JSON.stringify(['another-org', 'conn-1', 'billing_scope', '2026-12-04']);
-    const drop = JSON.stringify([ORG, 'conn-1', 'billing_scope', '2026-12-04']);
-    for (const k of [keep1, keep2, drop]) cacheOf(service).billingScopeCache.set(k, entry);
-    // A connection whose identity merely starts with the cleared one's is not it.
-    const prefixLike = JSON.stringify([ORG, 'conn-10', 'billing_scope', '2026-12-04']);
-    cacheOf(service).billingScopeCache.set(prefixLike, entry);
-    service.clearBillingScope(ORG, 'conn-1');
-    expect([...cacheOf(service).billingScopeCache.keys()].sort()).toEqual([keep1, keep2, prefixLike].sort());
+  it('empty all day: one read per month-to-date fill, never more (here 6 fills, 6 reads)', async () => {
+    answer([]);
+    for (let minute = 30; minute < 24 * 60; minute += 10) {
+      at(new Date(Date.UTC(2026, 11, 1, 0, minute)).toISOString());
+      await fill(service);
+    }
+    expect(spendSends()).toBe(6);
+    expect(scopeSends()).toBe(6);
+    expect(await service.cachedBillingScope(ORG)).toEqual(UNKNOWN_BILLING_SCOPE);
+  });
+});
+
+describe('the read does not delay the cost response (review N-3)', () => {
+  let service: AWSCostService;
+  const inFlight = () => (service as unknown as { billingScopeInFlight: Map<string, unknown> }).billingScopeInFlight;
+  const dropMonthlyCache = () => (service as unknown as { monthlyCostCache: Map<string, unknown> }).monthlyCostCache.clear();
+  beforeEach(() => {
+    service = new AWSCostService({ query: jest.fn(async () => ({ rows: [ACCOUNT_ROW] })) } as unknown as Pool);
+  });
+
+  /** Cost Explorer answers the spend reads at once and holds the scope read until `held` is released. */
+  function holdScopeRead() {
+    const held = deferred<unknown>();
+    mockCostExplorerSend.mockImplementation(async (command: Sent) => (
+      isBillingScopeInput(command.input) ? held.promise : ceLedgerResponse(command.input, '2026-12-03')));
+    return () => held.resolve(linkedAccountResponse(billingScopeRequest({ start: '2026-12-01', end: '2026-12-05' }) as CeInput, [CONNECTED, member(1)]));
+  }
+
+  it('the first load of the day returns while the scope read is still pending; the scope arrives afterwards', async () => {
+    const release = holdScopeRead();
+    const outcome = await Promise.race([
+      service.fetchMonthlyCosts(ORG).then(() => 'returned'),
+      new Promise((r) => setTimeout(() => r('still waiting'), 200)),
+    ]);
+    expect(outcome).toBe('returned');
+    expect(scopeSends()).toBe(1);
+    expect(inFlight().size).toBe(1);
+    expect(await service.cachedBillingScope(ORG)).toEqual(UNKNOWN_BILLING_SCOPE);
+    release();
+    await service.settleBillingScopeReads();
+    expect(inFlight().size).toBe(0);
+    expect(await service.cachedBillingScope(ORG)).toEqual({ scope: 'consolidated', accountCount: 2, linkedAccountCount: 1 });
+  });
+
+  it('concurrent first loads: one spend read and one scope read', async () => {
+    const release = holdScopeRead();
+    await Promise.all(Array.from({ length: 5 }, () => service.fetchMonthlyCosts(ORG)));
+    release();
+    await service.settleBillingScopeReads();
+    expect(spendSends()).toBe(1);
+    expect(scopeSends()).toBe(1);
+  });
+
+  it('a second fill while the scope read is still in flight starts no other read', async () => {
+    const release = holdScopeRead();
+    await service.fetchMonthlyCosts(ORG);
+    dropMonthlyCache();
+    await service.fetchMonthlyCosts(ORG);
+    expect(spendSends()).toBe(2);
+    expect(scopeSends()).toBe(1);
+    release();
+    await service.settleBillingScopeReads();
+    expect(await service.cachedBillingScope(ORG)).toEqual({ scope: 'consolidated', accountCount: 2, linkedAccountCount: 1 });
+  });
+
+  it('a failed scope read after the response has gone: still held, never an unhandled rejection', async () => {
+    const held = deferred<unknown>();
+    mockCostExplorerSend.mockImplementation(async (command: Sent) => {
+      if (!isBillingScopeInput(command.input)) return ceLedgerResponse(command.input, '2026-12-03');
+      await held.promise;
+      throw throttled();
+    });
+    const unhandled = jest.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      await service.fetchMonthlyCosts(ORG);
+      held.resolve(undefined);
+      await service.settleBillingScopeReads();
+      await new Promise((r) => setImmediate(r));
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', unhandled);
+    }
+    dropMonthlyCache();
+    at('2026-12-04T15:10:00Z');
+    await fill(service);
+    expect(scopeSends()).toBe(1);
+    expect(await service.cachedBillingScope(ORG)).toEqual(UNKNOWN_BILLING_SCOPE);
   });
 });
 
@@ -289,6 +505,7 @@ describe('a failed read: held, never fails the month to date, logged by name onl
     mockCostExplorerSend.mockReset();
     answer(throttled());
     const costs = await service.fetchMonthlyCosts(ORG);
+    await service.settleBillingScopeReads();
     expect(costs).toEqual(reference);
     expect(await service.cachedBillingScope(ORG)).toEqual(UNKNOWN_BILLING_SCOPE);
   });
@@ -297,19 +514,19 @@ describe('a failed read: held, never fails the month to date, logged by name onl
     expect(BILLING_SCOPE_FAILURE_TTL_MS).toBe(30 * 60 * 1000);
     answer(throttled());
     at('2026-12-04T15:00:00Z');
-    await service.fetchMonthlyCosts(ORG);
+    await fill(service);
     expect(scopeSends()).toBe(1);
 
     answer([CONNECTED, member(1)]);
     at('2026-12-04T15:29:00Z');
     dropMonthlyCache();
-    await service.fetchMonthlyCosts(ORG);
+    await fill(service);
     expect(scopeSends()).toBe(1);
     expect(await service.cachedBillingScope(ORG)).toEqual(UNKNOWN_BILLING_SCOPE);
 
     at('2026-12-04T15:30:00Z');
     dropMonthlyCache();
-    await service.fetchMonthlyCosts(ORG);
+    await fill(service);
     expect(scopeSends()).toBe(2);
     expect(await service.cachedBillingScope(ORG)).toEqual({ scope: 'consolidated', accountCount: 2, linkedAccountCount: 1 });
   });
@@ -317,20 +534,20 @@ describe('a failed read: held, never fails the month to date, logged by name onl
   it('the 20-page refusal is held 4 h', async () => {
     answer(new CostExplorerPageCapError('Cost Explorer returned more than 20 pages; the result was not used'));
     at('2026-12-04T10:00:00Z');
-    await service.fetchMonthlyCosts(ORG);
+    await fill(service);
     at('2026-12-04T13:59:00Z');
     dropMonthlyCache();
-    await service.fetchMonthlyCosts(ORG);
+    await fill(service);
     expect(scopeSends()).toBe(1);
     at('2026-12-04T14:00:00Z');
     dropMonthlyCache();
-    await service.fetchMonthlyCosts(ORG);
+    await fill(service);
     expect(scopeSends()).toBe(2);
   });
 
   it('the log line carries the error name only: no message, account ID or amount', async () => {
     answer(throttled());
-    await service.fetchMonthlyCosts(ORG);
+    await fill(service);
     const lines = errorLog.mock.calls.map((args) => args.map(String).join(' ')).filter((l) => l.includes('[billing-scope]'));
     expect(lines).toHaveLength(1);
     expect(lines[0]).toContain('ThrottlingException');
@@ -343,7 +560,7 @@ describe('what leaves the read: counts only, never a linked account ID or name',
   it('the cache holds no account ID or name', async () => {
     const service = new AWSCostService({ query: jest.fn(async () => ({ rows: [ACCOUNT_ROW] })) } as unknown as Pool);
     answer([CONNECTED, ...MEMBERS]);
-    await service.fetchMonthlyCosts(ORG);
+    await fill(service);
     const entries = [...(service as unknown as { billingScopeCache: Map<string, unknown> }).billingScopeCache.values()];
     const text = JSON.stringify(entries);
     for (const id of MEMBERS) expect(text).not.toContain(id);
@@ -359,7 +576,7 @@ describe('what leaves the read: counts only, never a linked account ID or name',
 const ambientPool = database.pool as unknown as { query: jest.Mock };
 
 function clearSingleton(): void {
-  for (const key of ['monthlyCostCache', 'monthlyCostInFlight', 'costTrendCache', 'costTrendInFlight', 'billingScopeCache', 'billingScopeFailures']) {
+  for (const key of ['monthlyCostCache', 'monthlyCostInFlight', 'costTrendCache', 'costTrendInFlight', 'billingScopeCache', 'billingScopeFailures', 'billingScopeInFlight']) {
     ((awsCostService as unknown as Record<string, Map<string, unknown>>)[key]).clear();
   }
 }
@@ -401,6 +618,9 @@ describe('per scope: the cost summary section and the AI context', () => {
 
   it.each(cases)('%s', async (_name, scope, expected) => {
     answer(scope);
+    // The day's first load starts the scope read and does not wait for it (review N-3); the next load shows it.
+    await summary();
+    await awsCostService.settleBillingScopeReads();
     const data = await summary();
     const costs = await aiCosts();
     for (const s of [data.spend.scope, costs.scope as CostExplorerScope]) {
@@ -414,6 +634,16 @@ describe('per scope: the cost summary section and the AI context', () => {
     for (const id of MEMBERS) expect(out).not.toContain(id);
     expect(out).not.toContain(MEMBER_NAME);
     // Exactly one scope read for the whole summary + AI context (one fill, then cache hits).
+    expect(scopeSends()).toBe(1);
+  });
+
+  it('review L-3 through the summary: after Check again the consolidated scope is still stated until a re-read replaces it', async () => {
+    answer([CONNECTED, member(1)]);
+    await summary();
+    await awsCostService.settleBillingScopeReads();
+    awsCostService.clearBillingScope(ORG, awsConnectionIdentity(ACCOUNT_ROW));
+    expect((await summary()).spend.scope).toMatchObject({ consolidatedBilling: true, linkedAccountCount: 1 });
+    expect((await aiCosts()).scope).toMatchObject({ consolidatedBilling: true, linkedAccountCount: 1 });
     expect(scopeSends()).toBe(1);
   });
 
