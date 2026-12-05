@@ -45,7 +45,9 @@ import { isAccessDeniedError, isThrottlingError } from '../utils/awsCallPolicy';
 // 5: not_reported bounded to today-7 .. today and reportDays.afterRecentCharge (review M-1).
 // 6: the last day with line items stays updating while a later day within
 //    today-7 .. today is not reported (trend-lag round 2).
-export const AI_CONTEXT_CONTRACT_VERSION = 6;
+// 7: CostExplorerScope.consolidatedBilling is true / false / 'unknown' (was always
+//    'unknown'), with linkedAccountCount when true (billing-scope truth fix, review N-2).
+export const AI_CONTEXT_CONTRACT_VERSION = 7;
 // 3: spend evidence `amount` may be null (no billed days yet) and carries the
 //    current UTC month's state, `monthState` (cost-month-state.ts; review L-5).
 
