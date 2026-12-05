@@ -486,12 +486,24 @@ const OTHER_ACCOUNTS_ROW: CoverageRow = {
 }
 
 /**
+ * "Other AWS accounts" (ruling Q4, 2026-12-05): for a consolidated bill, the linked accounts'
+ * spend is in the figures above but nothing else about them is checked. A single account or
+ * an unknown scope keeps OTHER_ACCOUNTS_ROW exactly.
+ */
+function otherAccountsRow({ spend }: CoverageInput): CoverageRow {
+  const bill = spend.isLoading || spend.isError ? null : consolidatedBillOf(spend.section)
+  if (!bill) return OTHER_ACCOUNTS_ROW
+  const n = bill.linkedAccountCount
+  return { ...OTHER_ACCOUNTS_ROW, detail: `Spend from ${n} linked ${n === 1 ? 'account' : 'accounts'} is included above. Their resources and security aren't checked.` }
+}
+
+/**
  * The rows of "What this page covers", from real signals only (Stage A §G).
  * No row is ever "checked" for regions or the whole account; a check that
  * didn't run, or a resource it couldn't fully check, makes its row "partly
  * checked", never "checked".
  */
 export function coverageRows(input: CoverageInput): CoverageRow[] {
-  return [spendRow(input), checksRow(input), regionsRow(input), plannedRow(input), savingsPlansRow(input), OTHER_ACCOUNTS_ROW]
+  return [spendRow(input), checksRow(input), regionsRow(input), plannedRow(input), savingsPlansRow(input), otherAccountsRow(input)]
     .filter((row): row is CoverageRow => row !== null)
 }

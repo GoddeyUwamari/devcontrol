@@ -22,7 +22,15 @@ const http = vi.hoisted(() => ({
   get: vi.fn() as unknown as ReturnType<typeof vi.fn>,
   post: vi.fn() as unknown as ReturnType<typeof vi.fn>,
 }))
-vi.mock('@/lib/api', () => ({ default: http, api: http }))
+vi.mock('@/lib/api', () => ({
+  default: http,
+  api: http,
+  // lib/api's own unwrap (the cost summary service uses it): data on success, a throw otherwise.
+  handleApiResponse: (response: { data: { success: boolean; data: unknown } }) => {
+    if (!response.data.success) throw new Error('API request failed')
+    return response.data.data
+  },
+}))
 
 const plan = vi.hoisted(() => ({ value: {} as Record<string, unknown> }))
 vi.mock('@/lib/hooks/use-plan', () => ({ usePlan: () => plan.value }))
@@ -69,10 +77,26 @@ function trend() {
   })
 }
 
+/**
+ * The cost summary (GET /api/platform/costs/summary) with a spend section whose Cost Explorer scope
+ * is `scope` (billing-scope truth fix): undefined = no scope field at all (today's payload).
+ */
+function costSummary(scope: Record<string, unknown> | null | undefined) {
+  const spend: Record<string, unknown> = {
+    state: 'available', source: 'AWS Cost Explorer', provenance: 'actual', asOf: '2026-12-01T14:00:00.000Z', coverage: null, reason: null,
+    period: { kind: 'range', start: '2026-12-01', endExclusive: '2026-12-02' },
+    data: { amount: 10, basis: 'billed_month_to_date', lastDayInProgress: true },
+  }
+  if (scope !== undefined) spend.scope = scope
+  return { spend, monthOverMonth: { state: 'unavailable', source: 'x', provenance: null, asOf: null, coverage: null, reason: null, data: null } }
+}
+const CE_SCOPE = { kind: 'cost_explorer', connectedAccountId: '123456789012', linkedAccountFilter: 'none', regions: 'all' }
+
 interface Api {
   list?: () => Promise<unknown>
   detail?: (id: string) => Promise<unknown>
   trend?: () => Promise<unknown>
+  summary?: () => Promise<unknown>
   act?: (id: string, action: string) => Promise<unknown>
 }
 
@@ -80,6 +104,7 @@ function serve(api: Api, days: AnomalyDay[]) {
   const get: Handler = async (url) => {
     if (url === '/api/cost-anomalies') return (api.list ?? (async () => ok(list(days))))()
     if (url === '/api/platform/costs/trend') return (api.trend ?? (async () => ok(trend())))()
+    if (url === '/api/platform/costs/summary') return (api.summary ?? (async () => ok(costSummary(undefined))))()
     const m = /^\/api\/cost-anomalies\/([^/]+)$/.exec(url)
     if (m) {
       const id = decodeURIComponent(m[1])
@@ -249,6 +274,44 @@ describe('/anomalies: the main board', () => {
     expect(rows[1].textContent).toContain('−$78.00 · −20%')
     expect(screen.getByTestId('spend-changes-caption').textContent).toContain('Production')
     expect(http.get).toHaveBeenCalledWith('/api/platform/costs/trend', { params: { range: '90d' } })
+  })
+
+  // Ruling Q6 (billing-scope truth fix): the caption follows the CURRENT scope; anomaly rows keep their account (MA-D11).
+  it.each([
+    ['consolidated N = 2', { ...CE_SCOPE, consolidatedBilling: true, linkedAccountCount: 1 }, 'Consolidated bill (2 accounts)'],
+    ['consolidated N = 5', { ...CE_SCOPE, consolidatedBilling: true, linkedAccountCount: 4 }, 'Consolidated bill (5 accounts)'],
+  ])('Q6 %s: the caption names the consolidated bill, not the connected account; rows unchanged', async (_name, scope, label) => {
+    serve({ summary: async () => ok(costSummary(scope)) }, mainDays())
+    render(<AnomaliesPage />)
+    await screen.findAllByTestId('spend-change-row')
+    await waitFor(() => expect(screen.getByTestId('spend-changes-caption').textContent).toContain(label))
+    const caption = screen.getByTestId('spend-changes-caption').textContent!
+    expect(caption).toBe(`Nov 27 against each service's 7-day average · ${label} · largest increases first`)
+    expect(caption).not.toContain('Production')
+    // The rows still name their account (no per-row scope yet).
+    expect(groupRows().some((r) => r.textContent!.includes('Production'))).toBe(true)
+  })
+
+  it.each([
+    ['single account', { ...CE_SCOPE, consolidatedBilling: false }],
+    ['unknown', { ...CE_SCOPE, consolidatedBilling: 'unknown' }],
+    ['no scope field', undefined],
+    ['true with 0 linked', { ...CE_SCOPE, consolidatedBilling: true, linkedAccountCount: 0 }],
+  ])('Q6 %s: the caption keeps the connected account\'s name', async (_name, scope) => {
+    serve({ summary: async () => ok(costSummary(scope as Record<string, unknown> | undefined)) }, mainDays())
+    render(<AnomaliesPage />)
+    await screen.findAllByTestId('spend-change-row')
+    await waitFor(() => expect(http.get.mock.calls.some(([u]) => u === '/api/platform/costs/summary')).toBe(true))
+    // Let the answered summary render (it is a success here, so the caption is decided from its scope).
+    await new Promise((r) => setTimeout(r, 20))
+    expect(screen.getByTestId('spend-changes-caption').textContent).toBe("Nov 27 against each service's 7-day average · Production · largest increases first")
+  })
+
+  it('Q6: a cost summary that fails keeps the connected account\'s name', async () => {
+    serve({ summary: async () => { throw axiosError(500, { success: false }) } }, mainDays())
+    render(<AnomaliesPage />)
+    await screen.findAllByTestId('spend-change-row')
+    expect(screen.getByTestId('spend-changes-caption').textContent).toContain('Production')
   })
 
   it('never shows "-$0.00" or a raw float', async () => {

@@ -5,6 +5,8 @@
  *     <N−1> linked accounts · Cost Explorer · <period> · as of <time>" (singular for one).
  *   - Dashboard, "What this scan covers": Costs "Whole bill, <N> AWS accounts · <caption>";
  *     Resources and Security end their first line " · this account only".
+ *   - Costs, Other AWS accounts (ruling Q4): "Spend from <N−1> linked accounts is included
+ *     above. Their resources and security aren't checked." (singular for one).
  *   - Single account, unknown, a scope that's absent or malformed, an inventory estimate:
  *     every row is exactly what it is without a scope (today's copy).
  * The scope carries counts only, so no linked account ID or name can reach a row.
@@ -97,9 +99,43 @@ describe('Costs › What this page covers › AWS spend', () => {
     expect(spendRow(section(consolidated(4), estimate))).toEqual(spendRow(section(undefined, estimate)))
   })
 
-  it('only the spend row changes: every other row is identical', () => {
-    const others = (spend: Spend) => coverageRows(costsInput(spend)).filter((r) => r.id !== 'spend')
+  it('only the spend and Other AWS accounts rows change: every other row is identical', () => {
+    const others = (spend: Spend) => coverageRows(costsInput(spend)).filter((r) => r.id !== 'spend' && r.id !== 'other_accounts')
     expect(others(section(consolidated(4)))).toEqual(others(section(undefined)))
+  })
+})
+
+// ─── Costs: Other AWS accounts (ruling Q4, 2026-12-05) ─────────────────────
+
+const otherRow = (spend: Spend | undefined, over: Partial<CoverageInput['spend']> = {}) =>
+  coverageRows({ ...costsInput(spend), spend: { section: spend, isLoading: false, isError: false, ...over } }).find((r) => r.id === 'other_accounts')!
+const TODAY_OTHER = { id: 'other_accounts', label: 'Other AWS accounts', status: 'not_checked', detail: 'Cost checks run only in the connected AWS account.' }
+
+describe('Costs › What this page covers › Other AWS accounts', () => {
+  it('consolidated N = 2: singular "account"; the chip stays Not checked', () => {
+    expect(otherRow(section(consolidated(1)))).toEqual({
+      ...TODAY_OTHER, detail: "Spend from 1 linked account is included above. Their resources and security aren't checked.",
+    })
+  })
+
+  it('consolidated N = 5: "4 linked accounts" (N − 1)', () => {
+    expect(otherRow(section(consolidated(4))).detail).toBe("Spend from 4 linked accounts is included above. Their resources and security aren't checked.")
+  })
+
+  it.each([
+    ['single account', SINGLE],
+    ['unknown', UNKNOWN],
+    ['null scope', null],
+    ['no scope field', undefined],
+    ['true with 0 linked', consolidated(0)],
+  ])('%s: today\'s row exactly', (_name, scope) => {
+    expect(otherRow(section(scope as Scope | null | undefined))).toEqual(TODAY_OTHER)
+  })
+
+  it('loading, an error, or an estimate: today\'s row', () => {
+    expect(otherRow(section(consolidated(4)), { isLoading: true })).toEqual(TODAY_OTHER)
+    expect(otherRow(section(consolidated(4)), { isError: true })).toEqual(TODAY_OTHER)
+    expect(otherRow(section(consolidated(4), { provenance: 'estimated', data: { amount: 88, basis: 'estimated_monthly_run_rate', lastDayInProgress: false } as never }))).toEqual(TODAY_OTHER)
   })
 })
 
