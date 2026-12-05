@@ -330,6 +330,39 @@ describe('/anomalies: the main board', () => {
     expect(summaryCalls()).toHaveLength(0)
   })
 
+  // Founder addendum (review N-3 follow-up): a cached summary whose billing-scope read is pending: no account part.
+  const NEUTRAL_CAPTION = "Nov 27 against each service's 7-day average · largest increases first"
+  function pendingClient(scope: Record<string, unknown> | undefined) {
+    const client = warmClient(scope)
+    const key = costSummaryKey(ORG_ID, utcDayOf(Date.now()))
+    client.setQueryData(key, { ...(client.getQueryData(key) as object), billingScopePending: true })
+    return client
+  }
+
+  it.each([
+    ['unknown', { ...CE_SCOPE, consolidatedBilling: 'unknown' }],
+    ['single account', { ...CE_SCOPE, consolidatedBilling: false }],
+    ['consolidated N = 5', { ...CE_SCOPE, consolidatedBilling: true, linkedAccountCount: 4 }],
+  ])('pending, %s scope in the cached summary: the caption names no account (neither "Production" nor a consolidated bill)', async (_name, scope) => {
+    serve({}, mainDays())
+    render(<AnomaliesPage />, pendingClient(scope))
+    await screen.findAllByTestId('spend-change-row')
+    expect(screen.getByTestId('spend-changes-caption').textContent).toBe(NEUTRAL_CAPTION)
+    // The rows still name their account (MA-D11), and this page still requests no summary.
+    expect(groupRows().some((r) => r.textContent!.includes('Production'))).toBe(true)
+    expect(summaryCalls()).toHaveLength(0)
+  })
+
+  it('pending clears (another page cached the follow-up answer): the real scope caption', async () => {
+    serve({}, mainDays())
+    const client = pendingClient({ ...CE_SCOPE, consolidatedBilling: 'unknown' })
+    render(<AnomaliesPage />, client)
+    await screen.findAllByTestId('spend-change-row')
+    expect(screen.getByTestId('spend-changes-caption').textContent).toBe(NEUTRAL_CAPTION)
+    act(() => { client.setQueryData(costSummaryKey(ORG_ID, utcDayOf(Date.now())), costSummary({ ...CE_SCOPE, consolidatedBilling: true, linkedAccountCount: 4 })) })
+    await waitFor(() => expect(screen.getByTestId('spend-changes-caption').textContent).toContain('Consolidated bill (5 accounts)'))
+  })
+
   it('Q6: yesterday\'s cached summary is not read (the key is today\'s UTC day)', async () => {
     serve({}, mainDays())
     const yesterday = utcDayOf(Date.now() - 24 * 60 * 60 * 1000)

@@ -46,7 +46,7 @@ import { describePostureComponent } from '@/components/dashboard/posture-evidenc
 import { complianceScanPending, SECURITY_STATUS_BADGE } from './securityHealthKpi'
 import { REGION_COVERAGE_HREF, regionPartialSentence, resourcesCoverageLines } from './regionPartial'
 import { multiRegionOf, organisingLine, REDESIGN_COPY } from '../services/redesignModel'
-import { consolidatedBillOf, THIS_ACCOUNT_ONLY } from '../costs/cost-display'
+import { billingScopePendingFor, consolidatedBillOf, THIS_ACCOUNT_ONLY } from '../costs/cost-display'
 
 export type ScanCoverageStatus = 'checked' | 'partial' | 'not_checked' | 'not_on_plan'
 
@@ -82,6 +82,8 @@ export function scanCoverageRows(i: {
   costSource: string | null | undefined
   /** The spend section the caption is read from (its provenance and state give the Costs chip). */
   costSpend?: CostSummary['spend'] | undefined
+  /** The summary's billingScopePending (founder addendum): while true, no row carries a scope phrase. */
+  costScopePending?: boolean
   /** The last finished scan's time ("today, 1:00 PM"), the same one the freshness line states; null when unknown. */
   scanTime?: string | null
   intelligence: { loading: boolean; components: Components }
@@ -91,7 +93,8 @@ export function scanCoverageRows(i: {
   const rows: ScanCoverageRow[] = []
   // Billing-scope truth fix: a consolidated bill is the whole bill, while Resources and
   // Security cover the connected account only. Single account and unknown: no change.
-  const bill = consolidatedBillOf(i.costSpend)
+  // While the summary's billing-scope read is pending (founder addendum): no scope phrase at all.
+  const bill = billingScopePendingFor(i.costSpend, i.costScopePending) ? null : consolidatedBillOf(i.costSpend)
 
   if (i.costSource) {
     const costLine = bill ? `Whole bill, ${bill.accountCount} AWS accounts · ${i.costSource}` : i.costSource

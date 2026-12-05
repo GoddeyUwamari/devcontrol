@@ -314,6 +314,26 @@ export function consolidatedBillOf(section: ContextSection<CostSpendEvidence> | 
   return { accountCount: linked + 1, linkedAccountCount: linked }
 }
 
+/**
+ * Founder addendum (review N-3 follow-up): the summary said its billing-scope read is still
+ * running (billingScopePending). Only for real Cost Explorer spend: an estimate, an error or no data
+ * keeps its own wording. While pending, every scope-dependent line takes its neutral form: no
+ * "this account", no "whole bill", no account name, whatever the section's scope says.
+ */
+export function billingScopePendingFor(section: ContextSection<CostSpendEvidence> | undefined, pending: boolean | undefined): boolean {
+  return pending === true && section?.provenance === 'actual' && !!section.data
+}
+
+/**
+ * The neutral spend line while the billing scope is pending (founder addendum): "Cost Explorer ·
+ * Dec 1–4 (UTC) · as of Dec 4, 3:05 PM". The period and time are left out when unknown, never invented.
+ */
+export function neutralSpendLine(section: ContextSection<CostSpendEvidence>): string {
+  const period = spendPeriodLabel(section)
+  const asOf = costAsOfTime(section.asOf)
+  return ['Cost Explorer', ...(period ? [period] : []), ...(asOf ? [`as of ${asOf}`] : [])].join(' · ')
+}
+
 /** Added after a coverage row's existing text when the bill is consolidated: inventory and security cover the connected account only. */
 export const THIS_ACCOUNT_ONLY = ' · this account only'
 

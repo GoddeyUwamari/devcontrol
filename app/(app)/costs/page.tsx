@@ -398,7 +398,7 @@ export default function CostsPage() {
         coverage: { homeRegion: DEMO_HOME_REGION, multiRegion: null, isLoading: false, isError: false },
       })
     : coverageRows({
-        spend: { section: costSummary?.spend, isLoading: costSummaryLoading, isError: costSummaryError },
+        spend: { section: costSummary?.spend, isLoading: costSummaryLoading, isError: costSummaryError, scopePending: costSummary?.billingScopePending === true },
         trend: { isLoading: costTrendLoading, isError: costTrendError },
         scan,
         runs: analysisRuns,

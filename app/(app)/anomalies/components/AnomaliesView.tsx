@@ -13,7 +13,7 @@ import api from '@/lib/api'
 import { useAuth } from '@/lib/contexts/auth-context'
 import { costSummaryKey, useUtcDay } from '@/lib/hooks/useCostSummary'
 import type { CostSummary } from '@/lib/types'
-import { consolidatedBillOf } from '../../costs/cost-display'
+import { billingScopePendingFor, consolidatedBillOf } from '../../costs/cost-display'
 import { organizationsService } from '@/lib/services/organizations.service'
 import costAnomaliesService, { type AnomalyDetail, type AnomalyList, statusOf } from '@/lib/services/cost-anomalies.service'
 import {
@@ -105,8 +105,11 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
     enabled: false,
     gcTime: 24 * 60 * 60 * 1000,
   })
-  const bill = consolidatedBillOf(costSummary.data?.spend)
-  const trendScopeName = bill ? consolidatedBillLabel(bill.accountCount) : connectedName
+  // While that summary's billing-scope read is pending (founder addendum): no account part at all,
+  // so the caption never names one account for what may be a whole bill.
+  const scopePending = billingScopePendingFor(costSummary.data?.spend, costSummary.data?.billingScopePending === true)
+  const bill = scopePending ? null : consolidatedBillOf(costSummary.data?.spend)
+  const trendScopeName = scopePending ? null : bill ? consolidatedBillLabel(bill.accountCount) : connectedName
 
   // State D: credit evidence for the services of a "rose together" day, from each one's detail (no extra endpoint).
   const candidates = useMemo(() => creditBannerCandidates(accountDays).slice(0, 2), [accountDays])

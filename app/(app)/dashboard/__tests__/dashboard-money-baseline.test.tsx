@@ -137,6 +137,35 @@ describe('Dashboard cost socket handler', () => {
     pin('socket.json', { registered, metricsCostsHandler: handler ? 'registered' : 'not registered', toastsAfterMetricsCosts: toastMock.calls })
   })
 
+  // Founder addendum (billing-scope review N-3 follow-up): the page passes the summary's billingScopePending to
+  // "What this scan covers". Pending: no scope phrase, even with a consolidated scope in the answer. The control
+  // (not pending) shows the real consolidated copy, so a page that ignored the flag fails the first case.
+  it.each([
+    ['pending', true, false],
+    ['not pending (control)', false, true],
+  ])('billing scope %s: the Costs and Resources rows %#', async (_name, pending, consolidatedCopy) => {
+    const base = summary('caseA')
+    const answer = {
+      ...base,
+      spend: { ...base.spend, scope: { ...base.spend.scope, consolidatedBilling: true, linkedAccountCount: 4 } },
+      ...(pending ? { billingScopePending: true } : {}),
+    }
+    vi.spyOn(platformStatsService, 'getCostSummary').mockResolvedValue(answer as never)
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const { unmount } = render(<QueryClientProvider client={client}><DashboardPage /></QueryClientProvider>)
+    const costs = await screen.findByTestId('scan-coverage-costs')
+    await waitFor(() => expect(costs.textContent).toContain('AWS Cost Explorer'))
+    const all = ['costs', 'resources', 'security'].map((k) => screen.queryByTestId(`scan-coverage-${k}`)?.textContent ?? '').join('\n')
+    if (consolidatedCopy) {
+      expect(costs.textContent).toContain('Whole bill, 5 AWS accounts')
+      expect(all).toContain('this account only')
+    } else {
+      expect(all).not.toContain('Whole bill')
+      expect(all).not.toContain('this account only')
+    }
+    unmount()
+  })
+
   it('F12: the Dashboard has no metrics:costs handler and no "AWS costs updated" toast', async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     render(<QueryClientProvider client={client}><DashboardPage /></QueryClientProvider>)

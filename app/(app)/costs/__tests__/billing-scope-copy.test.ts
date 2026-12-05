@@ -13,7 +13,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import type { CostSummary } from '@/lib/types'
-import { consolidatedBillOf, costAsOfTime, THIS_ACCOUNT_ONLY } from '../cost-display'
+import { billingScopePendingFor, consolidatedBillOf, costAsOfTime, neutralSpendLine, THIS_ACCOUNT_ONLY } from '../cost-display'
 import { consolidatedSpendLine, coverageRows, type CoverageInput } from '../cost-intelligence'
 import { scanCoverageRows, SECURITY_COVERAGE_LINE } from '../../dashboard/scanCoverage'
 import { liveMultiRegionCoverage } from '../../dashboard/__tests__/__fixtures__/multi-region-partial'
@@ -207,5 +207,84 @@ describe('consolidatedBillOf: counts only', () => {
   it('no account ID appears in any changed row (the connected ID in the scope is never read into copy)', () => {
     const text = JSON.stringify([coverageRows(costsInput(section(consolidated(4)))), dashRows(section(consolidated(4)))])
     expect(text).not.toMatch(/\d{12}/)
+  })
+})
+
+// ─── Founder addendum (review N-3 follow-up): billingScopePending → the neutral form ─────
+// While the summary says its billing-scope read is still running, no scope-dependent line may
+// imply the spend is one account's bill: no "connected account", no "this account", no "whole
+// bill", whatever the scope field says. Not pending: exactly the copy above.
+describe('billingScopePending: every scope line takes its neutral form', () => {
+  const SCOPES: Array<[string, Scope | null | undefined]> = [
+    ['unknown', UNKNOWN], ['single account', SINGLE], ['consolidated N = 5', consolidated(4)], ['null scope', null], ['no scope field', undefined],
+  ]
+  const pendingInput = (spend: Spend | undefined, over: Partial<CoverageInput['spend']> = {}): CoverageInput => {
+    const input = costsInput(spend)
+    return { ...input, spend: { ...input.spend, scopePending: true, ...over } }
+  }
+  const pendingRows = (spend: Spend | undefined, over: Partial<CoverageInput['spend']> = {}) => coverageRows(pendingInput(spend, over))
+  const NEUTRAL_SPEND = `Cost Explorer · Dec 1–4 (UTC) · as of ${asOf}`
+  const OTHER_ACCOUNTS_TODAY = 'Cost checks run only in the connected AWS account.'
+
+  it.each(SCOPES)('Costs AWS spend, %s: "Cost Explorer · <period> · as of <time>", chip unchanged', (_name, scope) => {
+    const row = pendingRows(section(scope)).find((r) => r.id === 'spend')!
+    expect(row).toEqual({ id: 'spend', label: 'AWS spend', status: 'checked', detail: NEUTRAL_SPEND })
+    expect(row.detail).not.toMatch(/account|whole bill/i)
+  })
+
+  it('Costs AWS spend: the state notes follow the neutral line; nothing is invented when period or time is missing', () => {
+    const updating = section(UNKNOWN, { data: { amount: 1, basis: 'billed_month_to_date', lastDayInProgress: false, monthState: { state: 'latest_days_updating' } } as never })
+    expect(pendingRows(updating).find((r) => r.id === 'spend')!.detail).toBe(`${NEUTRAL_SPEND} · latest days still updating`)
+    expect(pendingRows(section(SINGLE, { state: 'partial' })).find((r) => r.id === 'spend')).toMatchObject({ status: 'partly_checked', detail: `${NEUTRAL_SPEND} · partial data` })
+    expect(neutralSpendLine(section(UNKNOWN, { asOf: null, period: null } as never))).toBe('Cost Explorer')
+  })
+
+  it.each(SCOPES)('Costs Other AWS accounts, %s: today\'s row (where cost checks run; nothing about whose bill)', (_name, scope) => {
+    const row = pendingRows(section(scope)).find((r) => r.id === 'other_accounts')!
+    expect(row).toEqual(coverageRows(costsInput(section(undefined))).find((r) => r.id === 'other_accounts'))
+    expect(row.detail).toBe(OTHER_ACCOUNTS_TODAY)
+  })
+
+  it('Costs: only the spend row differs from the no-scope rows while pending', () => {
+    const today = coverageRows(costsInput(section(undefined)))
+    const pending = pendingRows(section(consolidated(4)))
+    expect(pending.map((r) => r.id)).toEqual(today.map((r) => r.id))
+    expect(pending.filter((r, i) => JSON.stringify(r) !== JSON.stringify(today[i])).map((r) => r.id)).toEqual(['spend'])
+  })
+
+  it('Costs: loading, error and an inventory estimate keep their own rows (pending applies to Cost Explorer spend only)', () => {
+    expect(pendingRows(section(UNKNOWN), { isLoading: true })).toEqual(coverageRows({ ...costsInput(section(UNKNOWN)), spend: { section: section(UNKNOWN), isLoading: true, isError: false } }))
+    expect(pendingRows(section(UNKNOWN), { isError: true })).toEqual(coverageRows({ ...costsInput(section(UNKNOWN)), spend: { section: section(UNKNOWN), isLoading: false, isError: true } }))
+    const estimate = section(UNKNOWN, { provenance: 'estimated', data: { amount: 9, basis: 'estimated_monthly_run_rate' } as never })
+    expect(pendingRows(estimate)).toEqual(coverageRows(costsInput(estimate)))
+    expect(billingScopePendingFor(estimate, true)).toBe(false)
+    expect(billingScopePendingFor(section(UNKNOWN), true)).toBe(true)
+    expect(billingScopePendingFor(section(UNKNOWN), false)).toBe(false)
+    expect(billingScopePendingFor(section(UNKNOWN), undefined)).toBe(false)
+  })
+
+  it.each(SCOPES)('Dashboard, %s: Costs, Resources and Security rows carry no scope phrase (no "Whole bill", no "this account only")', (_name, scope) => {
+    const rows = dashRows(section(scope), { costScopePending: true })
+    expect(rows).toEqual(dashRows(section(undefined)))
+    const text = rows.flatMap((r) => r.lines).join('\n')
+    expect(text).not.toContain('Whole bill')
+    expect(text).not.toContain(THIS_ACCOUNT_ONLY.trim())
+    expect(rows.find((r) => r.key === 'costs')!.lines).toEqual([CAPTION])
+    expect(rows.find((r) => r.key === 'security')!.lines[0]).toBe(`${SECURITY_COVERAGE_LINE} · today, 1:00 PM`)
+  })
+
+  it('not pending + unknown (e.g. a failed read): today\'s copy on every surface, as before', () => {
+    const input = costsInput(section(UNKNOWN))
+    const rows = coverageRows({ ...input, spend: { ...input.spend, scopePending: false } })
+    expect(rows.find((r) => r.id === 'spend')!.detail).toBe('Spend that the connected account can see in AWS Cost Explorer.')
+    expect(rows).toEqual(coverageRows(costsInput(section(undefined))))
+    expect(dashRows(section(UNKNOWN), { costScopePending: false })).toEqual(dashRows(section(undefined)))
+  })
+
+  it('pending clears: the real scope copy comes back (consolidated)', () => {
+    const input = costsInput(section(consolidated(4)))
+    expect(coverageRows({ ...input, spend: { ...input.spend, scopePending: false } }).find((r) => r.id === 'spend')!.detail)
+      .toBe(`Your whole AWS bill: this account and 4 linked accounts · Cost Explorer · Dec 1–4 (UTC) · as of ${asOf}`)
+    expect(dashRows(section(consolidated(4)), { costScopePending: false }).find((r) => r.key === 'costs')!.lines[0]).toBe(`Whole bill, 5 AWS accounts · ${CAPTION}`)
   })
 })

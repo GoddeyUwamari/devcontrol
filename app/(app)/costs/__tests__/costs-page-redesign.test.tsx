@@ -377,6 +377,34 @@ describe('spec item 12: What this page covers', () => {
   })
 })
 
+describe('billing scope pending (founder addendum, billing-scope review N-3 follow-up)', () => {
+  const withScope = (consolidatedBilling: boolean | 'unknown', pending: boolean) => {
+    const s = summary(14.2)
+    const scope = { kind: 'cost_explorer', connectedAccountId: null, linkedAccountFilter: 'none', regions: 'all', consolidatedBilling, ...(consolidatedBilling === true ? { linkedAccountCount: 4 } : {}) }
+    return { ...s, spend: { ...s.spend, scope }, ...(pending ? { billingScopePending: true } : {}) }
+  }
+
+  it.each<[string, boolean | 'unknown']>([['unknown', 'unknown'], ['single account', false], ['consolidated', true]])(
+    'pending, %s scope in the answer: AWS spend shows the neutral line; Other AWS accounts keeps today\'s row', async (_name, scope) => {
+      mockGetCostSummary.mockResolvedValue(withScope(scope, true))
+      const { unmount } = renderPage()
+      const panel = await screen.findByTestId('page-coverage')
+      await waitFor(() => expect(within(panel).getByTestId('coverage-spend').textContent).toContain('Cost Explorer · as of '))
+      const spend = within(panel).getByTestId('coverage-spend').textContent!
+      expect(spend).not.toMatch(/connected account|this account|whole AWS bill/i)
+      expect(within(panel).getByTestId('coverage-other_accounts')).toHaveTextContent('Cost checks run only in the connected AWS account.')
+      unmount()
+    })
+
+  it('not pending + unknown: today\'s AWS spend wording, as before', async () => {
+    mockGetCostSummary.mockResolvedValue(withScope('unknown', false))
+    const { unmount } = renderPage()
+    const panel = await screen.findByTestId('page-coverage')
+    await waitFor(() => expect(within(panel).getByTestId('coverage-spend')).toHaveTextContent('Spend that the connected account can see in AWS Cost Explorer.'))
+    unmount()
+  })
+})
+
 describe('layout order (spec items 8–12) and what is kept', () => {
   it('Spend Trend, then Ask AI, then Cost drivers, Opportunities and What this page covers', async () => {
     renderPage()
