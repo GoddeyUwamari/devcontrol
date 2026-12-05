@@ -670,6 +670,12 @@ export interface CostSummary {
    * (isCostExplorerNotReadyCode).
    */
   costExplorerCode?: 'cost_explorer_not_enabled' | 'cost_explorer_not_ready' | (string & {});
+  /**
+   * Fargate spend UI (review L-4, founder ruling 9): true only while the backend's
+   * FARGATE_SPEND_BREAKDOWN_ENABLED is on; absent otherwise. The Costs page offers the Fargate
+   * breakdown (GET /api/platform/costs/fargate) only when this is exactly true.
+   */
+  fargateSpendBreakdown?: true;
 }
 
 // Cost Metrics

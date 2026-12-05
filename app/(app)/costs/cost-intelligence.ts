@@ -48,6 +48,8 @@ export interface CostTrendPointView {
   provisional?: boolean
   /** Top services over the response plus "Other", each floored at $0 per day (AWSCostService). */
   byServiceDisplay?: { service: string; amount: number; color: string }[]
+  /** Every service as Cost Explorer names it, unclamped (credits and refunds netted in). Read for the Fargate split's ECS figure. */
+  byService?: { service: string; amount: number }[]
 }
 
 /** The page's range tabs (founder ruling Q7: 7D / 30D / 3M, all daily). */
