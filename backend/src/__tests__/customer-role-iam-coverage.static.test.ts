@@ -733,6 +733,18 @@ describe('offline policy lint (scripts/lint-customer-role-policies.py): the allo
     expect(lintJob).toContain('python3 scripts/lint-customer-role-policies.py --self-test');
     expect(lintJob).not.toMatch(/lint-customer-role-policies\.py[^\n]*\|\| true/);
   });
+
+  it('the CI step that runs the lint and its self-test is blocking: no continue-on-error, no if:', () => {
+    const lintJob = /\n  lint:\n[\s\S]*?(?=\n  \S)/.exec(ci)![0];
+    // Each list item under the job's steps starts at "      - "; keys may come in any order (e.g. "- if:" before name).
+    const steps = lintJob.split(/\n(?= {6}- )/).filter((s) => s.startsWith('      - '));
+    const lintSteps = steps.filter((s) => s.includes('lint-customer-role-policies.py'));
+    expect(lintSteps).toHaveLength(1);
+    const step = lintSteps[0];
+    expect(step).toContain('python3 scripts/lint-customer-role-policies.py --self-test');
+    expect(step).not.toMatch(/^\s*(?:-\s+)?["']?continue-on-error["']?\s*:/m);
+    expect(step).not.toMatch(/^\s*(?:-\s+)?["']?if["']?\s*:/m);
+  });
 });
 
 describe('customer role: scanner and evaluator self-checks', () => {
