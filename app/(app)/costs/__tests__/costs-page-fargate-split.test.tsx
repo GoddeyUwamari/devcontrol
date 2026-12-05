@@ -752,7 +752,9 @@ describe('N-4: a successful answer with no Fargate usage in the reported days', 
     expect(within(otherEcs).getByTestId('fargate-other-ecs-names').querySelector('summary')!.textContent).toBe("1 ECS usage type DevControl doesn't recognise yet")
     // The footer comes last.
     const footer = t.getByTestId('fargate-footer')
-    expect(footer.textContent).toBe('Both totals include Dec 3, which AWS may still change. No amount is shown for Dec 4.Loaded on request: 1 Cost Explorer request (USD 0.01 to your AWS account), reused for up to 4 hours')
+    // Founder ruling RC-N1: one total on this card, so the footer is singular.
+    expect(footer.textContent).toBe('The total includes Dec 3, which AWS may still change. No amount is shown for Dec 4.Loaded on request: 1 Cost Explorer request (USD 0.01 to your AWS account), reused for up to 4 hours')
+    expect(c.textContent).not.toContain('Both totals')
     expect(otherEcs.compareDocumentPosition(footer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     // Only the Fargate usage figures are gone: no usage total, rows or bars; and no $0 of any kind.
     for (const id of ['fargate-usage', 'fargate-usage-total', 'fargate-bar', 'fargate-row-vcpu', 'fargate-row-other_fargate', 'fargate-architecture']) expect(t.queryByTestId(id)).toBeNull()
@@ -825,3 +827,20 @@ describe('founder ruling (Dec 5): the net box\'s not-reconcile sentence is on th
     })
 })
 
+
+describe('founder ruling RC-N1: the footer on each card', () => {
+  const FOOT_REQUEST = 'Loaded on request: 1 Cost Explorer request (USD 0.01 to your AWS account), reused for up to 4 hours'
+  it.each([
+    ['opened card (two totals)', MAIN, 'opened', 'Both totals include Dec 3, which AWS may still change. No amount is shown for Dec 4.'],
+    ['no-Fargate-usage card (one total)', NO_FARGATE_USAGE, 'no-fargate-usage', 'The total includes Dec 3, which AWS may still change. No amount is shown for Dec 4.'],
+  ] as const)('%s', async (_name, data, state, days) => {
+    answers = [ok(data)]
+    renderPage()
+    await settled()
+    await openCard()
+    await waitFor(() => expect(card()!.getAttribute('data-state')).toBe(state))
+    expect(within(card()!).getByTestId('fargate-footer').textContent).toBe(days + FOOT_REQUEST)
+    if (state === 'no-fargate-usage') expect(card()!.textContent).not.toContain('Both totals')
+    else expect(card()!.textContent).not.toContain('The total includes')
+  })
+})

@@ -54,6 +54,7 @@ const COPY_TABLE: Array<[string, string, string]> = [
   // Founder rulings of Dec 5 (not in the mock).
   ['Ruling N-3', copy.fargateCollapsedLeadNegative('-$5.00'), 'ECS so far this month: -$5.00 after credits and refunds.'],
   ['Ruling N-4', copy.fargateNoUsage('December 2026'), 'AWS reported no Fargate usage for December 2026.'],
+  ['Ruling RC-N1', copy.fargateFooterUpdatingOneTotal('Dec 3'), 'The total includes Dec 3, which AWS may still change.'],
 ]
 
 describe('copy: word for word from the mock', () => {
@@ -211,7 +212,7 @@ describe('founder rulings N-4: Fargate usage zero in the reported days', () => {
       ecsNet: '$9.40',
       soFar: 'so far, includes Dec 3',
       otherEcsRow: { key: 'other_ecs', label: 'Other ECS charges', detail: 'not recognised yet, not counted as Fargate', amount: '$2.10', names: [{ usageType: 'USE1-ECS-Example-Hours', amount: '$2.10' }] },
-      footer: { days: 'Both totals include Dec 3, which AWS may still change. No amount is shown for Dec 4.', request: 'Loaded on request: 1 Cost Explorer request (USD 0.01 to your AWS account), reused for up to 4 hours' },
+      footer: { days: 'The total includes Dec 3, which AWS may still change. No amount is shown for Dec 4.', request: 'Loaded on request: 1 Cost Explorer request (USD 0.01 to your AWS account), reused for up to 4 hours' },
     })
     expect(noFargateSpend(NO_FARGATE_USAGE)).toBe(false)
   })
@@ -239,5 +240,30 @@ describe('founder rulings N-4: Fargate usage zero in the reported days', () => {
     const v = fargateSplitView(nov)
     if (v.kind !== 'no_fargate_usage') throw new Error('expected no_fargate_usage')
     expect([v.title, v.message]).toEqual(['Fargate (ECS) · November 2026', 'AWS reported no Fargate usage for November 2026.'])
+  })
+})
+
+describe('founder ruling RC-N1: the footer counts the totals the card shows', () => {
+  const day = (date: string, reportState: 'final' | 'updating' | 'not_reported') => ({ date, reportState, components: null, adjustments: null, net: null, lineItems: 0 })
+  /** The same days on both cards: a breakdown (two totals) and a no-Fargate-usage answer (one total, the ECS net). */
+  const both = (days: ReturnType<typeof day>[]) => {
+    const opened = fargateSplitView({ ...MAIN, days })
+    const noUsage = fargateSplitView({ ...NO_FARGATE_USAGE, days })
+    if (opened.kind !== 'opened' || noUsage.kind !== 'no_fargate_usage') throw new Error('expected opened and no_fargate_usage')
+    return [opened.footer.days, noUsage.footer.days]
+  }
+  it('days still updating: "Both totals include …" on the opened card, "The total includes …" on the no-usage card', () => {
+    expect(both([day('2026-12-01', 'final'), day('2026-12-02', 'final'), day('2026-12-03', 'updating'), day('2026-12-04', 'not_reported')])).toEqual([
+      'Both totals include Dec 3, which AWS may still change. No amount is shown for Dec 4.',
+      'The total includes Dec 3, which AWS may still change. No amount is shown for Dec 4.',
+    ])
+    expect(both([day('2026-12-01', 'final'), day('2026-12-02', 'updating'), day('2026-12-03', 'updating')])).toEqual([
+      'Both totals include Dec 2–3, which AWS may still change.',
+      'The total includes Dec 2–3, which AWS may still change.',
+    ])
+  })
+  it('no day still updating: the no-usage card shows what the opened card shows (already singular)', () => {
+    expect(both([day('2026-12-01', 'final'), day('2026-12-02', 'final'), day('2026-12-03', 'not_reported')])).toEqual(['No amount is shown for Dec 3.', 'No amount is shown for Dec 3.'])
+    expect(both([day('2026-12-01', 'final'), day('2026-12-02', 'final')])).toEqual([null, null])
   })
 })

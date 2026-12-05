@@ -64,6 +64,8 @@ export const FARGATE_OTHER_ECS_DETAIL = 'not recognised yet, not counted as Farg
 export const FARGATE_OTHER_ECS_DETAIL_PHONE = 'Not recognised yet, not counted as Fargate'
 export const fargateOtherEcsDisclosure = (n: number) => `${n} ECS usage type${n === 1 ? '' : 's'} DevControl doesn't recognise yet`
 export const fargateFooterUpdating = (days: string) => `Both totals include ${days}, which AWS may still change.`
+/** Founder ruling RC-N1 (Dec 5): the no-Fargate-usage card shows one total (the ECS net), so its footer is singular. */
+export const fargateFooterUpdatingOneTotal = (days: string) => `The total includes ${days}, which AWS may still change.`
 export const fargateFooterNotReported = (days: string) => `No amount is shown for ${days}.`
 export const FARGATE_FOOTER_REQUEST = 'Loaded on request: 1 Cost Explorer request (USD 0.01 to your AWS account), reused for up to 4 hours'
 export const fargateDataThrough = (day: string) => `AWS data through ${day} (final)`
@@ -279,7 +281,7 @@ export function fargateSplitView(data: FargateSpend): FargateSplitView {
   const otherEcs = amounts.get('other_ecs') ?? 0
   if (!showsAsZero(otherEcs)) ecsRows.push({ key: 'other_ecs', label: FARGATE_OTHER_ECS_LABEL, detail: FARGATE_OTHER_ECS_DETAIL, amount: formatFargateAmount(otherEcs), names: names.other_ecs })
 
-  const { freshness, soFar, footer } = dayLines(data)
+  const { freshness, soFar, footer } = dayLines(data, 'both')
 
   // ── No Fargate usage in the reported days (founder rulings N-4): only the Fargate usage figures give way to the
   // message; the ECS rows and the net are the opened card's own. "Exactly zero" is read as what the page's formatter
@@ -294,7 +296,8 @@ export function fargateSplitView(data: FargateSpend): FargateSplitView {
       ecsNet: formatFargateAmount(totals.ecsNet),
       soFar,
       otherEcsRow: ecsRows.find((r) => r.key === 'other_ecs') ?? null,
-      footer,
+      // One total on this card (founder ruling RC-N1): "The total includes …", not "Both totals include …".
+      footer: dayLines(data, 'one').footer,
     }
   }
 
@@ -312,8 +315,12 @@ export function fargateSplitView(data: FargateSpend): FargateSplitView {
   }
 }
 
-/** Days: the freshness line, "so far" and the footer, from days[] (ruling 4); empty parts left out. */
-function dayLines(data: FargateSpend): { freshness: { lead: string | null; rest: string[] }; soFar: string | null; footer: { days: string | null; request: string } } {
+/**
+ * Days: the freshness line, "so far" and the footer, from days[] (ruling 4); empty parts left out. `totals`: how many
+ * totals the card shows ('both' on the opened card, 'one' on the no-Fargate-usage card, founder ruling RC-N1), for the
+ * footer's still-updating sentence. The not-reported sentence ("No amount is shown for …") reads the same on both.
+ */
+function dayLines(data: FargateSpend, totals: 'both' | 'one'): { freshness: { lead: string | null; rest: string[] }; soFar: string | null; footer: { days: string | null; request: string } } {
   const final = data.days.filter((d) => d.reportState === 'final').map((d) => d.date.slice(0, 10)).sort()
   const updating = data.days.filter((d) => d.reportState === 'updating').map((d) => d.date)
   const notReported = data.days.filter((d) => d.reportState === 'not_reported').map((d) => d.date)
@@ -321,7 +328,8 @@ function dayLines(data: FargateSpend): { freshness: { lead: string | null; rest:
   const updatingDays = updating.length > 0 ? dayList(updating) : null
   const notReportedDays = notReported.length > 0 ? dayList(notReported) : null
   const rest = [...(updatingDays ? [fargateStillUpdating(updatingDays)] : []), ...(notReportedDays ? [fargateNotReportedYet(notReportedDays)] : [])]
-  const footerDays = [...(updatingDays ? [fargateFooterUpdating(updatingDays)] : []), ...(notReportedDays ? [fargateFooterNotReported(notReportedDays)] : [])]
+  const updatingSentence = totals === 'one' ? fargateFooterUpdatingOneTotal : fargateFooterUpdating
+  const footerDays = [...(updatingDays ? [updatingSentence(updatingDays)] : []), ...(notReportedDays ? [fargateFooterNotReported(notReportedDays)] : [])]
   return {
     freshness: { lead: lastFinal ? fargateDataThrough(lastFinal) : null, rest },
     soFar: updatingDays ? fargateSoFarIncludes(updatingDays) : null,
