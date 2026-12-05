@@ -47,7 +47,25 @@ import { whyLine } from './why-evidence'
 import { CostDriversCard } from './CostDriversCard'
 import { OPPORTUNITIES_ANCHOR, OPPORTUNITY_LIMIT, OpportunitiesCard, type OpportunityRow } from './OpportunitiesCard'
 import { PageCoverageCard } from './PageCoverageCard'
+import { FargateSplitCard } from './FargateSplitCard'
+import { ecsMonthToDate, FARGATE_CARD_ID } from './fargate-split'
+import { useFargateSplit } from './useFargateSplit'
 import { DEMO_FINDING_COUNT, DEMO_GROWTH_PERCENT, DEMO_HOME_REGION, DEMO_STATS, demoAnalysisAt, demoMtdSpend, demoRecommendations, demoTrendPoints } from './demo-data'
+
+/** This page's own trend entry: /costs/efficiency caches a failed request under ['cost-trend', '6mo'] as []. */
+const costsPageTrendKey = (range: string, orgId: string | null, utcDay: string) => ['costs-page', 'cost-trend', range, orgId, utcDay] as const
+
+async function fetchCostsPageTrend(range: string): Promise<CostTrendPointView[]> {
+  const token = document.cookie.split(';').find(c => c.trim().startsWith('auth-token='))?.split('=')[1] || localStorage.getItem('accessToken')
+  const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8080'}/api/platform/costs/trend?range=${range}`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    credentials: 'include',
+  })
+  // A failed request is an error, not an empty (zero-spend) series.
+  if (!res.ok) throw new Error('The AWS Cost Explorer trend could not be retrieved')
+  const json = await res.json()
+  return json.data ?? []
+}
 
 /** The Spend Trend series (founder spec item 8): pink fill and line. */
 const TREND_LINE = '#BE185D'
@@ -128,21 +146,21 @@ export default function CostsPage() {
   // The key is this page's own: /costs/efficiency caches a failed request under
   // ['cost-trend', '6mo'] as [], which must never read as "no data" here.
   const { data: costTrend = [], isLoading: costTrendLoading, isError: costTrendError } = useQuery<CostTrendPointView[]>({
-    queryKey: ['costs-page', 'cost-trend', range.range, orgId ?? null, utcDay],
-    queryFn: async () => {
-      const token = document.cookie.split(';').find(c => c.trim().startsWith('auth-token='))?.split('=')[1] || localStorage.getItem('accessToken')
-      const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8080'}/api/platform/costs/trend?range=${range.range}`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-        credentials: 'include',
-      })
-      // A failed request is an error, not an empty (zero-spend) series.
-      if (!res.ok) throw new Error('The AWS Cost Explorer trend could not be retrieved')
-      const json = await res.json()
-      return json.data ?? []
-    },
+    queryKey: costsPageTrendKey(range.range, orgId ?? null, utcDay),
+    queryFn: () => fetchCostsPageTrend(range.range),
     staleTime: 4 * 60 * 60 * 1000, gcTime: 24 * 60 * 60 * 1000,
     refetchOnWindowFocus: false, refetchOnMount: false, retry: false,
     enabled: !isDemoActive && !!orgId,
+  })
+  // Fargate split (founder ruling 2): its collapsed figure is the ECS month to date from the trend the page already
+  // has, never a new request. The selected range's points cover the month when they reach back to the 1st (30D and
+  // 3M always, 7D early in the month); otherwise this page's own 30D entry, read from the cache only: this
+  // observer is never enabled, so it never fetches.
+  const { data: cachedThirtyDayTrend } = useQuery<CostTrendPointView[]>({
+    queryKey: costsPageTrendKey('30d', orgId ?? null, utcDay),
+    queryFn: () => fetchCostsPageTrend('30d'),
+    staleTime: 4 * 60 * 60 * 1000, gcTime: 24 * 60 * 60 * 1000,
+    enabled: false,
   })
 
   // Source C: cost_recommendations — same service Cost Optimization page uses.
@@ -423,6 +441,15 @@ export default function CostsPage() {
   // Header status (mock-match item 3): "Account connected" only when the server's connection state says so; the
   // "Cost data as of" date as today (not in demo, not without an account, not while the connection check loads).
   const accountConnected = !isDemoActive && awsAccounts?.connection === 'connected'
+  // ── FARGATE SPLIT (founder LOCKED v2, Dec 4): shown only with the server's capability bit, a connected account and
+  // an ECS month to date the page already has that isn't $0 or missing. Only its button requests the breakdown. ──
+  const fargate = useFargateSplit({
+    orgId,
+    utcDay,
+    available: !isDemoActive && costSummary?.fargateSpendBreakdown === true,
+    connected: accountConnected,
+    ecsMonthToDate: isDemoActive ? null : ecsMonthToDate(costTrend) ?? ecsMonthToDate(cachedThirtyDayTrend),
+  })
   const costDataAsOf = !isDemoActive && costSummary?.spend.asOf && !notConnected && !connectionLoading
     ? new Date(costSummary.spend.asOf).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
     : null
@@ -881,6 +908,7 @@ export default function CostsPage() {
         className="h-full"
         drivers={hasTrendData ? drivers : null}
         showBasis={!notConnected && !isDemoActive}
+        fargateLinkHref={fargate.state.kind === 'hidden' ? undefined : `#${FARGATE_CARD_ID}`}
         message={
           !isDemoActive && costTrendLoading ? 'Loading…'
             : costTrendError ? (ceNotReady ? STATUS_COST_EXPLORER_NOT_READY : 'Cost by service could not be retrieved from AWS Cost Explorer.')
@@ -905,6 +933,9 @@ export default function CostsPage() {
       {/* ── WHAT THIS PAGE COVERS (spec item 12) ── */}
       {!notConnected && <PageCoverageCard className="h-full" rows={pageCoverage} />}
       </div>
+
+      {/* ── FARGATE SPLIT: full width under the bottom row (ruling 1), collapsed until asked for (ruling 2). ── */}
+      <FargateSplitCard state={fargate.state} onShow={fargate.show} onCollapse={fargate.collapse} />
       </>)}
     </div>
   )

@@ -4,6 +4,7 @@ import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from 'recharts'
 import { CHART_TOOLTIP } from '@/lib/chart-theme'
 import { TREND_TOTALS_NOTE } from '@/lib/cost-trend-basis'
 import { formatDriverAmount, windowTotalLabel, type CostDrivers } from './cost-intelligence'
+import { FARGATE_DRIVERS_LINK } from './fargate-split'
 
 /** A share of the total: whole percent, "<1%" for a positive share that rounds to 0. */
 function share(amount: number, total: number): string {
@@ -16,8 +17,9 @@ function share(amount: number, total: number): string {
  * Cost drivers (spec item 10, founder ruling Q4): AWS spend by AWS service over
  * the SAME days the Spend Trend draws (safeguard 1), largest first, with the
  * window's own total and dates. `drivers` null with `message`: no donut.
+ * `fargateLinkHref`: the one link the Fargate split adds (founder ruling 1), only while that card is shown.
  */
-export function CostDriversCard({ drivers, message, showBasis, className = '' }: { drivers: CostDrivers | null; message: string | null; showBasis: boolean; className?: string }) {
+export function CostDriversCard({ drivers, message, showBasis, fargateLinkHref, className = '' }: { drivers: CostDrivers | null; message: string | null; showBasis: boolean; fargateLinkHref?: string; className?: string }) {
   return (
     <section aria-labelledby="cost-drivers-heading" className={`bg-white rounded-xl p-5 sm:p-6 border border-slate-200 flex flex-col min-w-0 ${className}`}>
       <div className="mb-4">
@@ -67,6 +69,11 @@ export function CostDriversCard({ drivers, message, showBasis, className = '' }:
             </div>
           )}
         </>
+      )}
+      {fargateLinkHref && (
+        <a href={fargateLinkHref} className="mt-4 self-start inline-flex items-center min-h-11 sm:min-h-0 text-ui font-semibold text-violet-800 hover:text-violet-900 no-underline" data-testid="fargate-drivers-link">
+          {FARGATE_DRIVERS_LINK}
+        </a>
       )}
     </section>
   )

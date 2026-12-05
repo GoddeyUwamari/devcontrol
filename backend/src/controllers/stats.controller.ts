@@ -203,7 +203,8 @@ export class StatsController {
    * the month's state (spend.data.monthState, cost-month-state.ts) and the
    * state's reason code (monthStateReason, also when spend has no data). The
    * inventory estimate stays 'estimated', and a missing figure or comparison
-   * is a state, never 0 or 0%.
+   * is a state, never 0 or 0%. `fargateSpendBreakdown: true` only while the
+   * Fargate breakdown flag is on (the Costs page's capability bit, L-4).
    */
   async getCostSummary(req: Request, res: Response): Promise<void> {
     const organizationId = (req as any).user?.organizationId;
@@ -225,7 +226,11 @@ export class StatsController {
       // otherwise, so every other response is byte-for-byte what it was.
       const ceCode = costs.costExplorer?.code;
       const notReady = ceCode === 'cost_explorer_not_enabled' || ceCode === 'cost_explorer_not_ready' ? { costExplorerCode: ceCode } : {};
-      res.json({ success: true, data: { spend, monthOverMonth, monthStateReason, ...notReady } });
+      // Fargate spend UI (review L-4): whether the Costs page may offer the Fargate breakdown. Present, as
+      // `fargateSpendBreakdown: true`, only while FARGATE_SPEND_BREAKDOWN_ENABLED is on; absent otherwise, so a
+      // flag-off response is byte-for-byte what it was. Reads the flag only: no Cost Explorer request, no query.
+      const fargate = fargateSpendBreakdownEnabled() ? { fargateSpendBreakdown: true as const } : {};
+      res.json({ success: true, data: { spend, monthOverMonth, monthStateReason, ...notReady, ...fargate } });
     } catch (error: any) {
       // The raw failure can carry SQL or AWS detail: server log only.
       console.error('[Stats Controller] Cost summary error:', error?.message ?? error);

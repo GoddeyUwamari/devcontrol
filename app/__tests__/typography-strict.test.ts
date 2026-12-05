@@ -25,6 +25,7 @@ const COSTS = [
   'app/(app)/costs/PageCoverageCard.tsx',
   // Copy bundle item 5: the Cost Explorer not-ready note (Costs, By Team, Efficiency).
   'app/(app)/costs/CostExplorerNotReady.tsx',
+  'app/(app)/costs/FargateSplitCard.tsx',
   'app/(app)/forecast/page.tsx',
 ]
 
