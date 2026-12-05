@@ -59,6 +59,18 @@ jobs:
       - name: Install dependencies
         run: npm ci --legacy-peer-deps
 
+      # Offline: cfn-lint and Parliament on the customer role's templates and inline
+      # policies, installed by SHA-256 (wheels only). No AWS credentials exist in this
+      # job and the script also strips AWS_* and disables instance metadata. Blocking:
+      # any unknown action other than the four allow-listed Deny wildcards fails the lint
+      # job, and so the lint-and-build gate; --self-test proves that on mutated copies.
+      - name: Lint customer role policies (cfn-lint, Parliament; offline)
+        run: |
+          python3 -m venv "$RUNNER_TEMP/policy-lint"
+          "$RUNNER_TEMP/policy-lint/bin/pip" install --disable-pip-version-check --quiet --require-hashes --only-binary=:all: -r scripts/policy-lint-requirements.txt
+          PATH="$RUNNER_TEMP/policy-lint/bin:$PATH" python3 scripts/lint-customer-role-policies.py
+          PATH="$RUNNER_TEMP/policy-lint/bin:$PATH" python3 scripts/lint-customer-role-policies.py --self-test
+
       - name: Run linter
         run: npm run lint || true
 

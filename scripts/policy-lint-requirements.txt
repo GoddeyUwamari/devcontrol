@@ -1,0 +1,57 @@
+# Offline policy linters for scripts/lint-customer-role-policies.py (CI lint job and local runs).
+# cfn-lint, parliament and every transitive dependency, pinned by version and SHA-256
+# (install with --require-hashes --only-binary=:all:; 2026-12-04, setuptools and the
+# CPython 3.12 macOS hashes added 2026-12-05). Hashes cover the wheels pip picks for
+# CPython 3.12 manylinux x86_64 (CI, ubuntu-24.04), CPython 3.12 macOS x86_64 and
+# CPython 3.11 macOS x86_64; only PyYAML and regex have platform wheels.
+# setuptools is pinned because parliament 1.6.4 imports pkg_resources at import time, and
+# Python 3.12+ venvs no longer include setuptools. 82.0.0 removed pkg_resources
+# ("pkg_resources has been removed from Setuptools", setuptools NEWS v82.0.0); 81.0.0
+# still ships it, but its own deprecation warning says "pin to Setuptools<81", so the pin
+# is 80.10.2, the last 80.x. Do not raise it to 81 or later while parliament needs it.
+# Changing a pin: pip download every platform above, pip hash each wheel, and keep the
+# aws-account-id-literals guard green (no hash may contain an exactly-12-digit run).
+boto3==1.44.19 \
+    --hash=sha256:44a0df026f03730a3b075c0aa21262d2d8361d1457d6d9c86a038548f7e4b537
+botocore==1.44.19 \
+    --hash=sha256:9988f00452e58376f2836b27af8572747f14ac00a873b3f4132efeac9c0a12a0
+cfn-lint==1.61.0 \
+    --hash=sha256:0fe32c20bce54dde16b777f453c071b633a76de75e6ee32e5bb7fc12e052856e
+jmespath==1.1.0 \
+    --hash=sha256:a5663118de4908c91729bea0acadca56526eb2698e83de10cd116ae0f4e97c64
+json-cfg==0.4.2 \
+    --hash=sha256:70c8d0a37a7133bdfa650760cc901172bffdb90cd9ac158fde70668d48b716c8
+jsonpatch==1.48 \
+    --hash=sha256:389f25f006940b7bc939c33ca0f6cf8875527dc70599520652a269040ce40b63
+jsonpointer==3.12 \
+    --hash=sha256:89f391335ee2719ae72149e1bf30a4d4c7c5d92f15a3f53faa8d20cc7c6c7f19
+kwonly-args==1.0.10 \
+    --hash=sha256:3ece6ccf01113dc03fa72da3053b046fbe667d6a1277e16b1aa6397a4e72e1cb
+mpmath==1.3.0 \
+    --hash=sha256:a0b2b9fe80bbcd81a6647ff13108738cfb482d481d826cc0e02f5b35e5c88d2c
+networkx==3.6.1 \
+    --hash=sha256:d47fbf302e7d9cbbb9e2555a0d267983d2aa476bac30e90dfbe5669bd57f3762
+parliament==1.6.4 \
+    --hash=sha256:459a5870a8bc5fdfa07f55968d3d859f6ddd1d5464890f3a782cd0c4703b10fa
+python-dateutil==2.9.0.post0 \
+    --hash=sha256:a8b2bc7bffae282281c8140a97d3aa9c14da0b136dfe83f850eea9a5f7470427
+PyYAML==6.0.4 \
+    --hash=sha256:180ac792c958c2173f6e4467c55ae5f73ab1a9a624ee29fc7095c56d5e3a4055 \
+    --hash=sha256:93bfb2459195406a518e2f487a9bbf01df240175f31e06f5a252ac6734c7bbf0 \
+    --hash=sha256:1088ad740f50c13178dad16fbc2fa1f634c791d42c7009fdb390e38e5b90b788
+regex==2026.12.2 \
+    --hash=sha256:0f936d294db51e03444eebf1f59b7293ee37d8293d876ed82032a4214667701c \
+    --hash=sha256:b8e8d4f7f5c5ad37c36de4a03c6b5205a8bfcb0c29aa8f1368f0fd83422b99d5 \
+    --hash=sha256:e385ea92d3fb68ff499aeefc286ff66892f8e91ef4545ddc0a2cf4d42eeb0c5c
+s3transfer==0.19.3 \
+    --hash=sha256:24eb7535804306355e31c952a90022bf5b2f9d760f9a11062c7493a217c08553
+setuptools==80.10.2 \
+    --hash=sha256:95b30ddfb717250edb492926c92b5221f7ef3fbcc2b07579bcd4a27da21d0173
+six==1.17.0 \
+    --hash=sha256:4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274
+sympy==1.14.0 \
+    --hash=sha256:e091cc3e99d2141a0ba2847328f5479b05d94a6635cb96148ccb3f34671bd8f5
+typing_extensions==4.16.0 \
+    --hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8
+urllib3==2.8.0 \
+    --hash=sha256:0cf3cae568d36aa9576b28dfb35f11328f1cb974ca7647d9475ebb86c75ac6e3

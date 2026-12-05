@@ -1,8 +1,8 @@
 /**
  * AWS Compute Optimizer as the EC2 rightsizing source (C4b; Decision 1).
  *
- * Two read-only calls, both in role contract v2 only
- * (lib/aws/customer-role-inline-policy.v2.json):
+ * Two read-only calls, both in role contract v2 only (the inline policy
+ * DevControlComputeOptimizerRead, lib/aws/customer-role-co-policy.json):
  *   - GetEnrollmentStatus, once per scan in the home region;
  *   - GetEC2InstanceRecommendations, every page, only when the account is Active.
  * It never constructs UpdateEnrollmentStatus, a preferences write or an export

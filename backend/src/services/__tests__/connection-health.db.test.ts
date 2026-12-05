@@ -205,6 +205,25 @@ describe('repository: fenced, monotonic health writes', () => {
     await pool.query(`UPDATE aws_connection_checks SET check_again_started_at = now() - interval '5 minutes 1 second' WHERE aws_account_id = $1`, [a.id]);
     expect(await claimCheckAgain(a.org_id, id, a.id)).toEqual({ ok: true });
   });
+
+  it('role contract v2 (Compute Optimizer PR-1): the verdict and the role contract are saved in policy_result, and not served', async () => {
+    const a = await orgWithConnection();
+    const id = await storedIdentity(a);
+    const v1Role = {
+      unreadable: false as const, securityAudit: 'attached' as const, viewOnlyAccess: 'attached' as const, readExtras: 'matches' as const,
+      readOnlyAccess: false, otherAwsManaged: [], otherCount: 0, contractVersion: 1,
+      computeOptimizerRead: 'missing' as const, roleContractVersion: 1 as const,
+    };
+    expect(await savePolicyResult(a.org_id, id, a.id, { result: v1Role, at: new Date(), trigger: 'connect' })).toBe(true);
+    const saved = (await row(a))!;
+    expect(saved.policy_result).toMatchObject({ readExtras: 'matches', computeOptimizerRead: 'missing', roleContractVersion: 1 });
+    // policy_contract_version stays the contract the compare checked against.
+    expect(saved.policy_contract_version).toBe(1);
+    const served = connectionChecksView(saved, new Date()).policyCheck!;
+    expect(served).toMatchObject({ readExtras: 'matches', contractVersion: 1 });
+    expect(served).not.toHaveProperty('computeOptimizerRead');
+    expect(served).not.toHaveProperty('roleContractVersion');
+  });
 });
 
 /** STS answers for the scan: a success with a role ID, or a thrown error. */

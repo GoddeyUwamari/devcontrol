@@ -1,0 +1,42 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "DevControlComputeOptimizerRead",
+      "Effect": "Allow",
+      "Action": [
+        "compute-optimizer:GetEnrollmentStatus",
+        "compute-optimizer:GetEC2InstanceRecommendations",
+        "compute-optimizer:GetECSServiceRecommendations",
+        "compute-optimizer:GetIdleRecommendations"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "DevControlDenyComputeOptimizerWrites",
+      "Effect": "Deny",
+      "Action": [
+        "compute-optimizer:UpdateEnrollmentStatus",
+        "compute-optimizer:PutRecommendationPreferences",
+        "compute-optimizer:DeleteRecommendationPreferences",
+        "compute-optimizer:ExportAutoScalingGroupRecommendations",
+        "compute-optimizer:ExportEBSVolumeRecommendations",
+        "compute-optimizer:ExportEC2InstanceRecommendations",
+        "compute-optimizer:ExportECSServiceRecommendations",
+        "compute-optimizer:ExportIdleRecommendations",
+        "compute-optimizer:ExportLambdaFunctionRecommendations",
+        "compute-optimizer:ExportLicenseRecommendations",
+        "compute-optimizer:ExportRDSDatabaseRecommendations",
+        "compute-optimizer:Update*",
+        "compute-optimizer:Put*",
+        "compute-optimizer:Delete*",
+        "compute-optimizer:Export*",
+        "compute-optimizer:Create*",
+        "compute-optimizer:Start*",
+        "compute-optimizer:Tag*",
+        "compute-optimizer:Untag*"
+      ],
+      "Resource": "*"
+    }
+  ]
+}
