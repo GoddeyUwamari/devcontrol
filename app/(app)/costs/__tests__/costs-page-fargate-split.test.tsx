@@ -25,7 +25,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { QueryClient, QueryClientProvider, focusManager, onlineManager } from '@tanstack/react-query'
 import CostsPage from '../page'
 import { expectNoMoneyZero } from '@/lib/__tests__/support/no-money-zero'
-import { EXTRA_ROWS, MAIN, NO_SPEND, NOTHING_REPORTED, SPOT, UPDATING_ONLY_X86, trendWithEcs } from './fargate-fixtures'
+import { EXTRA_ROWS, MAIN, NO_FARGATE_USAGE, NO_FARGATE_USAGE_OTHER_ECS_ONLY, NO_SPEND, NOTHING_REPORTED, SPOT, UPDATING_ONLY_X86, trendWithEcs } from './fargate-fixtures'
 
 vi.mock('next/link', () => ({ default: ({ href, children, ...rest }: any) => <a href={href} {...rest}>{children}</a> }))
 vi.mock('@/lib/hooks/use-plan', () => ({ usePlan: () => ({ isPro: true }) }))
@@ -422,6 +422,8 @@ describe('H · couldn\'t load (502, a held failure, 409, anything else)', () => 
     const c = card()!
     expect(within(c).getByRole('heading', { name: 'Fargate (ECS) this month' })).toBeTruthy()
     expect(within(c).getByText("Couldn't load the Fargate breakdown from AWS. Try again later.")).toBeTruthy()
+    // Review N-7: announced, as the loading line it replaces was.
+    expect(within(c).getByRole('status').textContent).toBe("Couldn't load the Fargate breakdown from AWS. Try again later.")
     expect(c.textContent).not.toMatch(/\$/)
     expect(within(c).queryAllByRole('button')).toHaveLength(0)
     // Longer than any default retry delay (1 s): still exactly one request.
@@ -571,5 +573,186 @@ describe('Q-5: the one-request line shows only until the breakdown has loaded on
     await openCard()
     expect(card()!.getAttribute('data-state')).toBe('nothing-reported')
     expect(fargateCalls()).toBe(1)
+  })
+})
+
+/** A copy of `data` with the field at `path` removed (or set to `value`). */
+function withoutField(data: unknown, path: string, value?: unknown): unknown {
+  const body = JSON.parse(JSON.stringify(data)) as Record<string, unknown>
+  const keys = path.split('.')
+  let parent = body
+  for (const k of keys.slice(0, -1)) parent = parent[k] as Record<string, unknown>
+  if (!(keys[keys.length - 1] in parent)) throw new Error(`fixture has no ${path}`)
+  if (value === undefined) delete parent[keys[keys.length - 1]]
+  else parent[keys[keys.length - 1]] = value
+  return body
+}
+
+describe('L-2 through the page: a body missing a required field is "Couldn\'t load", never a crashed or $0 card', () => {
+  it.each([
+    ['totals.fargateUsage missing', withoutField(MAIN, 'totals.fargateUsage')],
+    ['totals.fargateUsage not finite', withoutField(MAIN, 'totals.fargateUsage', Number.NaN)],
+    ['totals.ecsNet missing', withoutField(MAIN, 'totals.ecsNet')],
+    ['totals.ecsNotFargate missing', withoutField(MAIN, 'totals.ecsNotFargate')],
+    ['totals.otherEcs missing', withoutField(MAIN, 'totals.otherEcs')],
+    ['totals.components.vcpu missing', withoutField(MAIN, 'totals.components.vcpu')],
+    ['dayCounts.updating missing', withoutField(MAIN, 'dayCounts.updating')],
+    ['days missing', withoutField(MAIN, 'days')],
+    ['byUsageType[0].amount a string', withoutField(MAIN, 'byUsageType.0.amount', '9.20')],
+  ])('%s', async (_name, data) => {
+    answers = [ok(data)]
+    renderPage()
+    await settled()
+    await openCard()
+    await waitFor(() => expect(card()!.getAttribute('data-state')).toBe('failed'))
+    expect(within(card()!).getByRole('status').textContent).toBe("Couldn't load the Fargate breakdown from AWS. Try again later.")
+    expect(card()!.textContent).not.toMatch(/\$/)
+    expect(fargateCalls()).toBe(1)
+  })
+})
+
+describe('N-2: only the click ever fetches, also after leaving the page', () => {
+  const ENTRY = ['costs-page', 'fargate-spend', 'org-test', '2026-12-04']
+  /** Every unscoped refetch and invalidation another part of the app could run. */
+  async function refetchEverything(client: QueryClient) {
+    await act(async () => {
+      await client.refetchQueries()
+      await client.refetchQueries({ type: 'all' })
+      await client.invalidateQueries()
+      await client.invalidateQueries({ refetchType: 'all' })
+      await new Promise((r) => setTimeout(r, 30))
+    })
+  }
+
+  it('a loaded answer: after the page is left, unscoped refetch/invalidate make no request; coming back reuses the answer', async () => {
+    answers = [ok(MAIN)]
+    const { client, unmount } = renderPage()
+    await settled()
+    await openCard()
+    await waitFor(() => expect(card()!.getAttribute('data-state')).toBe('opened'))
+    unmount()
+    await refetchEverything(client)
+    expect(fargateCalls()).toBe(1)
+    expect(client.getQueryState(ENTRY)?.data).toEqual({ kind: 'data', data: MAIN })
+    renderPage(client)
+    await settled()
+    expect(card()!.getAttribute('data-state')).toBe('collapsed')
+    await openCard()
+    expect(card()!.getAttribute('data-state')).toBe('opened')
+    expect(fargateCalls()).toBe(1)
+  })
+
+  it('a 503 stays remembered: after the page is left, unscoped refetch/invalidate make no request, and the card stays hidden', async () => {
+    answers = [{ status: 503, code: 'FARGATE_SPEND_NOT_ENABLED' }]
+    const { client, unmount } = renderPage()
+    await settled()
+    await openCard()
+    await waitFor(() => expect(card()).toBeNull())
+    unmount()
+    await refetchEverything(client)
+    expect(fargateCalls()).toBe(1)
+    expect(client.getQueryState(ENTRY)?.error).toMatchObject({ status: 503 })
+    renderPage(client)
+    await settled()
+    expect(card()).toBeNull()
+    expect(link()).toBeNull()
+    // And on the page too.
+    await refetchEverything(client)
+    expect(card()).toBeNull()
+    expect(fargateCalls()).toBe(1)
+  })
+
+  it('the page left while the request was still running: once it settles, unscoped refetch/invalidate make no request', async () => {
+    let resolve!: (v: unknown) => void
+    answers = [{ pending: new Promise((r) => { resolve = r }) }]
+    const { client, unmount } = renderPage()
+    await settled()
+    // The click and the unmount in one go, before any re-render of the card: only show() can give the query function back.
+    act(() => {
+      fireEvent.click(screen.getByRole('button', { name: 'Show the Fargate split' }))
+      unmount()
+    })
+    expect(fargateCalls()).toBe(1)
+    await act(async () => { resolve({ success: true, data: MAIN }); await new Promise((r) => setTimeout(r, 20)) })
+    expect(client.getQueryState(ENTRY)?.data).toEqual({ kind: 'data', data: MAIN })
+    await refetchEverything(client)
+    expect(fargateCalls()).toBe(1)
+  })
+})
+
+describe('N-5: the cached 30D trend read used for the figure never fetches', () => {
+  it('on 7D across a UTC midnight: the 7D read moves to the new day, the 30D one is never requested for it', async () => {
+    vi.setSystemTime(new Date('2026-12-04T23:59:59.900Z'))
+    renderPage()
+    await settled()
+    const urls = () => vi.mocked(fetch).mock.calls.map(([url]) => String(url))
+    const thirty = () => urls().filter((u) => u.includes('range=30d')).length
+    const seven = () => urls().filter((u) => u.includes('range=7d')).length
+    vi.mocked(fetch).mockResolvedValue({ ok: true, json: async () => ({ success: true, data: trendWithEcs().slice(-8) }) } as Response)
+    fireEvent.click(screen.getByRole('button', { name: '7D' }))
+    await waitFor(() => expect(seven()).toBe(1))
+    expect(thirty()).toBe(1)
+    // useUtcDay's timer (real, about 1.1 s) now reads Dec 5: the page's keys move to the new day.
+    vi.setSystemTime(new Date('2026-12-05T00:00:01.000Z'))
+    await waitFor(() => expect(seven()).toBe(2), { timeout: 5000 })
+    await act(async () => { await new Promise((r) => setTimeout(r, 50)) })
+    // The new day's 30D entry is not cached, and the observer that reads it never fetches it.
+    expect(thirty()).toBe(1)
+    expect(fargateCalls()).toBe(0)
+  })
+})
+
+describe('N-3: an ECS month to date below zero', () => {
+  it('reads "ECS so far this month: -$5.00 after credits and refunds." (the page formatter); the button and request line stay', async () => {
+    vi.mocked(fetch).mockResolvedValue({ ok: true, json: async () => ({ success: true, data: trendWithEcs(-5) }) } as Response)
+    renderPage()
+    await settled()
+    const c = await screen.findByTestId('fargate-card')
+    expect(within(c).getByTestId('fargate-collapsed-line').textContent).toBe('ECS so far this month: -$5.00 after credits and refunds.')
+    expect(c.textContent).not.toContain('See how much of it')
+    expect(within(c).getByRole('button', { name: 'Show the Fargate split' })).toBeTruthy()
+    expect(within(c).getByTestId('fargate-request-disclosure')).toBeTruthy()
+    expect(fargateCalls()).toBe(0)
+  })
+})
+
+describe('N-4: a successful answer with no Fargate usage in the reported days', () => {
+  it('"AWS reported no Fargate usage for December 2026.", the ECS-not-Fargate row, the footer; no $0.00 Fargate figure', async () => {
+    answers = [ok(NO_FARGATE_USAGE)]
+    renderPage()
+    await settled()
+    await openCard()
+    await waitFor(() => expect(card()!.getAttribute('data-state')).toBe('no-fargate-usage'))
+    const c = card()!
+    const t = within(c)
+    expect(t.getByRole('heading', { name: 'Fargate (ECS) · December 2026' })).toBeTruthy()
+    expect(t.getByTestId('fargate-no-usage').textContent).toBe('AWS reported no Fargate usage for December 2026.')
+    const notFargate = t.getByTestId('fargate-row-ecs_not_fargate')
+    expect(within(notFargate).getByText("ECS charges that aren't Fargate")).toBeTruthy()
+    expect(within(notFargate).getByTestId('fargate-row-amount').textContent).toBe('$7.30')
+    expect(t.getByTestId('fargate-footer').textContent).toBe('Both totals include Dec 3, which AWS may still change. No amount is shown for Dec 4.Loaded on request: 1 Cost Explorer request (USD 0.01 to your AWS account), reused for up to 4 hours')
+    // No breakdown: no usage total, rows, bars or net box; and no $0 of any kind.
+    for (const id of ['fargate-usage', 'fargate-usage-total', 'fargate-net', 'fargate-bar', 'fargate-row-vcpu', 'fargate-row-other_ecs']) expect(t.queryByTestId(id)).toBeNull()
+    expect(c.textContent).not.toContain('Fargate usage breakdown')
+    expectNoMoneyZero(c.textContent)
+    // Collapse works as on the opened card, and showing again makes no request.
+    fireEvent.click(t.getAllByRole('button', { name: 'Collapse breakdown' })[0])
+    expect(card()!.getAttribute('data-state')).toBe('collapsed')
+    await openCard()
+    expect(card()!.getAttribute('data-state')).toBe('no-fargate-usage')
+    expect(fargateCalls()).toBe(1)
+  })
+
+  it('"ECS charges that aren\'t Fargate" at $0: the message and the footer only', async () => {
+    answers = [ok(NO_FARGATE_USAGE_OTHER_ECS_ONLY)]
+    renderPage()
+    await settled()
+    await openCard()
+    await waitFor(() => expect(card()!.getAttribute('data-state')).toBe('no-fargate-usage'))
+    const t = within(card()!)
+    expect(t.getByTestId('fargate-no-usage').textContent).toBe('AWS reported no Fargate usage for December 2026.')
+    expect(t.queryByTestId('fargate-row-ecs_not_fargate')).toBeNull()
+    expect(t.getByTestId('fargate-footer')).toBeTruthy()
+    expectNoMoneyZero(card()!.textContent)
   })
 })

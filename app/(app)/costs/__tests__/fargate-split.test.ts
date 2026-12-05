@@ -6,7 +6,7 @@
 import { describe, it, expect } from 'vitest'
 import * as copy from '../fargate-split'
 import { dayList, ecsMonthToDate, fargateSplitView, noFargateSpend, showsAsZero } from '../fargate-split'
-import { BUCKETS, EXTRA_ROWS, MAIN, MAIN_ROWS, NO_SPEND, NOTHING_REPORTED, SPOT, fargateSpend, trendWithEcs, usage } from './fargate-fixtures'
+import { BUCKETS, EXTRA_ROWS, MAIN, MAIN_ROWS, NO_FARGATE_USAGE, NO_FARGATE_USAGE_OTHER_ECS_ONLY, NO_SPEND, NOTHING_REPORTED, SPOT, fargateSpend, trendWithEcs, usage } from './fargate-fixtures'
 
 /**
  * Every customer-facing string, as it appears in the mock files (Main.dc.html, Phone.dc.html, States.dc.html),
@@ -51,6 +51,9 @@ const COPY_TABLE: Array<[string, string, string]> = [
   ['Main', copy.fargateFooterUpdating('Dec 3'), 'Both totals include Dec 3, which AWS may still change.'],
   ['Main', copy.fargateFooterNotReported('Dec 4'), 'No amount is shown for Dec 4.'],
   ['Main', copy.FARGATE_FOOTER_REQUEST, 'Loaded on request: 1 Cost Explorer request (USD 0.01 to your AWS account), reused for up to 4 hours'],
+  // Founder rulings of Dec 5 (not in the mock).
+  ['Ruling N-3', copy.fargateCollapsedLeadNegative('-$5.00'), 'ECS so far this month: -$5.00 after credits and refunds.'],
+  ['Ruling N-4', copy.fargateNoUsage('December 2026'), 'AWS reported no Fargate usage for December 2026.'],
 ]
 
 describe('copy: word for word from the mock', () => {
@@ -181,5 +184,50 @@ describe('Spot fold (ruling 5) and the totals', () => {
     const v = fargateSplitView(data)
     if (v.kind !== 'opened') throw new Error('expected opened')
     expect(v.architectureNote).toBe('vCPU and memory: x86 75% · ARM 16% · Windows 9%')
+  })
+})
+
+describe('founder ruling N-3: the collapsed line for an ECS month to date below zero', () => {
+  it('positive amounts keep the mock\'s text', () => {
+    expect(copy.fargateCollapsedLine(371.55)).toBe('ECS so far this month: $371.55. See how much of it is Fargate vCPU, memory and storage.')
+    expect(copy.fargateCollapsedLine(0.003)).toBe('ECS so far this month: <$0.01. See how much of it is Fargate vCPU, memory and storage.')
+  })
+  it('below zero: the real amount in the page formatter, "after credits and refunds"', () => {
+    expect(copy.fargateCollapsedLine(-5)).toBe('ECS so far this month: -$5.00 after credits and refunds.')
+    expect(copy.fargateCollapsedLine(-1234.567)).toBe('ECS so far this month: -$1,234.57 after credits and refunds.')
+    expect(copy.fargateCollapsedLine(-0.006)).toBe('ECS so far this month: -$0.01 after credits and refunds.')
+  })
+})
+
+describe('founder ruling N-4: Fargate usage zero in the reported days', () => {
+  it('the message with the heading\'s period, the ECS-not-Fargate row, the footer; no Fargate figure', () => {
+    const v = fargateSplitView(NO_FARGATE_USAGE)
+    expect(v).toEqual({
+      kind: 'no_fargate_usage',
+      title: 'Fargate (ECS) · December 2026',
+      freshness: { lead: 'AWS data through Dec 2 (final)', rest: ['Dec 3 still updating', 'Dec 4 not reported yet'] },
+      message: 'AWS reported no Fargate usage for December 2026.',
+      ecsRows: [{ key: 'ecs_not_fargate', label: "ECS charges that aren't Fargate", detail: 'EC2 launch type, ECS Anywhere, Managed Instances', amount: '$7.30', names: [] }],
+      footer: { days: 'Both totals include Dec 3, which AWS may still change. No amount is shown for Dec 4.', request: 'Loaded on request: 1 Cost Explorer request (USD 0.01 to your AWS account), reused for up to 4 hours' },
+    })
+    expect(noFargateSpend(NO_FARGATE_USAGE)).toBe(false)
+  })
+  it('"ECS charges that aren\'t Fargate" at $0: no row', () => {
+    const v = fargateSplitView(NO_FARGATE_USAGE_OTHER_ECS_ONLY)
+    if (v.kind !== 'no_fargate_usage') throw new Error('expected no_fargate_usage')
+    expect(v.ecsRows).toEqual([])
+  })
+  it('a Fargate usage that would print as -$0.00 is "no usage" too; a positive sub-cent one is a breakdown ("<$0.01")', () => {
+    const nearZero = (fargateUsage: number) => ({ ...NO_FARGATE_USAGE, totals: { ...NO_FARGATE_USAGE.totals!, fargateUsage } })
+    expect(fargateSplitView(nearZero(-0.004)).kind).toBe('no_fargate_usage')
+    const tiny = fargateSplitView(nearZero(0.003))
+    if (tiny.kind !== 'opened') throw new Error('expected opened')
+    expect(tiny.fargateTotal).toBe('<$0.01')
+  })
+  it('another month: the period follows period.start', () => {
+    const nov = { ...NO_FARGATE_USAGE, period: { start: '2026-11-01', end: '2026-12-01' } }
+    const v = fargateSplitView(nov)
+    if (v.kind !== 'no_fargate_usage') throw new Error('expected no_fargate_usage')
+    expect([v.title, v.message]).toEqual(['Fargate (ECS) · November 2026', 'AWS reported no Fargate usage for November 2026.'])
   })
 })

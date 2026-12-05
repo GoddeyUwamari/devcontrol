@@ -26,12 +26,16 @@ export const FARGATE_CARD_ID = 'fargate'
 export const FARGATE_DRIVERS_LINK = 'ECS: see the Fargate split ↓'
 export const FARGATE_COLLAPSED_TITLE = 'Fargate (ECS) this month'
 export const fargateCollapsedLead = (ecsSoFar: string) => `ECS so far this month: ${ecsSoFar}. See how much of it is Fargate vCPU, memory and storage.`
+/** Founder ruling N-3 (Dec 5): a month to date below zero (credits and refunds larger than the charges). */
+export const fargateCollapsedLeadNegative = (ecsSoFar: string) => `ECS so far this month: ${ecsSoFar} after credits and refunds.`
 export const FARGATE_SHOW_BUTTON = 'Show the Fargate split'
 export const FARGATE_REQUEST_DISCLOSURE = 'Makes 1 Cost Explorer request (USD 0.01 to your AWS account), reused for up to 4 hours.'
 export const FARGATE_LOADING = 'Loading from AWS Cost Explorer…'
 export const fargateNothingReported = (month: string) => `AWS hasn't reported any ${month} days yet.`
 export const FARGATE_LOAD_FAILED = "Couldn't load the Fargate breakdown from AWS. Try again later."
 export const fargateOpenedTitle = (monthYear: string) => `Fargate (ECS) · ${monthYear}`
+/** Founder ruling N-4 (Dec 5): a successful answer whose Fargate usage is zero. `period` is the heading's ("December 2026"). */
+export const fargateNoUsage = (period: string) => `AWS reported no Fargate usage for ${period}.`
 export const FARGATE_BILLED_BY_AWS = 'Billed by AWS'
 export const FARGATE_ACCOUNT_LEVEL = "From Cost Explorer, this AWS account. Account level: DevControl can't split this by service or task."
 export const FARGATE_COLLAPSE_BUTTON = 'Collapse breakdown'
@@ -75,6 +79,15 @@ export function showsAsZero(amount: number): boolean {
 
 /** The page's existing money formatter (Cost drivers'): cents, "<$0.01" for a positive sub-cent amount. */
 export const formatFargateAmount = formatDriverAmount
+
+/**
+ * The collapsed card's line. Positive: the mock's text. Below zero (founder ruling N-3): the real amount, in the
+ * page's formatter, "after credits and refunds". The card is never offered for an amount that shows as $0.
+ */
+export function fargateCollapsedLine(ecsMonthToDate: number): string {
+  const amount = formatFargateAmount(ecsMonthToDate)
+  return ecsMonthToDate < 0 ? fargateCollapsedLeadNegative(amount) : fargateCollapsedLead(amount)
+}
 
 // ─── The collapsed card's ECS figure, from the page's own trend read ───────
 
@@ -155,6 +168,18 @@ export interface FargateEcsRow {
 
 export type FargateSplitView =
   | { kind: 'nothing_reported'; month: string }
+  /**
+   * Founder ruling N-4: reported days, and the Fargate usage shows as $0. No breakdown and no $0.00 Fargate figure:
+   * the message, the "ECS charges that aren't Fargate" row when it is not $0, and the footer.
+   */
+  | {
+      kind: 'no_fargate_usage'
+      title: string
+      freshness: { lead: string | null; rest: string[] }
+      message: string
+      ecsRows: FargateEcsRow[]
+      footer: { days: string | null; request: string }
+    }
   | {
       kind: 'opened'
       title: string
@@ -189,6 +214,21 @@ export function fargateSplitView(data: FargateSpend): FargateSplitView {
   const { month, monthYear } = monthOf(data.period.start)
   const totals = data.totals
   if (!totals) return { kind: 'nothing_reported', month }
+
+  // ── No Fargate usage in the reported days (founder ruling N-4): no $0.00 breakdown. "Exactly zero" is read as
+  // what the page's formatter would print as $0.00 (or -$0.00), so no $0.00 Fargate figure can render either way.
+  if (showsAsZero(totals.fargateUsage)) {
+    const { freshness, footer } = dayLines(data)
+    const notFargate = totals.components.ecs_not_fargate
+    return {
+      kind: 'no_fargate_usage',
+      title: fargateOpenedTitle(monthYear),
+      freshness,
+      message: fargateNoUsage(monthYear),
+      ecsRows: showsAsZero(notFargate) ? [] : [{ key: 'ecs_not_fargate', label: FARGATE_ECS_NOT_FARGATE_LABEL, detail: FARGATE_ECS_NOT_FARGATE_DETAIL, amount: formatFargateAmount(notFargate), names: [] }],
+      footer,
+    }
+  }
 
   // ── Fold every 'unverified' bucket or name into an Other row (ruling 5): Fargate buckets into Other
   // Fargate charges, a non-Fargate one into Other ECS charges (none today), so the Fargate total stays the API's.
@@ -250,7 +290,23 @@ export function fargateSplitView(data: FargateSpend): FargateSplitView {
   const otherEcs = amounts.get('other_ecs') ?? 0
   if (!showsAsZero(otherEcs)) ecsRows.push({ key: 'other_ecs', label: FARGATE_OTHER_ECS_LABEL, detail: FARGATE_OTHER_ECS_DETAIL, amount: formatFargateAmount(otherEcs), names: names.other_ecs })
 
-  // ── Days: the freshness line and the footer, from days[] (ruling 4); empty parts left out.
+  const { freshness, soFar, footer } = dayLines(data)
+  return {
+    kind: 'opened',
+    title: fargateOpenedTitle(monthYear),
+    freshness,
+    fargateTotal: formatFargateAmount(fargateTotal),
+    soFar,
+    rows,
+    architectureNote,
+    ecsNet: formatFargateAmount(totals.ecsNet),
+    ecsRows,
+    footer,
+  }
+}
+
+/** Days: the freshness line, "so far" and the footer, from days[] (ruling 4); empty parts left out. */
+function dayLines(data: FargateSpend): { freshness: { lead: string | null; rest: string[] }; soFar: string | null; footer: { days: string | null; request: string } } {
   const final = data.days.filter((d) => d.reportState === 'final').map((d) => d.date.slice(0, 10)).sort()
   const updating = data.days.filter((d) => d.reportState === 'updating').map((d) => d.date)
   const notReported = data.days.filter((d) => d.reportState === 'not_reported').map((d) => d.date)
@@ -259,18 +315,9 @@ export function fargateSplitView(data: FargateSpend): FargateSplitView {
   const notReportedDays = notReported.length > 0 ? dayList(notReported) : null
   const rest = [...(updatingDays ? [fargateStillUpdating(updatingDays)] : []), ...(notReportedDays ? [fargateNotReportedYet(notReportedDays)] : [])]
   const footerDays = [...(updatingDays ? [fargateFooterUpdating(updatingDays)] : []), ...(notReportedDays ? [fargateFooterNotReported(notReportedDays)] : [])]
-  const soFar = updatingDays ? fargateSoFarIncludes(updatingDays) : null
-
   return {
-    kind: 'opened',
-    title: fargateOpenedTitle(monthYear),
     freshness: { lead: lastFinal ? fargateDataThrough(lastFinal) : null, rest },
-    fargateTotal: formatFargateAmount(fargateTotal),
-    soFar,
-    rows,
-    architectureNote,
-    ecsNet: formatFargateAmount(totals.ecsNet),
-    ecsRows,
+    soFar: updatingDays ? fargateSoFarIncludes(updatingDays) : null,
     footer: { days: footerDays.length > 0 ? footerDays.join(' ') : null, request: FARGATE_FOOTER_REQUEST },
   }
 }

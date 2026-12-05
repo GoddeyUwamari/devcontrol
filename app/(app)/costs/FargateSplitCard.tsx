@@ -5,8 +5,8 @@ import {
   FARGATE_ACCOUNT_LEVEL, FARGATE_BILLED_BY_AWS, FARGATE_CARD_ID, FARGATE_COLLAPSE_BUTTON, FARGATE_COLLAPSED_TITLE,
   FARGATE_ECS_NOT_FARGATE_DETAIL, FARGATE_LOAD_FAILED, FARGATE_LOADING, FARGATE_NET_BASIS, FARGATE_NET_NOT_RECONCILED,
   FARGATE_NET_TITLE, FARGATE_OTHER_ECS_DETAIL_PHONE, FARGATE_REQUEST_DISCLOSURE, FARGATE_SHOW_BUTTON, FARGATE_USAGE_BASIS,
-  FARGATE_USAGE_TITLE, FARGATE_WINDOWS_SUFFIX, fargateCollapsedLead, fargateNothingReported, fargateOtherDisclosure,
-  fargateOtherEcsDisclosure, fargateSplitView, formatFargateAmount, type FargateUsageTypeLine,
+  FARGATE_USAGE_TITLE, FARGATE_WINDOWS_SUFFIX, fargateCollapsedLine, fargateNothingReported, fargateOtherDisclosure,
+  fargateOtherEcsDisclosure, fargateSplitView, type FargateEcsRow, type FargateUsageTypeLine,
 } from './fargate-split'
 import type { FargateSplitState } from './useFargateSplit'
 
@@ -27,6 +27,23 @@ function UsageTypeNames({ summary, names, testId }: { summary: string; names: Fa
         ))}
       </span>
     </details>
+  )
+}
+
+/** A row with the ECS net, outside the Fargate total: "ECS charges that aren't Fargate" or "Other ECS charges". */
+function EcsRow({ row }: { row: FargateEcsRow }) {
+  return (
+    <div className="flex flex-col gap-1 sm:gap-1.5 text-ui text-slate-900 min-w-0" data-testid={`fargate-row-${row.key}`}>
+      <span className="flex justify-between gap-2">
+        <span className="min-w-0">
+          {row.label}
+          <span className="hidden sm:inline text-meta text-ink-muted"> · {row.detail}</span>
+        </span>
+        <b className="font-semibold tabular-nums shrink-0" data-testid="fargate-row-amount">{row.amount}</b>
+      </span>
+      <span className="sm:hidden text-meta text-ink-muted">{row.key === 'other_ecs' ? FARGATE_OTHER_ECS_DETAIL_PHONE : FARGATE_ECS_NOT_FARGATE_DETAIL}</span>
+      {row.names.length > 0 && <UsageTypeNames summary={fargateOtherEcsDisclosure(row.names.length)} names={row.names} testId="fargate-other-ecs-names" />}
+    </div>
   )
 }
 
@@ -65,7 +82,7 @@ export function FargateSplitCard({ state, onShow, onCollapse }: { state: Fargate
       <section id={FARGATE_CARD_ID} aria-labelledby={HEADING_ID} className={`${SECTION} p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3`} data-testid="fargate-card" data-state="collapsed">
         <div className="flex flex-col gap-1 min-w-0">
           {heading(FARGATE_COLLAPSED_TITLE, 'text-card-title')}
-          <p className="m-0 text-meta text-ink-muted">{fargateCollapsedLead(formatFargateAmount(state.ecsMonthToDate))}</p>
+          <p className="m-0 text-meta text-ink-muted" data-testid="fargate-collapsed-line">{fargateCollapsedLine(state.ecsMonthToDate)}</p>
         </div>
         <button type="button" onClick={show} className="min-h-11 px-4 rounded-lg border-0 bg-violet-800 hover:bg-violet-900 text-white text-ui font-semibold cursor-pointer transition-colors">
           {FARGATE_SHOW_BUTTON}
@@ -93,7 +110,8 @@ export function FargateSplitCard({ state, onShow, onCollapse }: { state: Fargate
     return (
       <section id={FARGATE_CARD_ID} aria-labelledby={HEADING_ID} className={`${SECTION} p-4 sm:p-5 flex flex-col gap-2`} data-testid="fargate-card" data-state="failed">
         {heading(FARGATE_COLLAPSED_TITLE, 'text-card-title')}
-        <p className="m-0 text-ui text-slate-700">{FARGATE_LOAD_FAILED}</p>
+        {/* Announced (review N-7): the loading line it replaces was a status too. */}
+        <p className="m-0 text-ui text-slate-700" role="status">{FARGATE_LOAD_FAILED}</p>
       </section>
     )
   }
@@ -115,25 +133,49 @@ export function FargateSplitCard({ state, onShow, onCollapse }: { state: Fargate
     </button>
   )
 
+  // The opened card's head and foot, shared by the breakdown and the no-Fargate-usage answer (founder ruling N-4).
+  const header = (
+    <div className="flex flex-wrap items-start justify-between gap-3">
+      <div className="flex flex-col gap-1.5 min-w-0">
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
+          {heading(view.title, 'text-section tracking-tight')}
+          <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-800 text-label" data-testid="fargate-billed-by-aws">{FARGATE_BILLED_BY_AWS}</span>
+        </div>
+        <p className="m-0 text-ui font-semibold text-slate-900" data-testid="fargate-freshness">
+          {view.freshness.lead}
+          {view.freshness.rest.length > 0 && (
+            <span className="font-normal text-ink-muted">{view.freshness.lead ? ' · ' : ''}{view.freshness.rest.join(' · ')}</span>
+          )}
+        </p>
+        <p className="m-0 text-meta sm:text-ui text-ink-muted">{FARGATE_ACCOUNT_LEVEL}</p>
+      </div>
+      {/* Desktop: top right (Main). Phone: at the foot of the card (Phone). */}
+      {collapseButton('hidden sm:inline-flex items-center')}
+    </div>
+  )
+  const footer = (
+    <div className="border-t border-slate-200 pt-3 sm:pt-3.5 flex flex-col gap-1.5 sm:flex-row sm:flex-wrap sm:justify-between sm:gap-x-6 sm:gap-y-2 text-meta text-ink-muted" data-testid="fargate-footer">
+      {view.footer.days && <span>{view.footer.days}</span>}
+      <span>{view.footer.request}</span>
+    </div>
+  )
+
+  if (view.kind === 'no_fargate_usage') {
+    // Reported days, Fargate usage $0: no breakdown and no $0.00 Fargate figure (founder ruling N-4).
+    return (
+      <section id={FARGATE_CARD_ID} aria-labelledby={HEADING_ID} className={`${SECTION} p-4 sm:p-6 flex flex-col gap-4 sm:gap-5`} data-testid="fargate-card" data-state="no-fargate-usage">
+        {header}
+        <p className="m-0 text-ui text-slate-700" data-testid="fargate-no-usage">{view.message}</p>
+        {view.ecsRows.map((row) => <EcsRow key={row.key} row={row} />)}
+        {footer}
+        {collapseButton('sm:hidden w-full')}
+      </section>
+    )
+  }
+
   return (
     <section id={FARGATE_CARD_ID} aria-labelledby={HEADING_ID} className={`${SECTION} p-4 sm:p-6 flex flex-col gap-4 sm:gap-5`} data-testid="fargate-card" data-state="opened">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex flex-col gap-1.5 min-w-0">
-          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
-            {heading(view.title, 'text-section tracking-tight')}
-            <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-800 text-label" data-testid="fargate-billed-by-aws">{FARGATE_BILLED_BY_AWS}</span>
-          </div>
-          <p className="m-0 text-ui font-semibold text-slate-900" data-testid="fargate-freshness">
-            {view.freshness.lead}
-            {view.freshness.rest.length > 0 && (
-              <span className="font-normal text-ink-muted">{view.freshness.lead ? ' · ' : ''}{view.freshness.rest.join(' · ')}</span>
-            )}
-          </p>
-          <p className="m-0 text-meta sm:text-ui text-ink-muted">{FARGATE_ACCOUNT_LEVEL}</p>
-        </div>
-        {/* Desktop: top right (Main). Phone: at the foot of the card (Phone). */}
-        {collapseButton('hidden sm:inline-flex items-center')}
-      </div>
+      {header}
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 lg:gap-6 items-start">
         {/* Fargate usage: before credits, refunds and Savings Plans. */}
@@ -181,26 +223,11 @@ export function FargateSplitCard({ state, onShow, onCollapse }: { state: Fargate
             </span>
             <span className="text-meta text-ink-muted">{FARGATE_NET_NOT_RECONCILED}</span>
           </div>
-          {view.ecsRows.map((row) => (
-            <div key={row.key} className="flex flex-col gap-1 sm:gap-1.5 text-ui text-slate-900 min-w-0" data-testid={`fargate-row-${row.key}`}>
-              <span className="flex justify-between gap-2">
-                <span className="min-w-0">
-                  {row.label}
-                  <span className="hidden sm:inline text-meta text-ink-muted"> · {row.detail}</span>
-                </span>
-                <b className="font-semibold tabular-nums shrink-0" data-testid="fargate-row-amount">{row.amount}</b>
-              </span>
-              <span className="sm:hidden text-meta text-ink-muted">{row.key === 'other_ecs' ? FARGATE_OTHER_ECS_DETAIL_PHONE : FARGATE_ECS_NOT_FARGATE_DETAIL}</span>
-              {row.names.length > 0 && <UsageTypeNames summary={fargateOtherEcsDisclosure(row.names.length)} names={row.names} testId="fargate-other-ecs-names" />}
-            </div>
-          ))}
+          {view.ecsRows.map((row) => <EcsRow key={row.key} row={row} />)}
         </div>
       </div>
 
-      <div className="border-t border-slate-200 pt-3 sm:pt-3.5 flex flex-col gap-1.5 sm:flex-row sm:flex-wrap sm:justify-between sm:gap-x-6 sm:gap-y-2 text-meta text-ink-muted" data-testid="fargate-footer">
-        {view.footer.days && <span>{view.footer.days}</span>}
-        <span>{view.footer.request}</span>
-      </div>
+      {footer}
 
       {collapseButton('sm:hidden w-full')}
     </section>

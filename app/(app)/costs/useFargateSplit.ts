@@ -1,7 +1,7 @@
 'use client'
 
 import { useState } from 'react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { skipToken, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getFargateSpend, FargateSpendRequestError, type FargateSpend, type FargateSpendResult } from '@/lib/services/fargate-spend.service'
 import { noFargateSpend, showsAsZero } from './fargate-split'
 
@@ -29,6 +29,10 @@ export type FargateSplitState =
  * - ONLY `show()` requests GET /api/platform/costs/fargate, and only when this day's entry has no answer.
  *   The query observer is never enabled: no fetch on mount, focus, reconnect, interval or invalidation,
  *   and no retry of any status. `show()` after `collapse()` reuses the loaded answer (no request).
+ * - The entry holds no query function at rest (`skipToken`): the real one is lent to `show()`'s fetch only, and
+ *   taken back when it settles. So once the page is gone (no observer, the entry kept 4 h), an unscoped
+ *   `queryClient.refetchQueries()` or `invalidateQueries({ refetchType: 'all' })` anywhere in the app skips it
+ *   (React Query treats a `skipToken` entry as disabled): no request, and a 503 stays in the entry (review N-2).
  * - 503 (flag off): hidden for the session, never requested again. not_connected and "no Fargate spend"
  *   (lineItems 0 with totals): hidden. 502 (including the backend's held failure), 409 and anything
  *   else: failed, no figure, no retry.
@@ -44,10 +48,14 @@ export function useFargateSplit({ orgId, utcDay, available, connected, ecsMonthT
 }): { state: FargateSplitState; show: () => void; collapse: () => void } {
   const queryClient = useQueryClient()
   const queryKey = fargateSplitKey(orgId, utcDay)
-  const options = { queryKey, queryFn: getFargateSpend, staleTime: Infinity, gcTime: FOUR_HOURS, retry: false } as const
-  // A passive observer: reads the entry, never fetches it (enabled false). The one request is show()'s.
+  const common = { queryKey, staleTime: Infinity, gcTime: FOUR_HOURS, retry: false } as const
+  /** The entry at rest: no query function, so nothing but show() can fetch it. */
+  const passive = { ...common, queryFn: skipToken } as const
+  /** show()'s one fetch: the only place the real query function is used. */
+  const onClick = { ...common, queryFn: getFargateSpend } as const
+  // A passive observer: reads the entry, never fetches it (enabled false, no query function). The one request is show()'s.
   const query = useQuery<FargateSpendResult, FargateSpendRequestError>({
-    ...options,
+    ...passive,
     enabled: false,
     retryOnMount: false,
     refetchOnMount: false,
@@ -73,7 +81,13 @@ export function useFargateSplit({ orgId, utcDay, available, connected, ecsMonthT
     if (!eligible) return
     setOpenFor(entry)
     if (query.data !== undefined || query.fetchStatus === 'fetching') return
-    void queryClient.fetchQuery(options).catch(() => { /* the error is the entry's state: failed or hidden */ })
+    void queryClient.fetchQuery(onClick)
+      .catch(() => { /* the error is the entry's state: failed or hidden */ })
+      // Take the query function back, also when the page was left while loading (a mounted observer would
+      // put skipToken back on its next render; without one, nothing else would).
+      .finally(() => queryClient.getQueryCache()
+        .find<FargateSpendResult, FargateSpendRequestError>({ queryKey, exact: true })
+        ?.setOptions(queryClient.defaultQueryOptions<FargateSpendResult, FargateSpendRequestError>(passive)))
   }
   const collapse = () => setOpenFor(null)
   return { state, show, collapse }
