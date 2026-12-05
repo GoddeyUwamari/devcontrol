@@ -1,0 +1,175 @@
+/**
+ * Billing-scope truth fix (review-logs/multi-account/billing-scope-build.md): the copy a
+ * consolidated bill adds, and nothing else.
+ *   - Costs, "What this page covers", AWS spend: "Your whole AWS bill: this account and
+ *     <N−1> linked accounts · Cost Explorer · <period> · as of <time>" (singular for one).
+ *   - Dashboard, "What this scan covers": Costs "Whole bill, <N> AWS accounts · <caption>";
+ *     Resources and Security end their first line " · this account only".
+ *   - Single account, unknown, a scope that's absent or malformed, an inventory estimate:
+ *     every row is exactly what it is without a scope (today's copy).
+ * The scope carries counts only, so no linked account ID or name can reach a row.
+ */
+import { describe, expect, it } from 'vitest'
+import type { CostSummary } from '@/lib/types'
+import { consolidatedBillOf, costAsOfTime, THIS_ACCOUNT_ONLY } from '../cost-display'
+import { consolidatedSpendLine, coverageRows, type CoverageInput } from '../cost-intelligence'
+import { scanCoverageRows, SECURITY_COVERAGE_LINE } from '../../dashboard/scanCoverage'
+import { liveMultiRegionCoverage } from '../../dashboard/__tests__/__fixtures__/multi-region-partial'
+import type { SystemIntelligenceResult } from '@/lib/services/system-intelligence.service'
+
+type Spend = CostSummary['spend']
+type Scope = NonNullable<Spend['scope']>
+
+const ASOF = '2026-12-04T15:05:00.000Z'
+const base = { kind: 'cost_explorer', connectedAccountId: '123456789012', linkedAccountFilter: 'none', regions: 'all' }
+const consolidated = (linked: number): Scope => ({ ...base, consolidatedBilling: true, linkedAccountCount: linked } as Scope)
+const SINGLE = { ...base, consolidatedBilling: false } as Scope
+const UNKNOWN = { ...base, consolidatedBilling: 'unknown' } as Scope
+
+function section(scope: Scope | null | undefined, over: Partial<Spend> = {}): Spend {
+  const s = {
+    state: 'available', source: 'AWS Cost Explorer', provenance: 'actual', asOf: ASOF, coverage: null, reason: null,
+    period: { kind: 'range', start: '2026-12-01', endExclusive: '2026-12-05' },
+    data: { amount: 412.37, basis: 'billed_month_to_date', lastDayInProgress: false, monthState: { state: 'month_to_date' } },
+    ...over,
+  } as unknown as Spend
+  if (scope !== undefined) (s as { scope?: unknown }).scope = scope
+  return s
+}
+
+// ─── Costs: What this page covers ─────────────────────────────────────────
+
+function costsInput(spend: Spend | undefined): CoverageInput {
+  return {
+    spend: { section: spend, isLoading: false, isError: false },
+    trend: { isLoading: false, isError: false },
+    scan: { key: 'never_analyzed', source: 'scheduled', completedAt: null, errorMessage: null, counts: null, failedChecks: null, uncheckedResources: 0 } as unknown as CoverageInput['scan'],
+    runs: [],
+    catalog: { data: undefined, isError: false },
+    coverage: { homeRegion: 'xx-test-1', multiRegion: null, isLoading: false, isError: false },
+  }
+}
+const spendRow = (spend: Spend | undefined) => coverageRows(costsInput(spend)).find((r) => r.id === 'spend')!
+const asOf = costAsOfTime(ASOF)
+
+describe('Costs › What this page covers › AWS spend', () => {
+  it('consolidated N = 2: "this account and 1 linked account" (singular), Cost Explorer, period, as of', () => {
+    expect(asOf).toBe(new Date(ASOF).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }))
+    expect(spendRow(section(consolidated(1)))).toEqual({
+      id: 'spend', label: 'AWS spend', status: 'checked',
+      detail: `Your whole AWS bill: this account and 1 linked account · Cost Explorer · Dec 1–4 (UTC) · as of ${asOf}`,
+    })
+  })
+
+  it('consolidated N = 5: "4 linked accounts" (N − 1, never N)', () => {
+    expect(spendRow(section(consolidated(4))).detail).toBe(`Your whole AWS bill: this account and 4 linked accounts · Cost Explorer · Dec 1–4 (UTC) · as of ${asOf}`)
+  })
+
+  it('consolidated with the latest days updating or partial data: the line, then the existing notes', () => {
+    const updating = section(consolidated(4), { data: { amount: 1, basis: 'billed_month_to_date', lastDayInProgress: false, monthState: { state: 'latest_days_updating' } } as never })
+    expect(spendRow(updating).detail).toBe(`${consolidatedSpendLine(updating, 4)} · latest days still updating`)
+    const partial = section(consolidated(1), { state: 'partial' })
+    expect(spendRow(partial)).toMatchObject({ status: 'partly_checked', detail: `${consolidatedSpendLine(partial, 1)} · partial data` })
+  })
+
+  it('no as-of or period is never invented: those parts are left out', () => {
+    expect(consolidatedSpendLine(section(consolidated(1), { asOf: null, period: null } as never), 1))
+      .toBe('Your whole AWS bill: this account and 1 linked account · Cost Explorer')
+  })
+
+  it.each([
+    ['single account', SINGLE],
+    ['unknown', UNKNOWN],
+    ['null scope', null],
+    ['true without a count', { ...base, consolidatedBilling: true } as Scope],
+    ['true with 0 linked', consolidated(0)],
+    ['true with a non-integer count', consolidated(1.5)],
+    ['another scope kind', { kind: 'resource_inventory', consolidatedBilling: true, linkedAccountCount: 3 } as Scope],
+  ])('%s: exactly today\'s row (the same as no scope at all)', (_name, scope) => {
+    for (const over of [{}, { state: 'partial' }, { data: { amount: 1, basis: 'billed_month_to_date', lastDayInProgress: false, monthState: { state: 'latest_days_updating' } } }] as Array<Partial<Spend>>) {
+      expect(spendRow(section(scope, over))).toEqual(spendRow(section(undefined, over)))
+    }
+    expect(spendRow(section(undefined)).detail).toBe('Spend that the connected account can see in AWS Cost Explorer.')
+  })
+
+  it('an inventory estimate is never called the whole bill, whatever the scope says', () => {
+    const estimate = { provenance: 'estimated', data: { amount: 88, basis: 'estimated_monthly_run_rate', lastDayInProgress: false } } as Partial<Spend>
+    expect(spendRow(section(consolidated(4), estimate))).toEqual(spendRow(section(undefined, estimate)))
+  })
+
+  it('only the spend row changes: every other row is identical', () => {
+    const others = (spend: Spend) => coverageRows(costsInput(spend)).filter((r) => r.id !== 'spend')
+    expect(others(section(consolidated(4)))).toEqual(others(section(undefined)))
+  })
+})
+
+// ─── Dashboard: What this scan covers ─────────────────────────────────────
+
+type Components = SystemIntelligenceResult['components']
+const component = (extra: Record<string, unknown> = {}) => ({ score: 90, status: 'Strong', ready: true, state: 'available', reason: null, ...extra })
+const CAPTION = 'Dec 1–4 (UTC) · AWS Cost Explorer · latest days still updating'
+
+function dashRows(spend: Spend | undefined, over: Partial<Parameters<typeof scanCoverageRows>[0]> = {}) {
+  return scanCoverageRows({
+    coverage: liveMultiRegionCoverage(),
+    securityReason: 'Some checks need more data',
+    resourceScanCompleted: false,
+    resourceComplianceError: false,
+    costSource: CAPTION,
+    costSpend: spend,
+    scanTime: 'today, 1:00 PM',
+    intelligence: { loading: false, components: { cost: component(), security: component(), observability: component({ score: 100 }) } as unknown as Components },
+    ...over,
+  })
+}
+const dashRow = (rows: ReturnType<typeof scanCoverageRows>, key: string) => rows.find((r) => r.key === key)!
+
+describe('Dashboard › What this scan covers', () => {
+  it('consolidated N = 2: "Whole bill, 2 AWS accounts · <caption>"; Resources and Security end their first line " · this account only"', () => {
+    const today = dashRows(section(undefined))
+    const rows = dashRows(section(consolidated(1)))
+    expect(dashRow(rows, 'costs').lines).toEqual([`Whole bill, 2 AWS accounts · ${CAPTION}`])
+    expect(THIS_ACCOUNT_ONLY).toBe(' · this account only')
+    for (const key of ['resources', 'security']) {
+      const before = dashRow(today, key)
+      expect(dashRow(rows, key)).toEqual({ ...before, lines: [`${before.lines[0]} · this account only`, ...before.lines.slice(1)] })
+    }
+    expect(dashRow(rows, 'security').lines).toEqual([`${SECURITY_COVERAGE_LINE} · today, 1:00 PM · this account only`, 'Some checks need more data', 'Compliance scan pending'])
+    // Alerts and Live health, and every chip, are unchanged.
+    for (const key of ['alerts', 'not-checked']) expect(dashRow(rows, key)).toEqual(dashRow(today, key))
+    expect(rows.map((r) => r.status)).toEqual(today.map((r) => r.status))
+  })
+
+  it('consolidated N = 5: "Whole bill, 5 AWS accounts" (N, the connected account included)', () => {
+    expect(dashRow(dashRows(section(consolidated(4))), 'costs').lines).toEqual([`Whole bill, 5 AWS accounts · ${CAPTION}`])
+  })
+
+  it.each([
+    ['single account', SINGLE],
+    ['unknown', UNKNOWN],
+    ['null scope', null],
+    ['true with 0 linked', consolidated(0)],
+  ])('%s: every row exactly as without a scope', (_name, scope) => {
+    expect(dashRows(section(scope))).toEqual(dashRows(section(undefined)))
+  })
+
+  it('an inventory estimate (or no spend section): no change', () => {
+    const estimate = section(consolidated(4), { provenance: 'estimated', data: { amount: 88, basis: 'estimated_monthly_run_rate', lastDayInProgress: false } as never })
+    expect(dashRows(estimate)).toEqual(dashRows(section(undefined, { provenance: 'estimated', data: { amount: 88, basis: 'estimated_monthly_run_rate', lastDayInProgress: false } as never })))
+    expect(dashRows(undefined)).toEqual(dashRows(undefined, {}))
+  })
+})
+
+describe('consolidatedBillOf: counts only', () => {
+  it('N and N − 1 from the linked count; null for anything but a valid consolidated Cost Explorer scope', () => {
+    expect(consolidatedBillOf(section(consolidated(1)))).toEqual({ accountCount: 2, linkedAccountCount: 1 })
+    expect(consolidatedBillOf(section(consolidated(4)))).toEqual({ accountCount: 5, linkedAccountCount: 4 })
+    for (const s of [SINGLE, UNKNOWN, null, consolidated(0), consolidated(-1)]) expect(consolidatedBillOf(section(s))).toBeNull()
+    expect(consolidatedBillOf(undefined)).toBeNull()
+  })
+
+  it('no account ID appears in any changed row (the connected ID in the scope is never read into copy)', () => {
+    const text = JSON.stringify([coverageRows(costsInput(section(consolidated(4)))), dashRows(section(consolidated(4)))])
+    expect(text).not.toMatch(/\d{12}/)
+  })
+})

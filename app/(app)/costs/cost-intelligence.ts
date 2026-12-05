@@ -12,7 +12,7 @@ import { isNotReportedYet, isStillUpdating, type CostReportState } from '@/lib/c
 import { couldntRunSentence, resourcesNotFullyChecked } from '../cost-optimization/costScanBanner'
 import { costChecksRegionLine } from '../cost-optimization/costOptimizationCopy'
 import type { CostScanState } from '../cost-optimization/costScanState'
-import { formatUsd, monthHasUnfinishedDays } from './cost-display'
+import { consolidatedBillOf, costAsOfTime, formatUsd, LATEST_DAYS_REPORTING, monthHasUnfinishedDays, spendPeriodLabel } from './cost-display'
 import { utcChartLabel } from './trend-chart-data'
 
 /** The page subtitle (spec item 5). */
@@ -368,9 +368,35 @@ function spendRow({ spend, trend }: CoverageInput): CoverageRow {
     return row('unavailable', 'No AWS Cost Explorer spend data is available.')
   }
   if (trend.isError) return row('partly_checked', "Month-to-date spend loaded from AWS Cost Explorer; the daily trend couldn't be retrieved.")
+  // A consolidated bill (billing-scope truth fix): the whole bill, with its account count.
+  // Single account and unknown keep the wording below.
+  const bill = consolidatedBillOf(section)
+  if (bill) {
+    const notes = [
+      ...(monthHasUnfinishedDays(section) ? [LATEST_DAYS_REPORTING] : []),
+      ...(section.state === 'partial' ? ['partial data'] : []),
+    ]
+    return row(section.state === 'partial' ? 'partly_checked' : 'checked', [consolidatedSpendLine(section, bill.linkedAccountCount), ...notes].join(' · '))
+  }
   const visible = 'Spend that the connected account can see in AWS Cost Explorer.'
   if (section.state === 'partial') return row('partly_checked', `${visible} Some of it is partial data.`)
   return row('checked', monthHasUnfinishedDays(section) ? `${visible} The latest days are still updating.` : visible)
+}
+
+/**
+ * "Your whole AWS bill: this account and 4 linked accounts · Cost Explorer · Dec 1–4 (UTC) ·
+ * as of Dec 4, 3:05 PM" (singular "account" for one). The period and time are left out
+ * when unknown, never invented.
+ */
+export function consolidatedSpendLine(section: ContextSection<CostSpendEvidence>, linkedAccountCount: number): string {
+  const period = spendPeriodLabel(section)
+  const asOf = costAsOfTime(section.asOf)
+  return [
+    `Your whole AWS bill: this account and ${linkedAccountCount} linked ${linkedAccountCount === 1 ? 'account' : 'accounts'}`,
+    'Cost Explorer',
+    ...(period ? [period] : []),
+    ...(asOf ? [`as of ${asOf}`] : []),
+  ].join(' · ')
 }
 
 /** The latest run that isn't still running (a running run has no results yet). */

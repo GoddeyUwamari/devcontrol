@@ -575,6 +575,13 @@ export interface ContextSection<T> {
   asOf: string | null;
   /** The time the data represents (EvidencePeriod); optional here because not every fixture carries it. */
   period?: { kind: 'range'; start: string; endExclusive: string } | { kind: 'rolling'; window: string } | { kind: 'point_in_time' } | null;
+  /**
+   * What the data covers (ContextScope). Typed here only for the fields a page reads:
+   * a Cost Explorer section's billing scope (billing-scope.ts) -- consolidatedBilling
+   * true / false / 'unknown', and when true the number of linked accounts on the bill.
+   * Counts only, never a linked account's ID or name. Optional: not every fixture carries it.
+   */
+  scope?: { kind: string; consolidatedBilling?: boolean | 'unknown'; linkedAccountCount?: number } | null;
   coverage: string | null;
   reason: string | null;
   data: T | null;
