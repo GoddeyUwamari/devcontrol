@@ -15,7 +15,8 @@ const FOUR_HOURS = 4 * 60 * 60 * 1000
 
 export type FargateSplitState =
   | { kind: 'hidden' }
-  | { kind: 'collapsed'; ecsMonthToDate: number }
+  /** `loaded`: this session's entry already holds a successful answer, so showing it again makes no request (Q-5). */
+  | { kind: 'collapsed'; ecsMonthToDate: number; loaded: boolean }
   | { kind: 'loading' }
   | { kind: 'failed' }
   | { kind: 'loaded'; data: FargateSpend }
@@ -63,7 +64,7 @@ export function useFargateSplit({ orgId, utcDay, available, connected, ecsMonthT
   const hidden = !eligible || flagOff || result?.kind === 'not_connected' || (result?.kind === 'data' && noFargateSpend(result.data))
 
   const state: FargateSplitState = hidden ? { kind: 'hidden' }
-    : !expanded ? { kind: 'collapsed', ecsMonthToDate: ecsMonthToDate! }
+    : !expanded ? { kind: 'collapsed', ecsMonthToDate: ecsMonthToDate!, loaded: result?.kind === 'data' }
     : query.fetchStatus === 'fetching' || (result === undefined && !query.isError) ? { kind: 'loading' }
     : result?.kind === 'data' ? { kind: 'loaded', data: result.data }
     : { kind: 'failed' }

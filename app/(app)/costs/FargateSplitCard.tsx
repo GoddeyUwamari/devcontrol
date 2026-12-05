@@ -70,7 +70,9 @@ export function FargateSplitCard({ state, onShow, onCollapse }: { state: Fargate
         <button type="button" onClick={show} className="min-h-11 px-4 rounded-lg border-0 bg-violet-800 hover:bg-violet-900 text-white text-ui font-semibold cursor-pointer transition-colors">
           {FARGATE_SHOW_BUTTON}
         </button>
-        <p className="m-0 basis-full text-label font-normal text-ink-muted" data-testid="fargate-request-disclosure">{FARGATE_REQUEST_DISCLOSURE}</p>
+        {/* Founder ruling Q-5: the one-request line only until the breakdown has loaded once in this session; after that,
+            showing it again reuses the answer and makes no request, so the line would be untrue. */}
+        {!state.loaded && <p className="m-0 basis-full text-label font-normal text-ink-muted" data-testid="fargate-request-disclosure">{FARGATE_REQUEST_DISCLOSURE}</p>}
       </section>
     )
   }

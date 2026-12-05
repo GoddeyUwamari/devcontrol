@@ -516,3 +516,60 @@ describe('focus', () => {
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Fargate (ECS) this month' })))
   })
 })
+
+describe('Q-5: the one-request line shows only until the breakdown has loaded once in this session', () => {
+  const LINE = 'Makes 1 Cost Explorer request (USD 0.01 to your AWS account), reused for up to 4 hours.'
+
+  it('before any successful load: the line shows (first view, and a return visit after a 502, where a click would request)', async () => {
+    answers = [{ status: 502 }]
+    const { client, unmount } = renderPage()
+    await settled()
+    expect(within(card()!).getByTestId('fargate-request-disclosure').textContent).toBe(LINE)
+    await openCard()
+    await waitFor(() => expect(card()!.getAttribute('data-state')).toBe('failed'))
+    unmount()
+    renderPage(client)
+    await settled()
+    expect(card()!.getAttribute('data-state')).toBe('collapsed')
+    expect(within(card()!).getByText(LINE)).toBeTruthy()
+  })
+
+  it('after a successful load: collapsing, and coming back to the page, show no request line (and re-expanding makes no request)', async () => {
+    answers = [ok(MAIN)]
+    const { client, unmount } = renderPage()
+    await settled()
+    await openCard()
+    await waitFor(() => expect(card()!.getAttribute('data-state')).toBe('opened'))
+    fireEvent.click(screen.getAllByRole('button', { name: 'Collapse breakdown' })[0])
+    expect(card()!.getAttribute('data-state')).toBe('collapsed')
+    expect(within(card()!).queryByTestId('fargate-request-disclosure')).toBeNull()
+    expect(card()!.textContent).not.toContain('Cost Explorer request')
+    // The rest of state A stays.
+    expect(within(card()!).getByText('ECS so far this month: $371.55. See how much of it is Fargate vCPU, memory and storage.')).toBeTruthy()
+    expect(within(card()!).getByRole('button', { name: 'Show the Fargate split' })).toBeTruthy()
+    unmount()
+    renderPage(client)
+    await settled()
+    expect(card()!.getAttribute('data-state')).toBe('collapsed')
+    expect(within(card()!).queryByTestId('fargate-request-disclosure')).toBeNull()
+    await openCard()
+    expect(card()!.getAttribute('data-state')).toBe('opened')
+    expect(fargateCalls()).toBe(1)
+  })
+
+  it('a successful "nothing reported yet" answer counts as loaded too (showing it again makes no request)', async () => {
+    answers = [ok(NOTHING_REPORTED)]
+    const { client, unmount } = renderPage()
+    await settled()
+    await openCard()
+    await waitFor(() => expect(card()!.getAttribute('data-state')).toBe('nothing-reported'))
+    unmount()
+    renderPage(client)
+    await settled()
+    expect(card()!.getAttribute('data-state')).toBe('collapsed')
+    expect(within(card()!).queryByTestId('fargate-request-disclosure')).toBeNull()
+    await openCard()
+    expect(card()!.getAttribute('data-state')).toBe('nothing-reported')
+    expect(fargateCalls()).toBe(1)
+  })
+})
