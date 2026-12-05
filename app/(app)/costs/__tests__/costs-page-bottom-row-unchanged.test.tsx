@@ -20,7 +20,7 @@ vi.mock('recharts', async (importOriginal) => {
     ResponsiveContainer: ({ children }: { children: React.ReactElement<{ width?: number; height?: number }> }) => cloneElement(children, { width: 600, height: 240 }),
   }
 })
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import CostsPage from '../page'
 
@@ -73,12 +73,23 @@ function summary(extra: Record<string, unknown> = {}) {
   }
 }
 
-async function bottomRowHtml(): Promise<string> {
+/** `card`: whether the Fargate card (and so the one link) must be on the page before the row is read (review L-1). */
+async function bottomRowHtml({ card }: { card: boolean }): Promise<string> {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(<QueryClientProvider client={client}><CostsPage /></QueryClientProvider>)
   await screen.findByTestId('drivers-total')
   await waitFor(() => expect(screen.getByTestId('coverage-spend').getAttribute('data-status')).not.toBe('loading'))
   await waitFor(() => expect(screen.queryByText('Loading…')).toBeNull())
+  await waitFor(() => expect(mockGetCostSummary).toHaveBeenCalled())
+  if (card) {
+    // The case is only worth its name if the card and its link really rendered.
+    expect(await screen.findByTestId('fargate-card')).toBeTruthy()
+    expect(within(screen.getByTestId('costs-bottom-row')).getByTestId('fargate-drivers-link').textContent).toBe('ECS: see the Fargate split ↓')
+  } else {
+    await act(async () => { await new Promise((r) => setTimeout(r, 30)) })
+    expect(screen.queryByTestId('fargate-card')).toBeNull()
+    expect(screen.queryByTestId('fargate-drivers-link')).toBeNull()
+  }
   const row = screen.getByTestId('costs-bottom-row').cloneNode(true) as HTMLElement
   // The one new element the rulings allow in this row.
   row.querySelectorAll('[data-testid="fargate-drivers-link"]').forEach((el) => el.remove())
@@ -98,11 +109,11 @@ afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
 describe('the bottom row is the live one (recorded before the Fargate UI)', () => {
   it('card absent (no capability bit): the bottom row is exactly the recorded HTML', async () => {
     mockGetCostSummary.mockResolvedValue(summary())
-    await expect(await bottomRowHtml()).toMatchFileSnapshot('./__snapshots__/costs-bottom-row.before-fargate.html')
+    await expect(await bottomRowHtml({ card: false })).toMatchFileSnapshot('./__snapshots__/costs-bottom-row.before-fargate.html')
   })
 
   it('card shown: the bottom row minus the one Fargate link is exactly the recorded HTML', async () => {
     mockGetCostSummary.mockResolvedValue(summary({ fargateSpendBreakdown: true }))
-    await expect(await bottomRowHtml()).toMatchFileSnapshot('./__snapshots__/costs-bottom-row.before-fargate.html')
+    await expect(await bottomRowHtml({ card: true })).toMatchFileSnapshot('./__snapshots__/costs-bottom-row.before-fargate.html')
   })
 })
