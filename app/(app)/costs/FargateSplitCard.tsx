@@ -140,7 +140,7 @@ export function FargateSplitCard({ state, onShow, onCollapse }: { state: Fargate
             <span className="text-ui font-semibold text-slate-900">{FARGATE_USAGE_TITLE}</span>
             <span className="text-meta text-ink-muted">{FARGATE_USAGE_BASIS}</span>
             <span className="flex flex-wrap items-baseline gap-x-2">
-              <b className="text-2xl sm:text-[1.625rem] leading-tight font-bold text-slate-900 tabular-nums" data-testid="fargate-usage-total">{view.fargateTotal}</b>
+              <b className="text-kpi text-slate-900 tabular-nums" data-testid="fargate-usage-total">{view.fargateTotal}</b>
               {view.soFar && <span className="text-meta text-ink-muted">{view.soFar}</span>}
             </span>
           </div>
@@ -174,7 +174,7 @@ export function FargateSplitCard({ state, onShow, onCollapse }: { state: Fargate
             <span className="text-ui font-semibold text-slate-900">{FARGATE_NET_TITLE}</span>
             <span className="text-meta text-ink-muted">{FARGATE_NET_BASIS}</span>
             <span className="flex flex-wrap items-baseline gap-x-2">
-              <b className="text-xl sm:text-[1.375rem] leading-tight font-bold text-slate-900 tabular-nums" data-testid="fargate-net-total">{view.ecsNet}</b>
+              <b className="text-heading text-slate-900 tabular-nums" data-testid="fargate-net-total">{view.ecsNet}</b>
               {view.soFar && <span className="text-meta text-ink-muted">{view.soFar}</span>}
             </span>
             <span className="text-meta text-ink-muted">{FARGATE_NET_NOT_RECONCILED}</span>
