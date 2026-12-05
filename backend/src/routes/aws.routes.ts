@@ -768,6 +768,9 @@ async function checkAgainAdmitted(req: Request, res: Response, orgId: string) {
     console.error(`[Check again] Could not start for org ${orgId}:`, isChecksTableMissing(err) ? 'table_missing' : err instanceof Error ? err.name : 'unknown error')
     return res.status(500).json({ success: false, code: 'CONNECT_STATE_UNAVAILABLE', message: CONNECT_STATE_UNAVAILABLE_MESSAGE })
   }
+  // Billing scope (ruling Q7): an admitted Check again (past the cooldown) forgets this
+  // connection's cached scope, so the next month-to-date fill reads it again. No request here.
+  awsCostService.clearBillingScope(orgId, identity)
   if (!account.external_id) {
     return res.status(409).json({ success: false, code: AWS_NOT_CONNECTED_CODE, message: AWS_NOT_CONNECTED_MESSAGE })
   }

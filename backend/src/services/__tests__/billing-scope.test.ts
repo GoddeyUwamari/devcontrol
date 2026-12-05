@@ -234,6 +234,48 @@ describe('the read: when it is made, and how often', () => {
   });
 });
 
+describe('Check again clears the cached scope for that connection (ruling Q7)', () => {
+  const cacheOf = (svc: AWSCostService) => (svc as unknown as { billingScopeCache: Map<string, unknown>; billingScopeFailures: Map<string, unknown>; monthlyCostCache: Map<string, unknown> });
+
+  it('forgets this connection\'s entry and held failure (every day), sends nothing; the next fill reads it again the same day', async () => {
+    const service = new AWSCostService({ query: jest.fn(async () => ({ rows: [ACCOUNT_ROW] })) } as unknown as Pool);
+    answer([CONNECTED]);
+    await service.fetchMonthlyCosts(ORG);
+    expect(await service.cachedBillingScope(ORG)).toEqual({ scope: 'single_account' });
+    // A held failure for an earlier day of the same connection is forgotten too.
+    const identity = JSON.parse([...cacheOf(service).billingScopeCache.keys()][0])[1] as string;
+    cacheOf(service).billingScopeFailures.set(JSON.stringify([ORG, identity, 'billing_scope', '2026-12-03']), { timestamp: Date.now(), holdMs: BILLING_SCOPE_FAILURE_TTL_MS });
+    const sendsBefore = mockCostExplorerSend.mock.calls.length;
+
+    service.clearBillingScope(ORG, identity);
+    expect(mockCostExplorerSend.mock.calls.length).toBe(sendsBefore);
+    expect(cacheOf(service).billingScopeCache.size).toBe(0);
+    expect(cacheOf(service).billingScopeFailures.size).toBe(0);
+    expect(await service.cachedBillingScope(ORG)).toEqual(UNKNOWN_BILLING_SCOPE);
+
+    // The member joined the bill since: the next month-to-date fill (same UTC day) reads the scope again.
+    answer([CONNECTED, member(1)]);
+    cacheOf(service).monthlyCostCache.clear();
+    await service.fetchMonthlyCosts(ORG);
+    expect(scopeSends()).toBe(2);
+    expect(await service.cachedBillingScope(ORG)).toEqual({ scope: 'consolidated', accountCount: 2, linkedAccountCount: 1 });
+  });
+
+  it('another connection of the same organization, and another organization, keep their entries', () => {
+    const service = new AWSCostService({ query: jest.fn() } as unknown as Pool);
+    const entry = { data: { scope: 'single_account' }, timestamp: Date.now() };
+    const keep1 = JSON.stringify([ORG, 'other-connection', 'billing_scope', '2026-12-04']);
+    const keep2 = JSON.stringify(['another-org', 'conn-1', 'billing_scope', '2026-12-04']);
+    const drop = JSON.stringify([ORG, 'conn-1', 'billing_scope', '2026-12-04']);
+    for (const k of [keep1, keep2, drop]) cacheOf(service).billingScopeCache.set(k, entry);
+    // A connection whose identity merely starts with the cleared one's is not it.
+    const prefixLike = JSON.stringify([ORG, 'conn-10', 'billing_scope', '2026-12-04']);
+    cacheOf(service).billingScopeCache.set(prefixLike, entry);
+    service.clearBillingScope(ORG, 'conn-1');
+    expect([...cacheOf(service).billingScopeCache.keys()].sort()).toEqual([keep1, keep2, prefixLike].sort());
+  });
+});
+
 describe('a failed read: held, never fails the month to date, logged by name only', () => {
   let service: AWSCostService;
   const dropMonthlyCache = () => (service as unknown as { monthlyCostCache: Map<string, unknown> }).monthlyCostCache.clear();

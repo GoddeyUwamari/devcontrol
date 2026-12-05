@@ -998,6 +998,19 @@ class AWSCostService {
   }
 
   /**
+   * Check again (founder ruling Q7, 2026-12-05): forget the billing scope of this
+   * organization's `connection`, every UTC day's entry and any held failure, so the next
+   * month-to-date fill reads it again. Other connections and organizations are untouched.
+   * Sends nothing.
+   */
+  clearBillingScope(organizationId: string, connection: string): void {
+    const prefix = costCacheKey(organizationId, connection, ['billing_scope']).slice(0, -1) + ','
+    for (const map of [this.billingScopeCache, this.billingScopeFailures] as Map<string, unknown>[]) {
+      for (const key of [...map.keys()]) if (key.startsWith(prefix)) map.delete(key)
+    }
+  }
+
+  /**
    * The organization's billing scope for its CURRENT connection and today (UTC), from
    * the cache only: never a Cost Explorer request, never a fill. Unknown when nothing
    * was read today, the read failed, or the organization has no eligible connection.
