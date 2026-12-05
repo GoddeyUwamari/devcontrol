@@ -726,6 +726,36 @@ describe('offline policy lint (scripts/lint-customer-role-policies.py): the allo
     expect(entries.map((e) => e.split('==')[0].toLowerCase())).toEqual(expect.arrayContaining(['cfn-lint', 'parliament']));
   });
 
+  it('pins setuptools below 81: parliament imports pkg_resources, Python 3.12+ venvs lack setuptools, 82 removed it', () => {
+    const entries = requirements.replace(/\\\n/g, ' ').split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
+    const pin = entries.map((e) => /^setuptools==(\d+)\.\S*\s/i.exec(e)).filter(Boolean);
+    expect(pin).toHaveLength(1);
+    expect(Number(pin[0]![1])).toBeLessThan(81);
+  });
+
+  it('fails closed when a tool did not run, and its self-test proves it with stand-in tools', () => {
+    // CI (Dec 5): parliament could not import pkg_resources, exited 1 with no output, and was read as 0 findings.
+    expect(script).not.toMatch(/stdout or '\[\]'/);
+    expect(script).not.toMatch(/returncode not in \(0, 1\)/);
+    expect(script).toContain("if 'Traceback (most recent call last)' in (run.stderr or ''):");
+    expect(script).toContain('if run.returncode != (1 if findings else 0):');
+    expect(script).toContain('if run.returncode != expected:');
+    expect(script).toMatch(/\n {8}canaries\(cfn_lint, parliament, work\)\n/);
+    const cases = /TOOL_FAILURE_CASES = \[([\s\S]*?)\n\]/.exec(script);
+    expect(cases).toBeTruthy();
+    const rows = [...cases![1].matchAll(/\('([^']+)', '(cfn-lint|parliament)', (\w+), '([^']+)'\)/g)].map((m) => [m[2], m[3], m[4]]);
+    expect(rows).toEqual(expect.arrayContaining([
+      ['parliament', 'FAKE_CANNOT_IMPORT', 'ModuleNotFoundError'],
+      ['parliament', 'FAKE_IMPORTS_LATE', 'ModuleNotFoundError'],
+      ['cfn-lint', 'FAKE_IMPORTS_LATE', 'ModuleNotFoundError'],
+      ['parliament', 'FAKE_SILENT', 'canary'],
+      ['cfn-lint', 'FAKE_SILENT', 'no output'],
+      ['parliament', 'None', 'not on PATH'],
+    ]));
+    expect(script).toMatch(/for i, \(label, name, source, reason\) in enumerate\(TOOL_FAILURE_CASES\):/);
+    expect(script).toContain("ok = run.returncode == 2 and f'{name} ' in err and reason in err");
+  });
+
   it('CI installs the linters by hash, wheels only, and runs the lint and its self-test', () => {
     const lintJob = /\n  lint:\n[\s\S]*?(?=\n  \S)/.exec(ci)![0];
     expect(lintJob).toContain('pip" install --disable-pip-version-check --quiet --require-hashes --only-binary=:all: -r scripts/policy-lint-requirements.txt');

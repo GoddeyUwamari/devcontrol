@@ -22,15 +22,28 @@ action sits in a Deny statement and in no Allow statement of the same document. 
 match no Compute Optimizer action today, which is why both tools report them. Any
 other unknown action (in an Allow, or a fifth Deny entry) fails.
 
+Fail closed: a linter that did not run is never "0 findings". The run stops (exit 2,
+naming the tool and why) when a tool is missing from PATH, `--version` fails, it cannot
+start, it prints a Python traceback, its output does not parse, or its exit status does
+not match the findings it printed (cfn-lint: the OR of 2/4/8 over the findings' levels;
+Parliament: 0 with none, 1 with some). Before linting, each tool must also report a
+canary policy with an unknown Allow action, so a tool that exits 0 and says nothing
+fails too. (CI, Dec 5: Parliament failed to import pkg_resources on Python 3.12, exited 1
+with no output, and the lint read that as 0 findings.)
+
 --self-test lints mutated copies of the files in a temporary directory and fails
 unless: the unmodified copy is clean; an unknown action in the Allow fails; a fifth
-unknown Deny wildcard fails; an allow-listed wildcard moved into the Allow fails.
+unknown Deny wildcard fails; an allow-listed wildcard moved into the Allow fails. It
+then runs this script with stand-in tools on PATH and fails unless the lint exits 2 and
+names the tool when a tool cannot import (before or after --version), is missing from
+PATH, or exits 0 without output.
 
 Usage (tools from scripts/policy-lint-requirements.txt, installed by hash):
   python3 -m venv /tmp/policy-lint
   /tmp/policy-lint/bin/pip install --require-hashes --only-binary=:all: -r scripts/policy-lint-requirements.txt
   PATH=/tmp/policy-lint/bin:$PATH python3 scripts/lint-customer-role-policies.py [--self-test]
-Exit status: 0 clean, 1 unexplained findings (or a failed self-test), 2 setup error.
+Exit status: 0 clean, 1 unexplained findings (or a failed self-test), 2 setup error or a
+tool that did not run.
 """
 import json
 import os
@@ -55,8 +68,34 @@ ALLOWED_UNKNOWN_DENY_ACTIONS = (
 )
 
 
+# cfn-lint's exit status is the OR of these bits over its findings (cfnlint/runner/cli.py _exit).
+CFN_LINT_LEVEL_BITS = {'Informational': 8, 'Warning': 4, 'Error': 2}
+
+# A made-up action no linter knows: both tools must report it before the real files are linted.
+CANARY_ACTION = 'compute-optimizer:GetMadeUpCanaryRecommendations'
+CANARY_POLICY = {'Version': '2012-10-17', 'Statement': [{'Effect': 'Allow', 'Action': CANARY_ACTION, 'Resource': '*'}]}
+CANARY_TEMPLATE = {
+    'AWSTemplateFormatVersion': '2010-09-09',
+    'Resources': {'Canary': {'Type': 'AWS::IAM::Role', 'Properties': {
+        'AssumeRolePolicyDocument': {'Version': '2012-10-17', 'Statement': [
+            {'Effect': 'Allow', 'Principal': {'Service': 'ec2.amazonaws.com'}, 'Action': 'sts:AssumeRole'}]},
+        'Policies': [{'PolicyName': 'Canary', 'PolicyDocument': CANARY_POLICY}]}}},
+}
+
+
 class SetupError(Exception):
     pass
+
+
+def tool_failed(name: str, why: str, run=None) -> SetupError:
+    """A linter that did not run to completion. Never read as "0 findings"."""
+    detail = ''
+    if run is not None:
+        detail = f' (exit {run.returncode})'
+        err = (run.stderr or '').strip()
+        if err:
+            detail += f'; stderr ends: {err[-600:]}'  # a traceback's last line names the exception
+    return SetupError(f'{name} did not run: {why}{detail}')
 
 
 def as_list(value):
@@ -125,10 +164,71 @@ def tool(name: str) -> str:
     return path
 
 
-def version(path: str) -> str:
-    out = subprocess.run([path, '--version'], capture_output=True, text=True, env=offline_env(), stdin=subprocess.DEVNULL)
-    text = (out.stdout or out.stderr).strip()
-    return text.splitlines()[-1] if text else 'unknown'
+def run_tool(name: str, path: str, args: list) -> subprocess.CompletedProcess:
+    try:
+        run = subprocess.run([path, *args], capture_output=True, text=True, env=offline_env(), stdin=subprocess.DEVNULL)
+    except OSError as error:
+        raise tool_failed(name, f'could not start {path}: {error}')
+    if 'Traceback (most recent call last)' in (run.stderr or ''):
+        raise tool_failed(name, 'it crashed', run)
+    return run
+
+
+def version(name: str, path: str) -> str:
+    run = run_tool(name, path, ['--version'])
+    lines = [line.strip() for line in (run.stdout or '').splitlines() if line.strip()]
+    if run.returncode != 0 or not lines or not lines[-1].startswith(name):
+        raise tool_failed(name, '--version did not print its version', run)
+    return lines[-1]
+
+
+def cfn_lint_findings(cfn_lint: str, label: str, path: Path) -> list:
+    run = run_tool('cfn-lint', cfn_lint, ['--format', 'json', str(path)])
+    if not (run.stdout or '').strip():
+        raise tool_failed('cfn-lint', f'{label}: no output (it prints [] when there are no findings)', run)
+    try:
+        findings = json.loads(run.stdout)
+    except json.JSONDecodeError:
+        raise tool_failed('cfn-lint', f'{label}: output is not JSON: {run.stdout.strip()[:200]}', run)
+    if not isinstance(findings, list) or not all(
+            isinstance(f, dict) and f.get('Rule', {}).get('Id') and f.get('Level') in CFN_LINT_LEVEL_BITS for f in findings):
+        raise tool_failed('cfn-lint', f'{label}: output is not a list of findings: {run.stdout.strip()[:200]}', run)
+    expected = 0
+    for f in findings:
+        expected |= CFN_LINT_LEVEL_BITS[f['Level']]
+    if run.returncode != expected:
+        raise tool_failed('cfn-lint', f'{label}: exit status does not match its {len(findings)} finding(s) (expected {expected})', run)
+    return findings
+
+
+def parliament_findings(parliament: str, label: str, text: str) -> list:
+    run = run_tool('parliament', parliament, ['--string', text, '--json'])
+    findings = []
+    for raw in (run.stdout or '').splitlines():
+        if raw.strip():
+            try:
+                finding = json.loads(raw)
+            except json.JSONDecodeError:
+                raise tool_failed('parliament', f'{label}: printed a non-JSON line: {raw[:200]}', run)
+            if not isinstance(finding, dict) or not finding.get('issue'):
+                raise tool_failed('parliament', f'{label}: printed a line that is not a finding: {raw[:200]}', run)
+            findings.append(finding)
+    if run.returncode != (1 if findings else 0):
+        raise tool_failed('parliament', f'{label}: exit status does not match its {len(findings)} finding(s) (expected {1 if findings else 0})', run)
+    return findings
+
+
+def canaries(cfn_lint: str, parliament: str, work: str) -> None:
+    """Each tool must report CANARY_ACTION, or it is not really linting."""
+    template = Path(work) / 'canary.template.json'
+    template.write_text(json.dumps(CANARY_TEMPLATE), encoding='utf-8')
+    short = CANARY_ACTION.split(':', 1)[1].lower()
+    if not any(f['Rule']['Id'] == 'W3037' and f.get('Message', '').startswith(f"'{short}'")
+               for f in cfn_lint_findings(cfn_lint, 'canary', template)):
+        raise tool_failed('cfn-lint', f'the canary template did not report W3037 for {CANARY_ACTION}')
+    if not any(f.get('issue') == 'UNKNOWN_ACTION' and f.get('location', {}).get('string') == CANARY_ACTION
+               for f in parliament_findings(parliament, 'canary', json.dumps(CANARY_POLICY))):
+        raise tool_failed('parliament', f'the canary policy did not report UNKNOWN_ACTION for {CANARY_ACTION}')
 
 
 def lint(root: Path, quiet: bool = False) -> list:
@@ -141,6 +241,7 @@ def lint(root: Path, quiet: bool = False) -> list:
     if not templates:
         raise SetupError('no templates found')
     with tempfile.TemporaryDirectory(prefix='role-policy-lint-') as work:
+        canaries(cfn_lint, parliament, work)
         for template_file in templates:
             text = template_file.read_text(encoding='utf-8')
             if text.count('{{PLATFORM_ACCOUNT_ID}}') != 1:
@@ -149,11 +250,7 @@ def lint(root: Path, quiet: bool = False) -> list:
             rendered = Path(work) / template_file.name
             rendered.write_text(rendered_text, encoding='utf-8')
             template = json.loads(rendered_text)
-            run = subprocess.run([cfn_lint, '--format', 'json', str(rendered)], capture_output=True, text=True, env=offline_env(), stdin=subprocess.DEVNULL)
-            try:
-                findings = json.loads(run.stdout or '[]')
-            except json.JSONDecodeError:
-                raise SetupError(f'{template_file.name}: cfn-lint did not return JSON (exit {run.returncode}): {run.stderr.strip()[:500]}')
+            findings = cfn_lint_findings(cfn_lint, template_file.name, rendered)
             for f in findings:
                 line = f.get('Location', {}).get('Start', {}).get('LineNumber')
                 ok = explained_cfn(template, f)
@@ -167,16 +264,7 @@ def lint(root: Path, quiet: bool = False) -> list:
         policy = root / rel
         text = policy.read_text(encoding='utf-8').replace('<ACCOUNT_ID>', EXAMPLE_ACCOUNT)
         document = json.loads(text)
-        run = subprocess.run([parliament, '--string', text, '--json'], capture_output=True, text=True, env=offline_env(), stdin=subprocess.DEVNULL)
-        if run.returncode not in (0, 1):
-            raise SetupError(f'{policy.name}: parliament failed (exit {run.returncode}): {run.stderr.strip()[:500]}')
-        findings = []
-        for raw in run.stdout.splitlines():
-            if raw.strip():
-                try:
-                    findings.append(json.loads(raw))
-                except json.JSONDecodeError:
-                    raise SetupError(f'{policy.name}: parliament printed a non-JSON line: {raw[:200]}')
+        findings = parliament_findings(parliament, policy.name, text)
         for f in findings:
             ok = explained_parliament(document, f)
             desc = f"{policy.name}:{f.get('location', {}).get('line')} {f.get('issue')} {f.get('severity')} {f.get('detail', '')[:120]}"
@@ -233,6 +321,43 @@ SELF_TEST_CASES = [
 ]
 
 
+# Stand-in tools for the tool-failure cases. Each runs under this Python with -I, so it
+# behaves the same wherever the self-test runs.
+FAKE_CANNOT_IMPORT = 'import devcontrol_self_test_missing_module\n'  # the CI failure: exit 1, a traceback, no output
+FAKE_IMPORTS_LATE = ('import sys\n'
+                     'if sys.argv[1:] == ["--version"]:\n    print("{name} 0.0 (self-test stand-in)"); sys.exit(0)\n'
+                     'import devcontrol_self_test_missing_module\n')
+FAKE_SILENT = ('import sys\n'
+               'if sys.argv[1:] == ["--version"]:\n    print("{name} 0.0 (self-test stand-in)")\n'
+               'sys.exit(0)\n')
+
+# (label, tool, stand-in source or None to leave the tool off PATH, text the error must contain)
+TOOL_FAILURE_CASES = [
+    ('parliament cannot import (the CI failure on Python 3.12)', 'parliament', FAKE_CANNOT_IMPORT, 'ModuleNotFoundError'),
+    ('parliament answers --version, then cannot import', 'parliament', FAKE_IMPORTS_LATE, 'ModuleNotFoundError'),
+    ('cfn-lint answers --version, then cannot import', 'cfn-lint', FAKE_IMPORTS_LATE, 'ModuleNotFoundError'),
+    ('parliament exits 0 and prints nothing', 'parliament', FAKE_SILENT, 'canary'),
+    ('cfn-lint exits 0 and prints nothing', 'cfn-lint', FAKE_SILENT, 'no output'),
+    ('parliament is not on PATH', 'parliament', None, 'not on PATH'),
+]
+
+
+def run_with_stand_in(bin_dir: Path, name: str, source) -> subprocess.CompletedProcess:
+    """Runs this script's lint (no arguments) with only the real tools, or the stand-in, on PATH."""
+    bin_dir.mkdir(parents=True)
+    for real in ('cfn-lint', 'parliament'):
+        if real != name:
+            os.symlink(tool(real), bin_dir / real)
+    if source is not None:
+        fake = bin_dir / name
+        fake.write_text(f'#!{sys.executable} -I\n' + source.replace('{name}', name), encoding='utf-8')
+        fake.chmod(0o755)
+    env = offline_env()
+    env['PATH'] = str(bin_dir)
+    return subprocess.run([sys.executable, '-I', str(Path(__file__).resolve())], capture_output=True, text=True,
+                          env=env, stdin=subprocess.DEVNULL, cwd=str(REPO))
+
+
 def self_test() -> int:
     failures = []
     with tempfile.TemporaryDirectory(prefix='role-policy-lint-selftest-') as work:
@@ -253,6 +378,14 @@ def self_test() -> int:
             print(f"self-test {label} ({action}): unexplained from {sorted(tools) or 'none'} {'(ok)' if ok else '(FAIL)'}")
             if not ok:
                 failures.append(label)
+        for i, (label, name, source, reason) in enumerate(TOOL_FAILURE_CASES):
+            run = run_with_stand_in(Path(work) / f'bin{i}', name, source)
+            err = run.stderr or ''
+            ok = run.returncode == 2 and f'{name} ' in err and reason in err and 'unexplained finding(s)' not in run.stdout
+            last = err.strip().splitlines()[-1][:160] if err.strip() else 'no stderr'
+            print(f"self-test {label}: exit {run.returncode}, {last} {'(ok)' if ok else '(FAIL)'}")
+            if not ok:
+                failures.append(label)
     print(f'self-test: {len(failures)} failure(s)')
     return 1 if failures else 0
 
@@ -260,7 +393,7 @@ def self_test() -> int:
 def main(argv: list) -> int:
     try:
         cfn_lint, parliament = tool('cfn-lint'), tool('parliament')
-        print(f'{version(cfn_lint)}; {version(parliament)}')
+        print(f"{version('cfn-lint', cfn_lint)}; {version('parliament', parliament)}")
         if argv == ['--self-test']:
             return self_test()
         if argv:
