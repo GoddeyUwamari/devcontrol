@@ -683,6 +683,13 @@ export interface CostSummary {
    * breakdown (GET /api/platform/costs/fargate) only when this is exactly true.
    */
   fargateSpendBreakdown?: true;
+  /**
+   * Billing-scope truth fix, review N-3 follow-up: present (true) only while the connection's
+   * billing-scope read for today is in flight or not yet done, so this answer may not show the
+   * scope yet. useCostSummary then asks for the summary exactly once more, after
+   * BILLING_SCOPE_REFETCH_DELAY_MS. Absent means false.
+   */
+  billingScopePending?: true;
 }
 
 // Cost Metrics
