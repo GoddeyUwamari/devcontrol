@@ -5,9 +5,12 @@ import api from '../api'
  * GET /api/platform/costs/fargate (backend services/fargate-spend.ts, #415): the account-level split of
  * the ECS line of the UTC month to date by usage type. The shape below is the backend's, read as is.
  */
-export type FargateComponent =
-  | 'vcpu' | 'memory' | 'ephemeral_storage' | 'spot_vcpu' | 'spot_memory'
-  | 'windows_os_license' | 'other_fargate' | 'ecs_not_fargate' | 'other_ecs'
+/** Every bucket the backend reports (FARGATE_SPEND_BUCKETS), in its order. */
+export const FARGATE_COMPONENTS = [
+  'vcpu', 'memory', 'ephemeral_storage', 'spot_vcpu', 'spot_memory',
+  'windows_os_license', 'other_fargate', 'ecs_not_fargate', 'other_ecs',
+] as const
+export type FargateComponent = (typeof FARGATE_COMPONENTS)[number]
 export type UsageTypeVerification = 'verified' | 'unverified' | 'unrecognised'
 export type FargateDayState = 'final' | 'updating' | 'not_reported'
 
@@ -56,20 +59,41 @@ export class FargateSpendRequestError extends Error {
   }
 }
 
-const isFiniteNumber = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
+// ─── The documented shape, checked field by field (review L-2) ───────────────
+// Every field the type above declares is required and type-checked; a body that misses one, or carries one of the
+// wrong type, is an error ("Couldn't load"), never a $0 or a crashed card. Enum-like strings (reportState,
+// verification, component names in rows) are checked as strings only: the view folds a name it doesn't know into
+// an Other row, so a new backend value doesn't break the card.
+type Check = (v: unknown) => boolean
+const isFiniteNumber: Check = (v) => typeof v === 'number' && Number.isFinite(v)
+const isString: Check = (v) => typeof v === 'string'
+const isBoolean: Check = (v) => typeof v === 'boolean'
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
+const nullOr = (check: Check): Check => (v) => v === null || check(v)
+const arrayOf = (check: Check): Check => (v) => Array.isArray(v) && v.every(check)
+/** An object with at least these fields, each passing its check (a missing field is `undefined`, which fails). */
+const shape = (fields: Record<string, Check>): Check => (v) => isRecord(v) && Object.entries(fields).every(([k, check]) => check(v[k]))
 
-/** The documented shape, checked enough that a malformed answer is an error, never a $0 breakdown. */
-function isFargateSpend(v: unknown): v is FargateSpend {
-  if (!v || typeof v !== 'object') return false
-  const d = v as Record<string, unknown>
-  const period = d.period as Record<string, unknown> | undefined
-  const counts = d.dayCounts as Record<string, unknown> | undefined
-  if (!period || typeof period.start !== 'string' || !Array.isArray(d.days) || !Array.isArray(d.buckets) || !Array.isArray(d.byUsageType)) return false
-  if (!counts || !isFiniteNumber(counts.final) || !isFiniteNumber(counts.updating) || !isFiniteNumber(counts.notReported) || !isFiniteNumber(d.lineItems)) return false
-  if (d.totals === null) return true
-  const t = d.totals as Record<string, unknown> | undefined
-  return !!t && typeof t.components === 'object' && t.components !== null && isFiniteNumber(t.fargateUsage) && isFiniteNumber(t.ecsNet) && isFiniteNumber(t.ecsNotFargate) && isFiniteNumber(t.otherEcs)
-}
+const componentAmounts = shape(Object.fromEntries(FARGATE_COMPONENTS.map((c) => [c, isFiniteNumber])))
+const isFargateSpend = shape({
+  period: shape({ start: isString, end: isString }),
+  basis: shape({ components: isString, net: isString, componentsSumToNet: (v) => v === false, metric: isString, currency: isString, rounding: isString }),
+  buckets: arrayOf(shape({ component: isString, fargate: isBoolean, verification: isString })),
+  fetchedAt: isString,
+  days: arrayOf(shape({ date: isString, reportState: isString, components: nullOr(componentAmounts), adjustments: nullOr(isFiniteNumber), net: nullOr(isFiniteNumber), lineItems: isFiniteNumber })),
+  totals: nullOr(shape({
+    components: componentAmounts,
+    fargateUsage: isFiniteNumber,
+    ecsNotFargate: isFiniteNumber,
+    otherEcs: isFiniteNumber,
+    adjustments: arrayOf(shape({ recordType: isString, amount: isFiniteNumber })),
+    ecsNet: isFiniteNumber,
+  })),
+  byUsageType: arrayOf(shape({ usageType: isString, component: isString, architecture: nullOr(isString), os: nullOr(isString), verification: isString, amount: isFiniteNumber })),
+  dayCounts: shape({ final: isFiniteNumber, updating: isFiniteNumber, notReported: isFiniteNumber }),
+  lineItems: isFiniteNumber,
+  unrecognisedUsageTypes: arrayOf(isString),
+}) as (v: unknown) => v is FargateSpend
 
 /**
  * One request, no retry of any kind (founder ruling 2). The caller decides when: the Costs page calls it
