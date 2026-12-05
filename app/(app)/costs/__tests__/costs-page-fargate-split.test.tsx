@@ -743,7 +743,9 @@ describe('N-4: a successful answer with no Fargate usage in the reported days', 
     expect(within(net).getByText('After credits, refunds and Savings Plans')).toBeTruthy()
     expect(within(net).getByTestId('fargate-net-total').textContent).toBe('$9.40')
     expect(within(net).getByText('so far, includes Dec 3')).toBeTruthy()
-    expect(within(net).getByText("A different basis from the Fargate usage breakdown. The two aren't meant to add up or reconcile.")).toBeTruthy()
+    // Founder ruling (Dec 5): no not-reconcile sentence here (there is no breakdown to reconcile with).
+    expect(within(net).queryByTestId('fargate-net-not-reconciled')).toBeNull()
+    expect(c.textContent).not.toContain('A different basis')
     const otherEcs = t.getByTestId('fargate-row-other_ecs')
     expect(within(otherEcs).getByText('Other ECS charges')).toBeTruthy()
     expect(within(otherEcs).getByTestId('fargate-row-amount').textContent).toBe('$2.10')
@@ -754,8 +756,9 @@ describe('N-4: a successful answer with no Fargate usage in the reported days', 
     expect(otherEcs.compareDocumentPosition(footer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     // Only the Fargate usage figures are gone: no usage total, rows or bars; and no $0 of any kind.
     for (const id of ['fargate-usage', 'fargate-usage-total', 'fargate-bar', 'fargate-row-vcpu', 'fargate-row-other_fargate', 'fargate-architecture']) expect(t.queryByTestId(id)).toBeNull()
-    // The usage column's title is gone (the net box's own sentence still names the breakdown: its copy is unchanged).
+    // The usage column's title is gone, and nothing on the card names the breakdown.
     expect(t.queryByText('Fargate usage breakdown')).toBeNull()
+    expect(c.textContent).not.toContain('Fargate usage breakdown')
     expect(t.queryByText('Before credits, refunds and Savings Plans')).toBeNull()
     expectNoMoneyZero(c.textContent)
     // Nothing joins the rows to the net here either.
@@ -794,3 +797,31 @@ describe('N-4: a successful answer with no Fargate usage in the reported days', 
     expectNoMoneyZero(c.textContent)
   })
 })
+
+describe('founder ruling (Dec 5): the net box\'s not-reconcile sentence is on the opened card only', () => {
+  const SENTENCE = "A different basis from the Fargate usage breakdown. The two aren't meant to add up or reconcile."
+
+  it('opened card: the net box keeps the sentence word for word, after the label, basis and amount', async () => {
+    answers = [ok(MAIN)]
+    renderPage()
+    await settled()
+    await openCard()
+    await waitFor(() => expect(card()!.getAttribute('data-state')).toBe('opened'))
+    const net = screen.getByTestId('fargate-net')
+    expect(within(net).getByTestId('fargate-net-not-reconciled').textContent).toBe(SENTENCE)
+    expect(net.textContent).toBe(`Total ECS net costAfter credits, refunds and Savings Plans$371.55so far, includes Dec 3${SENTENCE}`)
+  })
+
+  it.each([['both ECS rows', NO_FARGATE_USAGE, '$9.40'], ['EC2 launch type only', NO_FARGATE_USAGE_EC2_ONLY, '$5.30']] as const)(
+    'no-usage card (%s): the net box has the label, the basis and the amount, and no sentence', async (_n, data, amount) => {
+      answers = [ok(data)]
+      renderPage()
+      await settled()
+      await openCard()
+      await waitFor(() => expect(card()!.getAttribute('data-state')).toBe('no-fargate-usage'))
+      const net = screen.getByTestId('fargate-net')
+      expect(net.textContent).toBe(`Total ECS net costAfter credits, refunds and Savings Plans${amount}so far, includes Dec 3`)
+      expect(card()!.textContent).not.toContain(SENTENCE)
+    })
+})
+

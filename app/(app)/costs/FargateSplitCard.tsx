@@ -154,7 +154,9 @@ export function FargateSplitCard({ state, onShow, onCollapse }: { state: Fargate
     </div>
   )
   // The ECS net: its own figure on its own basis, in its own box. Nothing joins it to the rows (ruling 8).
-  const netBox = (
+  // The not-reconcile sentence names the Fargate usage breakdown, so only the card that shows one carries it
+  // (founder ruling, Dec 5: the no-usage card leaves it out; the opened card keeps it word for word).
+  const netBox = ({ notReconciled }: { notReconciled: boolean }) => (
     <div className="rounded-[10px] border border-slate-200 bg-slate-50 p-3.5 sm:p-4 flex flex-col gap-1.5" data-testid="fargate-net">
       <span className="text-ui font-semibold text-slate-900">{FARGATE_NET_TITLE}</span>
       <span className="text-meta text-ink-muted">{FARGATE_NET_BASIS}</span>
@@ -162,7 +164,7 @@ export function FargateSplitCard({ state, onShow, onCollapse }: { state: Fargate
         <b className="text-heading text-slate-900 tabular-nums" data-testid="fargate-net-total">{view.ecsNet}</b>
         {view.soFar && <span className="text-meta text-ink-muted">{view.soFar}</span>}
       </span>
-      <span className="text-meta text-ink-muted">{FARGATE_NET_NOT_RECONCILED}</span>
+      {notReconciled && <span className="text-meta text-ink-muted" data-testid="fargate-net-not-reconciled">{FARGATE_NET_NOT_RECONCILED}</span>}
     </div>
   )
   const footer = (
@@ -181,7 +183,7 @@ export function FargateSplitCard({ state, onShow, onCollapse }: { state: Fargate
         <div className="flex flex-col gap-3.5 min-w-0 lg:w-1/2" data-testid="fargate-no-usage-body">
           <p className="m-0 text-ui text-slate-700" data-testid="fargate-no-usage">{view.message}</p>
           {view.notFargateRow && <EcsRow row={view.notFargateRow} />}
-          {netBox}
+          {netBox({ notReconciled: false })}
           {view.otherEcsRow && <EcsRow row={view.otherEcsRow} />}
         </div>
         {footer}
@@ -231,7 +233,7 @@ export function FargateSplitCard({ state, onShow, onCollapse }: { state: Fargate
 
         {/* The ECS net box and the ECS rows outside the Fargate total. */}
         <div className="flex flex-col gap-3.5 min-w-0">
-          {netBox}
+          {netBox({ notReconciled: true })}
           {view.ecsRows.map((row) => <EcsRow key={row.key} row={row} />)}
         </div>
       </div>
