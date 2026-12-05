@@ -8,9 +8,10 @@
  * isolation (the API scopes by token; a 404 is shown as not loaded).
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render as rtlRender, screen, within, fireEvent, waitFor } from '@testing-library/react'
+import { render as rtlRender, screen, within, fireEvent, waitFor, act } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { AnomalyDay } from '@/lib/services/cost-anomalies.service'
+import { costSummaryKey, utcDayOf } from '@/lib/hooks/useCostSummary'
 import { axiosError, tierRequiredBody } from '@/lib/plan/__tests__/tier-required-fixture'
 import {
   ACCOUNT_A, ACCOUNT_B, EC2, RDS, S3, coverage, day, detailFor, list, mainDays, run,
@@ -125,8 +126,7 @@ function serve(api: Api, days: AnomalyDay[]) {
   })
 }
 
-function render(ui: React.ReactElement) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+function render(ui: React.ReactElement, client = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
   return rtlRender(<QueryClientProvider client={client}>{ui}</QueryClientProvider>)
 }
 
@@ -277,19 +277,44 @@ describe('/anomalies: the main board', () => {
   })
 
   // Ruling Q6 (billing-scope truth fix): the caption follows the CURRENT scope; anomaly rows keep their account (MA-D11).
+  // Review M-1: the page never requests the cost summary. It only reads the entry Dashboard or Costs already
+  // cached under costSummaryKey for today (UTC); without one, the caption keeps today's account wording.
+  const summaryCalls = () => http.get.mock.calls.filter(([u]) => u === '/api/platform/costs/summary')
+  const PRODUCTION_CAPTION = "Nov 27 against each service's 7-day average · Production · largest increases first"
+  /** A query client holding the cost summary another page fetched today (UTC), as Dashboard / Costs leave it. */
+  function warmClient(scope: Record<string, unknown> | undefined, day = utcDayOf(Date.now())) {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    client.setQueryData(costSummaryKey(ORG_ID, day), costSummary(scope))
+    return client
+  }
+
+  it('M-1 cold cache: no cost summary request, the same GETs as main, and today\'s account wording', async () => {
+    // A summary handler that WOULD answer consolidated: if the page asked for it, the caption would change.
+    serve({ summary: async () => ok(costSummary({ ...CE_SCOPE, consolidatedBilling: true, linkedAccountCount: 4 })) }, mainDays())
+    render(<AnomaliesPage />)
+    await screen.findAllByTestId('spend-change-row')
+    await new Promise((r) => setTimeout(r, 50))
+    expect(summaryCalls()).toHaveLength(0)
+    // Main's anomalies page reads only these two (plus per-row detail): nothing that fills month to date.
+    const urls = new Set(http.get.mock.calls.map(([u]) => u as string).filter((u) => !/^\/api\/cost-anomalies\/[^/]+$/.test(u)))
+    expect([...urls].sort()).toEqual(['/api/cost-anomalies', '/api/platform/costs/trend'])
+    expect(screen.getByTestId('spend-changes-caption').textContent).toBe(PRODUCTION_CAPTION)
+  })
+
   it.each([
     ['consolidated N = 2', { ...CE_SCOPE, consolidatedBilling: true, linkedAccountCount: 1 }, 'Consolidated bill (2 accounts)'],
     ['consolidated N = 5', { ...CE_SCOPE, consolidatedBilling: true, linkedAccountCount: 4 }, 'Consolidated bill (5 accounts)'],
-  ])('Q6 %s: the caption names the consolidated bill, not the connected account; rows unchanged', async (_name, scope, label) => {
-    serve({ summary: async () => ok(costSummary(scope)) }, mainDays())
-    render(<AnomaliesPage />)
+  ])('Q6 warm cache, %s: the caption names the consolidated bill, rows unchanged, still no summary request', async (_name, scope, label) => {
+    serve({}, mainDays())
+    render(<AnomaliesPage />, warmClient(scope))
     await screen.findAllByTestId('spend-change-row')
-    await waitFor(() => expect(screen.getByTestId('spend-changes-caption').textContent).toContain(label))
     const caption = screen.getByTestId('spend-changes-caption').textContent!
     expect(caption).toBe(`Nov 27 against each service's 7-day average · ${label} · largest increases first`)
     expect(caption).not.toContain('Production')
     // The rows still name their account (no per-row scope yet).
     expect(groupRows().some((r) => r.textContent!.includes('Production'))).toBe(true)
+    await new Promise((r) => setTimeout(r, 50))
+    expect(summaryCalls()).toHaveLength(0)
   })
 
   it.each([
@@ -297,21 +322,35 @@ describe('/anomalies: the main board', () => {
     ['unknown', { ...CE_SCOPE, consolidatedBilling: 'unknown' }],
     ['no scope field', undefined],
     ['true with 0 linked', { ...CE_SCOPE, consolidatedBilling: true, linkedAccountCount: 0 }],
-  ])('Q6 %s: the caption keeps the connected account\'s name', async (_name, scope) => {
-    serve({ summary: async () => ok(costSummary(scope as Record<string, unknown> | undefined)) }, mainDays())
-    render(<AnomaliesPage />)
+  ])('Q6 warm cache, %s: the caption keeps the connected account\'s name', async (_name, scope) => {
+    serve({}, mainDays())
+    render(<AnomaliesPage />, warmClient(scope as Record<string, unknown> | undefined))
     await screen.findAllByTestId('spend-change-row')
-    await waitFor(() => expect(http.get.mock.calls.some(([u]) => u === '/api/platform/costs/summary')).toBe(true))
-    // Let the answered summary render (it is a success here, so the caption is decided from its scope).
-    await new Promise((r) => setTimeout(r, 20))
-    expect(screen.getByTestId('spend-changes-caption').textContent).toBe("Nov 27 against each service's 7-day average · Production · largest increases first")
+    expect(screen.getByTestId('spend-changes-caption').textContent).toBe(PRODUCTION_CAPTION)
+    expect(summaryCalls()).toHaveLength(0)
   })
 
-  it('Q6: a cost summary that fails keeps the connected account\'s name', async () => {
-    serve({ summary: async () => { throw axiosError(500, { success: false }) } }, mainDays())
-    render(<AnomaliesPage />)
+  it('Q6: yesterday\'s cached summary is not read (the key is today\'s UTC day)', async () => {
+    serve({}, mainDays())
+    const yesterday = utcDayOf(Date.now() - 24 * 60 * 60 * 1000)
+    render(<AnomaliesPage />, warmClient({ ...CE_SCOPE, consolidatedBilling: true, linkedAccountCount: 4 }, yesterday))
     await screen.findAllByTestId('spend-change-row')
-    expect(screen.getByTestId('spend-changes-caption').textContent).toContain('Production')
+    expect(screen.getByTestId('spend-changes-caption').textContent).toBe(PRODUCTION_CAPTION)
+    expect(summaryCalls()).toHaveLength(0)
+  })
+
+  it('Q6: a summary another page caches while this page is open updates the caption, without a request from here', async () => {
+    serve({}, mainDays())
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(<AnomaliesPage />, client)
+    await screen.findAllByTestId('spend-change-row')
+    expect(screen.getByTestId('spend-changes-caption').textContent).toBe(PRODUCTION_CAPTION)
+    act(() => { client.setQueryData(costSummaryKey(ORG_ID, utcDayOf(Date.now())), costSummary({ ...CE_SCOPE, consolidatedBilling: true, linkedAccountCount: 2 })) })
+    await waitFor(() => expect(screen.getByTestId('spend-changes-caption').textContent).toContain('Consolidated bill (3 accounts)'))
+    // An invalidation (e.g. a cost refresh elsewhere) does not make this page fetch either.
+    await act(async () => { await client.invalidateQueries({ queryKey: ['platform-cost-summary'] }) })
+    await new Promise((r) => setTimeout(r, 50))
+    expect(summaryCalls()).toHaveLength(0)
   })
 
   it('never shows "-$0.00" or a raw float', async () => {

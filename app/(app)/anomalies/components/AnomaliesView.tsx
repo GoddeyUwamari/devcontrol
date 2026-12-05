@@ -11,7 +11,8 @@ import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { cn } from '@/lib/utils'
 import api from '@/lib/api'
 import { useAuth } from '@/lib/contexts/auth-context'
-import { useCostSummary } from '@/lib/hooks/useCostSummary'
+import { costSummaryKey, useUtcDay } from '@/lib/hooks/useCostSummary'
+import type { CostSummary } from '@/lib/types'
 import { consolidatedBillOf } from '../../costs/cost-display'
 import { organizationsService } from '@/lib/services/organizations.service'
 import costAnomaliesService, { type AnomalyDetail, type AnomalyList, statusOf } from '@/lib/services/cost-anomalies.service'
@@ -93,12 +94,16 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
   const changes = useMemo(() => (trend.data ? spendChanges(trend.data, through) : null), [trend.data, through])
   const connectedName = accounts.connectedAccountId ? accountName(accounts.connectedAccountId) : null
   // Ruling Q6: when the connected account's Cost Explorer scope is a consolidated bill, the trend is
-  // the whole bill, so the caption says so. The cost summary is the Dashboard's and Costs' own cached
-  // entry (costSummaryKey, same options). Single account, unknown, loading or an error: the account name.
-  const costSummary = useCostSummary(orgId, {
-    staleTime: 4 * 60 * 60 * 1000, gcTime: 24 * 60 * 60 * 1000,
-    refetchOnWindowFocus: false, refetchOnMount: false, retry: false,
-    enabled: orgId !== null,
+  // the whole bill, so the caption says so. Review M-1: this page never asks for the cost summary
+  // (GET /costs/summary can fill month to date, i.e. Cost Explorer requests main's anomalies page never
+  // made). It only reads the entry Dashboard or Costs already put in this browser's query cache under
+  // costSummaryKey for today (UTC): enabled: false, so no fetch on mount, focus, invalidation or
+  // otherwise, and no queryFn. Nothing cached, single account, unknown or an error: the account name.
+  const utcDay = useUtcDay()
+  const costSummary = useQuery<CostSummary>({
+    queryKey: costSummaryKey(orgId, utcDay),
+    enabled: false,
+    gcTime: 24 * 60 * 60 * 1000,
   })
   const bill = consolidatedBillOf(costSummary.data?.spend)
   const trendScopeName = bill ? consolidatedBillLabel(bill.accountCount) : connectedName
