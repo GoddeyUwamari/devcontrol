@@ -1062,9 +1062,37 @@ class AWSCostService {
   }
 
   /**
+   * Review N-3 follow-up (founder ruling 2026-12-05): should the cost summary that showed
+   * `shown` (its consolidatedBilling) tell the page to ask once more? From the cache only:
+   * never a request, never a fill. True when, for the organization's CURRENT connection and
+   * today (UTC):
+   * - a scope read is in flight; or
+   * - nothing has been read and no read has failed (not yet done today); or
+   * - the response showed 'unknown' but a decided scope is there now (the read finished
+   *   between the response's lookup and this one).
+   * False when the read is done (a decided scope the response already had, an empty answer,
+   * a stale value after Check again with no read running, a failed read), or on any lookup
+   * error. The caller asks only when the month to date came from Cost Explorer.
+   */
+  async billingScopePending(organizationId: string, shown: boolean | 'unknown'): Promise<boolean> {
+    let account: AwsAccountRow
+    try {
+      account = await requireEligibleAwsAccount(this.dbPool || pool, organizationId)
+    } catch {
+      return false
+    }
+    const key = AWSCostService.billingScopeKey(organizationId, awsConnectionIdentity(account), new Date())
+    if (this.billingScopeInFlight.has(key)) return true
+    const entry = this.billingScopeCache.get(key)
+    if (!entry) return !this.billingScopeFailures.has(key)
+    return shown === 'unknown' && entry.data.scope !== 'unknown'
+  }
+
+  /**
    * The organization's billing scope for its CURRENT connection and today (UTC), from
    * the cache only: never a Cost Explorer request, never a fill. Unknown when nothing
-   * was read today, the read failed, or the organization has no eligible connection.
+   * was read today, a read is in flight (pending), the read failed, or the organization
+   * has no eligible connection.
    */
   async cachedBillingScope(organizationId: string): Promise<BillingScope> {
     let account: AwsAccountRow
@@ -1073,7 +1101,11 @@ class AWSCostService {
     } catch {
       return UNKNOWN_BILLING_SCOPE
     }
-    const cached = this.billingScopeCache.get(AWSCostService.billingScopeKey(organizationId, awsConnectionIdentity(account), new Date()))
+    const key = AWSCostService.billingScopeKey(organizationId, awsConnectionIdentity(account), new Date())
+    // Founder addendum (review N-3 follow-up): while a read is in flight the scope is pending, so
+    // the AI context and the summary say 'unknown', never a value that is being read again.
+    if (this.billingScopeInFlight.has(key)) return UNKNOWN_BILLING_SCOPE
+    const cached = this.billingScopeCache.get(key)
     return cached ? cached.data : UNKNOWN_BILLING_SCOPE
   }
 
