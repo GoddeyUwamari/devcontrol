@@ -85,6 +85,21 @@ export function lastIncludedDay(endExclusive: string): string {
 }
 
 /**
+ * The cost scope's "Consolidated billing" line (billing-scope.ts): a count of linked
+ * accounts only, never their IDs or names. 'unknown' keeps the line it always had.
+ */
+export function consolidatedBillingLine(scope: CostExplorerScope): string {
+  if (scope.consolidatedBilling === true && typeof scope.linkedAccountCount === 'number') {
+    const n = scope.linkedAccountCount;
+    return `- Consolidated billing: yes (AWS Cost Explorer shows this month's bill covering the connected account and ${n} linked ${n === 1 ? 'account' : 'accounts'}, so this figure is the whole bill, not the connected account's alone; resources and security are checked only in the connected account)`;
+  }
+  if (scope.consolidatedBilling === false) {
+    return `- Consolidated billing: no (AWS Cost Explorer showed only the connected account on this month's bill)`;
+  }
+  return `- Consolidated billing: unknown (DevControl does not detect whether the connected account is a management/payer account, so this figure may or may not include other linked accounts)`;
+}
+
+/**
  * An inclusive YYYY-MM-DD..YYYY-MM-DD range as a reader would write it:
  * "September 1–25, 2026", "August 30 – September 2, 2026", or one day alone.
  */
@@ -408,8 +423,9 @@ Your goal: Help users understand their AWS environment, reduce cost, improve rel
 
   /**
    * Scope lines for a cost or inventory figure. Cost Explorer scope is stated
-   * as the connected role's billing scope with consolidation unknown -- never
-   * as "this one account" -- and inventory scope as one discovery region.
+   * as the connected role's billing scope, with consolidation as the cached
+   * billing-scope read found it (unknown when not read) -- never as "this one
+   * account" -- and inventory scope as one discovery region.
    */
   private formatScope(scope: ContextScope): string[] {
     if (scope.kind === 'organization') {
@@ -430,7 +446,7 @@ Your goal: Help users understand their AWS environment, reduce cost, improve rel
         `- Scope: the AWS Cost Explorer billing scope of the connected IAM role`,
         `- Connected AWS account: ${account}`,
         `- Linked-account filter: none (the query is not narrowed to the connected account)`,
-        `- Consolidated billing: unknown (DevControl does not detect whether the connected account is a management/payer account, so this figure may or may not include other linked accounts)`,
+        consolidatedBillingLine(scope),
         `- Regions: all (the query is not region-filtered)`,
       ];
     }

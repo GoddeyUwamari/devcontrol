@@ -10,7 +10,7 @@
         "kind": "cost_explorer",
         "connectedAccountId": "123456789012",
         "linkedAccountFilter": "none",
-        "consolidatedBilling": "unknown",
+        "consolidatedBilling": false,
         "regions": "all"
       },
       "period": {
@@ -93,7 +93,7 @@
         "kind": "cost_explorer",
         "connectedAccountId": "123456789012",
         "linkedAccountFilter": "none",
-        "consolidatedBilling": "unknown",
+        "consolidatedBilling": false,
         "regions": "all"
       },
       "period": {
@@ -113,7 +113,7 @@
             "kind": "cost_explorer",
             "connectedAccountId": "123456789012",
             "linkedAccountFilter": "none",
-            "consolidatedBilling": "unknown",
+            "consolidatedBilling": false,
             "regions": "all"
           },
           "period": {

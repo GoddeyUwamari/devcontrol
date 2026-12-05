@@ -22,6 +22,7 @@ import {
 } from '../services/ai-chat.service';
 import { collectSection, type ContextSection } from '../services/ai-context-contract';
 import awsCostService, { MonthlyCost, trendPointNet } from '../services/aws-cost.service';
+import { costExplorerScopeBillingFields, UNKNOWN_BILLING_SCOPE, type BillingScope } from '../services/billing-scope';
 import type { CostReportState } from '../services/cost-trend-report-state';
 import {
   deriveCostMonthState,
@@ -45,6 +46,15 @@ import { defaultEvidenceRegistry } from '../services/ai/evidence/providers';
 import { topicsForConversation } from '../services/ai/evidence/select';
 import { aggregateInventoryRows, inventoryCostColumns, inventoryRunRateCoverageText, PRICED_RESOURCES_UNIT } from '../services/inventory-cost';
 import { awsErrorForLog } from '../utils/aws-error-log';
+
+/** The cached billing scope, or unknown when the lookup isn't there or fails: a scope is never claimed on an error. */
+async function cachedBillingScopeOrUnknown(organizationId: string): Promise<BillingScope> {
+  try {
+    return (await awsCostService.cachedBillingScope(organizationId)) ?? UNKNOWN_BILLING_SCOPE;
+  } catch {
+    return UNKNOWN_BILLING_SCOPE;
+  }
+}
 
 const INVENTORY_SOURCE = 'DevControl resource inventory (periodic AWS discovery)';
 
@@ -535,11 +545,13 @@ export class AIChatContextRepository {
           percentage: total > 0 ? (item.amount / total) * 100 : null,
         }));
 
+      // Billing scope (billing-scope.ts): read from the cost service's cache only, never a
+      // Cost Explorer request here. Unknown when not read today or the lookup fails.
       const scope: CostExplorerScope = {
         kind: 'cost_explorer',
         connectedAccountId,
         linkedAccountFilter: 'none',
-        consolidatedBilling: 'unknown',
+        ...costExplorerScopeBillingFields(await cachedBillingScopeOrUnknown(organizationId)),
         regions: 'all',
       };
 

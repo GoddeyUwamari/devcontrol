@@ -30,6 +30,13 @@ import {
 } from '../config/fargate-spend'
 import { buildFargateSpend, type FargateSpend } from './fargate-spend'
 import { classifyUsageType, usageTypeForLog } from './fargate-usage-types'
+import {
+  BILLING_SCOPE_FAILURE_TTL_MS,
+  UNKNOWN_BILLING_SCOPE,
+  billingScopeFromResults,
+  billingScopeRequest,
+  type BillingScope,
+} from './billing-scope'
 
 
 
@@ -86,6 +93,15 @@ interface FargateSpendFailureEntry {
   timestamp: number
   holdMs: number
 }
+
+/** The billing-scope read's result: a scope and counts only, never an account ID or name. */
+interface BillingScopeCacheEntry {
+  data: BillingScope
+  timestamp: number
+}
+
+/** A UTC day, in ms: the billing-scope entry's key is day-bound, so nothing older is ever read. */
+const DAY_MS = 24 * 60 * 60 * 1000
 
 /**
  * The key of every cost cache and in-flight entry (AWS connect PR B): the
@@ -734,6 +750,15 @@ class AWSCostService {
   // 20-page refusal for MONTHLY_COST_CACHE_TTL, any other failure for FARGATE_SPEND_FAILURE_TTL_MS).
   private fargateSpendFailures: Map<string, FargateSpendFailureEntry> = new Map()
 
+  // Billing scope (billing-scope.ts), per org + connection + UTC day (billingScopeKey): at most
+  // ONE successful read per UTC day. The read is made only inside a real month-to-date fill
+  // (monthlyCostsFor), on that fill's credentials, after its query succeeded; a page load that
+  // is answered from monthlyCostCache never reads it. Readers use cachedBillingScope(), which
+  // never sends a request. A failed read is held (billingScopeFailures, the Fargate M-3
+  // pattern): BILLING_SCOPE_FAILURE_TTL_MS, or the success TTL for the 20-page refusal.
+  private billingScopeCache: Map<string, BillingScopeCacheEntry> = new Map()
+  private billingScopeFailures: Map<string, FargateSpendFailureEntry> = new Map()
+
   // Builds no AWS client: there is no cost data without an organization, and
   // an organization's clients come only from createForOrg().
   constructor(private dbPool?: Pool) {}
@@ -845,6 +870,9 @@ class AWSCostService {
       const orgService = await AWSCostService.createForOrg(organizationId, this.dbPool || pool, account)
       const result = await orgService.queryMonthlyCosts(period, now)
       AWSCostService.costReadSucceeded(orgService, organizationId, account, now)
+      // Billing scope: at most once per UTC day, and only here, where Cost Explorer was just
+      // read with these same credentials. Never fails or changes the month to date.
+      await this.refreshBillingScope(orgService, organizationId, account, connection, now)
       // Stamped once, right here, at the moment the real Cost Explorer call
       // actually succeeded -- not when a later cache hit happens to be read.
       const fetchedAt = new Date().toISOString()
@@ -932,6 +960,57 @@ class AWSCostService {
       console.error('Error fetching monthly costs:', awsErrorForLog(error))
       throw error
     }
+  }
+
+  /** The billing-scope key: the connection and the UTC day (costCacheKey). */
+  private static billingScopeKey(organizationId: string, connection: string, now: Date): string {
+    return costCacheKey(organizationId, connection, ['billing_scope', utcDate(now)])
+  }
+
+  /**
+   * The billing-scope read (billing-scope.ts), from monthlyCostsFor() only: skipped when
+   * today's entry exists or a failure is held; otherwise ONE GetCostAndUsage (every page)
+   * on `orgService`'s credentials. Never throws: a failure is logged by name only, held,
+   * and leaves the scope unknown.
+   */
+  private async refreshBillingScope(orgService: AWSCostService, organizationId: string, account: AwsAccountRow, connection: string, now: Date): Promise<void> {
+    const key = AWSCostService.billingScopeKey(organizationId, connection, now)
+    if (this.billingScopeCache.has(key)) return
+    const failed = this.billingScopeFailures.get(key)
+    if (failed && Date.now() - failed.timestamp < failed.holdMs) return
+
+    const monthToDate = monthToDatePeriodUtc(now)
+    try {
+      const results = await getCostAndUsageAllPages(orgService.customerCostExplorer(), billingScopeRequest(monthToDate))
+      const data = billingScopeFromResults(results, monthToDate, account.account_id)
+      pruneExpired(this.billingScopeCache, DAY_MS, Date.now())
+      this.billingScopeCache.set(key, { data, timestamp: Date.now() })
+      this.billingScopeFailures.delete(key)
+    } catch (error) {
+      console.error('[billing-scope] Cost Explorer read failed:', awsErrorForLog(error))
+      const failedAt = Date.now()
+      for (const [k, entry] of this.billingScopeFailures) {
+        if (failedAt - entry.timestamp >= entry.holdMs) this.billingScopeFailures.delete(k)
+      }
+      const holdMs = error instanceof CostExplorerPageCapError ? AWSCostService.MONTHLY_COST_CACHE_TTL : BILLING_SCOPE_FAILURE_TTL_MS
+      this.billingScopeFailures.set(key, { timestamp: failedAt, holdMs })
+    }
+  }
+
+  /**
+   * The organization's billing scope for its CURRENT connection and today (UTC), from
+   * the cache only: never a Cost Explorer request, never a fill. Unknown when nothing
+   * was read today, the read failed, or the organization has no eligible connection.
+   */
+  async cachedBillingScope(organizationId: string): Promise<BillingScope> {
+    let account: AwsAccountRow
+    try {
+      account = await requireEligibleAwsAccount(this.dbPool || pool, organizationId)
+    } catch {
+      return UNKNOWN_BILLING_SCOPE
+    }
+    const cached = this.billingScopeCache.get(AWSCostService.billingScopeKey(organizationId, awsConnectionIdentity(account), new Date()))
+    return cached ? cached.data : UNKNOWN_BILLING_SCOPE
   }
 
   /**

@@ -288,8 +288,8 @@ export function classifyEvidenceFailure(error: unknown): EvidenceFailure {
  * GetCostAndUsage call under the connected IAM role, grouped by SERVICE, with
  * no Filter). Deliberately does NOT claim the figure covers one AWS account:
  * with no LINKED_ACCOUNT filter the result is the role account's whole
- * billing scope, and DevControl does not detect whether that account is a
- * management/payer account whose billing scope spans linked accounts.
+ * billing scope. Whether that scope spans linked accounts comes from the
+ * cached billing-scope read (billing-scope.ts), never assumed.
  */
 export interface CostExplorerScope {
   kind: 'cost_explorer';
@@ -297,8 +297,14 @@ export interface CostExplorerScope {
   connectedAccountId: string | null;
   /** The query is never narrowed to a single linked account. */
   linkedAccountFilter: 'none';
-  /** Whether the billing scope is consolidated across linked accounts -- not detected. */
-  consolidatedBilling: 'unknown';
+  /**
+   * Whether the billing scope is consolidated across linked accounts (billing-scope.ts):
+   * true when Cost Explorer showed this month's bill covering other accounts, false when
+   * it showed only the connected account, 'unknown' when not read (or the read failed).
+   */
+  consolidatedBilling: boolean | 'unknown';
+  /** Only when consolidatedBilling is true: how many accounts besides the connected one are on the bill. A count, never IDs or names. */
+  linkedAccountCount?: number;
   /** The query has no region filter. */
   regions: 'all';
 }

@@ -56,7 +56,7 @@ const ERRORS = {
 const PRICED = [{ resource_type: 'ebs', region: 'us-east-1', status: 'in-use', metadata: { volume_type: 'gp2', size_gb: 880 }, stored_monthly_cost: '88.00', last_synced_at: null }];
 
 function clearCostCaches(): void {
-  for (const key of ['monthlyCostCache', 'monthlyCostInFlight', 'costTrendCache', 'costTrendInFlight']) {
+  for (const key of ['monthlyCostCache', 'monthlyCostInFlight', 'costTrendCache', 'costTrendInFlight', 'billingScopeCache', 'billingScopeFailures']) {
     ((awsCostService as unknown as Record<string, Map<string, unknown>>)[key]).clear();
   }
 }

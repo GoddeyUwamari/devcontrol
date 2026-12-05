@@ -31,11 +31,15 @@ jest.mock('../../config/database', () => ({ pool: { query: jest.fn() } }));
 
 import type { Pool } from 'pg';
 import { AWSCostService, CostExplorerPageCapError, MAX_COST_EXPLORER_PAGES, monthlyCostsRequestPeriodUtc } from '../aws-cost.service';
-import { ACCOUNT_ROW, ceLedgerResponse, type CeInput } from '../../controllers/__tests__/dashboard-money-fixtures';
+import { ACCOUNT_ROW, ceLedgerResponse, isBillingScopeInput, type CeInput } from '../../controllers/__tests__/dashboard-money-fixtures';
 
 const ORG = ACCOUNT_ROW.org_id;
 type Sent = { input: CeInput };
-const inputs = () => mockCostExplorerSend.mock.calls.map(([c]) => (c as Sent).input);
+const allInputs = () => mockCostExplorerSend.mock.calls.map(([c]) => (c as Sent).input);
+// The spend reads this file is about; the billing-scope read (one per UTC day, inside a
+// month-to-date fill) is counted apart by billingScopeSends().
+const inputs = () => allInputs().filter((i) => !isBillingScopeInput(i));
+const billingScopeSends = () => allInputs().filter(isBillingScopeInput).length;
 
 let service: AWSCostService;
 let poolQuery: jest.Mock;
@@ -91,7 +95,8 @@ describe('rollover: 2026-10-31T23:59Z vs 2026-11-01T00:37Z (Oct 31 8:37 PM EDT)'
     await service.fetchMonthlyCosts(ORG);
     at('2026-11-01T03:00:00Z');
     await service.fetchMonthlyCosts(ORG);
-    expect(mockCostExplorerSend).toHaveBeenCalledTimes(1);
+    expect(inputs()).toHaveLength(1);
+    expect(billingScopeSends()).toBe(1);
   });
 
   it('trend: a range resolves to a new period after midnight UTC and is fetched again', async () => {
@@ -135,7 +140,8 @@ describe('one Cost Explorer request for the previous month and the month to date
     at('2026-11-12T12:00:00Z');
     mockCostExplorerSend.mockImplementation(async (command: Sent) => ceLedgerResponse(command.input, '2026-11-11'));
     const costs = await service.fetchMonthlyCosts(ORG);
-    expect(mockCostExplorerSend).toHaveBeenCalledTimes(1);
+    expect(inputs()).toHaveLength(1);
+    expect(billingScopeSends()).toBe(1);
     // Metrics is the value the service has always sent (the SDK's Metric.UNBLENDED_COST);
     // unchanged here, see dashboard-step1.md PR-MONEY build, "unverified".
     expect(inputs()[0]).toMatchObject({ TimePeriod: { Start: '2026-10-01', End: '2026-11-13' }, Granularity: 'MONTHLY', Metrics: ['UNBLENDED_COST'], GroupBy: [{ Type: 'DIMENSION', Key: 'SERVICE' }] });
@@ -159,7 +165,9 @@ describe('one Cost Explorer request for the previous month and the month to date
     await expect(service.fetchMonthlyCosts(ORG)).rejects.toThrow('no result for the current month');
     mockCostExplorerSend.mockImplementation(async (command: Sent) => ceLedgerResponse(command.input, '2026-11-11'));
     await expect(service.fetchMonthlyCosts(ORG)).resolves.toMatchObject({ period: { start: '2026-11-01' } });
-    expect(mockCostExplorerSend).toHaveBeenCalledTimes(2);
+    expect(inputs()).toHaveLength(2);
+    // The billing-scope read follows only the month-to-date read that succeeded.
+    expect(billingScopeSends()).toBe(1);
   });
 
   it('no previous-month result: previousMonth is null, the month to date stands', async () => {
@@ -293,7 +301,9 @@ describe('the month state (day1-step1.md, cost-month-state.ts)', () => {
     expect((await service.fetchMonthlyCosts(ORG)).monthState?.state).toBe('latest_days_updating');
     at('2026-12-03T00:01:00Z');
     expect((await service.fetchMonthlyCosts(ORG)).monthState).toMatchObject({ state: 'month_to_date', amount: expect.closeTo(13.3, 6) });
-    expect(mockCostExplorerSend).toHaveBeenCalledTimes(2);
+    expect(inputs()).toHaveLength(2);
+    // One billing-scope read per UTC day.
+    expect(billingScopeSends()).toBe(2);
   });
 
   it('trend points carry lineItems, reportState and provisional: an unreported day is not a measured $0', async () => {

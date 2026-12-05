@@ -17,6 +17,22 @@
   },
   {
     "TimePeriod": {
+      "Start": "2026-11-01",
+      "End": "2026-11-02"
+    },
+    "Granularity": "MONTHLY",
+    "Metrics": [
+      "UNBLENDED_COST"
+    ],
+    "GroupBy": [
+      {
+        "Type": "DIMENSION",
+        "Key": "LINKED_ACCOUNT"
+      }
+    ]
+  },
+  {
+    "TimePeriod": {
       "Start": "2026-08-03",
       "End": "2026-11-02"
     },
