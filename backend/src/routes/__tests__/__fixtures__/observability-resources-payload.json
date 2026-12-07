@@ -585,7 +585,8 @@
               "couldnt_check_reason": null,
               "issues": [],
               "version": "1.30"
-            }
+            },
+            "counted_on_dashboard": true
           },
           {
             "resource_id": "vol-0123456789abcdef0",
@@ -2161,7 +2162,8 @@
               "couldnt_check_reason": null,
               "issues": [],
               "version": "1.30"
-            }
+            },
+            "counted_on_dashboard": true
           },
           {
             "resource_id": "vol-0123456789abcdef0",
@@ -2859,7 +2861,8 @@
               "couldnt_check_reason": null,
               "issues": [],
               "version": "1.30"
-            }
+            },
+            "counted_on_dashboard": true
           },
           {
             "resource_id": "vol-0123456789abcdef0",
@@ -3557,7 +3560,8 @@
               "couldnt_check_reason": null,
               "issues": [],
               "version": "1.30"
-            }
+            },
+            "counted_on_dashboard": true
           },
           {
             "resource_id": "vol-0123456789abcdef0",
@@ -4255,7 +4259,8 @@
               "couldnt_check_reason": null,
               "issues": [],
               "version": "1.30"
-            }
+            },
+            "counted_on_dashboard": true
           },
           {
             "resource_id": "vol-0123456789abcdef0",

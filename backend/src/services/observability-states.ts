@@ -55,7 +55,7 @@
  * adds states beside them.
  */
 import type { QueryOutcome } from './cloudwatch-metric-batch.util'
-import type { EksClusterHealthDetail, EksCouldntCheckReason, EksHealthResult, EksIssueCode, EksIssueSeverity, EksLifecycle } from './eks-cluster-health'
+import { isEksCountedOnDashboard, type EksClusterHealthDetail, type EksCouldntCheckReason, type EksHealthResult, type EksIssueCode, type EksIssueSeverity, type EksLifecycle } from './eks-cluster-health'
 import { ecsPlacingKinds, type EcsCapacityProviderKind, type EcsLaunchType, type EcsServiceHealthDetail, type EcsServiceState, type EcsStateReason } from './ecs-service-health'
 
 export type CheckStatus = 'passing' | 'needs_attention' | 'failing' | 'stopped' | 'not_measured' | 'unknown'
@@ -103,6 +103,9 @@ export interface ObservabilityRow {
   // health result, issue codes and couldn't-check reason from the same evaluation, codes only.
   // check_status above is unchanged by it; the page will word the row from it (mock pending).
   eks?: ObservabilityEks
+  // EKS rows only, in or out of scope (fix round 1 R6, additive): whether the cluster counts in
+  // the Dashboard's totals (home region only, FD-7; the same rule as the sweep's countedOnDashboard).
+  counted_on_dashboard?: boolean
 }
 
 export interface ObservabilityEks {
@@ -610,6 +613,7 @@ export function observabilityRowFor(
     metrics: row && inScope ? labelledMetrics(resource.resource_type, row, evidence, ctx.rangeLabel, resource.metadata, rateJudgedFor(resource, evidence, verdict)) : [],
     ...(resource.resource_type === 'ecs' && row?.ecs && inScope ? { ecs: observabilityEcsOf(row.ecs) } : {}),
     ...(resource.resource_type === 'eks' && row?.eks && inScope ? { eks: observabilityEksOf(row.eks) } : {}),
+    ...(resource.resource_type === 'eks' ? { counted_on_dashboard: isEksCountedOnDashboard(resource.region, ctx.region) } : {}),
   }
 }
 

@@ -2,7 +2,8 @@
  * EKS health truth (Stage A §5 matrix, founder rulings Dec 7): how each EKS outcome lands
  * on every consumer of the evaluator's row -- the Dashboard's fleet counts (fleetHealthOf),
  * Operational Health (observabilityRowFor / breakdownOf / evidence), Services Intelligence
- * (resourceHealthFrom) -- plus the sweep's home-region scope (FD-7) and its bounded
+ * (resourceHealthFrom) -- plus the sweep's Dashboard scope (FD-7 as ruled in fix round 1, R6:
+ * every cluster described and listed, only home-region ones counted) and its bounded
  * DescribeCluster concurrency (EKS-14). No database, no AWS: clients are mocked. Placeholders only.
  *
  * Matrix rows covered: 1 (passing), 4 / 8 / 9 (describe refused, throttled, failed),
@@ -72,7 +73,7 @@ async function evaluated(name: string) {
   const service = new CloudWatchService()
   const resource = inventoryRow(name)
   const evidence = new Map<string, any>()
-  const row: CloudWatchServiceHealth = await (service as any).evaluateEksService(eksClient(), resource, evidence)
+  const row: CloudWatchServiceHealth = await (service as any).evaluateEksService(eksClient(), resource, HOME, evidence)
   return { resource, row, evidence: evidence.get(resource.id) }
 }
 
@@ -115,7 +116,7 @@ describe('FD-3: a deleted or deleting cluster is neutral and left out of the cou
 
     expect(healthSummary).toMatchObject({ total: 3, monitored: 2, healthy: 2 })
     expect(undetermined(healthSummary)).toBe(0)
-    expect(healthSummary.eks).toEqual({ creating: 0, updating: 0, deleting: 0, notFound: 0, [key]: 1 })
+    expect(healthSummary.eks).toEqual({ creating: 0, updating: 0, deleting: 0, notFound: 0, outsideHomeRegion: 0, [key]: 1 })
     expect(systemStatus).toBe('healthy')
   })
 })
@@ -224,7 +225,7 @@ describe('EKS-7: Services Intelligence says couldn\'t check (undetermined), neve
   })
 })
 
-describe('the sweep: home region only (FD-7) and bounded DescribeCluster concurrency (EKS-14)', () => {
+describe('the sweep: every region described, home region counted (R6) and bounded DescribeCluster concurrency (EKS-14)', () => {
   async function sweep(rows: ReturnType<typeof inventoryRow>[], eks: EKSClient) {
     const service = new CloudWatchService()
     jest.spyOn(AWSClientFactory, 'createClients').mockResolvedValue({
@@ -237,14 +238,18 @@ describe('the sweep: home region only (FD-7) and bounded DescribeCluster concurr
     return (service as any).computeMetrics('00000000-0000-4000-8000-00000000000f', '1h')
   }
 
-  it('a cluster outside the home region (or with no region) is neither described nor counted', async () => {
+  it('a cluster outside the home region (or with no region) is described and listed, but not counted (R6)', async () => {
     const eks = eksClient()
     const rows = [inventoryRow('passing-home'), inventoryRow('passing-eu', 'eu-west-1'), inventoryRow('passing-null', null)]
     const result = await sweep(rows, eks)
 
-    expect((eks.send as jest.Mock).mock.calls.map((c) => c[0].input.name)).toEqual(['passing-home'])
-    expect(result.services.filter((s: any) => s.resourceType === 'eks').map((s: any) => s.name)).toEqual(['passing-home'])
-    expect(result.healthSummary).toMatchObject({ total: 1, monitored: 1, healthy: 1 })
+    expect((eks.send as jest.Mock).mock.calls.map((c) => c[0].input.name)).toEqual(['passing-home', 'passing-eu', 'passing-null'])
+    expect(result.services.filter((s: any) => s.resourceType === 'eks').map((s: any) => [s.name, s.region, s.countedOnDashboard])).toEqual([
+      ['passing-home', HOME, true],
+      ['passing-eu', 'eu-west-1', false],
+      ['passing-null', null, false],
+    ])
+    expect(result.healthSummary).toMatchObject({ total: 1, monitored: 1, healthy: 1, eks: { outsideHomeRegion: 2 } })
   })
 
   it(`at most ${EKS_DESCRIBE_CONCURRENCY} DescribeCluster calls in flight; every cluster still evaluated once, in inventory order`, async () => {

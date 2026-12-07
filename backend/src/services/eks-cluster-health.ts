@@ -330,3 +330,14 @@ export function legacyEksReasonOf(detail: EksClusterHealthDetail): string | null
   return null
 }
 
+/**
+ * R6 (fix round 1, FD-7): whether an EKS cluster counts in the Dashboard's totals. Only a
+ * cluster recorded in the home region (the region every client of the sweep queried) does;
+ * one recorded in another region, or with no region, is still described, listed and
+ * health-checked, but left out of the Dashboard's counts and counted on its own
+ * (healthSummary.eks.outsideHomeRegion). Exactly Operational Health's in-scope rule
+ * (observability-states.ts verdictFor: a row whose region isn't the queried one is outside it).
+ */
+export function isEksCountedOnDashboard(region: string | null | undefined, homeRegion: string): boolean {
+  return typeof region === 'string' && region === homeRegion
+}

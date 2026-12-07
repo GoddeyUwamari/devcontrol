@@ -21,6 +21,10 @@
  * WRITE_LEGACY_PAYLOAD=1; `git diff` of the file shows that block as the only change.
  * healthSummary is unchanged: its `eks` key appears only with a neutral EKS lifecycle.
  *
+ * A fourth (EKS health truth fix round 1, R6, 2026-12-07): the EKS row's additive `region`
+ * and `countedOnDashboard` (true: the fleet's one cluster is in the home region), regenerated
+ * with WRITE_LEGACY_PAYLOAD=1; `git diff` shows those two keys as the only change.
+ *
  * The fleet covers every resource type and state the observability contract
  * distinguishes (running, stopped, denied, outside region, outside account,
  * idle, not measured, point-in-time), including the api-gateway and s3 rows

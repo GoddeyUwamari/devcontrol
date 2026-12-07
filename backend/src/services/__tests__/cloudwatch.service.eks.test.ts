@@ -45,7 +45,7 @@ describe('CloudWatchService.evaluateEksService', () => {
   const evaluate = async (send: jest.Mock) => {
     const evidence = new Map<string, any>();
     const client = withMockedSend(new EKSClient({ region: 'us-east-1' }), send);
-    const row = await (service as any).evaluateEksService(client, resource, evidence);
+    const row = await (service as any).evaluateEksService(client, resource, 'us-east-1', evidence);
     return { row, evidence: evidence.get(resource.id) };
   };
 

@@ -31,6 +31,12 @@ export interface ServiceHealth {
   resourceId?: string
   /** ECS rows only: the service's state and launch type (lib/ecs-service-state.ts), when the backend sent one this page recognises. */
   ecs?: EcsView
+  /**
+   * EKS rows only (EKS health truth fix round 1, R6): false for a cluster outside the home
+   * region. It is listed by the API but not in healthSummary's counts, so the Dashboard leaves
+   * it out of its rows and caption too (they describe the counted resources).
+   */
+  countedOnDashboard?: boolean
 }
 
 // CloudWatch Scalability Phase 2D: complete-fleet aggregate health, computed server-side
@@ -40,6 +46,12 @@ export interface HealthSummary {
   total: number; healthy: number; degraded: number; critical: number; down: number; monitored: number
   /** ECS UI follow-up (D5a): monitored ECS services in each neutral state; in `monitored`, in no status bucket. */
   ecs?: { scaledToZero: number; deleting: number; inactive: number }
+  /**
+   * EKS health truth (additive; present only when one is non-zero): counted EKS clusters per
+   * neutral lifecycle, and outsideHomeRegion, the clusters outside the counting scope (in no
+   * other field). No wording reads it yet (UI mock pending).
+   */
+  eks?: { creating: number; updating: number; deleting: number; notFound: number; outsideHomeRegion: number }
 }
 export type SystemStatus = 'healthy' | 'degraded' | 'critical' | 'down'
 export interface PaginationMeta { shown: number; total: number; hasMore: boolean; cursor: string | null }
@@ -108,6 +120,7 @@ export const mapServiceRow = (s: any): ServiceHealth => ({
   metrics: Array.isArray(s.metrics) ? s.metrics : undefined,
   resourceId: typeof s.resourceId === 'string' ? s.resourceId : undefined,
   ...(s.resourceType === 'ecs' ? { ecs: ecsViewFromMetricsRow(s.ecs) } : {}),
+  ...(s.resourceType === 'eks' && typeof s.countedOnDashboard === 'boolean' ? { countedOnDashboard: s.countedOnDashboard } : {}),
 })
 
 function authToken(): string | null | undefined {
