@@ -16,10 +16,30 @@
  *
  * FD-6: the cost scan's EKS extended-support check lists the home region's clusters with
  * eks:ListClusters (cost-optimization.service.ts detectEksExtendedSupport) and stores the
- * count of names it evaluated. Compared with the home region's discovered EKS rows, a
- * difference is exposed as `extended_support_mismatch`. A consistency signal ONLY: equal
- * counts never prove discovery complete, and nothing here or in the evaluator reads it
- * as such.
+ * count of names it evaluated, with the verdict counts for each. Compared with the home
+ * region's discovered EKS rows, a difference is exposed as `extended_support_mismatch`. A
+ * consistency signal ONLY: diagnostic evidence, never a health result. Equal counts never
+ * prove discovery complete, and nothing reads the flag into a health count, a cluster's
+ * status, the Dashboard's totals or a scan's completeness (a guard test pins who imports this).
+ *
+ * Fix round 1 (R5), fail safe. A cost scan is compared only when:
+ *   - it was created after the current AWS connection was made (aws_accounts.connected_at,
+ *     written once when the connection row is inserted); with no such time, nothing is compared;
+ *   - its stored counts account for every cluster it listed (each listed name ends in exactly
+ *     one verdict bucket); otherwise nothing is compared.
+ * Then each listed cluster is one of:
+ *   - positively identified as not comparable: an EKS connected cluster or an Outposts cluster
+ *     (excluded.connected / excluded.outposts_local: DescribeCluster returned its
+ *     connectorConfig / outpostConfig). Left out of the comparison;
+ *   - comparable: DescribeCluster identified it as a regular cluster of this account and region
+ *     (flagged, not flagged, or a version-level couldn't check);
+ *   - of unknown comparability: not described (describe_failed), deleted since the listing
+ *     (not_found), being deleted (deleting), an identity that doesn't match the scan
+ *     (identity_mismatch), or a status the check doesn't evaluate (cluster_status: CREATING,
+ *     UPDATING, PENDING, FAILED; a new cluster may not be indexed yet).
+ * The discovered count is consistent with any number between `comparable` and
+ * `comparable + not_comparable`; only a count outside that range is a mismatch, so a cluster of
+ * unknown comparability never contributes to one.
  */
 import { ISSUE_EKS_EXTENDED_SUPPORT } from '../config/optimization-rules'
 import {
@@ -54,8 +74,22 @@ export interface EksDiscoveryFreshness {
    * listing: whether its count of home-region clusters differs from the discovered ones.
    */
   extended_support_mismatch?: boolean
-  /** With extended_support_mismatch: the two counts compared, and when the cost scan finished. */
-  extended_support_check?: { listed: number; discovered: number; checked_at: Date }
+  /**
+   * With extended_support_mismatch: the counts compared, and when the cost scan finished.
+   *   listed                ListClusters names the check evaluated (home region)
+   *   excluded_identified   connected + Outposts clusters, positively identified (left out)
+   *   comparable            clusters DescribeCluster identified as regular clusters here
+   *   unknown_comparability clusters whose comparability couldn't be established (never a mismatch)
+   *   discovered            home-region EKS rows, not terminated
+   */
+  extended_support_check?: {
+    listed: number
+    excluded_identified: number
+    comparable: number
+    unknown_comparability: number
+    discovered: number
+    checked_at: Date
+  }
 }
 
 export interface EksJobRow {
@@ -82,22 +116,95 @@ export function isEksDiscoveryStale(lastSuccessfulAt: Date | null, dbNow: Date):
 
 const isCount = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 0
 
+/**
+ * The stored extended-support verdict buckets (EksExtendedSupportCheckCounts), by what each says
+ * about comparing that cluster with discovery. Every bucket the detector writes is listed here
+ * exactly once; a stored count with a bucket missing, an extra bucket, or a total that doesn't
+ * equal `evaluated` is not compared at all.
+ */
+export const EXTENDED_SUPPORT_COMPARABILITY = {
+  excluded_identified: [['excluded', 'connected'], ['excluded', 'outposts_local']],
+  comparable: [
+    ['flagged'],
+    ['not_flagged', 'standard_support'],
+    ['not_flagged', 'upgrade_policy_standard'],
+    ['couldnt_check', 'version_missing'],
+    ['couldnt_check', 'version_not_listed'],
+    ['couldnt_check', 'version_conflict'],
+    ['couldnt_check', 'version_status_unrecognised'],
+    ['couldnt_check', 'dates_contradict_status'],
+    ['couldnt_check', 'unsupported_version'],
+    ['couldnt_check', 'upgrade_policy_unknown'],
+  ],
+  unknown_comparability: [
+    ['excluded', 'deleting'],
+    ['excluded', 'not_found'],
+    ['couldnt_check', 'describe_failed'],
+    ['couldnt_check', 'identity_mismatch'],
+    ['couldnt_check', 'cluster_status'],
+  ],
+} as const satisfies Record<string, ReadonlyArray<readonly [string] | readonly [string, string]>>
+
+type ComparabilityCounts = { listed: number; excluded_identified: number; comparable: number; unknown_comparability: number }
+
+/** The stored check's counts by comparability, or null when they don't account for every listed cluster. */
+export function extendedSupportComparabilityOf(stored: unknown): ComparabilityCounts | null {
+  if (stored === null || typeof stored !== 'object' || Array.isArray(stored)) return null
+  const counts = stored as Record<string, unknown>
+  if (!isCount(counts.evaluated)) return null
+  const read = (path: readonly string[]): number | null => {
+    const value = path.length === 1 ? counts[path[0]] : (counts[path[0]] as Record<string, unknown> | null | undefined)?.[path[1]]
+    return isCount(value) ? value : null
+  }
+  const sum = (paths: ReadonlyArray<readonly string[]>): number | null => {
+    let total = 0
+    for (const path of paths) {
+      const value = read(path)
+      if (value === null) return null
+      total += value
+    }
+    return total
+  }
+  // Every nested bucket the stored counts carry must be one this table classifies.
+  const known = new Set(Object.values(EXTENDED_SUPPORT_COMPARABILITY).flat().map((path) => path.join('.')))
+  for (const group of ['not_flagged', 'couldnt_check', 'excluded']) {
+    const value = counts[group]
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) return null
+    if (Object.keys(value).some((key) => !known.has(`${group}.${key}`))) return null
+  }
+  const excluded = sum(EXTENDED_SUPPORT_COMPARABILITY.excluded_identified)
+  const comparable = sum(EXTENDED_SUPPORT_COMPARABILITY.comparable)
+  const unknown = sum(EXTENDED_SUPPORT_COMPARABILITY.unknown_comparability)
+  if (excluded === null || comparable === null || unknown === null) return null
+  if (excluded + comparable + unknown !== counts.evaluated) return null
+  return { listed: counts.evaluated, excluded_identified: excluded, comparable, unknown_comparability: unknown }
+}
+
+/** A mismatch only when the discovered count is outside what the comparable clusters allow. */
+export function isExtendedSupportMismatch(counts: Pick<ComparabilityCounts, 'comparable' | 'unknown_comparability'>, discovered: number): boolean {
+  return discovered < counts.comparable || discovered > counts.comparable + counts.unknown_comparability
+}
+
 export function eksDiscoveryFreshnessOf(input: {
   jobs: readonly EksJobRow[]
   dbNow: Date
   discovered: number
-  extendedSupport: { listed: unknown; checked_at: Date | null } | null
+  /**
+   * The newest completed cost scan created after the current connection was made (the SQL
+   * filters on it); null when there is none or the connection time isn't known.
+   */
+  extendedSupport: { counts: unknown; checked_at: Date | null } | null
 }): EksDiscoveryFreshness {
   const lastSuccessfulAt = lastSuccessfulEksDiscovery(input.jobs)
   const check = input.extendedSupport
-  const comparable = check !== null && isCount(check.listed) && check.checked_at instanceof Date
+  const counts = check !== null && check.checked_at instanceof Date ? extendedSupportComparabilityOf(check.counts) : null
   return {
     last_successful_at: lastSuccessfulAt,
     stale: isEksDiscoveryStale(lastSuccessfulAt, input.dbNow),
-    ...(comparable
+    ...(counts !== null && isCount(input.discovered)
       ? {
-          extended_support_mismatch: check.listed !== input.discovered,
-          extended_support_check: { listed: check.listed as number, discovered: input.discovered, checked_at: check.checked_at as Date },
+          extended_support_mismatch: isExtendedSupportMismatch(counts, input.discovered),
+          extended_support_check: { ...counts, discovered: input.discovered, checked_at: check!.checked_at as Date },
         }
       : {}),
   }
@@ -110,9 +217,12 @@ interface Queryable {
 /**
  * One read for the organization: its recent completed EKS discovery jobs, the database
  * clock, its home-region EKS rows (not terminated: the rows the evaluator reads), and the
- * newest completed cost scan's extended-support listing count (a completed check only).
+ * newest completed cost scan's extended-support counts (a completed check only) among the
+ * scans CREATED AFTER `connectedAt`, the current connection's creation time (R5). With no
+ * connection time, no cost scan is read (the comparison is left out).
  */
-export async function readEksDiscoveryFreshness(db: Queryable, orgId: string, homeRegion: string): Promise<EksDiscoveryFreshness> {
+export async function readEksDiscoveryFreshness(db: Queryable, orgId: string, homeRegion: string, connectedAt: Date | null): Promise<EksDiscoveryFreshness> {
+  const since = connectedAt instanceof Date && !Number.isNaN(connectedAt.getTime()) ? connectedAt : null
   const { rows } = await db.query(
     `SELECT now() AS db_now,
             COALESCE((
@@ -126,19 +236,20 @@ export async function readEksDiscoveryFreshness(db: Queryable, orgId: string, ho
             ), '[]'::json) AS jobs,
             (SELECT COUNT(*) FROM aws_resources r
               WHERE r.organization_id = $1 AND r.resource_type = 'eks' AND r.status <> 'terminated' AND r.region = $2)::int AS discovered,
-            es.listed, es.checked_at
+            es.counts, es.checked_at
        FROM (SELECT 1) one
        LEFT JOIN LATERAL (
-         SELECT c.value -> 'eks_extended_support' -> 'evaluated' AS listed, r.completed_at AS checked_at
+         SELECT c.value -> 'eks_extended_support' AS counts, r.completed_at AS checked_at
            FROM cost_analysis_runs r
            CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(r.checks) = 'array' THEN r.checks ELSE '[]'::jsonb END) c
           WHERE r.organization_id = $1 AND r.completed_at IS NOT NULL
+            AND $5::timestamptz IS NOT NULL AND r.created_at > $5::timestamptz
             AND c.value ->> 'issue' = $4 AND c.value ->> 'outcome' = 'complete'
             AND c.value ? 'eks_extended_support'
           ORDER BY r.completed_at DESC, r.created_at DESC
           LIMIT 1
        ) es ON true`,
-    [orgId, homeRegion, EKS_DISCOVERY_JOBS_READ, ISSUE_EKS_EXTENDED_SUPPORT]
+    [orgId, homeRegion, EKS_DISCOVERY_JOBS_READ, ISSUE_EKS_EXTENDED_SUPPORT, since]
   )
   const row = rows[0]
   const toDate = (value: unknown): Date | null => (value === null || value === undefined ? null : new Date(value as string))
@@ -151,6 +262,6 @@ export async function readEksDiscoveryFreshness(db: Queryable, orgId: string, ho
     jobs,
     dbNow: row.db_now instanceof Date ? row.db_now : new Date(row.db_now),
     discovered: row.discovered,
-    extendedSupport: row.checked_at === null || row.checked_at === undefined ? null : { listed: row.listed, checked_at: toDate(row.checked_at) },
+    extendedSupport: row.checked_at === null || row.checked_at === undefined ? null : { counts: row.counts, checked_at: toDate(row.checked_at) },
   })
 }

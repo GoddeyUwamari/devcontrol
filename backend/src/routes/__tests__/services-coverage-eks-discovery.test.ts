@@ -9,8 +9,11 @@
  *     keep every byte;
  *   - last_successful_at = the newest completed EKS scan with no gap warning; stale after
  *     24 h on the database clock;
- *   - the extended-support flag compares the newest completed cost scan's listed count with
- *     the home region's discovered (not terminated) EKS rows; absent without such a check;
+ *   - the extended-support flag compares the newest completed cost scan created after the
+ *     current connection (fix round 1, R5) with the home region's discovered (not terminated)
+ *     EKS rows; connected / Outposts clusters left out only when identified, unknown
+ *     comparability never a mismatch; absent without such a check or a connection time;
+ *   - the flag changes nothing else in the coverage response (R5);
  *   - nothing crosses organizations: by the explicit predicates and by RLS alone.
  */
 import { Client } from 'pg'
@@ -29,14 +32,14 @@ const recorded: Recorded[] = []
 const originalClientQuery = Client.prototype.query
 
 let seq = 0
-async function orgWith({ account = true } = {}): Promise<RoleGateOrg> {
+async function orgWith({ account = true, connectedHoursAgo = 30 * 24 as number | null } = {}): Promise<RoleGateOrg> {
   const org = await harness.buildOrg()
   seq += 1
   if (account) {
     await pool.query(
       `INSERT INTO aws_accounts (org_id, role_arn, account_id, external_id, region, connected_at, status)
-       VALUES ($1, $2, $3, 'external-id-1', $4, now() - interval '30 days', 'active')`,
-      [org.orgId, `arn:aws:iam::${ACCOUNT}:role/DevControlRole`, `eks-${seq}-${org.orgId}`.slice(0, 32), HOME]
+       VALUES ($1, $2, $3, 'external-id-1', $4, now() - ($5::float8 * interval '1 hour'), 'active')`,
+      [org.orgId, `arn:aws:iam::${ACCOUNT}:role/DevControlRole`, `eks-${seq}-${org.orgId}`.slice(0, 32), HOME, connectedHoursAgo]
     )
   }
   return org
@@ -60,9 +63,23 @@ async function cluster(orgId: string, name: string, { region = HOME, status = 'u
   )
 }
 
-async function costRun(orgId: string, hours: number, listed: number, { outcome = 'complete' } = {}) {
+/** The stored counts as the detector writes them: `listed` clusters, `standard` of them comparable unless overridden. */
+function storedCounts(listed: number, { connected = 0, describeFailed = 0 } = {}) {
+  return {
+    evaluated: listed,
+    flagged: 0,
+    not_flagged: { standard_support: listed - connected - describeFailed, upgrade_policy_standard: 0 },
+    couldnt_check: {
+      describe_failed: describeFailed, identity_mismatch: 0, cluster_status: 0, version_missing: 0, version_not_listed: 0,
+      version_conflict: 0, version_status_unrecognised: 0, dates_contradict_status: 0, unsupported_version: 0, upgrade_policy_unknown: 0,
+    },
+    excluded: { outposts_local: 0, connected, deleting: 0, not_found: 0 },
+  }
+}
+
+async function costRun(orgId: string, hours: number, listed: number, { outcome = 'complete', connected = 0, describeFailed = 0 } = {}) {
   const checks = [
-    { rule_id: 'eks_extended_support', issue: ISSUE_EKS_EXTENDED_SUPPORT, outcome, detected: 0, unknown: 0, ...(outcome === 'complete' ? { eks_extended_support: { evaluated: listed, flagged: 0 } } : { failure_reason: 'error' }) },
+    { rule_id: 'eks_extended_support', issue: ISSUE_EKS_EXTENDED_SUPPORT, outcome, detected: 0, unknown: 0, ...(outcome === 'complete' ? { eks_extended_support: storedCounts(listed, { connected, describeFailed }) } : { failure_reason: 'error' }) },
   ]
   await pool.query(
     `INSERT INTO cost_analysis_runs (organization_id, status, source, started_at, completed_at, created_at, checks)
@@ -168,7 +185,7 @@ describe('FD-6: the extended-support listing is a consistency flag only', () => 
     await costRun(org.orgId, 2, 2)
     const eks = (await coverageOf(org)).eks_discovery
     expect(eks.extended_support_mismatch).toBe(true)
-    expect(eks.extended_support_check).toMatchObject({ listed: 2, discovered: 1 })
+    expect(eks.extended_support_check).toMatchObject({ listed: 2, comparable: 2, discovered: 1 })
     expect(eks.stale).toBe(false)
   })
 
@@ -186,6 +203,61 @@ describe('FD-6: the extended-support listing is a consistency flag only', () => 
     expect('extended_support_mismatch' in (await coverageOf(org)).eks_discovery).toBe(false)
     await costRun(org.orgId, 5, 3)
     expect((await coverageOf(org)).eks_discovery.extended_support_check.listed).toBe(3)
+  })
+})
+
+describe('R5: the mismatch flag fails safe', () => {
+  it('only cost scans created after the current connection are compared', async () => {
+    const org = await orgWith({ connectedHoursAgo: 10 })
+    await job(org.orgId, 1)
+    await costRun(org.orgId, 20, 5) // before this connection: never compared
+    expect('extended_support_mismatch' in (await coverageOf(org)).eks_discovery).toBe(false)
+    await costRun(org.orgId, 2, 0)
+    expect((await coverageOf(org)).eks_discovery).toMatchObject({ extended_support_mismatch: false, extended_support_check: { listed: 0 } })
+  })
+
+  it('no connection time: nothing is compared', async () => {
+    const org = await orgWith({ connectedHoursAgo: null })
+    await job(org.orgId, 1)
+    await costRun(org.orgId, 2, 4)
+    expect('extended_support_mismatch' in (await coverageOf(org)).eks_discovery).toBe(false)
+  })
+
+  it('identified connected clusters are left out; unknown comparability never makes a mismatch', async () => {
+    const org = await orgWith()
+    await job(org.orgId, 1)
+    await cluster(org.orgId, 'a')
+    await costRun(org.orgId, 2, 3, { connected: 1, describeFailed: 1 })
+    expect((await coverageOf(org)).eks_discovery).toMatchObject({
+      extended_support_mismatch: false,
+      extended_support_check: { listed: 3, excluded_identified: 1, comparable: 1, unknown_comparability: 1, discovered: 1 },
+    })
+  })
+
+  it('counts that do not account for every listed cluster (the old two-field shape) are never compared', async () => {
+    const org = await orgWith()
+    await job(org.orgId, 1)
+    const checks = [{ rule_id: 'eks_extended_support', issue: ISSUE_EKS_EXTENDED_SUPPORT, outcome: 'complete', detected: 0, unknown: 0, eks_extended_support: { evaluated: 4, flagged: 0 } }]
+    await pool.query(
+      `INSERT INTO cost_analysis_runs (organization_id, status, source, started_at, completed_at, created_at, checks)
+       VALUES ($1, 'completed', 'discovery', now() - interval '1 hour', now() - interval '1 hour', now() - interval '1 hour', $2::jsonb)`,
+      [org.orgId, JSON.stringify(checks)]
+    )
+    expect('extended_support_mismatch' in (await coverageOf(org)).eks_discovery).toBe(false)
+  })
+
+  it('the flag changes nothing else in the coverage response (counts, scan completeness, stale)', async () => {
+    const org = await orgWith()
+    await job(org.orgId, 1)
+    await cluster(org.orgId, 'a')
+    const without = await coverageOf(org)
+    await costRun(org.orgId, 2, 4)
+    const withFlag = await coverageOf(org)
+    expect(withFlag.eks_discovery.extended_support_mismatch).toBe(true)
+    const { eks_discovery: a, ...restWithout } = without
+    const { eks_discovery: b, ...restWith } = withFlag
+    expect(restWith).toEqual(restWithout)
+    expect([b.last_successful_at, b.stale]).toEqual([a.last_successful_at, a.stale])
   })
 })
 
@@ -224,10 +296,10 @@ describe('tenant isolation', () => {
       await client.query('SET LOCAL ROLE devcontrol')
       await client.query("SELECT set_config('app.current_organization_id', $1, true)", [a.orgId])
       const asA = (await client.query(stripped, statement.values)).rows[0]
-      expect([asA.discovered, asA.listed, asA.jobs.length]).toEqual([0, null, 1])
+      expect([asA.discovered, asA.counts, asA.jobs.length]).toEqual([0, null, 1])
       await client.query("SELECT set_config('app.current_organization_id', $1, true)", [b.orgId])
       const asB = (await client.query(stripped, statement.values)).rows[0]
-      expect([asB.discovered, asB.listed, asB.jobs.length]).toEqual([1, 9, 0])
+      expect([asB.discovered, asB.counts?.evaluated, asB.jobs.length]).toEqual([1, 9, 0])
     } finally {
       await client.query('ROLLBACK')
       client.release()
