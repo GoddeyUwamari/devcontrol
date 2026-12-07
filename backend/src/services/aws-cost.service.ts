@@ -876,7 +876,7 @@ class AWSCostService {
     // computed at fetch time, never outlives the day it was computed for.
     const now = new Date()
     const period = monthlyCostsRequestPeriodUtc(now)
-    const key = costCacheKey(organizationId, connection, ['month_to_date', period.start, period.end])
+    const key = AWSCostService.monthToDateKey(organizationId, connection, now)
 
     const cached = this.monthlyCostCache.get(key)
     if (cached && Date.now() - cached.timestamp < AWSCostService.MONTHLY_COST_CACHE_TTL) {
@@ -985,6 +985,12 @@ class AWSCostService {
     }
   }
 
+  /** The month-to-date cache and in-flight key (monthlyCostsFor): the connection and the request period of `now`. */
+  private static monthToDateKey(organizationId: string, connection: string, now: Date): string {
+    const period = monthlyCostsRequestPeriodUtc(now)
+    return costCacheKey(organizationId, connection, ['month_to_date', period.start, period.end])
+  }
+
   /** The billing-scope key: the connection and the UTC day (costCacheKey). */
   private static billingScopeKey(organizationId: string, connection: string, now: Date): string {
     return costCacheKey(organizationId, connection, ['billing_scope', utcDate(now)])
@@ -1067,12 +1073,16 @@ class AWSCostService {
    * never a request, never a fill. True when, for the organization's CURRENT connection and
    * today (UTC):
    * - a scope read is in flight; or
-   * - nothing has been read and no read has failed (not yet done today); or
+   * - nothing has been read and no read has failed, and today's month-to-date fill for this
+   *   connection is in flight: its success starts the read (review RC-N2); or
    * - the response showed 'unknown' but a decided scope is there now (the read finished
    *   between the response's lookup and this one).
    * False when the read is done (a decided scope the response already had, an empty answer,
-   * a stale value after Check again with no read running, a failed read), or on any lookup
-   * error. The caller asks only when the month to date came from Cost Explorer.
+   * a stale value after Check again with no read running, a failed read), when no read is
+   * running or about to start (review RC-N2: Check again cleared a held failure while the month
+   * to date is cached, so nothing reads the scope until the next fill; the response then keeps
+   * today's unknown copy), or on any lookup error. The caller asks only when the month to date
+   * came from Cost Explorer.
    */
   async billingScopePending(organizationId: string, shown: boolean | 'unknown'): Promise<boolean> {
     let account: AwsAccountRow
@@ -1081,10 +1091,15 @@ class AWSCostService {
     } catch {
       return false
     }
-    const key = AWSCostService.billingScopeKey(organizationId, awsConnectionIdentity(account), new Date())
+    const now = new Date()
+    const connection = awsConnectionIdentity(account)
+    const key = AWSCostService.billingScopeKey(organizationId, connection, now)
     if (this.billingScopeInFlight.has(key)) return true
     const entry = this.billingScopeCache.get(key)
-    if (!entry) return !this.billingScopeFailures.has(key)
+    if (!entry) {
+      if (this.billingScopeFailures.has(key)) return false
+      return this.monthlyCostInFlight.has(AWSCostService.monthToDateKey(organizationId, connection, now))
+    }
     return shown === 'unknown' && entry.data.scope !== 'unknown'
   }
 

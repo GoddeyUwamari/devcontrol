@@ -351,8 +351,11 @@ describe('Check again marks the cached scope stale for that connection (ruling Q
 describe('billingScopePending (the cache-only lookup behind the summary flag)', () => {
   type Entry = { data: unknown; timestamp: number; holdMs: number; stale: boolean };
   let service: AWSCostService;
-  const maps = () => service as unknown as { billingScopeCache: Map<string, Entry>; billingScopeFailures: Map<string, unknown>; billingScopeInFlight: Map<string, unknown> };
+  const maps = () => service as unknown as { billingScopeCache: Map<string, Entry>; billingScopeFailures: Map<string, unknown>; billingScopeInFlight: Map<string, unknown>; monthlyCostInFlight: Map<string, unknown> };
   const todayKey = () => JSON.stringify([ORG, awsConnectionIdentity(ACCOUNT_ROW), 'billing_scope', '2026-12-04']);
+  /** Today's month-to-date fill, in flight (the request period of 2026-12-04: Nov 1 to Dec 5). */
+  const fillInFlight = (day = '2026-12-05', org = ORG) => maps().monthlyCostInFlight.set(
+    JSON.stringify([org, awsConnectionIdentity(ACCOUNT_ROW), 'month_to_date', '2026-11-01', day]), new Promise(() => {}));
   const entry = (data: unknown, stale = false): Entry => ({ data, timestamp: Date.now(), holdMs: 24 * 60 * 60 * 1000, stale });
   beforeEach(() => {
     service = new AWSCostService({ query: jest.fn(async () => ({ rows: [ACCOUNT_ROW] })) } as unknown as Pool);
@@ -380,8 +383,18 @@ describe('billingScopePending (the cache-only lookup behind the summary flag)', 
     expect(await service.billingScopePending(ORG, false)).toBe(true);
   });
 
-  it('nothing read and nothing failed today: pending (not yet done)', async () => {
+  it('review RC-N2: nothing read and nothing failed today: pending only while today\'s month-to-date fill is in flight (its success starts the read)', async () => {
+    // No read in flight and none about to start (e.g. Check again cleared a held failure while the month to date is cached).
+    expect(await service.billingScopePending(ORG, 'unknown')).toBe(false);
+    // Another day's fill, or another organization's, starts no read for today's key.
+    fillInFlight('2026-12-04');
+    fillInFlight('2026-12-05', 'other-org');
+    expect(await service.billingScopePending(ORG, 'unknown')).toBe(false);
+    fillInFlight();
     expect(await service.billingScopePending(ORG, 'unknown')).toBe(true);
+    // A held failure still wins: that fill would start no read.
+    maps().billingScopeFailures.set(todayKey(), { timestamp: Date.now(), holdMs: BILLING_SCOPE_FAILURE_TTL_MS });
+    expect(await service.billingScopePending(ORG, 'unknown')).toBe(false);
   });
 
   it('the response showed unknown but a decided scope is there now (finished in between): pending', async () => {
@@ -407,6 +420,7 @@ describe('billingScopePending (the cache-only lookup behind the summary flag)', 
 
   it('yesterday\'s entry does not count as today\'s; no connection or a lookup error: not pending; it never sends', async () => {
     maps().billingScopeCache.set(JSON.stringify([ORG, awsConnectionIdentity(ACCOUNT_ROW), 'billing_scope', '2026-12-03']), entry({ scope: 'single_account' }));
+    fillInFlight();
     expect(await service.billingScopePending(ORG, 'unknown')).toBe(true);
     const none = new AWSCostService({ query: jest.fn(async () => ({ rows: [] })) } as unknown as Pool);
     expect(await none.billingScopePending(ORG, 'unknown')).toBe(false);
@@ -804,6 +818,39 @@ describe('per scope: the cost summary section and the AI context', () => {
       release();
       await awsCostService.settleBillingScopeReads();
       expect((await raw()).spend.scope).toMatchObject({ consolidatedBilling: true, linkedAccountCount: 2 });
+    });
+
+    it('review RC-N2: failed scope read, then Check again while the month to date is cached: not pending, today\'s unknown copy, until the next fill\'s read is actually in flight', async () => {
+      answer(throttled());
+      await summary();
+      await awsCostService.settleBillingScopeReads();
+      const failed = await raw();
+      expect(failed).not.toHaveProperty('billingScopePending');
+      expect(failed.spend.scope.consolidatedBilling).toBe('unknown');
+      const sends = mockCostExplorerSend.mock.calls.length;
+
+      awsCostService.clearBillingScope(ORG, awsConnectionIdentity(ACCOUNT_ROW));
+      const afterMark = await raw();
+      // Not pending, and the whole response is what it was before Check again (today's unknown copy, not the neutral one).
+      expect(afterMark).not.toHaveProperty('billingScopePending');
+      expect(JSON.stringify(afterMark)).toBe(JSON.stringify(failed));
+      expect((await aiCosts()).scope).toMatchObject({ consolidatedBilling: 'unknown' });
+      at('2026-12-04T18:54:00Z'); // +3 h 54 m: the month to date is still cached, so still no read
+      expect(await raw()).not.toHaveProperty('billingScopePending');
+      expect(mockCostExplorerSend.mock.calls.length).toBe(sends);
+
+      // The next fill re-reads the scope: pending while that read is in flight, then the real scope.
+      const release = holdScope();
+      at('2026-12-04T19:01:00Z');
+      const during = await raw();
+      expect(scopeSends()).toBe(2);
+      expect(during.billingScopePending).toBe(true);
+      expect(during.spend.scope.consolidatedBilling).toBe('unknown');
+      release();
+      await awsCostService.settleBillingScopeReads();
+      const after = await raw();
+      expect(after).not.toHaveProperty('billingScopePending');
+      expect(after.spend.scope).toMatchObject({ consolidatedBilling: true, linkedAccountCount: 2 });
     });
 
     it('after Check again (stale value, no read running): not pending; the stale value is still shown', async () => {
