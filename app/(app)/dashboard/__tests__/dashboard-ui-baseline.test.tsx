@@ -28,7 +28,8 @@ vi.mock('next/navigation', () => {
   const router = { push: () => {}, replace: () => {}, refresh: () => {}, back: () => {}, forward: () => {}, prefetch: () => {} }
   return { useRouter: () => router, usePathname: () => '/dashboard', useSearchParams: () => new URLSearchParams() }
 })
-vi.mock('@/lib/hooks/useWebSocket', () => ({ useWebSocket: () => ({ socket: null, isConnected: false }) }))
+const socketState = vi.hoisted(() => ({ isConnected: false }))
+vi.mock('@/lib/hooks/useWebSocket', () => ({ useWebSocket: () => ({ socket: null, isConnected: socketState.isConnected }) }))
 vi.mock('@/lib/contexts/auth-context', () => ({
   useAuth: () => ({ organization: { id: 'org-test', name: 'Org Test', displayName: 'Acme Labs' }, user: authState.user }),
 }))
@@ -310,8 +311,13 @@ async function settled(opts: { checking?: boolean } = {}) {
   await act(async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0)) })
 }
 
-// PR A: the title row and the meta line.
-const header = () => dump(screen.getByRole('heading', { level: 1 }).parentElement!.parentElement)
+// PR A: the title row and the meta line, as desktop renders it: phone-only parts (sm:hidden,
+// the inline live status of Option B, Dec 7) are dropped, so this pin stays the desktop header.
+const header = () => {
+  const root = screen.getByRole('heading', { level: 1 }).parentElement!.parentElement!.cloneNode(true) as Element
+  root.querySelectorAll('[class~="sm:hidden"]').forEach((el) => el.remove())
+  return dump(root)
+}
 // The old note's or the new row's own element; null when the page renders neither (the row is omitted).
 const footer = (container: HTMLElement) => dump(container.querySelector('[data-testid="data-refresh-note"], [data-testid="data-freshness"]'))
 
@@ -338,6 +344,24 @@ describe('header', () => {
       client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     }
     pin('header.json', result)
+  }, LOOP_TIMEOUT_MS)
+})
+
+describe('phone header (Option B, Dec 7): the page wires the socket state and the bottom padding', () => {
+  afterEach(() => { socketState.isConnected = false })
+  it.each([
+    [true, 'Live updates'],
+    [false, 'Live updates paused'],
+  ])('socket open = %s: "%s" ends the scan line; the phone page clears the assistant button', async (isConnected, label) => {
+    socketState.isConnected = isConnected
+    setup()
+    const { container } = renderDashboard()
+    await settled()
+    const status = screen.getByRole('status', { name: label })
+    expect(screen.getByTestId('dashboard-meta-scan').lastElementChild).toBe(status)
+    expect(status.previousElementSibling?.textContent).toMatch(/Last scan finished today, 6:02 PM · runs every 6 hours$/)
+    // 96 px below 640 px (>= the 56 px button + 16 px); sm and up keep their padding.
+    expect((container.firstElementChild!.getAttribute('class') ?? '').split(/\s+/)).toEqual(expect.arrayContaining(['pb-24', 'sm:pb-8', 'lg:pb-10']))
   }, LOOP_TIMEOUT_MS)
 })
 

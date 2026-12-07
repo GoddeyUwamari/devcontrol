@@ -735,7 +735,10 @@ describe('13. the DevControl service status line (PR A: in Data freshness)', () 
     const line = await screen.findByTestId('freshness-service')
     await waitFor(() => expect(line.textContent).toMatch(new RegExp(`^DevControl service: ${value} · Checked `)))
     // "Live health" is What this scan covers' row label (launch fix 8), not a live-channel status.
-    expect(document.body.textContent).not.toMatch(/Live(?! health)|Platform API/)
+    // The one live-channel status is the header's phone-only inline one (Option B, Dec 7), set aside here.
+    const body = document.body.cloneNode(true) as HTMLElement
+    body.querySelectorAll('[data-testid="inline-live-status"]').forEach((el) => el.remove())
+    expect(body.textContent).not.toMatch(/Live(?! health)|Platform API/)
   })
 
   it('still checking: "Checking…", with no time', async () => {
