@@ -138,7 +138,7 @@ const PAGES: Page[] = [
     path: '/pricing',
     element: () => <PricingPage />,
     check: (root) => {
-      expect(text(root.querySelector('h1')!)).toContain('Simple Pricing. Serious Savings.')
+      expect(text(root.querySelector('h1')!)).toContain('Understand your AWS costs, risks and infrastructure.')
       expect(root.querySelectorAll('h2').length).toBeGreaterThan(0)
       expect(root.querySelector('table')).not.toBeNull()
       // The founding-member offer is hidden until prices and billing rules are final (C1-D9),

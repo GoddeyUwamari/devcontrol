@@ -32,7 +32,7 @@ function ROICalculator() {
   const fmt       = (n: number) => '$' + n.toLocaleString()
 
   return (
-    <section className="w-full bg-white px-4 py-12 sm:px-6 sm:py-16 lg:px-12 lg:py-20">
+    <section className="w-full bg-white px-4 py-10 sm:px-6 sm:py-12 lg:px-12 lg:py-16">
       <div className="max-w-[1400px] mx-auto">
         <div className="text-center mb-12">
           <div className="text-[11px] font-bold text-violet-700 uppercase tracking-widest mb-3">ROI Calculator</div>
@@ -162,24 +162,24 @@ export default function PricingPage() {
     <div className="min-h-screen bg-white">
 
       {/* HERO */}
-      <section className="w-full bg-gradient-to-br from-violet-50 via-purple-50 to-white px-4 py-12 sm:px-6 sm:py-16 lg:px-12 lg:py-20 text-center border-b border-gray-100">
+      <section className="w-full bg-gradient-to-br from-violet-50 via-purple-50 to-white px-4 pt-10 pb-8 sm:px-6 sm:pt-12 sm:pb-10 lg:px-12 lg:pt-16 lg:pb-10 text-center border-b border-gray-100">
         <div className="max-w-[1400px] mx-auto">
           <div className="inline-flex items-center gap-2 bg-emerald-50 border border-emerald-200 rounded-full px-4 py-1.5 text-xs font-semibold text-emerald-700 mb-5">
             <div className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
             Find AWS waste your team is missing
           </div>
           <h1 className="text-3xl sm:text-4xl lg:text-5xl font-bold text-indigo-950 leading-tight tracking-tight mb-3">
-            Simple Pricing.{' '}
-            <span className="text-violet-700">Serious Savings.</span>
+            Understand your AWS costs, risks and{' '}
+            <span className="text-violet-700">infrastructure.</span>
           </h1>
           <p className="text-base sm:text-lg text-gray-700 leading-relaxed max-w-lg mx-auto mb-7">
-            Start free. Upgrade when you&apos;re ready for deeper cost checks, an AI assistant and DORA metrics.
+            Start free. Get visibility into AWS cost optimization, security posture and operational health, without installing agents or changing application code.
           </p>
-          <div className="flex flex-wrap justify-center items-center gap-3 sm:gap-6 text-xs sm:text-sm font-medium text-gray-700 mb-8">
+          <div className="flex flex-wrap justify-center items-center gap-3 sm:gap-6 text-xs sm:text-sm font-medium text-gray-700 mb-0">
             {[
-              { icon: Clock,        text: 'Results after your first scan' },
+              { icon: Clock,        text: 'Findings after your first scan' },
               { icon: Shield,       text: 'Read-only AWS access'          },
-              { icon: Sparkles,     text: 'Free Visibility plan'          },
+              { icon: Sparkles,     text: 'Free plan available'           },
             ].map(({ icon: Icon, text }) => (
               <div key={text} className="flex items-center gap-1.5">
                 <Icon size={14} className="text-violet-700" />{text}
@@ -220,7 +220,7 @@ export default function PricingPage() {
       </section>
 
       {/* PRICING CARDS */}
-      <section className="px-4 py-6 sm:px-6 sm:py-8 lg:px-12 lg:py-10 w-full">
+      <section className="px-4 pt-6 pb-0 sm:px-6 sm:pt-8 sm:pb-0 lg:px-12 lg:pt-10 lg:pb-0 w-full">
         <div className="max-w-[1400px] mx-auto grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
           {PLANS.map(p => {
             const isPopular    = !!p.popular
@@ -329,7 +329,7 @@ export default function PricingPage() {
       </section>
 
       {/* FINAL CTA */}
-      <section className="w-full bg-gradient-to-br from-violet-700 to-violet-900 px-4 py-12 sm:px-6 sm:py-16 lg:px-12 lg:py-20 text-center">
+      <section className="w-full bg-gradient-to-br from-violet-700 to-violet-900 px-4 py-12 sm:px-6 sm:py-16 lg:px-12 lg:py-16 text-center">
         <div className="max-w-[1400px] mx-auto">
           <h2 className="text-2xl sm:text-3xl lg:text-4xl font-extrabold text-white mb-4 tracking-tight">
             Ready to Optimize Your AWS Costs?
