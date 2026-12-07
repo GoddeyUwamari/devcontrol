@@ -141,7 +141,7 @@ async function fetchCostTrend(range: CostRange): Promise<CostTrendResponse> {
 
 export default function DashboardPage() {
   const { organization } = useAuth()
-  const { socket } = useWebSocket()
+  const { socket, isConnected: liveUpdates } = useWebSocket()
   const queryClient = useQueryClient()
   const demoMode = useDemoMode()
   const { enabled: salesDemoMode } = useSalesDemo()
@@ -582,9 +582,11 @@ export default function DashboardPage() {
 
   const spendTitle = spendCard ? (SPEND_TILE_TITLE[spendCard.label] ?? spendCard.label) : SPEND_TILE_TITLE[ACTUAL_SPEND_LABEL]
 
-  // Top spacing is the app's page-top token (24 / 32 / 40 px) in every state.
+  // Top spacing is the app's page-top token (24 / 32 / 40 px) in every state. Phone bottom
+  // padding 96 px (Option B, Dec 7): at least the floating assistant button (56 px) + 16 px, so
+  // the last card scrolls fully clear of it; sm and up unchanged.
   return (
-    <div className="px-4 pt-page-top pb-6 sm:px-6 sm:pb-8 lg:px-14 lg:pb-10 max-w-[1400px] mx-auto min-h-screen bg-[var(--surface-1)]">
+    <div className="px-4 pt-page-top pb-24 sm:px-6 sm:pb-8 lg:px-14 lg:pb-10 max-w-[1400px] mx-auto min-h-screen bg-[var(--surface-1)]">
 
       {/* The unconnected preview is its own hero (headline, the way to connect, a labelled sample). */}
       {awsConnection !== 'unconnected' && (
@@ -595,6 +597,7 @@ export default function DashboardPage() {
           statusLine={headerLine}
           partlyCheckedHref={partlyChecked ? REGION_COVERAGE_HREF : null}
           isDemoActive={isDemoActive}
+          liveUpdates={liveUpdates}
         />
       )}
 

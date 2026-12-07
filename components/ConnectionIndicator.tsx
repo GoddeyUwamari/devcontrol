@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useWebSocket } from '@/lib/hooks/useWebSocket';
 import { coversKeepClear } from '@/lib/floating-keep-clear';
+import { liveUpdatesDot, liveUpdatesLabel, useHasInlineLiveStatus } from '@/components/live-updates-status';
 
 /**
  * The live-update channel's state (the socket to the backend), not the AWS
@@ -13,10 +14,16 @@ import { coversKeepClear } from '@/lib/floating-keep-clear';
  * Dashboard cost trend legend, trend-lag round 2): while its resting box
  * overlaps one, it slides out to the left (still in the accessibility tree),
  * and it comes back once that element has scrolled clear.
+ *
+ * Phone dashboard header (Option B, founder Dec 7): while the page shows the
+ * same state inline (the Dashboard header's scan line), the pill is hidden at
+ * phone width only (max-sm:hidden, out of the accessibility tree too), so a
+ * phone has exactly one live status. Every other page, and desktop, keep it.
  */
 export function ConnectionIndicator() {
   const { isConnected } = useWebSocket();
-  const label = isConnected ? 'Live updates' : 'Live updates paused';
+  const label = liveUpdatesLabel(isConnected);
+  const inlineShown = useHasInlineLiveStatus();
   const ref = useRef<HTMLDivElement>(null);
   const [stepAside, setStepAside] = useState(false);
 
@@ -55,15 +62,11 @@ export function ConnectionIndicator() {
       aria-label={label}
       data-testid="connection-indicator"
       data-stepped-aside={stepAside ? 'true' : undefined}
-      className={`fixed bottom-4 left-4 flex items-center gap-2 rounded-full bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 px-3 py-1.5 text-label font-normal shadow-lg z-50 transition-transform duration-200 ${stepAside ? '-translate-x-[calc(100%+2rem)]' : 'translate-x-0'}`}
+      className={`fixed bottom-4 left-4 flex items-center gap-2 rounded-full bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 px-3 py-1.5 text-label font-normal shadow-lg z-50 transition-transform duration-200 ${stepAside ? '-translate-x-[calc(100%+2rem)]' : 'translate-x-0'}${inlineShown ? ' max-sm:hidden' : ''}`}
     >
       <div
         aria-hidden="true"
-        className={`h-2 w-2 rounded-full ${
-          isConnected
-            ? 'bg-green-500 animate-pulse'
-            : 'bg-red-500'
-        }`}
+        className={`h-2 w-2 rounded-full ${liveUpdatesDot(isConnected)}${isConnected ? ' animate-pulse' : ''}`}
       />
       <span className="text-ink-body dark:text-gray-300">
         {label}

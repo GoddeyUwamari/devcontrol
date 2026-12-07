@@ -6,6 +6,7 @@ import { PAGE_TITLE_CLASS } from '@/components/ui/typography'
 import { cn } from '@/lib/utils'
 import type { ConnectionHealthState } from '@/lib/services/aws-accounts.service'
 import { DEMO_HEADER_LABEL } from './demo-tag'
+import { InlineLiveStatus } from '@/components/live-updates-status'
 
 /** See app/(app)/dashboard/dashboardAwsConnection.ts. */
 type AwsConnection = 'connected' | 'unconnected' | 'unknown' | 'loading'
@@ -28,7 +29,19 @@ interface DashboardHeroProps {
   partlyCheckedHref?: string | null
   /** Demo mode: the persistent "Demo data, sample figures" label. */
   isDemoActive?: boolean
+  /**
+   * The live-update channel's state (useWebSocket isConnected). Given, it shows at the end of
+   * the scan line at phone width only, in place of the floating pill there (Option B, Dec 7);
+   * null or absent leaves it out (and the floating pill stays).
+   */
+  liveUpdates?: boolean | null
 }
+
+/**
+ * One phone line of the meta line (Option B, Dec 7): its own wrapping row below 640 px; from
+ * sm up `contents`, so its parts sit in the one meta line exactly as before.
+ */
+const PHONE_ROW = 'flex flex-wrap items-center gap-x-2.5 gap-y-1.5 sm:contents'
 
 const CHIP = 'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-label font-semibold whitespace-nowrap'
 
@@ -83,9 +96,14 @@ export function ConnectionChip({ awsConnection, awsHealth = null }: { awsConnect
  * (only when a region was partly checked) a muted link to the Services page's
  * region coverage. Each part is left out without its source. Demo mode adds a
  * persistent "Demo data, sample figures" label.
+ *
+ * Phone width (< 640 px, Option B, founder Dec 7): the meta line stacks as three lines: the
+ * workspace name and the chip (the chip wraps below a long name as one unit), the scan line
+ * ending in the live status, then the partly-checked link. No line starts with "·": the
+ * separators are desktop only. Desktop renders exactly as before.
  */
-export function DashboardHero({ awsConnection, awsHealth = null, orgName, statusLine = null, partlyCheckedHref = null, isDemoActive = false }: DashboardHeroProps) {
-  const sep = <span aria-hidden="true" className="text-ink-muted">·</span>
+export function DashboardHero({ awsConnection, awsHealth = null, orgName, statusLine = null, partlyCheckedHref = null, isDemoActive = false, liveUpdates = null }: DashboardHeroProps) {
+  const sep = <span aria-hidden="true" className="text-ink-muted max-sm:hidden">·</span>
   const parts: { key: string; node: ReactNode }[] = []
   if (orgName) parts.push({ key: 'org', node: <span className="font-medium text-ink" data-testid="dashboard-workspace">{orgName}</span> })
   if (awsConnection === 'connected') parts.push({ key: 'chip', node: <ConnectionChip awsConnection={awsConnection} awsHealth={awsHealth} /> })
@@ -105,6 +123,20 @@ export function DashboardHero({ awsConnection, awsHealth = null, orgName, status
       ),
     })
   }
+  const rendered = parts.map((p, i) => ({
+    key: p.key,
+    el: (
+      <span key={p.key} className="inline-flex items-center gap-2">
+        {i > 0 && sep}
+        {p.node}
+      </span>
+    ),
+  }))
+  const pick = (...keys: string[]) => rendered.filter((r) => keys.includes(r.key)).map((r) => r.el)
+  const identity = pick('org', 'chip')
+  const scan = pick('scan')
+  const partial = pick('partial')
+  const live = liveUpdates == null ? null : <InlineLiveStatus isConnected={liveUpdates} />
   return (
     <div className="mb-6">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2 mb-2">
@@ -115,14 +147,16 @@ export function DashboardHero({ awsConnection, awsHealth = null, orgName, status
           </span>
         )}
       </div>
-      {parts.length > 0 && (
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-meta text-ink-muted" data-testid="dashboard-meta-line">
-          {parts.map((p, i) => (
-            <span key={p.key} className="inline-flex items-center gap-2">
-              {i > 0 && sep}
-              {p.node}
-            </span>
-          ))}
+      {(parts.length > 0 || live) && (
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-meta text-ink-muted max-sm:flex-col max-sm:items-start max-sm:gap-y-2" data-testid="dashboard-meta-line">
+          {identity.length > 0 && <div className={PHONE_ROW} data-testid="dashboard-meta-identity">{identity}</div>}
+          {(scan.length > 0 || live) && (
+            <div className={PHONE_ROW} data-testid="dashboard-meta-scan">
+              {scan}
+              {live}
+            </div>
+          )}
+          {partial}
         </div>
       )}
     </div>
