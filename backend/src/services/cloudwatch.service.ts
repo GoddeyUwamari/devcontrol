@@ -1411,9 +1411,11 @@ export class CloudWatchService {
         ...(count === 'excluded' ? { stopped: true } : {}),
       })
     }
-    const rowFor = (detail: EksClusterHealthDetail): CloudWatchServiceHealth => {
+    // R7: "Health issues" is AWS's raw issue count (health.issues.length), as before this branch;
+    // null when AWS returned no issues list (there is no count of AWS's to show).
+    const rowFor = (detail: EksClusterHealthDetail, rawIssueCount: number | null): CloudWatchServiceHealth => {
       const { status, monitored } = legacyEksStatusOf(detail)
-      const judged = detail.health === 'passing' || detail.health === 'needs_attention'
+      const judged = (detail.health === 'passing' || detail.health === 'needs_attention') && rawIssueCount !== null
       return {
         resourceId: resource.resource_id,
         resourceDbId: resource.id,
@@ -1432,7 +1434,7 @@ export class CloudWatchService {
         reason: legacyEksReasonOf(detail),
         // The issue count only when AWS returned a health object to count (never a fabricated 0).
         ...(judged
-          ? { signals: { issueCount: detail.issues.length }, metrics: [{ label: 'Health issues', value: detail.issues.length }] }
+          ? { signals: { issueCount: rawIssueCount }, metrics: [{ label: 'Health issues', value: rawIssueCount as number }] }
           : {}),
         eks: detail,
       }
@@ -1441,7 +1443,8 @@ export class CloudWatchService {
       const response = await client.send(new DescribeClusterCommand({ name: resource.resource_id }))
       const detail = evaluateEksClusterState(response)
       record('complete', detail)
-      return rowFor(detail)
+      const rawIssues = response?.cluster?.health?.issues as unknown
+      return rowFor(detail, Array.isArray(rawIssues) ? rawIssues.length : null)
     } catch (err) {
       const outcome = describeFailureOutcome(err)
       const detail = eksDetailForError(err, outcome)
@@ -1453,7 +1456,7 @@ export class CloudWatchService {
         console.error(`[EKS] DescribeCluster failed for ${resource.resource_id}:`, awsErrorForLog(err))
         record(outcome, detail)
       }
-      return rowFor(detail)
+      return rowFor(detail, null)
     }
   }
 
