@@ -123,6 +123,10 @@ describe('CloudWatchService.computeMetrics — type-level concurrency (Phase 2B)
       resource_name: r.id,
       resource_type: r.type,
       resource_arn: r.arn,
+      // The real query selects region too, and insertOrgWithAccountAndResources() stores
+      // 'us-east-1' (the clients' region). EKS is evaluated in the home region only (EKS
+      // health truth FD-7), so a row without it would no longer be described.
+      region: 'us-east-1',
       status: 'active',
       metadata: r.extraMeta ?? null,
     }));

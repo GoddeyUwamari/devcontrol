@@ -15,6 +15,11 @@
  * diff against the previous file shows that key, on the ECS row of each answer,
  * as the only change.
  *
+ * A second (EKS health truth FD-1, 2026-12-07): the EKS row's additive `eks` block
+ * ({ lifecycle, health, severity, couldnt_check_reason, issues, version }),
+ * regenerated the same way; `git diff` of the file shows that block, on the EKS row
+ * of each answer, as the only change.
+ *
  * The requests include the table parameters (q, filter, page) and table values
  * other than 1: before O2 they were ignored, and without table=1 they still are.
  */

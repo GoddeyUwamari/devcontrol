@@ -55,6 +55,7 @@
  * adds states beside them.
  */
 import type { QueryOutcome } from './cloudwatch-metric-batch.util'
+import type { EksClusterHealthDetail, EksCouldntCheckReason, EksHealthResult, EksIssueCode, EksIssueSeverity, EksLifecycle } from './eks-cluster-health'
 import { ecsPlacingKinds, type EcsCapacityProviderKind, type EcsLaunchType, type EcsServiceHealthDetail, type EcsServiceState, type EcsStateReason } from './ecs-service-health'
 
 export type CheckStatus = 'passing' | 'needs_attention' | 'failing' | 'stopped' | 'not_measured' | 'unknown'
@@ -98,6 +99,19 @@ export interface ObservabilityRow {
   // service's state and launch type from the same evaluation, codes only (no AWS text).
   // The page words the row from it; check_status above is unchanged by it.
   ecs?: ObservabilityEcs
+  // EKS rows only (EKS health truth FD-1, additive): the cluster's lifecycle, control-plane
+  // health result, issue codes and couldn't-check reason from the same evaluation, codes only.
+  // check_status above is unchanged by it; the page will word the row from it (mock pending).
+  eks?: ObservabilityEks
+}
+
+export interface ObservabilityEks {
+  lifecycle: EksLifecycle | null
+  health: EksHealthResult
+  severity: 'failing' | 'needs_attention' | null
+  couldnt_check_reason: EksCouldntCheckReason | null
+  issues: Array<{ code: EksIssueCode; severity: EksIssueSeverity }>
+  version: string | null
 }
 
 export interface ObservabilityEcs {
@@ -172,6 +186,7 @@ export interface EvaluatedRowView {
   responseTimeMs: number | null
   metrics?: Array<{ label: string; value: number; unit?: string }>
   ecs?: Pick<EcsServiceHealthDetail, 'state' | 'stateReason' | 'launchType' | 'capacityProviders'>
+  eks?: EksClusterHealthDetail
 }
 
 export interface InventoryView {
@@ -594,6 +609,19 @@ export function observabilityRowFor(
     last_seen_source: lastSeenSource,
     metrics: row && inScope ? labelledMetrics(resource.resource_type, row, evidence, ctx.rangeLabel, resource.metadata, rateJudgedFor(resource, evidence, verdict)) : [],
     ...(resource.resource_type === 'ecs' && row?.ecs && inScope ? { ecs: observabilityEcsOf(row.ecs) } : {}),
+    ...(resource.resource_type === 'eks' && row?.eks && inScope ? { eks: observabilityEksOf(row.eks) } : {}),
+  }
+}
+
+/** The OH row's eks block: codes from the evaluation, built field by field (no AWS text). */
+function observabilityEksOf(eks: EksClusterHealthDetail): ObservabilityEks {
+  return {
+    lifecycle: eks.lifecycle,
+    health: eks.health,
+    severity: eks.severity,
+    couldnt_check_reason: eks.couldntCheckReason,
+    issues: eks.issues.map((issue) => ({ code: issue.code, severity: issue.severity })),
+    version: eks.version,
   }
 }
 

@@ -276,7 +276,9 @@ describe('founder ruling (N-2): an ECS service in couldn\'t check is counted as 
     expect(evidence).toMatchObject({ queries: { describe: 'complete' }, unsupported: true })
     expect(ohRow).toMatchObject({ check_status: 'unknown', unknown_reason: 'not_supported' })
     const health = resourceHealthFrom({ type: 'ecs', lifecycleState: 'unknown', metadataType: null }, { capturedAt: SWEEP.toISOString() }, row)
-    expect(health).toMatchObject({ state: 'no_signal', reasons: [{ kind: 'no_telemetry' }] })
+    // EKS health truth (EKS-7, Dec 7): the same couldn't-check path as EKS, fixed together;
+    // was 'no_telemetry' (the check ran and couldn't conclude: undetermined, not no telemetry).
+    expect(health).toMatchObject({ state: 'no_signal', reasons: [{ kind: 'undetermined' }] })
 
     const { row: running } = await evaluate({ services: [svc()], failures: [] })
     const fleet = fleetHealthOf([running, row])

@@ -16,6 +16,11 @@
  * ({ scaledToZero, deleting, inactive }), regenerated with WRITE_LEGACY_PAYLOAD=1;
  * a deep JSON diff against the previous file shows that key as the only change.
  *
+ * A third (EKS health truth FD-1, 2026-12-07): the EKS row's additive `eks` block
+ * (lifecycle, health, severity, couldntCheckReason, issues, version), regenerated with
+ * WRITE_LEGACY_PAYLOAD=1; `git diff` of the file shows that block as the only change.
+ * healthSummary is unchanged: its `eks` key appears only with a neutral EKS lifecycle.
+ *
  * The fleet covers every resource type and state the observability contract
  * distinguishes (running, stopped, denied, outside region, outside account,
  * idle, not measured, point-in-time), including the api-gateway and s3 rows

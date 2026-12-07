@@ -317,7 +317,15 @@
             "label": "Health issues",
             "value": 0
           }
-        ]
+        ],
+        "eks": {
+          "lifecycle": "active",
+          "health": "passing",
+          "severity": null,
+          "couldntCheckReason": null,
+          "issues": [],
+          "version": "1.30"
+        }
       },
       {
         "resourceId": "vol-0123456789abcdef0",

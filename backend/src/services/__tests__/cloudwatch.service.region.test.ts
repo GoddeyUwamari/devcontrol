@@ -16,7 +16,10 @@
  *   aurora          RDS DescribeDBClusters + CloudWatch       the cluster's region (both)
  *   ebs             EC2 DescribeVolumeStatus (control plane)  the volume's region
  *   ecs             ECS DescribeServices (control plane)      the service's region
- *   eks             EKS DescribeCluster (control plane)       the cluster's region
+ *   eks             EKS DescribeCluster (control plane)       home region only (EKS health truth
+ *                                                             FD-7, Dec 7): a non-home cluster is
+ *                                                             not described or counted, matching
+ *                                                             Operational Health
  *   cloudfront      CloudWatch in us-east-1                   unchanged: always us-east-1
  *   s3, api-gateway not measured (no AWS call)                unchanged
  *
@@ -159,7 +162,7 @@ beforeEach(() => {
 afterEach(() => jest.restoreAllMocks());
 
 describe('RR-M1: each Monitoring type reads a non-home resource in its own region', () => {
-  it.each(Object.keys(ROWS) as Array<keyof typeof ROWS>)('%s: the eu-west-1 row through eu-west-1\'s client, the home row through the home client', async (type) => {
+  it.each((Object.keys(ROWS) as Array<keyof typeof ROWS>).filter((type) => type !== 'eks'))('%s: the eu-west-1 row through eu-west-1\'s client, the home row through the home client', async (type) => {
     const { sent } = fleet();
     const [home, eu] = pair(type, ROWS[type]);
     const { kind, target } = TARGET[type];
@@ -174,6 +177,18 @@ describe('RR-M1: each Monitoring type reads a non-home resource in its own regio
     // Both rows are in the response, in inventory order.
     const ids = result.services.filter((s: any) => s.resourceDbId === home.id || s.resourceDbId === eu.id).map((s: any) => s.resourceDbId);
     expect(ids).toEqual([home.id, eu.id]);
+  });
+
+  it('eks (FD-7): the home cluster through the home client; the eu-west-1 cluster is not described and not in the response', async () => {
+    const { sent, built } = fleet();
+    const [home, eu] = pair('eks', ROWS.eks);
+
+    const { result } = await sweep([home, eu]);
+
+    const described = sent.filter((call) => call.kind === 'eks');
+    expect(described.map((call) => [call.region, call.targets])).toEqual([[HOME, [home.resource_id]]]);
+    expect(built).not.toContain(`eks:${EU}`);
+    expect(result.services.filter((s: any) => s.resourceType === 'eks').map((s: any) => s.resourceDbId)).toEqual([home.id]);
   });
 
   it('aurora: the cluster is confirmed by its own region\'s DescribeDBClusters, never the home one', async () => {

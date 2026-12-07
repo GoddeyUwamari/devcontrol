@@ -577,7 +577,15 @@
                 "statistic": null,
                 "window": "current"
               }
-            ]
+            ],
+            "eks": {
+              "lifecycle": "active",
+              "health": "passing",
+              "severity": null,
+              "couldnt_check_reason": null,
+              "issues": [],
+              "version": "1.30"
+            }
           },
           {
             "resource_id": "vol-0123456789abcdef0",
@@ -2145,7 +2153,15 @@
                 "statistic": null,
                 "window": "current"
               }
-            ]
+            ],
+            "eks": {
+              "lifecycle": "active",
+              "health": "passing",
+              "severity": null,
+              "couldnt_check_reason": null,
+              "issues": [],
+              "version": "1.30"
+            }
           },
           {
             "resource_id": "vol-0123456789abcdef0",
@@ -2835,7 +2851,15 @@
                 "statistic": null,
                 "window": "current"
               }
-            ]
+            ],
+            "eks": {
+              "lifecycle": "active",
+              "health": "passing",
+              "severity": null,
+              "couldnt_check_reason": null,
+              "issues": [],
+              "version": "1.30"
+            }
           },
           {
             "resource_id": "vol-0123456789abcdef0",
@@ -3525,7 +3549,15 @@
                 "statistic": null,
                 "window": "current"
               }
-            ]
+            ],
+            "eks": {
+              "lifecycle": "active",
+              "health": "passing",
+              "severity": null,
+              "couldnt_check_reason": null,
+              "issues": [],
+              "version": "1.30"
+            }
           },
           {
             "resource_id": "vol-0123456789abcdef0",
@@ -4215,7 +4247,15 @@
                 "statistic": null,
                 "window": "current"
               }
-            ]
+            ],
+            "eks": {
+              "lifecycle": "active",
+              "health": "passing",
+              "severity": null,
+              "couldnt_check_reason": null,
+              "issues": [],
+              "version": "1.30"
+            }
           },
           {
             "resource_id": "vol-0123456789abcdef0",

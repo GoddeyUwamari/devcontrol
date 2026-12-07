@@ -2,6 +2,8 @@ import { CloudWatchClient, GetMetricStatisticsCommand } from '@aws-sdk/client-cl
 import { ECSClient, DescribeServicesCommand } from '@aws-sdk/client-ecs'
 import { ecsCouldntCheck, evaluateEcsServiceState, isEcsNeutralState, legacyEcsReasonOf, legacyEcsStatusOf, type EcsServiceHealthDetail, type EcsServiceState } from './ecs-service-health'
 import { EKSClient, DescribeClusterCommand } from '@aws-sdk/client-eks'
+import { EKS_NEUTRAL_LIFECYCLES, eksCountOf, eksDetailForError, evaluateEksClusterState, legacyEksReasonOf, legacyEksStatusOf, type EksClusterHealthDetail, type EksNeutralLifecycle } from './eks-cluster-health'
+import { isCouldntCheckRow } from './couldnt-check-row'
 import { EC2Client, paginateDescribeVolumeStatus, VolumeStatusItem } from '@aws-sdk/client-ec2'
 import { RDSClient } from '@aws-sdk/client-rds'
 import { AWSClientFactory } from './aws-client-factory.service'
@@ -12,7 +14,7 @@ import { awsConnectionIdentity, findEligibleAwsAccount, hasEligibleAwsAccount } 
 import { connectionIdentityOfClients } from './aws-connection-fence'
 import { fetchMetricDataBatchWithStatus, reduceSeriesToScalar, BatchMetricQuery, BatchSeriesResult, BatchQueryStatuses, QueryOutcome } from './cloudwatch-metric-batch.util'
 import { describeAuroraClusters, AuroraClusterInfo } from './aurora-cluster.util'
-import { isAccessDeniedError, isThrottlingError } from '../utils/awsCallPolicy'
+import { isAccessDeniedError, isThrottlingError, mapWithConcurrency } from '../utils/awsCallPolicy'
 import { parseAwsAccountId } from '../utils/awsAccountId'
 import {
   EvidenceSink,
@@ -105,6 +107,10 @@ export interface CloudWatchServiceHealth {
   // behind them, codes only -- see ecs-service-health.ts. `status`, `reason`, `signals`
   // and `metrics` above are still populated from it for existing consumers.
   ecs?: EcsServiceHealthDetail
+  // EKS rows only (additive, EKS health truth FD-1): the cluster's lifecycle, health result,
+  // issue codes and couldn't-check reason, codes only -- see eks-cluster-health.ts. `status`,
+  // `monitored`, `reason`, `signals` and `metrics` above are derived from it.
+  eks?: EksClusterHealthDetail
 }
 
 export interface CloudWatchMetrics {
@@ -213,7 +219,26 @@ export interface CloudWatchHealthSummary {
   // neutral state (ECS_NEUTRAL_STATES). They are monitored and in no status bucket, so the
   // Dashboard shows them on their own instead of as undetermined. Additive.
   ecs: { scaledToZero: number; deleting: number; inactive: number }
+  // EKS health truth (additive; present only when at least one is non-zero, so a fleet with no
+  // EKS cluster in a neutral lifecycle keeps its response byte-identical): the EKS clusters in
+  // each neutral lifecycle (EKS_NEUTRAL_LIFECYCLES). creating / updating are ALSO in their
+  // health bucket (FD-2: the lifecycle is no verdict, the health result is); deleting / notFound
+  // are in no bucket and not in `monitored` (FD-3: left out of the health counts).
+  eks?: Record<EksSummaryKey, number>
 }
+
+type EksSummaryKey = 'creating' | 'updating' | 'deleting' | 'notFound'
+const EKS_SUMMARY_KEY: Record<EksNeutralLifecycle, EksSummaryKey> = { creating: 'creating', updating: 'updating', deleting: 'deleting', not_found: 'notFound' }
+
+/**
+ * At most this many DescribeCluster calls in flight per sweep (EKS-14). Small on purpose:
+ * the sweep runs every 45 s per (organization, range) while someone is looking, beside the
+ * cost scan's own EKS calls in the same account and region (its resource pool, 8 by
+ * default); 5 leaves a typical home region (a handful of clusters) as fast as before and
+ * spreads a large one over rounds instead of a burst that throttles itself into
+ * couldn't check. No retries are added: each call is still made once, as before.
+ */
+export const EKS_DESCRIBE_CONCURRENCY = 5
 
 // Phase 2D: same precedence the frontend used to compute client-side from `services`
 // (down > critical > degraded > healthy), now computed server-side from the complete
@@ -241,11 +266,13 @@ const isEcsStateRow = (row: Pick<CloudWatchServiceHealth, 'resourceType' | 'ecs'
  * 'unknown', so it falls in no bucket and never changes systemStatus. Exported so the
  * counts a row produces can be tested directly.
  */
-export function fleetHealthOf(allServices: Pick<CloudWatchServiceHealth, 'status' | 'monitored' | 'resourceType' | 'ecs'>[]): {
+export function fleetHealthOf(allServices: Pick<CloudWatchServiceHealth, 'status' | 'monitored' | 'resourceType' | 'ecs' | 'eks'>[]): {
   healthSummary: CloudWatchHealthSummary
   systemStatus: CloudWatchSystemStatus
 } {
-  const monitoredServices = allServices.filter((s) => s.monitored || isEcsCouldntCheckRow(s))
+  // A couldn't-check ECS service or EKS cluster is counted (undetermined), never dropped.
+  const monitoredServices = allServices.filter((s) => s.monitored || isCouldntCheckRow(s))
+  const eksNeutral = eksNeutralCountsOf(allServices)
   const healthSummary: CloudWatchHealthSummary = {
     total: allServices.length,
     healthy: monitoredServices.filter((s) => s.status === 'healthy').length,
@@ -258,6 +285,7 @@ export function fleetHealthOf(allServices: Pick<CloudWatchServiceHealth, 'status
       deleting: monitoredServices.filter((s) => isEcsStateRow(s, 'deleting')).length,
       inactive: monitoredServices.filter((s) => isEcsStateRow(s, 'inactive')).length,
     },
+    ...(eksNeutral ? { eks: eksNeutral } : {}),
   }
   const systemStatus: CloudWatchSystemStatus = monitoredServices.some((s) => s.status === 'down')
     ? 'down'
@@ -267,6 +295,19 @@ export function fleetHealthOf(allServices: Pick<CloudWatchServiceHealth, 'status
         ? 'degraded'
         : 'healthy'
   return { healthSummary, systemStatus }
+}
+
+/** healthSummary.eks: counts per neutral lifecycle, from the one list; null when every count is 0. */
+function eksNeutralCountsOf(rows: Pick<CloudWatchServiceHealth, 'resourceType' | 'eks'>[]): Record<EksSummaryKey, number> | null {
+  const counts = Object.fromEntries(Object.values(EKS_SUMMARY_KEY).map((key) => [key, 0])) as Record<EksSummaryKey, number>
+  let any = false
+  for (const row of rows) {
+    const lifecycle = row.resourceType === 'eks' ? row.eks?.lifecycle : null
+    if (!lifecycle || !Object.prototype.hasOwnProperty.call(EKS_NEUTRAL_LIFECYCLES, lifecycle)) continue
+    counts[EKS_SUMMARY_KEY[lifecycle as EksNeutralLifecycle]] += 1
+    any = true
+  }
+  return any ? counts : null
 }
 
 interface InventoryRow {
@@ -1354,101 +1395,65 @@ export class CloudWatchService {
    * are healthy."
    */
   private async evaluateEksService(client: EKSClient, resource: InventoryRow, evidence?: EvidenceSink): Promise<CloudWatchServiceHealth> {
-    const record = (describe: QueryOutcome, unsupported = false) =>
-      evidence?.set(resource.id, { kind: 'point_in_time', queries: { describe }, newestDatapointAt: null, unsupported })
-    try {
-      const response = await client.send(new DescribeClusterCommand({ name: resource.resource_id }))
-      const cluster = response.cluster
-
-      if (!cluster) {
-        record('complete', true)
-        return {
-          resourceId: resource.resource_id,
-          resourceDbId: resource.id,
-          resourceSortName: resource.resource_name,
-          name: resource.resource_name || resource.resource_id,
-          description: 'EKS cluster',
-          resourceType: 'eks',
-          status: 'unknown',
-          uptime: null,
-          responseTimeMs: null,
-          errorRate: null,
-          critical: false,
-          monitored: false,
-          reason: 'EKS cluster not found via the EKS API',
-        }
-      }
-
-      const issues = cluster.health?.issues ?? []
-      const clusterStatus = cluster.status
-
-      // Lifecycle state (CREATING/UPDATING/DELETING/PENDING) is a different concept from
-      // control-plane health (health.issues) — an in-progress AWS-driven operation isn't
-      // a failure, mirroring evaluateEcsService()'s DRAINING/INACTIVE split. Only FAILED
-      // is a lifecycle-level failure on its own; ACTIVE clusters are further checked
-      // against health.issues, since that field is only meaningfully populated in that
-      // state. PENDING (EKS-Anywhere/local clusters) and any unrecognized future status
-      // fall through to 'unknown' — DevControl has no rule for those, and guessing would
-      // be exactly the "terminated -> false critical" mistake class from the prior audit.
-      let status: CloudWatchServiceHealth['status']
-      let reason: string | null
-      if (clusterStatus === 'FAILED') {
-        status = 'critical'
-        reason = 'EKS cluster is in a failed state'
-      } else if (clusterStatus === 'CREATING' || clusterStatus === 'UPDATING' || clusterStatus === 'DELETING') {
-        status = 'degraded'
-        reason = `EKS cluster is ${clusterStatus.toLowerCase()} (in-progress AWS operation, not a failure)`
-      } else if (clusterStatus === 'ACTIVE') {
-        if (issues.length > 0) {
-          status = 'critical'
-          reason = issues.map((i) => i.message ?? i.code).filter(Boolean).join('; ') || 'EKS reported cluster health issues'
-        } else {
-          status = 'healthy'
-          reason = null
-        }
-      } else {
-        status = 'unknown'
-        reason = `Unrecognized or unsupported EKS cluster status: ${clusterStatus ?? 'none'}`
-      }
-      record('complete', status === 'unknown')
-
+    // EKS health truth (FD-1..FD-3, FD-9): the cluster's state comes from
+    // evaluateEksClusterState() / eksDetailForError() in eks-cluster-health.ts, codes only.
+    // Evidence for Operational Health: a cluster left out of the counts (deleting, not found)
+    // is a neutral stop, never a failed query (so a deleted cluster no longer makes the sweep
+    // partial); a failed call records its outcome (couldn't check: access denied / throttled /
+    // the query failed); an answer that can't be judged is unsupported (never passing).
+    const record = (describe: QueryOutcome, detail: EksClusterHealthDetail) => {
+      const count = eksCountOf(detail)
+      evidence?.set(resource.id, {
+        kind: 'point_in_time',
+        queries: { describe },
+        newestDatapointAt: null,
+        unsupported: describe === 'complete' && count === 'couldnt_check',
+        ...(count === 'excluded' ? { stopped: true } : {}),
+      })
+    }
+    const rowFor = (detail: EksClusterHealthDetail): CloudWatchServiceHealth => {
+      const { status, monitored } = legacyEksStatusOf(detail)
+      const judged = detail.health === 'passing' || detail.health === 'needs_attention'
       return {
         resourceId: resource.resource_id,
         resourceDbId: resource.id,
         resourceSortName: resource.resource_name,
         name: resource.resource_name || resource.resource_id,
-        description: `EKS · Kubernetes ${cluster.version ?? 'unknown version'}`,
+        description: detail.version ? `EKS · Kubernetes ${detail.version}` : 'EKS cluster',
         resourceType: 'eks',
         status,
         uptime: null,
         responseTimeMs: null,
         errorRate: null,
-        // Matches ECS's judgment call, not EC2/RDS's — a container-orchestration control
+        // Matches ECS's judgment call, not EC2/RDS's -- a container-orchestration control
         // plane, not a single compute/database instance.
         critical: false,
-        monitored: true,
-        reason,
-        signals: { issueCount: issues.length },
-        metrics: [{ label: 'Health issues', value: issues.length }],
+        monitored,
+        reason: legacyEksReasonOf(detail),
+        // The issue count only when AWS returned a health object to count (never a fabricated 0).
+        ...(judged
+          ? { signals: { issueCount: detail.issues.length }, metrics: [{ label: 'Health issues', value: detail.issues.length }] }
+          : {}),
+        eks: detail,
       }
+    }
+    try {
+      const response = await client.send(new DescribeClusterCommand({ name: resource.resource_id }))
+      const detail = evaluateEksClusterState(response)
+      record('complete', detail)
+      return rowFor(detail)
     } catch (err) {
-      console.error(`[EKS] DescribeCluster failed for ${resource.resource_id}:`, awsErrorForLog(err))
-      record(describeFailureOutcome(err))
-      return {
-        resourceId: resource.resource_id,
-        resourceDbId: resource.id,
-        resourceSortName: resource.resource_name,
-        name: resource.resource_name || resource.resource_id,
-        description: 'EKS cluster',
-        resourceType: 'eks',
-        status: 'unknown',
-        uptime: null,
-        responseTimeMs: null,
-        errorRate: null,
-        critical: false,
-        monitored: false,
-        reason: 'Failed to reach the EKS API for this cluster',
+      const outcome = describeFailureOutcome(err)
+      const detail = eksDetailForError(err, outcome)
+      if (detail.health === 'not_found') {
+        // A confirmed deletion (FD-3) is an answer, not a failure: logged without the error.
+        console.warn(`[EKS] DescribeCluster: cluster not found (${awsErrorForLog(err)})`)
+        record('complete', detail)
+      } else {
+        console.error(`[EKS] DescribeCluster failed for ${resource.resource_id}:`, awsErrorForLog(err))
+        record(outcome, detail)
       }
+      return rowFor(detail)
     }
   }
 
@@ -2152,9 +2157,15 @@ export class CloudWatchService {
     })()
 
     // EKS also bypasses evaluateResource() entirely — see evaluateEksService() doc comment.
+    // FD-7: home region only, matching Operational Health (whose rows outside the queried
+    // region are "not checked yet"): a cluster recorded in another region is neither
+    // described nor counted. At most EKS_DESCRIBE_CONCURRENCY calls at once (EKS-14).
     const eksTask = (async (): Promise<CloudWatchServiceHealth[]> => {
       try {
-        return await Promise.all(eksClustersInventory.map((cluster) => this.evaluateEksService(regional.eks(cluster.region), cluster, evidence)))
+        // Exactly Operational Health's rule (observability-states.ts verdictFor): a row whose
+        // recorded region isn't the queried one, or that has none, is outside it.
+        const homeClusters = eksClustersInventory.filter((cluster) => cluster.region === clients.region)
+        return await mapWithConcurrency(homeClusters, EKS_DESCRIBE_CONCURRENCY, (cluster) => this.evaluateEksService(regional.eks(cluster.region), cluster, evidence))
       } catch (err) {
         console.error('[CloudWatch] EKS evaluation block failed unexpectedly:', awsErrorForLog(err))
         failedBlocks.add('eks')
