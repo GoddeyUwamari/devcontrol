@@ -20,7 +20,7 @@ const PHONE_ROWS = 3
 
 export function SpendChangesSection({ state, account, servicesChecked = null }: {
   state: { kind: 'loading' } | { kind: 'error' } | { kind: 'ready'; data: SpendChanges | null }
-  /** The connected account's name, or null when unknown. */
+  /** What the trend covers: the connected account's name, "Consolidated bill (<N> accounts)" for a consolidated bill (ruling Q6), or null when unknown. */
   account: string | null
   /** The "Services checked" card's count when that card is shown; null otherwise. */
   servicesChecked?: number | null

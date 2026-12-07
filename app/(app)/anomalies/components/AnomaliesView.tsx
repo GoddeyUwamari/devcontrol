@@ -11,11 +11,14 @@ import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { cn } from '@/lib/utils'
 import api from '@/lib/api'
 import { useAuth } from '@/lib/contexts/auth-context'
+import { costSummaryKey, useUtcDay } from '@/lib/hooks/useCostSummary'
+import type { CostSummary } from '@/lib/types'
+import { billingScopePendingFor, consolidatedBillOf } from '../../costs/cost-display'
 import { organizationsService } from '@/lib/services/organizations.service'
 import costAnomaliesService, { type AnomalyDetail, type AnomalyList, statusOf } from '@/lib/services/cost-anomalies.service'
 import {
   type AnomalyGroup, type Filters, type TabKey, DEFAULT_FILTERS, PERIODS, TABS,
-  accountLabel, actionResultText, checkedAt, connectedCoverage, detailChartPoints, coverageFor, creditBanner, creditBannerCandidates, creditBannerText,
+  accountLabel, actionResultText, checkedAt, connectedCoverage, consolidatedBillLabel, detailChartPoints, coverageFor, creditBanner, creditBannerCandidates, creditBannerText,
   dayLabel, failureReason, filterDays, formatMoney, groupDays, groupOf, groupsForTab, lastFailure, nextUnflaggedDay, pageFinishedThrough,
   pageState, relativeTime, serviceLabel, servicesChecked, severityCountsLabel, spendChanges, summaryOf, tabCounts, tooNewServices, withdrawnChartPoints,
   type TrendPoint, type ActionSpec, SEVERITY_LABEL,
@@ -90,6 +93,23 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
   const trend = useQuery({ queryKey: TREND_KEY(orgId), queryFn: fetchTrend, enabled: orgId !== null, staleTime: 5 * 60_000, refetchOnWindowFocus: false, retry: false })
   const changes = useMemo(() => (trend.data ? spendChanges(trend.data, through) : null), [trend.data, through])
   const connectedName = accounts.connectedAccountId ? accountName(accounts.connectedAccountId) : null
+  // Ruling Q6: when the connected account's Cost Explorer scope is a consolidated bill, the trend is
+  // the whole bill, so the caption says so. Review M-1: this page never asks for the cost summary
+  // (GET /costs/summary can fill month to date, i.e. Cost Explorer requests main's anomalies page never
+  // made). It only reads the entry Dashboard or Costs already put in this browser's query cache under
+  // costSummaryKey for today (UTC): enabled: false, so no fetch on mount, focus, invalidation or
+  // otherwise, and no queryFn. Nothing cached, single account, unknown or an error: the account name.
+  const utcDay = useUtcDay()
+  const costSummary = useQuery<CostSummary>({
+    queryKey: costSummaryKey(orgId, utcDay),
+    enabled: false,
+    gcTime: 24 * 60 * 60 * 1000,
+  })
+  // While that summary's billing-scope read is pending (founder addendum): no account part at all,
+  // so the caption never names one account for what may be a whole bill.
+  const scopePending = billingScopePendingFor(costSummary.data?.spend, costSummary.data?.billingScopePending === true)
+  const bill = scopePending ? null : consolidatedBillOf(costSummary.data?.spend)
+  const trendScopeName = scopePending ? null : bill ? consolidatedBillLabel(bill.accountCount) : connectedName
 
   // State D: credit evidence for the services of a "rose together" day, from each one's detail (no extra endpoint).
   const candidates = useMemo(() => creditBannerCandidates(accountDays).slice(0, 2), [accountDays])
@@ -308,7 +328,7 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
 
       <SpendChangesSection
         state={trend.isLoading ? { kind: 'loading' } : trend.isError ? { kind: 'error' } : { kind: 'ready', data: changes }}
-        account={connectedName}
+        account={trendScopeName}
         servicesChecked={state.kind === 'checked' && summary.openGroups === 0 ? evaluated : null}
       />
 

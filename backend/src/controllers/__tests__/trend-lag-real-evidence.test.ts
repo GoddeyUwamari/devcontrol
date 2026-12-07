@@ -47,7 +47,7 @@ import { NLQueryExecutorService } from '../../services/nl-query-executor.service
 import { collectSection } from '../../services/ai-context-contract';
 import { monthOverMonthSection, spendSection } from '../../services/cost-context-sections';
 import { costFinishedThrough } from '../../services/cost-month-state';
-import { ACCOUNT_ROW, type CeInput } from './dashboard-money-fixtures';
+import { ACCOUNT_ROW, isBillingScopeInput, type CeInput } from './dashboard-money-fixtures';
 import * as database from '../../config/database';
 
 const ambientPool = database.pool as unknown as { query: jest.Mock };
@@ -96,8 +96,13 @@ const group = (service: string, amount: number) => ({ Keys: [service], Metrics: 
 function ceResponse(input: CeInput, ledger: Ledger) {
   const { Start, End } = input.TimePeriod;
   const results: Array<Record<string, unknown>> = [];
-  const push = (s: string, e: string, groups: ReturnType<typeof group>[]) => {
+  // The billing-scope read (GroupBy LINKED_ACCOUNT): this ledger is one standalone account, ACCOUNT_ROW's.
+  const byAccount = isBillingScopeInput(input);
+  const push = (s: string, e: string, serviceGroups: ReturnType<typeof group>[]) => {
     const est = ledger.estimated?.(s, input.Granularity);
+    const groups = byAccount && serviceGroups.length > 0
+      ? [group(ACCOUNT_ROW.account_id, serviceGroups.reduce((sum, g) => sum + Number(g.Metrics.UnblendedCost.Amount), 0))]
+      : serviceGroups;
     results.push({ TimePeriod: { Start: s, End: e }, Total: {}, Groups: groups, ...(est === undefined ? {} : { Estimated: est }) });
   };
   if (input.Granularity === 'DAILY') {
@@ -110,11 +115,11 @@ function ceResponse(input: CeInput, ledger: Ledger) {
       push(s, e, [...sums].map(([service, amount]) => group(service, amount)));
     }
   }
-  return { ResultsByTime: results, DimensionValueAttributes: [], GroupDefinitions: [{ Type: 'DIMENSION', Key: 'SERVICE' }] };
+  return { ResultsByTime: results, DimensionValueAttributes: [], GroupDefinitions: [{ Type: 'DIMENSION', Key: byAccount ? 'LINKED_ACCOUNT' : 'SERVICE' }] };
 }
 
 function clearCostCaches(): void {
-  for (const key of ['monthlyCostCache', 'monthlyCostInFlight', 'costTrendCache', 'costTrendInFlight']) {
+  for (const key of ['monthlyCostCache', 'monthlyCostInFlight', 'costTrendCache', 'costTrendInFlight', 'billingScopeCache', 'billingScopeFailures', 'billingScopeInFlight']) {
     ((awsCostService as unknown as Record<string, Map<string, unknown>>)[key]).clear();
   }
 }

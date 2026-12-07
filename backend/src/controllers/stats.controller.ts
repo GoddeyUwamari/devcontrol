@@ -10,6 +10,24 @@ import awsCostService, { CostTrendRange, otherServicesFrom } from '../services/a
 import { monthOverMonthSection, spendSection } from '../services/cost-context-sections';
 import { awsErrorForLog } from '../utils/aws-error-log';
 import { FARGATE_SPEND_NOT_ENABLED, fargateSpendBreakdownEnabled } from '../config/fargate-spend';
+import type { ChatCostSection } from '../services/ai-chat.service';
+
+/**
+ * Review N-3 follow-up: whether the cost summary carries billingScopePending. Only when the month
+ * to date came from Cost Explorer (a failed or unavailable read starts no scope read, and asking
+ * again could retry Cost Explorer); then the cost service's cache-only lookup decides
+ * (AWSCostService.billingScopePending). Any lookup error: false.
+ */
+async function billingScopePendingFor(organizationId: string, costs: ChatCostSection): Promise<boolean> {
+  if (costs.state !== 'available' || costs.costExplorer?.state !== 'available') return false;
+  const scope = costs.scope as { kind?: string; consolidatedBilling?: boolean | 'unknown' } | undefined;
+  if (scope?.kind !== 'cost_explorer' || scope.consolidatedBilling === undefined) return false;
+  try {
+    return (await awsCostService.billingScopePending(organizationId, scope.consolidatedBilling)) === true;
+  } catch {
+    return false;
+  }
+}
 
 const deploymentsRepo = new DeploymentsRepository();
 const VALID_TREND_RANGES: CostTrendRange[] = ['7d', '30d', '90d', '6mo', '1yr'];
@@ -230,7 +248,12 @@ export class StatsController {
       // `fargateSpendBreakdown: true`, only while FARGATE_SPEND_BREAKDOWN_ENABLED is on; absent otherwise, so a
       // flag-off response is byte-for-byte what it was. Reads the flag only: no Cost Explorer request, no query.
       const fargate = fargateSpendBreakdownEnabled() ? { fargateSpendBreakdown: true as const } : {};
-      res.json({ success: true, data: { spend, monthOverMonth, monthStateReason, ...notReady, ...fargate } });
+      // Review N-3 follow-up: the billing-scope read runs after this response's month to date, so
+      // the day's first answer usually has no scope yet. billingScopePending: true (only then; absent
+      // otherwise, so every other response is byte-for-byte what it was) tells the page to ask once
+      // more; that second answer comes from the backend's caches, with no Cost Explorer request.
+      const pending = await billingScopePendingFor(organizationId, costs) ? { billingScopePending: true as const } : {};
+      res.json({ success: true, data: { spend, monthOverMonth, monthStateReason, ...notReady, ...fargate, ...pending } });
     } catch (error: any) {
       // The raw failure can carry SQL or AWS detail: server log only.
       console.error('[Stats Controller] Cost summary error:', error?.message ?? error);

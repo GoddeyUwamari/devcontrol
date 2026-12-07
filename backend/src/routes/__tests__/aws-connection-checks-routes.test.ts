@@ -46,6 +46,8 @@ import { withConnectionChange } from '../../services/aws-connection-fence';
 import { ConnectCheckSlots } from '../../services/connect-check-slots';
 import { pool as appPool, requestContext } from '../../config/database';
 import { ensureSharedFixtureTable } from './shared-fixture-tables';
+import awsCostService from '../../services/aws-cost.service';
+import { awsConnectionIdentity } from '../../repositories/aws-accounts.repository';
 import type { RoleCheckPolicy } from '../../services/connect-role-check';
 import type { ProbeClients } from '../../services/connect-permission-check';
 import { DISCOVERY_FAILED_MESSAGE } from '../../services/discovery-job-messages';
@@ -559,6 +561,19 @@ describe('POST /api/aws/accounts/check-again', () => {
     expect(audit[0]).toMatchObject({ resource_type: 'aws_account', resource_id: null });
     expect(JSON.stringify(audit[0])).not.toMatch(/placeholder|external|arn:aws|AROA/i);
     expect(JSON.stringify(res.body)).not.toMatch(/AROA|arn:aws:iam::\d{12}:role/);
+  });
+
+  it('billing scope (ruling Q7): an admitted Check again clears the cached scope of that connection only; a cooldown refusal does not', async () => {
+    const who = await connected();
+    const clear = jest.spyOn(awsCostService, 'clearBillingScope');
+    expect((await checkAgain(app1.url)).status).toBe(200);
+    const { rows: [row] } = await pool.query(`SELECT id, account_id, role_arn, region FROM aws_accounts WHERE org_id = $1`, [who.orgId]);
+    expect(clear).toHaveBeenCalledTimes(1);
+    expect(clear).toHaveBeenCalledWith(who.orgId, awsConnectionIdentity(row));
+    clear.mockClear();
+    expect((await checkAgain(app2.url)).status).toBe(429);
+    expect(clear).not.toHaveBeenCalled();
+    clear.mockRestore();
   });
 
   it('a second Check again within 5 minutes, on another app instance: 429 CHECK_COOLDOWN (B5) before any AWS call', async () => {

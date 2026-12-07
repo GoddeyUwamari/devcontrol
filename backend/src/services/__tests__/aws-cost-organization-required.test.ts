@@ -58,6 +58,13 @@ process.env.AWS_REGION = 'us-east-1';
 
 import type { Pool } from 'pg';
 import sharedCostService, { AWSCostService, monthToDatePeriodUtc } from '../aws-cost.service';
+import { isBillingScopeInput, type CeInput } from '../../controllers/__tests__/dashboard-money-fixtures';
+
+// A real month-to-date fill is followed by the billing-scope read (billing-scope.ts) on the
+// same client; these tests count it apart from the spend reads.
+const isScopeCall = (call: unknown[]) => isBillingScopeInput((call[0] as { input: CeInput }).input);
+const spendSends = () => mockCostExplorerSend.mock.calls.filter((call) => !isScopeCall(call)).length;
+const billingScopeSends = () => mockCostExplorerSend.mock.calls.filter(isScopeCall).length;
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const ambientPool = require('../../config/database').pool as { query: jest.Mock };
 
@@ -221,7 +228,9 @@ describe('a connected organization', () => {
     // Nothing built for the customer mentions the platform keys.
     expect(JSON.stringify(costExplorer.config)).not.toContain(PLATFORM_KEYS.accessKeyId);
     expect(JSON.stringify(costExplorer.config)).not.toContain(PLATFORM_KEYS.secretAccessKey);
-    expect(mockCostExplorerSend).toHaveBeenCalledTimes(1);
+    expect(spendSends()).toBe(1);
+    // The billing-scope read goes through the SAME client (no second AssumeRole, no new client).
+    expect(billingScopeSends()).toBe(1);
   });
 
   it('fetchCostTrend: the same path, with the range\'s points returned', async () => {
@@ -246,7 +255,9 @@ describe('a connected organization', () => {
     mockStsSend.mockResolvedValue({
       Credentials: { AccessKeyId: TEMPORARY.accessKeyId, SecretAccessKey: TEMPORARY.secretAccessKey, SessionToken: TEMPORARY.sessionToken },
     });
-    mockCostExplorerSend.mockResolvedValueOnce(monthlyResponse('10')).mockResolvedValueOnce(monthlyResponse('20'));
+    const totals = ['10', '20'];
+    mockCostExplorerSend.mockImplementation(async (command: { input: CeInput }) =>
+      isBillingScopeInput(command.input) ? { ResultsByTime: [] } : monthlyResponse(totals.shift()!));
 
     const a = await service.fetchMonthlyCosts('org-a');
     const b = await service.fetchMonthlyCosts('org-b');
@@ -257,6 +268,7 @@ describe('a connected organization', () => {
       'arn:aws:iam::123456789012:role/org-a',
       'arn:aws:iam::123456789012:role/org-b',
     ]);
-    expect(mockCostExplorerSend).toHaveBeenCalledTimes(2);
+    expect(spendSends()).toBe(2);
+    expect(billingScopeSends()).toBe(2);
   });
 });

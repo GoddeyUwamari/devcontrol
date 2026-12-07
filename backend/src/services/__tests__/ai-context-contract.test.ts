@@ -467,15 +467,16 @@ describe('truth/provenance foundation', () => {
       expect(isCurrentContractVersion(undefined)).toBe(false);
     });
 
-    it('is 6 since the last charged day stays updating while a later day is not reported (trend-lag round 2; 5 was the bounded not_reported window, 4 the per-day report state): AI output fingerprinted under 5 is a cache miss', async () => {
+    it('is 7 since CostExplorerScope.consolidatedBilling can be true / false with linkedAccountCount (billing-scope truth fix, review N-2; 6 was the trend-lag round 2 updating day, 5 the bounded not_reported window, 4 the per-day report state): AI output fingerprinted under 6 is a cache miss', async () => {
       const section = await collectSection(CE_META, async () => ({ state: 'available', data: { amount: null, monthState: { state: 'no_billed_days_yet' } } }));
-      const underFive = evidenceFingerprint({ organizationId: 'org-a', sections: { cost: section }, contractVersion: 5 });
+      const underSix = evidenceFingerprint({ organizationId: 'org-a', sections: { cost: section }, contractVersion: 6 });
       const current = evidenceFingerprint({ organizationId: 'org-a', sections: { cost: section } });
 
-      expect(AI_CONTEXT_CONTRACT_VERSION).toBe(6);
-      expect(toModelEvidence(section).contractVersion).toBe(6);
-      expect(current.startsWith('v6:')).toBe(true);
-      expect(current).not.toBe(underFive);
+      expect(AI_CONTEXT_CONTRACT_VERSION).toBe(7);
+      expect(toModelEvidence(section).contractVersion).toBe(7);
+      expect(current.startsWith('v7:')).toBe(true);
+      expect(current).not.toBe(underSix);
+      expect(isCurrentContractVersion(6)).toBe(false);
       expect(isCurrentContractVersion(5)).toBe(false);
     });
 

@@ -34,6 +34,10 @@
  *   when the System Intelligence response is missing. Chip from the same state.
  * - Live health (launch fix 8; was labelled "Not checked"): what DevControl does
  *   not check (static, the mock's text), its chip Not checked.
+ * - Billing scope (billing-scope truth fix): only when the spend section's Cost Explorer
+ *   scope is a consolidated bill (consolidatedBillOf), the Costs line starts "Whole bill,
+ *   <N> AWS accounts · " and the Resources and Security rows' first line ends
+ *   " · this account only". A single account or an unknown scope changes nothing.
  */
 import type { ServicesCoverage } from '@/lib/services/aws-services.service'
 import type { SystemIntelligenceResult } from '@/lib/services/system-intelligence.service'
@@ -42,6 +46,7 @@ import { describePostureComponent } from '@/components/dashboard/posture-evidenc
 import { complianceScanPending, SECURITY_STATUS_BADGE } from './securityHealthKpi'
 import { REGION_COVERAGE_HREF, regionPartialSentence, resourcesCoverageLines } from './regionPartial'
 import { multiRegionOf, organisingLine, REDESIGN_COPY } from '../services/redesignModel'
+import { billingScopePendingFor, consolidatedBillOf, THIS_ACCOUNT_ONLY } from '../costs/cost-display'
 
 export type ScanCoverageStatus = 'checked' | 'partial' | 'not_checked' | 'not_on_plan'
 
@@ -77,6 +82,8 @@ export function scanCoverageRows(i: {
   costSource: string | null | undefined
   /** The spend section the caption is read from (its provenance and state give the Costs chip). */
   costSpend?: CostSummary['spend'] | undefined
+  /** The summary's billingScopePending (founder addendum): while true, no row carries a scope phrase. */
+  costScopePending?: boolean
   /** The last finished scan's time ("today, 1:00 PM"), the same one the freshness line states; null when unknown. */
   scanTime?: string | null
   intelligence: { loading: boolean; components: Components }
@@ -84,8 +91,15 @@ export function scanCoverageRows(i: {
   anomalies?: ScanCoverageRow | null
 }): ScanCoverageRow[] {
   const rows: ScanCoverageRow[] = []
+  // Billing-scope truth fix: a consolidated bill is the whole bill, while Resources and
+  // Security cover the connected account only. Single account and unknown: no change.
+  // While the summary's billing-scope read is pending (founder addendum): no scope phrase at all.
+  const bill = billingScopePendingFor(i.costSpend, i.costScopePending) ? null : consolidatedBillOf(i.costSpend)
 
-  if (i.costSource) rows.push({ key: 'costs', label: 'Costs', status: costStatus(i.costSpend), lines: [i.costSource] })
+  if (i.costSource) {
+    const costLine = bill ? `Whole bill, ${bill.accountCount} AWS accounts · ${i.costSource}` : i.costSource
+    rows.push({ key: 'costs', label: 'Costs', status: costStatus(i.costSpend), lines: [costLine] })
+  }
   if (i.anomalies) rows.push(i.anomalies)
 
   const resources = resourcesCoverageLines(i.coverage)
@@ -97,7 +111,7 @@ export function scanCoverageRows(i: {
       label: 'Resources',
       status: resourcesStatus(i.coverage, partial),
       // The mock: partly checked shows the sentence alone (no organising count line); otherwise the organising line.
-      lines: sentence !== null ? [sentence] : resources,
+      lines: thisAccountOnly(sentence !== null ? [sentence] : resources, bill !== null),
       ...(partial ? { link: { href: REGION_COVERAGE_HREF, label: SEE_REGIONS } } : {}),
     })
   }
@@ -107,12 +121,12 @@ export function scanCoverageRows(i: {
     key: 'security',
     label: 'Security',
     status: securityStatus(i.intelligence, pending),
-    lines: [
+    lines: thisAccountOnly([
       i.scanTime ? `${SECURITY_COVERAGE_LINE} · ${i.scanTime}` : SECURITY_COVERAGE_LINE,
       ...(i.securityReason ? [i.securityReason] : []),
       ...(pending ? ['Compliance scan pending'] : []),
       ...(!i.intelligence.loading && !i.intelligence.components?.security ? ['Unavailable'] : []),
-    ],
+    ], bill !== null),
   })
 
   const alerts = alertRow(i.intelligence)
@@ -120,6 +134,12 @@ export function scanCoverageRows(i: {
 
   rows.push({ key: 'not-checked', label: LIVE_HEALTH_LABEL, status: 'not_checked', lines: [NOT_CHECKED_LINE] })
   return rows
+}
+
+/** The row's first line (what the row covers) with " · this account only" after it, when the bill is consolidated. */
+function thisAccountOnly(lines: string[], consolidated: boolean): string[] {
+  if (!consolidated || lines.length === 0) return lines
+  return [`${lines[0]}${THIS_ACCOUNT_ONLY}`, ...lines.slice(1)]
 }
 
 function costStatus(section: CostSummary['spend'] | undefined): ScanCoverageStatus | null {

@@ -299,6 +299,51 @@ function dayBefore(endExclusive: string): string {
   return new Date(Date.UTC(y, m - 1, d - 1)).toISOString().slice(0, 10)
 }
 
+/**
+ * A consolidated bill (billing-scope truth fix): the spend section's Cost Explorer scope
+ * says the bill covers the connected account and at least one linked account. Counts
+ * only. null for a single account, an unknown or unread scope, an estimate, or no data,
+ * so every one of those keeps today's wording.
+ */
+export function consolidatedBillOf(section: ContextSection<CostSpendEvidence> | undefined): { accountCount: number; linkedAccountCount: number } | null {
+  if (section?.provenance !== 'actual' || !section.data) return null
+  const scope = section.scope
+  if (!scope || scope.kind !== 'cost_explorer' || scope.consolidatedBilling !== true) return null
+  const linked = scope.linkedAccountCount
+  if (typeof linked !== 'number' || !Number.isInteger(linked) || linked < 1) return null
+  return { accountCount: linked + 1, linkedAccountCount: linked }
+}
+
+/**
+ * Founder addendum (review N-3 follow-up): the summary said its billing-scope read is still
+ * running (billingScopePending). Only for real Cost Explorer spend: an estimate, an error or no data
+ * keeps its own wording. While pending, every scope-dependent line takes its neutral form: no
+ * "this account", no "whole bill", no account name, whatever the section's scope says.
+ */
+export function billingScopePendingFor(section: ContextSection<CostSpendEvidence> | undefined, pending: boolean | undefined): boolean {
+  return pending === true && section?.provenance === 'actual' && !!section.data
+}
+
+/**
+ * The neutral spend line while the billing scope is pending (founder addendum): "Cost Explorer ·
+ * Dec 1–4 (UTC) · as of Dec 4, 3:05 PM". The period and time are left out when unknown, never invented.
+ */
+export function neutralSpendLine(section: ContextSection<CostSpendEvidence>): string {
+  const period = spendPeriodLabel(section)
+  const asOf = costAsOfTime(section.asOf)
+  return ['Cost Explorer', ...(period ? [period] : []), ...(asOf ? [`as of ${asOf}`] : [])].join(' · ')
+}
+
+/** Added after a coverage row's existing text when the bill is consolidated: inventory and security cover the connected account only. */
+export const THIS_ACCOUNT_ONLY = ' · this account only'
+
+/** "Dec 4, 3:05 PM", the viewer's time zone: the format the Costs page already uses for its cost data time. */
+export function costAsOfTime(iso: string | null | undefined): string | null {
+  if (!iso) return null
+  const at = new Date(iso)
+  return Number.isNaN(at.getTime()) ? null : at.toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+}
+
 /** "Nov 1–12 (UTC)", or "Nov 1 (UTC)" for one day: billed spend's own period; null for anything else. */
 export function spendPeriodLabel(section: ContextSection<CostSpendEvidence> | undefined): string | null {
   const period = section?.period

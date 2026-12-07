@@ -131,6 +131,15 @@ export function accountLabel(awsAccountId: string, nicknames: ReadonlyMap<string
   return `Account ending ${awsAccountId.slice(-4)}`
 }
 
+/**
+ * The "Spend changes by service" caption's account part when the connected account's Cost
+ * Explorer scope is a consolidated bill (ruling Q6, 2026-12-05): the trend is the whole bill,
+ * not one account's. Anomaly rows keep accountLabel (MA-D11: no per-row scope yet).
+ */
+export function consolidatedBillLabel(accountCount: number): string {
+  return `Consolidated bill (${accountCount} accounts)`
+}
+
 // ─── Groups (D3: one stored row per day, consecutive days shown as one row) ──
 
 export interface AnomalyGroup {

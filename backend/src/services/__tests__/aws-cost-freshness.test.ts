@@ -56,6 +56,13 @@ jest.mock('@aws-sdk/client-cost-explorer', () => {
 import awsCostService, { monthToDatePeriodUtc } from '../aws-cost.service';
 import { StatsController } from '../../controllers/stats.controller';
 import { ensureSharedFixtureTable } from '../../routes/__tests__/shared-fixture-tables';
+import { isBillingScopeInput, type CeInput } from '../../controllers/__tests__/dashboard-money-fixtures';
+
+// The month-to-date requests this file is about. A real fill is followed by the billing-scope
+// read (billing-scope.ts, at most once per UTC day); its answer here (none) only leaves the
+// scope unknown, and it is counted apart.
+const spendSends = () => mockSend.mock.calls.filter(([c]) => !isBillingScopeInput((c as { input: CeInput }).input)).length;
+const billingScopeSends = () => mockSend.mock.calls.filter(([c]) => isBillingScopeInput((c as { input: CeInput }).input)).length;
 
 const statsController = new StatsController();
 
@@ -140,7 +147,8 @@ describe('AWSCostService cost-freshness metadata', () => {
     const after = Date.now();
 
     expect(result.total).toBeCloseTo(123.45, 2);
-    expect(mockSend).toHaveBeenCalledTimes(1);
+    expect(spendSends()).toBe(1);
+    expect(billingScopeSends()).toBe(1);
     expect(result.fetchedAt).toBeDefined();
     const fetchedAtMs = new Date(result.fetchedAt!).getTime();
     expect(fetchedAtMs).toBeGreaterThanOrEqual(before);
@@ -157,7 +165,8 @@ describe('AWSCostService cost-freshness metadata', () => {
 
     expect(second.total).toBe(first.total);
     expect(second.fetchedAt).toBe(first.fetchedAt); // exact same original timestamp, not re-stamped
-    expect(mockSend).toHaveBeenCalledTimes(1); // Cost Explorer never called a second time
+    expect(spendSends()).toBe(1); // Cost Explorer never called a second time
+    expect(billingScopeSends()).toBe(1); // nor the billing-scope read: a cache hit reads nothing
   });
 
   it('in-flight de-duplication is preserved: concurrent calls for the same org share one Cost Explorer request and one fetchedAt', async () => {
@@ -172,7 +181,8 @@ describe('AWSCostService cost-freshness metadata', () => {
     resolveResponse(costExplorerResponse('AWS Lambda', '5.00'));
 
     const [r1, r2] = await Promise.all([p1, p2]);
-    expect(mockSend).toHaveBeenCalledTimes(1);
+    expect(spendSends()).toBe(1);
+    expect(billingScopeSends()).toBe(1);
     expect(r1.fetchedAt).toBe(r2.fetchedAt);
   });
 

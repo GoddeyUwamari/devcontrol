@@ -574,6 +574,7 @@ export default function DashboardPage() {
     // The spend tile's own face caption, so the two never word the same fact differently.
     costSource: spendCard?.caption,
     costSpend: costSummary?.spend,
+    costScopePending: costSummary?.billingScopePending === true,
     scanTime: coverage ? formatLocalWhen(lastCompletedScanIso(coverage), now) : null,
     intelligence: { loading: systemIntelligenceLoading || !organization?.id, components: systemIntelligence?.components },
     anomalies: anomalies.row,

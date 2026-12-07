@@ -66,7 +66,7 @@
     "- Scope: the AWS Cost Explorer billing scope of the connected IAM role",
     "- Connected AWS account: 123456789012",
     "- Linked-account filter: none (the query is not narrowed to the connected account)",
-    "- Consolidated billing: unknown (DevControl does not detect whether the connected account is a management/payer account, so this figure may or may not include other linked accounts)",
+    "- Consolidated billing: no (AWS Cost Explorer showed only the connected account on this month's bill)",
     "- Regions: all (the query is not region-filtered)",
     "- Period: month-to-date, 2026-12-01 through 2026-12-02 inclusive (December 1–2, 2026); 2026-12-02 was still in progress when this figure was obtained, so that day's spend is incomplete",
     "- Month-to-date spend: $13.30 for 2026-12-01 through 2026-12-02 (UTC); the latest days are still updating in AWS Cost Explorer, so this figure is incomplete and may change.",

@@ -300,13 +300,20 @@ export const SIDE_READS: readonly string[] = ['EC2, RDS, Lambda, S3 resource met
  * Extras on top of the 2 per fill: +1 per fill for the 6-month request (T6, also read by Cost
  * Optimization) and +1 per fill for the 1-year request (T12); +1 per fill (Fargate): the Fargate breakdown on
  * the Costs page, read only when the user opens it (GET /api/platform/costs/fargate, fargate-spend-build.md §4
- * Draft A); Check again = 1 (probe B); connecting an
- * account = 2 or 3 (probe B + home-region proposal C, up to 2 pages, in parallel; aws.routes.ts POST
- * /api/aws/accounts). CE-2 review M-1/L-2.
+ * Draft A); Check again = 1 or 2 (probe B, plus at most one billing-scope re-read at the next
+ * month-to-date fill: Check again marks the cached scope stale, ruling Q7); a scheduled Cost Summary
+ * report = up to 2 (at most one month-to-date read, when it is not cached, plus at most one
+ * billing-scope read; it never reads the 90-day trend; scheduled-reports job, report-generator.service.ts);
+ * connecting an account = 2 or 3 (probe B + home-region proposal C, up to 2 pages, in parallel;
+ * aws.routes.ts POST /api/aws/accounts). CE-2 review M-1/L-2.
  * Backend cache TTL: aws-cost.service.ts MONTHLY_COST_CACHE_TTL.
+ * Billing-scope truth fix (founder ruling 2026-12-05): +1 per UTC day of use for the billing-scope
+ * read (billing-scope.ts, started by the first month-to-date fill of the day) and +1 after each update,
+ * so 2–8 → 3–9 a day and about 2 → about 3 after an update. Combined with the Fargate clause in the
+ * founder-approved text when rebasing onto #417 (billing-scope-build.md §14.3, §14.4, §16).
  */
 export const COST_EXPLORER_BILLING_NOTE =
-  'Cost Explorer bills USD 0.01 per request to your AWS account. DevControl reuses each result for up to 4 hours and fetches fresh data after 00:00 UTC, so a day of use by one or two people typically makes 2–8 requests (USD 0.02–0.08), plus about 2 after each DevControl update. Opening Cost Optimization, the Fargate breakdown on the Costs page, or the 6-month or 1-year cost views, and Check again, each add one request; connecting an account adds two or three.'
+  'Cost Explorer bills USD 0.01 per request to your AWS account. DevControl reuses each result for up to 4 hours and fetches fresh data after 00:00 UTC, so a day of use by one or two people typically makes 3–9 requests (USD 0.03–0.09), plus about 3 after each DevControl update. Opening Cost Optimization, the Fargate breakdown on the Costs page, or the 6-month or 1-year cost views each add one request; Check again adds one or two requests; each scheduled cost report adds up to two; connecting an account adds two or three.'
 export const SIDE_SECURITY_TITLE = 'Security'
 export const SIDE_SECURITY: readonly string[] = ['Database stored on an encrypted disk (AWS EBS encryption)', 'Role credentials never stored']
 export const SIDE_NEED_HELP = 'Need help?'

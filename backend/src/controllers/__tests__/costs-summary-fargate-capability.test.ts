@@ -24,6 +24,7 @@ import type { Pool } from 'pg';
 import { StatsController } from '../stats.controller';
 import { AIChatContextRepository } from '../../repositories/ai-chat-context.repository';
 import { FARGATE_SPEND_BREAKDOWN_ENABLED_ENV } from '../../config/fargate-spend';
+import awsCostService from '../../services/aws-cost.service';
 
 const ORG = '00000000-0000-4000-8000-000000000001';
 const query = jest.fn();
@@ -72,4 +73,54 @@ describe('GET /costs/summary: the Fargate breakdown capability bit (L-4)', () =>
     expect(mockCostExplorerSend).not.toHaveBeenCalled();
     expect(query).not.toHaveBeenCalled();
   });
+});
+
+// Rebase onto #417 (billing-scope-build.md §16): the summary carries two independent optional bits,
+// fargateSpendBreakdown (this file) and billingScopePending (billing-scope review N-3 follow-up). Each is
+// present only when true; with both on, both keys are there and nothing else changes.
+describe('GET /costs/summary: fargateSpendBreakdown and billingScopePending together', () => {
+  /** Live Cost Explorer spend whose billing-scope read is (or is not) still running: the pending lookup is stubbed. */
+  function liveCosts(pending: boolean) {
+    jest.spyOn(AIChatContextRepository.prototype, 'gatherCostContext').mockResolvedValue({
+      costs: {
+        state: 'available',
+        costExplorer: { state: 'available', reason: null, code: null },
+        scope: { kind: 'cost_explorer', connectedAccountId: null, linkedAccountFilter: 'none', consolidatedBilling: 'unknown', regions: 'all' },
+        monthState: { reason: null },
+      },
+    } as never);
+    return jest.spyOn(awsCostService, 'billingScopePending').mockResolvedValue(pending);
+  }
+
+  it('both on: both keys are present and true, after the existing fields; nothing else changes', async () => {
+    liveCosts(false);
+    const neither = await costSummary();
+    expect('fargateSpendBreakdown' in neither.data).toBe(false);
+    expect('billingScopePending' in neither.data).toBe(false);
+
+    process.env[FARGATE_SPEND_BREAKDOWN_ENABLED_ENV] = 'true';
+    const lookup = liveCosts(true);
+    const both = await costSummary();
+    expect(both.success).toBe(true);
+    expect(both.data.fargateSpendBreakdown).toBe(true);
+    expect(both.data.billingScopePending).toBe(true);
+    expect(lookup).toHaveBeenCalledWith(ORG, 'unknown');
+    expect(Object.keys(both.data)).toEqual([...Object.keys(neither.data), 'fargateSpendBreakdown', 'billingScopePending']);
+    const { fargateSpendBreakdown, billingScopePending, ...rest } = both.data;
+    expect(JSON.stringify({ ...both, data: rest })).toBe(JSON.stringify(neither));
+    expect(mockCostExplorerSend).not.toHaveBeenCalled();
+  });
+
+  it.each([[false, false], [true, false], [false, true], [true, true]])(
+    'fargate %p, pending %p: each key only when its bit is on; without them the body is byte-identical', async (fargate, pending) => {
+      liveCosts(false);
+      const baseline = await costSummary();
+      if (fargate) process.env[FARGATE_SPEND_BREAKDOWN_ENABLED_ENV] = 'true';
+      liveCosts(pending);
+      const body = await costSummary();
+      expect('fargateSpendBreakdown' in body.data).toBe(fargate);
+      expect('billingScopePending' in body.data).toBe(pending);
+      const { fargateSpendBreakdown: _f, billingScopePending: _p, ...rest } = body.data;
+      expect(JSON.stringify({ ...body, data: rest })).toBe(JSON.stringify(baseline));
+    });
 });

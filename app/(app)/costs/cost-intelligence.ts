@@ -12,7 +12,7 @@ import { isNotReportedYet, isStillUpdating, type CostReportState } from '@/lib/c
 import { couldntRunSentence, resourcesNotFullyChecked } from '../cost-optimization/costScanBanner'
 import { costChecksRegionLine } from '../cost-optimization/costOptimizationCopy'
 import type { CostScanState } from '../cost-optimization/costScanState'
-import { formatUsd, monthHasUnfinishedDays } from './cost-display'
+import { billingScopePendingFor, consolidatedBillOf, costAsOfTime, formatUsd, LATEST_DAYS_REPORTING, monthHasUnfinishedDays, neutralSpendLine, spendPeriodLabel } from './cost-display'
 import { utcChartLabel } from './trend-chart-data'
 
 /** The page subtitle (spec item 5). */
@@ -347,7 +347,8 @@ export const COVERAGE_INTRO = "What DevControl read or checked for this page. It
 export const LOADING = 'Loading…'
 
 export interface CoverageInput {
-  spend: { section: ContextSection<CostSpendEvidence> | undefined; isLoading: boolean; isError: boolean }
+  /** scopePending: the summary's billingScopePending (founder addendum): scope rows take their neutral form. */
+  spend: { section: ContextSection<CostSpendEvidence> | undefined; isLoading: boolean; isError: boolean; scopePending?: boolean }
   trend: { isLoading: boolean; isError: boolean }
   scan: CostScanState
   /** The runs, latest first (GET /analysis-runs?source=all). */
@@ -368,9 +369,37 @@ function spendRow({ spend, trend }: CoverageInput): CoverageRow {
     return row('unavailable', 'No AWS Cost Explorer spend data is available.')
   }
   if (trend.isError) return row('partly_checked', "Month-to-date spend loaded from AWS Cost Explorer; the daily trend couldn't be retrieved.")
+  const notes = [
+    ...(monthHasUnfinishedDays(section) ? [LATEST_DAYS_REPORTING] : []),
+    ...(section.state === 'partial' ? ['partial data'] : []),
+  ]
+  const status = section.state === 'partial' ? 'partly_checked' : 'checked'
+  // The billing-scope read is still running (founder addendum): the neutral line, never "the
+  // connected account" or "whole bill", whatever the scope field says.
+  if (billingScopePendingFor(section, spend.scopePending)) return row(status, [neutralSpendLine(section), ...notes].join(' · '))
+  // A consolidated bill (billing-scope truth fix): the whole bill, with its account count.
+  // Single account and unknown keep the wording below.
+  const bill = consolidatedBillOf(section)
+  if (bill) return row(status, [consolidatedSpendLine(section, bill.linkedAccountCount), ...notes].join(' · '))
   const visible = 'Spend that the connected account can see in AWS Cost Explorer.'
   if (section.state === 'partial') return row('partly_checked', `${visible} Some of it is partial data.`)
   return row('checked', monthHasUnfinishedDays(section) ? `${visible} The latest days are still updating.` : visible)
+}
+
+/**
+ * "Your whole AWS bill: this account and 4 linked accounts · Cost Explorer · Dec 1–4 (UTC) ·
+ * as of Dec 4, 3:05 PM" (singular "account" for one). The period and time are left out
+ * when unknown, never invented.
+ */
+export function consolidatedSpendLine(section: ContextSection<CostSpendEvidence>, linkedAccountCount: number): string {
+  const period = spendPeriodLabel(section)
+  const asOf = costAsOfTime(section.asOf)
+  return [
+    `Your whole AWS bill: this account and ${linkedAccountCount} linked ${linkedAccountCount === 1 ? 'account' : 'accounts'}`,
+    'Cost Explorer',
+    ...(period ? [period] : []),
+    ...(asOf ? [`as of ${asOf}`] : []),
+  ].join(' · ')
 }
 
 /** The latest run that isn't still running (a running run has no results yet). */
@@ -460,12 +489,26 @@ const OTHER_ACCOUNTS_ROW: CoverageRow = {
 }
 
 /**
+ * "Other AWS accounts" (ruling Q4, 2026-12-05): for a consolidated bill, the linked accounts'
+ * spend is in the figures above but nothing else about them is checked. A single account or
+ * an unknown scope keeps OTHER_ACCOUNTS_ROW exactly.
+ */
+function otherAccountsRow({ spend }: CoverageInput): CoverageRow {
+  // While the scope is pending (founder addendum) the row is today's: it says where cost checks
+  // run, nothing about whose bill the spend is.
+  const bill = spend.isLoading || spend.isError || billingScopePendingFor(spend.section, spend.scopePending) ? null : consolidatedBillOf(spend.section)
+  if (!bill) return OTHER_ACCOUNTS_ROW
+  const n = bill.linkedAccountCount
+  return { ...OTHER_ACCOUNTS_ROW, detail: `Spend from ${n} linked ${n === 1 ? 'account' : 'accounts'} is included above. Their resources and security aren't checked.` }
+}
+
+/**
  * The rows of "What this page covers", from real signals only (Stage A §G).
  * No row is ever "checked" for regions or the whole account; a check that
  * didn't run, or a resource it couldn't fully check, makes its row "partly
  * checked", never "checked".
  */
 export function coverageRows(input: CoverageInput): CoverageRow[] {
-  return [spendRow(input), checksRow(input), regionsRow(input), plannedRow(input), savingsPlansRow(input), OTHER_ACCOUNTS_ROW]
+  return [spendRow(input), checksRow(input), regionsRow(input), plannedRow(input), savingsPlansRow(input), otherAccountsRow(input)]
     .filter((row): row is CoverageRow => row !== null)
 }

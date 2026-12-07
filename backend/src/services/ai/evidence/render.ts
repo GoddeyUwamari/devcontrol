@@ -202,11 +202,24 @@ function proseData(data: unknown): string[] {
   return lines;
 }
 
+/**
+ * Billing scope in words (billing-scope.ts): a count of linked accounts only, never
+ * their IDs or names. 'unknown' keeps the wording it always had.
+ */
+function consolidatedBillingProse(scope: Extract<ContextScope, { kind: 'cost_explorer' }>): string {
+  if (scope.consolidatedBilling === true && typeof scope.linkedAccountCount === 'number') {
+    const n = scope.linkedAccountCount;
+    return `consolidated billing: yes, this month's bill covers the connected account and ${n} linked ${n === 1 ? 'account' : 'accounts'}, while resources are checked only in the connected account`;
+  }
+  if (scope.consolidatedBilling === false) return 'consolidated billing: no, Cost Explorer showed only the connected account this month';
+  return 'consolidated billing unknown';
+}
+
 function scopeProse(scope: ContextScope): string {
   const account = 'connectedAccountId' in scope ? scope.connectedAccountId ?? 'unknown' : null;
   switch (scope.kind) {
     case 'organization': return `this DevControl organization, ${scope.window}`;
-    case 'cost_explorer': return `the AWS Cost Explorer billing scope of the connected IAM role (account ${account}); consolidated billing unknown; all regions`;
+    case 'cost_explorer': return `the AWS Cost Explorer billing scope of the connected IAM role (account ${account}); ${consolidatedBillingProse(scope)}; all regions`;
     case 'resource_inventory':
       // Multi-region PR 2: with the flag on, the regions the scan covered; without it, as before.
       return scope.regionScan

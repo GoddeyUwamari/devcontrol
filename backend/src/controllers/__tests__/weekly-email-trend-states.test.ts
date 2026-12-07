@@ -43,7 +43,7 @@ const NOW = new Date('2026-11-17T12:00:00.000Z');
 const THROUGH = '2026-11-13';
 
 function clearCostCaches(): void {
-  for (const key of ['monthlyCostCache', 'monthlyCostInFlight', 'costTrendCache', 'costTrendInFlight']) {
+  for (const key of ['monthlyCostCache', 'monthlyCostInFlight', 'costTrendCache', 'costTrendInFlight', 'billingScopeCache', 'billingScopeFailures', 'billingScopeInFlight']) {
     ((awsCostService as unknown as Record<string, Map<string, unknown>>)[key]).clear();
   }
 }
