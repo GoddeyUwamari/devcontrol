@@ -862,7 +862,7 @@ describe('customer role contract v2 (Compute Optimizer PR-1): DevControlComputeO
   });
 });
 
-describe('offline policy lint (scripts/lint-customer-role-policies.py): the allowlist, the pins and the CI step', () => {
+describe('offline policy lint (scripts/lint-customer-role-policies.py): the allowlists, the pins and the CI step', () => {
   const REPO = path.join(__dirname, '..', '..', '..');
   const script = fs.readFileSync(path.join(REPO, 'scripts', 'lint-customer-role-policies.py'), 'utf8');
   const requirements = fs.readFileSync(path.join(REPO, 'scripts', 'policy-lint-requirements.txt'), 'utf8');
@@ -878,6 +878,26 @@ describe('offline policy lint (scripts/lint-customer-role-policies.py): the allo
       .filter((p) => !sarActions.some((a) => wildcardMatch(p, a, true)));
     expect(matchingNothing).toEqual(allowed);
     expect(coStatements().filter((s) => s.Effect === 'Allow').flatMap((s) => s.Action).filter((a) => allowed.includes(a))).toEqual([]);
+  });
+
+  it('allow-lists exactly the ten DevControlDenyExtras names, for Parliament only, each Deny-only; it lints that file and checks Allows for them', () => {
+    const tuple = /ALLOWED_UNKNOWN_DENY_EXTRAS = \(([^)]*)\)/.exec(script);
+    expect(tuple).toBeTruthy();
+    const allowed = [...tuple![1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
+    expect(allowed).toEqual(APPROVED_DENY_EXTRAS);
+    // Deny-only: in DevControlDenyExtras's Deny, in no Allow of any inline policy.
+    expect(allowed.filter((a) => !denyExtrasStatements().some((s) => s.Effect === 'Deny' && s.Action.includes(a)))).toEqual([]);
+    const allows = [...inlineStatements(), ...coStatements(), ...denyExtrasStatements()].filter((s) => s.Effect === 'Allow').flatMap((s) => s.Action);
+    expect(allowed.filter((a) => allows.some((p) => wildcardMatch(p, a, true)))).toEqual([]);
+    // The file is linted, the extra allowance is Parliament's only, and the deny-only check runs on templates and policies.
+    expect(script).toMatch(/POLICY_FILES = \[[^\]]*'customer-role-deny-extras-policy\.json',?\s*\]/);
+    expect(script).toContain("if finding.get('issue') in ('UNKNOWN_ACTION', 'UNKNOWN_PREFIX') and action in ALLOWED_UNKNOWN_DENY_EXTRAS:");
+    expect(/def explained_cfn[\s\S]*?\n\n\n/.exec(script)![0]).not.toContain('ALLOWED_UNKNOWN_DENY_EXTRAS');
+    expect(script.match(/for name, entry in deny_extras_in_allow\((template_statements\(template\)|statements\(document\))\):/g)).toHaveLength(2);
+    // Its self-test: an 11th unknown Deny fails in both tools; the ten moved into an Allow are each reported.
+    expect(script).toContain("'an 11th unknown DevControlDenyExtras Deny', 'aidevops:DescribeMadeUpSupportLevel',");
+    expect(script).toMatch(/label, action, mutate = DENY_EXTRAS_UNKNOWN_CASE[\s\S]*?ok = tools == \{'cfn-lint', 'parliament'\}/);
+    expect(script).toMatch(/label, mutate = DENY_EXTRAS_MOVED_CASE[\s\S]*?for name in ALLOWED_UNKNOWN_DENY_EXTRAS for where in \(DENY_EXTRAS_POLICY_FILE\.name, 'devcontrol-role\.v2\.template\.json'\)/);
   });
 
   it('every requirement is pinned by version and SHA-256', () => {

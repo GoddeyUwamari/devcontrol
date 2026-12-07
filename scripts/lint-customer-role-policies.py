@@ -6,9 +6,9 @@ Offline lint of the customer role's policies (Compute Optimizer PR-1).
     rendered first (into a temporary directory outside the repository) with AWS's
     documented example account in place of {{PLATFORM_ACCOUNT_ID}}, so the trust
     principal is a valid ARN as in the hosted copy.
-  - Parliament on every inline policy (lib/aws/customer-role-inline-policy.json and
-    lib/aws/customer-role-co-policy.json), with the same example account in place of
-    <ACCOUNT_ID>.
+  - Parliament on every inline policy (lib/aws/customer-role-inline-policy.json,
+    lib/aws/customer-role-co-policy.json and lib/aws/customer-role-deny-extras-policy.json),
+    with the same example account in place of <ACCOUNT_ID>.
 
 No AWS call: both tools work from their bundled specifications, and they run with
 every AWS_* variable removed, AWS_CONFIG_FILE and AWS_SHARED_CREDENTIALS_FILE set to
@@ -22,6 +22,16 @@ action sits in a Deny statement and in no Allow statement of the same document. 
 match no Compute Optimizer action today, which is why both tools report them. Any
 other unknown action (in an Allow, or a fifth Deny entry) fails.
 
+Second exception (founder rulings on Q5, Dec 7): a Parliament UNKNOWN_ACTION or
+UNKNOWN_PREFIX finding for exactly one of ALLOWED_UNKNOWN_DENY_EXTRAS, the ten exact
+names in DevControlDenyExtras, again only where the name is in a Deny statement and in
+no Allow statement of the same document. Parliament 1.6.4 has no data for
+airflow-serverless, aws-external-anthropic or aidevops and lacks the three Bedrock
+actions. cfn-lint 1.61.0 knows all ten (it reports a misspelling of each), so no
+cfn-lint finding is accepted for them. Independently of what either tool knows, the
+lint fails when any Allow statement of any linted document names or matches one of
+the ten (check "deny-only").
+
 Fail closed: a linter that did not run is never "0 findings". The run stops (exit 2,
 naming the tool and why) when a tool is missing from PATH, `--version` fails, it cannot
 start, it prints a Python traceback, its output does not parse, or its exit status does
@@ -33,7 +43,9 @@ with no output, and the lint read that as 0 findings.)
 
 --self-test lints mutated copies of the files in a temporary directory and fails
 unless: the unmodified copy is clean; an unknown action in the Allow fails; a fifth
-unknown Deny wildcard fails; an allow-listed wildcard moved into the Allow fails. It
+unknown Deny wildcard fails; an allow-listed wildcard moved into the Allow fails; an
+11th unknown name in DevControlDenyExtras's Deny fails in both tools; and each of the
+ten DevControlDenyExtras names, moved into an Allow, fails. It
 then runs this script with stand-in tools on PATH and fails unless the lint exits 2 and
 names the tool when a tool cannot import (before or after --version), is missing from
 PATH, or exits 0 without output.
@@ -47,6 +59,7 @@ tool that did not run.
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -55,8 +68,13 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 TEMPLATE_SUBDIR = Path('lib') / 'aws' / 'cloudformation'
-POLICY_FILES = [Path('lib') / 'aws' / 'customer-role-inline-policy.json', Path('lib') / 'aws' / 'customer-role-co-policy.json']
+POLICY_FILES = [
+    Path('lib') / 'aws' / 'customer-role-inline-policy.json',
+    Path('lib') / 'aws' / 'customer-role-co-policy.json',
+    Path('lib') / 'aws' / 'customer-role-deny-extras-policy.json',
+]
 CO_POLICY_FILE = Path('lib') / 'aws' / 'customer-role-co-policy.json'
+DENY_EXTRAS_POLICY_FILE = Path('lib') / 'aws' / 'customer-role-deny-extras-policy.json'
 EXAMPLE_ACCOUNT = '111122223333'  # AWS's documented example account ID; never a real one.
 
 # Exactly these four Deny actions may be reported as unknown (founder ruling Q4, Dec 4).
@@ -65,6 +83,21 @@ ALLOWED_UNKNOWN_DENY_ACTIONS = (
     'compute-optimizer:Start*',
     'compute-optimizer:Tag*',
     'compute-optimizer:Untag*',
+)
+
+# Exactly these ten DevControlDenyExtras names may be reported unknown by Parliament
+# (founder rulings on Q5, Dec 7), and only where the name is Deny-only in that document.
+ALLOWED_UNKNOWN_DENY_EXTRAS = (
+    'airflow-serverless:GetWorkflow',
+    'aws-external-anthropic:GetAgent',
+    'aws-external-anthropic:GetSkill',
+    'bedrock:ExportAutomatedReasoningPolicyVersion',
+    'bedrock:GetAutomatedReasoningPolicyAnnotations',
+    'bedrock:GetRetrievalInstruction',
+    'access-analyzer:CheckAccessNotGranted',
+    'access-analyzer:CheckNoNewAccess',
+    'access-analyzer:CheckNoPublicAccess',
+    'aidevops:DescribeSupportLevel',
 )
 
 
@@ -144,11 +177,32 @@ def explained_cfn(template: dict, finding: dict) -> bool:
 
 
 def explained_parliament(document: dict, finding: dict) -> bool:
-    """Parliament UNKNOWN_ACTION for one allow-listed action that is Deny-only in that document."""
-    if finding.get('issue') != 'UNKNOWN_ACTION':
-        return False
+    """Parliament UNKNOWN_ACTION for one allow-listed action, or UNKNOWN_ACTION/UNKNOWN_PREFIX for one
+    DevControlDenyExtras name, that is Deny-only in that document."""
     action = finding.get('location', {}).get('string')
-    return action in ALLOWED_UNKNOWN_DENY_ACTIONS and deny_only(statements(document), action)
+    if finding.get('issue') == 'UNKNOWN_ACTION' and action in ALLOWED_UNKNOWN_DENY_ACTIONS:
+        return deny_only(statements(document), action)
+    if finding.get('issue') in ('UNKNOWN_ACTION', 'UNKNOWN_PREFIX') and action in ALLOWED_UNKNOWN_DENY_EXTRAS:
+        return deny_only(statements(document), action)
+    return False
+
+
+def wildcard_match(pattern: str, action: str) -> bool:
+    """IAM action matching: case-insensitive, * any run, ? one character."""
+    body = ''.join('.*' if c == '*' else '.' if c == '?' else re.escape(c) for c in pattern)
+    return re.fullmatch(body, action, re.I | re.S) is not None
+
+
+def deny_extras_in_allow(document_statements: list) -> list:
+    """Every DevControlDenyExtras name that an Allow statement names or matches, as (name, Allow entry)."""
+    hits = []
+    for s in document_statements:
+        if s.get('Effect') != 'Allow':
+            continue
+        for entry in as_list(s.get('Action', [])):
+            if isinstance(entry, str):
+                hits.extend((name, entry) for name in ALLOWED_UNKNOWN_DENY_EXTRAS if wildcard_match(entry, name))
+    return hits
 
 
 def offline_env() -> dict:
@@ -250,6 +304,10 @@ def lint(root: Path, quiet: bool = False) -> list:
             rendered = Path(work) / template_file.name
             rendered.write_text(rendered_text, encoding='utf-8')
             template = json.loads(rendered_text)
+            for name, entry in deny_extras_in_allow(template_statements(template)):
+                desc = f'{template_file.name}: {name} is allowed by an Allow ({entry}); it must stay Deny-only'
+                unexplained.append(('deny-only', template_file.name, desc))
+                say(f'UNEXPLAINED deny-only {desc}')
             findings = cfn_lint_findings(cfn_lint, template_file.name, rendered)
             for f in findings:
                 line = f.get('Location', {}).get('Start', {}).get('LineNumber')
@@ -264,10 +322,16 @@ def lint(root: Path, quiet: bool = False) -> list:
         policy = root / rel
         text = policy.read_text(encoding='utf-8').replace('<ACCOUNT_ID>', EXAMPLE_ACCOUNT)
         document = json.loads(text)
+        for name, entry in deny_extras_in_allow(statements(document)):
+            desc = f'{policy.name}: {name} is allowed by an Allow ({entry}); it must stay Deny-only'
+            unexplained.append(('deny-only', policy.name, desc))
+            say(f'UNEXPLAINED deny-only {desc}')
         findings = parliament_findings(parliament, policy.name, text)
         for f in findings:
             ok = explained_parliament(document, f)
-            desc = f"{policy.name}:{f.get('location', {}).get('line')} {f.get('issue')} {f.get('severity')} {f.get('detail', '')[:120]}"
+            # UNKNOWN_PREFIX's detail names only the prefix: the location string names the action.
+            desc = (f"{policy.name}:{f.get('location', {}).get('line')} {f.get('issue')} {f.get('severity')} {f.get('detail', '')[:120]}"
+                    f" [{str(f.get('location', {}).get('string'))[:120]}]")
             if not ok:
                 unexplained.append(('parliament', policy.name, desc))
             say(f"{'explained  ' if ok else 'UNEXPLAINED'} parliament {desc}")
@@ -286,9 +350,9 @@ def copy_tree(dest: Path) -> None:
         shutil.copy2(REPO / rel, dest / rel)
 
 
-def mutate_co(root: Path, mutate) -> None:
-    """Applies `mutate(statements)` to DevControlComputeOptimizerRead in the policy file and in every template carrying it."""
-    policy = root / CO_POLICY_FILE
+def mutate_policy(root: Path, policy_file: Path, policy_name: str, mutate) -> None:
+    """Applies `mutate(statements)` to `policy_name` in its policy file and in every template carrying it."""
+    policy = root / policy_file
     doc = json.loads(policy.read_text(encoding='utf-8'))
     mutate(doc['Statement'])
     policy.write_text(json.dumps(doc, indent=2) + '\n', encoding='utf-8')
@@ -297,12 +361,20 @@ def mutate_co(root: Path, mutate) -> None:
         template = json.loads(template_file.read_text(encoding='utf-8'))
         for resource in template.get('Resources', {}).values():
             for p in resource.get('Properties', {}).get('Policies', []) or []:
-                if p.get('PolicyName') == 'DevControlComputeOptimizerRead':
+                if p.get('PolicyName') == policy_name:
                     mutate(p['PolicyDocument']['Statement'])
                     carried += 1
         template_file.write_text(json.dumps(template, indent=2) + '\n', encoding='utf-8')
     if carried == 0:
-        raise SetupError('self-test: no template carries DevControlComputeOptimizerRead')
+        raise SetupError(f'self-test: no template carries {policy_name}')
+
+
+def mutate_co(root: Path, mutate) -> None:
+    mutate_policy(root, CO_POLICY_FILE, 'DevControlComputeOptimizerRead', mutate)
+
+
+def mutate_deny_extras(root: Path, mutate) -> None:
+    mutate_policy(root, DENY_EXTRAS_POLICY_FILE, 'DevControlDenyExtras', mutate)
 
 
 def by_effect(effect):
@@ -310,6 +382,21 @@ def by_effect(effect):
         return next(s for s in sts if s['Effect'] == effect)
     return pick
 
+
+def ten_moved_into_an_allow(sts: list) -> None:
+    """DevControlDenyExtras's Deny emptied of the ten, and an Allow naming them added."""
+    for s in sts:
+        s['Action'] = [a for a in s['Action'] if a not in ALLOWED_UNKNOWN_DENY_EXTRAS] or ['access-analyzer:ValidatePolicy']
+    sts.append({'Sid': 'SelfTestMovedIntoAllow', 'Effect': 'Allow', 'Action': list(ALLOWED_UNKNOWN_DENY_EXTRAS), 'Resource': '*'})
+
+
+# (label, the 11th name, mutate): an 11th unknown name in DevControlDenyExtras's Deny must fail in both tools.
+DENY_EXTRAS_UNKNOWN_CASE = (
+    'an 11th unknown DevControlDenyExtras Deny', 'aidevops:DescribeMadeUpSupportLevel',
+    lambda sts: sts[-1]['Action'].append('aidevops:DescribeMadeUpSupportLevel'),
+)
+# Each of the ten, moved into an Allow, must be reported by the deny-only check.
+DENY_EXTRAS_MOVED_CASE = ('the ten DevControlDenyExtras names moved into an Allow', ten_moved_into_an_allow)
 
 SELF_TEST_CASES = [
     ('an unknown action in the Allow', 'compute-optimizer:GetMadeUpRecommendations',
@@ -378,6 +465,29 @@ def self_test() -> int:
             print(f"self-test {label} ({action}): unexplained from {sorted(tools) or 'none'} {'(ok)' if ok else '(FAIL)'}")
             if not ok:
                 failures.append(label)
+        label, action, mutate = DENY_EXTRAS_UNKNOWN_CASE
+        root = Path(work) / 'deny-extras-unknown'
+        copy_tree(root)
+        mutate_deny_extras(root, mutate)
+        found = lint(root, quiet=True)
+        short = action.split(':', 1)[1].lower()
+        tools = {t for t, _, desc in found if action in desc or f"'{short}'" in desc}
+        ok = tools == {'cfn-lint', 'parliament'}
+        print(f"self-test {label} ({action}): unexplained from {sorted(tools) or 'none'} {'(ok)' if ok else '(FAIL)'}")
+        if not ok:
+            failures.append(label)
+        label, mutate = DENY_EXTRAS_MOVED_CASE
+        root = Path(work) / 'deny-extras-moved'
+        copy_tree(root)
+        mutate_deny_extras(root, mutate)
+        found = lint(root, quiet=True)
+        # In the policy file and in the template: each name, from the deny-only check.
+        missed = [(name, where) for name in ALLOWED_UNKNOWN_DENY_EXTRAS for where in (DENY_EXTRAS_POLICY_FILE.name, 'devcontrol-role.v2.template.json')
+                  if not any(t == 'deny-only' and f == where and desc.startswith(f'{where}: {name} ') for t, f, desc in found)]
+        ok = not missed
+        print(f"self-test {label}: {len(ALLOWED_UNKNOWN_DENY_EXTRAS) * 2 - len(missed)}/{len(ALLOWED_UNKNOWN_DENY_EXTRAS) * 2} reported by deny-only {'(ok)' if ok else '(FAIL) missed ' + str(missed)}")
+        if not ok:
+            failures.append(label)
         for i, (label, name, source, reason) in enumerate(TOOL_FAILURE_CASES):
             run = run_with_stand_in(Path(work) / f'bin{i}', name, source)
             err = run.stderr or ''
