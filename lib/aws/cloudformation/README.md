@@ -38,6 +38,15 @@ rendered from this file by `scripts/render-customer-role-template.js`.
   template here and Parliament on every inline policy, with no AWS call (CI's lint
   job runs it; the tool versions are pinned in `scripts/policy-lint-requirements.txt`).
   Never use `aws cloudformation validate-template` for this: it is an AWS call.
+- **Managed-policy drift.** SecurityAudit and ViewOnlyAccess change without notice.
+  `backend/src/__tests__/managed-policy-drift.static.test.ts` fails CI on a managed-policy
+  action with no reviewed entry in `fixtures/iam/managed-policy-classification.json`, on a
+  recorded SAR access level that differs from the pinned `fixtures/iam/sar-snapshot.json`,
+  and on a managed-policy wildcard that matches an action missing from
+  `fixtures/iam/managed-policy-wildcard-baseline.json`. To refresh, a person runs
+  `python3 scripts/refresh-iam-fixtures.py --out <dir outside the repo>` (public
+  docs.aws.amazon.com pages only), reviews the proposals and the new actions, and commits
+  the fixtures and the classification together. Nothing updates a baseline by itself.
 
 ## Publishing a version (founder, by hand)
 
