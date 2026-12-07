@@ -4,6 +4,8 @@
  * pagination cap, and that the policy document never leaves the module.
  * Version-aware (Compute Optimizer PR-1): DevControlComputeOptimizerRead's own
  * verdict and the role's contract (a v1 role is contract 1, never "differs").
+ * Role contract v2's third inline policy, DevControlDenyExtras (Q5 rulings, Dec 7): its
+ * own verdict, the contract read from the three-policy manifest, never from a count.
  * A fake IAM client; no AWS. Placeholders only.
  */
 import * as fs from 'fs';
@@ -12,6 +14,9 @@ import { GetRolePolicyCommand, ListAttachedRolePoliciesCommand, ListRolePolicies
 import {
   COMPUTE_OPTIMIZER_POLICY_NAME,
   CUSTOMER_ROLE_CONTRACT_VERSION,
+  DENY_EXTRAS_POLICY_NAME,
+  ROLE_CONTRACT_MANIFEST,
+  ROLE_CONTRACT_POLICIES,
   MAX_PAGES,
   READ_ONLY_ACCESS_ARN,
   SECURITY_AUDIT_ARN,
@@ -21,11 +26,16 @@ import {
   computeOptimizerPolicyFingerprint,
   computeOptimizerReadVerdict,
   contractFingerprint,
+  denyExtrasPolicyFingerprint,
+  denyExtrasVerdict,
   readExtrasVerdict,
+  roleContractFingerprint,
+  roleContractManifest,
   roleContractVersionOf,
   roleNameOf,
   savedRoleContractVersion,
   type ComputeOptimizerReadVerdict,
+  type DenyExtrasVerdict,
   type IamSender,
   type PolicyCompareResult,
   type ReadExtrasVerdict,
@@ -41,6 +51,13 @@ const BACKEND_CO_COPY = path.join(__dirname, '../../config/customer-role-co-poli
 const coPolicy = () => JSON.parse(fs.readFileSync(ROOT_CO_POLICY, 'utf8'));
 /** SHA-256 of the canonical DevControlComputeOptimizerRead (role contract v2). */
 const CO_POLICY_FINGERPRINT = '51fe499baad6359ae27390e5ae73421a6a0cb9162d2a68e3a83674a9e23b5402';
+const ROOT_DENY_EXTRAS = path.join(__dirname, '../../../../lib/aws/customer-role-deny-extras-policy.json');
+const BACKEND_DENY_EXTRAS_COPY = path.join(__dirname, '../../config/customer-role-deny-extras-policy.json');
+const denyPolicy = () => JSON.parse(fs.readFileSync(ROOT_DENY_EXTRAS, 'utf8'));
+/** SHA-256 of the canonical DevControlDenyExtras (role contract v2, Q5 rulings Dec 7). */
+const DENY_EXTRAS_FINGERPRINT = '27e8eed5a24c19d29eaba12ba5c3a54ab08896f54e3835b85cb775c577ad081a';
+/** SHA-256 of each contract's canonical three-policy manifest (roleContractManifest). */
+const MANIFEST_FINGERPRINT = { 1: '4da56a38ca7717ac4540cea7083baa1496439adee2e598652d96110a3144b401', 2: '840a3e28f5186571eaa520952799ca8b53ed026364bce712f14a117cb952e339' } as const;
 
 const contract = () => JSON.parse(fs.readFileSync(ROOT_POLICY, 'utf8').split('<ACCOUNT_ID>').join(ACCOUNT));
 const encode = (doc: unknown) => encodeURIComponent(JSON.stringify(doc));
@@ -66,6 +83,59 @@ describe('the contract', () => {
 
   it('role contract v2\'s DevControlComputeOptimizerRead is this exact policy (a change needs a new contract version and this pin)', () => {
     expect(computeOptimizerPolicyFingerprint()).toBe(CO_POLICY_FINGERPRINT);
+  });
+
+  it('the backend copy of DevControlDenyExtras is byte-identical to lib/aws/customer-role-deny-extras-policy.json', () => {
+    expect(fs.readFileSync(BACKEND_DENY_EXTRAS_COPY, 'utf8')).toBe(fs.readFileSync(ROOT_DENY_EXTRAS, 'utf8'));
+  });
+
+  it('role contract v2\'s DevControlDenyExtras is this exact policy (a change needs a new contract version and this pin)', () => {
+    expect(denyExtrasPolicyFingerprint()).toBe(DENY_EXTRAS_FINGERPRINT);
+  });
+
+  it('the manifest: v1 is DevControlReadExtras alone, v2 is all three; each canonical manifest is pinned', () => {
+    expect(ROLE_CONTRACT_POLICIES).toEqual(['DevControlReadExtras', 'DevControlComputeOptimizerRead', 'DevControlDenyExtras']);
+    expect(ROLE_CONTRACT_MANIFEST).toEqual({ 1: ['DevControlReadExtras'], 2: ['DevControlReadExtras', 'DevControlComputeOptimizerRead', 'DevControlDenyExtras'] });
+    const v1 = JSON.parse(roleContractManifest(1));
+    const v2 = JSON.parse(roleContractManifest(2));
+    expect(v1.map(([name, doc]: [string, string | null]) => [name, doc === null])).toEqual([['DevControlReadExtras', false], ['DevControlComputeOptimizerRead', true], ['DevControlDenyExtras', true]]);
+    expect(v2.map(([name, doc]: [string, string | null]) => [name, doc === null])).toEqual([['DevControlReadExtras', false], ['DevControlComputeOptimizerRead', false], ['DevControlDenyExtras', false]]);
+    // v1's DevControlReadExtras entry is v2's, unchanged.
+    expect(v2[0]).toEqual(v1[0]);
+    expect(roleContractFingerprint(1)).toBe(MANIFEST_FINGERPRINT[1]);
+    expect(roleContractFingerprint(2)).toBe(MANIFEST_FINGERPRINT[2]);
+    expect(roleContractManifest(2)).not.toMatch(/(?<!\d)\d{12}(?!\d)/);
+  });
+});
+
+describe('denyExtrasVerdict', () => {
+  it('the approved policy matches, in equivalent forms too', () => {
+    expect(denyExtrasVerdict(encode(denyPolicy()))).toBe('matches');
+    const doc = denyPolicy();
+    doc.Statement.reverse();
+    for (const st of doc.Statement) { delete st.Sid; st.Action = [...st.Action].reverse().map((a: string) => a.toUpperCase()); }
+    expect(denyExtrasVerdict(encode(doc))).toBe('matches');
+    expect(denyExtrasVerdict(JSON.stringify(denyPolicy()))).toBe('matches');
+  });
+
+  it.each([
+    ['one Deny name dropped', (d: any) => { d.Statement[0].Action.pop(); }],
+    ['one Deny name misspelled', (d: any) => { d.Statement[1].Action[3] = 'aidevops:DescribeSupportLevels'; }],
+    ['a wildcard added', (d: any) => { d.Statement[1].Action.push('access-analyzer:Check*'); }],
+    ['a name replaced by a wildcard', (d: any) => { d.Statement[1].Action = ['access-analyzer:Check*', 'aidevops:DescribeSupportLevel']; }],
+    ['a statement removed', (d: any) => { d.Statement.pop(); }],
+    ['Effect changed to Allow', (d: any) => { d.Statement[0].Effect = 'Allow'; }],
+    ['a Condition added', (d: any) => { d.Statement[0].Condition = { Bool: { 'aws:SecureTransport': 'true' } }; }],
+    ['the Compute Optimizer policy instead', () => coPolicy()],
+  ])('%s differs', (_label, mutate) => {
+    const doc = denyPolicy();
+    const replaced = mutate(doc);
+    expect(denyExtrasVerdict(encode(replaced ?? doc))).toBe('differs');
+  });
+
+  it('garbage differs', () => {
+    expect(denyExtrasVerdict('%7Bnot json')).toBe('differs');
+    expect(denyExtrasVerdict(undefined)).toBe('differs');
   });
 });
 
@@ -100,27 +170,39 @@ describe('computeOptimizerReadVerdict', () => {
 
 describe('roleContractVersionOf', () => {
   const VERDICTS: ReadExtrasVerdict[] = ['matches', 'differs', 'missing', 'unreadable'];
-  /** The rule, written out independently for every combination. */
-  function expected(readExtras: ReadExtrasVerdict, co: ComputeOptimizerReadVerdict, readOnlyAccess: boolean): RoleContractVersion {
-    if (readExtras === 'matches' && co === 'matches') return 2;
+  /** The founder's rule (Q5, Dec 7), written out independently for every combination. */
+  function expected(readExtras: ReadExtrasVerdict, co: ComputeOptimizerReadVerdict, deny: DenyExtrasVerdict, readOnlyAccess: boolean): RoleContractVersion {
+    if (readExtras === 'matches' && co === 'matches' && deny === 'matches') return 2;
     if (readOnlyAccess) return 'capable';
-    if (readExtras === 'unreadable' || co === 'unreadable') return 'unknown';
-    if (readExtras === 'matches' && co === 'missing') return 1;
+    if ([readExtras, co, deny].includes('unreadable')) return 'unknown';
+    if (readExtras === 'matches' && co === 'missing' && deny === 'missing') return 1;
     return 'none';
   }
 
-  it('every combination of verdicts', () => {
-    for (const readExtras of VERDICTS) for (const computeOptimizerRead of VERDICTS) for (const readOnlyAccess of [false, true]) {
-      const got = roleContractVersionOf({ readExtras, computeOptimizerRead, readOnlyAccess });
-      expect({ readExtras, computeOptimizerRead, readOnlyAccess, got }).toEqual({ readExtras, computeOptimizerRead, readOnlyAccess, got: expected(readExtras, computeOptimizerRead, readOnlyAccess) });
+  it('every combination of verdicts (4 x 4 x 4 x 2 = 128)', () => {
+    let n = 0;
+    for (const readExtras of VERDICTS) for (const computeOptimizerRead of VERDICTS) for (const denyExtras of VERDICTS) for (const readOnlyAccess of [false, true]) {
+      const got = roleContractVersionOf({ readExtras, computeOptimizerRead, denyExtras, readOnlyAccess });
+      expect({ readExtras, computeOptimizerRead, denyExtras, readOnlyAccess, got })
+        .toEqual({ readExtras, computeOptimizerRead, denyExtras, readOnlyAccess, got: expected(readExtras, computeOptimizerRead, denyExtras, readOnlyAccess) });
+      n++;
     }
+    expect(n).toBe(128);
   });
 
-  it('2 only when both inline policies match; ReadOnlyAccess alone is capable, never 2; v1 is 1, never differs or none', () => {
-    expect(roleContractVersionOf({ readExtras: 'matches', computeOptimizerRead: 'matches', readOnlyAccess: false })).toBe(2);
-    expect(roleContractVersionOf({ readExtras: 'missing', computeOptimizerRead: 'missing', readOnlyAccess: true })).toBe('capable');
-    expect(roleContractVersionOf({ readExtras: 'matches', computeOptimizerRead: 'missing', readOnlyAccess: false })).toBe(1);
-    expect(roleContractVersionOf({ readExtras: 'matches', computeOptimizerRead: 'differs', readOnlyAccess: false })).toBe('none');
+  it('2 only when all three match; v1 only with both v2 policies missing; a partial v2 is none, never 1 or 2', () => {
+    const v = (readExtras: ReadExtrasVerdict, computeOptimizerRead: ReadExtrasVerdict, denyExtras: ReadExtrasVerdict, readOnlyAccess = false) =>
+      roleContractVersionOf({ readExtras, computeOptimizerRead, denyExtras, readOnlyAccess });
+    expect(v('matches', 'matches', 'matches')).toBe(2);
+    expect(v('matches', 'missing', 'missing')).toBe(1);
+    expect(v('matches', 'matches', 'missing')).toBe('none');
+    expect(v('matches', 'missing', 'matches')).toBe('none');
+    expect(v('matches', 'matches', 'differs')).toBe('none');
+    expect(v('matches', 'differs', 'missing')).toBe('none');
+    expect(v('matches', 'missing', 'differs')).toBe('none');
+    expect(v('missing', 'missing', 'missing', true)).toBe('capable');
+    expect(v('matches', 'matches', 'matches', true)).toBe(2);
+    expect(v('matches', 'matches', 'unreadable')).toBe('unknown');
   });
 });
 
@@ -193,6 +275,8 @@ function fakeIam(answer: {
   document?: unknown | Error;
   /** DevControlComputeOptimizerRead's document; when absent the fake answers with `document`. */
   coDocument?: unknown | Error;
+  /** DevControlDenyExtras's document; when absent the fake answers with `document`. */
+  denyDocument?: unknown | Error;
   truncateForever?: boolean;
 }): IamSender & { calls: string[] } {
   const calls: string[] = [];
@@ -212,7 +296,9 @@ function fakeIam(answer: {
       if (command instanceof GetRolePolicyCommand) {
         const name = (command as GetRolePolicyCommand).input.PolicyName;
         calls.push(name === 'DevControlReadExtras' ? 'GetRolePolicy' : `GetRolePolicy ${name}`);
-        const document = name === COMPUTE_OPTIMIZER_POLICY_NAME && 'coDocument' in answer ? answer.coDocument : answer.document;
+        const document = name === COMPUTE_OPTIMIZER_POLICY_NAME && 'coDocument' in answer ? answer.coDocument
+          : name === DENY_EXTRAS_POLICY_NAME && 'denyDocument' in answer ? answer.denyDocument
+            : answer.document;
         if (document instanceof Error) throw document;
         return { RoleName: 'DevControlRole', PolicyName: name, PolicyDocument: document };
       }
@@ -231,7 +317,7 @@ describe('compareRolePolicies', () => {
     expect(await compare(iam)).toEqual({
       unreadable: false, securityAudit: 'attached', viewOnlyAccess: 'attached', readExtras: 'matches',
       readOnlyAccess: false, otherAwsManaged: [], otherCount: 0, contractVersion: 1,
-      computeOptimizerRead: 'missing', roleContractVersion: 1,
+      computeOptimizerRead: 'missing', denyExtras: 'missing', roleContractVersion: 1,
     });
     expect(iam.calls).toEqual(['ListAttachedRolePolicies', 'ListRolePolicies', 'GetRolePolicy']);
   });
@@ -293,30 +379,70 @@ describe('compareRolePolicies', () => {
 describe('compareRolePolicies, version-aware (role contract v2)', () => {
   const RECOMMENDED = [SECURITY_AUDIT_ARN, VIEW_ONLY_ACCESS_ARN];
 
-  it('a v1 role: contract 1, Compute Optimizer policy missing, DevControlReadExtras matches; no extra IAM call', async () => {
+  const V2_INLINE = ['DevControlReadExtras', COMPUTE_OPTIMIZER_POLICY_NAME, DENY_EXTRAS_POLICY_NAME];
+  const v2Answer = { attached: RECOMMENDED, inline: V2_INLINE, document: encode(contract()), coDocument: encode(coPolicy()), denyDocument: encode(denyPolicy()) };
+
+  it('a v1 role: contract 1, both v2 policies missing, DevControlReadExtras matches; no extra IAM call', async () => {
     const iam = fakeIam({ attached: RECOMMENDED, inline: ['DevControlReadExtras'], document: encode(contract()) });
     const result = await compare(iam);
-    expect(result).toMatchObject({ readExtras: 'matches', computeOptimizerRead: 'missing', roleContractVersion: 1, otherCount: 0, contractVersion: 1 });
+    expect(result).toMatchObject({ readExtras: 'matches', computeOptimizerRead: 'missing', denyExtras: 'missing', roleContractVersion: 1, otherCount: 0, contractVersion: 1 });
     expect(JSON.stringify(result)).not.toMatch(/differs/);
     expect(iam.calls).toEqual(['ListAttachedRolePolicies', 'ListRolePolicies', 'GetRolePolicy']);
   });
 
-  it('a v2 role: both inline policies match, contract 2', async () => {
-    const iam = fakeIam({ attached: RECOMMENDED, inline: ['DevControlReadExtras', COMPUTE_OPTIMIZER_POLICY_NAME], document: encode(contract()), coDocument: encode(coPolicy()) });
-    expect(await compare(iam)).toMatchObject({ readExtras: 'matches', computeOptimizerRead: 'matches', roleContractVersion: 2 });
-    expect(iam.calls).toEqual(['ListAttachedRolePolicies', 'ListRolePolicies', 'GetRolePolicy', `GetRolePolicy ${COMPUTE_OPTIMIZER_POLICY_NAME}`]);
+  it('a v2 role: all three inline policies match, contract 2, otherCount 0', async () => {
+    const iam = fakeIam(v2Answer);
+    expect(await compare(iam)).toMatchObject({ readExtras: 'matches', computeOptimizerRead: 'matches', denyExtras: 'matches', roleContractVersion: 2, otherCount: 0 });
+    expect(iam.calls).toEqual(['ListAttachedRolePolicies', 'ListRolePolicies', 'GetRolePolicy', `GetRolePolicy ${COMPUTE_OPTIMIZER_POLICY_NAME}`, `GetRolePolicy ${DENY_EXTRAS_POLICY_NAME}`]);
   });
 
   it('an edited Compute Optimizer policy differs on its own verdict only: DevControlReadExtras still matches, contract none', async () => {
     const edited = coPolicy();
     edited.Statement[0].Action.push('compute-optimizer:GetRDSDatabaseRecommendations');
-    const result = await compare(fakeIam({ attached: RECOMMENDED, inline: ['DevControlReadExtras', COMPUTE_OPTIMIZER_POLICY_NAME], document: encode(contract()), coDocument: encode(edited) }));
-    expect(result).toMatchObject({ readExtras: 'matches', computeOptimizerRead: 'differs', roleContractVersion: 'none' });
+    const result = await compare(fakeIam({ ...v2Answer, coDocument: encode(edited) }));
+    expect(result).toMatchObject({ readExtras: 'matches', computeOptimizerRead: 'differs', denyExtras: 'matches', roleContractVersion: 'none' });
   });
 
   it('the Compute Optimizer policy refused: its verdict unreadable, contract unknown, the rest still reported', async () => {
-    const result = await compare(fakeIam({ attached: RECOMMENDED, inline: ['DevControlReadExtras', COMPUTE_OPTIMIZER_POLICY_NAME], document: encode(contract()), coDocument: denied() }));
-    expect(result).toMatchObject({ unreadable: false, readExtras: 'matches', computeOptimizerRead: 'unreadable', roleContractVersion: 'unknown', securityAudit: 'attached' });
+    const result = await compare(fakeIam({ ...v2Answer, coDocument: denied() }));
+    expect(result).toMatchObject({ unreadable: false, readExtras: 'matches', computeOptimizerRead: 'unreadable', denyExtras: 'matches', roleContractVersion: 'unknown', securityAudit: 'attached' });
+  });
+
+  it.each([
+    ['one Deny name dropped', (d: any) => { d.Statement[0].Action.pop(); }],
+    ['one Deny name misspelled', (d: any) => { d.Statement[0].Action[0] = 'airflow-serverless:GetWorkflows'; }],
+    ['a wildcard added', (d: any) => { d.Statement[0].Action.push('bedrock:Get*'); }],
+  ])('DevControlDenyExtras edited (%s): its own verdict differs, the others match, contract none', async (_label, mutate) => {
+    const edited = denyPolicy();
+    mutate(edited);
+    const result = await compare(fakeIam({ ...v2Answer, denyDocument: encode(edited) }));
+    expect(result).toMatchObject({ readExtras: 'matches', computeOptimizerRead: 'matches', denyExtras: 'differs', roleContractVersion: 'none' });
+  });
+
+  it('DevControlDenyExtras refused: its verdict unreadable, contract unknown, the rest still reported', async () => {
+    const result = await compare(fakeIam({ ...v2Answer, denyDocument: denied() }));
+    expect(result).toMatchObject({ unreadable: false, readExtras: 'matches', computeOptimizerRead: 'matches', denyExtras: 'unreadable', roleContractVersion: 'unknown' });
+  });
+
+  it('a partial update reports each policy and is neither 1 nor 2', async () => {
+    const coOnly = await compare(fakeIam({ ...v2Answer, inline: ['DevControlReadExtras', COMPUTE_OPTIMIZER_POLICY_NAME] }));
+    expect(coOnly).toMatchObject({ readExtras: 'matches', computeOptimizerRead: 'matches', denyExtras: 'missing', roleContractVersion: 'none', otherCount: 0 });
+    const denyOnly = await compare(fakeIam({ ...v2Answer, inline: ['DevControlReadExtras', DENY_EXTRAS_POLICY_NAME] }));
+    expect(denyOnly).toMatchObject({ readExtras: 'matches', computeOptimizerRead: 'missing', denyExtras: 'matches', roleContractVersion: 'none', otherCount: 0 });
+  });
+
+  it('the version comes from the manifest, never from how many inline policies there are', async () => {
+    // Three inline policies, but two are the customer's own: v1, with two others.
+    expect(await compare(fakeIam({ attached: RECOMMENDED, inline: ['DevControlReadExtras', 'customer-a', 'customer-b'], document: encode(contract()) })))
+      .toMatchObject({ roleContractVersion: 1, computeOptimizerRead: 'missing', denyExtras: 'missing', otherCount: 2 });
+    // Three inline policies, one of v2's replaced by the customer's own: not 2.
+    expect(await compare(fakeIam({ ...v2Answer, inline: ['DevControlReadExtras', COMPUTE_OPTIMIZER_POLICY_NAME, 'customer-a'] })))
+      .toMatchObject({ roleContractVersion: 'none', denyExtras: 'missing', otherCount: 1 });
+    // All three plus customer policies: still 2.
+    expect(await compare(fakeIam({ ...v2Answer, inline: [...V2_INLINE, 'customer-a', 'customer-b'] })))
+      .toMatchObject({ roleContractVersion: 2, otherCount: 2 });
+    // ReadExtras alone matching, under any count: never 2.
+    expect(await compare(fakeIam({ attached: RECOMMENDED, inline: ['DevControlReadExtras'], document: encode(contract()) }))).not.toMatchObject({ roleContractVersion: 2 });
   });
 
   it('DevControlReadExtras refused: contract unknown', async () => {
@@ -324,12 +450,13 @@ describe('compareRolePolicies, version-aware (role contract v2)', () => {
     expect(result).toMatchObject({ readExtras: 'unreadable', computeOptimizerRead: 'missing', roleContractVersion: 'unknown' });
   });
 
-  it('ReadOnlyAccess: capable, never 2 (with or without v1\'s inline policy); with both v2 policies it is 2', async () => {
+  it('ReadOnlyAccess: capable, never 2 (with or without v1\'s inline policy); with all three v2 policies it is 2', async () => {
     expect(await compare(fakeIam({ attached: [READ_ONLY_ACCESS_ARN], inline: [] }))).toMatchObject({ readOnlyAccess: true, roleContractVersion: 'capable' });
     expect(await compare(fakeIam({ attached: [READ_ONLY_ACCESS_ARN], inline: ['DevControlReadExtras'], document: encode(contract()) })))
       .toMatchObject({ readOnlyAccess: true, computeOptimizerRead: 'missing', roleContractVersion: 'capable' });
-    expect(await compare(fakeIam({ attached: [READ_ONLY_ACCESS_ARN], inline: ['DevControlReadExtras', COMPUTE_OPTIMIZER_POLICY_NAME], document: encode(contract()), coDocument: encode(coPolicy()) })))
-      .toMatchObject({ roleContractVersion: 2 });
+    expect(await compare(fakeIam({ ...v2Answer, attached: [READ_ONLY_ACCESS_ARN], inline: ['DevControlReadExtras', COMPUTE_OPTIMIZER_POLICY_NAME] })))
+      .toMatchObject({ roleContractVersion: 'capable' });
+    expect(await compare(fakeIam({ ...v2Answer, attached: [READ_ONLY_ACCESS_ARN] }))).toMatchObject({ roleContractVersion: 2 });
   });
 
   it('no recognised contract: DevControlReadExtras differs or is missing', async () => {
@@ -340,9 +467,26 @@ describe('compareRolePolicies, version-aware (role contract v2)', () => {
       .toMatchObject({ readExtras: 'missing', computeOptimizerRead: 'matches', roleContractVersion: 'none' });
   });
 
-  it('DevControlComputeOptimizerRead is still counted in otherCount (the served count is unchanged until v2 is published)', async () => {
-    const result = await compare(fakeIam({ attached: RECOMMENDED, inline: ['DevControlReadExtras', COMPUTE_OPTIMIZER_POLICY_NAME], document: encode(contract()), coDocument: encode(coPolicy()) }));
-    expect(result).toMatchObject({ otherCount: 1 });
+  it('otherCount excludes the three contract policies, matching or not, and still counts the customer\'s own (PR-1 Q3 AC, Q5 ruling)', async () => {
+    expect(await compare(fakeIam(v2Answer))).toMatchObject({ otherCount: 0 });
+    expect(await compare(fakeIam({ ...v2Answer, inline: [DENY_EXTRAS_POLICY_NAME, 'DevControlReadExtras'] }))).toMatchObject({ otherCount: 0 });
+    const edited = denyPolicy();
+    edited.Statement.pop();
+    expect(await compare(fakeIam({ ...v2Answer, denyDocument: encode(edited) }))).toMatchObject({ denyExtras: 'differs', otherCount: 0 });
+    expect(await compare(fakeIam({ ...v2Answer, inline: [...V2_INLINE, 'customer-inline'], attached: [...RECOMMENDED, `arn:aws:iam::${ACCOUNT}:policy/customer`] })))
+      .toMatchObject({ otherCount: 2 });
+    // A v1 role: unchanged.
+    expect(await compare(fakeIam({ attached: RECOMMENDED, inline: ['DevControlReadExtras', 'customer-inline'], document: encode(contract()) }))).toMatchObject({ otherCount: 1 });
+  });
+
+  it('the DevControlDenyExtras document is never in the result or the logs', async () => {
+    const consoles = (['log', 'info', 'warn', 'error', 'debug'] as const).map((m) => jest.spyOn(console, m).mockImplementation(() => {}));
+    const doc = denyPolicy();
+    doc.Statement.push({ Sid: 'MarkerStatementDeny', Effect: 'Deny', Action: 'sts:GetCallerIdentity', Resource: '*' });
+    const result = await compare(fakeIam({ ...v2Answer, denyDocument: encode(doc) }));
+    expect(result).toMatchObject({ denyExtras: 'differs' });
+    expect(JSON.stringify(result)).not.toMatch(/MarkerStatementDeny|Statement|airflow-serverless|aidevops/);
+    expect(JSON.stringify(consoles.map((spy) => spy.mock.calls))).not.toMatch(/MarkerStatementDeny|airflow-serverless|aidevops|Statement/);
   });
 
   it('the Compute Optimizer policy document is never in the result or the logs', async () => {

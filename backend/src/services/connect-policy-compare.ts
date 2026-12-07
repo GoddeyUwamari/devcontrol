@@ -22,6 +22,13 @@
  * "contract 1, Compute Optimizer policy missing", never "differs". Both are saved
  * with the compare (policy_result) and served nowhere yet: the Connect page and
  * CUSTOMER_ROLE_CONTRACT_VERSION stay v1 until v2 is published.
+ *
+ * Role contract v2 has a third inline policy, DevControlDenyExtras
+ * (lib/aws/customer-role-deny-extras-policy.json; founder rulings on Q5, Dec 7). The
+ * contract is read from one manifest of the three (ROLE_CONTRACT_MANIFEST), never
+ * from how many policies a role has: v2 only when all three match, v1 only when
+ * DevControlReadExtras matches and both others are missing. Anything else keeps
+ * each policy's own verdict. Neither v2 policy counts as "another inline policy".
  */
 import { createHash } from 'crypto';
 import { GetRolePolicyCommand, ListAttachedRolePoliciesCommand, ListRolePoliciesCommand } from '@aws-sdk/client-iam';
@@ -30,6 +37,8 @@ import { GetRolePolicyCommand, ListAttachedRolePoliciesCommand, ListRolePolicies
 import CUSTOMER_ROLE_INLINE_POLICY from '../config/customer-role-inline-policy.json';
 // A copy of lib/aws/customer-role-co-policy.json; connect-policy-compare.test.ts fails unless identical.
 import CUSTOMER_ROLE_CO_POLICY from '../config/customer-role-co-policy.json';
+// A copy of lib/aws/customer-role-deny-extras-policy.json; connect-policy-compare.test.ts fails unless identical.
+import CUSTOMER_ROLE_DENY_EXTRAS_POLICY from '../config/customer-role-deny-extras-policy.json';
 
 export const SECURITY_AUDIT_ARN = 'arn:aws:iam::aws:policy/SecurityAudit';
 export const VIEW_ONLY_ACCESS_ARN = 'arn:aws:iam::aws:policy/job-function/ViewOnlyAccess';
@@ -37,6 +46,8 @@ export const READ_ONLY_ACCESS_ARN = 'arn:aws:iam::aws:policy/ReadOnlyAccess';
 export const READ_EXTRAS_POLICY_NAME = 'DevControlReadExtras';
 /** Role contract v2's second inline policy. */
 export const COMPUTE_OPTIMIZER_POLICY_NAME = 'DevControlComputeOptimizerRead';
+/** Role contract v2's third inline policy: explicit Denies on top of the managed policies. */
+export const DENY_EXTRAS_POLICY_NAME = 'DevControlDenyExtras';
 const AWS_MANAGED_PREFIX = 'arn:aws:iam::aws:policy/';
 
 /** At most this many pages per listing: a role holds at most 20 managed policies [U2]. */
@@ -48,16 +59,35 @@ export const CUSTOMER_ROLE_CONTRACT_VERSION = 1;
 
 export type ReadExtrasVerdict = 'matches' | 'differs' | 'missing' | 'unreadable';
 export type ComputeOptimizerReadVerdict = ReadExtrasVerdict;
+export type DenyExtrasVerdict = ReadExtrasVerdict;
+/** One inline policy's verdict in the compare. */
+export type InlinePolicyVerdict = ReadExtrasVerdict;
+
+/** Every inline policy any role contract defines, in the order the compare reads them. */
+export const ROLE_CONTRACT_POLICIES = [READ_EXTRAS_POLICY_NAME, COMPUTE_OPTIMIZER_POLICY_NAME, DENY_EXTRAS_POLICY_NAME] as const;
+export type RoleContractPolicyName = (typeof ROLE_CONTRACT_POLICIES)[number];
 
 /**
- * The contract the role itself implements, from its inline policies:
- *   2           both DevControlReadExtras and DevControlComputeOptimizerRead match;
+ * The role contract manifest: which of ROLE_CONTRACT_POLICIES each contract has. A role
+ * implements contract N when every policy listed for N matches and every other policy
+ * in ROLE_CONTRACT_POLICIES is missing. Its canonical form (roleContractManifest) is
+ * pinned by a test for each version.
+ */
+export const ROLE_CONTRACT_MANIFEST: Readonly<Record<1 | 2, readonly RoleContractPolicyName[]>> = {
+  1: [READ_EXTRAS_POLICY_NAME],
+  2: [READ_EXTRAS_POLICY_NAME, COMPUTE_OPTIMIZER_POLICY_NAME, DENY_EXTRAS_POLICY_NAME],
+};
+
+/**
+ * The contract the role itself implements, from its inline policies and the manifest:
+ *   2           all three of ROLE_CONTRACT_MANIFEST[2] match;
  *   'capable'   not 2, but ReadOnlyAccess is attached: it grants the Compute
  *               Optimizer reads. Never reported as v2;
- *   1           DevControlReadExtras matches and DevControlComputeOptimizerRead is missing;
- *   'unknown'   the compare, or either inline policy, could not be read;
- *   'none'      none of these: DevControlReadExtras differs or is missing, or
- *               DevControlComputeOptimizerRead differs.
+ *   'unknown'   the compare, or any of the three inline policies, could not be read;
+ *   1           DevControlReadExtras matches, DevControlComputeOptimizerRead and
+ *               DevControlDenyExtras are both missing;
+ *   'none'      anything else (a policy differs, DevControlReadExtras is missing, or
+ *               only some of the v2 policies are there): the per-policy verdicts say which.
  * Only the inline policies decide it; the managed policies keep their own verdicts.
  */
 export type RoleContractVersion = 1 | 2 | 'capable' | 'unknown' | 'none';
@@ -71,12 +101,14 @@ export type PolicyCompareResult =
       readOnlyAccess: boolean;
       /** Other AWS-managed policies attached, by name (public names). */
       otherAwsManaged: string[];
-      /** Customer-managed policies and inline policies other than DevControlReadExtras. */
+      /** Customer-managed policies and inline policies other than the ROLE_CONTRACT_POLICIES. */
       otherCount: number;
       /** The contract the compare checks against (CUSTOMER_ROLE_CONTRACT_VERSION); saved as policy_contract_version. */
       contractVersion: number;
       /** Absent on compares saved before role contract v2 existed. */
       computeOptimizerRead?: ComputeOptimizerReadVerdict;
+      /** Absent on compares saved before DevControlDenyExtras existed. */
+      denyExtras?: DenyExtrasVerdict;
       /** Absent on compares saved before role contract v2 existed: read it with savedRoleContractVersion. */
       roleContractVersion?: RoleContractVersion;
     }
@@ -151,6 +183,36 @@ export function computeOptimizerPolicyFingerprint(): string {
   return createHash('sha256').update(expectedComputeOptimizerPolicy()).digest('hex');
 }
 
+/** The recommended DevControlDenyExtras, canonical. It names no account. */
+export function expectedDenyExtrasPolicy(): string {
+  return canonicalPolicy(CUSTOMER_ROLE_DENY_EXTRAS_POLICY)!;
+}
+
+/** SHA-256 of the canonical DevControlDenyExtras, pinned by a test to role contract v2. */
+export function denyExtrasPolicyFingerprint(): string {
+  return createHash('sha256').update(expectedDenyExtrasPolicy()).digest('hex');
+}
+
+/** Each contract policy's canonical form; DevControlReadExtras keeps its <ACCOUNT_ID> placeholder. */
+const CANONICAL_CONTRACT_POLICY: Readonly<Record<RoleContractPolicyName, () => string>> = {
+  [READ_EXTRAS_POLICY_NAME]: () => canonicalPolicy(CUSTOMER_ROLE_INLINE_POLICY)!,
+  [COMPUTE_OPTIMIZER_POLICY_NAME]: expectedComputeOptimizerPolicy,
+  [DENY_EXTRAS_POLICY_NAME]: expectedDenyExtrasPolicy,
+};
+
+/**
+ * The canonical manifest of a role contract: every policy in ROLE_CONTRACT_POLICIES with
+ * its canonical document, or null where the contract does not have it.
+ */
+export function roleContractManifest(version: 1 | 2): string {
+  return JSON.stringify(ROLE_CONTRACT_POLICIES.map((name) => [name, ROLE_CONTRACT_MANIFEST[version].includes(name) ? CANONICAL_CONTRACT_POLICY[name]() : null]));
+}
+
+/** SHA-256 of roleContractManifest(version), pinned by a test for each version. */
+export function roleContractFingerprint(version: 1 | 2): string {
+  return createHash('sha256').update(roleContractManifest(version)).digest('hex');
+}
+
 /** GetRolePolicy returns the document URL-encoded. Null when it does not parse. */
 export function parsePolicyDocument(encoded: unknown): unknown | null {
   if (typeof encoded !== 'string') return null;
@@ -177,17 +239,30 @@ export function computeOptimizerReadVerdict(encodedDocument: unknown): 'matches'
   return canonical !== null && canonical === expectedComputeOptimizerPolicy() ? 'matches' : 'differs';
 }
 
-/** The role's contract from the compare's verdicts (see RoleContractVersion). */
+/** Whether the inline document matches DevControlDenyExtras. Only the verdict leaves this function. */
+export function denyExtrasVerdict(encodedDocument: unknown): 'matches' | 'differs' {
+  const canonical = canonicalPolicy(parsePolicyDocument(encodedDocument));
+  return canonical !== null && canonical === expectedDenyExtrasPolicy() ? 'matches' : 'differs';
+}
+
+/** The role's contract from the compare's verdicts and the manifest (see RoleContractVersion). */
 export function roleContractVersionOf(verdicts: {
   readExtras: ReadExtrasVerdict;
   computeOptimizerRead: ComputeOptimizerReadVerdict;
+  denyExtras: DenyExtrasVerdict;
   readOnlyAccess: boolean;
 }): RoleContractVersion {
-  const { readExtras, computeOptimizerRead, readOnlyAccess } = verdicts;
-  if (readExtras === 'matches' && computeOptimizerRead === 'matches') return 2;
-  if (readOnlyAccess) return 'capable';
-  if (readExtras === 'unreadable' || computeOptimizerRead === 'unreadable') return 'unknown';
-  if (readExtras === 'matches' && computeOptimizerRead === 'missing') return 1;
+  const byName: Record<RoleContractPolicyName, InlinePolicyVerdict> = {
+    [READ_EXTRAS_POLICY_NAME]: verdicts.readExtras,
+    [COMPUTE_OPTIMIZER_POLICY_NAME]: verdicts.computeOptimizerRead,
+    [DENY_EXTRAS_POLICY_NAME]: verdicts.denyExtras,
+  };
+  const implements_ = (version: 1 | 2) =>
+    ROLE_CONTRACT_POLICIES.every((name) => byName[name] === (ROLE_CONTRACT_MANIFEST[version].includes(name) ? 'matches' : 'missing'));
+  if (implements_(2)) return 2;
+  if (verdicts.readOnlyAccess) return 'capable';
+  if (ROLE_CONTRACT_POLICIES.some((name) => byName[name] === 'unreadable')) return 'unknown';
+  if (implements_(1)) return 1;
   return 'none';
 }
 
@@ -304,6 +379,18 @@ export async function compareRolePolicies(params: {
     }
   }
 
+  // Read only when the role lists it, so a v1 role makes the same three IAM calls as before.
+  let denyExtras: DenyExtrasVerdict = 'missing';
+  if (inlineNames.includes(DENY_EXTRAS_POLICY_NAME)) {
+    try {
+      const policy = await send(new GetRolePolicyCommand({ RoleName: roleName, PolicyName: DENY_EXTRAS_POLICY_NAME }));
+      denyExtras = denyExtrasVerdict(policy?.PolicyDocument);
+    } catch (error: unknown) {
+      logFailure('reading DevControlDenyExtras', error);
+      denyExtras = 'unreadable';
+    }
+  }
+
   const known = new Set([SECURITY_AUDIT_ARN, VIEW_ONLY_ACCESS_ARN, READ_ONLY_ACCESS_ARN]);
   const otherManaged = attachedArns.filter((arn) => !known.has(arn));
   const otherAwsManaged = otherManaged
@@ -311,7 +398,9 @@ export async function compareRolePolicies(params: {
     .map((arn) => arn.slice(arn.lastIndexOf('/') + 1))
     .filter((name) => /^[\w+=,.@-]{1,128}$/.test(name))
     .sort();
-  const otherCount = otherManaged.length - otherAwsManaged.length + inlineNames.filter((n) => n !== READ_EXTRAS_POLICY_NAME).length;
+  // The contract's own inline policies are never "other" (founder ruling, Q5 Dec 7; PR-1 Q3 AC).
+  const contractPolicies: ReadonlySet<string> = new Set(ROLE_CONTRACT_POLICIES);
+  const otherCount = otherManaged.length - otherAwsManaged.length + inlineNames.filter((n) => !contractPolicies.has(n)).length;
 
   const readOnlyAccess = attachedArns.includes(READ_ONLY_ACCESS_ARN);
   return {
@@ -321,11 +410,10 @@ export async function compareRolePolicies(params: {
     readExtras,
     readOnlyAccess,
     otherAwsManaged,
-    // DevControlComputeOptimizerRead is still counted here: the Connect page shows this
-    // count, and it stays as it was until v2 is published (PR-1b/PR-2 decide).
     otherCount,
     contractVersion: CUSTOMER_ROLE_CONTRACT_VERSION,
     computeOptimizerRead,
-    roleContractVersion: roleContractVersionOf({ readExtras, computeOptimizerRead, readOnlyAccess }),
+    denyExtras,
+    roleContractVersion: roleContractVersionOf({ readExtras, computeOptimizerRead, denyExtras, readOnlyAccess }),
   };
 }
