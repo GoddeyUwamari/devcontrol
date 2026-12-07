@@ -48,6 +48,7 @@ const INLINE_POLICY_FILE = path.join(__dirname, '..', '..', '..', 'lib', 'aws', 
 const CO_POLICY_FILE = path.join(__dirname, '..', '..', '..', 'lib', 'aws', 'customer-role-co-policy.json');
 const DENY_EXTRAS_POLICY_FILE = path.join(__dirname, '..', '..', '..', 'lib', 'aws', 'customer-role-deny-extras-policy.json');
 const SAR_FILE = path.join(__dirname, 'fixtures', 'iam', 'compute-optimizer-sar-2026-12-04.json');
+const DENY_EXTRAS_SAR_FILE = path.join(__dirname, 'fixtures', 'iam', 'sar-deny-extras-2026-12-07.json');
 const TEMPLATE_DIR = path.join(__dirname, '..', '..', '..', 'lib', 'aws', 'cloudformation');
 const SNAPSHOTS = [
   { name: 'SecurityAudit', version: 'v95', file: path.join(__dirname, 'fixtures', 'iam', 'SecurityAudit-v95.json') },
@@ -722,6 +723,61 @@ describe('customer role contract v2 (Compute Optimizer PR-1): DevControlComputeO
         .toBe('3e1ebe43d8c6ddc2293755d6d047b2689196a4c932ef8f099aca5176862d3864');
       const backendCopy = path.join(__dirname, '..', 'config', 'customer-role-deny-extras-policy.json');
       expect(fs.readFileSync(backendCopy, 'utf-8')).toBe(denyExtrasRaw);
+    });
+
+    describe('the pinned SAR for the five services (fixtures/iam/sar-deny-extras-2026-12-07.json)', () => {
+      type DenySar = {
+        retrievedOn: string;
+        services: Record<string, { page: string; actions: Record<string, string> }>;
+        denied: Record<string, { q5: string; level: string; permissionOnly: boolean; resourceTypes: string[]; description: string }>;
+      };
+      const denySarRaw = fs.readFileSync(DENY_EXTRAS_SAR_FILE, 'utf-8');
+      const denySar = JSON.parse(denySarRaw) as DenySar;
+      /** The access level Q5 recorded for each (q5-managed-policy-review.md §3.2, §9). */
+      const Q5_LEVELS: Record<string, string> = {
+        'airflow-serverless:GetWorkflow': 'Read',
+        'aws-external-anthropic:GetAgent': 'Read',
+        'aws-external-anthropic:GetSkill': 'Read',
+        'bedrock:ExportAutomatedReasoningPolicyVersion': 'Read',
+        'bedrock:GetAutomatedReasoningPolicyAnnotations': 'Read',
+        'bedrock:GetRetrievalInstruction': 'Read',
+        'access-analyzer:CheckAccessNotGranted': 'Read',
+        'access-analyzer:CheckNoNewAccess': 'Read',
+        'access-analyzer:CheckNoPublicAccess': 'Read',
+        'aidevops:DescribeSupportLevel': 'Write',
+      };
+
+      it('is the dated public copy: five prefixes, each from its SAR page on docs.aws.amazon.com', () => {
+        expect(denySar.retrievedOn).toBe('2026-12-07');
+        expect(Object.keys(denySar.services).sort()).toEqual(['access-analyzer', 'aidevops', 'airflow-serverless', 'aws-external-anthropic', 'bedrock']);
+        expect(Object.values(denySar.services).map((s) => s.page).filter((u) => !/^https:\/\/docs\.aws\.amazon\.com\/service-authorization\/latest\/reference\/list_[a-z0-9-]+\.html$/.test(u))).toEqual([]);
+        expect(Object.values(denySar.services).every((s) => Object.keys(s.actions).length > 0)).toBe(true);
+      });
+
+      it('each of the ten Deny names exists in the SAR, spelled exactly (case too), with its recorded access level', () => {
+        expect(Object.keys(denySar.denied)).toEqual(APPROVED_DENY_EXTRAS);
+        const rows = APPROVED_DENY_EXTRAS.map((action) => {
+          const [prefix, name] = [action.slice(0, action.indexOf(':')), action.slice(action.indexOf(':') + 1)];
+          const actions = denySar.services[prefix]?.actions ?? {};
+          return {
+            action,
+            exact: actions[name],
+            sameNameAnyCase: Object.keys(actions).filter((a) => a.toLowerCase() === name.toLowerCase()),
+            pinned: denySar.denied[action].level,
+            permissionOnly: denySar.denied[action].permissionOnly,
+          };
+        });
+        expect(rows).toEqual(APPROVED_DENY_EXTRAS.map((action) => {
+          const name = action.slice(action.indexOf(':') + 1);
+          return { action, exact: Q5_LEVELS[action], sameNameAnyCase: [name], pinned: Q5_LEVELS[action], permissionOnly: false };
+        }));
+      });
+
+      it('has no account IDs, keys or ARNs', () => {
+        expect(denySarRaw.match(/(?<!\d)\d{12}(?!\d)/g) ?? []).toEqual([]);
+        expect(denySarRaw.match(/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g) ?? []).toEqual([]);
+        expect(denySarRaw.match(/arn:aws:/g) ?? []).toEqual([]);
+      });
     });
 
     it('has no account IDs, keys or ARNs', () => {
