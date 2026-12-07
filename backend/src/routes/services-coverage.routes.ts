@@ -11,6 +11,7 @@ import {
 import type { RegionScanStatus } from '../repositories/multi-region-foundation.repository';
 import { isMultiRegionDiscoveryOn } from '../repositories/multi-region-coverage.repository';
 import { readHomeRegionChange } from '../services/home-region.service';
+import { readEksDiscoveryFreshness, type EksDiscoveryFreshness } from '../services/eks-discovery-freshness';
 import {
   DISCOVERY_WARNING_LISTING_TRUNCATED,
   DISCOVERY_WARNING_RESOURCE_EXPLORER_NO_INDEX,
@@ -148,6 +149,14 @@ export interface ServicesCoverage {
    * home_only_coverage only: every key that existed before keeps its value (a test pins it).
    */
   multi_region?: MultiRegionCoverage;
+  /**
+   * EKS health truth (FD-5 / FD-6, eks-discovery-freshness.ts): the last successful EKS
+   * discovery, whether it is older than 24 h (stale), and the extended-support listing
+   * consistency flag. Present ONLY when an AWS account is connected and the newest
+   * completed scan listed EKS (it is in the organization's discovery scope); absent
+   * otherwise, so every other response stays byte-identical.
+   */
+  eks_discovery?: EksDiscoveryFreshness;
 }
 
 /**
@@ -938,6 +947,10 @@ export async function readServicesCoverage(db: AwsAccountsQueryable, orgId: stri
     ? { ...change, previous_home_region_resources: await countListedRegionalResources(db, orgId, change.previous_home_region) }
     : null;
 
+  // FD-5 / FD-6: only where EKS is in the discovery scope (the newest completed scan listed it).
+  const eksInScope = account !== null && homeRegion !== null && Array.isArray(row.last_completed_resource_types) && row.last_completed_resource_types.includes('eks');
+  const eksDiscovery = eksInScope ? { eks_discovery: await readEksDiscoveryFreshness(db, orgId, homeRegion as string) } : {};
+
   return {
     account: account
       ? { connected: true, status: account.status, home_region: homeRegion, ...(former ?? {}) }
@@ -979,6 +992,7 @@ export async function readServicesCoverage(db: AwsAccountsQueryable, orgId: stri
     // PR 3a (G7): the account's latest list ([] with no account or no list: the list is keyed by the account).
     not_enabled_regions: row.not_enabled_regions,
     ...extension,
+    ...eksDiscovery,
   };
 }
 
