@@ -22,15 +22,21 @@ action sits in a Deny statement and in no Allow statement of the same document. 
 match no Compute Optimizer action today, which is why both tools report them. Any
 other unknown action (in an Allow, or a fifth Deny entry) fails.
 
-Second exception (founder rulings on Q5, Dec 7): a Parliament UNKNOWN_ACTION or
-UNKNOWN_PREFIX finding for exactly one of ALLOWED_UNKNOWN_DENY_EXTRAS, the ten exact
-names in DevControlDenyExtras, again only where the name is in a Deny statement and in
-no Allow statement of the same document. Parliament 1.6.4 has no data for
+Second exception (founder rulings on Q5, Dec 7; narrowed by the Q2 ruling of the PR-1b
+part 1 fix round): a Parliament UNKNOWN_ACTION or UNKNOWN_PREFIX finding for exactly one
+of ALLOWED_UNKNOWN_DENY_EXTRAS, again only where the name is in a Deny statement and in
+no Allow statement of the same document. That allowlist holds only the
+DevControlDenyExtras names the pinned Parliament cannot validate: every lint run derives
+that set from Parliament's own action data (iam_definition.json in the installed
+package, at the version pinned in policy-lint-requirements.txt) and fails ("allowlist")
+unless it equals the allowlist exactly. Parliament 1.6.4 has no data for
 airflow-serverless, aws-external-anthropic or aidevops and lacks the three Bedrock
-actions. cfn-lint 1.61.0 knows all ten (it reports a misspelling of each), so no
-cfn-lint finding is accepted for them. Independently of what either tool knows, the
-lint fails when any Allow statement of any linted document names or matches one of
-the ten (check "deny-only").
+actions; it knows the three access-analyzer:Check* names, so they are not on the
+allowlist and any Parliament finding for them fails. cfn-lint 1.61.0 knows all ten (it
+reports a misspelling of each), so no cfn-lint finding is accepted for them.
+Independently of what either tool knows, the lint fails when any Allow statement of any
+linted document names or matches one of the ten DENY_EXTRAS_ACTIONS (check
+"deny-only").
 
 Fail closed: a linter that did not run is never "0 findings". The run stops (exit 2,
 naming the tool and why) when a tool is missing from PATH, `--version` fails, it cannot
@@ -44,11 +50,13 @@ with no output, and the lint read that as 0 findings.)
 --self-test lints mutated copies of the files in a temporary directory and fails
 unless: the unmodified copy is clean; an unknown action in the Allow fails; a fifth
 unknown Deny wildcard fails; an allow-listed wildcard moved into the Allow fails; an
-11th unknown name in DevControlDenyExtras's Deny fails in both tools; and each of the
-ten DevControlDenyExtras names, moved into an Allow, fails. It
+11th unknown name in DevControlDenyExtras's Deny fails in both tools; each of the
+ten DevControlDenyExtras names, moved into an Allow, fails; and each access-analyzer
+name Parliament knows, added to ALLOWED_UNKNOWN_DENY_EXTRAS (widening), fails. It
 then runs this script with stand-in tools on PATH and fails unless the lint exits 2 and
 names the tool when a tool cannot import (before or after --version), is missing from
-PATH, or exits 0 without output.
+PATH, or exits 0 without output; and unless a Parliament finding for a name Parliament
+knows (a stand-in wrapping the real Parliament adds one) is reported, not suppressed.
 
 Usage (tools from scripts/policy-lint-requirements.txt, installed by hash):
   python3 -m venv /tmp/policy-lint
@@ -74,6 +82,7 @@ POLICY_FILES = [
     Path('lib') / 'aws' / 'customer-role-deny-extras-policy.json',
 ]
 CO_POLICY_FILE = Path('lib') / 'aws' / 'customer-role-co-policy.json'
+REQUIREMENTS_FILE = Path('scripts') / 'policy-lint-requirements.txt'
 DENY_EXTRAS_POLICY_FILE = Path('lib') / 'aws' / 'customer-role-deny-extras-policy.json'
 EXAMPLE_ACCOUNT = '111122223333'  # AWS's documented example account ID; never a real one.
 
@@ -85,9 +94,9 @@ ALLOWED_UNKNOWN_DENY_ACTIONS = (
     'compute-optimizer:Untag*',
 )
 
-# Exactly these ten DevControlDenyExtras names may be reported unknown by Parliament
-# (founder rulings on Q5, Dec 7), and only where the name is Deny-only in that document.
-ALLOWED_UNKNOWN_DENY_EXTRAS = (
+# The ten actions DevControlDenyExtras denies (founder rulings on Q5, Dec 7). None may
+# appear in, or be matched by, any Allow statement (check "deny-only"), whatever the tools know.
+DENY_EXTRAS_ACTIONS = (
     'airflow-serverless:GetWorkflow',
     'aws-external-anthropic:GetAgent',
     'aws-external-anthropic:GetSkill',
@@ -97,6 +106,20 @@ ALLOWED_UNKNOWN_DENY_EXTRAS = (
     'access-analyzer:CheckAccessNotGranted',
     'access-analyzer:CheckNoNewAccess',
     'access-analyzer:CheckNoPublicAccess',
+    'aidevops:DescribeSupportLevel',
+)
+
+# Only the DevControlDenyExtras names the pinned Parliament cannot validate may be reported
+# unknown by Parliament (Q2 ruling, PR-1b part 1 fix round), and only where the name is
+# Deny-only in that document. Every lint run checks this tuple against Parliament's own
+# action data (parliament_cannot_validate); the three access-analyzer names are known to it.
+ALLOWED_UNKNOWN_DENY_EXTRAS = (
+    'airflow-serverless:GetWorkflow',
+    'aws-external-anthropic:GetAgent',
+    'aws-external-anthropic:GetSkill',
+    'bedrock:ExportAutomatedReasoningPolicyVersion',
+    'bedrock:GetAutomatedReasoningPolicyAnnotations',
+    'bedrock:GetRetrievalInstruction',
     'aidevops:DescribeSupportLevel',
 )
 
@@ -201,8 +224,96 @@ def deny_extras_in_allow(document_statements: list) -> list:
             continue
         for entry in as_list(s.get('Action', [])):
             if isinstance(entry, str):
-                hits.extend((name, entry) for name in ALLOWED_UNKNOWN_DENY_EXTRAS if wildcard_match(entry, name))
+                hits.extend((name, entry) for name in DENY_EXTRAS_ACTIONS if wildcard_match(entry, name))
     return hits
+
+
+def interpreter_of(script: str) -> list:
+    """The interpreter command a console script (such as the parliament entry point) runs under."""
+    real = Path(script).resolve()
+    try:
+        with open(real, 'r', encoding='utf-8', errors='replace') as f:
+            head = [f.readline(), f.readline()]
+    except OSError as error:
+        raise SetupError(f'cannot read {real}: {error}')
+    if not head[0].startswith('#!'):
+        raise SetupError(f'{real}: no #! line, cannot find the interpreter it runs under')
+    words = head[0][2:].split()
+    if words and Path(words[0]).name == 'sh':
+        # pip's form for long paths: "#!/bin/sh", then an exec line naming the interpreter in double quotes.
+        match = re.match(r"^'''exec' \"([^\"]+)\" ", head[1].strip())
+        if not match:
+            raise SetupError(f'{real}: a /bin/sh entry point with no exec line')
+        return [match.group(1)]
+    if words and Path(words[0]).name == 'env':
+        words = [w for w in words[1:] if w != '-S']
+    if not words:
+        raise SetupError(f'{real}: empty #! line')
+    return words
+
+
+def pinned_version(package: str) -> str:
+    text = (REPO / REQUIREMENTS_FILE).read_text(encoding='utf-8')
+    match = re.search(rf'^{re.escape(package)}==(\S+)', text, re.M)
+    if not match:
+        raise SetupError(f'{REQUIREMENTS_FILE}: {package} is not pinned')
+    return match.group(1)
+
+
+# Run under Parliament's own interpreter: where the installed package is, and its version. Nothing is imported.
+PARLIAMENT_PROBE = ('import importlib.metadata, importlib.util, json\n'
+                    'spec = importlib.util.find_spec("parliament")\n'
+                    'print(json.dumps({"version": importlib.metadata.version("parliament"), "origin": spec and spec.origin}))\n')
+
+
+def parliament_action_data(parliament: str) -> list:
+    """Parliament's own action data (iam_definition.json) in the installed package, at the pinned version."""
+    command = [*interpreter_of(parliament), '-I', '-c', PARLIAMENT_PROBE]
+    try:
+        run = subprocess.run(command, capture_output=True, text=True, env=offline_env(), stdin=subprocess.DEVNULL)
+    except OSError as error:
+        raise tool_failed('parliament', f'could not start its interpreter {command[0]}: {error}')
+    try:
+        found = json.loads((run.stdout or '').strip().splitlines()[-1])
+    except (IndexError, json.JSONDecodeError):
+        raise tool_failed('parliament', 'its interpreter did not say where the package is installed', run)
+    if run.returncode != 0 or not isinstance(found, dict) or not found.get('origin'):
+        raise tool_failed('parliament', 'its interpreter cannot find the parliament package', run)
+    pinned = pinned_version('parliament')
+    if found.get('version') != pinned:
+        raise SetupError(f'parliament {found.get("version")} is installed; {REQUIREMENTS_FILE} pins {pinned}')
+    data = Path(found['origin']).parent / 'iam_definition.json'
+    try:
+        definition = json.loads(data.read_text(encoding='utf-8'))
+    except (OSError, json.JSONDecodeError) as error:
+        raise SetupError(f'parliament {pinned}: cannot read its action data {data}: {error}')
+    if not isinstance(definition, list) or not definition or not all(
+            isinstance(s, dict) and isinstance(s.get('prefix'), str) and isinstance(s.get('privileges'), list) for s in definition):
+        raise SetupError(f'parliament {pinned}: {data} is not a list of services with prefixes and privileges')
+    return definition
+
+
+def parliament_cannot_validate(definition: list, names) -> tuple:
+    """The names Parliament's action data lacks (no such prefix, or no such action under it), in the order given.
+    Parliament looks both up case-insensitively (expand_action), and so does this."""
+    known: dict = {}
+    for service in definition:
+        known.setdefault(service['prefix'].lower(), set()).update(
+            p['privilege'].lower() for p in service['privileges'] if isinstance(p, dict) and isinstance(p.get('privilege'), str))
+    out = []
+    for name in names:
+        prefix, _, action = name.partition(':')
+        if action.lower() not in known.get(prefix.lower(), set()):
+            out.append(name)
+    return tuple(out)
+
+
+def allowlist_mismatches(allowlist, derived) -> list:
+    """Each way ALLOWED_UNKNOWN_DENY_EXTRAS differs from the names Parliament cannot validate."""
+    out = [f'{name} is allow-listed, but parliament knows it: a finding for it must never be suppressed'
+           for name in allowlist if name not in derived]
+    out += [f'{name}: parliament cannot validate it, and it is not allow-listed' for name in derived if name not in allowlist]
+    return out
 
 
 def offline_env() -> dict:
@@ -296,6 +407,11 @@ def lint(root: Path, quiet: bool = False) -> list:
         raise SetupError('no templates found')
     with tempfile.TemporaryDirectory(prefix='role-policy-lint-') as work:
         canaries(cfn_lint, parliament, work)
+        derived = parliament_cannot_validate(parliament_action_data(parliament), DENY_EXTRAS_ACTIONS)
+        for desc in allowlist_mismatches(ALLOWED_UNKNOWN_DENY_EXTRAS, derived):
+            unexplained.append(('allowlist', 'ALLOWED_UNKNOWN_DENY_EXTRAS', desc))
+            say(f'UNEXPLAINED allowlist {desc}')
+        say(f'parliament cannot validate {len(derived)} of the {len(DENY_EXTRAS_ACTIONS)} DevControlDenyExtras names: {", ".join(derived)}')
         for template_file in templates:
             text = template_file.read_text(encoding='utf-8')
             if text.count('{{PLATFORM_ACCOUNT_ID}}') != 1:
@@ -386,8 +502,8 @@ def by_effect(effect):
 def ten_moved_into_an_allow(sts: list) -> None:
     """DevControlDenyExtras's Deny emptied of the ten, and an Allow naming them added."""
     for s in sts:
-        s['Action'] = [a for a in s['Action'] if a not in ALLOWED_UNKNOWN_DENY_EXTRAS] or ['access-analyzer:ValidatePolicy']
-    sts.append({'Sid': 'SelfTestMovedIntoAllow', 'Effect': 'Allow', 'Action': list(ALLOWED_UNKNOWN_DENY_EXTRAS), 'Resource': '*'})
+        s['Action'] = [a for a in s['Action'] if a not in DENY_EXTRAS_ACTIONS] or ['access-analyzer:ValidatePolicy']
+    sts.append({'Sid': 'SelfTestMovedIntoAllow', 'Effect': 'Allow', 'Action': list(DENY_EXTRAS_ACTIONS), 'Resource': '*'})
 
 
 # (label, the 11th name, mutate): an 11th unknown name in DevControlDenyExtras's Deny must fail in both tools.
@@ -397,6 +513,9 @@ DENY_EXTRAS_UNKNOWN_CASE = (
 )
 # Each of the ten, moved into an Allow, must be reported by the deny-only check.
 DENY_EXTRAS_MOVED_CASE = ('the ten DevControlDenyExtras names moved into an Allow', ten_moved_into_an_allow)
+# The DevControlDenyExtras names Parliament knows: each, added to the allowlist (widening), must fail,
+# and a Parliament finding for any of them must be reported, never suppressed.
+KNOWN_TO_PARLIAMENT = tuple(n for n in DENY_EXTRAS_ACTIONS if n not in ALLOWED_UNKNOWN_DENY_EXTRAS)
 
 SELF_TEST_CASES = [
     ('an unknown action in the Allow', 'compute-optimizer:GetMadeUpRecommendations',
@@ -429,7 +548,21 @@ TOOL_FAILURE_CASES = [
 ]
 
 
-def run_with_stand_in(bin_dir: Path, name: str, source) -> subprocess.CompletedProcess:
+def parliament_adding_findings_for(real: str, names) -> str:
+    """Stand-in source: the real Parliament, plus an UNKNOWN_ACTION finding for each of `names` in the linted text."""
+    return ('import json, subprocess, sys\n'
+            f'run = subprocess.run([{real!r}, *sys.argv[1:]], capture_output=True, text=True)\n'
+            'sys.stdout.write(run.stdout)\n'
+            'sys.stderr.write(run.stderr)\n'
+            'text = sys.argv[2] if sys.argv[1:2] == ["--string"] and len(sys.argv) > 2 else ""\n'
+            f'added = [n for n in {tuple(names)!r} if n in text]\n'
+            'for n in added:\n'
+            '    print(json.dumps({"issue": "UNKNOWN_ACTION", "title": "Unknown action", "severity": "MEDIUM", "description": "",'
+            ' "detail": "Unknown action " + n, "location": {"line": 1, "column": 1, "filepath": None, "string": n}}))\n'
+            'sys.exit(1 if added else run.returncode)\n')
+
+
+def run_with_stand_in(bin_dir: Path, name: str, source, interpreter: str = sys.executable) -> subprocess.CompletedProcess:
     """Runs this script's lint (no arguments) with only the real tools, or the stand-in, on PATH."""
     bin_dir.mkdir(parents=True)
     for real in ('cfn-lint', 'parliament'):
@@ -437,12 +570,56 @@ def run_with_stand_in(bin_dir: Path, name: str, source) -> subprocess.CompletedP
             os.symlink(tool(real), bin_dir / real)
     if source is not None:
         fake = bin_dir / name
-        fake.write_text(f'#!{sys.executable} -I\n' + source.replace('{name}', name), encoding='utf-8')
+        fake.write_text(f'#!{interpreter} -I\n' + source.replace('{name}', name), encoding='utf-8')
         fake.chmod(0o755)
     env = offline_env()
     env['PATH'] = str(bin_dir)
     return subprocess.run([sys.executable, '-I', str(Path(__file__).resolve())], capture_output=True, text=True,
                           env=env, stdin=subprocess.DEVNULL, cwd=str(REPO))
+
+
+def known_to_parliament() -> tuple:
+    """The DevControlDenyExtras names Parliament's own data has, derived from it, never read off the allowlist,
+    so a widened allowlist cannot empty the cases below."""
+    cannot = parliament_cannot_validate(parliament_action_data(tool('parliament')), DENY_EXTRAS_ACTIONS)
+    return tuple(n for n in DENY_EXTRAS_ACTIONS if n not in cannot)
+
+
+def widening_cases(clean_root: Path) -> list:
+    """The allowlist plus one name Parliament knows must fail ("allowlist"), for each such name."""
+    global ALLOWED_UNKNOWN_DENY_EXTRAS
+    failures = []
+    narrow = ALLOWED_UNKNOWN_DENY_EXTRAS
+    known = known_to_parliament()
+    if known != KNOWN_TO_PARLIAMENT or len(known) != 3 or not all(n.startswith('access-analyzer:') for n in known):
+        failures.append(f'parliament knows {known}; the allowlist leaves {KNOWN_TO_PARLIAMENT}; expected the three access-analyzer names')
+        print(f'self-test the names parliament knows: {known}, the allowlist leaves {KNOWN_TO_PARLIAMENT} (FAIL)')
+    for name in known:
+        # Already allow-listed (a widened allowlist): lint it as it is; the "allowlist" finding must still be there.
+        ALLOWED_UNKNOWN_DENY_EXTRAS = narrow if name in narrow else narrow + (name,)
+        try:
+            found = lint(clean_root, quiet=True)
+        finally:
+            ALLOWED_UNKNOWN_DENY_EXTRAS = narrow
+        ok = [(t, f) for t, f, _ in found] == [('allowlist', 'ALLOWED_UNKNOWN_DENY_EXTRAS')] and found[0][2].startswith(f'{name} is allow-listed')
+        print(f"self-test {name} added to the allowlist (widening): {[d for _, _, d in found] or 'no finding'} {'(ok)' if ok else '(FAIL)'}")
+        if not ok:
+            failures.append(f'widening the allowlist with {name}')
+    return failures
+
+
+def known_name_finding_case(bin_dir: Path) -> list:
+    """A Parliament finding for a name Parliament knows is reported, never suppressed: a stand-in adds one for each."""
+    real = tool('parliament')
+    known = known_to_parliament()
+    run = run_with_stand_in(bin_dir, 'parliament', parliament_adding_findings_for(real, known), interpreter_of(real)[0])
+    reported = [name for name in known if any(
+        line.startswith(f'UNEXPLAINED parliament {DENY_EXTRAS_POLICY_FILE.name}:') and line.endswith(f'[{name}]')
+        for line in run.stdout.splitlines())]
+    ok = len(known) == 3 and run.returncode == 1 and reported == list(known)
+    print(f'self-test a parliament finding for a name it knows is reported, not suppressed: exit {run.returncode}, '
+          f"{len(reported)}/{len(known)} reported {'(ok)' if ok else '(FAIL)'}")
+    return [] if ok else ['a parliament finding for a name it knows was not reported']
 
 
 def self_test() -> int:
@@ -482,12 +659,14 @@ def self_test() -> int:
         mutate_deny_extras(root, mutate)
         found = lint(root, quiet=True)
         # In the policy file and in the template: each name, from the deny-only check.
-        missed = [(name, where) for name in ALLOWED_UNKNOWN_DENY_EXTRAS for where in (DENY_EXTRAS_POLICY_FILE.name, 'devcontrol-role.v2.template.json')
+        missed = [(name, where) for name in DENY_EXTRAS_ACTIONS for where in (DENY_EXTRAS_POLICY_FILE.name, 'devcontrol-role.v2.template.json')
                   if not any(t == 'deny-only' and f == where and desc.startswith(f'{where}: {name} ') for t, f, desc in found)]
         ok = not missed
-        print(f"self-test {label}: {len(ALLOWED_UNKNOWN_DENY_EXTRAS) * 2 - len(missed)}/{len(ALLOWED_UNKNOWN_DENY_EXTRAS) * 2} reported by deny-only {'(ok)' if ok else '(FAIL) missed ' + str(missed)}")
+        print(f"self-test {label}: {len(DENY_EXTRAS_ACTIONS) * 2 - len(missed)}/{len(DENY_EXTRAS_ACTIONS) * 2} reported by deny-only {'(ok)' if ok else '(FAIL) missed ' + str(missed)}")
         if not ok:
             failures.append(label)
+        failures.extend(widening_cases(base))
+        failures.extend(known_name_finding_case(Path(work) / 'bin-known'))
         for i, (label, name, source, reason) in enumerate(TOOL_FAILURE_CASES):
             run = run_with_stand_in(Path(work) / f'bin{i}', name, source)
             err = run.stderr or ''

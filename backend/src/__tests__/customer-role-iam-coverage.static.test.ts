@@ -880,24 +880,45 @@ describe('offline policy lint (scripts/lint-customer-role-policies.py): the allo
     expect(coStatements().filter((s) => s.Effect === 'Allow').flatMap((s) => s.Action).filter((a) => allowed.includes(a))).toEqual([]);
   });
 
-  it('allow-lists exactly the ten DevControlDenyExtras names, for Parliament only, each Deny-only; it lints that file and checks Allows for them', () => {
-    const tuple = /ALLOWED_UNKNOWN_DENY_EXTRAS = \(([^)]*)\)/.exec(script);
-    expect(tuple).toBeTruthy();
-    const allowed = [...tuple![1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
-    expect(allowed).toEqual(APPROVED_DENY_EXTRAS);
+  const tupleIn = (name: string): string[] => {
+    const tuple = new RegExp(`^${name} = \\(([^)]*)\\)`, 'm').exec(script);
+    expect({ name, found: Boolean(tuple) }).toEqual({ name, found: true });
+    return [...tuple![1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
+  };
+
+  it('checks all ten DevControlDenyExtras names, tool-independently, against every Allow (deny-only)', () => {
+    expect(tupleIn('DENY_EXTRAS_ACTIONS')).toEqual(APPROVED_DENY_EXTRAS);
+    expect(script.match(/for name, entry in deny_extras_in_allow\((template_statements\(template\)|statements\(document\))\):/g)).toHaveLength(2);
+    expect(/def deny_extras_in_allow[\s\S]*?\n\n\n/.exec(script)![0]).toContain('for name in DENY_EXTRAS_ACTIONS if');
+    expect(script).toMatch(/label, mutate = DENY_EXTRAS_MOVED_CASE[\s\S]*?for name in DENY_EXTRAS_ACTIONS for where in \(DENY_EXTRAS_POLICY_FILE\.name, 'devcontrol-role\.v2\.template\.json'\)/);
+  });
+
+  it('allow-lists, for Parliament only, exactly the seven DevControlDenyExtras names Parliament 1.6.4 cannot validate, each Deny-only (Q2 ruling)', () => {
+    const allowed = tupleIn('ALLOWED_UNKNOWN_DENY_EXTRAS');
+    // The three access-analyzer:Check* names are in Parliament's data; the lint derives this set from it on every run.
+    expect(allowed).toEqual(APPROVED_DENY_EXTRAS.filter((a) => !a.startsWith('access-analyzer:')));
+    expect(allowed).toHaveLength(7);
     // Deny-only: in DevControlDenyExtras's Deny, in no Allow of any inline policy.
     expect(allowed.filter((a) => !denyExtrasStatements().some((s) => s.Effect === 'Deny' && s.Action.includes(a)))).toEqual([]);
     const allows = [...inlineStatements(), ...coStatements(), ...denyExtrasStatements()].filter((s) => s.Effect === 'Allow').flatMap((s) => s.Action);
     expect(allowed.filter((a) => allows.some((p) => wildcardMatch(p, a, true)))).toEqual([]);
-    // The file is linted, the extra allowance is Parliament's only, and the deny-only check runs on templates and policies.
+    // The file is linted, the extra allowance is Parliament's only.
     expect(script).toMatch(/POLICY_FILES = \[[^\]]*'customer-role-deny-extras-policy\.json',?\s*\]/);
     expect(script).toContain("if finding.get('issue') in ('UNKNOWN_ACTION', 'UNKNOWN_PREFIX') and action in ALLOWED_UNKNOWN_DENY_EXTRAS:");
     expect(/def explained_cfn[\s\S]*?\n\n\n/.exec(script)![0]).not.toContain('ALLOWED_UNKNOWN_DENY_EXTRAS');
-    expect(script.match(/for name, entry in deny_extras_in_allow\((template_statements\(template\)|statements\(document\))\):/g)).toHaveLength(2);
-    // Its self-test: an 11th unknown Deny fails in both tools; the ten moved into an Allow are each reported.
+    // Every lint run derives the set from Parliament's own action data, at the pinned version, and fails on any difference.
+    expect(script).toContain("derived = parliament_cannot_validate(parliament_action_data(parliament), DENY_EXTRAS_ACTIONS)");
+    expect(script).toContain("for desc in allowlist_mismatches(ALLOWED_UNKNOWN_DENY_EXTRAS, derived):");
+    expect(script).toContain("data = Path(found['origin']).parent / 'iam_definition.json'");
+    expect(script).toContain("pinned = pinned_version('parliament')");
+    // Its self-test: an 11th unknown Deny fails in both tools; widening with a known name fails; a finding on a known name is reported.
     expect(script).toContain("'an 11th unknown DevControlDenyExtras Deny', 'aidevops:DescribeMadeUpSupportLevel',");
     expect(script).toMatch(/label, action, mutate = DENY_EXTRAS_UNKNOWN_CASE[\s\S]*?ok = tools == \{'cfn-lint', 'parliament'\}/);
-    expect(script).toMatch(/label, mutate = DENY_EXTRAS_MOVED_CASE[\s\S]*?for name in ALLOWED_UNKNOWN_DENY_EXTRAS for where in \(DENY_EXTRAS_POLICY_FILE\.name, 'devcontrol-role\.v2\.template\.json'\)/);
+    expect(script).toContain('failures.extend(widening_cases(base))');
+    expect(script).toContain("failures.extend(known_name_finding_case(Path(work) / 'bin-known'))");
+    expect(script).toContain('KNOWN_TO_PARLIAMENT = tuple(n for n in DENY_EXTRAS_ACTIONS if n not in ALLOWED_UNKNOWN_DENY_EXTRAS)');
+    // Both cases take the known names from Parliament's data, so a widened allowlist cannot empty them.
+    expect(script.match(/^    known = known_to_parliament\(\)$/gm)).toHaveLength(2);
   });
 
   it('every requirement is pinned by version and SHA-256', () => {
