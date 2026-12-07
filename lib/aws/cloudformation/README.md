@@ -10,7 +10,7 @@ connect PR D2). Until then the page offers the manual setup only.
 | File | What it is |
 |---|---|
 | `devcontrol-role.v1.template.json` | Template v1: one IAM role with SecurityAudit, job-function/ViewOnlyAccess and the inline policy DevControlReadExtras (`../customer-role-inline-policy.json`), trusting DevControl's AWS account only with the organization's External ID |
-| `devcontrol-role.v2.template.json` | Template v2, **not published** (not in the manifest; the render script refuses it): v1 plus a second inline policy, DevControlComputeOptimizerRead (`../customer-role-co-policy.json`), and the v2 labels. DevControlReadExtras is byte-identical to v1, so the policy compare reads a v1 role as "contract 1, Compute Optimizer policy missing" |
+| `devcontrol-role.v2.template.json` | Template v2, **not published** (not in the manifest; the render script refuses it): v1 plus two more inline policies, DevControlComputeOptimizerRead (`../customer-role-co-policy.json`) and DevControlDenyExtras (`../customer-role-deny-extras-policy.json`: explicit Denies for ten reads AWS added to SecurityAudit and ViewOnlyAccess on 2026-11-13), and the v2 labels. DevControlReadExtras is byte-identical to v1, so the policy compare reads a v1 role as "contract 1, both v2 policies missing". A role is contract 2 only when all three inline policies match |
 | `published-templates.json` | Every published version: its file, the SHA-256 of that file, and the permission-contract version it implements |
 
 The trust principal is the placeholder `{{PLATFORM_ACCOUNT_ID}}`. This
@@ -35,7 +35,7 @@ rendered from this file by `scripts/render-customer-role-template.js`.
   - the role-name and External ID rules the backend enforces.
 - **No real account IDs, External IDs, ARNs or bucket names** in this directory.
 - **Offline lint.** `scripts/lint-customer-role-policies.py` runs cfn-lint on every
-  template here and Parliament on both inline policies, with no AWS call (CI's lint
+  template here and Parliament on every inline policy, with no AWS call (CI's lint
   job runs it; the tool versions are pinned in `scripts/policy-lint-requirements.txt`).
   Never use `aws cloudformation validate-template` for this: it is an AWS call.
 
