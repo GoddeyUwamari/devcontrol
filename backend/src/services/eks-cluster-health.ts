@@ -10,6 +10,10 @@
  *   FD-1  a per-cluster `eks` block of stable codes only.
  *   FD-2  CREATING / UPDATING are neutral transitional lifecycle states, kept apart from
  *         the health result: an UPDATING cluster with no issues still passes its check.
+ *         Fix round 1 (R2): CREATING with NO health data from AWS is the neutral `creating`
+ *         state (health `neutral`), left out of the pass/fail totals and never undetermined;
+ *         CREATING WITH health data is judged on it (issues still count). UPDATING with no
+ *         health data stays couldn't check (health_missing).
  *   FD-3  a confirmed deleted cluster (DescribeCluster's ResourceNotFoundException) is
  *         neutral and left out of the health counts; DELETING likewise (it was grouped
  *         with NotFound in the question). Ambiguous failures stay couldn't check.
@@ -26,7 +30,11 @@ import type { DescribeClusterCommandOutput } from '@aws-sdk/client-eks'
 
 export type EksLifecycle = 'creating' | 'active' | 'updating' | 'deleting' | 'failed' | 'pending' | 'not_found'
 
-export type EksHealthResult = 'passing' | 'needs_attention' | 'couldnt_check' | 'not_found'
+/**
+ * neutral: no verdict and none expected (R2): the cluster is being created and AWS returned no
+ * health data yet. Left out of the counts like a deleted cluster; never couldn't check.
+ */
+export type EksHealthResult = 'passing' | 'needs_attention' | 'couldnt_check' | 'not_found' | 'neutral'
 
 export type EksCouldntCheckReason =
   // the call itself (role-aware on the page: refused has the owner / member fix line, #412)
@@ -135,12 +143,16 @@ export interface EksClusterHealthDetail {
  *   excluded: true   the cluster is gone or going: left out of the health counts (Dashboard,
  *                    systemStatus), Stopped in Operational Health, not running in Services
  *                    Intelligence. Its health result, if any, is kept but never counted.
+ *   neutralWithoutHealth: true  (R2) when AWS returned no health data, the cluster is the
+ *                    neutral state (health `neutral`, left out of the counts), not couldn't
+ *                    check. Only CREATING: health data may not exist yet for a cluster still
+ *                    being created. With health data it is judged on it like any other.
  */
-export const EKS_NEUTRAL_LIFECYCLES: Readonly<Record<'creating' | 'updating' | 'deleting' | 'not_found', { excluded: boolean }>> = {
-  creating: { excluded: false },
-  updating: { excluded: false },
-  deleting: { excluded: true },
-  not_found: { excluded: true },
+export const EKS_NEUTRAL_LIFECYCLES: Readonly<Record<'creating' | 'updating' | 'deleting' | 'not_found', { excluded: boolean; neutralWithoutHealth: boolean }>> = {
+  creating: { excluded: false, neutralWithoutHealth: true },
+  updating: { excluded: false, neutralWithoutHealth: false },
+  deleting: { excluded: true, neutralWithoutHealth: false },
+  not_found: { excluded: true, neutralWithoutHealth: false },
 }
 
 export type EksNeutralLifecycle = keyof typeof EKS_NEUTRAL_LIFECYCLES
@@ -154,7 +166,7 @@ export type EksCount = 'passing' | 'needs_attention' | 'failing' | 'couldnt_chec
 
 export function eksCountOf(detail: Pick<EksClusterHealthDetail, 'lifecycle' | 'health' | 'severity'>): EksCount {
   if (isEksNeutralLifecycle(detail.lifecycle) && EKS_NEUTRAL_LIFECYCLES[detail.lifecycle].excluded) return 'excluded'
-  if (detail.health === 'not_found') return 'excluded'
+  if (detail.health === 'not_found' || detail.health === 'neutral') return 'excluded'
   if (detail.health === 'couldnt_check') return 'couldnt_check'
   if (detail.health === 'needs_attention') return detail.severity === 'failing' ? 'failing' : 'needs_attention'
   return 'passing'
@@ -187,6 +199,16 @@ export function eksIssuesOf(issues: readonly unknown[]): EksIssue[] {
   }
   return out
 }
+
+/** R2: a lifecycle that expects no health data yet (neutralWithoutHealth), with none returned. */
+const neutralWithoutHealth = (lifecycle: EksLifecycle, version: string | null): EksClusterHealthDetail => ({
+  lifecycle,
+  health: 'neutral',
+  severity: null,
+  couldntCheckReason: null,
+  issues: [],
+  version,
+})
 
 const couldntCheck = (reason: EksCouldntCheckReason, lifecycle: EksLifecycle | null = null, version: string | null = null): EksClusterHealthDetail => ({
   lifecycle,
@@ -249,7 +271,12 @@ export function evaluateEksClusterState(response: Pick<DescribeClusterCommandOut
     return { lifecycle, health: 'needs_attention', severity: 'failing', couldntCheckReason: null, issues: issues ?? [], version }
   }
   // ACTIVE, and the neutral lifecycles (creating, updating, deleting): the health object decides.
-  if (issues === null) return couldntCheck('health_missing', lifecycle, version)
+  // With no health data: CREATING is the neutral state (R2); every other one is couldn't check.
+  if (issues === null) {
+    return isEksNeutralLifecycle(lifecycle) && EKS_NEUTRAL_LIFECYCLES[lifecycle].neutralWithoutHealth
+      ? neutralWithoutHealth(lifecycle, version)
+      : couldntCheck('health_missing', lifecycle, version)
+  }
   if (issues.length === 0) return { lifecycle, health: 'passing', severity: null, couldntCheckReason: null, issues, version }
   const severity = issues.some((i) => i.severity === 'failing') ? 'failing' : 'needs_attention'
   return { lifecycle, health: 'needs_attention', severity, couldntCheckReason: null, issues, version }
@@ -302,3 +329,4 @@ export function legacyEksReasonOf(detail: EksClusterHealthDetail): string | null
   if (detail.lifecycle === 'creating' || detail.lifecycle === 'updating' || detail.lifecycle === 'deleting') return EKS_REASON_TEXT.inProgress(detail.lifecycle)
   return null
 }
+

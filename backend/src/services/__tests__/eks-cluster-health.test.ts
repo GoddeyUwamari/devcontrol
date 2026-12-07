@@ -153,10 +153,10 @@ describe('FD-3: deleted / NotFound are neutral and left out; ambiguous failures 
 describe('the one neutral list', () => {
   it('is exactly creating, updating (counted by health) and deleting, not_found (excluded)', () => {
     expect(EKS_NEUTRAL_LIFECYCLES).toEqual({
-      creating: { excluded: false },
-      updating: { excluded: false },
-      deleting: { excluded: true },
-      not_found: { excluded: true },
+      creating: { excluded: false, neutralWithoutHealth: true },
+      updating: { excluded: false, neutralWithoutHealth: false },
+      deleting: { excluded: true, neutralWithoutHealth: false },
+      not_found: { excluded: true, neutralWithoutHealth: false },
     })
   })
 
