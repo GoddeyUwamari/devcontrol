@@ -17,10 +17,15 @@
  *
  * DevControl's own model client (@anthropic-ai/sdk, DevControl's API key, never the
  * customer role) is not one of these and stays allowed (Q5 §3.4).
+ *
+ * Names are compared through the one IAM action-name normalization
+ * (helpers/iam-action-name.ts; founder ruling Q5, PR-1b part 1 fix round): the rule table
+ * against the policy, and rules 2 and 3 against identifiers, whatever their case.
  */
 import fs from 'fs';
 import path from 'path';
 import ts from 'typescript';
+import { groupByActionName, normalizeActionName } from './helpers/iam-action-name';
 
 const REPO = path.join(__dirname, '..', '..', '..');
 const ROOTS = ['backend/src', 'app', 'components', 'lib', 'hooks', 'types'];
@@ -51,11 +56,13 @@ const DENIED_OPERATIONS: Array<{ action: string; operation: string }> = [
  * (Glue, Bedrock Agents), so rules 2 and 3 cover only the unambiguous names; rule 1
  * covers those three through their services.
  */
-const AMBIGUOUS = new Set(['GetWorkflow', 'GetAgent', 'GetSkill']);
-const deniedIdentifiers = () => DENIED_OPERATIONS.filter((o) => !AMBIGUOUS.has(o.operation))
-  .flatMap((o) => [`${o.operation}Command`, `paginate${o.operation}`]);
-const deniedMethods = () => DENIED_OPERATIONS.filter((o) => !AMBIGUOUS.has(o.operation))
-  .map((o) => o.operation[0].toLowerCase() + o.operation.slice(1));
+const AMBIGUOUS = new Set(['GetWorkflow', 'GetAgent', 'GetSkill'].map(normalizeActionName));
+const isAmbiguous = (operation: string) => AMBIGUOUS.has(normalizeActionName(operation));
+/** Rule 2's identifiers and rule 3's methods, normalized: a file's identifiers are normalized before lookup. */
+const deniedIdentifiers = () => DENIED_OPERATIONS.filter((o) => !isAmbiguous(o.operation))
+  .flatMap((o) => [`${o.operation}Command`, `paginate${o.operation}`]).map(normalizeActionName);
+const deniedMethods = () => DENIED_OPERATIONS.filter((o) => !isAmbiguous(o.operation))
+  .map((o) => o.operation[0].toLowerCase() + o.operation.slice(1)).map(normalizeActionName);
 /** Rule 3 applies to files importing one of these SDK modules. */
 const AGGREGATE_MODULE = /^@aws-sdk\/client-(bedrock[a-z0-9-]*|accessanalyzer|access-analyzer)$/;
 
@@ -94,10 +101,11 @@ function violations(label: string, source: string): string[] {
   const aggregate = modules.some(({ name }) => AGGREGATE_MODULE.test(name));
   const visit = (node: ts.Node) => {
     if (ts.isIdentifier(node) || ts.isPrivateIdentifier(node)) {
-      if (identifiers.has(node.text)) out.push(`${at(node)}: names ${node.text}, a command for an action DevControlDenyExtras denies`);
-      else if (aggregate && methods.has(node.text)) out.push(`${at(node)}: calls ${node.text} on a Bedrock / Access Analyzer client; DevControlDenyExtras denies it`);
+      const name = normalizeActionName(node.text);
+      if (identifiers.has(name)) out.push(`${at(node)}: names ${node.text}, a command for an action DevControlDenyExtras denies`);
+      else if (aggregate && methods.has(name)) out.push(`${at(node)}: calls ${node.text} on a Bedrock / Access Analyzer client; DevControlDenyExtras denies it`);
     } else if (ts.isStringLiteralLike(node) && ts.isElementAccessExpression(node.parent) && node.parent.argumentExpression === node
-      && (identifiers.has(node.text) || (aggregate && methods.has(node.text)))) {
+      && (identifiers.has(normalizeActionName(node.text)) || (aggregate && methods.has(normalizeActionName(node.text))))) {
       out.push(`${at(node)}: names ${node.text} by element access; DevControlDenyExtras denies it`);
     }
     ts.forEachChild(node, visit);
@@ -126,12 +134,14 @@ function sourceFiles(): string[] {
 describe('no code imports an SDK client or command for an action DevControlDenyExtras denies', () => {
   it('the guard covers exactly the actions in DevControlDenyExtras, each by at least one rule', () => {
     const policy = JSON.parse(fs.readFileSync(DENY_EXTRAS_FILE, 'utf-8')) as { Statement: Array<{ Action: string[] }> };
-    const denied = policy.Statement.flatMap((s) => s.Action).sort();
-    expect(DENIED_OPERATIONS.map((o) => o.action).sort()).toEqual(denied);
+    const denied = groupByActionName(policy.Statement.flatMap((s) => s.Action).map((a) => [a, null] as const), 'values');
+    const table = groupByActionName(DENIED_OPERATIONS.map((o) => [o.action, null] as const), 'values');
+    expect([denied.conflicts, denied.groups.size, table.groups.size]).toEqual([[], 10, 10]);
+    expect([...table.groups.keys()].sort()).toEqual([...denied.groups.keys()].sort());
     for (const { action, operation } of DENIED_OPERATIONS) {
-      expect(action.endsWith(`:${operation}`)).toBe(true);
-      const byModule = DENIED_SERVICE_MODULES.some((r) => r.actions.includes(action));
-      const byName = !AMBIGUOUS.has(operation);
+      expect(normalizeActionName(action).endsWith(`:${normalizeActionName(operation)}`)).toBe(true);
+      const byModule = DENIED_SERVICE_MODULES.some((r) => r.actions.some((a) => normalizeActionName(a) === normalizeActionName(action)));
+      const byName = !isAmbiguous(operation);
       expect({ action, covered: byModule || byName }).toEqual({ action, covered: true });
       // An ambiguous name must be covered by its service's module rule.
       if (!byName) expect({ action, byModule }).toEqual({ action, byModule: true });
@@ -165,6 +175,8 @@ describe('no code imports an SDK client or command for an action DevControlDenyE
       ['a Claude Platform on AWS client', "import { Client } from '@aws-sdk/client-external-anthropic';"],
       ['a describe-support-level command, any module', "import { DescribeSupportLevelCommand } from 'some-sdk';"],
       ['import x = require()', "import mw = require('@aws-sdk/client-mwaa-serverless');"],
+      ['a command spelled in another case', "import { CHECKNONEWACCESSCommand } from 'some-sdk';"],
+      ['an aggregated client method spelled in another case', "import { Bedrock } from '@aws-sdk/client-bedrock';\nawait new Bedrock({}).ExportAutomatedReasoningPolicyVERSION({});"],
     ])('%s fails', (_label, source) => {
       expect(violations('probe.ts', source).length).toBeGreaterThan(0);
     });

@@ -12,12 +12,21 @@
  *   (2) wildcard expansion: a managed-policy wildcard that, against the pinned SAR,
  *       matches an action missing from managed-policy-wildcard-baseline.json.
  *
+ * Action names are compared case-insensitively, as IAM does, through the one
+ * normalization in helpers/iam-action-name.ts (founder ruling Q5, PR-1b part 1 fix
+ * round): a case-only spelling change is not drift, and two spellings of one action
+ * that carry different levels or classifications fail as a conflict, never merged.
+ *
+ * codestar, deepracer and iotevents are known absent from the current AWS
+ * action-reference snapshot (the SAR has no page for them on 2026-12-07).
+ *
  * Nothing here updates a baseline. scripts/refresh-iam-fixtures.py, run by a human,
  * fetches the public documentation and only proposes new fixtures outside the
  * repository; a reviewed change copies them in together with the classification.
  */
 import fs from 'fs';
 import path from 'path';
+import { actionMatcher, actionMatches, groupByActionName, normalizeActionName, type ActionGroup } from './helpers/iam-action-name';
 
 const IAM = path.join(__dirname, 'fixtures', 'iam');
 const REPO = path.join(__dirname, '..', '..', '..');
@@ -47,65 +56,88 @@ const managedActions = (): string[] => {
   return [...all].sort();
 };
 const isWildcard = (a: string) => /[*?]/.test(a);
-const prefixOf = (a: string) => a.slice(0, a.indexOf(':')).toLowerCase();
 
-/** IAM action matching: case-insensitive, `*` any run, `?` one character. */
-function wildcardMatch(pattern: string, value: string): boolean {
-  const body = pattern.split('').map((c) => (c === '*' ? '.*' : c === '?' ? '.' : c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))).join('');
-  return new RegExp(`^${body}$`, 'is').test(value);
+/**
+ * The one normalization every comparison in this file goes through: IAM action names are
+ * case-insensitive (founder ruling Q5, fix round 1). Comparison only; no file is rewritten.
+ */
+const key: (action: string) => string = normalizeActionName;
+const prefixOf = (a: string) => key(a.slice(0, a.indexOf(':')));
+
+type SarIndex = { byPrefix: Map<string, Array<ActionGroup<Level>>>; byName: Map<string, ActionGroup<Level>>; conflicts: string[] };
+/** The pinned SAR by normalized `prefix:Action`: case-only spellings at one level merge; at different levels they conflict. */
+function sarIndex(snap: Snapshot): SarIndex {
+  const entries = Object.entries(snap.services).flatMap(([prefix, s]) => Object.entries(s?.actions ?? {}).map(([n, level]) => [`${prefix}:${n}`, level] as const));
+  const { groups, conflicts } = groupByActionName(entries, 'SAR access levels', key);
+  const byPrefix = new Map<string, Array<ActionGroup<Level>>>();
+  for (const group of groups.values()) {
+    const p = prefixOf(group.name);
+    if (!byPrefix.has(p)) byPrefix.set(p, []);
+    byPrefix.get(p)!.push(group);
+  }
+  return { byPrefix, byName: groups, conflicts };
+}
+/** The committed snapshot, indexed once (the tests below alter clones only). */
+const pinned = sarIndex(snapshot);
+
+/** The SAR level of `action`, by normalized name; null when the SAR lacks it. */
+function sarLevel(index: SarIndex, action: string): Level | null {
+  return index.byName.get(key(action))?.value ?? null;
 }
 
-/** The pinned SAR level of `action`, its name matched case-insensitively as IAM does; null when the SAR lacks it. */
-function sarLevel(snap: Snapshot, action: string): Level | null {
-  const entry = snap.services[prefixOf(action)];
-  if (!entry) return null;
-  const name = action.slice(action.indexOf(':') + 1).toLowerCase();
-  const found = Object.entries(entry.actions).filter(([n]) => n.toLowerCase() === name);
-  if (found.length > 1) throw new Error(`${action}: the SAR has ${found.length} case variants`);
-  return found.length ? found[0][1] : null;
-}
-
-/** Every pinned SAR action the managed-policy wildcard matches. */
-function expand(snap: Snapshot, pattern: string): string[] {
-  const entry = snap.services[prefixOf(pattern)];
-  if (!entry) return [];
-  return Object.keys(entry.actions).map((n) => `${prefixOf(pattern)}:${n}`).filter((a) => wildcardMatch(pattern, a)).sort();
+/** Every SAR action the managed-policy wildcard matches (its first spelling in the snapshot). */
+function expand(index: SarIndex, pattern: string): string[] {
+  const matches = actionMatcher(pattern);
+  return (index.byPrefix.get(prefixOf(pattern)) ?? []).map((g) => g.name).filter(matches).sort();
 }
 
 const aboveReadList = (level: Level | null) => level !== null && !/^(P:)?(Read|List)$/.test(level);
 
 // The checks, as functions of the data, so the self-checks below can run them on altered copies.
+// Each compares normalized names, and each returns every normalization conflict it meets.
 
 /** (1a) Fixture actions with no reviewed entry, and entries for actions no fixture has. */
 function unclassified(actions: string[], entries: Record<string, Entry>): string[] {
-  const concrete = actions.filter((a) => !isWildcard(a));
+  const concrete = groupByActionName(actions.filter((a) => !isWildcard(a)).map((a) => [a, null] as const), 'values', key).groups;
+  const { groups: classified, conflicts } = groupByActionName(Object.entries(entries), 'classifications', key);
   return [
-    ...concrete.filter((a) => !entries[a]).map((a) => `${a}: in a managed-policy fixture, no entry in managed-policy-classification.json; review it (class, decision) before it can pass`),
-    ...Object.keys(entries).filter((a) => !concrete.includes(a)).map((a) => `${a}: classified, but no managed-policy fixture has it`),
+    ...conflicts,
+    ...[...concrete].filter(([k]) => !classified.has(k)).map(([, g]) => `${g.spellings.join(' / ')}: in a managed-policy fixture, no entry in managed-policy-classification.json; review it (class, decision) before it can pass`),
+    ...[...classified].filter(([k]) => !concrete.has(k)).map(([, g]) => `${g.spellings.join(' / ')}: classified, but no managed-policy fixture has it`),
   ];
 }
 
 /** (1b) Recorded SAR levels that differ from the pinned SAR. */
 function levelChanges(entries: Record<string, Entry>, snap: Snapshot): string[] {
-  return Object.entries(entries)
-    .filter(([action, e]) => e.sar !== sarLevel(snap, action))
-    .map(([action, e]) => `${action}: recorded SAR level ${String(e.sar)}, pinned SAR ${String(sarLevel(snap, action))}; re-review it`);
+  const index = sarIndex(snap);
+  const { groups, conflicts } = groupByActionName(Object.entries(entries), 'classifications', key);
+  return [
+    ...index.conflicts,
+    ...conflicts,
+    ...[...groups.values()].filter((g) => g.value.sar !== sarLevel(index, g.name))
+      .map((g) => `${g.name}: recorded SAR level ${String(g.value.sar)}, pinned SAR ${String(sarLevel(index, g.name))}; re-review it`),
+  ];
 }
 
 /** (2) Wildcard matches not in the reviewed baseline (and baseline matches that are gone). */
 function wildcardDrift(actions: string[], snap: Snapshot, reviewed: Record<string, string[]>): string[] {
-  const patterns = actions.filter(isWildcard);
-  const out: string[] = [];
-  for (const pattern of patterns) {
-    if (!reviewed[pattern]) {
+  const patterns = groupByActionName(actions.filter(isWildcard).map((p) => [p, null] as const), 'values', key).groups;
+  const baselineGroups = groupByActionName(Object.entries(reviewed).map(([p, m]) => [p, [...new Set(m.map(key))].sort()] as const), 'reviewed expansions', key);
+  const index = sarIndex(snap);
+  const out: string[] = [...index.conflicts, ...baselineGroups.conflicts];
+  for (const [k, { name: pattern }] of patterns) {
+    const before = baselineGroups.groups.get(k);
+    if (!before) {
       out.push(`${pattern}: a managed-policy wildcard with no reviewed expansion`);
       continue;
     }
-    const now = expand(snap, pattern);
-    out.push(...now.filter((a) => !reviewed[pattern].includes(a)).map((a) => `${pattern} newly matches ${a} (SAR ${String(sarLevel(snap, a))}): not in the reviewed baseline`));
-    out.push(...reviewed[pattern].filter((a) => !now.includes(a)).map((a) => `${pattern} no longer matches ${a}`));
+    const now = expand(index, pattern);
+    const nowKeys = new Set(now.map(key));
+    const beforeKeys = new Set(before.value);
+    out.push(...now.filter((a) => !beforeKeys.has(key(a))).map((a) => `${pattern} newly matches ${a} (SAR ${String(sarLevel(index, a))}): not in the reviewed baseline`));
+    out.push(...reviewed[before.name].filter((a) => !nowKeys.has(key(a))).map((a) => `${pattern} no longer matches ${a}`));
   }
-  out.push(...Object.keys(reviewed).filter((p) => !patterns.includes(p)).map((p) => `${p}: in the baseline, but no managed-policy fixture has it`));
+  out.push(...[...baselineGroups.groups].filter(([k]) => !patterns.has(k)).map(([, g]) => `${g.name}: in the baseline, but no managed-policy fixture has it`));
   return out;
 }
 
@@ -118,7 +150,7 @@ describe('managed-policy drift guards (offline, pinned public data)', () => {
       expect(Object.values(snapshot.services).filter(Boolean).every((s) => Object.keys(s!.actions).length > 0)).toBe(true);
     });
 
-    it('covers exactly the prefixes the managed policies name; only codestar, deepracer and iotevents have no SAR page', () => {
+    it('covers exactly the prefixes the managed policies name; only codestar, deepracer and iotevents are known absent from the current AWS action-reference snapshot', () => {
       const prefixes = [...new Set(managedActions().map(prefixOf))].sort();
       expect(Object.keys(snapshot.services).sort()).toEqual(prefixes);
       expect(Object.entries(snapshot.services).filter(([, s]) => s === null).map(([p]) => p)).toEqual(['codestar', 'deepracer', 'iotevents']);
@@ -156,8 +188,11 @@ describe('managed-policy drift guards (offline, pinned public data)', () => {
       const policy = JSON.parse(fs.readFileSync(path.join(REPO, 'lib', 'aws', 'customer-role-deny-extras-policy.json'), 'utf-8')) as { Statement: Array<{ Effect: string; Action: string[]; Resource: string }> };
       const denied = policy.Statement.filter((s) => s.Effect === 'Deny' && s.Resource === '*').flatMap((s) => s.Action);
       const decided = Object.entries(classification.actions).filter(([, e]) => e.decision === 'deny:DevControlDenyExtras').map(([a]) => a);
-      expect(decided.sort()).toEqual([...denied].sort());
-      expect(decided.filter((a) => !denied.some((p) => wildcardMatch(p, a)))).toEqual([]);
+      const deniedNames = groupByActionName(denied.map((a) => [a, null] as const), 'values', key);
+      const decidedNames = groupByActionName(decided.map((a) => [a, null] as const), 'values', key);
+      expect([deniedNames.conflicts, deniedNames.groups.size, decidedNames.groups.size]).toEqual([[], 10, 10]);
+      expect([...decidedNames.groups.keys()].sort()).toEqual([...deniedNames.groups.keys()].sort());
+      expect(decided.filter((a) => !denied.some((p) => actionMatches(p, a)))).toEqual([]);
     });
 
     it('no action above Read/List (Write, Permissions management, Tagging) is accepted: today only aidevops:DescribeSupportLevel, denied', () => {
@@ -174,7 +209,7 @@ describe('managed-policy drift guards (offline, pinned public data)', () => {
     it('the wildcard matches above Read/List are exactly the four flagged in the baseline', () => {
       const above: Record<string, string[]> = {};
       for (const [pattern, matches] of Object.entries(baseline.wildcards)) {
-        for (const a of matches) if (aboveReadList(sarLevel(snapshot, a))) (above[a] ??= []).push(pattern);
+        for (const a of matches) if (aboveReadList(sarLevel(pinned, a))) (above[a] ??= []).push(pattern);
       }
       expect(above).toEqual(Object.fromEntries(Object.entries(baseline.aboveReadList).map(([a, f]) => [a, f.via])));
       expect(Object.keys(above).sort()).toEqual([
@@ -183,10 +218,10 @@ describe('managed-policy drift guards (offline, pinned public data)', () => {
         'quicksight:DescribeSpacePermissions',
         'quicksight:DescribeTopicPermissions',
       ]);
-      expect(Object.entries(baseline.aboveReadList).filter(([a, f]) => f.sar !== sarLevel(snapshot, a)).map(([a]) => a)).toEqual([]);
+      expect(Object.entries(baseline.aboveReadList).filter(([a, f]) => f.sar !== sarLevel(pinned, a)).map(([a]) => a)).toEqual([]);
     });
 
-    it('147 wildcards, 2618 matches; codestar\'s two match nothing (the service left the SAR)', () => {
+    it('147 wildcards, 2618 matches; codestar\'s two match nothing (codestar is known absent from the current AWS action-reference snapshot)', () => {
       expect(Object.keys(baseline.wildcards)).toHaveLength(147);
       expect(Object.values(baseline.wildcards).reduce((n, m) => n + m.length, 0)).toBe(2618);
       expect(Object.entries(baseline.wildcards).filter(([, m]) => m.length === 0).map(([p]) => p)).toEqual(['codestar:Describe*', 'codestar:List*']);
@@ -225,6 +260,126 @@ describe('managed-policy drift guards (offline, pinned public data)', () => {
     });
   });
 
+  describe('IAM action names are case-insensitive: one normalization, and it never hides a conflict (Q5 ruling, fix round 1)', () => {
+    const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
+    const managedIn = (file: string) => (JSON.parse(read(file)) as { Statement: Array<{ Action: string | string[] }> }).Statement.flatMap((s) => ([] as string[]).concat(s.Action));
+    /** The real case-only pairs: SecurityAudit v95 and ViewOnlyAccess v49 spell two EKS actions differently. */
+    const EKS_PAIRS = [
+      { securityAudit: 'eks:DescribeNodeGroup', viewOnly: 'eks:DescribeNodegroup', sar: 'Read' },
+      { securityAudit: 'eks:ListNodeGroups', viewOnly: 'eks:ListNodegroups', sar: 'List' },
+    ];
+    /** `object` with `from` renamed to `to`, its other keys and their order kept. */
+    const renameKey = <V>(object: Record<string, V>, from: string, to: string): Record<string, V> => {
+      expect(Object.keys(object)).toContain(from);
+      return Object.fromEntries(Object.entries(object).map(([k, v]) => [k === from ? to : k, v]));
+    };
+
+    it('the real EKS case-only pairs (SecurityAudit v95 vs ViewOnlyAccess v49) merge: same action, same entry, same SAR level', () => {
+      for (const pair of EKS_PAIRS) {
+        expect({ pair, inSecurityAudit: managedIn('SecurityAudit-v95.json').includes(pair.securityAudit), inViewOnly: managedIn('ViewOnlyAccess-v49.json').includes(pair.viewOnly) })
+          .toEqual({ pair, inSecurityAudit: true, inViewOnly: true });
+        expect(key(pair.securityAudit)).toBe(key(pair.viewOnly));
+        expect(pair.securityAudit).not.toBe(pair.viewOnly);
+        // The classification keeps both spellings, as committed; the guard reads them as one action.
+        expect([classification.actions[pair.securityAudit], classification.actions[pair.viewOnly]])
+          .toEqual([{ sar: pair.sar, decision: 'baseline-accepted', source: 'onboarding-2026-10-26' }, { sar: pair.sar, decision: 'baseline-accepted', source: 'onboarding-2026-10-26' }]);
+        expect([sarLevel(pinned, pair.securityAudit), sarLevel(pinned, pair.viewOnly)]).toEqual([pair.sar, pair.sar]);
+      }
+      const { groups, conflicts } = groupByActionName(Object.entries(classification.actions), 'classifications', key);
+      expect(conflicts).toEqual([]);
+      expect(EKS_PAIRS.map((p) => groups.get(key(p.viewOnly))?.spellings)).toEqual([
+        ['eks:DescribeNodeGroup', 'eks:DescribeNodegroup'],
+        ['eks:ListNodeGroups', 'eks:ListNodegroups'],
+      ]);
+      // 1,639 committed entries are 1,637 actions; the two pairs are the only case-only duplicates.
+      expect([Object.keys(classification.actions).length, groups.size]).toEqual([1639, 1637]);
+      expect([...groups.values()].filter((g) => g.spellings.length > 1).map((g) => g.spellings)).toEqual([
+        ['eks:DescribeNodeGroup', 'eks:DescribeNodegroup'],
+        ['eks:ListNodeGroups', 'eks:ListNodegroups'],
+      ]);
+    });
+
+    it('no two spellings of one action conflict anywhere: SAR snapshot, classification, wildcard baseline', () => {
+      expect(pinned.conflicts).toEqual([]);
+      expect(groupByActionName(Object.entries(classification.actions), 'classifications', key).conflicts).toEqual([]);
+      expect(groupByActionName(Object.entries(baseline.wildcards).map(([p, m]) => [p, [...new Set(m.map(key))].sort()] as const), 'reviewed expansions', key).conflicts).toEqual([]);
+      // No case-only duplicates inside the SAR snapshot, the baseline or a wildcard's matches either.
+      expect([...pinned.byName.values()].filter((g) => g.spellings.length > 1).map((g) => g.spellings)).toEqual([]);
+      expect(Object.entries(baseline.wildcards).filter(([, m]) => new Set(m.map(key)).size !== m.length).map(([p]) => p)).toEqual([]);
+    });
+
+    it('a case-only spelling change in the SAR snapshot is not drift (action names and a service prefix)', () => {
+      const snap = clone(snapshot);
+      snap.services['ec2']!.actions = renameKey(snap.services['ec2']!.actions, 'DescribeRegions', 'describeREGIONS');
+      snap.services['bedrock']!.actions = renameKey(snap.services['bedrock']!.actions, 'ListAgents', 'LISTAGENTS');
+      snap.services['eks']!.actions = renameKey(snap.services['eks']!.actions, 'DescribeNodegroup', 'DescribeNodeGroup');
+      snap.services = renameKey(snap.services, 'iot', 'IoT');
+      expect([levelChanges(classification.actions, snap), wildcardDrift(managedActions(), snap, baseline.wildcards)]).toEqual([[], []]);
+      // The same renames, at a different level, are drift.
+      snap.services['ec2']!.actions['describeREGIONS'] = 'Write';
+      expect(levelChanges(classification.actions, snap)).toEqual(['ec2:DescribeRegions: recorded SAR level List, pinned SAR Write; re-review it']);
+    });
+
+    it('a case-only spelling change in a managed policy, the classification or the wildcard baseline is not drift', () => {
+      const respell = (a: string) => (a === 'ec2:DescribeRegions' ? 'EC2:describeRegions' : a === 'ec2:Describe*' ? 'Ec2:DESCRIBE*' : a === 'eks:ListClusters' ? 'eks:LISTCLUSTERS' : a);
+      const actions = managedActions().map(respell);
+      expect(actions).toEqual(expect.arrayContaining(['EC2:describeRegions', 'Ec2:DESCRIBE*', 'eks:LISTCLUSTERS']));
+      expect([unclassified(actions, classification.actions), wildcardDrift(actions, snapshot, baseline.wildcards)]).toEqual([[], []]);
+      const entries = renameKey(classification.actions, 'bedrock:ListAgents', 'Bedrock:listagents');
+      expect([unclassified(managedActions(), entries), levelChanges(entries, snapshot)]).toEqual([[], []]);
+      const reviewed = renameKey(baseline.wildcards, 'ec2:Describe*', 'EC2:Describe*');
+      reviewed['EC2:Describe*'] = reviewed['EC2:Describe*'].map((a) => (a === 'ec2:DescribeRegions' ? 'ec2:DESCRIBEregions' : a));
+      expect(wildcardDrift(managedActions(), snapshot, reviewed)).toEqual([]);
+      // Normalization is for comparison only: the inputs are not rewritten.
+      expect(classification.actions['bedrock:ListAgents']).toBeDefined();
+      expect(baseline.wildcards['ec2:Describe*']).toContain('ec2:DescribeRegions');
+      expect(read('managed-policy-classification.json')).toBe(classificationRaw);
+    });
+
+    it('a conflicting pair fails with an explicit conflict: the EKS pair given different access levels, or different classifications', () => {
+      const levels = clone(classification.actions);
+      levels['eks:DescribeNodegroup'] = { ...levels['eks:DescribeNodegroup'], sar: 'Write' };
+      const conflict = 'conflict: eks:DescribeNodeGroup and eks:DescribeNodegroup are one IAM action (action names are case-insensitive) but carry different classifications: '
+        + 'eks:DescribeNodeGroup = {"decision":"baseline-accepted","sar":"Read","source":"onboarding-2026-10-26"}; '
+        + 'eks:DescribeNodegroup = {"decision":"baseline-accepted","sar":"Write","source":"onboarding-2026-10-26"}';
+      expect(unclassified(managedActions(), levels)).toEqual([conflict]);
+      expect(levelChanges(levels, snapshot)[0]).toBe(conflict);
+      const classes = clone(classification.actions);
+      classes['eks:ListNodegroups'] = { ...classes['eks:ListNodegroups'], class: 'b' };
+      expect(unclassified(managedActions(), classes)).toEqual([expect.stringMatching(/^conflict: eks:ListNodeGroups and eks:ListNodegroups are one IAM action .*"class":"b"/)]);
+    });
+
+    it('a synthetic conflicting pair in the SAR snapshot fails both guards, explicitly; so does one in the wildcard baseline', () => {
+      const snap = clone(snapshot);
+      snap.services['ec2']!.actions['describeregions'] = 'Write';
+      const conflict = 'conflict: ec2:DescribeRegions and ec2:describeregions are one IAM action (action names are case-insensitive) but carry different SAR access levels: '
+        + 'ec2:DescribeRegions = "List"; ec2:describeregions = "Write"';
+      expect(levelChanges(classification.actions, snap)).toEqual([conflict]);
+      expect(wildcardDrift(managedActions(), snap, baseline.wildcards)).toEqual([conflict]);
+      const reviewed = { ...baseline.wildcards, 'EC2:Describe*': ['ec2:DescribeRegions'] };
+      expect(wildcardDrift(managedActions(), snapshot, reviewed)).toEqual([expect.stringMatching(/^conflict: ec2:Describe\* and EC2:Describe\* are one IAM action .* different reviewed expansions/)]);
+    });
+
+    it('the refresh script compares through the same normalization: one normalize_action, conflicts reported, no re.I', () => {
+      const refresh = fs.readFileSync(path.join(REPO, 'scripts', 'refresh-iam-fixtures.py'), 'utf-8');
+      expect(/def normalize_action\(name: str\) -> str:[\s\S]*?\n    return name\.lower\(\)\n/.test(refresh)).toBe(true);
+      expect(refresh.match(/\.lower\(\)/g)).toHaveLength(1);
+      expect(refresh).not.toMatch(/re\.I\b/);
+      expect(refresh).toContain("but carry different {what}: ");
+      expect(refresh).toContain("drift += [f'SAR live: {c}' for c in live_conflicts] + [f'SAR pinned: {c}' for c in pinned_conflicts]");
+      expect(refresh.match(/^    drift \+= conflicts$/gm)).toHaveLength(2);
+    });
+
+    it('the helper: one normalization, case-insensitive wildcards, conflicts reported and never merged away', () => {
+      expect(normalizeActionName('EKS:ListNodeGroups')).toBe(normalizeActionName('eks:listnodegroups'));
+      expect([actionMatches('ec2:Describe*', 'EC2:describeregions'), actionMatches('EC2:DESCRIBE*', 'ec2:DescribeRegions'), actionMatches('ec2:Describe?', 'ec2:DescribeRegions')]).toEqual([true, true, false]);
+      const merged = groupByActionName([['eks:ListNodeGroups', 'List'], ['eks:ListNodegroups', 'List']], 'SAR access levels');
+      expect([merged.conflicts, merged.groups.size]).toEqual([[], 1]);
+      const conflicting = groupByActionName([['eks:ListNodeGroups', 'List'], ['eks:ListNodegroups', 'Write']], 'SAR access levels');
+      expect(conflicting.conflicts).toEqual(['conflict: eks:ListNodeGroups and eks:ListNodegroups are one IAM action (action names are case-insensitive) but carry different SAR access levels: eks:ListNodeGroups = "List"; eks:ListNodegroups = "Write"']);
+    });
+  });
+
   describe('no baseline updates itself', () => {
     const refresh = fs.readFileSync(path.join(REPO, 'scripts', 'refresh-iam-fixtures.py'), 'utf-8');
 
@@ -241,8 +396,10 @@ describe('managed-policy drift guards (offline, pinned public data)', () => {
       expect(runs).toEqual([]);
       // Built from parts so this line does not match itself.
       const writers = ['write' + 'FileSync', 'append' + 'FileSync', 'create' + 'WriteStream', 'write' + 'File('];
-      const source = fs.readFileSync(__filename, 'utf-8');
-      expect(writers.filter((w) => source.includes(w))).toEqual([]);
+      for (const file of [__filename, path.join(__dirname, 'helpers', 'iam-action-name.ts')]) {
+        const source = fs.readFileSync(file, 'utf-8');
+        expect({ file: path.basename(file), writers: writers.filter((w) => source.includes(w)) }).toEqual({ file: path.basename(file), writers: [] });
+      }
     });
   });
 

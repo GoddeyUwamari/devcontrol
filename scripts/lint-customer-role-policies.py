@@ -158,14 +158,26 @@ def as_list(value):
     return value if isinstance(value, list) else [value]
 
 
+def normalize_action(name: str) -> str:
+    """The one normalization for comparing IAM action names: they are case-insensitive, prefix and action alike
+    (founder ruling Q5, PR-1b part 1 fix round; backend/src/__tests__/helpers/iam-action-name.ts is the jest twin).
+    Comparison only: nothing is rewritten with it."""
+    return name.lower()
+
+
+def names_action(entries, action: str) -> bool:
+    """An Action list names `action` exactly, in any case."""
+    return any(isinstance(e, str) and normalize_action(e) == normalize_action(action) for e in as_list(entries))
+
+
 def statements(document: dict) -> list:
     return [s for s in as_list(document.get('Statement', [])) if isinstance(s, dict)]
 
 
 def deny_only(document_statements: list, action: str) -> bool:
     """The action is named in a Deny statement and in no Allow statement."""
-    in_deny = any(s.get('Effect') == 'Deny' and action in as_list(s.get('Action', [])) for s in document_statements)
-    in_allow = any(s.get('Effect') == 'Allow' and action in as_list(s.get('Action', [])) for s in document_statements)
+    in_deny = any(s.get('Effect') == 'Deny' and names_action(s.get('Action', []), action) for s in document_statements)
+    in_allow = any(s.get('Effect') == 'Allow' and names_action(s.get('Action', []), action) for s in document_statements)
     return in_deny and not in_allow
 
 
@@ -182,7 +194,7 @@ def explained_cfn(template: dict, finding: dict) -> bool:
     if finding.get('Rule', {}).get('Id') != 'W3037':
         return False
     message = finding.get('Message', '')
-    named = [a for a in ALLOWED_UNKNOWN_DENY_ACTIONS if message.startswith(f"'{a.split(':', 1)[1].lower()}' is not one of [")]
+    named = [a for a in ALLOWED_UNKNOWN_DENY_ACTIONS if message.startswith(f"'{normalize_action(a.split(':', 1)[1])}' is not one of [")]
     if len(named) != 1:
         return False
     path = finding.get('Location', {}).get('Path') or []
@@ -194,7 +206,7 @@ def explained_cfn(template: dict, finding: dict) -> bool:
             node = node[key]
     except (KeyError, IndexError, TypeError):
         return False
-    if not isinstance(node, dict) or node.get('Effect') != 'Deny' or named[0] not in as_list(node.get('Action', [])):
+    if not isinstance(node, dict) or node.get('Effect') != 'Deny' or not names_action(node.get('Action', []), named[0]):
         return False
     return deny_only(template_statements(template), named[0])
 
@@ -203,17 +215,19 @@ def explained_parliament(document: dict, finding: dict) -> bool:
     """Parliament UNKNOWN_ACTION for one allow-listed action, or UNKNOWN_ACTION/UNKNOWN_PREFIX for one
     DevControlDenyExtras name, that is Deny-only in that document."""
     action = finding.get('location', {}).get('string')
-    if finding.get('issue') == 'UNKNOWN_ACTION' and action in ALLOWED_UNKNOWN_DENY_ACTIONS:
+    if not isinstance(action, str):
+        return False
+    if finding.get('issue') == 'UNKNOWN_ACTION' and names_action(list(ALLOWED_UNKNOWN_DENY_ACTIONS), action):
         return deny_only(statements(document), action)
-    if finding.get('issue') in ('UNKNOWN_ACTION', 'UNKNOWN_PREFIX') and action in ALLOWED_UNKNOWN_DENY_EXTRAS:
+    if finding.get('issue') in ('UNKNOWN_ACTION', 'UNKNOWN_PREFIX') and names_action(list(ALLOWED_UNKNOWN_DENY_EXTRAS), action):
         return deny_only(statements(document), action)
     return False
 
 
 def wildcard_match(pattern: str, action: str) -> bool:
-    """IAM action matching: case-insensitive, * any run, ? one character."""
-    body = ''.join('.*' if c == '*' else '.' if c == '?' else re.escape(c) for c in pattern)
-    return re.fullmatch(body, action, re.I | re.S) is not None
+    """IAM action matching on normalized names: * any run, ? one character."""
+    body = ''.join('.*' if c == '*' else '.' if c == '?' else re.escape(c) for c in normalize_action(pattern))
+    return re.fullmatch(body, normalize_action(action), re.S) is not None
 
 
 def deny_extras_in_allow(document_statements: list) -> list:
@@ -298,12 +312,12 @@ def parliament_cannot_validate(definition: list, names) -> tuple:
     Parliament looks both up case-insensitively (expand_action), and so does this."""
     known: dict = {}
     for service in definition:
-        known.setdefault(service['prefix'].lower(), set()).update(
-            p['privilege'].lower() for p in service['privileges'] if isinstance(p, dict) and isinstance(p.get('privilege'), str))
+        known.setdefault(normalize_action(service['prefix']), set()).update(
+            normalize_action(p['privilege']) for p in service['privileges'] if isinstance(p, dict) and isinstance(p.get('privilege'), str))
     out = []
     for name in names:
         prefix, _, action = name.partition(':')
-        if action.lower() not in known.get(prefix.lower(), set()):
+        if normalize_action(action) not in known.get(normalize_action(prefix), set()):
             out.append(name)
     return tuple(out)
 
@@ -311,9 +325,17 @@ def parliament_cannot_validate(definition: list, names) -> tuple:
 def allowlist_mismatches(allowlist, derived) -> list:
     """Each way ALLOWED_UNKNOWN_DENY_EXTRAS differs from the names Parliament cannot validate."""
     out = [f'{name} is allow-listed, but parliament knows it: a finding for it must never be suppressed'
-           for name in allowlist if name not in derived]
-    out += [f'{name}: parliament cannot validate it, and it is not allow-listed' for name in derived if name not in allowlist]
+           for name in allowlist if not names_action(list(derived), name)]
+    out += [f'{name}: parliament cannot validate it, and it is not allow-listed' for name in derived if not names_action(list(allowlist), name)]
     return out
+
+
+def case_duplicates(names) -> list:
+    """Names in one list that normalize to the same action: a list must name each action once."""
+    seen: dict = {}
+    for name in names:
+        seen.setdefault(normalize_action(name), []).append(name)
+    return [' and '.join(v) for v in seen.values() if len(v) > 1]
 
 
 def offline_env() -> dict:
@@ -387,7 +409,7 @@ def canaries(cfn_lint: str, parliament: str, work: str) -> None:
     """Each tool must report CANARY_ACTION, or it is not really linting."""
     template = Path(work) / 'canary.template.json'
     template.write_text(json.dumps(CANARY_TEMPLATE), encoding='utf-8')
-    short = CANARY_ACTION.split(':', 1)[1].lower()
+    short = normalize_action(CANARY_ACTION.split(':', 1)[1])
     if not any(f['Rule']['Id'] == 'W3037' and f.get('Message', '').startswith(f"'{short}'")
                for f in cfn_lint_findings(cfn_lint, 'canary', template)):
         raise tool_failed('cfn-lint', f'the canary template did not report W3037 for {CANARY_ACTION}')
@@ -401,6 +423,11 @@ def lint(root: Path, quiet: bool = False) -> list:
     cfn_lint, parliament = tool('cfn-lint'), tool('parliament')
     say = (lambda *_: None) if quiet else print
     unexplained = []
+    for label, names in (('DENY_EXTRAS_ACTIONS', DENY_EXTRAS_ACTIONS), ('ALLOWED_UNKNOWN_DENY_EXTRAS', ALLOWED_UNKNOWN_DENY_EXTRAS),
+                         ('ALLOWED_UNKNOWN_DENY_ACTIONS', ALLOWED_UNKNOWN_DENY_ACTIONS)):
+        duplicates = case_duplicates(names)
+        if duplicates:
+            raise SetupError(f'{label} names one action twice (action names are case-insensitive): {duplicates}')
 
     templates = sorted((root / TEMPLATE_SUBDIR).glob('devcontrol-role.v*.template.json'))
     if not templates:
@@ -511,8 +538,14 @@ DENY_EXTRAS_UNKNOWN_CASE = (
     'an 11th unknown DevControlDenyExtras Deny', 'aidevops:DescribeMadeUpSupportLevel',
     lambda sts: sts[-1]['Action'].append('aidevops:DescribeMadeUpSupportLevel'),
 )
-# Each of the ten, moved into an Allow, must be reported by the deny-only check.
+def ten_lower_cased_into_an_allow(sts: list) -> None:
+    """An Allow naming each of the ten in lower case (the Deny kept): still the same actions, so still reported."""
+    sts.append({'Sid': 'SelfTestLowerCasedInAllow', 'Effect': 'Allow', 'Action': [normalize_action(a) for a in DENY_EXTRAS_ACTIONS], 'Resource': '*'})
+
+
+# Each of the ten, moved into an Allow, must be reported by the deny-only check; in lower case too.
 DENY_EXTRAS_MOVED_CASE = ('the ten DevControlDenyExtras names moved into an Allow', ten_moved_into_an_allow)
+DENY_EXTRAS_LOWER_CASE = ('the ten DevControlDenyExtras names, lower-cased, in an Allow', ten_lower_cased_into_an_allow)
 # The DevControlDenyExtras names Parliament knows: each, added to the allowlist (widening), must fail,
 # and a Parliament finding for any of them must be reported, never suppressed.
 KNOWN_TO_PARLIAMENT = tuple(n for n in DENY_EXTRAS_ACTIONS if n not in ALLOWED_UNKNOWN_DENY_EXTRAS)
@@ -636,7 +669,7 @@ def self_test() -> int:
             copy_tree(root)
             mutate_co(root, mutate)
             found = lint(root, quiet=True)
-            short = action.split(':', 1)[1].lower()
+            short = normalize_action(action.split(':', 1)[1])
             tools = {t for t, _, desc in found if action in desc or f"'{short}'" in desc}
             ok = tools == {'cfn-lint', 'parliament'}
             print(f"self-test {label} ({action}): unexplained from {sorted(tools) or 'none'} {'(ok)' if ok else '(FAIL)'}")
@@ -647,24 +680,24 @@ def self_test() -> int:
         copy_tree(root)
         mutate_deny_extras(root, mutate)
         found = lint(root, quiet=True)
-        short = action.split(':', 1)[1].lower()
+        short = normalize_action(action.split(':', 1)[1])
         tools = {t for t, _, desc in found if action in desc or f"'{short}'" in desc}
         ok = tools == {'cfn-lint', 'parliament'}
         print(f"self-test {label} ({action}): unexplained from {sorted(tools) or 'none'} {'(ok)' if ok else '(FAIL)'}")
         if not ok:
             failures.append(label)
-        label, mutate = DENY_EXTRAS_MOVED_CASE
-        root = Path(work) / 'deny-extras-moved'
-        copy_tree(root)
-        mutate_deny_extras(root, mutate)
-        found = lint(root, quiet=True)
-        # In the policy file and in the template: each name, from the deny-only check.
-        missed = [(name, where) for name in DENY_EXTRAS_ACTIONS for where in (DENY_EXTRAS_POLICY_FILE.name, 'devcontrol-role.v2.template.json')
-                  if not any(t == 'deny-only' and f == where and desc.startswith(f'{where}: {name} ') for t, f, desc in found)]
-        ok = not missed
-        print(f"self-test {label}: {len(DENY_EXTRAS_ACTIONS) * 2 - len(missed)}/{len(DENY_EXTRAS_ACTIONS) * 2} reported by deny-only {'(ok)' if ok else '(FAIL) missed ' + str(missed)}")
-        if not ok:
-            failures.append(label)
+        for case_dir, (label, mutate) in (('deny-extras-moved', DENY_EXTRAS_MOVED_CASE), ('deny-extras-lower', DENY_EXTRAS_LOWER_CASE)):
+            root = Path(work) / case_dir
+            copy_tree(root)
+            mutate_deny_extras(root, mutate)
+            found = lint(root, quiet=True)
+            # In the policy file and in the template: each name, from the deny-only check.
+            missed = [(name, where) for name in DENY_EXTRAS_ACTIONS for where in (DENY_EXTRAS_POLICY_FILE.name, 'devcontrol-role.v2.template.json')
+                      if not any(t == 'deny-only' and f == where and desc.startswith(f'{where}: {name} ') for t, f, desc in found)]
+            ok = not missed
+            print(f"self-test {label}: {len(DENY_EXTRAS_ACTIONS) * 2 - len(missed)}/{len(DENY_EXTRAS_ACTIONS) * 2} reported by deny-only {'(ok)' if ok else '(FAIL) missed ' + str(missed)}")
+            if not ok:
+                failures.append(label)
         failures.extend(widening_cases(base))
         failures.extend(known_name_finding_case(Path(work) / 'bin-known'))
         for i, (label, name, source, reason) in enumerate(TOOL_FAILURE_CASES):

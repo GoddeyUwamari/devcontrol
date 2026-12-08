@@ -19,6 +19,13 @@ What it compares, against the committed files in backend/src/__tests__/fixtures/
     SAR levels that no longer match;
   - managed-policy-wildcard-baseline.json: what each managed-policy wildcard expands to.
 
+Action names are compared case-insensitively, as IAM does, through normalize_action
+(founder ruling Q5, PR-1b part 1 fix round; the jest twin is
+backend/src/__tests__/helpers/iam-action-name.ts): a case-only spelling change is not a
+change, and two spellings of one action with different values are reported as a
+conflict, never merged. Normalization is for comparison only; proposals keep the
+spellings AWS prints.
+
 It prints a triage report and exits 1 when anything moved (0 when nothing did). With
 --out DIR (a directory outside the repository) it also writes the proposed files there
 for a human to review, classify and copy in by hand. It never edits the classification
@@ -87,7 +94,7 @@ def sar_pages_by_prefix(toc_text: str) -> dict:
             match = re.search(r'\(([^()]+)\)\s*$', child.get('title', ''))
             href = child.get('href', '')
             if match and href.startswith('list_') and href.endswith('.html'):
-                pages.setdefault(match.group(1).strip().lower(), []).append(href)
+                pages.setdefault(normalize_action(match.group(1).strip()), []).append(href)
             walk(child)
 
     walk(json.loads(toc_text))
@@ -147,7 +154,7 @@ def parse_sar_page(page_html: str, page: str) -> dict:
     match = re.search(r'service prefix: <code[^>]*>([^<]+)</code>', page_html)
     if not match:
         raise SetupError(f'{page}: no "service prefix" on the page')
-    prefix = htmllib.unescape(match.group(1)).strip().lower()
+    prefix = normalize_action(htmllib.unescape(match.group(1)).strip())
     parser = _Tables()
     parser.feed(page_html)
     actions: dict = {}
@@ -247,12 +254,43 @@ def actions_of(document: dict) -> set:
     return found
 
 
-def level_of(services: dict, action: str):
-    """The snapshot level of `action`, its name matched case-insensitively as IAM does; None when absent."""
-    prefix, name = action.split(':', 1)
-    actions = (services.get(prefix.lower()) or {}).get('actions', {})
-    found = [level for n, level in actions.items() if n.lower() == name.lower()]
-    return found[0] if len(found) == 1 else None
+def normalize_action(name: str) -> str:
+    """The one normalization for comparing IAM action names (case-insensitive, prefix and action alike)."""
+    return name.lower()
+
+
+def group_by_action(pairs, what: str):
+    """({normalized: {name, spellings, value}}, conflicts). Spellings of one action merge when their values are
+    equal; when they differ, each such action is an explicit conflict, never merged."""
+    groups: dict = {}
+    values: dict = {}
+    for name, value in pairs:
+        k = normalize_action(name)
+        if k in groups:
+            if name not in groups[k]['spellings']:
+                groups[k]['spellings'].append(name)
+            values[k].append((name, value))
+        else:
+            groups[k] = {'name': name, 'spellings': [name], 'value': value}
+            values[k] = [(name, value)]
+    conflicts = []
+    for k, found in values.items():
+        if len({json.dumps(v, sort_keys=True) for _, v in found}) > 1:
+            conflicts.append(f"conflict: {' and '.join(groups[k]['spellings'])} are one IAM action (action names are case-insensitive) "
+                             f"but carry different {what}: " + '; '.join(f'{n} = {json.dumps(v, sort_keys=True)}' for n, v in found))
+    return groups, conflicts
+
+
+def sar_index(services: dict):
+    """A compact snapshot's actions by normalized prefix:Action, and its conflicts."""
+    return group_by_action(((f'{prefix}:{name}', level) for prefix, entry in services.items()
+                            for name, level in ((entry or {}).get('actions') or {}).items()), 'SAR access levels')
+
+
+def level_of(index: dict, action: str):
+    """The level of `action` in a sar_index, by normalized name; None when absent."""
+    group = index.get(normalize_action(action))
+    return group['value'] if group else None
 
 
 def above_read_list(level) -> bool:
@@ -260,16 +298,13 @@ def above_read_list(level) -> bool:
 
 
 def wildcard_match(pattern: str, action: str) -> bool:
-    body = ''.join('.*' if c == '*' else '.' if c == '?' else re.escape(c) for c in pattern)
-    return re.fullmatch(body, action, re.I | re.S) is not None
+    body = ''.join('.*' if c == '*' else '.' if c == '?' else re.escape(c) for c in normalize_action(pattern))
+    return re.fullmatch(body, normalize_action(action), re.S) is not None
 
 
-def expand(pattern: str, snapshot: dict) -> list:
-    prefix = pattern.split(':', 1)[0].lower()
-    entry = snapshot.get(prefix)
-    if not entry:
-        return []
-    return sorted(f'{prefix}:{a}' for a in entry['actions'] if wildcard_match(pattern, f'{prefix}:{a}'))
+def expand(pattern: str, index: dict) -> list:
+    prefix = normalize_action(pattern.split(':', 1)[0]) + ':'
+    return sorted(g['name'] for k, g in index.items() if k.startswith(prefix) and wildcard_match(pattern, g['name']))
 
 
 # --------------------------------------------------------------------------- report
@@ -282,6 +317,60 @@ def committed_managed() -> dict:
             raise SetupError(f'expected exactly one {name}-v*.json fixture, found {len(files)}')
         found[name] = {'version': files[0].stem.split('-')[-1], 'file': files[0], 'document': json.loads(files[0].read_text(encoding='utf-8'))}
     return found
+
+
+def compare(managed: dict, live_managed: dict, live: dict, pinned_sar: dict, classification: dict, wildcard_file: dict):
+    """Every change between the committed fixtures and the live documentation, and the proposed wildcard baseline.
+    Names are compared normalized; conflicts are changes."""
+    drift = []
+    for name in MANAGED_POLICIES:
+        live_policy, pinned = live_managed[name], managed[name]
+        if live_policy['version'] != pinned['version']:
+            drift.append(f'{name}: live default version {live_policy["version"]}, fixture {pinned["version"]}')
+        live_actions = group_by_action(((a, None) for a in actions_of(live_policy['document'])), 'values')[0]
+        pinned_actions = group_by_action(((a, None) for a in actions_of(pinned['document'])), 'values')[0]
+        drift += [f'{name}: live adds {g["name"]}' for k, g in sorted(live_actions.items()) if k not in pinned_actions]
+        drift += [f'{name}: live removes {g["name"]}' for k, g in sorted(pinned_actions.items()) if k not in live_actions]
+
+    managed_actions = set().union(*(actions_of(m['document']) for m in managed.values()),
+                                  *(actions_of(m['document']) for m in live_managed.values()))
+    live_index, live_conflicts = sar_index(live)
+    pinned_index, pinned_conflicts = sar_index(pinned_sar['services'])
+    drift += [f'SAR live: {c}' for c in live_conflicts] + [f'SAR pinned: {c}' for c in pinned_conflicts]
+    for k in sorted(set(live_index) | set(pinned_index)):
+        a, b = pinned_index.get(k), live_index.get(k)
+        if (a or {}).get('value') != (b or {}).get('value'):
+            drift.append(f'SAR {(a or b)["name"]}: pinned {(a or {}).get("value")}, live {(b or {}).get("value")}')
+
+    entries, conflicts = group_by_action(classification.items(), 'classifications')
+    drift += conflicts
+    concrete = group_by_action(((a, None) for a in managed_actions if not re.search(r'[*?]', a)), 'values')[0]
+    for k, g in sorted(concrete.items()):
+        entry = entries.get(k)
+        level = level_of(live_index, g['name'])
+        if entry is None:
+            drift.append(f'unclassified: {g["name"]} (SAR {level}); needs a reviewed entry')
+        elif entry['value'].get('sar') != level:
+            drift.append(f'SAR level changed: {g["name"]} recorded {entry["value"].get("sar")}, live {level}; re-review before updating')
+
+    baseline, flagged = wildcard_file['wildcards'], wildcard_file['aboveReadList']
+    reviewed, conflicts = group_by_action(((p, sorted({normalize_action(a) for a in m})) for p, m in baseline.items()), 'reviewed expansions')
+    drift += conflicts
+    flagged_keys = {normalize_action(a) for a in flagged}
+    proposed_baseline = {}
+    patterns = group_by_action(((a, None) for a in managed_actions if re.search(r'[*?]', a)), 'values')[0]
+    for k, g in sorted(patterns.items()):
+        pattern = g['name']
+        now = expand(pattern, live_index)
+        proposed_baseline[pattern] = now
+        before = reviewed.get(k)
+        before_keys = set(before['value']) if before else set()
+        now_keys = {normalize_action(a) for a in now}
+        drift += [f'wildcard {pattern} newly matches {a} (SAR {level_of(live_index, a)}); needs review' for a in now if normalize_action(a) not in before_keys]
+        drift += [f'wildcard {pattern} no longer matches {a}' for a in sorted(baseline[before['name']] if before else []) if normalize_action(a) not in now_keys]
+        drift += [f'wildcard {pattern} matches {a} at {level_of(live_index, a)}, above Read/List and not in aboveReadList'
+                  for a in now if above_read_list(level_of(live_index, a)) and normalize_action(a) not in flagged_keys]
+    return drift, proposed_baseline
 
 
 def main(argv: list) -> int:
@@ -309,51 +398,17 @@ def main(argv: list) -> int:
                 d.mkdir(parents=True, exist_ok=True)
                 dirs[key] = d
         cache = dirs.get('--cache')
-        drift = []
 
         managed = committed_managed()
         live_managed = {name: managed_policy_page(name, cache, offline) for name in MANAGED_POLICIES}
-        for name in MANAGED_POLICIES:
-            live, pinned = live_managed[name], managed[name]
-            if live['version'] != pinned['version']:
-                drift.append(f'{name}: live default version {live["version"]}, fixture {pinned["version"]}')
-            added = sorted(actions_of(live['document']) - actions_of(pinned['document']))
-            removed = sorted(actions_of(pinned['document']) - actions_of(live['document']))
-            drift += [f'{name}: live adds {a}' for a in added] + [f'{name}: live removes {a}' for a in removed]
-
         managed_actions = set().union(*(actions_of(m['document']) for m in managed.values()),
                                       *(actions_of(m['document']) for m in live_managed.values()))
-        prefixes = sorted({a.split(':', 1)[0].lower() for a in managed_actions})
+        prefixes = sorted({normalize_action(a.split(':', 1)[0]) for a in managed_actions})
         live = compact(sar_snapshot(prefixes, cache, offline))
-
         pinned_sar = json.loads((FIXTURES / 'sar-snapshot.json').read_text(encoding='utf-8'))
-        for prefix in sorted(set(live) | set(pinned_sar['services'])):
-            a = (pinned_sar['services'].get(prefix) or {}).get('actions', {})
-            b = (live.get(prefix) or {}).get('actions', {})
-            for name in sorted(set(a) | set(b)):
-                if a.get(name) != b.get(name):
-                    drift.append(f'SAR {prefix}:{name}: pinned {a.get(name)}, live {b.get(name)}')
-
         classification = json.loads((FIXTURES / 'managed-policy-classification.json').read_text(encoding='utf-8'))['actions']
-        for action in sorted(a for a in managed_actions if not re.search(r'[*?]', a)):
-            entry = classification.get(action)
-            level = level_of(live, action)
-            if entry is None:
-                drift.append(f'unclassified: {action} (SAR {level}); needs a reviewed entry')
-            elif entry.get('sar') != level:
-                drift.append(f'SAR level changed: {action} recorded {entry.get("sar")}, live {level}; re-review before updating')
-
         wildcard_file = json.loads((FIXTURES / 'managed-policy-wildcard-baseline.json').read_text(encoding='utf-8'))
-        baseline, flagged = wildcard_file['wildcards'], wildcard_file['aboveReadList']
-        proposed_baseline = {}
-        for pattern in sorted(a for a in managed_actions if re.search(r'[*?]', a)):
-            now = expand(pattern, live)
-            proposed_baseline[pattern] = now
-            before = set(baseline.get(pattern, []))
-            drift += [f'wildcard {pattern} newly matches {a} (SAR {level_of(live, a)}); needs review' for a in now if a not in before]
-            drift += [f'wildcard {pattern} no longer matches {a}' for a in sorted(before - set(now))]
-            drift += [f'wildcard {pattern} matches {a} at {level_of(live, a)}, above Read/List and not in aboveReadList'
-                      for a in now if above_read_list(level_of(live, a)) and a not in flagged]
+        drift, proposed_baseline = compare(managed, live_managed, live, pinned_sar, classification, wildcard_file)
 
         for line in drift:
             print(line)

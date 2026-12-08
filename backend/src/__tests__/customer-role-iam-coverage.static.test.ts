@@ -43,6 +43,7 @@ import fs from 'fs';
 import path from 'path';
 import { createHash } from 'crypto';
 import { scanBackend, scanSource } from './helpers/aws-sdk-scan';
+import { actionMatches, groupByActionName, normalizeActionName } from './helpers/iam-action-name';
 
 const INLINE_POLICY_FILE = path.join(__dirname, '..', '..', '..', 'lib', 'aws', 'customer-role-inline-policy.json');
 const CO_POLICY_FILE = path.join(__dirname, '..', '..', '..', 'lib', 'aws', 'customer-role-co-policy.json');
@@ -283,6 +284,13 @@ const APPROVED_DENY_EXTRAS_BILLED_WRITE = [
   'aidevops:DescribeSupportLevel',
 ];
 const APPROVED_DENY_EXTRAS = [...APPROVED_DENY_EXTRAS_CONTENT, ...APPROVED_DENY_EXTRAS_BILLED_WRITE];
+/**
+ * Never in an Allow: each DevControlDenyExtras name an Allow entry names or matches, or that
+ * matches it, compared through the one IAM normalization (any case is the same action).
+ */
+function denyNamesInAllows(denyNames: string[], allowEntries: string[]): string[] {
+  return denyNames.flatMap((deny) => allowEntries.filter((allow) => actionMatches(allow, deny) || actionMatches(deny, allow)).map((allow) => `${deny} vs Allow ${allow}`));
+}
 /** IAM's limit on the aggregate size of a role's inline policies, white space not counted. */
 const INLINE_POLICY_AGGREGATE_LIMIT = 10_240;
 
@@ -349,7 +357,8 @@ export function wildcardMatch(pattern: string, value: string, caseInsensitive: b
   return new RegExp(`^${body}$`, caseInsensitive ? 'is' : 's').test(value);
 }
 
-const matchesAction = (stmt: Statement, action: string) => stmt.Action.some((p) => wildcardMatch(p, action, true));
+/** Action names through the one IAM normalization (helpers/iam-action-name.ts; Q5 ruling, PR-1b part 1 fix round). */
+const matchesAction = (stmt: Statement, action: string) => stmt.Action.some((p) => actionMatches(p, action));
 const matchesResource = (stmt: Statement, resource: string) => stmt.Resource.some((p) => wildcardMatch(p, resource, false));
 
 export type Decision = 'allowed' | 'explicitDeny' | 'implicitDeny';
@@ -437,7 +446,7 @@ describe('customer role: SDK calls against the policy set', () => {
   it('no action used with the customer role matches the inline Deny list', () => {
     const denyPatterns = inlineStatements().filter((s) => s.Effect === 'Deny').flatMap((s) => s.Action);
     const hits = [...entriesOfKind('read'), ...entriesOfKind('remediation-write')]
-      .flatMap(({ key, action }) => denyPatterns.filter((p) => wildcardMatch(p, action, true)).map((p) => `${action} (${key}) matches Deny ${p}`));
+      .flatMap(({ key, action }) => denyPatterns.filter((p) => actionMatches(p, action)).map((p) => `${action} (${key}) matches Deny ${p}`));
     // A hit means the feature needs a customer-role policy change: get approval,
     // update the docs and connect page, and plan the migration for existing roles.
     expect(hits).toEqual([]);
@@ -456,7 +465,7 @@ describe('customer role: SDK calls against the policy set', () => {
     const hits = policySet()
       .filter((s) => s.Effect === 'Allow')
       .flatMap((s) => entriesOfKind('remediation-write')
-        .flatMap(({ key, action }) => s.Action.filter((p) => wildcardMatch(p, action, true))
+        .flatMap(({ key, action }) => s.Action.filter((p) => actionMatches(p, action))
           .map((p) => `${action} (${key}) matches Allow ${p} in ${s.source}${s.Sid ? ` ${s.Sid}` : ''} on ${s.Resource.join(', ')}`)));
     expect(hits).toEqual([]);
   });
@@ -556,7 +565,7 @@ describe('customer role contract v2 (Compute Optimizer PR-1): DevControlComputeO
   it('no action used with the customer role matches a v2 Deny, and no remediation write is allowed by v2', () => {
     const denyPatterns = policySetV2().filter((s) => s.Effect === 'Deny').flatMap((s) => s.Action);
     const hits = [...entriesOfKind('read'), ...entriesOfKind('read-v2'), ...entriesOfKind('remediation-write')]
-      .flatMap(({ key, action }) => denyPatterns.filter((p) => wildcardMatch(p, action, true)).map((p) => `${action} (${key}) matches Deny ${p}`));
+      .flatMap(({ key, action }) => denyPatterns.filter((p) => actionMatches(p, action)).map((p) => `${action} (${key}) matches Deny ${p}`));
     expect(hits).toEqual([]);
     const statements = policySetV2();
     expect(entriesOfKind('remediation-write').filter(({ action }) => evaluate(statements, action, '*') === 'allowed')).toEqual([]);
@@ -592,7 +601,7 @@ describe('customer role contract v2 (Compute Optimizer PR-1): DevControlComputeO
         for (const dependency of dependencies) {
           expect({ dependency, securityAudit: evaluate(managedStatements('SecurityAudit'), dependency, '*') }).toEqual({ dependency, securityAudit: 'allowed' });
           expect({ dependency, viewOnly: evaluate(managedStatements('ViewOnlyAccess'), dependency, '*') }).toEqual({ dependency, viewOnly: 'allowed' });
-          expect({ dependency, readExtrasDeny: denies.filter((p) => wildcardMatch(p, dependency, true)) }).toEqual({ dependency, readExtrasDeny: [] });
+          expect({ dependency, readExtrasDeny: denies.filter((p) => actionMatches(p, dependency)) }).toEqual({ dependency, readExtrasDeny: [] });
           expect({ dependency, v2: evaluate(v2, dependency, '*') }).toEqual({ dependency, v2: 'allowed' });
         }
       }
@@ -632,7 +641,7 @@ describe('customer role contract v2 (Compute Optimizer PR-1): DevControlComputeO
 
     it('every Deny pattern, expanded against the SAR, matches Write actions only, and none of the approved or other reads', () => {
       const reads = new Set([...APPROVED_CO_READS, ...OTHER_CO_READS]);
-      const expansion = coDeny()[0].Action.map((pattern) => ({ pattern, matches: sarActions().filter((a) => wildcardMatch(pattern, a, true)) }));
+      const expansion = coDeny()[0].Action.map((pattern) => ({ pattern, matches: sarActions().filter((a) => actionMatches(pattern, a)) }));
       expect(expansion.flatMap(({ pattern, matches }) => matches.filter((a) => accessOf(a) !== 'Write').map((a) => `${pattern} matches ${a} (${accessOf(a)})`))).toEqual([]);
       expect(expansion.flatMap(({ pattern, matches }) => matches.filter((a) => reads.has(a)).map((a) => `${pattern} matches ${a}`))).toEqual([]);
       // Every wildcard is a write verb, so no future read can fall under it either.
@@ -688,7 +697,8 @@ describe('customer role contract v2 (Compute Optimizer PR-1): DevControlComputeO
       expect(APPROVED_DENY_EXTRAS).toHaveLength(10);
       expect(doc().Statement.map((s) => s.Action)).toEqual([APPROVED_DENY_EXTRAS_CONTENT, APPROVED_DENY_EXTRAS_BILLED_WRITE]);
       expect(denyExtrasStatements().flatMap((s) => s.Action).filter((a) => /[*?]/.test(a))).toEqual([]);
-      expect(new Set(APPROVED_DENY_EXTRAS.map((a) => a.toLowerCase())).size).toBe(10);
+      const names = groupByActionName(denyExtrasStatements().flatMap((s) => s.Action).map((a) => [a, null] as const), 'values');
+      expect([names.conflicts, names.groups.size]).toEqual([[], 10]);
     });
 
     it('each of the ten is granted by SecurityAudit v95 and by ViewOnlyAccess v49, so only an explicit Deny removes it', () => {
@@ -711,11 +721,21 @@ describe('customer role contract v2 (Compute Optimizer PR-1): DevControlComputeO
       const scan = scanBackend();
       const used = [...new Set(scan.uses.map((u) => u.key))].flatMap((k) => COMMAND_TO_IAM[k]?.actions ?? []);
       expect(used.length).toBeGreaterThan(50);
-      const hits = APPROVED_DENY_EXTRAS.flatMap((deny) => [
-        ...inlineAllows.filter((allow) => wildcardMatch(allow, deny, true) || wildcardMatch(deny, allow, true)).map((allow) => `${deny} vs inline Allow ${allow}`),
-        ...used.filter((action) => wildcardMatch(deny, action, true)).map((action) => `${deny} vs used ${action}`),
-      ]);
+      const hits = [
+        ...denyNamesInAllows(APPROVED_DENY_EXTRAS, inlineAllows),
+        ...APPROVED_DENY_EXTRAS.flatMap((deny) => used.filter((action) => actionMatches(deny, action)).map((action) => `${deny} vs used ${action}`)),
+      ];
       expect(hits).toEqual([]);
+    });
+
+    it('the never-in-Allow check compares names case-insensitively: a denied name in any case, in an Allow, is caught', () => {
+      const respelled = ['aidevops:describesupportlevel', 'BEDROCK:GetRetrievalInstruction', 'Access-Analyzer:checkNoNewAccess*'];
+      expect(denyNamesInAllows(APPROVED_DENY_EXTRAS, respelled)).toEqual([
+        'bedrock:GetRetrievalInstruction vs Allow BEDROCK:GetRetrievalInstruction',
+        'access-analyzer:CheckNoNewAccess vs Allow Access-Analyzer:checkNoNewAccess*',
+        'aidevops:DescribeSupportLevel vs Allow aidevops:describesupportlevel',
+      ]);
+      expect(denyNamesInAllows(APPROVED_DENY_EXTRAS, ['bedrock:GetRetrievalInstructions', 'access-analyzer:ValidatePolicy'])).toEqual([]);
     });
 
     it('is pinned: these exact bytes (Q5 §5.1, founder-approved Dec 7), and the backend copy is byte-identical', () => {
@@ -762,7 +782,7 @@ describe('customer role contract v2 (Compute Optimizer PR-1): DevControlComputeO
           return {
             action,
             exact: actions[name],
-            sameNameAnyCase: Object.keys(actions).filter((a) => a.toLowerCase() === name.toLowerCase()),
+            sameNameAnyCase: Object.keys(actions).filter((a) => normalizeActionName(a) === normalizeActionName(name)),
             pinned: denySar.denied[action].level,
             permissionOnly: denySar.denied[action].permissionOnly,
           };
@@ -875,7 +895,7 @@ describe('offline policy lint (scripts/lint-customer-role-policies.py): the allo
     expect(allowed).toEqual(['compute-optimizer:Create*', 'compute-optimizer:Start*', 'compute-optimizer:Tag*', 'compute-optimizer:Untag*']);
     const sarActions = Object.keys(sar.actions).map((a) => `compute-optimizer:${a}`);
     const matchingNothing = coStatements().filter((s) => s.Effect === 'Deny').flatMap((s) => s.Action)
-      .filter((p) => !sarActions.some((a) => wildcardMatch(p, a, true)));
+      .filter((p) => !sarActions.some((a) => actionMatches(p, a)));
     expect(matchingNothing).toEqual(allowed);
     expect(coStatements().filter((s) => s.Effect === 'Allow').flatMap((s) => s.Action).filter((a) => allowed.includes(a))).toEqual([]);
   });
@@ -890,7 +910,20 @@ describe('offline policy lint (scripts/lint-customer-role-policies.py): the allo
     expect(tupleIn('DENY_EXTRAS_ACTIONS')).toEqual(APPROVED_DENY_EXTRAS);
     expect(script.match(/for name, entry in deny_extras_in_allow\((template_statements\(template\)|statements\(document\))\):/g)).toHaveLength(2);
     expect(/def deny_extras_in_allow[\s\S]*?\n\n\n/.exec(script)![0]).toContain('for name in DENY_EXTRAS_ACTIONS if');
-    expect(script).toMatch(/label, mutate = DENY_EXTRAS_MOVED_CASE[\s\S]*?for name in DENY_EXTRAS_ACTIONS for where in \(DENY_EXTRAS_POLICY_FILE\.name, 'devcontrol-role\.v2\.template\.json'\)/);
+    expect(script).toMatch(/\(\('deny-extras-moved', DENY_EXTRAS_MOVED_CASE\), \('deny-extras-lower', DENY_EXTRAS_LOWER_CASE\)\):[\s\S]*?for name in DENY_EXTRAS_ACTIONS for where in \(DENY_EXTRAS_POLICY_FILE\.name, 'devcontrol-role\.v2\.template\.json'\)/);
+  });
+
+  it('compares action names through one normalization (Q5 ruling): matching, Deny-only, the allowlists, and no case-only duplicates', () => {
+    expect(/def normalize_action\(name: str\) -> str:[\s\S]*?\n    return name\.lower\(\)\n/.test(script)).toBe(true);
+    const wildcard = /def wildcard_match[\s\S]*?\n\n\n/.exec(script)![0];
+    expect(wildcard).toContain('for c in normalize_action(pattern))');
+    expect(wildcard).toContain('re.fullmatch(body, normalize_action(action), re.S)');
+    expect(wildcard).not.toMatch(/re\.I/);
+    expect(/def deny_only[\s\S]*?\n\n\n/.exec(script)![0].match(/names_action\(s\.get\('Action', \[\]\), action\)/g)).toHaveLength(2);
+    expect(/def explained_parliament[\s\S]*?\n\n\n/.exec(script)![0]).not.toMatch(/action in ALLOWED_/);
+    expect(script).toContain("duplicates = case_duplicates(names)");
+    // Every other .lower() in the script goes through normalize_action.
+    expect(script.match(/\.lower\(\)/g)).toHaveLength(1);
   });
 
   it('allow-lists, for Parliament only, exactly the seven DevControlDenyExtras names Parliament 1.6.4 cannot validate, each Deny-only (Q2 ruling)', () => {
@@ -899,12 +932,12 @@ describe('offline policy lint (scripts/lint-customer-role-policies.py): the allo
     expect(allowed).toEqual(APPROVED_DENY_EXTRAS.filter((a) => !a.startsWith('access-analyzer:')));
     expect(allowed).toHaveLength(7);
     // Deny-only: in DevControlDenyExtras's Deny, in no Allow of any inline policy.
-    expect(allowed.filter((a) => !denyExtrasStatements().some((s) => s.Effect === 'Deny' && s.Action.includes(a)))).toEqual([]);
+    expect(allowed.filter((a) => !denyExtrasStatements().some((s) => s.Effect === 'Deny' && s.Action.some((d) => normalizeActionName(d) === normalizeActionName(a))))).toEqual([]);
     const allows = [...inlineStatements(), ...coStatements(), ...denyExtrasStatements()].filter((s) => s.Effect === 'Allow').flatMap((s) => s.Action);
-    expect(allowed.filter((a) => allows.some((p) => wildcardMatch(p, a, true)))).toEqual([]);
+    expect(denyNamesInAllows(allowed, allows)).toEqual([]);
     // The file is linted, the extra allowance is Parliament's only.
     expect(script).toMatch(/POLICY_FILES = \[[^\]]*'customer-role-deny-extras-policy\.json',?\s*\]/);
-    expect(script).toContain("if finding.get('issue') in ('UNKNOWN_ACTION', 'UNKNOWN_PREFIX') and action in ALLOWED_UNKNOWN_DENY_EXTRAS:");
+    expect(script).toContain("if finding.get('issue') in ('UNKNOWN_ACTION', 'UNKNOWN_PREFIX') and names_action(list(ALLOWED_UNKNOWN_DENY_EXTRAS), action):");
     expect(/def explained_cfn[\s\S]*?\n\n\n/.exec(script)![0]).not.toContain('ALLOWED_UNKNOWN_DENY_EXTRAS');
     // Every lint run derives the set from Parliament's own action data, at the pinned version, and fails on any difference.
     expect(script).toContain("derived = parliament_cannot_validate(parliament_action_data(parliament), DENY_EXTRAS_ACTIONS)");
@@ -1033,6 +1066,7 @@ describe('customer role: scanner and evaluator self-checks', () => {
 
   it('matches IAM wildcards case-insensitively for actions and gives Deny precedence', () => {
     expect(wildcardMatch('ec2:Describe*', 'EC2:describeinstances', true)).toBe(true);
+    expect([actionMatches('ec2:Describe*', 'EC2:describeinstances'), actionMatches('EC2:DESCRIBE*', 'ec2:DescribeInstances')]).toEqual([true, true]);
     expect(wildcardMatch('s3:GetBucket?cl', 's3:GetBucketAcl', true)).toBe(true);
     expect(wildcardMatch('s3:GetBucket?cl', 's3:GetBucketXXcl', true)).toBe(false);
     expect(wildcardMatch('arn:aws:x:*:1:view/*', 'arn:aws:x:r:1:VIEW/a', false)).toBe(false);
