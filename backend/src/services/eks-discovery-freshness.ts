@@ -215,11 +215,14 @@ interface Queryable {
 }
 
 /**
- * One read for the organization: its recent completed EKS discovery jobs, the database
- * clock, its home-region EKS rows (not terminated: the rows the evaluator reads), and the
- * newest completed cost scan's extended-support counts (a completed check only) among the
- * scans CREATED AFTER `connectedAt`, the current connection's creation time (R5). With no
- * connection time, no cost scan is read (the comparison is left out).
+ * Two reads for the organization. The first: its recent completed EKS discovery jobs, the
+ * database clock, and its home-region EKS rows (not terminated: the rows the evaluator reads).
+ * The second: the newest completed cost scan's extended-support counts (a completed check only)
+ * among the scans CREATED AFTER `connectedAt`, the current connection's creation time (R5). With
+ * no connection time, no cost scan matches (the comparison is left out).
+ *
+ * Fix round 3: the cost scan read is a statement of its own so its organization predicate is at
+ * the top level, as the cost_analysis_runs tenant-scope guard requires. Same rows, same order.
  */
 export async function readEksDiscoveryFreshness(db: Queryable, orgId: string, homeRegion: string, connectedAt: Date | null): Promise<EksDiscoveryFreshness> {
   const since = connectedAt instanceof Date && !Number.isNaN(connectedAt.getTime()) ? connectedAt : null
@@ -235,23 +238,23 @@ export async function readEksDiscoveryFreshness(db: Queryable, orgId: string, ho
                        LIMIT $3) j
             ), '[]'::json) AS jobs,
             (SELECT COUNT(*) FROM aws_resources r
-              WHERE r.organization_id = $1 AND r.resource_type = 'eks' AND r.status <> 'terminated' AND r.region = $2)::int AS discovered,
-            es.counts, es.checked_at
-       FROM (SELECT 1) one
-       LEFT JOIN LATERAL (
-         SELECT c.value -> 'eks_extended_support' AS counts, r.completed_at AS checked_at
-           FROM cost_analysis_runs r
-           CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(r.checks) = 'array' THEN r.checks ELSE '[]'::jsonb END) c
-          WHERE r.organization_id = $1 AND r.completed_at IS NOT NULL
-            AND $5::timestamptz IS NOT NULL AND r.created_at > $5::timestamptz
-            AND c.value ->> 'issue' = $4 AND c.value ->> 'outcome' = 'complete'
-            AND c.value ? 'eks_extended_support'
-          ORDER BY r.completed_at DESC, r.created_at DESC
-          LIMIT 1
-       ) es ON true`,
-    [orgId, homeRegion, EKS_DISCOVERY_JOBS_READ, ISSUE_EKS_EXTENDED_SUPPORT, since]
+              WHERE r.organization_id = $1 AND r.resource_type = 'eks' AND r.status <> 'terminated' AND r.region = $2)::int AS discovered`,
+    [orgId, homeRegion, EKS_DISCOVERY_JOBS_READ]
   )
   const row = rows[0]
+  const { rows: checks } = await db.query(
+    `SELECT c.value -> 'eks_extended_support' AS counts, r.completed_at AS checked_at
+       FROM cost_analysis_runs r
+       CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(r.checks) = 'array' THEN r.checks ELSE '[]'::jsonb END) c
+      WHERE r.organization_id = $1 AND r.completed_at IS NOT NULL
+        AND $2::timestamptz IS NOT NULL AND r.created_at > $2::timestamptz
+        AND c.value ->> 'issue' = $3 AND c.value ->> 'outcome' = 'complete'
+        AND c.value ? 'eks_extended_support'
+      ORDER BY r.completed_at DESC, r.created_at DESC
+      LIMIT 1`,
+    [orgId, since, ISSUE_EKS_EXTENDED_SUPPORT]
+  )
+  const check = checks[0]
   const toDate = (value: unknown): Date | null => (value === null || value === undefined ? null : new Date(value as string))
   const jobs: EksJobRow[] = (Array.isArray(row.jobs) ? row.jobs : []).map((job: any) => ({
     completed_at: toDate(job.completed_at),
@@ -262,6 +265,6 @@ export async function readEksDiscoveryFreshness(db: Queryable, orgId: string, ho
     jobs,
     dbNow: row.db_now instanceof Date ? row.db_now : new Date(row.db_now),
     discovered: row.discovered,
-    extendedSupport: row.checked_at === null || row.checked_at === undefined ? null : { counts: row.counts, checked_at: toDate(row.checked_at) },
+    extendedSupport: check === undefined || check.checked_at === null || check.checked_at === undefined ? null : { counts: check.counts, checked_at: toDate(check.checked_at) },
   })
 }

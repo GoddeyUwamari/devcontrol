@@ -283,12 +283,17 @@ describe('tenant isolation', () => {
     await costRun(b.orgId, 1, 9)
     const start = recorded.length
     await coverageOf(a)
+    // Fix round 3: the cost scan read is its own statement (tenant-scope guard); strip both.
     const [statement] = recorded.slice(start).filter((r) => /AS discovered/.test(r.text))
+    const [runsStatement] = recorded.slice(start).filter((r) => /FROM cost_analysis_runs r\b/.test(r.text) && /eks_extended_support/.test(r.text))
     expect(statement).toBeDefined()
-    const stripped = statement.text
+    expect(runsStatement).toBeDefined()
+    const strip = (text: string) => text
       .split('ej.organization_id = $1').join('$1::uuid IS NOT NULL')
       .split('r.organization_id = $1').join('$1::uuid IS NOT NULL')
+    const [stripped, strippedRuns] = [strip(statement.text), strip(runsStatement.text)]
     expect(stripped).not.toMatch(/organization_id = \$1/)
+    expect(strippedRuns).not.toMatch(/organization_id = \$1/)
     const client = await pool.connect()
     try {
       await client.query('BEGIN')
@@ -296,10 +301,12 @@ describe('tenant isolation', () => {
       await client.query('SET LOCAL ROLE devcontrol')
       await client.query("SELECT set_config('app.current_organization_id', $1, true)", [a.orgId])
       const asA = (await client.query(stripped, statement.values)).rows[0]
-      expect([asA.discovered, asA.counts, asA.jobs.length]).toEqual([0, null, 1])
+      const runsAsA = (await client.query(strippedRuns, runsStatement.values)).rows
+      expect([asA.discovered, runsAsA, asA.jobs.length]).toEqual([0, [], 1])
       await client.query("SELECT set_config('app.current_organization_id', $1, true)", [b.orgId])
       const asB = (await client.query(stripped, statement.values)).rows[0]
-      expect([asB.discovered, asB.counts?.evaluated, asB.jobs.length]).toEqual([1, 9, 0])
+      const runsAsB = (await client.query(strippedRuns, runsStatement.values)).rows
+      expect([asB.discovered, runsAsB.map((r) => r.counts?.evaluated), asB.jobs.length]).toEqual([1, [9], 0])
     } finally {
       await client.query('ROLLBACK')
       client.release()
