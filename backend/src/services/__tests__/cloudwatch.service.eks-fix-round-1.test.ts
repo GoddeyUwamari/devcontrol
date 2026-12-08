@@ -10,8 +10,8 @@
  *       never undetermined; CREATING with health data is judged on it (issues still count).
  *       UPDATING with no health data stays undetermined.
  *   R3  the 18 named issue codes fail; Other / unknown codes need attention (kept as built).
- *   R4  no test: the trace found no conversion between Resource Explorer's type forms
- *       (backend-fix-round-1.md, R4).
+ *   R4  no test in round 1 (the trace found no conversion between Resource Explorer's type
+ *       forms). Round 2 built the founder's fallback match: resourceExplorer.eks-cluster-match.test.ts.
  *   R5  the extended-support mismatch flag is read by nothing on the health path (guard here;
  *       behaviour in eks-discovery-freshness.test.ts and services-coverage-eks-discovery.test.ts).
  *   R6  clusters outside the home region are described, listed and checked; countedOnDashboard
