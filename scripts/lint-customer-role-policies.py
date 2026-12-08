@@ -36,7 +36,15 @@ allowlist and any Parliament finding for them fails. cfn-lint 1.61.0 knows all t
 reports a misspelling of each), so no cfn-lint finding is accepted for them.
 Independently of what either tool knows, the lint fails when any Allow statement of any
 linted document names or matches one of the ten DENY_EXTRAS_ACTIONS (check
-"deny-only").
+"deny-only"), and when any Allow statement anywhere in any template (v1, v2, every
+version) or policy file uses NotAction (check "allow-notaction", founder ruling F2,
+Dec 8): an Allow + NotAction grants everything it does not list, so it is never
+accepted, whatever it lists and whatever either tool says. A Deny + NotAction is not
+touched by that check; it stays governed by the rules above: both tools lint it and
+every finding fails unless explained; a cfn-lint finding located in a NotAction is never
+explained (explained_cfn requires the finding's path to end in a Deny statement's
+Action), and a Parliament unknown-action finding is explained only for an allow-listed
+name that is Deny-only by Action in that document (explained_parliament matches by name).
 
 Fail closed: a linter that did not run is never "0 findings". The run stops (exit 2,
 naming the tool and why) when a tool is missing from PATH, `--version` fails, it cannot
@@ -52,7 +60,11 @@ unless: the unmodified copy is clean; an unknown action in the Allow fails; a fi
 unknown Deny wildcard fails; an allow-listed wildcard moved into the Allow fails; an
 11th unknown name in DevControlDenyExtras's Deny fails in both tools; each of the
 ten DevControlDenyExtras names, moved into an Allow, fails; and each access-analyzer
-name Parliament knows, added to ALLOWED_UNKNOWN_DENY_EXTRAS (widening), fails. It
+name Parliament knows, added to ALLOWED_UNKNOWN_DENY_EXTRAS (widening), fails; an Allow
++ NotAction fails ("allow-notaction") in the policy file and in the v1 and v2
+templates, though both tools accept it; a Deny + NotAction gets no allow-notaction
+finding: a valid one is clean, one naming an unknown wildcard fails in both tools; and
+the clean copy has no Allow + NotAction anywhere. It
 then runs this script with stand-in tools on PATH and fails unless the lint exits 2 and
 names the tool when a tool cannot import (before or after --version), is missing from
 PATH, or exits 0 without output; and unless a Parliament finding for a name Parliament
@@ -240,6 +252,22 @@ def deny_extras_in_allow(document_statements: list) -> list:
             if isinstance(entry, str):
                 hits.extend((name, entry) for name in DENY_EXTRAS_ACTIONS if wildcard_match(entry, name))
     return hits
+
+
+def allow_not_actions(node) -> list:
+    """Every Allow statement with NotAction anywhere in a template or policy document, as its NotAction value
+    (founder ruling F2, Dec 8). The whole document is walked, not only the role's inline policies: an Allow +
+    NotAction grants everything it does not list, and is never accepted. A Deny + NotAction is not reported here."""
+    found = []
+    if isinstance(node, dict):
+        if node.get('Effect') == 'Allow' and 'NotAction' in node:
+            found.append(json.dumps(node['NotAction'], sort_keys=True))
+        for value in node.values():
+            found.extend(allow_not_actions(value))
+    elif isinstance(node, list):
+        for value in node:
+            found.extend(allow_not_actions(value))
+    return found
 
 
 def interpreter_of(script: str) -> list:
@@ -447,6 +475,12 @@ def lint(root: Path, quiet: bool = False) -> list:
             rendered = Path(work) / template_file.name
             rendered.write_text(rendered_text, encoding='utf-8')
             template = json.loads(rendered_text)
+            not_actions = allow_not_actions(template)
+            for value in not_actions:
+                desc = f'{template_file.name}: an Allow statement uses NotAction {value[:120]}; an Allow + NotAction is never accepted'
+                unexplained.append(('allow-notaction', template_file.name, desc))
+                say(f'UNEXPLAINED allow-notaction {desc}')
+            say(f'allow-notaction {template_file.name}: {len(not_actions)} Allow statement(s) with NotAction')
             for name, entry in deny_extras_in_allow(template_statements(template)):
                 desc = f'{template_file.name}: {name} is allowed by an Allow ({entry}); it must stay Deny-only'
                 unexplained.append(('deny-only', template_file.name, desc))
@@ -465,6 +499,12 @@ def lint(root: Path, quiet: bool = False) -> list:
         policy = root / rel
         text = policy.read_text(encoding='utf-8').replace('<ACCOUNT_ID>', EXAMPLE_ACCOUNT)
         document = json.loads(text)
+        not_actions = allow_not_actions(document)
+        for value in not_actions:
+            desc = f'{policy.name}: an Allow statement uses NotAction {value[:120]}; an Allow + NotAction is never accepted'
+            unexplained.append(('allow-notaction', policy.name, desc))
+            say(f'UNEXPLAINED allow-notaction {desc}')
+        say(f'allow-notaction {policy.name}: {len(not_actions)} Allow statement(s) with NotAction')
         for name, entry in deny_extras_in_allow(statements(document)):
             desc = f'{policy.name}: {name} is allowed by an Allow ({entry}); it must stay Deny-only'
             unexplained.append(('deny-only', policy.name, desc))
@@ -512,6 +552,11 @@ def mutate_policy(root: Path, policy_file: Path, policy_name: str, mutate) -> No
         raise SetupError(f'self-test: no template carries {policy_name}')
 
 
+def mutate_read_extras(root: Path, mutate) -> None:
+    """DevControlReadExtras: the inline policy both the v1 and the v2 template carry."""
+    mutate_policy(root, POLICY_FILES[0], 'DevControlReadExtras', mutate)
+
+
 def mutate_co(root: Path, mutate) -> None:
     mutate_policy(root, CO_POLICY_FILE, 'DevControlComputeOptimizerRead', mutate)
 
@@ -549,6 +594,15 @@ DENY_EXTRAS_LOWER_CASE = ('the ten DevControlDenyExtras names, lower-cased, in a
 # The DevControlDenyExtras names Parliament knows: each, added to the allowlist (widening), must fail,
 # and a Parliament finding for any of them must be reported, never suppressed.
 KNOWN_TO_PARLIAMENT = tuple(n for n in DENY_EXTRAS_ACTIONS if n not in ALLOWED_UNKNOWN_DENY_EXTRAS)
+
+# Founder ruling F2 (Dec 8): an Allow + NotAction fails, unconditionally, in every template and policy file.
+# The NotAction here is a valid action both tools accept, so only the tool-independent check can fail it.
+ALLOW_NOT_ACTION = {'Sid': 'SelfTestAllowNotAction', 'Effect': 'Allow', 'NotAction': ['ec2:DescribeRegions'], 'Resource': '*'}
+ALLOW_NOT_ACTION_WHERE = ('customer-role-inline-policy.json', 'devcontrol-role.v1.template.json', 'devcontrol-role.v2.template.json')
+# A Deny + NotAction stays under the existing rules (no allow-notaction finding): the valid one lints clean; one
+# naming an unknown wildcard (no allowlist names it) fails in both tools, as an unknown name in a Deny's Action does.
+DENY_NOT_ACTION_VALID = {'Sid': 'SelfTestDenyNotAction', 'Effect': 'Deny', 'NotAction': ['ec2:DescribeRegions'], 'Resource': '*'}
+DENY_NOT_ACTION_UNKNOWN = {'Sid': 'SelfTestDenyNotActionUnknown', 'Effect': 'Deny', 'NotAction': ['compute-optimizer:Reset*'], 'Resource': '*'}
 
 SELF_TEST_CASES = [
     ('an unknown action in the Allow', 'compute-optimizer:GetMadeUpRecommendations',
@@ -655,6 +709,55 @@ def known_name_finding_case(bin_dir: Path) -> list:
     return [] if ok else ['a parliament finding for a name it knows was not reported']
 
 
+def not_action_cases(work: Path, clean: list) -> list:
+    """Founder ruling F2: Allow + NotAction fails everywhere it appears; Deny + NotAction keeps the existing rules."""
+    failures = []
+    # Today's files: the clean copy is clean (checked by the caller) and holds no Allow + NotAction at all.
+    base = work / 'clean'
+    present = [str(f.relative_to(base)) for f in sorted(base.rglob('*.json')) if allow_not_actions(json.loads(f.read_text(encoding='utf-8')))]
+    scanned = sorted(f.name for f in base.rglob('*.json'))
+    expected = {'devcontrol-role.v1.template.json', 'devcontrol-role.v2.template.json', *(rel.name for rel in POLICY_FILES)}
+    ok = not present and not [t for t, _, _ in clean if t == 'allow-notaction'] and expected <= set(scanned)
+    print(f"self-test today's templates and policies: {len(scanned)} files, Allow + NotAction in {present or 'none'} {'(ok)' if ok else '(FAIL)'}")
+    if not ok:
+        failures.append("today's files and Allow + NotAction")
+
+    root = work / 'allow-notaction'
+    copy_tree(root)
+    mutate_read_extras(root, lambda sts: sts.append(dict(ALLOW_NOT_ACTION)))
+    found = lint(root, quiet=True)
+    hits = sorted(f for t, f, _ in found if t == 'allow-notaction')
+    others = [t for t, _, _ in found if t != 'allow-notaction']
+    ok = hits == sorted(ALLOW_NOT_ACTION_WHERE) and not others
+    print(f"self-test an Allow + NotAction (DevControlReadExtras, v1 and v2): allow-notaction in {hits or 'none'}, "
+          f"other findings {others or 'none'} {'(ok)' if ok else '(FAIL)'}")
+    if not ok:
+        failures.append('an Allow + NotAction')
+
+    root = work / 'deny-notaction-valid'
+    copy_tree(root)
+    mutate_read_extras(root, lambda sts: sts.append(dict(DENY_NOT_ACTION_VALID)))
+    found = lint(root, quiet=True)
+    ok = not found
+    print(f"self-test a valid Deny + NotAction: {[d for _, _, d in found] or 'no finding'} {'(ok)' if ok else '(FAIL)'}")
+    if not ok:
+        failures.append('a valid Deny + NotAction')
+
+    root = work / 'deny-notaction-unknown'
+    copy_tree(root)
+    mutate_co(root, lambda sts: sts.append(dict(DENY_NOT_ACTION_UNKNOWN)))
+    found = lint(root, quiet=True)
+    short = normalize_action('Reset*')
+    tools = {t for t, _, desc in found if 'compute-optimizer:Reset*' in desc or f"'{short}'" in desc}
+    notaction = [f for t, f, _ in found if t == 'allow-notaction']
+    ok = tools == {'cfn-lint', 'parliament'} and not notaction
+    print(f"self-test a Deny + NotAction naming an unknown wildcard: unexplained from {sorted(tools) or 'none'}, "
+          f"allow-notaction in {notaction or 'none'} {'(ok)' if ok else '(FAIL)'}")
+    if not ok:
+        failures.append('a Deny + NotAction naming an unknown wildcard')
+    return failures
+
+
 def self_test() -> int:
     failures = []
     with tempfile.TemporaryDirectory(prefix='role-policy-lint-selftest-') as work:
@@ -698,6 +801,7 @@ def self_test() -> int:
             print(f"self-test {label}: {len(DENY_EXTRAS_ACTIONS) * 2 - len(missed)}/{len(DENY_EXTRAS_ACTIONS) * 2} reported by deny-only {'(ok)' if ok else '(FAIL) missed ' + str(missed)}")
             if not ok:
                 failures.append(label)
+        failures.extend(not_action_cases(Path(work), clean))
         failures.extend(widening_cases(base))
         failures.extend(known_name_finding_case(Path(work) / 'bin-known'))
         for i, (label, name, source, reason) in enumerate(TOOL_FAILURE_CASES):

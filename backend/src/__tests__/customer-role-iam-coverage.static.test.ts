@@ -913,6 +913,22 @@ describe('offline policy lint (scripts/lint-customer-role-policies.py): the allo
     expect(script).toMatch(/\(\('deny-extras-moved', DENY_EXTRAS_MOVED_CASE\), \('deny-extras-lower', DENY_EXTRAS_LOWER_CASE\)\):[\s\S]*?for name in DENY_EXTRAS_ACTIONS for where in \(DENY_EXTRAS_POLICY_FILE\.name, 'devcontrol-role\.v2\.template\.json'\)/);
   });
 
+  it('fails any Allow + NotAction in every template and policy file, tool-independently (founder ruling F2)', () => {
+    // The whole document is walked, every template (v1, v2) and every policy file; a Deny + NotAction is not reported by it.
+    const walker = /def allow_not_actions[\s\S]*?\n\n\n/.exec(script)![0];
+    expect(walker).toContain("if node.get('Effect') == 'Allow' and 'NotAction' in node:");
+    expect(script.match(/not_actions = allow_not_actions\((template|document)\)/g)).toEqual(['not_actions = allow_not_actions(template)', 'not_actions = allow_not_actions(document)']);
+    expect(script.match(/unexplained\.append\(\('allow-notaction', (template_file|policy)\.name, desc\)\)/g)).toHaveLength(2);
+    // Its self-test: Allow + NotAction in v1, v2 and the policy file; Deny + NotAction valid and unknown; today's files.
+    expect(script).toContain("ALLOW_NOT_ACTION_WHERE = ('customer-role-inline-policy.json', 'devcontrol-role.v1.template.json', 'devcontrol-role.v2.template.json')");
+    expect(script).toContain('failures.extend(not_action_cases(Path(work), clean))');
+    // Today's templates and policies carry no NotAction at all.
+    const templates = fs.readdirSync(path.join(REPO, 'lib', 'aws', 'cloudformation')).filter((f) => /^devcontrol-role\.v\d+\.template\.json$/.test(f));
+    expect(templates).toEqual(expect.arrayContaining(['devcontrol-role.v1.template.json', 'devcontrol-role.v2.template.json']));
+    const files = [...templates.map((f) => path.join('lib', 'aws', 'cloudformation', f)), 'lib/aws/customer-role-inline-policy.json', 'lib/aws/customer-role-co-policy.json', 'lib/aws/customer-role-deny-extras-policy.json'];
+    expect(files.filter((f) => fs.readFileSync(path.join(REPO, f), 'utf8').includes('NotAction'))).toEqual([]);
+  });
+
   it('compares action names through one normalization (Q5 ruling): matching, Deny-only, the allowlists, and no case-only duplicates', () => {
     expect(/def normalize_action\(name: str\) -> str:[\s\S]*?\n    return name\.lower\(\)\n/.test(script)).toBe(true);
     const wildcard = /def wildcard_match[\s\S]*?\n\n\n/.exec(script)![0];
