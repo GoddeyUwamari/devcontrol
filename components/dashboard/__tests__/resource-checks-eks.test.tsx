@@ -46,25 +46,35 @@ describe('1 refused EKS cluster + 2 passing EC2', () => {
   })
 })
 
-describe('R6 (fix round 1): an EKS cluster outside the home region', () => {
-  const eksRow = (name: string, countedOnDashboard: boolean) => ({
-    resourceId: name, name, description: 'EKS · Kubernetes 1.30', resourceType: 'eks', status: 'healthy', uptime: null, responseTimeMs: null, errorRate: null,
+describe('R6 (fix round 2): an EKS cluster outside the home region is listed, but not counted', () => {
+  const eksRow = (name: string, countedOnDashboard: boolean, status = 'healthy') => ({
+    resourceId: name, name, description: 'EKS · Kubernetes 1.30', resourceType: 'eks', status, uptime: null, responseTimeMs: null, errorRate: null,
     critical: false, monitored: true, region: countedOnDashboard ? 'us-east-1' : 'eu-west-1', countedOnDashboard,
-    eks: { lifecycle: 'active', health: 'passing', severity: null, couldntCheckReason: null, issues: [], version: '1.30' },
+    eks: { lifecycle: 'active', health: status === 'healthy' ? 'passing' : 'needs_attention', severity: status === 'healthy' ? null : 'failing', couldntCheckReason: null, issues: [], version: '1.30' },
   })
-  // The backend summary for 1 EC2 + 1 home cluster + 1 eu-west-1 cluster: the eu-west-1 one is in no count.
+  // The backend's summary for 1 EC2 + 1 home cluster + 1 eu-west-1 cluster (cloudwatch.service.eks-fix-round-1.test.ts
+  // "R6" proves it): the eu-west-1 cluster is in no count, only in eks.outsideHomeRegion.
   const summary = { total: 2, healthy: 2, degraded: 0, critical: 0, down: 0, monitored: 2, ecs: { scaledToZero: 0, deleting: 0, inactive: 0 }, eks: { creating: 0, updating: 0, deleting: 0, notFound: 0, outsideHomeRegion: 1 } }
-  const view = () =>
-    resourceChecksView({ status: 'ok', data: { healthSummary: summary, systemStatus: 'healthy', services: [ec2Row('i-1234567890abcdef0'), eksRow('home-cluster', true), eksRow('eu-cluster', false)], pagination: { shown: 3, total: 3, hasMore: false, cursor: null }, capturedAt: null } } as never) as Results
+  const view = (euStatus = 'healthy') =>
+    resourceChecksView({ status: 'ok', data: { healthSummary: summary, systemStatus: 'healthy', services: [ec2Row('i-1234567890abcdef0'), eksRow('home-cluster', true), eksRow('eu-cluster', false, euStatus)], pagination: { shown: 3, total: 3, hasMore: false, cursor: null }, capturedAt: null } } as never) as Results
+  const listed = (v: Results) => v.rows.map((r) => [r.resourceType, r.shortId])
 
-  it('is left out of the Dashboard\'s counts, rows and caption; the home cluster is in them', () => {
-    const v = view()
-    expect([v.passing, v.reporting]).toEqual([2, 2])
-    expect(v.rows.map((r) => [r.resourceType, r.key.includes('eu-cluster')])).toEqual([['ec2', false], ['eks', false]])
-    expect(v.caption).not.toMatch(/EKS \(2\)/)
+  it('the out-of-region cluster appears in the Dashboard list, as before this branch; the home cluster appears too', () => {
+    expect(listed(view())).toEqual([['ec2', 'i-1234…ef0'], ['eks', 'home-cluster'], ['eks', 'eu-cluster']])
+    // The caption describes the listed rows, as before this branch.
+    expect(view().caption).toMatch(/EKS \(2\)/)
   })
 
-  it('mapServiceRow keeps countedOnDashboard for EKS rows only', () => {
+  it('the Dashboard totals count only countedOnDashboard clusters (FD-7): the home cluster is counted, the out-of-region one is not', () => {
+    const v = view()
+    expect([v.passing, v.reporting, v.withIssues, v.undetermined]).toEqual([2, 2, 0, 0])
+    // An out-of-region cluster with an issue is listed with its real result and still changes no total.
+    const failing = view('critical')
+    expect(failing.rows.find((r) => r.shortId === 'eu-cluster')?.status).toBe('critical')
+    expect([failing.passing, failing.reporting, failing.withIssues, failing.issueTone]).toEqual([2, 2, 0, null])
+  })
+
+  it('mapServiceRow keeps countedOnDashboard for EKS rows only (data for the UI mock; no wording reads it)', () => {
     expect(mapServiceRow(eksRow('eu-cluster', false)).countedOnDashboard).toBe(false)
     expect(mapServiceRow(eksRow('home-cluster', true)).countedOnDashboard).toBe(true)
     expect('countedOnDashboard' in mapServiceRow({ ...ec2Row('i-1234567890abcdef0'), countedOnDashboard: false })).toBe(false)

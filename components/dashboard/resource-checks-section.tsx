@@ -118,8 +118,6 @@ export function resourceChecksView(state: ResourceChecksState): ResourceChecksVi
   const services: unknown[] = Array.isArray(data.services) ? data.services : []
   services.forEach((raw, i) => {
     const row = mapServiceRow(raw)
-    // R6: a resource the backend leaves out of the counts (an EKS cluster outside the home region) is not listed here either.
-    if (row.countedOnDashboard === false) return
     const label = checkResultLabel(row)
     if (!label || !row.resourceType) return
     const launchType = row.resourceType === 'ecs' && row.ecs ? ecsLaunchTypeText(row.ecs) : null

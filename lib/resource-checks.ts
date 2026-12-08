@@ -32,9 +32,10 @@ export interface ServiceHealth {
   /** ECS rows only: the service's state and launch type (lib/ecs-service-state.ts), when the backend sent one this page recognises. */
   ecs?: EcsView
   /**
-   * EKS rows only (EKS health truth fix round 1, R6): false for a cluster outside the home
-   * region. It is listed by the API but not in healthSummary's counts, so the Dashboard leaves
-   * it out of its rows and caption too (they describe the counted resources).
+   * EKS rows only (EKS health truth R6): false for a cluster outside the home region. It is
+   * listed by the API and by the Dashboard (rows and caption, as before this change) but is in
+   * none of healthSummary's counts (FD-7). No wording reads it yet: the region label and the
+   * "checked, outside this Dashboard's home-region count" state come with the UI mock.
    */
   countedOnDashboard?: boolean
 }
