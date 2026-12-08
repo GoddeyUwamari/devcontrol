@@ -26,6 +26,7 @@
  */
 import fs from 'fs';
 import path from 'path';
+import { spawnSync } from 'child_process';
 import { actionMatcher, actionMatches, groupByActionName, normalizeActionName, type ActionGroup } from './helpers/iam-action-name';
 
 const IAM = path.join(__dirname, 'fixtures', 'iam');
@@ -383,11 +384,87 @@ describe('managed-policy drift guards (offline, pinned public data)', () => {
   describe('no baseline updates itself', () => {
     const refresh = fs.readFileSync(path.join(REPO, 'scripts', 'refresh-iam-fixtures.py'), 'utf-8');
 
-    it('the refresh script reads docs.aws.amazon.com only and writes only outside the repository', () => {
+    it('the refresh script reads docs.aws.amazon.com only', () => {
       expect(refresh).toContain("DOCS = 'https://docs.aws.amazon.com/'");
       expect(refresh).toContain("if not url.startswith(DOCS):");
-      expect(refresh).toContain("if d == REPO or REPO in d.parents:");
-      expect(refresh).not.toMatch(/FIXTURES \/ [^\n]*\.write_text|open\([^)]*FIXTURES[^)]*['"]w/);
+    });
+
+    // Founder ruling F1 (Dec 8): the script never writes inside the repository, checked by physical folder
+    // (realpath + samefile), and every write goes through one helper, write_outside_repository.
+    // helpers/refresh-script-write-guard.py does the AST scan and runs the helper against a real temporary
+    // layout; python3 -I -B, so it loads the script without writing a .pyc into scripts/.
+    describe('the refresh script writes only through write_outside_repository, which refuses the repository', () => {
+      const script = path.join(REPO, 'scripts', 'refresh-iam-fixtures.py');
+      const guard = path.join(__dirname, 'helpers', 'refresh-script-write-guard.py');
+      const pycache = path.join(REPO, 'scripts', '__pycache__');
+      const listing = (dir: string) => (fs.existsSync(dir) ? fs.readdirSync(dir).sort() : null);
+      const runGuard = (mode: 'scan' | 'probe') => {
+        const run = spawnSync('python3', ['-I', '-B', guard, mode, script], { encoding: 'utf8', cwd: REPO, timeout: 60_000 });
+        expect({ mode, status: run.status, error: run.error?.message, stderr: run.stderr }).toEqual({ mode, status: 0, error: undefined, stderr: '' });
+        return JSON.parse(run.stdout.trim().split('\n').pop()!) as Record<string, any>;
+      };
+      // Case-insensitive volume (macOS default): the differently cased fixtures path names the same folder.
+      const swapped = IAM.replace(/[a-z]/gi, (c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase()));
+      const caseInsensitive = fs.existsSync(swapped) && fs.statSync(swapped).ino === fs.statSync(IAM).ino;
+      let scan: Record<string, any>;
+      let probe: Record<string, any>;
+      let pycacheBefore: string[] | null;
+      let pycacheAfter: string[] | null;
+      beforeAll(() => {
+        pycacheBefore = listing(pycache);
+        scan = runGuard('scan');
+        probe = runGuard('probe');
+        pycacheAfter = listing(pycache);
+      });
+
+      it('(a) AST scan: no write-capable call outside the helper; the helper checks first; the check is realpath + samefile', () => {
+        expect(scan.violations).toEqual([]);
+        // --cache pages, the --out/--cache folders and the five --out proposals: six call sites, all through the helper.
+        expect(scan.helperCalls).toBe(6);
+        expect(refresh).not.toMatch(/^(?:import|from) (?:shutil|tempfile|io|codecs)\b/m);
+      });
+
+      const refusals = [
+        'symlink into the fixtures folder',
+        'symlink to the repository, as a directory',
+        'relative ../ path into the fixtures folder',
+        'REPO_ROOT itself, as a directory',
+        'a file directly in REPO_ROOT',
+      ];
+      it.each(refusals)('(b) refuses, writing nothing: %s', (label) => {
+        expect({ label, outcome: probe[label]?.outcome, leaked: probe[label]?.leaked }).toEqual({ label, outcome: 'refused', leaked: [] });
+        if (label.startsWith('relative')) expect(probe[label]['path starts with ../']).toBe(true);
+      });
+
+      it('(b) main() refuses --out through a symlink into the fixtures folder, before fetching anything', () => {
+        expect(probe['main --out, symlink into the fixtures folder']).toEqual({ exit: 2, refused: true });
+      });
+
+      (caseInsensitive ? it : it.skip)(
+        caseInsensitive
+          ? '(b) refuses a differently cased path to the fixtures folder (helper and main --out/--cache), writing nothing'
+          : '(b) differently cased path: SKIPPED, this filesystem is case-sensitive (the differently cased path names no folder)',
+        () => {
+          expect(probe.caseInsensitive).toBe(true);
+          expect(probe['case-different path to the fixtures folder']).toEqual({ outcome: 'refused', leaked: [] });
+          expect(probe['main --out, case-different fixtures folder']).toEqual({ exit: 2, refused: true });
+          expect(probe['main --cache, case-different repository']).toEqual({ exit: 2, refused: true });
+        },
+      );
+
+      it('(b) the probe and this suite agree on the filesystem\'s case behaviour', () => {
+        expect(probe.caseInsensitive).toBe(caseInsensitive);
+        if (!caseInsensitive) expect(probe['case-different path to the fixtures folder'].skipped).toMatch(/case-sensitive/);
+      });
+
+      it('(c) allows a temporary folder outside the repository (directly and through a symlink); refuses a hard-linked file', () => {
+        expect(probe['allowed: a temporary folder outside the repository']).toEqual({ dir: true, content: '{"ok": 2}\n', insideWork: true, viaLink: true });
+        expect(probe['hard-linked file']).toEqual({ outcome: 'refused' });
+      });
+
+      it('loading the script for the probe wrote no bytecode into scripts/', () => {
+        expect(pycacheAfter).toEqual(pycacheBefore);
+      });
     });
 
     it('no workflow runs the refresh script, and this guard writes nothing', () => {

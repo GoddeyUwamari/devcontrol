@@ -2,7 +2,9 @@
 """
 Refresh proposals for the customer role's pinned IAM data (Compute Optimizer PR-1b;
 founder rulings on Q5, Dec 7). Run by a human; never run in CI, never commits, never
-writes inside the repository.
+writes inside the repository: every write goes through write_outside_repository, which
+refuses any path whose physical folder is the repository or inside it (founder ruling
+F1, Dec 8; see outside_repository).
 
 What it reads (public documentation only, https://docs.aws.amazon.com/; no AWS API
 call, no credentials):
@@ -42,14 +44,15 @@ Exit status: 0 nothing moved, 1 drift found (see the report), 2 setup or fetch e
 import hashlib
 import html as htmllib
 import json
+import os
 import re
 import subprocess
 import sys
 from html.parser import HTMLParser
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parent.parent
-FIXTURES = REPO / 'backend' / 'src' / '__tests__' / 'fixtures' / 'iam'
+REPO_ROOT = Path(__file__).resolve().parent.parent
+FIXTURES = REPO_ROOT / 'backend' / 'src' / '__tests__' / 'fixtures' / 'iam'
 DOCS = 'https://docs.aws.amazon.com/'
 SAR_BASE = DOCS + 'service-authorization/latest/reference/'
 SAR_TOC = SAR_BASE + 'toc-contents.json'
@@ -60,6 +63,50 @@ LEVELS = ('List', 'Read', 'Write', 'Permissions management', 'Tagging')
 
 class SetupError(Exception):
     pass
+
+
+# --------------------------------------------------------------------------- writing (the only write path)
+
+def outside_repository(path) -> Path:
+    """The physical location `path` names, or SetupError when that is REPO_ROOT or anywhere inside it.
+
+    os.path.realpath resolves a relative path against the working directory, every "..", and every symlink in
+    the part that exists. That location and each of its parents that exists is then compared with REPO_ROOT by
+    os.path.samefile (same device and inode), never by text: a differently cased path on a case-insensitive
+    volume, a symlink into the repository or another mount of the same folder is still the repository. The
+    part that does not exist yet is created only under the nearest existing parent, which has passed. An
+    existing file with another hard link is refused too: one of its names could be in the repository."""
+    real = Path(os.path.realpath(path))
+    found = False
+    for p in (real, *real.parents):
+        if os.path.exists(p):
+            found = True
+            if os.path.samefile(p, REPO_ROOT):
+                raise SetupError(f'refusing to write {path}: it must be outside the repository, and {p} is the repository folder')
+        elif found:
+            raise SetupError(f'refusing to write {path}: {p} disappeared while it was checked')
+    if not found:
+        raise SetupError(f'refusing to write {path}: no part of it exists')
+    if os.path.isfile(real) and os.stat(real).st_nlink > 1:
+        raise SetupError(f'refusing to write {path}: it has another hard link, which could be inside the repository')
+    return real
+
+
+def write_outside_repository(path, text=None) -> Path:
+    """The script's one write path (founder ruling F1, Dec 8; managed-policy-drift.static.test.ts scans the
+    script and fails on any write-capable call anywhere else). Checks `path` with outside_repository first;
+    then writes `text` to it (UTF-8, replacing the file, never following a symlink in its place), or with no
+    text makes it as a directory, with any missing parents. Returns the checked physical path."""
+    target = outside_repository(path)
+    if text is None:
+        target.mkdir(parents=True, exist_ok=True)
+        return outside_repository(target)
+    if not target.parent.is_dir():
+        raise SetupError(f'refusing to write {path}: {target.parent} is not a directory')
+    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
+    with os.fdopen(fd, 'w', encoding='utf-8') as f:
+        f.write(text)
+    return target
 
 
 # --------------------------------------------------------------------------- fetching
@@ -79,7 +126,7 @@ def fetch(url: str, cache: Path | None, offline: bool) -> str:
     if run.returncode != 0:
         raise SetupError(f'fetching {url} failed: {run.stderr.strip()[:200]}')
     if cached:
-        cached.write_text(run.stdout, encoding='utf-8')
+        write_outside_repository(cached, run.stdout)
     return run.stdout
 
 
@@ -392,11 +439,10 @@ def main(argv: list) -> int:
         dirs = {}
         for key in ('--cache', '--out'):
             if args[key]:
-                d = Path(args[key]).resolve()
-                if d == REPO or REPO in d.parents:
-                    raise SetupError(f'{key} must be outside the repository')
-                d.mkdir(parents=True, exist_ok=True)
-                dirs[key] = d
+                try:
+                    dirs[key] = write_outside_repository(args[key])
+                except SetupError as error:
+                    raise SetupError(f'{key}: {error}')
         cache = dirs.get('--cache')
 
         managed = committed_managed()
@@ -417,12 +463,13 @@ def main(argv: list) -> int:
         if '--out' in dirs:
             out = dirs['--out']
             for name in MANAGED_POLICIES:
-                (out / f'{name}-{live_managed[name]["version"]}.json').write_text(json.dumps(live_managed[name]['document'], indent=4) + '\n', encoding='utf-8')
+                write_outside_repository(out / f'{name}-{live_managed[name]["version"]}.json', json.dumps(live_managed[name]['document'], indent=4) + '\n')
             today = subprocess.run(['date', '-u', '+%Y-%m-%d'], capture_output=True, text=True).stdout.strip()
-            (out / 'sar-snapshot.proposed.json').write_text(
-                json.dumps({'retrievedOn': today, 'services': live}, indent=1, sort_keys=True) + '\n', encoding='utf-8')
-            (out / 'managed-policy-wildcard-baseline.proposed.json').write_text(json.dumps({'wildcards': proposed_baseline}, indent=1, sort_keys=True) + '\n', encoding='utf-8')
-            (out / 'report.txt').write_text('\n'.join(drift) + '\n', encoding='utf-8')
+            write_outside_repository(out / 'sar-snapshot.proposed.json',
+                                     json.dumps({'retrievedOn': today, 'services': live}, indent=1, sort_keys=True) + '\n')
+            write_outside_repository(out / 'managed-policy-wildcard-baseline.proposed.json',
+                                     json.dumps({'wildcards': proposed_baseline}, indent=1, sort_keys=True) + '\n')
+            write_outside_repository(out / 'report.txt', '\n'.join(drift) + '\n')
             print(f'proposals written to {out}; review and classify before copying anything into the repository')
         return 1 if drift else 0
     except SetupError as error:
