@@ -9,7 +9,12 @@
  * rule (discoveryEvidence.ts) and adds this bound (UI wording comes later, from a mock).
  *
  * A successful EKS discovery is a completed discovery job whose resource types included
- * `eks` and that carries none of EKS_DISCOVERY_GAP_WARNINGS. Conservative on purpose: any
+ * `eks`, whose regions include the CURRENT home region, and that carries none of
+ * EKS_DISCOVERY_GAP_WARNINGS. Fix round 4 (F2): a job records the regions it scanned
+ * (resource_discovery_jobs.regions: the home region at the time for a home-region scan,
+ * awsResourceDiscovery.ts openDiscoveryJob; the regions started for a multi-region scan), so a
+ * scan of the former home region never counts as fresh for the new one; a job with no regions
+ * recorded never counts either. Conservative on purpose: any
  * code that might mean the home region's Resource Explorer search (EKS's only listing) didn't
  * run in full disqualifies the job, including a Resource Explorer code from another region
  * (multi-region flag on), so the time can only be too old, never too new.
@@ -215,8 +220,8 @@ interface Queryable {
 }
 
 /**
- * Two reads for the organization. The first: its recent completed EKS discovery jobs, the
- * database clock, and its home-region EKS rows (not terminated: the rows the evaluator reads).
+ * Two reads for the organization. The first: its recent completed EKS discovery jobs that
+ * scanned the current home region (F2), the database clock, and its home-region EKS rows (not terminated: the rows the evaluator reads).
  * The second: the newest completed cost scan's extended-support counts (a completed check only)
  * among the scans CREATED AFTER `connectedAt`, the current connection's creation time (R5). With
  * no connection time, no cost scan matches (the comparison is left out).
@@ -234,6 +239,7 @@ export async function readEksDiscoveryFreshness(db: Queryable, orgId: string, ho
                 FROM (SELECT ej.completed_at, ej.created_at, ej.id, ej.error_message, to_jsonb(ej) -> 'warnings' AS warnings
                         FROM resource_discovery_jobs ej
                        WHERE ej.organization_id = $1 AND ej.status = 'completed' AND 'eks' = ANY(ej.resource_types)
+                         AND $2::varchar = ANY(ej.regions)
                        ORDER BY ej.completed_at DESC NULLS LAST, ej.created_at DESC, ej.id DESC
                        LIMIT $3) j
             ), '[]'::json) AS jobs,

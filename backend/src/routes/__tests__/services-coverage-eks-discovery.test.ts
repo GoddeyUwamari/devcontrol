@@ -7,8 +7,8 @@
  *   - present only with an AWS account connected AND the newest completed scan listing
  *     `eks`; absent otherwise (no account, no scan, Free-plan types), so those responses
  *     keep every byte;
- *   - last_successful_at = the newest completed EKS scan with no gap warning; stale after
- *     24 h on the database clock;
+ *   - last_successful_at = the newest completed EKS scan with no gap warning that covered the
+ *     current home region (fix round 4, F2); stale after 24 h on the database clock;
  *   - the extended-support flag compares the newest completed cost scan created after the
  *     current connection (fix round 1, R5) with the home region's discovered (not terminated)
  *     EKS rows; connected / Outposts clusters left out only when identified, unknown
@@ -46,12 +46,12 @@ async function orgWith({ account = true, connectedHoursAgo = 30 * 24 as number |
 }
 
 /** A completed discovery job `hours` ago (database clock). */
-async function job(orgId: string, hours: number, { types = ['ec2', 'eks'], warnings = [] as string[], status = 'completed' } = {}) {
+async function job(orgId: string, hours: number, { types = ['ec2', 'eks'], warnings = [] as string[], status = 'completed', regions = [HOME] } = {}) {
   await pool.query(
     `INSERT INTO resource_discovery_jobs (organization_id, status, started_at, completed_at, created_at, resource_types, regions, warnings)
      VALUES ($1, $5, now() - ($2::float8 * interval '1 hour') - interval '3 minutes', now() - ($2::float8 * interval '1 hour'),
              now() - ($2::float8 * interval '1 hour') - interval '3 minutes', $3, $4, $6::jsonb)`,
-    [orgId, hours, types, [HOME], status, warnings.length > 0 ? JSON.stringify(warnings) : null]
+    [orgId, hours, types, regions, status, warnings.length > 0 ? JSON.stringify(warnings) : null]
   )
 }
 
@@ -172,6 +172,31 @@ describe('FD-5: last successful EKS discovery and the 24 h stale flag', () => {
     await job(org.orgId, 2)
     await job(org.orgId, 1, { status: 'failed' })
     expect((await coverageOf(org)).eks_discovery.stale).toBe(false)
+  })
+})
+
+describe('F2 (fix round 4): freshness counts only a scan that covered the current home region', () => {
+  it('after a home-region change, a clean scan of the old home region 1 h ago is not fresh: "None found" is not claimed', async () => {
+    const org = await orgWith() // the account's home region is now HOME
+    await job(org.orgId, 1, { regions: ['eu-west-1'] })
+    expect((await coverageOf(org)).eks_discovery).toEqual({ last_successful_at: null, stale: true })
+  })
+
+  it('a scan of the new home region is fresh', async () => {
+    const org = await orgWith()
+    await job(org.orgId, 1, { regions: ['eu-west-1'] })
+    await job(org.orgId, 2)
+    const eks = (await coverageOf(org)).eks_discovery
+    expect(eks.stale).toBe(false)
+    expect(Date.now() - Date.parse(eks.last_successful_at)).toBeGreaterThan(2 * 3_600_000 - 60_000)
+  })
+
+  it('home region unchanged: as before (the 1 h scan of it is fresh)', async () => {
+    const org = await orgWith()
+    await job(org.orgId, 1, { regions: [HOME, 'eu-west-1'] })
+    const eks = (await coverageOf(org)).eks_discovery
+    expect(eks.stale).toBe(false)
+    expect(Date.now() - Date.parse(eks.last_successful_at)).toBeLessThan(3_700_000 + 60_000)
   })
 })
 
