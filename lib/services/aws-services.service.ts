@@ -148,6 +148,21 @@ export interface ServicesCoverage {
   not_enabled_regions?: string[]
   /** PR 3a (G8): "N of M" when multi_region is absent (home region only); null with no account or no list. */
   home_only_coverage?: { regions_total: number; regions_checked: number } | null
+  /**
+   * EKS health truth (FD-5 / FD-6, backend eks-discovery-freshness.ts): present only when an AWS account is
+   * connected and the newest completed scan listed EKS; absent otherwise (nothing is assumed then).
+   */
+  eks_discovery?: EksDiscovery
+}
+
+/** GET /api/services/coverage → eks_discovery (backend EksDiscoveryFreshness, dates as ISO strings). */
+export interface EksDiscovery {
+  /** The newest successful EKS discovery of the home region; null when there has been none. */
+  last_successful_at: string | null
+  /** No successful EKS discovery of the home region in the last 24 hours. */
+  stale: boolean
+  /** FD-6, only when a completed cost scan recorded the extended-support check's listing. Diagnostic only. */
+  extended_support_mismatch?: boolean
 }
 
 /** GET /api/services/coverage → multi_region (doc §3). */

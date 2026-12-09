@@ -26,7 +26,9 @@ export const PAGE_COPY = {
   configured: 'configured',
   viewAlarms: 'View alarms in CloudWatch ↗',
   // PR 3d-2 (D9): the tile's own region (the server's value, never a literal) named as the home region.
-  regionCaption: (region: string) => `This page checks your home region, ${region}. Resources in other regions aren't checked here yet.`,
+  // EKS health truth (board 0 row 10, locked Dec 8): EKS clusters in other regions are checked and listed (backend R6).
+  regionCaption: (region: string) =>
+    `This page checks your home region, ${region}. EKS clusters in other regions are checked and listed, but not counted. Other resources in other regions aren't checked here yet.`,
   // With no region to name (loading, or it couldn't be read), the caption is unchanged.
   regionCaptionNoRegion: "This page checks one AWS region. Resources in other regions aren't checked yet.",
   regionCoverage: REGION_COVERAGE_LINK,
@@ -145,7 +147,8 @@ export type MonitorRowDef =
 
 /** "What we monitor", grouped (O1 brief §5; ElastiCache, SQS and SNS per decision D9). */
 export const MONITOR_GROUPS: Array<{ title: string; rows: MonitorRowDef[] }> = [
-  { title: 'Compute', rows: [{ kind: 'type', type: 'ec2' }, { kind: 'type', type: 'lambda' }, { kind: 'type', type: 'ecs' }, { kind: 'type', type: 'eks' }] },
+  // EKS (board 0 row 11): the check covers the control plane only (FD-4); the type card keeps MEASURED_BY.
+  { title: 'Compute', rows: [{ kind: 'type', type: 'ec2' }, { kind: 'type', type: 'lambda' }, { kind: 'type', type: 'ecs' }, { kind: 'type', type: 'eks', signals: 'cluster status, health issues · control plane only' }] },
   {
     title: 'Storage and databases',
     rows: [
@@ -357,6 +360,25 @@ export const EKS_ROW = {
   },
   /** The Key metric's note under "—" when AWS returned no health data (R7): never 0. */
   noHealthData: 'AWS returned no health data',
+} as const
+
+/**
+ * EKS in the page's summaries (EKS health truth, founder lock Dec 8): the green banner's scope sentences (board 0
+ * row 9) and the "What we monitor" EKS row (rows 11-13, 15, 16; V3's never-succeeded form approved Dec 8).
+ */
+export const EKS_COPY = {
+  /** Every stopped EKS row is a cluster being created (no health data yet), being deleted, or deleted. */
+  bannerNeutral: (n: number) =>
+    n === 1 ? '1 EKS cluster being created or deleted isn’t counted.' : `${n.toLocaleString()} EKS clusters being created or deleted aren’t counted.`,
+  bannerOutside: (n: number) =>
+    n === 1 ? '1 EKS cluster in another region is checked but not counted here.' : `${n.toLocaleString()} EKS clusters in other regions are checked but not counted here.`,
+  monitorSignals: 'cluster status, health issues · control plane only',
+  notChecked: 'Node groups, workloads and application availability aren’t checked.',
+  lastDiscovery: (time: string) => `Last successful discovery: ${time}`,
+  stale: (region: string, time: string) =>
+    `No successful discovery of ${region} in the last 24 hours (last: ${time}), so DevControl can’t say you have none.`,
+  neverDiscovered: (region: string) => `No successful discovery of ${region} yet, so DevControl can’t confirm whether any EKS clusters are present.`,
+  mismatch: 'Your extended-support cost check found EKS clusters this list doesn’t show. The list may be incomplete.',
 } as const
 
 /** Reason lines; every one restates a field the backend sent (o2-step1.md §2.2, decision D4). */

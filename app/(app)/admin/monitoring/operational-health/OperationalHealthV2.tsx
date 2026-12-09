@@ -48,7 +48,9 @@ export default function OperationalHealthV2() {
   // A refused search's fix names Check again for the owner only (the Connect AWS page's rule); the role is read
   // only while that reason can show.
   const checkAgain = useCheckAgainRole(explorerForPage?.state === 'incomplete' && explorerForPage.gap === 'denied')
-  const monitor = monitorView(resources, alarms, slo, plan, SEE_PLANS, explorer, checkAgain)
+  // EKS health truth (FD-5 / FD-6): the EKS row's discovery freshness and extended-support note, from the same answer.
+  const eksDiscovery = coverage.state === 'ok' ? (coverage.data.eks_discovery ?? null) : null
+  const monitor = monitorView(resources, alarms, slo, plan, SEE_PLANS, explorer, checkAgain, eksDiscovery)
   // PR3: no AWS account. No banner; the shared not-connected card sits below the tiles (header, tiles, card, What we
   // monitor, as the other not-connected pages). The header keeps its title and description, the tiles their "—",
   // What we monitor its rows; Active alarms and Resource checks have nothing to list.
