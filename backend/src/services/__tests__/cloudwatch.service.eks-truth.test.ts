@@ -193,11 +193,16 @@ describe('Operational Health: each outcome\'s row, codes only', () => {
     expect(fleet).toMatchObject({ count: 3, measured: 2, passing: 1, check_unknown: 1, check_failed: 1, neutral: 1, stopped: 1 })
   })
 
-  it('a cluster outside the home region carries no eks block (not checked)', async () => {
+  // Fix round 5 (G1) replaced "carries no eks block (not checked)": the sweep describes the cluster in its
+  // own region, so the row now carries that eks block and its real result (own_region_result); the row's
+  // outside-region fields are unchanged.
+  it('a cluster outside the home region keeps its outside-region fields and carries its eks block (G1)', async () => {
     const { row, evidence } = await evaluated('passing')
+    const home = observabilityRowFor({ ...inventoryRow('passing-h') } as any, row, evidence, ctx)
     const outside = observabilityRowFor({ ...inventoryRow('passing-x', 'eu-west-1') } as any, row, evidence, ctx)
-    expect(outside.unknown_reason).toBe('outside_region')
-    expect(outside.eks).toBeUndefined()
+    expect([outside.check_status, outside.unknown_reason, outside.last_seen, outside.metrics]).toEqual(['unknown', 'outside_region', null, []])
+    expect(outside.eks).toEqual(home.eks)
+    expect(outside.own_region_result?.check_status).toBe('passing')
   })
 })
 

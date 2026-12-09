@@ -106,6 +106,29 @@ export interface ObservabilityRow {
   // EKS rows only, in or out of scope (fix round 1 R6, additive): whether the cluster counts in
   // the Dashboard's totals (home region only, FD-7; the same rule as the sweep's countedOnDashboard).
   counted_on_dashboard?: boolean
+  // EKS rows outside the home region only (fix round 5 G1, additive): the cluster's REAL result,
+  // computed exactly as a home-region cluster's is (same verdict, Last seen and metrics), from the
+  // sweep's own DescribeCluster in the cluster's region. Present only when the sweep described the
+  // cluster (an `eks` block is sent beside it). The row's own check_status / unknown_reason
+  // (unknown / outside_region), last_seen and metrics are unchanged, so every home-region total
+  // (type_summary, type_breakdown's existing keys, fleet_summary, collection, the table's filters
+  // and order) is exactly what it was; counted_on_dashboard is false. Other resource types
+  // outside the home region never carry it.
+  own_region_result?: ObservabilityOwnRegionResult
+}
+
+/** G1: an other-region EKS cluster's result, the fields a home-region row carries at top level. */
+export interface ObservabilityOwnRegionResult {
+  /** The region the cluster was checked in (the row's own region). */
+  region: string
+  check_status: CheckStatus
+  unknown_reason: UnknownReason | null
+  telemetry: TelemetryState
+  activity: ActivityState | null
+  status_detail: string | null
+  last_seen: string | null
+  last_seen_source: 'datapoint' | 'observation' | null
+  metrics: ObservabilityMetric[]
 }
 
 export interface ObservabilityEks {
@@ -587,6 +610,39 @@ export function observabilityRowFor(
   evidence: ResourceEvidence | undefined,
   ctx: RowContext
 ): ObservabilityRow {
+  const result = resultFor(resource, row, evidence, ctx)
+  const { verdict, inScope } = result
+  // G1: an EKS cluster outside the home region that the sweep described (in its own region) gets
+  // its real result beside the unchanged outside-region row.
+  const ownRegion = isCheckedOtherRegionEks(resource, row, verdict) ? resultFor(resource, row, evidence, { ...ctx, region: resource.region as string }) : null
+
+  return {
+    resource_id: resource.resource_id,
+    resource_type: resource.resource_type,
+    name: resource.resource_name || resource.resource_id,
+    region: resource.region ?? null,
+    ...verdict,
+    last_seen: result.last_seen,
+    last_seen_source: result.last_seen_source,
+    metrics: result.metrics,
+    ...(resource.resource_type === 'ecs' && row?.ecs && inScope ? { ecs: observabilityEcsOf(row.ecs) } : {}),
+    ...(resource.resource_type === 'eks' && row?.eks && (inScope || ownRegion) ? { eks: observabilityEksOf(row.eks) } : {}),
+    ...(resource.resource_type === 'eks' ? { counted_on_dashboard: isEksCountedOnDashboard(resource.region, ctx.region) } : {}),
+    ...(ownRegion ? { own_region_result: { region: resource.region as string, ...ownRegion.verdict, last_seen: ownRegion.last_seen, last_seen_source: ownRegion.last_seen_source, metrics: ownRegion.metrics } } : {}),
+  }
+}
+
+/**
+ * G1: an EKS cluster recorded in another region (not another account: verdictFor decides the
+ * account first) whose DescribeCluster the sweep made in that region (an evaluated row with an
+ * `eks` block). Only EKS: every other type outside the home region is not checked.
+ */
+function isCheckedOtherRegionEks(resource: InventoryView, row: EvaluatedRowView | undefined, verdict: Verdict): boolean {
+  return resource.resource_type === 'eks' && verdict.unknown_reason === 'outside_region' && !!row?.eks && typeof resource.region === 'string' && resource.region !== ''
+}
+
+/** One resource's verdict, Last seen and metrics in the given context (the region it is judged in). */
+function resultFor(resource: InventoryView, row: EvaluatedRowView | undefined, evidence: ResourceEvidence | undefined, ctx: RowContext) {
   const verdict = verdictFor(resource, row, evidence, ctx)
   const inScope = verdict.unknown_reason !== 'outside_account' && verdict.unknown_reason !== 'outside_region'
 
@@ -601,19 +657,12 @@ export function observabilityRowFor(
       lastSeenSource = lastSeen ? 'datapoint' : null
     }
   }
-
   return {
-    resource_id: resource.resource_id,
-    resource_type: resource.resource_type,
-    name: resource.resource_name || resource.resource_id,
-    region: resource.region ?? null,
-    ...verdict,
+    verdict,
+    inScope,
     last_seen: lastSeen ? lastSeen.toISOString() : null,
     last_seen_source: lastSeenSource,
     metrics: row && inScope ? labelledMetrics(resource.resource_type, row, evidence, ctx.rangeLabel, resource.metadata, rateJudgedFor(resource, evidence, verdict)) : [],
-    ...(resource.resource_type === 'ecs' && row?.ecs && inScope ? { ecs: observabilityEcsOf(row.ecs) } : {}),
-    ...(resource.resource_type === 'eks' && row?.eks && inScope ? { eks: observabilityEksOf(row.eks) } : {}),
-    ...(resource.resource_type === 'eks' ? { counted_on_dashboard: isEksCountedOnDashboard(resource.region, ctx.region) } : {}),
   }
 }
 
