@@ -255,24 +255,13 @@ export const EKS_DESCRIBE_CONCURRENCY = 5
 // evaluated fleet's monitored resources -- see computeMetrics().
 export type CloudWatchSystemStatus = 'healthy' | 'degraded' | 'critical' | 'down'
 
-/**
- * An ECS row DevControl couldn't check (unrecognised or missing status, missing counts,
- * service not found, API error, unparsed ARN). The row stays `monitored: false` (no live
- * signal), but the fleet counts include it as monitored, and its status is always
- * 'unknown', so the Dashboard shows it as "undetermined", never as discovered only.
- * Founder ruling, 2026-12-03 (ECS status semantics, N-2).
- */
-export function isEcsCouldntCheckRow(row: Pick<CloudWatchServiceHealth, 'resourceType' | 'ecs'>): boolean {
-  return row.resourceType === 'ecs' && row.ecs?.state === 'couldnt_check'
-}
-
 const isEcsStateRow = (row: Pick<CloudWatchServiceHealth, 'resourceType' | 'ecs'>, state: EcsServiceState) =>
   row.resourceType === 'ecs' && row.ecs?.state === state
 
 /**
  * The complete-fleet healthSummary / systemStatus (see computeMetrics()). Only monitored
  * rows contribute a status; precedence down > critical > degraded > healthy. An ECS row
- * in couldn't check also counts as monitored (isEcsCouldntCheckRow); its status is
+ * in couldn't check also counts as monitored (isCouldntCheckRow, couldnt-check-row.ts); its status is
  * 'unknown', so it falls in no bucket and never changes systemStatus. Exported so the
  * counts a row produces can be tested directly.
  */
