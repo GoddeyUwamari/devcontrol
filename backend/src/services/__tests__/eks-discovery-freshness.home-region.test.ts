@@ -100,6 +100,14 @@ describe('F2: freshness counts only a scan that covered the current home region'
     expect(await read(org, NEW_HOME)).toEqual({ last_successful_at: at(2), stale: false })
   })
 
+  it('N-3: a scan that lists the OLD home region first still covers the new one (any recorded region, not the first)', async () => {
+    const org = await insertOrg()
+    await job(org, 1, [OLD_HOME, NEW_HOME])
+    expect(await read(org, NEW_HOME)).toEqual({ last_successful_at: at(1), stale: false })
+    // The same job is also the old home region's fresh discovery.
+    expect(await read(org, OLD_HOME)).toEqual({ last_successful_at: at(1), stale: false })
+  })
+
   it('the gap-warning rule still applies to the new home region\'s scans', async () => {
     const org = await insertOrg()
     await job(org, 2, [NEW_HOME])
