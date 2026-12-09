@@ -338,6 +338,41 @@ describe('founder ruling Dec 9 (review L-1): "Monitored" only when a cluster has
   })
 })
 
+describe('founder ruling Dec 9 (review RL-1): a known search gap runs before "no result" and "None running"', () => {
+  const GAP: ExplorerEvidence = { state: 'incomplete', gap: 'denied' }
+  /** The gap's own state and reason, as at 9e3474f7: the list may be incomplete, and the owner's fix. */
+  const GAP_ROW = {
+    state: 'partly_checked', stateText: 'Partly checked',
+    reason: `AWS refused DevControl's access to Resource Explorer in us-east-1, so the EKS clusters listed may be incomplete or out of date. Use Check again on the Connect AWS page to see which permission checks fail. ${NOT_CHECKED}`,
+  }
+  const withGap = (eks: TypeBreakdown, explorer: ExplorerEvidence = GAP) =>
+    monitorView(okResources({ ec2: bd({ passing: 2 }), eks }), ALARMS, { state: 'none' }, PLAN, SEE, explorer, 'owner', FRESH, NOW).groups.flatMap((g) => g.rows).find((r) => r.key === 'type:eks')!
+
+  it('every listed home cluster being created + a known gap → the gap state, not "None running"', () => {
+    const allCreating = eksBd({ stopped: 2 }, { creating_no_health_data: 2 })
+    expect(withGap(allCreating)).toMatchObject(GAP_ROW)
+    expect(withGap(allCreating).reason).not.toContain('No active clusters to check')
+    // With a cluster in another region beside them: the same.
+    expect(withGap(eksBd({ stopped: 1, outside_scope: 1 }, { being_deleted: 1, outside_region_checked: 1 }))).toMatchObject(GAP_ROW)
+    // Without the gap: "None running", unchanged.
+    expect(withGap(allCreating, COMPLETE)).toMatchObject({ state: 'none_found', stateText: 'None running' })
+  })
+
+  it('a cluster with no result + a known gap → the gap state, not "Couldn\'t check · No check result yet."', () => {
+    const noResult = eksBd({ check_unknown: 1 })
+    expect(withGap(noResult)).toMatchObject(GAP_ROW)
+    expect(withGap(noResult).reason).not.toContain('No check result yet.')
+    expect(withGap(eksBd({ check_unknown: 1, stopped: 1 }, { creating_no_health_data: 1 }))).toMatchObject(GAP_ROW)
+    // Without the gap: "Couldn't check · No check result yet.", unchanged.
+    expect(withGap(noResult, COMPLETE)).toMatchObject({ state: 'couldnt_check', reason: `No check result yet. ${NOT_CHECKED}` })
+  })
+
+  it('unchanged with a gap, as at 9e3474f7: a result → "Partly checked"; every check failed → "Couldn\'t check · The checks failed…"', () => {
+    expect(withGap(eksBd({ passing: 1, check_unknown: 1 }))).toMatchObject(GAP_ROW)
+    expect(withGap(eksBd({ check_unknown: 2, check_failed: 2 }))).toMatchObject({ state: 'couldnt_check', reason: `The checks failed or were denied. ${NOT_CHECKED}` })
+  })
+})
+
 describe('founder ruling Dec 9 (review L-2, amended): EKS clusters only outside the home region → neutral "Not counted here"', () => {
   const REASON = 'Every EKS cluster found is outside us-east-1. Each row shows its own result; none is counted here.'
   /** An other-region cluster's table row (round 5 G1): its own result beside the unchanged outside-region row. */

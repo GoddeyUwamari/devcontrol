@@ -595,25 +595,35 @@ function typeRow(
  * - "Monitored" only when at least one cluster has an actual health result (passing, needs attention or failing).
  *   A cluster in another region is never that proof here: the whole-fleet counts don't say which of them could be
  *   checked (outside_region_checked counts couldn't-check ones too), so its own row shows its result instead.
+ * - Every check failed or was denied: "Couldn't check", as before (with or without a search gap).
+ * - A known gap in the home region's search (review RL-1): "Partly checked" with the gap's reason, before the two
+ *   states below, which the incomplete list can't support.
+ * - Checks with no result: "Couldn't check · No check result yet."
  * - "None running" (V4) when every home-region cluster is being created with no health data, being deleted or
  *   deleted. Clusters in other regions may be listed too: V4's sentence counts the home ones, then row 9's
  *   other-region sentence names the rest.
  * - Every listed cluster in another region (L-2): the neutral "Not counted here" with L-2's reason (founder ruling Dec 9),
  *   whatever those clusters' own results; never green, never "Couldn't check".
  * - Otherwise "Couldn't check": no cluster has a result.
- * The search-gap reason and the no-activity state are kept where they were.
+ * The no-activity state and the gap's own reason when none is listed in the home region are kept where they were.
  */
 function eksFoundRow(
   b: TypeBreakdown, home: string, gapReason: string | null,
   row: (state: MonitorState, stateText: string, reason?: string | null) => MonitorRow, partly: (found: MonitorRow) => MonitorRow,
 ): MonitorRow {
   if (b.passing + b.needs_attention + b.failing > 0) return partly(row('monitored', STATE_LABEL.monitored))
-  if (b.measured > 0) return row('couldnt_check', STATE_LABEL.couldnt_check, b.check_failed === b.measured ? 'The checks failed or were denied.' : 'No check result yet.')
+  if (b.measured > 0 && b.check_failed === b.measured) return row('couldnt_check', STATE_LABEL.couldnt_check, 'The checks failed or were denied.')
+  const inHome = b.count - b.outside_scope
+  const allHomeNeutral = inHome > 0 && b.stopped === inHome
+  // Founder ruling Dec 9 (review RL-1): a known gap in the home region's search runs before "no result" and
+  // "None running": the listed clusters may not be all of them, so the row keeps the gap's state and reason
+  // ("… may be incomplete", and its fix), as before the UI (9e3474f7).
+  if (gapReason && (b.measured > 0 || allHomeNeutral)) return partly(row('monitored', STATE_LABEL.monitored))
+  if (b.measured > 0) return row('couldnt_check', STATE_LABEL.couldnt_check, 'No check result yet.')
   if (b.no_activity + b.not_enough_traffic > 0 && b.stopped === 0) return partly(row('no_activity', STATE_LABEL.no_activity))
   const split = eksSplitOf(b)
   const otherRegions = split ? Math.min(split.otherRegionsChecked, b.outside_scope) : 0
-  const inHome = b.count - b.outside_scope
-  if (inHome > 0 && b.stopped === inHome) {
+  if (allHomeNeutral) {
     // Without round 5's split the parts can't be named (never a guess): the state alone.
     const reason = split
       ? [EKS_COPY.onlyNeutral(b.stopped, { creating: split.creating, beingDeleted: split.beingDeleted, deleted: split.deleted }), otherRegions > 0 ? EKS_COPY.bannerOutside(otherRegions) : null].filter(Boolean).join(' ')
