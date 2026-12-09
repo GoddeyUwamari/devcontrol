@@ -250,8 +250,33 @@ describe('TT9 published versions are frozen and linked to the contract', () => {
 
   it("the Connect page's OFFERED_TEMPLATE_VERSION mirror equals CURRENT_TEMPLATE_VERSION", () => {
     const mirror = fs.readFileSync(path.join(REPO_ROOT, 'app', '(app)', 'connect-aws', 'offeredTemplate.ts'), 'utf8');
-    const declared = [...mirror.matchAll(/^export const OFFERED_TEMPLATE_VERSION\b[^=]*= '([^']*)'/gm)].map((m) => m[1]);
+    const declared = [...mirror.matchAll(/^export const OFFERED_TEMPLATE_VERSION\b[^=]*= '([^']*)';?[ \t]*$/gm)].map((m) => m[1]);
     expect(declared).toEqual([CURRENT_TEMPLATE_VERSION]);
+    expect(mirror).not.toMatch(/process\.env|import\.meta\.env/);
+  });
+
+  // Review L-3: the offered version changes only in a reviewed switch PR, never through a deploy variable.
+  it('CURRENT_TEMPLATE_VERSION is a plain string literal in customer-role-template.ts, never derived from the environment', () => {
+    const source = fs.readFileSync(path.join(REPO_ROOT, 'backend', 'src', 'services', 'customer-role-template.ts'), 'utf8');
+    const declared = [...source.matchAll(/^export const CURRENT_TEMPLATE_VERSION\b[^=]*= '([^']*)';?[ \t]*$/gm)].map((m) => m[1]);
+    expect(declared).toEqual([CURRENT_TEMPLATE_VERSION]);
+    expect(source).not.toMatch(/process\.env|import\.meta\.env/);
+  });
+
+  it('the offered version and contract ignore the environment, the configured CONNECT_TEMPLATE_VERSION included', () => {
+    const saved = { ...process.env };
+    try {
+      for (const name of ['CONNECT_TEMPLATE_VERSION', 'CONNECT_OFFERED_TEMPLATE_VERSION', 'OFFERED_TEMPLATE_VERSION', 'CURRENT_TEMPLATE_VERSION', 'NEXT_PUBLIC_OFFERED_TEMPLATE_VERSION']) process.env[name] = '2';
+      jest.isolateModules(() => {
+        // eslint-disable-next-line @typescript-eslint/no-var-requires
+        const fresh = require('../services/customer-role-template') as typeof import('../services/customer-role-template');
+        expect(fresh.CURRENT_TEMPLATE_VERSION).toBe(CURRENT_TEMPLATE_VERSION);
+        expect(fresh.OFFERED_ROLE_CONTRACT).toBe(OFFERED_ROLE_CONTRACT);
+        expect(fresh.isOfferableTemplateVersion('2')).toBe(isOfferableTemplateVersion('2'));
+      });
+    } finally {
+      process.env = saved;
+    }
   });
 
   it.each(VERSIONS)('v%s: the file name and the template description name the version', (version) => {
