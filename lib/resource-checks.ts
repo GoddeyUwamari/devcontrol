@@ -137,6 +137,15 @@ export function dashboardNeutralParts(counts: { scaledToZero: number; deleted: n
 }
 
 /**
+ * Founder ruling Dec 9 (review L-2): the Dashboard's "No check results yet" also names the EKS clusters in other
+ * regions (row 18's part), so a fleet whose only EKS clusters are elsewhere never reads as if it had none:
+ * "No check results yet · 2 EKS clusters in other regions not counted". healthSummary.eks's whole-fleet count.
+ */
+export function noCheckResultsLine(eks: EksDashboardCounts): 'No check results yet' | `No check results yet · ${string}` {
+  return eks.otherRegions > 0 ? `No check results yet · ${eksOtherRegionsPart(eks.otherRegions)}` : 'No check results yet'
+}
+
+/**
  * Board 0 row 20, case C (founder, Dec 8), no chip: nothing is counted (no result, nothing undetermined, no ECS
  * service) and EKS clusters are being created or deleted. "No active clusters to check · 1 EKS cluster being
  * created · 1 deleted", only the parts that apply, then the other-region part. Null otherwise.

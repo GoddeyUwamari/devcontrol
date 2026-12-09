@@ -10,7 +10,7 @@ import { StatusIcon } from '@/components/ui/status-icon'
 import { checkResultLabel, resourceTypeLabel } from '@/components/monitoring/ServiceHealthTable'
 import { useInViewOnce, useResourceChecks, type ResourceChecksState } from '@/lib/hooks/useResourceChecks'
 import { ecsLaunchTypeText, ecsNeutralCountParts, ECS_NEUTRAL_COUNTING_NOTE, type ecsAllNeutralLine } from '@/lib/ecs-service-state'
-import { allNeutralLine, checkCountsFrom, eksDashboardCountsFrom, eksNeutralOnlyLine, mapServiceRow, type CloudWatchMetricsData, type EksDashboardCounts, type HealthSummary, type PaginationMeta, type ServiceHealth } from '@/lib/resource-checks'
+import { allNeutralLine, checkCountsFrom, eksDashboardCountsFrom, eksNeutralOnlyLine, mapServiceRow, noCheckResultsLine, type CloudWatchMetricsData, type EksDashboardCounts, type HealthSummary, type PaginationMeta, type ServiceHealth } from '@/lib/resource-checks'
 import { EvidenceBadge, NEUTRAL_COLOR, toneFillClass } from './evidence-badge'
 import { EvidenceInfo, EvidenceSection } from './evidence-info'
 
@@ -38,7 +38,7 @@ export type ResourceChecksView =
    * The last forms: every reporting resource is an ECS service scaled to zero or deleted (ecsAllNeutralLine), or
    * nothing is counted and EKS clusters are being created or deleted (eksNeutralOnlyLine, board 0 row 20).
    */
-  | { kind: 'line'; line: 'Loading…' | 'Could not be retrieved' | 'Not connected' | 'No check results yet' | ReturnType<typeof ecsAllNeutralLine> | NonNullable<ReturnType<typeof eksNeutralOnlyLine>> }
+  | { kind: 'line'; line: 'Loading…' | 'Could not be retrieved' | 'Not connected' | ReturnType<typeof noCheckResultsLine> | ReturnType<typeof ecsAllNeutralLine> | NonNullable<ReturnType<typeof eksNeutralOnlyLine>> }
   | {
     kind: 'results'
     /** N: resources whose check passed. */
@@ -115,8 +115,9 @@ export function resourceChecksView(state: ResourceChecksState): ResourceChecksVi
   if (counts.noIssues + counts.withIssues === 0) {
     // Only ECS services scaled to zero or deleted reported: each has a result, nothing is running to
     // check (allNeutralLine). Nothing counted and only EKS clusters being created or deleted: case C
-    // (eksNeutralOnlyLine). Any undetermined resource among them keeps "No check results yet" (it has none).
-    return { kind: 'line', line: allNeutralLine(counts) ?? eksNeutralOnlyLine(counts, eks) ?? 'No check results yet' }
+    // (eksNeutralOnlyLine). Any undetermined resource among them keeps "No check results yet" (it has none), with
+    // the EKS clusters in other regions named after it (founder, Dec 9: noCheckResultsLine).
+    return { kind: 'line', line: allNeutralLine(counts) ?? eksNeutralOnlyLine(counts, eks) ?? noCheckResultsLine(eks) }
   }
 
   // Rows are the checked resources on the response's page: checkResultLabel gives no

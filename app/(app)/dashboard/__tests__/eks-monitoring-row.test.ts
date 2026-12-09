@@ -106,6 +106,28 @@ describe('case C (board 4, founder Dec 8): only clusters being created or delete
   })
 })
 
+describe('founder ruling Dec 9 (review L-2): EKS clusters only in other regions', () => {
+  const ONLY_OUTSIDE = (n: number, existing = n) => ({ total: n, monitored: 0, healthy: 0, degraded: 0, critical: 0, down: 0, ecs: NO_ECS, eks: eksSummary({ outsideHomeRegion: n, outsideHomeRegionExisting: existing }) })
+  const services = [eks('prod', 'healthy', true, 'us-west-2'), eks('dr-cluster', 'unknown', false, 'eu-west-1')]
+
+  it('"No check results yet · 2 EKS clusters in other regions not counted", no chip', () => {
+    expect(row(ONLY_OUTSIDE(2), services)).toEqual({ text: 'No check results yet · 2 EKS clusters in other regions not counted', chip: null })
+  })
+
+  it('singular: "1 EKS cluster in another region not counted"', () => {
+    expect(row(ONLY_OUTSIDE(1), services.slice(0, 1))).toEqual({ text: 'No check results yet · 1 EKS cluster in another region not counted', chip: null })
+  })
+
+  it('N is the whole fleet\'s outsideHomeRegionExisting (deleted ones left out; never the page)', () => {
+    expect(row(ONLY_OUTSIDE(3, 2), services).text).toBe('No check results yet · 2 EKS clusters in other regions not counted')
+    expect(row(ONLY_OUTSIDE(1, 0), services.slice(0, 1)).text).toBe('No check results yet')
+  })
+
+  it('also after "No check results yet" for a fleet whose home resources have no result', () => {
+    expect(row({ ...ONLY_OUTSIDE(1), total: 2, monitored: 1 }, [...services.slice(0, 1), eks('analytics', 'unknown', false)]).text).toBe('No check results yet · 1 EKS cluster in another region not counted')
+  })
+})
+
 describe('board 0 rows 17-18: from the whole fleet, never the page', () => {
   it('42 clusters, 25 rows on the page (backend-fix-round-5.md §3b): the counts are healthSummary\'s, not the page\'s', () => {
     // The page holds 2 EC2, 20 passing home clusters and 3 creating clusters judged on health data; none deleted or elsewhere.
