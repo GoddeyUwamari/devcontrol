@@ -97,7 +97,9 @@ describe('LS3 off unless everything is valid', () => {
     ['the switch "false"', { CONNECT_LAUNCH_STACK_ENABLED: 'false' }],
     ['no template URL', { CONNECT_TEMPLATE_URL: undefined }],
     ['no template version', { CONNECT_TEMPLATE_VERSION: undefined }],
-    ['an unpublished version', { CONNECT_TEMPLATE_VERSION: '2' }],
+    // v2 is in the manifest (PR-1b part 2) but not offerable while the offered contract is 1 (review N-4).
+    ['a published version that isn\'t offered (v2)', { CONNECT_TEMPLATE_VERSION: '2' }],
+    ['an unpublished version (v3)', { CONNECT_TEMPLATE_VERSION: '3' }],
     ['an inherited property as a version', { CONNECT_TEMPLATE_VERSION: 'constructor' }],
     ['a bad Region', { CONNECT_LAUNCH_STACK_REGION: 'us-east-1.evil.test' }],
     ['an empty Region', { CONNECT_LAUNCH_STACK_REGION: '' }],
