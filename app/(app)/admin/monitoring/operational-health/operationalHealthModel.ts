@@ -132,10 +132,11 @@ const countOf = (v: unknown) => (typeof v === 'number' && Number.isInteger(v) &&
 
 /**
  * What the counts leave out. EKS (board 0 row 9, lock Dec 8): a stopped EKS row is a cluster being created with no
- * health data, being deleted, or deleted, never "stopped or idle"; an EKS cluster in another region that was checked
- * (round 5 G1: outside_region_checked) is named apart from the resources that weren't. An EKS cluster outside the
- * scope that wasn't checked (another account, no region, not described) stays in "outside this account or region".
- * All from the type breakdown's own totals.
+ * health data, being deleted, or deleted, never "stopped or idle"; an EKS cluster in another region with its own
+ * result (round 5 G1: outside_region_checked, couldn't-check ones included) is named apart, never as "checked"
+ * (founder ruling Dec 9, review M-1): each table row says its own result. An EKS cluster outside the scope with no
+ * own result (another account, no region, not described) stays in "outside this account or region". All from the
+ * type breakdown's own totals.
  */
 function scopeExtras(f: Breakdown, eks: TypeBreakdown | undefined): string {
   const eksNeutral = Math.min(eks?.stopped ?? 0, f.neutral)

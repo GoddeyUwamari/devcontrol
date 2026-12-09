@@ -64,7 +64,7 @@ describe('board 0 row 9: the green banner names EKS clusters, never "stopped or 
     expect(b).toEqual({
       kind: 'green', tone: 'success', headline: 'No issues detected in measured checks', action: null,
       lines: [
-        '3 of 3 measured resources are passing, and no CloudWatch alarms are in ALARM. 2 EKS clusters being created or deleted aren’t counted. 1 EKS cluster in another region is checked but not counted here. Some resource types and signals aren’t measured yet; see "What we monitor".',
+        '3 of 3 measured resources are passing, and no CloudWatch alarms are in ALARM. 2 EKS clusters being created or deleted aren’t counted. 1 EKS cluster in another region isn’t counted here. Some resource types and signals aren’t measured yet; see "What we monitor".',
         '3 of 6 resources have health checks.',
       ],
     })
@@ -73,14 +73,14 @@ describe('board 0 row 9: the green banner names EKS clusters, never "stopped or 
   it('other types keep their sentences; EKS clusters are taken out of them', () => {
     const b = bannerView(okResources({ ec2: bd({ passing: 1, stopped: 1, outside_scope: 2 }), eks: eksBd({ passing: 1, stopped: 1, outside_scope: 2 }, { deleted: 1, outside_region_checked: 2 }) }), ALARMS, COMPLETE)!
     expect(b.lines[0]).toBe(
-      '2 of 2 measured resources are passing, and no CloudWatch alarms are in ALARM. 1 stopped or idle resource isn’t counted. 1 EKS cluster being created or deleted isn’t counted. 2 resources outside this account or region aren’t checked. 2 EKS clusters in other regions are checked but not counted here. Some resource types and signals aren’t measured yet; see "What we monitor".',
+      '2 of 2 measured resources are passing, and no CloudWatch alarms are in ALARM. 1 stopped or idle resource isn’t counted. 1 EKS cluster being created or deleted isn’t counted. 2 resources outside this account or region aren’t checked. 2 EKS clusters in other regions aren’t counted here. Some resource types and signals aren’t measured yet; see "What we monitor".',
     )
   })
 
-  it('round 5: only the clusters checked in other regions are "checked"; another EKS cluster outside the scope (another account, not described) stays with the resources that aren\'t', () => {
+  it('round 5: only the clusters with their own result in other regions are named; another EKS cluster outside the scope (another account, not described) stays with the resources that aren\'t', () => {
     const b = bannerView(okResources({ ec2: bd({ passing: 2 }), eks: eksBd({ passing: 1, outside_scope: 3 }, { outside_region_checked: 2 }) }), ALARMS, COMPLETE)!
     expect(b.lines[0]).toBe(
-      '3 of 3 measured resources are passing, and no CloudWatch alarms are in ALARM. 1 resource outside this account or region isn’t checked. 2 EKS clusters in other regions are checked but not counted here. Some resource types and signals aren’t measured yet; see "What we monitor".',
+      '3 of 3 measured resources are passing, and no CloudWatch alarms are in ALARM. 1 resource outside this account or region isn’t checked. 2 EKS clusters in other regions aren’t counted here. Some resource types and signals aren’t measured yet; see "What we monitor".',
     )
     // An answer without outside_region_checked claims none was checked.
     const old = bannerView(okResources({ ec2: bd({ passing: 2 }), eks: bd({ passing: 1, outside_scope: 1 }) }), ALARMS, COMPLETE)!
@@ -90,7 +90,20 @@ describe('board 0 row 9: the green banner names EKS clusters, never "stopped or 
 
   it('standard singular and plural (founder, Dec 8)', () => {
     expect([1, 2].map(EKS_COPY.bannerNeutral)).toEqual(['1 EKS cluster being created or deleted isn’t counted.', '2 EKS clusters being created or deleted aren’t counted.'])
-    expect([1, 2].map(EKS_COPY.bannerOutside)).toEqual(['1 EKS cluster in another region is checked but not counted here.', '2 EKS clusters in other regions are checked but not counted here.'])
+    expect([1, 2].map(EKS_COPY.bannerOutside)).toEqual(['1 EKS cluster in another region isn’t counted here.', '2 EKS clusters in other regions aren’t counted here.'])
+  })
+
+  it('founder ruling Dec 9 (M-1): the count never says "checked", whatever the other-region clusters\' own results', () => {
+    // The reviewer's case: EC2 passing, one home cluster passing, dr-cluster in eu-west-1 access-denied. The backend's
+    // outside_region_checked counts it (it has its own result, couldn't check); the banner names it without "checked".
+    const b = bannerView(okResources({ ec2: bd({ passing: 2 }), eks: eksBd({ passing: 1, outside_scope: 1 }, { outside_region_checked: 1 }) }), ALARMS, COMPLETE)!
+    expect(b.kind).toBe('green')
+    expect(b.lines[0]).toContain('1 EKS cluster in another region isn’t counted here.')
+    for (const n of [1, 2, 1200]) expect(EKS_COPY.bannerOutside(n)).not.toMatch(/checked/)
+    expect(EKS_COPY.bannerOutside(1200)).toBe('1,200 EKS clusters in other regions aren’t counted here.')
+    // Nothing measured (only other-region clusters): the same sentence, no "checked" either.
+    const none = bannerView(okResources({ eks: eksBd({ outside_scope: 2 }, { outside_region_checked: 2 }) }), ALARMS, COMPLETE)!
+    expect(none).toMatchObject({ kind: 'nothing_measured', lines: ['No resource in this account and region has a check result yet. 2 EKS clusters in other regions aren’t counted here.'] })
   })
 
   it('nothing measured: the same EKS sentences', () => {

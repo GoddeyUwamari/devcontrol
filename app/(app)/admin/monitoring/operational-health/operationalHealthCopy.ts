@@ -378,8 +378,12 @@ export const EKS_COPY = {
   /** Every stopped EKS row is a cluster being created (no health data yet), being deleted, or deleted. */
   bannerNeutral: (n: number) =>
     n === 1 ? '1 EKS cluster being created or deleted isn’t counted.' : `${n.toLocaleString()} EKS clusters being created or deleted aren’t counted.`,
+  /**
+   * Founder ruling Dec 9 (review M-1, amends row 9): the whole-fleet count of EKS clusters in other regions, never
+   * called "checked" (some couldn't be). Each table row keeps its own result.
+   */
   bannerOutside: (n: number) =>
-    n === 1 ? '1 EKS cluster in another region is checked but not counted here.' : `${n.toLocaleString()} EKS clusters in other regions are checked but not counted here.`,
+    n === 1 ? '1 EKS cluster in another region isn’t counted here.' : `${n.toLocaleString()} EKS clusters in other regions aren’t counted here.`,
   monitorSignals: 'cluster status, health issues · control plane only',
   notChecked: 'Node groups, workloads and application availability aren’t checked.',
   lastDiscovery: (time: string) => `Last successful discovery: ${time}`,
