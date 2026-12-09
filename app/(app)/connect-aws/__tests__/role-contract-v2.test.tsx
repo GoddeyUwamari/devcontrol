@@ -439,6 +439,58 @@ describe('board 0 rows 16-18: the security panel', () => {
     expect(deniedLines()).toEqual(expected)
   })
 
+  // Founder ruling Dec 9, amending row 18: on a connected role DevControlReadExtras' deny line follows its verdict too,
+  // and when no deny line qualifies the "Explicitly denied" group is omitted; the other two groups still show.
+  const groupsWithoutDenied = [
+    'Not granted by the DevControl role',
+    'May be allowed elsewhere',
+    'Another policy you attach to the role, or a resource policy that names it, can allow more. DevControl’s check counts other policies attached to the role but can’t see resource policies. Service control policies and permission boundaries can only restrict what the role does.',
+    "A role set up with ReadOnlyAccess instead allows more than DevControl uses, so these limits don't apply to it.",
+  ]
+  const expectNoDeniedGroup = () => {
+    expect(screen.queryByTestId('security-denied')).toBeNull()
+    expect(cant().textContent).not.toMatch(/Explicitly denied/)
+    expect([...cant().querySelectorAll(':scope > p')].map((p) => p.textContent)).toEqual(groupsWithoutDenied)
+    expect(screen.getByTestId('security-not-granted').querySelectorAll('li')).toHaveLength(2)
+  }
+
+  describe.each(['1', '2'] as const)('row 18 (amended), offered %s', (version) => {
+    beforeEach(() => { offered.version = version })
+
+    it.each(['differs', 'missing', 'unreadable'] as const)('a v1 role whose DevControlReadExtras is %s: no ReadExtras deny line, so no denied group', async (readExtras) => {
+      await connectedWith({ ...V1, readExtras, roleContractVersion: readExtras === 'unreadable' ? 'unknown' : 'none', contractStatus: readExtras === 'unreadable' ? 'unknown' : 'differs' })
+      expect(cant().textContent).not.toContain(DENY_RE)
+      expectNoDeniedGroup()
+    })
+
+    it('a v2 role whose DevControlReadExtras differs: the other two denies only (plural)', async () => {
+      await connectedWith({ ...V2, readExtras: 'differs', roleContractVersion: 'none', contractStatus: 'differs' })
+      expect(deniedLines()).toEqual([DENY_CO, DENY_DE])
+      expect(cant().querySelectorAll(':scope > p')[0].textContent).toBe('Explicitly denied by DevControl’s policies')
+    })
+
+    it('DevControlReadExtras missing, only the Compute Optimizer policy matches: that one deny (singular)', async () => {
+      await connectedWith({ ...V1, readExtras: 'missing', computeOptimizerRead: 'matches', roleContractVersion: 'none', contractStatus: 'differs' })
+      expect(deniedLines()).toEqual([DENY_CO])
+      expect(cant().querySelectorAll(':scope > p')[0].textContent).toBe('Explicitly denied by DevControl’s policy')
+    })
+
+    it('pure ReadOnlyAccess (no DevControl policy): no denied group', async () => {
+      await connectedWith({ ...V1, securityAudit: 'missing', viewOnlyAccess: 'missing', readExtras: 'missing', readOnlyAccess: true, roleContractVersion: 'capable', contractStatus: 'capable' })
+      expectNoDeniedGroup()
+    })
+
+    it('the whole compare unreadable: no denied group', async () => {
+      await connectedWith({ unreadable: true, contractVersion: 1, roleContractVersion: 'unknown', contractStatus: 'unknown', checkedAt: POLICY_AT, trigger: 'connect' })
+      expectNoDeniedGroup()
+    })
+
+    it('not compared yet: no denied group', async () => {
+      await connectedWith(null)
+      expectNoDeniedGroup()
+    })
+  })
+
   it('row 18, the Compute Optimizer Can read line follows its verdict on a connected role (offered 2)', async () => {
     offered.version = '2'
     await connectedWith({ ...V2, computeOptimizerRead: 'differs', contractStatus: 'differs' })

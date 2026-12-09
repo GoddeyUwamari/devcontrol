@@ -38,18 +38,20 @@ const GROUP = 'text-ui font-semibold text-ink mb-1.5 mt-3 first:mt-0'
 /**
  * What the security panel may claim (PR-1b part 2, D-5 and D-6). The setup view describes what is
  * offered: template v2's denies and its Compute Optimizer read only while v2 is the offered version.
- * The connected view describes the role: DevControlReadExtras' denies always, and a v2 policy's
- * denies only when the server says its verdict is "matches" (never for a v1 role).
+ * The connected view describes the role: each policy's denies only when the server says its verdict
+ * is "matches" (founder ruling Dec 9, amending board 0 row 18: DevControlReadExtras too). No compare
+ * yet, an unreadable compare or no matching policy: no deny line, and the caller omits that group.
  */
 export function securityClaims(setup: boolean, policy: PolicyCheck | null): { canReadCo: boolean; denies: string[] } {
   const v2 = offersTemplateV2()
   if (setup) return { canReadCo: v2, denies: v2 ? [SEC_DENY_READ_EXTRAS, SEC_DENY_CO, SEC_DENY_DE] : [SEC_DENY_READ_EXTRAS] }
   const readable = policy && !policy.unreadable ? policy : null
+  const reMatches = readable?.readExtras === 'matches'
   const coMatches = readable?.computeOptimizerRead === 'matches'
   const deMatches = readable?.denyExtras === 'matches'
   return {
     canReadCo: v2 && coMatches,
-    denies: [SEC_DENY_READ_EXTRAS, ...(coMatches ? [SEC_DENY_CO] : []), ...(deMatches ? [SEC_DENY_DE] : [])],
+    denies: [...(reMatches ? [SEC_DENY_READ_EXTRAS] : []), ...(coMatches ? [SEC_DENY_CO] : []), ...(deMatches ? [SEC_DENY_DE] : [])],
   }
 }
 
@@ -76,14 +78,18 @@ export function SecurityExplanation({ cloudFormation = false, setup = false, pol
 
       <div className={CARD} data-testid="security-cant">
         <h3 className={CARD_TITLE}>{SEC_CANT_TITLE}</h3>
-        <p className={GROUP}>{denies.length > 1 ? SEC_DENIED_TITLE_MANY : SEC_DENIED_TITLE_ONE}</p>
-        <ul className="space-y-2 mb-1" data-testid="security-denied">
-          {denies.map((item) => (
-            <li key={item} className="flex items-start gap-2.5 text-ui text-ink-body">
-              <span aria-hidden="true" className="text-ink-danger font-semibold shrink-0">✕</span>{item}
-            </li>
-          ))}
-        </ul>
+        {denies.length > 0 && (
+          <>
+            <p className={GROUP}>{denies.length > 1 ? SEC_DENIED_TITLE_MANY : SEC_DENIED_TITLE_ONE}</p>
+            <ul className="space-y-2 mb-1" data-testid="security-denied">
+              {denies.map((item) => (
+                <li key={item} className="flex items-start gap-2.5 text-ui text-ink-body">
+                  <span aria-hidden="true" className="text-ink-danger font-semibold shrink-0">✕</span>{item}
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
         <p className={GROUP}>{SEC_NOT_GRANTED_TITLE}</p>
         <ul className="space-y-2 mb-1" data-testid="security-not-granted">
           {SEC_NOT_GRANTED.map((item) => (
