@@ -440,18 +440,29 @@ describe('board 0 rows 16-18: the security panel', () => {
   })
 
   // Founder ruling Dec 9, amending row 18: on a connected role DevControlReadExtras' deny line follows its verdict too,
-  // and when no deny line qualifies the "Explicitly denied" group is omitted; the other two groups still show.
-  const groupsWithoutDenied = [
-    'Not granted by the DevControl role',
+  // and when no deny line qualifies the "Explicitly denied" group is omitted.
+  // Founder ruling Dec 9 (review L-4): on a connected role "Not granted by the DevControl role" shows only when the
+  // compare was read and the role has no ReadOnlyAccess, no other AWS-managed policy and no other policy counted.
+  // "May be allowed elsewhere" and the ReadOnlyAccess note always stay.
+  const NOT_GRANTED_TITLE = 'Not granted by the DevControl role'
+  const NOT_GRANTED = ['–Changing, stopping or deleting your resources.', '–Reading the contents of your S3 objects or DynamoDB items.']
+  const ELSEWHERE_GROUP = [
     'May be allowed elsewhere',
     'Another policy you attach to the role, or a resource policy that names it, can allow more. DevControl’s check counts other policies attached to the role but can’t see resource policies. Service control policies and permission boundaries can only restrict what the role does.',
     "A role set up with ReadOnlyAccess instead allows more than DevControl uses, so these limits don't apply to it.",
   ]
-  const expectNoDeniedGroup = () => {
+  const groupsWithoutDenied = [NOT_GRANTED_TITLE, ...ELSEWHERE_GROUP]
+  const expectNoDeniedGroup = ({ notGranted }: { notGranted: boolean }) => {
     expect(screen.queryByTestId('security-denied')).toBeNull()
     expect(cant().textContent).not.toMatch(/Explicitly denied/)
-    expect([...cant().querySelectorAll(':scope > p')].map((p) => p.textContent)).toEqual(groupsWithoutDenied)
-    expect(screen.getByTestId('security-not-granted').querySelectorAll('li')).toHaveLength(2)
+    expect([...cant().querySelectorAll(':scope > p')].map((p) => p.textContent)).toEqual(notGranted ? groupsWithoutDenied : ELSEWHERE_GROUP)
+    if (notGranted) expect(lines(screen.getByTestId('security-not-granted'))).toEqual(NOT_GRANTED)
+    else expectNoNotGranted()
+  }
+  const expectNoNotGranted = () => {
+    expect(screen.queryByTestId('security-not-granted')).toBeNull()
+    expect(cant().textContent).not.toContain(NOT_GRANTED_TITLE)
+    expect(cant().textContent).not.toMatch(/Changing, stopping or deleting|Reading the contents of your S3 objects/)
   }
 
   describe.each(['1', '2'] as const)('row 18 (amended), offered %s', (version) => {
@@ -460,7 +471,8 @@ describe('board 0 rows 16-18: the security panel', () => {
     it.each(['differs', 'missing', 'unreadable'] as const)('a v1 role whose DevControlReadExtras is %s: no ReadExtras deny line, so no denied group', async (readExtras) => {
       await connectedWith({ ...V1, readExtras, roleContractVersion: readExtras === 'unreadable' ? 'unknown' : 'none', contractStatus: readExtras === 'unreadable' ? 'unknown' : 'differs' })
       expect(cant().textContent).not.toContain(DENY_RE)
-      expectNoDeniedGroup()
+      // The compare was read and nothing else is on the role: "Not granted" stays (L-4).
+      expectNoDeniedGroup({ notGranted: true })
     })
 
     it('a v2 role whose DevControlReadExtras differs: the other two denies only (plural)', async () => {
@@ -475,19 +487,71 @@ describe('board 0 rows 16-18: the security panel', () => {
       expect(cant().querySelectorAll(':scope > p')[0].textContent).toBe('Explicitly denied by DevControl’s policy')
     })
 
-    it('pure ReadOnlyAccess (no DevControl policy): no denied group', async () => {
+    it('pure ReadOnlyAccess (no DevControl policy): no denied group, and no "Not granted" (L-4)', async () => {
       await connectedWith({ ...V1, securityAudit: 'missing', viewOnlyAccess: 'missing', readExtras: 'missing', readOnlyAccess: true, roleContractVersion: 'capable', contractStatus: 'capable' })
-      expectNoDeniedGroup()
+      expectNoDeniedGroup({ notGranted: false })
     })
 
-    it('the whole compare unreadable: no denied group', async () => {
+    it('the whole compare unreadable: no denied group, and no "Not granted" (L-4)', async () => {
       await connectedWith({ unreadable: true, contractVersion: 1, roleContractVersion: 'unknown', contractStatus: 'unknown', checkedAt: POLICY_AT, trigger: 'connect' })
-      expectNoDeniedGroup()
+      expectNoDeniedGroup({ notGranted: false })
     })
 
-    it('not compared yet: no denied group', async () => {
+    it('not compared yet: no denied group, and no "Not granted" (L-4)', async () => {
       await connectedWith(null)
-      expectNoDeniedGroup()
+      expectNoDeniedGroup({ notGranted: false })
+    })
+  })
+
+  describe.each(['1', '2'] as const)('"Not granted by the DevControl role" (founder ruling Dec 9, review L-4), offered %s', (version) => {
+    beforeEach(() => { offered.version = version })
+    const notGrantedLines = () => lines(screen.getByTestId('security-not-granted'))
+
+    it('the setup view: unchanged, always shown', async () => {
+      await setupView()
+      expect(notGrantedLines()).toEqual(NOT_GRANTED)
+      expect([...cant().querySelectorAll(':scope > p')].map((p) => p.textContent).slice(-4)).toEqual(groupsWithoutDenied)
+    })
+
+    it('a connected role with no ReadOnlyAccess, no other AWS-managed policy and no other policy: shown', async () => {
+      await connectedWith({ ...V1, contractStatus: version === '1' ? 'current' : 'supported' })
+      expect(notGrantedLines()).toEqual(NOT_GRANTED)
+      expect([...cant().querySelectorAll(':scope > p')].map((p) => p.textContent)).toEqual(['Explicitly denied by DevControl’s policy', ...groupsWithoutDenied])
+    })
+
+    it.each([
+      ['ReadOnlyAccess attached (matrix row 2)', { readOnlyAccess: true, roleContractVersion: 'capable', contractStatus: 'capable' }],
+      ['another AWS-managed policy attached', { otherAwsManaged: ['AmazonS3ReadOnlyAccess'] }],
+      ['another policy counted (customer-managed or inline)', { otherCount: 1 }],
+      ['ReadOnlyAccess, another AWS-managed policy and other policies together', { readOnlyAccess: true, otherAwsManaged: ['AmazonS3ReadOnlyAccess'], otherCount: 3, roleContractVersion: 'capable', contractStatus: 'capable' }],
+    ] as const)('%s: the group is omitted; the denies that qualify, "May be allowed elsewhere" and the ReadOnlyAccess note stay', async (_label, over) => {
+      await connectedWith({ ...V1, ...over })
+      expectNoNotGranted()
+      expect(deniedLines()).toEqual([DENY_RE])
+      expect([...cant().querySelectorAll(':scope > p')].map((p) => p.textContent)).toEqual(['Explicitly denied by DevControl’s policy', ...ELSEWHERE_GROUP])
+    })
+
+    it('a v2 role with another policy counted: omitted, its three denies stay', async () => {
+      await connectedWith({ ...V2, otherCount: 2 })
+      expectNoNotGranted()
+      expect(deniedLines()).toEqual([DENY_RE, DENY_CO, DENY_DE])
+    })
+
+    it('while the saved checks are not loaded: omitted, then shown once they arrive', async () => {
+      let release: () => void = () => {}
+      const held = new Promise<void>((resolve) => { release = resolve })
+      const served = mockGet.getMockImplementation()!
+      mockGet.mockImplementation((url: string) => (url === '/api/aws/accounts/checks' ? held.then(() => served(url)) : served(url)))
+      renderPage()
+      await screen.findByTestId('connected-view')
+      await vi.waitFor(() => expect(mockGet).toHaveBeenCalledWith('/api/aws/accounts/checks'))
+      expect(screen.queryByTestId('role-policies')).toBeNull()
+      expectNoNotGranted()
+      expect(screen.queryByTestId('security-denied')).toBeNull()
+      expect([...cant().querySelectorAll(':scope > p')].map((p) => p.textContent)).toEqual(ELSEWHERE_GROUP)
+      release()
+      await screen.findByTestId('role-policies')
+      expect(notGrantedLines()).toEqual(NOT_GRANTED)
     })
   })
 

@@ -41,10 +41,15 @@ const GROUP = 'text-ui font-semibold text-ink mb-1.5 mt-3 first:mt-0'
  * The connected view describes the role: each policy's denies only when the server says its verdict
  * is "matches" (founder ruling Dec 9, amending board 0 row 18: DevControlReadExtras too). No compare
  * yet, an unreadable compare or no matching policy: no deny line, and the caller omits that group.
+ *
+ * "Not granted by the DevControl role" (founder ruling Dec 9, review L-4): the setup view always; a
+ * connected role only when its compare was read and nothing else on the role can grant more: no
+ * ReadOnlyAccess, no other AWS-managed policy and no other policy counted. Checks not loaded yet,
+ * not compared or unreadable: the group is omitted.
  */
-export function securityClaims(setup: boolean, policy: PolicyCheck | null): { canReadCo: boolean; denies: string[] } {
+export function securityClaims(setup: boolean, policy: PolicyCheck | null): { canReadCo: boolean; denies: string[]; notGranted: boolean } {
   const v2 = offersTemplateV2()
-  if (setup) return { canReadCo: v2, denies: v2 ? [SEC_DENY_READ_EXTRAS, SEC_DENY_CO, SEC_DENY_DE] : [SEC_DENY_READ_EXTRAS] }
+  if (setup) return { canReadCo: v2, denies: v2 ? [SEC_DENY_READ_EXTRAS, SEC_DENY_CO, SEC_DENY_DE] : [SEC_DENY_READ_EXTRAS], notGranted: true }
   const readable = policy && !policy.unreadable ? policy : null
   const reMatches = readable?.readExtras === 'matches'
   const coMatches = readable?.computeOptimizerRead === 'matches'
@@ -52,6 +57,7 @@ export function securityClaims(setup: boolean, policy: PolicyCheck | null): { ca
   return {
     canReadCo: v2 && coMatches,
     denies: [...(reMatches ? [SEC_DENY_READ_EXTRAS] : []), ...(coMatches ? [SEC_DENY_CO] : []), ...(deMatches ? [SEC_DENY_DE] : [])],
+    notGranted: readable !== null && !readable.readOnlyAccess && readable.otherAwsManaged.length === 0 && readable.otherCount === 0,
   }
 }
 
@@ -61,7 +67,7 @@ export function securityClaims(setup: boolean, policy: PolicyCheck | null): { ca
  * setup view shows the CloudFormation card: the connected view doesn't know how the role was made.
  */
 export function SecurityExplanation({ cloudFormation = false, setup = false, policy = null }: { cloudFormation?: boolean; setup?: boolean; policy?: PolicyCheck | null }) {
-  const { canReadCo, denies } = securityClaims(setup, policy)
+  const { canReadCo, denies, notGranted } = securityClaims(setup, policy)
   const canRead = canReadCo ? [...SEC_CAN_READ, SEC_CAN_READ_CO] : SEC_CAN_READ
   return (
     <section id={SECURITY_ID} data-testid="security-explanation" className="grid grid-cols-1 lg:grid-cols-3 gap-4">
@@ -90,14 +96,18 @@ export function SecurityExplanation({ cloudFormation = false, setup = false, pol
             </ul>
           </>
         )}
-        <p className={GROUP}>{SEC_NOT_GRANTED_TITLE}</p>
-        <ul className="space-y-2 mb-1" data-testid="security-not-granted">
-          {SEC_NOT_GRANTED.map((item) => (
-            <li key={item} className="flex items-start gap-2.5 text-ui text-ink-body">
-              <span aria-hidden="true" className="text-ink-muted font-semibold shrink-0">–</span>{item}
-            </li>
-          ))}
-        </ul>
+        {notGranted && (
+          <>
+            <p className={GROUP}>{SEC_NOT_GRANTED_TITLE}</p>
+            <ul className="space-y-2 mb-1" data-testid="security-not-granted">
+              {SEC_NOT_GRANTED.map((item) => (
+                <li key={item} className="flex items-start gap-2.5 text-ui text-ink-body">
+                  <span aria-hidden="true" className="text-ink-muted font-semibold shrink-0">–</span>{item}
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
         <p className={GROUP}>{SEC_ELSEWHERE_TITLE}</p>
         <p className="text-meta text-ink-body m-0 mb-2">{SEC_ELSEWHERE}</p>
         <p className="text-meta text-ink-muted m-0">{SEC_READ_ONLY_ACCESS}</p>
