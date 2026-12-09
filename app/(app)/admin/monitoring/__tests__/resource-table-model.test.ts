@@ -178,7 +178,7 @@ describe('Last seen and the row', () => {
   })
 
   it('no badge and no link: the row view carries neither (D7, D8)', () => {
-    expect(Object.keys(rowView(row(), 0, '1h', 'us-east-1', NOW)).sort()).toEqual(['id', 'key', 'lastSeen', 'metric', 'name', 'status', 'type'])
+    expect(Object.keys(rowView(row(), 0, '1h', 'us-east-1', NOW)).sort()).toEqual(['id', 'key', 'lastSeen', 'metric', 'metricNote', 'name', 'status', 'type'])
   })
 })
 

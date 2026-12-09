@@ -65,6 +65,21 @@ export interface ObservabilityRow {
   metrics: ObservabilityMetric[]
   /** ECS rows only (ECS UI follow-up, D5b): codes for the service's state and launch type; read through lib/ecs-service-state.ts. */
   ecs?: { state: string; state_reason: string; launch_type: string; capacity_kinds: string[] }
+  /** EKS rows in the home region only (EKS health truth FD-1): codes for the cluster's lifecycle and control-plane health. */
+  eks?: ObservabilityEks
+  /** EKS rows only (R6): false for a cluster outside the home region. */
+  counted_on_dashboard?: boolean
+}
+
+/** observability-states.ts ObservabilityEks: codes only, no AWS text. */
+export interface ObservabilityEks {
+  lifecycle: 'creating' | 'active' | 'updating' | 'deleting' | 'failed' | 'pending' | 'not_found' | null
+  health: 'passing' | 'needs_attention' | 'couldnt_check' | 'not_found' | 'neutral'
+  severity: 'failing' | 'needs_attention' | null
+  couldnt_check_reason: string | null
+  /** AWS's issue codes (distinct), or 'unrecognized'; the issue COUNT is the "Health issues" metric (R7). */
+  issues: Array<{ code: string; severity: 'failing' | null }>
+  version: string | null
 }
 
 /** The Resource checks table's request (O2): sent as table=1&q=&filter=&page=. */

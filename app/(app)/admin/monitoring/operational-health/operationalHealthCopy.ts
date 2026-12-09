@@ -334,6 +334,31 @@ export const ECS_ROW = {
   typeCardStopped: (n: string) => `${n} scaled to zero or deleted`,
 } as const
 
+/**
+ * EKS rows (EKS health truth, board 0 rows 1-5, founder lock Dec 8): the cluster's `eks` block (lifecycle,
+ * health, issue codes) words the row. Lifecycle first: a cluster being created with no health data yet, being
+ * deleted, or no longer listed reads by its lifecycle, never by a health result. A cluster being created WITH
+ * health data is judged on it, and says it is being created. Issue codes are AWS's own, as sent.
+ */
+export const EKS_ROW = {
+  label: { creating: 'Creating', deleting: 'Being deleted', not_found: 'Deleted' },
+  reason: {
+    creating: 'EKS is creating this cluster',
+    deleting: 'EKS is deleting this cluster',
+    not_found: 'EKS no longer lists this cluster; it was probably deleted. The next scans remove it.',
+    /** Appended to a judged cluster's reason while AWS still reports it as being created. */
+    beingCreated: 'Being created',
+    /** A named AWS issue code (failing). */
+    issue: (code: string) => `AWS health issue: ${code}`,
+    /** Only AWS's generic `Other` code: needs attention, no severity claimed. */
+    other: 'AWS reported a health issue it labels Other',
+    /** No health object (or no issues list) in AWS's answer: never read as "no issues". */
+    healthMissing: "Couldn't check: AWS returned no health data for this cluster",
+  },
+  /** The Key metric's note under "—" when AWS returned no health data (R7): never 0. */
+  noHealthData: 'AWS returned no health data',
+} as const
+
 /** Reason lines; every one restates a field the backend sent (o2-step1.md §2.2, decision D4). */
 export const ROW_REASON = {
   status: (detail: string) => `Status: ${detail}`,
