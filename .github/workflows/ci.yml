@@ -59,11 +59,18 @@ jobs:
       - name: Install dependencies
         run: npm ci --legacy-peer-deps
 
-      # Offline: cfn-lint and Parliament on the customer role's templates and inline
-      # policies, installed by SHA-256 (wheels only). No AWS credentials exist in this
-      # job and the script also strips AWS_* and disables instance metadata. Blocking:
-      # any unknown action other than the four allow-listed Deny wildcards fails the lint
-      # job, and so the lint-and-build gate; --self-test proves that on mutated copies.
+      # Offline: a venv with cfn-lint and Parliament installed by SHA-256 (wheels only),
+      # then the policy lint over every customer role template (v1, v2) and the three
+      # inline policy files, then its --self-test. No AWS credentials exist in this job
+      # and the script also strips AWS_* and disables instance metadata. Blocking: any
+      # unexplained finding fails the lint job, and so the lint-and-build gate. Accepted
+      # only: an unknown-action finding for the four Compute Optimizer Deny wildcards,
+      # and a Parliament-only unknown finding for the seven DevControlDenyExtras names
+      # Parliament cannot validate (re-derived from its own data on every run), each
+      # only where the name is Deny-only. Tool-independent, always failing: any of the
+      # ten DevControlDenyExtras names named or matched by an Allow, and any Allow with
+      # NotAction. A tool that did not run fails the step (exit 2), never "0 findings".
+      # --self-test proves all of this on mutated copies and with stand-in tools.
       - name: Lint customer role policies (cfn-lint, Parliament; offline)
         run: |
           python3 -m venv "$RUNNER_TEMP/policy-lint"

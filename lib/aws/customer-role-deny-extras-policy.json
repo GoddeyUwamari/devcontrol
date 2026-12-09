@@ -1,0 +1,29 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "DevControlDenyContentReads",
+      "Effect": "Deny",
+      "Action": [
+        "airflow-serverless:GetWorkflow",
+        "aws-external-anthropic:GetAgent",
+        "aws-external-anthropic:GetSkill",
+        "bedrock:ExportAutomatedReasoningPolicyVersion",
+        "bedrock:GetAutomatedReasoningPolicyAnnotations",
+        "bedrock:GetRetrievalInstruction"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "DevControlDenyBilledAndWriteLevelActions",
+      "Effect": "Deny",
+      "Action": [
+        "access-analyzer:CheckAccessNotGranted",
+        "access-analyzer:CheckNoNewAccess",
+        "access-analyzer:CheckNoPublicAccess",
+        "aidevops:DescribeSupportLevel"
+      ],
+      "Resource": "*"
+    }
+  ]
+}
