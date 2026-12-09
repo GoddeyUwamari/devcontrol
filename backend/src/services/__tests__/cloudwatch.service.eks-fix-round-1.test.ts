@@ -210,7 +210,8 @@ describe('R6: clusters outside the home region are back; countedOnDashboard scop
   it('a fleet with out-of-scope clusters always carries the scope signal (never a bare all-healthy summary)', async () => {
     const eu = (await evaluated('passing', EU)).row
     const { healthSummary } = fleetHealthOf([ec2, eu])
-    expect(healthSummary.eks).toEqual({ creating: 0, updating: 0, deleting: 0, notFound: 0, outsideHomeRegion: 1 })
+    // Fix round 5 (G3) added the last three keys: the cluster still exists, so it is in outsideHomeRegionExisting.
+    expect(healthSummary.eks).toEqual({ creating: 0, updating: 0, deleting: 0, notFound: 0, outsideHomeRegion: 1, creatingWithoutHealthData: 0, deletingOrDeleted: 0, outsideHomeRegionExisting: 1 })
     // And with none out of scope the summary keeps its exact keys.
     expect(Object.keys(fleetHealthOf([ec2, (await evaluated('passing')).row]).healthSummary)).toEqual(['total', 'healthy', 'degraded', 'critical', 'down', 'monitored', 'ecs'])
   })

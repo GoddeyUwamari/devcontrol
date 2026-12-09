@@ -14,7 +14,7 @@
  * live Postgres, the 25-row pages) is routes/__tests__/eks-fix-round-5.routes.test.ts.
  */
 import { EKSClient } from '@aws-sdk/client-eks'
-import { CloudWatchService, type CloudWatchServiceHealth } from '../cloudwatch.service'
+import { CloudWatchService, fleetHealthOf, type CloudWatchServiceHealth } from '../cloudwatch.service'
 import { breakdownOf, observabilityRowFor, typeSummaryOf, type ObservabilityRow, type RowContext } from '../observability-states'
 import { ACCOUNT, ANSWERS, EU, HOME, MOCK_FLEET, WEST, bigFleet, type AnswerKey, type FleetCluster } from './eks-fix-round-5-fleet'
 
@@ -63,6 +63,7 @@ const EC2_OH: ObservabilityRow[] = ['web-a', 'web-b'].map((name) => ({
   last_seen_source: 'datapoint',
   metrics: [],
 }))
+const EC2_ROWS = [0, 1].map(() => ({ resourceType: 'ec2', status: 'healthy', monitored: true }) as unknown as CloudWatchServiceHealth)
 
 /** A row as it was before round 5: the added keys removed (own_region_result; the eks block of an out-of-region row). */
 function withoutRound5(row: ObservabilityRow): ObservabilityRow {
@@ -256,5 +257,79 @@ describe('G2: Operational Health type breakdown splits EKS "stopped"', () => {
     expect(breakdownOf(EC2_OH).byType.ec2).not.toHaveProperty('deleted')
     const { oh } = await evaluate('only', HOME, 'passing')
     expect(breakdownOf([oh]).byType.eks).toMatchObject({ creating_no_health_data: 0, being_deleted: 0, deleted: 0, outside_region_checked: 0 })
+  })
+})
+
+describe('G3: explicit Dashboard counts in healthSummary.eks', () => {
+  it('the mock fleet: (a) 1 staging-new, (b) 2 legacy-old + temp-test, (c) 2 prod + dr-cluster; existing fields keep their meaning', async () => {
+    const rows = [...EC2_ROWS, ...(await evaluateFleet(MOCK_FLEET)).map((e) => e.row)]
+    const { healthSummary, systemStatus } = fleetHealthOf(rows)
+    expect(healthSummary.eks).toEqual({
+      creating: 2,
+      updating: 0,
+      deleting: 1,
+      notFound: 1,
+      outsideHomeRegion: 2,
+      creatingWithoutHealthData: 1,
+      deletingOrDeleted: 2,
+      outsideHomeRegionExisting: 2,
+    })
+    expect(healthSummary).toMatchObject({ total: 10, monitored: 7, healthy: 3, degraded: 1, critical: 2, down: 0 })
+    expect(systemStatus).toBe('critical')
+  })
+
+  it('(a) excludes a creating cluster judged on health data; (b) is home-region only; (c) excludes deleted clusters but keeps creating, deleting, passing, failing and couldn\'t check', async () => {
+    const fleet: FleetCluster[] = [
+      { name: 'home-creating-judged', region: HOME, answer: 'creatingIssue' },
+      { name: 'home-creating-judged-2', region: HOME, answer: 'creatingPassing' },
+      { name: 'eu-creating', region: EU, answer: 'creatingNoHealth' },
+      { name: 'eu-deleting', region: EU, answer: 'deleting' },
+      { name: 'eu-passing', region: EU, answer: 'passing' },
+      { name: 'eu-failing', region: EU, answer: 'failing' },
+      { name: 'eu-denied', region: EU, answer: 'accessDenied' },
+      { name: 'eu-throttled', region: EU, answer: 'throttled' },
+      { name: 'eu-gone', region: EU, answer: 'notFound' },
+      { name: 'west-gone', region: WEST, answer: 'notFound' },
+    ]
+    const { healthSummary } = fleetHealthOf((await evaluateFleet(fleet)).map((e) => e.row))
+    expect(healthSummary.eks).toEqual({
+      creating: 2,
+      updating: 0,
+      deleting: 0,
+      notFound: 0,
+      outsideHomeRegion: 8,
+      creatingWithoutHealthData: 0,
+      deletingOrDeleted: 0,
+      outsideHomeRegionExisting: 6,
+    })
+  })
+
+  it('a cluster with no recorded region is outside the counting scope and, unless deleted, in (c), as in outsideHomeRegion', async () => {
+    const { healthSummary } = fleetHealthOf((await Promise.all([evaluate('nowhere', null, 'passing'), evaluate('nowhere-gone', null, 'notFound')])).map((e) => e.row))
+    expect(healthSummary.eks).toMatchObject({ outsideHomeRegion: 2, outsideHomeRegionExisting: 1, deletingOrDeleted: 0 })
+  })
+
+  it('more than 25 clusters: every count is over the whole list', async () => {
+    const rows = (await evaluateFleet(bigFleet())).map((e) => e.row)
+    expect(rows).toHaveLength(42)
+    expect(fleetHealthOf(rows).healthSummary.eks).toEqual({
+      creating: 9,
+      updating: 0,
+      deleting: 4,
+      notFound: 3,
+      outsideHomeRegion: 6,
+      creatingWithoutHealthData: 6,
+      deletingOrDeleted: 7,
+      outsideHomeRegionExisting: 4,
+    })
+    // The first 25 rows alone would give other numbers (the route test proves the API reads the whole list).
+    expect(fleetHealthOf(rows.slice(0, 25)).healthSummary.eks).not.toEqual(fleetHealthOf(rows).healthSummary.eks)
+  })
+
+  it('backward compatibility: a fleet with no neutral or out-of-region cluster still has no eks key; every other field is unchanged', async () => {
+    const rows = [...EC2_ROWS, ...(await Promise.all([evaluate('p', HOME, 'passing'), evaluate('f', HOME, 'failing')])).map((e) => e.row)]
+    const { healthSummary } = fleetHealthOf(rows)
+    expect(Object.keys(healthSummary)).toEqual(['total', 'healthy', 'degraded', 'critical', 'down', 'monitored', 'ecs'])
+    expect(healthSummary).toEqual({ total: 4, healthy: 3, degraded: 0, critical: 1, down: 0, monitored: 4, ecs: { scaledToZero: 0, deleting: 0, inactive: 0 } })
   })
 })

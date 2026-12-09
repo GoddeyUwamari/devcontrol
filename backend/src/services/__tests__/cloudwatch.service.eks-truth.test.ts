@@ -116,7 +116,8 @@ describe('FD-3: a deleted or deleting cluster is neutral and left out of the cou
 
     expect(healthSummary).toMatchObject({ total: 3, monitored: 2, healthy: 2 })
     expect(undetermined(healthSummary)).toBe(0)
-    expect(healthSummary.eks).toEqual({ creating: 0, updating: 0, deleting: 0, notFound: 0, outsideHomeRegion: 0, [key]: 1 })
+    // Fix round 5 (G3) added the last three keys; deleting and deleted are both in deletingOrDeleted.
+    expect(healthSummary.eks).toEqual({ creating: 0, updating: 0, deleting: 0, notFound: 0, outsideHomeRegion: 0, creatingWithoutHealthData: 0, deletingOrDeleted: 1, outsideHomeRegionExisting: 0, [key]: 1 })
     expect(systemStatus).toBe('healthy')
   })
 })

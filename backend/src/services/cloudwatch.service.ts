@@ -2,7 +2,7 @@ import { CloudWatchClient, GetMetricStatisticsCommand } from '@aws-sdk/client-cl
 import { ECSClient, DescribeServicesCommand } from '@aws-sdk/client-ecs'
 import { ecsCouldntCheck, evaluateEcsServiceState, isEcsNeutralState, legacyEcsReasonOf, legacyEcsStatusOf, type EcsServiceHealthDetail, type EcsServiceState } from './ecs-service-health'
 import { EKSClient, DescribeClusterCommand } from '@aws-sdk/client-eks'
-import { EKS_NEUTRAL_LIFECYCLES, eksCountOf, eksDetailForError, evaluateEksClusterState, isEksCountedOnDashboard, legacyEksReasonOf, legacyEksStatusOf, type EksClusterHealthDetail, type EksNeutralLifecycle } from './eks-cluster-health'
+import { EKS_NEUTRAL_LIFECYCLES, eksClusterStillExists, eksCountOf, eksLifecycleSplitOf, eksDetailForError, evaluateEksClusterState, isEksCountedOnDashboard, legacyEksReasonOf, legacyEksStatusOf, type EksClusterHealthDetail, type EksNeutralLifecycle } from './eks-cluster-health'
 import { isCouldntCheckRow } from './couldnt-check-row'
 import { EC2Client, paginateDescribeVolumeStatus, VolumeStatusItem } from '@aws-sdk/client-ec2'
 import { RDSClient } from '@aws-sdk/client-rds'
@@ -234,10 +234,31 @@ export interface CloudWatchHealthSummary {
   // outsideHomeRegion (R6): EKS clusters outside the Dashboard's counting scope, in no other
   // field here (not in total, monitored or any bucket); the scope signal, so a fleet that has
   // them is never summarized as fully healthy without it.
-  eks?: Record<EksSummaryKey, number>
+  // Fix round 5 (G3), additive, inside the same block (so present under the same rule: every one
+  // of them is non-zero only when an existing key is), the explicit counts the Dashboard words,
+  // from the complete evaluated list (never a page). Each existing key keeps its meaning.
+  eks?: Record<EksSummaryKey, number> & EksDashboardCounts
 }
 
 type EksSummaryKey = 'creating' | 'updating' | 'deleting' | 'notFound' | 'outsideHomeRegion'
+
+/** G3: the Dashboard's explicit EKS counts (rule: eksLifecycleSplitOf / eksClusterStillExists in eks-cluster-health.ts). */
+export interface EksDashboardCounts {
+  /**
+   * (a) Home-region clusters being created with NO health data from AWS yet (R2): in no health
+   * bucket and not in `monitored`. A creating cluster judged on its health data is NOT here (it
+   * is in its bucket); `creating` still counts both.
+   */
+  creatingWithoutHealthData: number
+  /** (b) Home-region clusters being deleted plus deleted (not found): `deleting` + `notFound`. */
+  deletingOrDeleted: number
+  /**
+   * (c) Clusters outside the home region (another region, or no recorded region, as in
+   * outsideHomeRegion) that still exist: creating, deleting, passing, failing and couldn't check;
+   * never a deleted (not found) one. outsideHomeRegion counts those too.
+   */
+  outsideHomeRegionExisting: number
+}
 const EKS_SUMMARY_KEY: Record<EksNeutralLifecycle, EksSummaryKey> = { creating: 'creating', updating: 'updating', deleting: 'deleting', not_found: 'notFound' }
 
 /**
@@ -274,7 +295,7 @@ export function fleetHealthOf(allServices: Pick<CloudWatchServiceHealth, 'status
   const countedServices = allServices.filter((s) => s.countedOnDashboard !== false)
   // A couldn't-check ECS service or EKS cluster is counted (undetermined), never dropped.
   const monitoredServices = countedServices.filter((s) => s.monitored || isCouldntCheckRow(s))
-  const eksNeutral = eksNeutralCountsOf(countedServices, allServices.filter((s) => s.resourceType === 'eks' && s.countedOnDashboard === false).length)
+  const eksNeutral = eksNeutralCountsOf(countedServices, allServices.filter((s) => s.resourceType === 'eks' && s.countedOnDashboard === false))
   const healthSummary: CloudWatchHealthSummary = {
     total: countedServices.length,
     healthy: monitoredServices.filter((s) => s.status === 'healthy').length,
@@ -303,14 +324,29 @@ export function fleetHealthOf(allServices: Pick<CloudWatchServiceHealth, 'status
  * healthSummary.eks: the counted rows per neutral lifecycle, from the one list, and the EKS
  * clusters outside the counting scope (R6); null when every count is 0.
  */
-function eksNeutralCountsOf(rows: Pick<CloudWatchServiceHealth, 'resourceType' | 'eks'>[], outsideHomeRegion: number): Record<EksSummaryKey, number> | null {
-  const counts = { ...(Object.fromEntries(Object.values(EKS_SUMMARY_KEY).map((key) => [key, 0])) as Record<EksSummaryKey, number>), outsideHomeRegion }
+function eksNeutralCountsOf(
+  rows: Pick<CloudWatchServiceHealth, 'resourceType' | 'eks'>[],
+  outsideRows: Pick<CloudWatchServiceHealth, 'resourceType' | 'eks'>[]
+): (Record<EksSummaryKey, number> & EksDashboardCounts) | null {
+  const outsideHomeRegion = outsideRows.length
+  const counts = {
+    ...(Object.fromEntries(Object.values(EKS_SUMMARY_KEY).map((key) => [key, 0])) as Record<EksSummaryKey, number>),
+    outsideHomeRegion,
+    creatingWithoutHealthData: 0,
+    deletingOrDeleted: 0,
+    // G3 (c): every out-of-scope cluster except a confirmed deletion.
+    outsideHomeRegionExisting: outsideRows.filter((row) => eksClusterStillExists(row.eks)).length,
+  }
   let any = outsideHomeRegion > 0
   for (const row of rows) {
     const lifecycle = row.resourceType === 'eks' ? row.eks?.lifecycle : null
     if (!lifecycle || !Object.prototype.hasOwnProperty.call(EKS_NEUTRAL_LIFECYCLES, lifecycle)) continue
     counts[EKS_SUMMARY_KEY[lifecycle as EksNeutralLifecycle]] += 1
     any = true
+    // G3 (a) and (b), from the same counted rows.
+    const split = eksLifecycleSplitOf(row.eks)
+    if (split === 'creating_no_health_data') counts.creatingWithoutHealthData += 1
+    else if (split === 'being_deleted' || split === 'deleted') counts.deletingOrDeleted += 1
   }
   return any ? counts : null
 }

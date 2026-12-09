@@ -361,3 +361,12 @@ export function eksLifecycleSplitOf(detail: Pick<EksClusterHealthDetail, 'lifecy
   if (detail.lifecycle === 'creating' && detail.health === 'neutral') return 'creating_no_health_data'
   return null
 }
+
+/**
+ * G3 (c): whether a described cluster still exists: everything except a confirmed deletion
+ * (DescribeCluster's ResourceNotFoundException). Creating, deleting, passing, failing and
+ * couldn't check all still exist.
+ */
+export function eksClusterStillExists(detail: Pick<EksClusterHealthDetail, 'lifecycle' | 'health'> | null | undefined): boolean {
+  return eksLifecycleSplitOf(detail) !== 'deleted'
+}
