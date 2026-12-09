@@ -42,10 +42,16 @@ const GROUP = 'text-ui font-semibold text-ink mb-1.5 mt-3 first:mt-0'
  * is "matches" (founder ruling Dec 9, amending board 0 row 18: DevControlReadExtras too). No compare
  * yet, an unreadable compare or no matching policy: no deny line, and the caller omits that group.
  *
- * "Not granted by the DevControl role" (founder ruling Dec 9, review L-4): the setup view always; a
- * connected role only when its compare was read and nothing else on the role can grant more: no
- * ReadOnlyAccess, no other AWS-managed policy and no other policy counted. Checks not loaded yet,
- * not compared or unreadable: the group is omitted.
+ * Can read's Compute Optimizer line (founder ruling Dec 9, review N-3): the setup view follows the
+ * offered version; a connected role shows it only when DevControlComputeOptimizerRead is "matches".
+ *
+ * "Not granted by the DevControl role" (founder rulings Dec 9, review L-4 and fix round 1b): the setup
+ * view always; a connected role only when its compare was read, nothing else on the role can grant
+ * more (no ReadOnlyAccess, no other AWS-managed policy, no other policy counted) and every applicable
+ * DevControl inline policy matches: DevControlReadExtras for a v1 role; DevControlReadExtras,
+ * DevControlComputeOptimizerRead and DevControlDenyExtras for a v2 role (one that has either v2
+ * policy, or whose v2 verdict isn't known beside one). Checks not loaded yet, not compared or
+ * unreadable: the group is omitted.
  */
 export function securityClaims(setup: boolean, policy: PolicyCheck | null): { canReadCo: boolean; denies: string[]; notGranted: boolean } {
   const v2 = offersTemplateV2()
@@ -54,10 +60,13 @@ export function securityClaims(setup: boolean, policy: PolicyCheck | null): { ca
   const reMatches = readable?.readExtras === 'matches'
   const coMatches = readable?.computeOptimizerRead === 'matches'
   const deMatches = readable?.denyExtras === 'matches'
+  // A v1 role has neither v2 policy (both "missing", or neither verdict served: a compare saved before #416).
+  const v1Role = (readable?.computeOptimizerRead ?? 'missing') === 'missing' && (readable?.denyExtras ?? 'missing') === 'missing'
+  const devControlPoliciesMatch = reMatches && (v1Role || (coMatches && deMatches))
   return {
-    canReadCo: v2 && coMatches,
+    canReadCo: coMatches,
     denies: [...(reMatches ? [SEC_DENY_READ_EXTRAS] : []), ...(coMatches ? [SEC_DENY_CO] : []), ...(deMatches ? [SEC_DENY_DE] : [])],
-    notGranted: readable !== null && !readable.readOnlyAccess && readable.otherAwsManaged.length === 0 && readable.otherCount === 0,
+    notGranted: readable !== null && devControlPoliciesMatch && !readable.readOnlyAccess && readable.otherAwsManaged.length === 0 && readable.otherCount === 0,
   }
 }
 

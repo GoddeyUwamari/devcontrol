@@ -467,10 +467,12 @@ describe('board 0 rows 16-18: the security panel', () => {
     expect(deniedLines()).toEqual([DENY_RE, DENY_CO, DENY_DE])
   })
 
-  it('a connected v2 role while v1 is offered: its denies (verdicts "matches"), but no Compute Optimizer Can read line', async () => {
+  // Founder ruling Dec 9 (review N-3): on a connected role the Compute Optimizer Can read line follows the role's verdict,
+  // not the offered version.
+  it('a connected v2 role while v1 is offered: its denies and the Compute Optimizer Can read line (verdict "matches")', async () => {
     await connectedWith(V2)
     expect(deniedLines()).toEqual([DENY_RE, DENY_CO, DENY_DE])
-    expect(canRead()).toEqual(SIX)
+    expect(canRead()).toEqual([...SIX, CAN_READ_CO])
   })
 
   it.each([
@@ -517,8 +519,8 @@ describe('board 0 rows 16-18: the security panel', () => {
     it.each(['differs', 'missing', 'unreadable'] as const)('a v1 role whose DevControlReadExtras is %s: no ReadExtras deny line, so no denied group', async (readExtras) => {
       await connectedWith({ ...V1, readExtras, roleContractVersion: readExtras === 'unreadable' ? 'unknown' : 'none', contractStatus: readExtras === 'unreadable' ? 'unknown' : 'differs' })
       expect(cant().textContent).not.toContain(DENY_RE)
-      // The compare was read and nothing else is on the role: "Not granted" stays (L-4).
-      expectNoDeniedGroup({ notGranted: true })
+      // DevControlReadExtras doesn't match, so "Not granted" is omitted too (founder ruling Dec 9, fix round 1b).
+      expectNoDeniedGroup({ notGranted: false })
     })
 
     it('a v2 role whose DevControlReadExtras differs: the other two denies only (plural)', async () => {
@@ -605,5 +607,71 @@ describe('board 0 rows 16-18: the security panel', () => {
     offered.version = '2'
     await connectedWith({ ...V2, computeOptimizerRead: 'differs', contractStatus: 'differs' })
     expect(canRead()).toEqual(SIX)
+  })
+
+  describe.each(['1', '2'] as const)('fix round 1b (founder rulings Dec 9), offered %s', (version) => {
+    beforeEach(() => { offered.version = version })
+    const shown = () => expect(lines(screen.getByTestId('security-not-granted'))).toEqual(NOT_GRANTED)
+    const omitted = () => {
+      expect(screen.queryByTestId('security-not-granted')).toBeNull()
+      expect(cant().textContent).not.toContain(NOT_GRANTED_TITLE)
+      expect([...cant().querySelectorAll(':scope > p')].map((p) => p.textContent).slice(-3)).toEqual(ELSEWHERE_GROUP)
+    }
+
+    // Ruling 2: "Not granted" also requires every applicable DevControl inline policy to match.
+    it('a v1 role whose DevControlReadExtras matches: "Not granted" shown', async () => {
+      await connectedWith({ ...V1, contractStatus: version === '1' ? 'current' : 'supported' })
+      shown()
+    })
+
+    it('a compare saved before #416 (no v2 verdicts served), DevControlReadExtras matches: a v1 role, shown', async () => {
+      const legacy = { ...V1 }
+      delete legacy.computeOptimizerRead
+      delete legacy.denyExtras
+      await connectedWith(legacy)
+      shown()
+    })
+
+    it('a v2 role whose three inline policies match: shown', async () => {
+      await connectedWith({ ...V2, contractStatus: version === '1' ? 'supported' : 'current' })
+      shown()
+    })
+
+    it.each(['differs', 'missing', 'unreadable'] as const)('a v1 role whose DevControlReadExtras is %s: omitted', async (readExtras) => {
+      await connectedWith({ ...V1, readExtras, roleContractVersion: 'unknown', contractStatus: 'unknown' })
+      omitted()
+    })
+
+    it.each((['readExtras', 'computeOptimizerRead', 'denyExtras'] as const).flatMap((field) => (['differs', 'missing', 'unreadable'] as const).map((verdict) => [field, verdict] as const)))(
+      'a v2 role whose %s is %s: omitted', async (field, verdict) => {
+        await connectedWith({ ...V2, [field]: verdict, roleContractVersion: 'unknown', contractStatus: 'unknown' })
+        omitted()
+      })
+
+    it('the #416-era row (Compute Optimizer matches, DenyExtras not served): a v2 role that can\'t be confirmed, omitted', async () => {
+      await connectedWith({ ...V1, computeOptimizerRead: 'matches', denyExtras: null, roleContractVersion: 'unknown', contractStatus: 'unknown' })
+      omitted()
+    })
+
+    // Ruling 3 (review N-3): Can read's Compute Optimizer line follows the connected role's verdict.
+    it('a connected role whose DevControlComputeOptimizerRead matches: the Compute Optimizer Can read line', async () => {
+      await connectedWith({ ...V1, computeOptimizerRead: 'matches', roleContractVersion: 'none', contractStatus: 'partial' })
+      expect(canRead()).toEqual([...SIX, CAN_READ_CO])
+    })
+
+    it.each(['differs', 'missing', 'unreadable'] as const)('a connected role whose DevControlComputeOptimizerRead is %s: no Compute Optimizer Can read line', async (computeOptimizerRead) => {
+      await connectedWith({ ...V2, computeOptimizerRead, roleContractVersion: 'unknown', contractStatus: 'unknown' })
+      expect(canRead()).toEqual(SIX)
+    })
+
+    it('not compared yet: no Compute Optimizer Can read line', async () => {
+      await connectedWith(null)
+      expect(canRead()).toEqual(SIX)
+    })
+
+    it('the setup view follows the offered version', async () => {
+      await setupView()
+      expect(canRead()).toEqual(version === '2' ? [...SIX, CAN_READ_CO] : SIX)
+    })
   })
 })
