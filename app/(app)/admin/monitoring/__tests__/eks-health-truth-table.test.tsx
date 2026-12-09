@@ -196,6 +196,11 @@ describe('board 0 rows 4-5: issue codes', () => {
     expect(v).toEqual({ label: 'Failing', reason: `AWS health issue: ${code}`, tone: 'danger' })
   })
 
+  it('several named codes (founder, Dec 8): "AWS health issues: A, B", each once, in AWS\'s order', () => {
+    const v = view(cluster('c', { check_status: 'failing', eks: eks({ health: 'needs_attention', severity: 'failing', issues: [{ code: 'IamRoleNotFound', severity: 'failing' }, { code: 'Other', severity: null }, { code: 'VpcNotFound', severity: 'failing' }, { code: 'IamRoleNotFound', severity: 'failing' }] }) }))
+    expect(v).toEqual({ label: 'Failing', reason: 'AWS health issues: IamRoleNotFound, VpcNotFound', tone: 'danger' })
+  })
+
   it('an unrecognised code is never called "Other": it reads as check_status alone', () => {
     const r = cluster('c', { check_status: 'needs_attention', eks: eks({ health: 'needs_attention', severity: 'needs_attention', issues: [{ code: 'unrecognized', severity: null }] }) })
     expect(view(r)).toEqual({ label: 'Needs attention', reason: null, tone: 'warning' })

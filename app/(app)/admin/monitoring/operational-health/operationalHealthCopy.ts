@@ -351,8 +351,8 @@ export const EKS_ROW = {
     not_found: 'EKS no longer lists this cluster; it was probably deleted. The next scans remove it.',
     /** Appended to a judged cluster's reason while AWS still reports it as being created. */
     beingCreated: 'Being created',
-    /** A named AWS issue code (failing). */
-    issue: (code: string) => `AWS health issue: ${code}`,
+    /** Named AWS issue codes (failing), as AWS sends them; "issues" when more than one (founder, Dec 8). */
+    issue: (codes: string[]) => `AWS health ${codes.length === 1 ? 'issue' : 'issues'}: ${codes.join(', ')}`,
     /** Only AWS's generic `Other` code: needs attention, no severity claimed. */
     other: 'AWS reported a health issue it labels Other',
     /** No health object (or no issues list) in AWS's answer: never read as "no issues". */

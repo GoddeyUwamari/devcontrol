@@ -43,7 +43,8 @@ export function monitoringRowText(view: ResourceChecksView): string {
  */
 // TODO(EKS health truth backend fix round 5): board 0 rows 17, 18 and 20. The EKS parts ("{n} being created", EKS
 // being deleted / deleted in "{n} deleted", "· {N} EKS clusters in other regions not counted") and the neutral-only
-// line wait for round 5's explicit Dashboard counts, computed from full data; never from the 25-row page.
+// line wait for round 5's explicit Dashboard counts, computed from full data; never from the 25-row page. Locked
+// neutral-only line (founder, Dec 8), no chip: "No active clusters to check · 1 EKS cluster being created · 1 deleted".
 export function monitoringRowParts(view: ResourceChecksView): { text: string; chip: { label: string; tone: 'success' | 'warning' | 'danger' } | null } {
   if (view.kind === 'line') return { text: view.line, chip: null }
   const parts = [`${view.reporting} ${plural(view.reporting, 'resource', 'resources')} monitored`]

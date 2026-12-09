@@ -76,7 +76,7 @@ function eksStatusView(row: ObservabilityRow, eks: ObservabilityEks, base: Statu
   if (eks.health === 'passing' && s === 'passing') return creating(base)
   if (eks.health === 'needs_attention') {
     const named = unique(eks.issues.filter((i) => i.severity === 'failing' && i.code !== 'unrecognized').map((i) => i.code))
-    if (s === 'failing' && named.length > 0) return creating({ ...base, reason: EKS_ROW.reason.issue(named.join(', ')) })
+    if (s === 'failing' && named.length > 0) return creating({ ...base, reason: EKS_ROW.reason.issue(named) })
     if (s === 'needs_attention' && eks.issues.length > 0 && eks.issues.every((i) => i.code === 'Other')) return creating({ ...base, reason: EKS_ROW.reason.other })
     return creating(base)
   }

@@ -72,6 +72,11 @@ describe('board 0 row 9: the green banner names EKS clusters, never "stopped or 
     )
   })
 
+  it('standard singular and plural (founder, Dec 8)', () => {
+    expect([1, 2].map(EKS_COPY.bannerNeutral)).toEqual(['1 EKS cluster being created or deleted isn’t counted.', '2 EKS clusters being created or deleted aren’t counted.'])
+    expect([1, 2].map(EKS_COPY.bannerOutside)).toEqual(['1 EKS cluster in another region is checked but not counted here.', '2 EKS clusters in other regions are checked but not counted here.'])
+  })
+
   it('nothing measured: the same EKS sentences', () => {
     const b = bannerView(okResources({ eks: bd({ stopped: 2 }) }), ALARMS, COMPLETE)!
     expect(b).toMatchObject({ kind: 'nothing_measured', lines: ['No resource in this account and region has a check result yet. 2 EKS clusters being created or deleted aren’t counted.'] })
@@ -127,6 +132,18 @@ describe('board 0 rows 12-13: None found, gated on discovery freshness (FD-5)', 
       state: 'couldnt_check', stateText: "Couldn't check",
       reason: 'No successful discovery of us-east-1 in the last 24 hours (last: Dec 6, 2026, 2:04 PM EST), so DevControl can’t say you have none.',
     })
+  })
+
+  it('V3 keeps the page\'s date format, with the year (founder, Dec 8)', () => {
+    const reason = eksMonitorRow(none, { last_successful_at: '2026-12-06T19:04:00.000Z', stale: true }).reason!
+    expect(reason).toContain('(last: Dec 6, 2026, 2:04 PM EST)')
+  })
+
+  it('the new sentences use curly apostrophes (founder, Dec 8)', () => {
+    for (const s of [EKS_COPY.neverDiscovered(HOME), EKS_COPY.stale(HOME, 'x'), EKS_COPY.notChecked, EKS_COPY.mismatch, EKS_COPY.bannerNeutral(1), EKS_COPY.bannerNeutral(2)]) {
+      expect(s).toMatch(/’/)
+      expect(s).not.toContain("'")
+    }
   })
 
   it('V3 (approved Dec 8): never discovered: "Couldn\'t check", no time', () => {
