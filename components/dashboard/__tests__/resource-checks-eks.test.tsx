@@ -61,8 +61,9 @@ describe('R6 (fix round 2): an EKS cluster outside the home region is listed, bu
 
   it('the out-of-region cluster appears in the Dashboard list, as before this branch; the home cluster appears too', () => {
     expect(listed(view())).toEqual([['ec2', 'i-1234…ef0'], ['eks', 'home-cluster'], ['eks', 'eu-cluster']])
-    // The caption describes the listed rows, as before this branch.
-    expect(view().caption).toMatch(/EKS \(2\)/)
+    // EKS health truth UI, board 0 row 19 (locked Dec 8): the caption counts only the clusters in "N resources
+    // monitored", so the out-of-region one is left out of it (it said "EKS (2)" before).
+    expect(view().caption).toBe('EC2: status checks passing · EKS: no issues detected')
   })
 
   it('the Dashboard totals count only countedOnDashboard clusters (FD-7): the home cluster is counted, the out-of-region one is not', () => {

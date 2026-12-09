@@ -12,7 +12,7 @@
  *   their existing states (dashboardCompliance.ts, securityHealthKpi.ts).
  */
 import type { ResourceChecksView } from '@/components/dashboard/resource-checks-section'
-import { ecsNeutralCountParts } from '@/lib/ecs-service-state'
+import { dashboardNeutralParts } from '@/lib/resource-checks'
 
 export const MONITORING_HREF = '/admin/monitoring'
 export const DORA_METRICS_HREF = '/app/dora-metrics'
@@ -31,7 +31,7 @@ export function monitoringRowText(view: ResourceChecksView): string {
   if (view.caption) parts.push(view.caption)
   parts.push(view.withIssues > 0 ? `${view.withIssues} need attention` : 'No issues detected')
   if (view.undetermined > 0) parts.push(`${view.undetermined} undetermined`)
-  parts.push(...ecsNeutralCountParts(view))
+  parts.push(...dashboardNeutralParts(view, view.eks))
   return parts.join(' · ')
 }
 
@@ -41,16 +41,16 @@ export function monitoringRowText(view: ResourceChecksView): string {
  * attention", green at 0, the view's own issue tone otherwise). A line state
  * has no chip: there is no count to show.
  */
-// TODO(EKS health truth backend fix round 5): board 0 rows 17, 18 and 20. The EKS parts ("{n} being created", EKS
-// being deleted / deleted in "{n} deleted", "· {N} EKS clusters in other regions not counted") and the neutral-only
-// line wait for round 5's explicit Dashboard counts, computed from full data; never from the 25-row page. Locked
-// neutral-only line (founder, Dec 8), no chip: "No active clusters to check · 1 EKS cluster being created · 1 deleted".
+// EKS (board 0 rows 17, 18, 20): "{n} being created", EKS being deleted / deleted joining "{n} deleted", and
+// "{N} EKS clusters in other regions not counted", from healthSummary.eks's round-5 counts (the whole fleet, never
+// the page); none of them in "N resources monitored" or the chip. The other-region part shows with a green chip too,
+// so the row never reads fully healthy without its scope. Case C is a line state (no chip): resourceChecksView.
 export function monitoringRowParts(view: ResourceChecksView): { text: string; chip: { label: string; tone: 'success' | 'warning' | 'danger' } | null } {
   if (view.kind === 'line') return { text: view.line, chip: null }
   const parts = [`${view.reporting} ${plural(view.reporting, 'resource', 'resources')} monitored`]
   if (view.caption) parts.push(view.caption)
   if (view.undetermined > 0) parts.push(`${view.undetermined} undetermined`)
-  parts.push(...ecsNeutralCountParts(view))
+  parts.push(...dashboardNeutralParts(view, view.eks))
   return {
     text: parts.join(' · '),
     chip: { label: `${view.withIssues} need attention`, tone: view.withIssues === 0 ? 'success' : view.issueTone ?? 'warning' },

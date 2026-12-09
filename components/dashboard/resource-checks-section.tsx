@@ -10,7 +10,7 @@ import { StatusIcon } from '@/components/ui/status-icon'
 import { checkResultLabel, resourceTypeLabel } from '@/components/monitoring/ServiceHealthTable'
 import { useInViewOnce, useResourceChecks, type ResourceChecksState } from '@/lib/hooks/useResourceChecks'
 import { ecsLaunchTypeText, ecsNeutralCountParts, ECS_NEUTRAL_COUNTING_NOTE, type ecsAllNeutralLine } from '@/lib/ecs-service-state'
-import { allNeutralLine, checkCountsFrom, mapServiceRow, type CloudWatchMetricsData, type HealthSummary, type PaginationMeta, type ServiceHealth } from '@/lib/resource-checks'
+import { allNeutralLine, checkCountsFrom, eksDashboardCountsFrom, eksNeutralOnlyLine, mapServiceRow, type CloudWatchMetricsData, type EksDashboardCounts, type HealthSummary, type PaginationMeta, type ServiceHealth } from '@/lib/resource-checks'
 import { EvidenceBadge, NEUTRAL_COLOR, toneFillClass } from './evidence-badge'
 import { EvidenceInfo, EvidenceSection } from './evidence-info'
 
@@ -34,8 +34,11 @@ export interface ResourceCheckRow {
 
 /** What the section shows, derived only from the canonical response. */
 export type ResourceChecksView =
-  /** The last form: every reporting resource is an ECS service scaled to zero or deleted (ecsAllNeutralLine). */
-  | { kind: 'line'; line: 'Loading…' | 'Could not be retrieved' | 'Not connected' | 'No check results yet' | ReturnType<typeof ecsAllNeutralLine> }
+  /**
+   * The last forms: every reporting resource is an ECS service scaled to zero or deleted (ecsAllNeutralLine), or
+   * nothing is counted and EKS clusters are being created or deleted (eksNeutralOnlyLine, board 0 row 20).
+   */
+  | { kind: 'line'; line: 'Loading…' | 'Could not be retrieved' | 'Not connected' | 'No check results yet' | ReturnType<typeof ecsAllNeutralLine> | NonNullable<ReturnType<typeof eksNeutralOnlyLine>> }
   | {
     kind: 'results'
     /** N: resources whose check passed. */
@@ -48,6 +51,8 @@ export type ResourceChecksView =
     /** ECS services scaled to zero, and being deleted or deleted (D2): counted on their own, never in K. */
     scaledToZero: number
     deleted: number
+    /** EKS clusters left out of every count (board 0 rows 17-18): healthSummary.eks's round-5 counts, from the whole fleet. */
+    eks: EksDashboardCounts
     /** 'danger' when any result is critical or down, else 'warning'; null when all pass. */
     issueTone: 'warning' | 'danger' | null
     caption: string | null
@@ -106,31 +111,36 @@ export function resourceChecksView(state: ResourceChecksState): ResourceChecksVi
   // The same counts /admin/monitoring shows: M includes undetermined resources, which
   // are never counted as passing and are shown separately.
   const counts = checkCountsFrom(summary)
+  const eks = eksDashboardCountsFrom(summary)
   if (counts.noIssues + counts.withIssues === 0) {
     // Only ECS services scaled to zero or deleted reported: each has a result, nothing is running to
-    // check (allNeutralLine). Any undetermined resource among them keeps "No check results yet" (it has none).
-    return { kind: 'line', line: allNeutralLine(counts) ?? 'No check results yet' }
+    // check (allNeutralLine). Nothing counted and only EKS clusters being created or deleted: case C
+    // (eksNeutralOnlyLine). Any undetermined resource among them keeps "No check results yet" (it has none).
+    return { kind: 'line', line: allNeutralLine(counts) ?? eksNeutralOnlyLine(counts, eks) ?? 'No check results yet' }
   }
 
   // Rows are the checked resources on the response's page: checkResultLabel gives no
   // label to a resource with no telemetry, so never-checked ones are left out.
   const rows: ResourceCheckRow[] = []
+  // The caption's rows: only those counted in "N resources monitored" (board 0 row 19): an EKS cluster in another
+  // region (countedOnDashboard false) is left out, as healthSummary leaves it out.
+  const counted: ResourceCheckRow[] = []
   const services: unknown[] = Array.isArray(data.services) ? data.services : []
   services.forEach((raw, i) => {
     const row = mapServiceRow(raw)
     const label = checkResultLabel(row)
     if (!label || !row.resourceType) return
     const launchType = row.resourceType === 'ecs' && row.ecs ? ecsLaunchTypeText(row.ecs) : null
-    rows.push({ key: `${row.resourceType}:${row.resourceId ?? row.name}:${i}`, resourceType: row.resourceType, typeLabel: resourceTypeLabel(row.resourceType), shortId: shortResourceId(row.resourceId ?? row.name, row.name), launchType, label, status: row.status })
+    const view: ResourceCheckRow = { key: `${row.resourceType}:${row.resourceId ?? row.name}:${i}`, resourceType: row.resourceType, typeLabel: resourceTypeLabel(row.resourceType), shortId: shortResourceId(row.resourceId ?? row.name, row.name), launchType, label, status: row.status }
+    rows.push(view)
+    if (row.countedOnDashboard !== false) counted.push(view)
   })
 
   const pagination: PaginationMeta | undefined = data.pagination
   // The per-type caption needs every checked resource; with more pages to come it would
   // describe only part of them, so it is left out.
   const complete = !pagination?.hasMore
-  // TODO(EKS health truth backend fix round 5): board 0 row 19. The caption still counts every listed EKS row; counting
-  // only the clusters in "N resources monitored" waits for round 5's counts.
-  const caption = complete ? resourceChecksCaption(rows) : null
+  const caption = complete ? resourceChecksCaption(counted) : null
 
   const shown = rows.slice(0, MAX_RESOURCE_ROWS)
   const capturedAt = data.capturedAt ? new Date(data.capturedAt) : null
@@ -143,6 +153,7 @@ export function resourceChecksView(state: ResourceChecksState): ResourceChecksVi
     undetermined: counts.undetermined,
     scaledToZero: counts.scaledToZero,
     deleted: counts.deleted,
+    eks,
     issueTone: counts.withIssues === 0 ? null : summary.critical + summary.down > 0 ? 'danger' : 'warning',
     caption,
     rows: shown,
