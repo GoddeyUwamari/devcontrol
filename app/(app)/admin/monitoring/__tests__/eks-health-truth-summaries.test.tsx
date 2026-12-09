@@ -349,6 +349,37 @@ describe('founder ruling Dec 9 (review L-1): "Monitored" only when a cluster has
   })
 })
 
+describe('ECS control (review RN-3): ECS\'s What we monitor row keeps its own rules in the states EKS\'s changed', () => {
+  const GAP: ExplorerEvidence = { state: 'incomplete', gap: 'denied' }
+  const ecsRow = (ecs: Breakdown, explorer: ExplorerEvidence = COMPLETE) => {
+    const r = monitorView(okResources({ ec2: bd({ passing: 2 }), ecs, eks: eksBd({ stopped: 1 }, { creating_no_health_data: 1 }) }), ALARMS, { state: 'none' }, PLAN, SEE, explorer, 'owner', FRESH, NOW)
+      .groups.flatMap((g) => g.rows).find((x) => x.key === 'type:ecs')!
+    return [r.state, r.stateText, r.reason]
+  }
+  const LISTED_GAP = 'AWS refused DevControl\'s access to Resource Explorer in us-east-1, so the ECS services listed may be incomplete or out of date. Use Check again on the Connect AWS page to see which permission checks fail.'
+
+  it('no check result: "Monitored · No check result yet." (EKS reads "Couldn\'t check" here)', () => {
+    expect(ecsRow(bd({ check_unknown: 2 }))).toEqual(['monitored', 'Monitored', 'No check result yet.'])
+    expect(ecsRow(bd({ check_unknown: 1, stopped: 1 }))).toEqual(['monitored', 'Monitored', 'No check result yet.'])
+  })
+
+  it('every service scaled to zero or deleted: "Monitored" (EKS reads "None running" here)', () => {
+    expect(ecsRow(bd({ stopped: 2 }))).toEqual(['monitored', 'Monitored', null])
+    expect(ecsRow(bd({ stopped: 1, outside_scope: 1 }))).toEqual(['monitored', 'Monitored', null])
+  })
+
+  it('a known search gap: "Partly checked" with the gap\'s reason, in both of those states', () => {
+    expect(ecsRow(bd({ check_unknown: 2 }), GAP)).toEqual(['partly_checked', 'Partly checked', LISTED_GAP])
+    expect(ecsRow(bd({ stopped: 2 }), GAP)).toEqual(['partly_checked', 'Partly checked', LISTED_GAP])
+  })
+
+  it('every check failed, a result, and only outside the scope: as before (no "Not counted here")', () => {
+    expect(ecsRow(bd({ check_unknown: 2, check_failed: 2 }))).toEqual(['couldnt_check', "Couldn't check", 'The checks failed or were denied.'])
+    expect(ecsRow(bd({ passing: 1, stopped: 1 }))).toEqual(['monitored', 'Monitored', null])
+    expect(ecsRow(bd({ outside_scope: 2 }))).toEqual(['couldnt_check', "Couldn't check", 'Found only outside the checked account or region.'])
+  })
+})
+
 describe('founder ruling Dec 9 (review RL-1): a known search gap runs before "no result" and "None running"', () => {
   const GAP: ExplorerEvidence = { state: 'incomplete', gap: 'denied' }
   /** The gap's own state and reason, as at 9e3474f7: the list may be incomplete, and the owner's fix. */
