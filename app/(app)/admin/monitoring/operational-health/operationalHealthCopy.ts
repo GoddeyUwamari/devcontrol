@@ -27,8 +27,9 @@ export const PAGE_COPY = {
   viewAlarms: 'View alarms in CloudWatch ↗',
   // PR 3d-2 (D9): the tile's own region (the server's value, never a literal) named as the home region.
   // EKS health truth (board 0 row 10, locked Dec 8): EKS clusters in other regions are checked and listed (backend R6).
+  // Curly apostrophe (founder, Dec 9: all new copy).
   regionCaption: (region: string) =>
-    `This page checks your home region, ${region}. EKS clusters in other regions are checked and listed, but not counted. Other resources in other regions aren't checked here yet.`,
+    `This page checks your home region, ${region}. EKS clusters in other regions are checked and listed, but not counted. Other resources in other regions aren’t checked here yet.`,
   // With no region to name (loading, or it couldn't be read), the caption is unchanged.
   regionCaptionNoRegion: "This page checks one AWS region. Resources in other regions aren't checked yet.",
   regionCoverage: REGION_COVERAGE_LINK,
@@ -355,8 +356,8 @@ export const EKS_ROW = {
     issue: (codes: string[]) => `AWS health ${codes.length === 1 ? 'issue' : 'issues'}: ${codes.join(', ')}`,
     /** Only AWS's generic `Other` code: needs attention, no severity claimed. */
     other: 'AWS reported a health issue it labels Other',
-    /** No health object (or no issues list) in AWS's answer: never read as "no issues". */
-    healthMissing: "Couldn't check: AWS returned no health data for this cluster",
+    /** No health object (or no issues list) in AWS's answer: never read as "no issues". Curly (founder, Dec 9). */
+    healthMissing: 'Couldn’t check: AWS returned no health data for this cluster',
   },
   /** The Key metric's note under "—" when AWS returned no health data (R7): never 0. */
   noHealthData: 'AWS returned no health data',

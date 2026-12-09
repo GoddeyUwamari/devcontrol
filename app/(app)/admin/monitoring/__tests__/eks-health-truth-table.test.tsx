@@ -72,7 +72,7 @@ const MOCK_ROWS = {
   payments: { status: { tone: 'danger', label: 'Failing', reason: 'AWS health issue: IamRoleNotFound' }, metric: 'Health issues 1 (current)', metricNote: null, lastSeen: ls('3 min ago') },
   'batch-v2': { status: { tone: 'danger', label: 'Failing', reason: 'AWS health issue: Ec2SubnetNotFound · Being created' }, metric: 'Health issues 1 (current)', metricNote: null, lastSeen: ls('3 min ago') },
   reporting: { status: { tone: 'warning', label: 'Needs attention', reason: 'AWS reported a health issue it labels Other' }, metric: 'Health issues 2 (current)', metricNote: null, lastSeen: ls('3 min ago') },
-  analytics: { status: { tone: 'neutral', label: 'Unknown', reason: "Couldn't check: AWS returned no health data for this cluster" }, metric: null, metricNote: 'AWS returned no health data', lastSeen: ls('3 min ago') },
+  analytics: { status: { tone: 'neutral', label: 'Unknown', reason: 'Couldn’t check: AWS returned no health data for this cluster' }, metric: null, metricNote: 'AWS returned no health data', lastSeen: ls('3 min ago') },
   'dr-cluster': { status: { tone: 'neutral', label: 'Unknown', reason: "Couldn't check: access denied · In eu-west-1, not counted in us-east-1 totals" }, metric: null, metricNote: null, lastSeen: null },
   'prod-api': { status: { tone: 'success', label: 'Passing', reason: null }, metric: 'Health issues 0 (current)', metricNote: null, lastSeen: ls('3 min ago') },
   prod: { status: { tone: 'success', label: 'Passing', reason: 'In us-west-2 · checked, not counted in us-east-1 totals' }, metric: 'Health issues 0 (current)', metricNote: null, lastSeen: ls('3 min ago') },
@@ -129,7 +129,7 @@ describe('board 0 rows 6-7: a cluster in another region shows its real result (r
     ['deleted (not found)', { check_status: 'stopped', metrics: [] }, { lifecycle: 'not_found', health: 'not_found' },
       { label: 'Deleted', reason: 'EKS no longer lists this cluster; it was probably deleted. The next scans remove it. · In us-west-2 · checked, not counted in us-east-1 totals', tone: 'neutral' }, null, null],
     ['no health data from AWS (R7: "—" with its note, never 0)', { check_status: 'unknown', unknown_reason: 'not_supported', telemetry: 'unknown', metrics: [] }, { health: 'couldnt_check', couldnt_check_reason: 'health_missing' },
-      { label: 'Unknown', reason: "Couldn't check: AWS returned no health data for this cluster · In us-west-2, not counted in us-east-1 totals", tone: 'neutral' }, null, 'AWS returned no health data'],
+      { label: 'Unknown', reason: 'Couldn’t check: AWS returned no health data for this cluster · In us-west-2, not counted in us-east-1 totals', tone: 'neutral' }, null, 'AWS returned no health data'],
     ['throttled', { check_status: 'unknown', unknown_reason: 'throttled', telemetry: 'unknown', last_seen: null, metrics: [] }, { lifecycle: null, health: 'couldnt_check', couldnt_check_reason: 'describe_throttled' },
       { label: 'Unknown', reason: "Couldn't check: AWS throttled the request · In us-west-2, not counted in us-east-1 totals", tone: 'neutral' }, null, null],
   ])('worded as a home cluster with that result, then where it is: %s', (_n, result, block, status, metric, note) => {
@@ -231,7 +231,7 @@ describe('board 0 row 3: no health data from AWS (R7)', () => {
   const row = cluster('analytics', { check_status: 'unknown', unknown_reason: 'not_supported', telemetry: 'unknown', eks: eks({ health: 'couldnt_check', couldnt_check_reason: 'health_missing' }) })
 
   it('Unknown · Couldn\'t check: AWS returned no health data for this cluster; Key metric "—" with its note', () => {
-    expect(view(row)).toEqual({ label: 'Unknown', reason: "Couldn't check: AWS returned no health data for this cluster", tone: 'neutral' })
+    expect(view(row)).toEqual({ label: 'Unknown', reason: 'Couldn’t check: AWS returned no health data for this cluster', tone: 'neutral' })
     const v = rowView(row, 0, '1h', HOME, NOW)
     expect([v.metric, v.metricNote]).toEqual([null, 'AWS returned no health data'])
   })

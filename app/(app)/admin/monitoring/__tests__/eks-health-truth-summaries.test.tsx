@@ -7,7 +7,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { AlarmsData, Breakdown, EksBreakdownSplit, PlanInfo, ResourcesData, Source, TypeBreakdown } from '../operational-health/observabilityTypes'
 import { bannerView, monitorView, typeCards } from '../operational-health/operationalHealthModel'
-import { EKS_COPY, MONITOR_GROUPS, PAGE_COPY } from '../operational-health/operationalHealthCopy'
+import { EKS_COPY, EKS_ROW, MONITOR_GROUPS, PAGE_COPY } from '../operational-health/operationalHealthCopy'
 import type { ExplorerEvidence } from '../operational-health/discoveryEvidence'
 import type { EksDiscovery } from '@/lib/services/aws-services.service'
 
@@ -115,7 +115,7 @@ describe('board 0 row 9: the green banner names EKS clusters, never "stopped or 
 describe('board 0 row 10: the Region tile caption', () => {
   it('names EKS in other regions as checked and listed, but not counted (render.tsx tile)', () => {
     expect(PAGE_COPY.regionCaption(HOME)).toBe(
-      "This page checks your home region, us-east-1. EKS clusters in other regions are checked and listed, but not counted. Other resources in other regions aren't checked here yet.",
+      'This page checks your home region, us-east-1. EKS clusters in other regions are checked and listed, but not counted. Other resources in other regions aren’t checked here yet.',
     )
   })
 })
@@ -172,8 +172,11 @@ describe('board 0 rows 12-13: None found, gated on discovery freshness (FD-5)', 
     expect(reason).toContain('(last: Dec 6, 2026, 2:04 PM EST)')
   })
 
-  it('the new sentences use curly apostrophes (founder, Dec 8)', () => {
-    for (const s of [EKS_COPY.neverDiscovered(HOME), EKS_COPY.stale(HOME, 'x'), EKS_COPY.notChecked, EKS_COPY.mismatch, EKS_COPY.bannerNeutral(1), EKS_COPY.bannerNeutral(2)]) {
+  it('the new sentences use curly apostrophes (founder, Dec 8; Dec 9: all new copy)', () => {
+    for (const s of [
+      EKS_COPY.neverDiscovered(HOME), EKS_COPY.stale(HOME, 'x'), EKS_COPY.notChecked, EKS_COPY.mismatch, EKS_COPY.bannerNeutral(1), EKS_COPY.bannerNeutral(2),
+      EKS_COPY.bannerOutside(1), EKS_COPY.bannerOutside(2), EKS_ROW.reason.healthMissing, PAGE_COPY.regionCaption(HOME),
+    ]) {
       expect(s).toMatch(/’/)
       expect(s).not.toContain("'")
     }

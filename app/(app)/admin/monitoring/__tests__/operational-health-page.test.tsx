@@ -566,7 +566,7 @@ describe('PR 3d-2 wording and links', () => {
     await settle(resourcesOk('1h', { region }), { ...ALARMS_OK, region })
     expect(screen.getByTestId('tile-region')).toHaveTextContent(region)
     // EKS health truth (board 0 row 10, locked Dec 8) replaced the caption's second sentence.
-    expect(caption()).toBe(`This page checks your home region, ${region}. EKS clusters in other regions are checked and listed, but not counted. Other resources in other regions aren't checked here yet.`)
+    expect(caption()).toBe(`This page checks your home region, ${region}. EKS clusters in other regions are checked and listed, but not counted. Other resources in other regions aren’t checked here yet.`)
     if (region !== 'us-east-1') expect(screen.getByTestId('tile-region').textContent).not.toContain('us-east-1')
   })
 
