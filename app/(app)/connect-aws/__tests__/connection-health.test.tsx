@@ -361,7 +361,7 @@ describe("the role's policies", () => {
     serveChecks({ ...checks({ policyCheck: { ...POLICY_OK, readOnlyAccess: true, securityAudit: 'missing', viewOnlyAccess: 'missing', readExtras: 'missing' } }), ...OWNER })
     renderPage()
     expect((await screen.findByTestId('policy-read-only-access')).textContent).toBe(
-      'ReadOnlyAccess attached: it works, but allows more than DevControl needs. To narrow it, attach the three policies above, then detach ReadOnlyAccess.'
+      'ReadOnlyAccess attached: it works, but allows more than DevControl needs. To narrow it, attach the policies above, then detach ReadOnlyAccess.'
     )
   })
 

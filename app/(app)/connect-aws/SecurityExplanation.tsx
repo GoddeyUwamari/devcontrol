@@ -1,17 +1,27 @@
+import type { PolicyCheck } from '@/lib/services/aws-accounts.service'
 import {
   SECURITY_ID,
   SEC_ACCESS_TITLE,
-  SEC_CANT,
   SEC_CANT_TITLE,
   SEC_CAN_READ,
+  SEC_CAN_READ_CO,
   SEC_CAN_READ_TITLE,
   SEC_CREDENTIALS,
   SEC_CREDENTIALS_LEAD,
   SEC_DATA_AFTER,
   SEC_DATA_BEFORE,
   SEC_DATA_LINK,
+  SEC_DENIED_TITLE_MANY,
+  SEC_DENIED_TITLE_ONE,
+  SEC_DENY_CO,
+  SEC_DENY_DE,
+  SEC_DENY_READ_EXTRAS,
+  SEC_ELSEWHERE,
+  SEC_ELSEWHERE_TITLE,
   SEC_EXTERNAL_ID,
   SEC_EXTERNAL_ID_LEAD,
+  SEC_NOT_GRANTED,
+  SEC_NOT_GRANTED_TITLE,
   SEC_READ_ONLY_ACCESS,
   SEC_REMOVE,
   SEC_REMOVE_LEAD,
@@ -19,22 +29,44 @@ import {
   SEC_ROLE_DELETED,
 } from './connectAwsCopy'
 import { ContactLink, DisconnectSentence } from './connectAwsParts'
+import { offersTemplateV2 } from './offeredTemplate'
 
 const CARD = 'bg-white rounded-2xl border border-slate-200 p-6'
 const CARD_TITLE = 'text-label text-ink-muted uppercase tracking-[0.04em] mb-3.5'
+const GROUP = 'text-ui font-semibold text-ink mb-1.5 mt-3 first:mt-0'
 
 /**
- * Board 7: what DevControl can read, what the role can't do with the recommended policy set, and how
- * access works and is removed. Stack wording (S-3, PR D2) only while the setup view shows the
- * CloudFormation card: the connected view doesn't know how the role was made.
+ * What the security panel may claim (PR-1b part 2, D-5 and D-6). The setup view describes what is
+ * offered: template v2's denies and its Compute Optimizer read only while v2 is the offered version.
+ * The connected view describes the role: DevControlReadExtras' denies always, and a v2 policy's
+ * denies only when the server says its verdict is "matches" (never for a v1 role).
  */
-export function SecurityExplanation({ cloudFormation = false }: { cloudFormation?: boolean }) {
+export function securityClaims(setup: boolean, policy: PolicyCheck | null): { canReadCo: boolean; denies: string[] } {
+  const v2 = offersTemplateV2()
+  if (setup) return { canReadCo: v2, denies: v2 ? [SEC_DENY_READ_EXTRAS, SEC_DENY_CO, SEC_DENY_DE] : [SEC_DENY_READ_EXTRAS] }
+  const readable = policy && !policy.unreadable ? policy : null
+  const coMatches = readable?.computeOptimizerRead === 'matches'
+  const deMatches = readable?.denyExtras === 'matches'
+  return {
+    canReadCo: v2 && coMatches,
+    denies: [SEC_DENY_READ_EXTRAS, ...(coMatches ? [SEC_DENY_CO] : []), ...(deMatches ? [SEC_DENY_DE] : [])],
+  }
+}
+
+/**
+ * Board 7: what DevControl can read, what the role can't do (explicitly denied; not granted; may be
+ * allowed elsewhere), and how access works and is removed. Stack wording (S-3, PR D2) only while the
+ * setup view shows the CloudFormation card: the connected view doesn't know how the role was made.
+ */
+export function SecurityExplanation({ cloudFormation = false, setup = false, policy = null }: { cloudFormation?: boolean; setup?: boolean; policy?: PolicyCheck | null }) {
+  const { canReadCo, denies } = securityClaims(setup, policy)
+  const canRead = canReadCo ? [...SEC_CAN_READ, SEC_CAN_READ_CO] : SEC_CAN_READ
   return (
     <section id={SECURITY_ID} data-testid="security-explanation" className="grid grid-cols-1 lg:grid-cols-3 gap-4">
       <div className={CARD}>
         <h3 className={CARD_TITLE}>{SEC_CAN_READ_TITLE}</h3>
-        <ul className="space-y-2.5">
-          {SEC_CAN_READ.map((item) => (
+        <ul className="space-y-2.5" data-testid="security-can-read">
+          {canRead.map((item) => (
             <li key={item} className="flex items-start gap-2.5 text-ui text-ink-body">
               <span aria-hidden="true" className="text-ink-success font-semibold shrink-0">✓</span>{item}
             </li>
@@ -42,16 +74,27 @@ export function SecurityExplanation({ cloudFormation = false }: { cloudFormation
         </ul>
       </div>
 
-      <div className={CARD}>
+      <div className={CARD} data-testid="security-cant">
         <h3 className={CARD_TITLE}>{SEC_CANT_TITLE}</h3>
-        <ul className="space-y-2.5 mb-3">
-          {SEC_CANT.map((item) => (
+        <p className={GROUP}>{denies.length > 1 ? SEC_DENIED_TITLE_MANY : SEC_DENIED_TITLE_ONE}</p>
+        <ul className="space-y-2 mb-1" data-testid="security-denied">
+          {denies.map((item) => (
             <li key={item} className="flex items-start gap-2.5 text-ui text-ink-body">
               <span aria-hidden="true" className="text-ink-danger font-semibold shrink-0">✕</span>{item}
             </li>
           ))}
         </ul>
-        <p className="text-meta text-ink-muted">{SEC_READ_ONLY_ACCESS}</p>
+        <p className={GROUP}>{SEC_NOT_GRANTED_TITLE}</p>
+        <ul className="space-y-2 mb-1" data-testid="security-not-granted">
+          {SEC_NOT_GRANTED.map((item) => (
+            <li key={item} className="flex items-start gap-2.5 text-ui text-ink-body">
+              <span aria-hidden="true" className="text-ink-muted font-semibold shrink-0">–</span>{item}
+            </li>
+          ))}
+        </ul>
+        <p className={GROUP}>{SEC_ELSEWHERE_TITLE}</p>
+        <p className="text-meta text-ink-body m-0 mb-2">{SEC_ELSEWHERE}</p>
+        <p className="text-meta text-ink-muted m-0">{SEC_READ_ONLY_ACCESS}</p>
       </div>
 
       <div className={CARD}>

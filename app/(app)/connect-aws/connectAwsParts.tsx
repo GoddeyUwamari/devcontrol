@@ -2,6 +2,8 @@
 
 import { useState, type ReactNode } from 'react'
 import customerRoleInlinePolicy from '@/lib/aws/customer-role-inline-policy.json'
+import customerRoleCoPolicy from '@/lib/aws/customer-role-co-policy.json'
+import customerRoleDenyExtrasPolicy from '@/lib/aws/customer-role-deny-extras-policy.json'
 import {
   COPIED,
   DISCONNECT_AFTER,
@@ -12,6 +14,10 @@ import {
 
 /** The inline policy exactly as the page shows and copies it (the file the backend IAM coverage test checks). */
 export const INLINE_POLICY_JSON = JSON.stringify(customerRoleInlinePolicy, null, 2)
+
+/** Template v2's DevControlComputeOptimizerRead and DevControlDenyExtras, exactly as the files hold them (TT3 parity). */
+export const CO_POLICY_JSON = JSON.stringify(customerRoleCoPolicy, null, 2)
+export const DE_POLICY_JSON = JSON.stringify(customerRoleDenyExtrasPolicy, null, 2)
 
 /** How many actions the inline policy's Deny statement lists: counted from the file, never hard-coded. */
 export const INLINE_POLICY_DENY_COUNT = customerRoleInlinePolicy.Statement

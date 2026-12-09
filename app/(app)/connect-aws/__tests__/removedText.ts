@@ -23,6 +23,12 @@ export const REMOVED_STRINGS = [
   'open its Events tab. A common cause',
   // CE1-D8: the old billing note understated a day of use and said nothing about deploys.
   'a typical account makes only a few requests per day',
+  // PR-1b part 2 (D-4, D-6): absolute claims the model can't back, and the "three policies" count.
+  'grant no write access',
+  'grant read access only',
+  'the three policies above',
+  'with the recommended policy set',
+  'With the recommended policies',
 ]
 
 export function expectNoRemovedText() {
@@ -31,5 +37,7 @@ export function expectNoRemovedText() {
   // A substring check, stricter than "standalone": textContent runs adjacent elements together,
   // so a word boundary can't be relied on.
   expect(text).not.toMatch(/verified/i)
+  // PR-1b part 2 (Option B): never a prompt to update the stack, never anything implying rightsizing exists.
+  expect(text).not.toMatch(/rightsiz|right-siz|update your (aws connection )?stack|outdated/i)
   expect(text).not.toContain('✅')
 }

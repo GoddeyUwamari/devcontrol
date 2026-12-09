@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import awsAccountsService, { type AwsAccount, type ConnectAwsResult, type ConnectInitData } from '@/lib/services/aws-accounts.service'
+import awsAccountsService, { type AwsAccount, type ConnectAwsResult, type ConnectInitData, type ConnectionChecks } from '@/lib/services/aws-accounts.service'
 import { useAuth } from '@/lib/contexts/auth-context'
 import { PageHeader } from '@/components/ui/typography'
 import {
@@ -116,6 +116,14 @@ export default function ConnectAwsPage() {
 
   const account = justConnected?.account ?? activeAccount(accountsQuery.data?.accounts)
   const heading = pageHeading(view)
+  // The saved checks ConnectedView fetches, read from the cache only (no request of its own): the
+  // security panel shows a v2 policy's denies only when its served verdict is "matches" (PR-1b part 2).
+  const savedChecks = useQuery<ConnectionChecks | null>({
+    queryKey: [CONNECTION_CHECKS_KEY, orgId],
+    queryFn: () => awsAccountsService.getConnectionChecks(),
+    enabled: false,
+  })
+  const savedPolicy = view === 'connected' ? savedChecks.data?.policyCheck ?? null : null
 
   return (
     <div className="min-h-screen bg-gray-50 font-sans px-4 pt-page-top pb-6 sm:px-6 sm:pb-8 lg:px-14 lg:pb-10 overflow-x-hidden">
@@ -194,7 +202,11 @@ export default function ConnectAwsPage() {
         </div>
 
         <div className="mt-8">
-          <SecurityExplanation cloudFormation={view === 'setup' && usableLaunchStack(initData?.launchStack) !== null} />
+          <SecurityExplanation
+            cloudFormation={view === 'setup' && usableLaunchStack(initData?.launchStack) !== null}
+            setup={view === 'setup'}
+            policy={savedPolicy}
+          />
         </div>
       </div>
     </div>
