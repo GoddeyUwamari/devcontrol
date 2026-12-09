@@ -13,8 +13,9 @@ import * as path from 'path';
 import { GetRolePolicyCommand, ListAttachedRolePoliciesCommand, ListRolePoliciesCommand } from '@aws-sdk/client-iam';
 import {
   COMPUTE_OPTIMIZER_POLICY_NAME,
-  CUSTOMER_ROLE_CONTRACT_VERSION,
   DENY_EXTRAS_POLICY_NAME,
+  ROLE_CONTRACT_STATUSES,
+  SUPPORTED_ROLE_CONTRACTS,
   ROLE_CONTRACT_MANIFEST,
   ROLE_CONTRACT_POLICIES,
   MAX_PAGES,
@@ -26,6 +27,7 @@ import {
   computeOptimizerPolicyFingerprint,
   computeOptimizerReadVerdict,
   contractFingerprint,
+  contractStatusOf,
   denyExtrasPolicyFingerprint,
   denyExtrasVerdict,
   readExtrasVerdict,
@@ -33,14 +35,18 @@ import {
   roleContractManifest,
   roleContractVersionOf,
   roleNameOf,
+  savedContractStatus,
   savedRoleContractVersion,
+  savedUnreadableCause,
   type ComputeOptimizerReadVerdict,
   type DenyExtrasVerdict,
   type IamSender,
   type PolicyCompareResult,
   type ReadExtrasVerdict,
+  type RoleContractStatus,
   type RoleContractVersion,
 } from '../connect-policy-compare';
+import { CURRENT_TEMPLATE_VERSION, CUSTOMER_ROLE_TEMPLATES, OFFERED_ROLE_CONTRACT } from '../customer-role-template';
 
 const ACCOUNT = '123456789012';
 const ROLE_ARN = `arn:aws:iam::${ACCOUNT}:role/DevControlRole`;
@@ -72,9 +78,18 @@ describe('the contract', () => {
     expect(fs.readFileSync(BACKEND_COPY, 'utf8')).toBe(fs.readFileSync(ROOT_POLICY, 'utf8'));
   });
 
-  it('version 1 is this exact policy (a change to the JSON must bump CUSTOMER_ROLE_CONTRACT_VERSION and this pin)', () => {
-    expect(CUSTOMER_ROLE_CONTRACT_VERSION).toBe(1);
+  it('DevControlReadExtras is this exact policy in contracts 1 and 2 (a change to the JSON needs a new contract version and this pin)', () => {
     expect(contractFingerprint()).toBe('691e9547453579c05af11cfcbd975eb08035990755007ae46754df09ca1dd6cf');
+  });
+
+  it('B2: the offered contract is the current template\'s (1 today, v2 prepared, not offered); 1 and 2 are both supported', () => {
+    expect(CURRENT_TEMPLATE_VERSION).toBe('1');
+    expect(OFFERED_ROLE_CONTRACT).toBe(CUSTOMER_ROLE_TEMPLATES[CURRENT_TEMPLATE_VERSION].contractVersion);
+    expect(OFFERED_ROLE_CONTRACT).toBe(1);
+    expect(SUPPORTED_ROLE_CONTRACTS).toEqual([1, 2]);
+    // Every supported contract has a manifest entry, and every manifest entry is supported.
+    expect(Object.keys(ROLE_CONTRACT_MANIFEST).map(Number)).toEqual([...SUPPORTED_ROLE_CONTRACTS]);
+    expect(ROLE_CONTRACT_STATUSES).toEqual(['current', 'supported', 'partial', 'differs', 'capable', 'unknown']);
   });
 
   it('the backend copy of DevControlComputeOptimizerRead is byte-identical to lib/aws/customer-role-co-policy.json', () => {
@@ -206,18 +221,104 @@ describe('roleContractVersionOf', () => {
   });
 });
 
-describe('savedRoleContractVersion', () => {
-  it("is 'unknown' when nothing is saved or the saved compare predates role contract v2", () => {
-    expect(savedRoleContractVersion(null)).toBe('unknown');
-    expect(savedRoleContractVersion(undefined)).toBe('unknown');
-    expect(savedRoleContractVersion({ unreadable: true, contractVersion: 1 })).toBe('unknown');
-    const old: PolicyCompareResult = { unreadable: false, securityAudit: 'attached', viewOnlyAccess: 'attached', readExtras: 'matches', readOnlyAccess: false, otherAwsManaged: [], otherCount: 0, contractVersion: 1 };
-    expect(savedRoleContractVersion(old)).toBe('unknown');
-    expect(savedRoleContractVersion({ ...old, roleContractVersion: 'v9' as never })).toBe('unknown');
+/** The expected standing, written out per the RoleContractStatus definition (B2). */
+function expectedStatus(readExtras: ReadExtrasVerdict, co: ComputeOptimizerReadVerdict, de: DenyExtrasVerdict, readOnlyAccess: boolean, offered: 1 | 2): RoleContractStatus {
+  const all = [readExtras, co, de];
+  if (all.every((v) => v === 'matches')) return offered === 2 ? 'current' : 'supported';
+  if (readOnlyAccess) return 'capable';
+  if (all.includes('unreadable')) return 'unknown';
+  if (readExtras === 'matches' && co === 'missing' && de === 'missing') return offered === 1 ? 'current' : 'supported';
+  if (readExtras !== 'matches' || all.includes('differs')) return 'differs';
+  return 'partial';
+}
+
+describe('contractStatusOf (B2: decided in the backend only)', () => {
+  const VERDICTS: ReadExtrasVerdict[] = ['matches', 'differs', 'missing', 'unreadable'];
+
+  it.each([1, 2] as const)('every combination of verdicts (128) against offered %i', (offered) => {
+    let n = 0;
+    for (const readExtras of VERDICTS) for (const computeOptimizerRead of VERDICTS) for (const denyExtras of VERDICTS) for (const readOnlyAccess of [false, true]) {
+      const got = contractStatusOf({ readExtras, computeOptimizerRead, denyExtras, readOnlyAccess }, offered);
+      expect({ readExtras, computeOptimizerRead, denyExtras, readOnlyAccess, got })
+        .toEqual({ readExtras, computeOptimizerRead, denyExtras, readOnlyAccess, got: expectedStatus(readExtras, computeOptimizerRead, denyExtras, readOnlyAccess, offered) });
+      n++;
+    }
+    expect(n).toBe(128);
   });
 
-  it.each([1, 2, 'capable', 'none', 'unknown'] as RoleContractVersion[])('reads back %s', (version) => {
-    expect(savedRoleContractVersion({ unreadable: true, contractVersion: 1, roleContractVersion: version })).toBe(version);
+  it('defaults to the offered contract (1 today): a v1 role is current, a v2 role supported', () => {
+    expect(contractStatusOf({ readExtras: 'matches', computeOptimizerRead: 'missing', denyExtras: 'missing', readOnlyAccess: false })).toBe('current');
+    expect(contractStatusOf({ readExtras: 'matches', computeOptimizerRead: 'matches', denyExtras: 'matches', readOnlyAccess: false })).toBe('supported');
+  });
+
+  it('under offered 2, a correct v1 role is supported (never differs); v2 is current; partial, edited, capable and unreadable kept apart', () => {
+    const s = (readExtras: ReadExtrasVerdict, co: ReadExtrasVerdict, de: ReadExtrasVerdict, readOnlyAccess = false) =>
+      contractStatusOf({ readExtras, computeOptimizerRead: co, denyExtras: de, readOnlyAccess }, 2);
+    expect(s('matches', 'missing', 'missing')).toBe('supported');
+    expect(s('matches', 'matches', 'matches')).toBe('current');
+    expect(s('matches', 'matches', 'missing')).toBe('partial');
+    expect(s('matches', 'missing', 'matches')).toBe('partial');
+    expect(s('matches', 'differs', 'missing')).toBe('differs');
+    expect(s('matches', 'matches', 'differs')).toBe('differs');
+    expect(s('differs', 'missing', 'missing')).toBe('differs');
+    expect(s('missing', 'missing', 'missing')).toBe('differs');
+    expect(s('matches', 'missing', 'missing', true)).toBe('capable');
+    expect(s('matches', 'unreadable', 'matches')).toBe('unknown');
+  });
+});
+
+describe('savedRoleContractVersion and savedContractStatus (B3: recomputed, never the stored scalar)', () => {
+  const base: PolicyCompareResult = { unreadable: false, securityAudit: 'attached', viewOnlyAccess: 'attached', readExtras: 'matches', readOnlyAccess: false, otherAwsManaged: [], otherCount: 0, contractVersion: 1 };
+
+  it("is 'unknown' when nothing is saved, the compare was unreadable, or any of the three verdict fields is absent or unknown", () => {
+    expect(savedRoleContractVersion(null)).toBe('unknown');
+    expect(savedRoleContractVersion(undefined)).toBe('unknown');
+    expect(savedRoleContractVersion({ unreadable: true, contractVersion: 1, roleContractVersion: 2 })).toBe('unknown');
+    expect(savedRoleContractVersion(base)).toBe('unknown');
+    expect(savedRoleContractVersion({ ...base, computeOptimizerRead: 'missing' })).toBe('unknown');
+    expect(savedRoleContractVersion({ ...base, computeOptimizerRead: 'missing', denyExtras: 'gone' as never })).toBe('unknown');
+    expect(savedContractStatus(null)).toBe('unknown');
+    expect(savedContractStatus(base)).toBe('unknown');
+    expect(savedContractStatus({ unreadable: true, contractVersion: 1 })).toBe('unknown');
+  });
+
+  it('a #416-era stored "2" without a DevControlDenyExtras verdict reads unknown, not 2', () => {
+    const era416 = { ...base, computeOptimizerRead: 'matches' as const, roleContractVersion: 2 as const };
+    expect(savedRoleContractVersion(era416)).toBe('unknown');
+    expect(savedContractStatus(era416)).toBe('unknown');
+    expect(savedContractStatus(era416, 2)).toBe('unknown');
+  });
+
+  it.each([
+    ['a stored 2 over a v1 role\'s verdicts', { computeOptimizerRead: 'missing', denyExtras: 'missing', roleContractVersion: 2 }, 1],
+    ['a stored 1 over a v2 role\'s verdicts', { computeOptimizerRead: 'matches', denyExtras: 'matches', roleContractVersion: 1 }, 2],
+    ['a stored "none" over a v1 role', { computeOptimizerRead: 'missing', denyExtras: 'missing', roleContractVersion: 'none' }, 1],
+    ['a stored 2 over a partial role', { computeOptimizerRead: 'matches', denyExtras: 'missing', roleContractVersion: 2 }, 'none'],
+    ['a stored 1 with ReadOnlyAccess', { readOnlyAccess: true, computeOptimizerRead: 'missing', denyExtras: 'missing', roleContractVersion: 1 }, 'capable'],
+  ] as const)('%s is recomputed from the verdicts', (_label, over, contract) => {
+    expect(savedRoleContractVersion({ ...base, ...over } as PolicyCompareResult)).toBe(contract);
+  });
+
+  it('the status is recomputed against the offered contract at read time, not the one saved', () => {
+    const v1Saved = { ...base, contractVersion: 1, computeOptimizerRead: 'missing' as const, denyExtras: 'missing' as const, roleContractVersion: 1 as const };
+    expect(savedContractStatus(v1Saved)).toBe('current');
+    expect(savedContractStatus(v1Saved, 2)).toBe('supported');
+    const v2Saved = { ...v1Saved, computeOptimizerRead: 'matches' as const, denyExtras: 'matches' as const, roleContractVersion: 2 as const };
+    expect(savedContractStatus(v2Saved)).toBe('supported');
+    expect(savedContractStatus(v2Saved, 2)).toBe('current');
+  });
+});
+
+describe('savedUnreadableCause (B5)', () => {
+  const base: PolicyCompareResult = { unreadable: false, securityAudit: 'attached', viewOnlyAccess: 'attached', readExtras: 'unreadable', readOnlyAccess: false, otherAwsManaged: [], otherCount: 0, contractVersion: 1, computeOptimizerRead: 'unreadable', denyExtras: 'matches' };
+
+  it('keeps known causes, only for verdicts that are unreadable', () => {
+    expect(savedUnreadableCause({ ...base, unreadableCause: { readExtras: 'denied', computeOptimizerRead: 'failed', denyExtras: 'denied' } }))
+      .toEqual({ readExtras: 'denied', computeOptimizerRead: 'failed' });
+    expect(savedUnreadableCause({ ...base, unreadableCause: { readExtras: 'timeout' as never } })).toEqual({});
+    expect(savedUnreadableCause(base)).toEqual({});
+    expect(savedUnreadableCause({ unreadable: true, contractVersion: 1 })).toEqual({});
+    expect(savedUnreadableCause(null)).toEqual({});
   });
 });
 
@@ -308,6 +409,7 @@ function fakeIam(answer: {
 }
 
 const denied = () => Object.assign(new Error('User is not authorized'), { name: 'AccessDenied' });
+const V2_INLINE_NAMES = ['DevControlReadExtras', 'DevControlComputeOptimizerRead', 'DevControlDenyExtras'] as const;
 const UNREADABLE = { unreadable: true, contractVersion: 1, roleContractVersion: 'unknown' };
 const compare = (iam: IamSender) => compareRolePolicies({ iam, roleArn: ROLE_ARN, accountId: ACCOUNT, context: 'test' });
 
@@ -338,7 +440,32 @@ describe('compareRolePolicies', () => {
 
   it('GetRolePolicy refused: DevControlReadExtras unreadable, the rest still reported', async () => {
     const result = await compare(fakeIam({ attached: [VIEW_ONLY_ACCESS_ARN], inline: ['DevControlReadExtras'], document: denied() }));
-    expect(result).toMatchObject({ unreadable: false, securityAudit: 'missing', viewOnlyAccess: 'attached', readExtras: 'unreadable' });
+    expect(result).toMatchObject({ unreadable: false, securityAudit: 'missing', viewOnlyAccess: 'attached', readExtras: 'unreadable', unreadableCause: { readExtras: 'denied' } });
+  });
+
+  it('B5: each unreadable policy keeps its cause: refused is denied; an error or a timeout is failed', async () => {
+    const throttled = Object.assign(new Error('Rate exceeded'), { name: 'Throttling' });
+    const mixed = await compare(fakeIam({ attached: [SECURITY_AUDIT_ARN, VIEW_ONLY_ACCESS_ARN], inline: [...V2_INLINE_NAMES], document: denied(), coDocument: throttled, denyDocument: encode(denyPolicy()) }));
+    expect(mixed).toMatchObject({ readExtras: 'unreadable', computeOptimizerRead: 'unreadable', denyExtras: 'matches', unreadableCause: { readExtras: 'denied', computeOptimizerRead: 'failed' } });
+    expect((mixed as { unreadableCause: object }).unreadableCause).toEqual({ readExtras: 'denied', computeOptimizerRead: 'failed' });
+    const deniedCode = Object.assign(new Error('x'), { name: 'Other', Code: 'AccessDeniedException' });
+    expect(await compare(fakeIam({ attached: [], inline: [...V2_INLINE_NAMES], document: encode(contract()), coDocument: deniedCode, denyDocument: new Error('socket hang up') })))
+      .toMatchObject({ unreadableCause: { computeOptimizerRead: 'denied', denyExtras: 'failed' } });
+    // A GetRolePolicy that never answers is cancelled after timeoutMs: failed, never denied.
+    const slow: IamSender = {
+      send: async (command: unknown) => {
+        if (command instanceof ListAttachedRolePoliciesCommand) return { AttachedPolicies: [], IsTruncated: false };
+        if (command instanceof ListRolePoliciesCommand) return { PolicyNames: ['DevControlReadExtras'], IsTruncated: false };
+        return new Promise(() => {});
+      },
+    };
+    expect(await compareRolePolicies({ iam: slow, roleArn: ROLE_ARN, accountId: ACCOUNT, context: 'test', timeoutMs: 10 }))
+      .toMatchObject({ readExtras: 'unreadable', unreadableCause: { readExtras: 'failed' } });
+  });
+
+  it('B5: no unreadableCause when nothing was unreadable', async () => {
+    const result = await compare(fakeIam({ attached: [SECURITY_AUDIT_ARN], inline: ['DevControlReadExtras'], document: encode(contract()) }));
+    expect(result).not.toHaveProperty('unreadableCause');
   });
 
   it('listing refused: unreadable as a whole', async () => {
@@ -405,7 +532,7 @@ describe('compareRolePolicies, version-aware (role contract v2)', () => {
 
   it('the Compute Optimizer policy refused: its verdict unreadable, contract unknown, the rest still reported', async () => {
     const result = await compare(fakeIam({ ...v2Answer, coDocument: denied() }));
-    expect(result).toMatchObject({ unreadable: false, readExtras: 'matches', computeOptimizerRead: 'unreadable', denyExtras: 'matches', roleContractVersion: 'unknown', securityAudit: 'attached' });
+    expect(result).toMatchObject({ unreadable: false, readExtras: 'matches', computeOptimizerRead: 'unreadable', denyExtras: 'matches', roleContractVersion: 'unknown', securityAudit: 'attached', unreadableCause: { computeOptimizerRead: 'denied' } });
   });
 
   it.each([
@@ -421,7 +548,7 @@ describe('compareRolePolicies, version-aware (role contract v2)', () => {
 
   it('DevControlDenyExtras refused: its verdict unreadable, contract unknown, the rest still reported', async () => {
     const result = await compare(fakeIam({ ...v2Answer, denyDocument: denied() }));
-    expect(result).toMatchObject({ unreadable: false, readExtras: 'matches', computeOptimizerRead: 'matches', denyExtras: 'unreadable', roleContractVersion: 'unknown' });
+    expect(result).toMatchObject({ unreadable: false, readExtras: 'matches', computeOptimizerRead: 'matches', denyExtras: 'unreadable', roleContractVersion: 'unknown', unreadableCause: { denyExtras: 'denied' } });
   });
 
   it('a partial update reports each policy and is neither 1 nor 2', async () => {
@@ -514,5 +641,48 @@ describe('the IAM commands of the compare are constructed in connect-policy-comp
     };
     walk(root);
     expect(offenders).toEqual([]);
+  });
+});
+
+describe('both offered modes: offered 1 (today) and offered 2 (simulated here only)', () => {
+  /** The compare module with the template service's current version simulated as `version`. */
+  function compareModuleOffering(version: '1' | '2'): typeof import('../connect-policy-compare') {
+    let mod: typeof import('../connect-policy-compare') | undefined;
+    jest.isolateModules(() => {
+      jest.doMock('../customer-role-template', () => {
+        const actual = jest.requireActual('../customer-role-template');
+        return { ...actual, CURRENT_TEMPLATE_VERSION: version, OFFERED_ROLE_CONTRACT: actual.CUSTOMER_ROLE_TEMPLATES[version].contractVersion };
+      });
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      mod = require('../connect-policy-compare');
+    });
+    jest.dontMock('../customer-role-template');
+    return mod!;
+  }
+  /** A v1 role. Matched by command name: the isolated module loads its own copy of the IAM client classes. */
+  const v1Iam = (): IamSender => ({
+    send: async (command: unknown) => {
+      const name = (command as object).constructor.name;
+      if (name === 'ListAttachedRolePoliciesCommand') return { AttachedPolicies: [SECURITY_AUDIT_ARN, VIEW_ONLY_ACCESS_ARN].map((PolicyArn) => ({ PolicyArn })), IsTruncated: false };
+      if (name === 'ListRolePoliciesCommand') return { PolicyNames: ['DevControlReadExtras'], IsTruncated: false };
+      if (name === 'GetRolePolicyCommand') return { PolicyDocument: encode(contract()) };
+      throw new Error(`unexpected ${name}`);
+    },
+  });
+
+  it.each([
+    ['1', 1, 'current'],
+    ['2', 2, 'supported'],
+  ] as const)('offered %s: a correct v1 role is saved with contractVersion %i and stands %s; no field says differs or outdated', async (version, offered, status) => {
+    const mod = compareModuleOffering(version);
+    const result = await mod.compareRolePolicies({ iam: v1Iam(), roleArn: ROLE_ARN, accountId: ACCOUNT, context: 'test' });
+    expect(result).toEqual({
+      unreadable: false, securityAudit: 'attached', viewOnlyAccess: 'attached', readExtras: 'matches',
+      readOnlyAccess: false, otherAwsManaged: [], otherCount: 0, contractVersion: offered,
+      computeOptimizerRead: 'missing', denyExtras: 'missing', roleContractVersion: 1,
+    });
+    expect(mod.savedContractStatus(result)).toBe(status);
+    expect(mod.savedRoleContractVersion(result)).toBe(1);
+    expect(JSON.stringify(result)).not.toMatch(/differs|outdated/);
   });
 });

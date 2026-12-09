@@ -865,9 +865,12 @@ describe('customer role contract v2 (Compute Optimizer PR-1): DevControlComputeO
       expect(v2).toEqual(v1);
     });
 
-    it('is not published: the manifest holds v1 only, and v1 keeps its pinned bytes', () => {
+    it('is prepared, not offered (PR-1b part 2): the manifest pins v1 and v2, and v1 keeps its pinned bytes', () => {
       const manifest = JSON.parse(fs.readFileSync(path.join(TEMPLATE_DIR, 'published-templates.json'), 'utf8'));
-      expect(Object.keys(manifest)).toEqual(['1']);
+      expect(Object.keys(manifest)).toEqual(['1', '2']);
+      expect(createHash('sha256').update(fs.readFileSync(path.join(TEMPLATE_DIR, 'devcontrol-role.v2.template.json'))).digest('hex'))
+        .toBe(manifest['2'].sourceSha256);
+      // Offered is customer-role-template.ts's CURRENT_TEMPLATE_VERSION, pinned to '1' by customer-role-template.static.test.ts TT9.
       // Also pinned by customer-role-template.static.test.ts TT9.
       expect(createHash('sha256').update(fs.readFileSync(path.join(TEMPLATE_DIR, 'devcontrol-role.v1.template.json'))).digest('hex'))
         .toBe('be50a2ead56e1052db83832692b388c0f42d0fafe8b3308e015b5888a974b0fe');

@@ -69,7 +69,8 @@ describe('render-customer-role-template', () => {
     ['a non-numeric account ID', ['--version', '1', '--platform-account-id', 'abcdefghijkl']],
     ['a 13-digit account ID', ['--version', '1', '--platform-account-id', '1234567890123']],
     ['a missing account ID', ['--version', '1']],
-    ['an unpublished version', ['--version', '2', '--platform-account-id', ACCOUNT]],
+    // v2 is in the manifest since PR-1b part 2 (prepared, not offered); 3 is not.
+    ['an unpublished version', ['--version', '3', '--platform-account-id', ACCOUNT]],
     ['an inherited property as a version', ['--version', 'constructor', '--platform-account-id', ACCOUNT]],
     ['an unknown flag', ['--version', '1', '--platform-account-id', ACCOUNT, '--force', 'yes']],
     ['two account IDs', ['--version', '1', '--platform-account-id', ACCOUNT, '--platform-account-id', '111122223333']],
