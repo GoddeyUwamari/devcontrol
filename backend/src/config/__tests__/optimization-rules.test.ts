@@ -310,3 +310,27 @@ describe('service display names', () => {
     expect(() => serviceDisplayName('Nope')).toThrow('has no display name');
   });
 });
+
+describe('B6 (PR-1b part 2, Option B): preparing or publishing role contract v2 never turns rightsizing on', () => {
+  it('ec2_rightsizing and ecs_rightsizing stay planned, with no issue; the shared gate is off', () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { isEc2RightsizingEnabled } = require('../ec2-rightsizing-rule') as typeof import('../ec2-rightsizing-rule');
+    const byId = Object.fromEntries(OPTIMIZATION_RULES.map((r) => [r.id, r]));
+    for (const id of ['ec2_rightsizing', 'ecs_rightsizing']) {
+      expect({ id, status: byId[id]?.status, issue: (byId[id] as { issue?: string } | undefined)?.issue }).toEqual({ id, status: 'planned', issue: undefined });
+    }
+    expect(getImplementedOptimizationRules().map((r) => r.id)).not.toEqual(expect.arrayContaining(['ec2_rightsizing']));
+    expect(getImplementedOptimizationRules().map((r) => r.id)).not.toEqual(expect.arrayContaining(['ecs_rightsizing']));
+    expect(isEc2RightsizingEnabled()).toBe(false);
+  });
+
+  it('the three gate comments name PR-2, never the role contract v2 publication', () => {
+    const fs = jest.requireActual<typeof import('fs')>('fs');
+    const path = jest.requireActual<typeof import('path')>('path');
+    const src = path.join(__dirname, '..', '..');
+    for (const file of ['config/ec2-rightsizing-rule.ts', 'config/optimization-rules.ts', 'services/cost-optimization.service.ts']) {
+      const text = fs.readFileSync(path.join(src, file), 'utf8');
+      expect({ file, publicationFlips: /until the role contract v2 publication PR/.test(text), namesPr2: text.includes('PR-2') }).toEqual({ file, publicationFlips: false, namesPr2: true });
+    }
+  });
+});

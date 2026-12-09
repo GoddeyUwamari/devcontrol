@@ -443,9 +443,10 @@ class CostOptimizationService {
   /**
    * C4b: EC2 rightsizing runs only while the shared gate is on (isEc2RightsizingEnabled:
    * the catalog rule is 'implemented'; the post-connect permission check uses the same
-   * gate). The rule stays 'planned' until the role contract v2 publication PR (customers
-   * on v1 can't run it), so today no Compute Optimizer call is made and no rightsizing
-   * check is recorded on any run. Tests replace this seam to switch it on.
+   * gate). The rule stays 'planned' until PR-2 (rightsizing itself), not the role contract
+   * v2 publication (Option B, Dec 9: customers on v1 can't run it and get no prompt), so
+   * today no Compute Optimizer call is made and no rightsizing check is recorded on any
+   * run. Tests replace this seam to switch it on.
    */
   private rightsizingEnabled: () => boolean = () => isEc2RightsizingEnabled();
   /** The rightsizing source for a scan's clients (Decision 1: AWS Compute Optimizer only, no fallback). */
