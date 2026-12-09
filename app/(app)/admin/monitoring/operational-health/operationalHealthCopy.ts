@@ -408,16 +408,17 @@ export const EKS_COPY = {
   typeCardOtherRegions: (count: number, n: string) => (count === 1 ? `${n} in another region, not counted` : `${n} in other regions, not counted`),
   /**
    * Board 0 row 14 (V4, copy extension Dec 8): every listed cluster is being created with no health data, being
-   * deleted, or deleted. Only the parts that apply, "being deleted" and "deleted" apart.
+   * deleted, or deleted. Only the parts that apply, "being deleted" and "deleted" apart. It names its scope, the home
+   * region (founder ruling Dec 9, review RN-1): the count is of home-region clusters only.
    */
   noneRunning: 'None running',
-  onlyNeutral: (total: number, parts: { creating: number; beingDeleted: number; deleted: number }) => {
+  onlyNeutral: (total: number, parts: { creating: number; beingDeleted: number; deleted: number }, home: string) => {
     const list = [
       parts.creating > 0 ? `${parts.creating.toLocaleString()} being created` : null,
       parts.beingDeleted > 0 ? `${parts.beingDeleted.toLocaleString()} being deleted` : null,
       parts.deleted > 0 ? `${parts.deleted.toLocaleString()} deleted` : null,
     ].filter(Boolean).join(', ')
-    return `${total.toLocaleString()} EKS ${total === 1 ? 'cluster' : 'clusters'} found: ${list}. No active clusters to check.`
+    return `${total.toLocaleString()} EKS ${total === 1 ? 'cluster' : 'clusters'} found in ${home}: ${list}. No active clusters to check.`
   },
 } as const
 

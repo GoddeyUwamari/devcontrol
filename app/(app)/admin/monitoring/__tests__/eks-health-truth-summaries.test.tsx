@@ -260,20 +260,20 @@ describe('board 0 row 14 (V4): only clusters being created or deleted', () => {
   it('render.tsx V4 with the Dec 8 extension: "None running", "No active clusters to check."', () => {
     expect(eksMonitorRow(only({ creating_no_health_data: 1, being_deleted: 1 }), FRESH)).toEqual({
       key: 'type:eks', label: 'EKS · cluster status, health issues · control plane only', service: 'EKS', signals: 'cluster status, health issues · control plane only',
-      state: 'none_found', stateText: 'None running', reason: '2 EKS clusters found: 1 being created, 1 being deleted. No active clusters to check.', link: null, retry: null,
+      state: 'none_found', stateText: 'None running', reason: '2 EKS clusters found in us-east-1: 1 being created, 1 being deleted. No active clusters to check.', link: null, retry: null,
     })
   })
 
   it('only the parts that apply; "being deleted" and "deleted" kept apart; standard singular', () => {
-    expect(eksMonitorRow(only({ deleted: 1 }), FRESH).reason).toBe('1 EKS cluster found: 1 deleted. No active clusters to check.')
+    expect(eksMonitorRow(only({ deleted: 1 }), FRESH).reason).toBe('1 EKS cluster found in us-east-1: 1 deleted. No active clusters to check.')
     expect(eksMonitorRow(only({ creating_no_health_data: 2, being_deleted: 1, deleted: 3 }), FRESH).reason).toBe(
-      '6 EKS clusters found: 2 being created, 1 being deleted, 3 deleted. No active clusters to check.',
+      '6 EKS clusters found in us-east-1: 2 being created, 1 being deleted, 3 deleted. No active clusters to check.',
     )
   })
 
   it('the mismatch note still shows (it never changes the state); no not-checked line', () => {
     expect(eksMonitorRow(only({ being_deleted: 1 }), { ...FRESH, extended_support_mismatch: true })).toMatchObject({
-      state: 'none_found', stateText: 'None running', reason: `1 EKS cluster found: 1 being deleted. No active clusters to check. ${EKS_COPY.mismatch}`,
+      state: 'none_found', stateText: 'None running', reason: `1 EKS cluster found in us-east-1: 1 being deleted. No active clusters to check. ${EKS_COPY.mismatch}`,
     })
   })
 
@@ -283,9 +283,20 @@ describe('board 0 row 14 (V4): only clusters being created or deleted', () => {
   it('V4 also with clusters in other regions (L-1): the home clusters, then row 9\'s other-region sentence; never "Monitored"', () => {
     expect(eksMonitorRow(only({ creating_no_health_data: 1, outside_region_checked: 1 }, { outside_scope: 1 }), FRESH)).toMatchObject({
       state: 'none_found', stateText: 'None running',
-      reason: '1 EKS cluster found: 1 being created. No active clusters to check. 1 EKS cluster in another region isn’t counted here.',
+      reason: '1 EKS cluster found in us-east-1: 1 being created. No active clusters to check. 1 EKS cluster in another region isn’t counted here.',
     })
     expect(eksMonitorRow(okResources(FLEET_TYPES), FRESH).state).toBe('monitored')
+  })
+
+  it('names its scope, the home region (founder ruling Dec 9, review RN-1), then the other-region line when present', () => {
+    expect(eksMonitorRow(only({ creating_no_health_data: 1 }), FRESH).reason).toBe('1 EKS cluster found in us-east-1: 1 being created. No active clusters to check.')
+    expect(EKS_COPY.onlyNeutral(1, { creating: 1, beingDeleted: 0, deleted: 0 }, 'us-east-1')).toBe('1 EKS cluster found in us-east-1: 1 being created. No active clusters to check.')
+    // The region is the response's home region, never a fixed one.
+    const euHome = okResources({ eks: eksBd({ stopped: 2, outside_scope: 1 }, { being_deleted: 1, deleted: 1, outside_region_checked: 1 }) }) as { state: 'ok'; data: ResourcesData }
+    expect(eksMonitorRow({ state: 'ok', data: { ...euHome.data, region: 'eu-west-2' } as ResourcesData }, FRESH)).toMatchObject({
+      state: 'none_found', stateText: 'None running',
+      reason: '2 EKS clusters found in eu-west-2: 1 being deleted, 1 deleted. No active clusters to check. 1 EKS cluster in another region isn’t counted here.',
+    })
   })
 
   it('no split in the answer: "None running" with no parts (never a guess), never "Monitored"', () => {
@@ -305,7 +316,7 @@ describe('founder ruling Dec 9 (review L-1): "Monitored" only when a cluster has
     const [state, text] = states(eks)
     expect(state).not.toBe('monitored')
     expect(text).not.toBe('Monitored')
-    expect(states(eks)).toEqual(['none_found', 'None running', '1 EKS cluster found: 1 being created. No active clusters to check. 1 EKS cluster in another region isn’t counted here.'])
+    expect(states(eks)).toEqual(['none_found', 'None running', '1 EKS cluster found in us-east-1: 1 being created. No active clusters to check. 1 EKS cluster in another region isn’t counted here.'])
   })
 
   it('"Monitored" with one result of any kind: passing, needs attention or failing', () => {
@@ -324,9 +335,9 @@ describe('founder ruling Dec 9 (review L-1): "Monitored" only when a cluster has
   })
 
   it('"None running" when every home-region cluster is being created or deleted', () => {
-    expect(states(eksBd({ stopped: 3 }, { creating_no_health_data: 1, being_deleted: 1, deleted: 1 }))).toEqual(['none_found', 'None running', '3 EKS clusters found: 1 being created, 1 being deleted, 1 deleted. No active clusters to check.'])
+    expect(states(eksBd({ stopped: 3 }, { creating_no_health_data: 1, being_deleted: 1, deleted: 1 }))).toEqual(['none_found', 'None running', '3 EKS clusters found in us-east-1: 1 being created, 1 being deleted, 1 deleted. No active clusters to check.'])
     expect(states(eksBd({ stopped: 1, outside_scope: 2 }, { being_deleted: 1, outside_region_checked: 2 }))[2]).toBe(
-      '1 EKS cluster found: 1 being deleted. No active clusters to check. 2 EKS clusters in other regions aren’t counted here.',
+      '1 EKS cluster found in us-east-1: 1 being deleted. No active clusters to check. 2 EKS clusters in other regions aren’t counted here.',
     )
   })
 

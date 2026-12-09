@@ -600,8 +600,8 @@ function typeRow(
  *   states below, which the incomplete list can't support.
  * - Checks with no result: "Couldn't check · No check result yet."
  * - "None running" (V4) when every home-region cluster is being created with no health data, being deleted or
- *   deleted. Clusters in other regions may be listed too: V4's sentence counts the home ones, then row 9's
- *   other-region sentence names the rest.
+ *   deleted. Clusters in other regions may be listed too: V4's sentence counts the home ones and names the home
+ *   region, then row 9's other-region sentence names the rest.
  * - Every listed cluster in another region (L-2): the neutral "Not counted here" with L-2's reason (founder ruling Dec 9),
  *   whatever those clusters' own results; never green, never "Couldn't check".
  * - Otherwise "Couldn't check": no cluster has a result.
@@ -626,7 +626,7 @@ function eksFoundRow(
   if (allHomeNeutral) {
     // Without round 5's split the parts can't be named (never a guess): the state alone.
     const reason = split
-      ? [EKS_COPY.onlyNeutral(b.stopped, { creating: split.creating, beingDeleted: split.beingDeleted, deleted: split.deleted }), otherRegions > 0 ? EKS_COPY.bannerOutside(otherRegions) : null].filter(Boolean).join(' ')
+      ? [EKS_COPY.onlyNeutral(b.stopped, { creating: split.creating, beingDeleted: split.beingDeleted, deleted: split.deleted }, home), otherRegions > 0 ? EKS_COPY.bannerOutside(otherRegions) : null].filter(Boolean).join(' ')
       : null
     return row('none_found', EKS_COPY.noneRunning, reason)
   }
