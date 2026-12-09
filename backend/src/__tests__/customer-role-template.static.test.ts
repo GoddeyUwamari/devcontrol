@@ -268,8 +268,7 @@ describe('TT9 published versions are frozen and linked to the contract', () => {
     try {
       for (const name of ['CONNECT_TEMPLATE_VERSION', 'CONNECT_OFFERED_TEMPLATE_VERSION', 'OFFERED_TEMPLATE_VERSION', 'CURRENT_TEMPLATE_VERSION', 'NEXT_PUBLIC_OFFERED_TEMPLATE_VERSION']) process.env[name] = '2';
       jest.isolateModules(() => {
-        // eslint-disable-next-line @typescript-eslint/no-var-requires
-        const fresh = require('../services/customer-role-template') as typeof import('../services/customer-role-template');
+        const fresh = jest.requireActual<typeof import('../services/customer-role-template')>('../services/customer-role-template');
         expect(fresh.CURRENT_TEMPLATE_VERSION).toBe(CURRENT_TEMPLATE_VERSION);
         expect(fresh.OFFERED_ROLE_CONTRACT).toBe(OFFERED_ROLE_CONTRACT);
         expect(fresh.isOfferableTemplateVersion('2')).toBe(isOfferableTemplateVersion('2'));
