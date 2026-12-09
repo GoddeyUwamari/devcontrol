@@ -341,3 +341,23 @@ export function legacyEksReasonOf(detail: EksClusterHealthDetail): string | null
 export function isEksCountedOnDashboard(region: string | null | undefined, homeRegion: string): boolean {
   return typeof region === 'string' && region === homeRegion
 }
+
+/**
+ * Fix round 5 (G2, G3): the lifecycle split behind the neutral counts, one rule for Operational
+ * Health's type breakdown and the Dashboard's healthSummary.eks:
+ *   creating_no_health_data  CREATING and AWS returned no health data (R2, health `neutral`). A
+ *                            creating cluster judged on its health data is NOT this: it is counted
+ *                            by its verdict.
+ *   being_deleted            DELETING, whatever its health data says (FD-3, excluded).
+ *   deleted                  DescribeCluster said the cluster doesn't exist (FD-3, not found).
+ *   null                     any other cluster.
+ */
+export type EksLifecycleSplit = 'creating_no_health_data' | 'being_deleted' | 'deleted'
+
+export function eksLifecycleSplitOf(detail: Pick<EksClusterHealthDetail, 'lifecycle' | 'health'> | null | undefined): EksLifecycleSplit | null {
+  if (!detail) return null
+  if (detail.lifecycle === 'not_found' || detail.health === 'not_found') return 'deleted'
+  if (detail.lifecycle === 'deleting') return 'being_deleted'
+  if (detail.lifecycle === 'creating' && detail.health === 'neutral') return 'creating_no_health_data'
+  return null
+}

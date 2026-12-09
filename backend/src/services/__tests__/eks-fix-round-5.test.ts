@@ -16,7 +16,7 @@
 import { EKSClient } from '@aws-sdk/client-eks'
 import { CloudWatchService, type CloudWatchServiceHealth } from '../cloudwatch.service'
 import { breakdownOf, observabilityRowFor, typeSummaryOf, type ObservabilityRow, type RowContext } from '../observability-states'
-import { ACCOUNT, ANSWERS, EU, HOME, MOCK_FLEET, WEST, type AnswerKey, type FleetCluster } from './eks-fix-round-5-fleet'
+import { ACCOUNT, ANSWERS, EU, HOME, MOCK_FLEET, WEST, bigFleet, type AnswerKey, type FleetCluster } from './eks-fix-round-5-fleet'
 
 const SWEEP_AT = new Date('2026-12-08T12:00:00Z')
 const ctx: RowContext = { accountId: ACCOUNT, region: HOME, rangeLabel: '1h', sweepAt: SWEEP_AT, blockFailed: false, stored: undefined }
@@ -204,5 +204,57 @@ describe('G1: an EKS cluster in another region carries its real result', () => {
     // prod passes in us-west-2 but is not a passing home resource; dr-cluster is not a home couldn't-check.
     expect(now.fleet).toMatchObject({ count: 12, measured: 7, passing: 3, failing: 2, needs_attention: 1, check_unknown: 1, check_failed: 0, outside_scope: 2 })
     expect(now.byType.eks).toMatchObject({ count: 10, measured: 5, passing: 1, check_unknown: 1, check_failed: 0, outside_scope: 2 })
+  })
+})
+
+describe('G2: Operational Health type breakdown splits EKS "stopped"', () => {
+  it('the mock fleet: 1 creating with no health data, 1 being deleted, 1 deleted, 2 in other regions; stopped stays 3', async () => {
+    const rows = [...EC2_OH, ...(await evaluateFleet(MOCK_FLEET)).map((e) => e.oh)]
+    const { byType, fleet } = breakdownOf(rows)
+    expect(byType.eks).toEqual({
+      count: 10,
+      measured: 5,
+      passing: 1,
+      needs_attention: 1,
+      failing: 2,
+      check_unknown: 1,
+      check_failed: 0,
+      neutral: 3,
+      stopped: 3,
+      no_activity: 0,
+      not_enough_traffic: 0,
+      not_measured: 0,
+      outside_scope: 2,
+      reporting: 4,
+      no_telemetry: 0,
+      unknown: 1,
+      creating_no_health_data: 1,
+      being_deleted: 1,
+      deleted: 1,
+      outside_region_checked: 2,
+    })
+    // Only the EKS type gains them; other types and the fleet are unchanged.
+    expect(byType.ec2).not.toHaveProperty('creating_no_health_data')
+    expect(fleet).not.toHaveProperty('creating_no_health_data')
+    expect(fleet).not.toHaveProperty('outside_region_checked')
+  })
+
+  it('a creating cluster judged on health data is not "creating with no health data"; a deleting cluster with an issue is being deleted, not failing', async () => {
+    const rows = (await Promise.all([evaluate('a', HOME, 'creatingIssue'), evaluate('b', HOME, 'creatingPassing'), evaluate('c', HOME, 'deletingWithIssue')])).map((e) => e.oh)
+    expect(breakdownOf(rows).byType.eks).toMatchObject({ failing: 1, passing: 1, stopped: 1, creating_no_health_data: 0, being_deleted: 1, deleted: 0 })
+  })
+
+  it('the split adds up to stopped, and outside_region_checked counts only described other-region EKS clusters (outside_scope keeps its value)', async () => {
+    const rows = (await evaluateFleet(bigFleet())).map((e) => e.oh)
+    rows.push(observabilityRowFor(inventoryRow('not-described', EU) as any, undefined, undefined, ctx))
+    const eks = breakdownOf(rows).byType.eks
+    expect(eks).toMatchObject({ count: 43, stopped: 13, creating_no_health_data: 6, being_deleted: 4, deleted: 3, outside_scope: 7, outside_region_checked: 6 })
+    expect(eks.creating_no_health_data! + eks.being_deleted! + eks.deleted!).toBe(eks.stopped)
+  })
+
+  it('a type with no EKS rows gets no EKS keys; an EKS type always has all four (0 when none)', async () => {
+    expect(breakdownOf(EC2_OH).byType.ec2).not.toHaveProperty('deleted')
+    const { oh } = await evaluate('only', HOME, 'passing')
+    expect(breakdownOf([oh]).byType.eks).toMatchObject({ creating_no_health_data: 0, being_deleted: 0, deleted: 0, outside_region_checked: 0 })
   })
 })

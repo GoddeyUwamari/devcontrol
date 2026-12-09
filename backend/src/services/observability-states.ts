@@ -55,7 +55,7 @@
  * adds states beside them.
  */
 import type { QueryOutcome } from './cloudwatch-metric-batch.util'
-import { isEksCountedOnDashboard, type EksClusterHealthDetail, type EksCouldntCheckReason, type EksHealthResult, type EksIssueCode, type EksIssueSeverity, type EksLifecycle } from './eks-cluster-health'
+import { eksLifecycleSplitOf, isEksCountedOnDashboard, type EksClusterHealthDetail, type EksCouldntCheckReason, type EksHealthResult, type EksIssueCode, type EksIssueSeverity, type EksLifecycle } from './eks-cluster-health'
 import { ecsPlacingKinds, type EcsCapacityProviderKind, type EcsLaunchType, type EcsServiceHealthDetail, type EcsServiceState, type EcsStateReason } from './ecs-service-health'
 
 export type CheckStatus = 'passing' | 'needs_attention' | 'failing' | 'stopped' | 'not_measured' | 'unknown'
@@ -184,7 +184,23 @@ export interface ObservabilityBreakdown {
   reporting: number
   no_telemetry: number
   unknown: number
+  // Fix round 5 (G2), additive, on the EKS type's breakdown only (never another type's, never
+  // fleet_summary): the split behind EKS `stopped` (which keeps its value, so
+  // creating_no_health_data + being_deleted + deleted = stopped), and the EKS clusters in
+  // other regions that the sweep checked (G1's own_region_result rows; each is also, as before,
+  // in outside_scope). Rule: eksLifecycleSplitOf in eks-cluster-health.ts.
+  /** Home region, CREATING with no health data from AWS (a creating cluster judged on its health data is not here). */
+  creating_no_health_data?: number
+  /** Home region, DELETING. */
+  being_deleted?: number
+  /** Home region, deleted (DescribeCluster: not found). */
+  deleted?: number
+  /** Other regions, checked (carry own_region_result): listed, not counted in any home total. */
+  outside_region_checked?: number
 }
+
+/** The EKS-only keys of ObservabilityBreakdown (G2). */
+const EKS_BREAKDOWN_KEYS = ['creating_no_health_data', 'being_deleted', 'deleted', 'outside_region_checked'] as const
 
 /** How one resource's queries ended, recorded by the evaluator that ran them. */
 export interface ResourceEvidence {
@@ -748,7 +764,9 @@ const emptyBreakdown = (): ObservabilityBreakdown => ({
   unknown: 0,
 })
 
-function addToBreakdown(b: ObservabilityBreakdown, row: Pick<ObservabilityRow, 'check_status' | 'unknown_reason' | 'telemetry'>): void {
+type BreakdownRow = Pick<ObservabilityRow, 'resource_type' | 'check_status' | 'unknown_reason' | 'telemetry' | 'eks' | 'own_region_result'>
+
+function addToBreakdown(b: ObservabilityBreakdown, row: BreakdownRow): void {
   b.count += 1
   if (row.check_status === 'not_measured') {
     b.not_measured += 1
@@ -778,16 +796,36 @@ function addToBreakdown(b: ObservabilityBreakdown, row: Pick<ObservabilityRow, '
   b[row.telemetry] += 1
 }
 
-/** Per-type and fleet-wide breakdowns over every row (OB2.1). */
-export function breakdownOf(rows: Array<Pick<ObservabilityRow, 'resource_type' | 'check_status' | 'unknown_reason' | 'telemetry'>>): {
+/**
+ * G2: an EKS row's place in the EKS-only split. The lifecycle keys split `stopped` (only rows
+ * whose check_status is stopped, so they always add up to it); outside_region_checked counts
+ * the other-region rows that carry their real result. Every existing key is counted by
+ * addToBreakdown alone, exactly as before.
+ */
+function addToEksSplit(b: ObservabilityBreakdown, row: BreakdownRow): void {
+  if (row.check_status === 'stopped') {
+    const split = eksLifecycleSplitOf(row.eks)
+    if (split) b[split] = (b[split] ?? 0) + 1
+  } else if (row.unknown_reason === 'outside_region' && row.own_region_result) {
+    b.outside_region_checked = (b.outside_region_checked ?? 0) + 1
+  }
+}
+
+/** Per-type and fleet-wide breakdowns over every row (OB2.1); the EKS type also gets G2's split. */
+export function breakdownOf(rows: BreakdownRow[]): {
   byType: Record<string, ObservabilityBreakdown>
   fleet: ObservabilityBreakdown
 } {
   const byType: Record<string, ObservabilityBreakdown> = {}
   const fleet = emptyBreakdown()
   for (const row of rows) {
-    addToBreakdown((byType[row.resource_type] ??= emptyBreakdown()), row)
+    const b = (byType[row.resource_type] ??= emptyBreakdown())
+    addToBreakdown(b, row)
     addToBreakdown(fleet, row)
+    if (row.resource_type === 'eks') {
+      for (const key of EKS_BREAKDOWN_KEYS) b[key] ??= 0
+      addToEksSplit(b, row)
+    }
   }
   return { byType, fleet }
 }

@@ -24,6 +24,12 @@
  * `counted_on_dashboard` (true: home region), regenerated the same way; `git diff` shows that
  * key, on the EKS row of each answer, as the only change.
  *
+ * A fourth (EKS health truth fix round 5, G2, 2026-12-08): type_breakdown.eks's additive
+ * creating_no_health_data, being_deleted, deleted and outside_region_checked (all 0: the fleet's one
+ * cluster is active in the home region), regenerated the same way; a deep JSON diff against the
+ * previous file shows those four keys, in each answer's type_breakdown.eks, as the only change.
+ * (G1's own_region_result is not here: the fleet has no EKS cluster outside the home region.)
+ *
  * The requests include the table parameters (q, filter, page) and table values
  * other than 1: before O2 they were ignored, and without table=1 they still are.
  */
