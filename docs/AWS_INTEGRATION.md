@@ -33,13 +33,13 @@ The role gets three things:
 2. The AWS managed policy `ViewOnlyAccess` (`arn:aws:iam::aws:policy/job-function/ViewOnlyAccess`).
 3. An inline policy named `DevControlReadExtras`, from [`lib/aws/customer-role-inline-policy.json`](../lib/aws/customer-role-inline-policy.json) (the connect page shows the same file). It allows `ce:GetCostAndUsage` and `resource-explorer-2:Search` on the account's own Resource Explorer views, and explicitly denies a list of reads DevControl does not use (object listings and ACLs, instance user data, function and task environment variables, logs, event history, templates). The customer replaces `<ACCOUNT_ID>` with their 12-digit account ID.
 
-Together these let DevControl read configuration and metadata. They do not let it read the contents of S3 objects, DynamoDB items or other stored data, and they grant no write access. They do not keep every value out of DevControl's process: `lambda:ListFunctions` returns function environment variables, which DevControl does not store or log.
+Together these let DevControl read configuration and metadata. They do not let it read the contents of S3 objects or DynamoDB items, and they don't let it change, stop or delete your resources. They do not keep every value out of DevControl's process: `lambda:ListFunctions` returns function environment variables, which DevControl does not store or log.
 
 `backend/src/__tests__/customer-role-iam-coverage.static.test.ts` maps every AWS SDK command the backend sends with this role to its IAM action and checks it against fixed snapshots of the managed policies (`backend/src/__tests__/fixtures/iam/`) and the inline policy. A new AWS call fails that test until it is mapped and allowed. A call that hits the Deny list needs a customer-role policy change: get approval, update this page and the connect page, and plan the change for existing roles.
 
 **Remediation never uses this role.** No write action may be added to it, by these instructions, a template or an in-app suggestion. Any future remediation needs its own, separately approved role.
 
-**Roles connected with `ReadOnlyAccess`** keep working: it allows everything DevControl calls. To narrow such a role, attach the three policies above first, then detach `ReadOnlyAccess`. The role ARN, trust policy and external ID stay the same, so nothing changes in DevControl.
+**Roles connected with `ReadOnlyAccess`** keep working: it allows everything DevControl calls. To narrow such a role, attach the policies above first, then detach `ReadOnlyAccess`. The role ARN, trust policy and external ID stay the same, so nothing changes in DevControl.
 
 The endpoints behind this flow are `GET /api/aws/accounts/connect-init`, `POST /api/aws/accounts` and `GET /api/aws/accounts`.
 
