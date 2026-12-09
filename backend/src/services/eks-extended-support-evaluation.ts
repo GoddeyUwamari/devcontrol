@@ -119,16 +119,22 @@ function policyOf(cluster: Cluster): EksPolicy {
  */
 export function judgeEksCluster(cluster: Cluster | undefined, listedName: string, scan: { region: string; accountId: string }): EksClusterVerdict {
   if (!cluster || typeof cluster !== 'object') return { kind: 'couldnt_check', reason: 'describe_failed' };
-  // 1. Not an EKS cluster in an AWS Region that the surcharge applies to.
-  if (present(cluster.outpostConfig)) return { kind: 'excluded', reason: 'outposts_local' };
-  if (present(cluster.connectorConfig)) return { kind: 'excluded', reason: 'connected' };
+  const arn = parseEksClusterArn(cluster.arn);
+  const identified = !!arn && arn.region === scan.region && arn.accountId === scan.accountId && arn.name === listedName && cluster.name === listedName;
+  // 1. Not an EKS cluster in an AWS Region that the surcharge applies to. EKS fix round 4 (F1,
+  //    founder ruling Dec 8, Option 5): only a cluster whose identity is verified first (this
+  //    scan's account and region, the listed name) is classified as Outposts / connected; such an
+  //    exclusion makes the coverage API's extended-support mismatch flag's comparability unknown.
+  //    Any other is couldn't check (identity_mismatch), like every cluster whose identity
+  //    doesn't match.
+  if (present(cluster.outpostConfig) || present(cluster.connectorConfig)) {
+    if (!identified) return { kind: 'couldnt_check', reason: 'identity_mismatch' };
+    return present(cluster.outpostConfig) ? { kind: 'excluded', reason: 'outposts_local' } : { kind: 'excluded', reason: 'connected' };
+  }
   // 2. Going away.
   if (cluster.status === 'DELETING') return { kind: 'excluded', reason: 'deleting' };
   // 3. Identity, status, version.
-  const arn = parseEksClusterArn(cluster.arn);
-  if (!arn || arn.region !== scan.region || arn.accountId !== scan.accountId || arn.name !== listedName || cluster.name !== listedName) {
-    return { kind: 'couldnt_check', reason: 'identity_mismatch' };
-  }
+  if (!identified) return { kind: 'couldnt_check', reason: 'identity_mismatch' };
   if (cluster.status !== EKS_EXTENDED_SUPPORT_RULE.decisions.evaluated_cluster_status) return { kind: 'couldnt_check', reason: 'cluster_status' };
   if (typeof cluster.version !== 'string' || cluster.version.length === 0) return { kind: 'couldnt_check', reason: 'version_missing' };
   return { kind: 'candidate', candidate: { name: listedName, version: cluster.version, policy: policyOf(cluster) } };

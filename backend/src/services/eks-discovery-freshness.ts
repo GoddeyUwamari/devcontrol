@@ -35,16 +35,18 @@
  * Then each listed cluster is one of:
  *   - positively identified as not comparable: an EKS connected cluster or an Outposts cluster
  *     (excluded.connected / excluded.outposts_local: DescribeCluster returned its
- *     connectorConfig / outpostConfig). Left out of the comparison;
+ *     connectorConfig / outpostConfig, for a cluster whose account, region and name were verified
+ *     first). Fix round 4 (F1, Option 5): any such cluster makes the whole comparison's
+ *     comparability unknown, so no mismatch is asserted;
  *   - comparable: DescribeCluster identified it as a regular cluster of this account and region
  *     (flagged, not flagged, or a version-level couldn't check);
  *   - of unknown comparability: not described (describe_failed), deleted since the listing
  *     (not_found), being deleted (deleting), an identity that doesn't match the scan
  *     (identity_mismatch), or a status the check doesn't evaluate (cluster_status: CREATING,
  *     UPDATING, PENDING, FAILED; a new cluster may not be indexed yet).
- * The discovered count is consistent with any number between `comparable` and
- * `comparable + not_comparable`; only a count outside that range is a mismatch, so a cluster of
- * unknown comparability never contributes to one.
+ * With no identified exclusion, the discovered count is consistent with any number between
+ * `comparable` and `comparable + not_comparable`; only a count outside that range is a mismatch,
+ * so a cluster of unknown comparability never contributes to one.
  */
 import { ISSUE_EKS_EXTENDED_SUPPORT } from '../config/optimization-rules'
 import {
@@ -185,8 +187,16 @@ export function extendedSupportComparabilityOf(stored: unknown): ComparabilityCo
   return { listed: counts.evaluated, excluded_identified: excluded, comparable, unknown_comparability: unknown }
 }
 
-/** A mismatch only when the discovered count is outside what the comparable clusters allow. */
-export function isExtendedSupportMismatch(counts: Pick<ComparabilityCounts, 'comparable' | 'unknown_comparability'>, discovered: number): boolean {
+/**
+ * A mismatch only when the discovered count is outside what the comparable clusters allow.
+ * Fix round 4 (F1, founder ruling Dec 8, Option 5): when the scan excluded any verified connected
+ * or Outposts cluster (excluded_identified; judgeEksCluster verifies the account, region and name
+ * before classifying one), comparability is unknown: Resource Explorer may or may not index those
+ * clusters, and the stored counts carry no identity to tell (counts only, by contract). Never a
+ * mismatch then, in either direction.
+ */
+export function isExtendedSupportMismatch(counts: Pick<ComparabilityCounts, 'excluded_identified' | 'comparable' | 'unknown_comparability'>, discovered: number): boolean {
+  if (counts.excluded_identified > 0) return false
   return discovered < counts.comparable || discovered > counts.comparable + counts.unknown_comparability
 }
 

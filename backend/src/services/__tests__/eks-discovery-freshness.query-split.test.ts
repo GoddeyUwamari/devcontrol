@@ -292,8 +292,12 @@ describe('behaviour preservation: the split read equals the 6ebe34cf statement o
       check: { listed: 3, excluded_identified: 1, comparable: 1, unknown_comparability: 1, discovered: 2, checkedHoursAgo: 2 },
     })
     await cluster(org, 'c')
+    // Fix round 4 (F1, Option 5): a verified connected exclusion makes comparability unknown, so
+    // even a third discovered cluster is no mismatch (it was one before). Both readers share the
+    // pure eksDiscoveryFreshnessOf, so old = new still pins the SQL; the upper bound without an
+    // exclusion is pinned in eks-extended-support-mismatch.option5.test.ts.
     await expectBothRead(org, at(240), {
-      lastHoursAgo: 1, stale: false, extended_support_mismatch: true,
+      lastHoursAgo: 1, stale: false, extended_support_mismatch: false,
       check: { listed: 3, excluded_identified: 1, comparable: 1, unknown_comparability: 1, discovered: 3, checkedHoursAgo: 2 },
     })
   })

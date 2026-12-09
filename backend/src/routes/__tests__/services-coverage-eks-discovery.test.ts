@@ -12,7 +12,9 @@
  *   - the extended-support flag compares the newest completed cost scan created after the
  *     current connection (fix round 1, R5) with the home region's discovered (not terminated)
  *     EKS rows; connected / Outposts clusters left out only when identified, unknown
- *     comparability never a mismatch; absent without such a check or a connection time;
+ *     comparability never a mismatch; absent without such a check or a connection time; any
+ *     verified connected / Outposts exclusion makes comparability unknown: never a mismatch
+ *     (fix round 4, F1, Option 5);
  *   - the flag changes nothing else in the coverage response (R5);
  *   - nothing crosses organizations: by the explicit predicates and by RLS alone.
  */
@@ -282,6 +284,46 @@ describe('R5: the mismatch flag fails safe', () => {
     const { eks_discovery: a, ...restWithout } = without
     const { eks_discovery: b, ...restWith } = withFlag
     expect(restWith).toEqual(restWithout)
+    expect([b.last_successful_at, b.stale]).toEqual([a.last_successful_at, a.stale])
+  })
+})
+
+describe('F1 (fix round 4, Option 5): verified connected / Outposts exclusions make comparability unknown', () => {
+  it('a verified exclusion suppresses the mismatch even when Resource Explorer lists additional clusters', async () => {
+    const org = await orgWith()
+    await job(org.orgId, 1)
+    for (const name of ['a', 'b', 'c', 'd']) await cluster(org.orgId, name)
+    await costRun(org.orgId, 2, 2, { connected: 1 })
+    expect((await coverageOf(org)).eks_discovery).toMatchObject({
+      stale: false,
+      extended_support_mismatch: false,
+      extended_support_check: { listed: 2, excluded_identified: 1, comparable: 1, unknown_comparability: 0, discovered: 4 },
+    })
+  })
+
+  it('with no verified exclusion, a genuinely missing regular cluster still triggers the mismatch', async () => {
+    const org = await orgWith()
+    await job(org.orgId, 1)
+    await cluster(org.orgId, 'a')
+    await costRun(org.orgId, 2, 2)
+    expect((await coverageOf(org)).eks_discovery).toMatchObject({
+      extended_support_mismatch: true,
+      extended_support_check: { listed: 2, excluded_identified: 0, comparable: 2, discovered: 1 },
+    })
+  })
+
+  it('the suppressed flag changes nothing else in the coverage response (counts, scan completeness, stale)', async () => {
+    const org = await orgWith()
+    await job(org.orgId, 1)
+    await cluster(org.orgId, 'a')
+    await cluster(org.orgId, 'b')
+    const without = await coverageOf(org)
+    await costRun(org.orgId, 2, 2, { connected: 1 })
+    const suppressed = await coverageOf(org)
+    expect(suppressed.eks_discovery.extended_support_mismatch).toBe(false)
+    const { eks_discovery: a, ...restWithout } = without
+    const { eks_discovery: b, ...restSuppressed } = suppressed
+    expect(restSuppressed).toEqual(restWithout)
     expect([b.last_successful_at, b.stale]).toEqual([a.last_successful_at, a.stale])
   })
 })
