@@ -206,7 +206,7 @@ describe('repository: fenced, monotonic health writes', () => {
     expect(await claimCheckAgain(a.org_id, id, a.id)).toEqual({ ok: true });
   });
 
-  it('role contract v2 (Compute Optimizer PR-1, PR-1b): the verdicts and the role contract are saved in policy_result, and not served', async () => {
+  it('role contract v2 (Compute Optimizer PR-1, PR-1b): the verdicts and the role contract are saved in policy_result; PR-1b part 2 serves the verdicts and a RECOMPUTED contract and status', async () => {
     const a = await orgWithConnection();
     const id = await storedIdentity(a);
     const v1Role = {
@@ -217,13 +217,23 @@ describe('repository: fenced, monotonic health writes', () => {
     expect(await savePolicyResult(a.org_id, id, a.id, { result: v1Role, at: new Date(), trigger: 'connect' })).toBe(true);
     const saved = (await row(a))!;
     expect(saved.policy_result).toMatchObject({ readExtras: 'matches', computeOptimizerRead: 'missing', denyExtras: 'missing', roleContractVersion: 1 });
-    // policy_contract_version stays the contract the compare checked against.
+    // policy_contract_version stays the offered contract at compare time (1 today).
     expect(saved.policy_contract_version).toBe(1);
     const served = connectionChecksView(saved, new Date()).policyCheck!;
-    expect(served).toMatchObject({ readExtras: 'matches', contractVersion: 1 });
-    expect(served).not.toHaveProperty('computeOptimizerRead');
-    expect(served).not.toHaveProperty('denyExtras');
-    expect(served).not.toHaveProperty('roleContractVersion');
+    expect(served).toMatchObject({ readExtras: 'matches', contractVersion: 1, computeOptimizerRead: 'missing', denyExtras: 'missing', roleContractVersion: 1, contractStatus: 'current', unreadableCause: {} });
+
+    // B3: a #416-era row (stored "2", no DenyExtras verdict) round-trips through the database and is served as unknown.
+    const era416 = { ...v1Role, computeOptimizerRead: 'matches' as const, roleContractVersion: 2 as const } as Record<string, unknown>;
+    delete era416.denyExtras;
+    expect(await savePolicyResult(a.org_id, id, a.id, { result: era416 as never, at: new Date(Date.now() + 1000), trigger: 'check_again' })).toBe(true);
+    const old = connectionChecksView((await row(a))!, new Date()).policyCheck!;
+    expect((await row(a))!.policy_result).toMatchObject({ roleContractVersion: 2 });
+    expect(old).toMatchObject({ computeOptimizerRead: 'matches', denyExtras: null, roleContractVersion: 'unknown', contractStatus: 'unknown' });
+
+    // B5: the causes round-trip.
+    const causes = { ...v1Role, readExtras: 'unreadable' as const, denyExtras: 'unreadable' as const, roleContractVersion: 'unknown' as const, unreadableCause: { readExtras: 'denied' as const, denyExtras: 'failed' as const } };
+    expect(await savePolicyResult(a.org_id, id, a.id, { result: causes, at: new Date(Date.now() + 2000), trigger: 'check_again' })).toBe(true);
+    expect(connectionChecksView((await row(a))!, new Date()).policyCheck).toMatchObject({ unreadableCause: { readExtras: 'denied', denyExtras: 'failed' }, contractStatus: 'unknown' });
   });
 });
 

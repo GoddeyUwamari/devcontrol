@@ -32,7 +32,17 @@ import {
   type HealthDisplay,
   type HealthRow,
 } from '../services/connection-health';
-import type { PolicyCompareResult } from '../services/connect-policy-compare';
+import {
+  savedContractStatus,
+  savedRoleContractVersion,
+  savedUnreadableCause,
+  type InlinePolicyVerdict,
+  type InlineVerdictField,
+  type PolicyCompareResult,
+  type RoleContractStatus,
+  type RoleContractVersion,
+  type UnreadableCause,
+} from '../services/connect-policy-compare';
 import {
   COST_EXPLORER_ACTION,
   isKnownPermissionStatus,
@@ -422,9 +432,36 @@ export interface ConnectionChecksView {
   health: HealthDisplay;
   roleReplacedAt: string | null;
   permissionCheck: { checks: PermissionCheckEntry[]; checkedAt: string; trigger: PermissionTrigger } | null;
-  policyCheck: (PolicyCompareResult & { checkedAt: string; trigger: PolicyTrigger }) | null;
+  policyCheck: ServedPolicyCheck | null;
   refusedSources: { scannedAt: string; sources: { source: string; action: string }[] } | null;
 }
+
+/**
+ * The served policy compare (PR-1b part 2, B1). Per-policy verdicts as saved; the role's contract
+ * and its standing RECOMPUTED at read time from the saved verdicts (never the stored scalar, B3)
+ * against today's offered contract (B2); each unreadable policy's cause (B5). contractVersion is
+ * the offered contract at compare time, not the role's (see PolicyCompareResult).
+ */
+export type ServedPolicyCheck = { checkedAt: string; trigger: PolicyTrigger; contractVersion: number; roleContractVersion: RoleContractVersion; contractStatus: RoleContractStatus } & (
+  | {
+      unreadable: false;
+      securityAudit: 'attached' | 'missing';
+      viewOnlyAccess: 'attached' | 'missing';
+      readExtras: InlinePolicyVerdict;
+      readOnlyAccess: boolean;
+      otherAwsManaged: string[];
+      otherCount: number;
+      /** null when the saved compare predates the policy (or holds no known verdict for it). */
+      computeOptimizerRead: InlinePolicyVerdict | null;
+      denyExtras: InlinePolicyVerdict | null;
+      unreadableCause: Partial<Record<InlineVerdictField, UnreadableCause>>;
+    }
+  | { unreadable: true }
+);
+
+const SERVED_VERDICTS: readonly string[] = ['matches', 'differs', 'missing', 'unreadable'];
+const servedVerdict = (value: unknown): InlinePolicyVerdict | null =>
+  typeof value === 'string' && SERVED_VERDICTS.includes(value) ? (value as InlinePolicyVerdict) : null;
 
 const iso = (d: Date | string | null) => (d ? new Date(d).toISOString() : null);
 
@@ -458,7 +495,14 @@ export function connectionChecksView(row: ConnectionChecksRow | null, now: Date)
   const policyCheck =
     policy && row?.policy_checked_at
       ? policy.unreadable
-        ? { unreadable: true as const, contractVersion: policy.contractVersion, checkedAt: iso(row.policy_checked_at)!, trigger: row.policy_trigger as PolicyTrigger }
+        ? {
+            unreadable: true as const,
+            contractVersion: policy.contractVersion,
+            roleContractVersion: 'unknown' as const,
+            contractStatus: 'unknown' as const,
+            checkedAt: iso(row.policy_checked_at)!,
+            trigger: row.policy_trigger as PolicyTrigger,
+          }
         : {
             unreadable: false as const,
             securityAudit: policy.securityAudit,
@@ -468,6 +512,11 @@ export function connectionChecksView(row: ConnectionChecksRow | null, now: Date)
             otherAwsManaged: policy.otherAwsManaged,
             otherCount: policy.otherCount,
             contractVersion: policy.contractVersion,
+            computeOptimizerRead: servedVerdict(policy.computeOptimizerRead),
+            denyExtras: servedVerdict(policy.denyExtras),
+            roleContractVersion: savedRoleContractVersion(policy),
+            contractStatus: savedContractStatus(policy),
+            unreadableCause: savedUnreadableCause(policy),
             checkedAt: iso(row.policy_checked_at)!,
             trigger: row.policy_trigger as PolicyTrigger,
           }
