@@ -844,7 +844,7 @@ describe('customer role contract v2 (Compute Optimizer PR-1): DevControlComputeO
       expect(v2Text().indexOf('"PolicyName": "DevControlDenyExtras"')).toBeGreaterThan(v2Text().indexOf('"PolicyName": "DevControlComputeOptimizerRead"'));
     });
 
-    it('is v1 plus DevControlComputeOptimizerRead and DevControlDenyExtras (these exact files) and the version labels, nothing else', () => {
+    it('is v1 plus DevControlComputeOptimizerRead and DevControlDenyExtras (these exact files), the version label and its own two descriptions, nothing else', () => {
       const v1 = JSON.parse(v1Text());
       const v2 = JSON.parse(v2Text());
       const role = v2.Resources.DevControlRole.Properties;
@@ -853,13 +853,13 @@ describe('customer role contract v2 (Compute Optimizer PR-1): DevControlComputeO
       expect(role.Policies[2].PolicyDocument).toEqual(denyExtrasDocument);
       expect(role.ManagedPolicyArns).toEqual(['arn:aws:iam::aws:policy/SecurityAudit', 'arn:aws:iam::aws:policy/job-function/ViewOnlyAccess']);
       expect(v2.Outputs.TemplateVersion.Value).toBe('2');
-      expect(v2.Description).toBe(v1.Description
-        .replace('template v1.', 'template v2.')
-        .replace('and the inline policy DevControlReadExtras.', 'and the inline policies DevControlReadExtras, DevControlComputeOptimizerRead and DevControlDenyExtras.'));
+      // Founder ruling Dec 9 (review M-1): v2's two descriptions are re-cut; v1's are hosted and locked.
+      expect(v2.Description).toBe('DevControl connection role (template v2)');
+      expect(role.Description).toBe('Role DevControl assumes to read AWS configuration and metadata. Its inline policies deny content reads and Compute Optimizer changes.');
       // Undo exactly those changes and v2 is v1.
       role.Policies.pop();
       role.Policies.pop();
-      role.Description = role.Description.replace('(template v2)', '(template v1)');
+      role.Description = v1.Resources.DevControlRole.Properties.Description;
       v2.Outputs.TemplateVersion.Value = '1';
       v2.Description = v1.Description;
       expect(v2).toEqual(v1);

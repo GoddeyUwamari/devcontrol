@@ -56,6 +56,22 @@ describe('render-customer-role-template', () => {
     expect(result.stdout + result.stderr).not.toContain(ACCOUNT);
   });
 
+  it('renders v2 (prepared, not offered; local only) from its pinned bytes, the descriptions as ruled Dec 9 (review M-1)', () => {
+    const sourceV2 = fs.readFileSync(path.join(TEMPLATE_DIR, 'devcontrol-role.v2.template.json'), 'utf8');
+    const out = path.join(work, 'devcontrol-role.v2.json');
+    const result = run(['--version', '2', '--platform-account-id', ACCOUNT, '--out', out]);
+    expect(result.status).toBe(0);
+    const rendered = fs.readFileSync(out, 'utf8');
+    expect(rendered).toBe(sourceV2.replace('{{PLATFORM_ACCOUNT_ID}}', ACCOUNT));
+    // The source-SHA check accepts these bytes only: the printed hash is the literal v2 pin.
+    expect(result.stdout).toBe(
+      'Source SHA-256 347d253a13b1c28c1b306970f3f01def57a93e3deb69bcebf69c734a45d040b0  devcontrol-role.v2.template.json\n'
+      + `SHA-256 ${sha256(rendered)}  devcontrol-role.v2.json\n`
+    );
+    expect(JSON.parse(rendered).Description).toBe('DevControl connection role (template v2)');
+    expect(result.stdout + result.stderr).not.toContain(ACCOUNT);
+  });
+
   it('is reproducible: two renders are byte-identical', () => {
     const a = path.join(work, 'a.json');
     const b = path.join(work, 'b.json');

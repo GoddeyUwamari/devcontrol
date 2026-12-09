@@ -232,7 +232,7 @@ describe('TT9 published versions are frozen and linked to the contract', () => {
   });
 
   it('v2 is this exact file (prepared, not offered: PR-1b part 2, B4)', () => {
-    expect(MANIFEST['2']).toEqual({ file: 'devcontrol-role.v2.template.json', sourceSha256: '94eba818956b2cdeb7271fe4965de8c398209e12e01193ae6e6e414937e9ec6e', contractVersion: 2 });
+    expect(MANIFEST['2']).toEqual({ file: 'devcontrol-role.v2.template.json', sourceSha256: '347d253a13b1c28c1b306970f3f01def57a93e3deb69bcebf69c734a45d040b0', contractVersion: 2 });
     expect(Object.keys(MANIFEST)).toEqual(['1', '2']);
   });
 
@@ -254,10 +254,21 @@ describe('TT9 published versions are frozen and linked to the contract', () => {
     expect(declared).toEqual([CURRENT_TEMPLATE_VERSION]);
   });
 
-  it.each(VERSIONS)('v%s: the file name, the role description and the template description name the version', (version) => {
+  it.each(VERSIONS)('v%s: the file name and the template description name the version', (version) => {
     expect(MANIFEST[version].file).toBe(`devcontrol-role.v${version}.template.json`);
-    expect(roleOf(version).Properties.Description).toContain(`template v${version}`);
     expect(templateOf(version).Description).toContain(`template v${version}`);
+  });
+
+  it("v1's role description names its version (hosted and locked: its \"read-only access\" wording stays, a known limitation)", () => {
+    expect(roleOf('1').Properties.Description).toBe('DevControl read-only access (template v1)');
+  });
+
+  it('v2: the two descriptions are the founder\'s wording (PR-1b part 2 review M-1, Dec 9), and neither claims read-only access', () => {
+    expect(templateOf('2').Description).toBe('DevControl connection role (template v2)');
+    expect(roleOf('2').Properties.Description).toBe(
+      'Role DevControl assumes to read AWS configuration and metadata. Its inline policies deny content reads and Compute Optimizer changes.'
+    );
+    expect(`${templateOf('2').Description} ${roleOf('2').Properties.Description}`).not.toMatch(/read-only|read only|no write/i);
   });
 });
 
