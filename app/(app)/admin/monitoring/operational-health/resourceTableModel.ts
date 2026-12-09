@@ -14,9 +14,9 @@
  *   D5  only API fields in Key metric, with their statistic/window labels.
  *   D7  no Core service badge. D8 no row link.
  */
-import type { ObservabilityMetric, ObservabilityRow, ResourcesData, ResourcesOk, Source, TableBlock, TableQuery } from './observabilityTypes'
+import type { ObservabilityEks, ObservabilityMetric, ObservabilityOwnRegionResult, ObservabilityRow, ResourcesData, ResourcesOk, Source, TableBlock, TableQuery } from './observabilityTypes'
 import { formatCheckTime, relativeTime, type Tone } from './operationalHealthModel'
-import { DISCOVERY_COPY, ECS_ROW, KEY_METRICS, LB_FIVE_XX, NO_HEALTH_METRIC_TYPES, ROW_REASON, ROW_STATUS, TABLE_COPY, TYPE_LABEL, TYPE_NAME, TYPE_ORDER } from './operationalHealthCopy'
+import { DISCOVERY_COPY, ECS_ROW, EKS_ROW, KEY_METRICS, LB_FIVE_XX, NO_HEALTH_METRIC_TYPES, ROW_REASON, ROW_STATUS, TABLE_COPY, TYPE_LABEL, TYPE_NAME, TYPE_ORDER } from './operationalHealthCopy'
 import type { ExplorerEvidence } from './discoveryEvidence'
 import { ecsCouldntCheckText, ecsLaunchTypeText, ecsViewFromObservabilityRow, type EcsView } from '@/lib/ecs-service-state'
 
@@ -34,7 +34,96 @@ export interface StatusView {
 export function statusView(row: ObservabilityRow, range: string, region: string): StatusView {
   const base = baseStatusView(row, range, region)
   const ecs = row.resource_type === 'ecs' ? ecsViewFromObservabilityRow(row.ecs) : undefined
-  return ecs ? ecsStatusView(row, ecs, base) : base
+  if (ecs) return ecsStatusView(row, ecs, base)
+  const other = otherRegionResult(row)
+  if (other) return otherRegionStatusView(other, range, region)
+  const eks = eksOf(row)
+  return eks ? eksStatusView(row, eks, base) : base
+}
+
+/**
+ * An EKS cluster outside the home region that the sweep described (fix round 5 G1, board 0 rows 6-7): the row with
+ * its own region's result (own_region_result) in place of its "outside region" fields, so it is worded, measured and
+ * last seen exactly as a home-region cluster with that result. Null for any other row. The server's order, filters
+ * and totals still read the row's own fields: it stays in the outside-region group, out of "Needs attention" and
+ * out of every count.
+ */
+export function otherRegionResult(row: ObservabilityRow): (ObservabilityRow & { own_region_result: ObservabilityOwnRegionResult }) | null {
+  const own = row.own_region_result
+  if (row.resource_type !== 'eks' || row.check_status !== 'unknown' || row.unknown_reason !== 'outside_region') return null
+  if (!own || typeof own !== 'object' || typeof own.region !== 'string' || !own.region || !Array.isArray(own.metrics)) return null
+  return {
+    ...row,
+    check_status: own.check_status,
+    unknown_reason: own.unknown_reason,
+    telemetry: own.telemetry,
+    activity: own.activity,
+    status_detail: own.status_detail,
+    last_seen: own.last_seen,
+    last_seen_source: own.last_seen_source,
+    metrics: own.metrics,
+    own_region_result: own,
+  }
+}
+
+/**
+ * Board 0 rows 6-7: the cluster's real result, then where it is and that it isn't counted. "checked" only when the
+ * check answered; a cluster that couldn't be checked keeps its couldn't-check reason, says only where it is, and is
+ * neutral (it is in no count).
+ */
+function otherRegionStatusView(row: ObservabilityRow & { own_region_result: ObservabilityOwnRegionResult }, range: string, home: string): StatusView {
+  const base = baseStatusView(row, range, home)
+  const eks = eksOf(row)
+  const own = eks ? eksStatusView(row, eks, base) : base
+  const checked = row.check_status !== 'unknown'
+  const where = checked ? EKS_ROW.otherRegion.checked(row.own_region_result.region, home) : EKS_ROW.otherRegion.notChecked(row.own_region_result.region, home)
+  return { label: own.label, reason: [own.reason, where].filter(Boolean).join(' · '), tone: checked ? own.tone : 'neutral' }
+}
+
+/** The row's eks block, for an EKS row that has one. */
+const eksOf = (row: ObservabilityRow): ObservabilityEks | undefined =>
+  row.resource_type === 'eks' && row.eks && typeof row.eks === 'object' ? row.eks : undefined
+
+/** AWS returned no health data for a cluster that is judged on it (R7): Unknown, "—" with a note, never 0. */
+const isEksHealthMissing = (eks: ObservabilityEks) => eks.health === 'couldnt_check' && eks.couldnt_check_reason === 'health_missing'
+
+/** The lifecycle that words the row before any health result (board 0 row 1); null when the health result does. */
+function eksLifecycleState(eks: ObservabilityEks): 'creating' | 'deleting' | 'not_found' | null {
+  if (eks.lifecycle === 'deleting') return 'deleting'
+  if (eks.lifecycle === 'not_found' || eks.health === 'not_found') return 'not_found'
+  // Creating with no health data yet (R2); creating WITH health data is judged on it.
+  if (eks.lifecycle === 'creating' && eks.health === 'neutral') return 'creating'
+  return null
+}
+
+const unique = (codes: string[]) => [...new Set(codes)]
+
+/**
+ * An EKS row's wording from its eks block (EKS_ROW, board 0 rows 1-5). Lifecycle first: a cluster being deleted,
+ * deleted, or being created with no health data reads by its lifecycle whatever its health or check_status says
+ * (never "Couldn't check" or "Failing"). Then the health result, only where check_status agrees with it; any other
+ * pair reads as check_status alone (never a guess). The label of a judged row and its tone stay check_status's.
+ */
+function eksStatusView(row: ObservabilityRow, eks: ObservabilityEks, base: StatusView): StatusView {
+  const lifecycle = eksLifecycleState(eks)
+  if (lifecycle) return { label: EKS_ROW.label[lifecycle], reason: EKS_ROW.reason[lifecycle], tone: 'neutral' }
+
+  const s = row.check_status
+  const creating = (v: StatusView): StatusView =>
+    eks.lifecycle === 'creating' ? { ...v, reason: [v.reason, EKS_ROW.reason.beingCreated].filter(Boolean).join(' · ') } : v
+  if (eks.health === 'passing' && s === 'passing') return creating(base)
+  if (eks.health === 'needs_attention') {
+    const named = unique(eks.issues.filter((i) => i.severity === 'failing' && i.code !== 'unrecognized').map((i) => i.code))
+    if (s === 'failing' && named.length > 0) return creating({ ...base, reason: EKS_ROW.reason.issue(named) })
+    if (s === 'needs_attention' && eks.issues.length > 0 && eks.issues.every((i) => i.code === 'Other')) return creating({ ...base, reason: EKS_ROW.reason.other })
+    return creating(base)
+  }
+  // The answer had no health data: an Unknown result, worded neutrally (a query that failed, was denied or
+  // throttled keeps its own reason; its couldnt_check_reason is never health_missing).
+  if (isEksHealthMissing(eks) && s === 'unknown' && row.unknown_reason === 'not_supported') {
+    return { label: ROW_STATUS.unknown, reason: EKS_ROW.reason.healthMissing, tone: 'neutral' }
+  }
+  return base
 }
 
 /**
@@ -209,6 +298,8 @@ export interface RowView {
   type: string
   status: StatusView
   metric: string | null
+  /** Under the Key metric's "—", why there is no value (EKS: AWS returned no health data); null otherwise. */
+  metricNote: string | null
   lastSeen: LastSeenView | null
 }
 
@@ -220,15 +311,26 @@ function typeText(row: ObservabilityRow): string {
   return launchType ? `${type} · ${launchType}` : type
 }
 
+/** The note under "—" for an EKS cluster AWS returned no health data for, unless its lifecycle words the row. */
+function metricNoteOf(row: ObservabilityRow, metric: string | null): string | null {
+  const eks = eksOf(row)
+  if (metric !== null || !eks || eksLifecycleState(eks) || !isEksHealthMissing(eks)) return null
+  return EKS_ROW.noHealthData
+}
+
 export function rowView(row: ObservabilityRow, index: number, range: string, region: string, now?: Date): RowView {
+  // An other-region EKS cluster's Key metric and Last seen are its own region's (board 0 row 6).
+  const measured = otherRegionResult(row) ?? row
+  const metric = keyMetricText(measured)
   return {
     key: `${row.resource_type}:${row.resource_id}:${index}`,
     name: row.name,
     id: row.name === row.resource_id ? null : row.resource_id,
     type: typeText(row),
     status: statusView(row, range, region),
-    metric: keyMetricText(row),
-    lastSeen: lastSeenView(row.last_seen, row.last_seen_source, now),
+    metric,
+    metricNote: metricNoteOf(measured, metric),
+    lastSeen: lastSeenView(measured.last_seen, measured.last_seen_source, now),
   }
 }
 

@@ -225,7 +225,11 @@
             "outside_scope": 0,
             "reporting": 1,
             "no_telemetry": 0,
-            "unknown": 0
+            "unknown": 0,
+            "creating_no_health_data": 0,
+            "being_deleted": 0,
+            "deleted": 0,
+            "outside_region_checked": 0
           },
           "ebs": {
             "count": 1,
@@ -577,7 +581,16 @@
                 "statistic": null,
                 "window": "current"
               }
-            ]
+            ],
+            "eks": {
+              "lifecycle": "active",
+              "health": "passing",
+              "severity": null,
+              "couldnt_check_reason": null,
+              "issues": [],
+              "version": "1.30"
+            },
+            "counted_on_dashboard": true
           },
           {
             "resource_id": "vol-0123456789abcdef0",
@@ -915,7 +928,11 @@
             "outside_scope": 0,
             "reporting": 1,
             "no_telemetry": 0,
-            "unknown": 0
+            "unknown": 0,
+            "creating_no_health_data": 0,
+            "being_deleted": 0,
+            "deleted": 0,
+            "outside_region_checked": 0
           },
           "ebs": {
             "count": 1,
@@ -1341,7 +1358,11 @@
             "outside_scope": 0,
             "reporting": 1,
             "no_telemetry": 0,
-            "unknown": 0
+            "unknown": 0,
+            "creating_no_health_data": 0,
+            "being_deleted": 0,
+            "deleted": 0,
+            "outside_region_checked": 0
           },
           "ebs": {
             "count": 1,
@@ -1793,7 +1814,11 @@
             "outside_scope": 0,
             "reporting": 1,
             "no_telemetry": 0,
-            "unknown": 0
+            "unknown": 0,
+            "creating_no_health_data": 0,
+            "being_deleted": 0,
+            "deleted": 0,
+            "outside_region_checked": 0
           },
           "ebs": {
             "count": 1,
@@ -2145,7 +2170,16 @@
                 "statistic": null,
                 "window": "current"
               }
-            ]
+            ],
+            "eks": {
+              "lifecycle": "active",
+              "health": "passing",
+              "severity": null,
+              "couldnt_check_reason": null,
+              "issues": [],
+              "version": "1.30"
+            },
+            "counted_on_dashboard": true
           },
           {
             "resource_id": "vol-0123456789abcdef0",
@@ -2483,7 +2517,11 @@
             "outside_scope": 0,
             "reporting": 1,
             "no_telemetry": 0,
-            "unknown": 0
+            "unknown": 0,
+            "creating_no_health_data": 0,
+            "being_deleted": 0,
+            "deleted": 0,
+            "outside_region_checked": 0
           },
           "ebs": {
             "count": 1,
@@ -2835,7 +2873,16 @@
                 "statistic": null,
                 "window": "current"
               }
-            ]
+            ],
+            "eks": {
+              "lifecycle": "active",
+              "health": "passing",
+              "severity": null,
+              "couldnt_check_reason": null,
+              "issues": [],
+              "version": "1.30"
+            },
+            "counted_on_dashboard": true
           },
           {
             "resource_id": "vol-0123456789abcdef0",
@@ -3173,7 +3220,11 @@
             "outside_scope": 0,
             "reporting": 1,
             "no_telemetry": 0,
-            "unknown": 0
+            "unknown": 0,
+            "creating_no_health_data": 0,
+            "being_deleted": 0,
+            "deleted": 0,
+            "outside_region_checked": 0
           },
           "ebs": {
             "count": 1,
@@ -3525,7 +3576,16 @@
                 "statistic": null,
                 "window": "current"
               }
-            ]
+            ],
+            "eks": {
+              "lifecycle": "active",
+              "health": "passing",
+              "severity": null,
+              "couldnt_check_reason": null,
+              "issues": [],
+              "version": "1.30"
+            },
+            "counted_on_dashboard": true
           },
           {
             "resource_id": "vol-0123456789abcdef0",
@@ -3863,7 +3923,11 @@
             "outside_scope": 0,
             "reporting": 1,
             "no_telemetry": 0,
-            "unknown": 0
+            "unknown": 0,
+            "creating_no_health_data": 0,
+            "being_deleted": 0,
+            "deleted": 0,
+            "outside_region_checked": 0
           },
           "ebs": {
             "count": 1,
@@ -4215,7 +4279,16 @@
                 "statistic": null,
                 "window": "current"
               }
-            ]
+            ],
+            "eks": {
+              "lifecycle": "active",
+              "health": "passing",
+              "severity": null,
+              "couldnt_check_reason": null,
+              "issues": [],
+              "version": "1.30"
+            },
+            "counted_on_dashboard": true
           },
           {
             "resource_id": "vol-0123456789abcdef0",

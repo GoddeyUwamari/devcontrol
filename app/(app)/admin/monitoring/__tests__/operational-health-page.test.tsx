@@ -451,7 +451,7 @@ describe('rendering', () => {
     expect(screen.queryByRole('link', { name: /See plans/ })).toBeNull()
     // The legend gains "Needs AWS · connect AWS to check", styled as the other entries.
     const legend = within(screen.getByTestId('health-monitor-legend')).getAllByRole('listitem')
-    expect(legend.map((item) => item.textContent)).toEqual(['Monitoredchecked now', 'None foundchecked, but you have none', "Not measured yetDevControl doesn't check this yet", 'Needs AWSconnect AWS to check'])
+    expect(legend.map((item) => item.textContent)).toEqual(['Monitoredchecked now', 'None foundNothing to count here', "Not measured yetDevControl doesn't check this yet", 'Needs AWSconnect AWS to check'])
     expect(within(legend[3]).getByTestId('monitor-chip')).toHaveAttribute('data-chip', 'needs_aws')
     expect(legend[3].className).toBe(legend[0].className)
     expect(screen.getByRole('link', { name: 'SLO report →' })).toBeInTheDocument()
@@ -565,7 +565,8 @@ describe('PR 3d-2 wording and links', () => {
     await flush()
     await settle(resourcesOk('1h', { region }), { ...ALARMS_OK, region })
     expect(screen.getByTestId('tile-region')).toHaveTextContent(region)
-    expect(caption()).toBe(`This page checks your home region, ${region}. Resources in other regions aren't checked here yet.`)
+    // EKS health truth (board 0 row 10, locked Dec 8) replaced the caption's second sentence.
+    expect(caption()).toBe(`This page checks your home region, ${region}. EKS clusters in other regions are checked and listed, but not counted. Other resources in other regions aren’t checked here yet.`)
     if (region !== 'us-east-1') expect(screen.getByTestId('tile-region').textContent).not.toContain('us-east-1')
   })
 
@@ -709,7 +710,7 @@ describe('tidy: what we monitor', () => {
     const items = within(legend).getAllByRole('listitem')
     expect(items.map((li) => [within(li).getByTestId('monitor-chip').getAttribute('data-chip'), li.textContent])).toEqual([
       ['monitored', 'Monitoredchecked now'],
-      ['none', 'None foundchecked, but you have none'],
+      ['none', 'None foundNothing to count here'],
       ['not_measured', "Not measured yetDevControl doesn't check this yet"],
     ])
     expect(within(items[2]).getByTestId('monitor-chip').className).toMatch(/(^|\s)border-dashed(\s|$)/)

@@ -7,7 +7,7 @@ import { MONITOR_COLUMNS, PAGE_COPY } from './operationalHealthCopy'
 import { BUTTON, LINK } from './tones'
 
 /**
- * The chip's look: green "checked now", grey "checked, but you have none", a dashed outline for "not checked yet",
+ * The chip's look: green "checked now", grey "Nothing to count here", a dashed outline for "not checked yet",
  * amber for "couldn't check", and a solid grey outline with slate text for "Needs AWS" (nothing to check until AWS
  * is connected; distinct from the dashed "Not measured yet").
  */
@@ -35,6 +35,8 @@ export const STATE_CHIP: Record<MonitorState, ChipKind> = {
   on_plan: 'none',
   // Listed, but discovery has a known gap: amber like "Couldn't check", never the green of a complete check.
   partly_checked: 'warning',
+  // EKS clusters only in other regions (founder ruling Dec 9): the neutral grey chip, never green or amber.
+  not_counted: 'none',
 }
 
 function Chip({ kind, children }: { kind: ChipKind; children: React.ReactNode }) {

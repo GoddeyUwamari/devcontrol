@@ -519,7 +519,14 @@ describe('tidy: "What we monitor" keeps every check and status from before', () 
     'Load balancer 5xx rate': 'Load balancers · 5xx rate',
     // ECS UI follow-up D4 (Dec 4): deployment state now decides Failing, so ECS names it.
     'ECS: running and desired tasks': 'ECS · running and desired tasks, deployments',
+    // EKS health truth (board 0 row 11, locked Dec 8): the check covers the control plane only.
+    'EKS: cluster status, health issues': 'EKS · cluster status, health issues · control plane only',
   }
+  // EKS health truth (board 0 row 15, locked Dec 8): whenever clusters are listed, what the check doesn't cover.
+  const reasonAfter = (row: Record<string, unknown>, types: Record<string, Breakdown> | null) =>
+    row.key === 'type:eks' && (types?.eks?.count ?? 0) > 0
+      ? [row.reason, 'Node groups, workloads and application availability aren’t checked.'].filter(Boolean).join(' ')
+      : row.reason
   const labelAfter = (label: string) => LABEL_AFTER[label] ?? label.replace(/^([^:]+): /, '$1 · ')
   const textAfter = (text: string) => (text === 'No CloudFront distributions found' ? 'No distributions found' : text)
 
@@ -555,7 +562,7 @@ describe('tidy: "What we monitor" keeps every check and status from before', () 
     const after = monitorView(r, a, slo, plan, SEE, EXPLORER_COMPLETE).groups
     const expected = BEFORE[name].map((g) => ({
       title: g.title,
-      rows: g.rows.map((row) => ({ ...row, label: labelAfter(row.label as string), stateText: textAfter(row.stateText as string) })),
+      rows: g.rows.map((row) => ({ ...row, label: labelAfter(row.label as string), stateText: textAfter(row.stateText as string), reason: reasonAfter(row, r.state === 'ok' && r.data.status === 'ok' ? r.data.type_breakdown : null) })),
     }))
     expect(after.map((g) => ({ title: g.title, rows: g.rows.map((row) => ({ key: row.key, label: row.label, state: row.state, stateText: row.stateText, reason: row.reason, link: row.link, retry: row.retry })) }))).toEqual(expected)
     // The two parts the page shows make up the label.

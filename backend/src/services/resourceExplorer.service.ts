@@ -89,6 +89,21 @@ export const GENERIC_CFN_TYPE_MAP: Record<string, ResourceType> = {
 export const GENERIC_RESOURCE_TYPES: ResourceType[] = Array.from(new Set(Object.values(GENERIC_CFN_TYPE_MAP)));
 
 /**
+ * Resource Explorer's own type for an EKS cluster (its documented `service:type` form).
+ * EKS health truth R4: only `AWS::EKS::Cluster` was ever matched, and whether AWS fills
+ * CfnResourceType for an EKS cluster is unverified (P-2 / FD-10 sandbox checklist). A
+ * result whose CfnResourceType names no type this service knows, but whose ResourceType is
+ * exactly this value, is an EKS cluster too. Only this one value: never another `eks:*`
+ * type (node groups, add-ons, ...), and never a result whose CfnResourceType names another
+ * known type, so no other type's matching changes.
+ */
+export const EKS_CLUSTER_RE_RESOURCE_TYPE = 'eks:cluster';
+
+function eksClusterFallbackOf(resource: REResource): ResourceType | undefined {
+  return resource.ResourceType === EKS_CLUSTER_RE_RESOURCE_TYPE ? 'eks' : undefined;
+}
+
+/**
  * Every resource type the single-region Resource Explorer Search pass is a valid
  * presence signal for: the deep-monitored types (their own discovery supplies content,
  * RE only supplies presence) plus the generic types (RE supplies both). Deliberately
@@ -279,6 +294,7 @@ export class ResourceExplorerService {
   normalize(resources: REResource[], region: string): NormalizedSearchResult {
     const allArns = new Set<string>();
     const genericEntries: NormalizedResourceEntry[] = [];
+    const eksClusterArns = new Set<string>();
 
     for (const resource of resources) {
       if (!resource.Arn) continue;
@@ -286,10 +302,17 @@ export class ResourceExplorerService {
       allArns.add(resource.Arn);
 
       const cfnType = resource.CfnResourceType;
-      if (!cfnType || DEEP_MONITORED_CFN_TYPES[cfnType] || OWN_DISCOVERY_CFN_TYPES[cfnType]) continue;
+      if (cfnType && (DEEP_MONITORED_CFN_TYPES[cfnType] || OWN_DISCOVERY_CFN_TYPES[cfnType])) continue;
 
-      const resourceType = GENERIC_CFN_TYPE_MAP[cfnType];
+      const resourceType = (cfnType ? GENERIC_CFN_TYPE_MAP[cfnType] : undefined) ?? eksClusterFallbackOf(resource);
       if (!resourceType) continue;
+
+      // An EKS cluster is recorded once per ARN, whichever field matched it and however
+      // often the search returned it (R4). Every other type is recorded as before.
+      if (resourceType === 'eks') {
+        if (eksClusterArns.has(resource.Arn)) continue;
+        eksClusterArns.add(resource.Arn);
+      }
 
       const tags = this.extractTags(resource);
       genericEntries.push({

@@ -16,7 +16,10 @@
  *   aurora          RDS DescribeDBClusters + CloudWatch       the cluster's region (both)
  *   ebs             EC2 DescribeVolumeStatus (control plane)  the volume's region
  *   ecs             ECS DescribeServices (control plane)      the service's region
- *   eks             EKS DescribeCluster (control plane)       the cluster's region
+ *   eks             EKS DescribeCluster (control plane)       the cluster's region (as before the
+ *                                                             EKS health-truth branch; fix round 1
+ *                                                             R6): only the home one counts on the
+ *                                                             Dashboard (countedOnDashboard)
  *   cloudfront      CloudWatch in us-east-1                   unchanged: always us-east-1
  *   s3, api-gateway not measured (no AWS call)                unchanged
  *
@@ -174,6 +177,19 @@ describe('RR-M1: each Monitoring type reads a non-home resource in its own regio
     // Both rows are in the response, in inventory order.
     const ids = result.services.filter((s: any) => s.resourceDbId === home.id || s.resourceDbId === eu.id).map((s: any) => s.resourceDbId);
     expect(ids).toEqual([home.id, eu.id]);
+  });
+
+  it('eks (R6): both clusters described in their own region and listed; only the home one counts on the Dashboard', async () => {
+    fleet();
+    const [home, eu] = pair('eks', ROWS.eks);
+
+    const { result } = await sweep([home, eu]);
+
+    expect(result.services.filter((s: any) => s.resourceType === 'eks').map((s: any) => [s.resourceDbId, s.region, s.countedOnDashboard])).toEqual([
+      [home.id, HOME, true],
+      [eu.id, EU, false],
+    ]);
+    expect(result.healthSummary.eks).toMatchObject({ outsideHomeRegion: 1 });
   });
 
   it('aurora: the cluster is confirmed by its own region\'s DescribeDBClusters, never the home one', async () => {

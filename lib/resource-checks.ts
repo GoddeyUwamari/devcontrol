@@ -31,6 +31,12 @@ export interface ServiceHealth {
   resourceId?: string
   /** ECS rows only: the service's state and launch type (lib/ecs-service-state.ts), when the backend sent one this page recognises. */
   ecs?: EcsView
+  /**
+   * EKS rows only (EKS health truth R6): false for a cluster outside the home region. It is
+   * listed by the API but is in none of healthSummary's counts (FD-7), so the Dashboard's
+   * per-type caption leaves it out too (board 0 row 19).
+   */
+  countedOnDashboard?: boolean
 }
 
 // CloudWatch Scalability Phase 2D: complete-fleet aggregate health, computed server-side
@@ -40,6 +46,28 @@ export interface HealthSummary {
   total: number; healthy: number; degraded: number; critical: number; down: number; monitored: number
   /** ECS UI follow-up (D5a): monitored ECS services in each neutral state; in `monitored`, in no status bucket. */
   ecs?: { scaledToZero: number; deleting: number; inactive: number }
+  /**
+   * EKS health truth (additive; present only when one is non-zero): counted EKS clusters per
+   * neutral lifecycle, and outsideHomeRegion, the clusters outside the counting scope (in no
+   * other field). Fix round 5 (G3), the Dashboard's explicit counts from the whole fleet, never
+   * the page: creatingWithoutHealthData (home, being created, no health data), deletingOrDeleted
+   * (home, being deleted + deleted) and outsideHomeRegionExisting (other regions, not deleted).
+   * Read through eksDashboardCountsFrom.
+   */
+  eks?: {
+    creating: number; updating: number; deleting: number; notFound: number; outsideHomeRegion: number
+    creatingWithoutHealthData?: number; deletingOrDeleted?: number; outsideHomeRegionExisting?: number
+  }
+}
+
+/** The Dashboard's EKS parts (board 0 rows 17, 18, 20), from healthSummary.eks's round-5 counts as sent; 0 when absent. */
+export interface EksDashboardCounts { beingCreated: number; deleted: number; otherRegions: number }
+export function eksDashboardCountsFrom(summary: HealthSummary): EksDashboardCounts {
+  return {
+    beingCreated: countOf(summary.eks?.creatingWithoutHealthData),
+    deleted: countOf(summary.eks?.deletingOrDeleted),
+    otherRegions: countOf(summary.eks?.outsideHomeRegionExisting),
+  }
 }
 export type SystemStatus = 'healthy' | 'degraded' | 'critical' | 'down'
 export interface PaginationMeta { shown: number; total: number; hasMore: boolean; cursor: string | null }
@@ -89,6 +117,49 @@ export function allNeutralLine(counts: CheckCounts): string | null {
   return counts.noIssues + counts.withIssues === 0 && neutral > 0 && neutral === counts.reporting ? ecsAllNeutralLine(neutral) : null
 }
 
+/** Board 0 row 18: "· 2 EKS clusters in other regions not counted" (1: "EKS cluster in another region"). */
+export function eksOtherRegionsPart(n: number): string {
+  return n === 1 ? '1 EKS cluster in another region not counted' : `${n.toLocaleString()} EKS clusters in other regions not counted`
+}
+
+/**
+ * The Dashboard's Monitoring row parts for EKS clusters that aren't counted (board 0 rows 17-18), after ECS's:
+ * "{n} scaled to zero" (ECS), "{n} being created" (EKS, no health data), "{n} deleted" (ECS being deleted + deleted,
+ * and EKS being deleted + deleted: the ECS precedent), then the other-region part. Each only when > 0.
+ */
+export function dashboardNeutralParts(counts: { scaledToZero: number; deleted: number }, eks: EksDashboardCounts): string[] {
+  const parts: string[] = []
+  if (counts.scaledToZero > 0) parts.push(`${counts.scaledToZero} scaled to zero`)
+  if (eks.beingCreated > 0) parts.push(`${eks.beingCreated} being created`)
+  if (counts.deleted + eks.deleted > 0) parts.push(`${counts.deleted + eks.deleted} deleted`)
+  if (eks.otherRegions > 0) parts.push(eksOtherRegionsPart(eks.otherRegions))
+  return parts
+}
+
+/**
+ * Founder ruling Dec 9 (review L-2): the Dashboard's "No check results yet" also names the EKS clusters in other
+ * regions (row 18's part), so a fleet whose only EKS clusters are elsewhere never reads as if it had none:
+ * "No check results yet · 2 EKS clusters in other regions not counted". healthSummary.eks's whole-fleet count.
+ */
+export function noCheckResultsLine(eks: EksDashboardCounts): 'No check results yet' | `No check results yet · ${string}` {
+  return eks.otherRegions > 0 ? `No check results yet · ${eksOtherRegionsPart(eks.otherRegions)}` : 'No check results yet'
+}
+
+/**
+ * Board 0 row 20, case C (founder, Dec 8), no chip: nothing is counted (no result, nothing undetermined, no ECS
+ * service) and EKS clusters are being created or deleted. "No active clusters to check · 1 EKS cluster being
+ * created · 1 deleted", only the parts that apply, then the other-region part. Null otherwise.
+ */
+export function eksNeutralOnlyLine(counts: CheckCounts, eks: EksDashboardCounts): string | null {
+  if (counts.reporting !== 0 || counts.noIssues + counts.withIssues !== 0 || eks.beingCreated + eks.deleted === 0) return null
+  return [
+    'No active clusters to check',
+    eks.beingCreated > 0 ? `${eks.beingCreated} EKS ${eks.beingCreated === 1 ? 'cluster' : 'clusters'} being created` : null,
+    eks.deleted > 0 ? `${eks.deleted} deleted` : null,
+    eks.otherRegions > 0 ? eksOtherRegionsPart(eks.otherRegions) : null,
+  ].filter(Boolean).join(' · ')
+}
+
 // CloudWatch Scalability Phase 2D: shared mapper so the first page and subsequent pages
 // map a raw API service row to the display shape identically.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -108,6 +179,7 @@ export const mapServiceRow = (s: any): ServiceHealth => ({
   metrics: Array.isArray(s.metrics) ? s.metrics : undefined,
   resourceId: typeof s.resourceId === 'string' ? s.resourceId : undefined,
   ...(s.resourceType === 'ecs' ? { ecs: ecsViewFromMetricsRow(s.ecs) } : {}),
+  ...(s.resourceType === 'eks' && typeof s.countedOnDashboard === 'boolean' ? { countedOnDashboard: s.countedOnDashboard } : {}),
 })
 
 function authToken(): string | null | undefined {

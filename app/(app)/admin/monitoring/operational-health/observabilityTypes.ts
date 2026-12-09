@@ -27,6 +27,21 @@ export interface Breakdown {
   unknown: number
 }
 
+/**
+ * type_breakdown.eks only (EKS health truth fix round 5, G2), from the whole list: `stopped` split into clusters
+ * being created with no health data, being deleted and deleted; and the clusters in other regions that carry their
+ * own result (each also in outside_scope). Absent from every other type and from fleet_summary.
+ */
+export interface EksBreakdownSplit {
+  creating_no_health_data?: number
+  being_deleted?: number
+  deleted?: number
+  outside_region_checked?: number
+}
+
+/** One type's breakdown in type_breakdown. */
+export type TypeBreakdown = Breakdown & EksBreakdownSplit
+
 export type CheckStatus = 'passing' | 'needs_attention' | 'failing' | 'stopped' | 'not_measured' | 'unknown'
 export type UnknownReason =
   | 'access_denied'
@@ -65,6 +80,42 @@ export interface ObservabilityRow {
   metrics: ObservabilityMetric[]
   /** ECS rows only (ECS UI follow-up, D5b): codes for the service's state and launch type; read through lib/ecs-service-state.ts. */
   ecs?: { state: string; state_reason: string; launch_type: string; capacity_kinds: string[] }
+  /**
+   * EKS rows (EKS health truth FD-1): codes for the cluster's lifecycle and control-plane health. Home-region rows,
+   * and (fix round 5, G1) other-region rows that carry own_region_result.
+   */
+  eks?: ObservabilityEks
+  /** EKS rows only (R6): false for a cluster outside the home region. */
+  counted_on_dashboard?: boolean
+  /**
+   * EKS rows outside the home region that the sweep described (fix round 5, G1): the cluster's real result, the
+   * fields a home row carries at top level. The row's own fields stay "outside region" (order, filters and totals).
+   */
+  own_region_result?: ObservabilityOwnRegionResult
+}
+
+/** observability-states.ts ObservabilityOwnRegionResult. */
+export interface ObservabilityOwnRegionResult {
+  region: string
+  check_status: CheckStatus
+  unknown_reason: UnknownReason | null
+  telemetry: ObservabilityRow['telemetry']
+  activity: ObservabilityRow['activity']
+  status_detail: string | null
+  last_seen: string | null
+  last_seen_source: 'datapoint' | 'observation' | null
+  metrics: ObservabilityMetric[]
+}
+
+/** observability-states.ts ObservabilityEks: codes only, no AWS text. */
+export interface ObservabilityEks {
+  lifecycle: 'creating' | 'active' | 'updating' | 'deleting' | 'failed' | 'pending' | 'not_found' | null
+  health: 'passing' | 'needs_attention' | 'couldnt_check' | 'not_found' | 'neutral'
+  severity: 'failing' | 'needs_attention' | null
+  couldnt_check_reason: string | null
+  /** AWS's issue codes (distinct), or 'unrecognized'; the issue COUNT is the "Health issues" metric (R7). */
+  issues: Array<{ code: string; severity: 'failing' | null }>
+  version: string | null
 }
 
 /** The Resource checks table's request (O2): sent as table=1&q=&filter=&page=. */
@@ -120,7 +171,7 @@ export interface ResourcesOk {
   captured_at: string
   inventory_capped: boolean | null
   inventory_capped_reasons: string[]
-  type_breakdown: Record<string, Breakdown>
+  type_breakdown: Record<string, TypeBreakdown>
   fleet_summary: Breakdown
   table?: TableBlock
   lb_response_time?: LbResponseTime

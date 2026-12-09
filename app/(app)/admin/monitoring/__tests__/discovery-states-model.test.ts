@@ -75,9 +75,11 @@ const EC2 = bd({ passing: 1 })
 describe.each(TYPES)('$type: the four discovery states', ({ type, plural, signals }) => {
   const none = res({ ec2: EC2 })
   const found = res({ ec2: EC2, [type]: bd({ passing: 2 }) })
+  // EKS health truth (board 0 row 15, locked Dec 8): with EKS clusters listed, the row also says what isn't checked.
+  const listed = (reason: string | null) => (type === 'eks' ? [reason, 'Node groups, workloads and application availability aren’t checked.'].filter(Boolean).join(' ') : reason)
 
   it('found: listed and the search complete → its existing state (Monitored), no discovery reason', () => {
-    expect(row(found, COMPLETE, type)).toMatchObject({ state: 'monitored', stateText: 'Monitored', reason: null })
+    expect(row(found, COMPLETE, type)).toMatchObject({ state: 'monitored', stateText: 'Monitored', reason: listed(null) })
   })
 
   it('none found: no rows and the search complete → "No … found"', () => {
@@ -118,17 +120,17 @@ describe.each(TYPES)('$type: the four discovery states', ({ type, plural, signal
       expect(row(none, gapOf('denied'), type, PRO, 'owner').reason).toBe(`${cause}, so DevControl couldn't list ${plural} there. ${OWNER_FIX}`)
       expect(row(found, gapOf('denied'), type, PRO, 'owner')).toMatchObject({
         state: 'partly_checked',
-        reason: `${cause}, so the ${plural} listed may be incomplete or out of date. ${OWNER_FIX}`,
+        reason: listed(`${cause}, so the ${plural} listed may be incomplete or out of date. ${OWNER_FIX}`),
       })
     })
     it('member (not the owner) → "Ask your workspace owner to use Check again …"', () => {
       expect(row(none, gapOf('denied'), type, PRO, 'not_owner').reason).toBe(`${cause}, so DevControl couldn't list ${plural} there. ${MEMBER_FIX}`)
-      expect(row(found, gapOf('denied'), type, PRO, 'not_owner').reason).toBe(`${cause}, so the ${plural} listed may be incomplete or out of date. ${MEMBER_FIX}`)
+      expect(row(found, gapOf('denied'), type, PRO, 'not_owner').reason).toBe(listed(`${cause}, so the ${plural} listed may be incomplete or out of date. ${MEMBER_FIX}`))
     })
     it('unknown role, given or left out → the member wording, never the owner\'s', () => {
       for (const role of ['unknown', undefined] as const) {
         expect(row(none, gapOf('denied'), type, PRO, role).reason).toBe(`${cause}, so DevControl couldn't list ${plural} there. ${MEMBER_FIX}`)
-        expect(row(found, gapOf('denied'), type, PRO, role).reason).toBe(`${cause}, so the ${plural} listed may be incomplete or out of date. ${MEMBER_FIX}`)
+        expect(row(found, gapOf('denied'), type, PRO, role).reason).toBe(listed(`${cause}, so the ${plural} listed may be incomplete or out of date. ${MEMBER_FIX}`))
       }
     })
     it('the role changes only the refused-access sentence', () => {
@@ -156,9 +158,10 @@ describe.each(TYPES)('$type: the four discovery states', ({ type, plural, signal
     expect(row(found, gapOf('no_view'), type)).toMatchObject({
       state: 'partly_checked',
       stateText: 'Partly checked',
-      reason:
+      reason: listed(
         `Resource Explorer has no default view in us-east-1, so the ${plural} listed may be incomplete or out of date. ` +
-        `To fix this, create a default view for us-east-1 in the AWS Resource Explorer console. Scans after that list your ${plural} and check their ${signals}.`,
+          `To fix this, create a default view for us-east-1 in the AWS Resource Explorer console. Scans after that list your ${plural} and check their ${signals}.`
+      ),
     })
     for (const g of KNOWN_GAPS) expect(row(found, gapOf(g), type).state).toBe('partly_checked')
   })
@@ -171,14 +174,14 @@ describe.each(TYPES)('$type: the four discovery states', ({ type, plural, signal
 
   it('listed with no activity and a known gap → Partly checked; listed but every check failed stays Couldn\'t check (checks failed)', () => {
     expect(row(res({ [type]: bd({ no_activity: 1 }) }), gapOf('failed'), type).state).toBe('partly_checked')
-    expect(row(res({ [type]: bd({ check_unknown: 2, check_failed: 2 }) }), gapOf('failed'), type)).toMatchObject({ state: 'couldnt_check', reason: 'The checks failed or were denied.' })
+    expect(row(res({ [type]: bd({ check_unknown: 2, check_failed: 2 }) }), gapOf('failed'), type)).toMatchObject({ state: 'couldnt_check', reason: listed('The checks failed or were denied.') })
   })
 
   it('found only in another region while the home region has a known gap → Couldn\'t check here, naming the gap', () => {
     const elsewhere = res({ [type]: bd({ outside_scope: 1 }) })
     expect(row(elsewhere, gapOf('no_view'), type)).toMatchObject({ state: 'couldnt_check', reason: expect.stringContaining(`Resource Explorer has no default view in us-east-1, so DevControl couldn't list ${plural} there.`) })
     // Without a gap: the existing sentence.
-    expect(row(elsewhere, COMPLETE, type)).toMatchObject({ state: 'couldnt_check', reason: 'Found only outside the checked account or region.' })
+    expect(row(elsewhere, COMPLETE, type)).toMatchObject({ state: 'couldnt_check', reason: listed('Found only outside the checked account or region.') })
   })
 
   it('the region named is the workspace\'s home region as the answer sent it, never a literal', () => {

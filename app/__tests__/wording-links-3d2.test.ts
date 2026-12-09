@@ -316,7 +316,8 @@ describe('D8: Connect AWS shows the suggestion exactly when Services\' banner wo
 
 describe('D9: Operational Health names the tile\'s own region; O3 link label', () => {
   it('the caption takes the region it is given (never a literal)', () => {
-    expect(OH_COPY.regionCaption('eu-west-2')).toBe("This page checks your home region, eu-west-2. Resources in other regions aren't checked here yet.")
+    // EKS health truth UI, board 0 row 10 (founder lock Dec 8): EKS clusters in other regions are checked and listed.
+    expect(OH_COPY.regionCaption('eu-west-2')).toBe("This page checks your home region, eu-west-2. EKS clusters in other regions are checked and listed, but not counted. Other resources in other regions aren’t checked here yet.")
     expect(OH_COPY.regionCaption('ap-south-1')).not.toContain('us-east-1')
     expect(src('app/(app)/admin/monitoring/operational-health/operationalHealthCopy.ts')).not.toMatch(/home region, us-|us-east-1/)
   })

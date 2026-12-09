@@ -35,7 +35,11 @@ function Row({ row }: { row: RowView }) {
         </span>
         {row.status.reason && <span className="block text-meta text-ink-body">{row.status.reason}</span>}
       </td>
-      <td className="px-3 py-3 text-body text-ink-body">{row.metric ?? <Dash />}</td>
+      <td className="px-3 py-3 text-body text-ink-body">
+        {row.metric ?? <Dash />}
+        {/* EKS health truth (board 0 row 3, R7): why there is no value; never a 0. */}
+        {!row.metric && row.metricNote && <span data-testid="metric-note" className="block text-meta text-ink-muted">{row.metricNote}</span>}
+      </td>
       <td className="px-4 py-3 text-right text-body text-ink-body sm:px-6">
         {row.lastSeen ? (
           <time dateTime={row.lastSeen.iso} title={row.lastSeen.title}>

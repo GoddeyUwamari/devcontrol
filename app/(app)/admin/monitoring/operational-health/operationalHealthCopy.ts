@@ -26,7 +26,10 @@ export const PAGE_COPY = {
   configured: 'configured',
   viewAlarms: 'View alarms in CloudWatch ↗',
   // PR 3d-2 (D9): the tile's own region (the server's value, never a literal) named as the home region.
-  regionCaption: (region: string) => `This page checks your home region, ${region}. Resources in other regions aren't checked here yet.`,
+  // EKS health truth (board 0 row 10, locked Dec 8): EKS clusters in other regions are checked and listed (backend R6).
+  // Curly apostrophe (founder, Dec 9: all new copy).
+  regionCaption: (region: string) =>
+    `This page checks your home region, ${region}. EKS clusters in other regions are checked and listed, but not counted. Other resources in other regions aren’t checked here yet.`,
   // With no region to name (loading, or it couldn't be read), the caption is unchanged.
   regionCaptionNoRegion: "This page checks one AWS region. Resources in other regions aren't checked yet.",
   regionCoverage: REGION_COVERAGE_LINK,
@@ -38,10 +41,13 @@ export const PAGE_COPY = {
 
   monitorTitle: 'What we monitor',
   monitorIntro: 'Every check DevControl runs, and whether your account has that resource type.',
-  /** The legend's three chips (founder-approved tidy mock): the chip text, then what it means. */
+  /**
+   * The legend's three chips (founder-approved tidy mock): the chip text, then what it means. The grey chip's meaning
+   * fits every state it marks, "None running" and "Not counted here" too (founder ruling Dec 9, review RN-4).
+   */
   monitorLegend: [
     { kind: 'monitored', chip: 'Monitored', meaning: 'checked now' },
-    { kind: 'none', chip: 'None found', meaning: 'checked, but you have none' },
+    { kind: 'none', chip: 'None found', meaning: 'Nothing to count here' },
     { kind: 'not_measured', chip: 'Not measured yet', meaning: "DevControl doesn't check this yet" },
   ],
   /** PR3: the fourth legend entry, shown only while no AWS account is connected. */
@@ -145,7 +151,8 @@ export type MonitorRowDef =
 
 /** "What we monitor", grouped (O1 brief §5; ElastiCache, SQS and SNS per decision D9). */
 export const MONITOR_GROUPS: Array<{ title: string; rows: MonitorRowDef[] }> = [
-  { title: 'Compute', rows: [{ kind: 'type', type: 'ec2' }, { kind: 'type', type: 'lambda' }, { kind: 'type', type: 'ecs' }, { kind: 'type', type: 'eks' }] },
+  // EKS (board 0 row 11): the check covers the control plane only (FD-4); the type card keeps MEASURED_BY.
+  { title: 'Compute', rows: [{ kind: 'type', type: 'ec2' }, { kind: 'type', type: 'lambda' }, { kind: 'type', type: 'ecs' }, { kind: 'type', type: 'eks', signals: 'cluster status, health issues · control plane only' }] },
   {
     title: 'Storage and databases',
     rows: [
@@ -332,6 +339,90 @@ export const ECS_ROW = {
   },
   /** The by-type card's detail for ECS's stopped rows (every one is a neutral ECS state). */
   typeCardStopped: (n: string) => `${n} scaled to zero or deleted`,
+} as const
+
+/**
+ * EKS rows (EKS health truth, board 0 rows 1-5, founder lock Dec 8): the cluster's `eks` block (lifecycle,
+ * health, issue codes) words the row. Lifecycle first: a cluster being created with no health data yet, being
+ * deleted, or no longer listed reads by its lifecycle, never by a health result. A cluster being created WITH
+ * health data is judged on it, and says it is being created. Issue codes are AWS's own, as sent.
+ */
+export const EKS_ROW = {
+  label: { creating: 'Creating', deleting: 'Being deleted', not_found: 'Deleted' },
+  reason: {
+    creating: 'EKS is creating this cluster',
+    deleting: 'EKS is deleting this cluster',
+    not_found: 'EKS no longer lists this cluster; it was probably deleted. The next scans remove it.',
+    /** Appended to a judged cluster's reason while AWS still reports it as being created. */
+    beingCreated: 'Being created',
+    /** Named AWS issue codes (failing), as AWS sends them; "issues" when more than one (founder, Dec 8). */
+    issue: (codes: string[]) => `AWS health ${codes.length === 1 ? 'issue' : 'issues'}: ${codes.join(', ')}`,
+    /** Only AWS's generic `Other` code: needs attention, no severity claimed. */
+    other: 'AWS reported a health issue it labels Other',
+    /** No health object (or no issues list) in AWS's answer: never read as "no issues". Curly (founder, Dec 9). */
+    healthMissing: 'Couldn’t check: AWS returned no health data for this cluster',
+  },
+  /** The Key metric's note under "—" when AWS returned no health data (R7): never 0. */
+  noHealthData: 'AWS returned no health data',
+  /**
+   * A cluster outside the home region (board 0 rows 6-7, R6): its own result, then where it is. "checked" only when
+   * the check answered; a cluster that couldn't be checked keeps its couldn't-check reason and says only where it is.
+   */
+  otherRegion: {
+    checked: (region: string, home: string) => `In ${region} · checked, not counted in ${home} totals`,
+    notChecked: (region: string, home: string) => `In ${region}, not counted in ${home} totals`,
+  },
+} as const
+
+/**
+ * EKS in the page's summaries (EKS health truth, founder lock Dec 8): the green banner's scope sentences (board 0
+ * row 9) and the "What we monitor" EKS row (rows 11-13, 15, 16; V3's never-succeeded form approved Dec 8).
+ */
+export const EKS_COPY = {
+  /** Every stopped EKS row is a cluster being created (no health data yet), being deleted, or deleted. */
+  bannerNeutral: (n: number) =>
+    n === 1 ? '1 EKS cluster being created or deleted isn’t counted.' : `${n.toLocaleString()} EKS clusters being created or deleted aren’t counted.`,
+  /**
+   * Founder ruling Dec 9 (review M-1, amends row 9): the whole-fleet count of EKS clusters in other regions, never
+   * called "checked" (some couldn't be). Each table row keeps its own result.
+   */
+  bannerOutside: (n: number) =>
+    n === 1 ? '1 EKS cluster in another region isn’t counted here.' : `${n.toLocaleString()} EKS clusters in other regions aren’t counted here.`,
+  monitorSignals: 'cluster status, health issues · control plane only',
+  notChecked: 'Node groups, workloads and application availability aren’t checked.',
+  lastDiscovery: (time: string) => `Last successful discovery: ${time}`,
+  stale: (region: string, time: string) =>
+    `No successful discovery of ${region} in the last 24 hours (last: ${time}), so DevControl can’t say you have none.`,
+  neverDiscovered: (region: string) => `No successful discovery of ${region} yet, so DevControl can’t confirm whether any EKS clusters are present.`,
+  mismatch: 'Your extended-support cost check found EKS clusters this list doesn’t show. The list may be incomplete.',
+  /**
+   * Founder ruling Dec 9 (review L-2): every EKS cluster found is in another region. `notCountedHere` is its state
+   * label, neutral (founder ruling Dec 9); `onlyOtherRegions` is its reason, which replaces "Found only outside the
+   * checked account or region." for EKS only; other types keep it.
+   */
+  notCountedHere: 'Not counted here',
+  onlyOtherRegions: (home: string) => `Every EKS cluster found is outside ${home}. Each row shows its own result; none is counted here.`,
+  /**
+   * Board 0 row 8: the type card's parts for EKS's "stopped" (being created with no health data, being deleted,
+   * deleted) and the clusters checked in other regions, from type_breakdown.eks's own counts (round 5 G2).
+   */
+  typeCardCreating: (n: string) => `${n} being created`,
+  typeCardDeletedOrDeleting: (n: string) => `${n} being deleted or deleted`,
+  typeCardOtherRegions: (count: number, n: string) => (count === 1 ? `${n} in another region, not counted` : `${n} in other regions, not counted`),
+  /**
+   * Board 0 row 14 (V4, copy extension Dec 8): every listed cluster is being created with no health data, being
+   * deleted, or deleted. Only the parts that apply, "being deleted" and "deleted" apart. It names its scope, the home
+   * region (founder ruling Dec 9, review RN-1): the count is of home-region clusters only.
+   */
+  noneRunning: 'None running',
+  onlyNeutral: (total: number, parts: { creating: number; beingDeleted: number; deleted: number }, home: string) => {
+    const list = [
+      parts.creating > 0 ? `${parts.creating.toLocaleString()} being created` : null,
+      parts.beingDeleted > 0 ? `${parts.beingDeleted.toLocaleString()} being deleted` : null,
+      parts.deleted > 0 ? `${parts.deleted.toLocaleString()} deleted` : null,
+    ].filter(Boolean).join(', ')
+    return `${total.toLocaleString()} EKS ${total === 1 ? 'cluster' : 'clusters'} found in ${home}: ${list}. No active clusters to check.`
+  },
 } as const
 
 /** Reason lines; every one restates a field the backend sent (o2-step1.md §2.2, decision D4). */

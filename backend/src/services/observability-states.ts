@@ -55,6 +55,7 @@
  * adds states beside them.
  */
 import type { QueryOutcome } from './cloudwatch-metric-batch.util'
+import { eksLifecycleSplitOf, isEksCountedOnDashboard, type EksClusterHealthDetail, type EksCouldntCheckReason, type EksHealthResult, type EksIssueCode, type EksIssueSeverity, type EksLifecycle } from './eks-cluster-health'
 import { ecsPlacingKinds, type EcsCapacityProviderKind, type EcsLaunchType, type EcsServiceHealthDetail, type EcsServiceState, type EcsStateReason } from './ecs-service-health'
 
 export type CheckStatus = 'passing' | 'needs_attention' | 'failing' | 'stopped' | 'not_measured' | 'unknown'
@@ -98,6 +99,45 @@ export interface ObservabilityRow {
   // service's state and launch type from the same evaluation, codes only (no AWS text).
   // The page words the row from it; check_status above is unchanged by it.
   ecs?: ObservabilityEcs
+  // EKS rows only (EKS health truth FD-1, additive): the cluster's lifecycle, control-plane
+  // health result, issue codes and couldn't-check reason from the same evaluation, codes only.
+  // check_status above is unchanged by it; the page will word the row from it (mock pending).
+  eks?: ObservabilityEks
+  // EKS rows only, in or out of scope (fix round 1 R6, additive): whether the cluster counts in
+  // the Dashboard's totals (home region only, FD-7; the same rule as the sweep's countedOnDashboard).
+  counted_on_dashboard?: boolean
+  // EKS rows outside the home region only (fix round 5 G1, additive): the cluster's REAL result,
+  // computed exactly as a home-region cluster's is (same verdict, Last seen and metrics), from the
+  // sweep's own DescribeCluster in the cluster's region. Present only when the sweep described the
+  // cluster (an `eks` block is sent beside it). The row's own check_status / unknown_reason
+  // (unknown / outside_region), last_seen and metrics are unchanged, so every home-region total
+  // (type_summary, type_breakdown's existing keys, fleet_summary, collection, the table's filters
+  // and order) is exactly what it was; counted_on_dashboard is false. Other resource types
+  // outside the home region never carry it.
+  own_region_result?: ObservabilityOwnRegionResult
+}
+
+/** G1: an other-region EKS cluster's result, the fields a home-region row carries at top level. */
+export interface ObservabilityOwnRegionResult {
+  /** The region the cluster was checked in (the row's own region). */
+  region: string
+  check_status: CheckStatus
+  unknown_reason: UnknownReason | null
+  telemetry: TelemetryState
+  activity: ActivityState | null
+  status_detail: string | null
+  last_seen: string | null
+  last_seen_source: 'datapoint' | 'observation' | null
+  metrics: ObservabilityMetric[]
+}
+
+export interface ObservabilityEks {
+  lifecycle: EksLifecycle | null
+  health: EksHealthResult
+  severity: 'failing' | 'needs_attention' | null
+  couldnt_check_reason: EksCouldntCheckReason | null
+  issues: Array<{ code: EksIssueCode; severity: EksIssueSeverity }>
+  version: string | null
 }
 
 export interface ObservabilityEcs {
@@ -144,7 +184,23 @@ export interface ObservabilityBreakdown {
   reporting: number
   no_telemetry: number
   unknown: number
+  // Fix round 5 (G2), additive, on the EKS type's breakdown only (never another type's, never
+  // fleet_summary): the split behind EKS `stopped` (which keeps its value, so
+  // creating_no_health_data + being_deleted + deleted = stopped), and the EKS clusters in
+  // other regions that the sweep checked (G1's own_region_result rows; each is also, as before,
+  // in outside_scope). Rule: eksLifecycleSplitOf in eks-cluster-health.ts.
+  /** Home region, CREATING with no health data from AWS (a creating cluster judged on its health data is not here). */
+  creating_no_health_data?: number
+  /** Home region, DELETING. */
+  being_deleted?: number
+  /** Home region, deleted (DescribeCluster: not found). */
+  deleted?: number
+  /** Other regions, checked (carry own_region_result): listed, not counted in any home total. */
+  outside_region_checked?: number
 }
+
+/** The EKS-only keys of ObservabilityBreakdown (G2). */
+const EKS_BREAKDOWN_KEYS = ['creating_no_health_data', 'being_deleted', 'deleted', 'outside_region_checked'] as const
 
 /** How one resource's queries ended, recorded by the evaluator that ran them. */
 export interface ResourceEvidence {
@@ -172,6 +228,7 @@ export interface EvaluatedRowView {
   responseTimeMs: number | null
   metrics?: Array<{ label: string; value: number; unit?: string }>
   ecs?: Pick<EcsServiceHealthDetail, 'state' | 'stateReason' | 'launchType' | 'capacityProviders'>
+  eks?: EksClusterHealthDetail
 }
 
 export interface InventoryView {
@@ -569,6 +626,39 @@ export function observabilityRowFor(
   evidence: ResourceEvidence | undefined,
   ctx: RowContext
 ): ObservabilityRow {
+  const result = resultFor(resource, row, evidence, ctx)
+  const { verdict, inScope } = result
+  // G1: an EKS cluster outside the home region that the sweep described (in its own region) gets
+  // its real result beside the unchanged outside-region row.
+  const ownRegion = isCheckedOtherRegionEks(resource, row, verdict) ? resultFor(resource, row, evidence, { ...ctx, region: resource.region as string }) : null
+
+  return {
+    resource_id: resource.resource_id,
+    resource_type: resource.resource_type,
+    name: resource.resource_name || resource.resource_id,
+    region: resource.region ?? null,
+    ...verdict,
+    last_seen: result.last_seen,
+    last_seen_source: result.last_seen_source,
+    metrics: result.metrics,
+    ...(resource.resource_type === 'ecs' && row?.ecs && inScope ? { ecs: observabilityEcsOf(row.ecs) } : {}),
+    ...(resource.resource_type === 'eks' && row?.eks && (inScope || ownRegion) ? { eks: observabilityEksOf(row.eks) } : {}),
+    ...(resource.resource_type === 'eks' ? { counted_on_dashboard: isEksCountedOnDashboard(resource.region, ctx.region) } : {}),
+    ...(ownRegion ? { own_region_result: { region: resource.region as string, ...ownRegion.verdict, last_seen: ownRegion.last_seen, last_seen_source: ownRegion.last_seen_source, metrics: ownRegion.metrics } } : {}),
+  }
+}
+
+/**
+ * G1: an EKS cluster recorded in another region (not another account: verdictFor decides the
+ * account first) whose DescribeCluster the sweep made in that region (an evaluated row with an
+ * `eks` block). Only EKS: every other type outside the home region is not checked.
+ */
+function isCheckedOtherRegionEks(resource: InventoryView, row: EvaluatedRowView | undefined, verdict: Verdict): boolean {
+  return resource.resource_type === 'eks' && verdict.unknown_reason === 'outside_region' && !!row?.eks && typeof resource.region === 'string' && resource.region !== ''
+}
+
+/** One resource's verdict, Last seen and metrics in the given context (the region it is judged in). */
+function resultFor(resource: InventoryView, row: EvaluatedRowView | undefined, evidence: ResourceEvidence | undefined, ctx: RowContext) {
   const verdict = verdictFor(resource, row, evidence, ctx)
   const inScope = verdict.unknown_reason !== 'outside_account' && verdict.unknown_reason !== 'outside_region'
 
@@ -583,17 +673,24 @@ export function observabilityRowFor(
       lastSeenSource = lastSeen ? 'datapoint' : null
     }
   }
-
   return {
-    resource_id: resource.resource_id,
-    resource_type: resource.resource_type,
-    name: resource.resource_name || resource.resource_id,
-    region: resource.region ?? null,
-    ...verdict,
+    verdict,
+    inScope,
     last_seen: lastSeen ? lastSeen.toISOString() : null,
     last_seen_source: lastSeenSource,
     metrics: row && inScope ? labelledMetrics(resource.resource_type, row, evidence, ctx.rangeLabel, resource.metadata, rateJudgedFor(resource, evidence, verdict)) : [],
-    ...(resource.resource_type === 'ecs' && row?.ecs && inScope ? { ecs: observabilityEcsOf(row.ecs) } : {}),
+  }
+}
+
+/** The OH row's eks block: codes from the evaluation, built field by field (no AWS text). */
+function observabilityEksOf(eks: EksClusterHealthDetail): ObservabilityEks {
+  return {
+    lifecycle: eks.lifecycle,
+    health: eks.health,
+    severity: eks.severity,
+    couldnt_check_reason: eks.couldntCheckReason,
+    issues: eks.issues.map((issue) => ({ code: issue.code, severity: issue.severity })),
+    version: eks.version,
   }
 }
 
@@ -667,7 +764,9 @@ const emptyBreakdown = (): ObservabilityBreakdown => ({
   unknown: 0,
 })
 
-function addToBreakdown(b: ObservabilityBreakdown, row: Pick<ObservabilityRow, 'check_status' | 'unknown_reason' | 'telemetry'>): void {
+type BreakdownRow = Pick<ObservabilityRow, 'resource_type' | 'check_status' | 'unknown_reason' | 'telemetry' | 'eks' | 'own_region_result'>
+
+function addToBreakdown(b: ObservabilityBreakdown, row: BreakdownRow): void {
   b.count += 1
   if (row.check_status === 'not_measured') {
     b.not_measured += 1
@@ -697,16 +796,36 @@ function addToBreakdown(b: ObservabilityBreakdown, row: Pick<ObservabilityRow, '
   b[row.telemetry] += 1
 }
 
-/** Per-type and fleet-wide breakdowns over every row (OB2.1). */
-export function breakdownOf(rows: Array<Pick<ObservabilityRow, 'resource_type' | 'check_status' | 'unknown_reason' | 'telemetry'>>): {
+/**
+ * G2: an EKS row's place in the EKS-only split. The lifecycle keys split `stopped` (only rows
+ * whose check_status is stopped, so they always add up to it); outside_region_checked counts
+ * the other-region rows that carry their real result. Every existing key is counted by
+ * addToBreakdown alone, exactly as before.
+ */
+function addToEksSplit(b: ObservabilityBreakdown, row: BreakdownRow): void {
+  if (row.check_status === 'stopped') {
+    const split = eksLifecycleSplitOf(row.eks)
+    if (split) b[split] = (b[split] ?? 0) + 1
+  } else if (row.unknown_reason === 'outside_region' && row.own_region_result) {
+    b.outside_region_checked = (b.outside_region_checked ?? 0) + 1
+  }
+}
+
+/** Per-type and fleet-wide breakdowns over every row (OB2.1); the EKS type also gets G2's split. */
+export function breakdownOf(rows: BreakdownRow[]): {
   byType: Record<string, ObservabilityBreakdown>
   fleet: ObservabilityBreakdown
 } {
   const byType: Record<string, ObservabilityBreakdown> = {}
   const fleet = emptyBreakdown()
   for (const row of rows) {
-    addToBreakdown((byType[row.resource_type] ??= emptyBreakdown()), row)
+    const b = (byType[row.resource_type] ??= emptyBreakdown())
+    addToBreakdown(b, row)
     addToBreakdown(fleet, row)
+    if (row.resource_type === 'eks') {
+      for (const key of EKS_BREAKDOWN_KEYS) b[key] ??= 0
+      addToEksSplit(b, row)
+    }
   }
   return { byType, fleet }
 }
