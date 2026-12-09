@@ -392,6 +392,11 @@ export const EKS_COPY = {
   neverDiscovered: (region: string) => `No successful discovery of ${region} yet, so DevControl can’t confirm whether any EKS clusters are present.`,
   mismatch: 'Your extended-support cost check found EKS clusters this list doesn’t show. The list may be incomplete.',
   /**
+   * Founder ruling Dec 9 (review L-2): every EKS cluster found is in another region. Replaces "Found only outside the
+   * checked account or region." for EKS only; other types keep it.
+   */
+  onlyOtherRegions: (home: string) => `Every EKS cluster found is outside ${home}. Each row shows its own result; none is counted here.`,
+  /**
    * Board 0 row 8: the type card's parts for EKS's "stopped" (being created with no health data, being deleted,
    * deleted) and the clusters checked in other regions, from type_breakdown.eks's own counts (round 5 G2).
    */

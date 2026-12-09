@@ -272,12 +272,88 @@ describe('board 0 row 14 (V4): only clusters being created or deleted', () => {
     })
   })
 
-  it('not V4 when any listed cluster isn\'t being created or deleted (one checked in another region): "Monitored", as before', () => {
-    expect(eksMonitorRow(only({ creating_no_health_data: 1, outside_region_checked: 1 }, { outside_scope: 1 }), FRESH)).toMatchObject({ state: 'monitored', stateText: 'Monitored', reason: NOT_CHECKED })
+  // Founder ruling Dec 9 (review L-1) replaces the two "Monitored, as before" pins that stood here: a cluster in
+  // another region beside home clusters being created or deleted, and an answer without the split, were "Monitored"
+  // with no cluster having a result. Now "None running" (every home-region cluster is being created or deleted).
+  it('V4 also with clusters in other regions (L-1): the home clusters, then row 9\'s other-region sentence; never "Monitored"', () => {
+    expect(eksMonitorRow(only({ creating_no_health_data: 1, outside_region_checked: 1 }, { outside_scope: 1 }), FRESH)).toMatchObject({
+      state: 'none_found', stateText: 'None running',
+      reason: '1 EKS cluster found: 1 being created. No active clusters to check. 1 EKS cluster in another region isn’t counted here.',
+    })
     expect(eksMonitorRow(okResources(FLEET_TYPES), FRESH).state).toBe('monitored')
   })
 
-  it('no split in the answer: "Monitored", as before (never a guess)', () => {
-    expect(eksMonitorRow(okResources({ eks: bd({ stopped: 2 }) }), FRESH)).toMatchObject({ state: 'monitored', stateText: 'Monitored', reason: NOT_CHECKED })
+  it('no split in the answer: "None running" with no parts (never a guess), never "Monitored"', () => {
+    expect(eksMonitorRow(okResources({ eks: bd({ stopped: 2 }) }), FRESH)).toMatchObject({ state: 'none_found', stateText: 'None running', reason: null })
+  })
+})
+
+describe('founder ruling Dec 9 (review L-1): "Monitored" only when a cluster has an actual health result', () => {
+  const states = (eks: TypeBreakdown, discovery: EksDiscovery | null = FRESH) => {
+    const r = eksMonitorRow(okResources({ ec2: bd({ passing: 2 }), eks }), discovery)
+    return [r.state, r.stateText, r.reason]
+  }
+
+  it('the reviewer\'s case: one home cluster being created + one in another region that couldn\'t be checked → not "Monitored"', () => {
+    // type_breakdown.eks as round 5 sends it: dr-cluster is in outside_scope and in outside_region_checked.
+    const eks = eksBd({ stopped: 1, outside_scope: 1 }, { creating_no_health_data: 1, outside_region_checked: 1 })
+    const [state, text] = states(eks)
+    expect(state).not.toBe('monitored')
+    expect(text).not.toBe('Monitored')
+    expect(states(eks)).toEqual(['none_found', 'None running', '1 EKS cluster found: 1 being created. No active clusters to check. 1 EKS cluster in another region isn’t counted here.'])
+  })
+
+  it('"Monitored" with one result of any kind: passing, needs attention or failing', () => {
+    for (const over of [{ passing: 1 }, { needs_attention: 1 }, { failing: 1 }]) {
+      expect(states(eksBd({ ...over, stopped: 1, check_unknown: 1, outside_scope: 1 }, { deleted: 1, outside_region_checked: 1 }))).toEqual(['monitored', 'Monitored', NOT_CHECKED])
+    }
+  })
+
+  it('"Couldn\'t check" when no cluster has a result and the remaining checks couldn\'t be completed (was "Monitored · No check result yet.")', () => {
+    // No health data / not yet judged, beside a cluster being created: no result anywhere.
+    expect(states(eksBd({ check_unknown: 1, stopped: 1 }, { creating_no_health_data: 1 }))).toEqual(['couldnt_check', "Couldn't check", `No check result yet. ${NOT_CHECKED}`])
+    // With a cluster in another region too: still no result that the whole-fleet counts can show.
+    expect(states(eksBd({ check_unknown: 2, outside_scope: 1 }, { outside_region_checked: 1 }))).toEqual(['couldnt_check', "Couldn't check", `No check result yet. ${NOT_CHECKED}`])
+    // Every check failed or was denied: as before.
+    expect(states(eksBd({ check_unknown: 2, check_failed: 2 }))).toEqual(['couldnt_check', "Couldn't check", `The checks failed or were denied. ${NOT_CHECKED}`])
+  })
+
+  it('"None running" when every home-region cluster is being created or deleted', () => {
+    expect(states(eksBd({ stopped: 3 }, { creating_no_health_data: 1, being_deleted: 1, deleted: 1 }))).toEqual(['none_found', 'None running', '3 EKS clusters found: 1 being created, 1 being deleted, 1 deleted. No active clusters to check.'])
+    expect(states(eksBd({ stopped: 1, outside_scope: 2 }, { being_deleted: 1, outside_region_checked: 2 }))[2]).toBe(
+      '1 EKS cluster found: 1 being deleted. No active clusters to check. 2 EKS clusters in other regions aren’t counted here.',
+    )
+  })
+
+  it('a search gap still gives its own reason when no cluster is in the home region (unchanged)', () => {
+    const r = monitorView(okResources({ eks: eksBd({ outside_scope: 1 }, { outside_region_checked: 1 }) }), ALARMS, { state: 'none' }, PLAN, SEE, { state: 'incomplete', gap: 'denied' } as ExplorerEvidence, 'owner', FRESH, NOW)
+      .groups.flatMap((g) => g.rows).find((x) => x.key === 'type:eks')!
+    expect(r.state).toBe('couldnt_check')
+    expect(r.reason).not.toContain('Every EKS cluster found is outside')
+  })
+})
+
+describe('founder ruling Dec 9 (review L-2): EKS clusters only outside the home region', () => {
+  const REASON = 'Every EKS cluster found is outside us-east-1. Each row shows its own result; none is counted here.'
+
+  it('What we monitor: the state per L-1 (no cluster with a counted result: "Couldn\'t check"), with the new reason', () => {
+    const row = eksMonitorRow(okResources({ ec2: bd({ passing: 2 }), eks: eksBd({ outside_scope: 2 }, { outside_region_checked: 2 }) }), FRESH)
+    expect(row).toMatchObject({ state: 'couldnt_check', stateText: "Couldn't check", reason: `${REASON} ${NOT_CHECKED}` })
+    expect(row.reason).not.toContain('Found only outside the checked account or region.')
+    expect(EKS_COPY.onlyOtherRegions('eu-west-2')).toBe('Every EKS cluster found is outside eu-west-2. Each row shows its own result; none is counted here.')
+  })
+
+  it('one cluster: the same reason; never "Monitored", whatever the row\'s own result', () => {
+    expect(eksMonitorRow(okResources({ eks: eksBd({ outside_scope: 1 }, { outside_region_checked: 1 }) }), FRESH)).toMatchObject({ state: 'couldnt_check', reason: `${REASON} ${NOT_CHECKED}` })
+  })
+
+  it('EKS clusters outside the scope that aren\'t all in other regions (another account, or no own result) keep the old reason', () => {
+    expect(eksMonitorRow(okResources({ eks: eksBd({ outside_scope: 2 }, { outside_region_checked: 1 }) }), FRESH).reason).toBe(`Found only outside the checked account or region. ${NOT_CHECKED}`)
+    expect(eksMonitorRow(okResources({ eks: bd({ outside_scope: 2 }) }), FRESH).reason).toBe(`Found only outside the checked account or region. ${NOT_CHECKED}`)
+  })
+
+  it('other types are unchanged: "Found only outside the checked account or region."', () => {
+    const r = monitorView(okResources({ ec2: bd({ outside_scope: 2 }) }), ALARMS, { state: 'none' }, PLAN, SEE, COMPLETE, 'unknown', FRESH, NOW).groups.flatMap((g) => g.rows).find((x) => x.key === 'type:ec2')!
+    expect(r).toMatchObject({ state: 'couldnt_check', reason: 'Found only outside the checked account or region.' })
   })
 })

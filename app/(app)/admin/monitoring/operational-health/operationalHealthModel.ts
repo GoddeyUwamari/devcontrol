@@ -572,6 +572,7 @@ function typeRow(
       ? row('partly_checked', STATE_LABEL.partly_checked, explorerReason(type, gap, r.region, true, checkAgain))
       : found
   if (b.not_measured === b.count) return row('not_measured', STATE_LABEL.not_measured)
+  if (type === 'eks') return eksFoundRow(b, r.region, gap ? explorerReason(type, gap, r.region, false, checkAgain) : null, row, partly)
   if (b.measured > 0) {
     // F5: from check results, not telemetry. Couldn't check only when every measured check failed or was denied.
     if (b.check_failed === b.measured) return row('couldnt_check', STATE_LABEL.couldnt_check, 'The checks failed or were denied.')
@@ -579,16 +580,48 @@ function typeRow(
     return partly(row('monitored', STATE_LABEL.monitored))
   }
   if (b.no_activity + b.not_enough_traffic > 0 && b.stopped === 0) return partly(row('no_activity', STATE_LABEL.no_activity))
-  // Board 0 row 14 (V4): every listed EKS cluster is being created with no health data, being deleted or deleted.
-  const eks = type === 'eks' ? eksSplitOf(b) : null
-  if (eks && b.stopped === b.count) {
-    return row('none_found', EKS_COPY.noneRunning, EKS_COPY.onlyNeutral(b.count, { creating: eks.creating, beingDeleted: eks.beingDeleted, deleted: eks.deleted }))
-  }
   if (b.stopped > 0) return partly(row('monitored', STATE_LABEL.monitored))
   // Only outside the checked account or region: none in scope. With a known gap in the home region's search,
   // that gap is why none were listed here.
   if (gap) return row('couldnt_check', STATE_LABEL.couldnt_check, explorerReason(type, gap, r.region, false, checkAgain))
   return row('couldnt_check', STATE_LABEL.couldnt_check, 'Found only outside the checked account or region.')
+}
+
+/**
+ * The EKS row once clusters are listed (founder rulings Dec 9, review L-1 / L-2), from type_breakdown.eks's whole-fleet
+ * counts only, never the table's page. Never green merely because clusters were discovered:
+ * - "Monitored" only when at least one cluster has an actual health result (passing, needs attention or failing).
+ *   A cluster in another region is never that proof here: the whole-fleet counts don't say which of them could be
+ *   checked (outside_region_checked counts couldn't-check ones too), so its own row shows its result instead.
+ * - "None running" (V4) when every home-region cluster is being created with no health data, being deleted or
+ *   deleted. Clusters in other regions may be listed too: V4's sentence counts the home ones, then row 9's
+ *   other-region sentence names the rest.
+ * - Otherwise "Couldn't check": no cluster has a result. When every listed cluster is in another region, L-2's reason.
+ * The search-gap reason and the no-activity state are kept where they were.
+ */
+function eksFoundRow(
+  b: TypeBreakdown, home: string, gapReason: string | null,
+  row: (state: MonitorState, stateText: string, reason?: string | null) => MonitorRow, partly: (found: MonitorRow) => MonitorRow,
+): MonitorRow {
+  if (b.passing + b.needs_attention + b.failing > 0) return partly(row('monitored', STATE_LABEL.monitored))
+  if (b.measured > 0) return row('couldnt_check', STATE_LABEL.couldnt_check, b.check_failed === b.measured ? 'The checks failed or were denied.' : 'No check result yet.')
+  if (b.no_activity + b.not_enough_traffic > 0 && b.stopped === 0) return partly(row('no_activity', STATE_LABEL.no_activity))
+  const split = eksSplitOf(b)
+  const otherRegions = split ? Math.min(split.otherRegionsChecked, b.outside_scope) : 0
+  const inHome = b.count - b.outside_scope
+  if (inHome > 0 && b.stopped === inHome) {
+    // Without round 5's split the parts can't be named (never a guess): the state alone.
+    const reason = split
+      ? [EKS_COPY.onlyNeutral(b.stopped, { creating: split.creating, beingDeleted: split.beingDeleted, deleted: split.deleted }), otherRegions > 0 ? EKS_COPY.bannerOutside(otherRegions) : null].filter(Boolean).join(' ')
+      : null
+    return row('none_found', EKS_COPY.noneRunning, reason)
+  }
+  if (gapReason) return row('couldnt_check', STATE_LABEL.couldnt_check, gapReason)
+  if (inHome === 0) {
+    const allOtherRegions = otherRegions > 0 && otherRegions === b.outside_scope
+    return row('couldnt_check', STATE_LABEL.couldnt_check, allOtherRegions ? EKS_COPY.onlyOtherRegions(home) : 'Found only outside the checked account or region.')
+  }
+  return row('couldnt_check', STATE_LABEL.couldnt_check, 'No check result yet.')
 }
 
 /** The states that say what discovery found; the others (checking, needs AWS, not in plan, …) are kept as they are. */
