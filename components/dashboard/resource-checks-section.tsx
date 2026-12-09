@@ -128,6 +128,8 @@ export function resourceChecksView(state: ResourceChecksState): ResourceChecksVi
   // The per-type caption needs every checked resource; with more pages to come it would
   // describe only part of them, so it is left out.
   const complete = !pagination?.hasMore
+  // TODO(EKS health truth backend fix round 5): board 0 row 19. The caption still counts every listed EKS row; counting
+  // only the clusters in "N resources monitored" waits for round 5's counts.
   const caption = complete ? resourceChecksCaption(rows) : null
 
   const shown = rows.slice(0, MAX_RESOURCE_ROWS)

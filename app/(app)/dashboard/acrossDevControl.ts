@@ -41,6 +41,9 @@ export function monitoringRowText(view: ResourceChecksView): string {
  * attention", green at 0, the view's own issue tone otherwise). A line state
  * has no chip: there is no count to show.
  */
+// TODO(EKS health truth backend fix round 5): board 0 rows 17, 18 and 20. The EKS parts ("{n} being created", EKS
+// being deleted / deleted in "{n} deleted", "· {N} EKS clusters in other regions not counted") and the neutral-only
+// line wait for round 5's explicit Dashboard counts, computed from full data; never from the 25-row page.
 export function monitoringRowParts(view: ResourceChecksView): { text: string; chip: { label: string; tone: 'success' | 'warning' | 'danger' } | null } {
   if (view.kind === 'line') return { text: view.line, chip: null }
   const parts = [`${view.reporting} ${plural(view.reporting, 'resource', 'resources')} monitored`]
