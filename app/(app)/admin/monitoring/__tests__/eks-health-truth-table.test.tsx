@@ -154,8 +154,11 @@ describe('board 0 rows 6-7: a cluster in another region shows its real result (r
 })
 
 describe('founder amendment (Dec 9): other-region rows stay at the END, out of "Needs attention"', () => {
-  /** The server's order (D1: ... stopped, then outside region) and facets for the mock fleet with the EKS filter pressed. */
-  const SERVER_ORDER = ['payments', 'batch-v2', 'reporting', 'analytics', 'prod-api', 'staging-new', 'legacy-old', 'temp-test', 'dr-cluster', 'prod']
+  /**
+   * The server's order for the mock fleet with the EKS filter pressed (observability-table.ts D1: failing, needs attention,
+   * unknown, passing, stopped, then outside region; name A-Z within each group), and its facets.
+   */
+  const SERVER_ORDER = ['batch-v2', 'payments', 'reporting', 'analytics', 'prod-api', 'legacy-old', 'staging-new', 'temp-test', 'dr-cluster', 'prod']
 
   function renderTable(filter: string, rows: ObservabilityRow[]) {
     const query = { ...FIRST_PAGE, filter }
