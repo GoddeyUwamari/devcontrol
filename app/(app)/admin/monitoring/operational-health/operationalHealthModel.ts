@@ -488,6 +488,8 @@ export type MonitorState =
   | 'checking'
   | 'on_plan'
   | 'partly_checked'
+  /** EKS only (founder ruling Dec 9): every EKS cluster found is in another region. Neutral: never green, never "Couldn't check". */
+  | 'not_counted'
 
 export interface MonitorRow {
   key: string
@@ -596,7 +598,9 @@ function typeRow(
  * - "None running" (V4) when every home-region cluster is being created with no health data, being deleted or
  *   deleted. Clusters in other regions may be listed too: V4's sentence counts the home ones, then row 9's
  *   other-region sentence names the rest.
- * - Otherwise "Couldn't check": no cluster has a result. When every listed cluster is in another region, L-2's reason.
+ * - Every listed cluster in another region (L-2): the neutral "Not counted here" with L-2's reason (founder ruling Dec 9),
+ *   whatever those clusters' own results; never green, never "Couldn't check".
+ * - Otherwise "Couldn't check": no cluster has a result.
  * The search-gap reason and the no-activity state are kept where they were.
  */
 function eksFoundRow(
@@ -619,13 +623,15 @@ function eksFoundRow(
   if (gapReason) return row('couldnt_check', STATE_LABEL.couldnt_check, gapReason)
   if (inHome === 0) {
     const allOtherRegions = otherRegions > 0 && otherRegions === b.outside_scope
-    return row('couldnt_check', STATE_LABEL.couldnt_check, allOtherRegions ? EKS_COPY.onlyOtherRegions(home) : 'Found only outside the checked account or region.')
+    return allOtherRegions
+      ? row('not_counted', EKS_COPY.notCountedHere, EKS_COPY.onlyOtherRegions(home))
+      : row('couldnt_check', STATE_LABEL.couldnt_check, 'Found only outside the checked account or region.')
   }
   return row('couldnt_check', STATE_LABEL.couldnt_check, 'No check result yet.')
 }
 
 /** The states that say what discovery found; the others (checking, needs AWS, not in plan, …) are kept as they are. */
-const EKS_FOUND_STATES: ReadonlySet<MonitorState> = new Set(['monitored', 'partly_checked', 'no_activity', 'couldnt_check'])
+const EKS_FOUND_STATES: ReadonlySet<MonitorState> = new Set(['monitored', 'partly_checked', 'no_activity', 'couldnt_check', 'not_counted'])
 
 /**
  * The EKS row from discovery's freshness (coverage eks_discovery; board 0 rows 12, 13, 15, 16, lock Dec 8). Applied

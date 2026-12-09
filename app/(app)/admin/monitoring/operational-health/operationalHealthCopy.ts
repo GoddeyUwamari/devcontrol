@@ -396,6 +396,8 @@ export const EKS_COPY = {
    * Founder ruling Dec 9 (review L-2): every EKS cluster found is in another region. Replaces "Found only outside the
    * checked account or region." for EKS only; other types keep it.
    */
+  /** Its state label (founder ruling Dec 9): neutral. */
+  notCountedHere: 'Not counted here',
   onlyOtherRegions: (home: string) => `Every EKS cluster found is outside ${home}. Each row shows its own result; none is counted here.`,
   /**
    * Board 0 row 8: the type card's parts for EKS's "stopped" (being created with no health data, being deleted,

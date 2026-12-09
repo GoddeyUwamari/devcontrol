@@ -35,6 +35,8 @@ export const STATE_CHIP: Record<MonitorState, ChipKind> = {
   on_plan: 'none',
   // Listed, but discovery has a known gap: amber like "Couldn't check", never the green of a complete check.
   partly_checked: 'warning',
+  // EKS clusters only in other regions (founder ruling Dec 9): the neutral grey chip, never green or amber.
+  not_counted: 'none',
 }
 
 function Chip({ kind, children }: { kind: ChipKind; children: React.ReactNode }) {

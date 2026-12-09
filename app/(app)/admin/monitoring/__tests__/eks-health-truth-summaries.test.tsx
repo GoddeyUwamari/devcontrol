@@ -5,10 +5,12 @@
  * Fixtures only.
  */
 import { describe, expect, it, vi } from 'vitest'
+import { cleanup, render, screen } from '@testing-library/react'
 import type { AlarmsData, Breakdown, EksBreakdownSplit, PlanInfo, ResourcesData, Source, TypeBreakdown } from '../operational-health/observabilityTypes'
 import { bannerView, monitorView, typeCards } from '../operational-health/operationalHealthModel'
 import { EKS_COPY, EKS_ROW, MONITOR_GROUPS, PAGE_COPY } from '../operational-health/operationalHealthCopy'
 import type { ExplorerEvidence } from '../operational-health/discoveryEvidence'
+import { STATE_CHIP, WhatWeMonitor } from '../operational-health/WhatWeMonitor'
 import type { EksDiscovery } from '@/lib/services/aws-services.service'
 
 vi.hoisted(() => {
@@ -336,23 +338,52 @@ describe('founder ruling Dec 9 (review L-1): "Monitored" only when a cluster has
   })
 })
 
-describe('founder ruling Dec 9 (review L-2): EKS clusters only outside the home region', () => {
+describe('founder ruling Dec 9 (review L-2, amended): EKS clusters only outside the home region → neutral "Not counted here"', () => {
   const REASON = 'Every EKS cluster found is outside us-east-1. Each row shows its own result; none is counted here.'
+  /** An other-region cluster's table row (round 5 G1): its own result beside the unchanged outside-region row. */
+  const otherRegionRow = (name: string, region: string, own: Record<string, unknown>) => ({
+    resource_id: name, resource_type: 'eks', name, region, check_status: 'unknown', unknown_reason: 'outside_region', telemetry: 'unknown',
+    activity: null, status_detail: null, last_seen: null, last_seen_source: null, metrics: [], counted_on_dashboard: false,
+    own_region_result: { region, check_status: 'passing', unknown_reason: null, telemetry: 'reporting', activity: null, status_detail: null, last_seen: null, last_seen_source: null, metrics: [], ...own },
+  })
+  /** The whole-fleet breakdown plus the table rows the page would hold (the state reads the breakdown only). */
+  const fleet = (rows: ReturnType<typeof otherRegionRow>[]): Source<ResourcesData> => {
+    const r = okResources({ ec2: bd({ passing: 2 }), eks: eksBd({ outside_scope: rows.length }, { outside_region_checked: rows.length }) }) as { state: 'ok'; data: ResourcesData }
+    return { state: 'ok', data: { ...r.data, table: { query: { q: '', filter: 'all', page: 1, page_size: 25, order: 'status' }, rows, total: rows.length, pages: 1, facets: { all: rows.length, attention: 0, types: { eks: rows.length } } } } as ResourcesData }
+  }
+  const NOT_COUNTED = { state: 'not_counted', stateText: 'Not counted here', reason: `${REASON} ${NOT_CHECKED}` }
 
-  it('What we monitor: the state per L-1 (no cluster with a counted result: "Couldn\'t check"), with the new reason', () => {
-    const row = eksMonitorRow(okResources({ ec2: bd({ passing: 2 }), eks: eksBd({ outside_scope: 2 }, { outside_region_checked: 2 }) }), FRESH)
-    expect(row).toMatchObject({ state: 'couldnt_check', stateText: "Couldn't check", reason: `${REASON} ${NOT_CHECKED}` })
+  it('every cluster checked successfully in its own region: "Not counted here" with the approved reason', () => {
+    const row = eksMonitorRow(fleet([otherRegionRow('prod', 'us-west-2', {}), otherRegionRow('prod-eu', 'eu-west-1', {})]), FRESH)
+    expect(row).toMatchObject(NOT_COUNTED)
     expect(row.reason).not.toContain('Found only outside the checked account or region.')
     expect(EKS_COPY.onlyOtherRegions('eu-west-2')).toBe('Every EKS cluster found is outside eu-west-2. Each row shows its own result; none is counted here.')
   })
 
-  it('one cluster: the same reason; never "Monitored", whatever the row\'s own result', () => {
-    expect(eksMonitorRow(okResources({ eks: eksBd({ outside_scope: 1 }, { outside_region_checked: 1 }) }), FRESH)).toMatchObject({ state: 'couldnt_check', reason: `${REASON} ${NOT_CHECKED}` })
+  it('a cluster that couldn\'t be checked in its region: the same neutral state', () => {
+    const row = eksMonitorRow(fleet([otherRegionRow('prod', 'us-west-2', {}), otherRegionRow('dr-cluster', 'eu-west-1', { check_status: 'unknown', unknown_reason: 'access_denied', telemetry: 'unknown' })]), FRESH)
+    expect(row).toMatchObject(NOT_COUNTED)
+    expect(eksMonitorRow(fleet([otherRegionRow('dr-cluster', 'eu-west-1', { check_status: 'unknown', unknown_reason: 'access_denied', telemetry: 'unknown' })]), FRESH)).toMatchObject(NOT_COUNTED)
   })
 
-  it('EKS clusters outside the scope that aren\'t all in other regions (another account, or no own result) keep the old reason', () => {
-    expect(eksMonitorRow(okResources({ eks: eksBd({ outside_scope: 2 }, { outside_region_checked: 1 }) }), FRESH).reason).toBe(`Found only outside the checked account or region. ${NOT_CHECKED}`)
-    expect(eksMonitorRow(okResources({ eks: bd({ outside_scope: 2 }) }), FRESH).reason).toBe(`Found only outside the checked account or region. ${NOT_CHECKED}`)
+  it('never green, never "Couldn\'t check": the chip is the neutral grey one', () => {
+    const row = eksMonitorRow(fleet([otherRegionRow('prod', 'us-west-2', {})]), FRESH)
+    expect(row.state).not.toBe('monitored')
+    expect(row.state).not.toBe('couldnt_check')
+    expect(STATE_CHIP.not_counted).toBe('none')
+    render(<WhatWeMonitor groups={[{ title: 'Compute', rows: [row] }]} planNote={false} seePlans={SEE} onRetryAlarms={() => {}} onRetrySlo={() => {}} />)
+    const chip = screen.getAllByTestId('monitor-chip').find((c) => c.textContent === 'Not counted here')!
+    expect(chip.getAttribute('data-chip')).toBe('none')
+    cleanup()
+  })
+
+  it('the mismatch note still shows (it never changes the state)', () => {
+    expect(eksMonitorRow(fleet([otherRegionRow('prod', 'us-west-2', {})]), { ...FRESH, extended_support_mismatch: true })).toMatchObject({ state: 'not_counted', reason: `${REASON} ${EKS_COPY.mismatch}` })
+  })
+
+  it('EKS clusters outside the scope that aren\'t all in other regions (another account, or no own result) keep "Couldn\'t check" and the old reason', () => {
+    expect(eksMonitorRow(okResources({ eks: eksBd({ outside_scope: 2 }, { outside_region_checked: 1 }) }), FRESH)).toMatchObject({ state: 'couldnt_check', reason: `Found only outside the checked account or region. ${NOT_CHECKED}` })
+    expect(eksMonitorRow(okResources({ eks: bd({ outside_scope: 2 }) }), FRESH)).toMatchObject({ state: 'couldnt_check', reason: `Found only outside the checked account or region. ${NOT_CHECKED}` })
   })
 
   it('other types are unchanged: "Found only outside the checked account or region."', () => {
