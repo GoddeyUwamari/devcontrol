@@ -65,10 +65,31 @@ export interface ObservabilityRow {
   metrics: ObservabilityMetric[]
   /** ECS rows only (ECS UI follow-up, D5b): codes for the service's state and launch type; read through lib/ecs-service-state.ts. */
   ecs?: { state: string; state_reason: string; launch_type: string; capacity_kinds: string[] }
-  /** EKS rows in the home region only (EKS health truth FD-1): codes for the cluster's lifecycle and control-plane health. */
+  /**
+   * EKS rows (EKS health truth FD-1): codes for the cluster's lifecycle and control-plane health. Home-region rows,
+   * and (fix round 5, G1) other-region rows that carry own_region_result.
+   */
   eks?: ObservabilityEks
   /** EKS rows only (R6): false for a cluster outside the home region. */
   counted_on_dashboard?: boolean
+  /**
+   * EKS rows outside the home region that the sweep described (fix round 5, G1): the cluster's real result, the
+   * fields a home row carries at top level. The row's own fields stay "outside region" (order, filters and totals).
+   */
+  own_region_result?: ObservabilityOwnRegionResult
+}
+
+/** observability-states.ts ObservabilityOwnRegionResult. */
+export interface ObservabilityOwnRegionResult {
+  region: string
+  check_status: CheckStatus
+  unknown_reason: UnknownReason | null
+  telemetry: ObservabilityRow['telemetry']
+  activity: ObservabilityRow['activity']
+  status_detail: string | null
+  last_seen: string | null
+  last_seen_source: 'datapoint' | 'observation' | null
+  metrics: ObservabilityMetric[]
 }
 
 /** observability-states.ts ObservabilityEks: codes only, no AWS text. */

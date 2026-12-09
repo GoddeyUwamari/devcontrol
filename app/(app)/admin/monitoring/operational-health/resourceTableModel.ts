@@ -14,7 +14,7 @@
  *   D5  only API fields in Key metric, with their statistic/window labels.
  *   D7  no Core service badge. D8 no row link.
  */
-import type { ObservabilityEks, ObservabilityMetric, ObservabilityRow, ResourcesData, ResourcesOk, Source, TableBlock, TableQuery } from './observabilityTypes'
+import type { ObservabilityEks, ObservabilityMetric, ObservabilityOwnRegionResult, ObservabilityRow, ResourcesData, ResourcesOk, Source, TableBlock, TableQuery } from './observabilityTypes'
 import { formatCheckTime, relativeTime, type Tone } from './operationalHealthModel'
 import { DISCOVERY_COPY, ECS_ROW, EKS_ROW, KEY_METRICS, LB_FIVE_XX, NO_HEALTH_METRIC_TYPES, ROW_REASON, ROW_STATUS, TABLE_COPY, TYPE_LABEL, TYPE_NAME, TYPE_ORDER } from './operationalHealthCopy'
 import type { ExplorerEvidence } from './discoveryEvidence'
@@ -35,14 +35,52 @@ export function statusView(row: ObservabilityRow, range: string, region: string)
   const base = baseStatusView(row, range, region)
   const ecs = row.resource_type === 'ecs' ? ecsViewFromObservabilityRow(row.ecs) : undefined
   if (ecs) return ecsStatusView(row, ecs, base)
+  const other = otherRegionResult(row)
+  if (other) return otherRegionStatusView(other, range, region)
   const eks = eksOf(row)
-  // TODO(EKS health truth backend fix round 5): board 0 rows 6-7. An EKS cluster outside the home region has no
-  // eks block, metric or last seen in this answer yet, so it keeps the outside-region wording below until round 5
-  // sends its result (counted_on_dashboard false). Not derived here.
   return eks ? eksStatusView(row, eks, base) : base
 }
 
-/** The row's eks block, for an EKS row that has one (home region only). */
+/**
+ * An EKS cluster outside the home region that the sweep described (fix round 5 G1, board 0 rows 6-7): the row with
+ * its own region's result (own_region_result) in place of its "outside region" fields, so it is worded, measured and
+ * last seen exactly as a home-region cluster with that result. Null for any other row. The server's order, filters
+ * and totals still read the row's own fields: it stays in the outside-region group, out of "Needs attention" and
+ * out of every count.
+ */
+export function otherRegionResult(row: ObservabilityRow): (ObservabilityRow & { own_region_result: ObservabilityOwnRegionResult }) | null {
+  const own = row.own_region_result
+  if (row.resource_type !== 'eks' || row.check_status !== 'unknown' || row.unknown_reason !== 'outside_region') return null
+  if (!own || typeof own !== 'object' || typeof own.region !== 'string' || !own.region || !Array.isArray(own.metrics)) return null
+  return {
+    ...row,
+    check_status: own.check_status,
+    unknown_reason: own.unknown_reason,
+    telemetry: own.telemetry,
+    activity: own.activity,
+    status_detail: own.status_detail,
+    last_seen: own.last_seen,
+    last_seen_source: own.last_seen_source,
+    metrics: own.metrics,
+    own_region_result: own,
+  }
+}
+
+/**
+ * Board 0 rows 6-7: the cluster's real result, then where it is and that it isn't counted. "checked" only when the
+ * check answered; a cluster that couldn't be checked keeps its couldn't-check reason, says only where it is, and is
+ * neutral (it is in no count).
+ */
+function otherRegionStatusView(row: ObservabilityRow & { own_region_result: ObservabilityOwnRegionResult }, range: string, home: string): StatusView {
+  const base = baseStatusView(row, range, home)
+  const eks = eksOf(row)
+  const own = eks ? eksStatusView(row, eks, base) : base
+  const checked = row.check_status !== 'unknown'
+  const where = checked ? EKS_ROW.otherRegion.checked(row.own_region_result.region, home) : EKS_ROW.otherRegion.notChecked(row.own_region_result.region, home)
+  return { label: own.label, reason: [own.reason, where].filter(Boolean).join(' · '), tone: checked ? own.tone : 'neutral' }
+}
+
+/** The row's eks block, for an EKS row that has one. */
 const eksOf = (row: ObservabilityRow): ObservabilityEks | undefined =>
   row.resource_type === 'eks' && row.eks && typeof row.eks === 'object' ? row.eks : undefined
 
@@ -281,7 +319,9 @@ function metricNoteOf(row: ObservabilityRow, metric: string | null): string | nu
 }
 
 export function rowView(row: ObservabilityRow, index: number, range: string, region: string, now?: Date): RowView {
-  const metric = keyMetricText(row)
+  // An other-region EKS cluster's Key metric and Last seen are its own region's (board 0 row 6).
+  const measured = otherRegionResult(row) ?? row
+  const metric = keyMetricText(measured)
   return {
     key: `${row.resource_type}:${row.resource_id}:${index}`,
     name: row.name,
@@ -289,8 +329,8 @@ export function rowView(row: ObservabilityRow, index: number, range: string, reg
     type: typeText(row),
     status: statusView(row, range, region),
     metric,
-    metricNote: metricNoteOf(row, metric),
-    lastSeen: lastSeenView(row.last_seen, row.last_seen_source, now),
+    metricNote: metricNoteOf(measured, metric),
+    lastSeen: lastSeenView(measured.last_seen, measured.last_seen_source, now),
   }
 }
 

@@ -360,6 +360,14 @@ export const EKS_ROW = {
   },
   /** The Key metric's note under "—" when AWS returned no health data (R7): never 0. */
   noHealthData: 'AWS returned no health data',
+  /**
+   * A cluster outside the home region (board 0 rows 6-7, R6): its own result, then where it is. "checked" only when
+   * the check answered; a cluster that couldn't be checked keeps its couldn't-check reason and says only where it is.
+   */
+  otherRegion: {
+    checked: (region: string, home: string) => `In ${region} · checked, not counted in ${home} totals`,
+    notChecked: (region: string, home: string) => `In ${region}, not counted in ${home} totals`,
+  },
 } as const
 
 /**

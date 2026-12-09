@@ -1,14 +1,14 @@
 /**
  * EKS health truth UI, Operational Health table rows (founder lock Dec 8; review-logs/eks-health-truth/ui-mock, board 0
- * rows 1-5). The mock's fleet: home us-east-1 with 8 clusters, one cluster in us-west-2 and one in eu-west-1. Its
- * home-region rows must produce exactly the inputs ui-mock/mock-source/render.tsx fed the live components.
- *
- * Rows 6-7 (other-region clusters) wait for backend fix round 5 (founder ruling Dec 8): their test pins TODAY's
- * output, so finishing them shows up as a deliberate test change. Fixtures only: synthetic names, no AWS data.
+ * rows 1-7). The mock's fleet: home us-east-1 with 8 clusters, one cluster in us-west-2 and one in eu-west-1. Every row
+ * must produce exactly the inputs ui-mock/mock-source/render.tsx fed the live components. The other-region rows read
+ * backend fix round 5's own_region_result + eks (G1), as backend-fix-round-5.md §2 gives them for this fleet.
+ * Founder amendment (Dec 9): they stay grouped at the END of the table (the server's order) and out of "Needs
+ * attention" (the server's filter). Fixtures only: synthetic names, no AWS data.
  */
 import { describe, expect, it, vi } from 'vitest'
 import { render, screen, within } from '@testing-library/react'
-import type { ObservabilityEks, ObservabilityMetric, ObservabilityRow, ResourcesData, TableBlock } from '../operational-health/observabilityTypes'
+import type { ObservabilityEks, ObservabilityMetric, ObservabilityOwnRegionResult, ObservabilityRow, ResourcesData, TableBlock } from '../operational-health/observabilityTypes'
 import { FIRST_PAGE, rowView, statusView, tableView } from '../operational-health/resourceTableModel'
 import { ResourceTable } from '../operational-health/ResourceTable'
 import type { ExplorerEvidence } from '../operational-health/discoveryEvidence'
@@ -41,10 +41,14 @@ function cluster(name: string, over: Partial<ObservabilityRow>): ObservabilityRo
   }
 }
 
-/** Outside the home region the answer has no eks block, metric or last seen (round 5 adds them). */
-const elsewhere = (name: string, region: string): ObservabilityRow => ({
-  ...cluster(name, { region, check_status: 'unknown', unknown_reason: 'outside_region', telemetry: 'unknown', last_seen: null, last_seen_source: null, counted_on_dashboard: false }),
+/** An EKS row outside the home region: its own fields stay "outside region"; round 5 sends the real result beside them. */
+const outside = (name: string, region: string, over: Partial<ObservabilityRow> = {}): ObservabilityRow =>
+  cluster(name, { region, check_status: 'unknown', unknown_reason: 'outside_region', telemetry: 'unknown', last_seen: null, last_seen_source: null, counted_on_dashboard: false, ...over })
+const own = (region: string, over: Partial<ObservabilityOwnRegionResult> = {}): ObservabilityOwnRegionResult => ({
+  region, check_status: 'passing', unknown_reason: null, telemetry: 'reporting', activity: null, status_detail: null, last_seen: SWEEP, last_seen_source: 'observation', metrics: [issues(0)], ...over,
 })
+const elsewhere = (name: string, region: string, result: Partial<ObservabilityOwnRegionResult>, block: Partial<ObservabilityEks>): ObservabilityRow =>
+  outside(name, region, { own_region_result: own(region, result), eks: eks(block) })
 
 const FLEET: ObservabilityRow[] = [
   cluster('payments', { check_status: 'failing', metrics: [issues(1)], eks: eks({ health: 'needs_attention', severity: 'failing', issues: [{ code: 'IamRoleNotFound', severity: 'failing' }] }) }),
@@ -52,9 +56,9 @@ const FLEET: ObservabilityRow[] = [
   // Two issues from AWS, one distinct code: the count is AWS's own (R7), never issues.length.
   cluster('reporting', { check_status: 'needs_attention', metrics: [issues(2)], eks: eks({ health: 'needs_attention', severity: 'needs_attention', issues: [{ code: 'Other', severity: null }] }) }),
   cluster('analytics', { check_status: 'unknown', unknown_reason: 'not_supported', telemetry: 'unknown', eks: eks({ health: 'couldnt_check', couldnt_check_reason: 'health_missing' }) }),
-  elsewhere('dr-cluster', 'eu-west-1'),
+  elsewhere('dr-cluster', 'eu-west-1', { check_status: 'unknown', unknown_reason: 'access_denied', telemetry: 'unknown', last_seen: null, last_seen_source: null, metrics: [] }, { lifecycle: null, health: 'couldnt_check', couldnt_check_reason: 'describe_refused', version: null }),
   cluster('prod-api', { metrics: [issues(0)], eks: eks({}) }),
-  elsewhere('prod', 'us-west-2'),
+  elsewhere('prod', 'us-west-2', {}, { version: '1.30' }),
   cluster('staging-new', { check_status: 'stopped', telemetry: 'reporting', eks: eks({ lifecycle: 'creating', health: 'neutral', version: null }) }),
   // Being deleted, and AWS returned no health data: lifecycle first, never "Couldn't check".
   cluster('legacy-old', { check_status: 'stopped', eks: eks({ lifecycle: 'deleting', health: 'couldnt_check', couldnt_check_reason: 'health_missing' }) }),
@@ -69,7 +73,9 @@ const MOCK_ROWS = {
   'batch-v2': { status: { tone: 'danger', label: 'Failing', reason: 'AWS health issue: Ec2SubnetNotFound · Being created' }, metric: 'Health issues 1 (current)', metricNote: null, lastSeen: ls('3 min ago') },
   reporting: { status: { tone: 'warning', label: 'Needs attention', reason: 'AWS reported a health issue it labels Other' }, metric: 'Health issues 2 (current)', metricNote: null, lastSeen: ls('3 min ago') },
   analytics: { status: { tone: 'neutral', label: 'Unknown', reason: "Couldn't check: AWS returned no health data for this cluster" }, metric: null, metricNote: 'AWS returned no health data', lastSeen: ls('3 min ago') },
+  'dr-cluster': { status: { tone: 'neutral', label: 'Unknown', reason: "Couldn't check: access denied · In eu-west-1, not counted in us-east-1 totals" }, metric: null, metricNote: null, lastSeen: null },
   'prod-api': { status: { tone: 'success', label: 'Passing', reason: null }, metric: 'Health issues 0 (current)', metricNote: null, lastSeen: ls('3 min ago') },
+  prod: { status: { tone: 'success', label: 'Passing', reason: 'In us-west-2 · checked, not counted in us-east-1 totals' }, metric: 'Health issues 0 (current)', metricNote: null, lastSeen: ls('3 min ago') },
   'staging-new': { status: { tone: 'neutral', label: 'Creating', reason: 'EKS is creating this cluster' }, metric: null, metricNote: null, lastSeen: ls('3 min ago') },
   'legacy-old': { status: { tone: 'neutral', label: 'Being deleted', reason: 'EKS is deleting this cluster' }, metric: null, metricNote: null, lastSeen: ls('3 min ago') },
   'temp-test': { status: { tone: 'neutral', label: 'Deleted', reason: 'EKS no longer lists this cluster; it was probably deleted. The next scans remove it.' }, metric: null, metricNote: null },
@@ -77,7 +83,7 @@ const MOCK_ROWS = {
 
 const views = () => Object.fromEntries(FLEET.map((r, i) => [r.name, rowView(r, i, '1h', HOME, NOW)]))
 
-describe('the mock fleet: model outputs equal render.tsx inputs (home-region clusters)', () => {
+describe('the mock fleet: model outputs equal render.tsx inputs (all 10 clusters)', () => {
   it.each(Object.keys(MOCK_ROWS) as Array<keyof typeof MOCK_ROWS>)('%s', (name) => {
     const v = views()[name]
     const want = MOCK_ROWS[name]
@@ -85,20 +91,95 @@ describe('the mock fleet: model outputs equal render.tsx inputs (home-region clu
     expect(v.status).toEqual(want.status)
     expect(v.metric).toBe(want.metric)
     expect(v.metricNote).toBe(want.metricNote)
-    if ('lastSeen' in want) expect({ relative: v.lastSeen?.relative, local: v.lastSeen?.local, title: v.lastSeen?.title }).toEqual(want.lastSeen)
+    if (!('lastSeen' in want)) return
+    if (want.lastSeen === null) expect(v.lastSeen).toBeNull()
+    else expect({ relative: v.lastSeen?.relative, local: v.lastSeen?.local, title: v.lastSeen?.title }).toEqual(want.lastSeen)
   })
 
   it('temp-test: last seen is the live format (render.tsx typed "1 day ago"; relativeTime says "1 d ago")', () => {
     expect(views()['temp-test'].lastSeen).toMatchObject({ relative: '1 d ago', title: 'Last status check' })
   })
+})
 
-  it('BLOCKED (round 5, board 0 rows 6-7): the other-region clusters still read as today', () => {
-    // Locked: prod "Passing · In us-west-2 · checked, not counted in us-east-1 totals" (Health issues 0, 3 min ago);
-    // dr-cluster "Unknown · Couldn't check: access denied · In eu-west-1, not counted in us-east-1 totals".
-    // The answer has no result for them until round 5: nothing is derived here.
-    const v = views()
-    expect(v.prod).toMatchObject({ status: { label: 'Unknown', reason: 'In us-west-2, outside us-east-1; not checked yet', tone: 'neutral' }, metric: null, metricNote: null, lastSeen: null })
-    expect(v['dr-cluster']).toMatchObject({ status: { label: 'Unknown', reason: 'In eu-west-1, outside us-east-1; not checked yet', tone: 'neutral' }, metric: null, metricNote: null, lastSeen: null })
+// ---------------------------------------------------------------- board 0 rows 6-7: other-region clusters
+
+describe('board 0 rows 6-7: a cluster in another region shows its real result (round 5 own_region_result)', () => {
+  const v = (row: ObservabilityRow) => rowView(row, 0, '1h', HOME, NOW)
+
+  it('row 6 (prod): Passing, "checked", its own Health issues and Last seen', () => {
+    expect(v(FLEET.find((r) => r.name === 'prod')!)).toMatchObject({
+      status: { label: 'Passing', reason: 'In us-west-2 · checked, not counted in us-east-1 totals', tone: 'success' },
+      metric: 'Health issues 0 (current)', lastSeen: { relative: '3 min ago', title: 'Last status check' },
+    })
+  })
+
+  it('row 7 (dr-cluster): keeps its couldn\'t-check reason, never "checked", neutral (in no count)', () => {
+    const dr = v(FLEET.find((r) => r.name === 'dr-cluster')!)
+    expect(dr.status).toEqual({ label: 'Unknown', reason: "Couldn't check: access denied · In eu-west-1, not counted in us-east-1 totals", tone: 'neutral' })
+    expect(dr.status.reason).not.toContain('checked,')
+  })
+
+  it.each<[string, Partial<ObservabilityOwnRegionResult>, Partial<ObservabilityEks>, { label: string; reason: string; tone: string }, string | null, string | null]>([
+    ['failing, named code', { check_status: 'failing', metrics: [issues(1)] }, { health: 'needs_attention', severity: 'failing', issues: [{ code: 'IamRoleNotFound', severity: 'failing' }] },
+      { label: 'Failing', reason: 'AWS health issue: IamRoleNotFound · In us-west-2 · checked, not counted in us-east-1 totals', tone: 'danger' }, 'Health issues 1 (current)', null],
+    ['Other', { check_status: 'needs_attention', metrics: [issues(2)] }, { health: 'needs_attention', severity: 'needs_attention', issues: [{ code: 'Other', severity: null }] },
+      { label: 'Needs attention', reason: 'AWS reported a health issue it labels Other · In us-west-2 · checked, not counted in us-east-1 totals', tone: 'warning' }, 'Health issues 2 (current)', null],
+    ['creating, no health data (lifecycle first)', { check_status: 'stopped', metrics: [] }, { lifecycle: 'creating', health: 'neutral' },
+      { label: 'Creating', reason: 'EKS is creating this cluster · In us-west-2 · checked, not counted in us-east-1 totals', tone: 'neutral' }, null, null],
+    ['deleted (not found)', { check_status: 'stopped', metrics: [] }, { lifecycle: 'not_found', health: 'not_found' },
+      { label: 'Deleted', reason: 'EKS no longer lists this cluster; it was probably deleted. The next scans remove it. · In us-west-2 · checked, not counted in us-east-1 totals', tone: 'neutral' }, null, null],
+    ['no health data from AWS (R7: "—" with its note, never 0)', { check_status: 'unknown', unknown_reason: 'not_supported', telemetry: 'unknown', metrics: [] }, { health: 'couldnt_check', couldnt_check_reason: 'health_missing' },
+      { label: 'Unknown', reason: "Couldn't check: AWS returned no health data for this cluster · In us-west-2, not counted in us-east-1 totals", tone: 'neutral' }, null, 'AWS returned no health data'],
+    ['throttled', { check_status: 'unknown', unknown_reason: 'throttled', telemetry: 'unknown', last_seen: null, metrics: [] }, { lifecycle: null, health: 'couldnt_check', couldnt_check_reason: 'describe_throttled' },
+      { label: 'Unknown', reason: "Couldn't check: AWS throttled the request · In us-west-2, not counted in us-east-1 totals", tone: 'neutral' }, null, null],
+  ])('worded as a home cluster with that result, then where it is: %s', (_n, result, block, status, metric, note) => {
+    const r = v(elsewhere('c', 'us-west-2', result, block))
+    expect(r.status).toEqual(status)
+    expect([r.metric, r.metricNote]).toEqual([metric, note])
+  })
+
+  it('no own_region_result (another account, no region, not described): exactly as before', () => {
+    expect(v(outside('c', 'us-west-2'))).toMatchObject({ status: { label: 'Unknown', reason: 'In us-west-2, outside us-east-1; not checked yet', tone: 'neutral' }, metric: null, lastSeen: null })
+    expect(v(cluster('c', { check_status: 'unknown', unknown_reason: 'outside_account', telemetry: 'unknown', own_region_result: own('us-west-2') }))).toMatchObject({
+      status: { label: 'Unknown', reason: 'In another AWS account; not checked here', tone: 'neutral' },
+    })
+  })
+
+  it('own_region_result is read only on an EKS row outside the home region', () => {
+    const ec2 = { ...outside('i-1234567890abcdef0', 'us-west-2', { own_region_result: own('us-west-2') }), resource_type: 'ec2' }
+    expect(statusView(ec2, '1h', HOME).reason).toBe('In us-west-2, outside us-east-1; not checked yet')
+    const home = cluster('c', { check_status: 'failing', own_region_result: own('us-west-2'), eks: eks({ health: 'needs_attention', severity: 'failing', issues: [{ code: 'VpcNotFound', severity: 'failing' }] }) })
+    expect(statusView(home, '1h', HOME)).toEqual({ label: 'Failing', reason: 'AWS health issue: VpcNotFound', tone: 'danger' })
+  })
+})
+
+describe('founder amendment (Dec 9): other-region rows stay at the END, out of "Needs attention"', () => {
+  /** The server's order (D1: ... stopped, then outside region) and facets for the mock fleet with the EKS filter pressed. */
+  const SERVER_ORDER = ['payments', 'batch-v2', 'reporting', 'analytics', 'prod-api', 'staging-new', 'legacy-old', 'temp-test', 'dr-cluster', 'prod']
+
+  function renderTable(filter: string, rows: ObservabilityRow[]) {
+    const query = { ...FIRST_PAGE, filter }
+    const table: TableBlock = { query: { ...query, page_size: 25, order: 'status' }, rows, total: rows.length, pages: 1, facets: { all: 12, attention: 3, types: { ec2: 2, eks: 10 } } }
+    const data = { status: 'ok', region: HOME, account_count: 1, multiple_accounts: false, range: '1h', collection: 'complete', checked_at: SWEEP, captured_at: SWEEP, inventory_capped: false, inventory_capped_reasons: [], type_breakdown: {}, fleet_summary: {}, table } as unknown as ResourcesData
+    const tv = tableView({ state: 'ok', data }, query, NOW, undefined, COMPLETE)
+    render(<ResourceTable view={tv} query={query} onQuery={() => {}} onRetry={() => {}} />)
+    return { tv, names: screen.getAllByTestId('resource-row').map((tr) => tr.querySelector('th')!.textContent) }
+  }
+  const byName = (names: string[]) => names.map((n) => FLEET.find((r) => r.name === n)!)
+
+  it('the table keeps the server\'s order: the two other-region clusters last, each with its real result', () => {
+    const { names, tv } = renderTable('eks', byName(SERVER_ORDER))
+    expect(names).toEqual(SERVER_ORDER)
+    const body = tv.state === 'ok' && tv.body.kind === 'rows' ? tv.body.rows : []
+    expect(body.slice(-2).map((r) => [r.name, r.status.label])).toEqual([['dr-cluster', 'Unknown'], ['prod', 'Passing']])
+  })
+
+  it('"Needs attention" is the server\'s home-region count (3 = the banner\'s 3), never an other-region cluster', () => {
+    const { tv } = renderTable('attention', byName(['payments', 'batch-v2', 'reporting']))
+    expect(tv.state === 'ok' && tv.filters.map((f) => [f.label, f.count])).toEqual([['All', 12], ['Needs attention', 3], ['EC2', 2], ['EKS', 10]])
+    // A failing cluster in another region doesn't change the row's own fields, which the server filters and orders on.
+    const failingElsewhere = elsewhere('c', 'us-west-2', { check_status: 'failing' }, { health: 'needs_attention', severity: 'failing', issues: [{ code: 'VpcNotFound', severity: 'failing' }] })
+    expect([failingElsewhere.check_status, failingElsewhere.unknown_reason]).toEqual(['unknown', 'outside_region'])
   })
 })
 
