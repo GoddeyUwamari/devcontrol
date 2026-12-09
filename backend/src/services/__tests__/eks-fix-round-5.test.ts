@@ -67,12 +67,11 @@ const EC2_ROWS = [0, 1].map(() => ({ resourceType: 'ec2', status: 'healthy', mon
 
 /** A row as it was before round 5: the added keys removed (own_region_result; the eks block of an out-of-region row). */
 function withoutRound5(row: ObservabilityRow): ObservabilityRow {
-  const { own_region_result: _own, ...rest } = row
-  if (row.unknown_reason === 'outside_region' || row.unknown_reason === 'outside_account') delete (rest as Partial<ObservabilityRow>).eks
-  return rest
+  const rest: Partial<ObservabilityRow> = { ...row }
+  delete rest.own_region_result
+  if (row.unknown_reason === 'outside_region' || row.unknown_reason === 'outside_account') delete rest.eks
+  return rest as ObservabilityRow
 }
-
-const byName = <T extends { name: string }>(list: T[], name: string) => list.find((x) => x.name === name) as T
 
 beforeEach(() => {
   jest.spyOn(console, 'error').mockImplementation(() => {})
