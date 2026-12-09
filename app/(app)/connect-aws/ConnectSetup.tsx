@@ -260,7 +260,8 @@ export function ConnectSetup({ initData, initError, onConnected, onAlreadyConnec
         <li>
           An inline policy named <strong className="text-ink">DevControlReadExtras</strong> with the JSON below. It lets DevControl read your Cost Explorer totals and search your Resource Explorer index, and it blocks some reads DevControl does not need.
         </li>
-        {v2 && <li>{ITEM_CO_BEFORE}<strong className="text-ink">{ITEM_CO_NAME}</strong>{ITEM_CO_AFTER}</li>}
+        {/* break-words: the name is one 30-character token; at 390 px it wraps inside its card (review L-1). */}
+        {v2 && <li>{ITEM_CO_BEFORE}<strong className="text-ink break-words">{ITEM_CO_NAME}</strong>{ITEM_CO_AFTER}</li>}
         {v2 && <li>{ITEM_DE_BEFORE}<strong className="text-ink">{ITEM_DE_NAME}</strong>{ITEM_DE_AFTER}</li>}
       </ol>
       <details className="mb-3 rounded-xl border border-slate-200">

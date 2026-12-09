@@ -219,6 +219,11 @@ describe('board 0 rows 1-7: the setup view follows the offered version', () => {
     const titles = [...document.querySelectorAll('details > summary')].filter((s) => /^DevControl(ComputeOptimizerRead|DenyExtras) \(JSON\)$/.test(s.textContent ?? ''))
     expect(titles).toHaveLength(version === '2' ? 2 : 0)
     for (const title of titles) expect(title.className).toContain('break-words')
+    // Review L-1: item 4's policy name is one 30-character token; it wraps inside its card. The page hides horizontal
+    // overflow, so a page-width check can't see it: the build's 390 px box check measures the name's own text box.
+    const coName = [...screen.getByTestId('attach-items').querySelectorAll(':scope > li > strong')].filter((s) => s.textContent === 'DevControlComputeOptimizerRead')
+    expect(coName).toHaveLength(version === '2' ? 1 : 0)
+    for (const name of coName) expect(name.className.split(' ')).toContain('break-words')
   })
 
   it.each(['1', '2'] as const)('rows 6-7, offered %s: the policies note and the ReadOnlyAccess note, exactly', async (version) => {
