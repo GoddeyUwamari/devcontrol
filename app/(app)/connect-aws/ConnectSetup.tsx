@@ -276,14 +276,14 @@ export function ConnectSetup({ initData, initError, onConnected, onAlreadyConnec
       {v2 && (
         <>
           <details className="mb-3 rounded-xl border border-slate-200">
-            <summary className="cursor-pointer px-4 py-3 text-ui font-medium text-ink">{CO_JSON_SUMMARY}</summary>
+            <summary className="cursor-pointer px-4 py-3 text-ui font-medium text-ink break-words">{CO_JSON_SUMMARY}</summary>
             <div className="px-4 pb-4">
               <PolicyJson json={CO_POLICY_JSON} testId="co-policy" />
               <CopyButton text={CO_POLICY_JSON} label={COPY_INLINE_POLICY} />
             </div>
           </details>
           <details className="mb-3 rounded-xl border border-slate-200">
-            <summary className="cursor-pointer px-4 py-3 text-ui font-medium text-ink">{DE_JSON_SUMMARY}</summary>
+            <summary className="cursor-pointer px-4 py-3 text-ui font-medium text-ink break-words">{DE_JSON_SUMMARY}</summary>
             <div className="px-4 pb-4">
               <PolicyJson json={DE_POLICY_JSON} testId="deny-extras-policy" />
               <CopyButton text={DE_POLICY_JSON} label={COPY_INLINE_POLICY} />
@@ -299,7 +299,7 @@ export function ConnectSetup({ initData, initError, onConnected, onAlreadyConnec
             {blocksExamples.map(({ actions, what }) => (
               <li key={actions.join(',')}>
                 {actions.map((action, i) => (
-                  <span key={action}>{i > 0 && ', '}<code className="font-mono text-meta text-ink-accent">{action}</code></span>
+                  <span key={action}>{i > 0 && ', '}<code className="font-mono text-meta text-ink-accent break-words">{action}</code></span>
                 ))}
                 {what && `: ${what}`}
               </li>

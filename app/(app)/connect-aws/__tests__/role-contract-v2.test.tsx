@@ -210,6 +210,17 @@ describe('board 0 rows 1-7: the setup view follows the offered version', () => {
     expect(blocks.querySelectorAll('p')[1].textContent).toBe('The full lists are in the JSON above.')
   })
 
+  it.each(['1', '2'] as const)('boards 1-2 at 390 px, offered %s: long action names and JSON titles wrap inside their boxes (overflow-wrap; jsdom cannot measure, so the class is pinned)', async (version) => {
+    offered.version = version
+    await setupView()
+    const codes = [...screen.getByTestId('blocks-panel').querySelectorAll('li code')]
+    expect(codes.length).toBeGreaterThan(0)
+    for (const code of codes) expect(code.className).toContain('break-words')
+    const titles = [...document.querySelectorAll('details > summary')].filter((s) => /^DevControl(ComputeOptimizerRead|DenyExtras) \(JSON\)$/.test(s.textContent ?? ''))
+    expect(titles).toHaveLength(version === '2' ? 2 : 0)
+    for (const title of titles) expect(title.className).toContain('break-words')
+  })
+
   it.each(['1', '2'] as const)('rows 6-7, offered %s: the policies note and the ReadOnlyAccess note, exactly', async (version) => {
     offered.version = version
     await setupView()
