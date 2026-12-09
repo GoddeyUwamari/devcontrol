@@ -20,7 +20,7 @@
  * none found, partly checked (listed, but a known gap) or couldn't check.
  */
 import { PLAN_DISPLAY_NAME } from '@/lib/plan/plan-names'
-import type { AlarmsData, Breakdown, PlanInfo, ResourcesData, ResourcesOk, SloState, Source } from './observabilityTypes'
+import type { AlarmsData, Breakdown, PlanInfo, ResourcesData, ResourcesOk, SloState, Source, TypeBreakdown } from './observabilityTypes'
 import {
   FREE_DISCOVERED_TYPES,
   MEASURED_BY,
@@ -127,14 +127,19 @@ export interface BannerView {
   action: { kind: 'retry' } | { kind: 'link'; label: string; href: string } | null
 }
 
+/** A count as sent; anything but a positive integer is 0. */
+const countOf = (v: unknown) => (typeof v === 'number' && Number.isInteger(v) && v > 0 ? v : 0)
+
 /**
  * What the counts leave out. EKS (board 0 row 9, lock Dec 8): a stopped EKS row is a cluster being created with no
- * health data, being deleted, or deleted, never "stopped or idle"; an EKS cluster outside the region is checked
- * (backend R6), so it is named apart from the resources that aren't. Both from the type breakdown's own totals.
+ * health data, being deleted, or deleted, never "stopped or idle"; an EKS cluster in another region that was checked
+ * (round 5 G1: outside_region_checked) is named apart from the resources that weren't. An EKS cluster outside the
+ * scope that wasn't checked (another account, no region, not described) stays in "outside this account or region".
+ * All from the type breakdown's own totals.
  */
-function scopeExtras(f: Breakdown, eks: Breakdown | undefined): string {
+function scopeExtras(f: Breakdown, eks: TypeBreakdown | undefined): string {
   const eksNeutral = Math.min(eks?.stopped ?? 0, f.neutral)
-  const eksOutside = Math.min(eks?.outside_scope ?? 0, f.outside_scope)
+  const eksOutside = Math.min(countOf(eks?.outside_region_checked), eks?.outside_scope ?? 0, f.outside_scope)
   const neutral = f.neutral - eksNeutral
   const outside = f.outside_scope - eksOutside
   const parts: string[] = []
@@ -410,6 +415,17 @@ export interface TypeCard {
   measuredBy: string | null
 }
 
+/**
+ * type_breakdown.eks's round-5 split of "stopped" (G2), as sent; null when the answer doesn't carry it or it doesn't
+ * add up to "stopped", so the card and "What we monitor" keep today's wording (never a guess).
+ */
+function eksSplitOf(b: TypeBreakdown): { creating: number; beingDeleted: number; deleted: number; otherRegionsChecked: number } | null {
+  const keys = [b.creating_no_health_data, b.being_deleted, b.deleted, b.outside_region_checked]
+  if (!keys.every((v) => typeof v === 'number' && Number.isInteger(v) && v >= 0)) return null
+  const split = { creating: countOf(b.creating_no_health_data), beingDeleted: countOf(b.being_deleted), deleted: countOf(b.deleted), otherRegionsChecked: countOf(b.outside_region_checked) }
+  return split.creating + split.beingDeleted + split.deleted === b.stopped ? split : null
+}
+
 /** "No health metric" for a type AWS gives no health signal for (S3), else "Not measured yet". */
 const notMeasuredLabel = (type: string) => (NO_HEALTH_METRIC_TYPES.has(type) ? STATE_LABEL.no_health_metric : STATE_LABEL.not_measured)
 
@@ -418,19 +434,25 @@ const notMeasuredLabel = (type: string) => (NO_HEALTH_METRIC_TYPES.has(type) ? S
  * only Resource Explorer lists says "Partly checked" first while its list has a known gap (the count is
  * what was listed, not a verified total).
  */
-function typeCard(type: string, b: Breakdown, explorer: ExplorerEvidence): TypeCard {
+function typeCard(type: string, b: TypeBreakdown, explorer: ExplorerEvidence): TypeCard {
   const title = `${TYPE_LABEL[type] ?? type} · ${n(b.count)}`
   const details: string[] = []
   if (RESOURCE_EXPLORER_TYPES.has(type) && isKnownGap(explorer)) details.push(DISCOVERY_COPY.typeCardDetail)
   if (b.failing > 0) details.push(`${n(b.failing)} failing`)
   if (b.needs_attention > 0) details.push(`${n(b.needs_attention)} ${b.needs_attention === 1 ? 'needs' : 'need'} attention`)
   if (b.check_unknown > 0) details.push(`${n(b.check_unknown)} can't be checked`)
-  // TODO(EKS health truth backend fix round 5): board 0 row 8. EKS's "{n} stopped", "outside this account or region"
-  // and title count stay as today until round 5 sends the creating / being deleted / deleted counts.
-  if (b.stopped > 0) details.push(type === 'ecs' ? ECS_ROW.typeCardStopped(n(b.stopped)) : `${n(b.stopped)} stopped`)
+  const eks = type === 'eks' ? eksSplitOf(b) : null
+  if (eks) {
+    // Board 0 row 8: EKS's "stopped" by lifecycle, from round 5's counts.
+    if (eks.creating > 0) details.push(EKS_COPY.typeCardCreating(n(eks.creating)))
+    if (eks.beingDeleted + eks.deleted > 0) details.push(EKS_COPY.typeCardDeletedOrDeleting(n(eks.beingDeleted + eks.deleted)))
+  } else if (b.stopped > 0) details.push(type === 'ecs' ? ECS_ROW.typeCardStopped(n(b.stopped)) : `${n(b.stopped)} stopped`)
   if (b.no_activity + b.not_enough_traffic > 0) details.push(`${n(b.no_activity + b.not_enough_traffic)} no activity`)
   if (b.not_measured > 0) details.push(`${n(b.not_measured)} not measured`)
-  if (b.outside_scope > 0) details.push(`${n(b.outside_scope)} outside this account or region`)
+  // An EKS cluster checked in another region is named as such; any other outside the scope as before.
+  const otherRegions = eks ? Math.min(eks.otherRegionsChecked, b.outside_scope) : 0
+  if (b.outside_scope - otherRegions > 0) details.push(`${n(b.outside_scope - otherRegions)} outside this account or region`)
+  if (otherRegions > 0) details.push(EKS_COPY.typeCardOtherRegions(otherRegions, n(otherRegions)))
   const measuredBy = MEASURED_BY[type] ?? null
 
   if (NOT_MEASURED_TYPES.has(type) || b.not_measured === b.count) {
@@ -556,8 +578,11 @@ function typeRow(
     return partly(row('monitored', STATE_LABEL.monitored))
   }
   if (b.no_activity + b.not_enough_traffic > 0 && b.stopped === 0) return partly(row('no_activity', STATE_LABEL.no_activity))
-  // TODO(EKS health truth backend fix round 5): board 0 row 14 (V4). Only clusters being created or deleted stays
-  // "Monitored" until round 5 sends the creating / being deleted / deleted counts.
+  // Board 0 row 14 (V4): every listed EKS cluster is being created with no health data, being deleted or deleted.
+  const eks = type === 'eks' ? eksSplitOf(b) : null
+  if (eks && b.stopped === b.count) {
+    return row('none_found', EKS_COPY.noneRunning, EKS_COPY.onlyNeutral(b.count, { creating: eks.creating, beingDeleted: eks.beingDeleted, deleted: eks.deleted }))
+  }
   if (b.stopped > 0) return partly(row('monitored', STATE_LABEL.monitored))
   // Only outside the checked account or region: none in scope. With a known gap in the home region's search,
   // that gap is why none were listed here.
@@ -582,7 +607,11 @@ function eksMonitorRow(row: MonitorRow, resources: Source<ResourcesData>, discov
   const mismatch = discovery?.extended_support_mismatch === true ? EKS_COPY.mismatch : null
   const withReason = (base: MonitorRow, ...extra: Array<string | null>): MonitorRow => ({ ...base, reason: [base.reason, ...extra].filter(Boolean).join(' ') || null })
   const listed = (r.type_breakdown.eks?.count ?? 0) > 0
-  if (listed) return EKS_FOUND_STATES.has(row.state) ? withReason(row, mismatch ?? EKS_COPY.notChecked) : row
+  if (listed) {
+    if (EKS_FOUND_STATES.has(row.state)) return withReason(row, mismatch ?? EKS_COPY.notChecked)
+    // V4 (only clusters being created or deleted): nothing is checked, so no not-checked line; the mismatch note still shows.
+    return row.state === 'none_found' ? withReason(row, mismatch) : row
+  }
   if (row.state !== 'none_found' || !discovery) return row
   const last = discovery.last_successful_at ? formatCheckTime(discovery.last_successful_at, now) : null
   if (discovery.stale || !last) {

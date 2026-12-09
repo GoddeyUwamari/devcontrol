@@ -1,13 +1,11 @@
 /**
  * EKS health truth UI, Operational Health summaries (founder lock Dec 8; review-logs/eks-health-truth/ui-mock,
- * board 0 rows 9-13, 15, 16; board 3 V1-V5; V3's never-discovered form approved Dec 8). One test per row, with
- * its exact locked string.
- *
- * Rows 8 and 14 wait for backend fix round 5 (founder ruling Dec 8): their tests pin TODAY's output, so finishing
- * them shows up as a deliberate test change. Fixtures only.
+ * board 0 rows 8-16; board 3 V1-V5; V3's never-discovered form and V4's extension approved Dec 8). One test per row,
+ * with its exact locked string. Rows 8 and 14 read backend fix round 5's type_breakdown.eks split (G2) as sent.
+ * Fixtures only.
  */
 import { describe, expect, it, vi } from 'vitest'
-import type { AlarmsData, Breakdown, PlanInfo, ResourcesData, Source } from '../operational-health/observabilityTypes'
+import type { AlarmsData, Breakdown, EksBreakdownSplit, PlanInfo, ResourcesData, Source, TypeBreakdown } from '../operational-health/observabilityTypes'
 import { bannerView, monitorView, typeCards } from '../operational-health/operationalHealthModel'
 import { EKS_COPY, MONITOR_GROUPS, PAGE_COPY } from '../operational-health/operationalHealthCopy'
 import type { ExplorerEvidence } from '../operational-health/discoveryEvidence'
@@ -37,7 +35,14 @@ function bd(over: Partial<Breakdown>): Breakdown {
   b.count = b.measured + b.neutral + b.not_measured + b.outside_scope
   return b
 }
-function okResources(types: Record<string, Breakdown>): Source<ResourcesData> {
+/**
+ * type_breakdown.eks as round 5 sends it (G2): `stopped` = creating_no_health_data + being_deleted + deleted, and
+ * outside_region_checked (each also in outside_scope). Every EKS breakdown has all four keys.
+ */
+function eksBd(over: Partial<Breakdown>, split: EksBreakdownSplit = {}): TypeBreakdown {
+  return { ...bd(over), creating_no_health_data: 0, being_deleted: 0, deleted: 0, outside_region_checked: 0, ...split }
+}
+function okResources(types: Record<string, TypeBreakdown>): Source<ResourcesData> {
   const fleet = { ...ZERO }
   for (const b of Object.values(types)) for (const k of Object.keys(fleet) as (keyof Breakdown)[]) fleet[k] += b[k]
   return {
@@ -55,7 +60,7 @@ const ALARMS: Source<AlarmsData> = {
 
 describe('board 0 row 9: the green banner names EKS clusters, never "stopped or idle"', () => {
   it('V1 exactly as render.tsx bannerGreen', () => {
-    const b = bannerView(okResources({ ec2: bd({ passing: 3 }), eks: bd({ stopped: 2, outside_scope: 1 }) }), ALARMS, COMPLETE)!
+    const b = bannerView(okResources({ ec2: bd({ passing: 3 }), eks: eksBd({ stopped: 2, outside_scope: 1 }, { creating_no_health_data: 1, being_deleted: 1, outside_region_checked: 1 }) }), ALARMS, COMPLETE)!
     expect(b).toEqual({
       kind: 'green', tone: 'success', headline: 'No issues detected in measured checks', action: null,
       lines: [
@@ -66,10 +71,21 @@ describe('board 0 row 9: the green banner names EKS clusters, never "stopped or 
   })
 
   it('other types keep their sentences; EKS clusters are taken out of them', () => {
-    const b = bannerView(okResources({ ec2: bd({ passing: 1, stopped: 1, outside_scope: 2 }), eks: bd({ passing: 1, stopped: 1, outside_scope: 2 }) }), ALARMS, COMPLETE)!
+    const b = bannerView(okResources({ ec2: bd({ passing: 1, stopped: 1, outside_scope: 2 }), eks: eksBd({ passing: 1, stopped: 1, outside_scope: 2 }, { deleted: 1, outside_region_checked: 2 }) }), ALARMS, COMPLETE)!
     expect(b.lines[0]).toBe(
       '2 of 2 measured resources are passing, and no CloudWatch alarms are in ALARM. 1 stopped or idle resource isn’t counted. 1 EKS cluster being created or deleted isn’t counted. 2 resources outside this account or region aren’t checked. 2 EKS clusters in other regions are checked but not counted here. Some resource types and signals aren’t measured yet; see "What we monitor".',
     )
+  })
+
+  it('round 5: only the clusters checked in other regions are "checked"; another EKS cluster outside the scope (another account, not described) stays with the resources that aren\'t', () => {
+    const b = bannerView(okResources({ ec2: bd({ passing: 2 }), eks: eksBd({ passing: 1, outside_scope: 3 }, { outside_region_checked: 2 }) }), ALARMS, COMPLETE)!
+    expect(b.lines[0]).toBe(
+      '3 of 3 measured resources are passing, and no CloudWatch alarms are in ALARM. 1 resource outside this account or region isn’t checked. 2 EKS clusters in other regions are checked but not counted here. Some resource types and signals aren’t measured yet; see "What we monitor".',
+    )
+    // An answer without outside_region_checked claims none was checked.
+    const old = bannerView(okResources({ ec2: bd({ passing: 2 }), eks: bd({ passing: 1, outside_scope: 1 }) }), ALARMS, COMPLETE)!
+    expect(old.lines[0]).toContain('1 resource outside this account or region isn’t checked.')
+    expect(old.lines[0]).not.toContain('EKS cluster in another region')
   })
 
   it('standard singular and plural (founder, Dec 8)', () => {
@@ -78,7 +94,7 @@ describe('board 0 row 9: the green banner names EKS clusters, never "stopped or 
   })
 
   it('nothing measured: the same EKS sentences', () => {
-    const b = bannerView(okResources({ eks: bd({ stopped: 2 }) }), ALARMS, COMPLETE)!
+    const b = bannerView(okResources({ eks: eksBd({ stopped: 2 }, { creating_no_health_data: 1, deleted: 1 }) }), ALARMS, COMPLETE)!
     expect(b).toMatchObject({ kind: 'nothing_measured', lines: ['No resource in this account and region has a check result yet. 2 EKS clusters being created or deleted aren’t counted.'] })
   })
 })
@@ -95,7 +111,11 @@ const PLAN: PlanInfo = { status: 'known', tier: 'pro' }
 const SEE = { label: 'See plans', href: '/pricing' }
 const eksMonitorRow = (resources: Source<ResourcesData>, discovery: EksDiscovery | null) =>
   monitorView(resources, ALARMS, { state: 'none' }, PLAN, SEE, COMPLETE, 'unknown', discovery, NOW).groups.flatMap((g) => g.rows).find((r) => r.key === 'type:eks')!
-const FLEET_TYPES = { ec2: bd({ passing: 2 }), eks: bd({ passing: 1, failing: 2, needs_attention: 1, check_unknown: 1, stopped: 3, outside_scope: 2 }) }
+/** The mock fleet's type_breakdown.eks, as backend-fix-round-5.md §2 G2 gives it. */
+const FLEET_TYPES = {
+  ec2: bd({ passing: 2 }),
+  eks: eksBd({ passing: 1, failing: 2, needs_attention: 1, check_unknown: 1, stopped: 3, outside_scope: 2 }, { creating_no_health_data: 1, being_deleted: 1, deleted: 1, outside_region_checked: 2 }),
+}
 const FRESH: EksDiscovery = { last_successful_at: '2026-12-08T00:58:00.000Z', stale: false }
 const NOT_CHECKED = 'Node groups, workloads and application availability aren’t checked.'
 
@@ -111,7 +131,7 @@ describe('board 0 rows 11 and 15: What we monitor, clusters listed (board 1)', (
 
   it('the not-checked line also shows with no eks_discovery, and after the row\'s own reason', () => {
     expect(eksMonitorRow(okResources(FLEET_TYPES), null).reason).toBe(NOT_CHECKED)
-    const failed = eksMonitorRow(okResources({ eks: bd({ check_unknown: 2, check_failed: 2 }) }), FRESH)
+    const failed = eksMonitorRow(okResources({ eks: eksBd({ check_unknown: 2, check_failed: 2 }) }), FRESH)
     expect(failed).toMatchObject({ state: 'couldnt_check', reason: `The checks failed or were denied. ${NOT_CHECKED}` })
   })
 
@@ -181,17 +201,70 @@ describe('board 0 row 16: the extended-support mismatch flag (V5)', () => {
   })
 })
 
-describe('BLOCKED (round 5): rows 8 and 14 read as today', () => {
-  it('row 8: the type card still says "{n} stopped" and "outside this account or region"', () => {
-    // Locked: detail "2 failing · 1 needs attention · 1 can’t be checked · 1 being created · 2 being deleted or deleted · 2 in other regions, not counted".
-    expect(typeCards(okResources(FLEET_TYPES), COMPLETE)!.find((c) => c.type === 'eks')).toMatchObject({
-      title: 'EKS · 10', pill: { tone: 'danger', text: '1 of 5 passing' },
-      detail: "2 failing · 1 needs attention · 1 can't be checked · 3 stopped · 2 outside this account or region",
+describe('board 0 row 8: the EKS type card (round 5 G2 counts)', () => {
+  const card = (eks: TypeBreakdown) => typeCards(okResources({ ec2: bd({ passing: 2 }), eks }), COMPLETE)!.find((c) => c.type === 'eks')!
+
+  it('the mock fleet: exactly render.tsx\'s card, except the page\'s existing "can\'t be checked" (straight apostrophe)', () => {
+    expect(card(FLEET_TYPES.eks)).toEqual({
+      type: 'eks', title: 'EKS · 10', pill: { tone: 'danger', text: '1 of 5 passing' },
+      detail: "2 failing · 1 needs attention · 1 can't be checked · 1 being created · 2 being deleted or deleted · 2 in other regions, not counted",
+      measuredBy: 'cluster status, health issues',
     })
   })
 
-  it('row 14 (V4): only clusters being created or deleted still reads "Monitored"', () => {
-    // Locked (extension approved Dec 8): "None running" + "{n} EKS clusters found: … No active clusters to check."
+  it('only the parts that apply; standard singular', () => {
+    expect(card(eksBd({ passing: 1, stopped: 1, outside_scope: 1 }, { deleted: 1, outside_region_checked: 1 })).detail).toBe('1 being deleted or deleted · 1 in another region, not counted')
+    expect(card(eksBd({ passing: 1, stopped: 2 }, { creating_no_health_data: 2 })).detail).toBe('2 being created')
+  })
+
+  it('an EKS cluster outside the scope that wasn\'t checked (another account, not described) keeps "outside this account or region"', () => {
+    expect(card(eksBd({ passing: 1, outside_scope: 3 }, { outside_region_checked: 2 })).detail).toBe('1 outside this account or region · 2 in other regions, not counted')
+  })
+
+  it('never "{n} stopped" when the split is sent; today\'s card when it isn\'t, or doesn\'t add up (never a guess)', () => {
+    expect(card(FLEET_TYPES.eks).detail).not.toMatch(/stopped|outside this account/)
+    expect(card(bd({ passing: 1, stopped: 3, outside_scope: 2 })).detail).toBe('3 stopped · 2 outside this account or region')
+    expect(card(eksBd({ passing: 1, stopped: 3 }, { creating_no_health_data: 1 })).detail).toBe('3 stopped')
+  })
+
+  it('other types are unchanged', () => {
+    const ec2 = typeCards(okResources({ ec2: bd({ passing: 1, stopped: 1, outside_scope: 1 }) }), COMPLETE)![0]
+    expect(ec2.detail).toBe('1 stopped · 1 outside this account or region')
+  })
+})
+
+describe('board 0 row 14 (V4): only clusters being created or deleted', () => {
+  const only = (split: EksBreakdownSplit, extra: Partial<Breakdown> = {}) => {
+    const stopped = (split.creating_no_health_data ?? 0) + (split.being_deleted ?? 0) + (split.deleted ?? 0)
+    return okResources({ ec2: bd({ passing: 2 }), eks: eksBd({ stopped, ...extra }, split) })
+  }
+
+  it('render.tsx V4 with the Dec 8 extension: "None running", "No active clusters to check."', () => {
+    expect(eksMonitorRow(only({ creating_no_health_data: 1, being_deleted: 1 }), FRESH)).toEqual({
+      key: 'type:eks', label: 'EKS · cluster status, health issues · control plane only', service: 'EKS', signals: 'cluster status, health issues · control plane only',
+      state: 'none_found', stateText: 'None running', reason: '2 EKS clusters found: 1 being created, 1 being deleted. No active clusters to check.', link: null, retry: null,
+    })
+  })
+
+  it('only the parts that apply; "being deleted" and "deleted" kept apart; standard singular', () => {
+    expect(eksMonitorRow(only({ deleted: 1 }), FRESH).reason).toBe('1 EKS cluster found: 1 deleted. No active clusters to check.')
+    expect(eksMonitorRow(only({ creating_no_health_data: 2, being_deleted: 1, deleted: 3 }), FRESH).reason).toBe(
+      '6 EKS clusters found: 2 being created, 1 being deleted, 3 deleted. No active clusters to check.',
+    )
+  })
+
+  it('the mismatch note still shows (it never changes the state); no not-checked line', () => {
+    expect(eksMonitorRow(only({ being_deleted: 1 }), { ...FRESH, extended_support_mismatch: true })).toMatchObject({
+      state: 'none_found', stateText: 'None running', reason: `1 EKS cluster found: 1 being deleted. No active clusters to check. ${EKS_COPY.mismatch}`,
+    })
+  })
+
+  it('not V4 when any listed cluster isn\'t being created or deleted (one checked in another region): "Monitored", as before', () => {
+    expect(eksMonitorRow(only({ creating_no_health_data: 1, outside_region_checked: 1 }, { outside_scope: 1 }), FRESH)).toMatchObject({ state: 'monitored', stateText: 'Monitored', reason: NOT_CHECKED })
+    expect(eksMonitorRow(okResources(FLEET_TYPES), FRESH).state).toBe('monitored')
+  })
+
+  it('no split in the answer: "Monitored", as before (never a guess)', () => {
     expect(eksMonitorRow(okResources({ eks: bd({ stopped: 2 }) }), FRESH)).toMatchObject({ state: 'monitored', stateText: 'Monitored', reason: NOT_CHECKED })
   })
 })

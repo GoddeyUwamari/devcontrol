@@ -387,6 +387,26 @@ export const EKS_COPY = {
     `No successful discovery of ${region} in the last 24 hours (last: ${time}), so DevControl can’t say you have none.`,
   neverDiscovered: (region: string) => `No successful discovery of ${region} yet, so DevControl can’t confirm whether any EKS clusters are present.`,
   mismatch: 'Your extended-support cost check found EKS clusters this list doesn’t show. The list may be incomplete.',
+  /**
+   * Board 0 row 8: the type card's parts for EKS's "stopped" (being created with no health data, being deleted,
+   * deleted) and the clusters checked in other regions, from type_breakdown.eks's own counts (round 5 G2).
+   */
+  typeCardCreating: (n: string) => `${n} being created`,
+  typeCardDeletedOrDeleting: (n: string) => `${n} being deleted or deleted`,
+  typeCardOtherRegions: (count: number, n: string) => (count === 1 ? `${n} in another region, not counted` : `${n} in other regions, not counted`),
+  /**
+   * Board 0 row 14 (V4, copy extension Dec 8): every listed cluster is being created with no health data, being
+   * deleted, or deleted. Only the parts that apply, "being deleted" and "deleted" apart.
+   */
+  noneRunning: 'None running',
+  onlyNeutral: (total: number, parts: { creating: number; beingDeleted: number; deleted: number }) => {
+    const list = [
+      parts.creating > 0 ? `${parts.creating.toLocaleString()} being created` : null,
+      parts.beingDeleted > 0 ? `${parts.beingDeleted.toLocaleString()} being deleted` : null,
+      parts.deleted > 0 ? `${parts.deleted.toLocaleString()} deleted` : null,
+    ].filter(Boolean).join(', ')
+    return `${total.toLocaleString()} EKS ${total === 1 ? 'cluster' : 'clusters'} found: ${list}. No active clusters to check.`
+  },
 } as const
 
 /** Reason lines; every one restates a field the backend sent (o2-step1.md §2.2, decision D4). */

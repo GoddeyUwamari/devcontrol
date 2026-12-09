@@ -27,6 +27,21 @@ export interface Breakdown {
   unknown: number
 }
 
+/**
+ * type_breakdown.eks only (EKS health truth fix round 5, G2), from the whole list: `stopped` split into clusters
+ * being created with no health data, being deleted and deleted; and the clusters in other regions that carry their
+ * own result (each also in outside_scope). Absent from every other type and from fleet_summary.
+ */
+export interface EksBreakdownSplit {
+  creating_no_health_data?: number
+  being_deleted?: number
+  deleted?: number
+  outside_region_checked?: number
+}
+
+/** One type's breakdown in type_breakdown. */
+export type TypeBreakdown = Breakdown & EksBreakdownSplit
+
 export type CheckStatus = 'passing' | 'needs_attention' | 'failing' | 'stopped' | 'not_measured' | 'unknown'
 export type UnknownReason =
   | 'access_denied'
@@ -156,7 +171,7 @@ export interface ResourcesOk {
   captured_at: string
   inventory_capped: boolean | null
   inventory_capped_reasons: string[]
-  type_breakdown: Record<string, Breakdown>
+  type_breakdown: Record<string, TypeBreakdown>
   fleet_summary: Breakdown
   table?: TableBlock
   lb_response_time?: LbResponseTime
