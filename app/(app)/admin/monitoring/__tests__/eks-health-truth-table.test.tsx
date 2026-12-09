@@ -269,6 +269,25 @@ describe('the never-0 rule (rendered)', () => {
   })
 })
 
+describe('the "—" note stays readable by screen readers (review N-2 / R16)', () => {
+  it('the Key metric cell\'s accessible name is "Not available" + "AWS returned no health data"; nothing hides the note', () => {
+    const rows = [FLEET.find((r) => r.name === 'analytics')!]
+    const table: TableBlock = { query: { ...FIRST_PAGE, page_size: 25, order: 'status' }, rows, total: 1, pages: 1, facets: { all: 1, attention: 0, types: { eks: 1 } } }
+    const data = { status: 'ok', region: HOME, account_count: 1, multiple_accounts: false, range: '1h', collection: 'complete', checked_at: SWEEP, captured_at: SWEEP, inventory_capped: false, inventory_capped_reasons: [], type_breakdown: {}, fleet_summary: {}, table } as unknown as ResourcesData
+    render(<ResourceTable view={tableView({ state: 'ok', data }, FIRST_PAGE, NOW, undefined, COMPLETE)} query={FIRST_PAGE} onQuery={() => {}} onRetry={() => {}} />)
+    const tr = screen.getByTestId('resource-row')
+    // The accessibility tree's name (aria-hidden content is left out of it): the "—" is hidden, its sr-only text and the note are read.
+    expect(within(tr).getByRole('cell', { name: /^Not available\s*AWS returned no health data$/ })).toBe(tr.querySelectorAll('td')[2])
+    // And no ancestor of the note, up to the cell, hides it from assistive technology.
+    const note = within(tr).getByTestId('metric-note')
+    for (let el: HTMLElement | null = note; el && el.tagName !== 'TD'; el = el.parentElement) {
+      expect(el.getAttribute('aria-hidden')).not.toBe('true')
+      expect(el.hidden).toBe(false)
+      expect(el.className).not.toMatch(/(^|\s)(hidden|invisible)(\s|$)/)
+    }
+  })
+})
+
 describe('board 0 rows 4-5: issue codes', () => {
   it('row 4: only AWS\'s Other code → Needs attention · AWS reported a health issue it labels Other', () => {
     const v = view(cluster('c', { check_status: 'needs_attention', eks: eks({ health: 'needs_attention', severity: 'needs_attention', issues: [{ code: 'Other', severity: null }] }) }))
