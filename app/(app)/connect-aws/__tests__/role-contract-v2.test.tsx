@@ -181,6 +181,22 @@ describe('board 0 rows 1-7: the setup view follows the offered version', () => {
     expectNoRemovedText()
   })
 
+  // Review N-2: the setup's v2 items follow the OFFERED version only, never the configured template the server
+  // serves (production refuses a v2 config one layer down, launch-stack.ts; this pins the page on its own).
+  it('offered 1 while the server serves a Launch stack template labelled v2: still three items and the v1 blocks; nothing v2 renders', async () => {
+    initBody = { ...INIT, launchStack: { url: LAUNCH_URL, templateVersion: '2', templateUrl: 'https://template-bucket.s3.us-east-1.amazonaws.com/cloudformation/devcontrol-role/v2/devcontrol-role.v2.json' } }
+    await setupView()
+    expect((await screen.findByTestId('cloudformation-template')).textContent).toBe('Template v2 · View template')
+    expect(items()).toHaveLength(3)
+    expect(screen.queryByTestId('co-policy')).toBeNull()
+    expect(screen.queryByTestId('deny-extras-policy')).toBeNull()
+    expect(screen.getAllByRole('button', { name: 'Copy inline policy →' })).toHaveLength(1)
+    expect(screen.getByTestId('blocks-panel').querySelector('summary')!.textContent).toBe('What the inline policy blocks, and why')
+    expect([...screen.getByTestId('security-can-read').querySelectorAll('li')]).toHaveLength(6)
+    expect([...screen.getByTestId('security-denied').querySelectorAll('li')].map((li) => li.textContent?.slice(1))).toEqual([DENY_RE])
+    expect(document.body.textContent).not.toMatch(/DevControlComputeOptimizerRead|DevControlDenyExtras|Compute Optimizer/)
+  })
+
   it('row 4, offered 2: the two new JSON blocks are the lib files exactly, each with its copy button', async () => {
     offered.version = '2'
     await setupView()
@@ -354,6 +370,31 @@ describe.each(['1', '2'] as const)("the role's policies panel, offered %s", (ver
     delete legacy.contractStatus
     const section = await connectedWith(legacy)
     expect(lines(section)).toEqual([SA, VOA, RE])
+  })
+
+  // Review N-1: the #416-era row. #416 saved a Compute Optimizer verdict and a roleContractVersion 2, but no
+  // DenyExtras verdict. The server serves denyExtras null and a recomputed 'unknown' (B1, B3); an older server
+  // could pass the saved row through. Either way the page shows three lines, no v2 row, and never trusts the "2".
+  it.each([
+    ['as served (denyExtras null, the contract recomputed)', { ...V1, computeOptimizerRead: 'matches', denyExtras: null, roleContractVersion: 'unknown', contractStatus: 'unknown' }],
+    ['as saved (no denyExtras key, a stored roleContractVersion 2, no status)', (() => {
+      const saved: Record<string, unknown> = { ...V1, computeOptimizerRead: 'matches', roleContractVersion: 2 }
+      delete saved.denyExtras
+      delete saved.contractStatus
+      return saved
+    })()],
+  ] as const)('the #416-era row %s: three lines, no v2 rows, no crash', async (_label, row) => {
+    const section = await connectedWith(row)
+    expect(lines(section)).toEqual([SA, VOA, RE])
+    expect(marks(section)).toEqual(['ok', 'ok', 'ok'])
+    expect(within(section).queryByTestId('policy-why')).toBeNull()
+    expect(within(section).queryByTestId('policy-why-differs')).toBeNull()
+    expect(section.textContent).not.toMatch(/DenyExtras|ComputeOptimizer/)
+    // The security panel follows each verdict that was saved: ReadExtras and Compute Optimizer "matches", DenyExtras
+    // unknown, so its deny line is never claimed.
+    const denied = [...screen.getByTestId('security-denied').querySelectorAll('li')].map((li) => li.textContent?.slice(1))
+    expect(denied).toEqual([DENY_RE, DENY_CO])
+    expect(screen.getByTestId('security-cant').textContent).not.toContain(DENY_DE)
   })
 
   it.each(['current', 'supported', 'partial', 'differs', 'capable', 'unknown'])('rows 14-15: no overall status, no contract-version line, no prompt (served status %s)', async (contractStatus) => {
