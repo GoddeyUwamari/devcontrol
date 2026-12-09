@@ -7,7 +7,7 @@ import { MONITOR_COLUMNS, PAGE_COPY } from './operationalHealthCopy'
 import { BUTTON, LINK } from './tones'
 
 /**
- * The chip's look: green "checked now", grey "checked, but you have none", a dashed outline for "not checked yet",
+ * The chip's look: green "checked now", grey "Nothing to count here", a dashed outline for "not checked yet",
  * amber for "couldn't check", and a solid grey outline with slate text for "Needs AWS" (nothing to check until AWS
  * is connected; distinct from the dashed "Not measured yet").
  */

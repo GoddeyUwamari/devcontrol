@@ -41,10 +41,13 @@ export const PAGE_COPY = {
 
   monitorTitle: 'What we monitor',
   monitorIntro: 'Every check DevControl runs, and whether your account has that resource type.',
-  /** The legend's three chips (founder-approved tidy mock): the chip text, then what it means. */
+  /**
+   * The legend's three chips (founder-approved tidy mock): the chip text, then what it means. The grey chip's meaning
+   * fits every state it marks, "None running" and "Not counted here" too (founder ruling Dec 9, review RN-4).
+   */
   monitorLegend: [
     { kind: 'monitored', chip: 'Monitored', meaning: 'checked now' },
-    { kind: 'none', chip: 'None found', meaning: 'checked, but you have none' },
+    { kind: 'none', chip: 'None found', meaning: 'Nothing to count here' },
     { kind: 'not_measured', chip: 'Not measured yet', meaning: "DevControl doesn't check this yet" },
   ],
   /** PR3: the fourth legend entry, shown only while no AWS account is connected. */

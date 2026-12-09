@@ -427,6 +427,21 @@ describe('founder ruling Dec 9 (review L-2, amended): EKS clusters only outside 
     expect(eksMonitorRow(fleet([otherRegionRow('prod', 'us-west-2', {})]), { ...FRESH, extended_support_mismatch: true })).toMatchObject({ state: 'not_counted', reason: `${REASON} ${EKS_COPY.mismatch}` })
   })
 
+  it('the grey chip\'s legend reads "Nothing to count here" (founder ruling Dec 9, review RN-4), beside "Not counted here" and "None running"', () => {
+    const notCounted = eksMonitorRow(fleet([otherRegionRow('prod', 'us-west-2', {})]), FRESH)
+    const noneRunning = eksMonitorRow(okResources({ eks: eksBd({ stopped: 1 }, { creating_no_health_data: 1 }) }), FRESH)
+    expect([notCounted.stateText, noneRunning.stateText]).toEqual(['Not counted here', 'None running'])
+    render(<WhatWeMonitor groups={[{ title: 'Compute', rows: [{ ...notCounted, key: 'a' }, { ...noneRunning, key: 'b' }] }]} planNote={false} seePlans={SEE} onRetryAlarms={() => {}} onRetrySlo={() => {}} />)
+    const legend = screen.getByTestId('health-monitor-legend').querySelectorAll('li')
+    const grey = [...legend].filter((li) => li.querySelector('[data-testid="monitor-chip"]')!.getAttribute('data-chip') === 'none')
+    expect(grey.map((li) => li.textContent)).toEqual(['None foundNothing to count here'])
+    expect(screen.getByTestId('health-monitor-legend')).not.toHaveTextContent('checked, but you have none')
+    for (const text of ['Not counted here', 'None running']) {
+      expect(screen.getAllByTestId('monitor-chip').find((c) => c.textContent === text)!.getAttribute('data-chip')).toBe('none')
+    }
+    cleanup()
+  })
+
   it('EKS clusters outside the scope that aren\'t all in other regions (another account, or no own result) keep "Couldn\'t check" and the old reason', () => {
     expect(eksMonitorRow(okResources({ eks: eksBd({ outside_scope: 2 }, { outside_region_checked: 1 }) }), FRESH)).toMatchObject({ state: 'couldnt_check', reason: `Found only outside the checked account or region. ${NOT_CHECKED}` })
     expect(eksMonitorRow(okResources({ eks: bd({ outside_scope: 2 }) }), FRESH)).toMatchObject({ state: 'couldnt_check', reason: `Found only outside the checked account or region. ${NOT_CHECKED}` })

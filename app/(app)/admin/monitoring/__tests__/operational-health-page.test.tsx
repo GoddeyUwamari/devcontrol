@@ -451,7 +451,7 @@ describe('rendering', () => {
     expect(screen.queryByRole('link', { name: /See plans/ })).toBeNull()
     // The legend gains "Needs AWS · connect AWS to check", styled as the other entries.
     const legend = within(screen.getByTestId('health-monitor-legend')).getAllByRole('listitem')
-    expect(legend.map((item) => item.textContent)).toEqual(['Monitoredchecked now', 'None foundchecked, but you have none', "Not measured yetDevControl doesn't check this yet", 'Needs AWSconnect AWS to check'])
+    expect(legend.map((item) => item.textContent)).toEqual(['Monitoredchecked now', 'None foundNothing to count here', "Not measured yetDevControl doesn't check this yet", 'Needs AWSconnect AWS to check'])
     expect(within(legend[3]).getByTestId('monitor-chip')).toHaveAttribute('data-chip', 'needs_aws')
     expect(legend[3].className).toBe(legend[0].className)
     expect(screen.getByRole('link', { name: 'SLO report →' })).toBeInTheDocument()
@@ -710,7 +710,7 @@ describe('tidy: what we monitor', () => {
     const items = within(legend).getAllByRole('listitem')
     expect(items.map((li) => [within(li).getByTestId('monitor-chip').getAttribute('data-chip'), li.textContent])).toEqual([
       ['monitored', 'Monitoredchecked now'],
-      ['none', 'None foundchecked, but you have none'],
+      ['none', 'None foundNothing to count here'],
       ['not_measured', "Not measured yetDevControl doesn't check this yet"],
     ])
     expect(within(items[2]).getByTestId('monitor-chip').className).toMatch(/(^|\s)border-dashed(\s|$)/)
