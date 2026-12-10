@@ -1574,9 +1574,13 @@ transaction, as `postgres`, 3 s lock timeout.
   owned by `postgres`, `SET search_path = pg_catalog, public, pg_temp` (pg_temp
   explicitly last, `tenant-table-ownership.test.ts`), every relation
   schema-qualified, `EXECUTE` for `devcontrol` only. It enables
-  `multi_region_discovery` for a workspace created in the last 10 minutes, only
-  while `global_enabled AND new_org_default`, and never changes an existing row
-  (`ON CONFLICT DO NOTHING`). **No code calls it until PR-2.**
+  `multi_region_discovery` only for the caller's own workspace (founder FD-5:
+  `p_org::text` must equal `current_setting('app.current_organization_id',
+  true)`, the comparison every tenant policy makes; otherwise it returns false
+  before reading or writing anything), only for a workspace created in the last
+  10 minutes, only while `global_enabled AND new_org_default`, and never changes
+  an existing row (`ON CONFLICT DO NOTHING`). **No code calls it until PR-2**,
+  whose signup must set the tenant tag to the new workspace before the call.
 
 It refuses to run unless the runner is a superuser, `devcontrol` exists,
 `organizations` (`id uuid`, `created_at timestamptz`) and
@@ -1586,8 +1590,8 @@ same name carries the marker `[202612091200_create_platform_feature_switches]`
 nothing. Its self-check refuses to commit unless the table is owned by the
 runner, has no row level security, gives `devcontrol` exactly `SELECT` and
 `PUBLIC` nothing, holds the switch row, and the function is owned by the
-runner, `SECURITY DEFINER`, sets only that `search_path`, and is `EXECUTE` for
-`devcontrol` and not `PUBLIC`.
+runner, `SECURITY DEFINER`, sets only that `search_path`, is `EXECUTE` for
+`devcontrol` and not `PUBLIC`, and carries the FD-5 tenant check.
 
 Additive: no existing table, column, row, grant or policy changes; no lock on
 an existing table beyond the catalog.

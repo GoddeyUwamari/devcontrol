@@ -13,9 +13,14 @@
 --   seed_new_org_feature_flags(uuid)
 --                                 PR-2's signup seed. Created here so the founder applies one
 --                                 migration (ruling OD-1); NO code calls it until PR-2. It turns
---                                 the flag on only for an organization created in the last 10
---                                 minutes, only while global_enabled AND new_org_default, and
---                                 never changes an existing row (ON CONFLICT DO NOTHING).
+--                                 the flag on only for the CALLER'S OWN organization (the
+--                                 session's tenant tag app.current_organization_id, the value
+--                                 every row level security policy compares; founder FD-5: a
+--                                 caller-supplied id is never trusted on its own), only for an
+--                                 organization created in the last 10 minutes, only while
+--                                 global_enabled AND new_org_default, and never changes an
+--                                 existing row (ON CONFLICT DO NOTHING). PR-2's signup must set
+--                                 the tenant tag to the new organization before calling it.
 --
 -- The switch row for multi_region_discovery is seeded global_enabled = true,
 -- new_org_default = false: every organization keeps exactly the effect of its stored
@@ -117,6 +122,12 @@ BEGIN
   IF p_org IS NULL THEN
     RETURN false;
   END IF;
+  -- FD-5: only the caller's own organization, compared as every tenant policy compares it
+  -- (organization_id::text = current_setting('app.current_organization_id', true)). No tag,
+  -- an empty tag or another organization's id: refused before anything is read or written.
+  IF p_org::text IS DISTINCT FROM pg_catalog.current_setting('app.current_organization_id', true) THEN
+    RETURN false;
+  END IF;
   SELECT s.global_enabled AND s.new_org_default INTO v_on
     FROM public.platform_feature_switches s
    WHERE s.flag = 'multi_region_discovery';
@@ -137,8 +148,9 @@ END
 $f$;
 
 COMMENT ON FUNCTION public.seed_new_org_feature_flags(uuid) IS
-  '[202612091200_create_platform_feature_switches] PR-2 signup seed: enables multi_region_discovery for a workspace '
-  'created in the last 10 minutes while the platform switch is on with new_org_default; never changes an existing row.';
+  '[202612091200_create_platform_feature_switches] PR-2 signup seed: enables multi_region_discovery for the caller''s '
+  'own workspace (app.current_organization_id) created in the last 10 minutes while the platform switch is on with '
+  'new_org_default; never changes an existing row.';
 
 REVOKE ALL ON FUNCTION public.seed_new_org_feature_flags(uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.seed_new_org_feature_flags(uuid) TO devcontrol;
@@ -178,5 +190,9 @@ BEGIN
   END IF;
   IF has_function_privilege('public', fn, 'EXECUTE') OR NOT has_function_privilege('devcontrol', fn, 'EXECUTE') THEN
     RAISE EXCEPTION 'seed_new_org_feature_flags must be EXECUTE for devcontrol and not for PUBLIC -- refusing to commit.';
+  END IF;
+  IF strpos((SELECT prosrc FROM pg_proc WHERE oid = fn),
+            'IF p_org::text IS DISTINCT FROM pg_catalog.current_setting(''app.current_organization_id'', true) THEN') = 0 THEN
+    RAISE EXCEPTION 'seed_new_org_feature_flags must refuse any organization but the caller''s own (FD-5) -- refusing to commit.';
   END IF;
 END $$;

@@ -12,9 +12,9 @@
  *
  * Covers: the bootstrapped shape (owner, grants, no RLS, seed row), the seed function's
  * security (SECURITY DEFINER, search_path pinned with pg_temp last, EXECUTE for devcontrol
- * only), its truth table, idempotency (re-run changes nothing, never overwrites a staff
- * change), the refusal to adopt unmarked objects, and the rollback (drops only its own
- * objects, never a workspace's stored row).
+ * only, the caller's own workspace only: founder FD-5), its truth table, idempotency (re-run
+ * changes nothing, never overwrites a staff change), the refusal to adopt unmarked objects,
+ * and the rollback (drops only its own objects, never a workspace's stored row).
  */
 import { Client } from 'pg';
 import * as fs from 'fs';
@@ -88,14 +88,24 @@ async function setSwitch(client: Client, globalEnabled: boolean, newOrgDefault: 
   );
 }
 
-async function seed(client: Client, org: string | null): Promise<boolean> {
-  // As the application role: the function runs as its owner (SECURITY DEFINER).
+/**
+ * As the application role, tagged as `tenant` (app.current_organization_id, the tag every tenant
+ * policy reads; by default the organization itself, as PR-2's signup sets it): the function runs
+ * as its owner (SECURITY DEFINER). `tenant` null leaves the tag unset ('').
+ */
+async function seed(client: Client, org: string | null, tenant: string | null = org): Promise<boolean> {
   await client.query('SAVEPOINT as_app');
+  await client.query(`SELECT set_config('app.current_organization_id', $1, true)`, [tenant ?? '']);
   await client.query('SET LOCAL ROLE devcontrol');
   const { rows } = await client.query('SELECT public.seed_new_org_feature_flags($1::uuid) AS seeded', [org]);
   await client.query('RESET ROLE');
   await client.query('RELEASE SAVEPOINT as_app');
   return rows[0].seeded;
+}
+
+async function flagRowCount(client: Client): Promise<number> {
+  const { rows } = await client.query(`SELECT count(*)::int AS n FROM organization_feature_flags WHERE flag = 'multi_region_discovery'`);
+  return rows[0].n;
 }
 
 async function flagRow(client: Client, org: string) {
@@ -221,8 +231,61 @@ describe('202612091200_create_platform_feature_switches (live Postgres, rolled b
         // saying "off" must not be read; the function reads public.platform_feature_switches.
         await client.query(`CREATE TEMP TABLE platform_feature_switches (flag text, global_enabled boolean, new_org_default boolean)`);
         await client.query(`INSERT INTO pg_temp.platform_feature_switches VALUES ('multi_region_discovery', false, false)`);
+        await client.query(`SELECT set_config('app.current_organization_id', $1, true)`, [org]);
         const { rows } = await client.query('SELECT public.seed_new_org_feature_flags($1::uuid) AS seeded', [org]);
         expect(rows[0].seeded).toBe(true);
+      });
+    });
+  });
+
+  describe('seed_new_org_feature_flags: the caller\'s own workspace only (founder FD-5)', () => {
+    it('seeds its own workspace (the tenant tag is that workspace)', async () => {
+      await withFileFunction(async (client) => {
+        await setSwitch(client, true, true);
+        const own = await newOrg(client);
+        expect(await seed(client, own, own)).toBe(true);
+        expect(await flagRow(client, own)).toEqual({ enabled: true, set_by: 'signup_default', note: 'Default for new workspaces' });
+      });
+    });
+
+    it("refuses another tenant's workspace, even one created in the last 10 minutes, and writes nothing", async () => {
+      await withFileFunction(async (client) => {
+        await setSwitch(client, true, true);
+        const own = await newOrg(client);
+        const other = await newOrg(client, 0);
+        const otherOlder = await newOrg(client, 9);
+        const before = await flagRowCount(client);
+        expect(await seed(client, other, own)).toBe(false);
+        expect(await seed(client, otherOlder, own)).toBe(false);
+        expect(await flagRow(client, other)).toBeNull();
+        expect(await flagRow(client, otherOlder)).toBeNull();
+        expect(await flagRow(client, own)).toBeNull();
+        expect(await flagRowCount(client)).toBe(before);
+      });
+    });
+
+    it('refuses with no tenant tag, an empty one or one that is not a workspace id, and writes nothing', async () => {
+      await withFileFunction(async (client) => {
+        await setSwitch(client, true, true);
+        const org = await newOrg(client);
+        const before = await flagRowCount(client);
+        expect(await seed(client, org, null)).toBe(false);
+        expect(await seed(client, org, '')).toBe(false);
+        expect(await seed(client, org, 'not-a-workspace-id')).toBe(false);
+        expect(await seed(client, org, org.toUpperCase())).toBe(false);
+        expect(await flagRow(client, org)).toBeNull();
+        expect(await flagRowCount(client)).toBe(before);
+      });
+    });
+
+    it('the self-check refuses to commit a function without the tenant check', async () => {
+      await inRolledBack(async (client) => {
+        const unbound = MIGRATION_SQL.replace(
+          /  IF p_org::text IS DISTINCT FROM pg_catalog\.current_setting\('app\.current_organization_id', true\) THEN\n    RETURN false;\n  END IF;\n/,
+          ''
+        );
+        expect(unbound).not.toBe(MIGRATION_SQL);
+        expect((await failureOf(client, unbound)).message).toMatch(/must refuse any organization but the caller's own \(FD-5\)/);
       });
     });
   });
