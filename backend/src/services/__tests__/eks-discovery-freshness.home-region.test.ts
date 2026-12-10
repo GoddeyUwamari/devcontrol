@@ -53,7 +53,7 @@ async function job(orgId: string, hoursAgo: number, regions: string[] | null, { 
   )
 }
 
-const read = (orgId: string, homeRegion: string) => readEksDiscoveryFreshness(pool, orgId, homeRegion, null)
+const read = (orgId: string, homeRegion: string) => readEksDiscoveryFreshness(pool, orgId, homeRegion, null, null)
 
 beforeAll(async () => {
   t0 = (await pool.query('SELECT now() AS now')).rows[0].now
