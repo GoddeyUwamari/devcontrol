@@ -100,8 +100,9 @@ Currently: **`202608221231_enable_rls_on_anomaly_rules.sql`**,
 **`202611161200_add_aws_connection_checks_home_region_proposal.sql`**,
 **`202611201200_create_github_app_ingestion.sql`**,
 **`202611301200_github_held_delivery_retention.sql`**,
-**`202612011200_create_cost_anomalies.sql`**, and
-**`202612091200_create_platform_feature_switches.sql`**.
+**`202612011200_create_cost_anomalies.sql`**,
+**`202612091200_create_platform_feature_switches.sql`**, and
+**`202612091400_add_discovery_job_region_history.sql`**.
 
 `202611111200_create_aws_connection_checks.sql` (AWS connect PR D1a) creates
 the tenant table `aws_connection_checks`, one row per AWS connection: health
@@ -1619,3 +1620,52 @@ changed, if either is missing or unmarked. **Every
 `organization_feature_flags` row is kept**: no workspace's stored preference
 changes.
 
+## Classification -- `202612091400_add_discovery_job_region_history.sql`
+
+Multi-region default-on PR-3 (observability). Adds two NULLable columns to
+`resource_discovery_jobs`, which is `postgres`-owned in production (so the
+owner must run it), and nothing else:
+
+- `region_history JSONB`: one multi-region scan's per-region results (founder
+  ruling D16), written once after the job finished, in a separate fail-soft
+  statement (`backend/src/services/region-history.ts`). A versioned object:
+  CHECK `resource_discovery_jobs_region_history_versioned` requires an object
+  whose `"v"` is a positive integer. NULL: a home-region-only scan, an older
+  job, or a worker that stopped before writing it.
+- `aws_account_id VARCHAR(12)`: the 12-digit AWS account the job scanned
+  (MA-D19), written when the job opens. CHECK
+  `resource_discovery_jobs_aws_account_id_digits` (twelve digits). **No
+  backfill** (founder ruling Q1): every older job stays NULL (unknown).
+
+Neither column is returned by the API (`backend/src/repositories/discovery-job-dto.ts`)
+or written to a log. No grant, policy or row level security setting changes:
+the self-check refuses to commit when `devcontrol` could write some column of the
+table but not the new column it writes (column-level grants), when a new column
+has a value (no backfill), or when a column or constraint is not as described.
+It refuses to run when either column already exists, or as a non-superuser.
+
+One transaction, as `postgres`, 3 s lock timeout. `ADD COLUMN` takes `ACCESS
+EXCLUSIVE` on `resource_discovery_jobs` until COMMIT (no default, so no
+rewrite); the two `VALIDATE CONSTRAINT`s scan the table under it (every value
+is NULL).
+
+**Safe under the release already running**: nothing before PR-3 reads or writes
+either column, and the old `SELECT *` job reader is replaced by an allowlist in
+PR-3 itself. PR-3's code checks that the columns exist before writing them.
+**Apply it before deploying PR-3, after multi-region PR-1's migration.**
+
+### Rollback
+
+`202612091400_add_discovery_job_region_history_rollback.sql`, manual only, as
+`postgres`, in one transaction, after reverting to a release that does not
+write the columns:
+
+```bash
+psql -v ON_ERROR_STOP=1 --single-transaction -d <database> \
+  -f 202612091400_add_discovery_job_region_history_rollback.sql
+```
+
+It drops the two marked constraints and the two marked columns (never with
+`CASCADE`) and deletes the `schema_migrations` row. It refuses, with nothing
+changed, if either column or constraint is missing or unmarked. Loses every
+stored region history and every job's recorded AWS account; nothing else.

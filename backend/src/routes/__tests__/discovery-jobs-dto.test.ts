@@ -70,16 +70,14 @@ async function insertJob(orgId: string, regions: string[]): Promise<string> {
     [orgId, regions]
   );
   const id = rows[0].id as string;
-  // PR-3's two backend-only columns, set to values that must never be returned.
-  if (await columnExists('aws_account_id')) {
-    await pool.query(`UPDATE resource_discovery_jobs SET aws_account_id = $1 WHERE id = $2`, [PLACEHOLDER_ACCOUNT, id]);
-  }
-  if (await columnExists('region_history')) {
-    await pool.query(`UPDATE resource_discovery_jobs SET region_history = $1::jsonb WHERE id = $2`, [
-      JSON.stringify({ v: 1, mode: 'multi_region', connection_id: '00000000-0000-4000-8000-0000000000c0', regions: [{ region: regions[0], bucket: 'completed' }] }),
-      id,
-    ]);
-  }
+  // PR-3's two backend-only columns (admin migration 202612091400), set to values that must never be returned.
+  expect(await columnExists('aws_account_id')).toBe(true);
+  expect(await columnExists('region_history')).toBe(true);
+  await pool.query(`UPDATE resource_discovery_jobs SET aws_account_id = $1, region_history = $2::jsonb WHERE id = $3`, [
+    PLACEHOLDER_ACCOUNT,
+    JSON.stringify({ v: 1, mode: 'multi_region', connection_id: '00000000-0000-4000-8000-0000000000c0', regions: [{ region: regions[0], bucket: 'completed' }] }),
+    id,
+  ]);
   return id;
 }
 
