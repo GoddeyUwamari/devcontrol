@@ -294,7 +294,7 @@ describe('rows and counts (FD-F, FD-E, RC-1)', () => {
       expect(oh.type_breakdown.ec2).toMatchObject({ outside_scope: 3, outside_region: 2 })
       expect(oh.type_breakdown.rds).toMatchObject({ outside_scope: 1, outside_region: 1 })
       expect(oh.type_breakdown.lambda).toMatchObject({ outside_scope: 1, outside_region: 1 })
-      expect(oh.type_breakdown.eks).toMatchObject({ outside_scope: 1, outside_region: 1 })
+      expect(oh.type_breakdown.eks).toMatchObject({ outside_scope: 1, outside_region: 1, outside_region_checked: earlier ? 0 : 1 })
       expect(oh.type_breakdown.cloudfront).not.toHaveProperty('outside_region')
       expect(oh.fleet_summary).not.toHaveProperty('outside_region')
     }
