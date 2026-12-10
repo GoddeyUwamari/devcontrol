@@ -107,6 +107,7 @@ export const EXCLUDED_TABLES: Readonly<Record<string, string>> = {
   teams: 'workspace configuration',
   onboarding_progress: 'product onboarding state',
   organization_feature_flags: 'product configuration',
+  platform_feature_switches: 'platform-level switch, holds no tenant data (multi-region PR-1 kill switch)',
   stripe_webhook_events: 'billing integration',
   refunds: 'billing',
   saml_request_ids: 'authentication',
