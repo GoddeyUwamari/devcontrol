@@ -792,6 +792,22 @@ describe('PR 3d-2 wording and links', () => {
     expect(linkTo('View all 40 in Services & Ownership →')).toEqual(['/services?show=needs_attention'])
   })
 
+  it('FD-1 (multi-region PR-1 follow-up): "View all {n} · {k} from an earlier scan →" when k of the rows it opens are from an earlier scan', async () => {
+    const page = attentionPage(undefined, 40)
+    m.responses['GET /api/services'] = ok({ ...page, counts: { ...page.counts, from_earlier_scan: 3 } })
+    await renderSettled()
+    expect(linkTo('View all 40 · 3 from an earlier scan →')).toEqual(['/services?show=needs_attention'])
+    expect(screen.queryByRole('link', { name: /^View all 40 in Services & Ownership/ })).toBeNull()
+  })
+
+  it('FD-1: k = 0 (the field present and 0, or absent) leaves the link exactly as before', async () => {
+    const page = attentionPage(undefined, 40)
+    m.responses['GET /api/services'] = ok({ ...page, counts: { ...page.counts, from_earlier_scan: 0 } })
+    await renderSettled()
+    expect(linkTo('View all 40 in Services & Ownership →')).toEqual(['/services?show=needs_attention'])
+    expect(document.body.textContent).not.toContain('from an earlier scan')
+  })
+
   it('D7: the notice\'s one region link reads "Region coverage →" to the card, with the Services V2 and M6 flags on; "View regions" is gone', async () => {
     vi.stubEnv('NEXT_PUBLIC_SERVICES_V2', 'true')
     vi.stubEnv('NEXT_PUBLIC_SERVICES_COVERAGE_M6', 'true')

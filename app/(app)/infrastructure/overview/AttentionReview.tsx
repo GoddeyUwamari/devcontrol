@@ -6,6 +6,7 @@ import { RefreshCw } from 'lucide-react'
 import { SeverityBadge } from '@/components/ui/severity-badge'
 import { RichText } from '../../services/ScanTime'
 import { OVERVIEW_COPY, type AttentionRow, type AttentionView } from './overviewModel'
+import { fromEarlierScanSuffix } from '../../services/allResources'
 
 /**
  * The Review expansion: display only. It makes no request, mutation or
@@ -174,7 +175,10 @@ export function AttentionReview({ view, now, onRetry }: { view: AttentionView; n
       </div>
       {body}
       <div className="flex flex-col gap-2 border-t border-slate-100 px-4 py-3 sm:px-6">
-        {ready && ready.viewAll !== null && <Link href={OVERVIEW_COPY.viewAllHref} className="text-ui font-semibold text-violet-700 hover:underline">View all {ready.viewAll} in Services &amp; Ownership →</Link>}
+        {/* FD-1 (multi-region default-on PR-1): "View all {n} · {k} from an earlier scan →" when k > 0; unchanged when k = 0. */}
+        {ready && ready.viewAll !== null && <Link href={OVERVIEW_COPY.viewAllHref} className="text-ui font-semibold text-violet-700 hover:underline">{ready.viewAllFromEarlier > 0
+          ? <>View all {ready.viewAll}{fromEarlierScanSuffix(ready.viewAllFromEarlier)} →</>
+          : <>View all {ready.viewAll} in Services &amp; Ownership →</>}</Link>}
         <p data-testid="infra-attention-account-note" className="m-0 text-meta text-slate-600">{OVERVIEW_COPY.attentionAccountNote}</p>
       </div>
     </section>

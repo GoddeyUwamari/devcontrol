@@ -339,6 +339,12 @@ export type AttentionView =
     resourceError: boolean
     accountError: boolean
     viewAll: number | null
+    /**
+     * Multi-region default-on PR-1 (founder FD-1, fix round 1 follow-up): of the viewAll rows the link opens
+     * (/services?show=needs_attention, the same needs-attention set this answer counts), how many are from an
+     * earlier scan of a region not scanned now: the answer's counts.from_earlier_scan; 0 when it has none.
+     */
+    viewAllFromEarlier: number
     securityLink: boolean
     firstHundred: boolean
     /** Only with no rows: what is known, per source (never "nothing" while a source is unknown). */
@@ -667,6 +673,7 @@ function attentionView(i: OverviewInputs, coverage: ServicesCoverage | null): At
     resourceError: !page,
     accountError: acc.status === 'error',
     viewAll: total > ATTENTION_SHOWN ? total : null,
+    viewAllFromEarlier: page?.counts?.from_earlier_scan ?? 0,
     securityLink: (accountTotal ?? 0) > 0,
     firstHundred: !!page && page.pagination.total > page.services.length,
     empty,
