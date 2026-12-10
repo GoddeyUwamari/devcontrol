@@ -81,6 +81,24 @@ export interface SloEvaluationResult {
   targetValue: number
   unit: SloUnit
   errorBudget: SloErrorBudget
+  /**
+   * Multi-region PR-5a (FD-C), additive: present only when the SLO's CloudWatch reads were made
+   * (SloResourceObservation.region / homeRegion): the region they were made in (null: the home
+   * region's client) and the home region. The Operational Health SLO row counts the SLOs checked
+   * outside the home region from them.
+   */
+  resourceRegion?: string | null
+  homeRegion?: string
+}
+
+/** PR-5a (FD-C): the evaluation with where its reads were made, when they were made. */
+export function withReadRegion(
+  evaluation: SloEvaluationResult,
+  observation: { region?: string | null; homeRegion?: string } | null
+): SloEvaluationResult {
+  return observation && typeof observation.homeRegion === 'string'
+    ? { ...evaluation, resourceRegion: observation.region ?? null, homeRegion: observation.homeRegion }
+    : evaluation
 }
 
 const NOT_APPLICABLE_BUDGET: SloErrorBudget = {

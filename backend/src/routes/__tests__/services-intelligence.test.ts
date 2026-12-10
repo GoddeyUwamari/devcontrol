@@ -901,7 +901,7 @@ describe('resource health: cache miss', () => {
   it('reading intelligence does not fill the cache: the next read is still a miss', async () => {
     await intelligence(a);
     expect((await intelligence(a)).health.cache).toBe('miss');
-    expect(cloudWatchService.peekCachedMetrics(a.org.orgId, 15 * 60 * 1000)).toBeNull();
+    expect(cloudWatchService.peekCachedMetrics(a.org.orgId, 15 * 60 * 1000, false)).toBeNull();
   });
 });
 

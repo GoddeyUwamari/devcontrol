@@ -25,6 +25,15 @@
  * and `countedOnDashboard` (true: the fleet's one cluster is in the home region), regenerated
  * with WRITE_LEGACY_PAYLOAD=1; `git diff` shows those two keys as the only change.
  *
+ * A fifth, a deliberate behaviour change (multi-region PR-5a, founder rulings FD-1 = c1 and
+ * FD-2/FD-H, 2026-12-10), regenerated with WRITE_LEGACY_PAYLOAD=1. A deep JSON diff against the
+ * previous file shows exactly: the eu-west-1 EC2 row (web-other-region) is no longer read (the
+ * workspace has no multi-region row, so the sweep is home-region only) and is listed as the
+ * not-evaluated placeholder (status unknown, uptime null, critical false, monitored false, no
+ * metrics, plus `region` and `countedOnDashboard: false`); healthSummary leaves it out (total
+ * 14 -> 13, healthy 8 -> 7, monitored 9 -> 8); and the additive top-level `multiRegionEffective:
+ * false`. Every other row, the row order and every other key are unchanged.
+ *
  * The fleet covers every resource type and state the observability contract
  * distinguishes (running, stopped, denied, outside region, outside account,
  * idle, not measured, point-in-time), including the api-gateway and s3 rows

@@ -112,7 +112,7 @@ describe('CloudWatchService.evaluateResourceForSlo', () => {
 
     const result = await service.evaluateResourceForSlo(orgId, 'ec2', 'i-slo-1', '7d');
 
-    expect(result).toEqual({ resourceExists: true, monitored: true, uptime: 100, avgLatencyMs: null, errorRatePercent: null });
+    expect(result).toEqual({ resourceExists: true, monitored: true, uptime: 100, avgLatencyMs: null, errorRatePercent: null, region: 'us-east-1', homeRegion: 'us-east-1' });
   });
 
   it('(4) EC2 with no CloudWatch datapoints yields monitored:false, not 0% uptime', async () => {
@@ -139,7 +139,7 @@ describe('CloudWatchService.evaluateResourceForSlo', () => {
 
     const result = await service.evaluateResourceForSlo(orgId, 'load-balancer', 'alb-slo-1', '24h');
 
-    expect(result).toEqual({ resourceExists: true, monitored: true, uptime: null, avgLatencyMs: 250, errorRatePercent: 1 });
+    expect(result).toEqual({ resourceExists: true, monitored: true, uptime: null, avgLatencyMs: 250, errorRatePercent: 1, region: 'us-east-1', homeRegion: 'us-east-1' });
   });
 
   it('(6) Lambda error rate observed independently of ALB error rate', async () => {
@@ -156,7 +156,7 @@ describe('CloudWatchService.evaluateResourceForSlo', () => {
     // avgLatencyMs is populated too (Lambda's capability also reports duration as its
     // responseTimeMs) -- only errorRatePercent is relevant to the lambda_error_rate SLI,
     // proving it's computed independently of ALB's error rate in test (5) above.
-    expect(result).toEqual({ resourceExists: true, monitored: true, uptime: null, avgLatencyMs: 150, errorRatePercent: 2 });
+    expect(result).toEqual({ resourceExists: true, monitored: true, uptime: null, avgLatencyMs: 150, errorRatePercent: 2, region: 'us-east-1', homeRegion: 'us-east-1' });
   });
 
   it('(7) a terminated resource is treated as not-in-inventory, same as getMetrics()\'s convention', async () => {

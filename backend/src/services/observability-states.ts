@@ -115,6 +115,11 @@ export interface ObservabilityRow {
   // and order) is exactly what it was; counted_on_dashboard is false. Other resource types
   // outside the home region never carry it.
   own_region_result?: ObservabilityOwnRegionResult
+  // Multi-region PR-5a (board 0 row 4, FD-F), additive: present (true) only on an outside_region
+  // row while multi-region is effectively OFF and the row is outside PR-1's discovery scope
+  // (resourceInScope): it is listed from an earlier scan of a region that isn't scanned or checked now.
+  // Never on an outside_account row, a no-region row or a regionless type.
+  from_earlier_scan?: true
 }
 
 /** G1: an other-region EKS cluster's result, the fields a home-region row carries at top level. */
@@ -197,6 +202,13 @@ export interface ObservabilityBreakdown {
   deleted?: number
   /** Other regions, checked (carry own_region_result): listed, not counted in any home total. */
   outside_region_checked?: number
+  /**
+   * Multi-region PR-5a (RC-1), additive, on a type's breakdown only (never fleet_summary), present
+   * only when > 0: the outside_scope rows that are outside the REGION (unknown/outside_region); the
+   * rest of outside_scope is outside the account. "What we monitor" says "Found only outside {home}"
+   * only when the two are equal.
+   */
+  outside_region?: number
 }
 
 /** The EKS-only keys of ObservabilityBreakdown (G2). */
@@ -270,6 +282,22 @@ export function isNotMeasured(resource: Pick<InventoryView, 'resource_type' | 'm
 
 // Global services, whose rows are not stored under a region the clients query.
 const REGIONLESS_TYPES = new Set(['cloudfront', 's3'])
+
+/** A global type (CloudFront, S3): judged and counted whatever region its row records. */
+export function isRegionlessType(resourceType: string): boolean {
+  return REGIONLESS_TYPES.has(resourceType)
+}
+
+/**
+ * Multi-region PR-5a (founder ruling FD-H / FD-2): whether a row counts in the home-region totals,
+ * for EVERY type: a regionless type (CloudFront 'global', S3), or a row recorded in the home region.
+ * A row with a missing or empty region is not counted. Exactly verdictFor's in-scope rule below
+ * (a row whose region isn't the queried one is outside it, regionless types exempt), so the
+ * Dashboard counts and Operational Health's agree; for EKS it is isEksCountedOnDashboard.
+ */
+export function isCountedInHomeScope(resourceType: string, region: string | null | undefined, homeRegion: string): boolean {
+  return REGIONLESS_TYPES.has(resourceType) || (typeof region === 'string' && region !== '' && region === homeRegion)
+}
 
 const EC2_STOPPED = new Set(['stopped', 'stopping', 'shutting-down'])
 const RDS_STOPPED = new Set(['stopped', 'stopping'])
@@ -822,6 +850,8 @@ export function breakdownOf(rows: BreakdownRow[]): {
     const b = (byType[row.resource_type] ??= emptyBreakdown())
     addToBreakdown(b, row)
     addToBreakdown(fleet, row)
+    // RC-1: the type's rows outside the region, apart from those outside the account (type breakdown only).
+    if (row.check_status === 'unknown' && row.unknown_reason === 'outside_region') b.outside_region = (b.outside_region ?? 0) + 1
     if (row.resource_type === 'eks') {
       for (const key of EKS_BREAKDOWN_KEYS) b[key] ??= 0
       addToEksSplit(b, row)

@@ -9,6 +9,7 @@ import {
   SUPPORTED_SLIS,
   SUPPORTED_WINDOWS,
   evaluateSlo,
+  withReadRegion,
 } from './slo-evaluation'
 import { CloudWatchCallMeter, metered } from './cloudwatch-call-meter'
 
@@ -214,7 +215,7 @@ export class SloService {
     const observation = await metered(meter, () =>
       this.cloudWatchService.evaluateResourceForSlo(organizationId, definition.resourceType, definition.resourceId, definition.evaluationWindow)
     )
-    const evaluation = evaluateSlo(definition.sli, definition.targetValue, observation !== null, observation)
+    const evaluation = withReadRegion(evaluateSlo(definition.sli, definition.targetValue, observation !== null, observation), observation)
     return { definition, evaluation }
   }
 
@@ -243,7 +244,7 @@ export class SloService {
           definition.resourceId,
           definition.evaluationWindow
         )
-        const evaluation = evaluateSlo(definition.sli, definition.targetValue, observation !== null, observation)
+        const evaluation = withReadRegion(evaluateSlo(definition.sli, definition.targetValue, observation !== null, observation), observation)
         results.push({ definition, evaluation })
       }
       return results

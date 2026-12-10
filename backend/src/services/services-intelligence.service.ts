@@ -18,6 +18,8 @@ import { ActionType, assertActionAvailable, isRemediationExecutionEffective } fr
 import { judgeStopEligibility } from './stop-instance-eligibility';
 import { GENERIC_RESOURCE_TYPES } from './resourceExplorer.service';
 import { CloudWatchMetrics, CloudWatchServiceHealth, cloudWatchService } from './cloudwatch.service';
+import { pool } from '../config/database';
+import { resolveMultiRegionDiscovery } from '../repositories/multi-region-switch.repository';
 import {
   countByState,
   RESOURCE_HEALTH_MAX_AGE_MS,
@@ -515,7 +517,10 @@ export function composeServicesIntelligence(
   evaluation: CloudWatchMetrics | null = null
 ): ServicesIntelligence {
   const evaluatedById = new Map<string, CloudWatchServiceHealth>();
-  for (const evaluated of evaluation?.services ?? []) evaluatedById.set(evaluated.resourceDbId, evaluated);
+  // Multi-region PR-5a (FD-I): resource health in the same home scope as the Dashboard and the
+  // AI (isCountedInHomeScope via countedOnDashboard): a row outside it (another region, checked
+  // or not, or no recorded region) has no evaluation here, so it reads as not evaluated.
+  for (const evaluated of evaluation?.services ?? []) if (evaluated.countedOnDashboard !== false) evaluatedById.set(evaluated.resourceDbId, evaluated);
 
   const recommendationsByResource = new Map<string, IntelligenceRecommendationRow[]>();
   for (const recommendation of rows.recommendations) {
@@ -595,18 +600,26 @@ export function composeServicesIntelligence(
   };
 }
 
+/** PR-5a (FD-I): the effective multi-region setting now (one resolver read; never throws). */
+async function multiRegionEffectiveNow(organizationId: string): Promise<boolean> {
+  return (await resolveMultiRegionDiscovery(pool, organizationId, 'workspace_default', { logLabel: null })).effective === true;
+}
+
 export class ServicesIntelligenceService {
   constructor(
     private readonly repository = new ServicesIntelligenceRepository(),
-    private readonly evaluations: Pick<typeof cloudWatchService, 'peekCachedMetrics'> = cloudWatchService
+    private readonly evaluations: Pick<typeof cloudWatchService, 'peekCachedMetrics'> = cloudWatchService,
+    private readonly effectiveNow: (organizationId: string) => Promise<boolean> = multiRegionEffectiveNow
   ) {}
 
   async get(organizationId: string): Promise<ServicesIntelligence> {
     const rows = await this.repository.read(organizationId);
     // A cache read only: no evaluation is started and no AWS call is made. The
     // key is the caller's own organization. A cached answer with no evaluation
-    // (data: null, the connection could not be used) reads as a miss.
-    const evaluation = this.evaluations.peekCachedMetrics(organizationId, RESOURCE_HEALTH_MAX_AGE_MS)?.data ?? null;
+    // (data: null, the connection could not be used) reads as a miss. PR-5a (FD-I): an
+    // answer gated on the other multi-region setting (from before a switch) is a miss too.
+    const effective = await this.effectiveNow(organizationId);
+    const evaluation = this.evaluations.peekCachedMetrics(organizationId, RESOURCE_HEALTH_MAX_AGE_MS, effective)?.data ?? null;
     return composeServicesIntelligence(organizationId, rows, new Date(), evaluation);
   }
 }

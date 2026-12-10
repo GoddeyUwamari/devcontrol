@@ -129,6 +129,7 @@ function fleetFixture(orgTag: string, count: number): CloudWatchMetrics {
     systemStatus: 'healthy',
     services,
     capturedAt: new Date().toISOString(),
+    multiRegionEffective: false,
   };
 }
 

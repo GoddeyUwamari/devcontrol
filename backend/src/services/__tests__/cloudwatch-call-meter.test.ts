@@ -7,6 +7,7 @@
 import { CloudWatchCallMeter, currentCallMeter, metered } from '../cloudwatch-call-meter';
 import { CloudWatchService } from '../cloudwatch.service';
 import * as accountsRepository from '../../repositories/aws-accounts.repository';
+import * as multiRegionSwitch from '../../repositories/multi-region-switch.repository';
 import type { AwsAccountRow } from '../../repositories/aws-accounts.repository';
 import { currentAttemptSink } from '../../utils/aws-attempt-counter';
 
@@ -75,7 +76,12 @@ describe('CloudWatchCallMeter', () => {
 });
 
 describe('getMetrics: one line per sweep actually run', () => {
-  it('a computed sweep logs one line; the cached answer after it logs none; computeMetrics is called as before', async () => {
+  // PR-5a (FD-8): the sweep line's additive `gate` key names the gate the sweep ran under.
+  it.each([
+    ['effectively ON', { effective: true, platform: 'on', workspace: 'on', account: 'inherit' } as const, 'eks_only'],
+    ['effectively OFF', { effective: false, platform: 'off', workspace: 'on', account: 'inherit' } as const, 'home_only'],
+  ])('%s: a computed sweep logs one line (gate %s); the cached answer after it logs none; computeMetrics gets the setting', async (_state, setting, gate) => {
+    jest.spyOn(multiRegionSwitch, 'resolveMultiRegionDiscovery').mockResolvedValue(setting);
     jest.spyOn(accountsRepository, 'findEligibleAwsAccount').mockResolvedValue(ACCOUNT);
     const log = jest.spyOn(console, 'log').mockImplementation(() => {});
     const service = new CloudWatchService();
@@ -86,9 +92,9 @@ describe('getMetrics: one line per sweep actually run', () => {
     await service.getMetrics('org-1', '1h');
     await service.getMetrics('org-1', '1h');
     expect(compute).toHaveBeenCalledTimes(1);
-    expect(compute).toHaveBeenCalledWith('org-1', '1h');
+    expect(compute).toHaveBeenCalledWith('org-1', '1h', setting);
     const sweeps = lines(log, 'cloudwatch_sweep_calls');
     expect(sweeps).toHaveLength(1);
-    expect(sweeps[0]).toMatchObject({ connection_id: ACCOUNT.id, range: '1h', force_refresh: false, sdk_attempts: 1, outcome: 'ok' });
+    expect(sweeps[0]).toMatchObject({ connection_id: ACCOUNT.id, range: '1h', force_refresh: false, gate, sdk_attempts: 1, outcome: 'ok' });
   });
 });

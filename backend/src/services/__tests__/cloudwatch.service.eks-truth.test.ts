@@ -19,6 +19,9 @@ import { breakdownOf, observabilityRowFor, type RowContext } from '../observabil
 import { resourceHealthFrom } from '../resource-health'
 import { ecsCouldntCheck } from '../ecs-service-health'
 
+// PR-5a: #422's R6 behaviour is the effectively-ON gate (eks_only); the OFF gate is pinned in multi-region-pr5a-gate.test.ts.
+const MULTI_REGION_ON = { effective: true, platform: 'on', workspace: 'on', account: 'inherit' }
+
 const HOME = 'us-east-1'
 const ACCOUNT = '123456789012'
 const SENTINEL = 'AWS-TEXT-SENTINEL'
@@ -241,7 +244,7 @@ describe('the sweep: every region described, home region counted (R6) and bounde
     jest.spyOn(service as any, 'getAccount').mockResolvedValue({ account_id: ACCOUNT, nickname: null })
     jest.spyOn(service as any, 'getResourceInventory').mockResolvedValue(rows)
     jest.spyOn(service as any, 'buildObservabilitySnapshot').mockResolvedValue(null)
-    return (service as any).computeMetrics('00000000-0000-4000-8000-00000000000f', '1h')
+    return (service as any).computeMetrics('00000000-0000-4000-8000-00000000000f', '1h', MULTI_REGION_ON)
   }
 
   it('a cluster outside the home region (or with no region) is described and listed, but not counted (R6)', async () => {
