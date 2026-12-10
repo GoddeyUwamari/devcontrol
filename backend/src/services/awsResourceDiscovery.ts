@@ -401,6 +401,18 @@ interface RegionalSecurity {
  */
 let scansInProgress = 0;
 
+/**
+ * Multi-region PR-3 (founder Q1 revert): the scan's AWS account could not be attributed
+ * to its job row (not twelve digits). Thrown inside the job-opening fenced transaction,
+ * so no job row is committed. A fixed message: never the value itself.
+ */
+export class DiscoveryJobAttributionError extends Error {
+  constructor() {
+    super('discovery job account attribution failed');
+    this.name = 'DiscoveryJobAttributionError';
+  }
+}
+
 /** Region pool, deadlines and clock of a multi-region scan; tests shorten them. */
 export interface MultiRegionTiming {
   regionPool: number;
@@ -1585,24 +1597,34 @@ export class AWSResourceDiscoveryService {
     organizationId: string,
     allowedTypes: ResourceType[],
     regions: string[],
-    awsAccountId?: string
+    awsAccountId: string | null
   ): Promise<string> {
+    // The regions this scan lists resources in: the home region only until
+    // multi-region fan-out (M7). S3 and CloudFront are account-wide listings.
+    //
+    // Multi-region PR-3 (ruling Q1, founder Q1 revert): the AWS account the job scans is
+    // written by the job-creation INSERT itself, on new jobs only. `awsAccountId` null:
+    // the column does not exist yet (before admin migration 202612091400), the INSERT
+    // is the one it always was. Otherwise it must be twelve digits, or the transaction
+    // rolls back and no job row is committed. Never returned by the API
+    // (discovery-job-dto.ts) and never logged.
     return session.fenced(client, async () => {
-      const jobResult = await client.query(
-        `INSERT INTO resource_discovery_jobs (organization_id, status, started_at, resource_types, regions)
-         VALUES ($1, $2, NOW(), $3, $4)
-         RETURNING id`,
-        // The regions this scan lists resources in: the home region only until
-        // multi-region fan-out (M7). S3 and CloudFront are account-wide listings.
-        [organizationId, 'running' as DiscoveryJobStatus, allowedTypes, regions]
-      );
+      if (awsAccountId !== null && !/^[0-9]{12}$/.test(awsAccountId)) throw new DiscoveryJobAttributionError();
+      const jobResult =
+        awsAccountId === null
+          ? await client.query(
+              `INSERT INTO resource_discovery_jobs (organization_id, status, started_at, resource_types, regions)
+               VALUES ($1, $2, NOW(), $3, $4)
+               RETURNING id`,
+              [organizationId, 'running' as DiscoveryJobStatus, allowedTypes, regions]
+            )
+          : await client.query(
+              `INSERT INTO resource_discovery_jobs (organization_id, status, started_at, resource_types, regions, aws_account_id)
+               VALUES ($1, $2, NOW(), $3, $4, $5)
+               RETURNING id`,
+              [organizationId, 'running' as DiscoveryJobStatus, allowedTypes, regions, awsAccountId]
+            );
       const id: string = jobResult.rows[0].id;
-      // Multi-region PR-3 (ruling Q1, MA-D19): the AWS account the job scans, on new jobs
-      // only, when the column exists (the caller checked) and the value is twelve digits;
-      // in the same fenced transaction as the INSERT, so the row is never committed
-      // without it. Never returned by the API (discovery-job-dto.ts) and never logged.
-      const accountId = awsAccountId && /^[0-9]{12}$/.test(awsAccountId) ? awsAccountId : undefined;
-      if (accountId) await client.query(`UPDATE resource_discovery_jobs SET aws_account_id = $1 WHERE id = $2 AND organization_id = $3`, [accountId, id, organizationId]);
       if (!(await linkScanLeaseJob(client, session.lease, id))) throw new LeaseLostError('lease_lost', session.lease.key);
       return id;
     });
@@ -1707,7 +1729,7 @@ export class AWSResourceDiscoveryService {
       // (AWS connect PR C): a worker whose lease or connection is no longer current
       // creates no job row at all.
       pr3Columns = await this.discoveryJobPr3Columns(client);
-      jobId = await this.openDiscoveryJob(client, scan, organizationId, allowedTypes, [scanContext.region], pr3Columns.awsAccountId ? scanContext.awsAccountId : undefined);
+      jobId = await this.openDiscoveryJob(client, scan, organizationId, allowedTypes, [scanContext.region], pr3Columns.awsAccountId ? scanContext.awsAccountId : null);
       console.log(`📋 [Discovery] Created discovery job: ${jobId}`);
       scansInProgress++;
       observer = new ScanObserver({

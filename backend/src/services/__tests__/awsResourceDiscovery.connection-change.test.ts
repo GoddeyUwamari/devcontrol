@@ -7,12 +7,13 @@
  * the new connection's job row is untouched. Same harness as
  * awsResourceDiscovery.cost-run-record.test.ts. Placeholders only.
  */
-import { Pool } from 'pg';
+import { Client, Pool } from 'pg';
 import { AWSResourceDiscoveryService } from '../awsResourceDiscovery';
 import { AWSClientFactory } from '../aws-client-factory.service';
 import { connectPlaceholderAccount, removePlaceholderAccounts, stubScanSource, PLACEHOLDER_ACCOUNT_ROW } from './helpers/scan-source';
 import costOptimizationService from '../cost-optimization.service';
 import { LeaseLostError } from '../scan-lease';
+import * as scanLease from '../scan-lease';
 import { DISCOVERY_INTERRUPTED_MESSAGE } from '../scan-session';
 import { DISCOVERY_WARNING_CONNECTION_CHANGED } from '../discovery-warnings';
 import { withConnectionChange } from '../aws-connection-fence';
@@ -233,12 +234,162 @@ describe('discovery: the cost-run fence finds the lease lost (L3)', () => {
   });
 });
 
-describe('static: the running job row is created only inside the fenced job-opening transaction (L3)', () => {
-  it('its one INSERT sits in openDiscoveryJob, after session.fenced(client, ...)', () => {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const source: string = require('fs').readFileSync(require('path').join(__dirname, '../awsResourceDiscovery.ts'), 'utf8');
-    const inserts = source.match(/INSERT INTO resource_discovery_jobs \(organization_id, status, started_at, resource_types, regions\)/g) ?? [];
+/**
+ * AWS connect PR C (C-a), L3, as behaviour (multi-region PR-3, founder Q1 revert: this
+ * replaces a static pin of the INSERT's exact text). Every statement the scan sends is
+ * traced on its connection. The running job row must be created:
+ *   - exactly once per scan, for the scan's own organization (tenant scope);
+ *   - inside one transaction that ran the whole fence first (SET LOCAL limits, the
+ *     organization's connection lock SHARED, the lease row FOR SHARE with this worker's
+ *     token, the connection check), with no other write before it;
+ *   - linked to the scan lease (linkScanLeaseJob) in that same transaction, with nothing
+ *     else written after it, and committed only then;
+ *   - with the scan's AWS account in that same INSERT (ruling Q1); an account that cannot
+ *     be attributed, or a lease link that fails, rolls the transaction back: no row.
+ * The stale-worker tests above prove the fence itself stops a changed connection.
+ */
+describe('the running job row is created only inside the fenced job-opening transaction (L3, behavioural)', () => {
+  const SCAN_ACCOUNT = '123456789012'; // the account the placeholder role ARN names (helpers/scan-source.ts)
+  interface Statement { client: unknown; text: string; values: unknown[]; rowCount: number | null; error: boolean }
+
+  /** Records every statement any pg connection sends while the scan runs (the test's own included; filtered by connection). */
+  function traceStatements(): Statement[] {
+    const trace: Statement[] = [];
+    const realQuery = Client.prototype.query as (...args: any[]) => any;
+    jest.spyOn(Client.prototype, 'query').mockImplementation(function (this: unknown, ...args: any[]) {
+      const [first, second] = args;
+      const entry: Statement = {
+        client: this,
+        text: typeof first === 'string' ? first : String(first?.text ?? ''),
+        values: Array.isArray(second) ? second : Array.isArray(first?.values) ? first.values : [],
+        rowCount: null,
+        error: false,
+      };
+      trace.push(entry);
+      const result = realQuery.apply(this, args);
+      if (result && typeof result.then === 'function') {
+        result.then((r: any) => { entry.rowCount = r?.rowCount ?? null; }, () => { entry.error = true; });
+      }
+      return result;
+    } as any);
+    return trace;
+  }
+
+  const isJobInsert = (st: Statement) => /^\s*INSERT INTO resource_discovery_jobs\b/.test(st.text) && st.values[1] === 'running';
+  const isWrite = (st: Statement) => /^\s*(INSERT|UPDATE|DELETE)\b/i.test(st.text);
+
+  /** The transaction (BEGIN .. COMMIT/ROLLBACK) on the same connection that holds `statement`. */
+  function transactionOf(trace: Statement[], statement: Statement) {
+    const own = trace.filter((st) => st.client === statement.client);
+    const at = own.indexOf(statement);
+    let begin = at;
+    while (begin >= 0 && own[begin].text.trim() !== 'BEGIN') begin--;
+    let end = at;
+    while (end < own.length && !['COMMIT', 'ROLLBACK'].includes(own[end].text.trim())) end++;
+    return { begun: begin >= 0, before: own.slice(begin + 1, at), after: own.slice(at + 1, end), end: own[end]?.text.trim() };
+  }
+
+  const jobs = async (orgId: string) =>
+    (await pool.query(`SELECT id, organization_id, status, aws_account_id FROM resource_discovery_jobs WHERE organization_id = $1 ORDER BY created_at`, [orgId])).rows;
+
+  function quietScan() {
+    mockClients();
+    jest.spyOn(costOptimizationService, 'analyzeAllResources').mockResolvedValue({ observations: [], riRecommendations: [], riSucceeded: true, homeRegion: 'us-east-1' });
+  }
+
+  it('one INSERT per scan, after the whole fence, carrying the organization and the scan\'s account, linked to the lease and committed in that same transaction', async () => {
+    const orgId = await insertOrg();
+    quietScan();
+    const trace = traceStatements();
+    await new AWSResourceDiscoveryService(pool).discoverAllResources(orgId).catch(() => undefined);
+    jest.restoreAllMocks();
+
+    const inserts = trace.filter(isJobInsert);
     expect(inserts).toHaveLength(1);
-    expect(source).toMatch(/private async openDiscoveryJob\([\s\S]*?\{\s*return session\.fenced\(client, async \(\) => \{\s*const jobResult = await client\.query\(\s*`INSERT INTO resource_discovery_jobs \(organization_id, status, started_at, resource_types, regions\)/);
-  });
+    const [insert] = inserts;
+    // Tenant scope and attribution: in the INSERT itself (no later UPDATE writes the account).
+    expect(insert.values[0]).toBe(orgId);
+    expect(insert.text).toMatch(/\baws_account_id\b/);
+    expect(insert.values).toContain(SCAN_ACCOUNT);
+    expect(trace.some((st) => /UPDATE resource_discovery_jobs SET aws_account_id/.test(st.text))).toBe(false);
+
+    const tx = transactionOf(trace, insert);
+    expect(tx.begun).toBe(true);
+    // The fence ran first, in this transaction, in its order; nothing was written before the INSERT.
+    const before = tx.before.map((st) => st.text);
+    const lock = before.findIndex((t) => /pg_advisory_xact_lock_shared/.test(t));
+    const lease = before.findIndex((t) => /FROM aws_scan_leases[\s\S]*FOR SHARE/.test(t));
+    expect(before.filter((t) => /^SET LOCAL statement_timeout/.test(t))).toHaveLength(1);
+    expect(lock).toBeGreaterThanOrEqual(0);
+    expect(lease).toBeGreaterThan(lock);
+    expect(before.slice(lease + 1).some((t) => /FROM aws_accounts/.test(t))).toBe(true); // the connection check
+    expect(tx.before.filter(isWrite)).toEqual([]);
+    // Then only the lease link to this job, in the same transaction, and COMMIT.
+    const [row] = await jobs(orgId);
+    expect(tx.after.map((st) => st.text.replace(/\s+/g, ' ').trim().slice(0, 33))).toEqual(['UPDATE aws_scan_leases SET job_id']);
+    expect(tx.after[0].values[tx.after[0].values.length - 1]).toBe(row.id);
+    expect(tx.after[0].rowCount).toBe(1);
+    expect(tx.end).toBe('COMMIT');
+    // The committed row: this organization, this account.
+    expect(row).toMatchObject({ organization_id: orgId, aws_account_id: SCAN_ACCOUNT });
+  }, 60_000);
+
+  it('an account that cannot be attributed: the transaction rolls back before any INSERT, and no job row is committed', async () => {
+    const orgId = await insertOrg();
+    quietScan();
+    const discovery = new AWSResourceDiscoveryService(pool);
+    const realOpen = (discovery as any).openDiscoveryJob.bind(discovery);
+    jest.spyOn(discovery as any, 'openDiscoveryJob').mockImplementation(async (...args: unknown[]) => {
+      args[5] = '12345'; // not twelve digits
+      return realOpen(...args);
+    });
+    const trace = traceStatements();
+    const error = await discovery.discoverAllResources(orgId).catch((e: unknown) => e);
+    const analyzed = (costOptimizationService.analyzeAllResources as jest.Mock).mock.calls.length;
+    jest.restoreAllMocks();
+    expect(error).toMatchObject({ name: 'DiscoveryJobAttributionError' });
+    expect(String((error as Error).message)).not.toMatch(/\d{5}/);
+    expect(trace.some((st) => /INSERT INTO resource_discovery_jobs/.test(st.text))).toBe(false);
+    expect(trace.some((st) => st.text.trim() === 'ROLLBACK')).toBe(true);
+    expect(await jobs(orgId)).toEqual([]);
+    expect(analyzed).toBe(0);
+  }, 60_000);
+
+  it('the lease link fails after the INSERT: the INSERT is rolled back with it, no job row is committed', async () => {
+    const orgId = await insertOrg();
+    quietScan();
+    jest.spyOn(scanLease, 'linkScanLeaseJob').mockResolvedValue(false);
+    const trace = traceStatements();
+    await expect(new AWSResourceDiscoveryService(pool).discoverAllResources(orgId)).rejects.toMatchObject({ reason: 'lease_lost' });
+    jest.restoreAllMocks();
+    const insert = trace.find(isJobInsert)!;
+    expect(insert).toBeDefined();
+    expect(transactionOf(trace, insert).end).toBe('ROLLBACK');
+    expect(await jobs(orgId)).toEqual([]);
+  }, 60_000);
+
+  it('existing jobs are never backfilled: a NULL account stays NULL; each new job carries its own', async () => {
+    const orgId = await insertOrg();
+    const old = (await pool.query(`INSERT INTO resource_discovery_jobs (organization_id, status) VALUES ($1, 'completed') RETURNING id`, [orgId])).rows[0].id;
+    quietScan();
+    await new AWSResourceDiscoveryService(pool).discoverAllResources(orgId).catch(() => undefined);
+    quietScan();
+    await new AWSResourceDiscoveryService(pool).discoverAllResources(orgId).catch(() => undefined);
+    const rows = await jobs(orgId);
+    expect(rows.map((r) => [r.id === old, r.aws_account_id])).toEqual([[true, null], [false, SCAN_ACCOUNT], [false, SCAN_ACCOUNT]]);
+  }, 90_000);
+
+  it('before admin migration 202612091400 (no column): the INSERT is the one it always was, and the job opens', async () => {
+    const orgId = await insertOrg();
+    quietScan();
+    jest.spyOn(AWSResourceDiscoveryService.prototype as any, 'discoveryJobPr3Columns').mockResolvedValue({ regionHistory: false, awsAccountId: false });
+    const trace = traceStatements();
+    await new AWSResourceDiscoveryService(pool).discoverAllResources(orgId).catch(() => undefined);
+    jest.restoreAllMocks();
+    const [insert] = trace.filter(isJobInsert);
+    expect(insert.text).not.toMatch(/aws_account_id/);
+    expect(insert.values).not.toContain(SCAN_ACCOUNT);
+    expect(transactionOf(trace, insert).end).toBe('COMMIT');
+    expect((await jobs(orgId))[0]).toMatchObject({ organization_id: orgId, aws_account_id: null });
+  }, 60_000);
 });

@@ -58,7 +58,8 @@ describe('202612091400_add_discovery_job_region_history: static shape', () => {
     expect(sql).toMatch(/current_setting\('is_superuser'\) <> 'on'/);
     expect(MIGRATION_SQL).toMatch(/already exists -- refusing to proceed/);
     expect(sql).toMatch(/self-check: a row has a value in a new column \(no backfill is allowed\)/);
-    expect(sql).toMatch(/has_column_privilege\('devcontrol', rel, 'region_history', 'UPDATE'\) AND has_column_privilege\('devcontrol', rel, 'aws_account_id', 'UPDATE'\)/);
+    expect(sql).toMatch(/has_column_privilege\('devcontrol', rel, 'aws_account_id', 'INSERT'\)/);
+    expect(sql).toMatch(/has_column_privilege\('devcontrol', rel, 'region_history', 'UPDATE'\)/);
   });
 
   it('the rollback drops only the two marked columns and constraints, never with CASCADE, and deletes its ledger row', () => {
@@ -149,21 +150,20 @@ describe('202612091400_add_discovery_job_region_history: applied, re-run, rolled
       await expect(q(withBackfill)).rejects.toThrow(/no backfill is allowed/);
       await q('ROLLBACK TO SAVEPOINT backfill');
 
-      // Column-level UPDATE that would leave devcontrol unable to write a new column: refused, nothing added.
-      await q('SAVEPOINT grants2');
-      await q(`GRANT UPDATE (status) ON public.resource_discovery_jobs TO devcontrol`);
-      await expect(q(MIGRATION_SQL)).rejects.toThrow(/devcontrol can UPDATE resource_discovery_jobs but not region_history and aws_account_id/);
-      await q('ROLLBACK TO SAVEPOINT grants2');
-      // Column-level INSERT alone is enough: the application never INSERTs a new column (it UPDATEs both).
+      // Column-level grants that would leave devcontrol unable to write a new column: refused, nothing added.
       await q('SAVEPOINT grants');
       await q(`GRANT INSERT (organization_id, status) ON public.resource_discovery_jobs TO devcontrol`);
-      await q(MIGRATION_SQL);
+      await expect(q(MIGRATION_SQL)).rejects.toThrow(/devcontrol can INSERT into resource_discovery_jobs but not aws_account_id/);
       await q('ROLLBACK TO SAVEPOINT grants');
+      await q('SAVEPOINT grants2');
+      await q(`GRANT UPDATE (status) ON public.resource_discovery_jobs TO devcontrol`);
+      await expect(q(MIGRATION_SQL)).rejects.toThrow(/devcontrol can UPDATE resource_discovery_jobs but not region_history/);
+      await q('ROLLBACK TO SAVEPOINT grants2');
       // Table-level grants (production's shape): accepted.
       await q('SAVEPOINT grants3');
       await q(`GRANT SELECT, INSERT, UPDATE ON public.resource_discovery_jobs TO devcontrol`);
       await q(MIGRATION_SQL);
-      expect((await q(`SELECT has_column_privilege('devcontrol', 'public.resource_discovery_jobs', 'aws_account_id', 'UPDATE') AS i,
+      expect((await q(`SELECT has_column_privilege('devcontrol', 'public.resource_discovery_jobs', 'aws_account_id', 'INSERT') AS i,
                               has_column_privilege('devcontrol', 'public.resource_discovery_jobs', 'region_history', 'UPDATE') AS u`)).rows[0]).toEqual({ i: true, u: true });
       await q('ROLLBACK TO SAVEPOINT grants3');
 
