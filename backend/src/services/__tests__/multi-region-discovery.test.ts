@@ -356,20 +356,25 @@ describe('flag on: every enabled region, once each', () => {
     // A7: one structured line per region, without account IDs, ARNs or names.
     const lines = regionLogLines();
     expect(lines.map((line) => line.region).sort()).toEqual([...SCAN_ORDER].sort());
+    const jobId = (await pool.query(`SELECT id::text AS id FROM resource_discovery_jobs WHERE organization_id = $1`, [orgId])).rows[0].id;
+    const connectionId = (await pool.query(`SELECT id::text AS id FROM aws_accounts WHERE org_id = $1`, [orgId])).rows[0].id;
     for (const line of lines) {
       expect(Object.keys(line).sort()).toEqual(
         [
           'calls', 'cost_pass_get_metric_data_metrics', 'cost_pass_get_metric_statistics_requests', 'diagnostic', 'duration_ms', 'event',
           'get_metric_data_metrics', 'get_metric_statistics_requests', 'listings', 'organization_id', 'outcome', 'reason', 'region',
           'resource_pool', 'status_recorded', 'throttles',
+          // Multi-region PR-3: keys added after every existing one (none renamed).
+          'v', 'ts', 'job_id', 'connection_id', 'home', 'started_at', 'queue_wait_ms', 'sdk_attempts', 'bucket',
         ].sort()
       );
+      expect(line).toMatchObject({ v: 2, job_id: jobId, connection_id: connectionId, bucket: 'completed' });
       // Five own listings, the Resource Explorer search and (PR 1b, M-4) the security groups.
       expect(line).toMatchObject({ organization_id: orgId, outcome: 'ok', reason: null, diagnostic: null, listings: 7 });
       // The organization's id is checked by value above; every other field must carry
       // no 12-digit run (an AWS account ID). (A random UUID's last group can be twelve
       // digits, about 1 in 280: checking the whole line made this test flaky.)
-      const text = JSON.stringify({ ...line, organization_id: undefined });
+      const text = JSON.stringify({ ...line, organization_id: undefined, job_id: undefined, connection_id: undefined });
       expect(text).not.toMatch(/\d{12}/);
       for (const forbidden of ['arn:', INSTANCE, 'placeholder-web', 'vpc-']) expect(text).not.toContain(forbidden);
     }

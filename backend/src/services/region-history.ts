@@ -197,7 +197,8 @@ export interface ScanObserverOptions {
   /** aws_accounts.id of the scanned connection (never the AWS account ID). */
   connectionId: string;
   homeRegion: string;
-  mode: ScanMode;
+  /** Unknown until the scan has read its multi-region flag (setMode). */
+  mode?: ScanMode | null;
   /** When the scan's clock started (the multi-region timing clock, before the lease). */
   scanStartedAt: number;
   regionPool: number;
@@ -240,14 +241,21 @@ export class ScanObserver {
   /** Whether this scan's own final UPDATE closed its job row (null: not known / not reached). */
   jobRowClosed: boolean | null = null;
   historyRecorded: boolean | null = null;
+  private currentMode: ScanMode | null;
 
   constructor(readonly options: ScanObserverOptions) {
+    this.currentMode = options.mode ?? null;
     this.costSink = new AttemptSink(options.scanSink);
     this.requested = [options.homeRegion];
   }
 
-  get mode(): ScanMode {
-    return this.options.mode;
+  get mode(): ScanMode | null {
+    return this.currentMode;
+  }
+
+  /** The scan read its multi-region flag (read once, by the scan; never here). */
+  setMode(mode: ScanMode): void {
+    this.currentMode = mode;
   }
 
   /** The regions this scan will scan, home first (multi-region), and where the list came from. */
@@ -397,7 +405,7 @@ export class ScanObserver {
     const scan = this.options.scanSink.total;
     const regionAttempts = entries.reduce((sum, e) => sum + e.sdk_attempts, 0);
     const cost = this.costSink.total;
-    const multi = this.options.mode === 'multi_region';
+    const multi = this.currentMode === 'multi_region';
     return {
       sends: multi ? entries.reduce((sum, e) => sum + e.sends, 0) + (this.costSends ?? 0) : null,
       sdk_attempts: scan.attempts,
@@ -416,7 +424,7 @@ export class ScanObserver {
     return {
       duration_ms: end - this.options.scanStartedAt,
       regions_ms: this.regionsStartedAt !== undefined && this.regionsEndedAt !== undefined ? this.regionsEndedAt - this.regionsStartedAt : null,
-      post_regions_ms: this.regionsEndedAt !== undefined && this.options.mode === 'multi_region' ? end - this.regionsEndedAt : null,
+      post_regions_ms: this.regionsEndedAt !== undefined && this.currentMode === 'multi_region' ? end - this.regionsEndedAt : null,
       region_pool: this.options.regionPool,
       region_deadline_ms: this.options.regionDeadlineMs,
       scan_budget_ms: this.options.scanBudgetMs,
@@ -425,7 +433,7 @@ export class ScanObserver {
 
   /** The v1 history of a finished multi-region scan (null: a home-only scan, or not finished). */
   history(): RegionHistoryV1 | null {
-    if (this.options.mode !== 'multi_region' || !this.outcome) return null;
+    if (this.currentMode !== 'multi_region' || !this.outcome) return null;
     const regions = this.requested.map((region) => this.entry(region));
     return {
       v: REGION_HISTORY_VERSION,
@@ -445,7 +453,7 @@ export class ScanObserver {
 
   /** The one discovery_scan_summary line of the scan (both modes, founder ruling Q3). */
   summaryLine(): string {
-    const multi = this.options.mode === 'multi_region';
+    const multi = this.currentMode === 'multi_region';
     const regions = multi ? this.requested.map((region) => this.entry(region)) : [];
     return JSON.stringify({
       event: 'discovery_scan_summary',
@@ -454,7 +462,7 @@ export class ScanObserver {
       organization_id: this.options.organizationId,
       connection_id: this.options.connectionId,
       job_id: this.options.jobId,
-      mode: this.options.mode,
+      mode: this.currentMode,
       home_region: this.options.homeRegion,
       region_list: this.regionListState,
       outcome: this.outcome ?? null,
