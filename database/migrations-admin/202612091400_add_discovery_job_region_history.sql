@@ -25,8 +25,8 @@
 -- ADMINISTRATIVE MIGRATION (see README.md): resource_discovery_jobs is
 -- postgres-owned in production, so ADD COLUMN needs the owner. No grant is
 -- changed: the self-check refuses to commit when devcontrol could write some
--- column of the table but not the new one it writes (INSERT aws_account_id,
--- UPDATE region_history), i.e. when production uses column-level grants that this
+-- column of the table but not the new ones it writes (UPDATE region_history and
+-- aws_account_id), i.e. when production uses column-level grants that this
 -- migration would have to widen. Row level security is not touched: the table's
 -- existing policies cover the new columns.
 --
@@ -120,10 +120,9 @@ BEGIN
     RAISE EXCEPTION 'self-check: a row has a value in a new column (no backfill is allowed)';
   END IF;
   -- No grant changes: devcontrol writes the new columns with the privileges it already has on the table.
-  IF has_any_column_privilege('devcontrol', rel, 'INSERT') AND NOT has_column_privilege('devcontrol', rel, 'aws_account_id', 'INSERT') THEN
-    RAISE EXCEPTION 'self-check: devcontrol can INSERT into resource_discovery_jobs but not aws_account_id (column-level grants): investigate';
-  END IF;
-  IF has_any_column_privilege('devcontrol', rel, 'UPDATE') AND NOT has_column_privilege('devcontrol', rel, 'region_history', 'UPDATE') THEN
-    RAISE EXCEPTION 'self-check: devcontrol can UPDATE resource_discovery_jobs but not region_history (column-level grants): investigate';
+  -- The application writes both by UPDATE (aws_account_id in the job-opening transaction, region_history at the end).
+  IF has_any_column_privilege('devcontrol', rel, 'UPDATE')
+     AND NOT (has_column_privilege('devcontrol', rel, 'region_history', 'UPDATE') AND has_column_privilege('devcontrol', rel, 'aws_account_id', 'UPDATE')) THEN
+    RAISE EXCEPTION 'self-check: devcontrol can UPDATE resource_discovery_jobs but not region_history and aws_account_id (column-level grants): investigate';
   END IF;
 END $$;
