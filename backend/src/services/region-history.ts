@@ -13,9 +13,9 @@
  *
  *   bucket                     from
  *   completed                  regionState 'checked'
- *   partly_checked             'checked_with_warnings'
- *   couldnt_check              'failed', 'denied', 'not_ready'; a started region with no
- *                              result (reason no_result)
+ *   partly_checked             'checked_with_warnings'; a region that ended with no result
+ *                              (no counted source made a status, reason no_result)
+ *   couldnt_check              'failed', 'denied', 'not_ready'
  *   timed_out_or_interrupted   'not_checked_deadline'; a region running when the scan
  *                              stopped (reason lease_lost, account_changed or scan_stopped)
  *   not_attempted              'not_checked_budget'; a region never started because the
@@ -23,7 +23,10 @@
  *
  * requested = the sum of the five; attempted = requested - not_attempted. A completed
  * multi-region job has the region_incomplete warning exactly when couldnt_check +
- * timed_out_or_interrupted + not_attempted > 0 (the job's own rule, regionFailed()).
+ * timed_out_or_interrupted + not_attempted > 0 (the job's own rule, regionFailed()). A
+ * region with no result follows that same rule (review L-1): regionFailed(null) is false
+ * (a tier skip makes no status, and the job does not call the region failed), so its
+ * bucket is never a not-checked one. It is not claimed as a clean check either.
  *
  * ADDED (founder ruling Q7). A region's `resources_added` counts the resources this scan
  * newly inserted into aws_resources while listing that region: an upsert on
@@ -38,6 +41,7 @@
  */
 import { regionState } from './region-state';
 import type { HomeRegionScanResult } from './region-scan-status';
+import { regionFailed } from './region-run';
 import { AttemptSink, countAttempts } from '../utils/aws-attempt-counter';
 
 export const REGION_HISTORY_VERSION = 1;
@@ -70,7 +74,8 @@ export function jobStatusOf(outcome: ScanOutcome): 'completed' | 'failed' {
 
 /** The bucket of a region whose run ended with `result` (null: no result), through regionState(). */
 export function bucketOf(result: HomeRegionScanResult | null): { bucket: RegionBucket; reason: string | null } {
-  if (!result) return { bucket: 'couldnt_check', reason: 'no_result' };
+  // No result (review L-1): one rule with the job's region_incomplete check, regionFailed().
+  if (!result) return regionFailed(result) ? { bucket: 'couldnt_check', reason: 'no_result' } : { bucket: 'partly_checked', reason: 'no_result' };
   const state = regionState(result.status, result.errorCode, 'done', true);
   switch (state) {
     case 'checked':

@@ -39,7 +39,8 @@ const CASES: [HomeRegionScanResult | null, RegionBucket, string | null][] = [
   [{ status: 'timed_out', errorCode: 'call_timeout' }, 'couldnt_check', 'call_timeout'],
   [{ status: 'timed_out', errorCode: 'region_deadline' }, 'timed_out_or_interrupted', 'region_deadline'],
   [{ status: 'timed_out', errorCode: 'scan_budget' }, 'not_attempted', 'scan_budget'],
-  [null, 'couldnt_check', 'no_result'],
+  // No result: the job does not call the region failed (regionFailed(null) is false), so neither does the history (review L-1).
+  [null, 'partly_checked', 'no_result'],
 ];
 
 /** The coverage screen's grouping of a region state, for comparison. */
@@ -90,11 +91,12 @@ describe('bucketOf: every region result, through regionState()', () => {
     }
   });
 
-  it('a bucket counts as not checked exactly when the job calls the region failed (region_incomplete)', () => {
+  it('a bucket counts as not checked exactly when the job calls the region failed (region_incomplete), a region with no result included (review L-1)', () => {
     for (const [result, bucket] of CASES) {
       const notChecked = bucket === 'couldnt_check' || bucket === 'timed_out_or_interrupted' || bucket === 'not_attempted';
-      // A null result is not a failure to the job (nothing recorded), but it is a region not checked here.
-      if (result) expect([result, notChecked]).toEqual([result, regionFailed(result)]);
+      expect([result, notChecked]).toEqual([result, regionFailed(result)]);
+      // Through bucketOf itself as well, so the table above cannot drift from the code.
+      expect([result, regionsNotChecked(countBuckets([bucketOf(result).bucket]))]).toEqual([result, regionFailed(result)]);
     }
   });
 });
@@ -165,6 +167,24 @@ describe('ScanObserver', () => {
     expect(JSON.stringify(history)).not.toMatch(ACCOUNT_SHAPED);
     // The summary line carries the same counts.
     expect(JSON.parse(o.summaryLine()).counts).toEqual(history.counts);
+  });
+
+  it('a region that ended with no result: the history and the job\'s region_incomplete check agree (review L-1)', () => {
+    const { o } = observer();
+    o.setRequested(['us-east-1', 'eu-west-1'], 'stored');
+    o.markStarted('us-east-1');
+    o.record('us-east-1', { status: 'ok', errorCode: null }, run());
+    o.markStarted('eu-west-1');
+    o.record('eu-west-1', null, run());
+    // The job's own rule, as discoverAllResources applies it to the region records.
+    const records: (HomeRegionScanResult | null)[] = [{ status: 'ok', errorCode: null }, null];
+    const regionIncomplete = records.some((result) => regionFailed(result));
+    o.finish(ScanObserver.completedOutcome(regionIncomplete, false, false));
+    const history = o.history()!;
+    expect(history.regions.find((r) => r.region === 'eu-west-1')).toMatchObject({ bucket: 'partly_checked', reason: 'no_result', status: null, code: null });
+    expect(regionsNotChecked(history.counts)).toBe(regionIncomplete);
+    expect(history.outcome).toBe(regionIncomplete ? 'completed_with_regions_not_checked' : 'completed');
+    expect(history.counts).toMatchObject({ requested: 2, attempted: 2, completed: 1, partly_checked: 1, couldnt_check: 0 });
   });
 
   it('lease lost mid-pool: the running region is interrupted (lease_lost), unstarted ones not attempted; outcome lease_lost on a failed row', () => {

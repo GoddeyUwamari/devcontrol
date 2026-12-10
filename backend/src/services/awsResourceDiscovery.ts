@@ -402,6 +402,22 @@ interface RegionalSecurity {
 let scansInProgress = 0;
 
 /**
+ * Multi-region PR-3 (review L-5): runs one measurement step of a scan (the scan observer).
+ * Measurement never changes the scan: a throw is logged by the error's name only and
+ * swallowed, so the heartbeat still stops, the lease is still released, and the scan's own
+ * result or original error stands.
+ */
+function measureScan(organizationId: string, step: string, fn: () => void): void {
+  try {
+    fn();
+  } catch (error: unknown) {
+    console.warn(
+      `⚠️  [Discovery] scan_measurement_failed: org ${organizationId} ${step} (${error instanceof Error ? error.name : 'unknown error'}); the scan is unchanged`
+    );
+  }
+}
+
+/**
  * Multi-region PR-3 (founder Q1 revert): the scan's AWS account could not be attributed
  * to its job row (not twelve digits). Thrown inside the job-opening fenced transaction,
  * so no job row is committed. A fixed message: never the value itself.
@@ -2589,7 +2605,9 @@ export class AWSResourceDiscoveryService {
       // never changes the job.
       if (observer) {
         observer.jobRowClosed = closedRows > 0;
-        observer.finish(ScanObserver.completedOutcome(jobWarningCodes.includes(DISCOVERY_WARNING_REGION_INCOMPLETE), discoveryFailed, allRegionsFailed));
+        measureScan(organizationId, 'finish', () =>
+          observer!.finish(ScanObserver.completedOutcome(jobWarningCodes.includes(DISCOVERY_WARNING_REGION_INCOMPLETE), discoveryFailed, allRegionsFailed))
+        );
         if (observer.jobRowClosed) await this.recordRegionHistory(client, observer, jobId, organizationId, pr3Columns);
       }
 
@@ -2649,7 +2667,7 @@ export class AWSResourceDiscoveryService {
         // that lost its lease never records a completed scan.
         if (observer) {
           const stop = error.reason === 'account_changed' ? 'account_changed' : 'lease_lost';
-          observer.finish(stop, stop);
+          measureScan(organizationId, 'finish', () => observer!.finish(stop, stop));
           if (jobId!) await this.recordRegionHistory(client, observer, jobId, organizationId, pr3Columns);
         }
         throw error;
@@ -2672,7 +2690,7 @@ export class AWSResourceDiscoveryService {
         );
         // Multi-region PR-3: the regions as they ended, the others stopped; only on a 'failed' row.
         if (observer) {
-          observer.finish('failed');
+          measureScan(organizationId, 'finish', () => observer!.finish('failed'));
           await this.recordRegionHistory(client, observer, jobId, organizationId, pr3Columns);
         }
       }
@@ -2683,8 +2701,10 @@ export class AWSResourceDiscoveryService {
       // Multi-region PR-3 (ruling Q3): one summary line per scan that opened its job row, both modes.
       if (observer) {
         scansInProgress--;
-        observer.finish('failed'); // no-op: every path above finished it already
-        console.log(observer.summaryLine());
+        // Review L-5: guarded, so neither can keep the lease below from being released or
+        // replace the scan's own error.
+        measureScan(organizationId, 'finish', () => observer!.finish('failed')); // no-op: every path above finished it already
+        measureScan(organizationId, 'summary', () => console.log(observer!.summaryLine()));
       }
       scanDeadline?.stop();
       // Every path: the heartbeat stops and the lease is released (or expires).
@@ -3352,14 +3372,16 @@ export class AWSResourceDiscoveryService {
     columns: { regionHistory: boolean }
   ): Promise<void> {
     if (observer.historyRecorded !== null) return;
-    const history = observer.history();
-    if (!history) return;
-    if (!columns.regionHistory) {
-      observer.historyRecorded = false;
-      return;
-    }
-    const status = jobStatusOf(history.outcome);
+    // Review L-5: building the history is inside the fail-soft block too, so it can never
+    // replace the scan's own result or error.
     try {
+      const history = observer.history();
+      if (!history) return;
+      if (!columns.regionHistory) {
+        observer.historyRecorded = false;
+        return;
+      }
+      const status = jobStatusOf(history.outcome);
       const written = await client.query(
         `UPDATE resource_discovery_jobs SET region_history = $1::jsonb
           WHERE id = $2 AND organization_id = $3 AND status = $4 AND region_history IS NULL`,

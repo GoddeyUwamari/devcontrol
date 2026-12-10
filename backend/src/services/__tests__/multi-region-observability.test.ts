@@ -15,7 +15,11 @@
  *   - aws_account_id on new jobs only (no backfill), per account, across a reconnect to
  *     another account; two organizations scanning at once each get their own history;
  *   - home-only (flag off): no history, one summary line, region lines none;
- *   - nothing logged or stored carries an account ID.
+ *   - nothing logged or stored carries an account ID;
+ *   - fix round 1: Q7 on the Resource Explorer path (L-2); the job's account comes from the
+ *     role ARN the lease is keyed on, never from aws_accounts.account_id (L-3); a throwing
+ *     measurement step never keeps the lease from being released or replaces the scan's
+ *     own result or error (L-5).
  */
 import { Pool } from 'pg';
 import { AWSResourceDiscoveryService, MultiRegionTiming } from '../awsResourceDiscovery';
@@ -68,6 +72,7 @@ function fake(region: string, answers: Record<string, Answer>, fail?: (command: 
 
 interface RegionAnswers {
   ec2?: Record<string, Answer>;
+  explorer?: Record<string, Answer>;
   fail?: (command: string) => Error | undefined;
 }
 
@@ -107,6 +112,7 @@ function regionClients(region: string, answers: RegionAnswers = {}): any {
       GetIndexCommand: () => ACTIVE_INDEX,
       GetDefaultViewCommand: () => DEFAULT_VIEW,
       SearchCommand: () => ({ Resources: [], Count: { TotalResources: 0, Complete: true } }),
+      ...answers.explorer,
     }, f),
     getDynamoDBClientForRegion: () => fake(region, {}),
     getApplicationAutoScalingClientForRegion: () => ({}),
@@ -415,6 +421,30 @@ describe('Q7: resources added per region', () => {
     const second = (await lastJob(orgId)).region_history.regions.find((r: any) => r.region === EU);
     expect(second).toMatchObject({ resources_added: 0, resources_updated: 2 });
   }, 90_000);
+
+  it('Resource Explorer path (review L-2): a region\'s generic resources are added once; seen again they are updated, never added', async () => {
+    const REGION = 'ap-south-1';
+    const vpc = (n: number) => ({
+      Arn: `arn:aws:ec2:${REGION}:123456789012:vpc/vpc-0000000${n}`, Region: REGION, Service: 'ec2', CfnResourceType: 'AWS::EC2::VPC', Properties: [],
+    });
+    const explorer = { SearchCommand: () => ({ Resources: [vpc(1), vpc(2)], Count: { TotalResources: 2, Complete: true } }) };
+    const orgId = await insertOrg();
+    mockAws({ [REGION]: { explorer } });
+    await service().discoverAllResources(orgId);
+    const first = (await lastJob(orgId)).region_history.regions.find((r: any) => r.region === REGION);
+    expect(first).toMatchObject({ bucket: 'completed', resources_added: 2, resources_updated: 0 });
+    const stored = await pool.query(`SELECT count(*)::int AS n FROM aws_resources WHERE organization_id = $1 AND region = $2`, [orgId, REGION]);
+    expect(stored.rows[0].n).toBe(2);
+
+    jest.restoreAllMocks();
+    jest.spyOn(console, 'log').mockImplementation(() => {});
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    mockAws({ [REGION]: { explorer } });
+    await service().discoverAllResources(orgId);
+    const second = (await lastJob(orgId)).region_history.regions.find((r: any) => r.region === REGION);
+    expect(second).toMatchObject({ bucket: 'completed', resources_added: 0, resources_updated: 2 });
+  }, 90_000);
 });
 
 // ---------------------------------------------------------------------------
@@ -429,6 +459,28 @@ describe('accounts, tenants and the home-only path', () => {
     await service().discoverAllResources(orgId);
     expect((await jobs(orgId)).map((j) => j.aws_account_id)).toEqual([null, DOC_ACCOUNT_A, DOC_ACCOUNT_B]);
   }, 90_000);
+
+  it('aws_account_id comes from the role ARN the lease is keyed on, never from aws_accounts.account_id, even when that column holds a different 12-digit value (review L-3)', async () => {
+    const orgId = await insertOrg({ account: DOC_ACCOUNT_A });
+    const placeholderColumn = (await pool.query(`SELECT account_id FROM aws_accounts WHERE org_id = $1`, [orgId])).rows[0].account_id;
+    // A different, valid 12-digit value in the account row's own column (AWS's documentation example).
+    await pool.query(`UPDATE aws_accounts SET account_id = $2 WHERE org_id = $1`, [orgId, DOC_ACCOUNT_B]);
+    try {
+      await refreshPlaceholderAccount(pool, orgId);
+      mockAws();
+      await service().discoverAllResources(orgId);
+      const job = await lastJob(orgId);
+      expect(job.status).toBe('completed');
+      expect(job.aws_account_id).toBe(DOC_ACCOUNT_A);
+      expect(JSON.stringify(job.region_history)).not.toMatch(ACCOUNT_SHAPED);
+      expect(allLogText()).not.toContain(DOC_ACCOUNT_A);
+      expect(allLogText()).not.toContain(DOC_ACCOUNT_B);
+    } finally {
+      // The fixture's cleanup removes placeholder rows only: put the column back.
+      await pool.query(`UPDATE aws_accounts SET account_id = $2 WHERE org_id = $1`, [orgId, placeholderColumn]);
+      await refreshPlaceholderAccount(pool, orgId);
+    }
+  }, 60_000);
 
   it('two organizations scanning at once: each job gets its own history, its own connection, its own account', async () => {
     const orgA = await insertOrg({ account: DOC_ACCOUNT_A });
@@ -457,5 +509,76 @@ describe('accounts, tenants and the home-only path', () => {
     expect(summaries).toHaveLength(1);
     expect(summaries[0]).toMatchObject({ mode: 'home_only', counts: null, outcome: 'completed', history_recorded: null });
     expect(allLogText()).not.toContain(DOC_ACCOUNT_A);
+  }, 60_000);
+});
+
+// ---------------------------------------------------------------------------
+describe('measurement never changes the scan (review L-5)', () => {
+  async function leaseState(orgId: string) {
+    return (await pool.query(`SELECT released_at, heartbeat_at FROM aws_scan_leases WHERE organization_id = $1`, [orgId])).rows[0];
+  }
+
+  /** The lease was released and its heartbeat stopped (heartbeat_at no longer moves). */
+  async function expectLeaseReleased(orgId: string) {
+    const before = await leaseState(orgId);
+    expect(before.released_at).not.toBeNull();
+    await new Promise((r) => setTimeout(r, 600)); // three heartbeat intervals (FAST: 200 ms)
+    expect((await leaseState(orgId)).heartbeat_at).toEqual(before.heartbeat_at);
+  }
+
+  function measurementThrows() {
+    const finish = jest.spyOn(ScanObserver.prototype, 'finish').mockImplementation(() => {
+      throw Object.assign(new Error('placeholder measurement failure'), { name: 'MeasurementFailure' });
+    });
+    const summary = jest.spyOn(ScanObserver.prototype, 'summaryLine').mockImplementation(() => {
+      throw Object.assign(new Error('placeholder summary failure'), { name: 'SummaryFailure' });
+    });
+    return { finish, summary };
+  }
+
+  it('a fatal scan error: the measurement calls in its catch and finally throw; the original error propagates and the lease is released', async () => {
+    const orgId = await insertOrg();
+    mockAws();
+    const original = Object.assign(new Error('placeholder fatal step'), { name: 'PlaceholderFatal' });
+    jest.spyOn(AWSResourceDiscoveryService.prototype as any, 'discoveryWarningsColumnExists').mockRejectedValue(original);
+    const { finish, summary } = measurementThrows();
+    const error = await service().discoverAllResources(orgId).catch((err) => err);
+    expect(error).toBe(original);
+    expect(finish).toHaveBeenCalled();
+    expect(summary).toHaveBeenCalled();
+    expect((await lastJob(orgId)).status).toBe('failed');
+    await expectLeaseReleased(orgId);
+    expect(allLogText()).toMatch(/scan_measurement_failed: org [0-9a-f-]+ finish \(MeasurementFailure\); the scan is unchanged/);
+    expect(allLogText()).toMatch(/scan_measurement_failed: org [0-9a-f-]+ summary \(SummaryFailure\); the scan is unchanged/);
+  }, 60_000);
+
+  it('a lost lease: finish throws on the lease-lost path; the lease-lost error itself propagates', async () => {
+    const orgId = await insertOrg();
+    mockAws();
+    const realWrite = foundation.recordRegionScanStatus;
+    jest.spyOn(foundation, 'recordRegionScanStatus').mockImplementation(async (client, lease, scan) => {
+      const written = await realWrite(client, lease, scan);
+      if (scan.region === 'ap-south-1') await pool.query(`UPDATE aws_accounts SET role_arn = 'arn:aws:iam::111122223333:role/devcontrol-readonly' WHERE org_id = $1`, [orgId]);
+      return written;
+    });
+    const { finish } = measurementThrows();
+    const error = await service({ regionPool: 1 }).discoverAllResources(orgId).catch((err) => err);
+    expect(isLeaseLost(error)).toBe(true);
+    expect(finish).toHaveBeenCalled();
+    expect((await lastJob(orgId)).status).toBe('failed');
+  }, 60_000);
+
+  it('a completed scan: finish and the summary line throw; the scan still returns its result, the job is completed and the lease released', async () => {
+    const orgId = await insertOrg();
+    mockAws();
+    jest.spyOn(ScanObserver.prototype, 'history').mockImplementation(() => {
+      throw Object.assign(new Error('placeholder history failure'), { name: 'HistoryFailure' });
+    });
+    measurementThrows();
+    const result = await service().discoverAllResources(orgId);
+    expect(result.errors).toEqual([]);
+    const job = await lastJob(orgId);
+    expect(job).toMatchObject({ status: 'completed', resources_discovered: result.resources_discovered, region_history: null });
+    await expectLeaseReleased(orgId);
   }, 60_000);
 });
