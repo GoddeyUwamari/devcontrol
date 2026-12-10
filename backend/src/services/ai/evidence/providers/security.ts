@@ -16,6 +16,7 @@ import { SecurityHubStateRepository } from '../../../../repositories/security-hu
 import { RiskTrackingService } from '../../../risk-tracking.service';
 import { isReviewedUrgent, selectTopRiskFinding, TOP_RISK_SEVERITIES } from '../../../top-risk-selection';
 import { pool } from '../../../../config/database';
+import { readDiscoveryScope } from '../../../../repositories/multi-region-switch.repository';
 import { defineProvider, iso, ref, SEVERITIES, summarizeItems, TWO_SCANS_SECONDS, untrustedFor, withOrgClient, type Severity } from './shared';
 import { discoveryGated } from './inventory';
 
@@ -203,8 +204,16 @@ export interface ConfigChecksEvidence {
 export const CONFIG_CHECKS_COVERAGE =
   "DevControl's configuration checks (encryption, backups, public access, tagging, IAM and other checks) on resources discovered in the connected account's discovery region. Each scan overwrites the previous result, so no earlier result is kept. Account-level findings and AWS Security Hub are separate sources.";
 
+/**
+ * Default-on PR-1 (M-3): counted in the same discovery scope as the Security page's finding counts
+ * and resourcesEvaluated (inventoryStats): while multi-region discovery is off, a resource from an
+ * earlier scan of a region not scanned now (marked from_earlier_scan by getComplianceIssues) is in
+ * none of these counts and none of the resource types. Not limited: every row, as before.
+ */
 export async function summarizeComplianceFindings(organizationId: string, resourcesEvaluated: number): Promise<ConfigChecksEvidence> {
-  const rows = await new AWSResourcesRepository(pool).getComplianceIssues(organizationId);
+  const scope = await readDiscoveryScope(pool, organizationId, { logLabel: null });
+  const rows = (await new AWSResourcesRepository(pool).getComplianceIssues(organizationId, { scope }))
+    .filter(row => !row.from_earlier_scan);
   const findingsBySeverity: Record<Severity, number> = { critical: 0, high: 0, medium: 0, low: 0 };
   const categories = new Map<string, { findings: number; severities: Set<Severity>; resourceTypes: Set<string> }>();
 

@@ -742,6 +742,11 @@ export class AIChatContextRepository {
   /**
    * Distinct discovered resource types. An empty list is only "none" once a
    * discovery run has completed; a failed query is 'error', never [].
+   *
+   * Default-on PR-1 (M-3): in the same discovery scope as the Services page's type counts. While
+   * multi-region discovery is off, a type found only by an earlier scan of a region not scanned now
+   * is not a type "in use": the list is read again with the scope predicate. Otherwise the one
+   * statement, exactly as before.
    */
   getServices(
     organizationId: string,
@@ -749,16 +754,17 @@ export class AIChatContextRepository {
     inventoryScope: InventoryScope
   ): Promise<ChatContext['services']> {
     return this.inventorySection<string[]>(discovery, inventoryScope, null, types => types.length === 0, async () => {
-      const result = await this.pool.query(
+      const typesStatement = (inScope: string) =>
         `SELECT DISTINCT resource_type
          FROM aws_resources
          WHERE organization_id = $1
          AND resource_type IS NOT NULL
-         AND status != 'terminated'
-         ORDER BY resource_type`,
-        [organizationId]
-      );
-      return result.rows.map(row => row.resource_type as string);
+         AND status != 'terminated'${inScope}
+         ORDER BY resource_type`;
+      const result = await this.pool.query(typesStatement(''), [organizationId]);
+      const inScope = resourceInScopeSql(await readDiscoveryScope(this.pool, organizationId, { logLabel: null }));
+      const rows = inScope === '' ? result.rows : (await this.pool.query(typesStatement(inScope), [organizationId])).rows;
+      return rows.map(row => row.resource_type as string);
     });
   }
 

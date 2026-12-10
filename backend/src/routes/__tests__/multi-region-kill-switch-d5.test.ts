@@ -38,6 +38,8 @@ import awsCostService from '../../services/aws-cost.service';
 import { getResourceUsage } from '../../middleware/subscription.middleware';
 import { billingSummaryOf } from '../../services/billing-summary.service';
 import { createEvidenceBasis } from '../../services/ai/evidence/basis';
+import { summarizeComplianceFindings } from '../../services/ai/evidence/providers/security';
+import { AIChatContextRepository } from '../../repositories/ai-chat-context.repository';
 import { MULTI_REGION_SWITCH_STATEMENT } from '../../repositories/multi-region-switch.repository';
 import { createRoleGateHarness } from './role-gate-harness';
 import { ensureSharedFixtureTable } from './shared-fixture-tables';
@@ -269,6 +271,28 @@ describe.each([
     const paged = await get(orgOf(), '/services?page=1&limit=1&sort=name');
     expect({ total: paged.pagination.total, k: paged.counts.from_earlier_scan }).toEqual({ total: 5, k: 2 });
   });
+
+  it('M-3: the AI config checks and resource types are in the same scope as the pages\' counts', async () => {
+    const org = orgOf();
+    const { data: stats } = await get(org, '/aws-resources/stats');
+    const { data: issues } = await get(org, '/aws-resources/compliance');
+    const { stats: servicesStats } = await get(org, '/services/stats');
+    // What the Security page counts: the compliance list's rows not marked from an earlier scan.
+    const counted = issues.filter((r: { from_earlier_scan?: true }) => !r.from_earlier_scan);
+    const ai = await summarizeComplianceFindings(org.orgId, (await createEvidenceBasis(org.orgId).inventoryStats()).total_resources);
+    expect(ai.resourcesEvaluated).toBe(stats.total_resources);
+    expect(ai.resourcesWithFindings).toBe(counted.length);
+    expect(ai.findingsBySeverity).toEqual({ critical: 0, high: 1, medium: 0, low: 0 });
+    expect(ai.findingsBySeverity.high).toBe(stats.compliance_stats.by_severity.high);
+    expect(ai.findingsBySeverity.high).toBe(servicesStats.findings_by_severity.high);
+    expect(ai.byCategory.flatMap((c) => c.resourceTypes).sort()).toEqual([...new Set(counted.map((r: { resource_type: string }) => r.resource_type))].sort());
+    // The AI's resource types: the types the legacy stats count, never one only an earlier scan found (rds).
+    const discovery = { state: 'available', source: 'test', asOf: null, scope: null, coverage: null, reason: null, data: { completedAt: new Date().toISOString() } };
+    const scope = { kind: 'resource_inventory', connectedAccountId: null, discoveryRegion: 'us-east-1' };
+    const types = await new AIChatContextRepository(pool).getServices(org.orgId, discovery as any, scope as any);
+    expect(types.data).toEqual(Object.keys(stats.by_type).sort());
+    expect(types.data).toEqual(['cloudfront', 'ec2', 's3']);
+  });
 });
 
 describe('multi-region on: nothing is filtered or marked, and no statement carries the scope predicate', () => {
@@ -286,6 +310,8 @@ describe('multi-region on: nothing is filtered or marked, and no statement carri
     expect((await get(on, '/services?page=1&limit=50&region=eu-west-1')).counts).toEqual({ needs_attention: 1, no_flagged_issues: 0 });
     expect(list.services.some((s: object) => 'from_earlier_scan' in s)).toBe(false);
     expect((await get(on, '/platform/stats/dashboard')).data).toMatchObject({ total_services: 5, total_infrastructure_cost: SPEND.amount });
+    const ai = await summarizeComplianceFindings(on.orgId, 5);
+    expect({ high: ai.findingsBySeverity.high, withFindings: ai.resourcesWithFindings }).toEqual({ high: 2, withFindings: 2 });
     expect((await get(on, '/aws-resources/stats')).data.total_resources).toBe(5);
     expect((await get(on, '/security/account-findings/stats')).data.total).toBe(3);
     const findings = (await get(on, '/security/account-findings')).data;
