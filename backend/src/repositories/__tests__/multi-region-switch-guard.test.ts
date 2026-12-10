@@ -8,8 +8,10 @@
  *     organization_feature_flags or platform_feature_switches in a statement;
  *   - the generic isOrganizationFeatureEnabled is kept (OD-10) but no production file
  *     calls it, and the retired isMultiRegionDiscoveryOn exists nowhere;
- *   - the application never writes either table (the switch is staff SQL; workspace rows
- *     are the staff script's);
+ *   - the application never writes either table in a statement of its own (the switch is
+ *     staff SQL; workspace rows are written by the staff script, and, for a newly created
+ *     workspace, by the database function seed_new_org_feature_flags, which the PR-2 seed
+ *     helper new-workspace-defaults.repository.ts calls; the helper names no flag table);
  *   - each of the five former readers goes through the resolver.
  */
 import { execFileSync } from 'child_process';

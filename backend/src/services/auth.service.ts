@@ -13,6 +13,7 @@ import { emailService } from './email.service';
 import { TIER_LIMITS, entitlementFields } from '../middleware/subscription.middleware';
 import { trackFunnelEventOnce } from './analyticsEvents';
 import { getActiveMembershipRole } from './organization-authorization';
+import { seedNewWorkspaceDefaults } from '../repositories/new-workspace-defaults.repository';
 
 const BCRYPT_ROUNDS = 10;
 const ACCESS_TOKEN_EXPIRY = '7d'; // 7 days
@@ -199,6 +200,11 @@ export class AuthService {
         ) VALUES ($1, $2, $3, NOW())`,
         [organization.id, user.id, 'owner']
       );
+
+      // New-workspace defaults (multi-region PR-2): on this client, inside this transaction,
+      // for the workspace just inserted. Inert while the platform default is off; a failure is
+      // contained and logged, and never fails the signup. The response does not change.
+      await seedNewWorkspaceDefaults(client, organization.id, '[Signup]');
 
       // Commit transaction
       await client.query('COMMIT');

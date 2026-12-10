@@ -17,6 +17,7 @@ import {
   lockOrganizationMemberships,
 } from './organization-authorization';
 import { auditEvents, AuditRequestContext } from './auditEvents.service';
+import { seedNewWorkspaceDefaults } from '../repositories/new-workspace-defaults.repository';
 
 interface CreateOrganizationData {
   name: string;
@@ -110,6 +111,11 @@ export class OrganizationService {
         ) VALUES ($1, $2, $3, NOW())`,
         [organization.id, createdBy, 'owner']
       );
+
+      // New-workspace defaults (multi-region PR-2, ruling D2: a second workspace is new): on this
+      // client, inside this transaction, for the workspace just inserted -- never the caller's
+      // current one. Inert while the platform default is off; a failure is contained and logged.
+      await seedNewWorkspaceDefaults(client, organization.id, '[Organizations]');
 
       await client.query('COMMIT');
 

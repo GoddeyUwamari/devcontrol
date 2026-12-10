@@ -9,9 +9,19 @@ loadEnv();
  * non-empty value, and is a no-op otherwise. The WHERE guard matters: once a
  * session has ever set this placeholder GUC it can never read back as NULL
  * again (RESET/'' is the closest), and the onboarding_progress /
- * analytics_events policies cast it with ::uuid, which raises on ''. Leaving
- * never-tagged connections untouched keeps them in the NULL state they have
- * today instead of converting every pooled connection to ''.
+ * analytics_events policies cast it with ::uuid, which raises on ''. This
+ * reset leaves never-tagged connections untouched, so it does not by itself
+ * convert every pooled connection to ''.
+ *
+ * Workspace creation does, though (multi-region PR-2): AuthService.register
+ * and OrganizationService.createOrganization call seedNewWorkspaceDefaults,
+ * which sets the tag transaction-locally on the creation connection and puts
+ * it back. A fresh (never-tagged) connection therefore leaves creation with
+ * the tag '' instead of NULL, inside the transaction, after COMMIT and on its
+ * next checkout. That fails closed: '' matches no workspace, and the two
+ * legacy policies on onboarding_progress and analytics_events raise on ''
+ * rather than widen a read. Adding NULLIF to those two policies, so that ''
+ * reads as no tenant there too, is a future admin migration.
  */
 const TENANT_TAG_RESET_SQL =
   "SELECT set_config('app.current_organization_id', '', false) " +
