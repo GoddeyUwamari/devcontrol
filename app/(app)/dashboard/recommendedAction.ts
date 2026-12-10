@@ -104,8 +104,14 @@ interface Candidate {
   item: Omit<RecommendedActionItem, 'alsoOpen'>
 }
 
+/**
+ * RC-M1 (multi-region default-on PR-1, OD-5 "exclude from counts with the same predicate"): a finding from an
+ * earlier scan of a region not scanned now is never the "most urgent open item". The banner's "Also open" counts
+ * are GET /stats (getOpenStats, in the counted scope), which leave it out, so showing it would also subtract it
+ * from counts that never held it. It stays listed, labelled, in Security findings and on the Security page.
+ */
 function securityCandidates(findings: readonly AccountSecurityFinding[]): Candidate[] {
-  return openFindingsInOrder(findings).map((f, index) => ({
+  return openFindingsInOrder(findings).filter((f) => !f.from_earlier_scan).map((f, index) => ({
     tier: SECURITY_TIER[f.severity],
     kindOrder: 0,
     figure: 0,

@@ -185,3 +185,25 @@ describe('M-1 / FD-1: What needs attention', () => {
     expect(screen.queryByTestId('from-earlier-scan')).toBeNull()
   })
 })
+
+describe('RC-M1: All resources, a row from an earlier scan says so (C-5) in its Issue cell', () => {
+  it('every earlier-scan row the table lists carries the label; no other row does', () => {
+    renderTable(ROWS, { ...DEFAULT_FILTERS, region: 'eu-west-1' }, killedCoverage())
+    for (const name of ['eu-db', 'eu-web', 'eu-old']) {
+      expect(within(screen.getByText(name, { exact: true }).closest('tr')!).getByTestId('from-earlier-scan')).toHaveTextContent(/^from an earlier scan$/)
+    }
+    // S3 elsewhere is counted (not from an earlier scan): no label.
+    expect(within(screen.getByText('eu-bucket', { exact: true }).closest('tr')!).queryByTestId('from-earlier-scan')).toBeNull()
+    expect(screen.getAllByTestId('from-earlier-scan')).toHaveLength(3)
+    // A needs-attention row keeps its issue, the label after it.
+    expect(within(screen.getByText('eu-db', { exact: true }).closest('tr')!).getByText('Resource is stopped or degraded')).toBeInTheDocument()
+  })
+
+  it('another workspace (no from_earlier_scan field): no label anywhere', () => {
+    const plain = ROWS.map((r) => { const { from_earlier_scan: _drop, ...rest } = r as AWSService & { from_earlier_scan?: true }; return rest as AWSService })
+    renderTable(plain, DEFAULT_FILTERS, tab5() as any)
+    expect(screen.queryAllByTestId('from-earlier-scan')).toHaveLength(0)
+    expect(document.body.textContent).not.toContain('from an earlier scan')
+  })
+})
+

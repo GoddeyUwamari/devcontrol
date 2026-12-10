@@ -192,9 +192,10 @@ export interface AttentionRow {
   found: string
   foundAt: string | null
   /**
-   * Multi-region default-on PR-1 (re-review RR-M1): present only on a resource row from an earlier scan of a
-   * region not scanned now (the answer's from_earlier_scan). The row then says so (C-5, REDESIGN_COPY.fromEarlier)
-   * and its foundAt is its own last_seen_at, never the latest scan's time, which did not reach its region.
+   * Multi-region default-on PR-1 (re-review RR-M1, RC-M1): present only on a resource row or an account finding
+   * from an earlier scan of a region not scanned now (the answer's from_earlier_scan). The row then says so (C-5,
+   * REDESIGN_COPY.fromEarlier) and its foundAt is its own last_seen_at, never the latest scan's time, which did not
+   * reach its region (an account finding's foundAt is always its own last_seen_at).
    */
   fromEarlierScan?: true
   /** A security group's sg- ID when the row shows its name instead (redesign R7): shown in the Review expansion only. */
@@ -320,6 +321,8 @@ export function rankAttention(resources: AWSService[], accountFindings: AccountS
         region: f.region ?? 'Global (IAM)',
         found: `${f.title} (${kind === 'Account' ? 'account-level' : kind.toLowerCase()})`,
         foundAt: f.last_seen_at ?? null,
+        // RC-M1: a security-group finding of a region not scanned now is never re-checked while multi-region is off.
+        ...(f.from_earlier_scan ? { fromEarlierScan: true as const } : {}),
         resourceId: sg?.name && sg.id ? sg.id : null,
         nextStep: f.recommendation ? { text: f.recommendation } : null,
       },

@@ -77,6 +77,8 @@ function Row({ row, explainUnknown = false, redesign = false }: { row: AWSServic
               {row.reason ?? '—'}
             </p>
           ) : <span className="text-slate-600">None flagged</span>}
+          {/* RC-M1 (multi-region default-on PR-1, OD-5): a row of a region not scanned now says so (C-5). */}
+          {row.from_earlier_scan && <span data-testid="from-earlier-scan" className="block text-meta text-slate-600">{REDESIGN_COPY.fromEarlier}</span>}
         </td>
         <td className="px-3 py-3 whitespace-nowrap text-slate-600">{row.last_seen_at ? timeAgo(row.last_seen_at, now) : '—'}</td>
       </tr>

@@ -138,3 +138,31 @@ describe('states', () => {
     expect(computeRecommendedAction({ ...base, findings: { data: undefined, isLoading: false, isError: true }, costRecommendations: { data: undefined, isLoading: true, isError: false } })).toBeNull()
   })
 })
+
+describe('RC-M1 (multi-region default-on PR-1): a finding from an earlier scan of a region not scanned now', () => {
+  // GET /stats counts in the counted scope (getOpenStats, OD-5), so the "Also open" counts never hold it.
+  const rdp = () => finding('critical', 'RDP open to the world', { region: 'eu-west-1', from_earlier_scan: true })
+
+  it('is never the most urgent item: the in-scope critical is shown, and "Also open" is not reduced by a finding it never counted', () => {
+    const ssh = finding('critical', 'SSH open to the world')
+    const item = shown(input([rdp(), ssh], [], { critical: 1 }))
+    expect(item.title).toBe('SSH open to the world')
+    expect(item.alsoOpen).toBeNull()
+    // With a second in-scope critical, "1 more Critical" (never 0, which subtracting the stale one would give).
+    expect(shown(input([rdp(), ssh, finding('critical', 'Root key active')], [], { critical: 2 })).alsoOpen).toBe('Also open: 1 more Critical')
+  })
+
+  it('ranks below nothing it never claimed: a high in-scope finding, or a priced cost item, comes first', () => {
+    expect(shown(input([rdp(), finding('high', 'Console user without MFA')], [], { high: 1 })).title).toBe('Console user without MFA')
+    expect(shown(input([rdp()], [rec('Delete idle volume', 'HIGH', firm(40))])).title).toBe('Delete idle volume')
+  })
+
+  it('alone: no banner (it stays listed, labelled, on the Security findings card and the Security page)', () => {
+    expect(computeRecommendedAction(input([rdp()], []))).toBeNull()
+  })
+
+  it('another workspace (the same finding, nothing from an earlier scan): exactly as before', () => {
+    const { from_earlier_scan: _, ...plain } = rdp()
+    expect(shown(input([plain, finding('critical', 'SSH open to the world')], [], { critical: 2 }))).toMatchObject({ title: 'RDP open to the world', alsoOpen: 'Also open: 1 more Critical' })
+  })
+})

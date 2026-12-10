@@ -240,6 +240,27 @@ describe('O-A attention rows', () => {
     // An earlier row with no last-seen time claims no scan at all.
     expect(rankAttention([{ ...old, last_seen_at: null }], [], latest)[0].foundAt).toBeNull()
   })
+  it('RC-M1 (multi-region PR-1): an account finding from an earlier scan carries the earlier-scan flag and ranks by its severity; it is in no severity count; every other row is exactly as before', () => {
+    const latest = '2026-10-23T13:00:00.000Z'
+    const lastSeen = '2026-09-01T08:00:00Z'
+    const rdp = finding('sg-rdp', { severity: 'critical', region: 'eu-west-1', title: 'RDP open to the world', last_seen_at: lastSeen, from_earlier_scan: true })
+    const rows = rankAttention(ATTENTION_ROWS, [rdp, ...ACCOUNT_FINDINGS], latest)
+    const earlier = rows.find((r) => r.key === 'account-sg-rdp')!
+    expect(earlier).toMatchObject({ fromEarlierScan: true, foundAt: lastSeen, region: 'eu-west-1', issue: 'RDP open to the world' })
+    // Ranked with the critical rows, as the resource rows from an earlier scan are (RR-M1); labelled, never hidden.
+    expect(rows.findIndex((r) => r.key === 'account-sg-rdp')).toBeLessThan(rows.findIndex((r) => r.severity.severity === 'high'))
+    // In-scope rows: no new key, the same objects as without the earlier finding.
+    const before = rankAttention(ATTENTION_ROWS, ACCOUNT_FINDINGS, latest)
+    expect(rows.filter((r) => r.key !== 'account-sg-rdp')).toEqual(before)
+    for (const r of before) expect('fromEarlierScan' in r).toBe(false)
+    // OD-5: the severity summaries leave it out (the same as without it).
+    const withRdp = view({ accountFindings: ready([rdp, ...ACCOUNT_FINDINGS]) })
+    const without = view()
+    expect(withRdp.tiles?.findings).toEqual(without.tiles?.findings)
+    const severity = (v: typeof without) => (v.attention?.status === 'ready' ? v.attention.severityLine : undefined)
+    expect(severity(without)).toBeTruthy()
+    expect(severity(withRdp)).toBe(severity(without))
+  })
   it('O-A2 / MU-ST the severity cell for every cause (C1: status rows use the Services wording)', () => {
     const by = Object.fromEntries(ATTENTION_ROWS.map((r) => [r.id, displaySeverity(r)]))
     expect(by['db-prod']).toEqual({ kind: 'badge', severity: 'critical', label: 'Critical' })

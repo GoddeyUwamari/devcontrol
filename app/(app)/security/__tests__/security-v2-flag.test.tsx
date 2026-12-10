@@ -137,12 +137,39 @@ describe('SecurityContent is the page at af3262e', () => {
       "{anomaly.resourceName ? ` · ${anomaly.resourceName}` : ''} · us-east-1</span>",
     ],
   ]
+  // Multi-region default-on PR-1 (RC-M1, founder-approved sweep): a finding from an earlier scan of a region not
+  // scanned now carries the C-5 label, and the count names that part (the FD-3 pattern). Undone the same way.
+  const RC_M1_EDITS: Array<[after: string, before: string]> = [
+    [
+      "import { isSecurityV2Enabled } from './securityV2Flag'\nimport { REDESIGN_COPY } from '../services/redesignModel'\nimport { fromEarlierScanSuffix } from '../services/allResources'\n",
+      "import { isSecurityV2Enabled } from './securityV2Flag'\n",
+    ],
+    [
+      '  actionable: boolean\n  /** Multi-region default-on PR-1 (RC-M1, OD-5): of a region not scanned now, from an earlier scan; listed, labelled. */\n  fromEarlierScan?: true\n}',
+      '  actionable: boolean\n}',
+    ],
+    [
+      '        actionable: true,\n        ...(f.from_earlier_scan ? { fromEarlierScan: true as const } : {}),\n',
+      '        actionable: true,\n',
+    ],
+    [
+      "${findings.length === 1 ? '' : 's'}${fromEarlierScanSuffix(findings.filter((f) => f.fromEarlierScan).length)}`}",
+      "${findings.length === 1 ? '' : 's'}`}",
+    ],
+    [
+      '{finding.title}</p>\n                            {finding.fromEarlierScan && <p data-testid="from-earlier-scan" className="text-xs text-slate-500 m-0 mb-0.5">{REDESIGN_COPY.fromEarlier}</p>}\n',
+      '{finding.title}</p>\n',
+    ],
+  ]
   const current = readFileSync(join(process.cwd(), 'app/(app)/security/page.tsx'), 'utf8')
-  const source = D10_EDITS.reduce((text, [after, before]) => (text.split(after).length === 2 ? text.replace(after, () => before) : text), current)
+  const source = [...D10_EDITS, ...RC_M1_EDITS].reduce((text, [after, before]) => (text.split(after).length === 2 ? text.replace(after, () => before) : text), current)
 
   it('D10: each region edit occurs exactly once, and no "us-east-1" literal is left in the page', () => {
     for (const [after] of D10_EDITS) expect(current.split(after)).toHaveLength(2)
     expect(current).not.toContain('us-east-1')
+  })
+  it('RC-M1: each earlier-scan edit occurs exactly once', () => {
+    for (const [after] of RC_M1_EDITS) expect(current.split(after)).toHaveLength(2)
   })
   const sha256 = (text: string) => createHash('sha256').update(text).digest('hex')
   // Computed from `git show af3262e:'app/(app)/security/page.tsx'` (the page before Security V2).

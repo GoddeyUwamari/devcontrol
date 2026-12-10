@@ -679,9 +679,10 @@ describe('OD-5: findings from an earlier scan are listed, not counted', () => {
     expect(view.rows.filter((r) => !r.fromEarlierScan).every((r) => !('fromEarlierScan' in r))).toBe(true)
   })
 
-  it('counts leave them out: filters, the findings tile and the banner', () => {
+  it('counts leave them out (the findings tile and the banner); each filter counts the rows it lists and names the earlier-scan part (RC-M1, the FD-3 pattern)', () => {
     const view = describeSecurity(marked(), NOW)
-    expect(view.filters.map((f) => [f.key, f.count])).toEqual([['all', 2], ['resources', 1], ['account', 1], ['accepted', 0], ['dismissed', 0]])
+    expect(view.filters.map((f) => [f.key, f.count, f.fromEarlierScan])).toEqual([['all', 4, 2], ['resources', 2, 1], ['account', 2, 1], ['accepted', 0, undefined], ['dismissed', 0, undefined]])
+    for (const f of view.filters) expect(f.count).toBe(filterRows(view.rows, f.key).length)
     expect(view.tiles.findings).toMatchObject({ total: 2, breakdown: '0 critical · 2 high · 0 medium · 0 low' })
     expect(view.banner?.headline).toBe('2 high-severity findings need review')
   })

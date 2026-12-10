@@ -24,6 +24,7 @@ import type { ComplianceFramework, ComplianceScan } from '@/lib/services/complia
 import type { RiskScore, RiskScoreTrendResponse } from '@/lib/services/risk-score.service'
 import { findingWhere, maskText, resourceWhere, safeTitle, shortArn, type FindingWhere } from '@/lib/security/findingDisplay'
 import { typeLabel } from '../../services/AttentionTable'
+import { fromEarlierScanSuffix } from '../../services/allResources'
 import { multiRegionOf, notCheckedLine, regionGaps, scanState } from '../../services/servicesTruth'
 import { formatLocalDay, formatLocalWhen } from '@/lib/utils/localTime'
 import { lastCompletedScanIso as lastCompletedIso } from '@/lib/scan-time'
@@ -302,6 +303,12 @@ export interface FilterView {
   count: number | null
   /** false when the count is from a partial list (the needs-attention list below Pro). */
   complete: boolean
+  /**
+   * Multi-region default-on PR-1 (RC-M1, the FD-3 pattern): present only when k > 0 of the listed rows are from an
+   * earlier scan of a region not scanned now; `count` is then the rows the filter lists, shown as
+   * "{label} {count} · {k} from an earlier scan".
+   */
+  fromEarlierScan?: number
 }
 
 export const FILTER_LABELS: Record<FilterKey, string> = {
@@ -341,7 +348,8 @@ export function groupRows(rows: FindingRow[]): FindingGroup[] {
     groups.set(key, g)
   }
   return [...groups.values()]
-    .map((g) => ({ ...g, label: `${g.title} · ${g.count}` }))
+    // RC-M1 (the FD-3 pattern): "{title} · {n} · {k} from an earlier scan" when k of the group's listed rows are.
+    .map((g) => ({ ...g, label: `${g.title} · ${g.count}${fromEarlierScanSuffix(g.rows.filter((r) => r.fromEarlierScan).length)}` }))
     .sort((a, b) => rank(a.severity) - rank(b.severity) || b.count - a.count || a.title.localeCompare(b.title, 'en'))
 }
 
@@ -734,14 +742,20 @@ export function describeSecurity(i: SecurityInputs, now: number, overlay?: Evalu
   const accountOk = i.accountFindings.status === 'ready'
   const resourcesOk = i.resourceFindings.status === 'ready'
   const resourcesComplete = resourcesOk && i.resourceFindings.status === 'ready' && i.resourceFindings.data.kind === 'full'
-  // OD-5: a finding from an earlier scan of a region not scanned now stays listed but is in no count.
-  const count = (key: FilterKey) => filterRows(rows, key).filter((r) => !r.fromEarlierScan).length
+  // OD-5: a finding from an earlier scan of a region not scanned now stays listed but is in no count (the tiles and
+  // the banner). RC-M1 (the FD-3 pattern): a filter's count is the rows it lists, and names the part from an earlier
+  // scan, so the button never says fewer rows than the list shows. With none, exactly as before.
+  const filterView = (key: FilterKey, label: string, ok: boolean, complete: boolean): FilterView => {
+    const listed = filterRows(rows, key)
+    const k = listed.filter((r) => r.fromEarlierScan).length
+    return { key, label, count: ok ? listed.length : null, complete, ...(ok && k > 0 ? { fromEarlierScan: k } : {}) }
+  }
   const filters: FilterView[] = [
-    { key: 'all', label: FILTER_LABELS.all, count: accountOk && resourcesOk ? count('all') : null, complete: accountOk && resourcesComplete },
-    { key: 'resources', label: FILTER_LABELS.resources, count: resourcesOk ? count('resources') : null, complete: resourcesComplete },
-    { key: 'account', label: FILTER_LABELS.account, count: accountOk ? count('account') : null, complete: accountOk },
-    { key: 'accepted', label: FILTER_LABELS.accepted, count: accountOk ? count('accepted') : null, complete: accountOk },
-    { key: 'dismissed', label: FILTER_LABELS.dismissed, count: accountOk ? count('dismissed') : null, complete: accountOk },
+    filterView('all', FILTER_LABELS.all, accountOk && resourcesOk, accountOk && resourcesComplete),
+    filterView('resources', FILTER_LABELS.resources, resourcesOk, resourcesComplete),
+    filterView('account', FILTER_LABELS.account, accountOk, accountOk),
+    filterView('accepted', FILTER_LABELS.accepted, accountOk, accountOk),
+    filterView('dismissed', FILTER_LABELS.dismissed, accountOk, accountOk),
   ]
 
   const frameworks = frameworksView(i, now, overlay)
