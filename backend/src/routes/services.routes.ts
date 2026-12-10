@@ -613,8 +613,14 @@ export const MAX_PAGE_SIZE = 100;
 export interface ServicesListPage {
   services: ServiceRowOut[];
   pagination: { page: number; limit: number; total: number; total_pages: number; has_more: boolean };
-  /** The filtered set (type/env/search) split by the predicate; ?needs_attention does not narrow these. */
-  counts: { needs_attention: number; no_flagged_issues: number };
+  /**
+   * The filtered set (type/env/search) split by the predicate; ?needs_attention does not narrow these.
+   * Default-on PR-1 (FD-3, FD-1): from_earlier_scan is present only while the discovery scope is
+   * limited. It counts the rows marked from_earlier_scan in exactly the set pagination.total counts
+   * (after ?needs_attention), so a header or link can say how many of the listed rows are from an
+   * earlier scan. needs_attention and no_flagged_issues leave those rows out.
+   */
+  counts: { needs_attention: number; no_flagged_issues: number; from_earlier_scan?: number };
 }
 
 /**
@@ -646,10 +652,12 @@ async function listServices(
   const total = selected.length;
   const totalPages = Math.ceil(total / options.limit);
   const start = (options.page - 1) * options.limit;
+  // FD-3 / FD-1: over `selected`, the set pagination.total counts; only while limited (else as before).
+  const fromEarlier = scope.limited ? { from_earlier_scan: selected.filter((s) => 'from_earlier_scan' in s).length } : {};
   return {
     services: selected.slice(start, start + options.limit),
     pagination: { page: options.page, limit: options.limit, total, total_pages: totalPages, has_more: options.page < totalPages },
-    counts,
+    counts: { ...counts, ...fromEarlier },
   };
 }
 

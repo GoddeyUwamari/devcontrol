@@ -11,7 +11,7 @@ import { EARLIER_SCAN_COPY, earlierRegionsOf, showsEarlierScanCopy } from '@/lib
 import { HOME_REGION_ONLY_NOTE, INTERNAL_WARNINGS, describeCoverage, homeRegionOnlyNote, shownWarnings } from '../coverage'
 import { REDESIGN_COPY, describeCoverageCard } from '../redesignModel'
 import { describeRegionCoverage } from '../regionCoverage'
-import { DEFAULT_FILTERS, listHeaderTotal, regionOptionLabel } from '../allResources'
+import { DEFAULT_FILTERS, fromEarlierScanSuffix, listHeaderCount, regionOptionLabel } from '../allResources'
 import { regionGaps } from '../servicesTruth'
 import { R_NOW, docExample, flaggedCoverage, tab5 } from './redesign-fixtures'
 import { tab12Coverage } from './home-region-fixtures'
@@ -193,17 +193,29 @@ describe('C-8: the Region filter option', () => {
   })
 })
 
-describe('D5: the All resources header counts what the server counts', () => {
-  const page = { services: [], pagination: { page: 1, limit: 50, total: 18, total_pages: 1, has_more: false }, counts: { needs_attention: 2, no_flagged_issues: 12 } } as any
-  it('earlier-scan rows listed: the counts (they leave them out); the pager keeps the listed total', () => {
-    expect(listHeaderTotal(page, DEFAULT_FILTERS, true)).toBe(14)
-    expect(listHeaderTotal(page, { ...DEFAULT_FILTERS, show: 'needs_attention' }, true)).toBe(2)
-    expect(listHeaderTotal(page, { ...DEFAULT_FILTERS, show: 'unowned' }, true)).toBe(14)
+describe('D5 / FD-3: the All resources header', () => {
+  const page = { services: [], pagination: { page: 1, limit: 50, total: 18, total_pages: 1, has_more: false }, counts: { needs_attention: 2, no_flagged_issues: 12, from_earlier_scan: 4 } } as any
+  it('unfiltered, earlier-scan rows listed: the counts (they leave them out); the pager keeps the listed total', () => {
+    expect(listHeaderCount(page, DEFAULT_FILTERS, true)).toEqual({ total: 14, fromEarlierScan: 0 })
   })
-  it('otherwise the listed total, exactly as before; no page, no number', () => {
-    expect(listHeaderTotal(page, DEFAULT_FILTERS, false)).toBe(18)
-    expect(listHeaderTotal(page, { ...DEFAULT_FILTERS, show: 'needs_attention' }, false)).toBe(18)
-    expect(listHeaderTotal(null, DEFAULT_FILTERS, true)).toBeUndefined()
+  it('FD-3, any filter: the listed total and its earlier-scan part, from the same answer (never the counts)', () => {
+    const eu = { ...page, pagination: { ...page.pagination, total: 5 }, counts: { needs_attention: 0, no_flagged_issues: 0, from_earlier_scan: 5 } }
+    // The reviewer's repro: Region = an earlier region lists 5 rows; never "0 resources matching".
+    expect(listHeaderCount(eu, { ...DEFAULT_FILTERS, region: 'eu-west-1' }, true)).toEqual({ total: 5, fromEarlierScan: 5 })
+    expect(listHeaderCount(page, { ...DEFAULT_FILTERS, show: 'needs_attention' }, true)).toEqual({ total: 18, fromEarlierScan: 4 })
+    expect(listHeaderCount(page, { ...DEFAULT_FILTERS, show: 'unowned' }, true)).toEqual({ total: 18, fromEarlierScan: 4 })
+    expect(listHeaderCount(page, { ...DEFAULT_FILTERS, search: 'db' }, false)).toEqual({ total: 18, fromEarlierScan: 4 })
+  })
+  it('otherwise the listed total, exactly as before; no field means 0; no page, no number', () => {
+    const plain = { ...page, counts: { needs_attention: 2, no_flagged_issues: 12 } }
+    expect(listHeaderCount(plain, DEFAULT_FILTERS, false)).toEqual({ total: 18, fromEarlierScan: 0 })
+    expect(listHeaderCount(plain, { ...DEFAULT_FILTERS, show: 'needs_attention' }, false)).toEqual({ total: 18, fromEarlierScan: 0 })
+    expect(listHeaderCount(null, DEFAULT_FILTERS, true)).toBeUndefined()
+  })
+  it('the suffix: " · {k} from an earlier scan", nothing at 0', () => {
+    expect(fromEarlierScanSuffix(1)).toBe(' · 1 from an earlier scan')
+    expect(fromEarlierScanSuffix(1200)).toBe(' · 1,200 from an earlier scan')
+    expect(fromEarlierScanSuffix(0)).toBe('')
   })
 })
 

@@ -14,7 +14,7 @@ import { allResourcesScope, REDESIGN_COPY, formerHomeOf } from './redesignModel'
 import type { StatsState } from './SummaryTiles'
 import {
   type AllResourcesFilters, type ShowFilter, MAX_SEARCH_LENGTH,
-  countsAreNarrowed, filterMissTitle, hasActiveFilter, isPositiveEmpty, listHeaderTotal, regionOptionLabel, showsNoFlaggedLine,
+  countsAreNarrowed, filterMissTitle, fromEarlierScanSuffix, hasActiveFilter, isPositiveEmpty, listHeaderCount, regionOptionLabel, showsNoFlaggedLine,
 } from './allResources'
 
 export type AllResourcesState =
@@ -135,8 +135,10 @@ export function AllResourcesTable({
   const filtered = hasActiveFilter(filters)
   const narrowed = countsAreNarrowed(filters)
   const page = state.status === 'ready' ? state.page : null
-  // Default-on PR-1 (D5): earlier-scan rows are listed but not counted in the header.
-  const total = listHeaderTotal(page, filters, showsEarlierScanCopy(coverage))
+  // Default-on PR-1: unfiltered, earlier-scan rows are listed but not counted in the header (D5);
+  // with a filter, the header counts the listed rows and names the earlier-scan part (FD-3).
+  const header = listHeaderCount(page, filters, showsEarlierScanCopy(coverage))
+  const total = header?.total
   // The organization's total, only from loaded /stats: never a number from a failed or loading request.
   const orgTotal = !stats.loading && !stats.unavailable && typeof statsData?.total === 'number' ? statsData.total : undefined
 
@@ -275,7 +277,7 @@ export function AllResourcesTable({
         <h2 id={id('heading')} className="m-0 text-section text-slate-900">All resources</h2>
         {typeof total === 'number' && (
           <span className="text-ui text-slate-600">
-            {plural(total, 'resource')}{filtered ? ' matching current filters' : scope ? ` ${scope}` : ''}
+            {plural(total, 'resource')}{filtered ? ` matching current filters${fromEarlierScanSuffix(header?.fromEarlierScan ?? 0)}` : scope ? ` ${scope}` : ''}
           </span>
         )}
         {typeof noFlagged === 'number' && noFlagged > 0 && showsNoFlaggedLine(filters) && (

@@ -6,6 +6,7 @@
 import { EARLIER_SCAN_COPY } from '@/lib/multi-region/earlier-scan-copy'
 import type { AWSService, AWSServicesPage, AWSServicesPageRequest } from '@/lib/services/aws-services.service'
 import { TYPE_DISPLAY } from './resourceTypes'
+import { REDESIGN_COPY } from './redesignModel'
 
 /** Rows per page. The server caps a page at 100. */
 export const ALL_RESOURCES_PAGE_SIZE = 50
@@ -101,15 +102,26 @@ export function regionOptionLabel(region: string, count: number, homeRegion: str
 }
 
 /**
- * The All resources header's count. Default-on PR-1 (D5, OD-5): while rows from an earlier scan of
- * regions not scanned now are listed (coverage earlier_regions), they are in no count, so the header
- * takes the server's counts, which leave them out; the pager keeps the listed total. Otherwise the
- * listed total, exactly as before.
+ * The All resources header's count.
+ * - With a filter active (founder FD-3): the rows the table lists, pagination.total of the same
+ *   request, and how many of them are from an earlier scan (the server's counts.from_earlier_scan,
+ *   over that same set; 0 when absent): "{n} resources matching current filters · {k} from an
+ *   earlier scan", the k part only when k > 0.
+ * - Unfiltered, while rows from an earlier scan of regions not scanned now are listed (coverage
+ *   earlier_regions; default-on PR-1, D5): the server's counts, which leave them out; the pager
+ *   keeps the listed total.
+ * - Otherwise the listed total, exactly as before.
  */
-export function listHeaderTotal(page: AWSServicesPage | null, filters: AllResourcesFilters, earlierScan: boolean): number | undefined {
+export function listHeaderCount(page: AWSServicesPage | null, filters: AllResourcesFilters, earlierScan: boolean): { total: number; fromEarlierScan: number } | undefined {
   if (!page) return undefined
-  if (!earlierScan) return page.pagination.total
-  return filters.show === 'needs_attention' ? page.counts.needs_attention : page.counts.needs_attention + page.counts.no_flagged_issues
+  if (hasActiveFilter(filters)) return { total: page.pagination.total, fromEarlierScan: page.counts.from_earlier_scan ?? 0 }
+  if (!earlierScan) return { total: page.pagination.total, fromEarlierScan: 0 }
+  return { total: page.counts.needs_attention + page.counts.no_flagged_issues, fromEarlierScan: 0 }
+}
+
+/** FD-3 / FD-1: " · {k} from an earlier scan" after a count of listed rows, or '' when k is 0. */
+export function fromEarlierScanSuffix(k: number): string {
+  return k > 0 ? ` · ${k.toLocaleString('en-US')} ${REDESIGN_COPY.fromEarlier}` : ''
 }
 
 const SEVERITY_RANK: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3 }

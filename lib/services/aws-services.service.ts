@@ -320,7 +320,9 @@ export interface AWSServicesPage {
   services: AWSService[]
   pagination: { page: number; limit: number; total: number; total_pages: number; has_more: boolean }
   // The type/env/search-filtered set split by needs_attention; needs_attention= does not narrow these.
-  counts: { needs_attention: number; no_flagged_issues: number }
+  // Multi-region default-on PR-1 (FD-3, FD-1): from_earlier_scan, only while rows from an earlier scan
+  // are listed, is how many of the pagination.total rows are marked from_earlier_scan.
+  counts: { needs_attention: number; no_flagged_issues: number; from_earlier_scan?: number }
 }
 
 const awsServicesService = {

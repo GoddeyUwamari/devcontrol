@@ -9,7 +9,8 @@ import { TYPE_DISPLAY } from './resourceTypes'
 import { NO_OWNER_TAG_LABEL, TEAM_TAG_ONLY_LABEL, ownerDisplay } from './ownership'
 import { timeAgo } from './coverage'
 import { UnknownOwnerTip } from './UnknownOwnerTip'
-import { ATTENTION_DEFINITION, dayText, type FormerHome } from './redesignModel'
+import { ATTENTION_DEFINITION, REDESIGN_COPY, dayText, type FormerHome } from './redesignModel'
+import { fromEarlierScanSuffix } from './allResources'
 
 /** Redesign (PR 3b) phone layout: each row a stacked block with its labels, so the list never scrolls sideways. */
 const PHONE_TABLE = 'max-sm:block'
@@ -166,6 +167,8 @@ export function AttentionTable({ state, totalResources, onViewAll, onShowAll, re
   const [expanded, setExpanded] = useState<string | null>(null)
   const ph = (base: string, phone: string) => (redesign ? `${base} ${phone}` : base)
   const total = state.status === 'ready' ? state.page.pagination.total : null
+  // Default-on PR-1 (FD-1): how many of the rows "View all" opens are from an earlier scan (the server's count, same set).
+  const fromEarlier = state.status === 'ready' ? state.page.counts.from_earlier_scan ?? 0 : 0
 
   let body: React.ReactNode
   if (state.status === 'loading') {
@@ -218,7 +221,12 @@ export function AttentionTable({ state, totalResources, onViewAll, onShowAll, re
                     <td className={ph('px-4 py-3 whitespace-nowrap', PHONE_CELL)} data-label={redesign ? 'Severity' : undefined}>
                       {row.priority_severity && <SeverityBadge severity={row.priority_severity} label={SEVERITY_LABEL[row.priority_severity]} />}
                     </td>
-                    <td className={ph('px-3 py-3 min-w-[220px] text-slate-900', PHONE_CELL)} data-label={redesign ? 'Issue' : undefined}>{row.reason ?? '—'}</td>
+                    <td className={ph('px-3 py-3 min-w-[220px] text-slate-900', PHONE_CELL)} data-label={redesign ? 'Issue' : undefined}>
+                      {/* Default-on PR-1 (FD-1, OD-5): a row from an earlier scan of a region not scanned now says so, so its issue never reads as current. */}
+                      {row.from_earlier_scan
+                        ? <span className="min-w-0">{row.reason ?? '—'}<span data-testid="from-earlier-scan" className="block text-meta text-slate-600">{REDESIGN_COPY.fromEarlier}</span></span>
+                        : row.reason ?? '—'}
+                    </td>
                     <td className={ph('px-3 py-3 whitespace-nowrap', PHONE_CELL)} data-label={redesign ? 'Resource' : undefined}>
                       <span className="font-medium text-slate-900">{row.name}</span>{' '}
                       <span className="text-meta text-slate-600">{typeLabel(row.type)}</span>
@@ -255,7 +263,7 @@ export function AttentionTable({ state, totalResources, onViewAll, onShowAll, re
         <span className="text-ui text-slate-600">{redesign ? ATTENTION_DEFINITION : ATTENTION_DESCRIPTION}</span>
         {total !== null && total > 0 && (
           <button type="button" onClick={onViewAll} className="ml-auto text-ui font-semibold text-violet-700 hover:underline">
-            View all {total} →
+            View all {total}{fromEarlierScanSuffix(fromEarlier)} →
           </button>
         )}
       </div>

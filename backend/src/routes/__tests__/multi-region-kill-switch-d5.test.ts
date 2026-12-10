@@ -188,7 +188,8 @@ describe.each([
     expect(stats.regions).toEqual(expect.arrayContaining([{ region: 'eu-west-1', count: 1 }, { region: 'ap-south-1', count: 1 }]));
     const list = await get(orgOf(), '/services?page=1&limit=50');
     expect(list.pagination.total).toBe(5);
-    expect(list.counts).toEqual({ needs_attention: 1, no_flagged_issues: 2 });
+    // FD-3: of the 5 listed, 2 are from an earlier scan; the two counts leave them out.
+    expect(list.counts).toEqual({ needs_attention: 1, no_flagged_issues: 2, from_earlier_scan: 2 });
     const marked = list.services.filter((s: { from_earlier_scan?: true }) => s.from_earlier_scan === true).map((s: { aws_region: string }) => s.aws_region).sort();
     expect(marked).toEqual(['ap-south-1', 'eu-west-1']);
     const attention = await get(orgOf(), '/services?needs_attention=true&page=1&limit=50');
@@ -225,6 +226,30 @@ describe.each([
     expect(findings.filter((f: { from_earlier_scan?: true }) => f.from_earlier_scan).map((f: { region: string }) => f.region)).toEqual(['eu-west-1']);
     expect((await createEvidenceBasis(orgOf().orgId).inventoryStats()).total_resources).toBe(3);
   });
+
+  it('FD-3 / FD-1: counts.from_earlier_scan is the marked rows of exactly the listed set, for every filter combination', async () => {
+    const combos = [
+      '', 'region=eu-west-1', 'region=ap-south-1', 'region=us-east-1', 'region=us-west-2', 'region=global',
+      'type=ec2', 'type=rds', 'type=s3', 'type=ec2&region=eu-west-1', 'search=eu-ec2', 'search=home',
+      'needs_attention=true', 'needs_attention=true&region=eu-west-1', 'needs_attention=false',
+      'needs_attention=false&type=rds', 'sort=attention', 'ownership=unowned',
+    ];
+    for (const q of combos) {
+      const list = await get(orgOf(), `/services?page=1&limit=100${q ? `&${q}` : ''}`);
+      const marked = list.services.filter((s: { from_earlier_scan?: true }) => s.from_earlier_scan === true).length;
+      expect({ q, listed: list.services.length, total: list.pagination.total, k: list.counts.from_earlier_scan })
+        .toEqual({ q, listed: list.pagination.total, total: list.pagination.total, k: marked });
+    }
+    // The reviewer's P1: Region = eu-west-1 lists one row, and says it is from an earlier scan.
+    const eu = await get(orgOf(), '/services?page=1&limit=50&region=eu-west-1');
+    expect({ total: eu.pagination.total, k: eu.counts.from_earlier_scan }).toEqual({ total: 1, k: 1 });
+    // What needs attention's "View all": 2 listed, 1 of them from an earlier scan (FD-1).
+    const attention = await get(orgOf(), '/services?needs_attention=true&page=1&limit=6');
+    expect({ total: attention.pagination.total, k: attention.counts.from_earlier_scan }).toEqual({ total: 2, k: 1 });
+    // A page smaller than the set: k still counts the whole listed set, never the page.
+    const paged = await get(orgOf(), '/services?page=1&limit=1&sort=name');
+    expect({ total: paged.pagination.total, k: paged.counts.from_earlier_scan }).toEqual({ total: 5, k: 2 });
+  });
 });
 
 describe('multi-region on: nothing is filtered or marked, and no statement carries the scope predicate', () => {
@@ -238,6 +263,7 @@ describe('multi-region on: nothing is filtered or marked, and no statement carri
     expect((await get(on, '/services/stats')).stats).toMatchObject({ total: 5, needs_attention: 2 });
     const list = await get(on, '/services?page=1&limit=50');
     expect(list.counts).toEqual({ needs_attention: 2, no_flagged_issues: 3 });
+    expect((await get(on, '/services?page=1&limit=50&region=eu-west-1')).counts).toEqual({ needs_attention: 1, no_flagged_issues: 0 });
     expect(list.services.some((s: object) => 'from_earlier_scan' in s)).toBe(false);
     expect((await get(on, '/platform/stats/dashboard')).data).toMatchObject({ total_services: 5, total_infrastructure_cost: SPEND.amount });
     expect((await get(on, '/aws-resources/stats')).data.total_resources).toBe(5);
