@@ -10,7 +10,7 @@ import { describe, it, expect } from 'vitest'
 import { EARLIER_SCAN_COPY, earlierRegionsOf, isStoredOnEffectiveOff, offNoteBody, showsEarlierScanCopy, showsOffPresentation } from '@/lib/multi-region/earlier-scan-copy'
 import { HOME_REGION_ONLY_NOTE, INTERNAL_WARNINGS, describeCoverage, homeRegionOnlyNote, shownWarnings } from '../coverage'
 import { REDESIGN_COPY, describeCoverageCard } from '../redesignModel'
-import { describeRegionCoverage } from '../regionCoverage'
+import { describeRegionCoverage, regionCounts } from '../regionCoverage'
 import { DEFAULT_FILTERS, fromEarlierScanSuffix, listHeaderCount, regionOptionLabel } from '../allResources'
 import { regionGaps } from '../servicesTruth'
 import { R_NOW, docExample, flaggedCoverage, tab5 } from './redesign-fixtures'
@@ -344,3 +344,58 @@ describe('OD-5: client counts skip findings from an earlier scan (Infrastructure
     expect(accountFindingCounts({ status: 'ready', data })).toEqual({ critical: 1, high: 1, medium: 0, low: 0 })
   })
 })
+
+describe('Fix round 1 follow-up (item 3): the legacy strip headline counts only regions scanned now', () => {
+  const view = (c: any) => describeRegionCoverage(c, R_NOW)!
+  const withoutField = (c: any) => { const b = structuredClone(c); delete b.multi_region_setting; return b }
+
+  it('OFF with earlier-scan rows (killed): eu-west-1 recorded ok by an earlier scan is not counted as checked', () => {
+    const c = killed()
+    expect(regionCounts(c).checked).toBe(2)
+    const v = view(c)
+    expect(v.headline).toBe('1 of 4 enabled regions checked')
+    expect(v.headlineSub!.startsWith('· us-east-1 (home)')).toBe(true)
+    expect(v.counts).toMatchObject({ checked: 1, withGaps: 0 })
+  })
+
+  it('OFF, formerly-on workspace with no earlier-scan rows (FD-2): the same', () => {
+    const v = view(formerlyOn())
+    expect(v.headline).toBe('1 of 4 enabled regions checked')
+    expect(v.headlineSub!.startsWith('· us-east-1 (home)')).toBe(true)
+  })
+
+  it('OFF: gaps an earlier scan recorded in another region are not counted; the home region\'s own are', () => {
+    const c = formerlyOn()
+    c.region_status = c.region_status.map((r: any) => (r.region === 'eu-west-1' ? { ...r, status: 'failed', last_error_code: 'AccessDenied' } : r))
+    expect(regionCounts(c)).toMatchObject({ checked: 2, withGaps: 1 })
+    expect(view(c).headline).toBe('1 of 4 enabled regions checked')
+    const homeFailed = formerlyOn()
+    homeFailed.region_status = homeFailed.region_status.map((r: any) => (r.home ? { ...r, status: 'failed', last_error_code: 'AccessDenied' } : r))
+    expect(view(homeFailed).headline).toBe(`${regionCounts({ ...homeFailed, region_status: homeFailed.region_status.filter((r: any) => r.home) }).checked} of 4 enabled regions checked · 1 with gaps`)
+  })
+
+  it('OFF: the former home region (its own row) is not counted as checked either', () => {
+    const c = killed()
+    c.account.previous_home_region = 'eu-west-1'
+    c.earlier_regions[0].former_home = true
+    expect(view(c).headline).toBe('1 of 4 enabled regions checked')
+  })
+
+  it('every other workspace: the headline, its sub-line and the counts are exactly regionCounts, as before', () => {
+    const base = withoutField(formerlyOn()) // stored off or never on: no field, no earlier_regions
+    const flagless = [tab5(), tab5('failed'), base]
+    for (const c of flagless) {
+      const rc = regionCounts(c)
+      const v = view(c)
+      expect(v.counts).toEqual(rc)
+      expect(v.headline).toBe(`${rc.checked} of ${rc.enabled} enabled regions checked${rc.withGaps > 0 ? ` · ${rc.withGaps} with gaps` : ''}`)
+    }
+    // eu-west-1 recorded ok, with no OFF presentation: still counted, still "including".
+    expect(view(base).headline).toBe('2 of 4 enabled regions checked')
+    expect(view(base).headlineSub!.startsWith('· including us-east-1 (home)')).toBe(true)
+    // The stored setting off with the effective one off is not the FD-2 state: unchanged.
+    const storedOff = { ...base, multi_region_setting: { stored: false, effective: false } }
+    expect(view(storedOff)).toEqual(view(base))
+  })
+})
+

@@ -400,7 +400,7 @@ export function describeRegionCoverage(coverage: ServicesCoverage, now: number, 
   if (!home || !hasRegionCoverage(coverage)) return null
 
   const known = coverage.scope.enabled_regions.known
-  const counts = regionCounts(coverage)
+  let counts = regionCounts(coverage)
   const attempt = latestAttempt(coverage)
   const running = attempt === 'running'
   const lastSuccessIso = coverage.last_completed_scan?.completed_at ?? coverage.last_successful_scan_at
@@ -447,8 +447,16 @@ export function describeRegionCoverage(coverage: ServicesCoverage, now: number, 
     const notScanned = others.filter((r) => notNow(r) || NOT_SCANNED_YET_STATUSES.includes(r.status))
     const listed = others.filter((r) => !notNow(r) && !NOT_SCANNED_YET_STATUSES.includes(r.status))
 
+    // Fix round 1 follow-up (item 3): in the OFF presentation only the home region is scanned now, so it is
+    // the only region the headline may count as checked (or with gaps). A region an earlier scan reached,
+    // the former home included, is not scanned now, whatever status that scan recorded. Every other
+    // workspace keeps regionCounts exactly.
+    if (earlier) {
+      const homeOnly = regionCounts({ ...coverage, region_status: [homeRow] })
+      counts = { ...counts, checked: homeOnly.checked, withGaps: homeOnly.withGaps }
+    }
     headline = `${counts.checked} of ${counts.enabled} enabled regions checked${counts.withGaps > 0 ? ` · ${counts.withGaps} with gaps` : ''}`
-    const otherChecked = others.some((r) => CHECKED_STATUSES.includes(r.status))
+    const otherChecked = !earlier && others.some((r) => CHECKED_STATUSES.includes(r.status))
     headlineSub = `· ${otherChecked ? 'including ' : ''}${home.region} (home)${plusParts(scope)}`
 
     // Home chip and row.
