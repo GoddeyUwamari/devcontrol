@@ -2,6 +2,7 @@ import { Pool, PoolClient } from 'pg';
 import { activeComplianceFindings } from '../utils/frameworkApplicability';
 import { jobWarnings, splitDiscoveryMessage } from '../services/discovery-warnings';
 import { publicDiscoveryErrorMessage } from '../services/discovery-job-messages';
+import { DISCOVERY_JOB_PUBLIC_SELECT, toPublicDiscoveryJob } from './discovery-job-dto';
 import {
   AWSResource,
   ResourceFilters,
@@ -405,18 +406,18 @@ export class AWSResourcesRepository {
   }
 
   /**
-   * Get latest discovery job
+   * Get latest discovery job: its public fields only (discovery-job-dto.ts).
    */
   async getLatestDiscoveryJob(organizationId: string) {
     const result = await this.pool.query(
-      `SELECT * FROM resource_discovery_jobs
-       WHERE organization_id = $1
-       ORDER BY created_at DESC
+      `SELECT ${DISCOVERY_JOB_PUBLIC_SELECT} FROM resource_discovery_jobs j
+       WHERE j.organization_id = $1
+       ORDER BY j.created_at DESC
        LIMIT 1`,
       [organizationId]
     );
 
-    return result.rows[0] || null;
+    return result.rows[0] ? toPublicDiscoveryJob(result.rows[0]) : null;
   }
 
   /**
@@ -425,19 +426,22 @@ export class AWSResourcesRepository {
    * in error_message. error_message holds only its errors, and only approved fixed text:
    * any other stored text (a step's raw provider error) reads as one fixed line
    * (services/discovery-job-messages.ts). The stored column is unchanged.
+   *
+   * Multi-region PR-3: only the allowlisted fields are returned (discovery-job-dto.ts),
+   * never `SELECT *`: aws_account_id and region_history stay in the backend.
    */
   async getDiscoveryJobs(organizationId: string, limit: number = 10) {
     const result = await this.pool.query(
-      `SELECT * FROM resource_discovery_jobs
-       WHERE organization_id = $1
-       ORDER BY created_at DESC
+      `SELECT ${DISCOVERY_JOB_PUBLIC_SELECT} FROM resource_discovery_jobs j
+       WHERE j.organization_id = $1
+       ORDER BY j.created_at DESC
        LIMIT $2`,
       [organizationId, limit]
     );
 
     return result.rows.map((row) => {
       const { errorMessage } = splitDiscoveryMessage(row.error_message);
-      return { ...row, error_message: publicDiscoveryErrorMessage(errorMessage), warnings: jobWarnings(row.warnings, row.error_message) };
+      return toPublicDiscoveryJob({ ...row, error_message: publicDiscoveryErrorMessage(errorMessage), warnings: jobWarnings(row.warnings, row.error_message) });
     });
   }
 }
