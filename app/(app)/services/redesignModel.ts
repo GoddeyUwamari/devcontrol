@@ -16,7 +16,7 @@
  *   `total`; the region column is never summed into a total.
  * - CloudFront is global: never a region, never in a denominator.
  */
-import { EARLIER_SCAN_COPY, earlierRegionsOf, offNoteBody, showsOffPresentation } from '@/lib/multi-region/earlier-scan-copy'
+import { EARLIER_SCAN_COPY, earlierRegionsOf, offNoteBody, showsEarlierScanCopy, showsOffPresentation } from '@/lib/multi-region/earlier-scan-copy'
 import type { AWSServicesStats, MultiRegionCoverage, MultiRegionRegion, RegionCoverage, ServicesCoverage } from '@/lib/services/aws-services.service'
 import { formatLocalDay, formatLocalWhen } from '@/lib/utils/localTime'
 import { lastCompletedScanIso } from '@/lib/scan-time'
@@ -804,7 +804,9 @@ export function describeCoverageCard(c: ServicesCoverage, now: number): Coverage
     notes: notesOf(c, mr, now),
     rows,
     global,
-    legend: LEGEND_ORDER.filter((k) => present.has(k)).map((key) => ({ key, ...LEGEND_TEXT[key] })),
+    // C-6 speaks of resources listed from an earlier scan: only while some are (FD-2: never for a formerly-on
+    // workspace that lists none, whose rows still read "Not scanned now").
+    legend: LEGEND_ORDER.filter((k) => present.has(k) && (k !== 'not_scanned_now' || showsEarlierScanCopy(c))).map((key) => ({ key, ...LEGEND_TEXT[key] })),
     footer,
   }
 }

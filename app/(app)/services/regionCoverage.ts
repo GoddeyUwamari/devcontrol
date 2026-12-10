@@ -559,8 +559,11 @@ export function describeRegionCoverage(coverage: ServicesCoverage, now: number, 
   const present = new Set<LegendKey>()
   for (const s of [...chips.map((c) => c.state), ...rows.map((r) => r.state)]) if (s !== 'global') present.add(legendKey(s))
   // Default-on PR-1 (C-6): the not-scanned group is "Not scanned now" while earlier_regions is present.
+  // FD-2: C-6 speaks of resources listed from an earlier scan, so with none listed the "Not scanned now" group
+  // has no legend entry (never "Not scanned yet", which its status contradicts).
+  const offWithoutEarlier = showsOffPresentation(coverage) && !showsEarlierScanCopy(coverage)
   const legendOf = (key: LegendKey) => (key === 'not_scanned' && showsOffPresentation(coverage) ? EARLIER_SCAN_COPY.legend : LEGEND[key])
-  const legend = LEGEND_ORDER.filter((k) => present.has(k)).map((key) => ({ key, ...legendOf(key) }))
+  const legend = LEGEND_ORDER.filter((k) => present.has(k) && !(k === 'not_scanned' && offWithoutEarlier)).map((key) => ({ key, ...legendOf(key) }))
 
   const { stale: listStale, listed_at: listedAt } = coverage.scope.enabled_regions
   const listNote: Rich | null = known && listStale === true && listedAt ? ['The region list was last read ', { iso: listedAt }, '.'] : null

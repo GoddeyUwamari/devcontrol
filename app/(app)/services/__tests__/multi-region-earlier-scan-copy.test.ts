@@ -295,6 +295,10 @@ describe('FD-2: stored setting on, effective setting off (coverage.multi_region_
     expect(allText(view)).not.toContain(UNTIL_REACHES)
     expect(allText(view)).not.toContain(EARLIER_SCAN_COPY.rowDetails)
     expect(allText(view.notes)).not.toContain('Resources in your other regions are from an earlier scan')
+    // C-6 speaks of resources listed from an earlier scan: none are, so no C-6 legend entry.
+    expect(view.legend.map((l) => l.key)).not.toContain('not_scanned_now')
+    expect(allText(view)).not.toContain(EARLIER_SCAN_COPY.legend.text)
+    expect(view.legend.length).toBeGreaterThan(0)
   })
 
   it('the legacy strip: one "Not scanned now" group with no C-7 (nothing from an earlier scan is listed), C-1 + the S3 sentence', () => {
@@ -305,6 +309,9 @@ describe('FD-2: stored setting on, effective setting off (coverage.multi_region_
     expect(allText(view.rows.filter((r) => !r.home))).not.toContain('Complete')
     expect(allText(view)).not.toContain(EARLIER_SCAN_COPY.groupDetail)
     expect(allText(view)).not.toContain(UNTIL_REACHES)
+    // No C-6 (nothing listed from an earlier scan), and never "Not scanned yet" beside a "Not scanned now" group.
+    expect(view.legend.map((l) => l.key)).not.toContain('not_scanned')
+    expect(allText(view)).not.toContain(EARLIER_SCAN_COPY.legend.text)
   })
 
   it('with earlier-scan rows too: C-2 whole (the existing state, unchanged by the field)', () => {
