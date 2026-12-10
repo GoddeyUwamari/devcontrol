@@ -79,6 +79,9 @@ const SERIAL_TEST_FILES = [
   'src/services/github-app/__tests__/github-app-claim.db.test.ts',
   'src/services/github-app/__tests__/github-app-installer-retention.db.test.ts',
   'src/services/github-app/__tests__/github-held-purge.db.test.ts',
+  // Not a schema change: it commits changes to the one platform-wide switch row
+  // (platform_feature_switches) that every multi-region reader in other files reads.
+  'src/services/__tests__/new-workspace-defaults.test.ts',
 ];
 
 const duplicates = SERIAL_TEST_FILES.filter((file, i) => SERIAL_TEST_FILES.indexOf(file) !== i);

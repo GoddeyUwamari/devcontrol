@@ -20,9 +20,11 @@
  * never ON. OFF means today's home-region-only scan: home-region scanning never depends on it.
  *
  * Callers read it OUTSIDE any open transaction: an error inside one would leave it aborted.
- * Stored workspace rows are never written here (nor anywhere in the application: only the
- * staff script manage-org-feature-flag.js writes them), so turning the platform switch back on
- * restores every workspace's own stored preference.
+ * Stored workspace rows are never written here. Only the staff script manage-org-feature-flag.js
+ * writes them, plus the database function seed_new_org_feature_flags, which inserts a NEW
+ * workspace's row inside its creation transaction (PR-2, new-workspace-defaults.repository.ts)
+ * and never changes an existing one. So turning the platform switch back on restores every
+ * workspace's own stored preference.
  *
  * Logging: only an unreadable read logs, with the existing token multi_region_flag_unreadable
  * and the caller's existing line shape (ruling OD-11: no new log line; PR-3 owns logs).
