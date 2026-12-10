@@ -13,8 +13,10 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import ConnectAwsPage from '../page'
+import { securityClaims } from '../SecurityExplanation'
 import { formatScanTime } from '../../services/coverage'
 import type { ServicesCoverage } from '@/lib/services/aws-services.service'
+import type { PolicyCheck } from '@/lib/services/aws-accounts.service'
 import { expectNoRemovedText } from './removedText'
 
 const offered = vi.hoisted(() => ({ version: '1' as '1' | '2' }))
@@ -651,6 +653,39 @@ describe('board 0 rows 16-18: the security panel', () => {
     it('the #416-era row (Compute Optimizer matches, DenyExtras not served): a v2 role that can\'t be confirmed, omitted', async () => {
       await connectedWith({ ...V1, computeOptimizerRead: 'matches', denyExtras: null, roleContractVersion: 'unknown', contractStatus: 'unknown' })
       omitted()
+    })
+
+    // Review RL-1: a role with both v2 policies present and neither matching, or DevControlComputeOptimizerRead
+    // edited and DevControlDenyExtras absent, is a v2 role, not a v1 one. Everything else qualifies for "Not
+    // granted": the compare was read, DevControlReadExtras matches, no ReadOnlyAccess, no other AWS-managed
+    // policy and no other policy counted. So the v2 check is the only reason the group is withheld.
+    const QUALIFIES = { unreadable: false, readExtras: 'matches', readOnlyAccess: false, otherAwsManaged: [] as string[], otherCount: 0 }
+    const RL1_SHAPES = [
+      ['(a) both v2 policies present, neither matches', { computeOptimizerRead: 'differs', denyExtras: 'differs' }],
+      ['(b) DevControlComputeOptimizerRead edited, DevControlDenyExtras absent', { computeOptimizerRead: 'differs', denyExtras: 'missing' }],
+    ] as const
+    const rl1Role = (v2Verdicts: Record<string, string>) => ({ ...V1, ...QUALIFIES, ...v2Verdicts, roleContractVersion: 'none', contractStatus: 'differs' })
+    /** The same role with neither v2 policy: a v1 role, which qualifies. */
+    const rl1V1Twin = (v2Verdicts: Record<string, string>) => ({ ...rl1Role(v2Verdicts), computeOptimizerRead: 'missing', denyExtras: 'missing' })
+
+    it.each(RL1_SHAPES)('RL-1 %s: classified v2, not v1, so "Not granted" is omitted', async (_shape, v2Verdicts) => {
+      // Classified v2: only the v2 verdicts separate it from its v1 twin, which qualifies.
+      expect(securityClaims(false, rl1Role(v2Verdicts) as unknown as PolicyCheck).notGranted).toBe(false)
+      expect(securityClaims(false, rl1V1Twin(v2Verdicts) as unknown as PolicyCheck).notGranted).toBe(true)
+
+      await connectedWith(rl1Role(v2Verdicts))
+      // The compare was read and DevControlReadExtras matches: its deny line shows (singular group).
+      expect(deniedLines()).toEqual([DENY_RE])
+      expect(cant().querySelectorAll(':scope > p')[0].textContent).toBe('Explicitly denied by DevControl’s policy')
+      expect(canRead()).toEqual(SIX)
+      // "Not granted by the DevControl role: changing, stopping or deleting your resources" is not shown.
+      expectNoNotGranted()
+      omitted()
+    })
+
+    it.each(RL1_SHAPES)('RL-1 %s, control: the same role with neither v2 policy is a v1 role, "Not granted" shown', async (_shape, v2Verdicts) => {
+      await connectedWith(rl1V1Twin(v2Verdicts))
+      shown()
     })
 
     // Ruling 3 (review N-3): Can read's Compute Optimizer line follows the connected role's verdict.
