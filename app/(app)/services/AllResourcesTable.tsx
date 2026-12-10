@@ -1,6 +1,6 @@
 'use client'
 
-import { earlierRegionsOf } from '@/lib/multi-region/earlier-scan-copy'
+import { earlierRegionsOf, showsEarlierScanCopy } from '@/lib/multi-region/earlier-scan-copy'
 import { Fragment, useId, useState } from 'react'
 import { CheckCircle2, Layers, RefreshCw, Scan, SearchX } from 'lucide-react'
 import type { AWSService, AWSServicesPage, ServicesCoverage } from '@/lib/services/aws-services.service'
@@ -14,7 +14,7 @@ import { allResourcesScope, REDESIGN_COPY, formerHomeOf } from './redesignModel'
 import type { StatsState } from './SummaryTiles'
 import {
   type AllResourcesFilters, type ShowFilter, MAX_SEARCH_LENGTH,
-  countsAreNarrowed, filterMissTitle, hasActiveFilter, isPositiveEmpty, regionOptionLabel, showsNoFlaggedLine,
+  countsAreNarrowed, filterMissTitle, hasActiveFilter, isPositiveEmpty, listHeaderTotal, regionOptionLabel, showsNoFlaggedLine,
 } from './allResources'
 
 export type AllResourcesState =
@@ -135,7 +135,8 @@ export function AllResourcesTable({
   const filtered = hasActiveFilter(filters)
   const narrowed = countsAreNarrowed(filters)
   const page = state.status === 'ready' ? state.page : null
-  const total = page?.pagination.total
+  // Default-on PR-1 (D5): earlier-scan rows are listed but not counted in the header.
+  const total = listHeaderTotal(page, filters, showsEarlierScanCopy(coverage))
   // The organization's total, only from loaded /stats: never a number from a failed or loading request.
   const orgTotal = !stats.loading && !stats.unavailable && typeof statsData?.total === 'number' ? statsData.total : undefined
 

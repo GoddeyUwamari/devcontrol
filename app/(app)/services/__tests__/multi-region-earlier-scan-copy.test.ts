@@ -11,7 +11,7 @@ import { EARLIER_SCAN_COPY, earlierRegionsOf, showsEarlierScanCopy } from '@/lib
 import { HOME_REGION_ONLY_NOTE, INTERNAL_WARNINGS, describeCoverage, homeRegionOnlyNote, shownWarnings } from '../coverage'
 import { REDESIGN_COPY, describeCoverageCard } from '../redesignModel'
 import { describeRegionCoverage } from '../regionCoverage'
-import { regionOptionLabel } from '../allResources'
+import { DEFAULT_FILTERS, listHeaderTotal, regionOptionLabel } from '../allResources'
 import { regionGaps } from '../servicesTruth'
 import { R_NOW, docExample, flaggedCoverage, tab5 } from './redesign-fixtures'
 import { tab12Coverage } from './home-region-fixtures'
@@ -190,6 +190,20 @@ describe('C-8: the Region filter option', () => {
     expect(regionOptionLabel('us-west-2', 5, 'us-west-2', 'us-east-1', ['us-west-2'])).toBe('us-west-2, home (5)')
     expect(regionOptionLabel('global', 2, 'us-west-2', null, earlier)).toBe('global, CloudFront (2)')
     expect(regionOptionLabel('eu-west-1', 3, 'us-west-2')).toBe('eu-west-1 (3)')
+  })
+})
+
+describe('D5: the All resources header counts what the server counts', () => {
+  const page = { services: [], pagination: { page: 1, limit: 50, total: 18, total_pages: 1, has_more: false }, counts: { needs_attention: 2, no_flagged_issues: 12 } } as any
+  it('earlier-scan rows listed: the counts (they leave them out); the pager keeps the listed total', () => {
+    expect(listHeaderTotal(page, DEFAULT_FILTERS, true)).toBe(14)
+    expect(listHeaderTotal(page, { ...DEFAULT_FILTERS, show: 'needs_attention' }, true)).toBe(2)
+    expect(listHeaderTotal(page, { ...DEFAULT_FILTERS, show: 'unowned' }, true)).toBe(14)
+  })
+  it('otherwise the listed total, exactly as before; no page, no number', () => {
+    expect(listHeaderTotal(page, DEFAULT_FILTERS, false)).toBe(18)
+    expect(listHeaderTotal(page, { ...DEFAULT_FILTERS, show: 'needs_attention' }, false)).toBe(18)
+    expect(listHeaderTotal(null, DEFAULT_FILTERS, true)).toBeUndefined()
   })
 })
 

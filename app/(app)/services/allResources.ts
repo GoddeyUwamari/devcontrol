@@ -100,6 +100,18 @@ export function regionOptionLabel(region: string, count: number, homeRegion: str
   return `${what} (${count})`
 }
 
+/**
+ * The All resources header's count. Default-on PR-1 (D5, OD-5): while rows from an earlier scan of
+ * regions not scanned now are listed (coverage earlier_regions), they are in no count, so the header
+ * takes the server's counts, which leave them out; the pager keeps the listed total. Otherwise the
+ * listed total, exactly as before.
+ */
+export function listHeaderTotal(page: AWSServicesPage | null, filters: AllResourcesFilters, earlierScan: boolean): number | undefined {
+  if (!page) return undefined
+  if (!earlierScan) return page.pagination.total
+  return filters.show === 'needs_attention' ? page.counts.needs_attention : page.counts.needs_attention + page.counts.no_flagged_issues
+}
+
 const SEVERITY_RANK: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3 }
 
 /**
