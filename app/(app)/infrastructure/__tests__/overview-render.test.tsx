@@ -808,6 +808,43 @@ describe('PR 3d-2 wording and links', () => {
     expect(document.body.textContent).not.toContain('from an earlier scan')
   })
 
+  it('FD-1 / review RR10: exactly one row from an earlier scan (k = 1) reads "View all {n} · 1 from an earlier scan →"', async () => {
+    const page = attentionPage(undefined, 40)
+    m.responses['GET /api/services'] = ok({ ...page, counts: { ...page.counts, from_earlier_scan: 1 } })
+    await renderSettled()
+    expect(linkTo('View all 40 · 1 from an earlier scan →')).toEqual(['/services?show=needs_attention'])
+    expect(screen.queryByRole('link', { name: /^View all 40 in Services & Ownership/ })).toBeNull()
+  })
+
+  it('review RR-M1: OFF state, a row from an earlier scan is labelled and its Review shows its own last-seen time, never the latest scan\'s', async () => {
+    const lastSeen = '2026-09-01T08:00:00Z'
+    m.responses['GET /api/services/coverage'] = ok(coverage({ earlier_regions: [{ region: 'eu-west-1', resources: 1, last_success_at: lastSeen, former_home: false }] }))
+    const old = service('old-db', { type: 'rds', aws_region: 'eu-west-1', priority_severity: 'critical', attention_cause: 'finding', reason: 'RDS instance is publicly accessible', last_seen_at: lastSeen, from_earlier_scan: true })
+    const page = attentionPage([old, ...attentionPage().services], 7)
+    m.responses['GET /api/services'] = ok({ ...page, counts: { ...page.counts, from_earlier_scan: 1 } })
+    await renderSettled()
+    const table = screen.getByRole('region', { name: 'What needs attention' }).querySelector('table')!
+    // The label on exactly that row, as the Services list shows it.
+    const labels = within(table).getAllByTestId('from-earlier-scan')
+    expect(labels).toHaveLength(1)
+    expect(labels[0]).toHaveTextContent('from an earlier scan')
+    const oldButton = within(table).getByRole('button', { name: 'Review old-db' })
+    expect(oldButton.closest('tr')).toContainElement(labels[0])
+    fireEvent.click(oldButton)
+    const detail = document.getElementById(oldButton.getAttribute('aria-controls')!)!
+    expect(detail).toHaveTextContent('Found on the scan that finished Sep 1')
+    expect(detail).toHaveTextContent('September 1, 2026 at 8:00:00 AM UTC')
+    expect(detail).not.toHaveTextContent('today')
+    expect(detail).not.toHaveTextContent('October 23, 2026')
+    // An in-scope row is exactly as before: no label, the latest scan's time.
+    fireEvent.click(oldButton)
+    const inScope = within(table).getByRole('button', { name: 'Review db-prod' })
+    expect(inScope.closest('tr')!.querySelector('[data-testid="from-earlier-scan"]')).toBeNull()
+    fireEvent.click(inScope)
+    const inScopeDetail = document.getElementById(inScope.getAttribute('aria-controls')!)!
+    expect(inScopeDetail).toHaveTextContent('Found on the scan that finished today, 1:00 PM')
+  })
+
   it('D7: the notice\'s one region link reads "Region coverage →" to the card, with the Services V2 and M6 flags on; "View regions" is gone', async () => {
     vi.stubEnv('NEXT_PUBLIC_SERVICES_V2', 'true')
     vi.stubEnv('NEXT_PUBLIC_SERVICES_COVERAGE_M6', 'true')

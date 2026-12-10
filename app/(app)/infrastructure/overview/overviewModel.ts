@@ -191,6 +191,12 @@ export interface AttentionRow {
   region: string
   found: string
   foundAt: string | null
+  /**
+   * Multi-region default-on PR-1 (re-review RR-M1): present only on a resource row from an earlier scan of a
+   * region not scanned now (the answer's from_earlier_scan). The row then says so (C-5, REDESIGN_COPY.fromEarlier)
+   * and its foundAt is its own last_seen_at, never the latest scan's time, which did not reach its region.
+   */
+  fromEarlierScan?: true
   /** A security group's sg- ID when the row shows its name instead (redesign R7): shown in the Review expansion only. */
   resourceId?: string | null
   nextStep: { text: string } | { link: string; href: string } | null
@@ -269,6 +275,8 @@ export function rankAttention(resources: AWSService[], accountFindings: AccountS
   const ranked: Ranked[] = []
   for (const r of resources) {
     const cause = r.attention_cause
+    // RR-M1: a row from an earlier scan was last seen by that scan, not by the latest one.
+    const earlier = r.from_earlier_scan === true
     ranked.push({
       rank: SEVERITY_RANK[r.priority_severity ?? ''] ?? 4,
       cost: pricedAmount(toInventoryCostView(r.cost)),
@@ -284,7 +292,8 @@ export function rankAttention(resources: AWSService[], accountFindings: AccountS
         resourceKind: typeLabel(r.type),
         region: regionLabel(r.aws_region),
         found: r.reason ?? '—',
-        foundAt,
+        foundAt: earlier ? r.last_seen_at ?? null : foundAt,
+        ...(earlier ? { fromEarlierScan: true as const } : {}),
         nextStep: cause === 'cost_recommendation' ? { link: 'Review recommendations →', href: '/cost-optimization' }
           : cause === 'finding' ? { link: 'Review on the Security page →', href: '/security' }
           : null,

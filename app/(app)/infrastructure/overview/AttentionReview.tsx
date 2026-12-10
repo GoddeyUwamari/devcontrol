@@ -6,12 +6,18 @@ import { RefreshCw } from 'lucide-react'
 import { SeverityBadge } from '@/components/ui/severity-badge'
 import { RichText } from '../../services/ScanTime'
 import { OVERVIEW_COPY, type AttentionRow, type AttentionView } from './overviewModel'
+import { REDESIGN_COPY } from '../../services/redesignModel'
 import { fromEarlierScanSuffix } from '../../services/allResources'
 
 /**
  * The Review expansion: display only. It makes no request, mutation or
  * navigation; links inside it are plain navigation to existing pages.
  */
+/** RR-M1 (multi-region default-on PR-1): the C-5 label under a row from an earlier scan, as the Services list shows it (FD-1). */
+function FromEarlierScan() {
+  return <span data-testid="from-earlier-scan" className="block text-meta font-normal text-slate-600">{REDESIGN_COPY.fromEarlier}</span>
+}
+
 function ReviewDetail({ row, now }: { row: AttentionRow; now: number }) {
   return (
     <dl className="m-0 grid grid-cols-1 gap-3 text-ui sm:grid-cols-3">
@@ -101,7 +107,7 @@ export function AttentionReview({ view, now, onRetry }: { view: AttentionView; n
                 <Fragment key={row.key}>
                   <tr className="border-b border-slate-100 align-middle">
                     <td className="whitespace-nowrap px-4 py-3"><SeverityBadge severity={row.severity.severity} label={row.severity.label} /></td>
-                    <th scope="row" className="px-3 py-3 text-left font-normal text-slate-900">{row.issue}</th>
+                    <th scope="row" className="px-3 py-3 text-left font-normal text-slate-900">{row.issue}{row.fromEarlierScan && <FromEarlierScan />}</th>
                     <td className="px-3 py-3">
                       <span className="flex flex-col">
                         <span className="break-words font-medium text-slate-900">{row.resource}</span>
@@ -133,7 +139,7 @@ export function AttentionReview({ view, now, onRetry }: { view: AttentionView; n
                   <SeverityBadge severity={row.severity.severity} label={row.severity.label} className="w-fit" />
                   <span className="font-mono text-meta text-slate-600">{row.region}</span>
                 </span>
-                <p className="m-0 text-ui font-medium text-slate-900">{row.issue}</p>
+                <p className="m-0 text-ui font-medium text-slate-900">{row.issue}{row.fromEarlierScan && <FromEarlierScan />}</p>
                 <p className="m-0 break-words text-meta text-slate-600">{row.resource} · {row.resourceKind}</p>
                 <ReviewButton row={row} open={isOpen} controls={id} onToggle={() => toggle(row.key)} full />
                 {isOpen && <div id={id}><ReviewDetail row={row} now={now} /></div>}
