@@ -9,7 +9,7 @@ import { discoveryRateLimiter } from '../middleware/rateLimiter';
 import { checkDiscoveryLimit, serviceCapacityOf, serviceLimitMessage } from '../middleware/subscription.middleware';
 import { PLAN_NAME } from '../config/plan-names';
 import { isDemoOrganization } from '../demo/demo-workspace';
-import { AWSResourceDiscoveryService } from '../services/awsResourceDiscovery';
+import { AWSResourceDiscoveryService, multiRegionAtStartOf } from '../services/awsResourceDiscovery';
 import { SCAN_BUSY_MESSAGE, isScanBusy } from '../services/scan-session';
 import { isPlatformAwsCredentialsUnavailable, PLATFORM_AWS_UNAVAILABLE_MESSAGE } from '../services/platform-sts';
 import { OrganizationAccessError, requireCurrentRole } from '../services/organization-authorization';
@@ -18,7 +18,8 @@ import { lifecycleStateFor } from '../utils/resourceLifecycle';
 import { countEligibleAwsAccounts } from '../repositories/aws-accounts.repository';
 import { AWS_ACCOUNT_AMBIGUOUS_MESSAGE, isAwsAccountAmbiguous, isAwsAccountNotConnected } from '../repositories/aws-accounts.repository';
 import { AWS_NOT_CONNECTED_CODE, SCAN_NOT_CONNECTED_MESSAGE } from '../services/aws-connection-messages';
-import { ScanRegionsChecked, isMultiRegionDiscoveryOn, readScanRegionsChecked } from '../repositories/multi-region-coverage.repository';
+import { ScanRegionsChecked, readScanRegionsChecked } from '../repositories/multi-region-coverage.repository';
+import { readDiscoveryScope, resolveMultiRegionDiscovery, resourceInScope, resourceInScopeSql, type DiscoveryScope } from '../repositories/multi-region-switch.repository';
 import { INLINE_TAG_TYPES } from '../services/complianceScanner';
 import { displayIssue } from '../services/finding-display';
 import { inventoryCost, inventoryCostColumns } from '../services/inventory-cost';
@@ -506,7 +507,7 @@ function attentionOf(row: AttentionInputs) {
   return { status, ...deriveAttention(status, row.compliance_issues, row.cost_recommendations) };
 }
 
-async function fetchServices(orgId: string, filters: ServiceListFilters) {
+async function fetchServices(orgId: string, filters: ServiceListFilters, scope?: DiscoveryScope) {
   const { where, values } = inventoryWhere(orgId, filters);
 
   // One statement, so the rows, the total and the counts the list derives from
@@ -569,6 +570,9 @@ async function fetchServices(orgId: string, filters: ServiceListFilters) {
       ownership:    row.ownership as Ownership,
       // Why a resource that needs attention does (attentionCauseOf); null otherwise.
       attention_cause: attentionCauseOf(attention),
+      // Default-on PR-1 (D5, OD-5): only on a row an earlier scan found in a region not
+      // scanned now, while multi-region discovery is off. Still listed; in no count.
+      ...(scope && !resourceInScope(scope, { resource_type: row.type, region: row.aws_region }) ? { from_earlier_scan: true as const } : {}),
     };
   });
 }
@@ -609,8 +613,14 @@ export const MAX_PAGE_SIZE = 100;
 export interface ServicesListPage {
   services: ServiceRowOut[];
   pagination: { page: number; limit: number; total: number; total_pages: number; has_more: boolean };
-  /** The filtered set (type/env/search) split by the predicate; ?needs_attention does not narrow these. */
-  counts: { needs_attention: number; no_flagged_issues: number };
+  /**
+   * The filtered set (type/env/search) split by the predicate; ?needs_attention does not narrow these.
+   * Default-on PR-1 (FD-3, FD-1): from_earlier_scan is present only while the discovery scope is
+   * limited. It counts the rows marked from_earlier_scan in exactly the set pagination.total counts
+   * (after ?needs_attention), so a header or link can say how many of the listed rows are from an
+   * earlier scan. needs_attention and no_flagged_issues leave those rows out.
+   */
+  counts: { needs_attention: number; no_flagged_issues: number; from_earlier_scan?: number };
 }
 
 /**
@@ -626,9 +636,14 @@ async function listServices(
   filters: ServiceListFilters,
   options: { needsAttention?: boolean; page: number; limit: number; sort?: ServicesSort }
 ): Promise<ServicesListPage> {
-  const all = await fetchServices(orgId, filters);
+  // Default-on PR-1 (D5, OD-5): rows from an earlier scan stay listed (and filtered) but
+  // are in neither count. Without a limited scope, counts are exactly as before.
+  const scope = await readDiscoveryScope(pool, orgId, { logLabel: null });
+  const all = await fetchServices(orgId, filters, scope.limited ? scope : undefined);
   const needsAttention = all.filter((s) => s.needs_attention);
-  const counts = { needs_attention: needsAttention.length, no_flagged_issues: all.length - needsAttention.length };
+  const counted = scope.limited ? all.filter((s) => !('from_earlier_scan' in s)) : all;
+  const countedAttention = scope.limited ? counted.filter((s) => s.needs_attention).length : needsAttention.length;
+  const counts = { needs_attention: countedAttention, no_flagged_issues: counted.length - countedAttention };
 
   const selected = options.needsAttention === true ? needsAttention.sort(byPriorityThenName)
     : options.needsAttention === false ? all.filter((s) => !s.needs_attention).sort(byNameThenId)
@@ -637,10 +652,12 @@ async function listServices(
   const total = selected.length;
   const totalPages = Math.ceil(total / options.limit);
   const start = (options.page - 1) * options.limit;
+  // FD-3 / FD-1: over `selected`, the set pagination.total counts; only while limited (else as before).
+  const fromEarlier = scope.limited ? { from_earlier_scan: selected.filter((s) => 'from_earlier_scan' in s).length } : {};
   return {
     services: selected.slice(start, start + options.limit),
     pagination: { page: options.page, limit: options.limit, total, total_pages: totalPages, has_more: options.page < totalPages },
-    counts,
+    counts: { ...counts, ...fromEarlier },
   };
 }
 
@@ -762,14 +779,23 @@ router.get('/stats', authenticateToken, async (req: Request, res: Response): Pro
     // facets is one row, so the LEFT JOIN returns it even with no resources. It is
     // returned on that one row only (rn 1, or the lone row of an empty inventory),
     // not repeated on every resource row.
+    //
+    // Default-on PR-1 (D5, OD-4): while multi-region discovery is off, resources from an
+    // earlier scan of a region not scanned now are in no count here (inScope); the regions
+    // facet, the list's ?region values, still lists every region with its listed rows. With
+    // no limited scope, the statement is exactly as before.
     const { where, values } = inventoryWhere(orgId, {});
+    const inScope = resourceInScopeSql(await readDiscoveryScope(pool, orgId, { logLabel: null }), 'r');
+    const regionsFrom = inScope === ''
+      ? 'inv'
+      : `(SELECT r.region FROM ${INVENTORY_FROM} WHERE ${where}) listed`;
     const { rows } = await pool.query(
       `WITH inv AS (
          SELECT ROW_NUMBER() OVER () AS rn, r.id, r.resource_type AS type, r.status AS raw_status, r.compliance_issues,
                 ${COST_RECOMMENDATIONS_SQL} AS cost_recommendations,
                 r.region, r.service_id, tg.team_tag, os.ownership
            FROM ${INVENTORY_FROM}
-          WHERE ${where}
+          WHERE ${where}${inScope}
        ),
        facets AS (
          SELECT json_build_object(
@@ -784,7 +810,7 @@ router.get('/stats', authenticateToken, async (req: Request, res: Response): Pro
              '{}'::json),
            'regions', COALESCE(
              (SELECT json_agg(json_build_object('region', region, 'count', n) ORDER BY n DESC, region COLLATE "C")
-                FROM (SELECT region, COUNT(*) AS n FROM inv GROUP BY region) g),
+                FROM (SELECT region, COUNT(*) AS n FROM ${regionsFrom} GROUP BY region) g),
              '[]'::json),
            'teams', (
              SELECT json_build_object(
@@ -847,13 +873,18 @@ router.get('/stats', authenticateToken, async (req: Request, res: Response): Pro
 // ─── POST /api/services/discover ─────────────────────────────────────────────
 
 /**
- * The discover result's regions_checked (multi-region PR 2): present only when the
- * organization's multi_region_discovery flag is on; counts, no copy (PR 3 words them).
+ * The discover result's regions_checked (multi-region PR 2): present only when multi-region
+ * discovery was on for the scan; counts, no copy (PR 3 words them). Default-on PR-1 (D3): the
+ * scan's own start state decides, so a scan that started on reports the regions it checked
+ * (its job also carries multi_region_switched_off if the setting went off while it ran). A
+ * joined scan's result has no start state: the resolver's answer now decides (OD-9).
  * Fail-soft: a read that fails leaves the key out (logged by error name), never the scan's answer.
  */
-async function discoverRegionsChecked(orgId: string, jobId: string): Promise<{ regions_checked?: ScanRegionsChecked }> {
+async function discoverRegionsChecked(orgId: string, jobId: string, multiRegionAtStart: boolean | undefined): Promise<{ regions_checked?: ScanRegionsChecked }> {
   try {
-    if (!(await isMultiRegionDiscoveryOn(pool, orgId, '[Services/discover]'))) return {};
+    const on = multiRegionAtStart
+      ?? (await resolveMultiRegionDiscovery(pool, orgId, 'workspace_default', { logLabel: '[Services/discover]' })).effective;
+    if (!on) return {};
     const checked = await readScanRegionsChecked(pool, orgId, jobId);
     return checked ? { regions_checked: checked } : {};
   } catch (error: unknown) {
@@ -882,7 +913,7 @@ router.post('/discover', authenticateToken, requireMember, checkDiscoveryLimit, 
       jobId:      result.job_id,
       // Multi-region PR 2: how this scan's regions came out, for a flagged organization
       // only; without the flag the response is exactly as before.
-      ...(await discoverRegionsChecked(orgId, result.job_id)),
+      ...(await discoverRegionsChecked(orgId, result.job_id, multiRegionAtStartOf(result))),
     });
   } catch (err: any) {
     // No eligible AWS account (PR1): refused by the discovery guard before anything

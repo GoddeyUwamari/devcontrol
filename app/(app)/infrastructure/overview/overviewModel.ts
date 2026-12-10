@@ -167,7 +167,8 @@ export function resourceFindingCounts(stats: Loadable<AWSServicesStats>): Severi
 export function accountFindingCounts(findings: Loadable<AccountSecurityFinding[]>): SeverityCounts | null {
   if (findings.status !== 'ready') return null
   const counts: SeverityCounts = { critical: 0, high: 0, medium: 0, low: 0 }
-  for (const f of findings.data) if (isOpenAccountFinding(f) && f.severity in counts) counts[f.severity] += 1
+  // OD-5 (default-on PR-1): a finding from an earlier scan of a region not scanned now is in no count.
+  for (const f of findings.data) if (isOpenAccountFinding(f) && !f.from_earlier_scan && f.severity in counts) counts[f.severity] += 1
   return counts
 }
 
@@ -190,6 +191,13 @@ export interface AttentionRow {
   region: string
   found: string
   foundAt: string | null
+  /**
+   * Multi-region default-on PR-1 (re-review RR-M1, RC-M1): present only on a resource row or an account finding
+   * from an earlier scan of a region not scanned now (the answer's from_earlier_scan). The row then says so (C-5,
+   * REDESIGN_COPY.fromEarlier) and its foundAt is its own last_seen_at, never the latest scan's time, which did not
+   * reach its region (an account finding's foundAt is always its own last_seen_at).
+   */
+  fromEarlierScan?: true
   /** A security group's sg- ID when the row shows its name instead (redesign R7): shown in the Review expansion only. */
   resourceId?: string | null
   nextStep: { text: string } | { link: string; href: string } | null
@@ -268,6 +276,8 @@ export function rankAttention(resources: AWSService[], accountFindings: AccountS
   const ranked: Ranked[] = []
   for (const r of resources) {
     const cause = r.attention_cause
+    // RR-M1: a row from an earlier scan was last seen by that scan, not by the latest one.
+    const earlier = r.from_earlier_scan === true
     ranked.push({
       rank: SEVERITY_RANK[r.priority_severity ?? ''] ?? 4,
       cost: pricedAmount(toInventoryCostView(r.cost)),
@@ -283,7 +293,8 @@ export function rankAttention(resources: AWSService[], accountFindings: AccountS
         resourceKind: typeLabel(r.type),
         region: regionLabel(r.aws_region),
         found: r.reason ?? '—',
-        foundAt,
+        foundAt: earlier ? r.last_seen_at ?? null : foundAt,
+        ...(earlier ? { fromEarlierScan: true as const } : {}),
         nextStep: cause === 'cost_recommendation' ? { link: 'Review recommendations →', href: '/cost-optimization' }
           : cause === 'finding' ? { link: 'Review on the Security page →', href: '/security' }
           : null,
@@ -310,6 +321,8 @@ export function rankAttention(resources: AWSService[], accountFindings: AccountS
         region: f.region ?? 'Global (IAM)',
         found: `${f.title} (${kind === 'Account' ? 'account-level' : kind.toLowerCase()})`,
         foundAt: f.last_seen_at ?? null,
+        // RC-M1: a security-group finding of a region not scanned now is never re-checked while multi-region is off.
+        ...(f.from_earlier_scan ? { fromEarlierScan: true as const } : {}),
         resourceId: sg?.name && sg.id ? sg.id : null,
         nextStep: f.recommendation ? { text: f.recommendation } : null,
       },
@@ -338,6 +351,12 @@ export type AttentionView =
     resourceError: boolean
     accountError: boolean
     viewAll: number | null
+    /**
+     * Multi-region default-on PR-1 (founder FD-1, fix round 1 follow-up): of the viewAll rows the link opens
+     * (/services?show=needs_attention, the same needs-attention set this answer counts), how many are from an
+     * earlier scan of a region not scanned now: the answer's counts.from_earlier_scan; 0 when it has none.
+     */
+    viewAllFromEarlier: number
     securityLink: boolean
     firstHundred: boolean
     /** Only with no rows: what is known, per source (never "nothing" while a source is unknown). */
@@ -646,7 +665,7 @@ function attentionView(i: OverviewInputs, coverage: ServicesCoverage | null): At
   const foundAt = coverage ? lastCompletedIso(coverage) : null
   const rows = rankAttention(page?.services ?? [], accounts, foundAt)
   const accountTotal = acc.status === 'ready'
-    ? accounts.filter((f) => isOpenAccountFinding(f) && (f.severity === 'critical' || f.severity === 'high')).length
+    ? accounts.filter((f) => isOpenAccountFinding(f) && !f.from_earlier_scan && (f.severity === 'critical' || f.severity === 'high')).length
     : null
   let empty: { text: string; scope: string | null } | null = null
   if (rows.length === 0) {
@@ -666,6 +685,7 @@ function attentionView(i: OverviewInputs, coverage: ServicesCoverage | null): At
     resourceError: !page,
     accountError: acc.status === 'error',
     viewAll: total > ATTENTION_SHOWN ? total : null,
+    viewAllFromEarlier: page?.counts?.from_earlier_scan ?? 0,
     securityLink: (accountTotal ?? 0) > 0,
     firstHundred: !!page && page.pagination.total > page.services.length,
     empty,

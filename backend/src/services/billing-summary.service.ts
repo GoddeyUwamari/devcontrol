@@ -57,7 +57,12 @@ export interface BillingSummary {
     eligible: boolean;
   };
   usage: {
-    awsResources: { used: number; limit: number | null } | null;
+    /**
+     * notCountedFromEarlierScans (default-on PR-1, D5): present only while multi-region
+     * discovery is off and resources from an earlier scan of a region not scanned now are
+     * left out of `used` (the usage line says so).
+     */
+    awsResources: { used: number; limit: number | null; notCountedFromEarlierScans?: number } | null;
     services: { used: number; limit: number | null } | null;
   };
   actions: {
@@ -97,7 +102,11 @@ async function snapshotFor(subscriptionId: string): Promise<SubscriptionSnapshot
 async function awsResourceUsageOf(organizationId: string): Promise<BillingSummary['usage']['awsResources']> {
   try {
     const { limits, usage } = await getResourceUsage(organizationId);
-    return { used: usage.awsResources, limit: limits.maxResources === -1 ? null : limits.maxResources };
+    return {
+      used: usage.awsResources,
+      limit: limits.maxResources === -1 ? null : limits.maxResources,
+      ...(usage.awsResourcesNotCounted !== undefined ? { notCountedFromEarlierScans: usage.awsResourcesNotCounted } : {}),
+    };
   } catch (error) {
     console.error(`[Billing] Could not read AWS resource usage for organization ${organizationId}:`, error instanceof Error ? error.name : 'error');
     return null;

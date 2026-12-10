@@ -520,3 +520,53 @@ describe('findings list (read-only; founder answers 7–10, e2 13–16)', () => 
     }
   })
 })
+
+describe('RC-M1 (multi-region default-on PR-1): a finding from an earlier scan of a region not scanned now', () => {
+  const rdp = (earlier = true) => finding({
+    id: 'af-rdp', category: 'networking', region: 'eu-west-1', severity: 'critical', title: 'RDP open to the world',
+    resource_identifier: 'arn:aws:ec2:eu-west-1:000000000000:security-group/sg-0aaaaaaaaaaaaaaaa', ...(earlier ? { from_earlier_scan: true } : {}),
+  })
+  const withRdp = async () => {
+    const base = (connectedRoutes()['GET /api/security/account-findings'] as { body: { data: unknown[] } }).body.data
+    return show({ 'GET /api/security/account-findings': ok([rdp(), ...base]) })
+  }
+  const rowOf = (title: string) => within(findings()).getAllByTestId('security-row').filter((r) => r.textContent?.includes(title))
+
+  it('is listed with the "from an earlier scan" label, in the list and grouped; an in-scope finding has none', async () => {
+    await withRdp()
+    const [row] = rowOf('RDP open to the world')
+    expect(within(row).getByTestId('from-earlier-scan')).toHaveTextContent(/^from an earlier scan$/)
+    expect(within(findings()).getAllByTestId('from-earlier-scan')).toHaveLength(1)
+    // The in-scope security-group finding (SSH from anywhere, us-east-1).
+    const ssh = findings().querySelector('[data-testid="security-row"][data-row-id="account:af-admin"]') as HTMLElement
+    expect(ssh).not.toBeNull()
+    expect(within(ssh).queryByTestId('from-earlier-scan')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Group by issue' }))
+    const [grouped] = rowOf('RDP open to the world')
+    expect(within(grouped).getByTestId('from-earlier-scan')).toHaveTextContent('from an earlier scan')
+    // The group header counts the rows it lists and names the earlier-scan part (FD-3); the others are unchanged.
+    const headers = within(findings()).getAllByRole('heading', { level: 3 }).map((h) => h.textContent)
+    expect(headers.filter((h) => h?.includes('from an earlier scan'))).toEqual(['RDP open to the world · 1 · 1 from an earlier scan'])
+  })
+
+  it('counts: each filter counts the rows it lists and names the earlier-scan part; the banner leaves it out (OD-5)', async () => {
+    await withRdp()
+    expect(filter(/^All/).textContent).toBe('All 5 · 1 from an earlier scan')
+    expect(filter(/^Account/).textContent).toBe('Account 4 · 1 from an earlier scan')
+    expect(filter(/^Resources/).textContent).toBe('Resources 1')
+    expect(within(findings()).getAllByTestId('security-row')).toHaveLength(5)
+    fireEvent.click(filter(/^Account/))
+    expect(within(findings()).getAllByTestId('security-row')).toHaveLength(4)
+    // The banner is the same as without it: a stale critical never says "need review" as a current one.
+    expect(screen.getByTestId('security-banner')).toHaveTextContent('1 critical and 1 high-severity findings need review')
+  })
+
+  it('another workspace (the same finding, nothing from an earlier scan): no label, counted as before', async () => {
+    const base = (connectedRoutes()['GET /api/security/account-findings'] as { body: { data: unknown[] } }).body.data
+    await show({ 'GET /api/security/account-findings': ok([rdp(false), ...base]) })
+    expect(screen.queryAllByTestId('from-earlier-scan')).toHaveLength(0)
+    expect(document.body.textContent).not.toContain('from an earlier scan')
+    expect(filter(/^All/).textContent).toBe('All 5')
+    expect(screen.getByTestId('security-banner')).toHaveTextContent('2 critical and 1 high-severity findings need review')
+  })
+})

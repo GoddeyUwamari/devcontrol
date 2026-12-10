@@ -57,13 +57,12 @@ import {
   isAwsAccountAmbiguous,
 } from '../repositories/aws-accounts.repository';
 import {
-  MULTI_REGION_DISCOVERY_FLAG,
   getJobLease,
   getScanLease,
-  isOrganizationFeatureEnabled,
   listAccountRegions,
   type AccountRegion,
 } from '../repositories/multi-region-foundation.repository';
+import { resolveMultiRegionDiscovery } from '../repositories/multi-region-switch.repository';
 import { HOME_REGION_SCOPED_ISSUE_LIST } from '../repositories/cost-recommendations.repository';
 import { insertAuditEventInTransaction, type AuditRequestContext } from './auditEvents.service';
 import { withConnectionChange, type FenceConnectionSource } from './aws-connection-fence';
@@ -166,23 +165,41 @@ export interface HomeRegionChangeResult {
   cost_findings_removed: CostFindingCounts;
 }
 
-/** The pieces a decision is made from, read on one tagged connection. */
-interface ChangeState {
+/** What a refusal is decided from (refusalFor): the region list and the scan leases. */
+interface RefusalState {
   regions: AccountRegion[];
-  multiRegion: boolean;
   scanInProgress: boolean;
 }
 
-async function readState(db: Db, organizationId: string, awsAccountId: string): Promise<ChangeState> {
-  const regions = await listAccountRegions(db, organizationId, awsAccountId);
-  const multiRegion = await isOrganizationFeatureEnabled(db, organizationId, MULTI_REGION_DISCOVERY_FLAG);
+/** The pieces a decision is made from, read on one tagged connection. */
+interface ChangeState extends RefusalState {
+  multiRegion: boolean;
+}
+
+async function readLeases(db: Db, organizationId: string, awsAccountId: string): Promise<boolean> {
   const scanLease = await getScanLease(db, organizationId, awsAccountId, SCAN_KIND_DISCOVERY);
   const jobLease = await getJobLease(db, organizationId, DISCOVERY_JOB_NAME);
-  return { regions, multiRegion, scanInProgress: scanLease?.held === true || jobLease?.held === true };
+  return scanLease?.held === true || jobLease?.held === true;
+}
+
+/**
+ * Outside any transaction only: whether multi-region discovery is on comes from the one
+ * resolver (default-on PR-1), which never throws; a setting it cannot read is off.
+ */
+async function readState(db: Db, organizationId: string, awsAccountId: string, awsAccountRowId: string): Promise<ChangeState> {
+  const regions = await listAccountRegions(db, organizationId, awsAccountId);
+  const multiRegion = (await resolveMultiRegionDiscovery(db, organizationId, { awsAccountRowId }, { logLabel: null })).effective;
+  return { regions, multiRegion, scanInProgress: await readLeases(db, organizationId, awsAccountId) };
+}
+
+/** Inside the change's transaction: the refusal's inputs only (no setting is read there). */
+async function readRefusalState(db: Db, organizationId: string, awsAccountId: string): Promise<RefusalState> {
+  const regions = await listAccountRegions(db, organizationId, awsAccountId);
+  return { regions, scanInProgress: await readLeases(db, organizationId, awsAccountId) };
 }
 
 /** Whether `region` may become the home region of an account whose home region is `current`. Null: yes. */
-export function refusalFor(region: string, current: string, state: ChangeState): HomeRegionRefusal | null {
+export function refusalFor(region: string, current: string, state: RefusalState): HomeRegionRefusal | null {
   if (!isRegionCode(region)) return 'invalid_region';
   if (region === current) return 'unchanged';
   if (state.regions.length === 0) return 'region_list_unknown';
@@ -274,7 +291,7 @@ export async function previewHomeRegionChange(
   const current = homeRegionOf(account);
   const awsAccountId = awsAccountIdOf(account)!;
   return onTagged(source, organizationId, async (client) => {
-    const state = await readState(client, organizationId, awsAccountId);
+    const state = await readState(client, organizationId, awsAccountId, account.id);
     const preview: HomeRegionPreview = {
       current_home_region: current,
       multi_region: state.multiRegion,
@@ -349,7 +366,7 @@ export async function changeHomeRegion(
   const validated = await eligibleAccount(source, organizationId);
   const from = homeRegionOf(validated);
   const awsAccountId = awsAccountIdOf(validated)!;
-  const before = await onTagged(source, organizationId, (client) => readState(client, organizationId, awsAccountId));
+  const before = await onTagged(source, organizationId, (client) => readState(client, organizationId, awsAccountId, validated.id));
   const refused = refusalFor(to, from, before);
   if (refused) throw new HomeRegionChangeRefusedError(refused);
 
@@ -367,7 +384,7 @@ export async function changeHomeRegion(
         throw new HomeRegionChangeRefusedError('connection_changed');
       }
       // 2. Region list and leases again, under the lock.
-      const refusal = refusalFor(to, from, await readState(client, organizationId, awsAccountId));
+      const refusal = refusalFor(to, from, await readRefusalState(client, organizationId, awsAccountId));
       if (refusal) throw new HomeRegionChangeRefusedError(refusal);
 
       // 3. Compare-and-set on the raw stored region (NULL reads as the default home region).

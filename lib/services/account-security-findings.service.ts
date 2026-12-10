@@ -90,6 +90,8 @@ export interface AccountSecurityFinding {
    * accepted as a risk. The same rule as GET /stats counts. Absent from a backend before PR B.
    */
   is_open?: boolean;
+  /** Multi-region default-on PR-1 (D5, OD-5): a finding of a region not scanned now, from an earlier scan; listed, in no count. */
+  from_earlier_scan?: true
 }
 
 export interface AccountFindingStats {

@@ -93,6 +93,7 @@
     "notdone": "Not ready / not reached / not finished: the last scan didn't check this region; the next scan tries again",
     "not_scanned": "Not scanned yet: enabled in this account, not scanned yet",
     "no_longer": "No longer scanned: your former home region; it isn't scanned while multi-region scanning is off",
+    "not_scanned_now": "Not scanned now: resources listed here are from an earlier scan",
     "not_enabled": "Not enabled: an opt-in region this account hasn't enabled; nothing to scan"
   },
   "page": {

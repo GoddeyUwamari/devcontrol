@@ -28,6 +28,8 @@ import { Textarea } from '@/components/ui/textarea'
 import { logError } from '@/lib/safe-log'
 import dynamic from 'next/dynamic'
 import { isSecurityV2Enabled } from './securityV2Flag'
+import { REDESIGN_COPY } from '../services/redesignModel'
+import { fromEarlierScanSuffix } from '../services/allResources'
 
 type FrameworkDisplay = { id: string; name: string; complianceScore: number; status: 'passing' | 'in_progress' | 'failing' }
 
@@ -56,6 +58,8 @@ type FindingDisplay = {
   frameworkMapping: FrameworkMapping | null
   /** false for demo/fallback rows — disposition actions only make sense against real findings. */
   actionable: boolean
+  /** Multi-region default-on PR-1 (RC-M1, OD-5): of a region not scanned now, from an earlier scan; listed, labelled. */
+  fromEarlierScan?: true
 }
 
 const FALLBACK_FINDINGS: FindingDisplay[] = [
@@ -304,6 +308,7 @@ function SecurityContent() {
         derivedStatus: f.derived_status,
         frameworkMapping: f.framework_mapping,
         actionable: true,
+        ...(f.from_earlier_scan ? { fromEarlierScan: true as const } : {}),
       })) ?? [])
 
   const runDisposition = async (id: string, action: 'acknowledge' | 'dismiss' | 'accept-risk', note?: string) => {
@@ -765,7 +770,7 @@ function SecurityContent() {
               above), so this count is always the true total, not a page/slice size. */}
           {!findingsLoading && !findingsUnavailable && (
             <p className="text-xs text-slate-400 mb-4">
-              {findings.length === 0 ? 'No unresolved findings' : `${findings.length} unresolved finding${findings.length === 1 ? '' : 's'}`}
+              {findings.length === 0 ? 'No unresolved findings' : `${findings.length} unresolved finding${findings.length === 1 ? '' : 's'}${fromEarlierScanSuffix(findings.filter((f) => f.fromEarlierScan).length)}`}
             </p>
           )}
           <div className="flex flex-col gap-3 max-h-[600px] overflow-y-auto">
@@ -787,6 +792,7 @@ function SecurityContent() {
                           <div className="w-1.5 h-1.5 rounded-full mt-1.5 shrink-0" style={{ background: findingSeverityColor(finding.severity) }} />
                           <div className="min-w-0 flex-1">
                             <p className="text-sm font-semibold text-slate-900 mb-0.5 leading-snug">{finding.title}</p>
+                            {finding.fromEarlierScan && <p data-testid="from-earlier-scan" className="text-xs text-slate-500 m-0 mb-0.5">{REDESIGN_COPY.fromEarlier}</p>}
                             <div className="flex flex-wrap items-center gap-1">
                               <span className="text-xs text-slate-500 shrink-0">{finding.category === 'iam' ? 'IAM' : 'Security Group'} ·</span>
                               <span className="truncate block text-xs text-slate-500 max-w-full">{finding.resourceIdentifier}</span>

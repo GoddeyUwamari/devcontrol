@@ -16,6 +16,7 @@
  *   `total`; the region column is never summed into a total.
  * - CloudFront is global: never a region, never in a denominator.
  */
+import { EARLIER_SCAN_COPY, earlierRegionsOf, offNoteBody, showsEarlierScanCopy, showsOffPresentation } from '@/lib/multi-region/earlier-scan-copy'
 import type { AWSServicesStats, MultiRegionCoverage, MultiRegionRegion, RegionCoverage, ServicesCoverage } from '@/lib/services/aws-services.service'
 import { formatLocalDay, formatLocalWhen } from '@/lib/utils/localTime'
 import { lastCompletedScanIso } from '@/lib/scan-time'
@@ -409,7 +410,7 @@ export function organisingLine(c: ServicesCoverage): OrganisingLine {
 
 // ── Coverage card: notes, panel rows, legend, footer ──
 
-export type StatusKey = 'complete' | 'partial' | 'scanning' | 'waiting' | 'couldnt' | 'notdone' | 'not_scanned' | 'no_longer' | 'not_enabled'
+export type StatusKey = 'complete' | 'partial' | 'scanning' | 'waiting' | 'couldnt' | 'notdone' | 'not_scanned' | 'no_longer' | 'not_scanned_now' | 'not_enabled'
 export interface RowStatus { key: StatusKey; label: string }
 
 export const LEGEND_TEXT: Record<StatusKey, { label: string; text: string }> = {
@@ -421,9 +422,11 @@ export const LEGEND_TEXT: Record<StatusKey, { label: string; text: string }> = {
   notdone: { label: 'Not ready / not reached / not finished', text: "the last scan didn't check this region; the next scan tries again" },
   not_scanned: { label: 'Not scanned yet', text: 'enabled in this account, not scanned yet' },
   no_longer: { label: 'No longer scanned', text: "your former home region; it isn't scanned while multi-region scanning is off" },
+  // Default-on PR-1 (C-6): only while coverage.earlier_regions is present.
+  not_scanned_now: EARLIER_SCAN_COPY.legend,
   not_enabled: { label: 'Not enabled', text: "an opt-in region this account hasn't enabled; nothing to scan" },
 }
-const LEGEND_ORDER: StatusKey[] = ['complete', 'partial', 'scanning', 'waiting', 'couldnt', 'notdone', 'not_scanned', 'no_longer', 'not_enabled']
+const LEGEND_ORDER: StatusKey[] = ['complete', 'partial', 'scanning', 'waiting', 'couldnt', 'notdone', 'not_scanned', 'no_longer', 'not_scanned_now', 'not_enabled']
 
 const STATUS = (key: StatusKey, label = LEGEND_TEXT[key].label): RowStatus => ({ key, label })
 
@@ -627,8 +630,16 @@ export function homeOnlyRows(c: ServicesCoverage, home: string, now: number): Pa
       details: running ? REDESIGN_COPY.scanningDetails : null,
     })
   }
+  // Default-on PR-1 (C-3, C-4, C-5): while earlier_regions is present, or the workspace's stored
+  // setting is on and the effective one off (founder FD-2), every other region an earlier scan
+  // reached is "Not scanned now", never a checked status (the former home keeps its own row, OD-2).
+  const earlier = earlierRegionsOf(c)
+  const notNow = showsOffPresentation(c)
+  const earlierSet = new Set(earlier.map((e) => e.region))
+  const earlierCount = (region: string) => earlier.find((e) => e.region === region)?.resources ?? 0
   for (const r of list) {
     if (former && !r.home && r.region === former.region) { formerRow = formerHomeRow(c, r, former, now); continue }
+    if (notNow && !r.home && (earlierSet.has(r.region) || r.status !== 'never_scanned')) { rows.push(notScannedNowRow(r.region, r.last_success_at ?? null, earlierCount(r.region))); continue }
     if (!r.home && r.status === 'never_scanned') { notScanned.push(r.region); continue }
     const { status, code } = homeOnlyStatus(r, running)
     const ok = r.status === 'ok' || r.status === 'partial'
@@ -643,12 +654,34 @@ export function homeOnlyRows(c: ServicesCoverage, home: string, now: number): Pa
         : code ? SHORT_DETAILS[code] : null,
     })
   }
+  // Earlier-scan regions missing from the latest region list still get their row.
+  for (const e of earlier) {
+    if (e.former_home || e.region === home || list.some((r) => r.region === e.region)) continue
+    rows.push(notScannedNowRow(e.region, e.last_success_at, e.resources))
+  }
   // The former home sits right after the home row (mock tab 12).
   if (formerRow) rows.splice(rows.length > 0 && rows[0].home ? 1 : 0, 0, formerRow)
   if (notScanned.length > 0) rows.push(notScannedGroup(c, notScanned))
   const notEnabled = notEnabledGroup(c.not_enabled_regions ?? [])
   if (notEnabled) rows.push(notEnabled)
   return rows
+}
+
+/**
+ * A region an earlier scan reached, not scanned now (default-on PR-1, C-3 to C-5). Its resources
+ * are the server's earlier-scan count for the region (earlier_regions[].resources, founder FD-4):
+ * never the stored total, which also holds the S3 buckets the latest scan checked. With none from
+ * an earlier scan there (only S3, or nothing), no count, no note and no C-4: only "Not scanned now".
+ */
+function notScannedNowRow(region: string, lastSuccess: string | null, fromEarlier: number): PanelRow {
+  const some = fromEarlier > 0
+  return {
+    key: `region-${region}`, kind: 'region', label: region, home: false,
+    resources: some ? fromEarlier : null,
+    resourcesNote: some ? REDESIGN_COPY.fromEarlier : undefined,
+    status: STATUS('not_scanned_now'), lastFull: lastSuccess ? { iso: lastSuccess } : null,
+    details: some ? EARLIER_SCAN_COPY.rowDetails : null,
+  }
 }
 
 /**
@@ -715,6 +748,11 @@ function notesOf(c: ServicesCoverage, mr: MultiRegionCoverage | null, now: numbe
       }
     }
   } else {
+    // Default-on PR-1 (C-1, C-2): only while resources from an earlier scan of other regions are listed,
+    // or (FD-2) the stored setting is on and the effective one off: then C-2's S3 sentence alone if none are.
+    if (showsOffPresentation(c)) {
+      notes.push({ key: 'earlier-scan', tone: 'info', parts: [`${EARLIER_SCAN_COPY.noteTitle} ${offNoteBody(c)}`] })
+    }
     if (latestAttempt(c) === 'unfinished' && c.last_scan) {
       notes.push({ key: 'latest-failed', tone: 'danger', parts: failedNote(c.last_scan.completed_at ?? c.last_scan.started_at, lastDone) })
     }
@@ -766,7 +804,9 @@ export function describeCoverageCard(c: ServicesCoverage, now: number): Coverage
     notes: notesOf(c, mr, now),
     rows,
     global,
-    legend: LEGEND_ORDER.filter((k) => present.has(k)).map((key) => ({ key, ...LEGEND_TEXT[key] })),
+    // C-6 speaks of resources listed from an earlier scan: only while some are (FD-2: never for a formerly-on
+    // workspace that lists none, whose rows still read "Not scanned now").
+    legend: LEGEND_ORDER.filter((k) => present.has(k) && (k !== 'not_scanned_now' || showsEarlierScanCopy(c))).map((key) => ({ key, ...LEGEND_TEXT[key] })),
     footer,
   }
 }

@@ -99,8 +99,9 @@ Currently: **`202608221231_enable_rls_on_anomaly_rules.sql`**,
 **`202611121200_add_users_previous_login_at.sql`**,
 **`202611161200_add_aws_connection_checks_home_region_proposal.sql`**,
 **`202611201200_create_github_app_ingestion.sql`**,
-**`202611301200_github_held_delivery_retention.sql`**, and
-**`202612011200_create_cost_anomalies.sql`**.
+**`202611301200_github_held_delivery_retention.sql`**,
+**`202612011200_create_cost_anomalies.sql`**, and
+**`202612091200_create_platform_feature_switches.sql`**.
 
 `202611111200_create_aws_connection_checks.sql` (AWS connect PR D1a) creates
 the tenant table `aws_connection_checks`, one row per AWS connection: health
@@ -1550,3 +1551,71 @@ marker, never with `CASCADE`) and deletes the `schema_migrations` row. It
 refuses, with nothing changed, if any of the four is missing or unmarked. Loses
 every finding, status change, run record and credit-evidence row; nothing
 else.
+
+## Classification -- `202612091200_create_platform_feature_switches.sql`
+
+Multi-region default-on PR-1 (founder rulings D1 option A and OD-1): the
+platform-wide kill switch and PR-2's signup seed, in one migration. One
+transaction, as `postgres`, 3 s lock timeout.
+
+- `platform_feature_switches`: one row per platform switch, keyed by `flag`
+  (`CHECK` `^[a-z][a-z0-9_]{0,63}$`). `global_enabled = false` turns the
+  feature OFF for every organization, whatever its own
+  `organization_feature_flags` row says; `new_org_default` is PR-2's (nothing
+  reads it in PR-1). Seeded with one row, `multi_region_discovery`,
+  `global_enabled = true`, `new_org_default = false`: every organization keeps
+  exactly the effect of its stored row and no new workspace gets one, so
+  applying it changes nothing anyone sees. The insert is `ON CONFLICT DO
+  NOTHING`: a re-run never overwrites a staff change. **Global, not tenant
+  data**: no `organization_id`, so no row level security and no tenant policy
+  (the documented exception, like `platform_staff`). `devcontrol`: `SELECT`
+  only; it is written by the owner with the kill-switch runbook's SQL.
+- `seed_new_org_feature_flags(uuid) RETURNS boolean`: `SECURITY DEFINER`,
+  owned by `postgres`, `SET search_path = pg_catalog, public, pg_temp` (pg_temp
+  explicitly last, `tenant-table-ownership.test.ts`), every relation
+  schema-qualified, `EXECUTE` for `devcontrol` only. It enables
+  `multi_region_discovery` only for the caller's own workspace (founder FD-5:
+  `p_org::text` must equal `current_setting('app.current_organization_id',
+  true)`, the comparison every tenant policy makes; otherwise it returns false
+  before reading or writing anything), only for a workspace created in the last
+  10 minutes, only while `global_enabled AND new_org_default`, and never changes
+  an existing row (`ON CONFLICT DO NOTHING`). **No code calls it until PR-2**,
+  whose signup must set the tenant tag to the new workspace before the call.
+
+It refuses to run unless the runner is a superuser, `devcontrol` exists,
+`organizations` (`id uuid`, `created_at timestamptz`) and
+`organization_feature_flags` exist, and any existing table or function of the
+same name carries the marker `[202612091200_create_platform_feature_switches]`
+(it never adopts an unmarked object). Re-run over its own objects, it changes
+nothing. Its self-check refuses to commit unless the table is owned by the
+runner, has no row level security, gives `devcontrol` exactly `SELECT` and
+`PUBLIC` nothing, holds the switch row, and the function is owned by the
+runner, `SECURITY DEFINER`, sets only that `search_path`, is `EXECUTE` for
+`devcontrol` and not `PUBLIC`, and carries the FD-5 tenant check.
+
+Additive: no existing table, column, row, grant or policy changes; no lock on
+an existing table beyond the catalog.
+
+**Apply it BEFORE the PR-1 code deploys.** The PR-1 resolver
+(`backend/src/repositories/multi-region-switch.repository.ts`) reads a missing
+table, like a missing row, as OFF: a PR-1 release running without this
+migration scans every workspace's home region only, as if the switch were off.
+The release already running does not read the table.
+
+### Rollback
+
+`202612091200_create_platform_feature_switches_rollback.sql`, manual only, as
+`postgres`, in one transaction, **after reverting the PR-1 code** (a PR-1
+release without the table reads multi-region discovery as OFF for everyone):
+
+```bash
+psql -v ON_ERROR_STOP=1 --single-transaction -d <database> \
+  -f 202612091200_create_platform_feature_switches_rollback.sql
+```
+
+It drops the function and the table (each checked for the marker, never with
+`CASCADE`) and deletes the `schema_migrations` row. It refuses, with nothing
+changed, if either is missing or unmarked. **Every
+`organization_feature_flags` row is kept**: no workspace's stored preference
+changes.
+

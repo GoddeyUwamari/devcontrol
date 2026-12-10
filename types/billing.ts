@@ -60,7 +60,8 @@ export interface BillingTrialState {
 
 export interface BillingUsage {
   /** null when it could not be read. limit null means unlimited. */
-  awsResources: { used: number; limit: number | null } | null;
+  /** notCountedFromEarlierScans (multi-region default-on PR-1): present only while resources from an earlier scan of a region not scanned now are left out of `used`. */
+  awsResources: { used: number; limit: number | null; notCountedFromEarlierScans?: number } | null;
   /** Registered services and the plan's services limit, as POST /api/services enforces them. */
   services?: { used: number; limit: number | null } | null;
 }

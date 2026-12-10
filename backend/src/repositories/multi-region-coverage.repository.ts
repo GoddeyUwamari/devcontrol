@@ -2,9 +2,8 @@
  * Multi-region PR 2: the reads the coverage API and the discover result share, from
  * the database only (no AWS call).
  *
- *   isMultiRegionDiscoveryOn   the organization's multi_region_discovery flag, read as
- *                              the scanner reads it (no row: off) and fail-safe off:
- *                              a flag that cannot be read leaves a response as it was.
+ *   (whether multi-region discovery is on: multi-region-switch.repository.ts, the one
+ *    resolver, since default-on PR-1)
  *   readScanRegionsChecked     how one finished scan's regions came out, from the
  *                              status each region's run wrote (aws_account_regions rows
  *                              whose last_scan_started_at is that job's started_at:
@@ -13,32 +12,8 @@
  * Every statement carries an explicit organization predicate; RLS on the tables is a
  * second layer. The caller passes its executor (the request's tagged connection).
  */
-import { MULTI_REGION_DISCOVERY_FLAG } from './multi-region-foundation.repository';
 import { AwsAccountsQueryable, findEligibleAwsAccount } from './aws-accounts.repository';
 import { parseAccountIdFromArn } from '../utils/awsAccountId';
-
-// A constant, checked here once: only [a-z0-9_] can ever reach the statement text.
-const FLAG_LITERAL = /^[a-z][a-z0-9_]{0,63}$/.test(MULTI_REGION_DISCOVERY_FLAG) ? MULTI_REGION_DISCOVERY_FLAG : (() => {
-  throw new Error('MULTI_REGION_DISCOVERY_FLAG is not a plain flag name');
-})();
-
-/** Whether multi-region discovery is on for the organization; false when the flag cannot be read (logged by error name). */
-export async function isMultiRegionDiscoveryOn(db: AwsAccountsQueryable, organizationId: string, logLabel: string): Promise<boolean> {
-  try {
-    // isOrganizationFeatureEnabled's statement, on this executor type. The flag name is
-    // this module's constant (it matches the column's CHECK), written into the text so the
-    // statement's only parameter is the organization: callers' tenant-scoping tests
-    // (e.g. costs-summary-endpoint) hold every statement to that.
-    const { rows } = await db.query(
-      `SELECT enabled FROM organization_feature_flags WHERE organization_id = $1 AND flag = '${FLAG_LITERAL}'`,
-      [organizationId]
-    );
-    return rows[0]?.enabled === true;
-  } catch (error: unknown) {
-    console.warn(`${logLabel} multi_region_flag_unreadable: org ${organizationId} (${error instanceof Error ? error.name : 'unknown error'})`);
-    return false;
-  }
-}
 
 /** How one scan's regions came out (POST /api/services/discover, PR 2). Counts only; PR 3 words them. */
 export interface ScanRegionsChecked {

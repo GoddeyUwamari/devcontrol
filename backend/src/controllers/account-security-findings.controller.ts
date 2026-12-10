@@ -5,6 +5,8 @@ import {
   AccountFindingDisposition,
 } from '../repositories/account-security-findings.repository';
 import { ApiResponse } from '../types';
+import { pool } from '../config/database';
+import { readDiscoveryScope } from '../repositories/multi-region-switch.repository';
 import { ComplianceSeverity } from '../types/aws-resources.types';
 
 const repository = new AccountSecurityFindingsRepository();
@@ -26,7 +28,7 @@ export class AccountSecurityFindingsController {
         category: req.query.category as AccountFindingCategory | undefined,
         severity: req.query.severity as ComplianceSeverity | undefined,
         limit: req.query.limit ? parseInt(req.query.limit as string) : undefined,
-      });
+      }, { scope: await readDiscoveryScope(pool, organizationId, { logLabel: null }) });
 
       const response: ApiResponse = {
         success: true,
@@ -60,7 +62,7 @@ export class AccountSecurityFindingsController {
         return;
       }
 
-      const stats = await repository.getOpenStats(organizationId);
+      const stats = await repository.getOpenStats(organizationId, { scope: await readDiscoveryScope(pool, organizationId, { logLabel: null }) });
 
       const response: ApiResponse = {
         success: true,

@@ -103,6 +103,11 @@ function mapLeaseTiming(row: any): LeaseTiming {
 /**
  * Whether `flag` is ON for the organization. No row means OFF: flags default
  * to off, and only a row with enabled = true turns one on.
+ *
+ * Generic. NOT for multi_region_discovery (default-on PR-1): that flag is read only by
+ * multi-region-switch.repository.ts's resolveMultiRegionDiscovery, which adds the platform
+ * switch; the static guard (multi-region-switch-guard.test.ts) holds every other source
+ * file to that.
  */
 export async function isOrganizationFeatureEnabled(
   db: Executor,

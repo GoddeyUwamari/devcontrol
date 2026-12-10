@@ -56,6 +56,12 @@ async function seeded(): Promise<Org> {
   await costFinding(org, idle, 'us-east-1');
   await resource(org, 'rds', 'eu-west-1', 'available', [HIGH_FINDING]);
   await resource(org, 'ec2', 'us-west-2', 'running'); // healthy, in the new home region
+  // Default-on PR-1 (D5): resources counted in several regions is a multi-region workspace;
+  // with multi-region off, the eu-west-1 row would be from an earlier scan and in no count.
+  await pool.query(
+    `INSERT INTO organization_feature_flags (organization_id, flag, enabled, set_by, note) VALUES ($1, 'multi_region_discovery', true, 'test', 'test')`,
+    [org.orgId]
+  );
   return org;
 }
 

@@ -5,7 +5,7 @@ import Link from 'next/link'
 import { useQuery } from '@tanstack/react-query'
 import awsAccountsService, { type AwsAccount, type ConnectionChecks, type HomeRegionAccountView, type PermissionCheckEntry, type PermissionCheckReport } from '@/lib/services/aws-accounts.service'
 import awsServicesService, { type ServicesCoverage } from '@/lib/services/aws-services.service'
-import { HOME_REGION_ONLY_NOTE, describeCoverage, formatScanTime } from '../services/coverage'
+import { describeCoverage, formatScanTime, homeRegionOnlyNote } from '../services/coverage'
 import { useNowEachLocalDay } from '../services/useNowEachLocalDay'
 import { REGION_COVERAGE_HREF, REGION_COVERAGE_LINK, connectHomeRegionLinks, coverageLine, homeRegionCheck, multiRegionOf, scanState } from '../services/servicesTruth'
 import { isServicesV2Enabled } from '../services/servicesV2Flag'
@@ -340,7 +340,7 @@ export function ConnectedView({ account, justConnected, orgId, onGoToDashboard, 
         <RefusedSources refused={saved?.refusedSources ?? null} now={now} />
         {home && !switchedOn && (
           <div role="note" className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-ui text-blue-950 mb-4">
-            <strong>{HOME_REGION_ONLY_NOTE.title} </strong>{HOME_REGION_ONLY_NOTE.body}
+            <strong>{homeRegionOnlyNote(coverage!).title} </strong>{homeRegionOnlyNote(coverage!).body}
           </div>
         )}
         {attention.length === 0 && (

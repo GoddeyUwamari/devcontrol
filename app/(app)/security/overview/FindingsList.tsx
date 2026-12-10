@@ -13,6 +13,8 @@ import {
 import { LIST_LIMIT, PAGE_COPY } from './securityCopy'
 import { FindingPanel } from './FindingPanel'
 import { RegionText } from './RegionText'
+import { REDESIGN_COPY } from '../../services/redesignModel'
+import { fromEarlierScanSuffix } from '../../services/allResources'
 import { FindingActions } from './FindingActions'
 
 const SEVERITY_LEVELS: readonly string[] = ['critical', 'high', 'medium', 'low']
@@ -29,6 +31,7 @@ function FilterButton({ filter, on, onClick }: { filter: FilterView; on: boolean
       {filter.count === null
         ? <><span aria-hidden="true">{PAGE_COPY.unavailable}</span><span className="sr-only">{PAGE_COPY.notAvailable}</span></>
         : <Num>{filter.count}</Num>}
+      {filter.fromEarlierScan ? fromEarlierScanSuffix(filter.fromEarlierScan) : null}
     </button>
   )
 }
@@ -61,6 +64,8 @@ function Row({ row, role, orgId, onDecided }: { row: FindingRow; role: string | 
         <td className={CELL}>
           <span className="flex min-w-0 flex-col items-start gap-0.5">
             <span className="text-ui text-ink"><RegionText text={row.title} /></span>
+            {/* RC-M1 (multi-region default-on PR-1, OD-5): never re-checked while its region isn't scanned; says so (C-5). */}
+            {row.fromEarlierScan && <span data-testid="from-earlier-scan" className="text-meta text-ink-muted">{REDESIGN_COPY.fromEarlier}</span>}
             {row.webHint && <span data-testid="security-row-web-hint" className="text-meta text-ink-muted">{row.webHint}</span>}
             {status && <span data-testid="security-row-status" className="rounded-md bg-slate-100 px-2 py-0.5 text-label text-ink-body">{status}</span>}
             {row.firstFound && <span className="text-meta text-ink-muted">{row.firstFound}</span>}

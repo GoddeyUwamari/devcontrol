@@ -29,6 +29,8 @@ export interface AWSService {
   ownership?: ResourceOwnership
   /** Why a resource that needs attention does; null when it doesn't. */
   attention_cause?: AttentionCause | null
+  /** Multi-region default-on PR-1 (D5): an earlier scan's row in a region not scanned now; listed, in no count. */
+  from_earlier_scan?: true
 }
 
 /**
@@ -153,6 +155,27 @@ export interface ServicesCoverage {
    * connected and the newest completed scan listed EKS; absent otherwise (nothing is assumed then).
    */
   eks_discovery?: EksDiscovery
+  /**
+   * Multi-region default-on PR-1 (D5): present only when multi_region is absent and the
+   * workspace still lists resources (other than S3, CloudFront and global rows) that an
+   * earlier scan found outside the home region. They stay listed but are in no count
+   * (`total` leaves them out). former_home marks the previous home region (PR 3c).
+   */
+  earlier_regions?: EarlierRegion[]
+  /**
+   * Multi-region default-on PR-1 (founder FD-2): the workspace's stored setting and the effective
+   * one, from the server's resolver. Present only when the stored setting is on and the effective
+   * one is off; absent for every other workspace.
+   */
+  multi_region_setting?: { stored: boolean; effective: boolean }
+}
+
+/** GET /api/services/coverage → earlier_regions[] (multi-region default-on PR-1). */
+export interface EarlierRegion {
+  region: string
+  resources: number
+  last_success_at: string | null
+  former_home: boolean
 }
 
 /** GET /api/services/coverage → eks_discovery (backend EksDiscoveryFreshness, dates as ISO strings). */
@@ -303,7 +326,9 @@ export interface AWSServicesPage {
   services: AWSService[]
   pagination: { page: number; limit: number; total: number; total_pages: number; has_more: boolean }
   // The type/env/search-filtered set split by needs_attention; needs_attention= does not narrow these.
-  counts: { needs_attention: number; no_flagged_issues: number }
+  // Multi-region default-on PR-1 (FD-3, FD-1): from_earlier_scan, only while rows from an earlier scan
+  // are listed, is how many of the pagination.total rows are marked from_earlier_scan.
+  counts: { needs_attention: number; no_flagged_issues: number; from_earlier_scan?: number }
 }
 
 const awsServicesService = {

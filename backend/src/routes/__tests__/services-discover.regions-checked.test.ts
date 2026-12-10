@@ -13,7 +13,8 @@
  * wrote); everything else is the real route against live Postgres. Placeholders only.
  */
 import servicesRoutes from '../services.routes';
-import { AWSResourceDiscoveryService } from '../../services/awsResourceDiscovery';
+import { AWSResourceDiscoveryService, withMultiRegionAtStart } from '../../services/awsResourceDiscovery';
+import * as switchModule from '../../repositories/multi-region-switch.repository';
 import * as coverageRepository from '../../repositories/multi-region-coverage.repository';
 import { createRoleGateHarness, RoleGateOrg } from './role-gate-harness';
 import { ensureSharedFixtureTable } from './shared-fixture-tables';
@@ -185,3 +186,50 @@ describe('POST /api/services/discover: regions_checked', () => {
     expect(warn.mock.calls.flat().join(' ')).not.toContain('placeholder detail');
   });
 });
+
+// Default-on PR-1 (D3, OD-9): this request's own scan answers by its start state; a joined
+// scan's result has none, so the resolver's answer now decides.
+describe('POST /api/services/discover: regions_checked by the scan\'s start state (D3, OD-9)', () => {
+  const stubOwnScan = (jobId: string, startedOn: boolean) =>
+    jest.spyOn(AWSResourceDiscoveryService.prototype, 'discoverOrJoin').mockImplementation(async () => withMultiRegionAtStart({
+      job_id: jobId, resources_discovered: 4, resources_updated: 12, resources_deleted: 0, errors: [], warnings: ['region_incomplete'],
+    }, startedOn));
+  const OFF = { effective: false, platform: 'off' as const, workspace: 'on' as const, account: 'inherit' as const };
+
+  it('own scan that started ON, multi-region off by the time it answers: its regions_checked, the resolver not asked', async () => {
+    const org = await harness.buildOrg();
+    await connect(org.orgId);
+    const jobId = await seedScan(org.orgId);
+    await flag(org.orgId, false);
+    stubOwnScan(jobId, true);
+    const resolve = jest.spyOn(switchModule, 'resolveMultiRegionDiscovery');
+    const { body } = await discover(org);
+    expect(body.regions_checked).toEqual({ enabled: 5, recorded: 4, complete: 1, partial: 1, not_checked: 1, not_reached: 1 });
+    expect(resolve).not.toHaveBeenCalled();
+  });
+
+  it('own scan that started OFF, on by the time it answers: no regions_checked, exactly the keys of before', async () => {
+    const org = await harness.buildOrg();
+    await connect(org.orgId);
+    const jobId = await seedScan(org.orgId);
+    await flag(org.orgId, true);
+    stubOwnScan(jobId, false);
+    const resolve = jest.spyOn(switchModule, 'resolveMultiRegionDiscovery');
+    const { body } = await discover(org);
+    expect(body).toEqual({ ...BEFORE_PR2, jobId });
+    expect(resolve).not.toHaveBeenCalled();
+  });
+
+  it('joined scan (no start state): the resolver decides; the platform switch off means no regions_checked', async () => {
+    const org = await harness.buildOrg();
+    await connect(org.orgId);
+    const jobId = await seedScan(org.orgId);
+    await flag(org.orgId, true);
+    stubScan(jobId);
+    const resolve = jest.spyOn(switchModule, 'resolveMultiRegionDiscovery').mockResolvedValue(OFF);
+    const { body } = await discover(org);
+    expect(resolve).toHaveBeenCalledTimes(1);
+    expect(body).toEqual({ ...BEFORE_PR2, jobId });
+  });
+});
+

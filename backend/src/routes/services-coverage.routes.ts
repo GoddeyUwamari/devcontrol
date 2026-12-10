@@ -9,7 +9,7 @@ import {
   isAwsAccountAmbiguous,
 } from '../repositories/aws-accounts.repository';
 import type { RegionScanStatus } from '../repositories/multi-region-foundation.repository';
-import { isMultiRegionDiscoveryOn } from '../repositories/multi-region-coverage.repository';
+import { outOfScopeConditionOn, resolveMultiRegionDiscovery, scopeForHome, type MultiRegionDiscoverySetting } from '../repositories/multi-region-switch.repository';
 import { readHomeRegionChange } from '../services/home-region.service';
 import { readEksDiscoveryFreshness, type EksDiscoveryFreshness } from '../services/eks-discovery-freshness';
 import {
@@ -157,6 +157,55 @@ export interface ServicesCoverage {
    * otherwise, so every other response stays byte-identical.
    */
   eks_discovery?: EksDiscoveryFreshness;
+  /**
+   * Multi-region default-on PR-1 (D5, OD-2): present ONLY when multi_region is absent
+   * (multi-region discovery is effectively off: the platform switch or the workspace's own
+   * row) AND the workspace still lists resources, other than S3 buckets, CloudFront and
+   * global rows, in regions other than the home region: what an earlier scan found there.
+   * They stay listed but are in no count: `total` leaves them out. One entry per such
+   * region, most first; `former_home` marks the previous home region (PR 3c), which keeps
+   * its own "No longer scanned" copy. Absent otherwise, so every other response is
+   * byte-identical.
+   */
+  earlier_regions?: EarlierRegion[];
+  /**
+   * Multi-region default-on PR-1 (founder FD-2): the workspace's stored multi-region setting and
+   * the effective one, as the one resolver read them (resolveMultiRegionDiscovery: `workspace` is
+   * the stored organization_feature_flags row, `effective` the platform switch AND that row).
+   * Present ONLY when the stored setting is on and the effective setting is off (the platform
+   * switch is off, or could not be read as on): a workspace that had multi-region and is now
+   * scanned in its home region only, whether or not it still lists resources from an earlier
+   * scan. Absent otherwise (stored off, effective on, no stored row), so every other response
+   * is byte-identical. Never inferred from region rows.
+   */
+  multi_region_setting?: MultiRegionSettingState;
+}
+
+/** coverage.multi_region_setting (FD-2): both values straight from the resolver. */
+export interface MultiRegionSettingState {
+  /** The workspace's own stored setting (organization_feature_flags) is on. */
+  stored: boolean;
+  /** Multi-region discovery is effectively on (the platform switch and the stored setting). */
+  effective: boolean;
+}
+
+/**
+ * FD-2: coverage.multi_region_setting from the resolver's answer, only when the stored setting is
+ * on and the effective one is off; {} otherwise.
+ */
+export function storedOnEffectiveOff(setting: MultiRegionDiscoverySetting): { multi_region_setting?: MultiRegionSettingState } {
+  const stored = setting.workspace === 'on';
+  return stored && !setting.effective ? { multi_region_setting: { stored, effective: setting.effective } } : {};
+}
+
+/** A region whose resources are from an earlier scan and in no count (default-on PR-1, D5). */
+export interface EarlierRegion {
+  region: string;
+  /** Listed resources there, other than S3 buckets (the rows `total` leaves out). */
+  resources: number;
+  /** The region's last successful scan, from the latest region list; null if not on it. */
+  last_success_at: Date | null;
+  former_home: boolean;
 }
 
 /**
@@ -513,7 +562,7 @@ export function lastScanWarnings(column: unknown, errorMessage: string | null): 
  * completed_at of a 'completed' job: a 'failed' job may have refreshed some of
  * the inventory, but not which part.
  */
-function coverageStatement(orgId: string, homeRegion: string | null, awsAccountId: string | null) {
+function coverageStatement(orgId: string, homeRegion: string | null, awsAccountId: string | null, earlierCondition: string | null = null) {
   const { where, values } = inventoryWhere(orgId, {});
   const home = values.length + 1;
   const account = values.length + 2;
@@ -604,7 +653,11 @@ function coverageStatement(orgId: string, homeRegion: string | null, awsAccountI
             last_completed.completed_at AS last_completed_completed_at,
             last_completed.resource_types AS last_completed_resource_types,
             last_completed.error_message AS last_completed_error_message,
-            last_completed.warnings AS last_completed_warnings
+            last_completed.warnings AS last_completed_warnings${earlierCondition === null ? '' : `,
+            COALESCE(
+              (SELECT json_agg(json_build_object('region', region, 'count', n) ORDER BY n DESC, region COLLATE "C")
+                 FROM (SELECT region, COUNT(*)::int AS n FROM inv WHERE ${earlierCondition} GROUP BY region) e),
+              '[]'::json) AS earlier_regions`}
        FROM (SELECT 1) one
        LEFT JOIN last_job ON true
        LEFT JOIN last_completed ON true`;
@@ -916,7 +969,14 @@ export async function readServicesCoverage(db: AwsAccountsQueryable, orgId: stri
   // leaseTargetFor): none when the role ARN names no account, so nothing is read for it.
   const awsAccountId = account ? parseAccountIdFromArn(account.role_arn ?? '') ?? null : null;
 
-  const { text, values } = coverageStatement(orgId, homeRegion, awsAccountId);
+  // Default-on PR-1: the one resolver (the platform switch included), read before the coverage
+  // statement. With multi-region off, the statement also counts, by region, the rows an
+  // earlier scan found outside the home region (D5): one more column, no more statements;
+  // with it on, the statement is exactly as before.
+  const setting = await resolveMultiRegionDiscovery(db, orgId, account ? { awsAccountRowId: account.id } : 'workspace_default', { logLabel: '[Services/coverage]' });
+  const earlierCondition = outOfScopeConditionOn(scopeForHome(setting, account ? homeRegion : null), 'inv.type', 'inv.region');
+
+  const { text, values } = coverageStatement(orgId, homeRegion, awsAccountId, earlierCondition);
   const { rows } = await db.query(text, values);
   const row = rows[0];
 
@@ -934,9 +994,10 @@ export async function readServicesCoverage(db: AwsAccountsQueryable, orgId: stri
     stale: entry.stale,
   }));
 
-  // PR 2: only a flagged organization gets the multi_region key. PR 3a (G8): every other
-  // gets home_only_coverage instead, its "N of M" for the home-only scan.
-  const extension = (await isMultiRegionDiscoveryOn(db, orgId, '[Services/coverage]'))
+  // PR 2: only an organization with multi-region discovery on gets the multi_region key
+  // (default-on PR-1: as the one resolver says, the platform switch included). PR 3a (G8):
+  // every other gets home_only_coverage instead, its "N of M" for the home-only scan.
+  const extension = setting.effective
     ? { multi_region: await readMultiRegionCoverage(db, orgId, homeRegion, awsAccountId) }
     : { home_only_coverage: homeOnlyCoverage(account !== null, row.regions_listed_at !== null ? row.enabled_region_count : null, regionStatus) };
 
@@ -951,6 +1012,11 @@ export async function readServicesCoverage(db: AwsAccountsQueryable, orgId: stri
   const eksInScope = account !== null && homeRegion !== null && Array.isArray(row.last_completed_resource_types) && row.last_completed_resource_types.includes('eks');
   // R5: the extended-support comparison reads only cost scans created after this connection was made.
   const eksDiscovery = eksInScope ? { eks_discovery: await readEksDiscoveryFreshness(db, orgId, homeRegion as string, account?.connected_at ?? null, awsAccountId) } : {};
+
+  // Default-on PR-1 (D5): with multi-region off, what earlier scans found outside the home
+  // region is in no count. Read only then, and only when there is some.
+  const earlier = earlierRegionsOf(row.earlier_regions, regionStatus, change?.previous_home_region ?? null);
+  const counted = earlier ? { total: row.total - earlier.reduce((sum, entry) => sum + entry.resources, 0) } : {};
 
   return {
     account: account
@@ -994,7 +1060,29 @@ export async function readServicesCoverage(db: AwsAccountsQueryable, orgId: stri
     not_enabled_regions: row.not_enabled_regions,
     ...extension,
     ...eksDiscovery,
+    ...counted,
+    ...(earlier ? { earlier_regions: earlier } : {}),
+    ...storedOnEffectiveOff(setting),
   };
+}
+
+/**
+ * The regions whose listed resources are from an earlier scan (default-on PR-1, D5): the
+ * coverage statement's earlier_regions column (the Services list's own rows the scope leaves
+ * out, by region). null when the column was not read or holds no region.
+ */
+function earlierRegionsOf(
+  raw: Array<{ region: string; count: number }> | null | undefined,
+  regionStatus: readonly RegionCoverage[],
+  formerHome: string | null
+): EarlierRegion[] | null {
+  if (!Array.isArray(raw) || raw.length === 0) return null;
+  return raw.map((entry) => ({
+    region: entry.region,
+    resources: entry.count,
+    last_success_at: regionStatus.find((status) => status.region === entry.region)?.last_success_at ?? null,
+    former_home: entry.region === formerHome,
+  }));
 }
 
 /**

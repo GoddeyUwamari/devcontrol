@@ -7,6 +7,7 @@ import { HIGH_PILL_CLASS, toneText } from './evidence-badge'
 import { DemoTag } from './demo-tag'
 import type { AccountSecurityFinding, ComplianceSeverity } from '@/lib/services/account-security-findings.service'
 import { openFindingsInOrder } from '@/app/(app)/dashboard/recommendedAction'
+import { REDESIGN_COPY } from '@/app/(app)/services/redesignModel'
 
 export const SECURITY_FINDINGS_TITLE = 'Security findings'
 /** How many open findings the card lists. */
@@ -113,6 +114,8 @@ export function SecurityFindingsCard({ findings, isLoading, isError, summary, is
               <span className="flex flex-col gap-0.5 min-w-0">
                 <span className="text-ui font-semibold text-ink leading-snug line-clamp-2 break-words" title={f.title} data-testid="security-finding-title">{f.title}</span>
                 <span className="text-label font-normal text-ink-muted" data-testid="security-finding-category">{findingCategoryLine(f)}</span>
+                {/* RC-M1 (multi-region default-on PR-1, OD-5): a finding of a region not scanned now says so (C-5). */}
+                {f.from_earlier_scan && <span className="text-label font-normal text-ink-muted" data-testid="from-earlier-scan">{REDESIGN_COPY.fromEarlier}</span>}
               </span>
             </li>
           ))}

@@ -792,6 +792,95 @@ describe('PR 3d-2 wording and links', () => {
     expect(linkTo('View all 40 in Services & Ownership →')).toEqual(['/services?show=needs_attention'])
   })
 
+  it('FD-1 (multi-region PR-1 follow-up): "View all {n} · {k} from an earlier scan →" when k of the rows it opens are from an earlier scan', async () => {
+    const page = attentionPage(undefined, 40)
+    m.responses['GET /api/services'] = ok({ ...page, counts: { ...page.counts, from_earlier_scan: 3 } })
+    await renderSettled()
+    expect(linkTo('View all 40 · 3 from an earlier scan →')).toEqual(['/services?show=needs_attention'])
+    expect(screen.queryByRole('link', { name: /^View all 40 in Services & Ownership/ })).toBeNull()
+  })
+
+  it('FD-1: k = 0 (the field present and 0, or absent) leaves the link exactly as before', async () => {
+    const page = attentionPage(undefined, 40)
+    m.responses['GET /api/services'] = ok({ ...page, counts: { ...page.counts, from_earlier_scan: 0 } })
+    await renderSettled()
+    expect(linkTo('View all 40 in Services & Ownership →')).toEqual(['/services?show=needs_attention'])
+    expect(document.body.textContent).not.toContain('from an earlier scan')
+  })
+
+  it('FD-1 / review RR10: exactly one row from an earlier scan (k = 1) reads "View all {n} · 1 from an earlier scan →"', async () => {
+    const page = attentionPage(undefined, 40)
+    m.responses['GET /api/services'] = ok({ ...page, counts: { ...page.counts, from_earlier_scan: 1 } })
+    await renderSettled()
+    expect(linkTo('View all 40 · 1 from an earlier scan →')).toEqual(['/services?show=needs_attention'])
+    expect(screen.queryByRole('link', { name: /^View all 40 in Services & Ownership/ })).toBeNull()
+  })
+
+  it('review RR-M1: OFF state, a row from an earlier scan is labelled and its Review shows its own last-seen time, never the latest scan\'s', async () => {
+    const lastSeen = '2026-09-01T08:00:00Z'
+    m.responses['GET /api/services/coverage'] = ok(coverage({ earlier_regions: [{ region: 'eu-west-1', resources: 1, last_success_at: lastSeen, former_home: false }] }))
+    const old = service('old-db', { type: 'rds', aws_region: 'eu-west-1', priority_severity: 'critical', attention_cause: 'finding', reason: 'RDS instance is publicly accessible', last_seen_at: lastSeen, from_earlier_scan: true })
+    const page = attentionPage([old, ...attentionPage().services], 7)
+    m.responses['GET /api/services'] = ok({ ...page, counts: { ...page.counts, from_earlier_scan: 1 } })
+    await renderSettled()
+    const table = screen.getByRole('region', { name: 'What needs attention' }).querySelector('table')!
+    // The label on exactly that row, as the Services list shows it.
+    const labels = within(table).getAllByTestId('from-earlier-scan')
+    expect(labels).toHaveLength(1)
+    expect(labels[0]).toHaveTextContent('from an earlier scan')
+    const oldButton = within(table).getByRole('button', { name: 'Review old-db' })
+    expect(oldButton.closest('tr')).toContainElement(labels[0])
+    fireEvent.click(oldButton)
+    const detail = document.getElementById(oldButton.getAttribute('aria-controls')!)!
+    expect(detail).toHaveTextContent('Found on the scan that finished Sep 1')
+    expect(detail).toHaveTextContent('September 1, 2026 at 8:00:00 AM UTC')
+    expect(detail).not.toHaveTextContent('today')
+    expect(detail).not.toHaveTextContent('October 23, 2026')
+    // An in-scope row is exactly as before: no label, the latest scan's time.
+    fireEvent.click(oldButton)
+    const inScope = within(table).getByRole('button', { name: 'Review db-prod' })
+    expect(inScope.closest('tr')!.querySelector('[data-testid="from-earlier-scan"]')).toBeNull()
+    fireEvent.click(inScope)
+    const inScopeDetail = document.getElementById(inScope.getAttribute('aria-controls')!)!
+    expect(inScopeDetail).toHaveTextContent('Found on the scan that finished today, 1:00 PM')
+  })
+
+  it('RC-M1: OFF state, the critical "RDP open to the world" security-group finding in eu-west-1 from an earlier scan is labelled in What needs attention; the severity line still counts only the current findings; an in-scope finding has no label', async () => {
+    const lastSeen = '2026-09-01T08:00:00Z'
+    m.responses['GET /api/services/coverage'] = ok(coverage({ earlier_regions: [{ region: 'eu-west-1', resources: 1, last_success_at: lastSeen, former_home: false }] }))
+    const rdp = { ...ACCOUNT_FINDINGS[0], id: 'sg-rdp', finding_key: 'sg-rdp', resource_identifier: 'sg-rdp', region: 'eu-west-1', title: 'RDP open to the world', recommendation: 'Restrict port 3389', last_seen_at: lastSeen, from_earlier_scan: true as const }
+    m.responses['GET /api/security/account-findings'] = ok([rdp, ...ACCOUNT_FINDINGS])
+    await renderSettled()
+    const section = screen.getByRole('region', { name: 'What needs attention' })
+    const table = section.querySelector('table')!
+    const labels = within(table).getAllByTestId('from-earlier-scan')
+    expect(labels).toHaveLength(1)
+    expect(labels[0]).toHaveTextContent(/^from an earlier scan$/)
+    const rdpRow = labels[0].closest('tr')!
+    expect(rdpRow).toHaveTextContent('RDP open to the world')
+    expect(rdpRow).toHaveTextContent('eu-west-1')
+    // The phone list says so too.
+    const phone = [...section.querySelectorAll('li')].filter((li) => li.textContent?.includes('RDP open to the world'))
+    expect(phone).toHaveLength(1)
+    expect(within(phone[0]).getByTestId('from-earlier-scan')).toHaveTextContent('from an earlier scan')
+    // The in-scope security-group finding: no label.
+    const sshRow = [...table.querySelectorAll('tr')].find((tr) => tr.textContent?.includes('SSH open to the world'))!
+    expect(sshRow.querySelector('[data-testid="from-earlier-scan"]')).toBeNull()
+    // OD-5: the counts leave it out; they are the ones the same page shows without it.
+    expect(screen.getByTestId('infra-attention-severity')).toHaveTextContent('· 3 critical and high-severity on resources, 2 account-level')
+    expect(screen.getByTestId('infra-findings-account')).toHaveTextContent('+ 4 account-level findings (1 Critical, 1 High)')
+  })
+
+  it('RC-M1: another workspace (nothing from an earlier scan): the same findings show no earlier-scan label anywhere', async () => {
+    const rdp = { ...ACCOUNT_FINDINGS[0], id: 'sg-rdp', finding_key: 'sg-rdp', resource_identifier: 'sg-rdp', region: 'eu-west-1', title: 'RDP open to the world' }
+    m.responses['GET /api/security/account-findings'] = ok([rdp, ...ACCOUNT_FINDINGS])
+    await renderSettled()
+    expect(screen.queryAllByTestId('from-earlier-scan')).toHaveLength(0)
+    expect(document.body.textContent).not.toContain('from an earlier scan')
+    // Counted as before (two critical account findings now).
+    expect(screen.getByTestId('infra-attention-severity')).toHaveTextContent('· 3 critical and high-severity on resources, 3 account-level')
+  })
+
   it('D7: the notice\'s one region link reads "Region coverage →" to the card, with the Services V2 and M6 flags on; "View regions" is gone', async () => {
     vi.stubEnv('NEXT_PUBLIC_SERVICES_V2', 'true')
     vi.stubEnv('NEXT_PUBLIC_SERVICES_COVERAGE_M6', 'true')

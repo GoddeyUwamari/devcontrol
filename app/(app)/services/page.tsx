@@ -22,7 +22,8 @@ import { isServicesV2Enabled } from './servicesV2Flag'
 import { isServicesRedesignEnabled } from './servicesRedesignFlag'
 import { ServicesOverview } from './ServicesOverview'
 import { SCAN_BUSY_TEXT, scanBusyAfter } from './scanBusy'
-import type { DiscoverOutcome } from './redesignModel'
+import { REDESIGN_COPY, type DiscoverOutcome } from './redesignModel'
+import { fromEarlierScanSuffix } from './allResources'
 import { ResourceFocus } from './ResourceFocus'
 import { servicesDemoFixture } from '@/lib/demo/services-demo-fixture'
 import { DEMO_SERVICES, DEMO_STATS } from '@/lib/demo/services-legacy-demo'
@@ -75,6 +76,8 @@ function ServiceRow({ svc }: { svc: any }) {
       )}
       <div className="flex-1 min-w-0">
         <p className="text-sm font-semibold text-slate-900 mb-0.5 truncate">{svc.name}</p>
+        {/* RC-M1 (multi-region default-on PR-1, OD-5): a row of a region not scanned now says so (C-5). */}
+        {svc.from_earlier_scan && <p data-testid="from-earlier-scan" className="text-xs m-0 text-slate-500">{REDESIGN_COPY.fromEarlier}</p>}
         {svc.needs_attention && svc.reason ? (
           <p className="text-xs font-medium m-0 truncate text-slate-500">{svc.reason}</p>
         ) : svc.last_deployed ? (
@@ -361,6 +364,10 @@ export default function ServicesPage() {
   const needsAttentionTotal = isDemoActive ? needsAttentionSorted.length : needsQuery.data?.pagination.total ?? 0
   const healthyTotal        = isDemoActive ? healthySorted.length : onlyNeedsAttention ? 0 : healthyQuery.data?.pagination.total ?? 0
   const visibleTotal        = needsAttentionTotal + healthyTotal
+  // RC-M1 (multi-region default-on PR-1, the FD-1/FD-3 pattern): each section's size counts the rows it lists, so it
+  // names the part from an earlier scan (the server counts it over the same set as pagination.total). '' at k = 0.
+  const needsAttentionEarlier = isDemoActive ? '' : fromEarlierScanSuffix(needsQuery.data?.counts?.from_earlier_scan ?? 0)
+  const healthyEarlier        = isDemoActive || onlyNeedsAttention ? '' : fromEarlierScanSuffix(healthyQuery.data?.counts?.from_earlier_scan ?? 0)
   // Section counts follow the type/env/search filters; the chip and KPI counts don't.
   const listIsNarrowed = templateFilter !== 'all' || envFilter !== 'all' || !!debouncedSearch.trim()
 
@@ -781,7 +788,7 @@ export default function ServicesPage() {
               <div className={needsQuery.isPlaceholderData ? 'opacity-60' : ''}>
                 <div className="px-5 sm:px-7 py-2.5 bg-slate-50/70 border-b border-slate-100">
                   <p className="text-xs font-bold text-slate-600 uppercase tracking-widest m-0">
-                    <span>Needs Attention · {needsAttentionTotal}</span>
+                    <span>Needs Attention · {needsAttentionTotal}{needsAttentionEarlier}</span>
                     {listIsNarrowed && <span className="normal-case tracking-normal font-medium text-slate-500"> · matching current filters</span>}
                   </p>
                 </div>
@@ -802,7 +809,7 @@ export default function ServicesPage() {
                   <span className="flex items-center gap-2">
                     <CheckCircle2 size={15} className="text-green-600 shrink-0" />
                     <span className="text-sm font-semibold text-slate-700">
-                      {healthyTotal} resource{healthyTotal !== 1 ? 's' : ''} with no flagged issues
+                      {healthyTotal} resource{healthyTotal !== 1 ? 's' : ''} with no flagged issues{healthyEarlier}
                     </span>
                     {listIsNarrowed && <span className="text-xs font-medium text-slate-500">matching current filters</span>}
                   </span>

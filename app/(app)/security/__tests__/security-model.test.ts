@@ -656,3 +656,46 @@ describe('empty lines per filter (e2 16)', () => {
     expect(describeSecurity(inputs({ coverage: LOADING }), NOW).empty).toBeNull()
   })
 })
+
+// Multi-region default-on PR-1 (D5, OD-5): a finding of a region not scanned now, from an earlier scan, stays
+// listed with its region but is in no count (tiles, banner, filter counts). Unmarked rows are unchanged.
+describe('OD-5: findings from an earlier scan are listed, not counted', () => {
+  const marked = () => inputs({
+    accountFindings: ready([
+      sgFinding('tcp', 22, 22, { region: 'eu-west-1', from_earlier_scan: true }),
+      finding({ severity: 'high' }),
+    ]),
+    resourceFindings: ready({ kind: 'full', resources: [
+      resource('eu-bucket', [issue('critical', 'Public bucket')], { from_earlier_scan: true }),
+      resource('home-bucket', [issue('high', 'No encryption')], { region: 'us-east-1' }),
+    ] }),
+  })
+
+  it('every row is listed, with its region; the marked rows carry fromEarlierScan', () => {
+    const view = describeSecurity(marked(), NOW)
+    expect(view.rows).toHaveLength(4)
+    const earlier = view.rows.filter((r) => r.fromEarlierScan)
+    expect(earlier.map((r) => r.where.region).sort()).toEqual(['eu-west-1', 'eu-west-1'])
+    expect(view.rows.filter((r) => !r.fromEarlierScan).every((r) => !('fromEarlierScan' in r))).toBe(true)
+  })
+
+  it('counts leave them out (the findings tile and the banner); each filter counts the rows it lists and names the earlier-scan part (RC-M1, the FD-3 pattern)', () => {
+    const view = describeSecurity(marked(), NOW)
+    expect(view.filters.map((f) => [f.key, f.count, f.fromEarlierScan])).toEqual([['all', 4, 2], ['resources', 2, 1], ['account', 2, 1], ['accepted', 0, undefined], ['dismissed', 0, undefined]])
+    for (const f of view.filters) expect(f.count).toBe(filterRows(view.rows, f.key).length)
+    expect(view.tiles.findings).toMatchObject({ total: 2, breakdown: '0 critical · 2 high · 0 medium · 0 low' })
+    expect(view.banner?.headline).toBe('2 high-severity findings need review')
+  })
+
+  it('without the marker: the same findings are all counted (byte-identical rows)', () => {
+    const i = marked()
+    const strip = <T extends object>(x: T) => { const { from_earlier_scan: _, ...rest } = x as T & { from_earlier_scan?: true }; return rest as T }
+    const plain = inputs({
+      accountFindings: ready((i.accountFindings as { data: AccountSecurityFinding[] }).data.map(strip)),
+      resourceFindings: ready({ kind: 'full', resources: ((i.resourceFindings as { data: { resources: ResourceWithIssues[] } }).data.resources).map(strip) }),
+    })
+    const view = describeSecurity(plain, NOW)
+    expect(view.filters[0].count).toBe(4)
+    expect(view.banner?.headline).toBe('2 critical and 2 high-severity findings need review')
+  })
+})

@@ -12,8 +12,9 @@
  * separates them again: readers take the column when it is set and fall back to
  * error_message for older rows (jobWarnings()), and the readiness gate ignores them.
  * A code added after the column (DISCOVERY_WARNING_LISTING_TRUNCATED,
- * DISCOVERY_WARNING_SCAN_LEASE_LOST, DISCOVERY_WARNING_CONNECTION_CHANGED and the
- * multi-region PR 1 codes) is written to the column only, never to error_message.
+ * DISCOVERY_WARNING_SCAN_LEASE_LOST, DISCOVERY_WARNING_CONNECTION_CHANGED, the
+ * multi-region PR 1 codes and DISCOVERY_WARNING_MULTI_REGION_SWITCHED_OFF) is written to the
+ * column only, never to error_message.
  */
 
 /**
@@ -112,6 +113,15 @@ export const DISCOVERY_WARNING_RESOURCE_EXPLORER_DENIED = 'resource_explorer_den
 export const DISCOVERY_WARNING_RESOURCE_EXPLORER_THROTTLED = 'resource_explorer_throttled';
 export const DISCOVERY_WARNING_RESOURCE_EXPLORER_FAILED = 'resource_explorer_failed';
 
+/**
+ * Multi-region default-on PR-1 (founder rulings D3, OD-3): the scan started with multi-region
+ * discovery on and, when it ended, the resolver (multi-region-switch.repository.ts) read it
+ * OFF (the platform switch, or the workspace's own row). The scan finished every region it
+ * had started, as D3 rules; nothing presents it as a complete multi-region scan, because the
+ * coverage and discover answers read the setting as it is now. Internal: no page renders it.
+ */
+export const DISCOVERY_WARNING_MULTI_REGION_SWITCHED_OFF = 'multi_region_switched_off';
+
 /** The three codes of an optional Resource Explorer failure (region-access PR (b)). */
 export const RESOURCE_EXPLORER_FAILURE_CODES = [
   DISCOVERY_WARNING_RESOURCE_EXPLORER_DENIED,
@@ -132,6 +142,7 @@ export const DISCOVERY_WARNINGS = [
   DISCOVERY_WARNING_RESOURCE_EXPLORER_DENIED,
   DISCOVERY_WARNING_RESOURCE_EXPLORER_THROTTLED,
   DISCOVERY_WARNING_RESOURCE_EXPLORER_FAILED,
+  DISCOVERY_WARNING_MULTI_REGION_SWITCHED_OFF,
 ] as const;
 
 export type DiscoveryWarning = (typeof DISCOVERY_WARNINGS)[number];

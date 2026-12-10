@@ -198,4 +198,20 @@ describe('C10: Registered services, counted and limited as POST /api/services en
     await renderPage(summary())
     expect(screen.queryByTestId('billing-registered-services')).toBeNull()
   })
+
+  // Multi-region default-on PR-1 (C-9): only while resources from an earlier scan are left out of the count.
+  it('C-9: resources from earlier scans not counted: the line under the usage, exact copy; the count is the server\'s', async () => {
+    const { container } = await renderPage(summary({ usage: { awsResources: { used: 4, limit: 20, notCountedFromEarlierScans: 3 } } }))
+    expect(container.textContent).toContain('4 / 20')
+    expect(screen.getByTestId('billing-earlier-scan-line').textContent).toBe("Resources from earlier scans of regions that aren't scanned now aren't counted.")
+  })
+
+  it('C-9: never shown without the field, at 0, or with unreadable usage', async () => {
+    for (const usage of [{ awsResources: { used: 7, limit: 20 } }, { awsResources: { used: 7, limit: 20, notCountedFromEarlierScans: 0 } }, { awsResources: null }]) {
+      const view = await renderPage(summary({ usage }))
+      expect(screen.queryByTestId('billing-earlier-scan-line')).toBeNull()
+      expect(view.container.textContent).not.toContain('earlier scans')
+      view.unmount()
+    }
+  })
 })

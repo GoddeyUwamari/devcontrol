@@ -1,5 +1,6 @@
 'use client'
 
+import { earlierRegionsOf, showsEarlierScanCopy } from '@/lib/multi-region/earlier-scan-copy'
 import { Fragment, useId, useState } from 'react'
 import { CheckCircle2, Layers, RefreshCw, Scan, SearchX } from 'lucide-react'
 import type { AWSService, AWSServicesPage, ServicesCoverage } from '@/lib/services/aws-services.service'
@@ -13,7 +14,7 @@ import { allResourcesScope, REDESIGN_COPY, formerHomeOf } from './redesignModel'
 import type { StatsState } from './SummaryTiles'
 import {
   type AllResourcesFilters, type ShowFilter, MAX_SEARCH_LENGTH,
-  countsAreNarrowed, filterMissTitle, hasActiveFilter, isPositiveEmpty, regionOptionLabel, showsNoFlaggedLine,
+  countsAreNarrowed, filterMissTitle, fromEarlierScanSuffix, hasActiveFilter, isPositiveEmpty, listHeaderCount, regionOptionLabel, showsNoFlaggedLine,
 } from './allResources'
 
 export type AllResourcesState =
@@ -76,6 +77,8 @@ function Row({ row, explainUnknown = false, redesign = false }: { row: AWSServic
               {row.reason ?? '—'}
             </p>
           ) : <span className="text-slate-600">None flagged</span>}
+          {/* RC-M1 (multi-region default-on PR-1, OD-5): a row of a region not scanned now says so (C-5). */}
+          {row.from_earlier_scan && <span data-testid="from-earlier-scan" className="block text-meta text-slate-600">{REDESIGN_COPY.fromEarlier}</span>}
         </td>
         <td className="px-3 py-3 whitespace-nowrap text-slate-600">{row.last_seen_at ? timeAgo(row.last_seen_at, now) : '—'}</td>
       </tr>
@@ -127,12 +130,17 @@ export function AllResourcesTable({
   const home = coverage?.account.connected ? coverage.scope.home_region?.region ?? null : null
   // PR 3c (HR-S17): the former home region's option, redesign and flag off only.
   const formerHome = redesign ? formerHomeOf(coverage)?.region ?? null : null
+  // Default-on PR-1 (C-8): the regions an earlier scan reached, not scanned now.
+  const earlier = earlierRegionsOf(coverage).filter((e) => !e.former_home).map((e) => e.region)
   const teams = statsData?.teams
   const moreTeams = teams ? teams.total_teams - teams.all.length : 0
   const filtered = hasActiveFilter(filters)
   const narrowed = countsAreNarrowed(filters)
   const page = state.status === 'ready' ? state.page : null
-  const total = page?.pagination.total
+  // Default-on PR-1: unfiltered, earlier-scan rows are listed but not counted in the header (D5);
+  // with a filter, the header counts the listed rows and names the earlier-scan part (FD-3).
+  const header = listHeaderCount(page, filters, showsEarlierScanCopy(coverage))
+  const total = header?.total
   // The organization's total, only from loaded /stats: never a number from a failed or loading request.
   const orgTotal = !stats.loading && !stats.unavailable && typeof statsData?.total === 'number' ? statsData.total : undefined
 
@@ -271,7 +279,7 @@ export function AllResourcesTable({
         <h2 id={id('heading')} className="m-0 text-section text-slate-900">All resources</h2>
         {typeof total === 'number' && (
           <span className="text-ui text-slate-600">
-            {plural(total, 'resource')}{filtered ? ' matching current filters' : scope ? ` ${scope}` : ''}
+            {plural(total, 'resource')}{filtered ? ` matching current filters${fromEarlierScanSuffix(header?.fromEarlierScan ?? 0)}` : scope ? ` ${scope}` : ''}
           </span>
         )}
         {typeof noFlagged === 'number' && noFlagged > 0 && showsNoFlaggedLine(filters) && (
@@ -296,7 +304,7 @@ export function AllResourcesTable({
         <label htmlFor={id('region')} className={labelClass}>Region
           <select id={id('region')} value={filters.region} onChange={(e) => onFilters({ region: e.target.value })} className={selectClass}>
             <option value="all">All scanned regions</option>
-            {(statsData?.regions ?? []).map((r) => <option key={r.region} value={r.region}>{regionOptionLabel(r.region, r.count, home, formerHome)}</option>)}
+            {(statsData?.regions ?? []).map((r) => <option key={r.region} value={r.region}>{regionOptionLabel(r.region, r.count, home, formerHome, earlier)}</option>)}
           </select>
         </label>
         <label htmlFor={id('env')} className={labelClass}>Environment

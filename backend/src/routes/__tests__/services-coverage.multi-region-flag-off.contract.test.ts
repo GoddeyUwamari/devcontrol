@@ -19,6 +19,14 @@
  * a terminated resource, S3 and CloudFront. Every time is a fixed instant (the lease
  * expires in 2099), so the response text is the same on every run.
  *
+ * Multi-region default-on PR-1 (founder rulings D5, OD-2a) changes it once more, ON PURPOSE:
+ * with multi-region discovery off, resources an earlier scan found outside the home region
+ * (other than S3, CloudFront and global rows: here eu-west-1's two queues and ap-south-1's
+ * database) stay listed but are in no count. So `total` leaves them out and one additive key,
+ * earlier_regions, lists them by region. Removing that key and adding its resources back to
+ * `total` gives the frozen PR 2 text exactly (tested below); the snapshot was re-recorded
+ * once, for those two changes only.
+ *
  * Three organizations get the same fixtures:
  *   - no flag row, and a flag row that says OFF: both answer the snapshot exactly;
  *   - flag ON: the same text once its one added key, multi_region, is removed (the
@@ -165,13 +173,21 @@ function withoutPr3aKeys(text: string): any {
   return body;
 }
 
+/** PR-1's change undone: earlier_regions removed, its resources added back to total. */
+function withoutPr1Change(body: any): any {
+  const earlier: Array<{ resources: number }> = body.coverage.earlier_regions ?? [];
+  body.coverage.total += earlier.reduce((sum, entry) => sum + entry.resources, 0);
+  delete body.coverage.earlier_regions;
+  return body;
+}
+
 describe('GET /api/services/coverage with multi_region_discovery OFF: PR 2\'s text plus PR 3a\'s two additive keys only', () => {
   it('no flag row: the response text is the recorded one, byte for byte', async () => {
     expect(await coverageText(noRow)).toMatchSnapshot();
   });
 
-  it('removing PR 3a\'s two keys gives back the frozen PR 2 text: every pre-existing key and value unchanged', async () => {
-    const body = withoutPr3aKeys(await coverageText(noRow));
+  it('removing PR 3a\'s two keys and undoing PR-1\'s count change gives back the frozen PR 2 text: every other key and value unchanged', async () => {
+    const body = withoutPr1Change(withoutPr3aKeys(await coverageText(noRow)));
     expect(body).toEqual(JSON.parse(PR2_TEXT));
     // The same bytes too: key order and number formatting unchanged.
     expect(JSON.stringify(body)).toBe(PR2_TEXT);
@@ -181,7 +197,16 @@ describe('GET /api/services/coverage with multi_region_discovery OFF: PR 2\'s te
     const { coverage } = JSON.parse(await coverageText(noRow));
     expect(coverage.not_enabled_regions).toEqual(['ap-east-1']);
     expect(coverage.home_only_coverage).toEqual({ regions_total: 5, regions_checked: 1 });
-    expect(Object.keys(coverage).slice(-2)).toEqual([...PR3A_KEYS]);
+    expect(Object.keys(coverage).slice(-3)).toEqual([...PR3A_KEYS, 'earlier_regions']);
+  });
+
+  it('PR-1 (D5): the earlier-scan regions, most first, are out of total; S3, CloudFront, the home region and a terminated row are not among them', async () => {
+    const { coverage } = JSON.parse(await coverageText(noRow));
+    expect(coverage.earlier_regions).toEqual([
+      { region: 'eu-west-1', resources: 2, last_success_at: expect.any(String), former_home: false },
+      { region: 'ap-south-1', resources: 1, last_success_at: null, former_home: false },
+    ]);
+    expect(coverage.total).toBe(JSON.parse(PR2_TEXT).coverage.total - 3);
   });
 
   it('a flag row that says OFF: exactly the same text as no row', async () => {
