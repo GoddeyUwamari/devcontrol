@@ -356,6 +356,24 @@ describe('lease loss and the authoritative job state', () => {
     expect(allLogText()).toMatch(/region_history_not_recorded: org [0-9a-f-]+ job [0-9a-f-]+ \(\w+\); the job is unchanged/);
     expect(logged('discovery_scan_summary')[0]).toMatchObject({ outcome: 'completed', history_recorded: false });
   }, 60_000);
+
+  it('a row that already holds a history (another writer got there first) is never overwritten', async () => {
+    const orgId = await insertOrg();
+    mockAws();
+    const proto = AWSResourceDiscoveryService.prototype as any;
+    const realRecord = proto.recordRegionHistory;
+    jest.spyOn(proto, 'recordRegionHistory').mockImplementation(async function (this: unknown, ...args: any[]) {
+      const [, observer, jobId] = args as [unknown, ScanObserver, string];
+      const earlier = { ...observer.history()!, process: { ...observer.history()!.process, concurrent_scans_at_start: 4242 } };
+      await pool.query(`UPDATE resource_discovery_jobs SET region_history = $1::jsonb WHERE id = $2`, [JSON.stringify(earlier), jobId]);
+      return realRecord.apply(this, args);
+    });
+    await service().discoverAllResources(orgId);
+    const job = await lastJob(orgId);
+    expect(job.status).toBe('completed');
+    expect(job.region_history.process.concurrent_scans_at_start).toBe(4242);
+    expect(logged('discovery_scan_summary')[0]).toMatchObject({ outcome: 'completed', history_recorded: false });
+  }, 60_000);
 });
 
 // ---------------------------------------------------------------------------
@@ -363,6 +381,7 @@ describe('Q7: resources added per region', () => {
   const instance = (id: string) => ({ InstanceId: id, InstanceType: 't3.micro', State: { Name: 'running' }, Tags: [] });
 
   it('added = rows newly inserted in that region; one already present is updated, never added; a repeat scan adds nothing; job totals unchanged', async () => {
+    const HOME_NEW = 'i-0cccccccccccccccc';
     const orgId = await insertOrg();
     const OLD = 'i-0aaaaaaaaaaaaaaaa';
     const NEW = 'i-0bbbbbbbbbbbbbbbb';
@@ -371,12 +390,17 @@ describe('Q7: resources added per region', () => {
        VALUES ($1, $2, $3, $3, 'ec2', $4, 'active', 0, '{}'::jsonb, '{}'::jsonb)`,
       [orgId, `arn:aws:ec2:${EU}:*:instance/${OLD}`, OLD, EU]
     );
-    mockAws({ [EU]: { ec2: { DescribeInstancesCommand: () => ({ Reservations: [{ Instances: [instance(OLD), instance(NEW)] }] }) } } });
+    // Two regions each add one: a region's count is its own, never the scan's running total.
+    mockAws({
+      [EU]: { ec2: { DescribeInstancesCommand: () => ({ Reservations: [{ Instances: [instance(OLD), instance(NEW)] }] }) } },
+      [HOME]: { ec2: { DescribeInstancesCommand: () => ({ Reservations: [{ Instances: [instance(HOME_NEW)] }] }) } },
+    });
     await service().discoverAllResources(orgId);
     const first = await lastJob(orgId);
     const eu = first.region_history.regions.find((r: any) => r.region === EU);
     expect(eu).toMatchObject({ resources_added: 1, resources_updated: 1 });
-    for (const r of first.region_history.regions.filter((x: any) => x.region !== EU)) expect([r.region, r.resources_added]).toEqual([r.region, 0]);
+    expect(first.region_history.regions.find((r: any) => r.region === HOME)).toMatchObject({ resources_added: 1, resources_updated: 0 });
+    for (const r of first.region_history.regions.filter((x: any) => x.region !== EU && x.region !== HOME)) expect([r.region, r.resources_added]).toEqual([r.region, 0]);
     // The job's own totals are counted as before: every region's together.
     const sum = (key: string) => first.region_history.regions.reduce((s: number, r: any) => s + r[key], 0);
     expect(first.resources_discovered).toBe(sum('resources_added'));

@@ -22,7 +22,7 @@ jest.mock('../../middleware/auth.middleware', () => ({
 }));
 
 import awsResourcesRoutes from '../awsResources.routes';
-import { DISCOVERY_JOB_PUBLIC_FIELDS, toPublicDiscoveryJob } from '../../repositories/discovery-job-dto';
+import { DISCOVERY_JOB_PUBLIC_FIELDS, DISCOVERY_JOB_PUBLIC_SELECT, toPublicDiscoveryJob } from '../../repositories/discovery-job-dto';
 import { AWSResourcesRepository } from '../../repositories/awsResources.repository';
 
 const pool = new Pool({
@@ -185,6 +185,12 @@ describe('GET /api/aws-resources/discovery/jobs', () => {
     expect(asB.map((j) => j.id)).toEqual([jobB]);
     expect(asB[0].regions).toEqual(['ap-south-1']);
     expect(JSON.stringify(asA)).not.toContain(orgB);
+  });
+
+  it('the SELECT itself reads only the allowlisted columns (the mapper is a second layer, not the only one)', async () => {
+    expect(DISCOVERY_JOB_PUBLIC_SELECT).not.toMatch(/\*|aws_account_id|region_history/);
+    const raw = await pool.query(`SELECT ${DISCOVERY_JOB_PUBLIC_SELECT} FROM resource_discovery_jobs j WHERE j.id = $1`, [jobA]);
+    expect(raw.fields.map((f) => f.name).sort()).toEqual([...FRONTEND_FIELDS].sort());
   });
 
   it('the latest-job reader (AI context) returns the same allowlisted fields only', async () => {
