@@ -96,8 +96,9 @@ describe('the Services card (redesign): C-1 to C-6', () => {
     const c = killed()
     const view = describeCoverageCard(c, R_NOW)
     expect(view.rows.map((r) => r.key)).toEqual(['region-us-east-1', 'region-eu-west-1', 'region-sa-east-1', 'not-scanned', 'not-enabled'])
+    // FD-4: the server's earlier-scan count (3), never the stored 5 (2 of them S3 buckets the latest scan checked).
     expect(view.rows[1]).toEqual({
-      key: 'region-eu-west-1', kind: 'region', label: 'eu-west-1', home: false, resources: 5,
+      key: 'region-eu-west-1', kind: 'region', label: 'eu-west-1', home: false, resources: 3,
       resourcesNote: REDESIGN_COPY.fromEarlier, status: { key: 'not_scanned_now', label: 'Not scanned now' },
       lastFull: { iso: OLD }, details: EARLIER_SCAN_COPY.rowDetails,
     })
@@ -141,6 +142,22 @@ describe('the Services card (redesign): C-1 to C-6', () => {
     const view = describeCoverageCard(c, R_NOW)
     expect(view.rows).toEqual(before.rows)
     expect(view.notes).toEqual([{ key: 'earlier-scan', tone: 'info', parts: [`${EARLIER_SCAN_COPY.noteTitle} ${EARLIER_SCAN_COPY.noteBody}`] }, ...before.notes])
+  })
+
+  it('FD-4: each region\'s count is earlier_regions[].resources; a region with none from an earlier scan has no count, no note, no C-4', () => {
+    const c = killed()
+    c.earlier_regions = [
+      { region: 'eu-west-1', resources: 3, last_success_at: OLD, former_home: false },
+      { region: 'sa-east-1', resources: 1, last_success_at: null, former_home: false },
+    ]
+    const rows = describeCoverageCard(c, R_NOW).rows
+    expect(rows.find((r) => r.label === 'eu-west-1')).toMatchObject({ resources: 3, resourcesNote: 'from an earlier scan' })
+    expect(rows.find((r) => r.label === 'sa-east-1')).toMatchObject({ resources: 1, resourcesNote: 'from an earlier scan' })
+    // ap-south-1 recorded ok earlier, holds only S3 now: "Not scanned now", no count from an earlier scan.
+    c.region_status = c.region_status.map((r: any) => (r.region === 'ap-south-1' ? { ...r, status: 'ok', last_success_at: OLD } : r))
+    c.regions = c.regions.concat([{ region: 'ap-south-1', count: 2 }])
+    const ap = describeCoverageCard(c, R_NOW).rows.find((r) => r.label === 'ap-south-1')
+    expect(ap).toEqual({ key: 'region-ap-south-1', kind: 'region', label: 'ap-south-1', home: false, resources: null, resourcesNote: undefined, status: { key: 'not_scanned_now', label: 'Not scanned now' }, lastFull: { iso: OLD }, details: null })
   })
 
   it('the other pages\' region lines (servicesTruth) count the not-scanned-now rows as from an earlier scan', () => {

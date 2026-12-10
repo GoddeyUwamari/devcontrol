@@ -635,9 +635,10 @@ export function homeOnlyRows(c: ServicesCoverage, home: string, now: number): Pa
   const earlier = earlierRegionsOf(c)
   const notNow = earlier.length > 0
   const earlierSet = new Set(earlier.map((e) => e.region))
+  const earlierCount = (region: string) => earlier.find((e) => e.region === region)?.resources ?? 0
   for (const r of list) {
     if (former && !r.home && r.region === former.region) { formerRow = formerHomeRow(c, r, former, now); continue }
-    if (notNow && !r.home && (earlierSet.has(r.region) || r.status !== 'never_scanned')) { rows.push(notScannedNowRow(c, r.region, r.last_success_at ?? null)); continue }
+    if (notNow && !r.home && (earlierSet.has(r.region) || r.status !== 'never_scanned')) { rows.push(notScannedNowRow(r.region, r.last_success_at ?? null, earlierCount(r.region))); continue }
     if (!r.home && r.status === 'never_scanned') { notScanned.push(r.region); continue }
     const { status, code } = homeOnlyStatus(r, running)
     const ok = r.status === 'ok' || r.status === 'partial'
@@ -655,7 +656,7 @@ export function homeOnlyRows(c: ServicesCoverage, home: string, now: number): Pa
   // Earlier-scan regions missing from the latest region list still get their row.
   for (const e of earlier) {
     if (e.former_home || e.region === home || list.some((r) => r.region === e.region)) continue
-    rows.push(notScannedNowRow(c, e.region, e.last_success_at))
+    rows.push(notScannedNowRow(e.region, e.last_success_at, e.resources))
   }
   // The former home sits right after the home row (mock tab 12).
   if (formerRow) rows.splice(rows.length > 0 && rows[0].home ? 1 : 0, 0, formerRow)
@@ -665,14 +666,20 @@ export function homeOnlyRows(c: ServicesCoverage, home: string, now: number): Pa
   return rows
 }
 
-/** A region an earlier scan reached, not scanned now (default-on PR-1, C-3 to C-5). */
-function notScannedNowRow(c: ServicesCoverage, region: string, lastSuccess: string | null): PanelRow {
+/**
+ * A region an earlier scan reached, not scanned now (default-on PR-1, C-3 to C-5). Its resources
+ * are the server's earlier-scan count for the region (earlier_regions[].resources, founder FD-4):
+ * never the stored total, which also holds the S3 buckets the latest scan checked. With none from
+ * an earlier scan there (only S3, or nothing), no count, no note and no C-4: only "Not scanned now".
+ */
+function notScannedNowRow(region: string, lastSuccess: string | null, fromEarlier: number): PanelRow {
+  const some = fromEarlier > 0
   return {
     key: `region-${region}`, kind: 'region', label: region, home: false,
-    resources: storedCount(c, region),
-    resourcesNote: REDESIGN_COPY.fromEarlier,
+    resources: some ? fromEarlier : null,
+    resourcesNote: some ? REDESIGN_COPY.fromEarlier : undefined,
     status: STATUS('not_scanned_now'), lastFull: lastSuccess ? { iso: lastSuccess } : null,
-    details: EARLIER_SCAN_COPY.rowDetails,
+    details: some ? EARLIER_SCAN_COPY.rowDetails : null,
   }
 }
 
