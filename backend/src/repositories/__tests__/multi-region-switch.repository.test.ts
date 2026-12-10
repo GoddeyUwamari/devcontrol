@@ -14,6 +14,7 @@ import {
   MULTI_REGION_SWITCH_STATEMENT,
   findingInScope,
   findingInScopeSql,
+  outOfScopeConditionOn,
   readDiscoveryScope,
   resolveMultiRegionDiscovery,
   resourceInScope,
@@ -139,6 +140,18 @@ describe('the scope predicates', () => {
     expect(resourceInScopeSql(unlimited)).toBe('');
     expect(resourceOutOfScopeSql(unlimited, 'r')).toBe('');
     expect(findingInScopeSql(unlimited)).toBe('');
+  });
+
+  it('key on limited, not on a known home: a scope that is not limited never filters, even with a home', () => {
+    // readDiscoveryScope builds every unlimited scope with home null; the predicates must not
+    // depend on that (an unlimited scope with a home would otherwise filter with multi-region on).
+    const homeButUnlimited: DiscoveryScope = { setting: ON, home: 'eu-west-2', limited: false };
+    expect(resourceInScopeSql(homeButUnlimited, 'r')).toBe('');
+    expect(resourceOutOfScopeSql(homeButUnlimited, 'r')).toBe('');
+    expect(findingInScopeSql(homeButUnlimited, 'f')).toBe('');
+    expect(outOfScopeConditionOn(homeButUnlimited, 'type', 'region')).toBeNull();
+    expect(resourceInScope(homeButUnlimited, { resource_type: 'ec2', region: 'us-east-1' })).toBe(true);
+    expect(findingInScope(homeButUnlimited, { category: 'networking', region: 'us-east-1' })).toBe(true);
   });
 
   it('count the home region, S3, CloudFront, global and region-less rows; nothing else', () => {

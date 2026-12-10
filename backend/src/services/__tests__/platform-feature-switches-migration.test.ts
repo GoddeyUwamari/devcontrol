@@ -59,6 +59,17 @@ async function failureOf(client: Client, sql: string, params: unknown[] = []): P
   throw new Error(`expected this statement to fail, and it succeeded: ${sql.slice(0, 80)}`);
 }
 
+/**
+ * As inRolledBack, with the migration file re-applied first (idempotent; the transaction is rolled
+ * back), so the seed function under test is the file's, not the one the CI bootstrap installed.
+ */
+async function withFileFunction(fn: (client: Client) => Promise<void>): Promise<void> {
+  await inRolledBack(async (client) => {
+    await client.query(MIGRATION_SQL);
+    await fn(client);
+  });
+}
+
 let orgCounter = 0;
 async function newOrg(client: Client, ageMinutes = 0): Promise<string> {
   const n = `pr1-switch-${process.pid}-${Date.now()}-${orgCounter++}`;
@@ -167,7 +178,7 @@ describe('202612091200_create_platform_feature_switches (live Postgres, rolled b
       { global: false, def: false, age: 0, seeded: false },
     ];
     it.each(cases)('global_enabled=$global new_org_default=$def, workspace $age min old -> seeded $seeded', async ({ global, def, age, seeded }) => {
-      await inRolledBack(async (client) => {
+      await withFileFunction(async (client) => {
         await setSwitch(client, global, def);
         const org = await newOrg(client, age);
         expect(await seed(client, org)).toBe(seeded);
@@ -178,7 +189,7 @@ describe('202612091200_create_platform_feature_switches (live Postgres, rolled b
     });
 
     it('never changes an existing row (a workspace turned off stays off) and returns false', async () => {
-      await inRolledBack(async (client) => {
+      await withFileFunction(async (client) => {
         await setSwitch(client, true, true);
         const org = await newOrg(client);
         await client.query(
@@ -191,7 +202,7 @@ describe('202612091200_create_platform_feature_switches (live Postgres, rolled b
     });
 
     it('is false for a NULL or unknown organization, and with the switch row missing', async () => {
-      await inRolledBack(async (client) => {
+      await withFileFunction(async (client) => {
         await setSwitch(client, true, true);
         expect(await seed(client, null)).toBe(false);
         expect(await seed(client, '00000000-0000-4000-8000-000000000000')).toBe(false);
@@ -203,7 +214,7 @@ describe('202612091200_create_platform_feature_switches (live Postgres, rolled b
     });
 
     it('resolves nothing through a temporary object the caller planted (pg_temp is searched last)', async () => {
-      await inRolledBack(async (client) => {
+      await withFileFunction(async (client) => {
         await setSwitch(client, true, true);
         const org = await newOrg(client);
         // As a superuser (devcontrol has no TEMPORARY): a pg_temp shadow of the switch table
