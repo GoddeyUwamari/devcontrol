@@ -29,6 +29,8 @@ export interface AWSService {
   ownership?: ResourceOwnership
   /** Why a resource that needs attention does; null when it doesn't. */
   attention_cause?: AttentionCause | null
+  /** Multi-region default-on PR-1 (D5): an earlier scan's row in a region not scanned now; listed, in no count. */
+  from_earlier_scan?: true
 }
 
 /**
@@ -153,6 +155,21 @@ export interface ServicesCoverage {
    * connected and the newest completed scan listed EKS; absent otherwise (nothing is assumed then).
    */
   eks_discovery?: EksDiscovery
+  /**
+   * Multi-region default-on PR-1 (D5): present only when multi_region is absent and the
+   * workspace still lists resources (other than S3, CloudFront and global rows) that an
+   * earlier scan found outside the home region. They stay listed but are in no count
+   * (`total` leaves them out). former_home marks the previous home region (PR 3c).
+   */
+  earlier_regions?: EarlierRegion[]
+}
+
+/** GET /api/services/coverage → earlier_regions[] (multi-region default-on PR-1). */
+export interface EarlierRegion {
+  region: string
+  resources: number
+  last_success_at: string | null
+  former_home: boolean
 }
 
 /** GET /api/services/coverage → eks_discovery (backend EksDiscoveryFreshness, dates as ISO strings). */

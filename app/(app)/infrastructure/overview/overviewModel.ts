@@ -167,7 +167,8 @@ export function resourceFindingCounts(stats: Loadable<AWSServicesStats>): Severi
 export function accountFindingCounts(findings: Loadable<AccountSecurityFinding[]>): SeverityCounts | null {
   if (findings.status !== 'ready') return null
   const counts: SeverityCounts = { critical: 0, high: 0, medium: 0, low: 0 }
-  for (const f of findings.data) if (isOpenAccountFinding(f) && f.severity in counts) counts[f.severity] += 1
+  // OD-5 (default-on PR-1): a finding from an earlier scan of a region not scanned now is in no count.
+  for (const f of findings.data) if (isOpenAccountFinding(f) && !f.from_earlier_scan && f.severity in counts) counts[f.severity] += 1
   return counts
 }
 
@@ -646,7 +647,7 @@ function attentionView(i: OverviewInputs, coverage: ServicesCoverage | null): At
   const foundAt = coverage ? lastCompletedIso(coverage) : null
   const rows = rankAttention(page?.services ?? [], accounts, foundAt)
   const accountTotal = acc.status === 'ready'
-    ? accounts.filter((f) => isOpenAccountFinding(f) && (f.severity === 'critical' || f.severity === 'high')).length
+    ? accounts.filter((f) => isOpenAccountFinding(f) && !f.from_earlier_scan && (f.severity === 'critical' || f.severity === 'high')).length
     : null
   let empty: { text: string; scope: string | null } | null = null
   if (rows.length === 0) {

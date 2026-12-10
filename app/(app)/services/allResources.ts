@@ -3,6 +3,7 @@
  * request they make (S1-A's opt-in params), and the titles of its empty
  * states. Pure, so every filter → query rule is tested without rendering.
  */
+import { EARLIER_SCAN_COPY } from '@/lib/multi-region/earlier-scan-copy'
 import type { AWSService, AWSServicesPage, AWSServicesPageRequest } from '@/lib/services/aws-services.service'
 import { TYPE_DISPLAY } from './resourceTypes'
 
@@ -92,7 +93,9 @@ export function filterMissTitle(filters: AllResourcesFilters): string {
  * The Region filter's option text: the stored region and how many resources are there.
  * `formerHome` (PR 3c, redesign, flag off only): the former home region, HR-S17.
  */
-export function regionOptionLabel(region: string, count: number, homeRegion: string | null, formerHome: string | null = null): string {
+export function regionOptionLabel(region: string, count: number, homeRegion: string | null, formerHome: string | null = null, earlier: readonly string[] = []): string {
+  // Default-on PR-1 (C-8): a region an earlier scan reached, not scanned now (never the former home).
+  if (region !== homeRegion && region !== formerHome && earlier.includes(region)) return EARLIER_SCAN_COPY.regionOption(region, count)
   const what = region === 'global' ? 'global, CloudFront' : region === homeRegion ? `${region}, home` : region === formerHome ? `${region}, no longer scanned` : region
   return `${what} (${count})`
 }

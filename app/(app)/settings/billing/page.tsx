@@ -16,6 +16,7 @@ import {
   resumeSubscription,
 } from '@/lib/services/stripe.service';
 import { SERVICE_LIMIT_COPY } from '@/lib/service-limit/copy';
+import { EARLIER_SCAN_COPY } from '@/lib/multi-region/earlier-scan-copy';
 import { api } from '@/lib/api';
 import { toast } from 'sonner';
 import {
@@ -298,6 +299,11 @@ export default function BillingPage() {
                     </div>
                     {awsResources !== null && resourceLimit !== null && (
                       <Progress value={resourceUsagePercent} className="h-2" />
+                    )}
+                    {awsResources !== null && (awsResources.notCountedFromEarlierScans ?? 0) > 0 && (
+                      <p className="text-xs text-muted-foreground" data-testid="billing-earlier-scan-line">
+                        {EARLIER_SCAN_COPY.billingLine}
+                      </p>
                     )}
                     {awsResources !== null && resourceLimit !== null && resourceUsagePercent > 80 && showUpgrade && (
                       <p className="text-xs text-amber-600 dark:text-amber-500">

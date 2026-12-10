@@ -22,6 +22,7 @@
  * - consecutive_failures is never shown, and last_error_code only through the
  *   fixed sentences below.
  */
+import { EARLIER_SCAN_COPY, showsEarlierScanCopy } from '@/lib/multi-region/earlier-scan-copy'
 import type { RegionCoverage, ServicesCoverage } from '@/lib/services/aws-services.service'
 import { DISCOVERY_WARNING_TRUNCATED_INDEX } from '@/components/aws/discovery-warning-notice'
 import {
@@ -435,8 +436,14 @@ export function describeRegionCoverage(coverage: ServicesCoverage, now: number, 
     const regions = coverage.region_status!
     const homeRow = regions.find((r) => r.home)!
     const others = regions.filter((r) => !r.home)
-    const notScanned = others.filter((r) => NOT_SCANNED_YET_STATUSES.includes(r.status))
-    const listed = others.filter((r) => !NOT_SCANNED_YET_STATUSES.includes(r.status))
+    // Default-on PR-1 (C-3, C-7): while earlier_regions is present, every other region is not
+    // scanned now, whatever an earlier scan recorded there: one group, never "Complete".
+    // The former home keeps its own row (OD-2: never labelled twice).
+    const earlier = showsEarlierScanCopy(coverage)
+    const formerHome = earlier ? coverage.account.previous_home_region ?? null : null
+    const notNow = (r: RegionCoverage) => earlier && r.region !== formerHome
+    const notScanned = others.filter((r) => notNow(r) || NOT_SCANNED_YET_STATUSES.includes(r.status))
+    const listed = others.filter((r) => !notNow(r) && !NOT_SCANNED_YET_STATUSES.includes(r.status))
 
     headline = `${counts.checked} of ${counts.enabled} enabled regions checked${counts.withGaps > 0 ? ` · ${counts.withGaps} with gaps` : ''}`
     const otherChecked = others.some((r) => CHECKED_STATUSES.includes(r.status))
@@ -462,8 +469,11 @@ export function describeRegionCoverage(coverage: ServicesCoverage, now: number, 
     if (notScanned.length > 0) {
       const n = notScanned.length
       const label = `${n} other ${plural(n, 'region', 'regions')}`
-      chips.push({ key: 'not-scanned', state: 'not_scanned', region: label, note: CHIP_NOTE.not_scanned })
-      rows.push({ key: 'not-scanned', label, home: false, regions: notScanned.map((r) => r.region), sublabel: 'enabled in this account', state: 'not_scanned', status: STATUS_LABEL.not_scanned, lastSuccess: '—', details: [REGION_COPY.groupDetail] })
+      chips.push({ key: 'not-scanned', state: 'not_scanned', region: label, note: earlier ? EARLIER_SCAN_COPY.rowStatus : CHIP_NOTE.not_scanned })
+      rows.push({
+        key: 'not-scanned', label, home: false, regions: notScanned.map((r) => r.region), sublabel: 'enabled in this account', state: 'not_scanned',
+        status: earlier ? EARLIER_SCAN_COPY.rowStatus : STATUS_LABEL.not_scanned, lastSuccess: '—', details: [earlier ? EARLIER_SCAN_COPY.groupDetail : REGION_COPY.groupDetail],
+      })
     }
 
     // Region notes: out of date, then the status sentence, home first.
@@ -476,7 +486,9 @@ export function describeRegionCoverage(coverage: ServicesCoverage, now: number, 
     }
 
     // Today: every other region is not scanned yet.
-    if (others.length > 0 && listed.length === 0) {
+    if (earlier) {
+      notes.push({ key: 'home-only', tone: 'info', title: EARLIER_SCAN_COPY.noteTitle, parts: [EARLIER_SCAN_COPY.noteBody] })
+    } else if (others.length > 0 && listed.length === 0) {
       const n = others.length
       const types = [scope.s3 ? 'S3' : null, scope.cloudfront ? 'CloudFront' : null].filter(Boolean) as string[]
       const everywhere = types.length === 0 ? '' : ` ${types.join(' and ')} ${types.length === 1 ? 'is' : 'are'} checked everywhere.`
@@ -543,7 +555,9 @@ export function describeRegionCoverage(coverage: ServicesCoverage, now: number, 
 
   const present = new Set<LegendKey>()
   for (const s of [...chips.map((c) => c.state), ...rows.map((r) => r.state)]) if (s !== 'global') present.add(legendKey(s))
-  const legend = LEGEND_ORDER.filter((k) => present.has(k)).map((key) => ({ key, ...LEGEND[key] }))
+  // Default-on PR-1 (C-6): the not-scanned group is "Not scanned now" while earlier_regions is present.
+  const legendOf = (key: LegendKey) => (key === 'not_scanned' && showsEarlierScanCopy(coverage) ? EARLIER_SCAN_COPY.legend : LEGEND[key])
+  const legend = LEGEND_ORDER.filter((k) => present.has(k)).map((key) => ({ key, ...legendOf(key) }))
 
   const { stale: listStale, listed_at: listedAt } = coverage.scope.enabled_regions
   const listNote: Rich | null = known && listStale === true && listedAt ? ['The region list was last read ', { iso: listedAt }, '.'] : null

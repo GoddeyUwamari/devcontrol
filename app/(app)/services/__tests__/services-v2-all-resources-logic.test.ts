@@ -185,7 +185,8 @@ describe("What we didn't check: each line only in its condition", () => {
   })
 
   it('internal codes (scan_lease_lost) are ignored: no line, no Partial chip; other codes still count', () => {
-    expect(INTERNAL_WARNINGS).toEqual(['scan_lease_lost', 'connection_changed'])
+    // Default-on PR-1 (D3): the switched-off code is internal too (the job row is never called complete multi-region).
+    expect(INTERNAL_WARNINGS).toEqual(['scan_lease_lost', 'connection_changed', 'multi_region_switched_off'])
     // AWS connect PR B: the connection-changed code is internal too, never a line or a Partial chip.
     expect(shownWarnings(['connection_changed', 'future_code'])).toEqual(['future_code'])
     expect(shownWarnings(['scan_lease_lost', 'future_code'])).toEqual(['future_code'])

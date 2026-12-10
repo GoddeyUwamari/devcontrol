@@ -1,5 +1,6 @@
 'use client'
 
+import { earlierRegionsOf } from '@/lib/multi-region/earlier-scan-copy'
 import { Fragment, useId, useState } from 'react'
 import { CheckCircle2, Layers, RefreshCw, Scan, SearchX } from 'lucide-react'
 import type { AWSService, AWSServicesPage, ServicesCoverage } from '@/lib/services/aws-services.service'
@@ -127,6 +128,8 @@ export function AllResourcesTable({
   const home = coverage?.account.connected ? coverage.scope.home_region?.region ?? null : null
   // PR 3c (HR-S17): the former home region's option, redesign and flag off only.
   const formerHome = redesign ? formerHomeOf(coverage)?.region ?? null : null
+  // Default-on PR-1 (C-8): the regions an earlier scan reached, not scanned now.
+  const earlier = earlierRegionsOf(coverage).filter((e) => !e.former_home).map((e) => e.region)
   const teams = statsData?.teams
   const moreTeams = teams ? teams.total_teams - teams.all.length : 0
   const filtered = hasActiveFilter(filters)
@@ -296,7 +299,7 @@ export function AllResourcesTable({
         <label htmlFor={id('region')} className={labelClass}>Region
           <select id={id('region')} value={filters.region} onChange={(e) => onFilters({ region: e.target.value })} className={selectClass}>
             <option value="all">All scanned regions</option>
-            {(statsData?.regions ?? []).map((r) => <option key={r.region} value={r.region}>{regionOptionLabel(r.region, r.count, home, formerHome)}</option>)}
+            {(statsData?.regions ?? []).map((r) => <option key={r.region} value={r.region}>{regionOptionLabel(r.region, r.count, home, formerHome, earlier)}</option>)}
           </select>
         </label>
         <label htmlFor={id('env')} className={labelClass}>Environment

@@ -60,6 +60,8 @@ export interface ResourceWithIssues {
   resource_type: string
   region: string | null
   issues: ResourceIssue[]
+  /** Multi-region default-on PR-1 (D5, OD-5): a resource of a region not scanned now; listed, in no count. */
+  from_earlier_scan?: true
 }
 
 /** The full resource list (Pro), or the needs-attention list (worst issue per resource, high and above) below Pro. */
@@ -175,6 +177,11 @@ export interface FindingRow {
   canDisposition: boolean
   /** Navigation, not remediation. */
   review: { text: string; href: string } | null
+  /**
+   * Multi-region default-on PR-1 (D5, OD-5): present only on a finding of a region not scanned
+   * now, from an earlier scan. The row stays listed (its region shown); no count includes it.
+   */
+  fromEarlierScan?: true
 }
 
 const ACCOUNT_STATUS: Record<string, RowStatus | undefined> = {
@@ -224,6 +231,7 @@ function accountRow(f: AccountSecurityFinding, now: number): FindingRow | null {
     policyStatement: null,
     canDisposition: true,
     review: null,
+    ...(f.from_earlier_scan ? { fromEarlierScan: true as const } : {}),
   }
 }
 
@@ -249,6 +257,7 @@ function resourceRows(source: ResourceFindingsSource): FindingRow[] {
         policyStatement: null,
         canDisposition: false,
         review: REVIEW,
+        ...(s.from_earlier_scan ? { fromEarlierScan: true as const } : {}),
       }))
   }
   return source.resources.flatMap((r) => r.issues.map((issue, i) => {
@@ -269,6 +278,7 @@ function resourceRows(source: ResourceFindingsSource): FindingRow[] {
       policyStatement: key === 's3_https_only' && r.resource_name ? buildHttpsOnlyStatement(r.resource_name) : null,
       canDisposition: false,
       review: REVIEW,
+      ...(r.from_earlier_scan ? { fromEarlierScan: true as const } : {}),
     }
   }))
 }
@@ -347,7 +357,7 @@ export type SeverityCounts = Record<ComplianceSeverity, number>
 
 function countOpen(rows: FindingRow[]): SeverityCounts {
   const c: SeverityCounts = { critical: 0, high: 0, medium: 0, low: 0 }
-  for (const r of rows) if (isOpen(r) && r.severity in c) c[r.severity as ComplianceSeverity] += 1
+  for (const r of rows) if (isOpen(r) && !r.fromEarlierScan && r.severity in c) c[r.severity as ComplianceSeverity] += 1
   return c
 }
 
@@ -724,7 +734,8 @@ export function describeSecurity(i: SecurityInputs, now: number, overlay?: Evalu
   const accountOk = i.accountFindings.status === 'ready'
   const resourcesOk = i.resourceFindings.status === 'ready'
   const resourcesComplete = resourcesOk && i.resourceFindings.status === 'ready' && i.resourceFindings.data.kind === 'full'
-  const count = (key: FilterKey) => filterRows(rows, key).length
+  // OD-5: a finding from an earlier scan of a region not scanned now stays listed but is in no count.
+  const count = (key: FilterKey) => filterRows(rows, key).filter((r) => !r.fromEarlierScan).length
   const filters: FilterView[] = [
     { key: 'all', label: FILTER_LABELS.all, count: accountOk && resourcesOk ? count('all') : null, complete: accountOk && resourcesComplete },
     { key: 'resources', label: FILTER_LABELS.resources, count: resourcesOk ? count('resources') : null, complete: resourcesComplete },

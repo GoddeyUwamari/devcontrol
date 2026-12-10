@@ -16,6 +16,7 @@
  *   `total`; the region column is never summed into a total.
  * - CloudFront is global: never a region, never in a denominator.
  */
+import { EARLIER_SCAN_COPY, earlierRegionsOf, showsEarlierScanCopy } from '@/lib/multi-region/earlier-scan-copy'
 import type { AWSServicesStats, MultiRegionCoverage, MultiRegionRegion, RegionCoverage, ServicesCoverage } from '@/lib/services/aws-services.service'
 import { formatLocalDay, formatLocalWhen } from '@/lib/utils/localTime'
 import { lastCompletedScanIso } from '@/lib/scan-time'
@@ -409,7 +410,7 @@ export function organisingLine(c: ServicesCoverage): OrganisingLine {
 
 // ── Coverage card: notes, panel rows, legend, footer ──
 
-export type StatusKey = 'complete' | 'partial' | 'scanning' | 'waiting' | 'couldnt' | 'notdone' | 'not_scanned' | 'no_longer' | 'not_enabled'
+export type StatusKey = 'complete' | 'partial' | 'scanning' | 'waiting' | 'couldnt' | 'notdone' | 'not_scanned' | 'no_longer' | 'not_scanned_now' | 'not_enabled'
 export interface RowStatus { key: StatusKey; label: string }
 
 export const LEGEND_TEXT: Record<StatusKey, { label: string; text: string }> = {
@@ -421,9 +422,11 @@ export const LEGEND_TEXT: Record<StatusKey, { label: string; text: string }> = {
   notdone: { label: 'Not ready / not reached / not finished', text: "the last scan didn't check this region; the next scan tries again" },
   not_scanned: { label: 'Not scanned yet', text: 'enabled in this account, not scanned yet' },
   no_longer: { label: 'No longer scanned', text: "your former home region; it isn't scanned while multi-region scanning is off" },
+  // Default-on PR-1 (C-6): only while coverage.earlier_regions is present.
+  not_scanned_now: EARLIER_SCAN_COPY.legend,
   not_enabled: { label: 'Not enabled', text: "an opt-in region this account hasn't enabled; nothing to scan" },
 }
-const LEGEND_ORDER: StatusKey[] = ['complete', 'partial', 'scanning', 'waiting', 'couldnt', 'notdone', 'not_scanned', 'no_longer', 'not_enabled']
+const LEGEND_ORDER: StatusKey[] = ['complete', 'partial', 'scanning', 'waiting', 'couldnt', 'notdone', 'not_scanned', 'no_longer', 'not_scanned_now', 'not_enabled']
 
 const STATUS = (key: StatusKey, label = LEGEND_TEXT[key].label): RowStatus => ({ key, label })
 
@@ -627,8 +630,14 @@ export function homeOnlyRows(c: ServicesCoverage, home: string, now: number): Pa
       details: running ? REDESIGN_COPY.scanningDetails : null,
     })
   }
+  // Default-on PR-1 (C-3, C-4, C-5): while earlier_regions is present, every other region an
+  // earlier scan reached is "Not scanned now" (the former home keeps its own row, OD-2).
+  const earlier = earlierRegionsOf(c)
+  const notNow = earlier.length > 0
+  const earlierSet = new Set(earlier.map((e) => e.region))
   for (const r of list) {
     if (former && !r.home && r.region === former.region) { formerRow = formerHomeRow(c, r, former, now); continue }
+    if (notNow && !r.home && (earlierSet.has(r.region) || r.status !== 'never_scanned')) { rows.push(notScannedNowRow(c, r.region, r.last_success_at ?? null)); continue }
     if (!r.home && r.status === 'never_scanned') { notScanned.push(r.region); continue }
     const { status, code } = homeOnlyStatus(r, running)
     const ok = r.status === 'ok' || r.status === 'partial'
@@ -643,12 +652,28 @@ export function homeOnlyRows(c: ServicesCoverage, home: string, now: number): Pa
         : code ? SHORT_DETAILS[code] : null,
     })
   }
+  // Earlier-scan regions missing from the latest region list still get their row.
+  for (const e of earlier) {
+    if (e.former_home || e.region === home || list.some((r) => r.region === e.region)) continue
+    rows.push(notScannedNowRow(c, e.region, e.last_success_at))
+  }
   // The former home sits right after the home row (mock tab 12).
   if (formerRow) rows.splice(rows.length > 0 && rows[0].home ? 1 : 0, 0, formerRow)
   if (notScanned.length > 0) rows.push(notScannedGroup(c, notScanned))
   const notEnabled = notEnabledGroup(c.not_enabled_regions ?? [])
   if (notEnabled) rows.push(notEnabled)
   return rows
+}
+
+/** A region an earlier scan reached, not scanned now (default-on PR-1, C-3 to C-5). */
+function notScannedNowRow(c: ServicesCoverage, region: string, lastSuccess: string | null): PanelRow {
+  return {
+    key: `region-${region}`, kind: 'region', label: region, home: false,
+    resources: storedCount(c, region),
+    resourcesNote: REDESIGN_COPY.fromEarlier,
+    status: STATUS('not_scanned_now'), lastFull: lastSuccess ? { iso: lastSuccess } : null,
+    details: EARLIER_SCAN_COPY.rowDetails,
+  }
 }
 
 /**
@@ -715,6 +740,10 @@ function notesOf(c: ServicesCoverage, mr: MultiRegionCoverage | null, now: numbe
       }
     }
   } else {
+    // Default-on PR-1 (C-1, C-2): only while resources from an earlier scan of other regions are listed.
+    if (showsEarlierScanCopy(c)) {
+      notes.push({ key: 'earlier-scan', tone: 'info', parts: [`${EARLIER_SCAN_COPY.noteTitle} ${EARLIER_SCAN_COPY.noteBody}`] })
+    }
     if (latestAttempt(c) === 'unfinished' && c.last_scan) {
       notes.push({ key: 'latest-failed', tone: 'danger', parts: failedNote(c.last_scan.completed_at ?? c.last_scan.started_at, lastDone) })
     }
