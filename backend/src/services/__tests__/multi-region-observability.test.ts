@@ -472,7 +472,9 @@ describe('accounts, tenants and the home-only path', () => {
       const job = await lastJob(orgId);
       expect(job.status).toBe('completed');
       expect(job.aws_account_id).toBe(DOC_ACCOUNT_A);
-      expect(JSON.stringify(job.region_history)).not.toMatch(ACCOUNT_SHAPED);
+      // The two values in play, literally: a random connection UUID can itself end in 12 digits, so no shape match here.
+      expect(JSON.stringify(job.region_history)).not.toContain(DOC_ACCOUNT_A);
+      expect(JSON.stringify(job.region_history)).not.toContain(DOC_ACCOUNT_B);
       expect(allLogText()).not.toContain(DOC_ACCOUNT_A);
       expect(allLogText()).not.toContain(DOC_ACCOUNT_B);
     } finally {
