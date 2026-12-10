@@ -14,10 +14,29 @@
  * (resource_discovery_jobs.regions: the home region at the time for a home-region scan,
  * awsResourceDiscovery.ts openDiscoveryJob; the regions started for a multi-region scan), so a
  * scan of the former home region never counts as fresh for the new one; a job with no regions
- * recorded never counts either. Conservative on purpose: any
- * code that might mean the home region's Resource Explorer search (EKS's only listing) didn't
- * run in full disqualifies the job, including a Resource Explorer code from another region
- * (multi-region flag on), so the time can only be too old, never too new.
+ * recorded never counts either. Conservative on purpose: any code that might mean the home
+ * region's Resource Explorer search (EKS's only listing) didn't run in full disqualifies the
+ * job, so the time can only be too old, never too new.
+ *
+ * Resource Explorer codes (RESOURCE_EXPLORER_CODES: no_index, no_view, denied, throttled,
+ * failed) count only when they are the home region's (founder ruling RR-M2, Nov 21, the rule
+ * the frontend already follows: app/(app)/services/coverage.ts homeRegionWarnings). A job's
+ * warnings are ONE list shared by every region it scanned, so (lastSuccessfulEksDiscovery):
+ *   1. any other gap warning disqualifies the job, as before;
+ *   2. a job whose regions are only the home region (a home-region scan, the multi-region
+ *      flag off included): any Resource Explorer code disqualifies it. aws_account_regions is
+ *      not consulted: with the flag off the home row can read ok with no code even when the
+ *      search had no view;
+ *   3. a job that scanned other regions too: a Resource Explorer code is ignored only when it
+ *      is proven not the home region's: the home region's aws_account_regions row, for the
+ *      current connection's AWS account, was written by this job (last_scan_started_at =
+ *      the job's started_at, as recordRegionScanStatus writes it) and its last_error_code is
+ *      not a Resource Explorer code. A region whose own result is ok records its Resource
+ *      Explorer warning as its code (awsResourceDiscovery.ts scanRegions); one whose result
+ *      is not ok also leaves a gap warning of another kind on the job (region_incomplete, or
+ *      discovery_listing_truncated / deletion_detection_paused_truncated_index for a cut-off
+ *      listing), which rule 1 already counts. No row, a row a later job has written since, or
+ *      a row carrying a Resource Explorer code: the job stays disqualified.
  *
  * FD-6: the cost scan's EKS extended-support check lists the home region's clusters with
  * eks:ListClusters (cost-optimization.service.ts detectEksExtendedSupport) and stores the
@@ -51,7 +70,10 @@
 import { ISSUE_EKS_EXTENDED_SUPPORT } from '../config/optimization-rules'
 import {
   DISCOVERY_WARNINGS,
+  DISCOVERY_WARNING_RESOURCE_EXPLORER_NO_INDEX,
+  DISCOVERY_WARNING_RESOURCE_EXPLORER_NO_VIEW,
   DISCOVERY_WARNING_SCAN_DEADLINE,
+  RESOURCE_EXPLORER_FAILURE_CODES,
   jobWarnings,
   type DiscoveryWarning,
 } from './discovery-warnings'
@@ -67,6 +89,16 @@ export const EKS_NONE_FOUND_MAX_AGE_SECONDS = 24 * 60 * 60
  * connection changed, a region incomplete or never started, a listing cut off.
  */
 export const EKS_DISCOVERY_GAP_WARNINGS: readonly DiscoveryWarning[] = DISCOVERY_WARNINGS.filter((code) => code !== DISCOVERY_WARNING_SCAN_DEADLINE)
+
+/**
+ * The Resource Explorer codes: counted only when they are the home region's (RR-M2; see the
+ * module comment). Each is also a region's last_error_code when it was that region's.
+ */
+export const RESOURCE_EXPLORER_CODES: readonly DiscoveryWarning[] = [
+  DISCOVERY_WARNING_RESOURCE_EXPLORER_NO_INDEX,
+  DISCOVERY_WARNING_RESOURCE_EXPLORER_NO_VIEW,
+  ...RESOURCE_EXPLORER_FAILURE_CODES,
+]
 
 /** How many recent completed EKS jobs are read (at the 6 h cadence, ~12 days: far past the 24 h bound). */
 export const EKS_DISCOVERY_JOBS_READ = 50
@@ -103,14 +135,56 @@ export interface EksJobRow {
   completed_at: Date | null
   warnings: unknown
   error_message: string | null
+  /** The regions the job scanned (resource_discovery_jobs.regions). Absent: treated as home-only. */
+  regions?: unknown
+  /** The job's started_at, as UTC text to the microsecond (startedKey); null when it has none. */
+  started_key?: string | null
 }
 
-/** The newest job (rows are newest first) with no gap warning: its completion time. */
-export function lastSuccessfulEksDiscovery(jobs: readonly EksJobRow[]): Date | null {
+/**
+ * The current home region's aws_account_regions row, for the current connection's AWS account:
+ * which scan last wrote it (its last_scan_started_at, as startedKey text) and that scan's code.
+ */
+export interface HomeRegionRow {
+  started_key: string | null
+  last_error_code: string | null
+}
+
+/** The current home region and its row (null: no row, or no AWS account to read it for). */
+export interface HomeRegionEvidence {
+  region: string
+  row: HomeRegionRow | null
+}
+
+/**
+ * Rule 3 (RR-M2): whether the job's Resource Explorer codes are proven not the home region's.
+ * Only for a job that scanned a region other than the home region, and only when the home
+ * region's row was written by this job with a code that is not a Resource Explorer code.
+ */
+function resourceExplorerCodesNotHome(job: EksJobRow, home: HomeRegionEvidence | undefined): boolean {
+  if (home === undefined) return false
+  const regions = Array.isArray(job.regions) ? job.regions : []
+  // Rule 2: a home-region-only scan never consults the row.
+  if (!regions.some((region) => region !== home.region)) return false
+  const row = home.row
+  if (row === null) return false
+  if (typeof job.started_key !== 'string' || typeof row.started_key !== 'string') return false
+  if (row.started_key !== job.started_key) return false
+  return !(RESOURCE_EXPLORER_CODES as readonly string[]).includes(row.last_error_code ?? '')
+}
+
+/**
+ * The newest job (rows are newest first) with no gap warning that counts: its completion time.
+ * Without `home`, every Resource Explorer code counts (the strict rule).
+ */
+export function lastSuccessfulEksDiscovery(jobs: readonly EksJobRow[], home?: HomeRegionEvidence): Date | null {
   for (const job of jobs) {
     if (!(job.completed_at instanceof Date)) continue
-    const warnings = jobWarnings(job.warnings, job.error_message)
-    if (warnings.some((code) => EKS_DISCOVERY_GAP_WARNINGS.includes(code))) continue
+    const gaps = jobWarnings(job.warnings, job.error_message).filter((code) => EKS_DISCOVERY_GAP_WARNINGS.includes(code))
+    // Rule 1: any gap warning that is not a Resource Explorer code.
+    if (gaps.some((code) => !RESOURCE_EXPLORER_CODES.includes(code))) continue
+    // Rules 2 and 3: a Resource Explorer code, unless proven not the home region's.
+    if (gaps.length > 0 && !resourceExplorerCodesNotHome(job, home)) continue
     return job.completed_at
   }
   return null
@@ -202,6 +276,8 @@ export function isExtendedSupportMismatch(counts: Pick<ComparabilityCounts, 'exc
 
 export function eksDiscoveryFreshnessOf(input: {
   jobs: readonly EksJobRow[]
+  /** The current home region and its row (RR-M2); absent: every Resource Explorer code counts. */
+  home?: HomeRegionEvidence
   dbNow: Date
   discovered: number
   /**
@@ -210,7 +286,7 @@ export function eksDiscoveryFreshnessOf(input: {
    */
   extendedSupport: { counts: unknown; checked_at: Date | null } | null
 }): EksDiscoveryFreshness {
-  const lastSuccessfulAt = lastSuccessfulEksDiscovery(input.jobs)
+  const lastSuccessfulAt = lastSuccessfulEksDiscovery(input.jobs, input.home)
   const check = input.extendedSupport
   const counts = check !== null && check.checked_at instanceof Date ? extendedSupportComparabilityOf(check.counts) : null
   return {
@@ -229,6 +305,9 @@ interface Queryable {
   query: (text: string, values?: unknown[]) => Promise<{ rows: any[] }>
 }
 
+/** A timestamptz as UTC text to the microsecond: equal text, equal instant (no session time zone). */
+const startedKey = (column: string) => `to_char(${column} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US')`
+
 /**
  * Two reads for the organization. The first: its recent completed EKS discovery jobs that
  * scanned the current home region (F2), the database clock, and its home-region EKS rows (not terminated: the rows the evaluator reads).
@@ -238,15 +317,29 @@ interface Queryable {
  *
  * Fix round 3: the cost scan read is a statement of its own so its organization predicate is at
  * the top level, as the cost_analysis_runs tenant-scope guard requires. Same rows, same order.
+ *
+ * RR-M2: a third statement reads the home region's aws_account_regions row for this
+ * organization AND the current connection's AWS account (`awsAccountId`, the account the scan
+ * lease and the region rows are keyed by), both predicates at its top level. With no AWS
+ * account, nothing is read and every Resource Explorer code counts. Times are compared as UTC
+ * text to the microsecond (startedKey), never as JavaScript Dates (milliseconds).
  */
-export async function readEksDiscoveryFreshness(db: Queryable, orgId: string, homeRegion: string, connectedAt: Date | null): Promise<EksDiscoveryFreshness> {
+export async function readEksDiscoveryFreshness(
+  db: Queryable,
+  orgId: string,
+  homeRegion: string,
+  connectedAt: Date | null,
+  awsAccountId: string | null
+): Promise<EksDiscoveryFreshness> {
   const since = connectedAt instanceof Date && !Number.isNaN(connectedAt.getTime()) ? connectedAt : null
   const { rows } = await db.query(
     `SELECT now() AS db_now,
             COALESCE((
-              SELECT json_agg(json_build_object('completed_at', j.completed_at, 'warnings', j.warnings, 'error_message', j.error_message)
+              SELECT json_agg(json_build_object('completed_at', j.completed_at, 'warnings', j.warnings, 'error_message', j.error_message,
+                                                'regions', j.regions, 'started_key', ${startedKey('j.started_at')})
                               ORDER BY j.completed_at DESC NULLS LAST, j.created_at DESC, j.id DESC)
-                FROM (SELECT ej.completed_at, ej.created_at, ej.id, ej.error_message, to_jsonb(ej) -> 'warnings' AS warnings
+                FROM (SELECT ej.completed_at, ej.created_at, ej.id, ej.error_message, to_jsonb(ej) -> 'warnings' AS warnings,
+                             ej.regions, ej.started_at
                         FROM resource_discovery_jobs ej
                        WHERE ej.organization_id = $1 AND ej.status = 'completed' AND 'eks' = ANY(ej.resource_types)
                          AND $2::varchar = ANY(ej.regions)
@@ -271,14 +364,36 @@ export async function readEksDiscoveryFreshness(db: Queryable, orgId: string, ho
     [orgId, since, ISSUE_EKS_EXTENDED_SUPPORT]
   )
   const check = checks[0]
+  const { rows: homeRows } =
+    typeof awsAccountId === 'string' && awsAccountId !== ''
+      ? await db.query(
+          `SELECT ${startedKey('ar.last_scan_started_at')} AS started_key, ar.last_error_code
+             FROM aws_account_regions ar
+            WHERE ar.organization_id = $1 AND ar.aws_account_id = $2 AND ar.region = $3`,
+          [orgId, awsAccountId, homeRegion]
+        )
+      : { rows: [] as any[] }
+  const homeRow = homeRows[0]
   const toDate = (value: unknown): Date | null => (value === null || value === undefined ? null : new Date(value as string))
   const jobs: EksJobRow[] = (Array.isArray(row.jobs) ? row.jobs : []).map((job: any) => ({
     completed_at: toDate(job.completed_at),
     warnings: job.warnings,
     error_message: typeof job.error_message === 'string' ? job.error_message : null,
+    regions: job.regions,
+    started_key: typeof job.started_key === 'string' ? job.started_key : null,
   }))
   return eksDiscoveryFreshnessOf({
     jobs,
+    home: {
+      region: homeRegion,
+      row:
+        homeRow === undefined
+          ? null
+          : {
+              started_key: typeof homeRow.started_key === 'string' ? homeRow.started_key : null,
+              last_error_code: typeof homeRow.last_error_code === 'string' ? homeRow.last_error_code : null,
+            },
+    },
     dbNow: row.db_now instanceof Date ? row.db_now : new Date(row.db_now),
     discovered: row.discovered,
     extendedSupport: check === undefined || check.checked_at === null || check.checked_at === undefined ? null : { counts: check.counts, checked_at: toDate(check.checked_at) },

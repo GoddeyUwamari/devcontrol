@@ -164,7 +164,7 @@ type Expected = Pick<EksDiscoveryFreshness, 'stale' | 'extended_support_mismatch
 /** Reads the organization both ways, requires them equal, and pins the result. */
 async function expectBothRead(orgId: string, connectedAt: Date | null, expected: Expected) {
   const before = await legacyRead(orgId, HOME, connectedAt)
-  const after = await readEksDiscoveryFreshness(pool, orgId, HOME, connectedAt)
+  const after = await readEksDiscoveryFreshness(pool, orgId, HOME, connectedAt, null)
   expect(after).toEqual(before)
   const { check, lastHoursAgo, ...flags } = expected
   expect(after).toEqual({
@@ -374,7 +374,7 @@ describe('cross-organization: A never reads, counts or is affected by B\'s cost 
         return pool.query(text, values)
       },
     }
-    const result = await readEksDiscoveryFreshness(recording, a, HOME, at(240))
+    const result = await readEksDiscoveryFreshness(recording, a, HOME, at(240), null)
     expect(result.extended_support_check?.listed).toBe(0)
     const onRuns = sent.filter(({ text }) => /\b(FROM|JOIN)\s+cost_analysis_runs\b/i.test(text))
     expect(onRuns).toHaveLength(1)

@@ -116,7 +116,7 @@ afterEach(() => jest.restoreAllMocks())
 afterAll(async () => {
   Client.prototype.query = originalClientQuery
   await harness.close(async (orgIds) => {
-    for (const table of ['aws_resources', 'resource_discovery_jobs', 'cost_analysis_runs']) {
+    for (const table of ['aws_account_regions', 'aws_resources', 'resource_discovery_jobs', 'cost_analysis_runs']) {
       await pool.query(`DELETE FROM ${table} WHERE organization_id = ANY($1)`, [orgIds])
     }
     await pool.query('DELETE FROM aws_accounts WHERE org_id = ANY($1)', [orgIds])
@@ -199,6 +199,42 @@ describe('F2 (fix round 4): freshness counts only a scan that covered the curren
     const eks = (await coverageOf(org)).eks_discovery
     expect(eks.stale).toBe(false)
     expect(Date.now() - Date.parse(eks.last_successful_at)).toBeLessThan(3_700_000 + 60_000)
+  })
+})
+
+describe('RR-M2: a Resource Explorer code counts only when it is the home region\'s (the route passes the connection\'s AWS account)', () => {
+  /** The home region's row as the job's scan wrote it (last_scan_started_at = the job's started_at). */
+  async function homeRow(orgId: string, { code = null as string | null, account = ACCOUNT } = {}) {
+    await pool.query(
+      `INSERT INTO aws_account_regions (organization_id, aws_account_id, region, opt_in_status, enabled, scan_enabled, last_listed_at,
+                                        last_scan_status, last_error_code, last_scan_started_at, last_scan_finished_at)
+       SELECT $1, $2, $3, 'opt-in-not-required', true, true, now(), 'ok', $4, j.started_at, j.completed_at
+         FROM resource_discovery_jobs j WHERE j.organization_id = $1 ORDER BY j.created_at DESC LIMIT 1`,
+      [orgId, account, HOME, code]
+    )
+  }
+
+  it('multi-region scan 1 h ago, other regions without a view, the home row clean and written by it: fresh', async () => {
+    const org = await orgWith()
+    await job(org.orgId, 1, { regions: [HOME, 'eu-west-1'], warnings: ['resource_explorer_no_view'] })
+    await homeRow(org.orgId)
+    const eks = (await coverageOf(org)).eks_discovery
+    expect(eks.stale).toBe(false)
+    expect(Date.now() - Date.parse(eks.last_successful_at)).toBeGreaterThan(3_500_000)
+  })
+
+  it('the same scan, but the home row is another AWS account\'s: not fresh', async () => {
+    const org = await orgWith()
+    await job(org.orgId, 1, { regions: [HOME, 'eu-west-1'], warnings: ['resource_explorer_no_view'] })
+    await homeRow(org.orgId, { account: '111122223333' })
+    expect((await coverageOf(org)).eks_discovery).toEqual({ last_successful_at: null, stale: true })
+  })
+
+  it('the home row carries the code: not fresh', async () => {
+    const org = await orgWith()
+    await job(org.orgId, 1, { regions: [HOME, 'eu-west-1'], warnings: ['resource_explorer_no_view'] })
+    await homeRow(org.orgId, { code: 'resource_explorer_no_view' })
+    expect((await coverageOf(org)).eks_discovery).toEqual({ last_successful_at: null, stale: true })
   })
 })
 
@@ -374,6 +410,55 @@ describe('tenant isolation', () => {
       const asB = (await client.query(stripped, statement.values)).rows[0]
       const runsAsB = (await client.query(strippedRuns, runsStatement.values)).rows
       expect([asB.discovered, runsAsB.map((r) => r.counts?.evaluated), asB.jobs.length]).toEqual([1, [9], 0])
+    } finally {
+      await client.query('ROLLBACK')
+      client.release()
+    }
+  })
+
+  it('RR-M2: the home-region aws_account_regions read, by row-level security alone (organization predicate removed)', async () => {
+    const a = await orgWith()
+    const b = await orgWith()
+    await job(a.orgId, 1, { regions: [HOME, 'eu-west-1'], warnings: ['resource_explorer_no_view'] })
+    await job(b.orgId, 1, { regions: [HOME, 'eu-west-1'], warnings: ['resource_explorer_no_view'] })
+    // Each organization's home row for the SAME AWS account, written by its own job; A's carries the code, B's none.
+    const homeRow = (orgId: string, code: string | null) => pool.query(
+      `INSERT INTO aws_account_regions (organization_id, aws_account_id, region, opt_in_status, enabled, scan_enabled, last_listed_at,
+                                        last_scan_status, last_error_code, last_scan_started_at, last_scan_finished_at)
+       SELECT $1, $2, $3, 'opt-in-not-required', true, true, now(), 'ok', $4, j.started_at, j.completed_at
+         FROM resource_discovery_jobs j WHERE j.organization_id = $1 ORDER BY j.created_at DESC LIMIT 1`,
+      [orgId, ACCOUNT, HOME, code]
+    )
+    await homeRow(a.orgId, 'resource_explorer_no_view')
+    await homeRow(b.orgId, null)
+    const start = recorded.length
+    expect((await coverageOf(a)).eks_discovery).toEqual({ last_successful_at: null, stale: true })
+    const regionStatements = recorded.slice(start).filter((r) => /FROM aws_account_regions ar\b/.test(r.text) && /AS started_key/.test(r.text))
+    expect(regionStatements).toHaveLength(1)
+    const [statement] = regionStatements
+    expect(statement.values[0]).toBe(a.orgId)
+    const stripped = statement.text.split('ar.organization_id = $1').join('$1::uuid IS NOT NULL')
+    expect(stripped).not.toMatch(/organization_id = \$1/)
+    // What each organization's own row is, read with the explicit predicate (superuser).
+    const own = async (orgId: string) => (await pool.query(statement.text, [orgId, ...statement.values.slice(1)])).rows
+    const [ownA, ownB] = [await own(a.orgId), await own(b.orgId)]
+    expect(ownA.map((r) => r.last_error_code)).toEqual(['resource_explorer_no_view'])
+    expect(ownB.map((r) => r.last_error_code)).toEqual([null])
+    // Control: without RLS (superuser) the stripped statement reads more than one organization's rows.
+    const unscoped = (await pool.query(stripped, statement.values)).rows
+    expect(unscoped.length).toBeGreaterThan(1)
+    expect(unscoped).toEqual(expect.arrayContaining([...ownA, ...ownB]))
+    const client = await pool.connect()
+    try {
+      await client.query('BEGIN')
+      await client.query('GRANT SELECT ON aws_account_regions TO devcontrol')
+      await client.query('SET LOCAL ROLE devcontrol')
+      await client.query("SELECT set_config('app.current_organization_id', $1, true)", [a.orgId])
+      expect((await client.query(stripped, statement.values)).rows).toEqual(ownA)
+      await client.query("SELECT set_config('app.current_organization_id', $1, true)", [b.orgId])
+      expect((await client.query(stripped, statement.values)).rows).toEqual(ownB)
+      await client.query("SELECT set_config('app.current_organization_id', '', true)")
+      expect((await client.query(stripped, statement.values)).rows).toEqual([])
     } finally {
       await client.query('ROLLBACK')
       client.release()

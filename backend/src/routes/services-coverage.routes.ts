@@ -913,7 +913,7 @@ export async function readServicesCoverage(db: AwsAccountsQueryable, orgId: stri
   const account = await findEligibleAwsAccount(db, orgId);
   const homeRegion = account ? homeRegionOf(account) : null;
   // The AWS account the scan lease and the region rows are keyed by (scan-session.ts
-  // leaseAccountFor): none when the role ARN names no account, so nothing is read for it.
+  // leaseTargetFor): none when the role ARN names no account, so nothing is read for it.
   const awsAccountId = account ? parseAccountIdFromArn(account.role_arn ?? '') ?? null : null;
 
   const { text, values } = coverageStatement(orgId, homeRegion, awsAccountId);
@@ -950,7 +950,7 @@ export async function readServicesCoverage(db: AwsAccountsQueryable, orgId: stri
   // FD-5 / FD-6: only where EKS is in the discovery scope (the newest completed scan listed it).
   const eksInScope = account !== null && homeRegion !== null && Array.isArray(row.last_completed_resource_types) && row.last_completed_resource_types.includes('eks');
   // R5: the extended-support comparison reads only cost scans created after this connection was made.
-  const eksDiscovery = eksInScope ? { eks_discovery: await readEksDiscoveryFreshness(db, orgId, homeRegion as string, account?.connected_at ?? null) } : {};
+  const eksDiscovery = eksInScope ? { eks_discovery: await readEksDiscoveryFreshness(db, orgId, homeRegion as string, account?.connected_at ?? null, awsAccountId) } : {};
 
   return {
     account: account
