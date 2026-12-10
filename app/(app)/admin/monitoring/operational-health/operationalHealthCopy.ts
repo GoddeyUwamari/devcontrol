@@ -30,6 +30,9 @@ export const PAGE_COPY = {
   // Curly apostrophe (founder, Dec 9: all new copy).
   regionCaption: (region: string) =>
     `This page checks your home region, ${region}. EKS clusters in other regions are checked and listed, but not counted. Other resources in other regions aren’t checked here yet.`,
+  // Multi-region PR-5a (board 0 row 2, FD-6/FD-D): for EVERY workspace where multi-region is effectively OFF
+  // (multi_region_effective false); never names the switch.
+  regionCaptionOff: (region: string) => `This page checks your home region, ${region}. Resources in other regions aren’t checked right now.`,
   // With no region to name (loading, or it couldn't be read), the caption is unchanged.
   regionCaptionNoRegion: "This page checks one AWS region. Resources in other regions aren't checked yet.",
   regionCoverage: REGION_COVERAGE_LINK,
@@ -199,6 +202,21 @@ export const STATE_LABEL = {
   not_in_plan: 'Not included in your plan',
   checking: 'Checking…',
   partly_checked: 'Partly checked',
+  /** Multi-region PR-5a (board 0 rows 7-8, FD-E): neutral; a type found only outside the home region. */
+  not_checked: 'Not checked',
+} as const
+
+/**
+ * Multi-region PR-5a (board 0 rows 7-8, FD-E, RC-1): a type found only outside the home region, every out-of-scope
+ * row outside the REGION (a row in another AWS account keeps the live wording).
+ */
+export const OUTSIDE_HOME_COPY = {
+  /** Multi-region effectively ON, any type but EKS (EKS keeps #422's "Not counted here"). */
+  notCheckedHereYet: (home: string) => `Found only outside ${home}; not checked here yet`,
+  /** Multi-region effectively OFF, every type (EKS included). */
+  notCheckedRightNow: (home: string) => `Found only outside ${home}; not checked right now`,
+  /** The SLO row (board 0 row 9, FD-C): outside-home SLO checks actually performed this load. */
+  sloChecked: (count: string, home: string) => `${count} outside ${home}, checked because you set them up`,
 } as const
 
 // ---------------------------------------------------------------- Resource Explorer discovery (ECS, EKS, DynamoDB, Aurora)
@@ -317,6 +335,10 @@ export const ROW_STATUS = {
   not_measured: 'Not measured yet',
   /** A not-measured row of a type AWS gives no health metric for (S3, O4 decision 7). */
   no_health_metric: 'No health metric',
+  /** Multi-region PR-5a (board 0 row 3, FD-F): an outside-region row while multi-region is effectively ON. */
+  not_checked_yet: 'Not checked yet',
+  /** Multi-region PR-5a (board 0 row 4, FD-F): an outside-region row while multi-region is effectively OFF. */
+  not_checked: 'Not checked',
 } as const
 
 /**
@@ -440,7 +462,9 @@ export const ROW_REASON = {
   noRequests: (range: string) => `No requests in the last ${range}`,
   noActivity: (range: string) => `No activity in the last ${range}`,
   stopped: 'Not checked while stopped',
-  outsideRegion: (rowRegion: string | null, region: string) => `In ${rowRegion ?? 'another region'}, outside ${region}; not checked yet`,
+  // Multi-region PR-5a (board 0 rows 3-4): the label now says "Not checked (yet)", so the reason names only where.
+  outsideRegion: (rowRegion: string | null, region: string) => `In ${rowRegion ?? 'another region'}, outside ${region}`,
+  fromEarlierScan: ' · from an earlier scan',
   outsideAccount: 'In another AWS account; not checked here',
   notMeasured: 'Listed so you can see it exists; not counted in coverage',
   unrecognised: 'Status not recognised',

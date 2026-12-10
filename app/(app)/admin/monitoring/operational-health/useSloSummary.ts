@@ -3,10 +3,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import sloService from '@/lib/services/slo.service'
 import { tierRequiredOf } from '@/lib/plan/tier-required'
-import type { PlanInfo, SloState } from './observabilityTypes'
-import { sloStateFor } from './operationalHealthModel'
+import type { OutsideHomeSloChecks, PlanInfo, SloState } from './observabilityTypes'
+import { outsideHomeSloChecks, sloStateFor } from './operationalHealthModel'
 
-type Result = { state: 'idle' } | { state: 'loading' } | { state: 'ok'; statuses: string[] } | { state: 'plan_required' } | { state: 'error' }
+type Result =
+  | { state: 'idle' }
+  | { state: 'loading' }
+  | { state: 'ok'; statuses: string[]; outsideChecked?: OutsideHomeSloChecks }
+  | { state: 'plan_required' }
+  | { state: 'error' }
 
 /**
  * The SLO row (O1 decision D13): GET /api/slos/evaluate once per page load, only
@@ -24,7 +29,10 @@ export function useSloSummary(plan: PlanInfo): { slo: SloState; retry: () => voi
     sloService
       .evaluateAll()
       .then((items) => {
-        if (mounted.current) setResult({ state: 'ok', statuses: items.map((i) => i.evaluation.status) })
+        if (!mounted.current) return
+        // PR-5a (FD-C): the outside-home SLO checks this load actually made, from each evaluation's read region.
+        const outsideChecked = outsideHomeSloChecks(items.map((i) => i.evaluation))
+        setResult({ state: 'ok', statuses: items.map((i) => i.evaluation.status), ...(outsideChecked ? { outsideChecked } : {}) })
       })
       .catch((err) => {
         if (mounted.current) setResult(tierRequiredOf(err) ? { state: 'plan_required' } : { state: 'error' })

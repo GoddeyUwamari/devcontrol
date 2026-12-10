@@ -30,9 +30,12 @@ export interface StatusView {
   tone: Tone
 }
 
-/** Label, reason line and tone for a row. `range` and `region` are the response's own. */
-export function statusView(row: ObservabilityRow, range: string, region: string): StatusView {
-  const base = baseStatusView(row, range, region)
+/**
+ * Label, reason line and tone for a row. `range`, `region` and `multiRegionEffective` are the response's own
+ * (multi_region_effective; undefined from an older server reads as ON, the wording that claims less).
+ */
+export function statusView(row: ObservabilityRow, range: string, region: string, multiRegionEffective?: boolean): StatusView {
+  const base = baseStatusView(row, range, region, multiRegionEffective)
   const ecs = row.resource_type === 'ecs' ? ecsViewFromObservabilityRow(row.ecs) : undefined
   if (ecs) return ecsStatusView(row, ecs, base)
   const other = otherRegionResult(row)
@@ -156,7 +159,7 @@ function ecsStatusView(row: ObservabilityRow, ecs: EcsView, base: StatusView): S
   }
 }
 
-function baseStatusView(row: ObservabilityRow, range: string, region: string): StatusView {
+function baseStatusView(row: ObservabilityRow, range: string, region: string, multiRegionEffective?: boolean): StatusView {
   const detail = row.status_detail
   switch (row.check_status) {
     case 'failing':
@@ -201,8 +204,17 @@ function baseStatusView(row: ObservabilityRow, range: string, region: string): S
                   : ROW_REASON.noActivity(range),
             tone: 'neutral',
           }
-        case 'outside_region':
-          return { label: ROW_STATUS.unknown, reason: ROW_REASON.outsideRegion(row.region, region), tone: 'neutral' }
+        case 'outside_region': {
+          // Multi-region PR-5a (board 0 rows 3-4, FD-F): never read in its region. "Not checked" (and "from an earlier
+          // scan" when PR-1's scope says so) while effectively OFF; "Not checked yet" while ON.
+          const off = row.from_earlier_scan === true || multiRegionEffective === false
+          const where = ROW_REASON.outsideRegion(row.region, region)
+          return {
+            label: off ? ROW_STATUS.not_checked : ROW_STATUS.not_checked_yet,
+            reason: row.from_earlier_scan === true ? `${where}${ROW_REASON.fromEarlierScan}` : where,
+            tone: 'neutral',
+          }
+        }
         case 'outside_account':
           return { label: ROW_STATUS.unknown, reason: ROW_REASON.outsideAccount, tone: 'neutral' }
       }
@@ -318,7 +330,7 @@ function metricNoteOf(row: ObservabilityRow, metric: string | null): string | nu
   return EKS_ROW.noHealthData
 }
 
-export function rowView(row: ObservabilityRow, index: number, range: string, region: string, now?: Date): RowView {
+export function rowView(row: ObservabilityRow, index: number, range: string, region: string, now?: Date, multiRegionEffective?: boolean): RowView {
   // An other-region EKS cluster's Key metric and Last seen are its own region's (board 0 row 6).
   const measured = otherRegionResult(row) ?? row
   const metric = keyMetricText(measured)
@@ -327,7 +339,7 @@ export function rowView(row: ObservabilityRow, index: number, range: string, reg
     name: row.name,
     id: row.name === row.resource_id ? null : row.resource_id,
     type: typeText(row),
-    status: statusView(row, range, region),
+    status: statusView(row, range, region, multiRegionEffective),
     metric,
     metricNote: metricNoteOf(measured, metric),
     lastSeen: lastSeenView(measured.last_seen, measured.last_seen_source, now),
@@ -442,6 +454,6 @@ export function tableView(
     state: 'ok',
     filters,
     captions,
-    body: { kind: 'rows', rows: table.rows.map((r, i) => rowView(r, i, ok.range, ok.region, now)), ...pager },
+    body: { kind: 'rows', rows: table.rows.map((r, i) => rowView(r, i, ok.range, ok.region, now, ok.multi_region_effective)), ...pager },
   }
 }

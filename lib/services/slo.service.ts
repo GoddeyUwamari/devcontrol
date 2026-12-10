@@ -69,6 +69,12 @@ export interface SloEvaluationResult {
   targetValue: number
   unit: SloUnit
   errorBudget: SloErrorBudget
+  /**
+   * Multi-region PR-5a (FD-C): present only when the resource was read: the region it was read in and the account's
+   * home region.
+   */
+  resourceRegion?: string | null
+  homeRegion?: string
 }
 
 export interface SloWithEvaluation {

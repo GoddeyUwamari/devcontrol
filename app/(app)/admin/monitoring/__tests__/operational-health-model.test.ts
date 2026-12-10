@@ -51,7 +51,7 @@ function okResources(types: Record<string, Breakdown>, over: Record<string, unkn
       status: 'ok', region: 'us-east-1', account_count: 1, multiple_accounts: false, range: '1h', collection: 'complete',
       checked_at: '2026-10-29T14:59:00.000Z', captured_at: '2026-10-29T14:59:00.000Z',
       inventory_capped: false, inventory_capped_reasons: [],
-      type_breakdown: types, fleet_summary: sum(types),
+      type_breakdown: types, fleet_summary: sum(types), multi_region_effective: true,
       ...over,
     } as ResourcesData,
   }
@@ -532,7 +532,7 @@ describe('tidy: "What we monitor" keeps every check and status from before', () 
 
   const ZERO_BD = bd({})
   const res = (types: Record<string, Breakdown>, over: Record<string, unknown> = {}): Source<ResourcesData> =>
-    ({ state: 'ok', data: { status: 'ok', region: 'us-east-1', account_count: 1, multiple_accounts: false, range: '1h', collection: 'complete', checked_at: null, captured_at: '', inventory_capped: false, inventory_capped_reasons: [], type_breakdown: types, fleet_summary: ZERO_BD, ...over } as ResourcesData })
+    ({ state: 'ok', data: { status: 'ok', region: 'us-east-1', account_count: 1, multiple_accounts: false, range: '1h', collection: 'complete', checked_at: null, captured_at: '', inventory_capped: false, inventory_capped_reasons: [], type_breakdown: types, fleet_summary: ZERO_BD, multi_region_effective: true, ...over } as ResourcesData })
   const raw = (o: Partial<Breakdown>): Breakdown => ({ ...ZERO_BD, ...o })
   const ec2 = raw({ count: 2, measured: 2, passing: 2 })
   const all = {

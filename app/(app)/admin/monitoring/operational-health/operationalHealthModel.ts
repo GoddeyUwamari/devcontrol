@@ -20,7 +20,7 @@
  * none found, partly checked (listed, but a known gap) or couldn't check.
  */
 import { PLAN_DISPLAY_NAME } from '@/lib/plan/plan-names'
-import type { AlarmsData, Breakdown, PlanInfo, ResourcesData, ResourcesOk, SloState, Source, TypeBreakdown } from './observabilityTypes'
+import type { AlarmsData, Breakdown, OutsideHomeSloChecks, PlanInfo, ResourcesData, ResourcesOk, SloState, Source, TypeBreakdown } from './observabilityTypes'
 import {
   FREE_DISCOVERED_TYPES,
   MEASURED_BY,
@@ -38,6 +38,7 @@ import {
   CHECKED_SIGNALS,
   ECS_ROW,
   EKS_COPY,
+  OUTSIDE_HOME_COPY,
 } from './operationalHealthCopy'
 import type { EksDiscovery } from '@/lib/services/aws-services.service'
 import { isKnownGap, RESOURCE_EXPLORER_TYPES, type ExplorerEvidence, type ExplorerGap } from './discoveryEvidence'
@@ -302,7 +303,11 @@ export type AlarmsTile =
   | { state: 'unavailable'; reason: string; detail: string | null; retry: boolean }
   | { state: 'ok'; inAlarm: string; configured: string; region: string }
 
-export type RegionTile = { state: 'loading' } | { state: 'ok'; region: string } | { state: 'unavailable'; reason: string; retry: boolean }
+export type RegionTile =
+  | { state: 'loading' }
+  /** multiRegionOff (PR-5a, FD-6/FD-D): present only when the resources answer says multi-region is effectively OFF. */
+  | { state: 'ok'; region: string; multiRegionOff?: true }
+  | { state: 'unavailable'; reason: string; retry: boolean }
 
 export interface TilesView {
   checks: CountTile
@@ -394,8 +399,11 @@ export function tilesView(resources: Source<ResourcesData>, alarms: Source<Alarm
 
   // F4: no region is "—" with the same reason as the other tiles.
   const regionName = regionOf(resources, alarms)
+  // PR-5a (FD-6/FD-D): OFF only from the resources answer's own multi_region_effective (on an ok answer, the same
+  // cached sweep as the rows, so the caption and the rows can't disagree right after a switch); never from alarms.
+  const multiRegionOff = resources.state === 'ok' && resources.data.multi_region_effective === false
   const regionTile: RegionTile = regionName
-    ? { state: 'ok', region: regionName }
+    ? multiRegionOff ? { state: 'ok', region: regionName, multiRegionOff: true } : { state: 'ok', region: regionName }
     : resources.state === 'loading'
       ? { state: 'loading' }
       : blocked && blocked.state === 'unavailable'
@@ -490,6 +498,11 @@ export type MonitorState =
   | 'partly_checked'
   /** EKS only (founder ruling Dec 9): every EKS cluster found is in another region. Neutral: never green, never "Couldn't check". */
   | 'not_counted'
+  /**
+   * Multi-region PR-5a (board 0 rows 7-8, FD-E): every row of the type is outside the home region, so none was
+   * checked here. Neutral, rendered as 'not_counted' is: never green, never "Couldn't check".
+   */
+  | 'not_checked'
 
 export interface MonitorRow {
   key: string
@@ -574,7 +587,7 @@ function typeRow(
       ? row('partly_checked', STATE_LABEL.partly_checked, explorerReason(type, gap, r.region, true, checkAgain))
       : found
   if (b.not_measured === b.count) return row('not_measured', STATE_LABEL.not_measured)
-  if (type === 'eks') return eksFoundRow(b, r.region, gap ? explorerReason(type, gap, r.region, false, checkAgain) : null, row, partly)
+  if (type === 'eks') return eksFoundRow(b, r.region, gap ? explorerReason(type, gap, r.region, false, checkAgain) : null, row, partly, r.multi_region_effective)
   if (b.measured > 0) {
     // F5: from check results, not telemetry. Couldn't check only when every measured check failed or was denied.
     if (b.check_failed === b.measured) return row('couldnt_check', STATE_LABEL.couldnt_check, 'The checks failed or were denied.')
@@ -586,7 +599,18 @@ function typeRow(
   // Only outside the checked account or region: none in scope. With a known gap in the home region's search,
   // that gap is why none were listed here.
   if (gap) return row('couldnt_check', STATE_LABEL.couldnt_check, explorerReason(type, gap, r.region, false, checkAgain))
-  return row('couldnt_check', STATE_LABEL.couldnt_check, 'Found only outside the checked account or region.')
+  return onlyOutsideRegion(b, r)
+    ? row('not_checked', STATE_LABEL.not_checked, r.multi_region_effective === false ? OUTSIDE_HOME_COPY.notCheckedRightNow(r.region) : OUTSIDE_HOME_COPY.notCheckedHereYet(r.region))
+    : row('couldnt_check', STATE_LABEL.couldnt_check, 'Found only outside the checked account or region.')
+}
+
+/**
+ * Multi-region PR-5a (FD-E, RC-1): every row of the type is outside the home REGION (type_breakdown's outside_region),
+ * so the neutral "Not checked" applies. A row in another AWS account (outside_scope but not outside_region) keeps the
+ * live "Couldn't check · Found only outside the checked account or region."
+ */
+export function onlyOutsideRegion(b: TypeBreakdown, r: Pick<ResourcesOk, 'region'>): boolean {
+  return typeof r.region === 'string' && b.count > 0 && b.outside_region === b.count
 }
 
 /**
@@ -610,6 +634,7 @@ function typeRow(
 function eksFoundRow(
   b: TypeBreakdown, home: string, gapReason: string | null,
   row: (state: MonitorState, stateText: string, reason?: string | null) => MonitorRow, partly: (found: MonitorRow) => MonitorRow,
+  multiRegionEffective?: boolean,
 ): MonitorRow {
   if (b.passing + b.needs_attention + b.failing > 0) return partly(row('monitored', STATE_LABEL.monitored))
   if (b.measured > 0 && b.check_failed === b.measured) return row('couldnt_check', STATE_LABEL.couldnt_check, 'The checks failed or were denied.')
@@ -633,8 +658,11 @@ function eksFoundRow(
   if (gapReason) return row('couldnt_check', STATE_LABEL.couldnt_check, gapReason)
   if (inHome === 0) {
     const allOtherRegions = otherRegions > 0 && otherRegions === b.outside_scope
-    return allOtherRegions
-      ? row('not_counted', EKS_COPY.notCountedHere, EKS_COPY.onlyOtherRegions(home))
+    if (allOtherRegions) return row('not_counted', EKS_COPY.notCountedHere, EKS_COPY.onlyOtherRegions(home))
+    // Multi-region PR-5a (board 0 row 7, FD-E): while effectively OFF no other-region cluster is described; with every
+    // cluster outside the home region (RC-1) the row is the neutral "Not checked". ON keeps #422's wording above.
+    return multiRegionEffective === false && onlyOutsideRegion(b, { region: home })
+      ? row('not_checked', STATE_LABEL.not_checked, OUTSIDE_HOME_COPY.notCheckedRightNow(home))
       : row('couldnt_check', STATE_LABEL.couldnt_check, 'Found only outside the checked account or region.')
   }
   return row('couldnt_check', STATE_LABEL.couldnt_check, 'No check result yet.')
@@ -659,6 +687,8 @@ function eksMonitorRow(row: MonitorRow, resources: Source<ResourcesData>, discov
   const listed = (r.type_breakdown.eks?.count ?? 0) > 0
   if (listed) {
     if (EKS_FOUND_STATES.has(row.state)) return withReason(row, mismatch ?? EKS_COPY.notChecked)
+    // PR-5a (board 0 row 7): nothing was checked, so no "what the check doesn't cover" line; the mismatch note still shows.
+    if (row.state === 'not_checked') return withReason(row, mismatch)
     // V4 (only clusters being created or deleted): nothing is checked, so no not-checked line; the mismatch note still shows.
     return row.state === 'none_found' ? withReason(row, mismatch) : row
   }
@@ -709,6 +739,8 @@ export function sloRow(slo: SloState, seePlans: { label: string; href: string })
     case 'ok': {
       const parts = [`${n(slo.count)} set`, `${n(slo.breached)} at risk`]
       if (slo.unevaluated > 0) parts.push(`${n(slo.unevaluated)} couldn't be evaluated`)
+      // Multi-region PR-5a (board 0 row 9, FD-C): SLOs on resources outside the home region that were actually checked.
+      if (slo.outsideChecked) parts.push(OUTSIDE_HOME_COPY.sloChecked(n(slo.outsideChecked.count), slo.outsideChecked.home))
       return { ...base, state: 'monitored', stateText: STATE_LABEL.monitored, reason: parts.join(' · '), link: null, retry: null }
     }
   }
@@ -754,7 +786,7 @@ export function monitorView(
 /** The SLO row's state from the plan and the evaluation result (O1 §2.5). */
 export function sloStateFor(
   plan: PlanInfo,
-  result: { state: 'idle' } | { state: 'loading' } | { state: 'ok'; statuses: string[] } | { state: 'plan_required' } | { state: 'error' }
+  result: { state: 'idle' } | { state: 'loading' } | { state: 'ok'; statuses: string[]; outsideChecked?: OutsideHomeSloChecks } | { state: 'plan_required' } | { state: 'error' }
 ): SloState {
   if (plan.status === 'loading') return { state: 'loading' }
   if (plan.status === 'error') return { state: 'plan_error' }
@@ -771,7 +803,29 @@ export function sloStateFor(
       if (result.statuses.length === 0) return { state: 'none' }
       const healthy = result.statuses.filter((s) => s === 'healthy').length
       const breached = result.statuses.filter((s) => s === 'breached').length
-      return { state: 'ok', count: result.statuses.length, breached, unevaluated: result.statuses.length - healthy - breached }
+      const ok = { state: 'ok' as const, count: result.statuses.length, breached, unevaluated: result.statuses.length - healthy - breached }
+      return result.outsideChecked ? { ...ok, outsideChecked: result.outsideChecked } : ok
     }
   }
+}
+
+/** The statuses of an SLO whose resource was actually read (never skipped, never "not found" or "not connected"). */
+const SLO_READ_STATUSES: ReadonlySet<string> = new Set(['healthy', 'breached', 'insufficient_data'])
+
+/**
+ * Multi-region PR-5a (FD-C): how many SLO checks this load read a resource outside the home region. Only an
+ * evaluation the backend marks with the region it read in (resourceRegion, homeRegion: present only when a read was
+ * made) counts; undefined when there are none.
+ */
+export function outsideHomeSloChecks(
+  evaluations: ReadonlyArray<{ status: string; resourceRegion?: string | null; homeRegion?: string }>,
+): OutsideHomeSloChecks | undefined {
+  let count = 0
+  let home: string | null = null
+  for (const e of evaluations) {
+    if (!SLO_READ_STATUSES.has(e.status) || typeof e.homeRegion !== 'string' || !e.resourceRegion || e.resourceRegion === e.homeRegion) continue
+    count += 1
+    home ??= e.homeRegion
+  }
+  return count > 0 && home ? { count, home } : undefined
 }

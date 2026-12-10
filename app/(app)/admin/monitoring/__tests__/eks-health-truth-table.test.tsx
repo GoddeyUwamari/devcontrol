@@ -139,7 +139,8 @@ describe('board 0 rows 6-7: a cluster in another region shows its real result (r
   })
 
   it('no own_region_result (another account, no region, not described): exactly as before', () => {
-    expect(v(outside('c', 'us-west-2'))).toMatchObject({ status: { label: 'Unknown', reason: 'In us-west-2, outside us-east-1; not checked yet', tone: 'neutral' }, metric: null, lastSeen: null })
+    // Multi-region PR-5a (board 0 row 3): the label says "Not checked yet"; the reason names only where.
+    expect(v(outside('c', 'us-west-2'))).toMatchObject({ status: { label: 'Not checked yet', reason: 'In us-west-2, outside us-east-1', tone: 'neutral' }, metric: null, lastSeen: null })
     expect(v(cluster('c', { check_status: 'unknown', unknown_reason: 'outside_account', telemetry: 'unknown', own_region_result: own('us-west-2') }))).toMatchObject({
       status: { label: 'Unknown', reason: 'In another AWS account; not checked here', tone: 'neutral' },
     })
@@ -147,7 +148,7 @@ describe('board 0 rows 6-7: a cluster in another region shows its real result (r
 
   it('own_region_result is read only on an EKS row outside the home region', () => {
     const ec2 = { ...outside('i-1234567890abcdef0', 'us-west-2', { own_region_result: own('us-west-2') }), resource_type: 'ec2' }
-    expect(statusView(ec2, '1h', HOME).reason).toBe('In us-west-2, outside us-east-1; not checked yet')
+    expect(statusView(ec2, '1h', HOME).reason).toBe('In us-west-2, outside us-east-1')
     const home = cluster('c', { check_status: 'failing', own_region_result: own('us-west-2'), eks: eks({ health: 'needs_attention', severity: 'failing', issues: [{ code: 'VpcNotFound', severity: 'failing' }] }) })
     expect(statusView(home, '1h', HOME)).toEqual({ label: 'Failing', reason: 'AWS health issue: VpcNotFound', tone: 'danger' })
   })

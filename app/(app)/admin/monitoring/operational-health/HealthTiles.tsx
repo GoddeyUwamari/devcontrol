@@ -106,7 +106,7 @@ export function HealthTiles({ tiles, onRetry, onRetryAlarms, notConnected = fals
         {region.state === 'ok' ? <p className="m-0 font-mono text-section text-ink">{region.region}</p> : <Dash />}
         {region.state === 'unavailable' && region.reason !== NOT_CONNECTED_REASON && <p className="m-0 text-body text-ink-body">{region.reason}</p>}
         {region.state === 'unavailable' && region.retry && <Retry onRetry={onRetry} />}
-        {!notConnected && <p data-testid="region-caption" className="m-0 text-meta text-ink-body">{region.state === 'ok' ? PAGE_COPY.regionCaption(region.region) : PAGE_COPY.regionCaptionNoRegion}</p>}
+        {!notConnected && <p data-testid="region-caption" className="m-0 text-meta text-ink-body">{region.state === 'ok' ? (region.multiRegionOff ? PAGE_COPY.regionCaptionOff(region.region) : PAGE_COPY.regionCaption(region.region)) : PAGE_COPY.regionCaptionNoRegion}</p>}
         {regionLink && !notConnected && <Link href={PAGE_COPY.regionCoverageHref} className={LINK}>{PAGE_COPY.regionCoverage}</Link>}
       </Tile>
     </section>

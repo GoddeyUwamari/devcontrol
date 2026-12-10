@@ -39,8 +39,16 @@ export interface EksBreakdownSplit {
   outside_region_checked?: number
 }
 
+/**
+ * Multi-region PR-5a (FD-E, RC-1), every type in type_breakdown, present only when > 0: the outside_scope rows that
+ * are outside the REGION. outside_scope also counts rows in another AWS account, which this does not.
+ */
+export interface OutsideRegionCount {
+  outside_region?: number
+}
+
 /** One type's breakdown in type_breakdown. */
-export type TypeBreakdown = Breakdown & EksBreakdownSplit
+export type TypeBreakdown = Breakdown & EksBreakdownSplit & OutsideRegionCount
 
 export type CheckStatus = 'passing' | 'needs_attention' | 'failing' | 'stopped' | 'not_measured' | 'unknown'
 export type UnknownReason =
@@ -92,6 +100,11 @@ export interface ObservabilityRow {
    * fields a home row carries at top level. The row's own fields stay "outside region" (order, filters and totals).
    */
   own_region_result?: ObservabilityOwnRegionResult
+  /**
+   * Multi-region PR-5a (FD-F, board 0 row 4): true only on an outside_region row while multi-region is effectively
+   * OFF and the row is outside PR-1's discovery scope, so it is listed from an earlier scan. Absent otherwise.
+   */
+  from_earlier_scan?: true
 }
 
 /** observability-states.ts ObservabilityOwnRegionResult. */
@@ -173,6 +186,8 @@ export interface ResourcesOk {
   inventory_capped_reasons: string[]
   type_breakdown: Record<string, TypeBreakdown>
   fleet_summary: Breakdown
+  /** Multi-region PR-5a (FD-6/FD-D): whether multi-region is effectively ON for the sweep these rows come from. */
+  multi_region_effective: boolean
   table?: TableBlock
   lb_response_time?: LbResponseTime
 }
@@ -182,6 +197,8 @@ export interface ResourcesNotOk {
   reason?: 'query_failed' | 'connection_failed'
   region: null
   account_count: number | null
+  /** Multi-region PR-5a: sent on every answer; optional here so an older server's answer still reads. */
+  multi_region_effective?: boolean
 }
 
 export type ResourcesData = ResourcesOk | ResourcesNotOk
@@ -248,8 +265,14 @@ export type SloState =
   | { state: 'plan_required' }
   | { state: 'plan_error' }
   | { state: 'none' }
-  | { state: 'ok'; count: number; breached: number; unevaluated: number }
+  | { state: 'ok'; count: number; breached: number; unevaluated: number; outsideChecked?: OutsideHomeSloChecks }
   | { state: 'error' }
+
+/** Multi-region PR-5a (FD-C): SLO checks this load that read a resource outside the home region. */
+export interface OutsideHomeSloChecks {
+  count: number
+  home: string
+}
 
 export interface PlanInfo {
   status: 'loading' | 'known' | 'error'

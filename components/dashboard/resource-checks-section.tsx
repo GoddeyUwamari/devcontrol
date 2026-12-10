@@ -111,7 +111,8 @@ export function resourceChecksView(state: ResourceChecksState): ResourceChecksVi
   // The same counts /admin/monitoring shows: M includes undetermined resources, which
   // are never counted as passing and are shown separately.
   const counts = checkCountsFrom(summary)
-  const eks = eksDashboardCountsFrom(summary)
+  // PR-5a (board 0 row 13): the endpoint's own effective scope, from the same sweep as healthSummary.
+  const eks = eksDashboardCountsFrom(summary, data?.multiRegionEffective)
   if (counts.noIssues + counts.withIssues === 0) {
     // Only ECS services scaled to zero or deleted reported: each has a result, nothing is running to
     // check (allNeutralLine). Nothing counted and only EKS clusters being created or deleted: case C
@@ -123,8 +124,8 @@ export function resourceChecksView(state: ResourceChecksState): ResourceChecksVi
   // Rows are the checked resources on the response's page: checkResultLabel gives no
   // label to a resource with no telemetry, so never-checked ones are left out.
   const rows: ResourceCheckRow[] = []
-  // The caption's rows: only those counted in "N resources monitored" (board 0 row 19): an EKS cluster in another
-  // region (countedOnDashboard false) is left out, as healthSummary leaves it out.
+  // The caption's rows: only those counted in "N resources monitored" (board 0 row 19): a row outside the home region
+  // (countedOnDashboard false: an EKS cluster there, or since PR-5a any type) is left out, as healthSummary leaves it out.
   const counted: ResourceCheckRow[] = []
   const services: unknown[] = Array.isArray(data.services) ? data.services : []
   services.forEach((raw, i) => {
