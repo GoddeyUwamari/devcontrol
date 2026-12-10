@@ -14,6 +14,11 @@
  * (app.current_organization_id) the statement is about to run under. The statement log then
  * shows which statements ran as the new workspace (exactly: the seed call and the restore).
  *
+ * Fix round 1 (FR-1): the FD-G cases above run on app-pool connections an earlier statement has
+ * already left at ''. The "fresh connection" cases run the creation on a brand-new connection
+ * whose tag was never set (NULL, the state of every new or recycled pool connection), and pin
+ * that a transaction-local tag the helper finds is restored transaction-locally.
+ *
  * Grant-dependent cases run the helper under SET LOCAL ROLE devcontrol inside a rolled-back
  * transaction. CI's pool connects as postgres.
  */
@@ -22,18 +27,21 @@ import { pool, requestContext } from '../../config/database';
 import { authService } from '../auth.service';
 import { organizationService } from '../organization.service';
 import { emailService } from '../email.service';
-import { seedNewWorkspaceDefaults } from '../../repositories/new-workspace-defaults.repository';
+import { seedNewWorkspaceDefaults, TenantTagNotRestoredError } from '../../repositories/new-workspace-defaults.repository';
 import { resolveMultiRegionDiscovery } from '../../repositories/multi-region-switch.repository';
 
 jest.setTimeout(30000);
 
-const admin = new Pool({
+const DB_CONFIG = {
   host: process.env.DB_HOST || 'localhost',
   port: parseInt(process.env.DB_PORT || '5432', 10),
   database: process.env.DB_NAME || 'platform_portal',
   user: process.env.DB_USER || 'postgres',
   password: process.env.DB_PASSWORD || 'postgres',
-});
+};
+const admin = new Pool(DB_CONFIG);
+// Pools that hand out brand-new connections (FR-1); ended in afterAll.
+const freshPools: Pool[] = [];
 
 const FLAG = 'multi_region_discovery';
 const SEED_FN = 'seed_new_org_feature_flags';
@@ -138,7 +146,7 @@ async function createOrgInRequestTaggedAs(tag: string, createdBy: string, label:
 // ─── the probe (FD-G) ─────────────────────────────────────────────────────────
 
 type Entry = { sql: string; params: unknown[]; tagBefore: string | null | 'ABORTED' | 'SKIPPED' };
-type ProbeOptions = { failSeed?: boolean; failCommit?: boolean };
+type ProbeOptions = { failSeed?: boolean; failCommit?: boolean; freshConnections?: boolean };
 
 const rawConnect = pool.connect.bind(pool) as () => Promise<PoolClient>;
 const PROBE_SQL = "SELECT current_setting('app.current_organization_id', true) AS tag";
@@ -182,18 +190,29 @@ function probing(client: PoolClient, log: Entry[], options: ProbeOptions): PoolC
   });
 }
 
-/** Wraps every promise-form checkout; callback-form checkouts (Pool.query) pass through. */
+/**
+ * Wraps every promise-form checkout; callback-form checkouts (Pool.query) pass through. With
+ * freshConnections, each promise-form checkout is a brand-new connection whose tenant tag was
+ * never set (a pool with maxUses 1: every checkout opens a new backend, closed on release).
+ */
 function probeConnections(options: ProbeOptions = {}): Entry[][] {
   const logs: Entry[][] = [];
+  const fresh = options.freshConnections ? freshPool({ maxUses: 1 }) : null;
   jest.spyOn(pool, 'connect').mockImplementation(((...args: unknown[]) => {
     if (args.length > 0) return (rawConnect as unknown as (...a: unknown[]) => unknown)(...args);
-    return rawConnect().then((client) => {
+    return (fresh ? fresh.connect() : rawConnect()).then((client) => {
       const log: Entry[] = [];
       logs.push(log);
       return probing(client, log, options);
     });
   }) as any);
   return logs;
+}
+
+function freshPool(options: { max?: number; maxUses?: number }): Pool {
+  const p = new Pool({ ...DB_CONFIG, ...options });
+  freshPools.push(p);
+  return p;
 }
 
 /** The one checkout that ran the seed: the creation transaction's own connection. */
@@ -291,6 +310,7 @@ afterAll(async () => {
   await admin.query('DELETE FROM organization_invitations WHERE organization_id = ANY($1::uuid[])', [createdOrgIds]);
   await admin.query('DELETE FROM organizations WHERE id = ANY($1::uuid[])', [createdOrgIds]);
   await admin.query('DELETE FROM users WHERE id = ANY($1::uuid[])', [createdUserIds]);
+  await Promise.all(freshPools.map((p) => p.end()));
   await admin.end();
 });
 
@@ -452,7 +472,8 @@ describe('FD-A: a seed error is contained by the savepoint (T11)', () => {
     const login = await authService.login(a.email, PASSWORD);
     expect(login.organization.id).toBe(a.orgId);
     const lines = failureLines();
-    expect(lines).toEqual(['[Signup] new_workspace_defaults_failed (error)']);
+    // FR-2: the SQLSTATE of the real database error (22012 division_by_zero), never its message.
+    expect(lines).toEqual(['[Signup] new_workspace_defaults_failed (22012)']);
     expect(errorSpyCalls.some((l) => l.includes(a.orgId) || l.includes(a.email) || l.includes(a.userId))).toBe(false);
   });
 
@@ -466,7 +487,7 @@ describe('FD-A: a seed error is contained by the savepoint (T11)', () => {
     expect((await admin.query('SELECT count(*)::int AS n FROM organizations WHERE id = $1', [b.id])).rows[0].n).toBe(1);
     expect(await flagRow(b.id)).toBeNull();
     const lines = failureLines();
-    expect(lines).toEqual(['[Organizations] new_workspace_defaults_failed (error)']);
+    expect(lines).toEqual(['[Organizations] new_workspace_defaults_failed (22012)']);
   });
 });
 
@@ -581,7 +602,9 @@ describe('the helper and the function, as the application role (T9, T10, T11c, T
       await client.query('RESET ROLE');
       expect(await flagIn(client, org)).toBeNull();
     });
-    expect(failureLines()).toEqual(['[Signup] new_workspace_defaults_failed (error)']);
+    // FR-2: a genuine permission error logs its SQLSTATE only.
+    expect(failureLines()).toEqual(['[Signup] new_workspace_defaults_failed (42501)']);
+    expect(errorSpyCalls.some((l) => /permission|denied|seed_new_org|devcontrol/i.test(l))).toBe(false);
   });
 
   it('T12 the tag never outlives the transaction; another workspace\'s tag already there is restored exactly', async () => {
@@ -615,6 +638,162 @@ describe('the helper and the function, as the application role (T9, T10, T11c, T
       client.release();
     }
     expect(await flagRow(orgId)).toMatchObject(SEEDED_ROW);
+  });
+});
+
+// ─── FR-1: FD-G on a fresh, never-tagged connection ───────────────────────────
+
+/** Where the savepoint, seed, release and commit are on the creation connection. */
+function positions(log: Entry[]) {
+  return {
+    savepoint: log.findIndex((e) => /^SAVEPOINT new_workspace_defaults$/.test(e.sql)),
+    seed: log.findIndex((e) => e.sql.includes(SEED_FN) || e.sql.includes('1 / 0')),
+    release: log.findIndex((e) => /^RELEASE SAVEPOINT new_workspace_defaults$/.test(e.sql)),
+    commit: log.findIndex((e) => e.sql.trim() === 'COMMIT'),
+  };
+}
+
+/**
+ * The creation ran on a connection whose tag was never set (NULL from BEGIN up to the savepoint),
+ * and from the statement after the seed (success) or after the rollback (failure) to COMMIT
+ * every statement ran under '' (the closest PostgreSQL has to NULL once set_config has run),
+ * never under the new workspace.
+ */
+function assertFreshConnectionTags(log: Entry[], newId: string) {
+  const at = positions(log);
+  expect(at.savepoint).toBeGreaterThan(0);
+  // Fresh: nothing on this connection had ever set the tag before the helper.
+  expect(log.slice(0, at.savepoint + 1).map((e) => e.tagBefore)).toEqual(log.slice(0, at.savepoint + 1).map(() => null));
+  expect(log[at.seed].tagBefore).toBe(newId);
+  // The statement right after the seed may itself run under the new id only if it is the restore
+  // (success) or ROLLBACK TO (failure, not probed). Everything after that must read ''.
+  const next = log[at.seed + 1];
+  const firstAfter = at.seed + 1 + (isSetTag(next) || /^ROLLBACK TO SAVEPOINT/.test(next.sql) ? 1 : 0);
+  const tagsToCommit = log.slice(firstAfter, at.commit + 1).map((e) => ({ sql: e.sql.trim(), tag: e.tagBefore }));
+  expect(tagsToCommit).toEqual(tagsToCommit.map((e) => ({ sql: e.sql, tag: '' })));
+  expect(log[at.release].tagBefore).toBe('');
+  expect(log[at.commit].tagBefore).toBe('');
+}
+
+describe('FR-1: FD-G on a fresh connection whose tenant tag was never set (NULL)', () => {
+  it('signup: previous tag NULL; nothing after the seed runs as the new workspace; \'\' at RELEASE and COMMIT', async () => {
+    await setSwitch(true, true);
+    const logs = probeConnections({ freshConnections: true });
+    const a = await register('fr1-signup');
+    const log = creationLog(logs);
+    assertFreshConnectionTags(log, a.orgId);
+    assertTagDiscipline(log, a.orgId, 'success');
+    expect(log[positions(log).savepoint].tagBefore).toBeNull();
+    expect(await flagRow(a.orgId)).toMatchObject(SEEDED_ROW);
+    expect(failureLines()).toEqual([]);
+  });
+
+  it('second workspace: the creation connection is fresh although the request is tagged; same result', async () => {
+    await setSwitch(true, true);
+    const a = await register('fr1-org');
+    const logs = probeConnections({ freshConnections: true });
+    const b = await createOrgInRequestTaggedAs(a.orgId, a.userId, 'fr1-org-b');
+    const log = creationLog(logs);
+    assertFreshConnectionTags(log, b.id);
+    assertTagDiscipline(log, b.id, 'success');
+    expect(log.some((e) => e.tagBefore === a.orgId)).toBe(false);
+    expect(await flagRow(b.id)).toMatchObject(SEEDED_ROW);
+  });
+
+  it('signup, seed error: ROLLBACK TO leaves \'\' on the fresh connection; the signup commits', async () => {
+    await setSwitch(true, true);
+    const logs = probeConnections({ freshConnections: true, failSeed: true });
+    const a = await register('fr1-fail');
+    const log = creationLog(logs);
+    assertFreshConnectionTags(log, a.orgId);
+    assertTagDiscipline(log, a.orgId, 'failure');
+    jest.restoreAllMocks();
+    expect((await admin.query('SELECT count(*)::int AS n FROM organizations WHERE id = $1', [a.orgId])).rows[0].n).toBe(1);
+    expect(await flagRow(a.orgId)).toBeNull();
+    expect(failureLines()).toEqual(['[Signup] new_workspace_defaults_failed (22012)']);
+  });
+
+  it('a transaction-local tag found on a fresh connection is put back transaction-locally: it ends with the transaction', async () => {
+    await setSwitch(true, true);
+    const one = freshPool({ max: 1 });
+    const client = await one.connect();
+    let pid: number;
+    try {
+      pid = (await client.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
+      expect(await tagOf(client)).toBeNull();
+      await client.query('BEGIN');
+      const orgId = await insertOrgIn(client);
+      createdOrgIds.push(orgId);
+      // A caller already working in a transaction-local tenant scope (another workspace).
+      await client.query("SELECT set_config('app.current_organization_id', $1, true)", [OTHER_TAG]);
+      expect(await seedNewWorkspaceDefaults(client, orgId, '[Signup]')).toBe('seeded');
+      expect(await tagOf(client)).toBe(OTHER_TAG);
+      await client.query('COMMIT');
+      // The caller's tag was transaction-local, so after COMMIT it is gone (never NULL again: '').
+      expect(await tagOf(client)).toBe('');
+      expect(await flagRow(orgId)).toMatchObject(SEEDED_ROW);
+    } finally {
+      client.release();
+    }
+    // The same connection's next checkout does not carry the tag either.
+    const again = await one.connect();
+    try {
+      expect((await again.query('SELECT pg_backend_pid() AS pid')).rows[0].pid).toBe(pid);
+      expect(await tagOf(again)).toBe('');
+    } finally {
+      again.release();
+    }
+  });
+});
+
+// ─── FR-2: the failure line names the SQLSTATE, or else the error's name ──────
+
+describe('FR-2: the one failure line carries a SQLSTATE only when the code is exactly five digits or capitals', () => {
+  /** Makes the seed statement reject with `error` before it reaches the database. */
+  function seedRejectsWith(client: PoolClient, error: unknown): PoolClient {
+    return new Proxy(client, {
+      get(target, prop) {
+        if (prop === 'query') {
+          return (...args: unknown[]) =>
+            textOf(args[0]).includes(SEED_FN)
+              ? Promise.reject(error)
+              : (target.query as unknown as (...a: unknown[]) => Promise<unknown>).apply(target, args);
+        }
+        const value = Reflect.get(target, prop, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+  }
+
+  const SECRET = 'pr2-fr2-secret-message';
+  const withCode = (code: unknown, name = 'Error') => {
+    const e = new Error(`${SECRET} code ${String(code)}`) as Error & { code?: unknown };
+    if (name !== 'Error') e.name = name;
+    if (code !== undefined) e.code = code;
+    return e;
+  };
+
+  it.each([
+    ['a SQLSTATE with letters', withCode('40P01'), '40P01'],
+    ['no code', withCode(undefined), 'Error'],
+    ['a Node error code', withCode('ECONNRESET'), 'Error'],
+    ['four characters', withCode('4250'), 'Error'],
+    ['six characters', withCode('425011'), 'Error'],
+    ['a trailing newline', withCode('42501\n'), 'Error'],
+    ['lower case', withCode('abcde'), 'Error'],
+    ['a number, not a string', withCode(42501), 'Error'],
+    ['a named error without a code', new TenantTagNotRestoredError(), 'TenantTagNotRestoredError'],
+    ['a named error with a non-SQLSTATE code', withCode('E_SEED', 'SeedTimeoutError'), 'SeedTimeoutError'],
+  ])('%s', async (_label, error, expected) => {
+    await setSwitch(true, true);
+    let orgId = '';
+    await inRolledBack(async (client) => {
+      orgId = await insertOrgIn(client);
+      expect(await seedNewWorkspaceDefaults(seedRejectsWith(client, error), orgId, '[Organizations]')).toBe('failed');
+      expect((await client.query('SELECT 1 AS ok')).rows[0].ok).toBe(1);
+    });
+    expect(failureLines()).toEqual([`[Organizations] new_workspace_defaults_failed (${expected})`]);
+    expect(errorSpyCalls.some((l) => l.includes(SECRET) || l.includes(orgId) || l.includes('tenant tag was not restored'))).toBe(false);
   });
 });
 

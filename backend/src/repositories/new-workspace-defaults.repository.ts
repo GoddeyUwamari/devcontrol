@@ -33,9 +33,11 @@
  *
  * On any error inside the savepoint (FD-A): ROLLBACK TO SAVEPOINT. That undoes the seed and the
  * tag change and keeps the outer transaction usable. Then check that the tag is back, release,
- * log one line with the error name only (FD-D), and return 'failed'. The workspace stays OFF:
- * a missing row is never ON. If the savepoint cannot be rolled back, or the tag is not back,
- * this throws, and the creation fails rather than commit in an unknown state.
+ * log one line (FD-D, amended in fix round 1 FR-2): the error's SQLSTATE when its `code` is
+ * exactly five digits or capital letters (e.g. 42501, 42883, 57014), otherwise the error's
+ * name. Never its message, detail, parameters or any id or email. Then return 'failed'. The
+ * workspace stays OFF: a missing row is never ON. If the savepoint cannot be rolled back, or the
+ * tag is not back, this throws, and the creation fails rather than commit in an unknown state.
  */
 import type { PoolClient } from 'pg';
 
@@ -59,6 +61,16 @@ async function readTag(client: PoolClient): Promise<string | null> {
   const { rows } = await client.query(READ_TAG_SQL);
   const tag = rows[0]?.tag;
   return typeof tag === 'string' ? tag : null;
+}
+
+/** A PostgreSQL SQLSTATE: exactly five digits or capital letters. Carries no data. */
+const SQLSTATE = /^[0-9A-Z]{5}$/;
+
+/** What the failure line may say about the error: its SQLSTATE if it has one, else its name. */
+function failureReason(error: unknown): string {
+  if (!(error instanceof Error)) return 'unknown error';
+  const code = (error as { code?: unknown }).code;
+  return typeof code === 'string' && SQLSTATE.test(code) ? code : error.name;
 }
 
 /** NULL can only come back as '' once set_config has run on the session (see above). */
@@ -90,7 +102,7 @@ export async function seedNewWorkspaceDefaults(
       throw new TenantTagNotRestoredError();
     }
     await client.query(`RELEASE SAVEPOINT ${SAVEPOINT}`);
-    console.error(`${logLabel} new_workspace_defaults_failed (${error instanceof Error ? error.name : 'unknown error'})`);
+    console.error(`${logLabel} new_workspace_defaults_failed (${failureReason(error)})`);
     return 'failed';
   }
 }
