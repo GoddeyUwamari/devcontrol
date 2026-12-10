@@ -524,7 +524,7 @@ describe('findings list (read-only; founder answers 7–10, e2 13–16)', () => 
 describe('RC-M1 (multi-region default-on PR-1): a finding from an earlier scan of a region not scanned now', () => {
   const rdp = (earlier = true) => finding({
     id: 'af-rdp', category: 'networking', region: 'eu-west-1', severity: 'critical', title: 'RDP open to the world',
-    resource_identifier: 'arn:aws:ec2:eu-west-1:000000000000:security-group/sg-0aaaaaaaaaaaaaaa1', ...(earlier ? { from_earlier_scan: true } : {}),
+    resource_identifier: 'arn:aws:ec2:eu-west-1:000000000000:security-group/sg-0aaaaaaaaaaaaaaaa', ...(earlier ? { from_earlier_scan: true } : {}),
   })
   const withRdp = async () => {
     const base = (connectedRoutes()['GET /api/security/account-findings'] as { body: { data: unknown[] } }).body.data
