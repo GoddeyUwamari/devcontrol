@@ -2331,6 +2331,29 @@ describe('D3: multi-region switched off while a scan runs', () => {
     expect([...row.regions].sort()).toEqual([...SCAN_ORDER].sort());
   }, 60_000);
 
+  it('started ON, the workspace\'s own stored row turned off before the end (platform switch still on): the job records multi_region_switched_off', async () => {
+    // Review RV08: the same OFF as a kill (OD-2a), read from the real rows: between the start
+    // read and the end read the workspace's stored setting is turned off (its own org only).
+    const orgId = await insertOrg();
+    mockAws();
+    let calls = 0;
+    const spy = jest.spyOn(switchModule, 'resolveMultiRegionDiscovery').mockImplementation(async (...args) => {
+      if (calls++ === 1) {
+        await pool.query(`UPDATE organization_feature_flags SET enabled = false WHERE organization_id = $1 AND flag = 'multi_region_discovery'`, [orgId]);
+      }
+      return realResolve(...args);
+    });
+    const result = await service().discoverAllResources(orgId);
+    expect(spy).toHaveBeenCalledTimes(2);
+    await expect(spy.mock.results[1].value).resolves.toMatchObject({ effective: false, platform: 'on', workspace: 'off' });
+    expect(multiRegionAtStartOf(result)).toBe(true);
+    expect(result.warnings).toContain('multi_region_switched_off');
+    const row = await job(orgId);
+    expect(row.status).toBe('completed');
+    expect(row.warnings).toContain('multi_region_switched_off');
+    expect([...row.regions].sort()).toEqual([...SCAN_ORDER].sort());
+  }, 60_000);
+
   it('ON at both reads: no warning; OFF at the start: home region only, read once, no warning', async () => {
     const on = await insertOrg();
     mockAws();

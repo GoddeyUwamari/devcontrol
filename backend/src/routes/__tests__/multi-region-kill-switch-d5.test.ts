@@ -25,6 +25,17 @@
  * account-finding counts); every row and finding stays listed, marked from_earlier_scan;
  * the home region's figures are unchanged; spend is never filtered by region; with
  * multi-region on no statement carries the scope predicate.
+ *
+ * Fix round 1 (review pr1-kill-switch-review.md):
+ *   H-1 / FD-3, M-1 / FD-1  the list's counts.from_earlier_scan counts the marked rows of exactly
+ *                           the set pagination.total counts, for every filter combination;
+ *   M-2 / FD-2              coverage.multi_region_setting { stored: true, effective: false } only
+ *                           when the stored setting is on and the effective one off (with or
+ *                           without earlier-scan rows: `killedClean` has none); absent for a
+ *                           stored-off workspace (`storedOff`, killed too), a never-on one, and on;
+ *   M-3                     the AI config checks and resource types in the same scope as the
+ *                           pages' counts;
+ *   review RV03             the dashboard's healthy and unhealthy counts are in scope.
  */
 import { Client } from 'pg';
 import awsRoutes from '../aws.routes';
@@ -228,6 +239,9 @@ describe.each([
   it('dashboard: counts leave them out; spend is the whole bill, read exactly as with multi-region on', async () => {
     const { data } = await get(orgOf(), '/platform/stats/dashboard');
     expect(data.total_services).toBe(3);
+    // In scope: the home EC2 and CloudFront (healthy) and the S3 bucket (no lifecycle state). The
+    // earlier-scan EC2 and RDS (running, available) are in neither health count (review RV03).
+    expect(data.service_health).toEqual({ healthy: 2, unhealthy: 0 });
     expect(data.total_infrastructure_cost).toBe(SPEND.amount);
     expect(awsCostService.getMonthlySpendWithFallback).toHaveBeenCalledWith(orgOf().orgId);
   });
@@ -309,7 +323,7 @@ describe('multi-region on: nothing is filtered or marked, and no statement carri
     expect(list.counts).toEqual({ needs_attention: 2, no_flagged_issues: 3 });
     expect((await get(on, '/services?page=1&limit=50&region=eu-west-1')).counts).toEqual({ needs_attention: 1, no_flagged_issues: 0 });
     expect(list.services.some((s: object) => 'from_earlier_scan' in s)).toBe(false);
-    expect((await get(on, '/platform/stats/dashboard')).data).toMatchObject({ total_services: 5, total_infrastructure_cost: SPEND.amount });
+    expect((await get(on, '/platform/stats/dashboard')).data).toMatchObject({ total_services: 5, total_infrastructure_cost: SPEND.amount, service_health: { healthy: 4, unhealthy: 0 } });
     const ai = await summarizeComplianceFindings(on.orgId, 5);
     expect({ high: ai.findingsBySeverity.high, withFindings: ai.resourcesWithFindings }).toEqual({ high: 2, withFindings: 2 });
     expect((await get(on, '/aws-resources/stats')).data.total_resources).toBe(5);

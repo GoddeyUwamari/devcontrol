@@ -152,7 +152,8 @@ describe('202612091200_create_platform_feature_switches (live Postgres, rolled b
     });
 
     it('defines the seed function SECURITY DEFINER, owned by postgres, search_path pg_catalog first and pg_temp last, EXECUTE for devcontrol only', async () => {
-      await inRolledBack(async (client) => {
+      // The file's function (re-applied, rolled back), so a change to the file's SET is caught (review RV09).
+      await withFileFunction(async (client) => {
         const { rows } = await client.query(
           `SELECT prosecdef, proconfig, pg_get_userbyid(proowner) AS owner, provolatile,
                   has_function_privilege('devcontrol', oid, 'EXECUTE') AS app_exec,
@@ -163,6 +164,10 @@ describe('202612091200_create_platform_feature_switches (live Postgres, rolled b
           prosecdef: true, proconfig: ['search_path=pg_catalog, public, pg_temp'], owner: 'postgres', provolatile: 'v',
           app_exec: true, public_exec: false,
         });
+        // pg_temp is named explicitly, and last (founder OD-1): an omitted pg_temp is searched FIRST.
+        const searchPath = (rows[0].proconfig[0] as string).replace(/^search_path=/, '').split(',').map((part) => part.trim());
+        expect(searchPath).toEqual(['pg_catalog', 'public', 'pg_temp']);
+        expect(searchPath[searchPath.length - 1]).toBe('pg_temp');
       });
     });
 
