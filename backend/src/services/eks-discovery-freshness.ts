@@ -322,7 +322,7 @@ const startedKey = (column: string) => `to_char(${column} AT TIME ZONE 'UTC', 'Y
  * organization AND the current connection's AWS account (`awsAccountId`, the account the scan
  * lease and the region rows are keyed by), both predicates at its top level. With no AWS
  * account, nothing is read and every Resource Explorer code counts. Times are compared as UTC
- * text to the microsecond (STARTED_KEY), never as JavaScript Dates (milliseconds).
+ * text to the microsecond (startedKey), never as JavaScript Dates (milliseconds).
  */
 export async function readEksDiscoveryFreshness(
   db: Queryable,

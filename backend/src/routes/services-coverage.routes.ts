@@ -913,7 +913,7 @@ export async function readServicesCoverage(db: AwsAccountsQueryable, orgId: stri
   const account = await findEligibleAwsAccount(db, orgId);
   const homeRegion = account ? homeRegionOf(account) : null;
   // The AWS account the scan lease and the region rows are keyed by (scan-session.ts
-  // leaseAccountFor): none when the role ARN names no account, so nothing is read for it.
+  // leaseTargetFor): none when the role ARN names no account, so nothing is read for it.
   const awsAccountId = account ? parseAccountIdFromArn(account.role_arn ?? '') ?? null : null;
 
   const { text, values } = coverageStatement(orgId, homeRegion, awsAccountId);

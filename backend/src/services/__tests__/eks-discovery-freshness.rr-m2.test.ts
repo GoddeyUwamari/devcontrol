@@ -166,6 +166,20 @@ describe('RR-M2: a Resource Explorer code counts only when it is the home region
     expect(await read(org)).toEqual({ last_successful_at: null, stale: true })
   })
 
+  it('T4d (review N-1): no home row, only ANOTHER region\'s row, clean and written by the job → disqualified (never read as the home row)', async () => {
+    const org = await insertOrg()
+    const j = await job(org, 1, { regions: [HOME, OTHERS[0]], warnings: [DISCOVERY_WARNING_RESOURCE_EXPLORER_NO_VIEW] })
+    await regionRow(org, j, { region: OTHERS[0] })
+    const { rows } = await pool.query(
+      `SELECT r.region, r.last_error_code, r.last_scan_started_at = j.started_at AS written_by_job
+         FROM aws_account_regions r JOIN resource_discovery_jobs j ON j.id = $2
+        WHERE r.organization_id = $1 AND r.aws_account_id = $3`,
+      [org, j, ACCOUNT]
+    )
+    expect(rows).toEqual([{ region: OTHERS[0], last_error_code: null, written_by_job: true }])
+    expect(await read(org)).toEqual({ last_successful_at: null, stale: true })
+  })
+
   it('T5: multi-region job with a non-Resource-Explorer gap warning (region_incomplete) and a clean home row → disqualified', async () => {
     const org = await insertOrg()
     const j = await job(org, 1, { warnings: [DISCOVERY_WARNING_REGION_INCOMPLETE] })
