@@ -31,7 +31,7 @@ import { DEFAULT_AWS_CALL_POLICY } from '../../utils/awsCallPolicy';
 import * as foundation from '../../repositories/multi-region-foundation.repository';
 import { regionState } from '../region-state';
 import { ScanObserver, REGION_HISTORY_V1_KEYS } from '../region-history';
-import { ACTIVE_INDEX, DEFAULT_VIEW, connectPlaceholderAccount, refreshPlaceholderAccount, removePlaceholderAccounts, stubScanSource } from './helpers/scan-source';
+import { ACTIVE_INDEX, DEFAULT_VIEW, PLACEHOLDER_ACCOUNT_ROW, connectPlaceholderAccount, refreshPlaceholderAccount, removePlaceholderAccounts, stubScanSource } from './helpers/scan-source';
 
 const pool = new Pool({
   host: process.env.DB_HOST || 'localhost',
@@ -52,7 +52,6 @@ const REGION_LIST = {
 };
 const DOC_ACCOUNT_A = '111122223333';
 const DOC_ACCOUNT_B = '444455556666';
-const ACCOUNT_SHAPED = /(?<![0-9])[0-9]{12}(?![0-9])/;
 const createdOrgIds: string[] = [];
 
 type Answer = (input: any) => any;
@@ -263,7 +262,10 @@ describe('a completed multi-region scan', () => {
 
     // The account: its own column, never in the history or a log line.
     expect(job.aws_account_id).toBe(DOC_ACCOUNT_A);
-    expect(JSON.stringify(history)).not.toMatch(ACCOUNT_SHAPED);
+    // The two values in play, literally (the scan's account and the fixture's placeholder account): a random
+    // connection UUID can itself end in 12 digits, so no shape match here.
+    expect(JSON.stringify(history)).not.toContain(DOC_ACCOUNT_A);
+    expect(JSON.stringify(history)).not.toContain(PLACEHOLDER_ACCOUNT_ROW.account_id!);
     expect(allLogText()).not.toContain(DOC_ACCOUNT_A);
   }, 60_000);
 
@@ -528,6 +530,14 @@ describe('measurement never changes the scan (review L-5)', () => {
     expect((await leaseState(orgId)).heartbeat_at).toEqual(before.heartbeat_at);
   }
 
+  /** The heartbeat stopped (heartbeat_at no longer moves). For a lost lease, which is no longer this scan's to release. */
+  async function expectHeartbeatStopped(orgId: string) {
+    const before = await leaseState(orgId);
+    expect(before.heartbeat_at).not.toBeNull();
+    await new Promise((r) => setTimeout(r, 600)); // three heartbeat intervals (FAST: 200 ms)
+    expect((await leaseState(orgId)).heartbeat_at).toEqual(before.heartbeat_at);
+  }
+
   function measurementThrows() {
     const finish = jest.spyOn(ScanObserver.prototype, 'finish').mockImplementation(() => {
       throw Object.assign(new Error('placeholder measurement failure'), { name: 'MeasurementFailure' });
@@ -554,7 +564,7 @@ describe('measurement never changes the scan (review L-5)', () => {
     expect(allLogText()).toMatch(/scan_measurement_failed: org [0-9a-f-]+ summary \(SummaryFailure\); the scan is unchanged/);
   }, 60_000);
 
-  it('a lost lease: finish throws on the lease-lost path; the lease-lost error itself propagates', async () => {
+  it('a lost lease: finish throws on the lease-lost path; the lease-lost error itself propagates and the heartbeat stops', async () => {
     const orgId = await insertOrg();
     mockAws();
     const realWrite = foundation.recordRegionScanStatus;
@@ -568,6 +578,7 @@ describe('measurement never changes the scan (review L-5)', () => {
     expect(isLeaseLost(error)).toBe(true);
     expect(finish).toHaveBeenCalled();
     expect((await lastJob(orgId)).status).toBe('failed');
+    await expectHeartbeatStopped(orgId);
   }, 60_000);
 
   it('a completed scan: finish and the summary line throw; the scan still returns its result, the job is completed and the lease released', async () => {
