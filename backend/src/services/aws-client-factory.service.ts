@@ -46,6 +46,7 @@ import { inspect } from 'util';
 import { awsConnectionIdentity, homeRegionOf, requireEligibleAwsAccount, type AwsAccountRow } from '../repositories/aws-accounts.repository';
 import { parseAccountIdFromArn } from '../utils/awsAccountId';
 import { awsErrorForLog } from '../utils/aws-error-log';
+import { installAttemptCounter } from '../utils/aws-attempt-counter';
 
 export interface AWSClients {
   costExplorer: CostExplorerClient;
@@ -298,6 +299,10 @@ export class AWSClientFactory {
    * a credential refresh reaches every region's clients at once.
    */
   static buildClients(region: string, credentials: TemporaryCredentials, accountId: string | undefined): AWSClients {
+    return withAttemptCounters(AWSClientFactory.buildUncountedClients(region, credentials, accountId));
+  }
+
+  private static buildUncountedClients(region: string, credentials: TemporaryCredentials, accountId: string | undefined): AWSClients {
     const config = { region, credentials };
     return {
       costExplorer: new CostExplorerClient({ ...config, region: 'us-east-1' }), // Cost Explorer is global
@@ -390,4 +395,29 @@ export class AWSClientFactory {
       return false;
     }
   }
+}
+
+/** The clients that are global and always signed for us-east-1 (see buildClients). */
+const GLOBAL_CLIENTS: ReadonlySet<string> = new Set(['costExplorer', 'cloudFront', 'iam']);
+const REGIONAL_CLIENT_FACTORY = /^get(\w+)ClientForRegion$/;
+
+/**
+ * Multi-region PR-3 (ruling Q4): every client of `clients`, and every client its regional
+ * factories build, carries the attempt counter (utils/aws-attempt-counter.ts), keyed by
+ * the client's service name and region. The counter counts only inside an explicit
+ * counting context (a scan, a region run, a cost pass, a Monitoring sweep or an SLO
+ * check); everywhere else it does nothing. It makes no request and changes none.
+ */
+function withAttemptCounters(clients: AWSClients): AWSClients {
+  const counted: Record<string, unknown> = { ...(clients as unknown as Record<string, unknown>) };
+  for (const [key, value] of Object.entries(clients)) {
+    if (value && typeof value === 'object' && typeof (value as { send?: unknown }).send === 'function') {
+      installAttemptCounter(value, key, GLOBAL_CLIENTS.has(key) ? 'us-east-1' : clients.region);
+    } else if (typeof value === 'function' && REGIONAL_CLIENT_FACTORY.test(key)) {
+      const service = key.replace(REGIONAL_CLIENT_FACTORY, (_m, name: string) => name.charAt(0).toLowerCase() + name.slice(1));
+      const build = value as (region: string) => unknown;
+      counted[key] = (r: string) => installAttemptCounter(build(r), service, r);
+    }
+  }
+  return counted as unknown as AWSClients;
 }

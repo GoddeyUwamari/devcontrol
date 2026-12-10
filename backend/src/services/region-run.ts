@@ -233,6 +233,14 @@ export class RegionRun {
    * failed or wrote no row (false), or nothing was written (null: no result, or not yet).
    */
   statusRecorded: boolean | null = null;
+  /**
+   * Multi-region PR-3 (founder ruling Q7): resources this run newly inserted into
+   * aws_resources (an upsert whose row did not exist) and resources it found already
+   * present, counted once their fenced batch committed (upsertFenced). The job's own
+   * totals are counted as before, apart from these.
+   */
+  resourcesAdded = 0;
+  resourcesUpdated = 0;
 
   private pool: number;
   private readonly controller = new AbortController();
@@ -291,11 +299,32 @@ export class RegionRun {
     clearTimeout(this.timer);
   }
 
+  /** This run's counters now (multi-region PR-3: the region's history entry). */
+  counts(): {
+    listings: number; calls: number; throttles: number; resourcePool: number; getMetricDataMetrics: number; getMetricStatisticsRequests: number;
+    resourcesAdded: number; resourcesUpdated: number; statusRecorded: boolean | null; durationMs: number;
+  } {
+    return {
+      listings: this.listings,
+      calls: this.calls,
+      throttles: this.throttles,
+      resourcePool: this.pool,
+      getMetricDataMetrics: this.getMetricDataMetrics,
+      getMetricStatisticsRequests: this.getMetricStatisticsRequests,
+      resourcesAdded: this.resourcesAdded,
+      resourcesUpdated: this.resourcesUpdated,
+      statusRecorded: this.statusRecorded,
+      durationMs: this.now() - this.startedAt,
+    };
+  }
+
   /**
    * The one structured line logged after the region (A7): the organization's
    * internal id only, never an AWS account ID, ARN, resource or bucket name.
+   * Multi-region PR-3: `extra` (region-history.ts regionLineExtras) adds keys after
+   * every existing one; no existing key is renamed or changes meaning.
    */
-  logLine(organizationId: string, result: HomeRegionScanResult | null, costPass: CostPassCounts = NO_COST_PASS_CALLS): string {
+  logLine(organizationId: string, result: HomeRegionScanResult | null, costPass: CostPassCounts = NO_COST_PASS_CALLS, extra?: Record<string, unknown>): string {
     return JSON.stringify({
       event: 'discovery_region_scan',
       organization_id: organizationId,
@@ -316,6 +345,7 @@ export class RegionRun {
       // PR 1b: the cost pass's own CloudWatch counts (home region; 0 elsewhere; null: it did not run).
       cost_pass_get_metric_data_metrics: costPass?.getMetricDataMetrics ?? null,
       cost_pass_get_metric_statistics_requests: costPass?.getMetricStatisticsRequests ?? null,
+      ...extra,
     });
   }
 }
@@ -325,7 +355,8 @@ export function notStartedLogLine(
   organizationId: string,
   region: string,
   costPass: CostPassCounts = NO_COST_PASS_CALLS,
-  statusRecorded: boolean | null = null
+  statusRecorded: boolean | null = null,
+  extra?: Record<string, unknown>
 ): string {
   return JSON.stringify({
     event: 'discovery_region_scan',
@@ -344,6 +375,7 @@ export function notStartedLogLine(
     get_metric_statistics_requests: 0,
     cost_pass_get_metric_data_metrics: costPass?.getMetricDataMetrics ?? null,
     cost_pass_get_metric_statistics_requests: costPass?.getMetricStatisticsRequests ?? null,
+    ...extra,
   });
 }
 

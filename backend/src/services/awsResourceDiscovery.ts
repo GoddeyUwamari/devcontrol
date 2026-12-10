@@ -135,6 +135,8 @@ import {
   regionScanResult,
   runRegionPool,
 } from './region-run';
+import { ScanObserver, jobStatusOf, type RegionListState } from './region-history';
+import { AttemptSink, countAttempts } from '../utils/aws-attempt-counter';
 import { REGION_DB_STEP_CONNECTIONS, REGION_DEADLINE_MS, SCAN_BUDGET_MS, SCAN_DEADLINE_MS, discoveryConcurrency } from '../config/discovery-concurrency';
 import {
   SAVED_SCAN_SOURCES,
@@ -393,6 +395,40 @@ interface RegionalSecurity {
   resolved: number;
 }
 
+/**
+ * Scans of this process that opened their job row and have not ended (multi-region
+ * PR-3, D13 evidence in the scan summary). A process-wide gauge, never an attribution.
+ */
+let scansInProgress = 0;
+
+/**
+ * Multi-region PR-3 (review L-5): runs one measurement step of a scan (the scan observer).
+ * Measurement never changes the scan: a throw is logged by the error's name only and
+ * swallowed, so the heartbeat still stops, the lease is still released, and the scan's own
+ * result or original error stands.
+ */
+function measureScan(organizationId: string, step: string, fn: () => void): void {
+  try {
+    fn();
+  } catch (error: unknown) {
+    console.warn(
+      `⚠️  [Discovery] scan_measurement_failed: org ${organizationId} ${step} (${error instanceof Error ? error.name : 'unknown error'}); the scan is unchanged`
+    );
+  }
+}
+
+/**
+ * Multi-region PR-3 (founder Q1 revert): the scan's AWS account could not be attributed
+ * to its job row (not twelve digits). Thrown inside the job-opening fenced transaction,
+ * so no job row is committed. A fixed message: never the value itself.
+ */
+export class DiscoveryJobAttributionError extends Error {
+  constructor() {
+    super('discovery job account attribution failed');
+    this.name = 'DiscoveryJobAttributionError';
+  }
+}
+
 /** Region pool, deadlines and clock of a multi-region scan; tests shorten them. */
 export interface MultiRegionTiming {
   regionPool: number;
@@ -474,12 +510,14 @@ export class AWSResourceDiscoveryService {
    * enabled). No stored list, or one that cannot be read: the home region only
    * (Step 1 R-D1), logged once.
    */
-  private async regionsToScan(client: PoolClient, scanContext: ScanContext): Promise<string[]> {
+  private async regionsToScan(client: PoolClient, scanContext: ScanContext, onList?: (state: RegionListState) => void): Promise<string[]> {
     const home = scanContext.region;
     let listed: string[] = [];
+    let unreadable = false;
     try {
       listed = await listScanRegions(client, scanContext.organizationId, scanContext.awsAccountId);
     } catch (error: unknown) {
+      unreadable = true;
       console.warn(
         `⚠️  [Discovery] region_list_unreadable: org ${scanContext.organizationId} (${error instanceof Error ? error.name : 'unknown error'}); scanning the home region only`
       );
@@ -487,6 +525,8 @@ export class AWSResourceDiscoveryService {
     if (listed.length === 0) {
       console.warn(`⚠️  [Discovery] region_list_unknown: org ${scanContext.organizationId} has no stored region list; scanning the home region only`);
     }
+    // Multi-region PR-3: where the list came from (the scan's history says it).
+    onList?.(unreadable ? 'unreadable' : listed.length === 0 ? 'unknown' : 'stored');
     return [home, ...listed.filter((region) => region !== home)];
   }
 
@@ -530,7 +570,7 @@ export class AWSResourceDiscoveryService {
       ctx.run?.checkDeadline();
       const listed = type === 'ebs' ? ctx.ebsArnsFound : ctx.ownListedArns;
       for (const resource of resources) listed.add(resource.resource_arn);
-      await this.upsertFenced(fenced, resources, (resource, client) => this.upsertResource(client, resource), ctx.totals);
+      await this.upsertFenced(fenced, resources, (resource, client) => this.upsertResource(client, resource), ctx.totals, ctx.run);
       console.log(`✅ [Discovery] Found ${resources.length} ${label}`);
     } catch (error: any) {
       abortIfLeaseLost(error);
@@ -687,7 +727,7 @@ export class AWSResourceDiscoveryService {
       const allowedEntries = genericEntries.filter((e) => allowedGenericTypes.includes(e.resourceType));
 
       try {
-        await this.upsertFenced(fenced, allowedEntries, (entry, client) => this.upsertGenericResource(client, organizationId, entry), ctx.totals);
+        await this.upsertFenced(fenced, allowedEntries, (entry, client) => this.upsertGenericResource(client, organizationId, entry), ctx.totals, ctx.run);
         console.log(`✅ [Discovery] Found ${allowedEntries.length} generic resources via Resource Explorer (${searchResult.resources.length} total indexed)`);
       } catch (error: any) {
         abortIfLeaseLost(error);
@@ -845,6 +885,8 @@ export class AWSResourceDiscoveryService {
     warnings: DiscoveryWarning[];
     scanStartedAt: number;
     scanDeadline: ScanDeadline;
+    /** Multi-region PR-3: the scan's measurement (none: nothing is measured). */
+    observer?: ScanObserver;
   }): Promise<{
     records: RegionScanRecord[];
     notStarted: string[];
@@ -880,9 +922,12 @@ export class AWSResourceDiscoveryService {
 
     // Review L-3: everything a region's run calls logs AWS error names only and no
     // resource names (region-log-context.ts).
-    const scanOneRegion = (region: string) => inRegionLogContext(region, () => scanRegion(region));
+    // Multi-region PR-3: each region's AWS attempts are counted in its own sink.
+    const scanOneRegion = (region: string) =>
+      inRegionLogContext(region, () => (args.observer ? args.observer.inRegion(region, () => scanRegion(region)) : scanRegion(region)));
     const scanRegion = async (region: string) => {
       scan.checkpoint();
+      args.observer?.markStarted(region);
       // A6: the fence probe at the region boundary. A lost lease or a changed AWS
       // connection stops the scan; any other failure (e.g. no pool connection within
       // its timeout) is this region's failure (code error), never the job's.
@@ -988,25 +1033,35 @@ export class AWSResourceDiscoveryService {
         run.stop();
       }
       run.statusRecorded = await this.recordRegionStatus((fn) => onStepConnection(region, fn), scan, jobId, region, organizationId, result);
+      // Multi-region PR-3: the region's bucket and counts, and the keys its line adds.
+      args.observer?.record(region, result, run.counts());
+      const extra = args.observer?.regionLineExtras(region);
       // The home region's line waits for the cost pass (PR 1b): its counts are the home region's too.
-      if (region === scanContext.region) homeLogLine = (costPass) => run.logLine(organizationId, result, costPass);
-      else console.log(run.logLine(organizationId, result));
+      if (region === scanContext.region) homeLogLine = (costPass) => run.logLine(organizationId, result, costPass, extra);
+      else console.log(run.logLine(organizationId, result, NO_COST_PASS_CALLS, extra));
       records.push({ region, result, outcomes });
     };
 
-    await runRegionPool(
-      args.regions,
-      timing.regionPool,
-      scanOneRegion,
-      () => timing.now() - args.scanStartedAt >= timing.scanBudgetMs || args.scanDeadline.expired(),
-      (region) => notStarted.push(region)
-    );
+    args.observer?.regionsStarted();
+    try {
+      await runRegionPool(
+        args.regions,
+        timing.regionPool,
+        scanOneRegion,
+        () => timing.now() - args.scanStartedAt >= timing.scanBudgetMs || args.scanDeadline.expired(),
+        (region) => notStarted.push(region)
+      );
+    } finally {
+      args.observer?.regionsEnded();
+    }
 
     // A2: the regions the scan budget left unstarted, each with its own status.
     for (const region of notStarted) {
       const recorded = await this.recordRegionStatus((fn) => fn(args.client), scan, jobId, region, organizationId, SCAN_BUDGET_RESULT);
-      if (region === scanContext.region) homeLogLine = (costPass) => notStartedLogLine(organizationId, region, costPass, recorded);
-      else console.log(notStartedLogLine(organizationId, region, NO_COST_PASS_CALLS, recorded));
+      args.observer?.notStarted(region, SCAN_BUDGET_RESULT);
+      const extra = args.observer?.regionLineExtras(region);
+      if (region === scanContext.region) homeLogLine = (costPass) => notStartedLogLine(organizationId, region, costPass, recorded, extra);
+      else console.log(notStartedLogLine(organizationId, region, NO_COST_PASS_CALLS, recorded, extra));
     }
     if (notStarted.length > 0) {
       console.warn(`⚠️  [Discovery] scan_budget: org ${organizationId}: ${notStarted.length} region(s) not started; their earlier results are kept`);
@@ -1453,7 +1508,10 @@ export class AWSResourceDiscoveryService {
     // AWSClientFactory) would keep running on that released connection,
     // which the pool may by then have handed to another org's request.
     const client = await this.pool.connect();
-    return requestContext.run(client, () => this.runDiscovery(organizationId, client, options.onLeaseOutcome));
+    // Multi-region PR-3 (ruling Q4): every AWS attempt of this scan is counted in its own
+    // sink (utils/aws-attempt-counter.ts). Counting adds, changes and retries no call.
+    const attempts = new AttemptSink();
+    return requestContext.run(client, () => countAttempts(attempts, () => this.runDiscovery(organizationId, client, options.onLeaseOutcome, attempts)));
   }
 
   /**
@@ -1554,17 +1612,34 @@ export class AWSResourceDiscoveryService {
     session: LeaseSession,
     organizationId: string,
     allowedTypes: ResourceType[],
-    regions: string[]
+    regions: string[],
+    awsAccountId: string | null
   ): Promise<string> {
+    // The regions this scan lists resources in: the home region only until
+    // multi-region fan-out (M7). S3 and CloudFront are account-wide listings.
+    //
+    // Multi-region PR-3 (ruling Q1, founder Q1 revert): the AWS account the job scans is
+    // written by the job-creation INSERT itself, on new jobs only. `awsAccountId` null:
+    // the column does not exist yet (before admin migration 202612091400), the INSERT
+    // is the one it always was. Otherwise it must be twelve digits, or the transaction
+    // rolls back and no job row is committed. Never returned by the API
+    // (discovery-job-dto.ts) and never logged.
     return session.fenced(client, async () => {
-      const jobResult = await client.query(
-        `INSERT INTO resource_discovery_jobs (organization_id, status, started_at, resource_types, regions)
-         VALUES ($1, $2, NOW(), $3, $4)
-         RETURNING id`,
-        // The regions this scan lists resources in: the home region only until
-        // multi-region fan-out (M7). S3 and CloudFront are account-wide listings.
-        [organizationId, 'running' as DiscoveryJobStatus, allowedTypes, regions]
-      );
+      if (awsAccountId !== null && !/^[0-9]{12}$/.test(awsAccountId)) throw new DiscoveryJobAttributionError();
+      const jobResult =
+        awsAccountId === null
+          ? await client.query(
+              `INSERT INTO resource_discovery_jobs (organization_id, status, started_at, resource_types, regions)
+               VALUES ($1, $2, NOW(), $3, $4)
+               RETURNING id`,
+              [organizationId, 'running' as DiscoveryJobStatus, allowedTypes, regions]
+            )
+          : await client.query(
+              `INSERT INTO resource_discovery_jobs (organization_id, status, started_at, resource_types, regions, aws_account_id)
+               VALUES ($1, $2, NOW(), $3, $4, $5)
+               RETURNING id`,
+              [organizationId, 'running' as DiscoveryJobStatus, allowedTypes, regions, awsAccountId]
+            );
       const id: string = jobResult.rows[0].id;
       if (!(await linkScanLeaseJob(client, session.lease, id))) throw new LeaseLostError('lease_lost', session.lease.key);
       return id;
@@ -1588,9 +1663,14 @@ export class AWSResourceDiscoveryService {
   private async runDiscovery(
     organizationId: string,
     client: PoolClient,
-    onLeaseOutcome?: (outcome: 'started' | 'skipped') => void
+    onLeaseOutcome?: (outcome: 'started' | 'skipped') => void,
+    attempts: AttemptSink = new AttemptSink()
   ): Promise<DiscoveryResult> {
     let jobId: string;
+    // Multi-region PR-3: this scan's measurement (region-history.ts), from its job row on,
+    // and whether the job table has the columns admin migration 202612091400 adds.
+    let observer: ScanObserver | undefined;
+    let pr3Columns = { regionHistory: false, awsAccountId: false };
     let session: LeaseSession | undefined;
     // The framework runs this scan opened, so a lost lease can close them (own rows).
     let openFrameworkScan: FrameworkEvaluationScan | undefined;
@@ -1664,8 +1744,28 @@ export class AWSResourceDiscoveryService {
       // This scan's job row and the lease's link to it, in one fenced transaction
       // (AWS connect PR C): a worker whose lease or connection is no longer current
       // creates no job row at all.
-      jobId = await this.openDiscoveryJob(client, scan, organizationId, allowedTypes, [scanContext.region]);
+      pr3Columns = await this.discoveryJobPr3Columns(client);
+      jobId = await this.openDiscoveryJob(client, scan, organizationId, allowedTypes, [scanContext.region], pr3Columns.awsAccountId ? scanContext.awsAccountId : null);
       console.log(`📋 [Discovery] Created discovery job: ${jobId}`);
+      scansInProgress++;
+      observer = new ScanObserver({
+        organizationId,
+        jobId,
+        connectionId: scanContext.awsAccountRowId,
+        homeRegion: scanContext.region,
+        scanStartedAt,
+        regionPool: this.multiRegionTiming.regionPool,
+        regionDeadlineMs: this.multiRegionTiming.regionDeadlineMs,
+        scanBudgetMs: this.multiRegionTiming.scanBudgetMs,
+        scanSink: attempts,
+        process: {
+          concurrent_scans_at_start: scansInProgress,
+          db_pool_total_at_start: typeof this.pool.totalCount === 'number' ? this.pool.totalCount : null,
+          db_pool_idle_at_start: typeof this.pool.idleCount === 'number' ? this.pool.idleCount : null,
+          db_pool_waiting_at_start: typeof this.pool.waitingCount === 'number' ? this.pool.waitingCount : null,
+        },
+        now: this.multiRegionTiming.now,
+      });
       const connectedClients = scanContext.clientsFor(scanContext.region);
 
       if (!connectedClients.enabled) {
@@ -1728,6 +1828,8 @@ export class AWSResourceDiscoveryService {
       // the flag there is none, and those steps use the scan's clients as before.
       if (multiRegion) scanDeadline = new ScanDeadline(this.multiRegionTiming.scanDeadlineMs, scanStartedAt, this.multiRegionTiming.now);
       const postRegionClients = scanDeadline ? withCallPolicyOnClients(connectedClients, scanDeadline.policy(this.callPolicy)) : awsClients;
+      // Multi-region PR-3: the mode as this scan read its flag above (measurement only).
+      observer?.setMode(multiRegion ? 'multi_region' : 'home_only');
 
       // The home region's inventory, as every scan without the flag has always made it:
       // the scan's own connection, its errors are the job's. Every EC2, RDS, Lambda and
@@ -1877,7 +1979,9 @@ export class AWSResourceDiscoveryService {
         // the job (which completes), not a failure of it.
         if (explored.outcome) this.recordResourceExplorerWarning(warnings, [...ownOutcomes, explored.outcome], HOME_REGION_SOURCES);
       } else {
-        const regions = await this.regionsToScan(client, scanContext);
+        let regionList: RegionListState = 'stored';
+        const regions = await this.regionsToScan(client, scanContext, (state) => (regionList = state));
+        observer?.setRequested(regions, regionList);
         scanContext.allowRegions(regions);
         console.log(`🌍 [Discovery] Scanning ${regions.length} enabled region(s), ${this.multiRegionTiming.regionPool} at a time`);
         const scanned = await this.scanRegions({
@@ -1894,6 +1998,7 @@ export class AWSResourceDiscoveryService {
           warnings,
           scanStartedAt,
           scanDeadline: scanDeadline!,
+          observer,
         });
         resourcesTerminated += scanned.terminated;
         homeLogLine = scanned.homeLogLine;
@@ -2243,9 +2348,12 @@ export class AWSResourceDiscoveryService {
         scan.checkpoint();
         // PR 1b: a multi-region scan counts the cost pass's CloudWatch calls (home region's log line).
         if (scanDeadline) costPassCalls = new CloudWatchCallCounter();
-        const { observations, riRecommendations, riSucceeded, riFailureReason, homeRegion } = scanDeadline
-          ? await costOptimizationService.analyzeAllResources(organizationId, scanContext, { signal: scanDeadline.signal, onCall: costPassCalls!.onCall })
-          : await costOptimizationService.analyzeAllResources(organizationId, scanContext);
+        // Multi-region PR-3: the cost pass's AWS attempts in a sink of their own (both modes).
+        const analyze = () =>
+          scanDeadline
+            ? costOptimizationService.analyzeAllResources(organizationId, scanContext, { signal: scanDeadline.signal, onCall: costPassCalls!.onCall })
+            : costOptimizationService.analyzeAllResources(organizationId, scanContext);
+        const { observations, riRecommendations, riSucceeded, riFailureReason, homeRegion } = await (observer ? observer.inCostPass(analyze) : analyze());
         // Stopped while it ran (PR 1b, M-2): its answers are incomplete, nothing of it is stored.
         if (scanDeadline?.stoppedDuring('cost')) throw new ScanDeadlineError('cost');
         // The home-listed detectors' rows are reconciled in the region they listed.
@@ -2357,12 +2465,14 @@ export class AWSResourceDiscoveryService {
         }
       }
 
+      observer?.costPassSends(costPassCalls?.calls ?? null);
       // PR 1b: the home region's line, with the cost pass's own CloudWatch counts (null: it did not run).
       if (homeLogLine) {
         console.log(homeLogLine(costPassCalls ?? null));
         homeLogLine = undefined;
       }
 
+      observer?.setPostRegionTimeouts(scanDeadline?.timeouts ?? []);
       // PR 1b, M-2: the steps after the regions the scan deadline did not let start or finish.
       if (scanDeadline && scanDeadline.timeouts.length > 0) {
         const phase = (wanted: string) => scanDeadline!.timeouts.filter((t) => t.phase === wanted).map((t) => t.step).join(', ') || 'none';
@@ -2375,7 +2485,8 @@ export class AWSResourceDiscoveryService {
       // A multi-region scan fails only when a global step failed (below, as before) or
       // when not one region could be checked (MR-D6, A3). A region's own failure is
       // recorded on its region row and as region_incomplete, never as a job error.
-      if (multi && [...multi.records.map((record) => regionFailed(record.result)), ...multi.notStarted.map(() => true)].every(Boolean)) {
+      const allRegionsFailed = !!multi && [...multi.records.map((record) => regionFailed(record.result)), ...multi.notStarted.map(() => true)].every(Boolean);
+      if (allRegionsFailed) {
         console.error(`❌ [Discovery] No enabled region could be checked for org ${organizationId}`);
         errors.push(DISCOVERY_FAILED_MESSAGE);
       }
@@ -2456,6 +2567,8 @@ export class AWSResourceDiscoveryService {
       // carries the legacy ones for one release (discovery-warnings.ts). A database
       // without the column keeps working from error_message alone.
       const warningsColumn = await this.discoveryWarningsColumnExists(client);
+      // Multi-region PR-3: whether this UPDATE closed the job row (none: a newer scan's recovery did).
+      let closedRows = 0;
       scan.checkpoint();
       await fenced(async () => {
         const finished = await client.query(
@@ -2483,7 +2596,20 @@ export class AWSResourceDiscoveryService {
         if (multi && (finished.rowCount ?? 0) > 0) {
           await client.query(`UPDATE resource_discovery_jobs SET regions = $1 WHERE id = $2`, [multi.records.map((record) => record.region), jobId]);
         }
+        closedRows = finished.rowCount ?? 0;
       });
+
+      // Multi-region PR-3 (rulings Q2, Q8): the outcome as the job row now says it (its status
+      // and its region_incomplete warning), then the region history: once, in its own
+      // statement after the final status, only on the row this scan closed. Fail-soft: it
+      // never changes the job.
+      if (observer) {
+        observer.jobRowClosed = closedRows > 0;
+        measureScan(organizationId, 'finish', () =>
+          observer!.finish(ScanObserver.completedOutcome(jobWarningCodes.includes(DISCOVERY_WARNING_REGION_INCOMPLETE), discoveryFailed, allRegionsFailed))
+        );
+        if (observer.jobRowClosed) await this.recordRegionHistory(client, observer, jobId, organizationId, pr3Columns);
+      }
 
       if (errors.length > 0) {
         console.log(`⚠️  [Discovery] Completed with errors`);
@@ -2536,6 +2662,14 @@ export class AWSResourceDiscoveryService {
         if (jobId!) await this.recordLeaseLost(client, jobId, error.reason).catch((recordError: any) => {
           console.error(`[Discovery] Could not record the lost lease on job ${jobId}:`, recordError.message);
         });
+        // Multi-region PR-3: a region running when the lease went is interrupted, one never
+        // started not attempted. The history is written only on a row now 'failed': a worker
+        // that lost its lease never records a completed scan.
+        if (observer) {
+          const stop = error.reason === 'account_changed' ? 'account_changed' : 'lease_lost';
+          measureScan(organizationId, 'finish', () => observer!.finish(stop, stop));
+          if (jobId!) await this.recordRegionHistory(client, observer, jobId, organizationId, pr3Columns);
+        }
         throw error;
       }
       // The error's name and its stack frames only: never its message (S-1).
@@ -2554,11 +2688,24 @@ export class AWSResourceDiscoveryService {
            WHERE id = $3 AND status = 'running'`,
           ['failed', fatalDiscoveryErrorMessage(error), jobId]
         );
+        // Multi-region PR-3: the regions as they ended, the others stopped; only on a 'failed' row.
+        if (observer) {
+          measureScan(organizationId, 'finish', () => observer!.finish('failed'));
+          await this.recordRegionHistory(client, observer, jobId, organizationId, pr3Columns);
+        }
       }
       throw error;
     } finally {
       // A scan that stopped before its cost pass still logs its home region (no cost counts).
       if (homeLogLine) console.log(homeLogLine(null));
+      // Multi-region PR-3 (ruling Q3): one summary line per scan that opened its job row, both modes.
+      if (observer) {
+        scansInProgress--;
+        // Review L-5: guarded, so neither can keep the lease below from being released or
+        // replace the scan's own error.
+        measureScan(organizationId, 'finish', () => observer!.finish('failed')); // no-op: every path above finished it already
+        measureScan(organizationId, 'summary', () => console.log(observer!.summaryLine()));
+      }
       scanDeadline?.stop();
       // Every path: the heartbeat stops and the lease is released (or expires).
       await session?.end();
@@ -2744,12 +2891,17 @@ export class AWSResourceDiscoveryService {
    * Upserts `items` in fenced transactions of UPSERT_BATCH_SIZE (F5). Each batch's
    * counts are added to `totals` once it has committed, so a later batch that fails
    * (and throws) leaves the earlier batches counted.
+   *
+   * Multi-region PR-3 (founder ruling Q7): with a region's `run`, the same committed
+   * counts are also that region's resources added ('created': the row did not exist) and
+   * updated (already present). `totals` is counted exactly as before.
    */
   private async upsertFenced<T>(
     fenced: Fenced,
     items: readonly T[],
     upsert: (item: T, client: PoolClient) => Promise<'created' | 'updated' | 'skipped'>,
-    totals: { created: number; updated: number }
+    totals: { created: number; updated: number },
+    run?: { resourcesAdded: number; resourcesUpdated: number }
   ): Promise<void> {
     for (let start = 0; start < items.length; start += UPSERT_BATCH_SIZE) {
       const batch = items.slice(start, start + UPSERT_BATCH_SIZE);
@@ -2764,6 +2916,10 @@ export class AWSResourceDiscoveryService {
       });
       totals.created += batchCounts.created;
       totals.updated += batchCounts.updated;
+      if (run) {
+        run.resourcesAdded += batchCounts.created;
+        run.resourcesUpdated += batchCounts.updated;
+      }
     }
   }
 
@@ -3179,6 +3335,70 @@ export class AWSResourceDiscoveryService {
   }
 
   /** Whether resource_discovery_jobs has the warnings column (added by the multi-region M3 admin migration). */
+  /**
+   * Multi-region PR-3: whether resource_discovery_jobs has the two columns admin migration
+   * 202612091400 adds. Read once per scan; a read that fails is "no", and the scan runs
+   * as before.
+   */
+  private async discoveryJobPr3Columns(client: PoolClient): Promise<{ regionHistory: boolean; awsAccountId: boolean }> {
+    try {
+      const { rows } = await client.query(
+        `SELECT attname::text AS attname FROM pg_attribute
+          WHERE attrelid = to_regclass('resource_discovery_jobs') AND attname IN ('region_history', 'aws_account_id') AND NOT attisdropped`
+      );
+      const names = new Set((rows as { attname: string }[]).map((row) => row.attname));
+      return { regionHistory: names.has('region_history'), awsAccountId: names.has('aws_account_id') };
+    } catch (error: unknown) {
+      console.warn(`⚠️  [Discovery] job_columns_unreadable: (${error instanceof Error ? error.name : 'unknown error'}); the scan continues without them`);
+      return { regionHistory: false, awsAccountId: false };
+    }
+  }
+
+  /**
+   * Multi-region PR-3 (rulings Q2, Q6, Q8, D16): a multi-region scan's region history,
+   * written once, in its own statement, never inside a fenced transaction. Only on this
+   * job's own row, only while the row's status is the one the history's outcome means
+   * (jobStatusOf: a completed outcome on a 'completed' row, every other on a 'failed'
+   * row) and no history is stored yet. So the history never contradicts the job, and a
+   * worker that lost its lease never writes one as if it completed. Fail-soft: a failure
+   * is logged (organization id, job id and error name only), never thrown, and changes
+   * nothing else.
+   */
+  private async recordRegionHistory(
+    client: PoolClient,
+    observer: ScanObserver,
+    jobId: string,
+    organizationId: string,
+    columns: { regionHistory: boolean }
+  ): Promise<void> {
+    if (observer.historyRecorded !== null) return;
+    // Review L-5: building the history is inside the fail-soft block too, so it can never
+    // replace the scan's own result or error.
+    try {
+      const history = observer.history();
+      if (!history) return;
+      if (!columns.regionHistory) {
+        observer.historyRecorded = false;
+        return;
+      }
+      const status = jobStatusOf(history.outcome);
+      const written = await client.query(
+        `UPDATE resource_discovery_jobs SET region_history = $1::jsonb
+          WHERE id = $2 AND organization_id = $3 AND status = $4 AND region_history IS NULL`,
+        [JSON.stringify(history), jobId, organizationId, status]
+      );
+      observer.historyRecorded = (written.rowCount ?? 0) > 0;
+      if (!observer.historyRecorded) {
+        console.warn(`⚠️  [Discovery] region_history_not_recorded: org ${organizationId} job ${jobId} (no ${status} row without a history); the job is unchanged`);
+      }
+    } catch (error: unknown) {
+      observer.historyRecorded = false;
+      console.warn(
+        `⚠️  [Discovery] region_history_not_recorded: org ${organizationId} job ${jobId} (${error instanceof Error ? error.name : 'unknown error'}); the job is unchanged`
+      );
+    }
+  }
+
   private async discoveryWarningsColumnExists(client: PoolClient): Promise<boolean> {
     const { rows } = await client.query(
       `SELECT EXISTS (

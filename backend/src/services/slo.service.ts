@@ -10,6 +10,7 @@ import {
   SUPPORTED_WINDOWS,
   evaluateSlo,
 } from './slo-evaluation'
+import { CloudWatchCallMeter, metered } from './cloudwatch-call-meter'
 
 export interface SloDefinition {
   id: string
@@ -208,11 +209,10 @@ export class SloService {
    */
   async evaluateSloById(id: string, organizationId: string): Promise<{ definition: SloDefinition; evaluation: SloEvaluationResult }> {
     const definition = await this.getSlo(id, organizationId)
-    const observation = await this.cloudWatchService.evaluateResourceForSlo(
-      organizationId,
-      definition.resourceType,
-      definition.resourceId,
-      definition.evaluationWindow
+    // Multi-region PR-3 (ruling Q5): the check's AWS attempts, one slo_check_calls line.
+    const meter = new CloudWatchCallMeter('slo_check_calls', { organization_id: organizationId, connection_id: null, slos: 1 })
+    const observation = await metered(meter, () =>
+      this.cloudWatchService.evaluateResourceForSlo(organizationId, definition.resourceType, definition.resourceId, definition.evaluationWindow)
     )
     const evaluation = evaluateSlo(definition.sli, definition.targetValue, observation !== null, observation)
     return { definition, evaluation }
@@ -231,17 +231,22 @@ export class SloService {
    */
   async evaluateAllSlos(organizationId: string): Promise<Array<{ definition: SloDefinition; evaluation: SloEvaluationResult }>> {
     const definitions = await this.listSlos(organizationId)
-    const results: Array<{ definition: SloDefinition; evaluation: SloEvaluationResult }> = []
-    for (const definition of definitions.filter((d) => d.enabled)) {
-      const observation = await this.cloudWatchService.evaluateResourceForSlo(
-        organizationId,
-        definition.resourceType,
-        definition.resourceId,
-        definition.evaluationWindow
-      )
-      const evaluation = evaluateSlo(definition.sli, definition.targetValue, observation !== null, observation)
-      results.push({ definition, evaluation })
-    }
-    return results
+    const enabled = definitions.filter((d) => d.enabled)
+    // Multi-region PR-3 (ruling Q5): the whole batch's AWS attempts, one slo_check_calls line.
+    const meter = new CloudWatchCallMeter('slo_check_calls', { organization_id: organizationId, connection_id: null, slos: enabled.length })
+    return metered(meter, async () => {
+      const results: Array<{ definition: SloDefinition; evaluation: SloEvaluationResult }> = []
+      for (const definition of enabled) {
+        const observation = await this.cloudWatchService.evaluateResourceForSlo(
+          organizationId,
+          definition.resourceType,
+          definition.resourceId,
+          definition.evaluationWindow
+        )
+        const evaluation = evaluateSlo(definition.sli, definition.targetValue, observation !== null, observation)
+        results.push({ definition, evaluation })
+      }
+      return results
+    })
   }
 }

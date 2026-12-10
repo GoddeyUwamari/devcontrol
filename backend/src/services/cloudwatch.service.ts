@@ -34,6 +34,7 @@ import {
 import { recordObservations, readInventoryCapped, ObservationWrite } from '../repositories/observability-observations.repository'
 import { buildLbResponseTime, failedLbResponseTime, LbResponseTimeBlock, requestsTableMetric } from './observability-lb-response-time'
 import { awsErrorForLog } from '../utils/aws-error-log'
+import { CloudWatchCallMeter, currentCallMeter, metered } from './cloudwatch-call-meter'
 
 export type MonitoringRange = '5m' | '15m' | '1h' | '3h' | '24h' | '7d'
 
@@ -2064,6 +2065,11 @@ export class CloudWatchService {
     const previousStart = new Date(currentStart.getTime() - lookbackSeconds * 1000)
 
     const resources = await this.getResourceInventory(organizationId)
+    // Multi-region PR-3 (D10): how many inventory rows are in the home region (or have none) and outside it.
+    currentCallMeter()?.setScope(clients.region, {
+      home: resources.filter((r) => !r.region || r.region === clients.region).length,
+      other: resources.filter((r) => !!r.region && r.region !== clients.region).length,
+    })
     // OB2: how each resource's queries ended (written by the evaluators below), and the
     // types whose whole evaluation block failed. Read only to build `observability`.
     const evidence: EvidenceSink = new Map()
@@ -2617,7 +2623,15 @@ export class CloudWatchService {
       return existingInFlight
     }
 
-    const fetchPromise = this.computeMetrics(organizationId, range)
+    // Multi-region PR-3 (ruling Q5): a sweep actually run counts its AWS attempts and logs
+    // one cloudwatch_sweep_calls line; a cached or joined answer makes no call and logs none.
+    const meter = new CloudWatchCallMeter('cloudwatch_sweep_calls', {
+      organization_id: organizationId,
+      connection_id: typeof account.id === 'string' ? account.id : null,
+      range: resolvedRange,
+      force_refresh: forceRefresh,
+    })
+    const fetchPromise = metered(meter, () => this.computeMetrics(organizationId, range))
       .then((result) => {
         this.metricsCache.set(cacheKey, { data: result, cachedAt: Date.now(), identity })
         this.metricsInFlight.delete(inFlightKey)

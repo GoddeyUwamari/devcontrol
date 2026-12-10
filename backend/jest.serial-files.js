@@ -56,6 +56,7 @@ const SERIAL_TEST_FILES = [
   'src/services/__tests__/custom-anomaly-rules.service.test.ts',
   'src/services/__tests__/deactivate-published-default-admin-migration.test.ts',
   'src/services/__tests__/demo-workspace-foundation-migration.test.ts',
+  'src/services/__tests__/discovery-job-region-history-migration.test.ts',
   'src/services/__tests__/drop-auto-detect-resource-ownership-migration.test.ts',
   'src/services/__tests__/framework-evaluation-persistence-migration.test.ts',
   'src/services/__tests__/github-app-ingestion-migration.test.ts',
