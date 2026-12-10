@@ -83,13 +83,22 @@ import { SourceOutcome, SourceStatus, authorizesCleanup, failedSourceStatus } fr
 import { LeaseLossReason, LeaseLostError, isLeaseLost, linkScanLeaseJob } from './scan-lease';
 import { describeAccountRegions } from './region-list';
 import {
-  MULTI_REGION_DISCOVERY_FLAG,
-  isOrganizationFeatureEnabled,
   listScanRegions,
   recordHomeRegionScanStatus,
   recordRegionList,
   recordRegionScanStatus,
 } from '../repositories/multi-region-foundation.repository';
+import { resolveMultiRegionDiscovery } from '../repositories/multi-region-switch.repository';
+
+/**
+ * Default-on PR-1 (D3): whether multi-region discovery was on when THIS process's scan
+ * started, kept beside its result (never on it: the result object, its logs and every
+ * caller's answer stay byte-identical). Absent for a joined scan's result (OD-9).
+ */
+const MULTI_REGION_AT_START = new WeakMap<DiscoveryResult, boolean>();
+export function multiRegionAtStartOf(result: DiscoveryResult): boolean | undefined {
+  return MULTI_REGION_AT_START.get(result);
+}
 import { errorNameOf, inRegionLogContext, regionSafe, sourceDiagnostic } from './region-log-context';
 import {
   HOME_REGION_SOURCES,
@@ -212,6 +221,7 @@ import {
   DISCOVERY_WARNING_RESOURCE_EXPLORER_NO_VIEW,
   DISCOVERY_WARNING_SCAN_BUDGET,
   DISCOVERY_WARNING_SCAN_DEADLINE,
+  DISCOVERY_WARNING_MULTI_REGION_SWITCHED_OFF,
   DISCOVERY_WARNING_SCAN_LEASE_LOST,
   DISCOVERY_WARNING_TRUNCATED_INDEX,
   DiscoveryWarning,
@@ -438,20 +448,18 @@ export class AWSResourceDiscoveryService {
   }
 
   /**
-   * Whether this organization's scans cover every enabled region (multi-region PR 1):
-   * organization_feature_flags.multi_region_discovery, OFF unless a row turns it on.
-   * A flag that cannot be read is OFF (logged once): the scan then runs exactly as
-   * it did before PR 1.
+   * Whether this organization's scans cover every enabled region (multi-region PR 1), as
+   * the one resolver says (multi-region-switch.repository.ts, default-on PR-1): the platform
+   * switch AND the workspace's own row AND, per MA-D19, the scan's account. OFF unless all
+   * of them turn it on. A setting that cannot be read is OFF (logged once, the line as
+   * before): the scan then runs exactly as it did before PR 1.
    */
-  private async multiRegionEnabled(client: PoolClient, organizationId: string): Promise<boolean> {
-    try {
-      return await isOrganizationFeatureEnabled(client, organizationId, MULTI_REGION_DISCOVERY_FLAG);
-    } catch (error: unknown) {
-      console.warn(
-        `⚠️  [Discovery] multi_region_flag_unreadable: org ${organizationId} (${error instanceof Error ? error.name : 'unknown error'}); the home region is scanned as before`
-      );
-      return false;
-    }
+  private async multiRegionEnabled(client: PoolClient, organizationId: string, scanContext: ScanContext): Promise<boolean> {
+    const setting = await resolveMultiRegionDiscovery(client, organizationId, { awsAccountRowId: scanContext.awsAccountRowId }, {
+      logLabel: '⚠️  [Discovery]',
+      logSuffix: '; the home region is scanned as before',
+    });
+    return setting.effective;
   }
 
   /**
@@ -1691,7 +1699,7 @@ export class AWSResourceDiscoveryService {
 
       // Multi-region PR 1: with the organization's flag on, every enabled region is
       // scanned (scanRegions below); with it off, the home region only, as before.
-      const multiRegion = await this.multiRegionEnabled(client, organizationId);
+      const multiRegion = await this.multiRegionEnabled(client, organizationId, scanContext);
       console.log(`🌍 [Discovery] Multi-region discovery: ${multiRegion ? 'on' : 'off'}`);
       if (multiRegion) {
         // PR 2 (scan progress): a multi-region job's regions are the regions it has
@@ -2366,6 +2374,15 @@ export class AWSResourceDiscoveryService {
         console.error(`❌ [Discovery] No enabled region could be checked for org ${organizationId}`);
         errors.push(DISCOVERY_FAILED_MESSAGE);
       }
+      // Default-on PR-1, D3 (founder ruling OD-3): the setting is read once, at the scan's
+      // start, so a scan that started with multi-region on finishes the regions it started.
+      // When it now reads OFF, the job records that with an internal code (no schema change,
+      // no log line); the coverage and discover answers read the setting as it is now, so
+      // such a scan is never presented as a complete multi-region scan.
+      if (multiRegion) {
+        const atEnd = await resolveMultiRegionDiscovery(client, organizationId, { awsAccountRowId: scanContext.awsAccountRowId }, { logLabel: null });
+        if (!atEnd.effective) warnings.push(DISCOVERY_WARNING_MULTI_REGION_SWITCHED_OFF);
+      }
       // A multi-region scan's regions can each report the same warning: each once.
       const jobWarningCodes: DiscoveryWarning[] = multi ? [...new Set(warnings)] : warnings;
 
@@ -2486,7 +2503,7 @@ export class AWSResourceDiscoveryService {
         });
       }
 
-      return {
+      const result: DiscoveryResult = {
         job_id: jobId,
         resources_discovered: totals.created,
         resources_updated: totals.updated,
@@ -2494,6 +2511,8 @@ export class AWSResourceDiscoveryService {
         errors: jobErrors,
         warnings: jobWarningCodes
       };
+      MULTI_REGION_AT_START.set(result, multiRegion);
+      return result;
     } catch (error: any) {
       if (isScanAlreadyRunning(error)) {
         // Nothing was written: no job row, no lease. The caller skips or joins.

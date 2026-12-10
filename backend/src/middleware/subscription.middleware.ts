@@ -9,6 +9,7 @@ import { pool } from '../config/database';
 import { PLAN_ENTITLEMENTS, type PlanEntitlement } from '../config/plan-entitlements';
 import { isTerminalSubscriptionStatus } from '../config/subscription-status';
 import { PLAN_NAME } from '../config/plan-names';
+import { readDiscoveryScope, resourceInScopeSql, resourceOutOfScopeSql } from '../repositories/multi-region-switch.repository';
 
 export type SubscriptionTier = 'free' | 'starter' | 'pro' | 'enterprise';
 
@@ -688,6 +689,8 @@ async function getOrganizationLimits(organizationId: string): Promise<{
     users: number;
     deploymentsThisMonth: number;
     awsResources: number;
+    /** Default-on PR-1 (D5): present only while resources from an earlier scan are left out of awsResources. */
+    awsResourcesNotCounted?: number;
   };
 }> {
   // Get organization limits
@@ -706,6 +709,12 @@ async function getOrganizationLimits(organizationId: string): Promise<{
   // While the effective tier is below the stored one, the free tier's limits
   // (limitsTierOf).
   const { tier, lowered: restricted } = limitsTierOf(org);
+
+  // Default-on PR-1 (D5, OD-4): while multi-region discovery is OFF, resources from an
+  // earlier scan of a region not scanned now (other than S3, CloudFront and global rows)
+  // stay listed but are not counted toward the plan's resource limit. With multi-region on,
+  // or nothing outside the home region, the count's statement is exactly as before.
+  const scope = await readDiscoveryScope(pool, organizationId, { logLabel: null });
 
   // Get current usage counts in parallel
   const [servicesResult, usersResult, deploymentsResult, awsResourcesResult] = await Promise.all([
@@ -726,10 +735,18 @@ async function getOrganizationLimits(organizationId: string): Promise<{
     pool.query(
       // Tier resource quota — a soft-terminated resource no longer exists in AWS
       // and must not count against the org's maxResources limit.
-      `SELECT COUNT(*) FROM aws_resources WHERE organization_id = $1 AND status != 'terminated'`,
+      `SELECT COUNT(*) FROM aws_resources WHERE organization_id = $1 AND status != 'terminated'${resourceInScopeSql(scope)}`,
       [organizationId]
     ),
   ]);
+
+  // Only while some are left out: how many (the Billing usage line says they aren't counted).
+  const notCounted = scope.limited
+    ? Number((await pool.query(
+        `SELECT COUNT(*) FROM aws_resources WHERE organization_id = $1 AND status != 'terminated'${resourceOutOfScopeSql(scope)}`,
+        [organizationId]
+      )).rows[0].count)
+    : 0;
 
   return {
     tier,
@@ -744,6 +761,7 @@ async function getOrganizationLimits(organizationId: string): Promise<{
       users: parseInt(usersResult.rows[0].count),
       deploymentsThisMonth: parseInt(deploymentsResult.rows[0].count),
       awsResources: parseInt(awsResourcesResult.rows[0].count),
+      ...(notCounted > 0 ? { awsResourcesNotCounted: notCounted } : {}),
     },
   };
 }

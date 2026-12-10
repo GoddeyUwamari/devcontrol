@@ -19,6 +19,7 @@ import { AccountSecurityFindingsRepository, type AccountSecurityFinding } from '
 import { CostRecommendationsRepository } from '../../../repositories/cost-recommendations.repository';
 import type { ServicesCoverage } from '../../../routes/services-coverage.routes';
 import type { CostRecommendation } from '../../../types';
+import { readDiscoveryScope, type DiscoveryScope } from '../../../repositories/multi-region-switch.repository';
 
 export type InventoryStats = Awaited<ReturnType<AWSResourcesRepository['getStats']>>;
 
@@ -46,6 +47,11 @@ export interface BasisSources {
   accountFindings: Pick<AccountSecurityFindingsRepository, 'getActive'>;
   costRecommendations: Pick<CostRecommendationsRepository, 'findAll'>;
   coverage: (organizationId: string) => Promise<ServicesCoverage>;
+  /**
+   * Default-on PR-1 (D5, OD-4): the discovery scope the inventory totals are counted in.
+   * Absent (tests' sources), the totals are read exactly as before.
+   */
+  discoveryScope?: (organizationId: string) => Promise<DiscoveryScope>;
 }
 
 export function defaultBasisSources(): BasisSources {
@@ -57,6 +63,7 @@ export function defaultBasisSources(): BasisSources {
     // Loaded on first use: the coverage read lives beside its route, and
     // importing a routes module at load time would register its routers.
     coverage: async (organizationId) => (await import('../../../routes/services-coverage.routes')).readServicesCoverage(pool, organizationId),
+    discoveryScope: (organizationId) => readDiscoveryScope(pool, organizationId, { logLabel: null }),
   };
 }
 
@@ -89,7 +96,9 @@ export function createEvidenceBasis(organizationId: string, sources: BasisSource
       );
     }),
     coverage: once(() => sources.coverage(organizationId)),
-    inventoryStats: once(() => sources.resources.getStats(organizationId)),
+    inventoryStats: once(async () => sources.discoveryScope
+      ? sources.resources.getStats(organizationId, undefined, { scope: await sources.discoveryScope(organizationId) })
+      : sources.resources.getStats(organizationId)),
     activeAccountFindings: once(() => sources.accountFindings.getActive(organizationId)),
     activeCostRecommendations: once(() => sources.costRecommendations.findAll(organizationId, { status: 'ACTIVE' })),
     resourceTypes: once(async () => {

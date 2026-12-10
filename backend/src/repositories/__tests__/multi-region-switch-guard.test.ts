@@ -1,0 +1,77 @@
+/**
+ * Multi-region default-on PR-1 (rulings D1, OD-10): a static guard over the committed
+ * backend source (git ls-files, so an untracked file is not missed silently: it is listed
+ * by the "every reader" check below only once committed).
+ *
+ *   - whether multi-region discovery is on is read ONLY by the one resolver
+ *     (multi-region-switch.repository.ts): no other source file names
+ *     organization_feature_flags or platform_feature_switches in a statement;
+ *   - the generic isOrganizationFeatureEnabled is kept (OD-10) but no production file
+ *     calls it, and the retired isMultiRegionDiscoveryOn exists nowhere;
+ *   - the application never writes either table (the switch is staff SQL; workspace rows
+ *     are the staff script's);
+ *   - each of the five former readers goes through the resolver.
+ */
+import { execFileSync } from 'child_process';
+import * as fs from 'fs';
+import * as path from 'path';
+
+const BACKEND = path.join(__dirname, '..', '..', '..');
+const RESOLVER = 'src/repositories/multi-region-switch.repository.ts';
+
+function sourceFiles(): string[] {
+  const out = execFileSync('git', ['ls-files', '--', 'src'], { cwd: BACKEND, encoding: 'utf8' });
+  return out.split('\n').filter((f) => /\.ts$/.test(f) && !/__tests__\//.test(f) && !/\.test\.ts$/.test(f));
+}
+
+const read = (file: string) => fs.readFileSync(path.join(BACKEND, file), 'utf8');
+/** Code with line and block comments removed: a comment may name a table, a statement may not. */
+const codeOf = (text: string) => text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`])\/\/.*$/gm, '$1');
+
+const READERS: Array<[string, string]> = [
+  ['R1 scanner', 'src/services/awsResourceDiscovery.ts'],
+  ['R2 coverage', 'src/routes/services-coverage.routes.ts'],
+  ['R3 discover answer', 'src/routes/services.routes.ts'],
+  ['R4 AI context', 'src/repositories/ai-chat-context.repository.ts'],
+  ['R5 home region', 'src/services/home-region.service.ts'],
+];
+
+describe('multi-region switch guard (committed source)', () => {
+  const files = sourceFiles();
+
+  it('sees the source tree', () => {
+    expect(files.length).toBeGreaterThan(100);
+    expect(files).toContain(RESOLVER);
+  });
+
+  it('only the resolver names the flag tables in code', () => {
+    const offenders = files.filter((f) => f !== RESOLVER && /\b(organization_feature_flags|platform_feature_switches)\b/.test(codeOf(read(f))));
+    // The AI evidence data-source label is a map key, not a statement.
+    expect(offenders.filter((f) => f !== 'src/services/ai/evidence/data-sources.ts')).toEqual([]);
+    expect(codeOf(read('src/services/ai/evidence/data-sources.ts'))).not.toMatch(/(SELECT|FROM|INTO|UPDATE)\s+[\s\S]{0,40}organization_feature_flags/i);
+  });
+
+  it('no production file calls the generic reader, and the retired one is gone', () => {
+    const callers = files.filter((f) => f !== 'src/repositories/multi-region-foundation.repository.ts' && /\bisOrganizationFeatureEnabled\b/.test(codeOf(read(f))));
+    expect(callers).toEqual([]);
+    expect(files.filter((f) => /\bisMultiRegionDiscoveryOn\b/.test(read(f)))).toEqual([]);
+  });
+
+  it('nothing in the application writes either table', () => {
+    const writes = files.filter((f) => /\b(INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+(public\.)?(organization_feature_flags|platform_feature_switches)\b/i.test(read(f)));
+    expect(writes).toEqual([]);
+    expect(codeOf(read(RESOLVER))).not.toMatch(/\b(INSERT|UPDATE|DELETE)\b/);
+  });
+
+  it.each(READERS)('%s reads the setting through the resolver', (_label, file) => {
+    expect(read(file)).toMatch(/\bresolveMultiRegionDiscovery\(/);
+    expect(read(file)).toMatch(/from '\.{1,2}\/(repositories\/)?multi-region-switch\.repository'/);
+  });
+
+  it('the home-region change reads no setting inside its transaction', () => {
+    const text = read('src/services/home-region.service.ts');
+    const tx = text.slice(text.indexOf('withConnectionChange(source, organizationId'), text.indexOf('insertAuditEventInTransaction(client'));
+    expect(tx).toMatch(/readRefusalState\(client/);
+    expect(tx).not.toMatch(/readState\(|resolveMultiRegionDiscovery\(/);
+  });
+});

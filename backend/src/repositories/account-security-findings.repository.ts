@@ -5,6 +5,7 @@ import { ComplianceIssue, ComplianceSeverity, FindingEvidence } from '../types/a
 import { getFrameworkMapping, FrameworkMapping } from '../config/securityFrameworkMappings';
 import { securityAuditService } from '../services/securityAudit.service';
 import { HeldLease, beginFenced } from '../services/scan-lease';
+import { findingInScope, findingInScopeSql, type DiscoveryScope } from './multi-region-switch.repository';
 
 export type AccountFindingCategory = 'networking' | 'iam';
 export type AccountFindingStatus = 'active' | 'resolved';
@@ -43,6 +44,12 @@ export interface AccountSecurityFinding {
    * are still listed, with is_open false.
    */
   is_open: boolean;
+  /**
+   * Default-on PR-1 (D5, OD-5): only on a security-group finding an earlier scan made in a
+   * region not scanned now, while multi-region discovery is off (getActive with a scope).
+   * Still listed with its region; in no count (getOpenStats with the same scope).
+   */
+  from_earlier_scan?: true;
 }
 
 export interface NewAccountFinding {
@@ -343,7 +350,8 @@ export class AccountSecurityFindingsRepository {
    */
   async getActive(
     organizationId: string,
-    filters?: AccountFindingFilters
+    filters?: AccountFindingFilters,
+    options?: { scope?: DiscoveryScope }
   ): Promise<AccountSecurityFinding[]> {
     return this.withOrgClient(organizationId, async (client) => {
       let query = `
@@ -370,7 +378,9 @@ export class AccountSecurityFindingsRepository {
       }
 
       const result = await client.query(query, params);
-      const rows = result.rows.map((row) => this.mapRow(row));
+      const scope = options?.scope;
+      const rows = result.rows.map((row) => this.mapRow(row))
+        .map((finding) => (scope && !findingInScope(scope, finding) ? { ...finding, from_earlier_scan: true as const } : finding));
       return rows.sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]);
     });
   }
@@ -469,12 +479,15 @@ export class AccountSecurityFindingsRepository {
    * are in no count, Critical included. getStats() is unchanged for the risk
    * score and the daily snapshot, which still count every active finding.
    */
-  async getOpenStats(organizationId: string): Promise<AccountFindingStats> {
+  async getOpenStats(organizationId: string, options?: { scope?: DiscoveryScope }): Promise<AccountFindingStats> {
+    // Default-on PR-1 (D5, OD-5): with a limited scope, a security-group finding from an
+    // earlier scan of a region not scanned now is in no count ('' otherwise: as before).
+    const inScope = options?.scope ? findingInScopeSql(options.scope) : '';
     return this.withOrgClient(organizationId, async (client) => {
       const result = await client.query(
         `SELECT severity, category, COUNT(*) as count
          FROM account_security_findings
-         WHERE organization_id = $1 AND ${openFindingSql(2)}
+         WHERE organization_id = $1 AND ${openFindingSql(2)}${inScope}
          GROUP BY severity, category`,
         [organizationId, CLOSED_FINDING_DISPOSITIONS]
       );

@@ -10,6 +10,8 @@ import { isScanAlreadyRunning } from '../services/scan-session';
 import { hasEligibleAwsAccount, isAwsAccountNotConnected } from '../repositories/aws-accounts.repository';
 import { AWS_NOT_CONNECTED_CODE, SCAN_NOT_CONNECTED_MESSAGE } from '../services/aws-connection-messages';
 import { awsErrorForLog } from '../utils/aws-error-log';
+import { pool } from '../config/database';
+import { readDiscoveryScope } from '../repositories/multi-region-switch.repository';
 
 export class AWSResourcesController {
   private repository: AWSResourcesRepository;
@@ -79,7 +81,8 @@ export class AWSResourcesController {
         return;
       }
 
-      const stats = await this.repository.getStats(organizationId);
+      // Default-on PR-1 (D5, OD-4): counted in the discovery scope (see getStats).
+      const stats = await this.repository.getStats(organizationId, undefined, { scope: await readDiscoveryScope(pool, organizationId, { logLabel: null }) });
 
       res.json({
         success: true,
@@ -109,7 +112,7 @@ export class AWSResourcesController {
         return;
       }
 
-      const issues = await this.repository.getComplianceIssues(organizationId);
+      const issues = await this.repository.getComplianceIssues(organizationId, { scope: await readDiscoveryScope(pool, organizationId, { logLabel: null }) });
 
       res.json({
         success: true,

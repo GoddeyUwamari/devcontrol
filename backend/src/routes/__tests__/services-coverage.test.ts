@@ -790,7 +790,11 @@ describe('tenant isolation', () => {
     expect(coverageB.last_scan.warnings).toEqual([DISCOVERY_WARNING_TRUNCATED_INDEX]);
     expect(coverageB.last_successful_scan_at).toBe('2026-03-04T10:05:00.000Z');
     expect(coverageB.tags_unknown_by_type).toEqual({ cloudfront: 1, s3: 1 });
-    expect(coverageB.total).toBe(4);
+    // Default-on PR-1 (D5): multi-region is off for B, so its eu-west-1 instance (outside its
+    // home region ap-south-1) is from an earlier scan: still listed, in no count.
+    expect(coverageB.total).toBe(3);
+    expect(coverageB.earlier_regions).toEqual([{ region: 'eu-west-1', resources: 1, last_success_at: null, former_home: false }]);
+    expect(coverageB.regions).toEqual(expect.arrayContaining([{ region: 'eu-west-1', count: 1 }]));
   });
 
   it('nothing in the query string selects the tenant', async () => {

@@ -12,6 +12,7 @@ import {
   ResourceType,
   ComplianceIssue,
 } from '../types/aws-resources.types';
+import { resourceInScope, resourceInScopeSql, type DiscoveryScope } from './multi-region-switch.repository';
 
 export class AWSResourcesRepository {
   constructor(private pool: Pool) {}
@@ -142,7 +143,12 @@ export class AWSResourcesRepository {
    * (installTenantTagReset). Every query also filters organization_id itself.
    * An executor is used as given: its caller owns its tenant context.
    */
-  async getStats(organizationId: string, executor?: PoolClient): Promise<ResourceStats> {
+  async getStats(organizationId: string, executor?: PoolClient, options?: { scope?: DiscoveryScope }): Promise<ResourceStats> {
+    // Default-on PR-1 (D5, OD-4): with a limited scope (multi-region discovery off), resources
+    // from an earlier scan of a region not scanned now are in no count below. by_region (where
+    // rows are listed) and the cost sums (estimates, OD-4 follow-up) are unchanged. Without a
+    // scope (the risk score: an OD-4 follow-up) every statement is exactly as before.
+    const inScope = options?.scope ? resourceInScopeSql(options.scope) : '';
     const client = executor ?? await this.pool.connect();
     try {
       if (!executor) {
@@ -157,7 +163,7 @@ export class AWSResourcesRepository {
 
       // Total resources
       const totalResult = await client.query(
-        `SELECT COUNT(*) as count FROM aws_resources WHERE organization_id = $1 AND status != 'terminated'`,
+        `SELECT COUNT(*) as count FROM aws_resources WHERE organization_id = $1 AND status != 'terminated'${inScope}`,
         [organizationId]
       );
       const total = parseInt(totalResult.rows[0].count);
@@ -166,7 +172,7 @@ export class AWSResourcesRepository {
       const typeResult = await client.query(
         `SELECT resource_type, COUNT(*) as count
          FROM aws_resources
-         WHERE organization_id = $1 AND status != 'terminated'
+         WHERE organization_id = $1 AND status != 'terminated'${inScope}
          GROUP BY resource_type`,
         [organizationId]
       );
@@ -195,7 +201,7 @@ export class AWSResourcesRepository {
       const statusResult = await client.query(
         `SELECT status, COUNT(*) as count
          FROM aws_resources
-         WHERE organization_id = $1 AND status IS NOT NULL AND status != 'terminated'
+         WHERE organization_id = $1 AND status IS NOT NULL AND status != 'terminated'${inScope}
          GROUP BY status`,
         [organizationId]
       );
@@ -225,30 +231,30 @@ export class AWSResourcesRepository {
       });
 
       // Compliance stats
-      const complianceStats = await this.getComplianceStats(client, organizationId);
+      const complianceStats = await this.getComplianceStats(client, organizationId, inScope);
 
       // Counts for specific issues
       const unencryptedResult = await client.query(
-        `SELECT COUNT(*) as count FROM aws_resources WHERE organization_id = $1 AND is_encrypted = false AND status != 'terminated'`,
+        `SELECT COUNT(*) as count FROM aws_resources WHERE organization_id = $1 AND is_encrypted = false AND status != 'terminated'${inScope}`,
         [organizationId]
       );
       const unencryptedCount = parseInt(unencryptedResult.rows[0].count);
 
       const publicResult = await client.query(
-        `SELECT COUNT(*) as count FROM aws_resources WHERE organization_id = $1 AND is_public = true AND status != 'terminated'`,
+        `SELECT COUNT(*) as count FROM aws_resources WHERE organization_id = $1 AND is_public = true AND status != 'terminated'${inScope}`,
         [organizationId]
       );
       const publicCount = parseInt(publicResult.rows[0].count);
 
       const missingBackupResult = await client.query(
-        `SELECT COUNT(*) as count FROM aws_resources WHERE organization_id = $1 AND has_backup = false AND resource_type IN ('rds', 'ec2') AND status != 'terminated'`,
+        `SELECT COUNT(*) as count FROM aws_resources WHERE organization_id = $1 AND has_backup = false AND resource_type IN ('rds', 'ec2') AND status != 'terminated'${inScope}`,
         [organizationId]
       );
       const missingBackupCount = parseInt(missingBackupResult.rows[0].count);
 
       const orphanedResult = await client.query(
         `SELECT COUNT(*) as count, COALESCE(SUM(orphaned_monthly_savings), 0) as savings
-         FROM aws_resources WHERE organization_id = $1 AND is_orphaned = true AND status != 'terminated'`,
+         FROM aws_resources WHERE organization_id = $1 AND is_orphaned = true AND status != 'terminated'${inScope}`,
         [organizationId]
       );
       const orphanedCount = parseInt(orphanedResult.rows[0].count);
@@ -290,10 +296,11 @@ export class AWSResourcesRepository {
    */
   private async getComplianceStats(
     client: PoolClient,
-    organizationId: string
+    organizationId: string,
+    inScope: string
   ): Promise<ComplianceStats> {
     const result = await client.query(
-      `SELECT compliance_issues FROM aws_resources WHERE organization_id = $1 AND status != 'terminated'`,
+      `SELECT compliance_issues FROM aws_resources WHERE organization_id = $1 AND status != 'terminated'${inScope}`,
       [organizationId]
     );
 
@@ -337,7 +344,7 @@ export class AWSResourcesRepository {
   /**
    * Get all compliance issues across all resources
    */
-  async getComplianceIssues(organizationId: string): Promise<Array<AWSResource & { issues: ComplianceIssue[] }>> {
+  async getComplianceIssues(organizationId: string, options?: { scope?: DiscoveryScope }): Promise<Array<AWSResource & { issues: ComplianceIssue[]; from_earlier_scan?: true }>> {
     // Current compliance posture — compliance_issues is overwritten in place on every
     // scan (not an append-only findings log), so a terminated resource's issues are
     // stale-by-definition, not a historical record worth surfacing here.
@@ -352,9 +359,13 @@ export class AWSResourcesRepository {
 
     // Current findings only (see isActiveComplianceFinding); a resource whose stored
     // entries are all legacy or unverified has no issues to list.
+    // Default-on PR-1 (D5, OD-5): with a scope, a resource from an earlier scan of a region
+    // not scanned now is still listed, marked from_earlier_scan; the page counts leave it out.
+    const scope = options?.scope;
     return result.rows
       .map(row => ({ ...row, issues: activeComplianceFindings(row.compliance_issues) }))
-      .filter(row => row.issues.length > 0);
+      .filter(row => row.issues.length > 0)
+      .map(row => (scope && !resourceInScope(scope, row) ? { ...row, from_earlier_scan: true as const } : row));
   }
 
   /**

@@ -38,7 +38,7 @@ import { DORAMetricsRepository } from './dora-metrics.repository';
 import { DORAMetricsService } from '../services/dora-metrics.service';
 import { AWSResourcesRepository } from './awsResources.repository';
 import { findEligibleAwsAccount } from './aws-accounts.repository';
-import { isMultiRegionDiscoveryOn } from './multi-region-coverage.repository';
+import { readDiscoveryScope, resolveMultiRegionDiscovery, resourceInScopeSql } from './multi-region-switch.repository';
 import { InventoryRegionScan, regionScanFromCoverage } from '../services/ai-region-scope';
 import { createEvidenceBasis, defaultBasisSources } from '../services/ai/evidence/basis';
 import { collectEvidence, sectionOf } from '../services/ai/evidence/registry';
@@ -203,12 +203,13 @@ export class AIChatContextRepository {
 
   /**
    * The inventory's region scan (multi-region PR 2), read from the Services coverage
-   * API's own read: undefined without the multi_region_discovery flag (the scope is
-   * then discoveryRegion, as before); 'unavailable' when the flag is on but the
+   * API's own read: undefined while multi-region discovery is off (the one resolver,
+   * default-on PR-1: the platform switch and the workspace's row; the scope is then
+   * discoveryRegion, as before); 'unavailable' when the flag is on but the
    * coverage cannot be read, so the AI never falls back to "home region only".
    */
   private async getRegionScan(organizationId: string): Promise<InventoryRegionScan | undefined> {
-    if (!(await isMultiRegionDiscoveryOn(this.pool, organizationId, '[AI context]'))) return undefined;
+    if (!(await resolveMultiRegionDiscovery(this.pool, organizationId, 'workspace_default', { logLabel: '[AI context]' })).effective) return undefined;
     try {
       // Loaded on first use, as the evidence basis loads it: the read lives beside its route.
       const { readServicesCoverage } = await import('../routes/services-coverage.routes');
@@ -673,12 +674,15 @@ export class AIChatContextRepository {
       // Current infrastructure context — excludes soft-terminated resources so the
       // AI never describes something as part of "your infrastructure" that AWS no
       // longer has (see resourceReconciliation.service.ts).
+      // Default-on PR-1 (D5, OD-4): while multi-region discovery is off, resources from an
+      // earlier scan of a region not scanned now are in no count ('' otherwise: as before).
+      const inScope = resourceInScopeSql(await readDiscoveryScope(this.pool, organizationId, { logLabel: null }));
       const ec2Query = `
         SELECT COUNT(*) as total
         FROM aws_resources
         WHERE organization_id = $1
         AND resource_type = 'ec2'
-        AND status != 'terminated'
+        AND status != 'terminated'${inScope}
       `;
 
       // RDS rows for the shared inventory pricing rule (services/inventory-cost.ts):
@@ -688,7 +692,7 @@ export class AIChatContextRepository {
         FROM aws_resources
         WHERE organization_id = $1
         AND resource_type = 'rds'
-        AND status != 'terminated'
+        AND status != 'terminated'${inScope}
       `;
 
       // invocations is summed from metadata->>'invocations_30d' -- the real
@@ -706,7 +710,7 @@ export class AIChatContextRepository {
         FROM aws_resources
         WHERE organization_id = $1
         AND resource_type = 'lambda'
-        AND status != 'terminated'
+        AND status != 'terminated'${inScope}
       `;
 
       const [ec2Result, rdsResult, lambdaResult] = await Promise.all([

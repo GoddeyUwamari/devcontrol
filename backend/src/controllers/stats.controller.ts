@@ -5,6 +5,7 @@ import { AIChatContextRepository } from '../repositories/ai-chat-context.reposit
 import { AWS_ACCOUNT_AMBIGUOUS_MESSAGE, isAwsAccountAmbiguous } from '../repositories/aws-accounts.repository';
 import { ApiResponse, PlatformStats } from '../types';
 import { pool } from '../config/database';
+import { readDiscoveryScope, resourceInScopeSql } from '../repositories/multi-region-switch.repository';
 import { NO_LIFECYCLE_RESOURCE_TYPES, NOT_APPLICABLE_STATUS, UNKNOWN_STATUS } from '../utils/resourceLifecycle';
 import awsCostService, { CostTrendRange, otherServicesFrom } from '../services/aws-cost.service';
 import { monthOverMonthSection, spendSection } from '../services/cost-context-sections';
@@ -58,6 +59,12 @@ export class StatsController {
         return;
       }
 
+      // Default-on PR-1 (D5, OD-4): while multi-region discovery is off, resources from an
+      // earlier scan of a region not scanned now are in none of these counts ('' otherwise:
+      // every statement as before). Spend is never filtered by region (#418): it is the
+      // whole bill, read below exactly as before.
+      const inScope = resourceInScopeSql(await readDiscoveryScope(pool, organizationId, { logLabel: null }));
+
       const [
         resourceCountResult,
         healthyCountResult,
@@ -66,11 +73,11 @@ export class StatsController {
         recentDeployments,
       ] = await Promise.all([
         pool.query(
-          `SELECT COUNT(*) as total FROM aws_resources WHERE organization_id = $1 AND status != 'terminated'`,
+          `SELECT COUNT(*) as total FROM aws_resources WHERE organization_id = $1 AND status != 'terminated'${inScope}`,
           [organizationId]
         ),
         pool.query(
-          "SELECT COUNT(*) as healthy FROM aws_resources WHERE organization_id = $1 AND status IN ('running', 'active', 'available')",
+          `SELECT COUNT(*) as healthy FROM aws_resources WHERE organization_id = $1 AND status IN ('running', 'active', 'available')${inScope}`,
           [organizationId]
         ),
         // Resources with no lifecycle state to judge: a type that has none (stored
@@ -79,7 +86,7 @@ export class StatsController {
         pool.query(
           `SELECT COUNT(*) FILTER (WHERE resource_type = ANY($2::text[]) AND status IN ('running', 'active', 'available')) AS counted_healthy,
                   COUNT(*) FILTER (WHERE resource_type = ANY($2::text[]) OR status IN ('${NOT_APPLICABLE_STATUS}', '${UNKNOWN_STATUS}', 'UNKNOWN')) AS without_state
-             FROM aws_resources WHERE organization_id = $1 AND status != 'terminated'`,
+             FROM aws_resources WHERE organization_id = $1 AND status != 'terminated'${inScope}`,
           [organizationId, NO_LIFECYCLE_RESOURCE_TYPES]
         ),
         deploymentsRepo.countByStatus(organizationId, 'running'),
