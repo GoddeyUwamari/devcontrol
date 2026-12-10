@@ -46,8 +46,11 @@ describe('multi-region switch guard (committed source)', () => {
 
   it('only the resolver names the flag tables in code', () => {
     const offenders = files.filter((f) => f !== RESOLVER && /\b(organization_feature_flags|platform_feature_switches)\b/.test(codeOf(read(f))));
-    // The AI evidence data-source label is a map key, not a statement.
-    expect(offenders.filter((f) => f !== 'src/services/ai/evidence/data-sources.ts')).toEqual([]);
+    // Allowed: the AI evidence data-source label (a map key, not a statement), and the
+    // generic reader kept by OD-10, whose statement takes the flag as a parameter and which
+    // no production file calls (next test).
+    expect(offenders.filter((f) => f !== 'src/services/ai/evidence/data-sources.ts' && f !== 'src/repositories/multi-region-foundation.repository.ts')).toEqual([]);
+    expect(codeOf(read('src/repositories/multi-region-foundation.repository.ts'))).not.toMatch(/flag\s*=\s*'multi_region_discovery'/);
     expect(codeOf(read('src/services/ai/evidence/data-sources.ts'))).not.toMatch(/(SELECT|FROM|INTO|UPDATE)\s+[\s\S]{0,40}organization_feature_flags/i);
   });
 

@@ -99,6 +99,11 @@ const MULTI_REGION_AT_START = new WeakMap<DiscoveryResult, boolean>();
 export function multiRegionAtStartOf(result: DiscoveryResult): boolean | undefined {
   return MULTI_REGION_AT_START.get(result);
 }
+/** Records a finished scan's start state beside its result, and returns the result. */
+export function withMultiRegionAtStart(result: DiscoveryResult, on: boolean): DiscoveryResult {
+  MULTI_REGION_AT_START.set(result, on);
+  return result;
+}
 import { errorNameOf, inRegionLogContext, regionSafe, sourceDiagnostic } from './region-log-context';
 import {
   HOME_REGION_SOURCES,
@@ -2511,8 +2516,7 @@ export class AWSResourceDiscoveryService {
         errors: jobErrors,
         warnings: jobWarningCodes
       };
-      MULTI_REGION_AT_START.set(result, multiRegion);
-      return result;
+      return withMultiRegionAtStart(result, multiRegion);
     } catch (error: any) {
       if (isScanAlreadyRunning(error)) {
         // Nothing was written: no job row, no lease. The caller skips or joins.

@@ -27,7 +27,8 @@
 import { Pool } from 'pg';
 import { GetMetricDataCommand, GetMetricStatisticsCommand } from '@aws-sdk/client-cloudwatch';
 import { DescribeInstancesCommand } from '@aws-sdk/client-ec2';
-import { AWSResourceDiscoveryService, MultiRegionTiming } from '../awsResourceDiscovery';
+import { AWSResourceDiscoveryService, MultiRegionTiming, multiRegionAtStartOf } from '../awsResourceDiscovery';
+import * as switchModule from '../../repositories/multi-region-switch.repository';
 import * as regionRunModule from '../region-run';
 import { AWSClientFactory } from '../aws-client-factory.service';
 import costOptimizationService from '../cost-optimization.service';
@@ -2298,3 +2299,66 @@ describe('region-access PR (b): Resource Explorer is an optional source of a reg
     expect(regionLogLines().find((line) => line.region === EU)).toMatchObject({ status_recorded: false });
   }, 60_000);
 });
+
+// ---------------------------------------------------------------------------
+// Default-on PR-1 (founder rulings D3, OD-3): the setting is read once at the scan's start;
+// a scan that started ON finishes the regions it started, and when the resolver reads OFF at
+// its end the job records the internal warning multi_region_switched_off (no schema change).
+describe('D3: multi-region switched off while a scan runs', () => {
+  const realResolve = switchModule.resolveMultiRegionDiscovery;
+  const OFF = { effective: false, platform: 'off' as const, workspace: 'on' as const, account: 'inherit' as const };
+
+  /** The real resolver for the first `realCalls` reads, then OFF (the kill, as the resolver reports it). */
+  function offAfter(realCalls: number) {
+    let calls = 0;
+    return jest.spyOn(switchModule, 'resolveMultiRegionDiscovery').mockImplementation(async (...args) =>
+      (calls++ < realCalls ? realResolve(...args) : OFF));
+  }
+
+  it('started ON, OFF at the end: every enabled region still scanned once, the job completes with multi_region_switched_off', async () => {
+    const orgId = await insertOrg();
+    mockAws();
+    const spy = offAfter(1);
+    const result = await service().discoverAllResources(orgId);
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(multiRegionAtStartOf(result)).toBe(true);
+    expect(result.warnings).toContain('multi_region_switched_off');
+    expect('multi_region_at_start' in result).toBe(false);
+    const row = await job(orgId);
+    expect(row.status).toBe('completed');
+    expect(row.warnings).toContain('multi_region_switched_off');
+    expect(row.error_message ?? '').not.toMatch(/multi_region_switched_off/);
+    expect([...row.regions].sort()).toEqual([...SCAN_ORDER].sort());
+  }, 60_000);
+
+  it('ON at both reads: no warning; OFF at the start: home region only, read once, no warning', async () => {
+    const on = await insertOrg();
+    mockAws();
+    const spy = jest.spyOn(switchModule, 'resolveMultiRegionDiscovery');
+    const onResult = await service().discoverAllResources(on);
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(onResult.warnings).not.toContain('multi_region_switched_off');
+    expect(multiRegionAtStartOf(onResult)).toBe(true);
+
+    spy.mockClear();
+    const off = await insertOrg({ flag: false });
+    const offResult = await service().discoverAllResources(off);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(offResult.warnings).not.toContain('multi_region_switched_off');
+    expect(multiRegionAtStartOf(offResult)).toBe(false);
+    expect((await job(off)).regions).toEqual([HOME]);
+  }, 60_000);
+
+  it('the platform switch off at the start (the kill): the home region only, whatever the workspace row says', async () => {
+    const orgId = await insertOrg();
+    mockAws();
+    offAfter(0);
+    const result = await service().discoverAllResources(orgId);
+    expect(multiRegionAtStartOf(result)).toBe(false);
+    expect((await job(orgId)).regions).toEqual([HOME]);
+    // The workspace's stored preference is untouched.
+    const { rows } = await pool.query(`SELECT enabled FROM organization_feature_flags WHERE organization_id = $1`, [orgId]);
+    expect(rows).toEqual([{ enabled: true }]);
+  }, 60_000);
+});
+

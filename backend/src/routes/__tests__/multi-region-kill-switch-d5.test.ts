@@ -1,0 +1,270 @@
+/**
+ * Multi-region default-on PR-1: what is counted while multi-region discovery is OFF
+ * (founder rulings D5, OD-2, OD-4, OD-5), over the real routes and live Postgres.
+ *
+ * Four workspaces get the same inventory (home region us-east-1):
+ *   home-ec2   EC2 in us-east-1 with a HIGH finding     counted, needs attention
+ *   eu-ec2     EC2 in eu-west-1 with a HIGH finding     from an earlier scan
+ *   ap-db      RDS in ap-south-1                        from an earlier scan
+ *   gone       EC2 in eu-west-1, terminated             never listed
+ *   bucket     S3 in us-west-2                          counted (S3 is checked everywhere)
+ *   cdn        CloudFront, global                       counted
+ * and three account findings: a security-group finding in eu-west-1 (from an earlier
+ * scan), one in us-east-1, and an IAM finding with no region.
+ *
+ *   off     no workspace row: multi-region off (never on);
+ *   killed  workspace row ON, the platform switch read OFF (the kill). The switch row is
+ *           never written here: the resolver's one statement is answered with
+ *           global_enabled = false for this workspace only, at the driver;
+ *   on      workspace row ON, the switch as seeded: multi-region on, nothing filtered;
+ *   moved   off, and its home region moved to us-west-2 (PR 3c): the former home us-east-1
+ *           is out of every count too, flagged former_home, and keeps its own count.
+ *
+ * Checked: every in-scope count leaves the earlier-scan rows out (plan usage, coverage total,
+ * Services stats and list counts, dashboard, legacy stats, AI inventory totals, open
+ * account-finding counts); every row and finding stays listed, marked from_earlier_scan;
+ * the home region's figures are unchanged; spend is never filtered by region; with
+ * multi-region on no statement carries the scope predicate.
+ */
+import { Client } from 'pg';
+import awsRoutes from '../aws.routes';
+import servicesRoutes from '../services.routes';
+import servicesCoverageRoutes from '../services-coverage.routes';
+import platformRoutes from '../platform.routes';
+import awsResourcesRoutes from '../awsResources.routes';
+import accountSecurityFindingsRoutes from '../account-security-findings.routes';
+import { AWSResourceDiscoveryService } from '../../services/awsResourceDiscovery';
+import awsCostService from '../../services/aws-cost.service';
+import { getResourceUsage } from '../../middleware/subscription.middleware';
+import { billingSummaryOf } from '../../services/billing-summary.service';
+import { createEvidenceBasis } from '../../services/ai/evidence/basis';
+import { MULTI_REGION_SWITCH_STATEMENT } from '../../repositories/multi-region-switch.repository';
+import { createRoleGateHarness } from './role-gate-harness';
+import { ensureSharedFixtureTable } from './shared-fixture-tables';
+import { HOME_REGION_FIXTURE_TABLES, homeRegionRouteFixtures, type Org } from './home-region-route-fixtures';
+
+const harness = createRoleGateHarness('mr-kill-switch-d5');
+const { pool } = harness;
+const { connectedOrg, put } = homeRegionRouteFixtures(harness);
+
+const HIGH = [{ severity: 'high', category: 'public_access', issue: 'Placeholder finding', recommendation: 'r', provenance: 'OBSERVED' }];
+const SCOPE_PREDICATE = "IN ('s3', 'cloudfront') OR";
+const SPEND = { amount: 123.45, source: 'cost_explorer' as const, estimateCoverage: null };
+
+// The driver-level kill: the resolver's statement, for the killed workspace only.
+const originalQuery = Client.prototype.query;
+const killedOrgs = new Set<string>();
+const recorded: string[] = [];
+
+let seq = 0;
+async function resource(org: Org, name: string, type: string, region: string, status = 'running', issues: unknown[] = []) {
+  seq += 1;
+  const id = `${name}-${seq}-${org.orgId.slice(0, 8)}`;
+  await pool.query(
+    `INSERT INTO aws_resources (organization_id, resource_arn, resource_id, resource_name, resource_type, region, status, tags, metadata, compliance_issues)
+     VALUES ($1, $2, $3, $3, $4, $5, $6, '{}', '{}', $7::jsonb)`,
+    [org.orgId, `arn:aws:${type}:${region}:${org.accountId}:thing/${id}`, id, type, region, status, JSON.stringify(issues)]
+  );
+}
+
+async function finding(org: Org, key: string, category: 'networking' | 'iam', region: string | null) {
+  await pool.query(
+    `INSERT INTO account_security_findings (organization_id, finding_key, category, severity, title, recommendation, resource_identifier, region)
+     VALUES ($1, $2, $3, 'high', 'Placeholder', 'r', $5, $4)`,
+    [org.orgId, `${key}-${org.orgId.slice(0, 8)}`, category, region, `${key}-${org.orgId.slice(0, 8)}`]
+  );
+}
+
+async function seed(org: Org) {
+  await resource(org, 'home-ec2', 'ec2', 'us-east-1', 'running', HIGH);
+  await resource(org, 'eu-ec2', 'ec2', 'eu-west-1', 'running', HIGH);
+  await resource(org, 'ap-db', 'rds', 'ap-south-1', 'available');
+  await resource(org, 'gone', 'ec2', 'eu-west-1', 'terminated');
+  await resource(org, 'bucket', 's3', 'us-west-2', 'active');
+  await resource(org, 'cdn', 'cloudfront', 'global', 'active');
+  await finding(org, 'sg-eu', 'networking', 'eu-west-1');
+  await finding(org, 'sg-home', 'networking', 'us-east-1');
+  await finding(org, 'iam', 'iam', null);
+}
+
+async function workspaceOn(org: Org) {
+  await pool.query(
+    `INSERT INTO organization_feature_flags (organization_id, flag, enabled, set_by, note) VALUES ($1, 'multi_region_discovery', true, 'test', 'test')`,
+    [org.orgId]
+  );
+}
+
+async function get(org: Org, route: string) {
+  const res = await harness.sendAs(org.orgId, org.viewer, 'GET', route);
+  expect(res.status).toBe(200);
+  return res.json();
+}
+
+let off: Org;
+let killed: Org;
+let on: Org;
+let moved: Org;
+
+beforeAll(async () => {
+  Client.prototype.query = function (this: Client, ...args: unknown[]) {
+    const arg = args[0] as string | { text?: string; values?: unknown[] };
+    const text = typeof arg === 'string' ? arg : arg?.text ?? '';
+    const values = (typeof arg === 'string' ? args[1] : arg?.values) as unknown[] | undefined;
+    recorded.push(text);
+    const run = originalQuery as (...a: unknown[]) => any;
+    if (text !== MULTI_REGION_SWITCH_STATEMENT || !killedOrgs.has(values?.[0] as string)) return run.apply(this, args);
+    const killed = (r: { rows: Array<Record<string, unknown>> }) => ({ ...r, rows: r.rows.map((row) => ({ ...row, global_enabled: false })) });
+    // pg-pool's pool.query passes a callback; a client's own query returns a promise.
+    const last = args[args.length - 1];
+    if (typeof last === 'function') {
+      const callback = last as (err: Error | null, r?: { rows: Array<Record<string, unknown>> }) => void;
+      return run.apply(this, [...args.slice(0, -1), (err: Error | null, r?: { rows: Array<Record<string, unknown>> }) => callback(err, r && killed(r))]);
+    }
+    return run.apply(this, args).then(killed);
+  } as typeof Client.prototype.query;
+  await ensureSharedFixtureTable(pool, 'aws_accounts');
+  await harness.listen((app) => {
+    app.use('/api/aws', awsRoutes);
+    app.use('/api/services/coverage', servicesCoverageRoutes);
+    app.use('/api/services', servicesRoutes);
+    app.use('/api/platform', platformRoutes);
+    app.use('/api/aws-resources', awsResourcesRoutes);
+    app.use('/api/security/account-findings', accountSecurityFindingsRoutes);
+  });
+  off = await connectedOrg();
+  killed = await connectedOrg();
+  on = await connectedOrg();
+  moved = await connectedOrg();
+  for (const org of [off, killed, on, moved]) await seed(org);
+  await workspaceOn(killed);
+  await workspaceOn(on);
+  killedOrgs.add(killed.orgId);
+});
+
+beforeEach(() => {
+  jest.spyOn(AWSResourceDiscoveryService.prototype, 'discoverAllResources').mockResolvedValue({
+    job_id: 'stub-job', resources_discovered: 0, resources_updated: 0, resources_deleted: 0, errors: [], warnings: [],
+  } as any);
+  jest.spyOn(awsCostService, 'getMonthlySpendWithFallback').mockResolvedValue(SPEND as any);
+  jest.spyOn(console, 'error').mockImplementation(() => {});
+  jest.spyOn(console, 'warn').mockImplementation(() => {});
+  jest.spyOn(console, 'log').mockImplementation(() => {});
+});
+
+afterEach(() => jest.restoreAllMocks());
+
+afterAll(async () => {
+  Client.prototype.query = originalQuery;
+  await harness.close(async (orgIds) => {
+    for (const table of [...HOME_REGION_FIXTURE_TABLES, 'account_security_findings', 'resource_discovery_jobs']) {
+      await pool.query(`DELETE FROM ${table} WHERE organization_id = ANY($1)`, [orgIds]);
+    }
+    await pool.query('DELETE FROM aws_accounts WHERE org_id = ANY($1)', [orgIds]);
+  });
+});
+
+const EARLIER = [
+  { region: 'ap-south-1', resources: 1, last_success_at: null, former_home: false },
+  { region: 'eu-west-1', resources: 1, last_success_at: null, former_home: false },
+];
+
+describe.each([
+  ['multi-region off (no workspace row)', () => off],
+  ['the kill (workspace row on, platform switch off)', () => killed],
+])('%s', (_label, orgOf) => {
+  it('coverage: total leaves the earlier-scan rows out, earlier_regions lists them, every region is still listed, no multi_region key', async () => {
+    const { coverage } = await get(orgOf(), '/services/coverage');
+    expect(coverage.total).toBe(3);
+    expect(coverage.earlier_regions).toEqual(EARLIER);
+    expect('multi_region' in coverage).toBe(false);
+    expect(coverage.regions.map((r: { region: string }) => r.region).sort()).toEqual(['ap-south-1', 'eu-west-1', 'global', 'us-east-1', 'us-west-2']);
+    expect(coverage.scope.home_region).toEqual({ region: 'us-east-1', count: 1 });
+  });
+
+  it('Services: stats and list counts leave them out; the list still lists them, marked; the region facet keeps them', async () => {
+    const { stats } = await get(orgOf(), '/services/stats');
+    expect(stats).toMatchObject({ total: 3, healthy: 2, needs_attention: 1 });
+    expect(stats.findings_by_severity.high).toBe(1);
+    expect(stats.regions).toEqual(expect.arrayContaining([{ region: 'eu-west-1', count: 1 }, { region: 'ap-south-1', count: 1 }]));
+    const list = await get(orgOf(), '/services?page=1&limit=50');
+    expect(list.pagination.total).toBe(5);
+    expect(list.counts).toEqual({ needs_attention: 1, no_flagged_issues: 2 });
+    const marked = list.services.filter((s: { from_earlier_scan?: true }) => s.from_earlier_scan === true).map((s: { aws_region: string }) => s.aws_region).sort();
+    expect(marked).toEqual(['ap-south-1', 'eu-west-1']);
+    const attention = await get(orgOf(), '/services?needs_attention=true&page=1&limit=50');
+    expect(attention.services.map((s: { aws_region: string }) => s.aws_region).sort()).toEqual(['eu-west-1', 'us-east-1']);
+  });
+
+  it('plan usage and Billing: 3 counted, 2 not counted from earlier scans', async () => {
+    const usage = await getResourceUsage(orgOf().orgId);
+    expect(usage.usage.awsResources).toBe(3);
+    expect(usage.usage.awsResourcesNotCounted).toBe(2);
+    const summary = await billingSummaryOf(orgOf().orgId);
+    expect(summary?.usage.awsResources).toMatchObject({ used: 3, notCountedFromEarlierScans: 2 });
+  });
+
+  it('dashboard: counts leave them out; spend is the whole bill, read exactly as with multi-region on', async () => {
+    const { data } = await get(orgOf(), '/platform/stats/dashboard');
+    expect(data.total_services).toBe(3);
+    expect(data.total_infrastructure_cost).toBe(SPEND.amount);
+    expect(awsCostService.getMonthlySpendWithFallback).toHaveBeenCalledWith(orgOf().orgId);
+  });
+
+  it('legacy stats, compliance list, account findings, AI inventory totals', async () => {
+    const { data: stats } = await get(orgOf(), '/aws-resources/stats');
+    expect(stats.total_resources).toBe(3);
+    expect(stats.by_region).toMatchObject({ 'eu-west-1': 1, 'ap-south-1': 1 });
+    expect(stats.compliance_stats.by_severity.high).toBe(1);
+    const { data: issues } = await get(orgOf(), '/aws-resources/compliance');
+    expect(issues.map((r: { region: string; from_earlier_scan?: true }) => [r.region, r.from_earlier_scan ?? false]).sort())
+      .toEqual([['eu-west-1', true], ['us-east-1', false]]);
+    const { data: findingStats } = await get(orgOf(), '/security/account-findings/stats');
+    expect(findingStats).toMatchObject({ total: 2, byCategory: { networking: 1, iam: 1 } });
+    const { data: findings } = await get(orgOf(), '/security/account-findings');
+    expect(findings).toHaveLength(3);
+    expect(findings.filter((f: { from_earlier_scan?: true }) => f.from_earlier_scan).map((f: { region: string }) => f.region)).toEqual(['eu-west-1']);
+    expect((await createEvidenceBasis(orgOf().orgId).inventoryStats()).total_resources).toBe(3);
+  });
+});
+
+describe('multi-region on: nothing is filtered or marked, and no statement carries the scope predicate', () => {
+  it('every count includes every listed row; no marker; spend the same', async () => {
+    const start = recorded.length;
+    const { coverage } = await get(on, '/services/coverage');
+    expect(coverage.total).toBe(5);
+    expect('earlier_regions' in coverage).toBe(false);
+    expect('multi_region' in coverage).toBe(true);
+    expect(coverage.scope.home_region).toEqual({ region: 'us-east-1', count: 1 });
+    expect((await get(on, '/services/stats')).stats).toMatchObject({ total: 5, needs_attention: 2 });
+    const list = await get(on, '/services?page=1&limit=50');
+    expect(list.counts).toEqual({ needs_attention: 2, no_flagged_issues: 3 });
+    expect(list.services.some((s: object) => 'from_earlier_scan' in s)).toBe(false);
+    expect((await get(on, '/platform/stats/dashboard')).data).toMatchObject({ total_services: 5, total_infrastructure_cost: SPEND.amount });
+    expect((await get(on, '/aws-resources/stats')).data.total_resources).toBe(5);
+    expect((await get(on, '/security/account-findings/stats')).data.total).toBe(3);
+    const findings = (await get(on, '/security/account-findings')).data;
+    expect(findings.some((f: object) => 'from_earlier_scan' in f)).toBe(false);
+    const usage = await getResourceUsage(on.orgId);
+    expect(usage.usage).not.toHaveProperty('awsResourcesNotCounted');
+    expect(usage.usage.awsResources).toBe(5);
+    expect(recorded.slice(start).filter((text) => text.includes(SCOPE_PREDICATE))).toEqual([]);
+  });
+});
+
+describe('the former home region (OD-2b): out of every count, flagged former_home, its own count unchanged', () => {
+  it('after the home region moves to us-west-2', async () => {
+    const res = await put(moved, { region: 'us-west-2' });
+    expect(res.status).toBe(200);
+    const { coverage } = await get(moved, '/services/coverage');
+    // Counted: the S3 bucket and CloudFront (no resource is in us-west-2 but the bucket).
+    expect(coverage.total).toBe(2);
+    expect(coverage.earlier_regions).toEqual([
+      { region: 'ap-south-1', resources: 1, last_success_at: null, former_home: false },
+      { region: 'eu-west-1', resources: 1, last_success_at: null, former_home: false },
+      { region: 'us-east-1', resources: 1, last_success_at: null, former_home: true },
+    ]);
+    // PR 3c's count of the former home's listed non-S3 resources stays truthful.
+    expect(coverage.account.previous_home_region_resources).toBe(1);
+    expect((await getResourceUsage(moved.orgId)).usage).toMatchObject({ awsResources: 2, awsResourcesNotCounted: 3 });
+  });
+});
