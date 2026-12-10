@@ -87,11 +87,18 @@ async function seed(org: Org) {
   await finding(org, 'iam', 'iam', null);
 }
 
-async function workspaceOn(org: Org) {
+async function workspaceOn(org: Org, enabled = true) {
   await pool.query(
-    `INSERT INTO organization_feature_flags (organization_id, flag, enabled, set_by, note) VALUES ($1, 'multi_region_discovery', true, 'test', 'test')`,
-    [org.orgId]
+    `INSERT INTO organization_feature_flags (organization_id, flag, enabled, set_by, note) VALUES ($1, 'multi_region_discovery', $2, 'test', 'test')`,
+    [org.orgId, enabled]
   );
+}
+
+/** No resource from an earlier scan: the home region's EC2, an S3 bucket in another region, CloudFront. */
+async function seedClean(org: Org) {
+  await resource(org, 'home-ec2', 'ec2', 'us-east-1', 'running', HIGH);
+  await resource(org, 'bucket', 's3', 'us-west-2', 'active');
+  await resource(org, 'cdn', 'cloudfront', 'global', 'active');
 }
 
 async function get(org: Org, route: string) {
@@ -104,6 +111,9 @@ let off: Org;
 let killed: Org;
 let on: Org;
 let moved: Org;
+let killedClean: Org;
+let storedOff: Org;
+let neverOnClean: Org;
 
 beforeAll(async () => {
   Client.prototype.query = function (this: Client, ...args: unknown[]) {
@@ -139,6 +149,15 @@ beforeAll(async () => {
   await workspaceOn(killed);
   await workspaceOn(on);
   killedOrgs.add(killed.orgId);
+  // FD-2: stored on + killed, with no earlier-scan row; stored off (killed too); never on.
+  killedClean = await connectedOrg();
+  storedOff = await connectedOrg();
+  neverOnClean = await connectedOrg();
+  for (const org of [killedClean, storedOff, neverOnClean]) await seedClean(org);
+  await workspaceOn(killedClean);
+  await workspaceOn(storedOff, false);
+  killedOrgs.add(killedClean.orgId);
+  killedOrgs.add(storedOff.orgId);
 });
 
 beforeEach(() => {
@@ -261,6 +280,7 @@ describe('multi-region on: nothing is filtered or marked, and no statement carri
     expect('multi_region' in coverage).toBe(true);
     expect(coverage.scope.home_region).toEqual({ region: 'us-east-1', count: 1 });
     expect((await get(on, '/services/stats')).stats).toMatchObject({ total: 5, needs_attention: 2 });
+    expect('multi_region_setting' in coverage).toBe(false);
     const list = await get(on, '/services?page=1&limit=50');
     expect(list.counts).toEqual({ needs_attention: 2, no_flagged_issues: 3 });
     expect((await get(on, '/services?page=1&limit=50&region=eu-west-1')).counts).toEqual({ needs_attention: 1, no_flagged_issues: 0 });
@@ -292,5 +312,33 @@ describe('the former home region (OD-2b): out of every count, flagged former_hom
     // PR 3c's count of the former home's listed non-S3 resources stays truthful.
     expect(coverage.account.previous_home_region_resources).toBe(1);
     expect((await getResourceUsage(moved.orgId)).usage).toMatchObject({ awsResources: 2, awsResourcesNotCounted: 3 });
+  });
+});
+
+describe('FD-2: the stored setting and the effective one, from the resolver (coverage.multi_region_setting)', () => {
+  it('stored on, effective off (killed), no earlier-scan row: present; no earlier_regions; counts unchanged', async () => {
+    const { coverage } = await get(killedClean, '/services/coverage');
+    expect(coverage.multi_region_setting).toEqual({ stored: true, effective: false });
+    expect('multi_region' in coverage).toBe(false);
+    expect('earlier_regions' in coverage).toBe(false);
+    expect(coverage.total).toBe(3);
+  });
+
+  it('stored on, effective off, with earlier-scan rows (killed): present beside earlier_regions', async () => {
+    const { coverage } = await get(killed, '/services/coverage');
+    expect(coverage.multi_region_setting).toEqual({ stored: true, effective: false });
+    expect(coverage.earlier_regions).toEqual(EARLIER);
+  });
+
+  it('stored off (even with the platform switch off), never on, and on: absent', async () => {
+    for (const org of [storedOff, neverOnClean, off, on]) {
+      const { coverage } = await get(org, '/services/coverage');
+      expect('multi_region_setting' in coverage).toBe(false);
+    }
+    // Stored off / never on without earlier-scan rows: the same keys as each other (byte-identical shape).
+    const a = (await get(storedOff, '/services/coverage')).coverage;
+    const b = (await get(neverOnClean, '/services/coverage')).coverage;
+    expect(Object.keys(a).sort()).toEqual(Object.keys(b).sort());
+    expect('earlier_regions' in a).toBe(false);
   });
 });

@@ -162,6 +162,12 @@ export interface ServicesCoverage {
    * (`total` leaves them out). former_home marks the previous home region (PR 3c).
    */
   earlier_regions?: EarlierRegion[]
+  /**
+   * Multi-region default-on PR-1 (founder FD-2): the workspace's stored setting and the effective
+   * one, from the server's resolver. Present only when the stored setting is on and the effective
+   * one is off; absent for every other workspace.
+   */
+  multi_region_setting?: { stored: boolean; effective: boolean }
 }
 
 /** GET /api/services/coverage → earlier_regions[] (multi-region default-on PR-1). */

@@ -16,7 +16,7 @@
  *   `total`; the region column is never summed into a total.
  * - CloudFront is global: never a region, never in a denominator.
  */
-import { EARLIER_SCAN_COPY, earlierRegionsOf, showsEarlierScanCopy } from '@/lib/multi-region/earlier-scan-copy'
+import { EARLIER_SCAN_COPY, earlierRegionsOf, offNoteBody, showsOffPresentation } from '@/lib/multi-region/earlier-scan-copy'
 import type { AWSServicesStats, MultiRegionCoverage, MultiRegionRegion, RegionCoverage, ServicesCoverage } from '@/lib/services/aws-services.service'
 import { formatLocalDay, formatLocalWhen } from '@/lib/utils/localTime'
 import { lastCompletedScanIso } from '@/lib/scan-time'
@@ -630,10 +630,11 @@ export function homeOnlyRows(c: ServicesCoverage, home: string, now: number): Pa
       details: running ? REDESIGN_COPY.scanningDetails : null,
     })
   }
-  // Default-on PR-1 (C-3, C-4, C-5): while earlier_regions is present, every other region an
-  // earlier scan reached is "Not scanned now" (the former home keeps its own row, OD-2).
+  // Default-on PR-1 (C-3, C-4, C-5): while earlier_regions is present, or the workspace's stored
+  // setting is on and the effective one off (founder FD-2), every other region an earlier scan
+  // reached is "Not scanned now", never a checked status (the former home keeps its own row, OD-2).
   const earlier = earlierRegionsOf(c)
-  const notNow = earlier.length > 0
+  const notNow = showsOffPresentation(c)
   const earlierSet = new Set(earlier.map((e) => e.region))
   const earlierCount = (region: string) => earlier.find((e) => e.region === region)?.resources ?? 0
   for (const r of list) {
@@ -747,9 +748,10 @@ function notesOf(c: ServicesCoverage, mr: MultiRegionCoverage | null, now: numbe
       }
     }
   } else {
-    // Default-on PR-1 (C-1, C-2): only while resources from an earlier scan of other regions are listed.
-    if (showsEarlierScanCopy(c)) {
-      notes.push({ key: 'earlier-scan', tone: 'info', parts: [`${EARLIER_SCAN_COPY.noteTitle} ${EARLIER_SCAN_COPY.noteBody}`] })
+    // Default-on PR-1 (C-1, C-2): only while resources from an earlier scan of other regions are listed,
+    // or (FD-2) the stored setting is on and the effective one off: then C-2's S3 sentence alone if none are.
+    if (showsOffPresentation(c)) {
+      notes.push({ key: 'earlier-scan', tone: 'info', parts: [`${EARLIER_SCAN_COPY.noteTitle} ${offNoteBody(c)}`] })
     }
     if (latestAttempt(c) === 'unfinished' && c.last_scan) {
       notes.push({ key: 'latest-failed', tone: 'danger', parts: failedNote(c.last_scan.completed_at ?? c.last_scan.started_at, lastDone) })

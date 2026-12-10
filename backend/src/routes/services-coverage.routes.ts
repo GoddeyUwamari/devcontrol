@@ -9,7 +9,7 @@ import {
   isAwsAccountAmbiguous,
 } from '../repositories/aws-accounts.repository';
 import type { RegionScanStatus } from '../repositories/multi-region-foundation.repository';
-import { outOfScopeConditionOn, resolveMultiRegionDiscovery, scopeForHome } from '../repositories/multi-region-switch.repository';
+import { outOfScopeConditionOn, resolveMultiRegionDiscovery, scopeForHome, type MultiRegionDiscoverySetting } from '../repositories/multi-region-switch.repository';
 import { readHomeRegionChange } from '../services/home-region.service';
 import { readEksDiscoveryFreshness, type EksDiscoveryFreshness } from '../services/eks-discovery-freshness';
 import {
@@ -168,6 +168,34 @@ export interface ServicesCoverage {
    * byte-identical.
    */
   earlier_regions?: EarlierRegion[];
+  /**
+   * Multi-region default-on PR-1 (founder FD-2): the workspace's stored multi-region setting and
+   * the effective one, as the one resolver read them (resolveMultiRegionDiscovery: `workspace` is
+   * the stored organization_feature_flags row, `effective` the platform switch AND that row).
+   * Present ONLY when the stored setting is on and the effective setting is off (the platform
+   * switch is off, or could not be read as on): a workspace that had multi-region and is now
+   * scanned in its home region only, whether or not it still lists resources from an earlier
+   * scan. Absent otherwise (stored off, effective on, no stored row), so every other response
+   * is byte-identical. Never inferred from region rows.
+   */
+  multi_region_setting?: MultiRegionSettingState;
+}
+
+/** coverage.multi_region_setting (FD-2): both values straight from the resolver. */
+export interface MultiRegionSettingState {
+  /** The workspace's own stored setting (organization_feature_flags) is on. */
+  stored: boolean;
+  /** Multi-region discovery is effectively on (the platform switch and the stored setting). */
+  effective: boolean;
+}
+
+/**
+ * FD-2: coverage.multi_region_setting from the resolver's answer, only when the stored setting is
+ * on and the effective one is off; {} otherwise.
+ */
+export function storedOnEffectiveOff(setting: MultiRegionDiscoverySetting): { multi_region_setting?: MultiRegionSettingState } {
+  const stored = setting.workspace === 'on';
+  return stored && !setting.effective ? { multi_region_setting: { stored, effective: setting.effective } } : {};
 }
 
 /** A region whose resources are from an earlier scan and in no count (default-on PR-1, D5). */
@@ -1034,6 +1062,7 @@ export async function readServicesCoverage(db: AwsAccountsQueryable, orgId: stri
     ...eksDiscovery,
     ...counted,
     ...(earlier ? { earlier_regions: earlier } : {}),
+    ...storedOnEffectiveOff(setting),
   };
 }
 

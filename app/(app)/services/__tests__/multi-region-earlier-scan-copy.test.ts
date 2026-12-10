@@ -7,7 +7,7 @@
 process.env.TZ = 'UTC'
 
 import { describe, it, expect } from 'vitest'
-import { EARLIER_SCAN_COPY, earlierRegionsOf, showsEarlierScanCopy } from '@/lib/multi-region/earlier-scan-copy'
+import { EARLIER_SCAN_COPY, earlierRegionsOf, isStoredOnEffectiveOff, offNoteBody, showsEarlierScanCopy, showsOffPresentation } from '@/lib/multi-region/earlier-scan-copy'
 import { HOME_REGION_ONLY_NOTE, INTERNAL_WARNINGS, describeCoverage, homeRegionOnlyNote, shownWarnings } from '../coverage'
 import { REDESIGN_COPY, describeCoverageCard } from '../redesignModel'
 import { describeRegionCoverage } from '../regionCoverage'
@@ -31,6 +31,22 @@ function killed(): any {
   return c
 }
 
+/**
+ * Founder FD-2: tab 5 after multi-region was on once (eu-west-1 recorded ok on Nov 1), now killed,
+ * holding no resource from an earlier scan (eu-west-1 holds only S3): the server sends no
+ * earlier_regions, and multi_region_setting { stored: true, effective: false }.
+ */
+function formerlyOn(): any {
+  const c = tab5()
+  c.region_status = c.region_status.map((r: any) => (r.region === 'eu-west-1' ? { ...r, status: 'ok', last_scan_finished_at: OLD, last_success_at: OLD } : r))
+  c.regions = c.regions.map((r: any) => (r.region === 'eu-west-1' ? { ...r, count: 2 } : r))
+  c.multi_region_setting = { stored: true, effective: false }
+  return c
+}
+
+/** The shipped home-only wording FD-2 must never show for a formerly-on workspace. */
+const UNTIL_REACHES = 'until multi-region scanning reaches your account'
+
 /** Every string a view carries, for "never shown" checks. */
 function allText(v: unknown): string {
   return JSON.stringify(v)
@@ -52,6 +68,9 @@ describe('the approved strings, exactly', () => {
     expect(EARLIER_SCAN_COPY.groupDetail).toBe("These regions aren't scanned right now. Resources found there by an earlier scan, other than S3 buckets, stay listed but aren't counted on this page or toward your plan's resource limit.")
     expect(EARLIER_SCAN_COPY.regionOption('eu-west-1', 3)).toBe('eu-west-1 (3) · from an earlier scan')
     expect(EARLIER_SCAN_COPY.billingLine).toBe("Resources from earlier scans of regions that aren't scanned now aren't counted.")
+    // FD-2: C-2's own last sentence, no new string.
+    expect(EARLIER_SCAN_COPY.noteBodyS3Only).toBe('S3 buckets are still checked in every region.')
+    expect(EARLIER_SCAN_COPY.noteBody.endsWith(` ${EARLIER_SCAN_COPY.noteBodyS3Only}`)).toBe(true)
     // C-5 reuses the shipped "from an earlier scan" resource note.
     expect(REDESIGN_COPY.fromEarlier).toBeTruthy()
   })
@@ -233,6 +252,81 @@ describe('D5 / FD-3: the All resources header', () => {
     expect(fromEarlierScanSuffix(1)).toBe(' · 1 from an earlier scan')
     expect(fromEarlierScanSuffix(1200)).toBe(' · 1,200 from an earlier scan')
     expect(fromEarlierScanSuffix(0)).toBe('')
+  })
+})
+
+describe('FD-2: stored setting on, effective setting off (coverage.multi_region_setting), no earlier-scan rows', () => {
+  it('the gate is the exact condition, never inferred from region rows', () => {
+    expect(isStoredOnEffectiveOff(formerlyOn())).toBe(true)
+    expect(showsOffPresentation(formerlyOn())).toBe(true)
+    expect(showsEarlierScanCopy(formerlyOn())).toBe(false)
+    // Stored off, effective on (multi_region present), never on (no field): not this state.
+    expect(isStoredOnEffectiveOff({ ...formerlyOn(), multi_region_setting: { stored: false, effective: false } })).toBe(false)
+    expect(isStoredOnEffectiveOff({ ...formerlyOn(), multi_region_setting: { stored: true, effective: true } })).toBe(false)
+    const on = flaggedCoverage(docExample('all_checked'))
+    expect(isStoredOnEffectiveOff({ ...on, multi_region_setting: { stored: true, effective: false } })).toBe(false)
+    const plain = formerlyOn(); delete plain.multi_region_setting
+    expect(isStoredOnEffectiveOff(plain)).toBe(false)
+    expect(showsOffPresentation(plain)).toBe(false)
+    expect(isStoredOnEffectiveOff(null)).toBe(false)
+  })
+
+  it('Services strip and Connect note: C-1 and only C-2\'s S3 sentence; never "until multi-region scanning reaches your account"', () => {
+    expect(homeRegionOnlyNote(formerlyOn())).toEqual({ title: EARLIER_SCAN_COPY.noteTitle, body: 'S3 buckets are still checked in every region.' })
+    expect(offNoteBody(formerlyOn())).toBe(EARLIER_SCAN_COPY.noteBodyS3Only)
+    const note = describeCoverage(formerlyOn(), R_NOW).notes.find((n) => n.key === 'home-only')
+    expect(note).toMatchObject({ title: EARLIER_SCAN_COPY.noteTitle, body: EARLIER_SCAN_COPY.noteBodyS3Only })
+    expect(allText(describeCoverage(formerlyOn(), R_NOW))).not.toContain(UNTIL_REACHES)
+    expect(allText(describeCoverage(formerlyOn(), R_NOW))).not.toContain('from an earlier scan')
+  })
+
+  it('the card: C-1 note with the S3 sentence only; the formerly scanned region "Not scanned now" with no count, never "Complete"', () => {
+    const view = describeCoverageCard(formerlyOn(), R_NOW)
+    expect(view.notes[0]).toEqual({ key: 'earlier-scan', tone: 'info', parts: [`${EARLIER_SCAN_COPY.noteTitle} ${EARLIER_SCAN_COPY.noteBodyS3Only}`] })
+    const eu = view.rows.find((r) => r.label === 'eu-west-1')!
+    expect(eu).toEqual({ key: 'region-eu-west-1', kind: 'region', label: 'eu-west-1', home: false, resources: null, resourcesNote: undefined, status: { key: 'not_scanned_now', label: 'Not scanned now' }, lastFull: { iso: OLD }, details: null })
+    expect(view.rows.filter((r) => !r.home).some((r) => r.status?.key === 'complete')).toBe(false)
+    // The home row and the never-scanned group are as for the same workspace without the field.
+    const base = formerlyOn(); delete base.multi_region_setting
+    const before = describeCoverageCard(base, R_NOW)
+    expect(view.rows[0]).toEqual(before.rows[0])
+    expect(view.rows.find((r) => r.key === 'not-scanned')).toEqual(before.rows.find((r) => r.key === 'not-scanned'))
+    expect(before.rows.find((r) => r.label === 'eu-west-1')?.status?.key).toBe('complete')
+    expect(allText(view)).not.toContain(UNTIL_REACHES)
+    expect(allText(view)).not.toContain(EARLIER_SCAN_COPY.rowDetails)
+    expect(allText(view.notes)).not.toContain('Resources in your other regions are from an earlier scan')
+  })
+
+  it('the legacy strip: one "Not scanned now" group with no C-7 (nothing from an earlier scan is listed), C-1 + the S3 sentence', () => {
+    const view = describeRegionCoverage(formerlyOn(), R_NOW)!
+    expect(view.rows.find((r) => r.key === 'not-scanned')).toMatchObject({ status: 'Not scanned now', details: [], regions: ['ap-south-1', 'eu-west-1', 'us-west-2'] })
+    expect(view.rows.filter((r) => r.label === 'eu-west-1')).toEqual([])
+    expect(view.notes.find((n) => n.key === 'home-only')).toEqual({ key: 'home-only', tone: 'info', title: EARLIER_SCAN_COPY.noteTitle, parts: [EARLIER_SCAN_COPY.noteBodyS3Only] })
+    expect(allText(view.rows.filter((r) => !r.home))).not.toContain('Complete')
+    expect(allText(view)).not.toContain(EARLIER_SCAN_COPY.groupDetail)
+    expect(allText(view)).not.toContain(UNTIL_REACHES)
+  })
+
+  it('with earlier-scan rows too: C-2 whole (the existing state, unchanged by the field)', () => {
+    const both = { ...killed(), multi_region_setting: { stored: true, effective: false } }
+    expect(homeRegionOnlyNote(both)).toEqual({ title: EARLIER_SCAN_COPY.noteTitle, body: EARLIER_SCAN_COPY.noteBody })
+    expect(describeCoverageCard(both, R_NOW)).toEqual(describeCoverageCard(killed(), R_NOW))
+    expect(describeRegionCoverage(both, R_NOW)).toEqual(describeRegionCoverage(killed(), R_NOW))
+  })
+
+  it('stored off, effective on and never on: byte-identical to today', () => {
+    const base = formerlyOn(); delete base.multi_region_setting
+    const storedOff = { ...base, multi_region_setting: { stored: false, effective: false } }
+    for (const c of [base, storedOff]) {
+      expect(describeCoverageCard(c, R_NOW)).toEqual(describeCoverageCard(base, R_NOW))
+      expect(describeCoverage(c, R_NOW)).toEqual(describeCoverage(base, R_NOW))
+      expect(describeRegionCoverage(c, R_NOW)).toEqual(describeRegionCoverage(base, R_NOW))
+      expect(homeRegionOnlyNote(c)).toBe(HOME_REGION_ONLY_NOTE)
+    }
+    // Never on: the shipped presentation, "Complete" from the earlier result included (no field, nothing inferred).
+    expect(describeCoverageCard(base, R_NOW).rows.find((r) => r.label === 'eu-west-1')?.status?.key).toBe('complete')
+    const on = flaggedCoverage(docExample('all_checked'))
+    expect(describeCoverageCard({ ...on, multi_region_setting: { stored: true, effective: false } }, R_NOW)).toEqual(describeCoverageCard(on, R_NOW))
   })
 })
 

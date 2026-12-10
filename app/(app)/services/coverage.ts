@@ -17,7 +17,7 @@
  *   to the last successful scan's time.
  * - No enabled-region count (unknown until multi-region M5) and no IAM claim.
  */
-import { EARLIER_SCAN_COPY, showsEarlierScanCopy } from '@/lib/multi-region/earlier-scan-copy'
+import { EARLIER_SCAN_COPY, offNoteBody, showsOffPresentation } from '@/lib/multi-region/earlier-scan-copy'
 import type { ServicesCoverage } from '@/lib/services/aws-services.service'
 import { DELETION_DETECTION_PAUSED_TEXT, DISCOVERY_WARNING_TRUNCATED_INDEX } from '@/components/aws/discovery-warning-notice'
 
@@ -182,12 +182,14 @@ export const HOME_REGION_ONLY_NOTE = {
 
 /**
  * The home-only note's words for this coverage: C-1 and C-2 (default-on PR-1) while
- * resources from an earlier scan of other regions are still listed; otherwise exactly
- * HOME_REGION_ONLY_NOTE.
+ * resources from an earlier scan of other regions are still listed; C-1 and only C-2's S3
+ * sentence when the workspace's stored setting is on and the effective one is off with none
+ * listed (founder FD-2: never "until multi-region scanning reaches your account" then);
+ * otherwise exactly HOME_REGION_ONLY_NOTE.
  */
 export function homeRegionOnlyNote(coverage: ServicesCoverage): { title: string; body: string } {
-  return showsEarlierScanCopy(coverage)
-    ? { title: EARLIER_SCAN_COPY.noteTitle, body: EARLIER_SCAN_COPY.noteBody }
+  return showsOffPresentation(coverage)
+    ? { title: EARLIER_SCAN_COPY.noteTitle, body: offNoteBody(coverage) }
     : HOME_REGION_ONLY_NOTE
 }
 
