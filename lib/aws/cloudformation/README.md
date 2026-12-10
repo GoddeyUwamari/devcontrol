@@ -10,8 +10,13 @@ connect PR D2). Until then the page offers the manual setup only.
 | File | What it is |
 |---|---|
 | `devcontrol-role.v1.template.json` | Template v1: one IAM role with SecurityAudit, job-function/ViewOnlyAccess and the inline policy DevControlReadExtras (`../customer-role-inline-policy.json`), trusting DevControl's AWS account only with the organization's External ID |
-| `devcontrol-role.v2.template.json` | Template v2, **not published** (not in the manifest; the render script refuses it): v1 plus two more inline policies, DevControlComputeOptimizerRead (`../customer-role-co-policy.json`) and DevControlDenyExtras (`../customer-role-deny-extras-policy.json`: explicit Denies for ten reads AWS added to SecurityAudit and ViewOnlyAccess on 2026-11-13), and the v2 labels. DevControlReadExtras is byte-identical to v1, so the policy compare reads a v1 role as "contract 1, both v2 policies missing". A role is contract 2 only when all three inline policies match |
-| `published-templates.json` | Every published version: its file, the SHA-256 of that file, and the permission-contract version it implements |
+| `devcontrol-role.v2.template.json` | Template v2, **prepared, not offered** (PR-1b part 2): in the manifest with its pinned SHA-256, but `CURRENT_TEMPLATE_VERSION` is still `'1'`, so Launch stack and the manual setup offer v1 and the backend refuses to offer v2 (`isOfferableTemplateVersion('2')` is false). It is not hosted. Offering it is a separate, founder-authorized switch PR. It is v1 plus two more inline policies, DevControlComputeOptimizerRead (`../customer-role-co-policy.json`) and DevControlDenyExtras (`../customer-role-deny-extras-policy.json`: explicit Denies for ten reads AWS added to SecurityAudit and ViewOnlyAccess on 2026-11-13), and the v2 labels. DevControlReadExtras is byte-identical to v1, so the policy compare reads a v1 role as "contract 1, both v2 policies missing". A role is contract 2 only when all three inline policies match |
+| `published-templates.json` | Every published version: its file, the SHA-256 of that file, and the permission-contract version it implements. A version listed here is frozen; it is offered only when it is `CURRENT_TEMPLATE_VERSION` |
+
+| Version | Contract | Status |
+|---|---|---|
+| v1 | 1 (DevControlReadExtras) | Published and offered. Hosted |
+| v2 | 2 (DevControlReadExtras, DevControlComputeOptimizerRead, DevControlDenyExtras) | **Prepared, not offered.** Pinned, not hosted, not linked. v1 roles stay valid (contract 1 is supported) with no update prompt |
 
 The trust principal is the placeholder `{{PLATFORM_ACCOUNT_ID}}`. This
 repository is public and holds no real AWS account ID. The hosted copy is
@@ -21,17 +26,25 @@ rendered from this file by `scripts/render-customer-role-template.js`.
 
 - **A published version never changes.** Its SHA-256 is pinned in
   `published-templates.json` and a test fails if the file differs.
-- **A permission change is a new version.** Changing the inline policy, the
-  managed policies or the trust policy bumps `CUSTOMER_ROLE_CONTRACT_VERSION`
-  (`backend/src/services/connect-policy-compare.ts`). It also adds a new
-  `devcontrol-role.v{n}.template.json` and a new entry here. The earlier file
-  stays byte-identical.
+- **A permission change is a new version.** Changing the inline policies, the
+  managed policies or the trust policy adds a new
+  `devcontrol-role.v{n}.template.json`, a new entry here, a new role contract in
+  `ROLE_CONTRACT_MANIFEST` and `SUPPORTED_ROLE_CONTRACTS`
+  (`backend/src/services/connect-policy-compare.ts`), and the same entry in
+  `CUSTOMER_ROLE_TEMPLATES` (`backend/src/services/customer-role-template.ts`).
+  The earlier file stays byte-identical.
+- **Offering a version is one switch.** The offered contract
+  (`OFFERED_ROLE_CONTRACT`) is derived from `CURRENT_TEMPLATE_VERSION`, never set
+  on its own. The Connect page mirrors it as `OFFERED_TEMPLATE_VERSION`
+  (`app/(app)/connect-aws/offeredTemplate.ts`), pinned equal by a test.
 - **Parity with the manual setup** is a static test
   (`backend/src/__tests__/customer-role-template.static.test.ts`). The current
-  version's role must have exactly:
+  version's role must have exactly (and every published version is held to the
+  same checks):
   - the trust policy the Connect page shows;
   - the two managed policies;
-  - the inline policy JSON;
+  - each inline policy of its contract, in manifest order, statement-equal to
+    its `lib/aws/customer-role-*.json` file (which the manual setup shows);
   - the role-name and External ID rules the backend enforces.
 - **No real account IDs, External IDs, ARNs or bucket names** in this directory.
 - **Offline lint.** `scripts/lint-customer-role-policies.py` runs cfn-lint on every

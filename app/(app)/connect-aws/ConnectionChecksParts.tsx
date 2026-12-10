@@ -28,6 +28,14 @@ import {
   POLICIES_NOT_COMPARED_OWNER,
   POLICIES_TITLE,
   POLICIES_UNREADABLE,
+  POLICY_CO_DIFFERS,
+  POLICY_CO_MATCHES,
+  POLICY_CO_MISSING,
+  POLICY_CO_MISSING_WHY,
+  POLICY_DE_DIFFERS,
+  POLICY_DE_MATCHES,
+  POLICY_DE_MISSING,
+  POLICY_DE_MISSING_WHY,
   POLICY_READ_EXTRAS_DIFFERS,
   POLICY_READ_EXTRAS_MATCHES,
   POLICY_READ_EXTRAS_MISSING,
@@ -37,6 +45,7 @@ import {
   POLICY_SECURITY_AUDIT_MISSING,
   POLICY_VIEW_ONLY_ATTACHED,
   POLICY_VIEW_ONLY_MISSING,
+  POLICY_WHY_DIFFERS,
   REFUSED_SOURCE_LABELS,
   availableAgainAt,
   checkAgainCauseExternalId,
@@ -46,6 +55,9 @@ import {
   healthStale,
   policiesAlsoAttached,
   policiesTitleChecked,
+  policyUnreadableDenied,
+  policyUnreadableFailed,
+  policyUnreadableNoCause,
   refusedLine,
   refusedTitle,
 } from './connectAwsCopy'
@@ -81,22 +93,45 @@ export function healthView(health: ConnectionChecks['health'], now: number): { v
 // The role's policies (P1-P11)
 // ---------------------------------------------------------------------------
 
-type Mark = 'ok' | 'no' | 'unknown'
+/** ℹ (PR-1b part 2, D-3): a v2 policy that is missing. Neutral, never ✕, no banner. */
+type Mark = 'ok' | 'no' | 'unknown' | 'info'
 const MARKS: Record<Mark, { sign: string; className: string }> = {
   ok: { sign: '✓', className: 'text-ink-success' },
   no: { sign: '✕', className: 'text-ink-danger' },
   unknown: { sign: '?', className: 'text-ink-warning' },
+  info: { sign: 'ℹ', className: 'text-ink-muted' },
 }
 
+type ReadablePolicy = Extract<PolicyCheck, { unreadable: false }>
+export type PolicyLine = { mark: Mark; text: string; why?: string }
+
+/** An unreadable policy's line: the stored cause (B5), or the old hint for a compare saved without one. */
+function unreadableLine(policy: ReadablePolicy, field: keyof ReadablePolicy['unreadableCause'], name: string, noCause: string): PolicyLine {
+  const cause = policy.unreadableCause[field]
+  return { mark: 'unknown', text: cause === 'denied' ? policyUnreadableDenied(name) : cause === 'failed' ? policyUnreadableFailed(name) : noCause }
+}
+
+/**
+ * Template v2's two rows show only when the role has one of its policies (served verdicts, B1):
+ * a v1 role (both missing) gets no row and no message (D-2), whatever the offered version.
+ */
+export function showsTemplateV2Rows(policy: ReadablePolicy): boolean {
+  const { computeOptimizerRead: co, denyExtras: de } = policy
+  return co !== null && de !== null && !(co === 'missing' && de === 'missing')
+}
+
+/** SecurityAudit / ViewOnlyAccess were read and one of them is attached: the DenyExtras why is true. */
+const managedPolicyEvaluatedAttached = (policy: ReadablePolicy) => policy.securityAudit === 'attached' || policy.viewOnlyAccess === 'attached'
+
 /** One verdict line per policy, in the order the setup lists them. */
-export function policyLines(policy: Extract<PolicyCheck, { unreadable: false }>): { mark: Mark; text: string }[] {
-  const readExtras: Record<typeof policy.readExtras, { mark: Mark; text: string }> = {
+export function policyLines(policy: ReadablePolicy): PolicyLine[] {
+  const readExtras: Record<typeof policy.readExtras, PolicyLine> = {
     matches: { mark: 'ok', text: POLICY_READ_EXTRAS_MATCHES },
     differs: { mark: 'no', text: POLICY_READ_EXTRAS_DIFFERS },
     missing: { mark: 'no', text: POLICY_READ_EXTRAS_MISSING },
-    unreadable: { mark: 'unknown', text: POLICY_READ_EXTRAS_UNREADABLE },
+    unreadable: unreadableLine(policy, 'readExtras', 'DevControlReadExtras', POLICY_READ_EXTRAS_UNREADABLE),
   }
-  return [
+  const lines: PolicyLine[] = [
     policy.securityAudit === 'attached'
       ? { mark: 'ok', text: POLICY_SECURITY_AUDIT_ATTACHED }
       : { mark: 'no', text: POLICY_SECURITY_AUDIT_MISSING },
@@ -105,6 +140,25 @@ export function policyLines(policy: Extract<PolicyCheck, { unreadable: false }>)
       : { mark: 'no', text: POLICY_VIEW_ONLY_MISSING },
     readExtras[policy.readExtras],
   ]
+  if (!showsTemplateV2Rows(policy)) return lines
+  const co: Record<string, PolicyLine> = {
+    matches: { mark: 'ok', text: POLICY_CO_MATCHES },
+    differs: { mark: 'no', text: POLICY_CO_DIFFERS },
+    missing: { mark: 'info', text: POLICY_CO_MISSING, why: POLICY_CO_MISSING_WHY },
+    unreadable: unreadableLine(policy, 'computeOptimizerRead', 'DevControlComputeOptimizerRead', policyUnreadableNoCause('DevControlComputeOptimizerRead')),
+  }
+  const de: Record<string, PolicyLine> = {
+    matches: { mark: 'ok', text: POLICY_DE_MATCHES },
+    differs: { mark: 'no', text: POLICY_DE_DIFFERS },
+    missing: managedPolicyEvaluatedAttached(policy) ? { mark: 'info', text: POLICY_DE_MISSING, why: POLICY_DE_MISSING_WHY } : { mark: 'info', text: POLICY_DE_MISSING },
+    unreadable: unreadableLine(policy, 'denyExtras', 'DevControlDenyExtras', policyUnreadableNoCause('DevControlDenyExtras')),
+  }
+  return [...lines, co[policy.computeOptimizerRead as string], de[policy.denyExtras as string]]
+}
+
+/** Whether any policy the panel lists differs: then ONE shared compare note under the list. */
+export function anyPolicyDiffers(policy: ReadablePolicy): boolean {
+  return policy.readExtras === 'differs' || (showsTemplateV2Rows(policy) && (policy.computeOptimizerRead === 'differs' || policy.denyExtras === 'differs'))
 }
 
 export function RolePolicies({ policy, isOwner, now }: { policy: PolicyCheck | null; isOwner: boolean; now: number }) {
@@ -123,10 +177,14 @@ export function RolePolicies({ policy, isOwner, now }: { policy: PolicyCheck | n
             {policyLines(policy).map((line) => (
               <li key={line.text} className="flex items-start gap-2.5 text-ui text-ink-body" data-mark={line.mark}>
                 <span aria-hidden="true" className={`font-semibold shrink-0 ${MARKS[line.mark].className}`}>{MARKS[line.mark].sign}</span>
-                {line.text}
+                <span>
+                  {line.text}
+                  {line.why && <span className="block text-meta text-ink-muted mt-0.5" data-testid="policy-why">{line.why}</span>}
+                </span>
               </li>
             ))}
           </ul>
+          {anyPolicyDiffers(policy) && <p className="mt-2 text-meta text-ink-muted" data-testid="policy-why-differs">{POLICY_WHY_DIFFERS}</p>}
           {policy.readOnlyAccess && <p className="mt-2 text-meta text-ink-body" data-testid="policy-read-only-access">{POLICY_READ_ONLY_ACCESS}</p>}
           {(policy.otherAwsManaged.length > 0 || policy.otherCount > 0) && (
             <p className="mt-2 text-meta text-ink-muted" data-testid="policy-also-attached">

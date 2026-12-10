@@ -97,7 +97,9 @@ describe('LS3 off unless everything is valid', () => {
     ['the switch "false"', { CONNECT_LAUNCH_STACK_ENABLED: 'false' }],
     ['no template URL', { CONNECT_TEMPLATE_URL: undefined }],
     ['no template version', { CONNECT_TEMPLATE_VERSION: undefined }],
-    ['an unpublished version', { CONNECT_TEMPLATE_VERSION: '2' }],
+    // v2 is in the manifest (PR-1b part 2) but not offerable while the offered contract is 1 (review N-4).
+    ['a published version that isn\'t offered (v2)', { CONNECT_TEMPLATE_VERSION: '2' }],
+    ['an unpublished version (v3)', { CONNECT_TEMPLATE_VERSION: '3' }],
     ['an inherited property as a version', { CONNECT_TEMPLATE_VERSION: 'constructor' }],
     ['a bad Region', { CONNECT_LAUNCH_STACK_REGION: 'us-east-1.evil.test' }],
     ['an empty Region', { CONNECT_LAUNCH_STACK_REGION: '' }],
@@ -185,25 +187,46 @@ describe('LS5 the startup line', () => {
   });
 });
 
-describe('LS6 the configured version must implement the running permission contract', () => {
-  it('a build whose contract moved past v1 refuses to offer template v1', () => {
+describe('LS6 the configured version must implement the offered contract', () => {
+  /** customer-role-template with CURRENT_TEMPLATE_VERSION (and so the offered contract) simulated. */
+  function offering(version: '1' | '2', check: (template: typeof import('../customer-role-template'), launch: typeof import('../launch-stack')) => void) {
     jest.isolateModules(() => {
-      jest.doMock('../connect-policy-compare', () => ({
-        ...jest.requireActual('../connect-policy-compare'),
-        CUSTOMER_ROLE_CONTRACT_VERSION: 2,
-      }));
+      jest.doMock('../customer-role-template', () => {
+        const actual = jest.requireActual('../customer-role-template');
+        const OFFERED_ROLE_CONTRACT = actual.CUSTOMER_ROLE_TEMPLATES[version].contractVersion;
+        return {
+          ...actual,
+          CURRENT_TEMPLATE_VERSION: version,
+          OFFERED_ROLE_CONTRACT,
+          // The real function, against the simulated offered contract.
+          isOfferableTemplateVersion: (v: string) => actual.isOfferableTemplateVersion(v, OFFERED_ROLE_CONTRACT),
+        };
+      });
       // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const template = require('../customer-role-template') as typeof import('../customer-role-template');
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const launch = require('../launch-stack') as typeof import('../launch-stack');
+      check(require('../customer-role-template'), require('../launch-stack'));
+    });
+    jest.dontMock('../customer-role-template');
+  }
+
+  it('a build offering v2 (simulated) refuses to offer template v1, and offers v2 at its own URL', () => {
+    offering('2', (template, launch) => {
       expect(template.isOfferableTemplateVersion('1')).toBe(false);
+      expect(template.isOfferableTemplateVersion('2')).toBe(true);
       expect(launch.launchStackFor(EXTERNAL_ID, VALID)).toBeNull();
       expect(launch.launchStackStateLine(VALID)).toBe('[connect] Launch stack: misconfigured (CONNECT_TEMPLATE_VERSION, CONNECT_TEMPLATE_URL)');
+      const v2 = { ...VALID, CONNECT_TEMPLATE_VERSION: '2', CONNECT_TEMPLATE_URL: VALID.CONNECT_TEMPLATE_URL!.replace('/v1/devcontrol-role.v1.json', '/v2/devcontrol-role.v2.json') };
+      expect(launch.launchStackFor(EXTERNAL_ID, v2)).not.toBeNull();
     });
-    jest.dontMock('../connect-policy-compare');
   });
 
-  it('the running build offers v1', () => {
+  it('the running build (offering v1) offers v1 and refuses the prepared v2', () => {
     expect(launchStackFor(EXTERNAL_ID, VALID)).not.toBeNull();
+    const v2 = { ...VALID, CONNECT_TEMPLATE_VERSION: '2', CONNECT_TEMPLATE_URL: VALID.CONNECT_TEMPLATE_URL!.replace('/v1/devcontrol-role.v1.json', '/v2/devcontrol-role.v2.json') };
+    expect(launchStackFor(EXTERNAL_ID, v2)).toBeNull();
+    expect(launchStackStateLine(v2)).toBe('[connect] Launch stack: misconfigured (CONNECT_TEMPLATE_VERSION, CONNECT_TEMPLATE_URL)');
+    offering('1', (template, launch) => {
+      expect(template.isOfferableTemplateVersion('1')).toBe(true);
+      expect(launch.launchStackFor(EXTERNAL_ID, VALID)).not.toBeNull();
+    });
   });
 });

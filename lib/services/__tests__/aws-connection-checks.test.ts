@@ -47,8 +47,47 @@ describe('parseConnectionChecks', () => {
       health: { state: 'failing', lastResult: 'failing', checkedAt: AT, failingSince: AT },
       roleReplacedAt: null,
       permissionCheck: { checks: [{ action: 'ce:GetCostAndUsage', status: 'denied' }], checkedAt: AT },
-      policyCheck: { unreadable: false, securityAudit: 'attached', viewOnlyAccess: 'missing', readExtras: 'differs', readOnlyAccess: false, otherAwsManaged: ['AWSSupportAccess'], otherCount: 2, checkedAt: AT },
+      // A server from before PR-1b part 2 sends no v2 verdicts, status or causes: null, 'unknown', none.
+      policyCheck: {
+        unreadable: false, securityAudit: 'attached', viewOnlyAccess: 'missing', readExtras: 'differs', readOnlyAccess: false, otherAwsManaged: ['AWSSupportAccess'], otherCount: 2,
+        computeOptimizerRead: null, denyExtras: null, contractStatus: 'unknown', unreadableCause: {}, checkedAt: AT,
+      },
       refusedSources: { scannedAt: AT, sources: [{ source: 'ec2', action: 'ec2:DescribeInstances' }] },
+    })
+  })
+
+  describe('PR-1b part 2: the v2 verdicts (B1), the served status (B2) and the causes (B5)', () => {
+    const served = (over: Record<string, unknown>) => parseConnectionChecks({ ...body, policyCheck: { ...body.policyCheck, readExtras: 'matches', ...over } })!.policyCheck
+
+    it('keeps known v2 verdicts; anything else is null', () => {
+      expect(served({ computeOptimizerRead: 'matches', denyExtras: 'unreadable' })).toMatchObject({ computeOptimizerRead: 'matches', denyExtras: 'unreadable' })
+      expect(served({ computeOptimizerRead: 'outdated', denyExtras: 2 })).toMatchObject({ computeOptimizerRead: null, denyExtras: null })
+    })
+
+    it('passes the served contractStatus through as is, even where the verdicts alone would say otherwise: the page never decides it', () => {
+      // All three match (a local rule would say current or supported), but the server said unknown.
+      expect(served({ computeOptimizerRead: 'matches', denyExtras: 'matches', contractStatus: 'unknown' })).toMatchObject({ contractStatus: 'unknown' })
+      // A v1 role's verdicts (a local rule would say current), but the server said partial.
+      expect(served({ computeOptimizerRead: 'missing', denyExtras: 'missing', contractStatus: 'partial' })).toMatchObject({ contractStatus: 'partial' })
+      for (const status of ['current', 'supported', 'partial', 'differs', 'capable', 'unknown']) {
+        expect(served({ computeOptimizerRead: 'missing', denyExtras: 'missing', contractStatus: status })).toMatchObject({ contractStatus: status })
+      }
+      expect(served({ contractStatus: 'outdated' })).toMatchObject({ contractStatus: 'unknown' })
+      expect(served({ contractStatus: 2 })).toMatchObject({ contractStatus: 'unknown' })
+    })
+
+    it('keeps a known cause only for an unreadable verdict', () => {
+      expect(served({ readExtras: 'unreadable', computeOptimizerRead: 'unreadable', denyExtras: 'matches', unreadableCause: { readExtras: 'denied', computeOptimizerRead: 'failed', denyExtras: 'failed' } }))
+        .toMatchObject({ unreadableCause: { readExtras: 'denied', computeOptimizerRead: 'failed' } })
+      const parsed = served({ readExtras: 'unreadable', unreadableCause: { readExtras: 'timeout' } })
+      expect(parsed && !parsed.unreadable && parsed.unreadableCause).toEqual({})
+      expect(served({ unreadableCause: 'denied' })).toMatchObject({ unreadableCause: {} })
+    })
+
+    it('never carries the role contract version or the offered contract', () => {
+      const parsed = served({ computeOptimizerRead: 'matches', denyExtras: 'matches', roleContractVersion: 2, contractStatus: 'supported' })
+      expect(parsed).not.toHaveProperty('roleContractVersion')
+      expect(parsed).not.toHaveProperty('contractVersion')
     })
   })
 

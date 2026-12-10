@@ -19,9 +19,7 @@
  * policy, DevControlComputeOptimizerRead (lib/aws/customer-role-co-policy.json),
  * and leaves DevControlReadExtras unchanged. The compare gives it its own verdict
  * and derives the role's contract (roleContractVersion), so a v1 role reads
- * "contract 1, Compute Optimizer policy missing", never "differs". Both are saved
- * with the compare (policy_result) and served nowhere yet: the Connect page and
- * CUSTOMER_ROLE_CONTRACT_VERSION stay v1 until v2 is published.
+ * "contract 1, Compute Optimizer policy missing", never "differs".
  *
  * Role contract v2 has a third inline policy, DevControlDenyExtras
  * (lib/aws/customer-role-deny-extras-policy.json; founder rulings on Q5, Dec 7). The
@@ -29,6 +27,13 @@
  * from how many policies a role has: v2 only when all three match, v1 only when
  * DevControlReadExtras matches and both others are missing. Anything else keeps
  * each policy's own verdict. Neither v2 policy counts as "another inline policy".
+ *
+ * PR-1b part 2 (Option B, Dec 9): the offered contract (OFFERED_ROLE_CONTRACT, the current
+ * template's; 1 today) is kept apart from the contracts a role may validly implement
+ * (SUPPORTED_ROLE_CONTRACTS, 1 and 2). contractStatusOf says, from the verdicts alone,
+ * whether a role is current, supported, partial, differs, capable or unknown; only the
+ * backend decides it, and the Connect page shows it through the per-policy lines only.
+ * A refused or failed GetRolePolicy now keeps its cause ('denied' | 'failed').
  */
 import { createHash } from 'crypto';
 import { GetRolePolicyCommand, ListAttachedRolePoliciesCommand, ListRolePoliciesCommand } from '@aws-sdk/client-iam';
@@ -39,6 +44,7 @@ import CUSTOMER_ROLE_INLINE_POLICY from '../config/customer-role-inline-policy.j
 import CUSTOMER_ROLE_CO_POLICY from '../config/customer-role-co-policy.json';
 // A copy of lib/aws/customer-role-deny-extras-policy.json; connect-policy-compare.test.ts fails unless identical.
 import CUSTOMER_ROLE_DENY_EXTRAS_POLICY from '../config/customer-role-deny-extras-policy.json';
+import { OFFERED_ROLE_CONTRACT, type RoleContract } from './customer-role-template';
 
 export const SECURITY_AUDIT_ARN = 'arn:aws:iam::aws:policy/SecurityAudit';
 export const VIEW_ONLY_ACCESS_ARN = 'arn:aws:iam::aws:policy/job-function/ViewOnlyAccess';
@@ -54,8 +60,12 @@ const AWS_MANAGED_PREFIX = 'arn:aws:iam::aws:policy/';
 export const MAX_PAGES = 3;
 const PAGE_SIZE = 100;
 
-/** The permission contract the compare checks against (D1-D8). D2's template v2 bumps it. */
-export const CUSTOMER_ROLE_CONTRACT_VERSION = 1;
+/**
+ * The role contracts a connected role may validly implement (Option B): v1 stays valid
+ * with no prompt after v2 is offered, and v2 is valid while v1 is still offered. Which
+ * one new connections get is OFFERED_ROLE_CONTRACT (customer-role-template.ts).
+ */
+export const SUPPORTED_ROLE_CONTRACTS: readonly RoleContract[] = [1, 2];
 
 export type ReadExtrasVerdict = 'matches' | 'differs' | 'missing' | 'unreadable';
 export type ComputeOptimizerReadVerdict = ReadExtrasVerdict;
@@ -92,6 +102,29 @@ export const ROLE_CONTRACT_MANIFEST: Readonly<Record<1 | 2, readonly RoleContrac
  */
 export type RoleContractVersion = 1 | 2 | 'capable' | 'unknown' | 'none';
 
+/**
+ * The role's standing against what DevControl offers, decided here and nowhere else:
+ *   'current'    it implements the offered contract;
+ *   'supported'  it implements another supported contract (a v1 role once v2 is offered,
+ *                or a v2 role while v1 is): valid, never "outdated", no prompt;
+ *   'partial'    DevControlReadExtras matches and exactly one of the two v2 policies
+ *                matches, the other missing (a role part-way to v2);
+ *   'differs'    any of the three policies differs, or DevControlReadExtras is missing;
+ *   'capable'    ReadOnlyAccess is attached and the role is not v2;
+ *   'unknown'    the compare, or one of the three inline policies, could not be read,
+ *                or a saved compare lacks a verdict (savedContractStatus).
+ */
+export type RoleContractStatus = 'current' | 'supported' | 'partial' | 'differs' | 'capable' | 'unknown';
+export const ROLE_CONTRACT_STATUSES: readonly RoleContractStatus[] = ['current', 'supported', 'partial', 'differs', 'capable', 'unknown'];
+
+/** Why GetRolePolicy gave no document: AWS refused it, or it failed or timed out. */
+export type UnreadableCause = 'denied' | 'failed';
+/** The verdict fields of the three contract policies, in ROLE_CONTRACT_POLICIES order. */
+export const INLINE_VERDICT_FIELDS = ['readExtras', 'computeOptimizerRead', 'denyExtras'] as const;
+export type InlineVerdictField = (typeof INLINE_VERDICT_FIELDS)[number];
+const INLINE_VERDICTS: readonly InlinePolicyVerdict[] = ['matches', 'differs', 'missing', 'unreadable'];
+const isInlineVerdict = (v: unknown): v is InlinePolicyVerdict => typeof v === 'string' && (INLINE_VERDICTS as readonly string[]).includes(v);
+
 export type PolicyCompareResult =
   | {
       unreadable: false;
@@ -103,14 +136,20 @@ export type PolicyCompareResult =
       otherAwsManaged: string[];
       /** Customer-managed policies and inline policies other than the ROLE_CONTRACT_POLICIES. */
       otherCount: number;
-      /** The contract the compare checks against (CUSTOMER_ROLE_CONTRACT_VERSION); saved as policy_contract_version. */
+      /**
+       * The OFFERED contract at compare time (OFFERED_ROLE_CONTRACT); saved as policy_contract_version.
+       * Not the role's contract: under an offered v2 a v1 role is saved with 2 here. Nothing may read
+       * "outdated" from it; the role's own contract is roleContractVersion, its standing contractStatusOf.
+       */
       contractVersion: number;
       /** Absent on compares saved before role contract v2 existed. */
       computeOptimizerRead?: ComputeOptimizerReadVerdict;
       /** Absent on compares saved before DevControlDenyExtras existed. */
       denyExtras?: DenyExtrasVerdict;
-      /** Absent on compares saved before role contract v2 existed: read it with savedRoleContractVersion. */
+      /** Absent on compares saved before role contract v2 existed. Never trusted when read back: savedRoleContractVersion recomputes it. */
       roleContractVersion?: RoleContractVersion;
+      /** For each verdict that is 'unreadable', why (PR-1b part 2, B5). Absent on older compares. */
+      unreadableCause?: Partial<Record<InlineVerdictField, UnreadableCause>>;
     }
   | { unreadable: true; contractVersion: number; roleContractVersion?: RoleContractVersion };
 
@@ -168,7 +207,7 @@ export function expectedReadExtras(accountId: string): string {
   return canonicalPolicy(doc)!;
 }
 
-/** SHA-256 of the canonical contract JSON (placeholder kept), pinned by a test to CUSTOMER_ROLE_CONTRACT_VERSION. */
+/** SHA-256 of the canonical DevControlReadExtras (placeholder kept), pinned by a test to role contract v1 (unchanged in v2). */
 export function contractFingerprint(): string {
   return createHash('sha256').update(canonicalPolicy(CUSTOMER_ROLE_INLINE_POLICY)!).digest('hex');
 }
@@ -266,10 +305,59 @@ export function roleContractVersionOf(verdicts: {
   return 'none';
 }
 
-/** A saved compare's role contract; 'unknown' when none is saved or it predates role contract v2. */
+/**
+ * The role's standing (RoleContractStatus) from the compare's verdicts, against `offered`
+ * (OFFERED_ROLE_CONTRACT unless a test simulates another).
+ */
+export function contractStatusOf(
+  verdicts: { readExtras: ReadExtrasVerdict; computeOptimizerRead: ComputeOptimizerReadVerdict; denyExtras: DenyExtrasVerdict; readOnlyAccess: boolean },
+  offered: RoleContract = OFFERED_ROLE_CONTRACT
+): RoleContractStatus {
+  const contract = roleContractVersionOf(verdicts);
+  if (contract === offered) return 'current';
+  if (contract === 1 || contract === 2) return SUPPORTED_ROLE_CONTRACTS.includes(contract) ? 'supported' : 'unknown';
+  if (contract === 'capable' || contract === 'unknown') return contract;
+  // 'none': no policy is unreadable here (that is 'unknown'), so it is either a policy that
+  // differs or a missing DevControlReadExtras, or exactly one v2 policy matching beside it.
+  const policies = [verdicts.readExtras, verdicts.computeOptimizerRead, verdicts.denyExtras];
+  return verdicts.readExtras !== 'matches' || policies.includes('differs') ? 'differs' : 'partial';
+}
+
+/** A saved compare's three inline verdicts, only when all three are saved with a known value. */
+function savedVerdicts(saved: PolicyCompareResult | null | undefined) {
+  if (!saved || saved.unreadable !== false) return null;
+  const { readExtras, computeOptimizerRead, denyExtras } = saved as Record<string, unknown>;
+  if (!isInlineVerdict(readExtras) || !isInlineVerdict(computeOptimizerRead) || !isInlineVerdict(denyExtras)) return null;
+  return { readExtras, computeOptimizerRead, denyExtras, readOnlyAccess: saved.readOnlyAccess === true };
+}
+
+/**
+ * A saved compare's role contract, RECOMPUTED from its saved verdicts with today's manifest
+ * (PR-1b part 2, B3): the stored roleContractVersion is never trusted, because older code
+ * wrote it under older rules (#416 saved "2" for a role without DevControlDenyExtras).
+ * 'unknown' unless all three verdict fields are saved.
+ */
 export function savedRoleContractVersion(saved: PolicyCompareResult | null | undefined): RoleContractVersion {
-  const value = saved?.roleContractVersion;
-  return value === 1 || value === 2 || value === 'capable' || value === 'none' ? value : 'unknown';
+  const verdicts = savedVerdicts(saved);
+  return verdicts ? roleContractVersionOf(verdicts) : 'unknown';
+}
+
+/** A saved compare's standing against `offered`, recomputed like savedRoleContractVersion. */
+export function savedContractStatus(saved: PolicyCompareResult | null | undefined, offered: RoleContract = OFFERED_ROLE_CONTRACT): RoleContractStatus {
+  const verdicts = savedVerdicts(saved);
+  return verdicts ? contractStatusOf(verdicts, offered) : 'unknown';
+}
+
+/** A saved compare's unreadable causes: known causes, and only for verdicts that are 'unreadable'. */
+export function savedUnreadableCause(saved: PolicyCompareResult | null | undefined): Partial<Record<InlineVerdictField, UnreadableCause>> {
+  if (!saved || saved.unreadable !== false) return {};
+  const causes = (saved.unreadableCause ?? {}) as Record<string, unknown>;
+  const out: Partial<Record<InlineVerdictField, UnreadableCause>> = {};
+  for (const field of INLINE_VERDICT_FIELDS) {
+    const cause = causes[field];
+    if ((saved as Record<string, unknown>)[field] === 'unreadable' && (cause === 'denied' || cause === 'failed')) out[field] = cause;
+  }
+  return out;
 }
 
 class PageCapExceeded extends Error {}
@@ -328,14 +416,18 @@ export async function compareRolePolicies(params: {
   timeoutMs?: number;
 }): Promise<PolicyCompareResult> {
   const timeoutMs = params.timeoutMs ?? COMPARE_CALL_TIMEOUT_MS;
-  const unreadable: PolicyCompareResult = { unreadable: true, contractVersion: CUSTOMER_ROLE_CONTRACT_VERSION, roleContractVersion: 'unknown' };
+  const unreadable: PolicyCompareResult = { unreadable: true, contractVersion: OFFERED_ROLE_CONTRACT, roleContractVersion: 'unknown' };
   const roleName = roleNameOf(params.roleArn);
   if (!roleName || !/^\d{12}$/.test(params.accountId)) return unreadable;
   const send = (command: unknown) => withTimeout((signal) => params.iam.send(command, { abortSignal: signal }), timeoutMs);
-  const logFailure = (what: string, error: unknown) => {
+  const logFailure = (what: string, error: unknown): UnreadableCause => {
     const name = (error as { name?: unknown } | null)?.name;
-    console.warn(`[Policy compare] ${what}: ${isDenied(error) ? 'denied' : 'failed'} (${typeof name === 'string' ? name.slice(0, 64) : 'unknown error'}) for ${params.context}`);
+    const cause: UnreadableCause = isDenied(error) ? 'denied' : 'failed';
+    console.warn(`[Policy compare] ${what}: ${cause} (${typeof name === 'string' ? name.slice(0, 64) : 'unknown error'}) for ${params.context}`);
+    return cause;
   };
+  // B5: why each unreadable policy was unreadable ('failed' also covers the 5 s timeout).
+  const unreadableCause: Partial<Record<InlineVerdictField, UnreadableCause>> = {};
 
   let attachedArns: string[];
   let inlineNames: string[];
@@ -363,7 +455,7 @@ export async function compareRolePolicies(params: {
       const policy = await send(new GetRolePolicyCommand({ RoleName: roleName, PolicyName: READ_EXTRAS_POLICY_NAME }));
       readExtras = readExtrasVerdict(policy?.PolicyDocument, params.accountId);
     } catch (error: unknown) {
-      logFailure('reading DevControlReadExtras', error);
+      unreadableCause.readExtras = logFailure('reading DevControlReadExtras', error);
       readExtras = 'unreadable';
     }
   }
@@ -374,7 +466,7 @@ export async function compareRolePolicies(params: {
       const policy = await send(new GetRolePolicyCommand({ RoleName: roleName, PolicyName: COMPUTE_OPTIMIZER_POLICY_NAME }));
       computeOptimizerRead = computeOptimizerReadVerdict(policy?.PolicyDocument);
     } catch (error: unknown) {
-      logFailure('reading DevControlComputeOptimizerRead', error);
+      unreadableCause.computeOptimizerRead = logFailure('reading DevControlComputeOptimizerRead', error);
       computeOptimizerRead = 'unreadable';
     }
   }
@@ -386,7 +478,7 @@ export async function compareRolePolicies(params: {
       const policy = await send(new GetRolePolicyCommand({ RoleName: roleName, PolicyName: DENY_EXTRAS_POLICY_NAME }));
       denyExtras = denyExtrasVerdict(policy?.PolicyDocument);
     } catch (error: unknown) {
-      logFailure('reading DevControlDenyExtras', error);
+      unreadableCause.denyExtras = logFailure('reading DevControlDenyExtras', error);
       denyExtras = 'unreadable';
     }
   }
@@ -411,9 +503,10 @@ export async function compareRolePolicies(params: {
     readOnlyAccess,
     otherAwsManaged,
     otherCount,
-    contractVersion: CUSTOMER_ROLE_CONTRACT_VERSION,
+    contractVersion: OFFERED_ROLE_CONTRACT,
     computeOptimizerRead,
     denyExtras,
     roleContractVersion: roleContractVersionOf({ readExtras, computeOptimizerRead, denyExtras, readOnlyAccess }),
+    ...(Object.keys(unreadableCause).length > 0 ? { unreadableCause } : {}),
   };
 }

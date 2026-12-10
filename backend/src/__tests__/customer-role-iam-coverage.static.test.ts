@@ -844,7 +844,7 @@ describe('customer role contract v2 (Compute Optimizer PR-1): DevControlComputeO
       expect(v2Text().indexOf('"PolicyName": "DevControlDenyExtras"')).toBeGreaterThan(v2Text().indexOf('"PolicyName": "DevControlComputeOptimizerRead"'));
     });
 
-    it('is v1 plus DevControlComputeOptimizerRead and DevControlDenyExtras (these exact files) and the version labels, nothing else', () => {
+    it('is v1 plus DevControlComputeOptimizerRead and DevControlDenyExtras (these exact files), the version label and its own two descriptions, nothing else', () => {
       const v1 = JSON.parse(v1Text());
       const v2 = JSON.parse(v2Text());
       const role = v2.Resources.DevControlRole.Properties;
@@ -853,21 +853,24 @@ describe('customer role contract v2 (Compute Optimizer PR-1): DevControlComputeO
       expect(role.Policies[2].PolicyDocument).toEqual(denyExtrasDocument);
       expect(role.ManagedPolicyArns).toEqual(['arn:aws:iam::aws:policy/SecurityAudit', 'arn:aws:iam::aws:policy/job-function/ViewOnlyAccess']);
       expect(v2.Outputs.TemplateVersion.Value).toBe('2');
-      expect(v2.Description).toBe(v1.Description
-        .replace('template v1.', 'template v2.')
-        .replace('and the inline policy DevControlReadExtras.', 'and the inline policies DevControlReadExtras, DevControlComputeOptimizerRead and DevControlDenyExtras.'));
+      // Founder ruling Dec 9 (review M-1): v2's two descriptions are re-cut; v1's are hosted and locked.
+      expect(v2.Description).toBe('DevControl connection role (template v2)');
+      expect(role.Description).toBe('Role DevControl assumes to read AWS configuration and metadata. Its inline policies deny content reads and Compute Optimizer changes.');
       // Undo exactly those changes and v2 is v1.
       role.Policies.pop();
       role.Policies.pop();
-      role.Description = role.Description.replace('(template v2)', '(template v1)');
+      role.Description = v1.Resources.DevControlRole.Properties.Description;
       v2.Outputs.TemplateVersion.Value = '1';
       v2.Description = v1.Description;
       expect(v2).toEqual(v1);
     });
 
-    it('is not published: the manifest holds v1 only, and v1 keeps its pinned bytes', () => {
+    it('is prepared, not offered (PR-1b part 2): the manifest pins v1 and v2, and v1 keeps its pinned bytes', () => {
       const manifest = JSON.parse(fs.readFileSync(path.join(TEMPLATE_DIR, 'published-templates.json'), 'utf8'));
-      expect(Object.keys(manifest)).toEqual(['1']);
+      expect(Object.keys(manifest)).toEqual(['1', '2']);
+      expect(createHash('sha256').update(fs.readFileSync(path.join(TEMPLATE_DIR, 'devcontrol-role.v2.template.json'))).digest('hex'))
+        .toBe(manifest['2'].sourceSha256);
+      // Offered is customer-role-template.ts's CURRENT_TEMPLATE_VERSION, pinned to '1' by customer-role-template.static.test.ts TT9.
       // Also pinned by customer-role-template.static.test.ts TT9.
       expect(createHash('sha256').update(fs.readFileSync(path.join(TEMPLATE_DIR, 'devcontrol-role.v1.template.json'))).digest('hex'))
         .toBe('be50a2ead56e1052db83832692b388c0f42d0fafe8b3308e015b5888a974b0fe');

@@ -7,8 +7,12 @@ import awsAccountsService, { type ConnectAwsResult, type ConnectInitData } from 
 import {
   ATTACH_INTRO,
   BLOCKS_EXAMPLES,
+  BLOCKS_EXAMPLES_V2_EXTRA,
+  BLOCKS_FULL_V2,
   BLOCKS_INTRO,
+  BLOCKS_INTRO_V2,
   BLOCKS_SUMMARY,
+  BLOCKS_SUMMARY_V2,
   CF_FAILED_BODY,
   CF_FAILED_TITLE,
   CF_INTRO,
@@ -31,12 +35,20 @@ import {
   CHECKING_TITLE,
   CONNECT_BUTTON,
   CONNECT_NOT_READY,
+  CO_JSON_SUMMARY,
   COPY,
   COPY_INLINE_POLICY,
   COPY_POLICY,
+  DE_JSON_SUMMARY,
   EXTERNAL_ID_HINT,
   EXTERNAL_ID_LABEL,
   INLINE_JSON_SUMMARY,
+  ITEM_CO_AFTER,
+  ITEM_CO_BEFORE,
+  ITEM_CO_NAME,
+  ITEM_DE_AFTER,
+  ITEM_DE_BEFORE,
+  ITEM_DE_NAME,
   MANUAL_SETUP_ID,
   MANUAL_SUMMARY,
   NOTHING_SENT,
@@ -57,7 +69,8 @@ import {
 } from './connectAwsCopy'
 import { connectErrorView, type ConnectErrorView } from './connectAwsErrors'
 import { usableLaunchStack } from './launchStackUrl'
-import { CopyButton, DisconnectSentence, INLINE_POLICY_DENY_COUNT, INLINE_POLICY_JSON, PolicyJson } from './connectAwsParts'
+import { CO_POLICY_JSON, CopyButton, DE_POLICY_JSON, DisconnectSentence, INLINE_POLICY_DENY_COUNT, INLINE_POLICY_JSON, PolicyJson } from './connectAwsParts'
+import { offersTemplateV2 } from './offeredTemplate'
 
 /** Same rule the server applies to a new connection: a role with no IAM path whose name starts with DevControlRole. */
 const DEVCONTROL_ROLE_ARN = /^arn:aws:iam::\d{12}:role\/DevControlRole[\w+=,.@-]*$/
@@ -235,15 +248,21 @@ export function ConnectSetup({ initData, initError, onConnected, onAlreadyConnec
     </Step>
   )
 
+  // PR-1b part 2: template v2's items, JSON and blocks render only while v2 is the offered version.
+  const v2 = offersTemplateV2()
+  const blocksExamples = v2 ? [...BLOCKS_EXAMPLES, ...BLOCKS_EXAMPLES_V2_EXTRA] : BLOCKS_EXAMPLES
   const attachStep = (
     <Step n={2} title={STEP_ATTACH}>
       <p className="text-body text-ink-body mb-2">{ATTACH_INTRO}</p>
-      <ol className="list-decimal pl-5 space-y-1 text-body text-ink-body mb-4">
+      <ol className="list-decimal pl-5 space-y-1 text-body text-ink-body mb-4" data-testid="attach-items">
         <li>The AWS managed policy <strong className="text-ink">SecurityAudit</strong>.</li>
         <li>The AWS managed policy <strong className="text-ink">ViewOnlyAccess</strong> (<code className="font-mono text-meta text-ink-accent">job-function/ViewOnlyAccess</code>).</li>
         <li>
           An inline policy named <strong className="text-ink">DevControlReadExtras</strong> with the JSON below. It lets DevControl read your Cost Explorer totals and search your Resource Explorer index, and it blocks some reads DevControl does not need.
         </li>
+        {/* break-words: the name is one 30-character token; at 390 px it wraps inside its card (review L-1). */}
+        {v2 && <li>{ITEM_CO_BEFORE}<strong className="text-ink break-words">{ITEM_CO_NAME}</strong>{ITEM_CO_AFTER}</li>}
+        {v2 && <li>{ITEM_DE_BEFORE}<strong className="text-ink">{ITEM_DE_NAME}</strong>{ITEM_DE_AFTER}</li>}
       </ol>
       <details className="mb-3 rounded-xl border border-slate-200">
         <summary className="cursor-pointer px-4 py-3 text-ui font-medium text-ink">{INLINE_JSON_SUMMARY}</summary>
@@ -255,21 +274,39 @@ export function ConnectSetup({ initData, initError, onConnected, onAlreadyConnec
           <CopyButton text={INLINE_POLICY_JSON} label={COPY_INLINE_POLICY} />
         </div>
       </details>
-      <details className="mb-4 rounded-xl border border-slate-200">
-        <summary className="cursor-pointer px-4 py-3 text-ui font-medium text-ink">{BLOCKS_SUMMARY}</summary>
+      {v2 && (
+        <>
+          <details className="mb-3 rounded-xl border border-slate-200">
+            <summary className="cursor-pointer px-4 py-3 text-ui font-medium text-ink break-words">{CO_JSON_SUMMARY}</summary>
+            <div className="px-4 pb-4">
+              <PolicyJson json={CO_POLICY_JSON} testId="co-policy" />
+              <CopyButton text={CO_POLICY_JSON} label={COPY_INLINE_POLICY} />
+            </div>
+          </details>
+          <details className="mb-3 rounded-xl border border-slate-200">
+            <summary className="cursor-pointer px-4 py-3 text-ui font-medium text-ink break-words">{DE_JSON_SUMMARY}</summary>
+            <div className="px-4 pb-4">
+              <PolicyJson json={DE_POLICY_JSON} testId="deny-extras-policy" />
+              <CopyButton text={DE_POLICY_JSON} label={COPY_INLINE_POLICY} />
+            </div>
+          </details>
+        </>
+      )}
+      <details className="mb-4 rounded-xl border border-slate-200" data-testid="blocks-panel">
+        <summary className="cursor-pointer px-4 py-3 text-ui font-medium text-ink">{v2 ? BLOCKS_SUMMARY_V2 : BLOCKS_SUMMARY}</summary>
         <div className="px-4 pb-4">
-          <p className="text-meta text-ink-body mb-2">{BLOCKS_INTRO}</p>
+          <p className="text-meta text-ink-body mb-2">{v2 ? BLOCKS_INTRO_V2 : BLOCKS_INTRO}</p>
           <ul className="list-disc pl-5 space-y-1 text-meta text-ink-body mb-2">
-            {BLOCKS_EXAMPLES.map(({ actions, what }) => (
+            {blocksExamples.map(({ actions, what }) => (
               <li key={actions.join(',')}>
                 {actions.map((action, i) => (
-                  <span key={action}>{i > 0 && ', '}<code className="font-mono text-meta text-ink-accent">{action}</code></span>
+                  <span key={action}>{i > 0 && ', '}<code className="font-mono text-meta text-ink-accent break-words">{action}</code></span>
                 ))}
                 {what && `: ${what}`}
               </li>
             ))}
           </ul>
-          <p className="text-meta text-ink-muted">{blocksFullList(INLINE_POLICY_DENY_COUNT)}</p>
+          <p className="text-meta text-ink-muted">{v2 ? BLOCKS_FULL_V2 : blocksFullList(INLINE_POLICY_DENY_COUNT)}</p>
         </div>
       </details>
       <p className="text-meta text-ink-muted mb-2">{POLICIES_NOTE}</p>

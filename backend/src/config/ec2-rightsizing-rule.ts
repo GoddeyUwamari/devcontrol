@@ -98,7 +98,7 @@ export type Ec2RightsizingRule = typeof EC2_RIGHTSIZING_RULE;
  * THE gate for EC2 rightsizing (C4b review B-1): the one source of truth for
  * whether DevControl may call AWS Compute Optimizer at all. It is on only while
  * the catalog rule `ec2_rightsizing` is 'implemented'. The rule stays 'planned'
- * until the role contract v2 publication PR flips it, so today it is off and:
+ * until PR-2 (rightsizing itself) flips it, so today it is off and:
  *   - the scan's detector does not run (CostOptimizationService.rightsizingEnabled);
  *   - the post-connect permission check (Connect and Check again) builds no
  *     Compute Optimizer client and makes no Compute Optimizer call

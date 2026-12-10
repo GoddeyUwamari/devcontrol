@@ -231,17 +231,33 @@ export interface RefusedSource {
   action: string
 }
 
+export type InlinePolicyVerdict = 'matches' | 'differs' | 'missing' | 'unreadable'
+/** Why GetRolePolicy gave no document (PR-1b part 2, B5): AWS refused it, or it failed or timed out. */
+export type UnreadableCause = 'denied' | 'failed'
+/**
+ * The role's standing against what DevControl offers (PR-1b part 2, B2). DECIDED BY THE SERVER ONLY:
+ * the page passes the served value through and never derives it from the verdicts.
+ */
+export type RoleContractStatus = 'current' | 'supported' | 'partial' | 'differs' | 'capable' | 'unknown'
+
 export type PolicyCheck =
   | {
       unreadable: false
       securityAudit: 'attached' | 'missing'
       viewOnlyAccess: 'attached' | 'missing'
-      readExtras: 'matches' | 'differs' | 'missing' | 'unreadable'
+      readExtras: InlinePolicyVerdict
       readOnlyAccess: boolean
       /** Other AWS-managed policies, by their public names. */
       otherAwsManaged: string[]
       /** Customer-managed and other inline policies: a count only, never their names. */
       otherCount: number
+      /** Template v2's two inline policies (B1). null: not served (an older server or compare) or not a known verdict. */
+      computeOptimizerRead: InlinePolicyVerdict | null
+      denyExtras: InlinePolicyVerdict | null
+      /** The server's recomputed standing; 'unknown' when not served or not a known value. */
+      contractStatus: RoleContractStatus
+      /** Each unreadable policy's stored cause, when the server has one. */
+      unreadableCause: Partial<Record<'readExtras' | 'computeOptimizerRead' | 'denyExtras', UnreadableCause>>
       checkedAt: string
     }
   | { unreadable: true; checkedAt: string }
@@ -342,6 +358,22 @@ function isKnownRefusedSource(s: unknown): s is RefusedSource {
 }
 const ATTACHED: readonly string[] = ['attached', 'missing']
 const READ_EXTRAS: readonly string[] = ['matches', 'differs', 'missing', 'unreadable']
+const CONTRACT_STATUSES: readonly string[] = ['current', 'supported', 'partial', 'differs', 'capable', 'unknown']
+const UNREADABLE_CAUSES: readonly string[] = ['denied', 'failed']
+const INLINE_FIELDS = ['readExtras', 'computeOptimizerRead', 'denyExtras'] as const
+const inlineVerdict = (value: unknown): InlinePolicyVerdict | null =>
+  typeof value === 'string' && READ_EXTRAS.includes(value) ? (value as InlinePolicyVerdict) : null
+
+/** The served causes: known causes only, and only for a verdict that is unreadable. */
+function unreadableCauses(policy: Record<string, unknown>, verdicts: Record<(typeof INLINE_FIELDS)[number], InlinePolicyVerdict | null>) {
+  const served = (policy.unreadableCause && typeof policy.unreadableCause === 'object' ? policy.unreadableCause : {}) as Record<string, unknown>
+  const out: Partial<Record<(typeof INLINE_FIELDS)[number], UnreadableCause>> = {}
+  for (const field of INLINE_FIELDS) {
+    const cause = served[field]
+    if (verdicts[field] === 'unreadable' && typeof cause === 'string' && UNREADABLE_CAUSES.includes(cause)) out[field] = cause as UnreadableCause
+  }
+  return out
+}
 
 /** The date a display state needs (null: none), so a state is never shown without it. */
 function healthDateFor(state: string, health: Record<string, unknown>): unknown {
@@ -389,14 +421,22 @@ export function parseConnectionChecks(body: unknown): ConnectionChecks | null {
       && typeof policy.viewOnlyAccess === 'string' && ATTACHED.includes(policy.viewOnlyAccess)
       && typeof policy.readExtras === 'string' && READ_EXTRAS.includes(policy.readExtras)
     ) {
+      const readExtras = policy.readExtras as InlinePolicyVerdict
+      const computeOptimizerRead = inlineVerdict(policy.computeOptimizerRead)
+      const denyExtras = inlineVerdict(policy.denyExtras)
       policyCheck = {
         unreadable: false,
         securityAudit: policy.securityAudit as 'attached' | 'missing',
         viewOnlyAccess: policy.viewOnlyAccess as 'attached' | 'missing',
-        readExtras: policy.readExtras as 'matches' | 'differs' | 'missing' | 'unreadable',
+        readExtras,
         readOnlyAccess: policy.readOnlyAccess === true,
         otherAwsManaged: Array.isArray(policy.otherAwsManaged) ? policy.otherAwsManaged.filter((n): n is string => typeof n === 'string') : [],
         otherCount: typeof policy.otherCount === 'number' && Number.isInteger(policy.otherCount) && policy.otherCount > 0 ? policy.otherCount : 0,
+        computeOptimizerRead,
+        denyExtras,
+        // Passed through as served (B2: the server decides it); anything else is 'unknown'.
+        contractStatus: typeof policy.contractStatus === 'string' && CONTRACT_STATUSES.includes(policy.contractStatus) ? (policy.contractStatus as RoleContractStatus) : 'unknown',
+        unreadableCause: unreadableCauses(policy, { readExtras, computeOptimizerRead, denyExtras }),
         checkedAt: policy.checkedAt,
       }
     }

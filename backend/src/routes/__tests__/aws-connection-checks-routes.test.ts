@@ -342,6 +342,8 @@ describe('POST /api/aws/accounts: the new connection\'s checks are saved', () =>
     expect(row.policy_result).toMatchObject({ unreadable: false, securityAudit: 'attached', viewOnlyAccess: 'attached', readExtras: 'missing' });
     expect(res.body.permissionCheck.checks).toHaveLength(6);
     expect(res.body.checks).toMatchObject({ health: { state: 'ok' }, permissionCheck: { trigger: 'connect' }, policyCheck: { trigger: 'connect', securityAudit: 'attached' } });
+    // PR-1b part 2 (B1): the v2 verdicts and the backend-decided status are served (no ReadExtras here: differs).
+    expect(res.body.checks.policyCheck).toMatchObject({ readExtras: 'missing', computeOptimizerRead: 'missing', denyExtras: 'missing', roleContractVersion: 'none', contractStatus: 'differs', unreadableCause: {}, contractVersion: 1 });
     expect(JSON.stringify(res.body.checks)).not.toMatch(/AROA|placeholder-external-id|arn:aws:iam::\d{12}:role/);
   });
 

@@ -67,8 +67,29 @@ export const BLOCKS_EXAMPLES: readonly { actions: readonly string[]; what: strin
   { actions: ['cloudtrail:LookupEvents', 'cloudformation:GetTemplate'], what: null },
 ]
 export const blocksFullList = (count: number) => `The full list of ${count} actions is in the JSON above.`
-export const POLICIES_NOTE = 'These policies let DevControl read configuration and metadata. They do not let it read the contents of your S3 objects or DynamoDB items, and they grant no write access.'
-export const READ_ONLY_ACCESS_NOTE = 'Already connected with ReadOnlyAccess? It keeps working. To narrow it, attach the three policies above first, then detach ReadOnlyAccess.'
+// PR-1b part 2 (D-4, locked mock board 0 rows 6-7): live on the v1 page too. "grant no write access"
+// and "the three policies" are retired.
+export const POLICIES_NOTE = 'These policies let DevControl read configuration and metadata. They do not let it read the contents of your S3 objects or DynamoDB items, and they don’t let it change, stop or delete your resources.'
+export const READ_ONLY_ACCESS_NOTE = 'Already connected with ReadOnlyAccess? It keeps working. To narrow it, attach the policies above first, then detach ReadOnlyAccess.'
+
+// PR-1b part 2 (locked mock board 0 rows 2-5): template v2's manual setup. Rendered ONLY while the
+// offered template version is '2' (offeredTemplate.ts); never says "rightsizing".
+export const ITEM_CO_NAME = 'DevControlComputeOptimizerRead'
+export const ITEM_CO_BEFORE = 'An inline policy named '
+export const ITEM_CO_AFTER = ' with the JSON below. It allows three reads from AWS Compute Optimizer and denies every Compute Optimizer action that changes it. DevControl doesn’t use it yet; it’s included so a planned DevControl feature can use it without another change to your role.'
+export const ITEM_DE_NAME = 'DevControlDenyExtras'
+export const ITEM_DE_BEFORE = 'An inline policy named '
+export const ITEM_DE_AFTER = ' with the JSON below. It only denies. AWS added ten actions to SecurityAudit and ViewOnlyAccess in November 2026 that DevControl doesn’t use, and this policy denies them: six reads that can return content you store in AWS services, three IAM Access Analyzer checks that AWS bills per call, and one action AWS’s own action list classifies as a write.'
+export const CO_JSON_SUMMARY = 'DevControlComputeOptimizerRead (JSON)'
+export const DE_JSON_SUMMARY = 'DevControlDenyExtras (JSON)'
+export const BLOCKS_SUMMARY_V2 = 'What the inline policies block, and why'
+export const BLOCKS_INTRO_V2 = 'SecurityAudit and ViewOnlyAccess allow some reads that come close to your stored data, and a few actions that have side effects. DevControl’s inline policies deny them, and an explicit deny always wins in AWS. For example:'
+/** Template v2's two examples, after BLOCKS_EXAMPLES. */
+export const BLOCKS_EXAMPLES_V2_EXTRA: readonly { actions: readonly string[]; what: string | null }[] = [
+  { actions: ['compute-optimizer:UpdateEnrollmentStatus'], what: 'turning AWS Compute Optimizer on or off' },
+  { actions: ['access-analyzer:CheckNoNewAccess'], what: 'an IAM Access Analyzer check AWS bills per call' },
+]
+export const BLOCKS_FULL_V2 = 'The full lists are in the JSON above.'
 export const STEP_ROLE_ARN = 'Enter your Role ARN'
 export const CONNECT_BUTTON = 'Connect account'
 export const CONNECT_NOT_READY = 'Connect session not ready — please wait a moment.'
@@ -140,8 +161,26 @@ export const POLICY_VIEW_ONLY_MISSING = 'ViewOnlyAccess not attached'
 export const POLICY_READ_EXTRAS_MATCHES = 'DevControlReadExtras matches the current version'
 export const POLICY_READ_EXTRAS_DIFFERS = 'DevControlReadExtras differs from the current version'
 export const POLICY_READ_EXTRAS_MISSING = 'No inline policy named DevControlReadExtras'
+/** A compare saved before PR-1b part 2 stored no cause: the old hint, never a claimed cause. */
 export const POLICY_READ_EXTRAS_UNREADABLE = "DevControlReadExtras couldn't be read. Reading it needs SecurityAudit."
-export const POLICY_READ_ONLY_ACCESS = 'ReadOnlyAccess attached: it works, but allows more than DevControl needs. To narrow it, attach the three policies above, then detach ReadOnlyAccess.'
+export const POLICY_READ_ONLY_ACCESS = 'ReadOnlyAccess attached: it works, but allows more than DevControl needs. To narrow it, attach the policies above, then detach ReadOnlyAccess.'
+// PR-1b part 2 (locked mock board 0 rows 9-12): the two v2 policies' lines, the shared compare note
+// and the stored unreadable causes (B5), which apply to DevControlReadExtras too.
+export const POLICY_CO_MATCHES = 'DevControlComputeOptimizerRead matches the current version. DevControl doesn’t call Compute Optimizer yet.'
+export const POLICY_DE_MATCHES = 'DevControlDenyExtras matches the current version'
+export const POLICY_CO_MISSING = 'No inline policy named DevControlComputeOptimizerRead'
+export const POLICY_DE_MISSING = 'No inline policy named DevControlDenyExtras'
+export const POLICY_CO_MISSING_WHY = 'It’s part of the template v2 policy set. DevControl doesn’t use Compute Optimizer yet, so nothing stops working.'
+/** Only when SecurityAudit or ViewOnlyAccess was evaluated as attached. */
+export const POLICY_DE_MISSING_WHY = 'It’s part of the template v2 policy set. SecurityAudit and ViewOnlyAccess include permissions for ten actions it would deny; without it, those actions aren’t denied.'
+export const POLICY_CO_DIFFERS = 'DevControlComputeOptimizerRead differs from the current version'
+export const POLICY_DE_DIFFERS = 'DevControlDenyExtras differs from the current version, so DevControl can’t confirm its denies'
+/** ONE note under the list whenever any policy differs. */
+export const POLICY_WHY_DIFFERS = 'DevControl compares its statements, actions, resources and conditions with the JSON on the setup page; order, letter case and statement IDs don’t matter. Invalid JSON also reads as different.'
+export const policyUnreadableDenied = (name: string) => `${name} couldn’t be read: AWS refused the request. Reading inline policies needs SecurityAudit.`
+export const policyUnreadableFailed = (name: string) => `${name} couldn’t be read: AWS didn’t answer in time or returned an error. Use Check again to retry.`
+/** A compare saved before PR-1b part 2 stored no cause (the old ReadExtras hint, for the v2 policies). */
+export const policyUnreadableNoCause = (name: string) => `${name} couldn't be read. Reading it needs SecurityAudit.`
 /** P9, with the founder's natural forms for a count without names and for one policy (2026-11-11). */
 export function policiesAlsoAttached(names: readonly string[], otherCount: number): string {
   const others = otherCount === 1 ? '1 other policy' : `${otherCount} other policies`
@@ -268,12 +307,19 @@ export const SEC_CAN_READ: readonly string[] = [
   'IAM user security settings: MFA devices, access-key metadata, console-login status',
   'Security Hub findings, if you use Security Hub',
 ]
-export const SEC_CANT_TITLE = "What this role can't do with the recommended policy set"
-export const SEC_CANT: readonly string[] = [
-  "With the recommended policies, the role can't change, stop or delete your resources: they grant read access only.",
-  "With the recommended policies, the role can't read the contents of your S3 objects or DynamoDB items.",
-  "With the recommended policies, the role can't list the objects in your buckets, or read Lambda function configuration, EC2 instance attributes, ECS task definitions, CloudTrail events or CloudFormation templates. DevControlReadExtras explicitly denies these.",
-]
+/** PR-1b part 2 (locked mock board 0 rows 16-18, D-5, D-6): the setup view and a connected v2 role only. */
+export const SEC_CAN_READ_CO = 'AWS Compute Optimizer status and recommendations (allowed by the role; DevControl doesn’t read them yet)'
+// D-6 (+ D-4: "they grant read access only" dropped): three groups.
+export const SEC_CANT_TITLE = 'What this role can’t do'
+export const SEC_DENIED_TITLE_ONE = 'Explicitly denied by DevControl’s policy'
+export const SEC_DENIED_TITLE_MANY = 'Explicitly denied by DevControl’s policies'
+export const SEC_DENY_READ_EXTRAS = 'Listing the objects in your buckets, or reading Lambda function configuration, EC2 instance attributes, ECS task definitions, CloudTrail events or CloudFormation templates (DevControlReadExtras).'
+export const SEC_DENY_CO = 'Turning AWS Compute Optimizer on or off, changing its settings or exporting its recommendations (DevControlComputeOptimizerRead).'
+export const SEC_DENY_DE = 'Ten actions AWS added to SecurityAudit and ViewOnlyAccess in November 2026: six reads that can return content you store, three IAM Access Analyzer checks billed per call, and one action AWS classifies as a write (DevControlDenyExtras).'
+export const SEC_NOT_GRANTED_TITLE = 'Not granted by the DevControl role'
+export const SEC_NOT_GRANTED: readonly string[] = ['Changing, stopping or deleting your resources.', 'Reading the contents of your S3 objects or DynamoDB items.']
+export const SEC_ELSEWHERE_TITLE = 'May be allowed elsewhere'
+export const SEC_ELSEWHERE = 'Another policy you attach to the role, or a resource policy that names it, can allow more. DevControl’s check counts other policies attached to the role but can’t see resource policies. Service control policies and permission boundaries can only restrict what the role does.'
 export const SEC_READ_ONLY_ACCESS = "A role set up with ReadOnlyAccess instead allows more than DevControl uses, so these limits don't apply to it."
 export const SEC_ACCESS_TITLE = 'How access works and how to remove it'
 export const SEC_EXTERNAL_ID_LEAD = 'External ID.'

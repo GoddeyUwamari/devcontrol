@@ -834,10 +834,10 @@ describe('Connect AWS page: customer role permissions', () => {
     // ReadOnlyAccess: the note for roles connected before (twice) and board 7's scope line (once).
     expect((container.textContent ?? '').match(/ReadOnlyAccess/g) ?? []).toHaveLength(3)
     expect(screen.getByText(/^Already connected with ReadOnlyAccess\?/).textContent).toBe(
-      'Already connected with ReadOnlyAccess? It keeps working. To narrow it, attach the three policies above first, then detach ReadOnlyAccess.'
+      'Already connected with ReadOnlyAccess? It keeps working. To narrow it, attach the policies above first, then detach ReadOnlyAccess.'
     )
     expect(screen.getByText(/^These policies let DevControl read/).textContent).toBe(
-      'These policies let DevControl read configuration and metadata. They do not let it read the contents of your S3 objects or DynamoDB items, and they grant no write access.'
+      'These policies let DevControl read configuration and metadata. They do not let it read the contents of your S3 objects or DynamoDB items, and they don’t let it change, stop or delete your resources.'
     )
     expect(screen.getByText(/actions is in the JSON above\.$/).textContent).toBe(`The full list of ${denyCount} actions is in the JSON above.`)
   })

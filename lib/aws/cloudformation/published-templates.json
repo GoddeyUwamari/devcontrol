@@ -3,5 +3,10 @@
     "file": "devcontrol-role.v1.template.json",
     "sourceSha256": "be50a2ead56e1052db83832692b388c0f42d0fafe8b3308e015b5888a974b0fe",
     "contractVersion": 1
+  },
+  "2": {
+    "file": "devcontrol-role.v2.template.json",
+    "sourceSha256": "347d253a13b1c28c1b306970f3f01def57a93e3deb69bcebf69c734a45d040b0",
+    "contractVersion": 2
   }
 }

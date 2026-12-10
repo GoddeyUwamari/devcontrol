@@ -27,7 +27,8 @@ import {
 import { isConnectionChanged } from '../services/aws-connection-fence'
 import { AWS_NOT_CONNECTED_CODE, AWS_NOT_CONNECTED_MESSAGE } from '../services/aws-connection-messages'
 import type { AssumeResult } from '../services/connection-health'
-import { CUSTOMER_ROLE_CONTRACT_VERSION, compareRolePolicies, type IamSender, type PolicyCompareResult } from '../services/connect-policy-compare'
+import { compareRolePolicies, type IamSender, type PolicyCompareResult } from '../services/connect-policy-compare'
+import { OFFERED_ROLE_CONTRACT } from '../services/customer-role-template'
 import { IAMClient } from '@aws-sdk/client-iam'
 import { authenticate } from '../middleware/auth.middleware'
 import { AWSResourceDiscoveryService } from '../services/awsResourceDiscovery'
@@ -274,7 +275,7 @@ async function comparePoliciesWith(
   context: string
 ): Promise<PolicyCompareResult> {
   const iam = iamClientFor(credentials)
-  if (!iam) return { unreadable: true, contractVersion: CUSTOMER_ROLE_CONTRACT_VERSION, roleContractVersion: 'unknown' }
+  if (!iam) return { unreadable: true, contractVersion: OFFERED_ROLE_CONTRACT, roleContractVersion: 'unknown' }
   return compareRolePolicies({ iam, roleArn: account.role_arn, accountId: account.account_id ?? '', context })
 }
 

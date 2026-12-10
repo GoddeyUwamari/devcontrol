@@ -1,6 +1,6 @@
 {
   "AWSTemplateFormatVersion": "2010-09-09",
-  "Description": "DevControl read-only access, template v2. Creates one IAM role that DevControl's AWS account can assume only with your External ID. Permissions: the AWS managed policies SecurityAudit and ViewOnlyAccess, and the inline policies DevControlReadExtras, DevControlComputeOptimizerRead and DevControlDenyExtras.",
+  "Description": "DevControl connection role (template v2)",
   "Parameters": {
     "ExternalId": {
       "Type": "String",
@@ -27,7 +27,7 @@
           "Ref": "RoleName"
         },
         "Path": "/",
-        "Description": "DevControl read-only access (template v2)",
+        "Description": "Role DevControl assumes to read AWS configuration and metadata. Its inline policies deny content reads and Compute Optimizer changes.",
         "MaxSessionDuration": 3600,
         "AssumeRolePolicyDocument": {
           "Version": "2012-10-17",
