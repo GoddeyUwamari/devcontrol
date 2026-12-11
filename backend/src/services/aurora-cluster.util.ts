@@ -53,7 +53,9 @@ export interface AuroraClusterInfo {
 }
 
 export type DescribeAuroraClustersResult =
-  | { status: 'described'; clustersById: Map<string, AuroraClusterInfo> }
+  // complete: false when the listing stopped at its page limit with more to read (PR-5b final truth fix):
+  // a cluster missing from it is unknown, not absent.
+  | { status: 'described'; clustersById: Map<string, AuroraClusterInfo>; complete: boolean }
   | { status: 'unavailable'; reason: string; error?: unknown };
 
 /**
@@ -84,7 +86,7 @@ export async function describeAuroraClusters(client: RDSClient): Promise<Describ
         isAuroraEngine: AURORA_ENGINES.has(engine),
       });
     }
-    return { status: 'described', clustersById };
+    return { status: 'described', clustersById, complete: listing.complete };
   } catch (error: any) {
     return { status: 'unavailable', reason: awsErrorForLog(error), error };
   }

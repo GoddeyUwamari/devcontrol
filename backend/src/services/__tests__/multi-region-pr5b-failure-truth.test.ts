@@ -13,6 +13,8 @@
  *   §3.6  how a row failed: access denied, throttled, query failed
  *   §5    the 45 s cache holds failed rows like any answer; a forced refresh sweeps again
  *   §4    the sweep builds its own clients with the D14 option
+ *   final truth fix: a failed EBS DescribeVolumeStatus / Aurora DescribeDBClusters lookup is undetermined and counted;
+ *         an answered lookup with no status for a volume stays "no telemetry" and out of the count
  */
 import { Pool } from 'pg'
 import { AWSClientFactory } from '../aws-client-factory.service'
@@ -70,7 +72,7 @@ function cloudWatchDouble(answers: Answers, throttle: ReadonlySet<string> = new 
 
 interface Sweep { orgId: string; metrics: CloudWatchMetrics; byName: Record<string, CloudWatchServiceHealth>; send: jest.Mock; create: jest.SpyInstance }
 
-async function sweep(label: string, fleet: (accountId: string) => FleetResource[], answers: Answers, options: { throttle?: string[]; setting?: typeof OFF | typeof ON; aurora?: any[] } = {}): Promise<Sweep> {
+async function sweep(label: string, fleet: (accountId: string) => FleetResource[], answers: Answers, options: { throttle?: string[]; setting?: typeof OFF | typeof ON; aurora?: any[]; ec2Send?: jest.Mock; rdsSend?: jest.Mock } = {}): Promise<Sweep> {
   const { orgId, accountId } = await insertFleetOrg(pool, `pr5b-${label}`, fleet)
   createdOrgIds.push(orgId)
   jest.spyOn(switchRepository, 'resolveMultiRegionDiscovery').mockResolvedValue(options.setting ?? OFF)
@@ -79,6 +81,8 @@ async function sweep(label: string, fleet: (accountId: string) => FleetResource[
   clients.cloudWatch = { send }
   clients.getCloudWatchClientForRegion = () => clients.cloudWatch
   if (options.aurora) clients.rds = { send: async () => ({ DBClusters: options.aurora }) }
+  if (options.rdsSend) clients.rds = { send: options.rdsSend }
+  if (options.ec2Send) Object.assign(clients.ec2, { send: options.ec2Send })
   const create = jest.spyOn(AWSClientFactory, 'createClients').mockResolvedValue(clients)
   const service = new CloudWatchService()
   const metrics = (await service.getMetrics(orgId, '1h'))!
@@ -344,5 +348,45 @@ describe('PR-5b §5 caching and §4 D14 at the sweep', () => {
   it('the sweep builds its own clients with the monitoring option (one CloudWatch attempt)', async () => {
     const { orgId, create } = await sweep('d14', exampleFleet, EXAMPLE_ANSWERS)
     expect(create).toHaveBeenCalledWith(orgId, { cloudWatchUse: 'monitoring' })
+  })
+})
+
+describe('PR-5b final truth fix: EBS and Aurora lookup failures at the Dashboard count', () => {
+  const VOL_OK = 'vol-0aaaaaaaaaaaaaaaa'
+  const VOL_QUIET = 'vol-0bbbbbbbbbbbbbbbb'
+  const LOOKUP_FLEET = (accountId: string): FleetResource[] => [
+    { name: 'vol-ok', type: 'ebs', resourceId: VOL_OK, arn: arnOf(accountId)('ec2', `volume/${VOL_OK}`), status: 'in-use', metadata: { volume_type: 'gp3' } },
+    { name: 'vol-quiet', type: 'ebs', resourceId: VOL_QUIET, arn: arnOf(accountId)('ec2', `volume/${VOL_QUIET}`), status: 'in-use', metadata: { volume_type: 'gp3' } },
+    { name: 'db', type: 'aurora', resourceId: 'aurora-main', arn: arnOf(accountId)('rds', 'cluster:aurora-main'), status: 'available' },
+  ]
+  const countsOf = (metrics: CloudWatchMetrics) => {
+    const s = metrics.healthSummary!
+    const issues = s.degraded + s.critical + s.down
+    return { monitored: s.monitored, healthy: s.healthy, issues, undetermined: s.monitored - s.healthy - issues }
+  }
+  const okForOneVolume = () => jest.fn(async () => ({ VolumeStatuses: [{ VolumeId: VOL_OK, VolumeStatus: { Status: 'ok' }, Events: [] }] }))
+  const auroraQueried = (send: jest.Mock) =>
+    send.mock.calls.some(([command]: any[]) => (command.input.MetricDataQueries ?? []).some((q: any) => q.MetricStat.Metric.Dimensions?.[0]?.Name === 'DBClusterIdentifier'))
+
+  it('Aurora lookup throttled: the cluster is undetermined and counted, no CloudWatch read; the answered-empty volume stays out', async () => {
+    const rdsSend = jest.fn().mockRejectedValue(Object.assign(new Error('slow down'), { name: 'Throttling', $metadata: { httpStatusCode: 400 } }))
+    const { metrics, byName, send } = await sweep('lookup-aurora', LOOKUP_FLEET, { 'aurora-main': { CPUUtilization: 20 } }, { ec2Send: okForOneVolume(), rdsSend })
+    expect(countsOf(metrics)).toEqual({ monitored: 2, healthy: 1, issues: 0, undetermined: 1 })
+    expect(byName.db).toMatchObject({ status: 'unknown', monitored: true, checkOutcome: 'check_failed', checkFailure: 'throttled' })
+    expect(auroraQueried(send)).toBe(false)
+    expect(byName['vol-ok']).toMatchObject({ status: 'healthy', monitored: true })
+    expect(byName['vol-quiet']).toMatchObject({ monitored: false })
+    expect(byName['vol-quiet']).not.toHaveProperty('checkOutcome')
+  })
+
+  it('EBS lookup denied: both volumes undetermined and counted (none dropped); the answered Aurora row is healthy', async () => {
+    const ec2Send = jest.fn().mockRejectedValue(Object.assign(new Error('not authorized'), { name: 'UnauthorizedOperation', $metadata: { httpStatusCode: 403 } }))
+    const { metrics, byName } = await sweep('lookup-ebs', LOOKUP_FLEET, { 'aurora-main': { CPUUtilization: 20 } }, { ec2Send, aurora: [{ DBClusterIdentifier: 'aurora-main', Engine: 'aurora-postgresql', Status: 'available', DBClusterMembers: [{ IsClusterWriter: true }] }] })
+    expect(countsOf(metrics)).toEqual({ monitored: 3, healthy: 1, issues: 0, undetermined: 2 })
+    for (const name of ['vol-ok', 'vol-quiet']) {
+      expect(byName[name]).toMatchObject({ status: 'unknown', monitored: true, checkOutcome: 'check_failed', checkFailure: 'access_denied' })
+    }
+    expect(byName.db).toMatchObject({ status: 'healthy' })
+    expect(byName.db).not.toHaveProperty('checkOutcome')
   })
 })

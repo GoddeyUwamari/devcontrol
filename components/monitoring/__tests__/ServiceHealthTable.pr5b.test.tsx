@@ -130,6 +130,46 @@ describe('failed rows: Undetermined, OH\'s reason in the dot tooltip, answered f
   })
 })
 
+describe('final truth fix: EBS and Aurora lookup failures read "Undetermined" with the existing reason, never "No telemetry"', () => {
+  // Rows as evaluateEbsVolumes / evaluateAuroraClusters now send them (reason null, monitored true, the outcome fields).
+  const lookupFailed = (name: string, type: 'ebs' | 'aurora', checkFailure: string) =>
+    failed(name, checkFailure, { resourceType: type, description: type === 'ebs' ? 'EBS · gp3' : 'Aurora cluster', reason: null, critical: type === 'aurora' })
+  const cases = [
+    ['vol-denied', 'ebs', 'access_denied', "Couldn't check: access denied"],
+    ['vol-throttled', 'ebs', 'throttled', "Couldn't check: AWS throttled the request"],
+    ['vol-broken', 'ebs', 'query_failed', "Couldn't check: the query failed"],
+    ['db-denied', 'aurora', 'access_denied', "Couldn't check: access denied"],
+    ['db-throttled', 'aurora', 'throttled', "Couldn't check: AWS throttled the request"],
+    ['db-broken', 'aurora', 'query_failed', "Couldn't check: the query failed"],
+  ] as const
+
+  it('mapServiceRow keeps the explicit outcome for both types', () => {
+    for (const [name, type, failure] of cases) {
+      expect(mapServiceRow(lookupFailed(name, type, failure))).toMatchObject({ resourceType: type, checkOutcome: 'check_failed', checkFailure: failure, monitored: true })
+    }
+  })
+
+  it('badge "Undetermined" and the existing tooltip per failure class; answered no-data rows unchanged', () => {
+    const services = [
+      ...cases.map(([name, type, failure]) => lookupFailed(name, type, failure)),
+      // Successful lookups with no applicable telemetry: still "No telemetry received".
+      wire({ name: 'vol-quiet', resourceId: 'vol-quiet', resourceType: 'ebs', description: 'EBS · gp3', status: 'unknown', uptime: null, monitored: false, reason: 'No volume status check data available for this volume' }),
+      wire({ name: 'db-gone', resourceId: 'db-gone', resourceType: 'aurora', description: 'Aurora cluster', status: 'unknown', uptime: null, monitored: false, reason: "Cluster not found in this evaluation cycle's DescribeDBClusters result" }),
+    ].map(mapServiceRow)
+    render(<ServiceHealthTable services={services} rangeLabel="1h" homeRegion={HOME} multiRegionEffective={false} />)
+    for (const [name, , , tooltip] of cases) {
+      expect(within(rowOf(name)).getByTestId('check-result')).toHaveTextContent('Undetermined')
+      expect(within(rowOf(name)).queryByText('No telemetry received')).toBeNull()
+      expect(dotOf(name)).toHaveAttribute('title', tooltip)
+    }
+    for (const name of ['vol-quiet', 'db-gone']) {
+      expect(within(rowOf(name)).getByText('No telemetry received')).toBeInTheDocument()
+      expect(dotOf(name)).toHaveAttribute('title', NO_TELEMETRY_TOOLTIP)
+      expect(within(rowOf(name)).queryByTestId('check-result')).toBeNull()
+    }
+  })
+})
+
 describe('§3.4 the Dashboard Monitoring row: 7 = 2 + 1 + 4, chip "1 need attention" in warning tone', () => {
   const services = [
     wire({ name: 'web-1' }), wire({ name: 'orders', resourceType: 'dynamodb', uptime: null }),

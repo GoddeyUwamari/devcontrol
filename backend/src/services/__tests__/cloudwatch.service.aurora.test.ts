@@ -160,7 +160,9 @@ describe('CloudWatchService.evaluateAuroraClusters', () => {
     expect(result.reason).toContain('some-future-aws-status');
   });
 
-  it('(5) a whole DescribeDBClusters API failure yields unknown/monitored:false for every cluster, not fabricated healthy', async () => {
+  // PR-5b final truth fix: the failed lookup is each cluster's outcome (check_failed: undetermined and counted),
+  // no longer monitored:false with a reason. See pr5b-lookup-failure.test.ts for each failure class.
+  it('(5) a whole DescribeDBClusters API failure yields unknown/check_failed for every cluster, not fabricated healthy', async () => {
     const send = jest.fn().mockRejectedValueOnce(new Error('AccessDeniedException'));
     const rds = withMockedSend(new RDSClient({ region: 'us-east-1' }), send);
 
@@ -171,8 +173,8 @@ describe('CloudWatchService.evaluateAuroraClusters', () => {
     expect(results).toHaveLength(2);
     for (const r of results) {
       expect(r.status).toBe('unknown');
-      expect(r.monitored).toBe(false);
-      expect(r.reason).toContain('Failed to reach the RDS API');
+      expect(r.monitored).toBe(true);
+      expect(r.checkOutcome).toBe('check_failed');
     }
     expect(fetchMetricDataBatch).not.toHaveBeenCalled();
   });

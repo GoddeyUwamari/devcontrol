@@ -188,6 +188,13 @@ export function requiredFailureOf(outcomes: Readonly<Record<string, QueryOutcome
  * carries came from an answered query (a failed query's value was never read); its status, and any
  * reason text written for a "no data" or computed verdict, are not kept.
  */
+/**
+ * PR-5b final truth fix: the one required non-CloudWatch lookup behind an EBS row (DescribeVolumeStatus) or
+ * an Aurora row (DescribeDBClusters). Its failure decides the row through requiredFailureOf, as a failed
+ * required CloudWatch query does.
+ */
+export const CONTROL_PLANE_LOOKUP: readonly string[] = Object.freeze(['describe'])
+
 export function asCheckFailed(service: CloudWatchServiceHealth, failure: CheckFailure): CloudWatchServiceHealth {
   return {
     ...service,
@@ -1833,7 +1840,10 @@ export class CloudWatchService {
 
     return volumes.map((volume) => {
       const state = volume.status
-      const live = statusByVolumeId.get(volume.resource_id)
+      // PR-5b final truth fix: a failed chunk's pages read before the failure are never used -- a
+      // partial answer from a failed lookup never makes a volume healthy (or any verdict at all).
+      const failure = failureByVolumeId.get(volume.resource_id)
+      const live = failure === undefined ? statusByVolumeId.get(volume.resource_id) : undefined
       const checkStatus = live?.VolumeStatus?.Status
       const eventCount = live?.Events?.length ?? 0
 
@@ -1878,7 +1888,6 @@ export class CloudWatchService {
       // OB2: a completed call that returned no verdict for the volume (insufficient-data,
       // or no entry) is no telemetry; a failed call is that failure. A lifecycle verdict
       // (error/deleting/deleted) comes from inventory and needs no live status.
-      const failure = failureByVolumeId.get(volume.resource_id)
       const lifecycleVerdict = state === 'error' || state === 'deleting' || state === 'deleted'
       const verdict = checkStatus === 'ok' || checkStatus === 'impaired' || checkStatus === 'warning'
       evidence?.set(volume.id, {
@@ -1887,7 +1896,7 @@ export class CloudWatchService {
         newestDatapointAt: null,
       })
 
-      return {
+      const row: CloudWatchServiceHealth = {
         resourceId: volume.resource_id,
         resourceDbId: volume.id,
         resourceSortName: volume.resource_name,
@@ -1905,6 +1914,11 @@ export class CloudWatchService {
         reason,
         ...(live ? { signals: { eventCount }, metrics: [{ label: 'Status check events', value: eventCount }] } : {}),
       }
+      // PR-5b final truth fix: the failed lookup is the row's outcome -- undetermined and counted, never
+      // "No telemetry received". Only an inventory lifecycle verdict, which needs no lookup, still stands.
+      // failureByVolumeId holds failures only: a volume without one was in a chunk whose call completed.
+      const lookupFailure = lifecycleVerdict ? null : requiredFailureOf({ describe: failure ?? 'complete' }, CONTROL_PLANE_LOOKUP)
+      return lookupFailure ? asCheckFailed(row, lookupFailure) : row
     })
   }
 
@@ -2124,7 +2138,10 @@ export class CloudWatchService {
       }
       // Whole-fleet control-plane failure -- every Aurora row this cycle is unknown, never
       // fabricated from stale CloudWatch data. Mirrors EBS's whole-chunk-failure isolation.
-      return clusters.map((cluster) => ({
+      // PR-5b final truth fix: the failed lookup is each row's outcome (undetermined, counted). Whether
+      // a cluster has a reader is unknown here, so no CloudWatch query runs and no verdict is formed.
+      const failure = requiredFailureOf({ describe: outcome }, CONTROL_PLANE_LOOKUP) ?? 'query_failed'
+      return clusters.map((cluster) => asCheckFailed({
         resourceId: cluster.resource_id,
         resourceDbId: cluster.id,
         resourceSortName: cluster.resource_name,
@@ -2138,7 +2155,7 @@ export class CloudWatchService {
         critical: true,
         monitored: false,
         reason: 'Failed to reach the RDS API for cluster status',
-      }))
+      }, failure))
     }
 
     // Only clusters this cycle's live DescribeDBClusters actually confirms are a real
@@ -2149,6 +2166,28 @@ export class CloudWatchService {
 
     for (const resource of clusters) {
       const info = controlPlane.clustersById.get(resource.resource_id)
+      // PR-5b final truth fix: the listing stopped at its page limit, so a cluster it did not reach
+      // is unknown, never "not found": the lookup did not finish for it (query_failed, as
+      // GetMetricData's own stopped-at-the-limit case).
+      if (!info && !controlPlane.complete) {
+        evidence?.set(resource.id, { kind: 'cloudwatch', queries: { describe: 'query_failed' }, newestDatapointAt: null })
+        results.push(asCheckFailed({
+          resourceId: resource.resource_id,
+          resourceDbId: resource.id,
+          resourceSortName: resource.resource_name,
+          name: resource.resource_name || resource.resource_id,
+          description: 'Aurora cluster',
+          resourceType: 'aurora',
+          status: 'unknown',
+          uptime: null,
+          responseTimeMs: null,
+          errorRate: null,
+          critical: true,
+          monitored: false,
+          reason: null,
+        }, 'query_failed'))
+        continue
+      }
       if (!info || !info.isAuroraEngine) {
         evidence?.set(resource.id, { kind: 'cloudwatch', queries: { describe: 'complete' }, newestDatapointAt: null, unsupported: true })
       }

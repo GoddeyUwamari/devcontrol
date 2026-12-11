@@ -128,6 +128,8 @@ describe('CloudWatchService.evaluateEbsVolumes', () => {
     expect(result.monitored).toBe(false);
   });
 
+  // PR-5b final truth fix: the failed lookup is each volume's outcome (check_failed: undetermined and counted),
+  // no longer monitored:false ("No telemetry received"). See pr5b-lookup-failure.test.ts for each failure class.
   it('(8) a failed/unreachable EC2 API call (e.g. AccessDenied, throttling) yields unknown for every volume, not a thrown error — AWS API failure never becomes healthy', async () => {
     const send = jest.fn().mockRejectedValueOnce(new Error('AccessDeniedException: not authorized'));
     const client = withMockedSend(new EC2Client({ region: 'us-east-1' }), send);
@@ -137,7 +139,8 @@ describe('CloudWatchService.evaluateEbsVolumes', () => {
     expect(results).toHaveLength(2);
     for (const r of results) {
       expect(r.status).toBe('unknown');
-      expect(r.monitored).toBe(false);
+      expect(r.monitored).toBe(true);
+      expect(r.checkOutcome).toBe('check_failed');
     }
   });
 
@@ -192,7 +195,7 @@ describe('CloudWatchService.evaluateEbsVolumes', () => {
     const results = await (service as any).evaluateEbsVolumes(client, volumes);
 
     expect(results).toHaveLength(201);
-    expect(results.filter((r: any) => r.status === 'unknown' && !r.monitored)).toHaveLength(200);
+    expect(results.filter((r: any) => r.status === 'unknown' && r.checkOutcome === 'check_failed' && r.checkFailure === 'query_failed')).toHaveLength(200);
     const healthyOne = results.find((r: any) => r.resourceId === 'vol-201');
     expect(healthyOne.status).toBe('healthy');
   });
