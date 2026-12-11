@@ -198,9 +198,11 @@ export const resourceHealthProvider = defineProvider<ResourceHealthEvidence>({
         };
       }
       // PR-5a (FD-9, review M-9) + fix round 1 (decision 2): exactly the rows the Dashboard counts
-      // (isCountedOnDashboard, every type), judged against the account the cached sweep itself used,
-      // so the coverage line's "connected account's home region" is true: a row in another region,
-      // with no recorded region, or in a concrete other AWS account is left out, checked or not.
+      // (isCountedOnDashboard, every type), judged against the account the cached sweep itself used.
+      // Left out: a row in another region, with no recorded region, or whose ARN names a concrete
+      // other 12-digit AWS account, checked or not. Not complete: other-account rows whose ARN has
+      // no 12-digit account (EC2, EBS, S3, RDS fallback) can't be identified and stay in (accepted
+      // risk until MA-D19).
       const connectedAccountId = evaluation.observability?.connectedAccountId ?? null;
       const rows = (await currentInventoryRows(organizationId)).filter((row) => isCountedOnDashboard(row, evaluation.region, connectedAccountId));
       const byDbId = new Map(evaluation.services.map((s) => [s.resourceDbId, s]));
