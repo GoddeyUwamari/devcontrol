@@ -742,10 +742,12 @@ export function sloRow(slo: SloState, seePlans: { label: string; href: string })
       if (slo.unevaluated > 0) parts.push(`${n(slo.unevaluated)} couldn't be evaluated`)
       // Multi-region PR-5a (board 0 row 9, FD-C): SLOs on resources outside the home region that were actually checked.
       if (slo.outsideChecked) parts.push(OUTSIDE_HOME_COPY.sloChecked(n(slo.outsideChecked.count), slo.outsideChecked.home))
-      // Multi-region PR-5a (board 0 row 12), wired by PR-5b review L-4: SLOs skipped by scope while OFF. When EVERY
-      // SLO is one (RC-2), the row is the neutral "Not checked", never "Monitored".
+      // Multi-region PR-5a (board 0 row 12), wired by PR-5b review L-4: SLOs skipped by scope while OFF.
       if (slo.outsideNotChecked) parts.push(OUTSIDE_HOME_COPY.sloNotChecked(n(slo.outsideNotChecked.count), slo.outsideNotChecked.home))
-      if (slo.outsideNotChecked && slo.outsideNotChecked.count === slo.count) {
+      // PR-5b L-4 follow-up (founder, Dec 11), extending PR-5a's RC-2: when NO SLO was actually checked (all skipped
+      // while OFF, all with no recorded region, or any mix of the two), the row is the neutral "Not checked", never
+      // "Monitored". "Monitored" needs at least one SLO that was evaluated.
+      if ((slo.notChecked ?? 0) === slo.count) {
         return { ...base, state: 'not_checked', stateText: STATE_LABEL.not_checked, reason: parts.join(' · '), link: null, retry: null }
       }
       return { ...base, state: 'monitored', stateText: STATE_LABEL.monitored, reason: parts.join(' · '), link: null, retry: null }
@@ -817,6 +819,8 @@ export function sloStateFor(
       const ok = { state: 'ok' as const, count: result.statuses.length, breached, unevaluated: result.statuses.length - healthy - breached - notChecked }
       return {
         ...ok,
+        // PR-5b L-4 follow-up: how many SLOs were not checked at all (present only when some were).
+        ...(notChecked > 0 ? { notChecked } : {}),
         ...(result.outsideChecked ? { outsideChecked: result.outsideChecked } : {}),
         ...(result.outsideNotChecked ? { outsideNotChecked: result.outsideNotChecked } : {}),
       }

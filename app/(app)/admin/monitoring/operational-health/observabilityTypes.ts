@@ -265,7 +265,7 @@ export type SloState =
   | { state: 'plan_required' }
   | { state: 'plan_error' }
   | { state: 'none' }
-  | { state: 'ok'; count: number; breached: number; unevaluated: number; outsideChecked?: OutsideHomeSloChecks; outsideNotChecked?: OutsideHomeSloChecks }
+  | { state: 'ok'; count: number; breached: number; unevaluated: number; notChecked?: number; outsideChecked?: OutsideHomeSloChecks; outsideNotChecked?: OutsideHomeSloChecks }
   | { state: 'error' }
 
 /** Multi-region PR-5a (FD-C): SLO checks this load that read a resource outside the home region. */
