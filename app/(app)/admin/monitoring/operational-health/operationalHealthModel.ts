@@ -19,6 +19,7 @@
  * rows also need that search proven complete (discoveryEvidence.ts): found,
  * none found, partly checked (listed, but a known gap) or couldn't check.
  */
+import { SLO_READ_STATUSES } from '@/lib/slo-card'
 import { PLAN_DISPLAY_NAME } from '@/lib/plan/plan-names'
 import type { AlarmsData, Breakdown, OutsideHomeSloChecks, PlanInfo, ResourcesData, ResourcesOk, SloState, Source, TypeBreakdown } from './observabilityTypes'
 import {
@@ -809,8 +810,9 @@ export function sloStateFor(
   }
 }
 
-/** The statuses of an SLO whose resource was actually read (never skipped, never "not found" or "not connected"). */
-const SLO_READ_STATUSES: ReadonlySet<string> = new Set(['healthy', 'breached', 'insufficient_data'])
+// The statuses of an SLO whose resource was actually read: lib/slo-card.ts SLO_READ_STATUSES, shared with the SLO
+// card's outside-home disclosure (PR-5b). PR-5b's check_failed, resource_ambiguous and not_checked_outside_region
+// are not reads.
 
 /**
  * Multi-region PR-5a (FD-C): how many SLO checks this load read a resource outside the home region. Only an

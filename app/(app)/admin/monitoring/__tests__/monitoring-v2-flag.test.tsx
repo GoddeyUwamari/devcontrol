@@ -163,12 +163,30 @@ describe('MonitoringContent is the page at a93daef', () => {
     ],
   ]
 
-  it('the file is a93daef plus exactly the two imports, the rename, the wrapper, the failed-request fix and the ECS counts', () => {
+  // The third approved change (multi-region PR-5b, locked mock board 0, lock record N-2): the table words a not-checked
+  // row with Operational Health's rule, so the page keeps the response's own home region and multiRegionEffective
+  // (from the same sweep as `services`) and passes them to ServiceHealthTable. Nothing else on the page changes.
+  const PR5B_SCOPE: Array<[string, string]> = [
+    [
+      "  const [services, setServices] = useState<ServiceHealth[]>([])\n  // Multi-region PR-5b (lock record N-2): the response's own home region and multiRegionEffective, from the same\n  // sweep as `services`, so a not-checked row is worded with Operational Health's rule.\n  const [servicesScope, setServicesScope] = useState<{ homeRegion: string | null; multiRegionEffective: boolean | undefined }>({ homeRegion: null, multiRegionEffective: undefined })\n",
+      '  const [services, setServices] = useState<ServiceHealth[]>([])\n',
+    ],
+    [
+      "      setServicesScope({\n        homeRegion: typeof data.region === 'string' && data.region !== '' ? data.region : null,\n        multiRegionEffective: typeof data.multiRegionEffective === 'boolean' ? data.multiRegionEffective : undefined,\n      })\n",
+      '',
+    ],
+    [
+      '            <ServiceHealthTable services={services} loading={loading} rangeLabel={timeRange} homeRegion={servicesScope.homeRegion} multiRegionEffective={servicesScope.multiRegionEffective} />\n',
+      '            <ServiceHealthTable services={services} loading={loading} rangeLabel={timeRange} />\n',
+    ],
+  ]
+
+  it('the file is a93daef plus exactly the two imports, the rename, the wrapper, the failed-request fix, the ECS counts and the PR-5b scope', () => {
     expect(source.split(ADDED_IMPORTS)).toHaveLength(2)
     expect(source.split('function MonitoringContent() {\n')).toHaveLength(2)
     expect(WRAPPER.test(source)).toBe(true)
-    for (const [now] of [...FAILED_REQUEST_FIX, ...ECS_COUNTS]) expect(source.split(now)).toHaveLength(2)
-    const restored = [...FAILED_REQUEST_FIX, ...ECS_COUNTS].reduce((text, [now, then]) => text.replace(now, then), source)
+    for (const [now] of [...FAILED_REQUEST_FIX, ...ECS_COUNTS, ...PR5B_SCOPE]) expect(source.split(now)).toHaveLength(2)
+    const restored = [...FAILED_REQUEST_FIX, ...ECS_COUNTS, ...PR5B_SCOPE].reduce((text, [now, then]) => text.replace(now, then), source)
       .replace(ADDED_IMPORTS, '')
       .replace('function MonitoringContent() {\n', 'export default function MonitoringPage() {\n')
       .replace(WRAPPER, '')

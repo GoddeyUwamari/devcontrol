@@ -4,6 +4,9 @@ import { useMemo, useState } from 'react'
 import { ChevronRight, Loader2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { ecsCouldntCheckText, ecsLaunchTypeText, ecsListLabel, type EcsView } from '@/lib/ecs-service-state'
+import { ROW_REASON } from '@/app/(app)/admin/monitoring/operational-health/operationalHealthCopy'
+import { notCheckedText, notCheckedView } from '@/app/(app)/admin/monitoring/operational-health/resourceTableModel'
+import type { CheckFailure, CheckOutcome } from '@/lib/resource-checks'
 
 interface ServiceMetric {
   label: string
@@ -28,6 +31,42 @@ interface ServiceHealth {
   metrics?: ServiceMetric[]
   // ECS UI follow-up: an ECS service's state and launch type (lib/resource-checks.ts mapServiceRow).
   ecs?: EcsView
+  // Multi-region PR-5b (lib/resource-checks.ts mapServiceRow): the row's recorded region, the earlier-scan flag
+  // and its explicit check outcome, as the backend sent them.
+  region?: string | null
+  from_earlier_scan?: true
+  checkOutcome?: CheckOutcome
+  checkFailure?: CheckFailure
+}
+
+/** The status-dot tooltip of a row that answered with no datapoints (unchanged): only such a row carries it. */
+export const NO_TELEMETRY_TOOLTIP = 'No telemetry was received for this resource in this window — status from inventory only'
+
+/**
+ * PR-5b (lock record N-2, review M-2/M-3): a not-checked row's label, badge and status-dot tooltip alike, from Operational
+ * Health's own rule (resourceTableModel.ts notCheckedView) over the row's region and from_earlier_scan, the home region
+ * and multi_region_effective. Null for any other row. Without the home region (a caller that has none) a row with a
+ * region shows the bare label.
+ */
+export function notCheckedLabel(
+  service: Pick<ServiceHealth, 'checkOutcome' | 'region' | 'from_earlier_scan'>,
+  homeRegion?: string | null,
+  multiRegionEffective?: boolean,
+): string | null {
+  if (service.checkOutcome !== 'not_checked') return null
+  const hasRegion = typeof service.region === 'string' && service.region !== ''
+  if (hasRegion && (typeof homeRegion !== 'string' || homeRegion === '')) return notCheckedView(service, '', multiRegionEffective).label
+  return notCheckedText(service, homeRegion ?? '', multiRegionEffective)
+}
+
+/**
+ * PR-5b (lock record: tooltip on Undetermined rows; review M-6): a failed row's reason, Operational Health's strings
+ * (operationalHealthCopy.ts ROW_REASON), worst failure first (the backend's checkFailure). Null for any other row,
+ * so a not-checked or answered-empty row never carries failure wording.
+ */
+export function checkFailedReason(service: Pick<ServiceHealth, 'checkOutcome' | 'checkFailure'>): string | null {
+  if (service.checkOutcome !== 'check_failed') return null
+  return ROW_REASON[service.checkFailure ?? 'query_failed']
 }
 
 interface ServiceHealthTableProps {
@@ -39,6 +78,10 @@ interface ServiceHealthTableProps {
   // RANGE_CONFIG (max is 7d). Required, not defaulted, so a caller can't silently ship a
   // wrong label the way the old hardcoded string did.
   rangeLabel: string
+  // Multi-region PR-5b: the response's own home region (`region`) and multiRegionEffective, so a not-checked row is
+  // worded exactly as Operational Health words it.
+  homeRegion?: string | null
+  multiRegionEffective?: boolean
 }
 
 // Fixed, known resource types with display labels — deliberately not derived purely from
@@ -85,7 +128,11 @@ const DOWN_LABELS: Record<string, string> = {
   ecs: 'Service inactive',
 }
 
-export function checkResultLabel(service: Pick<ServiceHealth, 'status' | 'monitored' | 'resourceType' | 'uptime' | 'ecs'>): string | null {
+export function checkResultLabel(service: Pick<ServiceHealth, 'status' | 'monitored' | 'resourceType' | 'uptime' | 'ecs' | 'checkOutcome'>): string | null {
+  // PR-5b: a failed required check is undetermined by its explicit outcome, whatever else the row carries; a
+  // not-checked row has no check result at all (it gets its not-checked label instead).
+  if (service.checkOutcome === 'check_failed') return 'Undetermined'
+  if (service.checkOutcome === 'not_checked') return null
   // ECS (ECS UI follow-up): the service's state. A couldn't-check service is listed as
   // "Undetermined" though not monitored, because the fleet counts include it (founder
   // ruling, count-vs-list); any other unmonitored row still gets no label.
@@ -139,7 +186,7 @@ function Sparkline({ data }: { data: number[] }) {
   )
 }
 
-export function ServiceHealthTable({ services, loading = false, rangeLabel }: ServiceHealthTableProps) {
+export function ServiceHealthTable({ services, loading = false, rangeLabel, homeRegion, multiRegionEffective }: ServiceHealthTableProps) {
   const [activeFilter, setActiveFilter] = useState<string>('all')
 
   // Only show filter tabs when at least one row actually has a resourceType — demo-mode
@@ -211,6 +258,9 @@ export function ServiceHealthTable({ services, loading = false, rangeLabel }: Se
           filteredServices.map((service) => {
             const ecsCouldntCheck = service.resourceType === 'ecs' && service.ecs?.state === 'couldnt_check' ? ecsCouldntCheckText(service.ecs) : null
             const launchType = service.resourceType === 'ecs' && service.ecs ? ecsLaunchTypeText(service.ecs) : null
+            // PR-5b: one label for the badge and the dot (not checked), the failure reason on a failed row's dot only.
+            const notChecked = notCheckedLabel(service, homeRegion, multiRegionEffective)
+            const failedReason = checkFailedReason(service)
             return (
             <div
               key={service.name}
@@ -232,7 +282,7 @@ export function ServiceHealthTable({ services, loading = false, rangeLabel }: Se
                       service.monitored !== false && service.status === 'down' && "bg-red-900",
                       service.monitored !== false && service.status === 'unknown' && "bg-gray-300"
                     )}
-                    title={ecsCouldntCheck ?? (service.monitored === false ? 'No telemetry was received for this resource in this window — status from inventory only' : undefined)}
+                    title={ecsCouldntCheck ?? notChecked ?? failedReason ?? (service.monitored === false ? NO_TELEMETRY_TOOLTIP : undefined)}
                   />
 
                   {/* Service Name + Tags */}
@@ -246,7 +296,11 @@ export function ServiceHealthTable({ services, loading = false, rangeLabel }: Se
                           Core Service
                         </span>
                       )}
-                      {service.monitored === false && !ecsCouldntCheck && (
+                      {notChecked ? (
+                        <span data-testid="not-checked" className="px-2 py-0.5 bg-gray-100 text-gray-500 text-xs rounded-full font-medium">
+                          {notChecked}
+                        </span>
+                      ) : service.monitored === false && !ecsCouldntCheck && !failedReason && (
                         <span className="px-2 py-0.5 bg-gray-100 text-gray-500 text-xs rounded-full font-medium">
                           No telemetry received
                         </span>

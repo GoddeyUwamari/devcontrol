@@ -199,7 +199,8 @@ describe('the platform identity unavailable: 503, not "not connected"', () => {
     expect(res.status).toBe(503);
     expect(await res.json()).toEqual({ success: false, message: PLATFORM_AWS_UNAVAILABLE_MESSAGE });
     // Reached through the real SLO evaluation, not short-circuited.
-    expect(createClients).toHaveBeenCalledWith(caller.orgId);
+    // PR-5b (D14): the SLO check builds its own clients with the monitoring option.
+    expect(createClients).toHaveBeenCalledWith(caller.orgId, { cloudWatchUse: 'monitoring' });
   });
 
   it('GET /api/slos/evaluate', async () => {
@@ -211,7 +212,8 @@ describe('the platform identity unavailable: 503, not "not connected"', () => {
 
     expect(res.status).toBe(503);
     expect(await res.json()).toEqual({ success: false, message: PLATFORM_AWS_UNAVAILABLE_MESSAGE });
-    expect(createClients).toHaveBeenCalledWith(caller.orgId);
+    // PR-5b (D14): the SLO check builds its own clients with the monitoring option.
+    expect(createClients).toHaveBeenCalledWith(caller.orgId, { cloudWatchUse: 'monitoring' });
   });
 
   it('control: an organization AssumeRole failure still evaluates as not connected, not 503', async () => {

@@ -38,7 +38,27 @@ export interface ServiceHealth {
    * per-type caption leaves it out too (board 0 row 19).
    */
   countedOnDashboard?: boolean
+  /**
+   * Multi-region PR-5b (lock record N-2, review M-3): the region the row was recorded in (null: none recorded),
+   * as the backend sent it. The Monitoring table words a not-checked row from it.
+   */
+  region?: string | null
+  /** PR-5b: present (true) on a not-checked row listed from an earlier scan (the backend's from_earlier_scan); never inferred. */
+  from_earlier_scan?: true
+  /**
+   * PR-5b: the row's explicit check outcome as the backend sent it (CloudWatchServiceHealth.checkOutcome):
+   * 'check_failed' a required query failed (counted, undetermined); 'not_checked' PR-5a's regional gate left it
+   * unchecked (listed, never counted). Absent: the check answered. Never inferred from status or monitored.
+   */
+  checkOutcome?: CheckOutcome
+  /** PR-5b, check_failed rows only: how the required query failed (Operational Health's reason, worst first). */
+  checkFailure?: CheckFailure
 }
+
+export type CheckOutcome = 'check_failed' | 'not_checked'
+export type CheckFailure = 'access_denied' | 'throttled' | 'query_failed'
+const CHECK_OUTCOMES: ReadonlySet<string> = new Set<CheckOutcome>(['check_failed', 'not_checked'])
+const CHECK_FAILURES: ReadonlySet<string> = new Set<CheckFailure>(['access_denied', 'throttled', 'query_failed'])
 
 // CloudWatch Scalability Phase 2D: complete-fleet aggregate health, computed server-side
 // from every evaluated resource (see cloudwatch.service.ts's computeMetrics()) -- never
@@ -192,6 +212,12 @@ export const mapServiceRow = (s: any): ServiceHealth => ({
   ...(s.resourceType === 'ecs' ? { ecs: ecsViewFromMetricsRow(s.ecs) } : {}),
   // Every type since multi-region PR-5a (FD-2/FD-H); the backend sends it on a non-EKS row only when false.
   ...(typeof s.countedOnDashboard === 'boolean' ? { countedOnDashboard: s.countedOnDashboard } : {}),
+  // Multi-region PR-5b (lock record N-2): kept, never dropped and never inferred, so the table words a
+  // not-checked row with Operational Health's rule and a failed row with its reason.
+  ...(typeof s.region === 'string' || s.region === null ? { region: s.region } : {}),
+  ...(s.from_earlier_scan === true ? { from_earlier_scan: true as const } : {}),
+  ...(typeof s.checkOutcome === 'string' && CHECK_OUTCOMES.has(s.checkOutcome) ? { checkOutcome: s.checkOutcome as CheckOutcome } : {}),
+  ...(s.checkOutcome === 'check_failed' && typeof s.checkFailure === 'string' && CHECK_FAILURES.has(s.checkFailure) ? { checkFailure: s.checkFailure as CheckFailure } : {}),
 })
 
 function authToken(): string | null | undefined {

@@ -108,6 +108,9 @@ function MonitoringContent() {
   const [monthlyCost, setMonthlyCost] = useState<string>('--')
   const [requestsPerMinute, setRequestsPerMinute] = useState<number>(0)
   const [services, setServices] = useState<ServiceHealth[]>([])
+  // Multi-region PR-5b (lock record N-2): the response's own home region and multiRegionEffective, from the same
+  // sweep as `services`, so a not-checked row is worded with Operational Health's rule.
+  const [servicesScope, setServicesScope] = useState<{ homeRegion: string | null; multiRegionEffective: boolean | undefined }>({ homeRegion: null, multiRegionEffective: undefined })
   const [responseTimeData, setResponseTimeData] = useState<Array<{ timestamp: number; value: number }>>([])
   const [trendPercent, setTrendPercent] = useState<number>(0)
   const [alerts, setAlerts] = useState<Array<{ id: string; title: string; message: string; severity: 'critical' | 'warning'; service: string; triggeredAt: Date }>>([])
@@ -334,6 +337,10 @@ function MonitoringContent() {
       setSystemStatus(data.systemStatus ?? 'healthy')
       setPagination(data.pagination ?? null)
       setServices((data.services ?? []).map(mapServiceRow))
+      setServicesScope({
+        homeRegion: typeof data.region === 'string' && data.region !== '' ? data.region : null,
+        multiRegionEffective: typeof data.multiRegionEffective === 'boolean' ? data.multiRegionEffective : undefined,
+      })
 
       setMetricsAvailable(true); setError(null); setLoading(false)
       fetchAlerts()
@@ -666,7 +673,7 @@ function MonitoringContent() {
                 <a href="/services" className="text-xs font-semibold text-violet-600 no-underline flex items-center gap-1">All services <ArrowRight size={11} /></a>
               </div>
             </div>
-            <ServiceHealthTable services={services} loading={loading} rangeLabel={timeRange} />
+            <ServiceHealthTable services={services} loading={loading} rangeLabel={timeRange} homeRegion={servicesScope.homeRegion} multiRegionEffective={servicesScope.multiRegionEffective} />
             {/* CloudWatch Scalability Phase 2D: detail rows are a bounded, server-paginated
                 page of the complete evaluated fleet -- this is a display/pagination limit,
                 not the (now-removed) AWS evaluation cap the old truncation banner used to

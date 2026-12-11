@@ -22,7 +22,14 @@ jest.mock('../cloudwatch-metric-batch.util', () => {
   const fetchMetricDataBatch = jest.fn();
   // OB2: the service fetches through fetchMetricDataBatchWithStatus(); its values come
   // from this suite's fetchMetricDataBatch mock, unchanged (statuses are not under test here).
-  const fetchMetricDataBatchWithStatus = async (...args: unknown[]) => ({ results: await fetchMetricDataBatch(...args), statuses: new Map() });
+  // Multi-region PR-5b: each query's outcome as the real util records it for an ANSWERED query (values: complete,
+  // none: empty), so a stubbed answer is never read as a failed query (PR-5b treats a missing outcome as failed).
+  const fetchMetricDataBatchWithStatus = async (...args: unknown[]) => {
+    const results = await fetchMetricDataBatch(...args);
+    const queries = (args[1] ?? []) as Array<{ id: string }>;
+    const statuses = new Map(queries.map((q) => [q.id, { outcome: (results?.get?.(q.id)?.values?.length ?? 0) > 0 ? 'complete' : 'empty', newestTimestamp: null }]));
+    return { results, statuses };
+  };
   return { ...actual, fetchMetricDataBatch, fetchMetricDataBatchWithStatus };
 });
 

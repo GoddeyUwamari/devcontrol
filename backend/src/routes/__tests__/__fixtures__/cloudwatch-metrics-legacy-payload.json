@@ -76,7 +76,7 @@
       "degraded": 1,
       "critical": 0,
       "down": 0,
-      "monitored": 7,
+      "monitored": 8,
       "ecs": {
         "scaledToZero": 0,
         "deleting": 0,
@@ -97,7 +97,9 @@
         "responseTimeMs": null,
         "errorRate": null,
         "critical": true,
-        "monitored": false
+        "monitored": true,
+        "checkOutcome": "check_failed",
+        "checkFailure": "access_denied"
       },
       {
         "resourceId": "i-0eeeeeeeeeeeeeeee",
@@ -135,7 +137,9 @@
         "critical": false,
         "monitored": false,
         "region": "eu-west-1",
-        "countedOnDashboard": false
+        "countedOnDashboard": false,
+        "checkOutcome": "not_checked",
+        "from_earlier_scan": true
       },
       {
         "resourceId": "i-1234567890abcdef0",

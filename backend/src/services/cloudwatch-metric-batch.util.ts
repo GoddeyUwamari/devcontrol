@@ -64,6 +64,17 @@ export type BatchMetricResults = Map<string, BatchSeriesResult | null>
  */
 export type QueryOutcome = 'complete' | 'empty' | 'access_denied' | 'throttled' | 'query_failed'
 
+/** The outcomes of a query that did not answer (PR-5b): never a value, never "no datapoints". */
+export type QueryFailureOutcome = Extract<QueryOutcome, 'access_denied' | 'throttled' | 'query_failed'>
+
+/**
+ * PR-5b: whether a query failed. A missing outcome is a failure: a query with no recorded
+ * outcome measured nothing (the same reading as cloudwatch.service.ts's cloudWatchEvidence).
+ */
+export function isQueryFailure(outcome: QueryOutcome | undefined): outcome is QueryFailureOutcome | undefined {
+  return outcome !== 'complete' && outcome !== 'empty'
+}
+
 export interface BatchQueryStatus {
   outcome: QueryOutcome
   // Newest datapoint timestamp; null unless outcome is 'complete'.

@@ -66,6 +66,34 @@ export type SloEvaluationStatus =
   | 'insufficient_data'
   | 'resource_not_found'
   | 'aws_not_connected'
+  // Multi-region PR-5b (locked mock board 4; founder rulings at lock):
+  //   check_failed                a REQUIRED CloudWatch query of this SLI failed: no result for the window
+  //                               (never Healthy, never 0, never insufficient_data)
+  //   resource_ambiguous          more than one resource has this id and type: none picked, no read (FD-B)
+  //   not_checked_outside_region  the resource is in another region while multi-region is OFF: no read (FD-3)
+  | 'check_failed'
+  | 'resource_ambiguous'
+  | 'not_checked_outside_region'
+
+/** PR-5b: how one CloudWatch query ended (cloudwatch-metric-batch.util.ts QueryOutcome, restated: no AWS import here). */
+export type SloQueryOutcome = 'complete' | 'empty' | 'access_denied' | 'throttled' | 'query_failed'
+
+/**
+ * PR-5b (lock record: required metrics per SLI; review M-5): the metric keys (cloudwatch.service.ts
+ * capability keys) each SLI's value is computed from. Only these decide check_failed: an unrelated
+ * metric's failure (an ALB error-rate SLO's latency query) never invalidates the SLI.
+ */
+export const SLI_REQUIRED_METRICS: Record<SloIndicator, readonly string[]> = {
+  ec2_availability: ['statusCheckFailed'],
+  lambda_error_rate: ['invocations', 'errors'],
+  alb_error_rate: ['requestSum', 'errorSum'],
+  alb_latency_avg: ['latencySec'],
+}
+
+/** PR-5b: whether a required query of `sli` failed (a required key with no recorded outcome measured nothing). */
+export function sliQueryFailed(sli: SloIndicator, outcomes: Readonly<Record<string, SloQueryOutcome>>): boolean {
+  return SLI_REQUIRED_METRICS[sli].some((key) => outcomes[key] !== 'complete' && outcomes[key] !== 'empty')
+}
 
 export interface SloErrorBudget {
   applicable: boolean
@@ -89,9 +117,18 @@ export interface SloEvaluationResult {
    */
   resourceRegion?: string | null
   homeRegion?: string
+  /**
+   * PR-5b (FD-B), resource_ambiguous only: the regions the same-named resources were found in (home region
+   * first), so the card can name them. Never an account claim.
+   */
+  ambiguousRegions?: string[]
 }
 
-/** PR-5a (FD-C): the evaluation with where its reads were made, when they were made. */
+/**
+ * PR-5a (FD-C): the evaluation with where its reads were made, when they were made. PR-5b: also on
+ * not_checked_outside_region (no read; the card names the region). Consumers that count reads keep
+ * reading only the statuses of a read (Operational Health's SLO_READ_STATUSES).
+ */
 export function withReadRegion(
   evaluation: SloEvaluationResult,
   observation: { region?: string | null; homeRegion?: string } | null
@@ -154,6 +191,12 @@ export interface SloRawObservation {
   uptime: number | null
   avgLatencyMs: number | null
   errorRatePercent: number | null
+  /** PR-5b: how each query of the read ended, by metric key; absent when no read was made. */
+  queryOutcomes?: Record<string, SloQueryOutcome>
+  /** PR-5b: several matches, no read; their regions. */
+  ambiguousRegions?: string[]
+  /** PR-5b: another region while multi-region is OFF, no read. */
+  notCheckedOutsideRegion?: true
 }
 
 /**
@@ -178,12 +221,30 @@ export function evaluateSlo(
     return { status: 'resource_not_found', observedValue: null, targetValue, unit, errorBudget: NOT_APPLICABLE_BUDGET }
   }
 
+  // PR-5b (FD-B): several matches, none picked, nothing read: distinct from not found (zero matches).
+  if (observation.ambiguousRegions) {
+    return { status: 'resource_ambiguous', observedValue: null, targetValue, unit, errorBudget: NOT_APPLICABLE_BUDGET, ambiguousRegions: [...observation.ambiguousRegions] }
+  }
+
+  // PR-5b (FD-3): skipped by scope while OFF, nothing read: never a failure and never "no data".
+  if (observation.notCheckedOutsideRegion) {
+    return { status: 'not_checked_outside_region', observedValue: null, targetValue, unit, errorBudget: NOT_APPLICABLE_BUDGET }
+  }
+
+  // PR-5b (F4, M-5): a failed REQUIRED query of this SLI is check_failed, decided BEFORE the
+  // insufficient_data test, so a failure never reads as "no data", Healthy or 0.
+  if (observation.queryOutcomes && sliQueryFailed(sli, observation.queryOutcomes)) {
+    return { status: 'check_failed', observedValue: null, targetValue, unit, errorBudget: NOT_APPLICABLE_BUDGET }
+  }
+
   const rawValue =
     sli === 'ec2_availability' ? observation.uptime :
     sli === 'alb_latency_avg' ? observation.avgLatencyMs :
     observation.errorRatePercent // alb_error_rate | lambda_error_rate
 
-  if (rawValue === null || !observation.monitored) {
+  // PR-5b (M-5): no `!observation.monitored` gate any more: an ALB row is monitored only when its
+  // latency answered, which an error-rate SLI does not read. Its own value decides.
+  if (rawValue === null) {
     return { status: 'insufficient_data', observedValue: null, targetValue, unit, errorBudget: NOT_APPLICABLE_BUDGET }
   }
 

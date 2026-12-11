@@ -6,13 +6,13 @@ import { EKS_NEUTRAL_LIFECYCLES, eksClusterStillExists, eksCountOf, eksLifecycle
 import { isCouldntCheckRow } from './couldnt-check-row'
 import { EC2Client, paginateDescribeVolumeStatus, VolumeStatusItem } from '@aws-sdk/client-ec2'
 import { RDSClient } from '@aws-sdk/client-rds'
-import { AWSClientFactory } from './aws-client-factory.service'
+import { AWSClientFactory, type CreateClientsOptions } from './aws-client-factory.service'
 import { isPlatformAwsCredentialsUnavailable } from './platform-sts'
 import { pool } from '../config/database'
 import awsCostService from './aws-cost.service'
 import { awsConnectionIdentity, findEligibleAwsAccount, hasEligibleAwsAccount } from '../repositories/aws-accounts.repository'
 import { connectionIdentityOfClients } from './aws-connection-fence'
-import { fetchMetricDataBatchWithStatus, reduceSeriesToScalar, BatchMetricQuery, BatchSeriesResult, BatchQueryStatuses, QueryOutcome } from './cloudwatch-metric-batch.util'
+import { fetchMetricDataBatchWithStatus, isQueryFailure, reduceSeriesToScalar, BatchMetricQuery, BatchSeriesResult, BatchQueryStatuses, QueryFailureOutcome, QueryOutcome } from './cloudwatch-metric-batch.util'
 import { describeAuroraClusters, AuroraClusterInfo } from './aurora-cluster.util'
 import { isAccessDeniedError, isThrottlingError, mapWithConcurrency } from '../utils/awsCallPolicy'
 import { parseAwsAccountId } from '../utils/awsAccountId'
@@ -23,6 +23,7 @@ import {
   ResourceEvidence,
   TypeSummary,
   ObservabilityBreakdown,
+  aggregateOutcome,
   breakdownOf,
   checkObserved,
   isAuroraMemberInstance,
@@ -36,9 +37,18 @@ import { recordObservations, readInventoryCapped, ObservationWrite } from '../re
 import { buildLbResponseTime, failedLbResponseTime, LbResponseTimeBlock, requestsTableMetric } from './observability-lb-response-time'
 import { awsErrorForLog } from '../utils/aws-error-log'
 import { CloudWatchCallMeter, currentCallMeter, metered } from './cloudwatch-call-meter'
-import { resolveMultiRegionDiscovery, resourceInScope, scopeForHome, type MultiRegionDiscoverySetting } from '../repositories/multi-region-switch.repository'
+import { resolveMultiRegionDiscovery, resourceInScope, scopeForHome, type DiscoveryScope, type MultiRegionDiscoverySetting } from '../repositories/multi-region-switch.repository'
 
 export type MonitoringRange = '5m' | '15m' | '1h' | '3h' | '24h' | '7d'
+
+/**
+ * PR-5b (founder D14): the Operational Health sweep and the SLO checks build their own clients with
+ * this option: their CloudWatch clients (home region and every other region's) make ONE attempt per
+ * request, so a throttled or failed query reads as couldn't check at once instead of being retried.
+ * Only these two call sites pass it; every other createClients() caller (discovery, cost, alarms,
+ * readiness...) keeps the SDK's retries. No application-level retry wraps these calls either.
+ */
+export const MONITORING_CLIENT_OPTIONS: CreateClientsOptions = Object.freeze({ cloudWatchUse: 'monitoring' as const })
 
 interface RangeConfig {
   lookbackSeconds: number
@@ -125,6 +135,68 @@ export interface CloudWatchServiceHealth {
   // that the sweep's gate did not check is a placeholder (notEvaluatedRow): status unknown,
   // monitored false, countedOnDashboard false, its `region`, no check of any kind.
   countedOnDashboard?: boolean
+  // Multi-region PR-5b (locked mock board 0 rows 2, 9, 10): the row's check outcome, explicit, so no
+  // consumer infers a failure from `status: 'unknown'` or `monitored` (PR-5a placeholders are unknown too):
+  //   'check_failed'  a REQUIRED current-window CloudWatch query of the type's health rule failed
+  //                   (REQUIRED_METRICS): status 'unknown', monitored true (counted, FD-7: undetermined,
+  //                   never healthy, 0 or "No telemetry received"), no figure from the failed query.
+  //                   checkFailure says how, worst first: access_denied, then throttled, then query_failed.
+  //   'not_checked'   PR-5a's regional gate left the row unchecked (notEvaluatedRow): listed, never counted.
+  // Absent: every required query answered (with datapoints, or with none: monitored false, "no telemetry").
+  checkOutcome?: 'check_failed' | 'not_checked'
+  checkFailure?: CheckFailure
+  // PR-5b (lock record N-2), placeholders only: present (true) while multi-region is effectively OFF and the
+  // row is outside PR-1's discovery scope: listed from an earlier scan of a region not scanned now. The same
+  // rule (isFromEarlierScan) as the observability snapshot's from_earlier_scan; never on a no-region row.
+  from_earlier_scan?: true
+}
+
+/** PR-5b: how a failed required query ended (Operational Health's reasons, operationalHealthCopy.ts ROW_REASON). */
+export type CheckFailure = QueryFailureOutcome
+
+/**
+ * PR-5b (founder decision 3, lock record "Required-metric contract"): the metrics a type's health rule
+ * reads to decide its primary status. A failure of any of them makes the row check_failed. Not required:
+ * sweep-only metrics (Lambda Throttles, ELB 5xx, every RDS metric), previous-window (trend) metrics and
+ * display-only ones (Lambda Duration). Aurora's replica lag is required only when the cluster has a reader
+ * (evaluateAuroraClusters); CloudFront's only required metric is TotalErrorRate (its 4xx and 5xx rates are
+ * display-only). Exported for the contract test.
+ */
+export const REQUIRED_METRICS = {
+  ec2: ['statusCheckFailed', 'cpu'],
+  'load-balancer': ['latencySec', 'requestSum', 'errorSum'],
+  lambda: ['invocations', 'errors'],
+  dynamodb: ['systemErrors', 'throttledRequests'],
+  rds: [],
+  cloudfront: ['totalErrorRate'],
+  aurora: ['cpu'],
+  auroraWithReader: ['cpu', 'lag'],
+} as const satisfies Record<string, readonly string[]>
+
+/**
+ * PR-5b: the failure among `keys`' outcomes, or null when every one answered (complete or empty). A
+ * key with no recorded outcome measured nothing: a failure. Several failures: aggregateOutcome's order
+ * (observability-states.ts), access_denied, then throttled, then query_failed (lock record N-3).
+ */
+export function requiredFailureOf(outcomes: Readonly<Record<string, QueryOutcome | undefined>>, keys: readonly string[]): CheckFailure | null {
+  const failed = keys.map((key) => outcomes[key]).filter(isQueryFailure).map((outcome) => outcome ?? 'query_failed')
+  return failed.length === 0 ? null : (aggregateOutcome(failed) as CheckFailure)
+}
+
+/**
+ * PR-5b: the row as a failed required check: undetermined and counted (FD-7). Every figure it still
+ * carries came from an answered query (a failed query's value was never read); its status, and any
+ * reason text written for a "no data" or computed verdict, are not kept.
+ */
+export function asCheckFailed(service: CloudWatchServiceHealth, failure: CheckFailure): CloudWatchServiceHealth {
+  return {
+    ...service,
+    status: 'unknown',
+    monitored: true,
+    ...(service.reason !== undefined ? { reason: null } : {}),
+    checkOutcome: 'check_failed',
+    checkFailure: failure,
+  }
 }
 
 export interface CloudWatchMetrics {
@@ -305,7 +377,7 @@ const isEcsStateRow = (row: Pick<CloudWatchServiceHealth, 'resourceType' | 'ecs'
  * counts a row produces can be tested directly.
  */
 export function fleetHealthOf(
-  allServices: Array<Pick<CloudWatchServiceHealth, 'status' | 'monitored' | 'resourceType' | 'ecs' | 'eks' | 'countedOnDashboard'> & { region?: string | null }>,
+  allServices: Array<Pick<CloudWatchServiceHealth, 'status' | 'monitored' | 'resourceType' | 'ecs' | 'eks' | 'countedOnDashboard' | 'checkOutcome'> & { region?: string | null }>,
   homeRegion?: string
 ): {
   healthSummary: CloudWatchHealthSummary
@@ -314,7 +386,9 @@ export function fleetHealthOf(
   // R6 (FD-7): only rows counted on the Dashboard; an EKS cluster outside the home region is
   // listed but counted only in healthSummary.eks.outsideHomeRegion.
   const countedServices = allServices.filter((s) => s.countedOnDashboard !== false)
-  // A couldn't-check ECS service or EKS cluster is counted (undetermined), never dropped.
+  // A couldn't-check ECS service or EKS cluster, or (PR-5b) a row whose required CloudWatch query failed
+  // (checkOutcome check_failed), is counted (undetermined), never dropped. A PR-5a placeholder is not
+  // counted at all (countedOnDashboard false, above).
   const monitoredServices = countedServices.filter((s) => s.monitored || isCouldntCheckRow(s))
   // PR-5a fix round 1: with the home region known, the "in another region" clusters are only those
   // recorded in a concrete other region; a cluster not counted only because it is in another AWS
@@ -417,10 +491,32 @@ function isSloPathMetric(metric: MetricDefinition): metric is Extract<MetricDefi
   return metric.sweepOnly !== true
 }
 
+/**
+ * PR-5b: a capability's evaluation with its required queries' outcomes applied: any failed required
+ * query (capability.requiredMetrics) makes the row check_failed (asCheckFailed). `extra` is unchanged:
+ * it was computed from the same values, in which a failed query's value is already null.
+ */
+function withRequiredOutcome<TExtra>(
+  evaluation: { service: CloudWatchServiceHealth; extra: TExtra },
+  requiredMetrics: readonly string[],
+  outcomes: Readonly<Record<string, QueryOutcome>>
+): { service: CloudWatchServiceHealth; extra: TExtra } {
+  const failure = requiredFailureOf(outcomes, requiredMetrics)
+  return failure ? { ...evaluation, service: asCheckFailed(evaluation.service, failure) } : evaluation
+}
+
 interface HealthRuleContext {
   lookbackSeconds: number
   dims: Dimension[]
+  // PR-5b: how each fetched metric's query ended, by metric key (current and previous window). A
+  // failed query's value is already null in `values`; a rule reads this only to never turn that null
+  // into a 0 (an answered query with no datapoints may still mean 0, as before). Empty when nothing
+  // was queried.
+  outcomes: Readonly<Record<string, QueryOutcome>>
 }
+
+/** PR-5b: a metric whose query failed (a missing outcome is not one: a rule called with no queries). */
+const failedIn = (outcomes: Readonly<Record<string, QueryOutcome>>, key: string) => key in outcomes && isQueryFailure(outcomes[key])
 
 /**
  * A capability definition describes how to fetch CloudWatch data for one resource type
@@ -452,6 +548,8 @@ interface ResourceCapability<TExtra = void> {
   // values and no evidence is recorded), e.g. an Aurora member instance among RDS rows.
   skipQueries?: (resource: InventoryRow) => boolean
   metrics: MetricDefinition[]
+  // PR-5b: the metric keys the health rule reads to decide the primary status (REQUIRED_METRICS).
+  requiredMetrics: readonly string[]
   healthRule: (
     resource: InventoryRow,
     values: Record<string, number | null>,
@@ -519,6 +617,7 @@ const ec2Capability: ResourceCapability = {
     { key: 'statusCheckFailed', metricName: 'StatusCheckFailed', statistic: 'Average' },
     { key: 'cpu', metricName: 'CPUUtilization', statistic: 'Average' },
   ],
+  requiredMetrics: REQUIRED_METRICS.ec2,
   healthRule: (instance, values) => {
     const statusCheckFailed = values.statusCheckFailed
     const cpu = values.cpu
@@ -576,6 +675,8 @@ const rdsCapability: ResourceCapability = {
     // The lowest free space in the window.
     { key: 'freeStorageMin', metricName: 'FreeStorageSpace', statistic: 'Minimum', sweepOnly: true },
   ],
+  // Sweep-only metrics: the legacy row is inventory-only, so no query decides its status.
+  requiredMetrics: REQUIRED_METRICS.rds,
   healthRule: (r) => ({
     service: {
       resourceId: r.resource_id,
@@ -611,7 +712,8 @@ const loadBalancerCapability: ResourceCapability<AlbExtra> = {
     // their indices).
     { key: 'elb5xxSum', metricName: 'HTTPCode_ELB_5XX_Count', statistic: 'Sum', window: 'current', sweepOnly: true },
   ],
-  healthRule: (alb, values, { lookbackSeconds, dims }) => {
+  requiredMetrics: REQUIRED_METRICS['load-balancer'],
+  healthRule: (alb, values, { lookbackSeconds, dims, outcomes }) => {
     const latencySec = values.latencySec
     const requestSum = values.requestSum
     const errorSum = values.errorSum
@@ -620,10 +722,12 @@ const loadBalancerCapability: ResourceCapability<AlbExtra> = {
     const avgResponseTimeMs = latencySec !== null ? Math.round(latencySec * 1000) : null
     const previousAvgResponseTimeMs = previousLatencySec !== null ? Math.round(previousLatencySec * 1000) : null
     const requestsPerMinute = requestSum !== null ? Math.round(requestSum / (lookbackSeconds / 60)) : null
+    // PR-5b (ex 2, H-1): a target 5xx query that FAILED gives no error rate, never 0; one answered
+    // with no datapoints still means no 5xx, as before.
     const errorRate =
       errorSum !== null && requestSum !== null && requestSum > 0
         ? Math.round((errorSum / requestSum) * 10000) / 100
-        : requestSum !== null
+        : requestSum !== null && !failedIn(outcomes, 'errorSum')
           ? 0
           : null
 
@@ -667,16 +771,20 @@ const lambdaCapability: ResourceCapability = {
     // OB3: throttled invocations (not counted in Invocations).
     { key: 'throttles', metricName: 'Throttles', statistic: 'Sum', sweepOnly: true },
   ],
-  healthRule: (fn, values) => {
+  // Duration is display-only (responseTimeMs); Throttles is sweep-only.
+  requiredMetrics: REQUIRED_METRICS.lambda,
+  healthRule: (fn, values, { outcomes }) => {
     const invocations = values.invocations
     const errors = values.errors
     const duration = values.duration
 
     const responseTimeMs = duration !== null ? Math.round(duration) : null
+    // PR-5b (F3): an Errors query that FAILED gives no error rate, never 0 (`invocations !== null ? 0`
+    // made a failed check read healthy); one answered with no datapoints still means no errors.
     const errorRate =
       invocations !== null && invocations > 0 && errors !== null
         ? Math.round((errors / invocations) * 10000) / 100
-        : invocations !== null
+        : invocations !== null && !failedIn(outcomes, 'errors')
           ? 0
           : null
 
@@ -733,6 +841,7 @@ const dynamoDbCapability: ResourceCapability = {
     { key: 'systemErrors', metricName: 'SystemErrors', statistic: 'Sum' },
     { key: 'throttledRequests', metricName: 'ThrottledRequests', statistic: 'Sum' },
   ],
+  requiredMetrics: REQUIRED_METRICS.dynamodb,
   healthRule: (table, values) => {
     const systemErrors = values.systemErrors
     const throttledRequests = values.throttledRequests
@@ -890,12 +999,9 @@ export interface SloResourceObservation {
   // distinct from `monitored`, which covers "the resource exists but CloudWatch has no
   // data for it right now".
   resourceExists: boolean
-  // Mirrors CloudWatchServiceHealth.monitored: true only if CloudWatch actually returned
-  // at least one datapoint for every metric this resource type's health rule depends on.
-  // False covers BOTH "no datapoints in this window" and "the underlying CloudWatch call
-  // itself failed" -- getMetricStat()'s catch block (below) does not distinguish those
-  // two cases today, so this honestly doesn't either, rather than fabricating a
-  // distinction the reused code can't actually make. See slo.service.ts's evaluate().
+  // Mirrors CloudWatchServiceHealth.monitored. PR-5b: no longer the SLO's gate (an ALB's is its
+  // latency query, unrelated to an error-rate SLI): evaluateSlo reads queryOutcomes and its SLI's
+  // own value instead.
   monitored: boolean
   uptime: number | null
   avgLatencyMs: number | null
@@ -904,9 +1010,41 @@ export interface SloResourceObservation {
   // actually made: the region they were made in (the resource's recorded region; null = the
   // home region's client, as for a row with no region) and the home region. Absent when no
   // read was made (no connection, resource not found, or no dimension to read).
+  // PR-5b: also present on a not-checked observation (no read): the resource's region and the home region.
   region?: string | null
   homeRegion?: string
+  // PR-5b (M-5): how each CloudWatch query of the SLO read ended, by metric key (getMetricStat:
+  // complete, empty, or the failure). Present only when the reads were made.
+  queryOutcomes?: Record<string, QueryOutcome>
+  // PR-5b (FD-B, H-2): more than one non-terminated resource has this SLO's resource id and type. No
+  // CloudWatch read was made (fail closed, whatever the multi-region setting): the regions they were
+  // recorded in, de-duplicated, the home region first, then the others in order (none recorded: []).
+  ambiguousRegions?: string[]
+  // PR-5b (FD-3, OFF): the one match is in another region while multi-region is effectively OFF: not
+  // checked, no CloudWatch read (region / homeRegion say where).
+  notCheckedOutsideRegion?: true
 }
+
+/**
+ * PR-5b: the regions of several same-named matches as the ambiguous sentence names them: each once,
+ * the home region first, then the others in alphabetical order; a match with no recorded region adds none.
+ */
+export function ambiguousRegionsOf(rows: ReadonlyArray<{ region?: string | null }>, homeRegion: string): string[] {
+  const regions = [...new Set(rows.map((r) => r.region).filter((r): r is string => typeof r === 'string' && r !== ''))]
+  return regions.sort((a, b) => (a === homeRegion ? -1 : b === homeRegion ? 1 : a < b ? -1 : a > b ? 1 : 0))
+}
+
+/**
+ * PR-5b (lock record: SLO lookup): every non-terminated row with the SLO's resource id and type, never
+ * LIMIT 1 (H-2: an unordered LIMIT 1 picked one of several same-named functions or load balancers).
+ * Exported for the statement-shape test.
+ */
+export const SLO_RESOURCE_LOOKUP_STATEMENT =
+  `SELECT resource_id, resource_name, resource_type, resource_arn, region, status, metadata
+       FROM aws_resources
+       WHERE organization_id = $1 AND resource_id = $2 AND resource_type = $3
+         AND status != 'terminated'
+       ORDER BY region ASC NULLS LAST, id ASC`
 
 // CloudWatch Scalability Phase 2A: response cache for getMetrics(). 45s TTL, matching
 // the Phase 2 scoping decision (just under the frontend's existing 60s poll interval, so
@@ -965,11 +1103,29 @@ export function isCheckedBySweep(row: Pick<InventoryRow, 'resource_type' | 'regi
 }
 
 /**
+ * PR-1's discovery scope for the sweep's setting (PR-5a board 0 row 4, FD-F): one rule for the
+ * snapshot's from_earlier_scan and (PR-5b) the placeholders' own. A missing setting is OFF.
+ */
+function discoveryScopeOf(setting: MultiRegionDiscoverySetting | undefined, homeRegion: string): DiscoveryScope {
+  return scopeForHome(setting ?? { effective: false, platform: 'missing', workspace: 'not_read', account: 'inherit' }, homeRegion)
+}
+
+/**
+ * Whether a row is listed from an earlier scan of a region not scanned now (PR-5a FD-F): outside the
+ * discovery scope, and never a row with no recorded region (fix round 1, decision 3: it names no region).
+ */
+function isFromEarlierScan(resource: Pick<InventoryRow, 'resource_type' | 'region'>, scope: DiscoveryScope): boolean {
+  return typeof resource.region === 'string' && resource.region !== '' && !resourceInScope(scope, resource)
+}
+
+/**
  * The legacy row of a resource the sweep's gate left unchecked (another region): listed, never
  * counted (FD-2: countedOnDashboard false), no status claimed. Its description is its type's
- * existing one, built from the stored row only.
+ * existing one, built from the stored row only. PR-5b: its outcome is explicit (not_checked, never a
+ * failure and never "no telemetry"), and it says when it is from an earlier scan (isFromEarlierScan),
+ * so the Monitoring table words it with Operational Health's labels (lock record N-2).
  */
-function notEvaluatedRow(resource: InventoryRow): CloudWatchServiceHealth {
+function notEvaluatedRow(resource: InventoryRow, scope: DiscoveryScope): CloudWatchServiceHealth {
   const descriptions: Partial<Record<string, string>> = {
     ec2: `EC2 · ${resource.resource_id}`,
     rds: `RDS · ${resource.metadata?.engine ?? 'database'}`,
@@ -996,6 +1152,8 @@ function notEvaluatedRow(resource: InventoryRow): CloudWatchServiceHealth {
     monitored: false,
     region: resource.region ?? null,
     countedOnDashboard: false,
+    checkOutcome: 'not_checked',
+    ...(isFromEarlierScan(resource, scope) ? { from_earlier_scan: true as const } : {}),
   }
 }
 
@@ -1183,7 +1341,7 @@ export class CloudWatchService {
     endTime: Date,
     periodSeconds: number,
     statistic: 'Average' | 'Sum'
-  ): Promise<number | null> {
+  ): Promise<{ value: number | null; outcome: QueryOutcome }> {
     try {
       const command = new GetMetricStatisticsCommand({
         Namespace: namespace,
@@ -1196,14 +1354,16 @@ export class CloudWatchService {
       })
       const response = await client.send(command)
       const points = response.Datapoints ?? []
-      if (points.length === 0) return null
+      // PR-5b (M-5): answered with no datapoints is 'empty', never a failure.
+      if (points.length === 0) return { value: null, outcome: 'empty' }
       if (statistic === 'Sum') {
-        return points.reduce((sum, p) => sum + (p.Sum ?? 0), 0)
+        return { value: points.reduce((sum, p) => sum + (p.Sum ?? 0), 0), outcome: 'complete' }
       }
-      return points.reduce((sum, p) => sum + (p.Average ?? 0), 0) / points.length
+      return { value: points.reduce((sum, p) => sum + (p.Average ?? 0), 0) / points.length, outcome: 'complete' }
     } catch (err) {
       console.error(`[CloudWatch] ${namespace}/${metricName} fetch failed:`, awsErrorForLog(err))
-      return null
+      // PR-5b (M-5): a failed request is recorded as the failure it was, never as "no data".
+      return { value: null, outcome: describeFailureOutcome(err) }
     }
   }
 
@@ -1224,9 +1384,11 @@ export class CloudWatchService {
     now: Date,
     periodSeconds: number,
     lookbackSeconds: number
-  ): Promise<{ service: CloudWatchServiceHealth; extra: TExtra } | null> {
+  ): Promise<{ service: CloudWatchServiceHealth; extra: TExtra; outcomes: Record<string, QueryOutcome> } | null> {
     let dims: Dimension[] = []
-    let values: Record<string, number | null> = {}
+    const values: Record<string, number | null> = {}
+    // PR-5b (M-5): how each query ended, by metric key; a failed query's value is null, never read.
+    const outcomes: Record<string, QueryOutcome> = {}
 
     if (capability.cloudwatchNamespace && capability.dimensionKey) {
       const dimValue = capability.getDimensionValue(resource)
@@ -1237,14 +1399,18 @@ export class CloudWatchService {
       const entries = await Promise.all(
         capability.metrics.filter(isSloPathMetric).map(async (metric) => {
           const [start, end] = metric.window === 'previous' ? [previousStart, currentStart] : [currentStart, now]
-          const value = await this.getMetricStat(client, namespace, metric.metricName, dims, start, end, periodSeconds, metric.statistic)
-          return [metric.key, value] as const
+          const result = await this.getMetricStat(client, namespace, metric.metricName, dims, start, end, periodSeconds, metric.statistic)
+          return [metric.key, result] as const
         })
       )
-      values = Object.fromEntries(entries)
+      for (const [key, result] of entries) {
+        outcomes[key] = result.outcome
+        values[key] = isQueryFailure(result.outcome) ? null : result.value
+      }
     }
 
-    return capability.healthRule(resource, values, { lookbackSeconds, dims })
+    const evaluation = withRequiredOutcome(capability.healthRule(resource, values, { lookbackSeconds, dims, outcomes }), capability.requiredMetrics, outcomes)
+    return { ...evaluation, outcomes }
   }
 
   /**
@@ -1348,7 +1514,7 @@ export class CloudWatchService {
       // call at all. (No registered capability takes this path today; kept so this
       // method stays a correct, general-purpose replacement for evaluateResource().)
       return {
-        evaluations: resources.map((r) => capability.healthRule(r, {}, { lookbackSeconds, dims: [] })),
+        evaluations: resources.map((r) => capability.healthRule(r, {}, { lookbackSeconds, dims: [], outcomes: {} })),
         currentSeriesByResource: resources.map(() => ({})),
       }
     }
@@ -1403,12 +1569,17 @@ export class CloudWatchService {
 
     const currentSeriesByResource: Array<Record<string, BatchSeriesResult | null>> = contexts.map(() => ({}))
     const evaluations = contexts.map((ctx, resourceIndex) => {
-      if (!ctx.queried) return capability.healthRule(ctx.resource, {}, { lookbackSeconds, dims: ctx.dims })
+      if (!ctx.queried) return capability.healthRule(ctx.resource, {}, { lookbackSeconds, dims: ctx.dims, outcomes: {} })
       const values: Record<string, number | null> = {}
+      // PR-5b: each query's outcome; a failed query contributes no value and no series (a PartialData
+      // or Forbidden page can leave a partial series beside a failed outcome: never read, review M-4).
+      const outcomes: Record<string, QueryOutcome> = {}
       capability.metrics.forEach((metric) => {
         const id = idsByResource[resourceIndex][metric.key]
         const isPrevious = metric.window === 'previous'
-        const series = (isPrevious ? previousResults : currentResults).get(id) ?? null
+        const outcome = (isPrevious ? previous.statuses : current.statuses).get(id)?.outcome ?? 'query_failed'
+        outcomes[metric.key] = outcome
+        const series = isQueryFailure(outcome) ? null : (isPrevious ? previousResults : currentResults).get(id) ?? null
         if (!isPrevious) currentSeriesByResource[resourceIndex][metric.key] = series
         values[metric.key] = reduceSeriesToScalar(series, metric.statistic)
       })
@@ -1418,7 +1589,7 @@ export class CloudWatchService {
           cloudWatchEvidence(capability.metrics, idsByResource[resourceIndex], current.statuses, ACTIVITY_METRIC_KEYS[capability.resourceType], values)
         )
       }
-      return capability.healthRule(ctx.resource, values, { lookbackSeconds, dims: ctx.dims })
+      return withRequiredOutcome(capability.healthRule(ctx.resource, values, { lookbackSeconds, dims: ctx.dims, outcomes }), capability.requiredMetrics, outcomes)
     })
 
     return { evaluations, currentSeriesByResource }
@@ -1807,12 +1978,15 @@ export class CloudWatchService {
     const { results, statuses } = await fetchMetricDataBatchWithStatus(cloudWatchUsEast1, queries, currentStart, now)
 
     return distributions.map((dist, distIndex) => {
-      const totalErrorRate = reduceSeriesToScalar(
-        results.get(idsByDistribution[distIndex].totalErrorRate) ?? null,
-        'Average'
+      // PR-5b: each query's outcome; a failed query contributes no value (never a partial series).
+      const outcomes: Record<string, QueryOutcome> = Object.fromEntries(
+        metricDefs.map((m) => [m.key, statuses.get(idsByDistribution[distIndex][m.key])?.outcome ?? 'query_failed'])
       )
-      const rate4xxRaw = reduceSeriesToScalar(results.get(idsByDistribution[distIndex].rate4xx) ?? null, 'Average')
-      const rate5xxRaw = reduceSeriesToScalar(results.get(idsByDistribution[distIndex].rate5xx) ?? null, 'Average')
+      const answered = (key: string) => (isQueryFailure(outcomes[key]) ? null : results.get(idsByDistribution[distIndex][key]) ?? null)
+      const totalErrorRate = reduceSeriesToScalar(answered('totalErrorRate'), 'Average')
+      // Display-only (founder, at lock): a failed 4xx or 5xx rate query only omits its figure.
+      const rate4xxRaw = reduceSeriesToScalar(answered('rate4xx'), 'Average')
+      const rate5xxRaw = reduceSeriesToScalar(answered('rate5xx'), 'Average')
       // CloudFront reports error rates as fractions (0.0-1.0), not percentages — convert
       // once here so status thresholds and displayed metrics both work in the same units
       // every other percentage-based capability (ALB/Lambda/DynamoDB) already uses.
@@ -1860,7 +2034,7 @@ export class CloudWatchService {
         monitored = true
       }
 
-      return {
+      const row: CloudWatchServiceHealth = {
         resourceId: dist.resource_id,
         resourceDbId: dist.id,
         resourceSortName: dist.resource_name,
@@ -1882,6 +2056,10 @@ export class CloudWatchService {
           ...(rate5xxPct !== null ? [{ label: '5xx rate', value: rate5xxPct, unit: '%' }] : []),
         ],
       }
+      // PR-5b (lock record, N-4): a failed TotalErrorRate query is a failed required check: undetermined
+      // and counted, never "No telemetry received" and never out of the count.
+      const failure = requiredFailureOf(outcomes, REQUIRED_METRICS.cloudfront)
+      return failure ? asCheckFailed(row, failure) : row
     })
   }
 
@@ -2046,8 +2224,13 @@ export class CloudWatchService {
 
     evaluable.forEach((entry, index) => {
       const { resource, info } = entry
-      const cpuPercent = reduceSeriesToScalar(metricResults.get(idsByCluster[index].cpu) ?? null, 'Average')
-      const rawLagMs = reduceSeriesToScalar(metricResults.get(idsByCluster[index].lag) ?? null, 'Maximum')
+      // PR-5b: each query's outcome; a failed query contributes no value (never a partial series).
+      const outcomes: Record<string, QueryOutcome> = Object.fromEntries(
+        metricDefs.map((m) => [m.key, metricStatuses.get(idsByCluster[index][m.key])?.outcome ?? 'query_failed'])
+      )
+      const answered = (key: string) => (isQueryFailure(outcomes[key]) ? null : metricResults.get(idsByCluster[index][key]) ?? null)
+      const cpuPercent = reduceSeriesToScalar(answered('cpu'), 'Average')
+      const rawLagMs = reduceSeriesToScalar(answered('lag'), 'Maximum')
       // AuroraReplicaLagMaximum is only a real signal when the cluster actually has a
       // reader -- a writer-only cluster publishes no datapoints for it at all, and that
       // absence is not a failure, never treated as unknown/missing evidence.
@@ -2110,7 +2293,7 @@ export class CloudWatchService {
         }
       }
 
-      results.push({
+      const row: CloudWatchServiceHealth = {
         resourceId: resource.resource_id,
         resourceDbId: resource.id,
         resourceSortName: resource.resource_name,
@@ -2131,7 +2314,11 @@ export class CloudWatchService {
           ...(cpuPercent !== null ? [{ label: 'CPU', value: Math.round(cpuPercent * 10) / 10, unit: '%' }] : []),
           ...(lagMs !== null ? [{ label: 'Replica lag', value: Math.round(lagMs), unit: 'ms' }] : []),
         ],
-      })
+      }
+      // PR-5b (lock record, N-4): CPU always; replica lag only when the cluster has a reader (a
+      // writer-only cluster has no replica-lag query that applies, so it is never undetermined for it).
+      const failure = requiredFailureOf(outcomes, info.hasReader ? REQUIRED_METRICS.auroraWithReader : REQUIRED_METRICS.aurora)
+      results.push(failure ? asCheckFailed(row, failure) : row)
     })
 
     return results
@@ -2154,7 +2341,8 @@ export class CloudWatchService {
 
     let clients
     try {
-      clients = await AWSClientFactory.createClients(organizationId)
+      // PR-5b (D14): the sweep's own clients, whose CloudWatch makes one attempt per request.
+      clients = await AWSClientFactory.createClients(organizationId, MONITORING_CLIENT_OPTIONS)
     } catch (err) {
       // null reads as "not connected"; the platform's own identity being
       // unavailable is not that, so it propagates as an error instead.
@@ -2495,8 +2683,10 @@ export class CloudWatchService {
     // PR-5a (FD-2): each unchecked row as a placeholder among its type's rows, in inventory
     // order (pagination depends on it). A type whose whole block failed keeps its failure
     // representation for the rows it checked; its unchecked rows are listed all the same.
+    // PR-5b: the discovery scope of the sweep's own setting (the snapshot uses the same, below).
+    const placeholderScope = discoveryScopeOf(setting, clients.region)
     const listed = (all: InventoryRow[], evaluated: CloudWatchServiceHealth[]): CloudWatchServiceHealth[] => {
-      const placeholders = notChecked.filter((r) => all.includes(r)).map(notEvaluatedRow)
+      const placeholders = notChecked.filter((r) => all.includes(r)).map((r) => notEvaluatedRow(r, placeholderScope))
       return placeholders.length === 0 ? evaluated : inInventoryOrder(all, [...evaluated, ...placeholders], (s) => s.resourceDbId)
     }
     const ec2Services = listed(ec2InstancesAll, ec2Checked)
@@ -2695,14 +2885,14 @@ export class CloudWatchService {
 
     // PR-5a (board 0 row 4, FD-F): PR-1's discovery scope for the same setting (no second read).
     // While effectively OFF, an outside_region row outside that scope is "from an earlier scan".
-    const discoveryScope = scopeForHome(input.setting ?? { effective: false, platform: 'missing', workspace: 'not_read', account: 'inherit' }, region)
+    const discoveryScope = discoveryScopeOf(input.setting, region)
     const rows: ObservabilitySnapshotRow[] = firstPass.map(({ resource, ctx }) => {
       const evaluatedRow = observabilityRowFor(resource, rowsById.get(resource.id), evidence.get(resource.id), {
         ...ctx,
         stored: recorded.stored.get(resource.id),
       })
       // Fix round 1 (decision 3): never on a row with no recorded region (it names no earlier scan's region).
-      const row = evaluatedRow.unknown_reason === 'outside_region' && typeof resource.region === 'string' && resource.region !== '' && !resourceInScope(discoveryScope, resource)
+      const row = evaluatedRow.unknown_reason === 'outside_region' && isFromEarlierScan(resource, discoveryScope)
         ? { ...evaluatedRow, from_earlier_scan: true as const }
         : evaluatedRow
       // A failed type block's evidence may say "complete" (it failed after its queries
@@ -2879,7 +3069,8 @@ export class CloudWatchService {
   ): Promise<SloResourceObservation | null> {
     let clients
     try {
-      clients = await AWSClientFactory.createClients(organizationId)
+      // PR-5b (D14): this SLO check's own clients, whose CloudWatch makes one attempt per request.
+      clients = await AWSClientFactory.createClients(organizationId, MONITORING_CLIENT_OPTIONS)
     } catch (err) {
       // null evaluates as aws_not_connected; see computeMetrics().
       if (isPlatformAwsCredentialsUnavailable(err)) throw err
@@ -2888,17 +3079,26 @@ export class CloudWatchService {
     }
     if (!clients.enabled) return null
 
-    const { rows } = await pool.query(
-      `SELECT resource_id, resource_name, resource_type, resource_arn, region, status, metadata
-       FROM aws_resources
-       WHERE organization_id = $1 AND resource_id = $2 AND resource_type = $3
-         AND status != 'terminated'
-       LIMIT 1`,
-      [organizationId, resourceId, resourceType]
-    )
-    const resource: InventoryRow | undefined = rows[0]
-    if (!resource) {
+    const { rows } = await pool.query(SLO_RESOURCE_LOOKUP_STATEMENT, [organizationId, resourceId, resourceType])
+    if (rows.length === 0) {
       return { resourceExists: false, monitored: false, uptime: null, avgLatencyMs: null, errorRatePercent: null }
+    }
+    // PR-5b (FD-B, H-2): more than one match is never resolved by picking one: no CloudWatch read, in
+    // both multi-region states (the lookup above never reads the setting, so ON and OFF can't change
+    // which resource an SLO targets).
+    if (rows.length > 1) {
+      return { resourceExists: true, monitored: false, uptime: null, avgLatencyMs: null, errorRatePercent: null, ambiguousRegions: ambiguousRegionsOf(rows, clients.region) }
+    }
+    const resource: InventoryRow = rows[0]
+    // PR-5b (FD-3): while multi-region is effectively OFF, a resource recorded in another region is not
+    // checked (no read). The setting is read only here, for such a resource; anything but a clean ON is
+    // OFF (sweepGateOf). ON reads it in its own region, as before (FD-C). A row with no recorded region
+    // is read with the home region's client, as before.
+    if (typeof resource.region === 'string' && resource.region !== '' && resource.region !== clients.region) {
+      const setting = await resolveMultiRegionDiscovery(pool, organizationId, 'workspace_default', { logLabel: '[CloudWatch] SLO' })
+      if (sweepGateOf(setting) === 'home_only') {
+        return { resourceExists: true, monitored: false, uptime: null, avgLatencyMs: null, errorRatePercent: null, notCheckedOutsideRegion: true, region: resource.region, homeRegion: clients.region }
+      }
     }
 
     const { lookbackSeconds, periodSeconds } = RANGE_CONFIG[window]
@@ -2931,6 +3131,7 @@ export class CloudWatchService {
       errorRatePercent: result.service.errorRate,
       region: resource.region ?? null,
       homeRegion: clients.region,
+      queryOutcomes: result.outcomes,
     }
   }
 

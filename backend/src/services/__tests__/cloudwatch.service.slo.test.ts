@@ -14,6 +14,11 @@ import { SloService, type SloDefinition } from '../slo.service';
 import { AWSClientFactory } from '../aws-client-factory.service';
 import { PlatformAwsCredentialsUnavailableError } from '../platform-sts';
 import { pool as appPool } from '../../config/database';
+import * as multiRegionSwitch from '../../repositories/multi-region-switch.repository';
+
+// Multi-region PR-5b: the effective setting, explicit (FD-3 reads it only for a resource outside the home region).
+const MULTI_REGION_ON = { effective: true, platform: 'on', workspace: 'on', account: 'inherit' } as const;
+const MULTI_REGION_OFF = { effective: false, platform: 'on', workspace: 'no_row', account: 'inherit' } as const;
 
 function dbConfig() {
   return {
@@ -113,7 +118,7 @@ describe('CloudWatchService.evaluateResourceForSlo', () => {
 
     const result = await service.evaluateResourceForSlo(orgId, 'ec2', 'i-slo-1', '7d');
 
-    expect(result).toEqual({ resourceExists: true, monitored: true, uptime: 100, avgLatencyMs: null, errorRatePercent: null, region: 'us-east-1', homeRegion: 'us-east-1' });
+    expect(result).toEqual({ resourceExists: true, monitored: true, uptime: 100, avgLatencyMs: null, errorRatePercent: null, region: 'us-east-1', homeRegion: 'us-east-1', queryOutcomes: { statusCheckFailed: 'complete', cpu: 'complete' } });
   });
 
   it('(4) EC2 with no CloudWatch datapoints yields monitored:false, not 0% uptime', async () => {
@@ -140,7 +145,7 @@ describe('CloudWatchService.evaluateResourceForSlo', () => {
 
     const result = await service.evaluateResourceForSlo(orgId, 'load-balancer', 'alb-slo-1', '24h');
 
-    expect(result).toEqual({ resourceExists: true, monitored: true, uptime: null, avgLatencyMs: 250, errorRatePercent: 1, region: 'us-east-1', homeRegion: 'us-east-1' });
+    expect(result).toEqual({ resourceExists: true, monitored: true, uptime: null, avgLatencyMs: 250, errorRatePercent: 1, region: 'us-east-1', homeRegion: 'us-east-1', queryOutcomes: { latencySec: 'complete', requestSum: 'complete', errorSum: 'complete', previousLatencySec: 'complete' } });
   });
 
   it('(6) Lambda error rate observed independently of ALB error rate', async () => {
@@ -157,7 +162,7 @@ describe('CloudWatchService.evaluateResourceForSlo', () => {
     // avgLatencyMs is populated too (Lambda's capability also reports duration as its
     // responseTimeMs) -- only errorRatePercent is relevant to the lambda_error_rate SLI,
     // proving it's computed independently of ALB's error rate in test (5) above.
-    expect(result).toEqual({ resourceExists: true, monitored: true, uptime: null, avgLatencyMs: 150, errorRatePercent: 2, region: 'us-east-1', homeRegion: 'us-east-1' });
+    expect(result).toEqual({ resourceExists: true, monitored: true, uptime: null, avgLatencyMs: 150, errorRatePercent: 2, region: 'us-east-1', homeRegion: 'us-east-1', queryOutcomes: { invocations: 'complete', errors: 'complete', duration: 'complete' } });
   });
 
   it('(7) a terminated resource is treated as not-in-inventory, same as getMetrics()\'s convention', async () => {
@@ -198,6 +203,8 @@ describe('CloudWatchService.evaluateResourceForSlo', () => {
     const EU = 'eu-west-1';
     /** Home and eu-west-1 CloudWatch clients, each answering a healthy EC2, with the factory recorded. */
     function regionalClientsDouble() {
+      // PR-5b (FD-3): an SLO outside the home region is read only while multi-region is effectively ON.
+      jest.spyOn(multiRegionSwitch, 'resolveMultiRegionDiscovery').mockResolvedValue(MULTI_REGION_ON);
       const homeSend = jest.fn().mockResolvedValue(datapoint('Average', 0));
       const euSend = jest.fn().mockResolvedValue(datapoint('Average', 0));
       const home = withMockedSend(new CloudWatchClient({ region: HOME }), homeSend);
@@ -221,7 +228,7 @@ describe('CloudWatchService.evaluateResourceForSlo', () => {
 
       const result = await service.evaluateResourceForSlo(orgId, 'ec2', 'i-slo-eu', '24h');
 
-      expect(result).toEqual({ resourceExists: true, monitored: true, uptime: 100, avgLatencyMs: null, errorRatePercent: null, region: EU, homeRegion: HOME });
+      expect(result).toEqual({ resourceExists: true, monitored: true, uptime: 100, avgLatencyMs: null, errorRatePercent: null, region: EU, homeRegion: HOME, queryOutcomes: { statusCheckFailed: 'complete', cpu: 'complete' } });
       expect(factory).toHaveBeenCalledWith(EU);
       expect(euSend).toHaveBeenCalled();
       expect(homeSend).not.toHaveBeenCalled();
@@ -256,6 +263,190 @@ describe('CloudWatchService.evaluateResourceForSlo', () => {
       expect(readOutsideHome(only.evaluation)).toBe(false);
       expect(factory).not.toHaveBeenCalled();
       expect(euSend).not.toHaveBeenCalled();
+    });
+  });
+
+  // ── Multi-region PR-5b: SLO lookup (FD-B), OFF scope (FD-3), per-query outcomes (F4, M-5) ──
+  describe('(PR-5b) SLO lookup, scope and per-query outcomes', () => {
+    const HOME = 'us-east-1';
+    const EU = 'eu-west-1';
+    const throttled = () => Object.assign(new Error('Rate exceeded'), { name: 'ThrottlingException', $metadata: { httpStatusCode: 400 } });
+    const denied = () => Object.assign(new Error('not authorized'), { name: 'AccessDeniedException', $metadata: { httpStatusCode: 403 } });
+    const broken = () => Object.assign(new Error('boom'), { name: 'InternalFailure', $metadata: { httpStatusCode: 500 } });
+
+    /** A CloudWatch double answering by metric name: a number (one datapoint), 'empty', or an Error to reject with. */
+    function byMetric(answers: Record<string, number | 'empty' | (() => Error)>) {
+      return jest.fn(async (command: any) => {
+        const answer = answers[command.input.MetricName];
+        if (answer === undefined) throw new Error(`unexpected metric ${command.input.MetricName}`);
+        if (typeof answer === 'function') throw answer();
+        if (answer === 'empty') return emptyDatapoints();
+        return { Datapoints: [{ Average: answer, Sum: answer, Timestamp: new Date() }] };
+      });
+    }
+
+    function clientsDouble(homeSend: jest.Mock, euSend: jest.Mock = jest.fn()) {
+      const home = withMockedSend(new CloudWatchClient({ region: HOME }), homeSend);
+      const eu = withMockedSend(new CloudWatchClient({ region: EU }), euSend);
+      const factory = jest.fn((region: string) => {
+        if (region !== EU) throw new Error(`unexpected region ${region}`);
+        return eu;
+      });
+      const create = jest.spyOn(AWSClientFactory, 'createClients').mockResolvedValue({ enabled: true, cloudWatch: home, region: HOME, getCloudWatchClientForRegion: factory } as any);
+      return { factory, create };
+    }
+
+    const definition = (id: string, resourceType: SloDefinition['resourceType'], resourceId: string, sli: SloDefinition['sli'], targetValue = 99): SloDefinition => ({
+      id, organizationId: orgId, name: id, resourceType, resourceId, sli, targetValue, evaluationWindow: '24h', enabled: true, createdAt: new Date(), updatedAt: new Date(),
+    });
+
+    async function evaluateThroughService(...defs: SloDefinition[]) {
+      const slos = new SloService(pool, service);
+      jest.spyOn(slos, 'listSlos').mockResolvedValue(defs);
+      return Object.fromEntries((await slos.evaluateAllSlos(orgId)).map((r) => [r.definition.id, r.evaluation]));
+    }
+
+    it.each([['ON', MULTI_REGION_ON], ['OFF', MULTI_REGION_OFF]])('(P1) two Lambda functions named worker (us-east-1, eu-west-1), multi-region %s: ambiguous, no read, never LIMIT 1', async (_label, setting) => {
+      jest.spyOn(multiRegionSwitch, 'resolveMultiRegionDiscovery').mockResolvedValue(setting);
+      await insertResource({ resource_id: 'worker', resource_type: 'lambda', resource_arn: 'arn:aws:lambda:eu-west-1:*:function:worker', region: EU });
+      await insertResource({ resource_id: 'worker', resource_type: 'lambda', resource_arn: 'arn:aws:lambda:us-east-1:*:function:worker', region: HOME });
+      const homeSend = jest.fn();
+      const euSend = jest.fn();
+      const { factory } = clientsDouble(homeSend, euSend);
+
+      const result = await service.evaluateResourceForSlo(orgId, 'lambda', 'worker', '24h');
+
+      expect(result).toEqual({ resourceExists: true, monitored: false, uptime: null, avgLatencyMs: null, errorRatePercent: null, ambiguousRegions: [HOME, EU] });
+      expect(homeSend).not.toHaveBeenCalled();
+      expect(euSend).not.toHaveBeenCalled();
+      expect(factory).not.toHaveBeenCalled();
+
+      const evaluations = await evaluateThroughService(definition('w', 'lambda', 'worker', 'lambda_error_rate', 99));
+      expect(evaluations.w).toMatchObject({ status: 'resource_ambiguous', observedValue: null, ambiguousRegions: [HOME, EU] });
+      expect(evaluations.w).not.toHaveProperty('resourceRegion');
+    });
+
+    it('(P2) the same name in one region twice is still ambiguous (regions named once); a terminated or other-type namesake is not', async () => {
+      await insertResource({ resource_id: 'twin', resource_type: 'lambda', resource_arn: 'arn:aws:lambda:us-east-1:*:function:twin-a' });
+      await insertResource({ resource_id: 'twin', resource_type: 'lambda', resource_arn: 'arn:aws:lambda:us-east-1:*:function:twin-b' });
+      await insertResource({ resource_id: 'solo', resource_type: 'lambda', resource_arn: 'arn:aws:lambda:us-east-1:*:function:solo' });
+      await insertResource({ resource_id: 'solo', resource_type: 'lambda', resource_arn: 'arn:aws:lambda:eu-west-1:*:function:solo', region: EU, status: 'terminated' });
+      await insertResource({ resource_id: 'solo', resource_type: 'ec2', resource_arn: 'arn:aws:ec2:eu-west-1:*:instance/solo', region: EU });
+      const homeSend = byMetric({ Invocations: 100, Errors: 'empty', Duration: 'empty' });
+      clientsDouble(homeSend);
+
+      expect((await service.evaluateResourceForSlo(orgId, 'lambda', 'twin', '24h'))?.ambiguousRegions).toEqual([HOME]);
+      const solo = await service.evaluateResourceForSlo(orgId, 'lambda', 'solo', '24h');
+      expect(solo).not.toHaveProperty('ambiguousRegions');
+      expect(solo).toMatchObject({ resourceExists: true, errorRatePercent: 0, region: HOME });
+    });
+
+    it('(P3) zero matches stays resource_not_found, distinct from ambiguous', async () => {
+      clientsDouble(jest.fn());
+      const evaluations = await evaluateThroughService(definition('none', 'lambda', 'nothing-here', 'lambda_error_rate', 99));
+      expect(evaluations.none).toMatchObject({ status: 'resource_not_found' });
+    });
+
+    it('(P4) OFF: one eu-west-1 instance is not checked (no read in any region) and names both regions', async () => {
+      const resolve = jest.spyOn(multiRegionSwitch, 'resolveMultiRegionDiscovery').mockResolvedValue(MULTI_REGION_OFF);
+      await insertResource({ resource_id: 'i-slo-eu-off', resource_type: 'ec2', resource_arn: 'arn:aws:ec2:eu-west-1:*:instance/i-slo-eu-off', region: EU });
+      const homeSend = jest.fn();
+      const euSend = jest.fn();
+      const { factory } = clientsDouble(homeSend, euSend);
+
+      const result = await service.evaluateResourceForSlo(orgId, 'ec2', 'i-slo-eu-off', '24h');
+
+      expect(result).toEqual({ resourceExists: true, monitored: false, uptime: null, avgLatencyMs: null, errorRatePercent: null, notCheckedOutsideRegion: true, region: EU, homeRegion: HOME });
+      expect(resolve).toHaveBeenCalledWith(expect.anything(), orgId, 'workspace_default', expect.objectContaining({ logLabel: expect.any(String) }));
+      expect(homeSend).not.toHaveBeenCalled();
+      expect(euSend).not.toHaveBeenCalled();
+      expect(factory).not.toHaveBeenCalled();
+
+      const evaluations = await evaluateThroughService(definition('eu', 'ec2', 'i-slo-eu-off', 'ec2_availability'));
+      expect(evaluations.eu).toMatchObject({ status: 'not_checked_outside_region', observedValue: null, resourceRegion: EU, homeRegion: HOME });
+    });
+
+    it('(P5) ON and OFF target the same resource: ON reads it in its own region, OFF reads nothing, neither reads the home region', async () => {
+      await insertResource({ resource_id: 'i-slo-eu-both', resource_type: 'ec2', resource_arn: 'arn:aws:ec2:eu-west-1:*:instance/i-slo-eu-both', region: EU });
+      const outcomes: Record<string, unknown> = {};
+      for (const [label, setting] of [['ON', MULTI_REGION_ON], ['OFF', MULTI_REGION_OFF]] as const) {
+        jest.spyOn(multiRegionSwitch, 'resolveMultiRegionDiscovery').mockResolvedValue(setting);
+        const homeSend = jest.fn();
+        const euSend = byMetric({ StatusCheckFailed: 0, CPUUtilization: 5 });
+        const { factory } = clientsDouble(homeSend, euSend);
+        const result = await service.evaluateResourceForSlo(orgId, 'ec2', 'i-slo-eu-both', '24h');
+        outcomes[label] = { region: result?.region, read: euSend.mock.calls.length > 0, factory: factory.mock.calls.map((c) => c[0]) };
+        expect(homeSend).not.toHaveBeenCalled();
+        jest.restoreAllMocks();
+      }
+      expect(outcomes).toEqual({ ON: { region: EU, read: true, factory: [EU] }, OFF: { region: EU, read: false, factory: [] } });
+    });
+
+    it('(P6) a home-region SLO never reads the setting', async () => {
+      const resolve = jest.spyOn(multiRegionSwitch, 'resolveMultiRegionDiscovery').mockResolvedValue(MULTI_REGION_OFF);
+      await insertResource({ resource_id: 'i-slo-home-only', resource_type: 'ec2', resource_arn: 'arn:aws:ec2:us-east-1:*:instance/i-slo-home-only' });
+      clientsDouble(byMetric({ StatusCheckFailed: 0, CPUUtilization: 5 }));
+      expect(await service.evaluateResourceForSlo(orgId, 'ec2', 'i-slo-home-only', '24h')).toMatchObject({ uptime: 100, region: HOME });
+      expect(resolve).not.toHaveBeenCalled();
+    });
+
+    it('(P7) Lambda Errors throttled: no error rate (never 0), check_failed, never Healthy', async () => {
+      await insertResource({ resource_id: 'fn-throttled', resource_type: 'lambda', resource_arn: 'arn:aws:lambda:us-east-1:*:function:fn-throttled' });
+      clientsDouble(byMetric({ Invocations: 1240, Errors: throttled, Duration: 85 }));
+
+      const result = await service.evaluateResourceForSlo(orgId, 'lambda', 'fn-throttled', '24h');
+      expect(result).toMatchObject({ errorRatePercent: null, avgLatencyMs: 85, queryOutcomes: { invocations: 'complete', errors: 'throttled', duration: 'complete' } });
+
+      const evaluations = await evaluateThroughService(definition('fn', 'lambda', 'fn-throttled', 'lambda_error_rate', 99));
+      expect(evaluations.fn).toMatchObject({ status: 'check_failed', observedValue: null, errorBudget: { applicable: false } });
+    });
+
+    it('(P8) ALB latency denied: the error-rate SLO still evaluates (unrelated failure), the latency SLO is check_failed', async () => {
+      await insertResource({ resource_id: 'alb-mixed', resource_type: 'load-balancer', resource_arn: 'arn:aws:elasticloadbalancing:us-east-1:*:loadbalancer/app/alb-mixed/abc123' });
+      clientsDouble(byMetric({ TargetResponseTime: denied, RequestCount: 1000, HTTPCode_Target_5XX_Count: 4 }));
+
+      const evaluations = await evaluateThroughService(
+        definition('err', 'load-balancer', 'alb-mixed', 'alb_error_rate', 99),
+        definition('lat', 'load-balancer', 'alb-mixed', 'alb_latency_avg', 500),
+      );
+      // Success percent: 100 - 0.4.
+      expect(evaluations.err).toMatchObject({ status: 'healthy', observedValue: 99.6 });
+      expect(evaluations.lat).toMatchObject({ status: 'check_failed', observedValue: null });
+    });
+
+    it('(P9) ALB target 5xx failed: error rate null (never 0), error-rate SLO check_failed, latency SLO still evaluates', async () => {
+      await insertResource({ resource_id: 'alb-5xx', resource_type: 'load-balancer', resource_arn: 'arn:aws:elasticloadbalancing:us-east-1:*:loadbalancer/app/alb-5xx/abc123' });
+      clientsDouble(byMetric({ TargetResponseTime: 0.12, RequestCount: 90, HTTPCode_Target_5XX_Count: broken }));
+
+      const result = await service.evaluateResourceForSlo(orgId, 'load-balancer', 'alb-5xx', '24h');
+      expect(result).toMatchObject({ errorRatePercent: null, avgLatencyMs: 120 });
+      const evaluations = await evaluateThroughService(
+        definition('err', 'load-balancer', 'alb-5xx', 'alb_error_rate', 99),
+        definition('lat', 'load-balancer', 'alb-5xx', 'alb_latency_avg', 500),
+      );
+      expect(evaluations.err).toMatchObject({ status: 'check_failed' });
+      expect(evaluations.lat).toMatchObject({ status: 'healthy', observedValue: 120 });
+    });
+
+    it('(P10) EC2: status check answered empty is insufficient_data (not a failure); failed is check_failed; a failed CPU query never invalidates availability', async () => {
+      await insertResource({ resource_id: 'i-empty', resource_type: 'ec2', resource_arn: 'arn:aws:ec2:us-east-1:*:instance/i-empty' });
+      clientsDouble(byMetric({ StatusCheckFailed: 'empty', CPUUtilization: 'empty' }));
+      expect((await evaluateThroughService(definition('e', 'ec2', 'i-empty', 'ec2_availability'))).e).toMatchObject({ status: 'insufficient_data' });
+      jest.restoreAllMocks();
+
+      clientsDouble(byMetric({ StatusCheckFailed: denied, CPUUtilization: 5 }));
+      expect((await evaluateThroughService(definition('d', 'ec2', 'i-empty', 'ec2_availability'))).d).toMatchObject({ status: 'check_failed', observedValue: null });
+      jest.restoreAllMocks();
+
+      clientsDouble(byMetric({ StatusCheckFailed: 0, CPUUtilization: throttled }));
+      expect((await evaluateThroughService(definition('c', 'ec2', 'i-empty', 'ec2_availability'))).c).toMatchObject({ status: 'healthy', observedValue: 100 });
+    });
+
+    it('(P11) the SLO check builds its own clients with the monitoring option (D14)', async () => {
+      await insertResource({ resource_id: 'i-d14', resource_type: 'ec2', resource_arn: 'arn:aws:ec2:us-east-1:*:instance/i-d14' });
+      const { create } = clientsDouble(byMetric({ StatusCheckFailed: 0, CPUUtilization: 5 }));
+      await service.evaluateResourceForSlo(orgId, 'ec2', 'i-d14', '24h');
+      expect(create).toHaveBeenCalledWith(orgId, { cloudWatchUse: 'monitoring' });
     });
   });
 });
