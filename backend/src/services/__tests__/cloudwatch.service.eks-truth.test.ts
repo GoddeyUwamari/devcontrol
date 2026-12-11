@@ -247,18 +247,20 @@ describe('the sweep: every region described, home region counted (R6) and bounde
     return (service as any).computeMetrics('00000000-0000-4000-8000-00000000000f', '1h', MULTI_REGION_ON)
   }
 
-  it('a cluster outside the home region (or with no region) is described and listed, but not counted (R6)', async () => {
+  it('a cluster outside the home region is described and listed, but not counted (R6); one with no region is not described (fix round 1, decision 3)', async () => {
     const eks = eksClient()
     const rows = [inventoryRow('passing-home'), inventoryRow('passing-eu', 'eu-west-1'), inventoryRow('passing-null', null)]
     const result = await sweep(rows, eks)
 
-    expect((eks.send as jest.Mock).mock.calls.map((c) => c[0].input.name)).toEqual(['passing-home', 'passing-eu', 'passing-null'])
+    expect((eks.send as jest.Mock).mock.calls.map((c) => c[0].input.name)).toEqual(['passing-home', 'passing-eu'])
     expect(result.services.filter((s: any) => s.resourceType === 'eks').map((s: any) => [s.name, s.region, s.countedOnDashboard])).toEqual([
       ['passing-home', HOME, true],
       ['passing-eu', 'eu-west-1', false],
       ['passing-null', null, false],
     ])
-    expect(result.healthSummary).toMatchObject({ total: 1, monitored: 1, healthy: 1, eks: { outsideHomeRegion: 2 } })
+    // "In another region" names only the eu-west-1 cluster; the no-region one is never called that.
+    expect(result.healthSummary).toMatchObject({ total: 1, monitored: 1, healthy: 1, eks: { outsideHomeRegion: 1 } })
+    expect(result.services.find((s: any) => s.name === 'passing-null')).toMatchObject({ status: 'unknown', monitored: false })
   })
 
   it(`at most ${EKS_DESCRIBE_CONCURRENCY} DescribeCluster calls in flight; every cluster still evaluated once, in inventory order`, async () => {

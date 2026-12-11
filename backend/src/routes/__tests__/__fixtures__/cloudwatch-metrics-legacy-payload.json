@@ -71,12 +71,12 @@
       }
     },
     "healthSummary": {
-      "total": 13,
-      "healthy": 7,
+      "total": 12,
+      "healthy": 6,
       "degraded": 1,
       "critical": 0,
       "down": 0,
-      "monitored": 8,
+      "monitored": 7,
       "ecs": {
         "scaledToZero": 0,
         "deleting": 0,
@@ -118,7 +118,8 @@
             "value": 5,
             "unit": "%"
           }
-        ]
+        ],
+        "countedOnDashboard": false
       },
       {
         "resourceId": "i-0dddddddddddddddd",

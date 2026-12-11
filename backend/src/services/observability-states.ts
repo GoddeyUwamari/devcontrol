@@ -55,7 +55,7 @@
  * adds states beside them.
  */
 import type { QueryOutcome } from './cloudwatch-metric-batch.util'
-import { eksLifecycleSplitOf, isEksCountedOnDashboard, type EksClusterHealthDetail, type EksCouldntCheckReason, type EksHealthResult, type EksIssueCode, type EksIssueSeverity, type EksLifecycle } from './eks-cluster-health'
+import { eksLifecycleSplitOf, type EksClusterHealthDetail, type EksCouldntCheckReason, type EksHealthResult, type EksIssueCode, type EksIssueSeverity, type EksLifecycle } from './eks-cluster-health'
 import { ecsPlacingKinds, type EcsCapacityProviderKind, type EcsLaunchType, type EcsServiceHealthDetail, type EcsServiceState, type EcsStateReason } from './ecs-service-health'
 
 export type CheckStatus = 'passing' | 'needs_attention' | 'failing' | 'stopped' | 'not_measured' | 'unknown'
@@ -297,6 +297,36 @@ export function isRegionlessType(resourceType: string): boolean {
  */
 export function isCountedInHomeScope(resourceType: string, region: string | null | undefined, homeRegion: string): boolean {
   return REGIONLESS_TYPES.has(resourceType) || (typeof region === 'string' && region !== '' && region === homeRegion)
+}
+
+/**
+ * Operational Health's outside_account rule (verdictFor, first), the ONE definition every count path
+ * reuses (PR-5a fix round 1, founder decision 2, Option A): true only when the connected account is
+ * known AND the resource's own stored ARN names a concrete account (exactly 12 digits) AND they
+ * differ. An ARN whose account field is a wildcard (EC2/EBS as discovery writes them, RDS's
+ * fallback), empty, or absent from its shape (S3) is unknown, never "another account": the row is
+ * treated as in the connected account, exactly as Operational Health has always treated it.
+ * LIMITATION (accepted risk, founder 2026-12-10): this does NOT identify every other-account row. A row
+ * whose ARN carries no concrete account (EC2, EBS, S3, RDS fallback) cannot be told apart and stays
+ * counted and in scope on both surfaces until the MA-D19 account-identity work ships.
+ */
+export function isKnownOutsideAccount(resourceArn: string | null | undefined, connectedAccountId: string | null | undefined): boolean {
+  const arnAccount = accountIdOfResourceArn(resourceArn)
+  return typeof connectedAccountId === 'string' && connectedAccountId !== '' && arnAccount !== null && arnAccount !== connectedAccountId
+}
+
+/**
+ * PR-5a FD-H + decision 2 (Option A): whether a row counts on the Dashboard, for EVERY type, EKS
+ * included: in the home scope (isCountedInHomeScope) AND not known to be in another AWS account
+ * (isKnownOutsideAccount). Exactly Operational Health's in-scope rule (neither outside_account nor
+ * outside_region), so a row Operational Health leaves out of scope is never counted as monitored.
+ */
+export function isCountedOnDashboard(
+  resource: { resource_type: string; region?: string | null; resource_arn?: string | null },
+  homeRegion: string,
+  connectedAccountId: string | null | undefined
+): boolean {
+  return isCountedInHomeScope(resource.resource_type, resource.region, homeRegion) && !isKnownOutsideAccount(resource.resource_arn, connectedAccountId)
 }
 
 const EC2_STOPPED = new Set(['stopped', 'stopping', 'shutting-down'])
@@ -552,8 +582,7 @@ function verdictFor(
   evidence: ResourceEvidence | undefined,
   ctx: RowContext
 ): Verdict {
-  const arnAccount = accountIdOfResourceArn(resource.resource_arn)
-  if (ctx.accountId && arnAccount && arnAccount !== ctx.accountId) return unknown('outside_account')
+  if (isKnownOutsideAccount(resource.resource_arn, ctx.accountId)) return unknown('outside_account')
   // A row with no recorded region can't be shown to be in the queried one.
   if (!REGIONLESS_TYPES.has(resource.resource_type) && resource.region !== ctx.region) return unknown('outside_region')
   if (isNotMeasured(resource)) {
@@ -671,7 +700,8 @@ export function observabilityRowFor(
     metrics: result.metrics,
     ...(resource.resource_type === 'ecs' && row?.ecs && inScope ? { ecs: observabilityEcsOf(row.ecs) } : {}),
     ...(resource.resource_type === 'eks' && row?.eks && (inScope || ownRegion) ? { eks: observabilityEksOf(row.eks) } : {}),
-    ...(resource.resource_type === 'eks' ? { counted_on_dashboard: isEksCountedOnDashboard(resource.region, ctx.region) } : {}),
+    // PR-5a fix round 1 (decision 2): the Dashboard's own rule, so an EKS cluster in another account says not counted.
+    ...(resource.resource_type === 'eks' ? { counted_on_dashboard: isCountedOnDashboard(resource, ctx.region, ctx.accountId) } : {}),
     ...(ownRegion ? { own_region_result: { region: resource.region as string, ...ownRegion.verdict, last_seen: ownRegion.last_seen, last_seen_source: ownRegion.last_seen_source, metrics: ownRegion.metrics } } : {}),
   }
 }

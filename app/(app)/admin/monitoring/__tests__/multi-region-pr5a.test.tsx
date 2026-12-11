@@ -124,8 +124,38 @@ describe('board 0 rows 3-4: an outside-region row', () => {
     }
   })
 
-  it('OFF without from_earlier_scan (in PR-1 scope: no recorded region) is "Not checked" without "from an earlier scan"', () => {
-    expect(statusView(obsRow({ region: null }), '1h', HOME, false)).toEqual({ label: 'Not checked', reason: `In another region, outside ${HOME}`, tone: 'neutral' })
+  // Fix round 1 (founder decision 3; light-lane string outside the locked mock): a regional row with a missing or
+  // empty region is never read: "Not checked · Region not recorded", in every state, whatever else the row carries.
+  it('no recorded region (null or empty), every state and flag combination: exactly "Not checked · Region not recorded"', () => {
+    for (const region of [null, ''] as const) {
+      for (const type of ['ec2', 'rds', 'eks', 'lambda']) {
+        for (const effective of [true, false, undefined]) {
+          for (const earlier of [undefined, true] as const) {
+            const view = statusView(obsRow({ resource_type: type, region, ...(earlier ? { from_earlier_scan: earlier } : {}) }), '1h', HOME, effective)
+            expect(view).toEqual({ label: 'Not checked', reason: 'Region not recorded', tone: 'neutral' })
+            expect(`${view.label} · ${view.reason}`).toBe('Not checked · Region not recorded')
+            // The garbled reason ("In , outside us-east-1 · from an earlier scan") is unreachable.
+            expect(view.reason).not.toMatch(/In ,|outside|earlier scan|another region/)
+          }
+        }
+      }
+    }
+  })
+
+  it('the new string is byte-exact: U+00B7 middle dot, single spaces', () => {
+    const view = statusView(obsRow({ region: '' }), '1h', HOME, false)
+    expect(Array.from(new TextEncoder().encode(`${view.label} · ${view.reason}`))).toEqual(Array.from(new TextEncoder().encode('Not checked \u00b7 Region not recorded')))
+    expect(`${view.label} · ${view.reason}`).toBe('Not checked \u00b7 Region not recorded')
+  })
+
+  it('the three cases stay distinct: a home row, CloudFront ("global") and a recorded other region keep their own wording', () => {
+    expect(statusView(obsRow({ region: HOME, check_status: 'passing', unknown_reason: null }), '1h', HOME, false)).toEqual({ label: 'Passing', reason: null, tone: 'success' })
+    expect(statusView(obsRow({ resource_type: 'cloudfront', region: 'global', check_status: 'passing', unknown_reason: null }), '1h', HOME, false)).toEqual({ label: 'Passing', reason: null, tone: 'success' })
+    expect(statusView(obsRow({}), '1h', HOME, true).reason).toBe(`In eu-west-1, outside ${HOME}`)
+  })
+
+  it('OFF with a recorded other region and no from_earlier_scan: the page flag alone makes it "Not checked", no earlier scan', () => {
+    expect(statusView(obsRow({}), '1h', HOME, false)).toEqual({ label: 'Not checked', reason: `In eu-west-1, outside ${HOME}`, tone: 'neutral' })
   })
 
   it('"from an earlier scan" never appears while ON, and "Not checked yet" never while OFF', () => {

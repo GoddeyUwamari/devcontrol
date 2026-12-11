@@ -57,7 +57,9 @@ describe('statusView: every state (States board B)', () => {
     ['stopping RDS', { resource_type: 'rds', check_status: 'stopped', status_detail: 'stopping' }, 'Stopped', 'Not checked while stopped · Status: stopping', 'neutral'],
     // Multi-region PR-5a (board 0 row 3): an answer that doesn't say OFF reads as ON, "Not checked yet".
     ['outside region', { check_status: 'unknown', unknown_reason: 'outside_region', region: 'eu-west-1' }, 'Not checked yet', 'In eu-west-1, outside us-east-1', 'neutral'],
-    ['outside region, no region stored', { check_status: 'unknown', unknown_reason: 'outside_region', region: null }, 'Not checked yet', 'In another region, outside us-east-1', 'neutral'],
+    // PR-5a fix round 1 (decision 3): no recorded region is never read: "Not checked · Region not recorded".
+    ['outside region, no region stored', { check_status: 'unknown', unknown_reason: 'outside_region', region: null }, 'Not checked', 'Region not recorded', 'neutral'],
+    ['outside region, empty region stored', { check_status: 'unknown', unknown_reason: 'outside_region', region: '' }, 'Not checked', 'Region not recorded', 'neutral'],
     ['outside account', { check_status: 'unknown', unknown_reason: 'outside_account' }, 'Unknown', 'In another AWS account; not checked here', 'neutral'],
     // O4 decision 7: S3 has no AWS health metric; the other not-measured types stay "Not measured yet".
     ['not measured, S3', { resource_type: 's3', check_status: 'not_measured' }, 'No health metric', 'Listed so you can see it exists; not counted in coverage', 'neutral'],

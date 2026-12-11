@@ -205,6 +205,12 @@ function baseStatusView(row: ObservabilityRow, range: string, region: string, mu
             tone: 'neutral',
           }
         case 'outside_region': {
+          // PR-5a fix round 1 (decision 3): no recorded region (null or ''), in either state, whatever else the row
+          // carries: "Not checked · Region not recorded". It is never read, so it never says "yet", never names a
+          // region and never claims an earlier scan. Regionless types (CloudFront 'global', S3) are never outside_region.
+          if (row.region === null || row.region === undefined || row.region === '') {
+            return { label: ROW_STATUS.not_checked, reason: ROW_REASON.regionNotRecorded, tone: 'neutral' }
+          }
           // Multi-region PR-5a (board 0 rows 3-4, FD-F): never read in its region. "Not checked" (and "from an earlier
           // scan" when PR-1's scope says so) while effectively OFF; "Not checked yet" while ON.
           const off = row.from_earlier_scan === true || multiRegionEffective === false

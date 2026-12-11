@@ -260,7 +260,7 @@ describe('EKS (R6): described in its own region only while effectively ON', () =
 });
 
 describe.each(STATES)('RR-M1 (%s): home resources keep the existing path; type-specific rules are unchanged', (_state, setting) => {
-  it('only home rows (and rows with no region): one batch per type over the whole list with the home client; no regional client built except CloudFront\'s us-east-1', async () => {
+  it('only home rows (a row with no recorded region is never read: fix round 1, decision 3): one batch per type over the home rows with the home client; no regional client built except CloudFront\'s us-east-1', async () => {
     const { sent, built, clients } = fleet();
     const rows = [
       ...(Object.keys(ROWS) as Array<keyof typeof ROWS>).map((type) => ROWS[type](HOME)),
@@ -280,8 +280,10 @@ describe.each(STATES)('RR-M1 (%s): home resources keep the existing path; type-s
       const calls = batch.mock.calls.filter((call) => call[3] === prefix);
       expect(calls).toHaveLength(1);
       expect(calls[0][0]).toBe(clients.cloudWatch);
-      expect((calls[0][2] as any[]).map((r) => r.id)).toEqual(rows.filter((r) => r.resource_type === type).map((r) => r.id));
+      expect((calls[0][2] as any[]).map((r) => r.id)).toEqual(rows.filter((r) => r.resource_type === type && r.region === HOME).map((r) => r.id));
     }
+    // Fix round 1 (decision 3): the no-region EC2 reaches no batch and no client; it is listed, not counted.
+    expect(batch.mock.calls.flatMap((call) => (call[2] as any[]).map((r) => r.id))).not.toContain('00000000-0000-4000-8000-0000000000aa');
   });
 
   it('CloudFront is read in us-east-1 whatever the home region; s3 and api-gateway make no call', async () => {

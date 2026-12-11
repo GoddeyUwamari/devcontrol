@@ -13,7 +13,7 @@
 import { collectSection, errorSection, notConnected, type ContextSection, type EvidenceFailureCode } from '../../../ai-context-contract';
 import { homeRegionOf } from '../../../../repositories/aws-accounts.repository';
 import { resolveMultiRegionDiscovery } from '../../../../repositories/multi-region-switch.repository';
-import { isCountedInHomeScope } from '../../../observability-states';
+import { isCountedOnDashboard } from '../../../observability-states';
 import { cloudWatchAlarmsService, type AlarmsResult } from '../../../cloudwatch-alarms.service';
 import { cloudWatchService, type CloudWatchMetrics } from '../../../cloudwatch.service';
 import { RESOURCE_HEALTH_MAX_AGE_MS, resourceHealthFrom, countByState, type ResourceHealthState } from '../../../resource-health';
@@ -144,12 +144,14 @@ interface InventoryRow {
   resource_id: string;
   resource_name: string | null;
   region: string | null;
+  /** Read only for the outside-account rule (isCountedOnDashboard); never sent to the model. */
+  resource_arn: string;
 }
 
 /** The organization's current, non-terminated inventory rows the evaluator can match. */
 async function currentInventoryRows(organizationId: string): Promise<InventoryRow[]> {
   const { rows } = await pool.query<InventoryRow>(
-    `SELECT id::text AS id, resource_type, status, metadata->>'type' AS metadata_type, resource_id, resource_name, region
+    `SELECT id::text AS id, resource_type, status, metadata->>'type' AS metadata_type, resource_id, resource_name, region, resource_arn
        FROM aws_resources
       WHERE organization_id = $1 AND status != 'terminated'`,
     [organizationId]
@@ -195,10 +197,12 @@ export const resourceHealthProvider = defineProvider<ResourceHealthEvidence>({
           reason: 'no Operational Health check has run in the last 15 minutes (the checks run when Operational Health or the Dashboard is open); DevControl does not start one for an answer',
         };
       }
-      // PR-5a (FD-9, review M-9): the home scope the Dashboard counts in (isCountedInHomeScope, every
-      // type), so the coverage line's "home region" is true: a row in another region or with no
-      // recorded region is left out, checked or not (an EKS cluster in another region included).
-      const rows = (await currentInventoryRows(organizationId)).filter((row) => isCountedInHomeScope(row.resource_type, row.region, evaluation.region));
+      // PR-5a (FD-9, review M-9) + fix round 1 (decision 2): exactly the rows the Dashboard counts
+      // (isCountedOnDashboard, every type), judged against the account the cached sweep itself used,
+      // so the coverage line's "connected account's home region" is true: a row in another region,
+      // with no recorded region, or in a concrete other AWS account is left out, checked or not.
+      const connectedAccountId = evaluation.observability?.connectedAccountId ?? null;
+      const rows = (await currentInventoryRows(organizationId)).filter((row) => isCountedOnDashboard(row, evaluation.region, connectedAccountId));
       const byDbId = new Map(evaluation.services.map((s) => [s.resourceDbId, s]));
       const evaluated = rows.map((row) => {
         const health = resourceHealthFrom(

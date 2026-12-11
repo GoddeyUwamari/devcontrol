@@ -26,7 +26,7 @@ import {
   breakdownOf,
   checkObserved,
   isAuroraMemberInstance,
-  isCountedInHomeScope,
+  isCountedOnDashboard,
   queryFailed,
   isNotMeasured,
   observabilityRowFor,
@@ -198,6 +198,11 @@ export interface ObservabilitySnapshotRow {
 
 export interface ObservabilitySnapshot {
   region: string
+  // PR-5a fix round 1 (decision 2): the connected account every verdict and countedOnDashboard in this
+  // sweep was judged against, so the AI's inventory filter applies the same rule to the same account.
+  // INTERNAL: never serialised (GET /api/observability/resources names its fields; /metrics drops
+  // `observability`).
+  connectedAccountId: string | null
   range: MonitoringRange
   // complete: every in-scope query completed; partial: at least one did not, or a type block failed.
   collection: 'complete' | 'partial'
@@ -266,8 +271,8 @@ export interface EksDashboardCounts {
   /** (b) Home-region clusters being deleted plus deleted (not found): `deleting` + `notFound`. */
   deletingOrDeleted: number
   /**
-   * (c) Clusters outside the home region (another region, or no recorded region, as in
-   * outsideHomeRegion) that still exist: creating, deleting, passing, failing and couldn't check;
+   * (c) Clusters outside the home region (recorded in a concrete other region, as in
+   * outsideHomeRegion; fix round 1) that still exist: creating, deleting, passing, failing and couldn't check;
    * never a deleted (not found) one. outsideHomeRegion counts those too.
    */
   outsideHomeRegionExisting: number
@@ -299,7 +304,10 @@ const isEcsStateRow = (row: Pick<CloudWatchServiceHealth, 'resourceType' | 'ecs'
  * 'unknown', so it falls in no bucket and never changes systemStatus. Exported so the
  * counts a row produces can be tested directly.
  */
-export function fleetHealthOf(allServices: Pick<CloudWatchServiceHealth, 'status' | 'monitored' | 'resourceType' | 'ecs' | 'eks' | 'countedOnDashboard'>[]): {
+export function fleetHealthOf(
+  allServices: Array<Pick<CloudWatchServiceHealth, 'status' | 'monitored' | 'resourceType' | 'ecs' | 'eks' | 'countedOnDashboard'> & { region?: string | null }>,
+  homeRegion?: string
+): {
   healthSummary: CloudWatchHealthSummary
   systemStatus: CloudWatchSystemStatus
 } {
@@ -308,7 +316,12 @@ export function fleetHealthOf(allServices: Pick<CloudWatchServiceHealth, 'status
   const countedServices = allServices.filter((s) => s.countedOnDashboard !== false)
   // A couldn't-check ECS service or EKS cluster is counted (undetermined), never dropped.
   const monitoredServices = countedServices.filter((s) => s.monitored || isCouldntCheckRow(s))
-  const eksNeutral = eksNeutralCountsOf(countedServices, allServices.filter((s) => s.resourceType === 'eks' && s.countedOnDashboard === false))
+  // PR-5a fix round 1: with the home region known, the "in another region" clusters are only those
+  // recorded in a concrete other region; a cluster not counted only because it is in another AWS
+  // account (home region), or one with no recorded region, is never called "in another region".
+  const inOtherRegion = (s: { region?: string | null }) =>
+    homeRegion === undefined || (typeof s.region === 'string' && s.region !== '' && s.region !== homeRegion)
+  const eksNeutral = eksNeutralCountsOf(countedServices, allServices.filter((s) => s.resourceType === 'eks' && s.countedOnDashboard === false && inOtherRegion(s)))
   const healthSummary: CloudWatchHealthSummary = {
     total: countedServices.length,
     healthy: monitoredServices.filter((s) => s.status === 'healthy').length,
@@ -921,8 +934,9 @@ interface CachedMetricsEntry {
 /**
  * Multi-region PR-5a (founder ruling FD-1 = c1; FD-8 log key): which inventory rows the sweep
  * checks in AWS.
- *   home_only   effectively OFF: home-region rows only (and rows with no region, which the home
- *               clients read as before), for every type. No call of any kind to another region.
+ *   home_only   effectively OFF: home-region rows only, for every type. No call of any kind to
+ *               another region. A regional row with a missing or empty region is never read in
+ *               any state (fix round 1, decision 3): listed, not counted, no client built for it.
  *   eks_only    effectively ON: the same, plus an EKS DescribeCluster in each other-region
  *               cluster's own region (#422, R6). No other-region CloudWatch read, and no other
  *               describe, for any other type.
@@ -942,7 +956,10 @@ export function sweepGateOf(setting: Pick<MultiRegionDiscoverySetting, 'effectiv
 /** Whether the sweep checks this row in AWS under `gate` (see SweepGate). */
 export function isCheckedBySweep(row: Pick<InventoryRow, 'resource_type' | 'region'>, homeRegion: string, gate: SweepGate): boolean {
   if (row.resource_type === 'cloudfront') return true
-  if (!row.region || row.region === homeRegion) return true
+  // PR-5a fix round 1 (decision 3): a regional row with a missing or empty region is never read (no
+  // client of any region is built or used for it), in every state; it is listed, not counted.
+  if (row.region === undefined || row.region === null || row.region === '') return false
+  if (row.region === homeRegion) return true
   if (gate === 'all_regions') return true
   return gate === 'eks_only' && row.resource_type === 'eks'
 }
@@ -2513,14 +2530,23 @@ export class CloudWatchService {
     // This is now the COMPLETE evaluated fleet (Phase 2D removed the per-type evaluation
     // cap above) -- both healthSummary/systemStatus below and the pagination layer in
     // cloudwatch.routes.ts operate on this same array, never on a re-capped subset.
-    // PR-5a (FD-H): every type counts only in the home scope (isCountedInHomeScope, the same rule
-    // as Operational Health's). EKS rows keep their own field; any other row outside the scope
-    // (another region, or no recorded region) gets countedOnDashboard false.
-    const regionOf = new Map(resources.map((r) => [r.id, r.region]))
-    const scoped = (service: CloudWatchServiceHealth): CloudWatchServiceHealth =>
-      service.resourceType === 'eks' || service.countedOnDashboard === false || isCountedInHomeScope(service.resourceType, regionOf.get(service.resourceDbId), clients.region)
-        ? service
-        : { ...service, countedOnDashboard: false }
+    // PR-5a (FD-H) + fix round 1 (decision 2, Option A): every type, EKS included, counts only when
+    // isCountedOnDashboard holds: in the home scope AND not known to be in another AWS account, the
+    // same rule (and the same connected account) Operational Health's verdicts use below. Any other
+    // row (another region, no recorded region, or a concrete other account) gets countedOnDashboard
+    // false; a row already marked false stays false.
+    const connectedAccountId = clients.accountId ?? parseAwsAccountId(account.account_id)
+    const inventoryById = new Map(resources.map((r) => [r.id, r]))
+    const scoped = (service: CloudWatchServiceHealth): CloudWatchServiceHealth => {
+      if (service.countedOnDashboard === false) return service
+      const row = inventoryById.get(service.resourceDbId)
+      const counted = isCountedOnDashboard(
+        { resource_type: service.resourceType, region: row ? row.region : service.region, resource_arn: row?.resource_arn ?? null },
+        clients.region,
+        connectedAccountId
+      )
+      return counted ? service : { ...service, countedOnDashboard: false }
+    }
     const allServices = [
       ...ec2Services,
       ...albBlock.services,
@@ -2541,14 +2567,14 @@ export class CloudWatchService {
     // resources contribute a status" rule, same down > critical > degraded > healthy
     // systemStatus precedence -- moved server-side because that derivation stops being
     // correct once services[] is only a page rather than the whole fleet.
-    const { healthSummary, systemStatus } = fleetHealthOf(allServices)
+    const { healthSummary, systemStatus } = fleetHealthOf(allServices, clients.region)
 
     const observability = await this.buildObservabilitySnapshot({
       organizationId,
       // The connection the sweep's clients were built from (AWS connect PR B): stored
       // observations are written only while it is still the active connection.
       connection: connectionIdentityOfClients(clients),
-      accountId: clients.accountId ?? parseAwsAccountId(account.account_id),
+      accountId: connectedAccountId,
       region: clients.region,
       range: resolvedRange,
       sweepAt: now,
@@ -2675,7 +2701,8 @@ export class CloudWatchService {
         ...ctx,
         stored: recorded.stored.get(resource.id),
       })
-      const row = evaluatedRow.unknown_reason === 'outside_region' && !resourceInScope(discoveryScope, resource)
+      // Fix round 1 (decision 3): never on a row with no recorded region (it names no earlier scan's region).
+      const row = evaluatedRow.unknown_reason === 'outside_region' && typeof resource.region === 'string' && resource.region !== '' && !resourceInScope(discoveryScope, resource)
         ? { ...evaluatedRow, from_earlier_scan: true as const }
         : evaluatedRow
       // A failed type block's evidence may say "complete" (it failed after its queries
@@ -2706,6 +2733,7 @@ export class CloudWatchService {
 
     return {
       region,
+      connectedAccountId: accountId,
       range,
       collection,
       checkedAt: recorded.lastFullSuccessAt ? recorded.lastFullSuccessAt.toISOString() : null,

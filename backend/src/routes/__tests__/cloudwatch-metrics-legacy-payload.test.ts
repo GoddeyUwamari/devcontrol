@@ -34,6 +34,13 @@
  * 14 -> 13, healthy 8 -> 7, monitored 9 -> 8); and the additive top-level `multiRegionEffective:
  * false`. Every other row, the row order and every other key are unchanged.
  *
+ * A sixth, a deliberate behaviour change (PR-5a fix round 1, founder decision 2 = Option A,
+ * 2026-12-10), regenerated with WRITE_LEGACY_PAYLOAD=1. A deep JSON diff against the previous file
+ * shows exactly: the home-region EC2 whose stored ARN names a concrete other 12-digit account
+ * (web-other-account, outside_account on Operational Health) gains `countedOnDashboard: false`;
+ * healthSummary leaves it out (total 13 -> 12, healthy 7 -> 6, monitored 8 -> 7). It is still
+ * evaluated and listed. Every other row, the row order and every other key are unchanged.
+ *
  * The fleet covers every resource type and state the observability contract
  * distinguishes (running, stopped, denied, outside region, outside account,
  * idle, not measured, point-in-time), including the api-gateway and s3 rows

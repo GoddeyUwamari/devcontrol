@@ -465,6 +465,12 @@ export const ROW_REASON = {
   // Multi-region PR-5a (board 0 rows 3-4): the label now says "Not checked (yet)", so the reason names only where.
   outsideRegion: (rowRegion: string | null, region: string) => `In ${rowRegion ?? 'another region'}, outside ${region}`,
   fromEarlierScan: ' · from an earlier scan',
+  /**
+   * PR-5a fix round 1 (founder decision 3; founder-approved light lane, outside the locked mock): a
+   * regional row with a missing or empty region. With ROW_STATUS.not_checked it reads
+   * "Not checked · Region not recorded" in both states; never read, never counted.
+   */
+  regionNotRecorded: 'Region not recorded',
   outsideAccount: 'In another AWS account; not checked here',
   notMeasured: 'Listed so you can see it exists; not counted in coverage',
   unrecognised: 'Status not recognised',
