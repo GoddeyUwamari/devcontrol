@@ -71,9 +71,11 @@ export type SloEvaluationStatus =
   //                               (never Healthy, never 0, never insufficient_data)
   //   resource_ambiguous          more than one resource has this id and type: none picked, no read (FD-B)
   //   not_checked_outside_region  the resource is in another region while multi-region is OFF: no read (FD-3)
+  //   not_checked_region_not_recorded  the resource has no recorded region: no read, ON and OFF (review L-8)
   | 'check_failed'
   | 'resource_ambiguous'
   | 'not_checked_outside_region'
+  | 'not_checked_region_not_recorded'
 
 /** PR-5b: how one CloudWatch query ended (cloudwatch-metric-batch.util.ts QueryOutcome, restated: no AWS import here). */
 export type SloQueryOutcome = 'complete' | 'empty' | 'access_denied' | 'throttled' | 'query_failed'
@@ -197,6 +199,8 @@ export interface SloRawObservation {
   ambiguousRegions?: string[]
   /** PR-5b: another region while multi-region is OFF, no read. */
   notCheckedOutsideRegion?: true
+  /** PR-5b review L-8: no recorded region, no read (ON and OFF). */
+  notCheckedRegionNotRecorded?: true
 }
 
 /**
@@ -229,6 +233,11 @@ export function evaluateSlo(
   // PR-5b (FD-3): skipped by scope while OFF, nothing read: never a failure and never "no data".
   if (observation.notCheckedOutsideRegion) {
     return { status: 'not_checked_outside_region', observedValue: null, targetValue, unit, errorBudget: NOT_APPLICABLE_BUDGET }
+  }
+
+  // PR-5b review L-8: no recorded region, nothing read (ON and OFF): not checked, never a failure.
+  if (observation.notCheckedRegionNotRecorded) {
+    return { status: 'not_checked_region_not_recorded', observedValue: null, targetValue, unit, errorBudget: NOT_APPLICABLE_BUDGET }
   }
 
   // PR-5b (F4, M-5): a failed REQUIRED query of this SLI is check_failed, decided BEFORE the

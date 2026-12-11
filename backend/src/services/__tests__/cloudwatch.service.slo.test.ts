@@ -442,6 +442,37 @@ describe('CloudWatchService.evaluateResourceForSlo', () => {
       expect((await evaluateThroughService(definition('c', 'ec2', 'i-empty', 'ec2_availability'))).c).toMatchObject({ status: 'healthy', observedValue: 100 });
     });
 
+    // aws_resources.region is NOT NULL, so a resource with no recorded region is stored with region ''. (The code
+    // also refuses a null region, defensively; no stored row can carry one.)
+    it.each([['ON', MULTI_REGION_ON], ['OFF', MULTI_REGION_OFF]] as const)('(P12, review L-8) multi-region %s, no recorded region: not checked, no CloudWatch client chosen or called, never the home client', async (_label, setting) => {
+      const resolve = jest.spyOn(multiRegionSwitch, 'resolveMultiRegionDiscovery').mockResolvedValue(setting);
+      await insertResource({ resource_id: 'i-slo-no-region', resource_type: 'ec2', resource_arn: 'arn:aws:ec2:us-east-1:*:instance/i-slo-no-region', region: '' });
+      const homeSend = jest.fn();
+      const euSend = jest.fn();
+      const { factory } = clientsDouble(homeSend, euSend);
+
+      const result = await service.evaluateResourceForSlo(orgId, 'ec2', 'i-slo-no-region', '24h');
+
+      expect(result).toEqual({ resourceExists: true, monitored: false, uptime: null, avgLatencyMs: null, errorRatePercent: null, notCheckedRegionNotRecorded: true });
+      expect(homeSend).not.toHaveBeenCalled();
+      expect(euSend).not.toHaveBeenCalled();
+      // No regional client is constructed for it, and the setting is never read for it.
+      expect(factory).not.toHaveBeenCalled();
+      expect(resolve).not.toHaveBeenCalled();
+
+      const evaluations = await evaluateThroughService(definition('nr', 'ec2', 'i-slo-no-region', 'ec2_availability'));
+      expect(evaluations.nr).toEqual({ status: 'not_checked_region_not_recorded', observedValue: null, targetValue: 99, unit: 'percent', errorBudget: expect.objectContaining({ applicable: false }) });
+      expect(homeSend).not.toHaveBeenCalled();
+    });
+
+    it('(P13, review L-5) ON: a failed read outside the home region still reports where it was attempted (the card shows the region line)', async () => {
+      jest.spyOn(multiRegionSwitch, 'resolveMultiRegionDiscovery').mockResolvedValue(MULTI_REGION_ON);
+      await insertResource({ resource_id: 'i-slo-eu-failed', resource_type: 'ec2', resource_arn: 'arn:aws:ec2:eu-west-1:*:instance/i-slo-eu-failed', region: EU });
+      clientsDouble(jest.fn(), byMetric({ StatusCheckFailed: throttled, CPUUtilization: 5 }));
+      const evaluations = await evaluateThroughService(definition('euf', 'ec2', 'i-slo-eu-failed', 'ec2_availability'));
+      expect(evaluations.euf).toMatchObject({ status: 'check_failed', resourceRegion: EU, homeRegion: HOME });
+    });
+
     it('(P11) the SLO check builds its own clients with the monitoring option (D14)', async () => {
       await insertResource({ resource_id: 'i-d14', resource_type: 'ec2', resource_arn: 'arn:aws:ec2:us-east-1:*:instance/i-d14' });
       const { create } = clientsDouble(byMetric({ StatusCheckFailed: 0, CPUUtilization: 5 }));

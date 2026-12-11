@@ -16,7 +16,7 @@ import { toast } from 'sonner'
 import Link from 'next/link'
 import awsAccountsService from '@/lib/services/aws-accounts.service'
 import { ConnectAwsHeaderButton, NotConnectedCard, UnmeasuredValue } from '@/components/aws/not-connected'
-import { SLO_CHECK_FAILED_TEXT, sloAmbiguousSentence, sloNotCheckedSentence, sloOutsideHomeDisclosure } from '@/lib/slo-card'
+import { SLO_CHECK_FAILED_TEXT, sloAmbiguousSentence, sloNotCheckedCardText, sloOutsideHomeDisclosure } from '@/lib/slo-card'
 
 // Kept in sync with backend/src/services/slo-evaluation.ts by construction — every
 // choice below is validated server-side (slo.service.ts's validateCreatePayload)
@@ -44,6 +44,8 @@ function statusMeta(status: SloWithEvaluation['evaluation']['status']) {
     case 'aws_not_connected': return { label: 'AWS Not Connected', badge: 'bg-slate-100 text-slate-600', bg: 'bg-white', border: 'border-slate-200' }
     // Multi-region PR-5b (locked mock board 4).
     case 'not_checked_outside_region': return { label: 'Not checked', badge: 'bg-slate-100 text-slate-600', bg: 'bg-white', border: 'border-slate-200' }
+    // Review L-8 (founder, Dec 11): no recorded region, no read: the OFF card's badge.
+    case 'not_checked_region_not_recorded': return { label: 'Not checked', badge: 'bg-slate-100 text-slate-600', bg: 'bg-white', border: 'border-slate-200' }
     case 'check_failed': return { label: "Couldn't check", badge: 'bg-amber-100 text-amber-800', bg: 'bg-white', border: 'border-slate-200' }
     case 'resource_ambiguous': return { label: "Couldn't tell which resource", badge: 'bg-amber-100 text-amber-800', bg: 'bg-white', border: 'border-slate-200' }
   }
@@ -383,7 +385,7 @@ export default function SLODashboardPage() {
               const budget = evaluation.errorBudget
               // PR-5b (board 4): the region line of a card read outside the home region, and the not-checked sentence.
               const outsideHome = sloOutsideHomeDisclosure(evaluation)
-              const notCheckedSentence = evaluation.status === 'not_checked_outside_region' ? sloNotCheckedSentence(evaluation) : null
+              const notCheckedSentence = sloNotCheckedCardText(evaluation)
               return (
                 <div key={definition.id} className={`p-5 sm:p-7 ${meta.bg}`}>
                   <div className="flex items-start justify-between mb-3">

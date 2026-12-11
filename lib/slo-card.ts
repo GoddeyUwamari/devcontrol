@@ -3,6 +3,7 @@
  * Pure: no React, no requests. The SLO page and Operational Health's SLO row read the same rules from here.
  */
 import type { SloEvaluationResult, SloEvaluationStatus, SloResourceType } from '@/lib/services/slo.service'
+import { ROW_REASON, ROW_STATUS } from '@/app/(app)/admin/monitoring/operational-health/operationalHealthCopy'
 
 /**
  * The statuses of an SLO whose resource was actually read (never skipped, failed, ambiguous, "not found" or "not
@@ -14,29 +15,43 @@ export const SLO_READ_STATUSES: ReadonlySet<SloEvaluationStatus | string> = new 
 /** Locked (board 4, F4): a required CloudWatch query of the SLO failed. */
 export const SLO_CHECK_FAILED_TEXT = "A CloudWatch request for this resource failed, so there's no result for this window."
 
+/** The region line the locked board-4 sentences start with: "In {r}, outside your home region, {home}." */
+export function sloOutsideHomeRegionLine(region: string, home: string): string {
+  return `In ${region}, outside your home region, ${home}.`
+}
+
 /** Locked (board 4, FD-C): an SLO read outside the home region while multi-region is ON. */
 export function sloCheckedOutsideHomeText(region: string, home: string): string {
-  return `In ${region}, outside your home region, ${home}. Checked because you set up this SLO.`
+  return `${sloOutsideHomeRegionLine(region, home)} Checked because you set up this SLO.`
 }
 
 /** Locked (board 4, FD-3): an SLO skipped while multi-region is OFF. */
 export function sloNotCheckedText(region: string, home: string): string {
-  return `In ${region}, outside your home region, ${home}. Not checked right now.`
+  return `${sloOutsideHomeRegionLine(region, home)} Not checked right now.`
 }
 
 /**
- * The outside-home disclosure for a card whose resource was read in another region (a read status, and the backend's
- * resourceRegion differs from its homeRegion); null otherwise.
+ * PR-5b review L-8 (founder, Dec 11): the card of an SLO whose resource has no recorded region (no read, ON and
+ * OFF). PR-5a's locked text, from Operational Health's own strings: "Not checked · Region not recorded" (U+00B7).
+ */
+export const SLO_REGION_NOT_RECORDED_TEXT = `${ROW_STATUS.not_checked} · ${ROW_REASON.regionNotRecorded}`
+
+/**
+ * The outside-home disclosure for a card whose resource was read in another region (the backend's resourceRegion
+ * differs from its homeRegion); null otherwise. A read status gets the full locked sentence. PR-5b review L-5
+ * (founder, Dec 11, option a): a check_failed card whose read was attempted outside the home region gets the region
+ * line ONLY, never "Checked because you set up this SLO.".
  */
 export function sloOutsideHomeDisclosure(evaluation: Pick<SloEvaluationResult, 'status' | 'resourceRegion' | 'homeRegion'>): string | null {
   const { resourceRegion, homeRegion } = evaluation
-  if (!SLO_READ_STATUSES.has(evaluation.status)) return null
+  const failed = evaluation.status === 'check_failed'
+  if (!failed && !SLO_READ_STATUSES.has(evaluation.status)) return null
   if (typeof resourceRegion !== 'string' || resourceRegion === '' || typeof homeRegion !== 'string' || homeRegion === '' || resourceRegion === homeRegion) return null
-  return sloCheckedOutsideHomeText(resourceRegion, homeRegion)
+  return failed ? sloOutsideHomeRegionLine(resourceRegion, homeRegion) : sloCheckedOutsideHomeText(resourceRegion, homeRegion)
 }
 
 /**
- * The not-checked card's sentence, from the backend's resourceRegion / homeRegion (null when either is missing:
+ * The OFF not-checked card's sentence, from the backend's resourceRegion / homeRegion (null when either is missing:
  * the badge alone says "Not checked").
  */
 export function sloNotCheckedSentence(evaluation: Pick<SloEvaluationResult, 'resourceRegion' | 'homeRegion'>): string | null {
@@ -46,8 +61,18 @@ export function sloNotCheckedSentence(evaluation: Pick<SloEvaluationResult, 'res
 }
 
 /**
- * What one resource of an SLO's type is called in the ambiguous sentence. Locked: "Lambda function" (board 4).
- * The load balancer and EC2 forms follow the same template (review L-5: not mocked; flagged in the build report).
+ * The not-checked card's sentence for either not-checked status (null for every other status): OFF outside home
+ * (sloNotCheckedSentence) or no recorded region (SLO_REGION_NOT_RECORDED_TEXT).
+ */
+export function sloNotCheckedCardText(evaluation: Pick<SloEvaluationResult, 'status' | 'resourceRegion' | 'homeRegion'>): string | null {
+  if (evaluation.status === 'not_checked_outside_region') return sloNotCheckedSentence(evaluation)
+  if (evaluation.status === 'not_checked_region_not_recorded') return SLO_REGION_NOT_RECORDED_TEXT
+  return null
+}
+
+/**
+ * What one resource of an SLO's type is called in the ambiguous sentence, in the one locked structure (board 4).
+ * Locked: "Lambda function". Founder rulings Dec 11: "load balancer" (Decision 2) and "EC2 instance" (review L-3).
  */
 const AMBIGUOUS_NOUN: Record<SloResourceType, string> = {
   lambda: 'Lambda function',

@@ -248,6 +248,36 @@ describe('the shared selection for a control-plane lookup', () => {
   })
 })
 
+describe('review L-1: the failure priority holds whatever position the winner has in the list', () => {
+  const KEYS = ['a', 'b', 'c']
+  const permutations = <T,>(items: readonly T[]): T[][] =>
+    items.length <= 1 ? [[...items]] : items.flatMap((item, i) => permutations([...items.slice(0, i), ...items.slice(i + 1)]).map((rest) => [item, ...rest]))
+
+  it.each(permutations(['access_denied', 'throttled', 'query_failed'] as const).map((order) => [order.join(' > '), order]))(
+    'all three failed, listed %s: access denied',
+    (_label, order) => {
+      const outcomes = Object.fromEntries(KEYS.map((key, i) => [key, order[i]]))
+      expect(requiredFailureOf(outcomes, KEYS)).toBe('access_denied')
+    },
+  )
+
+  it.each(permutations(['throttled', 'query_failed'] as const).map((order) => [order.join(' > '), order]))('throttled and query failed, listed %s: throttled', (_label, order) => {
+    expect(requiredFailureOf({ a: order[0], b: order[1] }, ['a', 'b'])).toBe('throttled')
+  })
+
+  it('the winner first, middle and last among answers and other failures', () => {
+    expect(requiredFailureOf({ a: 'access_denied', b: 'complete', c: 'query_failed' }, KEYS)).toBe('access_denied')
+    expect(requiredFailureOf({ a: 'query_failed', b: 'access_denied', c: 'throttled' }, KEYS)).toBe('access_denied')
+    expect(requiredFailureOf({ a: 'throttled', b: 'empty', c: 'access_denied' }, KEYS)).toBe('access_denied')
+    expect(requiredFailureOf({ a: 'throttled', b: 'query_failed', c: 'complete' }, KEYS)).toBe('throttled')
+  })
+
+  it('Aurora with a reader: CPU denied (first required key) and lag failed: access denied', async () => {
+    const { rows: [row] } = await aurora(jest.fn().mockResolvedValue({ DBClusters: [described(CLUSTER_A, true)] }), undefined, { CPUUtilization: 'forbidden', AuroraReplicaLagMaximum: 'internal' })
+    expect(row).toMatchObject({ checkOutcome: 'check_failed', checkFailure: 'access_denied' })
+  })
+})
+
 describe('Services Intelligence / AI keep the explicit failure (resourceHealthFrom on the evaluators\' own rows)', () => {
   it('EBS and Aurora failed lookups: undetermined, never no_telemetry, never passing', async () => {
     const { rows: [vol] } = await ebs(jest.fn().mockRejectedValue(DENIED_EC2()))

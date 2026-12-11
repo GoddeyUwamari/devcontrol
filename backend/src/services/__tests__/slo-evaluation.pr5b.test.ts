@@ -84,6 +84,13 @@ describe('evaluateSlo: resource_ambiguous (FD-B) and not_checked_outside_region 
     expect(evaluateSlo('ec2_availability', 99, true, read({ monitored: false, notCheckedOutsideRegion: true }))).toMatchObject({ status: 'not_checked_outside_region', observedValue: null });
   });
 
+  it('review L-8: no recorded region is its own not-checked status, never insufficient_data, a failure or a read value', () => {
+    // Even with values present (a read never happens on this path), the flag decides.
+    for (const sli of ['ec2_availability', 'lambda_error_rate', 'alb_error_rate', 'alb_latency_avg'] as const) {
+      expect(evaluateSlo(sli, 99, true, read({ monitored: false, notCheckedRegionNotRecorded: true, uptime: 100, errorRatePercent: 0, avgLatencyMs: 1 }))).toMatchObject({ status: 'not_checked_region_not_recorded', observedValue: null })
+    }
+  });
+
   it('withReadRegion carries the regions onto a not-checked evaluation so the card can name them', () => {
     const evaluation = evaluateSlo('ec2_availability', 99, true, read({ notCheckedOutsideRegion: true }));
     expect(withReadRegion(evaluation, { region: 'eu-west-1', homeRegion: 'us-east-1' })).toMatchObject({ resourceRegion: 'eu-west-1', homeRegion: 'us-east-1' });

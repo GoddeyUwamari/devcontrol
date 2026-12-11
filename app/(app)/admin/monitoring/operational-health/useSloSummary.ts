@@ -4,12 +4,12 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import sloService from '@/lib/services/slo.service'
 import { tierRequiredOf } from '@/lib/plan/tier-required'
 import type { OutsideHomeSloChecks, PlanInfo, SloState } from './observabilityTypes'
-import { outsideHomeSloChecks, sloStateFor } from './operationalHealthModel'
+import { outsideHomeSloChecks, outsideHomeSloSkips, sloStateFor } from './operationalHealthModel'
 
 type Result =
   | { state: 'idle' }
   | { state: 'loading' }
-  | { state: 'ok'; statuses: string[]; outsideChecked?: OutsideHomeSloChecks }
+  | { state: 'ok'; statuses: string[]; outsideChecked?: OutsideHomeSloChecks; outsideNotChecked?: OutsideHomeSloChecks }
   | { state: 'plan_required' }
   | { state: 'error' }
 
@@ -32,7 +32,14 @@ export function useSloSummary(plan: PlanInfo): { slo: SloState; retry: () => voi
         if (!mounted.current) return
         // PR-5a (FD-C): the outside-home SLO checks this load actually made, from each evaluation's read region.
         const outsideChecked = outsideHomeSloChecks(items.map((i) => i.evaluation))
-        setResult({ state: 'ok', statuses: items.map((i) => i.evaluation.status), ...(outsideChecked ? { outsideChecked } : {}) })
+        // PR-5b review L-4 (PR-5a board 0 row 12): the SLOs skipped by scope while OFF.
+        const outsideNotChecked = outsideHomeSloSkips(items.map((i) => i.evaluation))
+        setResult({
+          state: 'ok',
+          statuses: items.map((i) => i.evaluation.status),
+          ...(outsideChecked ? { outsideChecked } : {}),
+          ...(outsideNotChecked ? { outsideNotChecked } : {}),
+        })
       })
       .catch((err) => {
         if (mounted.current) setResult(tierRequiredOf(err) ? { state: 'plan_required' } : { state: 'error' })

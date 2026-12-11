@@ -184,17 +184,17 @@ export function requiredFailureOf(outcomes: Readonly<Record<string, QueryOutcome
 }
 
 /**
- * PR-5b: the row as a failed required check: undetermined and counted (FD-7). Every figure it still
- * carries came from an answered query (a failed query's value was never read); its status, and any
- * reason text written for a "no data" or computed verdict, are not kept.
- */
-/**
  * PR-5b final truth fix: the one required non-CloudWatch lookup behind an EBS row (DescribeVolumeStatus) or
  * an Aurora row (DescribeDBClusters). Its failure decides the row through requiredFailureOf, as a failed
  * required CloudWatch query does.
  */
 export const CONTROL_PLANE_LOOKUP: readonly string[] = Object.freeze(['describe'])
 
+/**
+ * PR-5b: the row as a failed required check: undetermined and counted (FD-7). Every figure it still
+ * carries came from an answered query (a failed query's value was never read); its status, and any
+ * reason text written for a "no data" or computed verdict, are not kept.
+ */
 export function asCheckFailed(service: CloudWatchServiceHealth, failure: CheckFailure): CloudWatchServiceHealth {
   return {
     ...service,
@@ -1030,6 +1030,9 @@ export interface SloResourceObservation {
   // PR-5b (FD-3, OFF): the one match is in another region while multi-region is effectively OFF: not
   // checked, no CloudWatch read (region / homeRegion say where).
   notCheckedOutsideRegion?: true
+  // PR-5b review L-8 (founder, Dec 11): the one match has no recorded region (missing or empty): not checked,
+  // no CloudWatch read and no client chosen for it, ON and OFF (never the home region's client).
+  notCheckedRegionNotRecorded?: true
 }
 
 /**
@@ -3129,11 +3132,16 @@ export class CloudWatchService {
       return { resourceExists: true, monitored: false, uptime: null, avgLatencyMs: null, errorRatePercent: null, ambiguousRegions: ambiguousRegionsOf(rows, clients.region) }
     }
     const resource: InventoryRow = rows[0]
+    // PR-5b review L-8 (founder, Dec 11): a resource with no recorded region is not checked, ON and OFF: no
+    // CloudWatch read and no client chosen for it (never the home region's client), as the sweep never reads
+    // such a row (PR-5a fix round 1, decision 3). The setting is not read for it.
+    if (typeof resource.region !== 'string' || resource.region === '') {
+      return { resourceExists: true, monitored: false, uptime: null, avgLatencyMs: null, errorRatePercent: null, notCheckedRegionNotRecorded: true }
+    }
     // PR-5b (FD-3): while multi-region is effectively OFF, a resource recorded in another region is not
     // checked (no read). The setting is read only here, for such a resource; anything but a clean ON is
-    // OFF (sweepGateOf). ON reads it in its own region, as before (FD-C). A row with no recorded region
-    // is read with the home region's client, as before.
-    if (typeof resource.region === 'string' && resource.region !== '' && resource.region !== clients.region) {
+    // OFF (sweepGateOf). ON reads it in its own region, as before (FD-C).
+    if (resource.region !== clients.region) {
       const setting = await resolveMultiRegionDiscovery(pool, organizationId, 'workspace_default', { logLabel: '[CloudWatch] SLO' })
       if (sweepGateOf(setting) === 'home_only') {
         return { resourceExists: true, monitored: false, uptime: null, avgLatencyMs: null, errorRatePercent: null, notCheckedOutsideRegion: true, region: resource.region, homeRegion: clients.region }

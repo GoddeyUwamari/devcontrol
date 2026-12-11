@@ -57,7 +57,7 @@ export type SloEvaluationStatus =
   | 'healthy' | 'breached' | 'insufficient_data' | 'resource_not_found' | 'aws_not_connected'
   // Multi-region PR-5b (backend slo-evaluation.ts): a required query failed; several resources matched (none picked,
   // no read); in another region while multi-region is OFF (no read).
-  | 'check_failed' | 'resource_ambiguous' | 'not_checked_outside_region'
+  | 'check_failed' | 'resource_ambiguous' | 'not_checked_outside_region' | 'not_checked_region_not_recorded'
 
 export interface SloErrorBudget {
   applicable: boolean

@@ -245,6 +245,11 @@ describe('PR-5b §3.2 required metrics per type, through the sweep', () => {
     expect(byName.r).toMatchObject({ checkOutcome: 'check_failed', checkFailure: 'query_failed', responseTimeMs: null })
   })
 
+  it('review L-1: ALB latency denied (first required key) and target 5xx failed: the reason is access denied', async () => {
+    const { byName } = await sweep('priority-alb', ALB, { [ALB_DIM]: { TargetResponseTime: 'forbidden', RequestCount: 10, HTTPCode_Target_5XX_Count: 'internal' } })
+    expect(byName.r).toMatchObject({ checkOutcome: 'check_failed', checkFailure: 'access_denied', responseTimeMs: null, errorRate: null })
+  })
+
   it('Lambda Errors answered with no datapoints still means 0 errors (unchanged), never a failure', async () => {
     const { byName } = await sweep('lambda-empty-errors', LAMBDA, { fn: { Invocations: 100, Errors: 'empty', Duration: 10 } })
     expect(byName.r).toMatchObject({ errorRate: 0, status: 'healthy' })

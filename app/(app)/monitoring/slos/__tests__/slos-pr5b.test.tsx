@@ -14,7 +14,8 @@ import { api } from '@/lib/api'
 import { accountsResponse } from '@/components/aws/__tests__/accounts-wire'
 import SLODashboardPage from '../page'
 import {
-  SLO_CHECK_FAILED_TEXT, SLO_READ_STATUSES, sloAmbiguousSentence, sloCheckedOutsideHomeText, sloNotCheckedSentence, sloNotCheckedText, sloOutsideHomeDisclosure,
+  SLO_CHECK_FAILED_TEXT, SLO_READ_STATUSES, SLO_REGION_NOT_RECORDED_TEXT, sloAmbiguousSentence, sloCheckedOutsideHomeText, sloNotCheckedCardText, sloNotCheckedSentence,
+  sloNotCheckedText, sloOutsideHomeDisclosure, sloOutsideHomeRegionLine,
 } from '@/lib/slo-card'
 
 const m = vi.hoisted(() => ({ items: [] as unknown[] }))
@@ -138,12 +139,86 @@ describe('PR-5b: lib/slo-card.ts', () => {
     expect(SLO_READ_STATUSES).toEqual(new Set(['healthy', 'breached', 'insufficient_data']))
     expect(sloOutsideHomeDisclosure({ status: 'breached', resourceRegion: EU, homeRegion: HOME })).toBe(sloCheckedOutsideHomeText(EU, HOME))
     expect(sloOutsideHomeDisclosure({ status: 'insufficient_data', resourceRegion: EU, homeRegion: HOME })).not.toBeNull()
-    for (const status of ['check_failed', 'resource_ambiguous', 'not_checked_outside_region', 'resource_not_found', 'aws_not_connected'] as const) {
+    // check_failed: review L-5 (founder, Dec 11) gives it the region line only; see the review fix pass block below.
+    for (const status of ['resource_ambiguous', 'not_checked_outside_region', 'not_checked_region_not_recorded', 'resource_not_found', 'aws_not_connected'] as const) {
       expect([status, sloOutsideHomeDisclosure({ status, resourceRegion: EU, homeRegion: HOME })]).toEqual([status, null])
     }
     expect(sloOutsideHomeDisclosure({ status: 'healthy', resourceRegion: HOME, homeRegion: HOME })).toBeNull()
     expect(sloOutsideHomeDisclosure({ status: 'healthy', resourceRegion: null, homeRegion: HOME })).toBeNull()
     expect(sloOutsideHomeDisclosure({ status: 'healthy', resourceRegion: EU })).toBeNull()
     expect(sloNotCheckedSentence({ resourceRegion: EU })).toBeNull()
+  })
+})
+
+describe('PR-5b review fix pass (founder rulings Dec 11)', () => {
+  it('L-8: no recorded region: slate "Not checked" and exactly "Not checked · Region not recorded" (U+00B7); no scope line; counted in Unresolved', async () => {
+    m.items = [
+      item('nr', 'ec2', 'i-0aaaaaaaaaaaaaaaa', { status: 'not_checked_region_not_recorded' }),
+      item('h', 'ec2', 'i-0bbbbbbbbbbbbbbbb', { status: 'healthy', observedValue: 100, errorBudget: OK_BUDGET, resourceRegion: HOME, homeRegion: HOME }),
+    ]
+    renderPage()
+    expect(await screen.findByText('Not checked', { selector: 'span' })).toHaveClass('bg-slate-100', 'text-slate-600')
+    const sentence = screen.getByTestId('slo-not-checked')
+    expect(sentence.textContent).toBe('Not checked \u00b7 Region not recorded')
+    expect(sentence).toHaveClass('text-xs', 'text-slate-500', 'mb-4')
+    expect(screen.queryByTestId('slo-scope')).toBeNull()
+    expect(screen.queryByTestId('slo-check-failed')).toBeNull()
+    expect(tile('Unresolved')).toHaveTextContent('1')
+    expect(tile('Healthy')).toHaveTextContent('1')
+  })
+
+  it('L-8: the card text comes from the one rule for both not-checked statuses', () => {
+    expect(SLO_REGION_NOT_RECORDED_TEXT).toBe('Not checked \u00b7 Region not recorded')
+    expect(sloNotCheckedCardText({ status: 'not_checked_region_not_recorded' })).toBe(SLO_REGION_NOT_RECORDED_TEXT)
+    // Even if a region pair is sent, the no-region card never names a region.
+    expect(sloNotCheckedCardText({ status: 'not_checked_region_not_recorded', resourceRegion: EU, homeRegion: HOME })).toBe(SLO_REGION_NOT_RECORDED_TEXT)
+    expect(sloNotCheckedCardText({ status: 'not_checked_outside_region', resourceRegion: EU, homeRegion: HOME })).toBe(sloNotCheckedText(EU, HOME))
+    for (const status of ['healthy', 'breached', 'insufficient_data', 'check_failed', 'resource_ambiguous', 'resource_not_found', 'aws_not_connected'] as const) {
+      expect([status, sloNotCheckedCardText({ status, resourceRegion: EU, homeRegion: HOME })]).toEqual([status, null])
+    }
+  })
+
+  it('L-5: a failed card read outside home shows ONLY the region line; a successful one keeps the full locked disclosure', async () => {
+    m.items = [
+      item('f', 'ec2', 'i-0aaaaaaaaaaaaaaaa', { status: 'check_failed', resourceRegion: EU, homeRegion: HOME }),
+      item('ok', 'ec2', 'i-0bbbbbbbbbbbbbbbb', { status: 'healthy', observedValue: 100, errorBudget: OK_BUDGET, resourceRegion: EU, homeRegion: HOME }),
+    ]
+    renderPage()
+    await screen.findByText("Couldn't check")
+    const scopes = screen.getAllByTestId('slo-scope').map((el) => el.textContent)
+    expect(scopes.sort()).toEqual([
+      'In eu-west-1, outside your home region, us-east-1.',
+      'In eu-west-1, outside your home region, us-east-1. Checked because you set up this SLO.',
+    ])
+    expect(screen.getAllByText(/Checked because you set up this SLO\./)).toHaveLength(1)
+    expect(screen.getByTestId('slo-check-failed')).toHaveTextContent(SLO_CHECK_FAILED_TEXT)
+  })
+
+  it('L-5: the rule, in every case', () => {
+    expect(sloOutsideHomeRegionLine(EU, HOME)).toBe('In eu-west-1, outside your home region, us-east-1.')
+    expect(sloOutsideHomeDisclosure({ status: 'check_failed', resourceRegion: EU, homeRegion: HOME })).toBe('In eu-west-1, outside your home region, us-east-1.')
+    expect(sloOutsideHomeDisclosure({ status: 'check_failed', resourceRegion: EU, homeRegion: HOME })).not.toMatch(/Checked because/)
+    for (const status of ['healthy', 'breached', 'insufficient_data'] as const) {
+      expect(sloOutsideHomeDisclosure({ status, resourceRegion: EU, homeRegion: HOME })).toBe('In eu-west-1, outside your home region, us-east-1. Checked because you set up this SLO.')
+    }
+    // A failed home-region read, or one with a region missing: no line.
+    expect(sloOutsideHomeDisclosure({ status: 'check_failed', resourceRegion: HOME, homeRegion: HOME })).toBeNull()
+    expect(sloOutsideHomeDisclosure({ status: 'check_failed', resourceRegion: null, homeRegion: HOME })).toBeNull()
+    expect(sloOutsideHomeDisclosure({ status: 'check_failed', resourceRegion: EU })).toBeNull()
+  })
+
+  it('L-3: the EC2 ambiguous sentence is the locked structure with "EC2 instance", exactly as the Lambda and load-balancer forms', () => {
+    const tail = ", in us-east-1 and eu-west-1. DevControl didn't pick one, so this SLO wasn't checked."
+    expect(sloAmbiguousSentence('ec2', 'i-0aaaaaaaaaaaaaaaa', [HOME, EU])).toBe(`More than one EC2 instance named i-0aaaaaaaaaaaaaaaa was found${tail}`)
+    expect(sloAmbiguousSentence('load-balancer', 'web', [HOME, EU])).toBe(`More than one load balancer named web was found${tail}`)
+    expect(sloAmbiguousSentence('lambda', 'worker', [HOME, EU])).toBe(`More than one Lambda function named worker was found${tail}`)
+  })
+
+  it('L-3: the EC2 card renders that sentence', async () => {
+    m.items = [item('a', 'ec2', 'i-0aaaaaaaaaaaaaaaa', { status: 'resource_ambiguous', ambiguousRegions: [HOME, EU] })]
+    renderPage()
+    expect(await screen.findByTestId('slo-ambiguous')).toHaveTextContent(
+      "More than one EC2 instance named i-0aaaaaaaaaaaaaaaa was found, in us-east-1 and eu-west-1. DevControl didn't pick one, so this SLO wasn't checked."
+    )
   })
 })
