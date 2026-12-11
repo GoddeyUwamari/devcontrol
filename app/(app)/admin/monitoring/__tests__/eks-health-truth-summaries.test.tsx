@@ -51,7 +51,7 @@ function okResources(types: Record<string, TypeBreakdown>): Source<ResourcesData
     state: 'ok',
     data: {
       status: 'ok', region: HOME, account_count: 1, multiple_accounts: false, range: '1h', collection: 'complete',
-      checked_at: SWEEP, captured_at: SWEEP, inventory_capped: false, inventory_capped_reasons: [], type_breakdown: types, fleet_summary: fleet,
+      checked_at: SWEEP, captured_at: SWEEP, inventory_capped: false, inventory_capped_reasons: [], type_breakdown: types, fleet_summary: fleet, multi_region_effective: true,
     } as ResourcesData,
   }
 }

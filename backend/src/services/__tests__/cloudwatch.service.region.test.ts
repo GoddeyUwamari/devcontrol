@@ -27,6 +27,15 @@
  * the home client; a home row goes through the existing path (the primary region's
  * client, exactly as before, no regional client built). No database: the account and
  * inventory reads are stubbed. Placeholders only.
+ *
+ * Multi-region PR-5a (founder ruling FD-1 = c1) INVERTS the sweep half for every type but
+ * EKS: whether multi-region is effectively ON or OFF, a non-home row of ec2, rds, lambda,
+ * dynamodb, load-balancer, aurora, ebs or ecs makes NO call of any kind in its region (no
+ * CloudWatch metric read, no describe) and no client for that region is built; the row is
+ * still listed (a placeholder: unknown, not monitored, not counted). EKS keeps R6 only while
+ * effectively ON (its DescribeCluster in the cluster's own region); while OFF it makes no call
+ * there either. The SLO half (the last block) is unchanged in PR-5a: SLOs on other-region
+ * resources are still read in their own region in both states until PR-5b.
  */
 import { Pool } from 'pg';
 import { CloudWatchClient } from '@aws-sdk/client-cloudwatch';
@@ -145,13 +154,17 @@ const TARGET: Record<keyof typeof ROWS, { kind: string; target: (r: ReturnType<t
   eks: { kind: 'eks', target: (r) => r.resource_id },
 };
 
-async function sweep(rows: ReturnType<typeof row>[]) {
+const ON = { effective: true, platform: 'on', workspace: 'on', account: 'inherit' } as const;
+const OFF = { effective: false, platform: 'off', workspace: 'on', account: 'inherit' } as const;
+const STATES = [['effectively ON', ON], ['effectively OFF', OFF]] as const;
+
+async function sweep(rows: ReturnType<typeof row>[], setting: typeof ON | typeof OFF = OFF) {
   const service = new CloudWatchService();
   jest.spyOn(service as any, 'getAccount').mockResolvedValue({ account_id: ACCOUNT, nickname: null });
   jest.spyOn(service as any, 'getResourceInventory').mockResolvedValue(rows);
   jest.spyOn(service as any, 'buildObservabilitySnapshot').mockResolvedValue(null);
   const batch = jest.spyOn(service as any, 'evaluateCapabilityBatch');
-  return { result: await (service as any).computeMetrics('00000000-0000-4000-8000-00000000000f', '1h'), batch };
+  return { result: await (service as any).computeMetrics('00000000-0000-4000-8000-00000000000f', '1h', setting), batch };
 }
 
 beforeEach(() => {
@@ -161,30 +174,66 @@ beforeEach(() => {
 });
 afterEach(() => jest.restoreAllMocks());
 
-describe('RR-M1: each Monitoring type reads a non-home resource in its own region', () => {
-  it.each(Object.keys(ROWS) as Array<keyof typeof ROWS>)('%s: the eu-west-1 row through eu-west-1\'s client, the home row through the home client', async (type) => {
-    const { sent } = fleet();
-    const [home, eu] = pair(type, ROWS[type]);
-    const { kind, target } = TARGET[type];
+const NON_EKS = (Object.keys(ROWS) as Array<keyof typeof ROWS>).filter((type) => type !== 'eks');
 
-    const { result } = await sweep([home, eu]);
+describe('PR-5a inverts RR-M1: a non-home row of any type but EKS makes no call in its region, ON or OFF', () => {
+  describe.each(STATES)('%s', (_state, setting) => {
+    it.each(NON_EKS)('%s: the home row through the home client; the eu-west-1 row makes no call there and is listed, not counted', async (type) => {
+      const { sent, built } = fleet();
+      const [home, eu] = pair(type, ROWS[type]);
+      const { kind, target } = TARGET[type];
 
-    const callsFor = (r: ReturnType<typeof row>) => sent.filter((call) => call.kind === kind && call.targets.includes(target(r)));
-    expect(callsFor(eu).length).toBeGreaterThan(0);
-    expect(callsFor(eu).every((call) => call.region === EU)).toBe(true);
-    expect(callsFor(home).length).toBeGreaterThan(0);
-    expect(callsFor(home).every((call) => call.region === HOME)).toBe(true);
-    // Both rows are in the response, in inventory order.
-    const ids = result.services.filter((s: any) => s.resourceDbId === home.id || s.resourceDbId === eu.id).map((s: any) => s.resourceDbId);
-    expect(ids).toEqual([home.id, eu.id]);
+      const { result } = await sweep([home, eu], setting);
+
+      // Asserted at the client boundary: nothing at all was sent to eu-west-1, and no client for it was built.
+      expect(sent.filter((call) => call.region === EU)).toEqual([]);
+      expect(built.filter((client) => client.endsWith(`:${EU}`))).toEqual([]);
+      expect(sent.filter((call) => call.targets.includes(target(eu)))).toEqual([]);
+      const homeCalls = sent.filter((call) => call.kind === kind && call.targets.includes(target(home)));
+      expect(homeCalls.length).toBeGreaterThan(0);
+      expect(homeCalls.every((call) => call.region === HOME)).toBe(true);
+      // Both rows are in the response, in inventory order; the eu-west-1 one is a placeholder outside the counts.
+      const listed = result.services.filter((s: any) => s.resourceDbId === home.id || s.resourceDbId === eu.id);
+      expect(listed.map((s: any) => s.resourceDbId)).toEqual([home.id, eu.id]);
+      expect(listed[1]).toMatchObject({ status: 'unknown', monitored: false, countedOnDashboard: false, region: EU });
+      expect(listed[0].countedOnDashboard).not.toBe(false);
+    });
+
+    it('aurora: no DescribeDBClusters (and no CloudWatch read) in eu-west-1', async () => {
+      const { sent } = fleet();
+      await sweep([ROWS.aurora(EU)], setting);
+      expect(sent.filter((call) => call.region === EU)).toEqual([]);
+      expect(sent.filter((call) => call.kind === 'rds' && call.command === 'DescribeDBClustersCommand')).toEqual([]);
+    });
+
+    it('ALB: neither window (current or previous) of an eu-west-1 load balancer is read anywhere', async () => {
+      const { sent } = fleet();
+      const eu = ROWS['load-balancer'](EU);
+      await sweep([eu], setting);
+      expect(sent.filter((call) => call.kind === 'cloudwatch' && call.targets.includes(`app/${eu.resource_id}/0123456789abcdef`))).toEqual([]);
+    });
+
+    it('mixed regions keep the inventory order (pagination depends on it)', async () => {
+      fleet();
+      const rows = [ROWS.ec2(EU), ROWS.ec2(HOME), row('ec2', 'ap-south-1', 'i-0c000000000000000', `arn:aws:ec2:ap-south-1:${ACCOUNT}:instance/i-0c000000000000000`)];
+      const { result } = await sweep(rows, setting);
+      expect(result.services.filter((s: any) => s.resourceType === 'ec2').map((s: any) => s.resourceDbId)).toEqual(rows.map((r) => r.id));
+    });
   });
+});
 
-  it('eks (R6): both clusters described in their own region and listed; only the home one counts on the Dashboard', async () => {
-    fleet();
+describe('EKS (R6): described in its own region only while effectively ON', () => {
+  it('ON: both clusters described in their own region and listed; only the home one counts on the Dashboard', async () => {
+    const { sent } = fleet();
     const [home, eu] = pair('eks', ROWS.eks);
 
-    const { result } = await sweep([home, eu]);
+    const { result } = await sweep([home, eu], ON);
 
+    const callsFor = (r: ReturnType<typeof row>) => sent.filter((call) => call.kind === 'eks' && call.targets.includes(r.resource_id));
+    expect(callsFor(eu).map((call) => call.region)).toEqual([EU]);
+    expect(callsFor(home).map((call) => call.region)).toEqual([HOME]);
+    // Only the DescribeCluster goes to eu-west-1: nothing else is read there.
+    expect(sent.filter((call) => call.region === EU).every((call) => call.kind === 'eks' && call.command === 'DescribeClusterCommand')).toBe(true);
     expect(result.services.filter((s: any) => s.resourceType === 'eks').map((s: any) => [s.resourceDbId, s.region, s.countedOnDashboard])).toEqual([
       [home.id, HOME, true],
       [eu.id, EU, false],
@@ -192,33 +241,26 @@ describe('RR-M1: each Monitoring type reads a non-home resource in its own regio
     expect(result.healthSummary.eks).toMatchObject({ outsideHomeRegion: 1 });
   });
 
-  it('aurora: the cluster is confirmed by its own region\'s DescribeDBClusters, never the home one', async () => {
-    const { sent } = fleet();
-    const eu = ROWS.aurora(EU);
-    await sweep([eu]);
-    const describes = sent.filter((call) => call.kind === 'rds' && call.command === 'DescribeDBClustersCommand');
-    expect(describes.map((call) => call.region)).toEqual([EU]);
-  });
+  it('OFF: only the home cluster is described; the eu-west-1 one makes no call, is listed and still named in outsideHomeRegion', async () => {
+    const { sent, built } = fleet();
+    const [home, eu] = pair('eks', ROWS.eks);
 
-  it('ALB: both windows (current and previous) of an eu-west-1 load balancer go to eu-west-1', async () => {
-    const { sent } = fleet();
-    const eu = ROWS['load-balancer'](EU);
-    await sweep([eu]);
-    const albCalls = sent.filter((call) => call.kind === 'cloudwatch' && call.targets.includes(`app/${eu.resource_id}/0123456789abcdef`));
-    expect(albCalls).toHaveLength(2);
-    expect(new Set(albCalls.map((call) => call.region))).toEqual(new Set([EU]));
-  });
+    const { result } = await sweep([home, eu], OFF);
 
-  it('mixed regions keep the inventory order (pagination depends on it)', async () => {
-    fleet();
-    const rows = [ROWS.ec2(EU), ROWS.ec2(HOME), row('ec2', 'ap-south-1', 'i-0c000000000000000', `arn:aws:ec2:ap-south-1:${ACCOUNT}:instance/i-0c000000000000000`)];
-    const { result } = await sweep(rows);
-    expect(result.services.filter((s: any) => s.resourceType === 'ec2').map((s: any) => s.resourceDbId)).toEqual(rows.map((r) => r.id));
+    expect(sent.filter((call) => call.region === EU)).toEqual([]);
+    expect(built.filter((client) => client.endsWith(`:${EU}`))).toEqual([]);
+    expect(sent.filter((call) => call.kind === 'eks').map((call) => [call.region, call.targets])).toEqual([[HOME, [home.resource_id]]]);
+    expect(result.services.filter((s: any) => s.resourceType === 'eks').map((s: any) => [s.resourceDbId, s.region, s.countedOnDashboard, s.eks === undefined])).toEqual([
+      [home.id, HOME, true, false],
+      [eu.id, EU, false, true],
+    ]);
+    // Not confirmed deleted (no describe): still counted as existing for the Dashboard's EKS part.
+    expect(result.healthSummary.eks).toMatchObject({ outsideHomeRegion: 1, outsideHomeRegionExisting: 1 });
   });
 });
 
-describe('RR-M1: home resources keep the existing path; type-specific rules are unchanged', () => {
-  it('only home rows (and rows with no region): one batch per type over the whole list with the home client; no regional client built except CloudFront\'s us-east-1', async () => {
+describe.each(STATES)('RR-M1 (%s): home resources keep the existing path; type-specific rules are unchanged', (_state, setting) => {
+  it('only home rows (a row with no recorded region is never read: fix round 1, decision 3): one batch per type over the home rows with the home client; no regional client built except CloudFront\'s us-east-1', async () => {
     const { sent, built, clients } = fleet();
     const rows = [
       ...(Object.keys(ROWS) as Array<keyof typeof ROWS>).map((type) => ROWS[type](HOME)),
@@ -228,7 +270,7 @@ describe('RR-M1: home resources keep the existing path; type-specific rules are 
       row('api-gateway', HOME, 'placeholder-api', `arn:aws:apigateway:${HOME}::/restapis/placeholder-api`),
     ];
 
-    const { batch } = await sweep(rows);
+    const { batch } = await sweep(rows, setting);
 
     expect(sent.every((call) => call.region === HOME)).toBe(true);
     // CloudFront's rule: its metrics only exist in us-east-1, through the regional factory, as before.
@@ -238,8 +280,10 @@ describe('RR-M1: home resources keep the existing path; type-specific rules are 
       const calls = batch.mock.calls.filter((call) => call[3] === prefix);
       expect(calls).toHaveLength(1);
       expect(calls[0][0]).toBe(clients.cloudWatch);
-      expect((calls[0][2] as any[]).map((r) => r.id)).toEqual(rows.filter((r) => r.resource_type === type).map((r) => r.id));
+      expect((calls[0][2] as any[]).map((r) => r.id)).toEqual(rows.filter((r) => r.resource_type === type && r.region === HOME).map((r) => r.id));
     }
+    // Fix round 1 (decision 3): the no-region EC2 reaches no batch and no client; it is listed, not counted.
+    expect(batch.mock.calls.flatMap((call) => (call[2] as any[]).map((r) => r.id))).not.toContain('00000000-0000-4000-8000-0000000000aa');
   });
 
   it('CloudFront is read in us-east-1 whatever the home region; s3 and api-gateway make no call', async () => {
@@ -249,7 +293,7 @@ describe('RR-M1: home resources keep the existing path; type-specific rules are 
       row('s3', EU, 'placeholder-bucket', 'arn:aws:s3:::placeholder-bucket'),
       row('api-gateway', EU, 'placeholder-api', `arn:aws:apigateway:${EU}::/restapis/placeholder-api`),
     ];
-    await sweep(rows);
+    await sweep(rows, setting);
     expect(sent.filter((call) => call.targets.includes('EPLACEHOLDER')).map((call) => call.region)).toEqual(['us-east-1']);
     expect(sent.filter((call) => call.targets.includes('placeholder-bucket') || call.targets.includes('placeholder-api'))).toEqual([]);
   });

@@ -225,6 +225,8 @@ describe('G2: Operational Health type breakdown splits EKS "stopped"', () => {
       not_enough_traffic: 0,
       not_measured: 0,
       outside_scope: 2,
+      // PR-5a (FD-E): the additive per-type count of rows outside the checked region.
+      outside_region: 2,
       reporting: 4,
       no_telemetry: 0,
       unknown: 1,

@@ -19,6 +19,9 @@ import { CloudWatchService } from '../cloudwatch.service'
 import { AWSClientFactory } from '../aws-client-factory.service'
 import awsCostService from '../aws-cost.service'
 
+// PR-5a: #422's R6 behaviour is the effectively-ON gate (eks_only); the OFF gate is pinned in multi-region-pr5a-gate.test.ts.
+const MULTI_REGION_ON = { effective: true, platform: 'on', workspace: 'on', account: 'inherit' }
+
 const HOME = 'us-east-1'
 const EU = 'eu-west-1'
 const ACCOUNT = '111122223333'
@@ -93,7 +96,7 @@ describe('F3.1: two distinct clusters named "prod" are two clusters', () => {
       jest.spyOn(service as any, 'getAccount').mockResolvedValue({ account_id: ACCOUNT, nickname: null })
       jest.spyOn(service as any, 'getResourceInventory').mockResolvedValue([row(HOME), row(EU)])
       jest.spyOn(service as any, 'buildObservabilitySnapshot').mockResolvedValue(null)
-      const result = await (service as any).computeMetrics('00000000-0000-4000-8000-00000000000f', '1h')
+      const result = await (service as any).computeMetrics('00000000-0000-4000-8000-00000000000f', '1h', MULTI_REGION_ON)
       for (const region of [HOME, EU]) expect((clients[region].send as jest.Mock).mock.calls).toHaveLength(1)
       return result
     }

@@ -291,6 +291,8 @@ describe('GET /api/observability/resources', () => {
       type_summary: null,
       resources: null,
       pagination: null,
+      // PR-5a (FD-6): always sent; no flag row for this workspace, so not effective.
+      multi_region_effective: false,
     })
   })
 
@@ -433,6 +435,7 @@ describe('GET /api/observability/resources: the cached sweep belongs to one conn
       type_summary: null,
       resources: null,
       pagination: null,
+      multi_region_effective: false,
     })
 
     const legacy = await get('/cloudwatch/metrics?range=1h')
@@ -497,6 +500,7 @@ describe('GET /api/observability/resources?table=1 (O2)', () => {
       'type_summary',
       'type_breakdown',
       'fleet_summary',
+      'multi_region_effective',
       'resources',
       'pagination',
       'table',

@@ -16,6 +16,15 @@
 import { CloudWatchService, CloudWatchMetrics } from '../cloudwatch.service';
 import * as accountsRepository from '../../repositories/aws-accounts.repository';
 import type { AwsAccountRow } from '../../repositories/aws-accounts.repository';
+import * as multiRegionSwitch from '../../repositories/multi-region-switch.repository';
+
+// Multi-region PR-5a (FD-5): getMetrics() reads the effective setting once per request, before
+// the cache. This file proves the cache wrapper only, so the read is stubbed OFF (no flag row);
+// the ON/OFF transitions are in multi-region-pr5a-gate.test.ts.
+const MULTI_REGION_OFF = { effective: false, platform: 'on', workspace: 'no_row', account: 'inherit' } as const;
+beforeEach(() => {
+  jest.spyOn(multiRegionSwitch, 'resolveMultiRegionDiscovery').mockResolvedValue(MULTI_REGION_OFF);
+});
 
 function metricsFixture(overrides: Partial<CloudWatchMetrics> = {}): CloudWatchMetrics {
   return {
@@ -50,6 +59,7 @@ function metricsFixture(overrides: Partial<CloudWatchMetrics> = {}): CloudWatchM
     systemStatus: 'healthy',
     services: [],
     capturedAt: new Date().toISOString(),
+    multiRegionEffective: false,
     ...overrides,
   };
 }
@@ -86,7 +96,7 @@ describe('CloudWatchService.getMetrics — response cache (Phase 2A)', () => {
     const result = await service.getMetrics('org-1', '1h');
 
     expect(spy).toHaveBeenCalledTimes(1);
-    expect(spy).toHaveBeenCalledWith('org-1', '1h');
+    expect(spy).toHaveBeenCalledWith('org-1', '1h', MULTI_REGION_OFF);
     expect(result).toBe(fixture);
   });
 
@@ -397,7 +407,7 @@ describe('CloudWatchService.getMetrics — the cached answer belongs to one conn
     const service = new CloudWatchService();
     const stored = await service.getMetrics('org-1');
     account.mockClear();
-    expect(service.peekCachedMetrics('org-1', 60_000)!.data).toBe(stored);
+    expect(service.peekCachedMetrics('org-1', 60_000, false)!.data).toBe(stored);
     expect(account).not.toHaveBeenCalled();
   });
 });

@@ -10,6 +10,7 @@
 import { Pool } from 'pg';
 import { CloudWatchClient } from '@aws-sdk/client-cloudwatch';
 import { CloudWatchService } from '../cloudwatch.service';
+import { SloService, type SloDefinition } from '../slo.service';
 import { AWSClientFactory } from '../aws-client-factory.service';
 import { PlatformAwsCredentialsUnavailableError } from '../platform-sts';
 import { pool as appPool } from '../../config/database';
@@ -44,11 +45,11 @@ describe('CloudWatchService.evaluateResourceForSlo', () => {
   let orgId: string;
   const createdOrgIds: string[] = [];
 
-  async function insertResource(overrides: { resource_id: string; resource_type: string; resource_arn: string; status?: string }) {
+  async function insertResource(overrides: { resource_id: string; resource_type: string; resource_arn: string; status?: string; region?: string }) {
     await pool.query(
       `INSERT INTO aws_resources (organization_id, resource_arn, resource_id, resource_name, resource_type, region, status)
-       VALUES ($1, $2, $3, $3, $4, 'us-east-1', $5)`,
-      [orgId, overrides.resource_arn, overrides.resource_id, overrides.resource_type, overrides.status ?? 'active']
+       VALUES ($1, $2, $3, $3, $4, $6, $5)`,
+      [orgId, overrides.resource_arn, overrides.resource_id, overrides.resource_type, overrides.status ?? 'active', overrides.region ?? 'us-east-1']
     );
   }
 
@@ -112,7 +113,7 @@ describe('CloudWatchService.evaluateResourceForSlo', () => {
 
     const result = await service.evaluateResourceForSlo(orgId, 'ec2', 'i-slo-1', '7d');
 
-    expect(result).toEqual({ resourceExists: true, monitored: true, uptime: 100, avgLatencyMs: null, errorRatePercent: null });
+    expect(result).toEqual({ resourceExists: true, monitored: true, uptime: 100, avgLatencyMs: null, errorRatePercent: null, region: 'us-east-1', homeRegion: 'us-east-1' });
   });
 
   it('(4) EC2 with no CloudWatch datapoints yields monitored:false, not 0% uptime', async () => {
@@ -139,7 +140,7 @@ describe('CloudWatchService.evaluateResourceForSlo', () => {
 
     const result = await service.evaluateResourceForSlo(orgId, 'load-balancer', 'alb-slo-1', '24h');
 
-    expect(result).toEqual({ resourceExists: true, monitored: true, uptime: null, avgLatencyMs: 250, errorRatePercent: 1 });
+    expect(result).toEqual({ resourceExists: true, monitored: true, uptime: null, avgLatencyMs: 250, errorRatePercent: 1, region: 'us-east-1', homeRegion: 'us-east-1' });
   });
 
   it('(6) Lambda error rate observed independently of ALB error rate', async () => {
@@ -156,7 +157,7 @@ describe('CloudWatchService.evaluateResourceForSlo', () => {
     // avgLatencyMs is populated too (Lambda's capability also reports duration as its
     // responseTimeMs) -- only errorRatePercent is relevant to the lambda_error_rate SLI,
     // proving it's computed independently of ALB's error rate in test (5) above.
-    expect(result).toEqual({ resourceExists: true, monitored: true, uptime: null, avgLatencyMs: 150, errorRatePercent: 2 });
+    expect(result).toEqual({ resourceExists: true, monitored: true, uptime: null, avgLatencyMs: 150, errorRatePercent: 2, region: 'us-east-1', homeRegion: 'us-east-1' });
   });
 
   it('(7) a terminated resource is treated as not-in-inventory, same as getMetrics()\'s convention', async () => {
@@ -189,5 +190,72 @@ describe('CloudWatchService.evaluateResourceForSlo', () => {
 
     expect(result?.resourceExists).toBe(false);
     await pool.query(`DELETE FROM aws_resources WHERE organization_id = $1`, [otherOrgId]);
+  });
+
+  // ── PR-5a fix round 1, review M-2 (X12): the region a read was ACTUALLY made in, never a constant ──
+  describe('(FD-C) the read region reported is the resource\'s own, from the client that read it', () => {
+    const HOME = 'us-east-1';
+    const EU = 'eu-west-1';
+    /** Home and eu-west-1 CloudWatch clients, each answering a healthy EC2, with the factory recorded. */
+    function regionalClientsDouble() {
+      const homeSend = jest.fn().mockResolvedValue(datapoint('Average', 0));
+      const euSend = jest.fn().mockResolvedValue(datapoint('Average', 0));
+      const home = withMockedSend(new CloudWatchClient({ region: HOME }), homeSend);
+      const eu = withMockedSend(new CloudWatchClient({ region: EU }), euSend);
+      const factory = jest.fn((region: string) => {
+        if (region !== EU) throw new Error(`unexpected region ${region}`);
+        return eu;
+      });
+      jest.spyOn(AWSClientFactory, 'createClients').mockResolvedValue({ enabled: true, cloudWatch: home, region: HOME, getCloudWatchClientForRegion: factory } as any);
+      return { homeSend, euSend, factory };
+    }
+    const definition = (id: string, resourceId: string): SloDefinition => ({
+      id, organizationId: orgId, name: id, resourceType: 'ec2', resourceId, sli: 'ec2_availability', targetValue: 99, evaluationWindow: '24h', enabled: true, createdAt: new Date(), updatedAt: new Date(),
+    });
+    /** The FD-C condition the Operational Health SLO row counts (outsideHomeSloChecks): a read made outside the home region. */
+    const readOutsideHome = (e: { resourceRegion?: string | null; homeRegion?: string }) => typeof e.homeRegion === 'string' && !!e.resourceRegion && e.resourceRegion !== e.homeRegion;
+
+    it('(9) an eu-west-1 resource: read through the eu-west-1 client and reported as region eu-west-1, home us-east-1', async () => {
+      await insertResource({ resource_id: 'i-slo-eu', resource_type: 'ec2', resource_arn: 'arn:aws:ec2:eu-west-1:*:instance/i-slo-eu', region: EU });
+      const { homeSend, euSend, factory } = regionalClientsDouble();
+
+      const result = await service.evaluateResourceForSlo(orgId, 'ec2', 'i-slo-eu', '24h');
+
+      expect(result).toEqual({ resourceExists: true, monitored: true, uptime: 100, avgLatencyMs: null, errorRatePercent: null, region: EU, homeRegion: HOME });
+      expect(factory).toHaveBeenCalledWith(EU);
+      expect(euSend).toHaveBeenCalled();
+      expect(homeSend).not.toHaveBeenCalled();
+    });
+
+    it('(10) through the SLO service: the eu-west-1 SLO makes the FD-C disclosure appear; the home one and the missing one do not', async () => {
+      await insertResource({ resource_id: 'i-slo-eu', resource_type: 'ec2', resource_arn: 'arn:aws:ec2:eu-west-1:*:instance/i-slo-eu', region: EU });
+      await insertResource({ resource_id: 'i-slo-home', resource_type: 'ec2', resource_arn: 'arn:aws:ec2:us-east-1:*:instance/i-slo-home' });
+      regionalClientsDouble();
+      const slos = new SloService(pool, service);
+      jest.spyOn(slos, 'listSlos').mockResolvedValue([definition('eu', 'i-slo-eu'), definition('home', 'i-slo-home'), definition('gone', 'i-slo-gone')]);
+
+      const evaluations = Object.fromEntries((await slos.evaluateAllSlos(orgId)).map((r) => [r.definition.id, r.evaluation]));
+
+      expect(evaluations.eu).toMatchObject({ status: 'healthy', resourceRegion: EU, homeRegion: HOME });
+      expect(evaluations.home).toMatchObject({ status: 'healthy', resourceRegion: HOME, homeRegion: HOME });
+      // No read made: no region claimed at all.
+      expect(evaluations.gone).not.toHaveProperty('resourceRegion');
+      expect(evaluations.gone).not.toHaveProperty('homeRegion');
+      expect(Object.entries(evaluations).filter(([, e]) => readOutsideHome(e)).map(([id]) => id)).toEqual(['eu']);
+    });
+
+    it('(11) home-only SLOs: every read reported in the home region, so no FD-C disclosure', async () => {
+      await insertResource({ resource_id: 'i-slo-home', resource_type: 'ec2', resource_arn: 'arn:aws:ec2:us-east-1:*:instance/i-slo-home' });
+      const { euSend, factory } = regionalClientsDouble();
+      const slos = new SloService(pool, service);
+      jest.spyOn(slos, 'listSlos').mockResolvedValue([definition('home', 'i-slo-home')]);
+
+      const [only] = await slos.evaluateAllSlos(orgId);
+
+      expect(only.evaluation).toMatchObject({ resourceRegion: HOME, homeRegion: HOME });
+      expect(readOutsideHome(only.evaluation)).toBe(false);
+      expect(factory).not.toHaveBeenCalled();
+      expect(euSend).not.toHaveBeenCalled();
+    });
   });
 });

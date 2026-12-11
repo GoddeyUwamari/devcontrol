@@ -258,7 +258,7 @@ describe('CloudWatchService.peekCachedMetrics', () => {
 
   it('returns nothing, and computes nothing, when nothing is cached', () => {
     const compute = jest.spyOn(CloudWatchService.prototype as any, 'computeMetrics');
-    expect(new CloudWatchService().peekCachedMetrics(ORG, RESOURCE_HEALTH_MAX_AGE_MS)).toBeNull();
+    expect(new CloudWatchService().peekCachedMetrics(ORG, RESOURCE_HEALTH_MAX_AGE_MS, false)).toBeNull();
     expect(compute).not.toHaveBeenCalled();
   });
 
@@ -269,13 +269,13 @@ describe('CloudWatchService.peekCachedMetrics', () => {
     await service.getMetrics(ORG);
 
     jest.setSystemTime(new Date('2026-01-01T00:14:59.000Z'));
-    expect(service.peekCachedMetrics(ORG, RESOURCE_HEALTH_MAX_AGE_MS)).toEqual({
+    expect(service.peekCachedMetrics(ORG, RESOURCE_HEALTH_MAX_AGE_MS, false)).toEqual({
       data: fixture,
       cachedAt: new Date('2026-01-01T00:00:00.000Z').getTime(),
     });
 
     jest.setSystemTime(new Date('2026-01-01T00:15:01.000Z'));
-    expect(service.peekCachedMetrics(ORG, RESOURCE_HEALTH_MAX_AGE_MS)).toBeNull();
+    expect(service.peekCachedMetrics(ORG, RESOURCE_HEALTH_MAX_AGE_MS, false)).toBeNull();
     expect(compute).toHaveBeenCalledTimes(1);
   });
 
@@ -283,11 +283,11 @@ describe('CloudWatchService.peekCachedMetrics', () => {
     const service = new CloudWatchService();
     jest.spyOn(CloudWatchService.prototype as any, 'computeMetrics').mockResolvedValue(fixture);
     await service.getMetrics(ORG, '24h');
-    expect(service.peekCachedMetrics(ORG, RESOURCE_HEALTH_MAX_AGE_MS)).toBeNull();
+    expect(service.peekCachedMetrics(ORG, RESOURCE_HEALTH_MAX_AGE_MS, false)).toBeNull();
 
     await service.getMetrics(ORG);
-    expect(service.peekCachedMetrics(ORG, RESOURCE_HEALTH_MAX_AGE_MS)!.data).toBe(fixture);
-    expect(service.peekCachedMetrics(OTHER_ORG, RESOURCE_HEALTH_MAX_AGE_MS)).toBeNull();
+    expect(service.peekCachedMetrics(ORG, RESOURCE_HEALTH_MAX_AGE_MS, false)!.data).toBe(fixture);
+    expect(service.peekCachedMetrics(OTHER_ORG, RESOURCE_HEALTH_MAX_AGE_MS, false)).toBeNull();
   });
 
   it('does not join a computation that is still in flight', async () => {
@@ -295,10 +295,10 @@ describe('CloudWatchService.peekCachedMetrics', () => {
     let finish!: (value: CloudWatchMetrics) => void;
     jest.spyOn(CloudWatchService.prototype as any, 'computeMetrics').mockReturnValue(new Promise((resolve) => { finish = resolve; }));
     const pending = service.getMetrics(ORG);
-    expect(service.peekCachedMetrics(ORG, RESOURCE_HEALTH_MAX_AGE_MS)).toBeNull();
+    expect(service.peekCachedMetrics(ORG, RESOURCE_HEALTH_MAX_AGE_MS, false)).toBeNull();
     finish(fixture);
     await pending;
-    expect(service.peekCachedMetrics(ORG, RESOURCE_HEALTH_MAX_AGE_MS)!.data).toBe(fixture);
+    expect(service.peekCachedMetrics(ORG, RESOURCE_HEALTH_MAX_AGE_MS, false)!.data).toBe(fixture);
   });
 });
 
@@ -488,12 +488,13 @@ describe('wording', () => {
 describe('ServicesIntelligenceService reads the cache and nothing else', () => {
   it('asks only for the caller organization\'s cached evaluation, with the 15 minute bound', async () => {
     const peekCachedMetrics = jest.fn().mockReturnValue({ data: MIXED_EVALUATION, cachedAt: 0 });
-    const service = new ServicesIntelligenceService({ read: async () => MIXED } as any, { peekCachedMetrics });
+    const service = new ServicesIntelligenceService({ read: async () => MIXED } as any, { peekCachedMetrics }, async () => false);
 
     const data = await service.get(ORG);
 
     expect(peekCachedMetrics).toHaveBeenCalledTimes(1);
-    expect(peekCachedMetrics).toHaveBeenCalledWith(ORG, 15 * 60 * 1000);
+    // PR-5a (FD-5/FD-I): the read names the effective scope; only an entry swept under it is served.
+    expect(peekCachedMetrics).toHaveBeenCalledWith(ORG, 15 * 60 * 1000, false);
     expect(data.health.cache).toBe('hit');
   });
 

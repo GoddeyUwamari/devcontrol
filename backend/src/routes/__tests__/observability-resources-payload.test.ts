@@ -30,6 +30,12 @@
  * previous file shows those four keys, in each answer's type_breakdown.eks, as the only change.
  * (G1's own_region_result is not here: the fleet has no EKS cluster outside the home region.)
  *
+ * A fifth (multi-region PR-5a, FD-6/FD-E/FD-F, 2026-12-10), regenerated the same way; a deep JSON
+ * diff against the previous file shows only additive keys: `multi_region_effective: false` on
+ * every answer (ok, failed and not_connected: the workspace has no multi-region row), and, on the
+ * answers that list it, `from_earlier_scan: true` on the eu-west-1 EC2 row (web-other-region)
+ * and `type_breakdown.ec2.outside_region: 1`. Every value already there is unchanged.
+ *
  * The requests include the table parameters (q, filter, page) and table values
  * other than 1: before O2 they were ignored, and without table=1 they still are.
  */

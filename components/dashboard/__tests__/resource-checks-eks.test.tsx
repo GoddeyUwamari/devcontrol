@@ -75,9 +75,10 @@ describe('R6 (fix round 2): an EKS cluster outside the home region is listed, bu
     expect([failing.passing, failing.reporting, failing.withIssues, failing.issueTone]).toEqual([2, 2, 0, null])
   })
 
-  it('mapServiceRow keeps countedOnDashboard for EKS rows only (data for the UI mock; no wording reads it)', () => {
+  it('mapServiceRow keeps countedOnDashboard on every type (multi-region PR-5a, FD-2/FD-H), and only when sent', () => {
     expect(mapServiceRow(eksRow('eu-cluster', false)).countedOnDashboard).toBe(false)
     expect(mapServiceRow(eksRow('home-cluster', true)).countedOnDashboard).toBe(true)
-    expect('countedOnDashboard' in mapServiceRow({ ...ec2Row('i-1234567890abcdef0'), countedOnDashboard: false })).toBe(false)
+    expect(mapServiceRow({ ...ec2Row('i-1234567890abcdef0'), countedOnDashboard: false }).countedOnDashboard).toBe(false)
+    expect('countedOnDashboard' in mapServiceRow(ec2Row('i-1234567890abcdef0'))).toBe(false)
   })
 })

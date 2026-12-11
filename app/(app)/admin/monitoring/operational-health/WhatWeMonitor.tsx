@@ -37,6 +37,8 @@ export const STATE_CHIP: Record<MonitorState, ChipKind> = {
   partly_checked: 'warning',
   // EKS clusters only in other regions (founder ruling Dec 9): the neutral grey chip, never green or amber.
   not_counted: 'none',
+  // A type found only outside the home region (PR-5a, board 0 rows 7-8): the same neutral grey chip.
+  not_checked: 'none',
 }
 
 function Chip({ kind, children }: { kind: ChipKind; children: React.ReactNode }) {

@@ -117,7 +117,8 @@
             "outside_scope": 2,
             "reporting": 1,
             "no_telemetry": 0,
-            "unknown": 1
+            "unknown": 1,
+            "outside_region": 1
           },
           "load-balancer": {
             "count": 2,
@@ -340,6 +341,7 @@
           "no_telemetry": 2,
           "unknown": 1
         },
+        "multi_region_effective": false,
         "resources": [
           {
             "resource_id": "i-0cccccccccccccccc",
@@ -381,7 +383,8 @@
             "status_detail": null,
             "last_seen": null,
             "last_seen_source": null,
-            "metrics": []
+            "metrics": [],
+            "from_earlier_scan": true
           },
           {
             "resource_id": "i-1234567890abcdef0",
@@ -820,7 +823,8 @@
             "outside_scope": 2,
             "reporting": 1,
             "no_telemetry": 0,
-            "unknown": 1
+            "unknown": 1,
+            "outside_region": 1
           },
           "load-balancer": {
             "count": 2,
@@ -1043,6 +1047,7 @@
           "no_telemetry": 2,
           "unknown": 1
         },
+        "multi_region_effective": false,
         "resources": [
           {
             "resource_id": "i-0cccccccccccccccc",
@@ -1084,7 +1089,8 @@
             "status_detail": null,
             "last_seen": null,
             "last_seen_source": null,
-            "metrics": []
+            "metrics": [],
+            "from_earlier_scan": true
           },
           {
             "resource_id": "i-1234567890abcdef0",
@@ -1250,7 +1256,8 @@
             "outside_scope": 2,
             "reporting": 1,
             "no_telemetry": 0,
-            "unknown": 1
+            "unknown": 1,
+            "outside_region": 1
           },
           "load-balancer": {
             "count": 2,
@@ -1473,6 +1480,7 @@
           "no_telemetry": 2,
           "unknown": 1
         },
+        "multi_region_effective": false,
         "resources": [
           {
             "resource_id": "example-alb",
@@ -1706,7 +1714,8 @@
             "outside_scope": 2,
             "reporting": 1,
             "no_telemetry": 0,
-            "unknown": 1
+            "unknown": 1,
+            "outside_region": 1
           },
           "load-balancer": {
             "count": 2,
@@ -1929,6 +1938,7 @@
           "no_telemetry": 2,
           "unknown": 1
         },
+        "multi_region_effective": false,
         "resources": [
           {
             "resource_id": "i-0cccccccccccccccc",
@@ -1970,7 +1980,8 @@
             "status_detail": null,
             "last_seen": null,
             "last_seen_source": null,
-            "metrics": []
+            "metrics": [],
+            "from_earlier_scan": true
           },
           {
             "resource_id": "i-1234567890abcdef0",
@@ -2409,7 +2420,8 @@
             "outside_scope": 2,
             "reporting": 1,
             "no_telemetry": 0,
-            "unknown": 1
+            "unknown": 1,
+            "outside_region": 1
           },
           "load-balancer": {
             "count": 2,
@@ -2632,6 +2644,7 @@
           "no_telemetry": 2,
           "unknown": 1
         },
+        "multi_region_effective": false,
         "resources": [
           {
             "resource_id": "i-0cccccccccccccccc",
@@ -2673,7 +2686,8 @@
             "status_detail": null,
             "last_seen": null,
             "last_seen_source": null,
-            "metrics": []
+            "metrics": [],
+            "from_earlier_scan": true
           },
           {
             "resource_id": "i-1234567890abcdef0",
@@ -3112,7 +3126,8 @@
             "outside_scope": 2,
             "reporting": 1,
             "no_telemetry": 0,
-            "unknown": 1
+            "unknown": 1,
+            "outside_region": 1
           },
           "load-balancer": {
             "count": 2,
@@ -3335,6 +3350,7 @@
           "no_telemetry": 2,
           "unknown": 1
         },
+        "multi_region_effective": false,
         "resources": [
           {
             "resource_id": "i-0cccccccccccccccc",
@@ -3376,7 +3392,8 @@
             "status_detail": null,
             "last_seen": null,
             "last_seen_source": null,
-            "metrics": []
+            "metrics": [],
+            "from_earlier_scan": true
           },
           {
             "resource_id": "i-1234567890abcdef0",
@@ -3815,7 +3832,8 @@
             "outside_scope": 2,
             "reporting": 1,
             "no_telemetry": 0,
-            "unknown": 1
+            "unknown": 1,
+            "outside_region": 1
           },
           "load-balancer": {
             "count": 2,
@@ -4038,6 +4056,7 @@
           "no_telemetry": 2,
           "unknown": 1
         },
+        "multi_region_effective": false,
         "resources": [
           {
             "resource_id": "i-0cccccccccccccccc",
@@ -4079,7 +4098,8 @@
             "status_detail": null,
             "last_seen": null,
             "last_seen_source": null,
-            "metrics": []
+            "metrics": [],
+            "from_earlier_scan": true
           },
           {
             "resource_id": "i-1234567890abcdef0",
@@ -4413,7 +4433,8 @@
         "checked_at": null,
         "type_summary": null,
         "resources": null,
-        "pagination": null
+        "pagination": null,
+        "multi_region_effective": false
       }
     }
   },
@@ -4429,7 +4450,8 @@
         "checked_at": null,
         "type_summary": null,
         "resources": null,
-        "pagination": null
+        "pagination": null,
+        "multi_region_effective": false
       }
     }
   },

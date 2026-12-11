@@ -19,6 +19,9 @@ import { breakdownOf, observabilityRowFor, type RowContext } from '../observabil
 import { resourceHealthFrom } from '../resource-health'
 import { ecsCouldntCheck } from '../ecs-service-health'
 
+// PR-5a: #422's R6 behaviour is the effectively-ON gate (eks_only); the OFF gate is pinned in multi-region-pr5a-gate.test.ts.
+const MULTI_REGION_ON = { effective: true, platform: 'on', workspace: 'on', account: 'inherit' }
+
 const HOME = 'us-east-1'
 const ACCOUNT = '123456789012'
 const SENTINEL = 'AWS-TEXT-SENTINEL'
@@ -241,21 +244,23 @@ describe('the sweep: every region described, home region counted (R6) and bounde
     jest.spyOn(service as any, 'getAccount').mockResolvedValue({ account_id: ACCOUNT, nickname: null })
     jest.spyOn(service as any, 'getResourceInventory').mockResolvedValue(rows)
     jest.spyOn(service as any, 'buildObservabilitySnapshot').mockResolvedValue(null)
-    return (service as any).computeMetrics('00000000-0000-4000-8000-00000000000f', '1h')
+    return (service as any).computeMetrics('00000000-0000-4000-8000-00000000000f', '1h', MULTI_REGION_ON)
   }
 
-  it('a cluster outside the home region (or with no region) is described and listed, but not counted (R6)', async () => {
+  it('a cluster outside the home region is described and listed, but not counted (R6); one with no region is not described (fix round 1, decision 3)', async () => {
     const eks = eksClient()
     const rows = [inventoryRow('passing-home'), inventoryRow('passing-eu', 'eu-west-1'), inventoryRow('passing-null', null)]
     const result = await sweep(rows, eks)
 
-    expect((eks.send as jest.Mock).mock.calls.map((c) => c[0].input.name)).toEqual(['passing-home', 'passing-eu', 'passing-null'])
+    expect((eks.send as jest.Mock).mock.calls.map((c) => c[0].input.name)).toEqual(['passing-home', 'passing-eu'])
     expect(result.services.filter((s: any) => s.resourceType === 'eks').map((s: any) => [s.name, s.region, s.countedOnDashboard])).toEqual([
       ['passing-home', HOME, true],
       ['passing-eu', 'eu-west-1', false],
       ['passing-null', null, false],
     ])
-    expect(result.healthSummary).toMatchObject({ total: 1, monitored: 1, healthy: 1, eks: { outsideHomeRegion: 2 } })
+    // "In another region" names only the eu-west-1 cluster; the no-region one is never called that.
+    expect(result.healthSummary).toMatchObject({ total: 1, monitored: 1, healthy: 1, eks: { outsideHomeRegion: 1 } })
+    expect(result.services.find((s: any) => s.name === 'passing-null')).toMatchObject({ status: 'unknown', monitored: false })
   })
 
   it(`at most ${EKS_DESCRIBE_CONCURRENCY} DescribeCluster calls in flight; every cluster still evaluated once, in inventory order`, async () => {

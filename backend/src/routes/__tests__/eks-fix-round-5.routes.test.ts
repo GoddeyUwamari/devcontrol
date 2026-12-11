@@ -74,6 +74,12 @@ async function setUp(label: string, fleet: FleetCluster[]): Promise<Array<{ regi
     ...fleet.map((c) => ({ name: c.name, type: 'eks', resourceId: c.name, arn: `arn:aws:eks:${c.region}:${accountId}:cluster/${c.name}`, region: c.region, status: 'ACTIVE' })),
   ])
   createdOrgIds.push(inserted.orgId)
+  // Multi-region PR-5a: other-region clusters are described (G1) only while multi-region is
+  // effectively ON, so these workspaces have it on; the OFF gate is in multi-region-pr5a-gate.test.ts.
+  await pool.query(
+    `INSERT INTO organization_feature_flags (organization_id, flag, enabled, set_by, note) VALUES ($1, 'multi_region_discovery', true, 'test', 'test')`,
+    [inserted.orgId]
+  )
   const { rows } = await pool.query(`INSERT INTO users (email, password_hash, full_name) VALUES ($1, 'x', 'EKS R5 User') RETURNING id`, [
     `eks-r5-${Date.now()}-${Math.random().toString(36).slice(2, 8)}@example.com`,
   ])

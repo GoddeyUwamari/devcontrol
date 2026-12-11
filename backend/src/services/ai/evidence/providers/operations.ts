@@ -12,6 +12,8 @@
  */
 import { collectSection, errorSection, notConnected, type ContextSection, type EvidenceFailureCode } from '../../../ai-context-contract';
 import { homeRegionOf } from '../../../../repositories/aws-accounts.repository';
+import { resolveMultiRegionDiscovery } from '../../../../repositories/multi-region-switch.repository';
+import { isCountedOnDashboard } from '../../../observability-states';
 import { cloudWatchAlarmsService, type AlarmsResult } from '../../../cloudwatch-alarms.service';
 import { cloudWatchService, type CloudWatchMetrics } from '../../../cloudwatch.service';
 import { RESOURCE_HEALTH_MAX_AGE_MS, resourceHealthFrom, countByState, type ResourceHealthState } from '../../../resource-health';
@@ -23,11 +25,24 @@ import { defineProvider, iso, ref, summarizeItems, untrustedFor, withOrgClient }
 import { LOW_ACTIVITY_RULE } from '../../../../config/low-activity-rule';
 import { isLowActivityFinding } from '../../../finding-display';
 
-/** Replaceable in tests: the two reads the operations providers make. */
-export const operationsSources = {
+type PeekedEvaluation = { data: CloudWatchMetrics | null; cachedAt: number } | null;
+
+/** Replaceable in tests: the reads the operations providers make. */
+export const operationsSources: {
+  alarms: (organizationId: string) => Promise<AlarmsResult>;
+  /** Awaited by every reader, so a test may replace it with a plain function. */
+  peekEvaluation: (organizationId: string) => PeekedEvaluation | Promise<PeekedEvaluation>;
+} = {
   alarms: (organizationId: string): Promise<AlarmsResult> => cloudWatchAlarmsService.getAlarms(organizationId),
-  peekEvaluation: (organizationId: string): { data: CloudWatchMetrics | null; cachedAt: number } | null =>
-    cloudWatchService.peekCachedMetrics(organizationId, RESOURCE_HEALTH_MAX_AGE_MS),
+  /**
+   * Multi-region PR-5a (FD-9, FD-I): the cached evaluation only when it was gated on the
+   * effective multi-region setting as it is now (one resolver read; never throws: anything but
+   * a clean ON is OFF). An answer from before a switch is a miss, never served.
+   */
+  peekEvaluation: async (organizationId: string): Promise<PeekedEvaluation> => {
+    const setting = await resolveMultiRegionDiscovery(pool, organizationId, 'workspace_default', { logLabel: null });
+    return cloudWatchService.peekCachedMetrics(organizationId, RESOURCE_HEALTH_MAX_AGE_MS, setting.effective === true);
+  },
 };
 
 export interface AlarmsEvidence {
@@ -128,12 +143,15 @@ interface InventoryRow {
   metadata_type: string | null;
   resource_id: string;
   resource_name: string | null;
+  region: string | null;
+  /** Read only for the outside-account rule (isCountedOnDashboard); never sent to the model. */
+  resource_arn: string;
 }
 
 /** The organization's current, non-terminated inventory rows the evaluator can match. */
 async function currentInventoryRows(organizationId: string): Promise<InventoryRow[]> {
   const { rows } = await pool.query<InventoryRow>(
-    `SELECT id::text AS id, resource_type, status, metadata->>'type' AS metadata_type, resource_id, resource_name
+    `SELECT id::text AS id, resource_type, status, metadata->>'type' AS metadata_type, resource_id, resource_name, region, resource_arn
        FROM aws_resources
       WHERE organization_id = $1 AND status != 'terminated'`,
     [organizationId]
@@ -162,7 +180,7 @@ export const resourceHealthProvider = defineProvider<ResourceHealthEvidence>({
   freshness: { maxAgeSeconds: RESOURCE_HEALTH_MAX_AGE_MS / 1000, rule: '15 minutes since the checks ran' },
   async collect({ organizationId, basis }) {
     const account = await basis.account();
-    const peek = operationsSources.peekEvaluation(organizationId);
+    const peek = await operationsSources.peekEvaluation(organizationId);
     const evaluation = peek?.data ?? null;
     const meta = {
       source: HEALTH_SOURCE,
@@ -179,7 +197,14 @@ export const resourceHealthProvider = defineProvider<ResourceHealthEvidence>({
           reason: 'no Operational Health check has run in the last 15 minutes (the checks run when Operational Health or the Dashboard is open); DevControl does not start one for an answer',
         };
       }
-      const rows = await currentInventoryRows(organizationId);
+      // PR-5a (FD-9, review M-9) + fix round 1 (decision 2): exactly the rows the Dashboard counts
+      // (isCountedOnDashboard, every type), judged against the account the cached sweep itself used.
+      // Left out: a row in another region, with no recorded region, or whose ARN names a concrete
+      // other 12-digit AWS account, checked or not. Not complete: other-account rows whose ARN has
+      // no 12-digit account (EC2, EBS, S3, RDS fallback) can't be identified and stay in (accepted
+      // risk until MA-D19).
+      const connectedAccountId = evaluation.observability?.connectedAccountId ?? null;
+      const rows = (await currentInventoryRows(organizationId)).filter((row) => isCountedOnDashboard(row, evaluation.region, connectedAccountId));
       const byDbId = new Map(evaluation.services.map((s) => [s.resourceDbId, s]));
       const evaluated = rows.map((row) => {
         const health = resourceHealthFrom(
@@ -253,9 +278,10 @@ export const cpuTelemetryProvider = defineProvider<CpuTelemetryEvidence>({
     };
     if (account.state === 'unavailable') return notConnected<CpuTelemetryEvidence>(meta, 'no AWS account is connected');
     return collectSection<CpuTelemetryEvidence>(meta, async () => {
-      const evaluation = operationsSources.peekEvaluation(organizationId)?.data ?? null;
+      const evaluation = (await operationsSources.peekEvaluation(organizationId))?.data ?? null;
+      // PR-5a (FD-9): home-scope instances only (the coverage line says so).
       const latest = (evaluation?.services ?? [])
-        .filter((s) => s.resourceType === 'ec2')
+        .filter((s) => s.resourceType === 'ec2' && s.countedOnDashboard !== false)
         .flatMap((s) => {
           const cpu = s.metrics?.find((m) => m.label === 'CPU');
           return cpu ? [{ instanceId: s.resourceId, cpuPercent: cpu.value }] : [];

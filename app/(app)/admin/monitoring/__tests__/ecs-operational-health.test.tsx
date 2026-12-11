@@ -125,6 +125,7 @@ const resources = (types: Record<string, Partial<Breakdown>>, table?: TableBlock
     checked_at: '2026-12-04T10:00:00.000Z', captured_at: '2026-12-04T10:00:00.000Z', inventory_capped: false, inventory_capped_reasons: [],
     type_breakdown: Object.fromEntries(Object.entries(types).map(([t, b]) => [t, { ...ZERO, ...b }])),
     fleet_summary: ZERO,
+    multi_region_effective: true,
     ...(table ? { table } : {}),
   } as ResourcesData,
 })

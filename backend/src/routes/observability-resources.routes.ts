@@ -22,6 +22,13 @@
  * organization is the authenticated caller's; nothing in the query string
  * selects an organization, account or region.
  *
+ * Multi-region PR-5a (FD-D): every answer carries multi_region_effective. On `ok` it is the
+ * cached sweep's own value (CloudWatchMetrics.multiRegionEffective: the setting the rows were
+ * gated on), never a fresh read here, so the caption and the rows can't disagree after a
+ * switch. An answer with no sweep (not_connected, multiple_accounts, failed) has no rows to
+ * agree with: it carries one resolver read (the Region tile may still name the region there,
+ * from the alarms answer).
+ *
  * data.status:
  *   ok                 states for the connected account's region
  *   not_connected      no eligible AWS account
@@ -37,6 +44,7 @@ import { isPlatformAwsCredentialsUnavailable, PLATFORM_AWS_UNAVAILABLE_MESSAGE }
 import { clampPageSize, InvalidCursorError } from '../services/cloudwatch-pagination.util'
 import { InvalidTableQueryError, parseTableQuery, tableOf, TableQuery } from '../services/observability-table'
 import { awsErrorForLog } from '../utils/aws-error-log'
+import { resolveMultiRegionDiscovery } from '../repositories/multi-region-switch.repository'
 
 const router = Router()
 
@@ -91,6 +99,12 @@ function page(rows: ObservabilitySnapshotRow[], cursor: Cursor | null, pageSize:
 
 const empty = { region: null, checked_at: null, type_summary: null, resources: null, pagination: null }
 
+/** PR-5a (FD-D): an answer with no sweep still says whether multi-region is effectively on (one read; never throws). */
+async function noSweepScope(organizationId: string): Promise<{ multi_region_effective: boolean }> {
+  const setting = await resolveMultiRegionDiscovery(pool, organizationId, 'workspace_default', { logLabel: '[Observability]' })
+  return { multi_region_effective: setting.effective === true }
+}
+
 router.get('/resources', authenticateToken, async (req, res) => {
   const organizationId = (req as any).user?.organizationId
   if (!organizationId) {
@@ -122,14 +136,14 @@ router.get('/resources', authenticateToken, async (req, res) => {
     accountCount = await countEligibleAwsAccounts(pool, organizationId)
   } catch (err) {
     console.error('[Observability] account lookup failed:', err)
-    return res.json({ success: true, data: { status: 'failed', reason: 'query_failed', account_count: null, multiple_accounts: null, ...empty } })
+    return res.json({ success: true, data: { status: 'failed', reason: 'query_failed', account_count: null, multiple_accounts: null, ...empty, ...(await noSweepScope(organizationId)) } })
   }
   if (accountCount === 0) {
-    return res.json({ success: true, data: { status: 'not_connected', account_count: 0, multiple_accounts: false, ...empty } })
+    return res.json({ success: true, data: { status: 'not_connected', account_count: 0, multiple_accounts: false, ...empty, ...(await noSweepScope(organizationId)) } })
   }
   const multipleAccounts = { status: 'multiple_accounts', account_count: accountCount, multiple_accounts: true, ...empty }
   if (accountCount > 1) {
-    return res.json({ success: true, data: multipleAccounts })
+    return res.json({ success: true, data: { ...multipleAccounts, ...(await noSweepScope(organizationId)) } })
   }
 
   try {
@@ -139,7 +153,7 @@ router.get('/resources', authenticateToken, async (req, res) => {
     if (!metrics || !snapshot) {
       // One eligible account, yet no evaluation: its connection could not be used
       // (for example the role could not be assumed). Not "not connected".
-      return res.json({ success: true, data: { status: 'failed', reason: 'connection_failed', account_count: 1, multiple_accounts: false, ...empty } })
+      return res.json({ success: true, data: { status: 'failed', reason: 'connection_failed', account_count: 1, multiple_accounts: false, ...empty, ...(await noSweepScope(organizationId)) } })
     }
     const { resources, pagination } = page(snapshot.rows, cursor, clampPageSize(req.query.pageSize))
     return res.json({
@@ -158,6 +172,8 @@ router.get('/resources', authenticateToken, async (req, res) => {
         type_summary: snapshot.typeSummary,
         type_breakdown: snapshot.typeBreakdown,
         fleet_summary: snapshot.fleetSummary,
+        // PR-5a (FD-D): from the same cached sweep as the rows above.
+        multi_region_effective: metrics.multiRegionEffective === true,
         resources,
         pagination,
         // O2: only with table=1, so every other response is unchanged.
@@ -171,10 +187,10 @@ router.get('/resources', authenticateToken, async (req, res) => {
       return res.status(503).json({ success: false, error: PLATFORM_AWS_UNAVAILABLE_MESSAGE })
     }
     if (err instanceof AwsAccountAmbiguousError) {
-      return res.json({ success: true, data: { ...multipleAccounts, account_count: null } })
+      return res.json({ success: true, data: { ...multipleAccounts, account_count: null, ...(await noSweepScope(organizationId)) } })
     }
     console.error('[Observability] resources failed:', awsErrorForLog(err))
-    return res.json({ success: true, data: { status: 'failed', reason: 'query_failed', account_count: 1, multiple_accounts: false, ...empty } })
+    return res.json({ success: true, data: { status: 'failed', reason: 'query_failed', account_count: 1, multiple_accounts: false, ...empty, ...(await noSweepScope(organizationId)) } })
   }
 })
 

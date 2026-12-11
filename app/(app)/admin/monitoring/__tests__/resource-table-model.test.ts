@@ -55,8 +55,11 @@ describe('statusView: every state (States board B)', () => {
     ['idle load balancer', { resource_type: 'load-balancer', check_status: 'unknown', unknown_reason: 'no_activity', activity: 'no_activity' }, 'No activity', 'No requests in the last 1h', 'neutral'],
     ['stopped', { check_status: 'stopped' }, 'Stopped', 'Not checked while stopped', 'neutral'],
     ['stopping RDS', { resource_type: 'rds', check_status: 'stopped', status_detail: 'stopping' }, 'Stopped', 'Not checked while stopped · Status: stopping', 'neutral'],
-    ['outside region', { check_status: 'unknown', unknown_reason: 'outside_region', region: 'eu-west-1' }, 'Unknown', 'In eu-west-1, outside us-east-1; not checked yet', 'neutral'],
-    ['outside region, no region stored', { check_status: 'unknown', unknown_reason: 'outside_region', region: null }, 'Unknown', 'In another region, outside us-east-1; not checked yet', 'neutral'],
+    // Multi-region PR-5a (board 0 row 3): an answer that doesn't say OFF reads as ON, "Not checked yet".
+    ['outside region', { check_status: 'unknown', unknown_reason: 'outside_region', region: 'eu-west-1' }, 'Not checked yet', 'In eu-west-1, outside us-east-1', 'neutral'],
+    // PR-5a fix round 1 (decision 3): no recorded region is never read: "Not checked · Region not recorded".
+    ['outside region, no region stored', { check_status: 'unknown', unknown_reason: 'outside_region', region: null }, 'Not checked', 'Region not recorded', 'neutral'],
+    ['outside region, empty region stored', { check_status: 'unknown', unknown_reason: 'outside_region', region: '' }, 'Not checked', 'Region not recorded', 'neutral'],
     ['outside account', { check_status: 'unknown', unknown_reason: 'outside_account' }, 'Unknown', 'In another AWS account; not checked here', 'neutral'],
     // O4 decision 7: S3 has no AWS health metric; the other not-measured types stay "Not measured yet".
     ['not measured, S3', { resource_type: 's3', check_status: 'not_measured' }, 'No health metric', 'Listed so you can see it exists; not counted in coverage', 'neutral'],
@@ -196,7 +199,7 @@ describe('tableView', () => {
     state: 'ok',
     data: {
       status: 'ok', region: 'us-east-1', account_count: 1, multiple_accounts: false, range: '1h', collection: 'complete', checked_at: null,
-      captured_at: '2026-10-29T15:00:00Z', inventory_capped: false, inventory_capped_reasons: [], type_breakdown: {}, fleet_summary: ZERO, table, ...over,
+      captured_at: '2026-10-29T15:00:00Z', inventory_capped: false, inventory_capped_reasons: [], type_breakdown: {}, fleet_summary: ZERO, multi_region_effective: true, table, ...over,
     } as ResourcesData,
   })
 

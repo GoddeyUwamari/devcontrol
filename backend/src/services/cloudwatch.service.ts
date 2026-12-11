@@ -26,6 +26,7 @@ import {
   breakdownOf,
   checkObserved,
   isAuroraMemberInstance,
+  isCountedOnDashboard,
   queryFailed,
   isNotMeasured,
   observabilityRowFor,
@@ -35,6 +36,7 @@ import { recordObservations, readInventoryCapped, ObservationWrite } from '../re
 import { buildLbResponseTime, failedLbResponseTime, LbResponseTimeBlock, requestsTableMetric } from './observability-lb-response-time'
 import { awsErrorForLog } from '../utils/aws-error-log'
 import { CloudWatchCallMeter, currentCallMeter, metered } from './cloudwatch-call-meter'
+import { resolveMultiRegionDiscovery, resourceInScope, scopeForHome, type MultiRegionDiscoverySetting } from '../repositories/multi-region-switch.repository'
 
 export type MonitoringRange = '5m' | '15m' | '1h' | '3h' | '24h' | '7d'
 
@@ -117,6 +119,11 @@ export interface CloudWatchServiceHealth {
   // still described and listed; one with countedOnDashboard false is left out of
   // healthSummary's buckets and systemStatus, and counted in healthSummary.eks.outsideHomeRegion.
   region?: string | null
+  // Multi-region PR-5a (FD-2 / FD-H): every type. EKS rows carry it as before (true or false);
+  // any other row carries it only when false: a row outside the home region (another region, or
+  // no recorded region), which is listed and in no healthSummary count. A row of another region
+  // that the sweep's gate did not check is a placeholder (notEvaluatedRow): status unknown,
+  // monitored false, countedOnDashboard false, its `region`, no check of any kind.
   countedOnDashboard?: boolean
 }
 
@@ -168,6 +175,11 @@ export interface CloudWatchMetrics {
   // since pagination is not part of what Phase 2A caches. See cloudwatch.routes.ts.
   pagination?: { shown: number; total: number; hasMore: boolean; cursor: string | null }
   capturedAt: string
+  // Multi-region PR-5a (FD-D, board 0 rows 13 and 15): whether multi-region discovery was
+  // effectively on for THIS sweep: the one resolver read getMetrics() made before its cache
+  // lookup, passed into computeMetrics() and cached with the rows it gated. Always sent; the
+  // Operational Health caption and the Dashboard's EKS part read it from this same entry.
+  multiRegionEffective: boolean
   // OB2: explicit per-resource states for GET /api/observability/resources, computed in
   // the same sweep. Never part of the /api/cloudwatch/metrics response: that route
   // removes it, so its payload is unchanged.
@@ -186,6 +198,11 @@ export interface ObservabilitySnapshotRow {
 
 export interface ObservabilitySnapshot {
   region: string
+  // PR-5a fix round 1 (decision 2): the connected account every verdict and countedOnDashboard in this
+  // sweep was judged against, so the AI's inventory filter applies the same rule to the same account.
+  // INTERNAL: never serialised (GET /api/observability/resources names its fields; /metrics drops
+  // `observability`).
+  connectedAccountId: string | null
   range: MonitoringRange
   // complete: every in-scope query completed; partial: at least one did not, or a type block failed.
   collection: 'complete' | 'partial'
@@ -254,8 +271,8 @@ export interface EksDashboardCounts {
   /** (b) Home-region clusters being deleted plus deleted (not found): `deleting` + `notFound`. */
   deletingOrDeleted: number
   /**
-   * (c) Clusters outside the home region (another region, or no recorded region, as in
-   * outsideHomeRegion) that still exist: creating, deleting, passing, failing and couldn't check;
+   * (c) Clusters outside the home region (recorded in a concrete other region, as in
+   * outsideHomeRegion; fix round 1) that still exist: creating, deleting, passing, failing and couldn't check;
    * never a deleted (not found) one. outsideHomeRegion counts those too.
    */
   outsideHomeRegionExisting: number
@@ -287,7 +304,10 @@ const isEcsStateRow = (row: Pick<CloudWatchServiceHealth, 'resourceType' | 'ecs'
  * 'unknown', so it falls in no bucket and never changes systemStatus. Exported so the
  * counts a row produces can be tested directly.
  */
-export function fleetHealthOf(allServices: Pick<CloudWatchServiceHealth, 'status' | 'monitored' | 'resourceType' | 'ecs' | 'eks' | 'countedOnDashboard'>[]): {
+export function fleetHealthOf(
+  allServices: Array<Pick<CloudWatchServiceHealth, 'status' | 'monitored' | 'resourceType' | 'ecs' | 'eks' | 'countedOnDashboard'> & { region?: string | null }>,
+  homeRegion?: string
+): {
   healthSummary: CloudWatchHealthSummary
   systemStatus: CloudWatchSystemStatus
 } {
@@ -296,7 +316,12 @@ export function fleetHealthOf(allServices: Pick<CloudWatchServiceHealth, 'status
   const countedServices = allServices.filter((s) => s.countedOnDashboard !== false)
   // A couldn't-check ECS service or EKS cluster is counted (undetermined), never dropped.
   const monitoredServices = countedServices.filter((s) => s.monitored || isCouldntCheckRow(s))
-  const eksNeutral = eksNeutralCountsOf(countedServices, allServices.filter((s) => s.resourceType === 'eks' && s.countedOnDashboard === false))
+  // PR-5a fix round 1: with the home region known, the "in another region" clusters are only those
+  // recorded in a concrete other region; a cluster not counted only because it is in another AWS
+  // account (home region), or one with no recorded region, is never called "in another region".
+  const inOtherRegion = (s: { region?: string | null }) =>
+    homeRegion === undefined || (typeof s.region === 'string' && s.region !== '' && s.region !== homeRegion)
+  const eksNeutral = eksNeutralCountsOf(countedServices, allServices.filter((s) => s.resourceType === 'eks' && s.countedOnDashboard === false && inOtherRegion(s)))
   const healthSummary: CloudWatchHealthSummary = {
     total: countedServices.length,
     healthy: monitoredServices.filter((s) => s.status === 'healthy').length,
@@ -875,6 +900,12 @@ export interface SloResourceObservation {
   uptime: number | null
   avgLatencyMs: number | null
   errorRatePercent: number | null
+  // Multi-region PR-5a (FD-C), additive: present only when this SLO's CloudWatch reads were
+  // actually made: the region they were made in (the resource's recorded region; null = the
+  // home region's client, as for a row with no region) and the home region. Absent when no
+  // read was made (no connection, resource not found, or no dimension to read).
+  region?: string | null
+  homeRegion?: string
 }
 
 // CloudWatch Scalability Phase 2A: response cache for getMetrics(). 45s TTL, matching
@@ -893,6 +924,79 @@ interface CachedMetricsEntry {
   // The connection this answer was computed for (awsConnectionIdentity); compared on every
   // read. Outside CloudWatchMetrics, so it can't reach a response body.
   identity: string
+  // Multi-region PR-5a (FD-5): the effective multi-region setting the sweep was gated on (the
+  // one resolver read of the request that ran it). Compared on every read, the peek included,
+  // so an answer gated under the other setting is never served (also when an older sweep
+  // finishes after a flip and overwrites the slot: the next read compares and misses).
+  effective: boolean
+}
+
+/**
+ * Multi-region PR-5a (founder ruling FD-1 = c1; FD-8 log key): which inventory rows the sweep
+ * checks in AWS.
+ *   home_only   effectively OFF: home-region rows only, for every type. No call of any kind to
+ *               another region. A regional row with a missing or empty region is never read in
+ *               any state (fix round 1, decision 3): listed, not counted, no client built for it.
+ *   eks_only    effectively ON: the same, plus an EKS DescribeCluster in each other-region
+ *               cluster's own region (#422, R6). No other-region CloudWatch read, and no other
+ *               describe, for any other type.
+ *   all_regions every row in its own region (before PR-5a). No longer produced by getMetrics();
+ *               named for the log key's vocabulary only.
+ * CloudFront is regionless (its metrics live in us-east-1 whatever the home region) and is
+ * always checked. Every unchecked row stays in the inventory and the snapshot (listed, never
+ * counted).
+ */
+export type SweepGate = 'home_only' | 'eks_only' | 'all_regions'
+
+export function sweepGateOf(setting: Pick<MultiRegionDiscoverySetting, 'effective'> | null | undefined): SweepGate {
+  // Fail safe: anything but a clean effective ON is OFF (PR-1's resolver rule).
+  return setting?.effective === true ? 'eks_only' : 'home_only'
+}
+
+/** Whether the sweep checks this row in AWS under `gate` (see SweepGate). */
+export function isCheckedBySweep(row: Pick<InventoryRow, 'resource_type' | 'region'>, homeRegion: string, gate: SweepGate): boolean {
+  if (row.resource_type === 'cloudfront') return true
+  // PR-5a fix round 1 (decision 3): a regional row with a missing or empty region is never read (no
+  // client of any region is built or used for it), in every state; it is listed, not counted.
+  if (row.region === undefined || row.region === null || row.region === '') return false
+  if (row.region === homeRegion) return true
+  if (gate === 'all_regions') return true
+  return gate === 'eks_only' && row.resource_type === 'eks'
+}
+
+/**
+ * The legacy row of a resource the sweep's gate left unchecked (another region): listed, never
+ * counted (FD-2: countedOnDashboard false), no status claimed. Its description is its type's
+ * existing one, built from the stored row only.
+ */
+function notEvaluatedRow(resource: InventoryRow): CloudWatchServiceHealth {
+  const descriptions: Partial<Record<string, string>> = {
+    ec2: `EC2 · ${resource.resource_id}`,
+    rds: `RDS · ${resource.metadata?.engine ?? 'database'}`,
+    'load-balancer': 'Application Load Balancer',
+    lambda: `Lambda · ${resource.metadata?.runtime ?? 'function'}`,
+    dynamodb: 'DynamoDB table',
+    ecs: 'ECS service',
+    eks: 'EKS cluster',
+    ebs: `EBS · ${resource.metadata?.volume_type ?? 'volume'}`,
+    aurora: 'Aurora cluster',
+  }
+  return {
+    resourceId: resource.resource_id,
+    resourceDbId: resource.id,
+    resourceSortName: resource.resource_name,
+    name: resource.resource_name || resource.resource_id,
+    description: descriptions[resource.resource_type] ?? resource.resource_type,
+    resourceType: resource.resource_type as CloudWatchServiceHealth['resourceType'],
+    status: 'unknown',
+    uptime: null,
+    responseTimeMs: null,
+    errorRate: null,
+    critical: false,
+    monitored: false,
+    region: resource.region ?? null,
+    countedOnDashboard: false,
+  }
 }
 
 // OB2: the order GET /api/observability/resources pages rows in -- the legacy services[]
@@ -2040,7 +2144,11 @@ export class CloudWatchService {
    * Never call this directly from outside the class; getMetrics() below is the cached
    * public entry point every caller (the /metrics route) should use.
    */
-  private async computeMetrics(organizationId: string, range?: string): Promise<CloudWatchMetrics | null> {
+  private async computeMetrics(organizationId: string, range: string | undefined, setting: MultiRegionDiscoverySetting): Promise<CloudWatchMetrics | null> {
+    // PR-5a (FD-5): the setting is the ONE resolver read getMetrics() made for this request
+    // (never read again here, so the gate and the cache key can't disagree). Fail safe: a
+    // missing setting is OFF.
+    const gate = sweepGateOf(setting)
     const account = await this.getAccount(organizationId)
     if (!account) return null
 
@@ -2070,20 +2178,27 @@ export class CloudWatchService {
       home: resources.filter((r) => !r.region || r.region === clients.region).length,
       other: resources.filter((r) => !!r.region && r.region !== clients.region).length,
     })
+    // PR-5a (FD-1 c1): the rows checked in AWS this sweep. Every other row is still listed (a
+    // placeholder in services[], unknown/outside_region in the snapshot), never dropped.
+    const checked = resources.filter((r) => isCheckedBySweep(r, clients.region, gate))
+    const notChecked = resources.filter((r) => !isCheckedBySweep(r, clients.region, gate))
     // OB2: how each resource's queries ended (written by the evaluators below), and the
     // types whose whole evaluation block failed. Read only to build `observability`.
     const evidence: EvidenceSink = new Map()
     const failedBlocks = new Set<string>()
-    const ec2InstancesAll = resources.filter((r) => r.resource_type === 'ec2')
-    const rdsInstancesAll = resources.filter((r) => r.resource_type === 'rds')
-    const albsAll = resources.filter((r) => r.resource_type === 'load-balancer' && r.metadata?.type === 'application')
-    const lambdaFunctionsAll = resources.filter((r) => r.resource_type === 'lambda')
-    const dynamoTablesAll = resources.filter((r) => r.resource_type === 'dynamodb')
-    const ecsServicesInventoryAll = resources.filter((r) => r.resource_type === 'ecs')
-    const eksClustersInventoryAll = resources.filter((r) => r.resource_type === 'eks')
-    const ebsVolumesAll = resources.filter((r) => r.resource_type === 'ebs')
-    const cloudfrontDistributionsAll = resources.filter((r) => r.resource_type === 'cloudfront')
-    const auroraClustersAll = resources.filter((r) => r.resource_type === 'aurora')
+    const ofType = (rows: InventoryRow[], type: string) => rows.filter((r) => r.resource_type === type)
+    const isAlb = (r: InventoryRow) => r.resource_type === 'load-balancer' && r.metadata?.type === 'application'
+    // Every discovered row of each type (resourceCounts, coverage and the inventory order).
+    const ec2InstancesAll = ofType(resources, 'ec2')
+    const rdsInstancesAll = ofType(resources, 'rds')
+    const albsAll = resources.filter(isAlb)
+    const lambdaFunctionsAll = ofType(resources, 'lambda')
+    const dynamoTablesAll = ofType(resources, 'dynamodb')
+    const ecsServicesInventoryAll = ofType(resources, 'ecs')
+    const eksClustersInventoryAll = ofType(resources, 'eks')
+    const ebsVolumesAll = ofType(resources, 'ebs')
+    const cloudfrontDistributionsAll = ofType(resources, 'cloudfront')
+    const auroraClustersAll = ofType(resources, 'aurora')
 
     // CloudWatch Scalability Phase 2D: the per-scan evaluation cap that used to live here
     // (slice(0, 15) / slice(0, 5), including ALB) has been removed -- aggregate health
@@ -2095,16 +2210,18 @@ export class CloudWatchService {
     // entirely downstream, by the pagination layer (cloudwatch-pagination.util.ts)
     // slicing the already-evaluated `services[]` in the route handler -- never here, and
     // never by re-capping evaluation itself.
-    const ec2Instances = ec2InstancesAll
-    const rdsInstances = rdsInstancesAll
-    const albs = albsAll
-    const lambdaFunctions = lambdaFunctionsAll
-    const dynamoTables = dynamoTablesAll
-    const ecsServicesInventory = ecsServicesInventoryAll
-    const eksClustersInventory = eksClustersInventoryAll
-    const ebsVolumes = ebsVolumesAll
-    const cloudfrontDistributions = cloudfrontDistributionsAll
-    const auroraClusters = auroraClustersAll
+    // PR-5a: the evaluation arrays are the rows the gate checks (with every row in the home
+    // region, exactly the *All arrays, as before).
+    const ec2Instances = ofType(checked, 'ec2')
+    const rdsInstances = ofType(checked, 'rds')
+    const albs = checked.filter(isAlb)
+    const lambdaFunctions = ofType(checked, 'lambda')
+    const dynamoTables = ofType(checked, 'dynamodb')
+    const ecsServicesInventory = ofType(checked, 'ecs')
+    const eksClustersInventory = ofType(checked, 'eks')
+    const ebsVolumes = ofType(checked, 'ebs')
+    const cloudfrontDistributions = ofType(checked, 'cloudfront')
+    const auroraClusters = ofType(checked, 'aurora')
 
     // Monitoring Truthfulness Phase 1, amended by Phase 2D: shown now always equals
     // total for every type, since evaluation is no longer capped -- resourceCounts
@@ -2114,17 +2231,19 @@ export class CloudWatchService {
     // `pagination` field the route layer adds. Kept structurally unchanged (not merged
     // with pagination) and left in place rather than removed, even though it can no
     // longer disclose a truncation that no longer exists.
+    // PR-5a: every discovered row is still listed (an unchecked one as a placeholder), so shown
+    // stays equal to total, as before.
     const resourceCounts: CloudWatchMetrics['resourceCounts'] = {
-      ec2: { shown: ec2Instances.length, total: ec2InstancesAll.length },
-      loadBalancer: { shown: albs.length, total: albsAll.length },
-      rds: { shown: rdsInstances.length, total: rdsInstancesAll.length },
-      lambda: { shown: lambdaFunctions.length, total: lambdaFunctionsAll.length },
-      dynamodb: { shown: dynamoTables.length, total: dynamoTablesAll.length },
-      ecs: { shown: ecsServicesInventory.length, total: ecsServicesInventoryAll.length },
-      eks: { shown: eksClustersInventory.length, total: eksClustersInventoryAll.length },
-      ebs: { shown: ebsVolumes.length, total: ebsVolumesAll.length },
-      cloudfront: { shown: cloudfrontDistributions.length, total: cloudfrontDistributionsAll.length },
-      aurora: { shown: auroraClusters.length, total: auroraClustersAll.length },
+      ec2: { shown: ec2InstancesAll.length, total: ec2InstancesAll.length },
+      loadBalancer: { shown: albsAll.length, total: albsAll.length },
+      rds: { shown: rdsInstancesAll.length, total: rdsInstancesAll.length },
+      lambda: { shown: lambdaFunctionsAll.length, total: lambdaFunctionsAll.length },
+      dynamodb: { shown: dynamoTablesAll.length, total: dynamoTablesAll.length },
+      ecs: { shown: ecsServicesInventoryAll.length, total: ecsServicesInventoryAll.length },
+      eks: { shown: eksClustersInventoryAll.length, total: eksClustersInventoryAll.length },
+      ebs: { shown: ebsVolumesAll.length, total: ebsVolumesAll.length },
+      cloudfront: { shown: cloudfrontDistributionsAll.length, total: cloudfrontDistributionsAll.length },
+      aurora: { shown: auroraClustersAll.length, total: auroraClustersAll.length },
     }
 
     // CloudWatch Scalability Phase 2B: the seven resource-type evaluation blocks below
@@ -2370,8 +2489,25 @@ export class CloudWatchService {
     // All ten tasks above have already started (each async IIFE runs synchronously up
     // to its own first await) -- this Promise.all() only waits for them, in a fixed input
     // order that determines the destructured order below regardless of completion timing.
-    const [ec2Services, albBlock, rdsServices, lambdaServices, dynamoServices, ecsServices, eksServices, ebsServices, cloudfrontServices, auroraServices] =
+    const [ec2Checked, albChecked, rdsChecked, lambdaChecked, dynamoChecked, ecsChecked, eksChecked, ebsChecked, cloudfrontServices, auroraChecked] =
       await Promise.all([ec2Task, albTask, rdsTask, lambdaTask, dynamoTask, ecsTask, eksTask, ebsTask, cloudfrontTask, auroraTask])
+
+    // PR-5a (FD-2): each unchecked row as a placeholder among its type's rows, in inventory
+    // order (pagination depends on it). A type whose whole block failed keeps its failure
+    // representation for the rows it checked; its unchecked rows are listed all the same.
+    const listed = (all: InventoryRow[], evaluated: CloudWatchServiceHealth[]): CloudWatchServiceHealth[] => {
+      const placeholders = notChecked.filter((r) => all.includes(r)).map(notEvaluatedRow)
+      return placeholders.length === 0 ? evaluated : inInventoryOrder(all, [...evaluated, ...placeholders], (s) => s.resourceDbId)
+    }
+    const ec2Services = listed(ec2InstancesAll, ec2Checked)
+    const albBlock = { ...albChecked, services: listed(albsAll, albChecked.services) }
+    const rdsServices = listed(rdsInstancesAll, rdsChecked)
+    const lambdaServices = listed(lambdaFunctionsAll, lambdaChecked)
+    const dynamoServices = listed(dynamoTablesAll, dynamoChecked)
+    const ecsServices = listed(ecsServicesInventoryAll, ecsChecked)
+    const eksServices = listed(eksClustersInventoryAll, eksChecked)
+    const ebsServices = listed(ebsVolumesAll, ebsChecked)
+    const auroraServices = listed(auroraClustersAll, auroraChecked)
 
     const uptimeValues = ec2Services.map((s) => s.uptime).filter((v): v is number => v !== null)
     const uptime = uptimeValues.length > 0 ? Math.round((uptimeValues.reduce((a, b) => a + b, 0) / uptimeValues.length) * 100) / 100 : null
@@ -2394,6 +2530,23 @@ export class CloudWatchService {
     // This is now the COMPLETE evaluated fleet (Phase 2D removed the per-type evaluation
     // cap above) -- both healthSummary/systemStatus below and the pagination layer in
     // cloudwatch.routes.ts operate on this same array, never on a re-capped subset.
+    // PR-5a (FD-H) + fix round 1 (decision 2, Option A): every type, EKS included, counts only when
+    // isCountedOnDashboard holds: in the home scope AND not known to be in another AWS account, the
+    // same rule (and the same connected account) Operational Health's verdicts use below. Any other
+    // row (another region, no recorded region, or a concrete other account) gets countedOnDashboard
+    // false; a row already marked false stays false.
+    const connectedAccountId = clients.accountId ?? parseAwsAccountId(account.account_id)
+    const inventoryById = new Map(resources.map((r) => [r.id, r]))
+    const scoped = (service: CloudWatchServiceHealth): CloudWatchServiceHealth => {
+      if (service.countedOnDashboard === false) return service
+      const row = inventoryById.get(service.resourceDbId)
+      const counted = isCountedOnDashboard(
+        { resource_type: service.resourceType, region: row ? row.region : service.region, resource_arn: row?.resource_arn ?? null },
+        clients.region,
+        connectedAccountId
+      )
+      return counted ? service : { ...service, countedOnDashboard: false }
+    }
     const allServices = [
       ...ec2Services,
       ...albBlock.services,
@@ -2405,7 +2558,7 @@ export class CloudWatchService {
       ...ebsServices,
       ...cloudfrontServices,
       ...auroraServices,
-    ]
+    ].map(scoped)
 
     // CloudWatch Scalability Phase 2D: complete-fleet aggregate health, computed here
     // (before any pagination exists) so it is unaffected by however the response is
@@ -2414,17 +2567,18 @@ export class CloudWatchService {
     // resources contribute a status" rule, same down > critical > degraded > healthy
     // systemStatus precedence -- moved server-side because that derivation stops being
     // correct once services[] is only a page rather than the whole fleet.
-    const { healthSummary, systemStatus } = fleetHealthOf(allServices)
+    const { healthSummary, systemStatus } = fleetHealthOf(allServices, clients.region)
 
     const observability = await this.buildObservabilitySnapshot({
       organizationId,
       // The connection the sweep's clients were built from (AWS connect PR B): stored
       // observations are written only while it is still the active connection.
       connection: connectionIdentityOfClients(clients),
-      accountId: clients.accountId ?? parseAwsAccountId(account.account_id),
+      accountId: connectedAccountId,
       region: clients.region,
       range: resolvedRange,
       sweepAt: now,
+      setting,
       resources,
       services: allServices,
       evidence,
@@ -2443,23 +2597,25 @@ export class CloudWatchService {
       monthlyCost,
       trendPercent: albBlock.trendPercent,
       responseTimeHistory: albBlock.responseTimeHistory,
+      // PR-5a: what the account has, checked here or not (unchanged meaning).
       coverage: {
-        ec2: ec2Instances.length > 0,
+        ec2: ec2InstancesAll.length > 0,
         loadBalancer: albBlock.services.length > 0,
-        rds: rdsInstances.length > 0,
-        lambda: lambdaFunctions.length > 0,
-        dynamodb: dynamoTables.length > 0,
-        ecs: ecsServicesInventory.length > 0,
-        eks: eksClustersInventory.length > 0,
-        ebs: ebsVolumes.length > 0,
-        cloudfront: cloudfrontDistributions.length > 0,
-        aurora: auroraClusters.length > 0,
+        rds: rdsInstancesAll.length > 0,
+        lambda: lambdaFunctionsAll.length > 0,
+        dynamodb: dynamoTablesAll.length > 0,
+        ecs: ecsServicesInventoryAll.length > 0,
+        eks: eksClustersInventoryAll.length > 0,
+        ebs: ebsVolumesAll.length > 0,
+        cloudfront: cloudfrontDistributionsAll.length > 0,
+        aurora: auroraClustersAll.length > 0,
       },
       resourceCounts,
       healthSummary,
       systemStatus,
       services: allServices,
       capturedAt: new Date().toISOString(),
+      multiRegionEffective: setting?.effective === true,
       observability,
     }
   }
@@ -2477,6 +2633,8 @@ export class CloudWatchService {
     region: string
     range: MonitoringRange
     sweepAt: Date
+    // PR-5a: the setting the sweep was gated on (board 0 row 4's per-row flag uses its scope).
+    setting?: MultiRegionDiscoverySetting
     resources: InventoryRow[]
     services: CloudWatchServiceHealth[]
     evidence: EvidenceSink
@@ -2535,11 +2693,18 @@ export class CloudWatchService {
       readInventoryCapped(pool, organizationId),
     ])
 
+    // PR-5a (board 0 row 4, FD-F): PR-1's discovery scope for the same setting (no second read).
+    // While effectively OFF, an outside_region row outside that scope is "from an earlier scan".
+    const discoveryScope = scopeForHome(input.setting ?? { effective: false, platform: 'missing', workspace: 'not_read', account: 'inherit' }, region)
     const rows: ObservabilitySnapshotRow[] = firstPass.map(({ resource, ctx }) => {
-      const row = observabilityRowFor(resource, rowsById.get(resource.id), evidence.get(resource.id), {
+      const evaluatedRow = observabilityRowFor(resource, rowsById.get(resource.id), evidence.get(resource.id), {
         ...ctx,
         stored: recorded.stored.get(resource.id),
       })
+      // Fix round 1 (decision 3): never on a row with no recorded region (it names no earlier scan's region).
+      const row = evaluatedRow.unknown_reason === 'outside_region' && typeof resource.region === 'string' && resource.region !== '' && !resourceInScope(discoveryScope, resource)
+        ? { ...evaluatedRow, from_earlier_scan: true as const }
+        : evaluatedRow
       // A failed type block's evidence may say "complete" (it failed after its queries
       // returned), but its rows weren't evaluated: no request total from it.
       const tableMetrics = ctx.blockFailed ? [] : requestsTableMetric(row, evidence.get(resource.id), range)
@@ -2568,6 +2733,7 @@ export class CloudWatchService {
 
     return {
       region,
+      connectedAccountId: accountId,
       range,
       collection,
       checkedAt: recorded.lastFullSuccessAt ? recorded.lastFullSuccessAt.toISOString() : null,
@@ -2608,12 +2774,23 @@ export class CloudWatchService {
     const account = await findEligibleAwsAccount(pool, organizationId)
     if (!account) return null
     const identity = awsConnectionIdentity(account)
+    // Multi-region PR-5a (FD-5): the request's ONE read of the effective setting, outside any
+    // transaction (none is open here), before the cache: it decides the slot hit, the in-flight
+    // join and the sweep's gate (passed into computeMetrics, never read again). Never throws
+    // (anything but a clean ON is OFF).
+    const setting = await resolveMultiRegionDiscovery(
+      pool,
+      organizationId,
+      { awsAccountRowId: account.id },
+      { logLabel: '[CloudWatch]' }
+    )
+    const effective = setting.effective === true
     const cacheKey = this.metricsCacheKey(organizationId, resolvedRange)
-    const inFlightKey = `${cacheKey}:${identity}`
+    const inFlightKey = `${cacheKey}:${identity}:${effective ? 'multi_region_on' : 'multi_region_off'}`
 
     if (!forceRefresh) {
       const cached = this.metricsCache.get(cacheKey)
-      if (cached && cached.identity === identity && Date.now() - cached.cachedAt < METRICS_CACHE_TTL_MS) {
+      if (cached && cached.identity === identity && cached.effective === effective && Date.now() - cached.cachedAt < METRICS_CACHE_TTL_MS) {
         return cached.data
       }
     }
@@ -2630,10 +2807,12 @@ export class CloudWatchService {
       connection_id: typeof account.id === 'string' ? account.id : null,
       range: resolvedRange,
       force_refresh: forceRefresh,
+      // PR-5a (FD-8): additive, the sweep line only.
+      gate: sweepGateOf(setting),
     })
-    const fetchPromise = metered(meter, () => this.computeMetrics(organizationId, range))
+    const fetchPromise = metered(meter, () => this.computeMetrics(organizationId, range, setting))
       .then((result) => {
-        this.metricsCache.set(cacheKey, { data: result, cachedAt: Date.now(), identity })
+        this.metricsCache.set(cacheKey, { data: result, cachedAt: Date.now(), identity, effective })
         this.metricsInFlight.delete(inFlightKey)
         return result
       })
@@ -2659,10 +2838,14 @@ export class CloudWatchService {
    * `maxAgeMs` is the caller's own tolerance and may exceed METRICS_CACHE_TTL_MS --
    * getMetrics() only overwrites an entry, it never evicts one -- so the caller must
    * report `cachedAt`/`data.capturedAt` alongside whatever it shows.
+   *
+   * Multi-region PR-5a (FD-5, FD-9, FD-I): `expectedEffective` is the caller's own read of the
+   * effective multi-region setting. An entry gated on the other setting is never returned
+   * (null, as with no entry), so no reader is served an answer from before a switch.
    */
-  peekCachedMetrics(organizationId: string, maxAgeMs: number): { data: CloudWatchMetrics | null; cachedAt: number } | null {
+  peekCachedMetrics(organizationId: string, maxAgeMs: number, expectedEffective: boolean): { data: CloudWatchMetrics | null; cachedAt: number } | null {
     const cached = this.metricsCache.get(this.metricsCacheKey(organizationId, DEFAULT_RANGE))
-    if (!cached || Date.now() - cached.cachedAt > maxAgeMs) return null
+    if (!cached || cached.effective !== expectedEffective || Date.now() - cached.cachedAt > maxAgeMs) return null
     return { data: cached.data, cachedAt: cached.cachedAt }
   }
 
@@ -2746,6 +2929,8 @@ export class CloudWatchService {
       uptime: result.service.uptime,
       avgLatencyMs: result.service.responseTimeMs,
       errorRatePercent: result.service.errorRate,
+      region: resource.region ?? null,
+      homeRegion: clients.region,
     }
   }
 
