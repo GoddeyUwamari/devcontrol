@@ -444,7 +444,9 @@ describe('CloudWatchService.evaluateResourceForSlo', () => {
 
     // aws_resources.region is NOT NULL, so a resource with no recorded region is stored with region ''. (The code
     // also refuses a null region, defensively; no stored row can carry one.)
-    it.each([['ON', MULTI_REGION_ON], ['OFF', MULTI_REGION_OFF]] as const)('(P12, review L-8) multi-region %s, no recorded region: not checked, no CloudWatch client chosen or called, never the home client', async (_label, setting) => {
+    // RC-L1: createClients is a double here. In the product the shared setup still runs first and makes its one STS
+    // AssumeRole, as for every SLO check; what this pins is that no CloudWatch or resource request follows.
+    it.each([['ON', MULTI_REGION_ON], ['OFF', MULTI_REGION_OFF]] as const)('(P12, review L-8) multi-region %s, no recorded region: not checked, no CloudWatch or resource request, no regional client, never the home client (shared setup unchanged)', async (_label, setting) => {
       const resolve = jest.spyOn(multiRegionSwitch, 'resolveMultiRegionDiscovery').mockResolvedValue(setting);
       await insertResource({ resource_id: 'i-slo-no-region', resource_type: 'ec2', resource_arn: 'arn:aws:ec2:us-east-1:*:instance/i-slo-no-region', region: '' });
       const homeSend = jest.fn();

@@ -7,7 +7,7 @@
  *     "{n} set" (no copy invented);
  *   - L-4 follow-up (founder, Dec 11): when NO SLO was actually checked (all skipped while OFF, all with no recorded
  *     region, or any mix) the row is the existing neutral "Not checked", never "Monitored"; "Monitored" needs at least
- *     one evaluated SLO;
+ *     one evaluated SLO; with none checked the row has no "{b} at risk" part (RC-M1, locked RC-2 board);
  *   - "couldn't be evaluated" keeps every status it counted before (insufficient_data, resource_not_found,
  *     aws_not_connected) plus PR-5b's check_failed and resource_ambiguous: nothing else changed.
  * Synthetic data only.
@@ -65,7 +65,17 @@ describe('L-4: the SLO row with OFF-skipped, failed, ambiguous and no-region SLO
 
   it('RC-2: every SLO skipped by scope: the neutral "Not checked", never "Monitored"', () => {
     const { row } = rowFor([ev('not_checked_outside_region', EU), ev('not_checked_outside_region', EU)])
-    expect(row).toMatchObject({ state: 'not_checked', stateText: 'Not checked', reason: `2 set · 0 at risk · 2 outside ${HOME}, not checked right now` })
+    expect(row).toMatchObject({ state: 'not_checked', stateText: 'Not checked', reason: `2 set · 2 outside ${HOME}, not checked right now` })
+  })
+
+  it('RC-M1: the locked PR-5a RC-2 row, exactly ("Service level objectives · Not checked · 2 set · 2 outside us-east-1, not checked right now")', () => {
+    const { row } = rowFor([ev('not_checked_outside_region', EU), ev('not_checked_outside_region', EU)])
+    expect(row).toEqual({
+      key: 'slos', label: 'Service level objectives', service: 'Service level objectives', signals: null,
+      state: 'not_checked', stateText: 'Not checked', reason: '2 set · 2 outside us-east-1, not checked right now', link: null, retry: null,
+    })
+    expect([row.label, row.stateText, row.reason].join(' · ')).toBe('Service level objectives · Not checked · 2 set · 2 outside us-east-1, not checked right now')
+    expect(row.reason).not.toMatch(/at risk/)
   })
 
   it('no-region SLOs: no segment (none is locked), never "couldn\'t be evaluated", never in the outside-home segment', () => {
@@ -77,19 +87,19 @@ describe('L-4: the SLO row with OFF-skipped, failed, ambiguous and no-region SLO
   it('L-4 follow-up: only no-region SLOs: the neutral "Not checked", never "Monitored"', () => {
     const { slo, row } = rowFor([ev('not_checked_region_not_recorded'), ev('not_checked_region_not_recorded')])
     expect(slo).toEqual({ state: 'ok', count: 2, breached: 0, unevaluated: 0, notChecked: 2 })
-    expect(row).toMatchObject({ state: 'not_checked', stateText: 'Not checked', reason: '2 set · 0 at risk' })
+    expect(row).toMatchObject({ state: 'not_checked', stateText: 'Not checked', reason: '2 set' })
   })
 
   it('L-4 follow-up: OFF-skipped and no-region mixed, none checked: the neutral "Not checked"', () => {
     const { row } = rowFor([ev('not_checked_outside_region', EU), ev('not_checked_region_not_recorded'), ev('not_checked_outside_region', 'ap-south-1')])
-    expect(row).toMatchObject({ state: 'not_checked', stateText: 'Not checked', reason: `3 set · 0 at risk · 2 outside ${HOME}, not checked right now` })
+    expect(row).toMatchObject({ state: 'not_checked', stateText: 'Not checked', reason: `3 set · 2 outside ${HOME}, not checked right now` })
   })
 
   it('L-4 follow-up: one evaluated SLO among them: "Monitored" with the right counts', () => {
     const { slo, row } = rowFor([ev('not_checked_outside_region', EU), ev('not_checked_region_not_recorded'), ev('breached', HOME)])
     expect(slo).toEqual({ state: 'ok', count: 3, breached: 1, unevaluated: 0, notChecked: 2, outsideNotChecked: { count: 1, home: HOME } })
     expect(row).toMatchObject({ state: 'monitored', stateText: 'Monitored', reason: `3 set · 1 at risk · 1 outside ${HOME}, not checked right now` })
-    // An SLO that was attempted but couldn't be evaluated is still an evaluated one: "Monitored".
+    // An SLO that was attempted but couldn't be evaluated is still an evaluated one: "Monitored", with "at risk" kept.
     expect(rowFor([ev('not_checked_region_not_recorded'), ev('check_failed', HOME)]).row).toMatchObject({ state: 'monitored', reason: "2 set · 0 at risk · 1 couldn't be evaluated" })
   })
 

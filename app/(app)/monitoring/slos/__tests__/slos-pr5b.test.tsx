@@ -163,8 +163,9 @@ describe('PR-5b review fix pass (founder rulings Dec 11)', () => {
     expect(sentence).toHaveClass('text-xs', 'text-slate-500', 'mb-4')
     expect(screen.queryByTestId('slo-scope')).toBeNull()
     expect(screen.queryByTestId('slo-check-failed')).toBeNull()
-    expect(tile('Unresolved')).toHaveTextContent('1')
-    expect(tile('Healthy')).toHaveTextContent('1')
+    // RC-N2: exact counts (a substring '1' would also accept 10 or 11).
+    expect(tile('Unresolved')).toHaveTextContent(/^Unresolved1$/)
+    expect(tile('Healthy')).toHaveTextContent(/^Healthy1$/)
   })
 
   it('L-8: the card text comes from the one rule for both not-checked statuses', () => {

@@ -1031,7 +1031,8 @@ export interface SloResourceObservation {
   // checked, no CloudWatch read (region / homeRegion say where).
   notCheckedOutsideRegion?: true
   // PR-5b review L-8 (founder, Dec 11): the one match has no recorded region (missing or empty): not checked,
-  // no CloudWatch read and no client chosen for it, ON and OFF (never the home region's client).
+  // no CloudWatch or resource request and no client chosen for it, ON and OFF (never the home region's client).
+  // The shared client setup before the lookup (its STS AssumeRole) still runs, as for every SLO check (RC-L1).
   notCheckedRegionNotRecorded?: true
 }
 
@@ -3133,8 +3134,10 @@ export class CloudWatchService {
     }
     const resource: InventoryRow = rows[0]
     // PR-5b review L-8 (founder, Dec 11): a resource with no recorded region is not checked, ON and OFF: no
-    // CloudWatch read and no client chosen for it (never the home region's client), as the sweep never reads
-    // such a row (PR-5a fix round 1, decision 3). The setting is not read for it.
+    // CloudWatch or resource request and no client chosen for it (never the home region's client), as the sweep
+    // never reads such a row (PR-5a fix round 1, decision 3). The setting is not read for it. RC-L1 (founder, Dec
+    // 11: keep this order): createClients above still ran first, with its one STS AssumeRole, exactly as for every
+    // SLO check (it decides "AWS not connected" and names the home region); that request is not resource-specific.
     if (typeof resource.region !== 'string' || resource.region === '') {
       return { resourceExists: true, monitored: false, uptime: null, avgLatencyMs: null, errorRatePercent: null, notCheckedRegionNotRecorded: true }
     }
