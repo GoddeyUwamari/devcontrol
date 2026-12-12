@@ -41,6 +41,14 @@
  * healthSummary leaves it out (total 13 -> 12, healthy 7 -> 6, monitored 8 -> 7). It is still
  * evaluated and listed. Every other row, the row order and every other key are unchanged.
  *
+ * A seventh, a deliberate behaviour change (multi-region PR-5b, locked mock: failure truth), regenerated with
+ * WRITE_LEGACY_PAYLOAD=1. `git diff` of the file shows exactly: the home-region EC2 whose every CloudWatch query was
+ * refused (web-denied) is a failed required check, counted as undetermined (`monitored` false -> true, plus
+ * `checkOutcome: "check_failed"` and `checkFailure: "access_denied"`; its status was already unknown); healthSummary
+ * counts it (monitored 7 -> 8; total and healthy unchanged); and the eu-west-1 placeholder (web-other-region) gains
+ * `checkOutcome: "not_checked"` and `from_earlier_scan: true`. Every other row, the row order and every other key are
+ * unchanged.
+ *
  * The fleet covers every resource type and state the observability contract
  * distinguishes (running, stopped, denied, outside region, outside account,
  * idle, not measured, point-in-time), including the api-gateway and s3 rows

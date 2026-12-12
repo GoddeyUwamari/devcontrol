@@ -2,7 +2,7 @@
  * PR4c empty states, /monitoring/slos (SLO Dashboard & Management). With no AWS account connected:
  *   - below Revenue Protection: the title and subtitle, and the shared card in place of the plan lock;
  *   - on the plan: New SLO becomes the outlined Connect AWS account; SLOs defined stays a real count and
- *     Healthy / Breached / Unknown are "—"; the card below the tiles; no second New SLO, no "N SLOs · evaluated
+ *     Healthy / Breached / Unresolved (PR-5b, was "Unknown / No Data") are "—"; the card below the tiles; no second New SLO, no "N SLOs · evaluated
  *     live against CloudWatch" line and no "No SLOs configured" block. A saved SLO stays listed.
  * Connected (or when the check fails) the page is today's. Until the check answers, the plan-loading skeleton.
  *
@@ -71,7 +71,7 @@ describe('PR4c: /monitoring/slos with no AWS account connected', () => {
     expect(screen.getByTestId('connect-aws-header-button')).toHaveAttribute('href', '/connect-aws')
     expect(screen.queryByRole('button', { name: /New SLO/ })).toBeNull()
     expect(tile('SLOs Defined')).toHaveTextContent('SLOs Defined0')
-    for (const label of ['Healthy', 'Breached', 'Unknown / No Data']) {
+    for (const label of ['Healthy', 'Breached', 'Unresolved']) {
       expect(tile(label).textContent).toBe(`${label}—Not measured`)
     }
     expect(tile('Breached').className).not.toMatch(/bg-red-50/)
@@ -118,7 +118,7 @@ describe('PR4c: /monitoring/slos connected is unchanged', () => {
     expect(await screen.findByText('No SLOs configured')).toBeInTheDocument()
     expect(screen.getAllByRole('button', { name: /New SLO/ })).toHaveLength(2)
     expect(screen.getByText('0 SLOs · evaluated live against CloudWatch on each load')).toBeInTheDocument()
-    for (const label of ['Healthy', 'Breached', 'Unknown / No Data']) expect(tile(label)).toHaveTextContent(`${label}0`)
+    for (const label of ['Healthy', 'Breached', 'Unresolved']) expect(tile(label)).toHaveTextContent(`${label}0`)
     expect(screen.queryByTestId('unmeasured-value')).toBeNull()
     expect(screen.queryByTestId('not-connected-card')).toBeNull()
     expect(screen.queryByTestId('connect-aws-header-button')).toBeNull()

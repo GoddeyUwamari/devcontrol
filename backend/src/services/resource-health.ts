@@ -20,7 +20,7 @@
  * is itself a failure (FAILED_LIFECYCLE_STATES), which is check_failing.
  */
 import type { CloudWatchMetrics, CloudWatchServiceHealth } from './cloudwatch.service';
-import { isCouldntCheckRow, isNotRunningNeutralRow } from './couldnt-check-row';
+import { isCheckFailedRow, isCouldntCheckRow, isNotRunningNeutralRow } from './couldnt-check-row';
 
 export type ResourceHealthState = 'checks_passing' | 'check_failing' | 'no_signal' | 'not_supported';
 export type CheckResult = 'passing' | 'failing' | 'undetermined';
@@ -128,8 +128,9 @@ function supportedChecksFor(subject: HealthSubject): SupportedChecks | null {
 
 function checkNameFor(supported: SupportedChecks, row: CloudWatchServiceHealth): string {
   // The evaluator reports a numeric uptime only on EC2's status-check path;
-  // a status with no uptime came from the CPU threshold.
-  if (row.resourceType === 'ec2' && row.uptime === null && row.monitored) return 'ec2_cpu_threshold';
+  // a status with no uptime came from the CPU threshold. PR-5b: a failed check
+  // (monitored true, no uptime) came from neither: it is the primary check's.
+  if (row.resourceType === 'ec2' && row.uptime === null && row.monitored && !isCheckFailedRow(row)) return 'ec2_cpu_threshold';
   return supported.checks[0];
 }
 
@@ -181,6 +182,8 @@ export function resourceHealthFrom(
   // An ECS service or EKS cluster whose describe call was refused, throttled or failed, or
   // whose answer couldn't be judged: the check ran and couldn't conclude. Undetermined,
   // never "no telemetry" (EKS-7; the same row shape and path for ECS, fixed together).
+  // PR-5b: also a row whose required CloudWatch query failed (checkOutcome check_failed,
+  // read before `monitored`), never no_telemetry and never passing.
   if (isCouldntCheckRow(row)) return noSignal('undetermined');
   if (!row.monitored) return noSignal('no_telemetry');
   if (row.status === 'healthy') return { state: 'checks_passing', checks: check('passing'), reasons: [], ...evaluated };

@@ -26,7 +26,14 @@ jest.mock('../cloudwatch-metric-batch.util', () => {
   const fetchMetricDataBatch = jest.fn();
   // OB2: the service fetches through fetchMetricDataBatchWithStatus(); its values come
   // from this suite's fetchMetricDataBatch mock, unchanged (statuses are not under test here).
-  const fetchMetricDataBatchWithStatus = async (...args: unknown[]) => ({ results: await fetchMetricDataBatch(...args), statuses: new Map() });
+  // Multi-region PR-5b: each query's outcome as the real util records it for an ANSWERED query (values: complete,
+  // none: empty), so a stubbed answer is never read as a failed query (PR-5b treats a missing outcome as failed).
+  const fetchMetricDataBatchWithStatus = async (...args: unknown[]) => {
+    const results = await fetchMetricDataBatch(...args);
+    const queries = (args[1] ?? []) as Array<{ id: string }>;
+    const statuses = new Map(queries.map((q) => [q.id, { outcome: (results?.get?.(q.id)?.values?.length ?? 0) > 0 ? 'complete' : 'empty', newestTimestamp: null }]));
+    return { results, statuses };
+  };
   return { ...actual, fetchMetricDataBatch, fetchMetricDataBatchWithStatus };
 });
 
@@ -49,6 +56,8 @@ function twoMetricCapability() {
       { key: 'a', metricName: 'MetricA', statistic: 'Average' as const },
       { key: 'b', metricName: 'MetricB', statistic: 'Sum' as const },
     ],
+    // Multi-region PR-5b: every capability declares the metrics its health rule requires.
+    requiredMetrics: ['a', 'b'],
     healthRule: (resource: any, values: Record<string, number | null>) => ({
       service: { resourceId: resource.resource_id, name: resource.resource_id, description: '', resourceType: 'ec2' as const, status: 'healthy' as const, uptime: null, responseTimeMs: null, errorRate: null, critical: true, monitored: true, metrics: [{ label: 'a', value: values.a ?? -1 }, { label: 'b', value: values.b ?? -1 }] },
       extra: undefined,
@@ -68,6 +77,8 @@ function currentAndPreviousCapability() {
       { key: 'now', metricName: 'MetricNow', statistic: 'Average' as const, window: 'current' as const },
       { key: 'before', metricName: 'MetricBefore', statistic: 'Average' as const, window: 'previous' as const },
     ],
+    // Multi-region PR-5b: the current-window metric is required; the previous-window one never is.
+    requiredMetrics: ['now'],
     healthRule: (resource: any, values: Record<string, number | null>) => ({
       service: { resourceId: resource.resource_id, name: resource.resource_id, description: '', resourceType: 'load-balancer' as const, status: 'healthy' as const, uptime: null, responseTimeMs: null, errorRate: null, critical: false, monitored: true, metrics: [] },
       extra: { now: values.now, before: values.before },

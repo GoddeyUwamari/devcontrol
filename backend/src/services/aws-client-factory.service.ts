@@ -263,8 +263,25 @@ export function assumedRoleSourceOf(clients: AWSClients): AssumedRoleSource | un
  */
 export const ACCOUNT_STS_REGION = 'us-east-1';
 
+/**
+ * Multi-region PR-5b (founder D14): the one attempt the Operational Health sweep's and the SLO
+ * checks' CloudWatch clients make per request. A client-level maxAttempts overrides AWS_MAX_ATTEMPTS,
+ * the shared config's max_attempts and the SDK default (3): it is the EFFECTIVE setting.
+ */
+export const MONITORING_CLOUDWATCH_MAX_ATTEMPTS = 1;
+
+export interface CreateClientsOptions {
+  /**
+   * 'monitoring' (PR-5b D14): `cloudWatch` and getCloudWatchClientForRegion's clients make one attempt
+   * per request (MONITORING_CLOUDWATCH_MAX_ATTEMPTS). Passed ONLY by the sweep and the SLO check
+   * (cloudwatch.service.ts MONITORING_CLIENT_OPTIONS), which build their own clients on every call;
+   * every other client in the set, and every other caller's clients, are unchanged.
+   */
+  cloudWatchUse?: 'monitoring';
+}
+
 export class AWSClientFactory {
-  static async createClients(organizationId: string): Promise<AWSClients> {
+  static async createClients(organizationId: string, options?: CreateClientsOptions): Promise<AWSClients> {
     // The org's one eligible account (aws-accounts.repository.ts). None means no
     // clients, in every environment: nothing organization-scoped ever runs on
     // the platform's own credentials. More than one is refused, never guessed.
@@ -285,7 +302,7 @@ export class AWSClientFactory {
 
     console.log(`✅ Using STS AssumeRole credentials for org ${organizationId} (region: ${awsRegion})`);
 
-    const clients = this.buildClients(config.region, config.credentials, parseAccountIdFromArn(role_arn));
+    const clients = this.buildClients(config.region, config.credentials, parseAccountIdFromArn(role_arn), options);
     assumedRoleSources.set(clients, { organizationId, account, region: awsRegion, credentials: tempCredentials, expiration, attemptedAt, roleUniqueId });
     return clients;
   }
@@ -298,19 +315,21 @@ export class AWSClientFactory {
    * (ScanContext.clientsFor, multi-region PR 1), from the same credentials object, so
    * a credential refresh reaches every region's clients at once.
    */
-  static buildClients(region: string, credentials: TemporaryCredentials, accountId: string | undefined): AWSClients {
-    return withAttemptCounters(AWSClientFactory.buildUncountedClients(region, credentials, accountId));
+  static buildClients(region: string, credentials: TemporaryCredentials, accountId: string | undefined, options?: CreateClientsOptions): AWSClients {
+    return withAttemptCounters(AWSClientFactory.buildUncountedClients(region, credentials, accountId, options));
   }
 
-  private static buildUncountedClients(region: string, credentials: TemporaryCredentials, accountId: string | undefined): AWSClients {
+  private static buildUncountedClients(region: string, credentials: TemporaryCredentials, accountId: string | undefined, options?: CreateClientsOptions): AWSClients {
     const config = { region, credentials };
+    // PR-5b (D14): only the CloudWatch clients, and only when asked; nothing else in the set changes.
+    const cloudWatchRetry = options?.cloudWatchUse === 'monitoring' ? { maxAttempts: MONITORING_CLOUDWATCH_MAX_ATTEMPTS } : {};
     return {
       costExplorer: new CostExplorerClient({ ...config, region: 'us-east-1' }), // Cost Explorer is global
       ec2: new EC2Client(config),
       rds: new RDSClient(config),
       s3: new S3Client(config),
       s3Control: new S3ControlClient(config),
-      cloudWatch: new CloudWatchClient(config),
+      cloudWatch: new CloudWatchClient({ ...config, ...cloudWatchRetry }),
       cloudWatchLogs: new CloudWatchLogsClient(config),
       lambda: new LambdaClient(config),
       ecs: new ECSClient(config),
@@ -334,7 +353,7 @@ export class AWSClientFactory {
       accountId,
       getDynamoDBClientForRegion: (r: string) => new DynamoDBClient({ region: r, credentials }),
       getApplicationAutoScalingClientForRegion: (r: string) => new ApplicationAutoScalingClient({ region: r, credentials }),
-      getCloudWatchClientForRegion: (r: string) => new CloudWatchClient({ region: r, credentials }),
+      getCloudWatchClientForRegion: (r: string) => new CloudWatchClient({ region: r, credentials, ...cloudWatchRetry }),
       getS3ClientForRegion: (r: string) => new S3Client({ region: r, credentials }),
       getEC2ClientForRegion: (r: string) => new EC2Client({ region: r, credentials }),
       getRDSClientForRegion: (r: string) => new RDSClient({ region: r, credentials }),

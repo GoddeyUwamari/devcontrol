@@ -19,6 +19,7 @@
  * rows also need that search proven complete (discoveryEvidence.ts): found,
  * none found, partly checked (listed, but a known gap) or couldn't check.
  */
+import { SLO_READ_STATUSES } from '@/lib/slo-card'
 import { PLAN_DISPLAY_NAME } from '@/lib/plan/plan-names'
 import type { AlarmsData, Breakdown, OutsideHomeSloChecks, PlanInfo, ResourcesData, ResourcesOk, SloState, Source, TypeBreakdown } from './observabilityTypes'
 import {
@@ -737,10 +738,20 @@ export function sloRow(slo: SloState, seePlans: { label: string; href: string })
     case 'error':
       return { ...base, state: 'couldnt_check', stateText: STATE_LABEL.couldnt_check, reason: "SLOs couldn't be evaluated.", link: null, retry: 'slo' }
     case 'ok': {
-      const parts = [`${n(slo.count)} set`, `${n(slo.breached)} at risk`]
+      // PR-5b L-4 follow-up (founder, Dec 11), extending PR-5a's RC-2: NO SLO was actually checked (all skipped while
+      // OFF, all with no recorded region, or any mix). The row is then the neutral "Not checked", never "Monitored",
+      // and carries no "{b} at risk" part: that would be a result for SLOs never evaluated (RC-M1; locked RC-2 board
+      // "2 set · 2 outside {home}, not checked right now"). One evaluated or attempted SLO keeps both.
+      const noneChecked = (slo.notChecked ?? 0) === slo.count
+      const parts = noneChecked ? [`${n(slo.count)} set`] : [`${n(slo.count)} set`, `${n(slo.breached)} at risk`]
       if (slo.unevaluated > 0) parts.push(`${n(slo.unevaluated)} couldn't be evaluated`)
       // Multi-region PR-5a (board 0 row 9, FD-C): SLOs on resources outside the home region that were actually checked.
       if (slo.outsideChecked) parts.push(OUTSIDE_HOME_COPY.sloChecked(n(slo.outsideChecked.count), slo.outsideChecked.home))
+      // Multi-region PR-5a (board 0 row 12), wired by PR-5b review L-4: SLOs skipped by scope while OFF.
+      if (slo.outsideNotChecked) parts.push(OUTSIDE_HOME_COPY.sloNotChecked(n(slo.outsideNotChecked.count), slo.outsideNotChecked.home))
+      if (noneChecked) {
+        return { ...base, state: 'not_checked', stateText: STATE_LABEL.not_checked, reason: parts.join(' · '), link: null, retry: null }
+      }
       return { ...base, state: 'monitored', stateText: STATE_LABEL.monitored, reason: parts.join(' · '), link: null, retry: null }
     }
   }
@@ -786,7 +797,7 @@ export function monitorView(
 /** The SLO row's state from the plan and the evaluation result (O1 §2.5). */
 export function sloStateFor(
   plan: PlanInfo,
-  result: { state: 'idle' } | { state: 'loading' } | { state: 'ok'; statuses: string[]; outsideChecked?: OutsideHomeSloChecks } | { state: 'plan_required' } | { state: 'error' }
+  result: { state: 'idle' } | { state: 'loading' } | { state: 'ok'; statuses: string[]; outsideChecked?: OutsideHomeSloChecks; outsideNotChecked?: OutsideHomeSloChecks } | { state: 'plan_required' } | { state: 'error' }
 ): SloState {
   if (plan.status === 'loading') return { state: 'loading' }
   if (plan.status === 'error') return { state: 'plan_error' }
@@ -803,14 +814,43 @@ export function sloStateFor(
       if (result.statuses.length === 0) return { state: 'none' }
       const healthy = result.statuses.filter((s) => s === 'healthy').length
       const breached = result.statuses.filter((s) => s === 'breached').length
-      const ok = { state: 'ok' as const, count: result.statuses.length, breached, unevaluated: result.statuses.length - healthy - breached }
-      return result.outsideChecked ? { ...ok, outsideChecked: result.outsideChecked } : ok
+      // PR-5b review L-4 (founder, Dec 11): a not-checked SLO (skipped while OFF, or no recorded region) was not
+      // attempted, so it is never "couldn't be evaluated". Skipped-while-OFF SLOs have their own locked segment
+      // (outsideNotChecked); no-region SLOs have none, so they count only in "{n} set".
+      const notChecked = result.statuses.filter((s) => SLO_NOT_CHECKED_STATUSES.has(s)).length
+      const ok = { state: 'ok' as const, count: result.statuses.length, breached, unevaluated: result.statuses.length - healthy - breached - notChecked }
+      return {
+        ...ok,
+        // PR-5b L-4 follow-up: how many SLOs were not checked at all (present only when some were).
+        ...(notChecked > 0 ? { notChecked } : {}),
+        ...(result.outsideChecked ? { outsideChecked: result.outsideChecked } : {}),
+        ...(result.outsideNotChecked ? { outsideNotChecked: result.outsideNotChecked } : {}),
+      }
     }
   }
 }
 
-/** The statuses of an SLO whose resource was actually read (never skipped, never "not found" or "not connected"). */
-const SLO_READ_STATUSES: ReadonlySet<string> = new Set(['healthy', 'breached', 'insufficient_data'])
+// The statuses of an SLO whose resource was actually read: lib/slo-card.ts SLO_READ_STATUSES, shared with the SLO
+// card's outside-home disclosure (PR-5b). PR-5b's check_failed, resource_ambiguous and not_checked_outside_region
+// are not reads.
+
+/** PR-5b review L-4: the statuses of an SLO that was not checked (no attempt): never "couldn't be evaluated". */
+export const SLO_NOT_CHECKED_STATUSES: ReadonlySet<string> = new Set(['not_checked_outside_region', 'not_checked_region_not_recorded'])
+
+/**
+ * PR-5b review L-4 (PR-5a locked board 0 row 12): how many SLOs this load skipped by scope only (outside the home
+ * region while multi-region is OFF), with the home region the backend names; undefined when there are none.
+ */
+export function outsideHomeSloSkips(evaluations: ReadonlyArray<{ status: string; homeRegion?: string }>): OutsideHomeSloChecks | undefined {
+  let count = 0
+  let home: string | null = null
+  for (const e of evaluations) {
+    if (e.status !== 'not_checked_outside_region' || typeof e.homeRegion !== 'string' || e.homeRegion === '') continue
+    count += 1
+    home ??= e.homeRegion
+  }
+  return count > 0 && home ? { count, home } : undefined
+}
 
 /**
  * Multi-region PR-5a (FD-C): how many SLO checks this load read a resource outside the home region. Only an

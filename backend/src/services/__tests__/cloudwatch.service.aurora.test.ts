@@ -22,7 +22,14 @@ jest.mock('../cloudwatch-metric-batch.util', () => {
   const fetchMetricDataBatch = jest.fn();
   // OB2: the service fetches through fetchMetricDataBatchWithStatus(); its values come
   // from this suite's fetchMetricDataBatch mock, unchanged (statuses are not under test here).
-  const fetchMetricDataBatchWithStatus = async (...args: unknown[]) => ({ results: await fetchMetricDataBatch(...args), statuses: new Map() });
+  // Multi-region PR-5b: each query's outcome as the real util records it for an ANSWERED query (values: complete,
+  // none: empty), so a stubbed answer is never read as a failed query (PR-5b treats a missing outcome as failed).
+  const fetchMetricDataBatchWithStatus = async (...args: unknown[]) => {
+    const results = await fetchMetricDataBatch(...args);
+    const queries = (args[1] ?? []) as Array<{ id: string }>;
+    const statuses = new Map(queries.map((q) => [q.id, { outcome: (results?.get?.(q.id)?.values?.length ?? 0) > 0 ? 'complete' : 'empty', newestTimestamp: null }]));
+    return { results, statuses };
+  };
   return { ...actual, fetchMetricDataBatch, fetchMetricDataBatchWithStatus };
 });
 
@@ -153,7 +160,9 @@ describe('CloudWatchService.evaluateAuroraClusters', () => {
     expect(result.reason).toContain('some-future-aws-status');
   });
 
-  it('(5) a whole DescribeDBClusters API failure yields unknown/monitored:false for every cluster, not fabricated healthy', async () => {
+  // PR-5b final truth fix: the failed lookup is each cluster's outcome (check_failed: undetermined and counted),
+  // no longer monitored:false with a reason. See pr5b-lookup-failure.test.ts for each failure class.
+  it('(5) a whole DescribeDBClusters API failure yields unknown/check_failed for every cluster, not fabricated healthy', async () => {
     const send = jest.fn().mockRejectedValueOnce(new Error('AccessDeniedException'));
     const rds = withMockedSend(new RDSClient({ region: 'us-east-1' }), send);
 
@@ -164,8 +173,8 @@ describe('CloudWatchService.evaluateAuroraClusters', () => {
     expect(results).toHaveLength(2);
     for (const r of results) {
       expect(r.status).toBe('unknown');
-      expect(r.monitored).toBe(false);
-      expect(r.reason).toContain('Failed to reach the RDS API');
+      expect(r.monitored).toBe(true);
+      expect(r.checkOutcome).toBe('check_failed');
     }
     expect(fetchMetricDataBatch).not.toHaveBeenCalled();
   });

@@ -16,6 +16,7 @@ import { toast } from 'sonner'
 import Link from 'next/link'
 import awsAccountsService from '@/lib/services/aws-accounts.service'
 import { ConnectAwsHeaderButton, NotConnectedCard, UnmeasuredValue } from '@/components/aws/not-connected'
+import { SLO_CHECK_FAILED_TEXT, sloAmbiguousSentence, sloNotCheckedCardText, sloOutsideHomeDisclosure } from '@/lib/slo-card'
 
 // Kept in sync with backend/src/services/slo-evaluation.ts by construction — every
 // choice below is validated server-side (slo.service.ts's validateCreatePayload)
@@ -41,6 +42,12 @@ function statusMeta(status: SloWithEvaluation['evaluation']['status']) {
     case 'insufficient_data': return { label: 'Insufficient Data', badge: 'bg-slate-100 text-slate-600', bg: 'bg-white', border: 'border-slate-200' }
     case 'resource_not_found': return { label: 'Resource Not Found', badge: 'bg-amber-100 text-amber-800', bg: 'bg-amber-50', border: 'border-amber-200' }
     case 'aws_not_connected': return { label: 'AWS Not Connected', badge: 'bg-slate-100 text-slate-600', bg: 'bg-white', border: 'border-slate-200' }
+    // Multi-region PR-5b (locked mock board 4).
+    case 'not_checked_outside_region': return { label: 'Not checked', badge: 'bg-slate-100 text-slate-600', bg: 'bg-white', border: 'border-slate-200' }
+    // Review L-8 (founder, Dec 11): no recorded region, no read: the OFF card's badge.
+    case 'not_checked_region_not_recorded': return { label: 'Not checked', badge: 'bg-slate-100 text-slate-600', bg: 'bg-white', border: 'border-slate-200' }
+    case 'check_failed': return { label: "Couldn't check", badge: 'bg-amber-100 text-amber-800', bg: 'bg-white', border: 'border-slate-200' }
+    case 'resource_ambiguous': return { label: "Couldn't tell which resource", badge: 'bg-amber-100 text-amber-800', bg: 'bg-white', border: 'border-slate-200' }
   }
 }
 
@@ -251,7 +258,7 @@ export default function SLODashboardPage() {
           {notConnected ? <UnmeasuredValue /> : <div className="text-2xl font-bold text-red-600">{breachedCount}</div>}
         </div>
         <div className="bg-white rounded-xl p-4 sm:p-5 border border-slate-200">
-          <p className="text-xs font-bold text-slate-500 uppercase tracking-widest mb-3">Unknown / No Data</p>
+          <p className="text-xs font-bold text-slate-500 uppercase tracking-widest mb-3">Unresolved</p>
           {notConnected ? <UnmeasuredValue /> : <div className="text-2xl font-bold text-slate-500">{unknownCount}</div>}
         </div>
       </div>
@@ -376,6 +383,9 @@ export default function SLODashboardPage() {
             {items.map(({ definition, evaluation }) => {
               const meta = statusMeta(evaluation.status)
               const budget = evaluation.errorBudget
+              // PR-5b (board 4): the region line of a card read outside the home region, and the not-checked sentence.
+              const outsideHome = sloOutsideHomeDisclosure(evaluation)
+              const notCheckedSentence = sloNotCheckedCardText(evaluation)
               return (
                 <div key={definition.id} className={`p-5 sm:p-7 ${meta.bg}`}>
                   <div className="flex items-start justify-between mb-3">
@@ -383,6 +393,7 @@ export default function SLODashboardPage() {
                       <p className="text-xs font-bold text-slate-500 uppercase tracking-widest mb-1">{SLI_LABEL[definition.sli]}</p>
                       <p className="text-sm font-semibold text-slate-900">{definition.name}</p>
                       <p className="text-xs text-slate-400 mt-0.5">{definition.resourceId}</p>
+                      {outsideHome && <p data-testid="slo-scope" className="text-xs text-slate-500 mt-0.5">{outsideHome}</p>}
                     </div>
                     <span className={`text-xs font-bold px-2.5 py-0.5 rounded-full shrink-0 ml-2 ${meta.badge}`}>{meta.label}</span>
                   </div>
@@ -395,6 +406,15 @@ export default function SLODashboardPage() {
                   )}
                   {evaluation.status === 'insufficient_data' && (
                     <p className="text-xs text-slate-500 mb-4">CloudWatch has no data for this resource in the last {definition.evaluationWindow}.</p>
+                  )}
+                  {notCheckedSentence && (
+                    <p data-testid="slo-not-checked" className="text-xs text-slate-500 mb-4">{notCheckedSentence}</p>
+                  )}
+                  {evaluation.status === 'check_failed' && (
+                    <p data-testid="slo-check-failed" className="text-xs text-amber-700 mb-4">{SLO_CHECK_FAILED_TEXT}</p>
+                  )}
+                  {evaluation.status === 'resource_ambiguous' && (
+                    <p data-testid="slo-ambiguous" className="text-xs text-amber-700 mb-4">{sloAmbiguousSentence(definition.resourceType, definition.resourceId, evaluation.ambiguousRegions)}</p>
                   )}
 
                   {(evaluation.status === 'healthy' || evaluation.status === 'breached') && (

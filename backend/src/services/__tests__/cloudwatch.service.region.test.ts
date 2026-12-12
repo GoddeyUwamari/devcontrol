@@ -47,6 +47,7 @@ import { CloudWatchService, splitByRegion } from '../cloudwatch.service';
 import { AWSClientFactory } from '../aws-client-factory.service';
 import awsCostService from '../aws-cost.service';
 import { pool as appPool } from '../../config/database';
+import * as multiRegionSwitch from '../../repositories/multi-region-switch.repository';
 
 const HOME = 'us-east-1';
 const EU = 'eu-west-1';
@@ -340,6 +341,9 @@ describe('RR-M1: the SLO path reads its resource in the resource\'s own region (
     ['an eu-west-1 instance', 'i-0e000000000000000', EU, ['cloudwatch:eu-west-1']],
     ['a home instance (the existing path: the home client, no regional client)', 'i-0f000000000000000', HOME, []],
   ])('%s', async (_label, instanceId, region, builtClients) => {
+    // Multi-region PR-5b (FD-3): an SLO outside the home region is read only while multi-region is effectively ON
+    // (OFF: not checked, no read; cloudwatch.service.slo.test.ts (P4)).
+    jest.spyOn(multiRegionSwitch, 'resolveMultiRegionDiscovery').mockResolvedValue({ effective: true, platform: 'on', workspace: 'on', account: 'inherit' });
     const { sent, built } = fleet();
     await new CloudWatchService().evaluateResourceForSlo(orgId, 'ec2', instanceId, '24h');
     const calls = sent.filter((call) => call.kind === 'cloudwatch' && call.targets.includes(instanceId));

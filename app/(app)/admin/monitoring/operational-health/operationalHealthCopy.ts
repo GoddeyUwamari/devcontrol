@@ -217,6 +217,11 @@ export const OUTSIDE_HOME_COPY = {
   notCheckedRightNow: (home: string) => `Found only outside ${home}; not checked right now`,
   /** The SLO row (board 0 row 9, FD-C): outside-home SLO checks actually performed this load. */
   sloChecked: (count: string, home: string) => `${count} outside ${home}, checked because you set them up`,
+  /**
+   * The SLO row, OFF (PR-5a locked board 0 row 12): outside-home SLOs skipped by scope only. Wired in PR-5b's review
+   * fix pass (L-4, founder Dec 11), when the SLO check first skips them.
+   */
+  sloNotChecked: (count: string, home: string) => `${count} outside ${home}, not checked right now`,
 } as const
 
 // ---------------------------------------------------------------- Resource Explorer discovery (ECS, EKS, DynamoDB, Aurora)

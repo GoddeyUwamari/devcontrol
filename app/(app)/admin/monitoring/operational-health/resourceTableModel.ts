@@ -159,6 +159,38 @@ function ecsStatusView(row: ObservabilityRow, ecs: EcsView, base: StatusView): S
   }
 }
 
+/**
+ * The label and reason of a row the regional gate left unchecked (outside_region): ONE rule, read by this table and
+ * (multi-region PR-5b, lock record N-2) by the Monitoring page's Resource Checks table, from the row's own region and
+ * from_earlier_scan, the home region and multi_region_effective; never inferred from a status.
+ */
+export function notCheckedView(
+  row: { region?: string | null; from_earlier_scan?: true | boolean },
+  region: string,
+  multiRegionEffective?: boolean,
+): { label: string; reason: string } {
+  // PR-5a fix round 1 (decision 3): no recorded region (null or ''), in either state, whatever else the row
+  // carries: "Not checked · Region not recorded". It is never read, so it never says "yet", never names a
+  // region and never claims an earlier scan. Regionless types (CloudFront 'global', S3) are never outside_region.
+  if (row.region === null || row.region === undefined || row.region === '') {
+    return { label: ROW_STATUS.not_checked, reason: ROW_REASON.regionNotRecorded }
+  }
+  // Multi-region PR-5a (board 0 rows 3-4, FD-F): never read in its region. "Not checked" (and "from an earlier
+  // scan" when PR-1's scope says so) while effectively OFF; "Not checked yet" while ON.
+  const off = row.from_earlier_scan === true || multiRegionEffective === false
+  const where = ROW_REASON.outsideRegion(row.region, region)
+  return {
+    label: off ? ROW_STATUS.not_checked : ROW_STATUS.not_checked_yet,
+    reason: row.from_earlier_scan === true ? `${where}${ROW_REASON.fromEarlierScan}` : where,
+  }
+}
+
+/** PR-5b: the not-checked label as one line, as the Monitoring table shows it: "Not checked · In eu-west-1, outside us-east-1". */
+export function notCheckedText(row: { region?: string | null; from_earlier_scan?: true | boolean }, region: string, multiRegionEffective?: boolean): string {
+  const view = notCheckedView(row, region, multiRegionEffective)
+  return `${view.label} · ${view.reason}`
+}
+
 function baseStatusView(row: ObservabilityRow, range: string, region: string, multiRegionEffective?: boolean): StatusView {
   const detail = row.status_detail
   switch (row.check_status) {
@@ -204,23 +236,8 @@ function baseStatusView(row: ObservabilityRow, range: string, region: string, mu
                   : ROW_REASON.noActivity(range),
             tone: 'neutral',
           }
-        case 'outside_region': {
-          // PR-5a fix round 1 (decision 3): no recorded region (null or ''), in either state, whatever else the row
-          // carries: "Not checked · Region not recorded". It is never read, so it never says "yet", never names a
-          // region and never claims an earlier scan. Regionless types (CloudFront 'global', S3) are never outside_region.
-          if (row.region === null || row.region === undefined || row.region === '') {
-            return { label: ROW_STATUS.not_checked, reason: ROW_REASON.regionNotRecorded, tone: 'neutral' }
-          }
-          // Multi-region PR-5a (board 0 rows 3-4, FD-F): never read in its region. "Not checked" (and "from an earlier
-          // scan" when PR-1's scope says so) while effectively OFF; "Not checked yet" while ON.
-          const off = row.from_earlier_scan === true || multiRegionEffective === false
-          const where = ROW_REASON.outsideRegion(row.region, region)
-          return {
-            label: off ? ROW_STATUS.not_checked : ROW_STATUS.not_checked_yet,
-            reason: row.from_earlier_scan === true ? `${where}${ROW_REASON.fromEarlierScan}` : where,
-            tone: 'neutral',
-          }
-        }
+        case 'outside_region':
+          return { ...notCheckedView(row, region, multiRegionEffective), tone: 'neutral' }
         case 'outside_account':
           return { label: ROW_STATUS.unknown, reason: ROW_REASON.outsideAccount, tone: 'neutral' }
       }
