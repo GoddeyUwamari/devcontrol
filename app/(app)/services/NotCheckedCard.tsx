@@ -3,6 +3,7 @@
 import { useState } from 'react'
 import type { AWSServicesStats, ServicesCoverage } from '@/lib/services/aws-services.service'
 import { notCheckedLines } from './notChecked'
+import { servicesExplorerNotes } from './redesignModel'
 
 /**
  * What we didn't check (Phase 1, PR S1-D): the limits of what this page
@@ -16,7 +17,7 @@ export function NotCheckedCard({ coverage, stats, inTabWarnings, leaseRule = fal
   leaseRule?: boolean
 }) {
   const [now] = useState(() => Date.now())
-  const lines = notCheckedLines(coverage, stats, now, inTabWarnings, leaseRule)
+  const lines = notCheckedLines(coverage, stats, now, inTabWarnings, leaseRule, false, servicesExplorerNotes(coverage))
   if (lines.length === 0) return null
   return (
     <section aria-labelledby="not-checked-heading" className="bg-white rounded-xl border border-slate-200 p-4 mb-6 flex flex-col gap-2.5">

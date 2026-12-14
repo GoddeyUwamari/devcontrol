@@ -243,7 +243,7 @@ describe('tab 3: regions not checked', () => {
     expect(orgLine()).toBe('2 of 3 regions checked · 2 with resources · 1 not checked')
     expect(notes()).toEqual([['region-ap-south-1', "AWS was busy and slowed our requests in ap-south-1, so it couldn't be checked on the last scan. Try again with Scan now. The 31 resources found there earlier stay listed until a complete scan."]])
     expect(cells('region-ap-south-1')).toEqual(['ap-south-1', '31from an earlier scan', "Couldn't check: AWS was busy", expect.stringMatching(/^yesterday, 10:12 PM/), 'AWS was busy. Try again with Scan now.'])
-    expect(cells('region-eu-west-1')).toEqual(['eu-west-1', '96', 'Partial', expect.stringMatching(/^today, 10:03 AM/), "Resource Explorer isn't turned on in eu-west-1, so some resource types (such as ECS, VPC and DynamoDB) weren't listed. Everything else was checked."])
+    expect(cells('region-eu-west-1')).toEqual(['eu-west-1', '96', 'Partial', expect.stringMatching(/^today, 10:03 AM/), "Resource Explorer isn't turned on in eu-west-1, so some resource types (such as ECS, VPC and DynamoDB) weren't listed. Your plan doesn't list those types either way. Everything else was listed, but DevControl can't confirm when EC2 instances or Lambda functions there are deleted, so deleted ones may still appear with their last-known status."])
     expect(legend().map((l) => l.split(':')[0])).toEqual(['Complete', 'Partial', "Couldn't check"])
     expect(text(screen.getByTestId('resources-earlier'))).toBe('31 from an earlier scan')
     await scanNow({ jobId: c.multi_region.scan.id })
@@ -429,7 +429,8 @@ describe('tab 13: warning and failure texts', () => {
     "sa-east-1 wasn't reached on the last scan (the scan ran out of time).",
   ]
   const PARTIAL: [string, string, string][] = [
-    ['us-east-2', 'resource_explorer_no_view', "Resource Explorer has no default view in us-east-2, so some resource types (such as ECS, VPC and DynamoDB) weren't listed. Everything else was checked."],
+    // PR-4 (D7): the shared sentence; this scan lists EC2 and Lambda and no Resource-Explorer-only type.
+    ['us-east-2', 'resource_explorer_no_view', "Resource Explorer has no default view in us-east-2, so some resource types (such as ECS, VPC and DynamoDB) weren't listed. Your plan doesn't list those types either way. Everything else was listed, but DevControl can't confirm when EC2 instances or Lambda functions there are deleted, so deleted ones may still appear with their last-known status."],
     ['us-west-1', 'discovery_listing_truncated', 'us-west-1 was only partly scanned: some listings stopped at their page limit, so some resources there may be missing and deleted ones may still be listed until a complete scan.'],
     ['us-west-2', 'deletion_detection_paused_truncated_index', 'us-west-2 was only partly scanned: its resource index has more than 1,000 items, so some resources there may be missing and deleted ones may still be listed until a complete scan.'],
   ]
@@ -463,7 +464,7 @@ describe('tab 13: warning and failure texts', () => {
     await show(flaggedCoverage(docExample('unattributed_warning')))
     expect(notes()).toEqual([['unattributed', "Resource Explorer wasn't available in at least one region on the last scan, so some resource types may be missing there."]])
     expect(orgLine()).toBe('3 of 3 regions checked · 2 with resources · 1 partly checked')
-    expect(cells('region-ap-south-1')).toEqual(['ap-south-1', '0', 'Partial', expect.stringMatching(/^today/), "Resource Explorer has no default view in ap-south-1, so some resource types (such as ECS, VPC and DynamoDB) weren't listed. Everything else was checked."])
+    expect(cells('region-ap-south-1')).toEqual(['ap-south-1', '0', 'Partial', expect.stringMatching(/^today/), "Resource Explorer has no default view in ap-south-1, so some resource types (such as ECS, VPC and DynamoDB) weren't listed. Your plan doesn't list those types either way. Everything else was listed."])
   })
 })
 

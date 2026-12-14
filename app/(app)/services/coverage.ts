@@ -48,29 +48,236 @@ const RESOURCE_EXPLORER_FAILURE_WARNINGS = [
 /** Every region-scoped Resource Explorer code: no index, no default view, and (PR (b)) a failed call. */
 const RESOURCE_EXPLORER_OFF_WARNINGS = [DISCOVERY_WARNING_RESOURCE_EXPLORER_NO_INDEX, DISCOVERY_WARNING_RESOURCE_EXPLORER_NO_VIEW, ...RESOURCE_EXPLORER_FAILURE_WARNINGS]
 
+/** Every Resource Explorer code a scan records, in the order the notes list them. */
+export const RESOURCE_EXPLORER_CODES: readonly string[] = RESOURCE_EXPLORER_OFF_WARNINGS
+
+/** PR-4: the steady codes (nothing to retry): no index, no default view. Only these are grouped (D6) or trigger 2a. */
+export const RESOURCE_EXPLORER_STEADY_CODES: readonly string[] = [DISCOVERY_WARNING_RESOURCE_EXPLORER_NO_INDEX, DISCOVERY_WARNING_RESOURCE_EXPLORER_NO_VIEW]
+
+/** Each Resource Explorer code's note key (warningNotes; unchanged since Nov 14 / Nov 25). */
+const RESOURCE_EXPLORER_NOTE_KEY: Record<string, string> = {
+  [DISCOVERY_WARNING_RESOURCE_EXPLORER_NO_INDEX]: 'resource-explorer-off',
+  [DISCOVERY_WARNING_RESOURCE_EXPLORER_NO_VIEW]: 'resource-explorer-no-view',
+  ...Object.fromEntries(RESOURCE_EXPLORER_FAILURE_WARNINGS.map((code) => [code, code.replace(/_/g, '-')])),
+}
+
+/** PR-4: the temporary codes (the next scan tries again). */
+const RESOURCE_EXPLORER_TRANSIENT_CODES: readonly string[] = [DISCOVERY_WARNING_RESOURCE_EXPLORER_THROTTLED, DISCOVERY_WARNING_RESOURCE_EXPLORER_FAILED]
+
+/** A failed Resource Explorer call (denied, throttled, failed): the only Resource Explorer codes a region_status row carries. */
+export function isResourceExplorerFailureCode(code: string | null | undefined): boolean {
+  return !!code && RESOURCE_EXPLORER_FAILURE_WARNINGS.includes(code)
+}
+
+const EVERYTHING_ELSE_CHECKED = ' Everything else was checked.'
+const NEXT_SCAN_TRIES_AGAIN = ' The next scan tries again.'
+
+/**
+ * The first clause of each founder-approved Resource Explorer sentence (Nov 14, Nov 25), for `where`
+ * (a region, or PR-4's "these regions"). null for any other code. The approved sentences below are this
+ * clause and their unchanged tail; PR-4's shared sentence (resourceExplorerSentence) keeps the clause verbatim.
+ */
+export function resourceExplorerFirstClause(code: string | null, where: string): string | null {
+  switch (code) {
+    case DISCOVERY_WARNING_RESOURCE_EXPLORER_NO_INDEX: return `Resource Explorer isn't turned on in ${where}, so some resource types (such as ECS, VPC and DynamoDB) weren't listed.`
+    case DISCOVERY_WARNING_RESOURCE_EXPLORER_NO_VIEW: return `Resource Explorer has no default view in ${where}, so some resource types (such as ECS, VPC and DynamoDB) weren't listed.`
+    case DISCOVERY_WARNING_RESOURCE_EXPLORER_DENIED: return `AWS refused DevControl's access to Resource Explorer in ${where}, so some resource types (such as ECS, VPC and DynamoDB) weren't listed.`
+    case DISCOVERY_WARNING_RESOURCE_EXPLORER_FAILED: return `Resource Explorer ran into an error in ${where}, so some resource types (such as ECS, VPC and DynamoDB) weren't listed this time.`
+    case DISCOVERY_WARNING_RESOURCE_EXPLORER_THROTTLED: return `AWS was busy and limited our Resource Explorer requests in ${where}, so some resource types (such as ECS, VPC and DynamoDB) weren't listed this time.`
+    default: return null
+  }
+}
+
 /** Founder-approved copy (Nov 14) for resource_explorer_no_index; `region` is the home region. */
 export function resourceExplorerOffText(region: string): string {
-  return `Resource Explorer isn't turned on in ${region}, so some resource types (such as ECS, VPC and DynamoDB) weren't listed. Everything else was checked.`
+  return `${resourceExplorerFirstClause(DISCOVERY_WARNING_RESOURCE_EXPLORER_NO_INDEX, region)}${EVERYTHING_ELSE_CHECKED}`
 }
 
 /** Founder-approved copy (Nov 14) for resource_explorer_no_view; `region` is the home region. */
 export function resourceExplorerNoViewText(region: string): string {
-  return `Resource Explorer has no default view in ${region}, so some resource types (such as ECS, VPC and DynamoDB) weren't listed. Everything else was checked.`
+  return `${resourceExplorerFirstClause(DISCOVERY_WARNING_RESOURCE_EXPLORER_NO_VIEW, region)}${EVERYTHING_ELSE_CHECKED}`
 }
 
 /** Founder-approved copy (Nov 25, region-access PR (b)) for resource_explorer_denied; `region` is the region it came from. */
 export function resourceExplorerDeniedText(region: string): string {
-  return `AWS refused DevControl's access to Resource Explorer in ${region}, so some resource types (such as ECS, VPC and DynamoDB) weren't listed. Everything else was checked.`
+  return `${resourceExplorerFirstClause(DISCOVERY_WARNING_RESOURCE_EXPLORER_DENIED, region)}${EVERYTHING_ELSE_CHECKED}`
 }
 
 /** Founder-approved copy (Nov 25, region-access PR (b)) for resource_explorer_failed (a call timeout included). */
 export function resourceExplorerFailedText(region: string): string {
-  return `Resource Explorer ran into an error in ${region}, so some resource types (such as ECS, VPC and DynamoDB) weren't listed this time. Everything else was checked. The next scan tries again.`
+  return `${resourceExplorerFirstClause(DISCOVERY_WARNING_RESOURCE_EXPLORER_FAILED, region)}${EVERYTHING_ELSE_CHECKED}${NEXT_SCAN_TRIES_AGAIN}`
 }
 
 /** Founder-approved copy (Nov 25, region-access PR (b), B5 throttling hint) for resource_explorer_throttled. */
 export function resourceExplorerThrottledText(region: string): string {
-  return `AWS was busy and limited our Resource Explorer requests in ${region}, so some resource types (such as ECS, VPC and DynamoDB) weren't listed this time. Everything else was checked. The next scan tries again.`
+  return `${resourceExplorerFirstClause(DISCOVERY_WARNING_RESOURCE_EXPLORER_THROTTLED, region)}${EVERYTHING_ELSE_CHECKED}${NEXT_SCAN_TRIES_AGAIN}`
+}
+
+// ── PR-4 (multi-region default-on readiness): one shared Resource Explorer sentence (founder D7 "A+") ──
+
+/**
+ * The types Resource Explorer alone reconciles (deletions are detected only through it): the backend's
+ * DEEP_MONITORED_CFN_TYPES values, in that order, with their names (backend/src/services/resourceExplorer.service.ts;
+ * a test pins the list to it). EBS, S3 and CloudFront have their own reconcile and are never named.
+ */
+export const RE_RECONCILED_TYPE_NAMES: readonly (readonly [string, string])[] = [
+  ['ec2', 'EC2 instances'], ['rds', 'RDS databases'], ['load-balancer', 'load balancers'], ['lambda', 'Lambda functions'],
+]
+
+/** The types listed ONLY through Resource Explorer: the backend's GENERIC_CFN_TYPE_MAP values (pinned by a test). */
+export const RE_ONLY_TYPES: readonly string[] = ['ecs', 'vpc', 'eks', 'dynamodb', 'api-gateway', 'elasticache', 'aurora', 'sqs', 'sns']
+
+/** PR-4 copy (proposed42.ts proposedText, verbatim). */
+export const RESOURCE_EXPLORER_PR4_COPY = {
+  planLine: " Your plan doesn't list those types either way.",
+  everythingListed: ' Everything else was listed.',
+  someResources: 'some resources',
+  deletedSteady: (what: string) => ` Everything else was listed, but DevControl can't confirm when ${what} there are deleted, so deleted ones may still appear with their last-known status.`,
+  deletedThisTime: (what: string) => ` Everything else was listed, but DevControl couldn't confirm this time when ${what} there were deleted, so deleted ones may still appear with their last-known status.`,
+  earlierDiscovered: ' Resources previously discovered through Resource Explorer may also still appear with their last-known status.',
+  theseRegions: 'these regions',
+} as const
+
+/** "a", "a or b", "a, b or c". */
+export function joinOr(xs: readonly string[]): string {
+  return xs.length <= 1 ? (xs[0] ?? '') : `${xs.slice(0, -1).join(', ')} or ${xs[xs.length - 1]}`
+}
+
+/** A scan's types as known: null when not known, and (founder Q4) an empty list is not known either. */
+export function knownTypes(types: readonly string[] | null | undefined): readonly string[] | null {
+  return Array.isArray(types) && types.length > 0 ? types : null
+}
+
+/** The reconciled types a scan listed, by name ("EC2 instances", …); [] when the types are not known. */
+export function reconciledTypeNames(types: readonly string[] | null): string[] {
+  return types ? RE_RECONCILED_TYPE_NAMES.filter(([t]) => types.includes(t)).map(([, name]) => name) : []
+}
+
+/**
+ * The shared Resource Explorer sentence (PR-4, founder D7 "A+", wording B refined, 1a, 2, 3a), for `where`
+ * (a region or "these regions"): the approved first clause verbatim; the plan line only when the scan's types
+ * include no Resource-Explorer-only type; with nothing listed there, "Everything else was listed."; with
+ * resources listed, the deletion clause naming only the reconciled types the scan listed ("some resources" when
+ * none or unknown), and on a scan with Resource-Explorer-only types the earlier-discovered line; temporary
+ * codes keep "The next scan tries again.". `types` null = not known for the scan that wrote it: no type named,
+ * no plan line, no earlier line. null for a code that isn't a Resource Explorer code.
+ */
+export function resourceExplorerSentence(code: string | null, where: string, types: readonly string[] | null, resources: number | null): string | null {
+  const first = resourceExplorerFirstClause(code, where)
+  if (!first) return null
+  const known = knownTypes(types)
+  const transient = RESOURCE_EXPLORER_TRANSIENT_CODES.includes(code!)
+  const reOnly = !!known && known.some((t) => RE_ONLY_TYPES.includes(t))
+  const plan = known && !reOnly ? RESOURCE_EXPLORER_PR4_COPY.planLine : ''
+  let tail: string
+  if (!resources || resources <= 0) {
+    tail = RESOURCE_EXPLORER_PR4_COPY.everythingListed
+  } else {
+    const named = reconciledTypeNames(known)
+    const what = named.length > 0 ? joinOr(named) : RESOURCE_EXPLORER_PR4_COPY.someResources
+    tail = (transient ? RESOURCE_EXPLORER_PR4_COPY.deletedThisTime(what) : RESOURCE_EXPLORER_PR4_COPY.deletedSteady(what))
+      + (reOnly ? RESOURCE_EXPLORER_PR4_COPY.earlierDiscovered : '')
+  }
+  return `${first}${plan}${tail}${transient ? NEXT_SCAN_TRIES_AGAIN : ''}`
+}
+
+// ── PR-4: the scan that wrote the home region (founder 2a) and the switch-off window (R4-L3, R41-L1) ──
+
+type ScanJob = { status?: string; started_at: string | null; completed_at: string | null; warnings: string[] }
+const isoMs = (x: string | null | undefined) => (x ? Date.parse(x) : NaN)
+
+/** Whether a region row finished within `job` (from its started_at to its completed_at, open while it runs). */
+function finishedWithin(job: ScanJob, finishedAt: string | null | undefined): boolean {
+  const f = isoMs(finishedAt)
+  const start = isoMs(job.started_at)
+  if (!Number.isFinite(f) || !Number.isFinite(start) || f < start) return false
+  return !job.completed_at || f <= isoMs(job.completed_at)
+}
+
+/** Whether `job` also checked a region other than home (a non-home region_status row finished within it). */
+function checkedOtherRegions(c: ServicesCoverage, job: ScanJob): boolean {
+  return (c.region_status ?? []).some((r) => !r.home && finishedWithin(job, r.last_scan_finished_at))
+}
+
+export interface HomeScanWriter {
+  job: ScanJob
+  /** That job's resource types (R4-N1); null when not known (or empty, founder Q4). */
+  types: readonly string[] | null
+  /** R4-L1: the last completed job is completed by definition; the newest job only when its status is 'completed'. */
+  completed: boolean
+}
+
+/**
+ * The newest scan that WROTE the home row (proposed42 homeWriter): the newest job (last_scan) when the home
+ * row finished within its started_at … completed_at (a running job counts once it has written home); else the
+ * last completed job under the same test. The scanner stamps the home row before the job's completed_at, both
+ * on the database clock (multi-region-foundation.repository.ts, awsResourceDiscovery.ts).
+ */
+export function homeScanWriter(c: ServicesCoverage): HomeScanWriter | null {
+  const home = (c.region_status ?? []).find((r) => r.home)
+  if (!home || !home.last_scan_finished_at) return null
+  if (c.last_scan && finishedWithin(c.last_scan, home.last_scan_finished_at)) {
+    return { job: c.last_scan, types: knownTypes(c.resource_types), completed: c.last_scan.status === 'completed' }
+  }
+  const done = c.last_completed_scan
+  if (done && finishedWithin(done, home.last_scan_finished_at)) return { job: done, types: knownTypes(done.resource_types), completed: true }
+  return null
+}
+
+export interface HomeExplorerGap { code: string; types: readonly string[] | null; completed: boolean }
+
+/**
+ * Founder 2a (Dec 14), narrow: a FLAG-OFF workspace whose home row reads status 'ok' with no code while the
+ * scan that wrote it recorded Resource Explorer no index / no view, and that scan checked no other region.
+ * The home row then reads Partial (Services), Partly checked (Dashboard, Infrastructure). Nothing else changes
+ * any status. null otherwise.
+ */
+export function homeExplorerGap(c: ServicesCoverage): HomeExplorerGap | null {
+  if (c.multi_region) return null
+  const home = (c.region_status ?? []).find((r) => r.home)
+  if (!home || home.status !== 'ok' || home.last_error_code) return null
+  const writer = homeScanWriter(c)
+  if (!writer || checkedOtherRegions(c, writer.job)) return null
+  const code = RESOURCE_EXPLORER_STEADY_CODES.find((x) => (writer.job.warnings ?? []).includes(x))
+  return code ? { code, types: writer.types, completed: writer.completed } : null
+}
+
+/**
+ * The switch-off / rollback window (founder R4-L3 = 1a, R41-L1 = Option A): flag off AND the newest job
+ * checked other regions. Its Resource Explorer codes can't all be pinned on the home region. A home-only
+ * scan ends it.
+ */
+export function explorerSwitchOffWindow(c: ServicesCoverage): boolean {
+  if (c.multi_region || !c.last_scan) return false
+  return checkedOtherRegions(c, c.last_scan)
+}
+
+/** What warningNotes needs to word the Resource Explorer codes the PR-4 way (opt-in). */
+export interface ExplorerNoteContext {
+  /** The newest job's types (top-level resource_types): the notes word the newest job's warnings (R3-N3). */
+  types: readonly string[] | null
+  /** Resources listed in the home region (scope.home_region.count). */
+  resources: number | null
+  /** The switch-off window (explorerSwitchOffWindow). */
+  window: boolean
+  /** The home row's own code (region_status[home].last_error_code: failure codes only, REGION_ERROR_CODES). */
+  homeCode: string | null
+  /** The approved region-neutral sentence (REDESIGN_COPY.unattributed), passed in so this module imports no page copy. */
+  neutral: string
+}
+
+/** The key of the one region-neutral note (R41-N1): its own, never a code's. */
+export const RESOURCE_EXPLORER_UNATTRIBUTED_KEY = 'resource-explorer-unattributed'
+
+/** The context for this coverage answer; `neutral` is REDESIGN_COPY.unattributed (redesignModel.servicesExplorerNotes). */
+export function explorerNoteContext(c: ServicesCoverage, neutral: string): ExplorerNoteContext {
+  return {
+    types: knownTypes(c.resource_types),
+    resources: c.scope.home_region?.count ?? null,
+    window: explorerSwitchOffWindow(c),
+    homeCode: (c.region_status ?? []).find((r) => r.home)?.last_error_code ?? null,
+    neutral,
+  }
 }
 
 /** The approved sentence of a failed Resource Explorer call's code, or null for any other code. */
@@ -202,8 +409,14 @@ export const UNKNOWN_WARNING_TEXT = 'The last scan reported a warning that this 
  *
  * `homeRegion`: the account's home region, which the Resource Explorer sentence
  * names. Without it those two codes are not described, and get the generic line.
+ *
+ * `explorer` (PR-4, opt-in): the Resource Explorer codes get the shared sentence (resourceExplorerSentence,
+ * the newest job's types, the home region's count), each with its existing key. Inside the switch-off window
+ * every Resource Explorer code becomes the approved region-neutral sentence, verbatim, with no deletion clause,
+ * ONCE per list under its own key (R41-N1), except a failure code the home row itself carries, which keeps its
+ * home-region sentence (R41-L1). No code is dropped. Without `explorer`, every note is exactly as before.
  */
-export function warningNotes(persisted: readonly string[], inTab: readonly string[], homeRegion?: string | null): CoverageNote[] {
+export function warningNotes(persisted: readonly string[], inTab: readonly string[], homeRegion?: string | null, explorer?: ExplorerNoteContext): CoverageNote[] {
   const codes = new Set(shownWarnings([...persisted, ...inTab]))
   const notes: CoverageNote[] = []
   const known = homeRegion ? [...KNOWN_WARNINGS, ...RESOURCE_EXPLORER_OFF_WARNINGS] : KNOWN_WARNINGS
@@ -213,16 +426,29 @@ export function warningNotes(persisted: readonly string[], inTab: readonly strin
   if (codes.has(DISCOVERY_WARNING_LISTING_TRUNCATED)) {
     notes.push({ key: 'listing-truncated', tone: 'warn', body: LISTING_TRUNCATED_TEXT })
   }
+  if (homeRegion && explorer) {
+    let neutralShown = false
+    for (const code of RESOURCE_EXPLORER_OFF_WARNINGS) {
+      if (!codes.has(code)) continue
+      const keepsHome = isResourceExplorerFailureCode(code) && explorer.homeCode === code
+      if (explorer.window && !keepsHome) {
+        if (!neutralShown) notes.push({ key: RESOURCE_EXPLORER_UNATTRIBUTED_KEY, tone: 'warn', body: explorer.neutral })
+        neutralShown = true
+        continue
+      }
+      notes.push({ key: RESOURCE_EXPLORER_NOTE_KEY[code], tone: 'warn', body: resourceExplorerSentence(code, homeRegion, explorer.types, explorer.resources)! })
+    }
+  }
   // Each Resource Explorer code its own sentence (both, when a scan reported both).
-  if (homeRegion && codes.has(DISCOVERY_WARNING_RESOURCE_EXPLORER_NO_INDEX)) {
+  if (homeRegion && !explorer && codes.has(DISCOVERY_WARNING_RESOURCE_EXPLORER_NO_INDEX)) {
     notes.push({ key: 'resource-explorer-off', tone: 'warn', body: resourceExplorerOffText(homeRegion) })
   }
-  if (homeRegion && codes.has(DISCOVERY_WARNING_RESOURCE_EXPLORER_NO_VIEW)) {
+  if (homeRegion && !explorer && codes.has(DISCOVERY_WARNING_RESOURCE_EXPLORER_NO_VIEW)) {
     notes.push({ key: 'resource-explorer-no-view', tone: 'warn', body: resourceExplorerNoViewText(homeRegion) })
   }
   // Region-access PR (b): a failed Resource Explorer call in the home region, its own sentence.
   for (const code of RESOURCE_EXPLORER_FAILURE_WARNINGS) {
-    if (homeRegion && codes.has(code)) notes.push({ key: code.replace(/_/g, '-'), tone: 'warn', body: resourceExplorerFailureText(code, homeRegion)! })
+    if (homeRegion && !explorer && codes.has(code)) notes.push({ key: code.replace(/_/g, '-'), tone: 'warn', body: resourceExplorerFailureText(code, homeRegion)! })
   }
   if ([...codes].some((code) => !known.includes(code))) {
     notes.push({ key: 'unknown-warning', tone: 'warn', body: UNKNOWN_WARNING_TEXT })
@@ -294,6 +520,8 @@ export function isScanAbandoned(lastScan: LastScan, now: number): boolean {
 export function describeCoverage(
   coverage: ServicesCoverage, now: number, inTabWarnings: readonly string[] = [],
   scan?: { state: 'finished' | 'running' | 'failed' | 'none'; text: string; home?: { kind: 'checked' | 'partial' | 'couldnt' | 'not_scanned'; label: string } | null },
+  /** PR-4 (opt-in): the notes' Resource Explorer wording (warningNotes). Connect AWS passes none: it renders no notes. */
+  explorer?: ExplorerNoteContext,
 ): CoverageView {
   const home = coverage.account.connected ? coverage.scope.home_region : null
   if (!home) {
@@ -363,7 +591,7 @@ export function describeCoverage(
     lastScan,
     lastScanFailed: lastFailed,
     chips,
-    notes: [{ key: 'home-only', tone: 'info', ...homeRegionOnlyNote(coverage) }, ...warningNotes(warnings, inTabWarnings, home.region)],
+    notes: [{ key: 'home-only', tone: 'info', ...homeRegionOnlyNote(coverage) }, ...warningNotes(warnings, inTabWarnings, home.region, explorer)],
   }
 }
 

@@ -88,7 +88,8 @@ function Regions({ row, open, onToggle }: { row: PanelRow; open: boolean; onTogg
     <details className="mt-1" open={open} onToggle={(e) => onToggle((e.currentTarget as HTMLDetailsElement).open)}>
       <summary className={cn('cursor-pointer text-meta font-normal', TONE.link, TONE.focus)}>{open ? 'Hide regions' : 'Show regions'}</summary>
       <ul aria-label={row.regionsLabel} className={cn('m-0 mt-1 flex list-none flex-wrap gap-x-2 gap-y-0.5 p-0 font-mono text-meta font-normal', TONE.muted)}>
-        {row.regions!.map((r) => <li key={r}>{r}</li>)}
+        {/* PR-4 (R2-N1): an opt-in member keeps its label inside a Resource Explorer group. */}
+        {row.regions!.map((r) => <li key={r}>{row.regionOptIn?.includes(r) ? `${r} (${REDESIGN_COPY.optIn})` : r}</li>)}
       </ul>
     </details>
   )

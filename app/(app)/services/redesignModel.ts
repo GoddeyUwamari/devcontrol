@@ -23,7 +23,9 @@ import { lastCompletedScanIso } from '@/lib/scan-time'
 import { DISCOVERY_WARNING_TRUNCATED_INDEX } from '@/components/aws/discovery-warning-notice'
 import {
   DISCOVERY_WARNING_LISTING_TRUNCATED, DISCOVERY_WARNING_RESOURCE_EXPLORER_NO_INDEX, DISCOVERY_WARNING_RESOURCE_EXPLORER_NO_VIEW,
-  resourceExplorerFailureText, resourceExplorerNoViewText, resourceExplorerOffText, resourcesScopeCaption, shownWarnings,
+  explorerNoteContext, homeExplorerGap, knownTypes, RESOURCE_EXPLORER_CODES, RESOURCE_EXPLORER_PR4_COPY, RESOURCE_EXPLORER_STEADY_CODES,
+  resourceExplorerFailureText, resourceExplorerNoViewText, resourceExplorerOffText, resourceExplorerSentence, resourcesScopeCaption, shownWarnings,
+  type ExplorerNoteContext,
 } from './coverage'
 import { formatWhen, latestAttempt, type Rich } from './regionCoverage'
 import { notCheckedLines, type NotCheckedLine } from './notChecked'
@@ -64,6 +66,15 @@ export const REDESIGN_COPY = {
   emptyListAction: 'Run Scan now to scan your connected account.',
   dismiss: 'Dismiss',
 } as const
+
+/**
+ * PR-4: the Resource Explorer wording context for the note placements (Services "Not checked", Infrastructure
+ * "What we checked", the older panel, the strip): coverage.ts explorerNoteContext with the approved
+ * region-neutral sentence, REDESIGN_COPY.unattributed itself (founder Q5: passed in, never retyped).
+ */
+export function servicesExplorerNotes(c: ServicesCoverage): ExplorerNoteContext {
+  return explorerNoteContext(c, REDESIGN_COPY.unattributed)
+}
 
 // ── Shared with the other pages (PR 3d-2: wording and links), through servicesTruth.ts ──
 
@@ -139,8 +150,14 @@ export function regionNoteText(code: FailureCode, region: string, earlier: numbe
   }
 }
 
-/** A partial region's Details (RE-1, RE-2, S15), {r} = the region that raised it (RR-M2). */
-export function partialText(code: string | null, region: string): string {
+/**
+ * A partial region's Details (RE-1, RE-2, S15), {r} = the region that raised it (RR-M2).
+ * `explorer` (PR-4, opt-in): a Resource Explorer code gets the shared sentence (resourceExplorerSentence) with
+ * the types of the scan that wrote the region (null = not known) and the resources listed there. Without it,
+ * and for every other code, the sentence is exactly as before.
+ */
+export function partialText(code: string | null, region: string, explorer?: { types: readonly string[] | null; resources: number | null }): string {
+  if (explorer && code && RESOURCE_EXPLORER_CODES.includes(code)) return resourceExplorerSentence(code, region, explorer.types, explorer.resources)!
   // Region-access PR (b): a Resource Explorer call failed and everything else was checked.
   const explorerFailure = resourceExplorerFailureText(code, region)
   if (explorerFailure) return explorerFailure
@@ -445,6 +462,8 @@ export interface PanelRow {
   /** A group's regions, behind "Show regions". */
   regions?: string[]
   regionsLabel?: string
+  /** PR-4 (R2-N1): the group's members that are opt-in regions; each is listed as "{region} (opt-in, enabled)". */
+  regionOptIn?: string[]
   muted?: boolean
   /** null renders "—" (never 0). */
   resources: number | null
@@ -523,8 +542,20 @@ function notEnabledGroup(regions: string[]): PanelRow | null {
   }
 }
 
-/** One region of `multi_region.regions` as a row of its own. Exported for servicesTruth.ts (PR 3d-1 H-1: the home region's check). */
-export function regionRow(r: MultiRegionRegion): PanelRow {
+/**
+ * PR-4 (H-1): the types of the scan that wrote a region: the newest job's (top-level resource_types) when the
+ * region was written by it (result_of running_scan or latest_scan); otherwise not known (null).
+ */
+export function regionScanTypes(r: Pick<MultiRegionRegion, 'result_of'>, newestTypes: readonly string[] | null | undefined): readonly string[] | null {
+  return r.result_of === 'running_scan' || r.result_of === 'latest_scan' ? knownTypes(newestTypes) : null
+}
+
+/**
+ * One region of `multi_region.regions` as a row of its own. Exported for servicesTruth.ts (PR 3d-1 H-1: the home region's check).
+ * `newestTypes` (PR-4, opt-in): the newest job's types; given, a Resource Explorer code's Details use the shared sentence.
+ * The status never depends on it.
+ */
+export function regionRow(r: MultiRegionRegion, newestTypes?: readonly string[] | null): PanelRow {
   const base = {
     key: `region-${r.region}`, kind: 'region' as const, label: r.region, home: r.home, sublabel: r.opt_in ? REDESIGN_COPY.optIn : undefined,
     resources: r.resources, resourcesNote: earlierNote(r), lastFull: r.last_success_at ? { iso: r.last_success_at } : null,
@@ -535,7 +566,10 @@ export function regionRow(r: MultiRegionRegion): PanelRow {
   }
   switch (r.state) {
     case 'checked': return { ...base, status: STATUS('complete'), details: null }
-    case 'checked_with_warnings': return { ...base, status: STATUS('partial'), details: partialText(r.error_code, r.region) }
+    case 'checked_with_warnings': return {
+      ...base, status: STATUS('partial'),
+      details: partialText(r.error_code, r.region, newestTypes === undefined ? undefined : { types: regionScanTypes(r, newestTypes), resources: r.resources }),
+    }
     case 'in_progress':
       return r.result_of === null
         ? { ...base, resourcesNote: REDESIGN_COPY.neverScanned, status: STATUS('scanning'), details: null }
@@ -550,6 +584,35 @@ export function regionRow(r: MultiRegionRegion): PanelRow {
     default:
       return { ...base, status: null, details: null }
   }
+}
+
+/** PR-4 group labels and list labels (proposed42.ts GROUP_LABEL / GROUP_ARIA, verbatim). */
+export const EXPLORER_GROUP_LABEL: Record<string, string> = {
+  [DISCOVERY_WARNING_RESOURCE_EXPLORER_NO_INDEX]: "Resource Explorer isn't turned on",
+  [DISCOVERY_WARNING_RESOURCE_EXPLORER_NO_VIEW]: 'Resource Explorer has no default view',
+}
+export const EXPLORER_GROUP_ARIA: Record<string, string> = {
+  [DISCOVERY_WARNING_RESOURCE_EXPLORER_NO_INDEX]: "Regions where Resource Explorer isn't turned on",
+  [DISCOVERY_WARNING_RESOURCE_EXPLORER_NO_VIEW]: 'Regions where Resource Explorer has no default view',
+}
+
+/**
+ * PR-4 D6: a region that may join a Resource Explorer group: not home; checked with a steady code (no index,
+ * no default view); nothing listed, from its own last result; written by the described scan (result_of
+ * latest_scan or running_scan). No stale condition (founder 1a). Failed, throttled and denied regions, regions
+ * with resources and regions an earlier scan wrote stay their own rows.
+ */
+export function explorerGroupable(r: MultiRegionRegion): boolean {
+  return !r.home && r.state === 'checked_with_warnings' && !!r.error_code && RESOURCE_EXPLORER_STEADY_CODES.includes(r.error_code)
+    && r.resources === 0 && r.resources_from === 'last_result' && (r.result_of === 'latest_scan' || r.result_of === 'running_scan')
+}
+
+/** "12 regions partly checked · Resource Explorer has no default view": every member listed; no deletion line (founder 3a). */
+function explorerGroupRow(code: string, list: MultiRegionRegion[], newestTypes: readonly string[] | null, now: number): PanelRow {
+  const details = resourceExplorerSentence(code, RESOURCE_EXPLORER_PR4_COPY.theseRegions, regionScanTypes(list[0], newestTypes), 0)!
+  const row = groupRow(`re-${code}`, `${list.length} regions partly checked · ${EXPLORER_GROUP_LABEL[code]}`, list, STATUS('partial'), details, now, EXPLORER_GROUP_ARIA[code])
+  const optIn = list.filter((r) => r.opt_in).map((r) => r.region)
+  return optIn.length > 0 ? { ...row, regionOptIn: optIn } : row
 }
 
 /** The panel's rows for a flagged organization: individual rows, then the collapsed groups, then never-scanned rows, then not enabled. */
@@ -572,11 +635,19 @@ export function multiRegionRows(c: ServicesCoverage, mr: MultiRegionCoverage, no
     if (r.state === 'not_started') { notScanned.push(r); continue }
     own.push(r)
   }
-  const rows: PanelRow[] = own.map(regionRow)
+  // PR-4 (founder D6, review M-1, M-2): regions with the same steady Resource Explorer code and nothing listed,
+  // written by the described scan, collapse into one group when there are 2 or more; the rest stay their own rows.
+  const newestTypes = c.resource_types ?? null
+  const candidates = new Map<string, MultiRegionRegion[]>()
+  for (const r of own) if (explorerGroupable(r)) candidates.set(r.error_code!, [...(candidates.get(r.error_code!) ?? []), r])
+  const explorerGroups = RESOURCE_EXPLORER_STEADY_CODES.filter((code) => (candidates.get(code)?.length ?? 0) >= 2)
+  const grouped = new Set(explorerGroups.flatMap((code) => candidates.get(code)!.map((r) => r.region)))
+  const rows: PanelRow[] = own.filter((r) => !grouped.has(r.region)).map((r) => regionRow(r, newestTypes))
+  for (const code of explorerGroups) rows.push(explorerGroupRow(code, candidates.get(code)!, newestTypes, now))
   if (empty.length > 0) rows.push(groupRow('empty', `${empty.length} ${regionsWord(empty.length)} checked · no resources`, empty, STATUS('complete'), REDESIGN_COPY.emptyDetails, now, 'Regions checked, no resources'))
   if (scanning.length > 0) rows.push(groupRow('scanning', `${scanning.length} ${regionsWord(scanning.length)} scanning`, scanning, STATUS('scanning'), REDESIGN_COPY.scanningDetails, now, 'Regions scanning'))
   if (waiting.length > 0) rows.push(groupRow('waiting', `${waiting.length} ${regionsWord(waiting.length)} waiting`, waiting, STATUS('waiting'), REDESIGN_COPY.waitingDetails, now, 'Regions waiting'))
-  rows.push(...neverScanned.map(regionRow))
+  rows.push(...neverScanned.map((r) => regionRow(r, newestTypes)))
   if (notScanned.length > 0) rows.push(notScannedGroup(c, notScanned.map((r) => r.region)))
   const notEnabled = notEnabledGroup(mr.not_enabled_regions)
   if (notEnabled) rows.push(notEnabled)
@@ -637,6 +708,8 @@ export function homeOnlyRows(c: ServicesCoverage, home: string, now: number): Pa
   const notNow = showsOffPresentation(c)
   const earlierSet = new Set(earlier.map((e) => e.region))
   const earlierCount = (region: string) => earlier.find((e) => e.region === region)?.resources ?? 0
+  // PR-4 founder 2a: the scan that wrote the home row recorded no index / no view while the row reads ok.
+  const homeGap = homeExplorerGap(c)
   for (const r of list) {
     if (former && !r.home && r.region === former.region) { formerRow = formerHomeRow(c, r, former, now); continue }
     if (notNow && !r.home && (earlierSet.has(r.region) || r.status !== 'never_scanned')) { rows.push(notScannedNowRow(r.region, r.last_success_at ?? null, earlierCount(r.region))); continue }
@@ -644,13 +717,18 @@ export function homeOnlyRows(c: ServicesCoverage, home: string, now: number): Pa
     const { status, code } = homeOnlyStatus(r, running)
     const ok = r.status === 'ok' || r.status === 'partial'
     const hasEarlier = !!r.last_success_at
+    const resources = ok || hasEarlier ? storedCount(c, r.region) : null
+    // 2a: only where the home row would read Complete (a running scan keeps "Scanning").
+    const gap = homeGap && r.home && status?.key === 'complete' ? homeGap : null
     rows.push({
       key: `region-${r.region}`, kind: 'region', label: r.region, home: r.home,
-      resources: ok || hasEarlier ? storedCount(c, r.region) : null,
+      resources,
       resourcesNote: (!ok && hasEarlier) || (!r.home && hasEarlier) ? REDESIGN_COPY.fromEarlier : undefined,
-      status, lastFull: r.last_success_at ? { iso: r.last_success_at } : null,
+      status: gap ? STATUS('partial') : status, lastFull: r.last_success_at ? { iso: r.last_success_at } : null,
       details: running && r.home ? REDESIGN_COPY.scanningDetails
-        : r.status === 'partial' ? partialText(r.last_error_code, r.region)
+        : gap ? resourceExplorerSentence(gap.code, r.region, gap.types, resources)
+        // PR-4: the row is the newest job's when it isn't stale (its types); otherwise the types aren't known.
+        : r.status === 'partial' ? partialText(r.last_error_code, r.region, { types: r.stale ? null : knownTypes(c.resource_types), resources })
         : code ? SHORT_DETAILS[code] : null,
     })
   }
@@ -880,7 +958,7 @@ const LINE_ORDER = ['last-scan-failed', 'regions', 'iam', 'cloudfront-tags', 'ta
  */
 export function describeNotChecked(c: ServicesCoverage, stats: AWSServicesStats | undefined, now: number, inTabWarnings: readonly string[]): NotCheckedView {
   const mr = multiRegionOf(c)
-  const base = notCheckedLines(c, stats, now, mr ? [] : inTabWarnings, true, true)
+  const base = notCheckedLines(c, stats, now, mr ? [] : inTabWarnings, true, true, servicesExplorerNotes(c))
     .filter((l) => !(mr && (l.key === 'regions' || l.key.startsWith('warning-'))))
   const regionLines: (NotCheckedLine & { short: string })[] = mr
     ? latestScanNotChecked(mr).map((f) => ({ key: `region-${f.region}`, text: reasonLine(f.code, f.region), short: `${f.region} on the last scan` }))
