@@ -38,7 +38,7 @@ import { SEVERITY_LABEL, STATUS_LABEL, typeLabel } from '../../services/Attentio
 import { footerText, type Rich } from '../../services/regionCoverage'
 import { inventoryGap, scopeIsCompleted, shownWarnings, warningNotes } from '../../services/coverage'
 import { lastCompletedScanIso as lastCompletedIso } from '@/lib/scan-time'
-import { FAILURE_LABEL, REDESIGN_COPY, latestScanNotChecked } from '../../services/redesignModel'
+import { FAILURE_LABEL, REDESIGN_COPY, latestScanNotChecked, servicesExplorerNotes } from '../../services/redesignModel'
 import {
   ATTENTION_DEFINITION, NEEDS_ATTENTION_HREF, REGION_COVERAGE_HREF, REGION_COVERAGE_LINK, coverageLine, homeRegionCheck, homeRegionOf,
   homeRegionWarnings, multiRegionOf, regionGaps, scanIsRunning, scanState, scanStateParts,
@@ -753,7 +753,7 @@ function checkedView(c: ServicesCoverage, i: OverviewInputs, now: number): Check
   const persisted = homeRegionWarnings(c, c.last_scan?.warnings ?? [])
   const inTab = homeRegionWarnings(c, i.inTabWarnings)
   const own = (codes: string[]) => codes.filter((code) => !REGION_WARNINGS.includes(code) && code !== SCAN_DEADLINE)
-  const warnings = warningNotes(own(persisted), own(inTab), home === '—' ? null : home).map((n) => ({ key: `warning-${n.key}`, text: n.body }))
+  const warnings = warningNotes(own(persisted), own(inTab), home === '—' ? null : home, servicesExplorerNotes(c)).map((n) => ({ key: `warning-${n.key}`, text: n.body }))
   if (shownWarnings([...persisted, ...inTab]).includes(SCAN_DEADLINE)) warnings.push({ key: 'warning-scan-deadline', text: REDESIGN_COPY.scanDeadline })
   return { from: done ? ['From the scan that finished ', { iso: done }, '.'] : null, rows, warnings, error: null }
 }

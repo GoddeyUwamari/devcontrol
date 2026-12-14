@@ -29,7 +29,7 @@ import { R_NOW, mrRegion, tab1, tab2, tab3Throttled, tab5, tab8 } from '../(app)
 import { tab12Coverage } from '../(app)/services/__tests__/home-region-fixtures'
 import { describeCoverageCard, describeNotChecked, homeRegionOf, multiRegionOf, organisingLine, redesignScanLine, scanBanner } from '../(app)/services/redesignModel'
 import { richText } from '../(app)/services/regionCoverage'
-import { describeCoverage, resourceExplorerOffText } from '../(app)/services/coverage'
+import { describeCoverage, knownTypes, resourceExplorerOffText, resourceExplorerSentence } from '../(app)/services/coverage'
 import { homeRegionCheck, regionGaps, scanIsRunning, scanState } from '../(app)/services/servicesTruth'
 import { lastCompletedScanIso } from '@/lib/scan-time'
 import { describeOverview } from '../(app)/infrastructure/overview/overviewModel'
@@ -442,7 +442,11 @@ describe('Nov 21: one home-region state on Connect AWS, Infrastructure and Servi
       expect(v.chips[0].note).toBe(`${c.scope.home_region!.count} · home · ${connect}`)
       // Infrastructure: the Resource Explorer sentence names the home region only when the home region raised it.
       const o = describeOverview(inputs({ coverage: ready(c), attention: ready(attentionPage([])), accountFindings: ready([]) }), NOW)
-      const sentence = o.checked.warnings.filter((w) => w.text === resourceExplorerOffText(home))
+      // PR-4: the shared sentence (the newest job's types, the home region's count), never the pre-PR-4 one.
+      const shared = resourceExplorerSentence('resource_explorer_no_index', home, knownTypes(c.resource_types), c.scope.home_region!.count)
+      expect(shared).not.toBe(resourceExplorerOffText(home))
+      expect(o.checked.warnings.some((w) => w.text === resourceExplorerOffText(home))).toBe(false)
+      const sentence = o.checked.warnings.filter((w) => w.text === shared)
       expect(sentence.length).toBe(homeCode ? 1 : 0)
       if (!homeCode) expect(JSON.stringify(o)).not.toContain(`Resource Explorer isn't turned on in ${home}`)
     }

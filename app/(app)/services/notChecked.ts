@@ -6,7 +6,7 @@
  */
 import type { AWSServicesStats, ServicesCoverage } from '@/lib/services/aws-services.service'
 import { TYPE_DISPLAY } from './resourceTypes'
-import { isScanAbandoned, scopeIsCompleted, warningNotes } from './coverage'
+import { isScanAbandoned, scopeIsCompleted, warningNotes, type ExplorerNoteContext } from './coverage'
 import { latestAttempt } from './regionCoverage'
 
 export interface NotCheckedLine { key: string; text: string }
@@ -49,7 +49,11 @@ export function unknownTagsText(count: number, byType: Record<string, number> | 
  * finished comes from last_scan and scan_in_progress, as in the region
  * coverage, instead of the one-hour rule for running jobs.
  */
-export function notCheckedLines(coverage: ServicesCoverage, stats: AWSServicesStats | undefined, now: number, inTabWarnings: readonly string[] = [], leaseRule = false, noOwnerTagLabel = false): NotCheckedLine[] {
+export function notCheckedLines(
+  coverage: ServicesCoverage, stats: AWSServicesStats | undefined, now: number, inTabWarnings: readonly string[] = [], leaseRule = false, noOwnerTagLabel = false,
+  /** PR-4 (opt-in): the Resource Explorer wording of the warning lines (coverage.ts warningNotes). */
+  explorer?: ExplorerNoteContext,
+): NotCheckedLine[] {
   const lines: NotCheckedLine[] = []
   const connected = coverage.account.connected && !!coverage.scope.home_region
   const last = coverage.last_scan
@@ -67,7 +71,7 @@ export function notCheckedLines(coverage: ServicesCoverage, stats: AWSServicesSt
   const unknown = stats?.ownership?.unknown ?? 0
   if (unknown > 0) lines.push({ key: 'tags-unknown', text: unknownTagsText(unknown, stats?.unknown_by_type, noOwnerTagLabel) })
 
-  for (const note of warningNotes(last?.warnings ?? [], inTabWarnings, coverage.scope.home_region?.region)) lines.push({ key: `warning-${note.key}`, text: note.body })
+  for (const note of warningNotes(last?.warnings ?? [], inTabWarnings, coverage.scope.home_region?.region, explorer)) lines.push({ key: `warning-${note.key}`, text: note.body })
 
   const unfinished = leaseRule ? latestAttempt(coverage) === 'unfinished' : last?.status === 'failed' || isScanAbandoned(last, now)
   if (connected && unfinished) {

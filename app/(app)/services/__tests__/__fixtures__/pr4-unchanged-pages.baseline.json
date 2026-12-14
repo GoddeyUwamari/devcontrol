@@ -1,0 +1,949 @@
+{
+ "1": {
+  "connect": {
+   "connected": true,
+   "headline": "us-east-1 scanned, plus S3 buckets in every region and CloudFront (global)",
+   "headlineSub": "· other regions not scanned yet",
+   "lastScan": "Last scan finished today, 12:00 PM",
+   "lastScanFailed": false,
+   "chips": [
+    {
+     "key": "home",
+     "state": "complete",
+     "region": "us-east-1",
+     "note": "8 · home · complete"
+    },
+    {
+     "key": "global",
+     "state": "global",
+     "region": "global",
+     "note": "0 · CloudFront"
+    },
+    {
+     "key": "s3",
+     "state": "global",
+     "region": "S3 in other regions",
+     "note": "0"
+    },
+    {
+     "key": "other",
+     "state": "off",
+     "region": "other regions",
+     "note": "not scanned"
+    }
+   ],
+   "notes": [
+    {
+     "key": "home-only",
+     "tone": "info",
+     "title": "Only your home region is scanned today.",
+     "body": "Resources in your other enabled regions don't appear on this page and aren't in any count until multi-region scanning reaches your account."
+    }
+   ]
+  },
+  "ops": {
+   "false": {
+    "state": "complete"
+   },
+   "true": {
+    "state": "incomplete",
+    "gap": "not_finished"
+   },
+   "null": {
+    "state": "incomplete",
+    "gap": "not_finished"
+   }
+  },
+  "security": "Not checked yet: IAM roles and policies"
+ },
+ "4a": {
+  "connect": {
+   "connected": true,
+   "headline": "us-east-1 scanned, plus S3 buckets in every region and CloudFront (global)",
+   "headlineSub": "· other regions not scanned yet",
+   "lastScan": "Last scan finished today, 12:00 PM",
+   "lastScanFailed": false,
+   "chips": [
+    {
+     "key": "home",
+     "state": "partial",
+     "region": "us-east-1",
+     "note": "23 · home · partial"
+    },
+    {
+     "key": "global",
+     "state": "global",
+     "region": "global",
+     "note": "0 · CloudFront"
+    },
+    {
+     "key": "s3",
+     "state": "global",
+     "region": "S3 in other regions",
+     "note": "0"
+    },
+    {
+     "key": "other",
+     "state": "off",
+     "region": "other regions",
+     "note": "not scanned"
+    }
+   ],
+   "notes": [
+    {
+     "key": "home-only",
+     "tone": "info",
+     "title": "Only your home region is scanned today.",
+     "body": "Resources in your other enabled regions don't appear on this page and aren't in any count until multi-region scanning reaches your account."
+    },
+    {
+     "key": "resource-explorer-no-view",
+     "tone": "warn",
+     "body": "Resource Explorer has no default view in us-east-1, so some resource types (such as ECS, VPC and DynamoDB) weren't listed. Everything else was checked."
+    }
+   ]
+  },
+  "ops": {
+   "false": {
+    "state": "incomplete",
+    "gap": "no_view"
+   },
+   "true": {
+    "state": "incomplete",
+    "gap": "no_view"
+   },
+   "null": {
+    "state": "incomplete",
+    "gap": "no_view"
+   }
+  },
+  "security": "Not scanned yet: 16 regions · IAM roles and policies"
+ },
+ "4b": {
+  "connect": {
+   "connected": true,
+   "headline": "us-east-1 scanned, plus S3 buckets in every region and CloudFront (global)",
+   "headlineSub": "· other regions not scanned yet",
+   "lastScan": "Last scan finished today, 12:00 PM",
+   "lastScanFailed": false,
+   "chips": [
+    {
+     "key": "home",
+     "state": "partial",
+     "region": "us-east-1",
+     "note": "4 · home · partial"
+    },
+    {
+     "key": "global",
+     "state": "global",
+     "region": "global",
+     "note": "0 · CloudFront"
+    },
+    {
+     "key": "s3",
+     "state": "global",
+     "region": "S3 in other regions",
+     "note": "0"
+    },
+    {
+     "key": "other",
+     "state": "off",
+     "region": "other regions",
+     "note": "not scanned"
+    }
+   ],
+   "notes": [
+    {
+     "key": "home-only",
+     "tone": "info",
+     "title": "Only your home region is scanned today.",
+     "body": "Resources in your other enabled regions don't appear on this page and aren't in any count until multi-region scanning reaches your account."
+    },
+    {
+     "key": "resource-explorer-off",
+     "tone": "warn",
+     "body": "Resource Explorer isn't turned on in us-east-1, so some resource types (such as ECS, VPC and DynamoDB) weren't listed. Everything else was checked."
+    }
+   ]
+  },
+  "ops": {
+   "false": {
+    "state": "incomplete",
+    "gap": "no_index"
+   },
+   "true": {
+    "state": "incomplete",
+    "gap": "no_index"
+   },
+   "null": {
+    "state": "incomplete",
+    "gap": "no_index"
+   }
+  },
+  "security": "Not scanned yet: 16 regions · IAM roles and policies"
+ },
+ "4c": {
+  "connect": {
+   "connected": true,
+   "headline": "us-east-1 scanned, plus S3 buckets in every region and CloudFront (global)",
+   "headlineSub": "· other regions not scanned yet",
+   "lastScan": "Last scan finished today, 12:00 PM",
+   "lastScanFailed": false,
+   "chips": [
+    {
+     "key": "home",
+     "state": "partial",
+     "region": "us-east-1",
+     "note": "0 · home · partial"
+    },
+    {
+     "key": "global",
+     "state": "global",
+     "region": "global",
+     "note": "0 · CloudFront"
+    },
+    {
+     "key": "s3",
+     "state": "global",
+     "region": "S3 in other regions",
+     "note": "0"
+    },
+    {
+     "key": "other",
+     "state": "off",
+     "region": "other regions",
+     "note": "not scanned"
+    }
+   ],
+   "notes": [
+    {
+     "key": "home-only",
+     "tone": "info",
+     "title": "Only your home region is scanned today.",
+     "body": "Resources in your other enabled regions don't appear on this page and aren't in any count until multi-region scanning reaches your account."
+    },
+    {
+     "key": "resource-explorer-off",
+     "tone": "warn",
+     "body": "Resource Explorer isn't turned on in us-east-1, so some resource types (such as ECS, VPC and DynamoDB) weren't listed. Everything else was checked."
+    }
+   ]
+  },
+  "ops": {
+   "false": {
+    "state": "incomplete",
+    "gap": "no_index"
+   },
+   "true": {
+    "state": "incomplete",
+    "gap": "no_index"
+   },
+   "null": {
+    "state": "incomplete",
+    "gap": "no_index"
+   }
+  },
+  "security": "Not scanned yet: 16 regions · IAM roles and policies"
+ },
+ "4f": {
+  "connect": {
+   "connected": true,
+   "headline": "us-east-1 scanned",
+   "headlineSub": "· other regions not scanned yet",
+   "lastScan": "Scan in progress since 1:20 PM · showing results from today, 12:00 PM",
+   "lastScanFailed": false,
+   "chips": [
+    {
+     "key": "home",
+     "state": "scanning",
+     "region": "us-east-1",
+     "note": "23 · home · scan in progress"
+    },
+    {
+     "key": "other",
+     "state": "off",
+     "region": "other regions",
+     "note": "not scanned"
+    }
+   ],
+   "notes": [
+    {
+     "key": "home-only",
+     "tone": "info",
+     "title": "Only your home region is scanned today.",
+     "body": "Resources in your other enabled regions don't appear on this page and aren't in any count until multi-region scanning reaches your account."
+    }
+   ]
+  },
+  "ops": {
+   "false": {
+    "state": "incomplete",
+    "gap": "not_finished"
+   },
+   "true": {
+    "state": "incomplete",
+    "gap": "not_finished"
+   },
+   "null": {
+    "state": "incomplete",
+    "gap": "not_finished"
+   }
+  },
+  "security": "Not scanned yet: 16 regions · IAM roles and policies"
+ },
+ "4g": {
+  "connect": {
+   "connected": true,
+   "headline": "us-east-1: last scan didn't finish",
+   "headlineSub": "· other regions not scanned yet",
+   "lastScan": "Last scan: today, 12:00 PM · didn't finish",
+   "lastScanFailed": true,
+   "chips": [
+    {
+     "key": "home",
+     "state": "failed",
+     "region": "us-east-1",
+     "note": "23 · home · last scan didn't finish"
+    },
+    {
+     "key": "other",
+     "state": "off",
+     "region": "other regions",
+     "note": "not scanned"
+    }
+   ],
+   "notes": [
+    {
+     "key": "home-only",
+     "tone": "info",
+     "title": "Only your home region is scanned today.",
+     "body": "Resources in your other enabled regions don't appear on this page and aren't in any count until multi-region scanning reaches your account."
+    },
+    {
+     "key": "resource-explorer-no-view",
+     "tone": "warn",
+     "body": "Resource Explorer has no default view in us-east-1, so some resource types (such as ECS, VPC and DynamoDB) weren't listed. Everything else was checked."
+    }
+   ]
+  },
+  "ops": {
+   "false": {
+    "state": "incomplete",
+    "gap": "not_finished"
+   },
+   "true": {
+    "state": "incomplete",
+    "gap": "not_finished"
+   },
+   "null": {
+    "state": "incomplete",
+    "gap": "not_finished"
+   }
+  },
+  "security": "Not scanned yet: 16 regions · IAM roles and policies"
+ },
+ "4i": {
+  "connect": {
+   "connected": true,
+   "headline": "eu-west-1 scanned, plus S3 buckets in every region and CloudFront (global)",
+   "headlineSub": "· other regions not scanned yet",
+   "lastScan": "Last scan finished today, 12:00 PM",
+   "lastScanFailed": false,
+   "chips": [
+    {
+     "key": "home",
+     "state": "partial",
+     "region": "eu-west-1",
+     "note": "7 · home · partial"
+    },
+    {
+     "key": "global",
+     "state": "global",
+     "region": "global",
+     "note": "0 · CloudFront"
+    },
+    {
+     "key": "s3",
+     "state": "global",
+     "region": "S3 in other regions",
+     "note": "0"
+    },
+    {
+     "key": "other",
+     "state": "off",
+     "region": "other regions",
+     "note": "not scanned"
+    }
+   ],
+   "notes": [
+    {
+     "key": "home-only",
+     "tone": "info",
+     "title": "Only your home region is scanned today.",
+     "body": "Resources in your other enabled regions don't appear on this page and aren't in any count until multi-region scanning reaches your account."
+    },
+    {
+     "key": "resource-explorer-off",
+     "tone": "warn",
+     "body": "Resource Explorer isn't turned on in eu-west-1, so some resource types (such as ECS, VPC and DynamoDB) weren't listed. Everything else was checked."
+    }
+   ]
+  },
+  "ops": {
+   "false": {
+    "state": "incomplete",
+    "gap": "no_index"
+   },
+   "true": {
+    "state": "incomplete",
+    "gap": "no_index"
+   },
+   "null": {
+    "state": "incomplete",
+    "gap": "no_index"
+   }
+  },
+  "security": "Not scanned yet: 16 regions · IAM roles and policies"
+ },
+ "4h": {
+  "connect": {
+   "connected": true,
+   "headline": "us-east-1 scanned, plus S3 buckets in every region and CloudFront (global)",
+   "headlineSub": "· other regions not scanned yet",
+   "lastScan": "Last scan finished today, 12:00 PM",
+   "lastScanFailed": false,
+   "chips": [
+    {
+     "key": "home",
+     "state": "partial",
+     "region": "us-east-1",
+     "note": "23 · home · partial"
+    },
+    {
+     "key": "global",
+     "state": "global",
+     "region": "global",
+     "note": "0 · CloudFront"
+    },
+    {
+     "key": "s3",
+     "state": "global",
+     "region": "S3 in other regions",
+     "note": "0"
+    },
+    {
+     "key": "other",
+     "state": "off",
+     "region": "other regions",
+     "note": "not scanned"
+    }
+   ],
+   "notes": [
+    {
+     "key": "home-only",
+     "tone": "info",
+     "title": "Only your home region is scanned today.",
+     "body": "Resources in your other enabled regions don't appear on this page and aren't in any count until multi-region scanning reaches your account."
+    },
+    {
+     "key": "resource-explorer-off",
+     "tone": "warn",
+     "body": "Resource Explorer isn't turned on in us-east-1, so some resource types (such as ECS, VPC and DynamoDB) weren't listed. Everything else was checked."
+    },
+    {
+     "key": "resource-explorer-no-view",
+     "tone": "warn",
+     "body": "Resource Explorer has no default view in us-east-1, so some resource types (such as ECS, VPC and DynamoDB) weren't listed. Everything else was checked."
+    },
+    {
+     "key": "resource-explorer-throttled",
+     "tone": "warn",
+     "body": "AWS was busy and limited our Resource Explorer requests in us-east-1, so some resource types (such as ECS, VPC and DynamoDB) weren't listed this time. Everything else was checked. The next scan tries again."
+    }
+   ]
+  },
+  "ops": {
+   "false": {
+    "state": "incomplete",
+    "gap": "no_index"
+   },
+   "true": {
+    "state": "incomplete",
+    "gap": "no_index"
+   },
+   "null": {
+    "state": "incomplete",
+    "gap": "no_index"
+   }
+  },
+  "security": "16 regions from an earlier scan · Not checked yet: IAM roles and policies"
+ },
+ "4h-2": {
+  "connect": {
+   "connected": true,
+   "headline": "us-east-1 scanned, plus S3 buckets in every region and CloudFront (global)",
+   "headlineSub": "· other regions not scanned yet",
+   "lastScan": "Last scan finished today, 12:00 PM",
+   "lastScanFailed": false,
+   "chips": [
+    {
+     "key": "home",
+     "state": "partial",
+     "region": "us-east-1",
+     "note": "23 · home · partial"
+    },
+    {
+     "key": "global",
+     "state": "global",
+     "region": "global",
+     "note": "0 · CloudFront"
+    },
+    {
+     "key": "s3",
+     "state": "global",
+     "region": "S3 in other regions",
+     "note": "0"
+    },
+    {
+     "key": "other",
+     "state": "off",
+     "region": "other regions",
+     "note": "not scanned"
+    }
+   ],
+   "notes": [
+    {
+     "key": "home-only",
+     "tone": "info",
+     "title": "Only your home region is scanned today.",
+     "body": "Resources in your other enabled regions don't appear on this page and aren't in any count until multi-region scanning reaches your account."
+    },
+    {
+     "key": "resource-explorer-no-view",
+     "tone": "warn",
+     "body": "Resource Explorer has no default view in us-east-1, so some resource types (such as ECS, VPC and DynamoDB) weren't listed. Everything else was checked."
+    },
+    {
+     "key": "resource-explorer-denied",
+     "tone": "warn",
+     "body": "AWS refused DevControl's access to Resource Explorer in us-east-1, so some resource types (such as ECS, VPC and DynamoDB) weren't listed. Everything else was checked."
+    },
+    {
+     "key": "resource-explorer-throttled",
+     "tone": "warn",
+     "body": "AWS was busy and limited our Resource Explorer requests in us-east-1, so some resource types (such as ECS, VPC and DynamoDB) weren't listed this time. Everything else was checked. The next scan tries again."
+    }
+   ]
+  },
+  "ops": {
+   "false": {
+    "state": "incomplete",
+    "gap": "no_view"
+   },
+   "true": {
+    "state": "incomplete",
+    "gap": "no_view"
+   },
+   "null": {
+    "state": "incomplete",
+    "gap": "no_view"
+   }
+  },
+  "security": "16 regions from an earlier scan · Not checked yet: IAM roles and policies"
+ },
+ "4d": {
+  "connect": {
+   "connected": true,
+   "headline": "us-east-1 scanned, plus S3 buckets in every region and CloudFront (global)",
+   "headlineSub": "· other regions not scanned yet",
+   "lastScan": "Last scan finished today, 12:00 PM",
+   "lastScanFailed": false,
+   "chips": [
+    {
+     "key": "home",
+     "state": "partial",
+     "region": "us-east-1",
+     "note": "9 · home · partial"
+    },
+    {
+     "key": "global",
+     "state": "global",
+     "region": "global",
+     "note": "0 · CloudFront"
+    },
+    {
+     "key": "s3",
+     "state": "global",
+     "region": "S3 in other regions",
+     "note": "0"
+    },
+    {
+     "key": "other",
+     "state": "off",
+     "region": "other regions",
+     "note": "not scanned"
+    }
+   ],
+   "notes": [
+    {
+     "key": "home-only",
+     "tone": "info",
+     "title": "Only your home region is scanned today.",
+     "body": "Resources in your other enabled regions don't appear on this page and aren't in any count until multi-region scanning reaches your account."
+    },
+    {
+     "key": "resource-explorer-throttled",
+     "tone": "warn",
+     "body": "AWS was busy and limited our Resource Explorer requests in us-east-1, so some resource types (such as ECS, VPC and DynamoDB) weren't listed this time. Everything else was checked. The next scan tries again."
+    }
+   ]
+  },
+  "ops": {
+   "false": {
+    "state": "incomplete",
+    "gap": "throttled"
+   },
+   "true": {
+    "state": "incomplete",
+    "gap": "throttled"
+   },
+   "null": {
+    "state": "incomplete",
+    "gap": "throttled"
+   }
+  },
+  "security": "Not scanned yet: 16 regions · IAM roles and policies"
+ },
+ "4j": {
+  "connect": {
+   "connected": true,
+   "headline": "us-east-1 scanned, plus S3 buckets in every region and CloudFront (global)",
+   "headlineSub": "· other regions not scanned yet",
+   "lastScan": "Last scan finished today, 12:00 PM",
+   "lastScanFailed": false,
+   "chips": [
+    {
+     "key": "home",
+     "state": "partial",
+     "region": "us-east-1",
+     "note": "8 · home · partial"
+    },
+    {
+     "key": "global",
+     "state": "global",
+     "region": "global",
+     "note": "0 · CloudFront"
+    },
+    {
+     "key": "s3",
+     "state": "global",
+     "region": "S3 in other regions",
+     "note": "0"
+    },
+    {
+     "key": "other",
+     "state": "off",
+     "region": "other regions",
+     "note": "not scanned"
+    }
+   ],
+   "notes": [
+    {
+     "key": "home-only",
+     "tone": "info",
+     "title": "Only your home region is scanned today.",
+     "body": "Resources in your other enabled regions don't appear on this page and aren't in any count until multi-region scanning reaches your account."
+    },
+    {
+     "key": "resource-explorer-no-view",
+     "tone": "warn",
+     "body": "Resource Explorer has no default view in us-east-1, so some resource types (such as ECS, VPC and DynamoDB) weren't listed. Everything else was checked."
+    }
+   ]
+  },
+  "ops": {
+   "false": {
+    "state": "incomplete",
+    "gap": "no_view"
+   },
+   "true": {
+    "state": "incomplete",
+    "gap": "no_view"
+   },
+   "null": {
+    "state": "incomplete",
+    "gap": "no_view"
+   }
+  },
+  "security": "Not checked yet: IAM roles and policies"
+ },
+ "2a": {
+  "connect": {
+   "connected": true,
+   "headline": "us-east-1: first scan in progress",
+   "headlineSub": "· other regions not scanned yet",
+   "lastScan": "Scan in progress since 12:00 PM · 6 of 17 regions done",
+   "lastScanFailed": false,
+   "chips": [
+    {
+     "key": "home",
+     "state": "scanning",
+     "region": "us-east-1",
+     "note": "3 · home · scan in progress"
+    },
+    {
+     "key": "other",
+     "state": "off",
+     "region": "other regions",
+     "note": "not scanned"
+    }
+   ],
+   "notes": [
+    {
+     "key": "home-only",
+     "tone": "info",
+     "title": "Only your home region is scanned today.",
+     "body": "Resources in your other enabled regions don't appear on this page and aren't in any count until multi-region scanning reaches your account."
+    }
+   ]
+  },
+  "ops": {
+   "false": {
+    "state": "incomplete",
+    "gap": "not_finished"
+   },
+   "true": {
+    "state": "incomplete",
+    "gap": "not_finished"
+   },
+   "null": {
+    "state": "incomplete",
+    "gap": "not_finished"
+   }
+  },
+  "security": "11 regions still running or waiting · Not checked yet: IAM roles and policies"
+ },
+ "2b": {
+  "connect": {
+   "connected": true,
+   "headline": "us-east-1 scanned, plus S3 buckets in every region and CloudFront (global)",
+   "headlineSub": "· other regions not scanned yet",
+   "lastScan": "Last scan finished today, 12:00 PM",
+   "lastScanFailed": false,
+   "chips": [
+    {
+     "key": "home",
+     "state": "partial",
+     "region": "us-east-1",
+     "note": "3 · home · partial"
+    },
+    {
+     "key": "global",
+     "state": "global",
+     "region": "global",
+     "note": "0 · CloudFront"
+    },
+    {
+     "key": "s3",
+     "state": "global",
+     "region": "S3 in other regions",
+     "note": "0"
+    },
+    {
+     "key": "other",
+     "state": "off",
+     "region": "other regions",
+     "note": "not scanned"
+    }
+   ],
+   "notes": [
+    {
+     "key": "home-only",
+     "tone": "info",
+     "title": "Only your home region is scanned today.",
+     "body": "Resources in your other enabled regions don't appear on this page and aren't in any count until multi-region scanning reaches your account."
+    },
+    {
+     "key": "resource-explorer-off",
+     "tone": "warn",
+     "body": "Resource Explorer isn't turned on in us-east-1, so some resource types (such as ECS, VPC and DynamoDB) weren't listed. Everything else was checked."
+    }
+   ]
+  },
+  "ops": {
+   "false": {
+    "state": "incomplete",
+    "gap": "no_index"
+   },
+   "true": {
+    "state": "incomplete",
+    "gap": "no_index"
+   },
+   "null": {
+    "state": "incomplete",
+    "gap": "no_index"
+   }
+  },
+  "security": "Not checked yet: IAM roles and policies"
+ },
+ "3a": {
+  "connect": {
+   "connected": true,
+   "headline": "us-east-1 scanned, plus S3 buckets in every region and CloudFront (global)",
+   "headlineSub": "· other regions not scanned yet",
+   "lastScan": "Last scan finished today, 12:00 PM",
+   "lastScanFailed": false,
+   "chips": [
+    {
+     "key": "home",
+     "state": "complete",
+     "region": "us-east-1",
+     "note": "41 · home · complete"
+    },
+    {
+     "key": "global",
+     "state": "global",
+     "region": "global",
+     "note": "0 · CloudFront"
+    },
+    {
+     "key": "s3",
+     "state": "global",
+     "region": "S3 in other regions",
+     "note": "0"
+    },
+    {
+     "key": "other",
+     "state": "off",
+     "region": "other regions",
+     "note": "not scanned"
+    }
+   ],
+   "notes": [
+    {
+     "key": "home-only",
+     "tone": "info",
+     "title": "Only your home region is scanned today.",
+     "body": "Resources in your other enabled regions don't appear on this page and aren't in any count until multi-region scanning reaches your account."
+    }
+   ]
+  },
+  "ops": {
+   "false": {
+    "state": "complete"
+   },
+   "true": {
+    "state": "incomplete",
+    "gap": "not_finished"
+   },
+   "null": {
+    "state": "incomplete",
+    "gap": "not_finished"
+   }
+  },
+  "security": "1 region couldn't be checked · Not checked yet: IAM roles and policies"
+ },
+ "3b": {
+  "connect": {
+   "connected": true,
+   "headline": "us-east-1: last scan didn't finish",
+   "headlineSub": "· other regions not scanned yet",
+   "lastScan": "Last scan: today, 12:00 PM · didn't finish",
+   "lastScanFailed": true,
+   "chips": [
+    {
+     "key": "home",
+     "state": "failed",
+     "region": "us-east-1",
+     "note": "12 · home · last scan didn't finish"
+    },
+    {
+     "key": "other",
+     "state": "off",
+     "region": "other regions",
+     "note": "not scanned"
+    }
+   ],
+   "notes": [
+    {
+     "key": "home-only",
+     "tone": "info",
+     "title": "Only your home region is scanned today.",
+     "body": "Resources in your other enabled regions don't appear on this page and aren't in any count until multi-region scanning reaches your account."
+    }
+   ]
+  },
+  "ops": {
+   "false": {
+    "state": "incomplete",
+    "gap": "not_finished"
+   },
+   "true": {
+    "state": "incomplete",
+    "gap": "not_finished"
+   },
+   "null": {
+    "state": "incomplete",
+    "gap": "not_finished"
+   }
+  },
+  "security": "8 regions couldn't be checked · Not checked yet: IAM roles and policies"
+ },
+ "3c": {
+  "connect": {
+   "connected": true,
+   "headline": "us-east-1 scanned, plus S3 buckets in every region and CloudFront (global)",
+   "headlineSub": "· other regions not scanned yet",
+   "lastScan": "Last scan finished Dec 12, 6:00 AM",
+   "lastScanFailed": false,
+   "chips": [
+    {
+     "key": "home",
+     "state": "complete",
+     "region": "us-east-1",
+     "note": "8 · home · complete"
+    },
+    {
+     "key": "global",
+     "state": "global",
+     "region": "global",
+     "note": "0 · CloudFront"
+    },
+    {
+     "key": "s3",
+     "state": "global",
+     "region": "S3 in other regions",
+     "note": "0"
+    },
+    {
+     "key": "other",
+     "state": "off",
+     "region": "other regions",
+     "note": "not scanned"
+    }
+   ],
+   "notes": [
+    {
+     "key": "home-only",
+     "tone": "info",
+     "title": "Only your home region is scanned today.",
+     "body": "Resources in your other enabled regions don't appear on this page and aren't in any count until multi-region scanning reaches your account."
+    }
+   ]
+  },
+  "ops": {
+   "false": {
+    "state": "complete"
+   },
+   "true": {
+    "state": "incomplete",
+    "gap": "not_finished"
+   },
+   "null": {
+    "state": "incomplete",
+    "gap": "not_finished"
+   }
+  },
+  "security": "Not checked yet: IAM roles and policies"
+ }
+}

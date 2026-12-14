@@ -7,6 +7,7 @@ import { describeCoverage, warningNotes, type CoverageChip, type CoverageNote } 
 import type { RegionChip, RegionCoverageView, RegionNote } from './regionCoverage'
 import { REGION_COVERAGE_ID } from './RegionCoveragePanel'
 import { RichText } from './ScanTime'
+import { servicesExplorerNotes } from './redesignModel'
 
 export type CoverageState =
   | { status: 'loading' }
@@ -55,7 +56,7 @@ export function CoverageStrip({ state, statusHeadline, inTabWarnings, storedReso
   const [mountedAt] = useState(() => Date.now())
   const now = nowProp ?? mountedAt
   if (regionView) return <RegionCoverageStrip view={regionView} statusHeadline={statusHeadline} now={now} />
-  const view = state.status === 'ready' ? describeCoverage(state.coverage, now, inTabWarnings) : null
+  const view = state.status === 'ready' ? describeCoverage(state.coverage, now, inTabWarnings, undefined, servicesExplorerNotes(state.coverage)) : null
   const notes = view ? view.notes : warningNotes([], inTabWarnings)
 
   return (

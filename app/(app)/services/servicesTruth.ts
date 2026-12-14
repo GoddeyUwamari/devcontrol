@@ -27,6 +27,7 @@ import {
   scanIsRunning, scanNotCheckedWho, scanSoFar, type RedesignScanLine, type RedesignScanState, type RowStatus, type ScanLineTime,
 } from './redesignModel'
 import { homeRegionPromptShows } from './homeRegionModel'
+import { homeExplorerGap } from './coverage'
 
 // Flag-on prep (Nov 19): multiRegionOf tells a page the organization is switched on (`multi_region` present).
 export { homeRegionOf, multiRegionOf, scanIsRunning }
@@ -254,7 +255,12 @@ export function homeRegionCheck(c: ServicesCoverage): HomeRegionCheck | null {
     if (check && check.kind !== 'not_scanned') return check
   }
   const row = (c.region_status ?? []).find((r) => r.home)
-  return row ? checkOf(homeOnlyStatus(row, false).status) : null
+  if (!row) return null
+  const check = checkOf(homeOnlyStatus(row, false).status)
+  // PR-4 founder 2a: flag off, the scan that wrote the home row recorded no index / no view while the row reads
+  // ok: the Services card's home row reads Partial (homeOnlyRows), so the home check is "Partly checked" too.
+  if (check?.kind === 'checked' && homeExplorerGap(c)) return { kind: 'partial', label: HOME_PARTLY_CHECKED }
+  return check
 }
 
 // ── Home region on Connect AWS (PR 3d-2, D8) ──

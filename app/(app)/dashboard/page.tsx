@@ -57,7 +57,7 @@ import { computeRecommendedAction } from './recommendedAction'
 import { pickCostOpportunity, PRIORITY_BADGE } from './costOpportunity'
 import { analysisNotes } from './analysisNotes'
 import { complianceFacts } from './dashboardCompliance'
-import { REGION_COVERAGE_HREF, regionsPartlyChecked } from './regionPartial'
+import { partlyCheckedLink } from './regionPartial'
 import { scanCoverageRows } from './scanCoverage'
 import { lastCompletedScanIso } from '@/lib/scan-time'
 import { formatLocalWhen } from '@/lib/utils/localTime'
@@ -561,7 +561,8 @@ export default function DashboardPage() {
 
   // "Last scan finished <time> · runs every 6 hours": Services' scan line and the cadence rule.
   const headerLine = isDemoActive ? null : headerStatusLine({ coverage, now })
-  const partlyChecked = !isDemoActive && regionsPartlyChecked(coverage)
+  // PR-4: "Some regions partly checked", or (flag off, founder 2a + 1a) "Home region partly checked".
+  const partlyChecked = isDemoActive ? null : partlyCheckedLink(coverage)
   const anomalies = anomalyCoverage({ isDemoActive, plan: anomalyPlan, list: anomalyList, error: anomalyError, connectedAccountId, now })
   const freshness = isDemoActive ? [] : dataFreshnessSegments({
     costSummary, costSummaryError, coverage, cloudwatchCapturedAt, serviceCheckedAt: systemHealth?.lastUpdate, serviceStatus, anomalies: anomalies.freshness, now,
@@ -595,7 +596,8 @@ export default function DashboardPage() {
           awsHealth={isDemoActive ? null : awsAccounts?.health?.state ?? null}
           orgName={orgName}
           statusLine={headerLine}
-          partlyCheckedHref={partlyChecked ? REGION_COVERAGE_HREF : null}
+          partlyCheckedHref={partlyChecked?.href ?? null}
+          partlyCheckedLabel={partlyChecked?.label}
           isDemoActive={isDemoActive}
           liveUpdates={liveUpdates}
         />

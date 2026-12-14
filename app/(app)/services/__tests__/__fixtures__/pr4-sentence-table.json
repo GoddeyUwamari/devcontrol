@@ -1,0 +1,58 @@
+[
+ [
+  "resource_explorer_no_index",
+  "Resource Explorer isn't turned on in eu-west-2, so some resource types (such as ECS, VPC and DynamoDB) weren't listed. Everything else was checked.",
+  "Resource Explorer isn't turned on in eu-west-2, so some resource types (such as ECS, VPC and DynamoDB) weren't listed. Everything else was listed, but DevControl can't confirm when EC2 instances, RDS databases, load balancers or Lambda functions there are deleted, so deleted ones may still appear with their last-known status. Resources previously discovered through Resource Explorer may also still appear with their last-known status.",
+  "Resource Explorer isn't turned on in eu-west-2, so some resource types (such as ECS, VPC and DynamoDB) weren't listed. Your plan doesn't list those types either way. Everything else was listed, but DevControl can't confirm when EC2 instances or RDS databases there are deleted, so deleted ones may still appear with their last-known status.",
+  "Resource Explorer isn't turned on in eu-west-2, so some resource types (such as ECS, VPC and DynamoDB) weren't listed. Everything else was listed.",
+  "Resource Explorer isn't turned on in eu-west-2, so some resource types (such as ECS, VPC and DynamoDB) weren't listed. Everything else was listed, but DevControl can't confirm when some resources there are deleted, so deleted ones may still appear with their last-known status."
+ ],
+ [
+  "resource_explorer_no_view",
+  "Resource Explorer has no default view in eu-west-2, so some resource types (such as ECS, VPC and DynamoDB) weren't listed. Everything else was checked.",
+  "Resource Explorer has no default view in eu-west-2, so some resource types (such as ECS, VPC and DynamoDB) weren't listed. Everything else was listed, but DevControl can't confirm when EC2 instances, RDS databases, load balancers or Lambda functions there are deleted, so deleted ones may still appear with their last-known status. Resources previously discovered through Resource Explorer may also still appear with their last-known status.",
+  "Resource Explorer has no default view in eu-west-2, so some resource types (such as ECS, VPC and DynamoDB) weren't listed. Your plan doesn't list those types either way. Everything else was listed, but DevControl can't confirm when EC2 instances or RDS databases there are deleted, so deleted ones may still appear with their last-known status.",
+  "Resource Explorer has no default view in eu-west-2, so some resource types (such as ECS, VPC and DynamoDB) weren't listed. Everything else was listed.",
+  "Resource Explorer has no default view in eu-west-2, so some resource types (such as ECS, VPC and DynamoDB) weren't listed. Everything else was listed, but DevControl can't confirm when some resources there are deleted, so deleted ones may still appear with their last-known status."
+ ],
+ [
+  "resource_explorer_denied",
+  "AWS refused DevControl's access to Resource Explorer in eu-west-2, so some resource types (such as ECS, VPC and DynamoDB) weren't listed. Everything else was checked.",
+  "AWS refused DevControl's access to Resource Explorer in eu-west-2, so some resource types (such as ECS, VPC and DynamoDB) weren't listed. Everything else was listed, but DevControl can't confirm when EC2 instances, RDS databases, load balancers or Lambda functions there are deleted, so deleted ones may still appear with their last-known status. Resources previously discovered through Resource Explorer may also still appear with their last-known status.",
+  "AWS refused DevControl's access to Resource Explorer in eu-west-2, so some resource types (such as ECS, VPC and DynamoDB) weren't listed. Your plan doesn't list those types either way. Everything else was listed, but DevControl can't confirm when EC2 instances or RDS databases there are deleted, so deleted ones may still appear with their last-known status.",
+  "AWS refused DevControl's access to Resource Explorer in eu-west-2, so some resource types (such as ECS, VPC and DynamoDB) weren't listed. Everything else was listed.",
+  "AWS refused DevControl's access to Resource Explorer in eu-west-2, so some resource types (such as ECS, VPC and DynamoDB) weren't listed. Everything else was listed, but DevControl can't confirm when some resources there are deleted, so deleted ones may still appear with their last-known status."
+ ],
+ [
+  "resource_explorer_throttled",
+  "AWS was busy and limited our Resource Explorer requests in eu-west-2, so some resource types (such as ECS, VPC and DynamoDB) weren't listed this time. Everything else was checked. The next scan tries again.",
+  "AWS was busy and limited our Resource Explorer requests in eu-west-2, so some resource types (such as ECS, VPC and DynamoDB) weren't listed this time. Everything else was listed, but DevControl couldn't confirm this time when EC2 instances, RDS databases, load balancers or Lambda functions there were deleted, so deleted ones may still appear with their last-known status. Resources previously discovered through Resource Explorer may also still appear with their last-known status. The next scan tries again.",
+  "AWS was busy and limited our Resource Explorer requests in eu-west-2, so some resource types (such as ECS, VPC and DynamoDB) weren't listed this time. Your plan doesn't list those types either way. Everything else was listed, but DevControl couldn't confirm this time when EC2 instances or RDS databases there were deleted, so deleted ones may still appear with their last-known status. The next scan tries again.",
+  "AWS was busy and limited our Resource Explorer requests in eu-west-2, so some resource types (such as ECS, VPC and DynamoDB) weren't listed this time. Everything else was listed. The next scan tries again.",
+  "AWS was busy and limited our Resource Explorer requests in eu-west-2, so some resource types (such as ECS, VPC and DynamoDB) weren't listed this time. Everything else was listed, but DevControl couldn't confirm this time when some resources there were deleted, so deleted ones may still appear with their last-known status. The next scan tries again."
+ ],
+ [
+  "resource_explorer_failed",
+  "Resource Explorer ran into an error in eu-west-2, so some resource types (such as ECS, VPC and DynamoDB) weren't listed this time. Everything else was checked. The next scan tries again.",
+  "Resource Explorer ran into an error in eu-west-2, so some resource types (such as ECS, VPC and DynamoDB) weren't listed this time. Everything else was listed, but DevControl couldn't confirm this time when EC2 instances, RDS databases, load balancers or Lambda functions there were deleted, so deleted ones may still appear with their last-known status. Resources previously discovered through Resource Explorer may also still appear with their last-known status. The next scan tries again.",
+  "Resource Explorer ran into an error in eu-west-2, so some resource types (such as ECS, VPC and DynamoDB) weren't listed this time. Your plan doesn't list those types either way. Everything else was listed, but DevControl couldn't confirm this time when EC2 instances or RDS databases there were deleted, so deleted ones may still appear with their last-known status. The next scan tries again.",
+  "Resource Explorer ran into an error in eu-west-2, so some resource types (such as ECS, VPC and DynamoDB) weren't listed this time. Everything else was listed. The next scan tries again.",
+  "Resource Explorer ran into an error in eu-west-2, so some resource types (such as ECS, VPC and DynamoDB) weren't listed this time. Everything else was listed, but DevControl couldn't confirm this time when some resources there were deleted, so deleted ones may still appear with their last-known status. The next scan tries again."
+ ],
+ [
+  "resource_explorer_no_indexgroup (2+ regions)",
+  "— (one row per region today)",
+  "Resource Explorer isn't turned on in these regions, so some resource types (such as ECS, VPC and DynamoDB) weren't listed. Everything else was listed.",
+  "Resource Explorer isn't turned on in these regions, so some resource types (such as ECS, VPC and DynamoDB) weren't listed. Your plan doesn't list those types either way. Everything else was listed.",
+  "same as paid",
+  "a group is always written by the described scan"
+ ],
+ [
+  "resource_explorer_no_viewgroup (2+ regions)",
+  "— (one row per region today)",
+  "Resource Explorer has no default view in these regions, so some resource types (such as ECS, VPC and DynamoDB) weren't listed. Everything else was listed.",
+  "Resource Explorer has no default view in these regions, so some resource types (such as ECS, VPC and DynamoDB) weren't listed. Your plan doesn't list those types either way. Everything else was listed.",
+  "same as paid",
+  "a group is always written by the described scan"
+ ]
+]
