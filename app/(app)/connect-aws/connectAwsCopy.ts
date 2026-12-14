@@ -76,7 +76,7 @@ export const READ_ONLY_ACCESS_NOTE = 'Already connected with ReadOnlyAccess? It 
 // offered template version is '2' (offeredTemplate.ts); never says "rightsizing".
 export const ITEM_CO_NAME = 'DevControlComputeOptimizerRead'
 export const ITEM_CO_BEFORE = 'An inline policy named '
-export const ITEM_CO_AFTER = ' with the JSON below. It allows three reads from AWS Compute Optimizer and denies every Compute Optimizer action that changes it. DevControl doesn’t use it yet; it’s included so a planned DevControl feature can use it without another change to your role.'
+export const ITEM_CO_AFTER = ' with the JSON below. It allows four reads from AWS Compute Optimizer and denies every Compute Optimizer action that changes it. DevControl doesn’t use it yet; it’s included so a planned DevControl feature can use it without another change to your role.'
 export const ITEM_DE_NAME = 'DevControlDenyExtras'
 export const ITEM_DE_BEFORE = 'An inline policy named '
 export const ITEM_DE_AFTER = ' with the JSON below. It only denies. AWS added ten actions to SecurityAudit and ViewOnlyAccess in November 2026 that DevControl doesn’t use, and this policy denies them: six reads that can return content you store in AWS services, three IAM Access Analyzer checks that AWS bills per call, and one action AWS’s own action list classifies as a write.'
