@@ -56,6 +56,20 @@ const dashRow = (c: ServicesCoverage, consolidated = false) => scanCoverageRows(
 } as unknown as Parameters<typeof scanCoverageRows>[0]).find((r) => r.key === 'resources')!
 const legacy = (c: ServicesCoverage) => describeRegionCoverage(c, NOW, [], servicesExplorerNotes(c))!
 
+/**
+ * Review L-1 / N-3: a flag-off workspace (rolled back, no earlier_regions) still listing a STALE non-home row from an
+ * old multi-region scan: partial, a Resource Explorer failure code, 6 resources stored. The newest (home-only) job's
+ * types must not be named for it, nor the plan line.
+ */
+function withStaleRow(base: ServicesCoverage): ServicesCoverage {
+  const c = clone(base)
+  c.region_status = c.region_status!.map((r) => r.region !== 'eu-west-1' ? r
+    : { ...r, status: 'partial', last_error_code: THROTTLED, stale: true, last_scan_finished_at: F.OLD, last_success_at: F.OLD })
+  c.regions = [...c.regions, { region: 'eu-west-1', count: 6 }]
+  return c
+}
+const STALE_TYPE_FREE = resourceExplorerSentence(THROTTLED, 'eu-west-1', null, 6)!
+
 // ── Locked sentences (the shared sentence for a home region, from the builder table above) ──
 const PAID_NO_VIEW_23 = "Resource Explorer has no default view in us-east-1, so some resource types (such as ECS, VPC and DynamoDB) weren't listed. Everything else was listed, but DevControl can't confirm when EC2 instances, RDS databases, load balancers or Lambda functions there are deleted, so deleted ones may still appear with their last-known status. Resources previously discovered through Resource Explorer may also still appear with their last-known status."
 const FREE_NO_INDEX_4 = "Resource Explorer isn't turned on in us-east-1, so some resource types (such as ECS, VPC and DynamoDB) weren't listed. Your plan doesn't list those types either way. Everything else was listed, but DevControl can't confirm when EC2 instances or RDS databases there are deleted, so deleted ones may still appear with their last-known status."
@@ -147,7 +161,7 @@ describe('B · D6 grouping (Services card, multi-region)', () => {
       kind: 'group', label: '12 regions partly checked · Resource Explorer has no default view', regionsLabel: 'Regions where Resource Explorer has no default view',
       resources: 0, status: { key: 'partial', label: 'Partial' }, details: TABLE[6][2],
     })
-    expect(g.regions).toEqual(F.founder.multi_region.regions.filter((r: any) => r.error_code === NO_VIEW).map((r: any) => r.region))
+    expect(g.regions).toEqual(F.founder.multi_region.regions.filter((r: { error_code: string | null }) => r.error_code === NO_VIEW).map((r: { region: string }) => r.region))
     expect(g.regionOptIn).toBeUndefined()
     expect(g.details).not.toContain('deleted')
     const regionRows = card(F.founder).rows.filter((r) => r.kind === 'region').map((r) => r.label)
@@ -335,6 +349,37 @@ describe('C · founder 2a (flag off): the home row the scan said was partly list
     expect(homeExplorerGap(newest)!.types).toEqual(F.PAID_TYPES)
   })
 
+  it('review L-1: a stale flag-off partial row names no types and shows no plan line (its scan is not the newest)', () => {
+    expect(STALE_TYPE_FREE).toBe("AWS was busy and limited our Resource Explorer requests in eu-west-1, so some resource types (such as ECS, VPC and DynamoDB) weren't listed this time. Everything else was listed, but DevControl couldn't confirm this time when some resources there were deleted, so deleted ones may still appear with their last-known status. The next scan tries again.")
+    const paid = row(withStaleRow(F.offPaid), 'region-eu-west-1')
+    expect(paid).toMatchObject({ status: { key: 'partial' }, resources: 6, details: STALE_TYPE_FREE })
+    const free = row(withStaleRow(F.offFree), 'region-eu-west-1')
+    expect(free.details).toBe(STALE_TYPE_FREE)
+    for (const d of [paid.details, free.details]) {
+      expect(d).not.toMatch(/EC2|RDS|load balancers|Lambda/)
+      expect(d).not.toContain("Your plan doesn't list")
+      expect(d).not.toContain('previously discovered')
+    }
+    // Control: the same row NOT stale is the newest job's, so its types are named (Free: and the plan line).
+    const fresh = clone(withStaleRow(F.offFree))
+    fresh.region_status!.find((r) => r.region === 'eu-west-1')!.stale = false
+    expect(row(fresh, 'region-eu-west-1').details).toBe(resourceExplorerSentence(THROTTLED, 'eu-west-1', F.FREE_TYPES, 6))
+    expect(row(fresh, 'region-eu-west-1').details).toContain("Your plan doesn't list those types either way.")
+  })
+
+  it('review N-2: a home row finishing exactly at the job\'s started_at was written by that job (lower bound inclusive)', () => {
+    const c: ServicesCoverage = clone(F.offPaid)
+    const home = c.region_status!.find((r) => r.home)!
+    home.last_scan_finished_at = c.last_scan!.started_at
+    expect(homeScanWriter(c)).toMatchObject({ job: c.last_scan, completed: true })
+    expect(homeExplorerGap(c)).toEqual({ code: NO_VIEW, types: F.PAID_TYPES, completed: true })
+    expect(homeRow(c).status!.key).toBe('partial')
+    // One millisecond earlier is outside both jobs (they start at the same time here).
+    const before = clone(c)
+    before.region_status!.find((r) => r.home)!.last_scan_finished_at = new Date(Date.parse(c.last_scan!.started_at!) - 1).toISOString()
+    expect(homeScanWriter(before)).toBeNull()
+  })
+
   it('founder Q4: an empty list from the API is not known: type-free card sentence, no plan line; no Dashboard deletion clause', () => {
     const c = clone(F.offPaid)
     c.resource_types = []
@@ -346,7 +391,6 @@ describe('C · founder 2a (flag off): the home row the scan said was partly list
 })
 
 describe('D · the switch-off window (R4-L3 = 1a, R41-L1 = A, R41-N1)', () => {
-  const neutralNotes = (lines: { key: string }[]) => lines.filter((l) => l.key.endsWith(RESOURCE_EXPLORER_UNATTRIBUTED_KEY))
   const reNotes = (lines: { key: string }[]) => lines.filter((l) => l.key.includes('resource-explorer'))
 
   it('the window: flag off AND the newest job checked other regions', () => {
@@ -438,6 +482,16 @@ describe('E · the older panel (not live): one shared wording source (founder Q3
     expect(v.filter((n) => n.text === resourceExplorerSentence(THROTTLED, 'us-east-1', F.PAID_TYPES, 23))).toEqual([{ key: 'status-us-east-1', text: resourceExplorerSentence(THROTTLED, 'us-east-1', F.PAID_TYPES, 23) }])
     expect(v.filter((n) => n.text === REDESIGN_COPY.unattributed)).toHaveLength(1)
     expect(v.map((n) => n.key)).not.toContain('warning-resource-explorer-throttled')
+  })
+
+  it('review N-3: a stale non-home row names no types; the same row not stale names the newest job\'s', () => {
+    const stale = legacy(withStaleRow(F.offFree)).rows.find((r) => r.key === 'region-eu-west-1')!
+    expect(stale.details.join('')).toContain(STALE_TYPE_FREE)
+    expect(stale.details.join('')).not.toContain("Your plan doesn't list")
+    const freshCov = clone(withStaleRow(F.offFree))
+    freshCov.region_status!.find((r) => r.region === 'eu-west-1')!.stale = false
+    const fresh = legacy(freshCov).rows.find((r) => r.key === 'region-eu-west-1')!
+    expect(fresh.details.join('')).toContain(resourceExplorerSentence(THROTTLED, 'eu-west-1', F.FREE_TYPES, 6)!)
   })
 
   it('the S-1 rule still holds with the shared wording: no note pins another region\'s failure code on home', () => {
