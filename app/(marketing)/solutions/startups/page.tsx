@@ -20,7 +20,7 @@ export default function StartupsPage() {
   const isTablet = width >= 640 && width < 1024
 
   const features = [
-    { icon: DollarSign, title: 'Stop AWS Bill Shock', desc: 'Get instant visibility into every dollar of AWS spend. AI recommendations find idle resources, right-sizing opportunities, and budget leaks before your next invoice.', highlight: true },
+    { icon: DollarSign, title: 'Stop AWS Bill Shock', desc: 'Get instant visibility into every dollar of AWS spend. AI recommendations find idle resources, right-sizing opportunities (coming soon), and budget leaks before your next invoice.', highlight: true },
     { icon: Zap, title: 'Ship Faster with DORA Metrics', desc: 'Automatically track deployment frequency, lead time, change failure rate, and MTTR. Show your Series A investors Elite-tier engineering velocity with real data.' },
     { icon: Shield, title: 'SOC 2 Readiness from Day One', desc: 'Technical evidence and readiness gaps for your SOC 2 program from day one. Stop losing enterprise deals because you can\'t answer security questionnaires fast enough.' },
     { icon: Clock, title: '15-Minute Setup', desc: 'Read-only IAM role, no agents, no code changes. Connect your AWS account and get your first insights in under 15 minutes — not days or weeks.' },

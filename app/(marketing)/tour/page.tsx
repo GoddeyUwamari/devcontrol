@@ -218,7 +218,7 @@ function DoraMock() {
 function ActionsMock() {
   const actions = [
     { title: 'Terminate 3 idle EC2 instances', desc: 'Running at <5% CPU for 14+ days in us-east-1', savings: '$340/mo', severity: 'warn' },
-    { title: 'Right-size RDS db.r5.2xlarge', desc: 'Memory usage consistently under 20%', savings: '$180/mo', severity: 'info' },
+    { title: 'Right-size RDS db.r5.2xlarge (planned)', desc: 'Memory usage consistently under 20%', savings: '$180/mo', severity: 'info' },
     { title: 'Block public S3 bucket access', desc: 'logs-prod has public read ACL enabled', savings: 'Security', severity: 'fail' },
   ]
   const severityColor = { warn: '#f59e0b', info: '#7c3aed', fail: '#ef4444' }

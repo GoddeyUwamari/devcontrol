@@ -43,7 +43,7 @@ function CostHero() {
 
           <p className="text-lg md:text-xl text-muted-foreground max-w-3xl mx-auto mb-6 leading-relaxed">
             DevControl analyzes your AWS infrastructure to find unused resources, rightsizing
-            opportunities, and Reserved Instance savings—with actionable recommendations you can implement today.
+            opportunities (coming soon), and Reserved Instance savings—with actionable recommendations you can implement today.
           </p>
 
           <div className="flex flex-col sm:flex-row gap-3 justify-center items-center mb-8">
@@ -246,7 +246,7 @@ function UseCasesSection() {
     },
     {
       problem: 'Oversized production instances',
-      solution: 'Rightsizing analysis identified instances using less than 10% of capacity',
+      solution: 'Rightsizing analysis (coming soon) identified instances using less than 10% of capacity',
       savings: '$12,000/mo',
       icon: TrendingDown,
     },
