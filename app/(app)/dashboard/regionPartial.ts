@@ -24,18 +24,53 @@
  * they keep the Services page's own wording (organisingLine).
  */
 import type { ServicesCoverage } from '@/lib/services/aws-services.service'
-import { DISCOVERY_WARNING_RESOURCE_EXPLORER_NO_VIEW } from '../services/coverage'
+import { DISCOVERY_WARNING_RESOURCE_EXPLORER_NO_VIEW, homeExplorerGap, joinOr, reconciledTypeNames } from '../services/coverage'
 import { multiRegionOf, organisingLine, REGION_COVERAGE_HREF } from '../services/redesignModel'
 
 export { REGION_COVERAGE_HREF }
 
 export const SOME_REGIONS_PARTLY_CHECKED = 'Some regions partly checked'
 export const REGIONS_PARTLY_CHECKED_LEAD = 'Some regions were partly checked.'
-const RESOURCE_TYPES = 'so some resource types (such as ECS, VPC and DynamoDB) couldn\'t be listed there. Other checks still ran normally.'
+const LISTED_THERE = 'so some resource types (such as ECS, VPC and DynamoDB) couldn\'t be listed there'
+const OTHER_CHECKS = ' Other checks still ran normally.'
+const RESOURCE_TYPES = `${LISTED_THERE}.${OTHER_CHECKS}`
+const NO_DEFAULT_VIEW = "Resource Explorer doesn't have a default view"
 
-export function noViewSentence(counts: { n: number; m: number } | null): string {
+/** PR-4 (multi-region, review M-3): a counted no-view region has resources listed (proposed42 proposedDashboardSentence). */
+export const SOME_DELETED_MAY_APPEAR = ', and some deleted resources there may still appear with their last-known status'
+
+/** PR-4 founder 1a: the header link for a flag-off workspace under 2a (R4-N4: DashboardHero's label prop). */
+export const HOME_REGION_PARTLY_CHECKED = 'Home region partly checked'
+/** PR-4 founder 1a: the lead of the flag-off home-region sentence. */
+export const HOME_REGION_PARTLY_CHECKED_LEAD = 'Your home region was partly checked.'
+
+export function noViewSentence(counts: { n: number; m: number } | null, someDeleted = false): string {
   const where = counts ? `in ${counts.n} of ${counts.m} ${counts.m === 1 ? 'region' : 'regions'}` : 'in some regions'
-  return `${REGIONS_PARTLY_CHECKED_LEAD} Resource Explorer doesn't have a default view ${where}, ${RESOURCE_TYPES}`
+  const tail = someDeleted ? `${LISTED_THERE}${SOME_DELETED_MAY_APPEAR}.${OTHER_CHECKS}` : RESOURCE_TYPES
+  return `${REGIONS_PARTLY_CHECKED_LEAD} ${NO_DEFAULT_VIEW} ${where}, ${tail}`
+}
+
+/**
+ * PR-4 founder 2a + 1a (flag off): the Resources sentence when the scan that wrote the home row recorded
+ * no index / no view while the row reads ok (coverage.ts homeExplorerGap); null otherwise. The region comes
+ * from the API. The deletion clause names the reconciled types of that scan (R4-N1), only with resources
+ * listed in the home region; "Other checks still ran normally." only when that scan completed (R4-L1).
+ */
+export function homeRegionPartialSentence(coverage: ServicesCoverage): string | null {
+  const gap = homeExplorerGap(coverage)
+  const home = coverage.scope.home_region
+  if (!gap || !home) return null
+  const head = gap.code === DISCOVERY_WARNING_RESOURCE_EXPLORER_NO_VIEW ? `${NO_DEFAULT_VIEW} in ${home.region}` : `Resource Explorer isn't turned on in ${home.region}`
+  const named = reconciledTypeNames(gap.types)
+  const deleted = (home.count ?? 0) > 0 && named.length > 0 ? `, and deleted ${joinOr(named)} there may still appear with their last-known status` : ''
+  return `${HOME_REGION_PARTLY_CHECKED_LEAD} ${head}, ${LISTED_THERE}${deleted}.${gap.completed ? OTHER_CHECKS : ''}`
+}
+
+/** PR-4: a no-view region the multi-region sentence counts, written by the described scan, with resources listed. */
+function noViewRegionHasResources(coverage: ServicesCoverage): boolean {
+  const mr = multiRegionOf(coverage)
+  return !!mr && mr.regions.some((r) => r.error_code === DISCOVERY_WARNING_RESOURCE_EXPLORER_NO_VIEW
+    && (r.result_of === 'latest_scan' || r.result_of === 'running_scan') && (r.resources ?? 0) > 0)
 }
 
 /**
@@ -81,10 +116,21 @@ export function noViewCounts(coverage: ServicesCoverage): { n: number; m: number
 
 /** The partly-checked sentence for "What this scan covers", or null when no region was partly checked. */
 export function regionPartialSentence(coverage: ServicesCoverage | undefined): string | null {
-  if (!coverage || !regionsPartlyChecked(coverage)) return null
+  if (!coverage) return null
+  if (!regionsPartlyChecked(coverage)) return homeRegionPartialSentence(coverage)
   const counts = noViewCounts(coverage)
   if (counts === null) return REGIONS_PARTLY_CHECKED_LEAD
-  return noViewSentence(counts === 'unknown' ? null : counts)
+  return noViewSentence(counts === 'unknown' ? null : counts, noViewRegionHasResources(coverage))
+}
+
+/**
+ * The header's partly-checked link: "Some regions partly checked" whenever regionsPartlyChecked (unchanged,
+ * R4-L4); otherwise, flag off under founder 2a, "Home region partly checked" (founder 1a, same target).
+ */
+export function partlyCheckedLink(coverage: ServicesCoverage | undefined): { href: string; label: string } | null {
+  if (!coverage) return null
+  if (regionsPartlyChecked(coverage)) return { href: REGION_COVERAGE_HREF, label: SOME_REGIONS_PARTLY_CHECKED }
+  return homeExplorerGap(coverage) ? { href: REGION_COVERAGE_HREF, label: HOME_REGION_PARTLY_CHECKED } : null
 }
 
 /** The Resources row: the Services page's own organising line, then the partly-checked sentence when there is one. */

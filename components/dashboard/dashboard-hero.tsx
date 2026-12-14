@@ -27,6 +27,8 @@ interface DashboardHeroProps {
   statusLine?: string | null
   /** Where the "Some regions partly checked" link goes; null when no region was partly checked (regionPartial.ts). */
   partlyCheckedHref?: string | null
+  /** PR-4 (R4-N4): the link's words (regionPartial.ts partlyCheckedLink); absent: "Some regions partly checked". */
+  partlyCheckedLabel?: string
   /** Demo mode: the persistent "Demo data, sample figures" label. */
   isDemoActive?: boolean
   /**
@@ -102,7 +104,7 @@ export function ConnectionChip({ awsConnection, awsHealth = null }: { awsConnect
  * ending in the live status, then the partly-checked link. No line starts with "·": the
  * separators are desktop only. Desktop renders exactly as before.
  */
-export function DashboardHero({ awsConnection, awsHealth = null, orgName, statusLine = null, partlyCheckedHref = null, isDemoActive = false, liveUpdates = null }: DashboardHeroProps) {
+export function DashboardHero({ awsConnection, awsHealth = null, orgName, statusLine = null, partlyCheckedHref = null, partlyCheckedLabel = PARTLY_CHECKED_LINK, isDemoActive = false, liveUpdates = null }: DashboardHeroProps) {
   const sep = <span aria-hidden="true" className="text-ink-muted max-sm:hidden">·</span>
   const parts: { key: string; node: ReactNode }[] = []
   if (orgName) parts.push({ key: 'org', node: <span className="font-medium text-ink" data-testid="dashboard-workspace">{orgName}</span> })
@@ -117,7 +119,7 @@ export function DashboardHero({ awsConnection, awsHealth = null, orgName, status
           className="inline-flex items-center gap-1 text-ink-muted underline decoration-dotted underline-offset-4 hover:text-ink"
           data-testid="dashboard-partly-checked"
         >
-          {PARTLY_CHECKED_LINK}
+          {partlyCheckedLabel}
           <Info size={12} strokeWidth={DASHBOARD_ICON_STROKE} aria-hidden="true" />
         </Link>
       ),
