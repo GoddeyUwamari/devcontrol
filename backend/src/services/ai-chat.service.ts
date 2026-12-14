@@ -861,12 +861,12 @@ ${utilizationPhrase}
 
 **💰 Cost / impact**
 
-Underutilized resources typically represent 20-40% potential savings when rightsized.
+Underutilized resources typically represent 20-40% potential savings when rightsized (general guidance, not a DevControl estimate).
 
 **✅ Recommended actions**
 
 1. Review CloudWatch metrics for CPU and memory utilization
-2. Consider downsizing instances with <20% average utilization
+2. Consider downsizing instances with <20% average utilization (general guidance, not a DevControl estimate)
 3. Implement scheduling for non-production workloads
 
 *Note: AI service temporarily unavailable - this is a simplified analysis.*`;

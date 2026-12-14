@@ -21,7 +21,7 @@ export default function CostOptimizationPage() {
   const isTablet = width >= 640 && width < 1024
 
   const features = [
-    { icon: TrendingDown, title: 'AI Cost Recommendations', desc: 'Machine learning analyzes your usage patterns and recommends right-sizing, reserved instances, and idle resource elimination automatically.' },
+    { icon: TrendingDown, title: 'AI Cost Recommendations', desc: 'Machine learning analyzes your usage patterns and recommends right-sizing (coming soon), reserved instances, and idle resource elimination automatically.' },
     { icon: BarChart3, title: 'Real-time Spend Tracking', desc: 'Live cost dashboard broken down by service, team, environment, and tag. Know exactly where every dollar goes — no surprises at month end.' },
     { icon: AlertTriangle, title: 'Anomaly Detection (coming soon)', desc: 'Spend anomaly detection isn\'t active yet, so DevControl sends no anomaly alerts today.' },
     { icon: PieChart, title: 'Cost Forecasting', desc: 'Predict next month\'s AWS bill from your recent daily spend.' },
@@ -31,8 +31,8 @@ export default function CostOptimizationPage() {
 
   const steps = [
     { step: '01', title: 'Connect in 15 Minutes', desc: 'Grant read-only IAM access. DevControl immediately starts analyzing your spend across all accounts and services.' },
-    { step: '02', title: 'AI Finds the Waste', desc: 'Our cost intelligence engine scans for idle resources, right-sizing opportunities, and reserved instance gaps within minutes.' },
-    { step: '03', title: 'Act on Recommendations', desc: 'One-click savings reports show exactly what to cut, resize, or commit — with projected savings before you make any change.' },
+    { step: '02', title: 'AI Finds the Waste', desc: 'Our cost intelligence engine scans for idle resources, right-sizing opportunities (coming soon), and reserved instance gaps within minutes.' },
+    { step: '03', title: 'Act on Recommendations', desc: 'One-click savings reports show exactly what to cut, resize (coming soon), or commit — with projected savings before you make any change.' },
   ]
 
   return (
@@ -308,7 +308,7 @@ export default function CostOptimizationPage() {
               <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
                 {[
                   'Identify idle EC2, RDS, and EBS resources instantly',
-                  'Right-sizing recommendations with projected savings',
+                  'Right-sizing recommendations with projected savings (coming soon)',
                   'Reserved instance gaps flagged automatically',
                   'Per-service cost breakdown across all regions',
                 ].map(point => (

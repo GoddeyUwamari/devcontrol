@@ -16,7 +16,7 @@ export const costFeatures = [
   },
   {
     icon: TrendingDown,
-    title: 'Rightsizing Recommendations',
+    title: 'Rightsizing Recommendations (coming soon)',
     description:
       'AI-powered analysis of CPU, memory, and network utilization to recommend optimal instance types and sizes.',
   },

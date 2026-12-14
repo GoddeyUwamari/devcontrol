@@ -76,7 +76,7 @@ describe('PR4c: /ai-reports with no AWS account connected', () => {
     expect(card.previousElementSibling).toBe(activityTile().parentElement)
     // Kept: the report descriptions.
     expect(screen.getByText('Available Reports')).toBeInTheDocument()
-    expect(screen.getByText('Identify unused resources, rightsizing opportunities, and immediate savings.')).toBeInTheDocument()
+    expect(screen.getByText('Identify unused resources, rightsizing opportunities (coming soon), and immediate savings.')).toBeInTheDocument()
   })
 
   it('connection loading: the skeleton only', async () => {

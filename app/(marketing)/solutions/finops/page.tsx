@@ -21,7 +21,7 @@ export default function FinOpsPage() {
   const isTablet = width >= 640 && width < 1024
 
   const features = [
-    { icon: DollarSign, title: 'AI Cost Recommendations', desc: 'Machine learning identifies idle resources, right-sizing opportunities, and reserved instance gaps. Every recommendation comes with projected savings before you act.' },
+    { icon: DollarSign, title: 'AI Cost Recommendations', desc: 'Machine learning identifies idle resources, right-sizing opportunities (coming soon), and reserved instance gaps. Every recommendation comes with projected savings before you act.' },
     { icon: BarChart3, stat: '30%', statSub: 'typical cost reduction', title: 'Real-Time Spend Tracking', desc: 'Live cost breakdown by service, team, environment, and tag. Allocate every dollar of AWS spend to the right cost center — automatically, without manual tagging.' },
     { icon: Bell, title: 'Anomaly Detection (coming soon)', desc: 'Spend anomaly detection isn\'t active yet, so DevControl sends no anomaly alerts today.' },
     { icon: TrendingDown, title: 'Predictive Cost Forecasting', desc: 'Predict next month\'s AWS bill from your recent daily spend.' },
@@ -46,7 +46,7 @@ export default function FinOpsPage() {
       bg: 'rgba(14,165,233,0.06)',
       border: 'rgba(14,165,233,0.2)',
       desc: 'AI-powered recommendations that find waste and surface savings opportunities automatically.',
-      items: ['Idle resource detection', 'Right-sizing recommendations', 'Reserved instance analysis'],
+      items: ['Idle resource detection', 'Right-sizing recommendations (coming soon)', 'Reserved instance analysis'],
     },
     {
       phase: 'Operate',

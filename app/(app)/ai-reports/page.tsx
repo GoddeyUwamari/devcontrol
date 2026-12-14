@@ -361,7 +361,7 @@ export default function AIReportsPage() {
                     <div>
                       <p className="text-ui font-semibold text-slate-900 mb-1">{tc.title}</p>
                       <p className="text-meta text-ink-muted leading-relaxed">
-                        {type === 'cost_analysis' ? 'Identify unused resources, rightsizing opportunities, and immediate savings.'
+                        {type === 'cost_analysis' ? 'Identify unused resources, rightsizing opportunities (coming soon), and immediate savings.'
                           : type === 'security' ? 'Detect misconfigurations, IAM issues, and compliance gaps.'
                           : type === 'infrastructure' ? 'Analyze performance, bottlenecks, and reliability across services.'
                           : 'Board-ready insights combining cost, security, and performance.'}

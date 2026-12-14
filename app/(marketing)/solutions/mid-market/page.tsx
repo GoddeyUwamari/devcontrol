@@ -23,7 +23,7 @@ const problems = [
   {
     icon: DollarSign,
     problem: 'Cloud costs growing faster than revenue — no visibility into which team is spending what',
-    solution: 'Cost attribution by team and project. Automated rightsizing recommendations surface $15–40K in monthly savings on average.',
+    solution: 'Cost attribution by team and project. Automated rightsizing recommendations (coming soon) surface $15–40K in monthly savings on average.',
   },
   {
     icon: Users,

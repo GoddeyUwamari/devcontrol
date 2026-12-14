@@ -222,7 +222,7 @@ function CategoriesSection({ isMobile, isTablet }: ResponsiveProps) {
       icon: BarChart3,
       links: [
         { title: 'Cost Analysis', href: '/docs' },
-        { title: 'Rightsizing', href: '/docs' },
+        { title: 'Rightsizing (coming soon)', href: '/docs' },
         { title: 'Reserved Instances', href: '/docs' },
       ],
     },
