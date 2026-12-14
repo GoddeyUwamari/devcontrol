@@ -4,7 +4,7 @@
    "connected": true,
    "headline": "us-east-1 scanned, plus S3 buckets in every region and CloudFront (global)",
    "headlineSub": "· other regions not scanned yet",
-   "lastScan": "Last scan finished today, 7:00 AM",
+   "lastScan": "Last scan finished today, 12:00 PM",
    "lastScanFailed": false,
    "chips": [
     {
@@ -61,7 +61,7 @@
    "connected": true,
    "headline": "us-east-1 scanned, plus S3 buckets in every region and CloudFront (global)",
    "headlineSub": "· other regions not scanned yet",
-   "lastScan": "Last scan finished today, 7:00 AM",
+   "lastScan": "Last scan finished today, 12:00 PM",
    "lastScanFailed": false,
    "chips": [
     {
@@ -124,7 +124,7 @@
    "connected": true,
    "headline": "us-east-1 scanned, plus S3 buckets in every region and CloudFront (global)",
    "headlineSub": "· other regions not scanned yet",
-   "lastScan": "Last scan finished today, 7:00 AM",
+   "lastScan": "Last scan finished today, 12:00 PM",
    "lastScanFailed": false,
    "chips": [
     {
@@ -187,7 +187,7 @@
    "connected": true,
    "headline": "us-east-1 scanned, plus S3 buckets in every region and CloudFront (global)",
    "headlineSub": "· other regions not scanned yet",
-   "lastScan": "Last scan finished today, 7:00 AM",
+   "lastScan": "Last scan finished today, 12:00 PM",
    "lastScanFailed": false,
    "chips": [
     {
@@ -250,7 +250,7 @@
    "connected": true,
    "headline": "us-east-1 scanned",
    "headlineSub": "· other regions not scanned yet",
-   "lastScan": "Scan in progress since 8:20 AM · showing results from today, 7:00 AM",
+   "lastScan": "Scan in progress since 1:20 PM · showing results from today, 12:00 PM",
    "lastScanFailed": false,
    "chips": [
     {
@@ -296,7 +296,7 @@
    "connected": true,
    "headline": "us-east-1: last scan didn't finish",
    "headlineSub": "· other regions not scanned yet",
-   "lastScan": "Last scan: today, 7:00 AM · didn't finish",
+   "lastScan": "Last scan: today, 12:00 PM · didn't finish",
    "lastScanFailed": true,
    "chips": [
     {
@@ -347,7 +347,7 @@
    "connected": true,
    "headline": "eu-west-1 scanned, plus S3 buckets in every region and CloudFront (global)",
    "headlineSub": "· other regions not scanned yet",
-   "lastScan": "Last scan finished today, 7:00 AM",
+   "lastScan": "Last scan finished today, 12:00 PM",
    "lastScanFailed": false,
    "chips": [
     {
@@ -410,7 +410,7 @@
    "connected": true,
    "headline": "us-east-1 scanned, plus S3 buckets in every region and CloudFront (global)",
    "headlineSub": "· other regions not scanned yet",
-   "lastScan": "Last scan finished today, 7:00 AM",
+   "lastScan": "Last scan finished today, 12:00 PM",
    "lastScanFailed": false,
    "chips": [
     {
@@ -483,7 +483,7 @@
    "connected": true,
    "headline": "us-east-1 scanned, plus S3 buckets in every region and CloudFront (global)",
    "headlineSub": "· other regions not scanned yet",
-   "lastScan": "Last scan finished today, 7:00 AM",
+   "lastScan": "Last scan finished today, 12:00 PM",
    "lastScanFailed": false,
    "chips": [
     {
@@ -556,7 +556,7 @@
    "connected": true,
    "headline": "us-east-1 scanned, plus S3 buckets in every region and CloudFront (global)",
    "headlineSub": "· other regions not scanned yet",
-   "lastScan": "Last scan finished today, 7:00 AM",
+   "lastScan": "Last scan finished today, 12:00 PM",
    "lastScanFailed": false,
    "chips": [
     {
@@ -619,7 +619,7 @@
    "connected": true,
    "headline": "us-east-1 scanned, plus S3 buckets in every region and CloudFront (global)",
    "headlineSub": "· other regions not scanned yet",
-   "lastScan": "Last scan finished today, 7:00 AM",
+   "lastScan": "Last scan finished today, 12:00 PM",
    "lastScanFailed": false,
    "chips": [
     {
@@ -682,7 +682,7 @@
    "connected": true,
    "headline": "us-east-1: first scan in progress",
    "headlineSub": "· other regions not scanned yet",
-   "lastScan": "Scan in progress since 7:00 AM · 6 of 17 regions done",
+   "lastScan": "Scan in progress since 12:00 PM · 6 of 17 regions done",
    "lastScanFailed": false,
    "chips": [
     {
@@ -728,7 +728,7 @@
    "connected": true,
    "headline": "us-east-1 scanned, plus S3 buckets in every region and CloudFront (global)",
    "headlineSub": "· other regions not scanned yet",
-   "lastScan": "Last scan finished today, 7:00 AM",
+   "lastScan": "Last scan finished today, 12:00 PM",
    "lastScanFailed": false,
    "chips": [
     {
@@ -791,7 +791,7 @@
    "connected": true,
    "headline": "us-east-1 scanned, plus S3 buckets in every region and CloudFront (global)",
    "headlineSub": "· other regions not scanned yet",
-   "lastScan": "Last scan finished today, 7:00 AM",
+   "lastScan": "Last scan finished today, 12:00 PM",
    "lastScanFailed": false,
    "chips": [
     {
@@ -848,7 +848,7 @@
    "connected": true,
    "headline": "us-east-1: last scan didn't finish",
    "headlineSub": "· other regions not scanned yet",
-   "lastScan": "Last scan: today, 7:00 AM · didn't finish",
+   "lastScan": "Last scan: today, 12:00 PM · didn't finish",
    "lastScanFailed": true,
    "chips": [
     {
@@ -894,7 +894,7 @@
    "connected": true,
    "headline": "us-east-1 scanned, plus S3 buckets in every region and CloudFront (global)",
    "headlineSub": "· other regions not scanned yet",
-   "lastScan": "Last scan finished Dec 12, 1:00 AM",
+   "lastScan": "Last scan finished Dec 12, 6:00 AM",
    "lastScanFailed": false,
    "chips": [
     {
