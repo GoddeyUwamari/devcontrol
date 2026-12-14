@@ -70,10 +70,20 @@ export interface RightsizingRecord {
   options: RightsizingOption[];
 }
 
+/**
+ * The account's enrollment as AWS reported it (Compute Optimizer PR-2, P2-D5 readiness):
+ *   active            Active, and AWS last updated it 24 hours ago or more;
+ *   active_not_ready  Active, but updated less than 24 hours ago ("AWS is still analysing":
+ *                     DevControl's inference from lastUpdatedTimestamp, Stage A R-7).
+ */
+export type ActiveEnrollment = 'active' | 'active_not_ready';
+
 /** What a source read for one account and region. */
 export type RightsizingSourceRead =
   | {
       state: 'available';
+      /** Absent on reads made before PR-2: read as 'active'. */
+      enrollment?: ActiveEnrollment;
       records: RightsizingRecord[];
       /** Per-resource errors AWS returned in a successful response: identifiers only, never AWS's message or code text. */
       resourceErrorIdentifiers: string[];
@@ -86,15 +96,25 @@ export type RightsizingSourceRead =
   | { state: 'enrollment_failed' }
   /** The region has no Compute Optimizer endpoint. No call was made. Never "no recommendations". */
   | { state: 'not_available_in_region' }
-  /** The role may not read Compute Optimizer (a v1 role): only this check is affected, never the connection. */
+  /**
+   * A known v1 role (the saved compare says contract 1 with both managed policies; PR-2, D3):
+   * no call was made. Only this check is affected, never the connection. Never decided from an
+   * AccessDenied (G-2, D7): that is couldnt_check.
+   */
   | { state: 'update_connection' }
-  /** Anything else (J-6, fail closed): never "access denied". */
-  | { state: 'couldnt_check'; reason: Exclude<CheckFailureReason, 'permissions'> };
+  /** The role is not v2-ready and not a known v1 role (PR-2, D2): no call was made. */
+  | { state: 'not_capable' }
+  /**
+   * Anything else (J-6, fail closed): never "access denied" and never "update your connection".
+   * `accessDenied` marks an AWS refusal by name (an SCP, a boundary or an explicit deny on a
+   * v2-ready role, G-2), which DevControl holds apart (D5).
+   */
+  | { state: 'couldnt_check'; reason: Exclude<CheckFailureReason, 'permissions'>; accessDenied?: true };
 
 export type RightsizingAccountState = Exclude<RightsizingSourceRead['state'], 'available' | 'couldnt_check'>;
 
 export interface RightsizingSource {
   readonly provider: 'aws_compute_optimizer';
-  /** Reads the account's own evidence for `region`. Never throws. */
-  read(input: { region: string }): Promise<RightsizingSourceRead>;
+  /** Reads the account's own evidence for `region`. Never throws. `now` decides active_not_ready (default: the clock). */
+  read(input: { region: string; now?: Date }): Promise<RightsizingSourceRead>;
 }

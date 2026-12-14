@@ -348,6 +348,51 @@ export function savedContractStatus(saved: PolicyCompareResult | null | undefine
   return verdicts ? contractStatusOf(verdicts, offered) : 'unknown';
 }
 
+/**
+ * Whether DevControl may call AWS Compute Optimizer for this role (Compute Optimizer PR-2,
+ * founder ruling D2 on N-3): the ONE place that decides it, from a compare (a saved one or a
+ * fresh one), recomputed from its verdicts like savedRoleContractVersion (B3: never the stored
+ * roleContractVersion or policy_contract_version).
+ *   'call'             v2-ready: the role implements contract 2 (so the Compute Optimizer inline
+ *                      policy matches) AND both SecurityAudit and ViewOnlyAccess are attached
+ *                      (GetEC2InstanceRecommendations needs ec2:DescribeInstances, which v2 gets
+ *                      only from the managed policies);
+ *   'update_required'  a known v1 role (contract 1) with both managed policies attached: no call,
+ *                      served as "update required" data (D3, Option B);
+ *   'unknown_role'     no usable compare: none, unreadable, or one lacking a verdict (D3: no call);
+ *   'not_capable'      anything else, with no call: a managed policy missing, a policy that
+ *                      differs, a role part-way to v2, or ReadOnlyAccess without the v2 inline
+ *                      policies (D2: "anything else is not v2-ready").
+ */
+export type ComputeOptimizerCallDecision = 'call' | 'update_required' | 'not_capable' | 'unknown_role';
+export const COMPUTE_OPTIMIZER_CALL_DECISIONS: readonly ComputeOptimizerCallDecision[] = ['call', 'update_required', 'not_capable', 'unknown_role'];
+
+export function computeOptimizerCallDecision(compare: PolicyCompareResult | null | undefined): ComputeOptimizerCallDecision {
+  const verdicts = savedVerdicts(compare);
+  if (!compare || compare.unreadable !== false || !verdicts) return 'unknown_role';
+  const contract = roleContractVersionOf(verdicts);
+  if (contract === 'unknown') return 'unknown_role';
+  const managed = compare.securityAudit === 'attached' && compare.viewOnlyAccess === 'attached';
+  if (contract === 2) return managed ? 'call' : 'not_capable';
+  if (contract === 1) return managed ? 'update_required' : 'not_capable';
+  return 'not_capable';
+}
+
+/**
+ * The role as the Compute Optimizer decision saw it: the recomputed contract and the three
+ * managed-policy facts, fixed words only (no name, ARN or ID). An AccessDenied hold (D5) ends
+ * when it changes ("until the role version changes").
+ */
+export function computeOptimizerRoleKey(compare: PolicyCompareResult | null | undefined): string {
+  if (!compare || compare.unreadable !== false || !savedVerdicts(compare)) return 'unknown';
+  return [
+    `contract:${savedRoleContractVersion(compare)}`,
+    `sa:${compare.securityAudit === 'attached' ? 1 : 0}`,
+    `voa:${compare.viewOnlyAccess === 'attached' ? 1 : 0}`,
+    `roa:${compare.readOnlyAccess === true ? 1 : 0}`,
+  ].join(';');
+}
+
 /** A saved compare's unreadable causes: known causes, and only for verdicts that are 'unreadable'. */
 export function savedUnreadableCause(saved: PolicyCompareResult | null | undefined): Partial<Record<InlineVerdictField, UnreadableCause>> {
   if (!saved || saved.unreadable !== false) return {};

@@ -16,8 +16,13 @@
  *   - OptInRequiredException, or enrollment Inactive -> not_enrolled. Classified
  *     before the generic classifier, which would call it an 'error';
  *   - Pending / Failed -> enrollment_pending / enrollment_failed;
- *   - AccessDenied (by error name only) -> update_connection: a v1 role. Only the
- *     rightsizing check is affected, never the connection;
+ *   - Active, updated by AWS less than 24 hours ago -> available, enrollment
+ *     active_not_ready (PR-2: "AWS is still analysing"); otherwise active;
+ *   - AccessDenied (by error name only) -> couldnt_check, marked accessDenied
+ *     (PR-2, G-2 and D7). The source is called only for a v2-ready role
+ *     (computeOptimizerCallDecision), so a refusal is an SCP, a boundary or an
+ *     explicit deny: "update your connection" would be false. A known v1 role is
+ *     never called (update_connection is decided from the saved compare only);
  *   - anything else -> couldnt_check with its class; an unrecognised enrollment
  *     status or an incomplete listing too. Never 'permissions' (J-6).
  *
@@ -33,6 +38,7 @@ import { COMPUTE_OPTIMIZER_UNAVAILABLE_REGIONS } from '../config/ec2-rightsizing
 import { listAllPages } from '../utils/awsCallPolicy';
 import { classifyCheckFailure } from './cost-analysis-outcome';
 import type {
+  ActiveEnrollment,
   MigrationEffort,
   PerformanceRiskLevel,
   RecommendationSourceKind,
@@ -175,16 +181,38 @@ const errorName = (error: unknown): string | null => {
   return null;
 };
 
-/** A failed Compute Optimizer call's state. Reads the error's name/code only, never its message. */
-export function classifyComputeOptimizerError(error: unknown): Exclude<RightsizingSourceRead, { state: 'available' } | { state: 'not_available_in_region' } | { state: 'enrollment_pending' } | { state: 'enrollment_failed' }> {
+/**
+ * A failed Compute Optimizer call's state. Reads the error's name/code only, never its message.
+ * Never update_connection (PR-2, G-2 and D7): an AccessDenied is "Couldn't check", marked
+ * accessDenied so the caller can hold it (D5).
+ */
+export function classifyComputeOptimizerError(error: unknown): { state: 'not_enrolled' } | Extract<RightsizingSourceRead, { state: 'couldnt_check' }> {
   const e = (error ?? {}) as { name?: unknown; Code?: unknown; code?: unknown };
   const names = [e.name, e.Code, e.code].filter((n): n is string => typeof n === 'string');
   // Before the generic classifier, which files OptInRequiredException under 'error' (Stage A §C.2-A).
   if (names.includes('OptInRequiredException')) return { state: 'not_enrolled' };
-  if (names.some((n) => DENIED_NAMES.has(n))) return { state: 'update_connection' };
+  if (names.some((n) => DENIED_NAMES.has(n))) return { state: 'couldnt_check', reason: 'error', accessDenied: true };
   const reason = classifyCheckFailure(error);
   // J-6: anything not named as a permission refusal is "Couldn't check", never "access denied".
   return { state: 'couldnt_check', reason: reason === 'permissions' ? 'error' : reason };
+}
+
+/** AWS's "up to 24 hours" to analyse a newly enrolled account (Stage A §2.2, R-7: DevControl's inference). */
+export const ENROLLMENT_SETTLE_MS = 24 * 60 * 60 * 1000;
+
+/** The enrollment value GetEnrollmentStatus gave, normalised. Pure; `now` from the caller. */
+export type EnrollmentValue = ActiveEnrollment | 'inactive' | 'pending' | 'failed' | 'unrecognized';
+
+export function enrollmentValueOf(response: unknown, now: Date): EnrollmentValue {
+  const r = (response ?? {}) as { status?: unknown; lastUpdatedTimestamp?: unknown };
+  if (r.status === 'Inactive') return 'inactive';
+  if (r.status === 'Pending') return 'pending';
+  if (r.status === 'Failed') return 'failed';
+  if (r.status !== 'Active') return 'unrecognized';
+  const updated = r.lastUpdatedTimestamp;
+  // An Active account without a usable update time is read as settled: never "still analysing" forever.
+  if (!(updated instanceof Date) || !Number.isFinite(updated.getTime())) return 'active';
+  return now.getTime() - updated.getTime() < ENROLLMENT_SETTLE_MS ? 'active_not_ready' : 'active';
 }
 
 export function computeOptimizerAvailableIn(region: string): boolean {
@@ -196,22 +224,21 @@ export class ComputeOptimizerEc2Source implements RightsizingSource {
 
   constructor(private readonly client: ComputeOptimizerSender | undefined) {}
 
-  async read({ region }: { region: string }): Promise<RightsizingSourceRead> {
+  async read({ region, now = new Date() }: { region: string; now?: Date }): Promise<RightsizingSourceRead> {
     if (!computeOptimizerAvailableIn(region)) return { state: 'not_available_in_region' };
     if (!this.client) return { state: 'couldnt_check', reason: 'error' };
 
-    let status: unknown;
+    let enrollment: EnrollmentValue;
     try {
-      const enrollment = await this.client.send(new GetEnrollmentStatusCommand({}));
-      status = enrollment?.status;
+      enrollment = enrollmentValueOf(await this.client.send(new GetEnrollmentStatusCommand({})), now);
     } catch (error) {
       console.warn(`[EC2Rightsizing] GetEnrollmentStatus did not succeed (${errorName(error)?.slice(0, 64) ?? 'unknown error'})`);
       return classifyComputeOptimizerError(error);
     }
-    if (status === 'Inactive') return { state: 'not_enrolled' };
-    if (status === 'Pending') return { state: 'enrollment_pending' };
-    if (status === 'Failed') return { state: 'enrollment_failed' };
-    if (status !== 'Active') return { state: 'couldnt_check', reason: 'error' };
+    if (enrollment === 'inactive') return { state: 'not_enrolled' };
+    if (enrollment === 'pending') return { state: 'enrollment_pending' };
+    if (enrollment === 'failed') return { state: 'enrollment_failed' };
+    if (enrollment === 'unrecognized') return { state: 'couldnt_check', reason: 'error' };
 
     try {
       const resourceErrorIdentifiers: string[] = [];
@@ -224,7 +251,7 @@ export class ComputeOptimizerEc2Source implements RightsizingSource {
         return { items: page?.instanceRecommendations ?? [], nextToken: page?.nextToken };
       });
       if (!listing.complete) return { state: 'couldnt_check', reason: 'too_many_resources' };
-      return { state: 'available', records: listing.items.map(parseInstanceRecommendation), resourceErrorIdentifiers };
+      return { state: 'available', enrollment, records: listing.items.map(parseInstanceRecommendation), resourceErrorIdentifiers };
     } catch (error) {
       console.warn(`[EC2Rightsizing] GetEC2InstanceRecommendations did not succeed (${errorName(error)?.slice(0, 64) ?? 'unknown error'})`);
       return classifyComputeOptimizerError(error);

@@ -45,6 +45,7 @@ const SERIAL_TEST_FILES = [
   'src/routes/__tests__/services-coverage.test.ts',
   'src/services/__tests__/anomaly-rules-rls-migration.test.ts',
   'src/services/__tests__/aws-connection-checks-home-region-proposal-migration.test.ts',
+  'src/services/__tests__/compute-optimizer-readiness-migration.test.ts',
   'src/services/__tests__/aws-connection-checks-migration.test.ts',
   'src/services/__tests__/aws-disconnect-expand-migration.test.ts',
   'src/services/__tests__/aws-org-external-ids-migration.test.ts',

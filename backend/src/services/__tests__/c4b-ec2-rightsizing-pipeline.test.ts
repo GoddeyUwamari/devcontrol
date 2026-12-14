@@ -6,9 +6,12 @@
  *
  *   - the catalog rule is 'planned', so by default the detector never runs: no Compute
  *     Optimizer call and no rightsizing check on the run;
- *   - switched on (as the v2 publication PR will): idle wins and the two observations never
+ *   - switched on (as C4b-on will; test seams only): idle wins and the two observations never
  *     carry the same instance; the run records the counts and the state; every state from
  *     the rulings reaches the run record as specified.
+ *   - Compute Optimizer PR-2: the read is decided from the connection's saved compare (a fake
+ *     store here): only a v2-ready role is called; a known v1 role is never called and reads
+ *     update_connection; an AccessDenied is "Couldn't check" (G-2, D7).
  */
 import costOptimizationService from '../cost-optimization.service';
 import { AWSClientFactory, type AWSClients } from '../aws-client-factory.service';
@@ -18,6 +21,9 @@ import { buildCostRunResult } from '../cost-run-result';
 import { aggregateEstimatedSavings, savingsFigure } from '../estimated-savings';
 import { ISSUE_EC2_IDLE_INSTANCE, ISSUE_EC2_RIGHTSIZING, OPTIMIZATION_RULES } from '../../config/optimization-rules';
 import { accessDenied, fakeAutoScaling, fakeClassicElb, fakeCloudWatch, fakeEc2, fakeElb } from './helpers/low-activity-aws';
+import type { PolicyCompareResult } from '../connect-policy-compare';
+import type { RightsizingReadinessStore } from '../compute-optimizer-scan-read';
+import type { StoredComputeOptimizerReadiness } from '../compute-optimizer-readiness';
 
 const ACCOUNT = '123456789012';
 const OTHER_ACCOUNT = '111122223333';
@@ -92,8 +98,38 @@ function connect(setup: Setup = {}) {
   return { computeOptimizer, clients };
 }
 
+/** A compare as compareRolePolicies returns it: role contract v2 with both managed policies (v2-ready) unless overridden. */
+const compare = (overrides: Record<string, unknown> = {}) => ({
+  unreadable: false, securityAudit: 'attached', viewOnlyAccess: 'attached', readExtras: 'matches', readOnlyAccess: false,
+  otherAwsManaged: [], otherCount: 0, contractVersion: 1, computeOptimizerRead: 'matches', denyExtras: 'matches', ...overrides,
+}) as PolicyCompareResult;
+const V2 = compare();
+const V1 = compare({ computeOptimizerRead: 'missing', denyExtras: 'missing' });
+
+/** The saved compare and readiness, in memory (PR-2): the database store's stand-in. */
+function memoryStore(policy: PolicyCompareResult | null) {
+  const saved: StoredComputeOptimizerReadiness[] = [];
+  const store: RightsizingReadinessStore = {
+    readChecks: jest.fn(async () => ({ policy_result: policy, policy_checked_at: new Date() })),
+    scanCompareDue: jest.fn(() => false),
+    savePolicy: jest.fn(async () => true),
+    readReadiness: jest.fn(async () => saved[saved.length - 1] ?? null),
+    saveReadiness: jest.fn(async (_org, _connection, readiness) => { saved.push(readiness); return true; }),
+  };
+  return { store, saved };
+}
+
 const originalEnabled = service.rightsizingEnabled;
-function switchOn() { service.rightsizingEnabled = () => true; }
+const originalStore = service.rightsizingStore;
+const originalConnectionFor = service.rightsizingConnectionFor;
+let memory: ReturnType<typeof memoryStore>;
+/** The gate on through the test seams (D6), for a connection whose saved compare is `policy`. */
+function switchOn(policy: PolicyCompareResult | null = V2) {
+  service.rightsizingEnabled = () => true;
+  memory = memoryStore(policy);
+  service.rightsizingStore = memory.store;
+  service.rightsizingConnectionFor = () => ({ awsAccountRowId: '00000000-0000-4000-8000-0000000000a1', identity: 'connection-a1', roleArn: `arn:aws:iam::${ACCOUNT}:role/DevControlRole`, awsAccountId: ACCOUNT });
+}
 
 beforeEach(() => {
   jest.spyOn(console, 'warn').mockImplementation(() => {});
@@ -102,6 +138,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   service.rightsizingEnabled = originalEnabled;
+  service.rightsizingStore = originalStore;
+  service.rightsizingConnectionFor = originalConnectionFor;
   jest.restoreAllMocks();
 });
 
@@ -129,7 +167,7 @@ describe('the catalog keeps ec2_rightsizing planned, so the detector does not ru
   });
 });
 
-describe('switched on (the v2 publication PR): rightsizing in the pipeline', () => {
+describe('switched on (test seams, as C4b-on will): rightsizing in the pipeline', () => {
   it('idle wins: the quiet instance is an idle finding only, the busy one a rightsizing finding only; one claim per instance before persistence', async () => {
     switchOn();
     const { computeOptimizer } = connect({
@@ -210,16 +248,44 @@ describe('switched on (the v2 publication PR): rightsizing in the pipeline', () 
     expect(check!.ec2_rightsizing!.state).toBe('not_enrolled');
   });
 
-  it('a v1 role (AccessDenied): only the rightsizing check reads "Update your DevControl connection"; nothing else changes and nothing throws', async () => {
-    switchOn();
-    connect({ computeOptimizer: fakeComputeOptimizer({ enrollment: () => { throw accessDenied(); } }) });
+  it('PR-2: a known v1 role is never called; only the rightsizing check reads "update_connection"; nothing else changes and nothing throws', async () => {
+    switchOn(V1);
+    const { computeOptimizer } = connect({ computeOptimizer: fakeComputeOptimizer({ enrollment: () => { throw accessDenied(); } }) });
     const { analysis, check, summary } = await analyze();
+    expect(computeOptimizer.send).not.toHaveBeenCalled();
     expect(check).toMatchObject({ outcome: 'complete', unknown: 1 });
     expect(check!.ec2_rightsizing!.state).toBe('update_connection');
     expect(check).not.toHaveProperty('failure_reason');
     expect(summary.failedDetectorCount).toBe(0);
     expect(summary.state).toBe('completed');
     expect(analysis.observations.find((o) => o.issue === ISSUE_EC2_IDLE_INSTANCE)!.recommendations.map((r) => r.resource_id)).toEqual([QUIET]);
+    expect(memory.saved.map((r) => [r.permission, r.call, r.readiness, r.hold])).toEqual([['update_required', 'none', 'update_required', null]]);
+  });
+
+  it('PR-2 (G-2, D7): AccessDenied on a v2-ready role is "Couldn\'t check", never update_connection, and is held 24 hours', async () => {
+    switchOn(V2);
+    const { computeOptimizer } = connect({ computeOptimizer: fakeComputeOptimizer({ enrollment: () => { throw accessDenied(); } }) });
+    const { check } = await analyze();
+    expect(computeOptimizer.calls).toEqual(['GetEnrollmentStatusCommand']);
+    expect(check).toMatchObject({ outcome: 'failed', failure_reason: 'error' });
+    expect(check).not.toHaveProperty('ec2_rightsizing');
+    expect(memory.saved.map((r) => [r.readiness, r.failure, r.hold?.reason])).toEqual([['couldnt_check', 'access_denied', 'access_denied']]);
+    // The next scan, inside the hold, makes no call.
+    computeOptimizer.send.mockClear();
+    await analyze();
+    expect(computeOptimizer.send).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['not v2-ready (SecurityAudit missing)', compare({ securityAudit: 'missing' }), 'not_capable', 'complete'],
+    ['an unknown role (no usable saved compare, none due)', null, undefined, 'failed'],
+  ])('PR-2: %s is never called', async (_label, policy, state, outcome) => {
+    switchOn(policy);
+    const { computeOptimizer } = connect({ computeOptimizer: fakeComputeOptimizer({ recommendations: () => ({ instanceRecommendations: [overProvisioned(BUSY)] }) }) });
+    const { check } = await analyze();
+    expect(computeOptimizer.send).not.toHaveBeenCalled();
+    expect(check).toMatchObject({ outcome });
+    if (state) expect(check!.ec2_rightsizing!.state).toBe(state);
   });
 
   it('a home region with no Compute Optimizer endpoint: not available in this region, and no call', async () => {

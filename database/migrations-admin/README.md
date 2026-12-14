@@ -101,8 +101,9 @@ Currently: **`202608221231_enable_rls_on_anomaly_rules.sql`**,
 **`202611201200_create_github_app_ingestion.sql`**,
 **`202611301200_github_held_delivery_retention.sql`**,
 **`202612011200_create_cost_anomalies.sql`**,
-**`202612091200_create_platform_feature_switches.sql`**, and
-**`202612091400_add_discovery_job_region_history.sql`**.
+**`202612091200_create_platform_feature_switches.sql`**,
+**`202612091400_add_discovery_job_region_history.sql`**, and
+**`202612141200_add_aws_connection_checks_compute_optimizer_readiness.sql`**.
 
 `202611111200_create_aws_connection_checks.sql` (AWS connect PR D1a) creates
 the tenant table `aws_connection_checks`, one row per AWS connection: health
@@ -1669,3 +1670,63 @@ It drops the two marked constraints and the two marked columns (never with
 `CASCADE`) and deletes the `schema_migrations` row. It refuses, with nothing
 changed, if either column or constraint is missing or unmarked. Loses every
 stored region history and every job's recorded AWS account; nothing else.
+
+## Classification -- `202612141200_add_aws_connection_checks_compute_optimizer_readiness.sql`
+
+Compute Optimizer PR-2 (founder ruling D4). It is administrative because
+`aws_connection_checks` is `postgres`-owned (row level security forced). It
+changes that table only:
+
+- adds `compute_optimizer_readiness JSONB`, nullable with no default: what the
+  post-connect check (Connect, Check again) or the scan last found about AWS
+  Compute Optimizer for the connection: permission readiness kept apart from
+  enrollment, the readiness, the failure class and the hold before the next call
+  (`backend/src/services/compute-optimizer-readiness.ts`). Fixed words and dates
+  only. CHECK `aws_connection_checks_compute_optimizer_readiness_versioned`: an
+  object whose `"v"` is a positive integer. **No backfill**: every row reads NULL;
+- replaces the unnamed `policy_trigger` CHECK from `202611111200`
+  (`aws_connection_checks_policy_trigger_check`) with the named
+  `aws_connection_checks_policy_trigger_known`: the same four values plus
+  `scan_rightsizing` (a scan re-compared a role with no usable saved compare
+  before deciding whether to call Compute Optimizer, ruling D3). Every existing
+  row keeps its value.
+
+It refuses, with nothing applied, as a non-superuser, when the table is missing
+or owned by another role, when the column or either new constraint exists, or
+when `aws_connection_checks_policy_trigger_check` is not exactly the CHECK
+`202611111200` created. Its self-check refuses to commit unless the column is
+marked, nullable, `jsonb`, without a default and empty; both constraints are
+marked and validated; `policy_trigger` has exactly one CHECK; row level security
+is still enabled and forced; and `devcontrol` can `SELECT`, `INSERT` and
+`UPDATE` the column. No grant changes.
+
+One transaction, as `postgres`, 3 s lock timeout. `ADD COLUMN` and the two
+validations take `ACCESS EXCLUSIVE` on `aws_connection_checks` until COMMIT (one
+row per connection).
+
+**Safe in either order with the release.** The release before PR-2 never reads
+or writes the column and never writes `scan_rightsizing`. The PR-2 release reads
+the column only while the EC2 rightsizing gate is on (it is off: the catalog rule
+is planned), reads a missing column as nothing stored, and logs and skips a
+write it cannot make. It must be applied before C4b-on switches the gate on.
+
+### Rollback
+
+`202612141200_add_aws_connection_checks_compute_optimizer_readiness_rollback.sql`,
+manual only, as `postgres`, in one transaction, after reverting to a release
+before PR-2 or while the gate is off:
+
+```bash
+psql -v ON_ERROR_STOP=1 --single-transaction -d <database> \
+  -f 202612141200_add_aws_connection_checks_compute_optimizer_readiness_rollback.sql
+```
+
+It loses every connection's stored readiness and hold, and every compare a
+rightsizing scan saved: on rows whose `policy_trigger` is `scan_rightsizing`,
+`policy_result`, `policy_checked_at`, `policy_trigger` and
+`policy_contract_version` become NULL (the next Connect, Check again or refused
+scan listing compares again). It then restores
+`aws_connection_checks_policy_trigger_check` exactly as `202611111200` created it,
+drops the marked column and constraints (never with `CASCADE`) and deletes the
+`schema_migrations` row. It refuses, with nothing changed, unless the column and
+both constraints carry the marker and the original CHECK name is free.
