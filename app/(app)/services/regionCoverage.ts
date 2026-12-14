@@ -30,10 +30,13 @@ import {
   DISCOVERY_WARNING_RESOURCE_EXPLORER_DENIED,
   DISCOVERY_WARNING_RESOURCE_EXPLORER_FAILED,
   DISCOVERY_WARNING_RESOURCE_EXPLORER_THROTTLED,
+  knownTypes,
   resourceExplorerFailureText,
+  resourceExplorerSentence,
   scopeIsCompleted,
   shownWarnings,
   warningNotes,
+  type ExplorerNoteContext,
 } from './coverage'
 
 // ── Counts ──
@@ -360,11 +363,29 @@ function partialText(code: string | null): string {
   return (code && REGION_COPY.partialByCode[code]) || REGION_COPY.partialGeneric
 }
 
+/** PR-4 (opt-in): the types and resources a row's Resource Explorer sentence names (statusSentence). */
+type RowExplorer = (row: RegionCoverage) => { types: readonly string[] | null; resources: number | null }
+
+/**
+ * PR-4 (founder Q3 = YES: one shared wording source): every Resource Explorer row of this panel gets the shared
+ * sentence. The home row is worded as the notes word it (the newest job's types, the home region's count); any
+ * other row as the Services card words it (the newest job's types unless the row is stale; its stored count).
+ */
+function rowExplorerOf(coverage: ServicesCoverage, explorer: ExplorerNoteContext | undefined): RowExplorer | undefined {
+  if (!explorer) return undefined
+  return (row) => row.home
+    ? { types: explorer.types, resources: explorer.resources }
+    : { types: row.stale ? null : knownTypes(coverage.resource_types), resources: coverage.regions.find((r) => r.region === row.region)?.count ?? 0 }
+}
+
 /** The sentence about a region's latest written status ({region} given: the card note; null: the panel). */
-function statusSentence(row: RegionCoverage, region: string | null): string | null {
+function statusSentence(row: RegionCoverage, region: string | null, explorer?: RowExplorer): string | null {
   const subject = region ?? 'this region'
   switch (row.status) {
     case 'partial': {
+      // PR-4: the shared Resource Explorer sentence (opt-in).
+      const shared = explorer ? resourceExplorerSentence(row.last_error_code, row.region, explorer(row).types, explorer(row).resources) : null
+      if (shared) return shared
       // Region-access PR (b): a failed Resource Explorer call, everything else checked: its approved sentence.
       const explorerFailure = resourceExplorerFailureText(row.last_error_code, row.region)
       if (explorerFailure) return explorerFailure
@@ -377,12 +398,12 @@ function statusSentence(row: RegionCoverage, region: string | null): string | nu
   }
 }
 
-function rowDetails(row: RegionCoverage, state: RegionState): Rich {
+function rowDetails(row: RegionCoverage, state: RegionState, explorer?: RowExplorer): Rich {
   const parts: Rich = []
   const add = (...p: Rich) => { if (parts.length > 0) parts.push(' '); parts.push(...p) }
   if (state === 'scanning') add(REGION_COPY.scanningDetail)
   if (row.stale && row.last_scan_finished_at) add('Last scanned ', { iso: row.last_scan_finished_at }, '. Not scanned since; results may be out of date.')
-  const sentence = statusSentence(row, null)
+  const sentence = statusSentence(row, null, explorer)
   if (sentence) add(sentence)
   if (row.status === 'denied' || row.status === 'timed_out' || row.status === 'failed') add(REGION_COPY.foundEarlier)
   if (row.status === 'partial' && !row.last_success_at && row.last_scan_finished_at) add('Last partly scanned ', { iso: row.last_scan_finished_at }, '.')
@@ -395,9 +416,14 @@ function lastSuccessCell(row: RegionCoverage): RegionRow['lastSuccess'] {
   return row.status === 'partial' ? 'No full scan yet' : '—'
 }
 
-export function describeRegionCoverage(coverage: ServicesCoverage, now: number, inTabWarnings: readonly string[] = []): RegionCoverageView | null {
+export function describeRegionCoverage(
+  coverage: ServicesCoverage, now: number, inTabWarnings: readonly string[] = [],
+  /** PR-4 (opt-in): the Resource Explorer wording (redesignModel.servicesExplorerNotes; passed in: no import cycle). */
+  explorer?: ExplorerNoteContext,
+): RegionCoverageView | null {
   const home = coverage.account.connected ? coverage.scope.home_region : null
   if (!home || !hasRegionCoverage(coverage)) return null
+  const rowExplorer = rowExplorerOf(coverage, explorer)
 
   const known = coverage.scope.enabled_regions.known
   let counts = regionCounts(coverage)
@@ -462,14 +488,14 @@ export function describeRegionCoverage(coverage: ServicesCoverage, now: number, 
     // Home chip and row.
     const homeState = rowState(homeRow, running)
     chips.push({ key: 'home', state: homeState, region: home.region, note: homeState === 'not_scanned' || homeState === 'unavailable' ? `home · ${CHIP_NOTE[homeState]}` : `${home.count} · home · ${CHIP_NOTE[homeState]}` })
-    rows.push({ key: `region-${homeRow.region}`, label: homeRow.region, home: true, state: homeState, status: STATUS_LABEL[homeState], lastSuccess: lastSuccessCell(homeRow), details: rowDetails(homeRow, homeState) })
+    rows.push({ key: `region-${homeRow.region}`, label: homeRow.region, home: true, state: homeState, status: STATUS_LABEL[homeState], lastSuccess: lastSuccessCell(homeRow), details: rowDetails(homeRow, homeState, rowExplorer) })
 
     // Other regions with a status: one row each; chips grouped by state.
     const groups = new Map<RegionState, number>()
     for (const r of listed) {
       const state = rowState(r, false)
       groups.set(state, (groups.get(state) ?? 0) + 1)
-      rows.push({ key: `region-${r.region}`, label: r.region, home: false, state, status: STATUS_LABEL[state], lastSuccess: lastSuccessCell(r), details: rowDetails(r, state) })
+      rows.push({ key: `region-${r.region}`, label: r.region, home: false, state, status: STATUS_LABEL[state], lastSuccess: lastSuccessCell(r), details: rowDetails(r, state, rowExplorer) })
     }
     for (const [state, n] of groups) {
       chips.push({ key: `group-${state}`, state, region: `${n} ${plural(n, 'region', 'regions')}`, note: CHIP_NOTE[state] })
@@ -492,7 +518,7 @@ export function describeRegionCoverage(coverage: ServicesCoverage, now: number, 
       if (r.stale && r.last_scan_finished_at) {
         notes.push({ key: `stale-${r.region}`, tone: 'warn', parts: ['These results may be out of date. ', `${r.region} was last scanned `, { iso: r.last_scan_finished_at }, `; ${SCAN_INTERVAL_TEXT}.`] })
       }
-      const sentence = statusSentence(r, r.region)
+      const sentence = statusSentence(r, r.region, rowExplorer)
       if (sentence) notes.push({ key: `status-${r.region}`, tone: 'warn', parts: [sentence] })
     }
 
@@ -559,7 +585,7 @@ export function describeRegionCoverage(coverage: ServicesCoverage, now: number, 
   // Explorer failure code the home row does not carry (another region's, S-1).
   const homeStatus = known ? coverage.region_status!.find((r) => r.home) : undefined
   const saidByHome = homeStatus?.status === 'partial' && homeStatus.last_error_code ? WARNING_NOTE_KEY[homeStatus.last_error_code] : undefined
-  for (const note of warningNotes(homeRegionCodes(jobWarnings, homeStatus, known), homeRegionCodes(inTabWarnings, homeStatus, known), home.region)) {
+  for (const note of warningNotes(homeRegionCodes(jobWarnings, homeStatus, known), homeRegionCodes(inTabWarnings, homeStatus, known), home.region, explorer)) {
     if (note.key === saidByHome) continue
     notes.push({ key: `warning-${note.key}`, tone: note.tone, title: note.title, parts: [note.body] })
   }

@@ -25,7 +25,7 @@ import { useNowEachLocalDay } from './useNowEachLocalDay'
 import { isServicesRedesignEnabled } from './servicesRedesignFlag'
 import {
   SHOW_PARAM, attentionScopeCaption, describeCoverageCard, describeNotChecked, formerHomeOf, redesignScanLine, resourcesCaptions, scanBanner,
-  scanIsRunning, type DiscoverOutcome,
+  scanIsRunning, servicesExplorerNotes, type DiscoverOutcome,
 } from './redesignModel'
 import { RedesignHeader } from './RedesignHeader'
 import { ScanBanner } from './ScanBanner'
@@ -216,7 +216,7 @@ export function ServicesOverview({
   const scanNowRef = useRef<HTMLButtonElement>(null)
   const [dismissedOutcome, setDismissedOutcome] = useState<DiscoverOutcome | null>(null)
   const regionView = m6 && !demo && coverageState.status === 'ready'
-    ? describeRegionCoverage(coverageState.coverage, now, discovery.warnings)
+    ? describeRegionCoverage(coverageState.coverage, now, discovery.warnings, servicesExplorerNotes(coverageState.coverage))
     : null
   const scanRunning = regionView?.scanRunning ?? false
   // The header's "Last scan" line (Security's and the Dashboard's wording), for a connected account only.
