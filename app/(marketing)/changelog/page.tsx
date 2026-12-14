@@ -56,7 +56,7 @@ export default function ChangelogPage() {
       blogPost: '/blog/ai-cost-recommendations',
       changes: [
         { type: 'feature' as ChangeType, text: 'AI-powered cost optimization recommendations based on usage patterns', category: 'Cost Management' },
-        { type: 'feature' as ChangeType, text: 'Automated rightsizing suggestions for EC2 and RDS instances', category: 'Cost Management' },
+        { type: 'feature' as ChangeType, text: 'Automated rightsizing suggestions for EC2 and RDS instances. Correction (2026-12-14): automated rightsizing suggestions for EC2 and RDS instances were not part of this release; they are planned.', category: 'Cost Management' },
         { type: 'feature' as ChangeType, text: 'Predictive cost forecasting. Correction (2026-12-01): this entry originally stated an accuracy figure for forecasts. That figure was never measured, so we have removed it.', category: 'Cost Management' },
         { type: 'improvement' as ChangeType, text: 'Enhanced cost allocation tags support', category: 'Cost Management' },
         { type: 'improvement' as ChangeType, text: '3x faster dashboard load times', category: 'Performance' },
