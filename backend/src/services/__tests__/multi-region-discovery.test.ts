@@ -32,8 +32,9 @@ import * as switchModule from '../../repositories/multi-region-switch.repository
 import * as regionRunModule from '../region-run';
 import { AWSClientFactory } from '../aws-client-factory.service';
 import costOptimizationService from '../cost-optimization.service';
-import { DISCOVERY_INTERRUPTED_MESSAGE, LeaseTiming } from '../scan-session';
-import { isLeaseLost } from '../scan-lease';
+import { DISCOVERY_INTERRUPTED_MESSAGE, LeaseSession, LeaseTiming } from '../scan-session';
+import * as scanSessionModule from '../scan-session';
+import { LeaseLostError, isLeaseLost } from '../scan-lease';
 import { AwsCallTimeoutError, DEFAULT_AWS_CALL_POLICY } from '../../utils/awsCallPolicy';
 import { OrphanedResourceDetectorService } from '../orphanedResourceDetector';
 import { ComplianceScannerService } from '../complianceScanner';
@@ -1537,6 +1538,52 @@ describe('PR 1b item 7: the cost pass\'s own CloudWatch counts are in the home r
     expect(typeof options.checkpoint).toBe('function');
     expect(regionLogLines()).toEqual([]);
   }, 30_000);
+});
+
+// ---------------------------------------------------------------------------
+describe('Compute Optimizer PR-2 RC-N1: the cost pass\'s lease check is the discovery scan\'s own lease', () => {
+  // Behavioural, not source text: the check discovery hands the cost pass must consult the
+  // scan's LeaseSession. Once that session knows its lease is lost (a fenced repository call
+  // reported it, LeaseSession.watch), calling the check must throw that same LeaseLostError,
+  // so the rightsizing compare/readiness saves behind it (compute-optimizer-scan-read.ts) never run.
+  it.each([
+    ['flag on (scan deadline branch)', true],
+    ['flag off', false],
+  ])('%s: options.checkpoint() reaches the held session\'s checkpoint, and a lost lease throws there', async (_name, flag) => {
+    const orgId = await insertOrg({ flag });
+    const { cost } = mockAws();
+    const opened = jest.spyOn(scanSessionModule, 'openScanSession');
+    const reconcile = jest.spyOn(CostRecommendationsRepository.prototype, 'reconcileActiveRecommendations');
+    // Recorded inside the cost pass and asserted afterwards: discovery's catch would swallow an expect there.
+    const seen: { heldCheck?: unknown; sessionCallsOnHeld?: number; lostCheck?: unknown; sessionCallsOnLost?: number; lost?: LeaseLostError } = {};
+    cost.mockImplementation(async (_org: string, _ctx: unknown, options: { checkpoint?: () => void } = {}) => {
+      const session = (await opened.mock.results[0].value) as LeaseSession;
+      const viaSession = jest.spyOn(session, 'checkpoint');
+      // Held: the check returns, and it went through the scan's own session.
+      try { seen.heldCheck = options.checkpoint!(); } catch (error) { seen.heldCheck = error; }
+      seen.sessionCallsOnHeld = viaSession.mock.calls.length;
+      // Lost: what a fenced write that found the lease gone does to the session.
+      seen.lost = new LeaseLostError('lease_lost', session.lease.key);
+      await session.watch(() => Promise.reject(seen.lost)).catch(() => undefined);
+      try { options.checkpoint!(); seen.lostCheck = 'returned'; } catch (error) { seen.lostCheck = error; }
+      seen.sessionCallsOnLost = viaSession.mock.calls.length;
+      // As the real cost pass does (scan-read's checkpoint throws; analyzeAllResources re-throws).
+      if (seen.lostCheck instanceof Error) throw seen.lostCheck;
+      return { observations: [], riRecommendations: [], riSucceeded: true, homeRegion: HOME };
+    });
+
+    const error = await service().discoverAllResources(orgId).catch((err) => err);
+
+    expect(cost).toHaveBeenCalledTimes(1);
+    expect(opened).toHaveBeenCalledTimes(1);
+    expect(seen.heldCheck).toBeUndefined();
+    expect(seen.sessionCallsOnHeld).toBe(1);
+    expect(seen.lostCheck).toBe(seen.lost);
+    expect(seen.sessionCallsOnLost).toBe(2);
+    // The scan stops as lease-lost and nothing of the cost pass is reconciled.
+    expect(isLeaseLost(error)).toBe(true);
+    expect(reconcile).not.toHaveBeenCalled();
+  }, 60_000);
 });
 
 // ---------------------------------------------------------------------------
