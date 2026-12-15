@@ -53,6 +53,8 @@ const PROVEN = { is_default: true, is_default_source: 'ec2:DescribeVpcs', is_def
 
 const originalQuery = Client.prototype.query;
 const recorded: Array<{ text: string; values?: unknown[] }> = [];
+/** L-2: when set and it returns a value for a statement, that statement is answered with it (rows, or a thrown error) instead of Postgres. */
+let cannedAnswer: ((text: string) => { rows: unknown[] } | Error | undefined) | null = null;
 
 let seq = 0;
 async function resource(org: Org, name: string, type: string, region: string, opts: { status?: string; metadata?: object | null; issues?: unknown[] } = {}) {
@@ -110,7 +112,18 @@ let otherOrg: Org;
 beforeAll(async () => {
   Client.prototype.query = function (this: Client, ...args: unknown[]) {
     const arg = args[0] as string | { text?: string; values?: unknown[] };
-    recorded.push({ text: typeof arg === 'string' ? arg : arg?.text ?? '', values: (typeof arg === 'string' ? args[1] : arg?.values) as unknown[] | undefined });
+    const text = typeof arg === 'string' ? arg : arg?.text ?? '';
+    recorded.push({ text, values: (typeof arg === 'string' ? args[1] : arg?.values) as unknown[] | undefined });
+    const canned = cannedAnswer?.(text);
+    if (canned !== undefined) {
+      const callback = args.find((a): a is (err: Error | null, res?: unknown) => void => typeof a === 'function');
+      const result = canned instanceof Error ? canned : { command: 'SELECT', rowCount: canned.rows.length, rows: canned.rows, fields: [] };
+      if (callback) {
+        process.nextTick(() => (result instanceof Error ? callback(result) : callback(null, result)));
+        return undefined;
+      }
+      return result instanceof Error ? Promise.reject(result) : Promise.resolve(result);
+    }
     return (originalQuery as (...a: unknown[]) => any).apply(this, args);
   } as typeof Client.prototype.query;
   await ensureSharedFixtureTable(pool, 'aws_accounts');
@@ -214,7 +227,10 @@ beforeEach(() => {
   jest.spyOn(console, 'log').mockImplementation(() => {});
 });
 
-afterEach(() => jest.restoreAllMocks());
+afterEach(() => {
+  cannedAnswer = null;
+  jest.restoreAllMocks();
+});
 
 afterAll(async () => {
   Client.prototype.query = originalQuery;
@@ -381,6 +397,42 @@ describe('the 402s use the plan count (D2, Q1); body as before (FD-1 (d), G-4)',
         upgrade: expect.objectContaining({ currentLimit: 20, nextTier: 'starter', nextLimit: 60 }),
       });
     }
+  });
+});
+
+describe('an unreadable plan count keeps today\'s behaviour, never 0 (L-2: founder ruling 2; plan-count.repository.ts parseInt(row.count))', () => {
+  /** The plan-count statement (countPlanResources): the only one that reads `AS default_vpcs`. */
+  const isPlanCount = (text: string) => /AS default_vpcs/.test(text) && /FROM aws_resources/.test(text);
+
+  it('a row without a readable count: used is NaN (Billing JSON null, never 0), no 402 on any of the four routes', async () => {
+    // overByPlan holds 21 rows of a 20 limit: with a readable count every route below answers 402.
+    for (const unreadable of [{}, { count: null, billing_hold: null, not_on_plan: null, default_vpcs: null }]) {
+      cannedAnswer = (text) => (isPlanCount(text) ? { rows: [unreadable] } : undefined);
+      const usage = (await getResourceUsage(overByPlan.orgId)).usage;
+      expect(usage.awsResources).toBeNaN();
+      expect(Object.keys(usage).filter((k) => k.startsWith('awsResourcesNotCounted'))).toEqual([]);
+      const billing = (await billingSummaryOf(overByPlan.orgId))!.usage.awsResources!;
+      expect(billing.used).toBeNaN();
+      // What the Billing page receives (res.json): null, never 0.
+      expect(JSON.parse(JSON.stringify(billing))).toEqual({ used: null, limit: 20 });
+      for (const [method, route] of [['GET', '/aws-resources'], ['GET', '/infrastructure'], ['POST', '/aws-resources/discover'], ['POST', '/services/discover']]) {
+        const res = await harness.sendAs(overByPlan.orgId, overByPlan.owner, method, route);
+        expect([method, route, res.status]).not.toEqual([method, route, 402]);
+        expect([method, route, res.status]).not.toEqual([method, route, 500]);
+      }
+    }
+    expect(recorded.some((r) => isPlanCount(r.text))).toBe(true);
+  });
+
+  it('a count statement that throws: 500 "Failed to verify resource limits" on every route; Billing awsResources null (never 0)', async () => {
+    cannedAnswer = (text) => (isPlanCount(text) ? Object.assign(new Error('plan count failed'), { code: '57014' }) : undefined);
+    for (const [method, route] of [['GET', '/aws-resources'], ['GET', '/infrastructure'], ['POST', '/aws-resources/discover'], ['POST', '/services/discover']]) {
+      const res = await harness.sendAs(overByPlan.orgId, overByPlan.owner, method, route);
+      expect([method, route, res.status]).toEqual([method, route, 500]);
+      expect(await res.json()).toEqual({ success: false, error: 'Failed to verify resource limits' });
+    }
+    await expect(getResourceUsage(overByPlan.orgId)).rejects.toThrow('plan count failed');
+    expect((await billingSummaryOf(overByPlan.orgId))!.usage.awsResources).toBeNull();
   });
 });
 
