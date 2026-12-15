@@ -163,7 +163,7 @@ describe('board 0 rows 1-7: the setup view follows the offered version', () => {
       'The AWS managed policy SecurityAudit.',
       'The AWS managed policy ViewOnlyAccess (job-function/ViewOnlyAccess).',
       'An inline policy named DevControlReadExtras with the JSON below. It lets DevControl read your Cost Explorer totals and search your Resource Explorer index, and it blocks some reads DevControl does not need.',
-      'An inline policy named DevControlComputeOptimizerRead with the JSON below. It allows three reads from AWS Compute Optimizer and denies every Compute Optimizer action that changes it. DevControl doesn’t use it yet; it’s included so a planned DevControl feature can use it without another change to your role.',
+      'An inline policy named DevControlComputeOptimizerRead with the JSON below. It allows four reads from AWS Compute Optimizer and denies every Compute Optimizer action that changes it. DevControl doesn’t use it yet; it’s included so a planned DevControl feature can use it without another change to your role.',
       'An inline policy named DevControlDenyExtras with the JSON below. It only denies. AWS added ten actions to SecurityAudit and ViewOnlyAccess in November 2026 that DevControl doesn’t use, and this policy denies them: six reads that can return content you store in AWS services, three IAM Access Analyzer checks that AWS bills per call, and one action AWS’s own action list classifies as a write.',
     ])
     expectNoRemovedText()
