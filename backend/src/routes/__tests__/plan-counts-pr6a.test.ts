@@ -342,6 +342,22 @@ describe('heldOffEarlier: earlier scan first, each row left out once (T6)', () =
   });
 });
 
+describe('Dashboard service_health leaves marked rows out (L-1: stats.controller.ts healthy and no-lifecycle counts)', () => {
+  // healthy = kept rows in a healthy state minus kept no-lifecycle rows among them;
+  // unhealthy = total_services - healthy - kept rows without a lifecycle state.
+  it('freeTerminal (not_on_plan rows): web (ec2, running) and bucket (s3, no lifecycle) only', async () => {
+    const dashboard = (await get(freeTerminal, '/platform/stats/dashboard')).data;
+    expect(dashboard).toMatchObject({ total_services: 2, listed_resources: 6 });
+    expect(dashboard.service_health).toEqual({ healthy: 1, unhealthy: 0 });
+  });
+
+  it('heldStarter (billing_hold rows, a held VPC among them): web (ec2, running) only', async () => {
+    const dashboard = (await get(heldStarter, '/platform/stats/dashboard')).data;
+    expect(dashboard).toMatchObject({ total_services: 1, listed_resources: 4 });
+    expect(dashboard.service_health).toEqual({ healthy: 1, unhealthy: 0 });
+  });
+});
+
 describe('the 402s use the plan count (D2, Q1); body as before (FD-1 (d), G-4)', () => {
   const routes: Array<[string, string]> = [['GET', '/aws-resources'], ['GET', '/infrastructure'], ['POST', '/aws-resources/discover'], ['POST', '/services/discover']];
 
