@@ -61,8 +61,19 @@ export interface BillingSummary {
      * notCountedFromEarlierScans (default-on PR-1, D5): present only while multi-region
      * discovery is off and resources from an earlier scan of a region not scanned now are
      * left out of `used` (the usage line says so).
+     * Multi-region PR-6a: notCountedDefaultVpcs, notCountedNotOnPlan and notCountedBillingHold,
+     * each present only while such resources are left out of `used` (proven default VPCs on a
+     * plan with a resource limit; types the current plan does not include; types a billing
+     * hold keeps out). `used` is the count the resource-limit 402s use.
      */
-    awsResources: { used: number; limit: number | null; notCountedFromEarlierScans?: number } | null;
+    awsResources: {
+      used: number;
+      limit: number | null;
+      notCountedFromEarlierScans?: number;
+      notCountedDefaultVpcs?: number;
+      notCountedNotOnPlan?: number;
+      notCountedBillingHold?: number;
+    } | null;
     services: { used: number; limit: number | null } | null;
   };
   actions: {
@@ -106,6 +117,9 @@ async function awsResourceUsageOf(organizationId: string): Promise<BillingSummar
       used: usage.awsResources,
       limit: limits.maxResources === -1 ? null : limits.maxResources,
       ...(usage.awsResourcesNotCounted !== undefined ? { notCountedFromEarlierScans: usage.awsResourcesNotCounted } : {}),
+      ...(usage.awsResourcesNotCountedDefaultVpcs !== undefined ? { notCountedDefaultVpcs: usage.awsResourcesNotCountedDefaultVpcs } : {}),
+      ...(usage.awsResourcesNotCountedNotOnPlan !== undefined ? { notCountedNotOnPlan: usage.awsResourcesNotCountedNotOnPlan } : {}),
+      ...(usage.awsResourcesNotCountedBillingHold !== undefined ? { notCountedBillingHold: usage.awsResourcesNotCountedBillingHold } : {}),
     };
   } catch (error) {
     console.error(`[Billing] Could not read AWS resource usage for organization ${organizationId}:`, error instanceof Error ? error.name : 'error');

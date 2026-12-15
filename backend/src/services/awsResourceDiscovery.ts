@@ -247,39 +247,11 @@ import {
   formatS3EvaluationTally,
 } from './s3-security-evaluation';
 import { awsErrorForLog, awsErrorLogFields, errorStackFrames } from '../utils/aws-error-log';
+import { TIER_RESOURCE_TYPES } from '../config/plan-resource-types';
 
-/**
- * Resource types allowed by subscription tier
- */
-export const TIER_RESOURCE_TYPES: Record<SubscriptionTier, ResourceType[]> = {
-  free: ['ec2', 'ebs', 'rds', 's3'], // 4 types - Core compute (+ its attached storage), database, storage
-  starter: [
-    'ec2',           // Compute instances
-    'ebs',           // Block storage volumes
-    'rds',           // Relational databases
-    's3',            // Object storage
-    'lambda',        // Serverless functions
-    'ecs',           // Container orchestration
-    'vpc',           // Virtual networks
-    'load-balancer', // Load balancers
-    'eks',           // Kubernetes clusters
-    'dynamodb',      // NoSQL tables
-    'cloudfront',    // CDN distributions
-    'api-gateway',   // API Gateway REST APIs
-    'elasticache',   // In-memory cache clusters
-    'aurora',        // Aurora DB clusters
-    'sqs',           // SQS queues
-    'sns',           // SNS topics
-  ], // 16 types
-  pro: [
-    'ec2', 'ebs', 'rds', 's3', 'lambda', 'ecs', 'vpc', 'load-balancer',
-    'eks', 'dynamodb', 'cloudfront', 'api-gateway', 'elasticache', 'aurora', 'sqs', 'sns',
-  ], // All 16 types
-  enterprise: [
-    'ec2', 'ebs', 'rds', 's3', 'lambda', 'ecs', 'vpc', 'load-balancer',
-    'eks', 'dynamodb', 'cloudfront', 'api-gateway', 'elasticache', 'aurora', 'sqs', 'sns',
-  ], // All 16 types
-};
+// The resource types each plan includes: defined in config/plan-resource-types.ts (PR-6a: the
+// plan count reads them there too, without importing this service), exported here as before.
+export { TIER_RESOURCE_TYPES };
 
 // What a fatally failed discovery job stores in error_message (defined with the
 // other approved job messages, which GET /discovery/jobs passes through).
