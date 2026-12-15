@@ -20,6 +20,9 @@ import { DependenciesRepository } from '../dependencies.repository';
 import { DeploymentsController } from '../../controllers/deployments.controller';
 import { DependenciesController } from '../../controllers/dependencies.controller';
 import { TeamsController } from '../../controllers/teams.controller';
+import { readComputeOptimizerReadiness, readComputeOptimizerReadinessOrNull } from '../aws-connection-checks.repository';
+import { storedReadiness } from '../../services/compute-optimizer-readiness';
+import { ensureSharedFixtureTable } from '../../routes/__tests__/shared-fixture-tables';
 
 // Listeners issue their own fire-and-forget queries; irrelevant here.
 jest.mock('../../services/onboardingEvents', () => ({ emitOnboardingEvent: jest.fn() }));
@@ -627,5 +630,66 @@ describe('deployment creation requires the service to belong to the organization
 
     expect(new Date(explicit!.deployed_at as any).toISOString()).toBe(deployedAt.toISOString());
     expect(Date.now() - new Date(defaulted!.deployed_at as any).getTime()).toBeLessThan(60_000);
+  });
+});
+
+/**
+ * Compute Optimizer PR-2 fix round (N-6): the readiness read names its organization in the SQL
+ * (aws-connection-checks.repository.ts, readComputeOptimizerReadiness), not only through the
+ * tenant tag and RLS. aws_connection_checks forces RLS, so its owner is filtered too; only a
+ * superuser or a BYPASSRLS role reads it unfiltered, and the precondition requires that here.
+ */
+describe('the Compute Optimizer readiness read is scoped to the organization', () => {
+  const accountRows: string[] = [];
+  beforeAll(async () => { await ensureSharedFixtureTable(pool, 'aws_accounts'); });
+  afterAll(async () => {
+    if (accountRows.length > 0) await pool.query('DELETE FROM aws_accounts WHERE id = ANY($1::uuid[])', [accountRows]);
+  });
+
+  it('precondition: the connecting role bypasses the forced RLS of aws_connection_checks and the connection carries no tenant tag', async () => {
+    const { rows } = await pool.query(
+      `SELECT (r.rolsuper OR r.rolbypassrls) AS bypasses_forced_rls, c.relforcerowsecurity AS forced,
+              COALESCE(current_setting('app.current_organization_id', true), '') AS tenant_tag
+       FROM pg_roles r, pg_class c
+       WHERE r.rolname = current_user AND c.oid = 'public.aws_connection_checks'::regclass`
+    );
+    expect(rows).toEqual([{ bypasses_forced_rls: true, forced: true, tenant_tag: '' }]);
+  });
+
+  /** One connection of `organizationId` with a stored readiness (synthetic; placeholder account ID). */
+  async function connectionWithReadiness(organizationId: string, checkedAt: string): Promise<{ rowId: string; readiness: ReturnType<typeof storedReadiness> }> {
+    const suffix = uniqueSuffix();
+    const { rows } = await pool.query(
+      `INSERT INTO aws_accounts (org_id, role_arn, account_id, external_id, region, status, connected_at)
+       VALUES ($1, 'arn:aws:iam::123456789012:role/DevControlRole', $2, 'placeholder-external-id', 'us-east-1', 'active', NOW())
+       RETURNING id::text AS id`,
+      [organizationId, `ph-${suffix}`.slice(0, 32)]
+    );
+    const rowId = rows[0].id as string;
+    accountRows.push(rowId);
+    const readiness = storedReadiness({
+      outcome: { call: 'succeeded', enrollment: 'active', readiness: 'available', failure: null },
+      decision: 'call', roleKey: 'contract:2;sa:1;voa:1;roa:0', at: new Date(checkedAt), trigger: 'scan',
+    });
+    await pool.query(
+      `INSERT INTO aws_connection_checks (aws_account_id, organization_id, last_attempt_at, last_attempt_result, consecutive_role_failures, compute_optimizer_readiness)
+       VALUES ($1, $2, NOW(), 'ok', 0, $3::jsonb)`,
+      [rowId, organizationId, JSON.stringify(readiness)]
+    );
+    return { rowId, readiness };
+  }
+
+  it("another organization's connection row id reads nothing; each organization reads its own", async () => {
+    const orgA = await insertOrg();
+    const orgB = await insertOrg();
+    const a = await connectionWithReadiness(orgA, '2026-12-14T10:00:00.000Z');
+    const b = await connectionWithReadiness(orgB, '2026-12-14T11:00:00.000Z');
+
+    expect(await readComputeOptimizerReadiness(pool, orgA, a.rowId)).toEqual(a.readiness);
+    expect(await readComputeOptimizerReadiness(pool, orgB, b.rowId)).toEqual(b.readiness);
+    // Only the organization predicate in the statement can make these null (RLS is bypassed, no tenant tag).
+    expect(await readComputeOptimizerReadiness(pool, orgB, a.rowId)).toBeNull();
+    expect(await readComputeOptimizerReadiness(pool, orgA, b.rowId)).toBeNull();
+    expect(await readComputeOptimizerReadinessOrNull(pool, orgB, a.rowId)).toBeNull();
   });
 });
