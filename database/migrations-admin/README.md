@@ -1683,7 +1683,8 @@ changes that table only:
   enrollment, the readiness, the failure class and the hold before the next call
   (`backend/src/services/compute-optimizer-readiness.ts`). Fixed words and dates
   only. CHECK `aws_connection_checks_compute_optimizer_readiness_versioned`: an
-  object whose `"v"` is a positive integer. **No backfill**: every row reads NULL;
+  object whose `"v"` is a positive integer stored as a JSON number (`{"v":"1"}`
+  is refused). **No backfill**: every row reads NULL;
 - replaces the unnamed `policy_trigger` CHECK from `202611111200`
   (`aws_connection_checks_policy_trigger_check`) with the named
   `aws_connection_checks_policy_trigger_known`: the same four values plus
@@ -1728,5 +1729,7 @@ rightsizing scan saved: on rows whose `policy_trigger` is `scan_rightsizing`,
 scan listing compares again). It then restores
 `aws_connection_checks_policy_trigger_check` exactly as `202611111200` created it,
 drops the marked column and constraints (never with `CASCADE`) and deletes the
-`schema_migrations` row. It refuses, with nothing changed, unless the column and
-both constraints carry the marker and the original CHECK name is free.
+`schema_migrations` row. It refuses, with nothing changed, unless it runs as a
+superuser that owns `aws_connection_checks` (the same preflight as the apply
+file), the column and both constraints carry the marker, and the original CHECK
+name is free.

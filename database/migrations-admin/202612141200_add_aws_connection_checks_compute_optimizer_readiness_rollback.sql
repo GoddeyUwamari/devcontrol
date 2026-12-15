@@ -23,7 +23,11 @@
 -- Removes only the column and the two constraints carrying the paired migration's
 -- marker, restores aws_connection_checks_policy_trigger_check exactly as
 -- 202611111200 created it, and deletes the paired schema_migrations row. Refuses
--- unless all three markers are there and the original CHECK name is free. No
+-- (nothing changed) when not run as a superuser, when aws_connection_checks is
+-- missing or not owned by the role running this (the apply file's preflight: a
+-- non-superuser owner would have its UPDATE filtered by the forced row level
+-- security and then fail restoring the CHECK, with a less clear error), unless
+-- all three markers are there, or when the original CHECK name is taken. No
 -- statement uses CASCADE.
 
 SET LOCAL lock_timeout = '3s';
@@ -32,8 +36,14 @@ DO $$
 DECLARE
   marker CONSTANT TEXT := '[202612141200_add_aws_connection_checks_compute_optimizer_readiness]';
 BEGIN
+  IF current_setting('is_superuser') <> 'on' THEN
+    RAISE EXCEPTION 'run as a superuser (postgres) -- refusing to roll back.';
+  END IF;
   IF to_regclass('public.aws_connection_checks') IS NULL THEN
     RAISE EXCEPTION 'aws_connection_checks does not exist -- refusing to roll back.';
+  END IF;
+  IF pg_get_userbyid((SELECT relowner FROM pg_class WHERE oid = 'public.aws_connection_checks'::regclass)) <> current_user THEN
+    RAISE EXCEPTION 'aws_connection_checks is not owned by the role running this rollback -- refusing to roll back.';
   END IF;
   IF (SELECT count(*) FROM pg_attribute
        WHERE attrelid = 'public.aws_connection_checks'::regclass AND NOT attisdropped

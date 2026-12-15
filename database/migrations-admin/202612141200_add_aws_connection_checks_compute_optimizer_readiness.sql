@@ -14,7 +14,8 @@
 --                                  compute-optimizer-readiness.ts); never an AWS
 --                                  message, an ARN, an account ID or a credential
 --   + CHECK aws_connection_checks_compute_optimizer_readiness_versioned:
---                                  the value is an object whose "v" is a positive integer
+--                                  the value is an object whose "v" is a positive integer,
+--                                  stored as a JSON number ({"v":"1"}, a string, is refused)
 --   ~ the policy_trigger CHECK allows one more value, 'scan_rightsizing' (a scan
 --     re-compared a role with no usable saved compare before deciding whether to
 --     call Compute Optimizer, ruling D3). The unnamed column CHECK
@@ -91,6 +92,7 @@ ALTER TABLE public.aws_connection_checks
   ADD CONSTRAINT aws_connection_checks_compute_optimizer_readiness_versioned
     CHECK (compute_optimizer_readiness IS NULL
            OR (jsonb_typeof(compute_optimizer_readiness) = 'object'
+               AND COALESCE(jsonb_typeof(compute_optimizer_readiness->'v'), '') = 'number'
                AND COALESCE(compute_optimizer_readiness->>'v', '') ~ '^[1-9][0-9]{0,8}$')),
   DROP CONSTRAINT aws_connection_checks_policy_trigger_check,
   ADD CONSTRAINT aws_connection_checks_policy_trigger_known
@@ -99,7 +101,7 @@ ALTER TABLE public.aws_connection_checks
 COMMENT ON COLUMN public.aws_connection_checks.compute_optimizer_readiness IS
   '[202612141200_add_aws_connection_checks_compute_optimizer_readiness] What the post-connect check or the scan last found about AWS Compute Optimizer for this connection: permission readiness, enrollment, the readiness, the failure class and the hold before the next call. Fixed words and dates only; never an AWS message, ARN, account ID or credential. NULL: nothing checked.';
 COMMENT ON CONSTRAINT aws_connection_checks_compute_optimizer_readiness_versioned ON public.aws_connection_checks IS
-  '[202612141200_add_aws_connection_checks_compute_optimizer_readiness] The readiness is an object with a positive integer version "v".';
+  '[202612141200_add_aws_connection_checks_compute_optimizer_readiness] The readiness is an object with a positive integer version "v", a JSON number.';
 COMMENT ON CONSTRAINT aws_connection_checks_policy_trigger_known ON public.aws_connection_checks IS
   '[202612141200_add_aws_connection_checks_compute_optimizer_readiness] Why the policy compare ran: connect, check_again, scan_access_denied, role_replaced or scan_rightsizing (a scan re-compared before deciding whether to call Compute Optimizer).';
 

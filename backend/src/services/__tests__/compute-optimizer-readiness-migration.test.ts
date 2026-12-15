@@ -18,6 +18,7 @@
 import { Client } from 'pg';
 import * as fs from 'fs';
 import * as path from 'path';
+import { storedReadiness } from '../compute-optimizer-readiness';
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { getMigrationFiles } = require('../../../../database/migrate.js');
 
@@ -66,6 +67,8 @@ describe(`${NAME}: static shape`, () => {
     expect(sql).not.toMatch(/^\s*(UPDATE\s|DELETE\s+FROM|INSERT\s+INTO|DROP\s+(?!CONSTRAINT aws_connection_checks_policy_trigger_check,)|TRUNCATE\s|CREATE\s|GRANT\s|REVOKE\s)/im);
     // A version is required: an object without "v" must fail the CHECK (a NULL comparison would pass it).
     expect(body).toContain("COALESCE(compute_optimizer_readiness->>'v', '')");
+    // N-2 (fix round): "v" must be a JSON number, not merely present ({"v":"1"} is a string).
+    expect(body).toContain("AND COALESCE(jsonb_typeof(compute_optimizer_readiness->'v'), '') = 'number'");
   });
 
   it('marks every object, refuses as a non-superuser, on a missing or foreign-owned table, on a re-run or a changed CHECK, and verifies itself', () => {
@@ -83,6 +86,18 @@ describe(`${NAME}: static shape`, () => {
 
   it('the rollback checks every marker, clears only scan_rightsizing compares, restores the original CHECK, never uses CASCADE', () => {
     expect(rollback).not.toMatch(/\bCASCADE\b/i);
+    // N-3 (fix round): the apply file's superuser and owner preflight, before anything else in the rollback
+    // (raw text: statements() strips the "-- refusing" part of the messages).
+    const raw = ROLLBACK_SQL;
+    expect(raw).toMatch(/current_setting\('is_superuser'\) <> 'on' THEN\s+RAISE EXCEPTION 'run as a superuser \(postgres\) -- refusing to roll back\.'/);
+    expect(raw).toMatch(/pg_get_userbyid\(\(SELECT relowner FROM pg_class WHERE oid = 'public\.aws_connection_checks'::regclass\)\) <> current_user THEN\s+RAISE EXCEPTION 'aws_connection_checks is not owned by the role running this rollback -- refusing to roll back\.'/);
+    const firstPreflight = raw.indexOf("current_setting('is_superuser')");
+    const lastPreflight = raw.indexOf('refusing to roll back. Investigate.');
+    expect(firstPreflight).toBeGreaterThan(-1);
+    expect(lastPreflight).toBeGreaterThan(firstPreflight);
+    for (const statement of ['UPDATE public.aws_connection_checks', 'ALTER TABLE public.aws_connection_checks', 'DELETE FROM schema_migrations']) {
+      expect(raw.indexOf(statement)).toBeGreaterThan(lastPreflight);
+    }
     expect(rollback).toContain(`marker CONSTANT TEXT := '${MARKER}'`);
     const updates = [...rollback.matchAll(/^\s*UPDATE ([\w.]+)\s*\n([\s\S]*?);\s*$/gim)];
     expect(updates).toHaveLength(1);
@@ -247,13 +262,42 @@ describe(`${NAME}: applied (CI schema), rolled back, re-applied, refused`, () =>
       expect(await set(`compute_optimizer_readiness = '{"v":"1x"}'::jsonb`)).toMatch(/^23514: .*_versioned/);
       expect(await set(`compute_optimizer_readiness = '{"v":null}'::jsonb`)).toMatch(/^23514: .*_versioned/);
       expect(await set(`compute_optimizer_readiness = '"text"'::jsonb`)).toMatch(/^23514: .*_versioned/);
+      // N-2 (fix round): "v" must be a JSON number. A string, even a valid-looking one, is refused.
+      expect(await set(`compute_optimizer_readiness = '{"v":"1"}'::jsonb`)).toMatch(/^23514: .*_versioned/);
+      expect(await set(`compute_optimizer_readiness = '{"v":"123"}'::jsonb`)).toMatch(/^23514: .*_versioned/);
+      expect(await set(`compute_optimizer_readiness = '{"v":true}'::jsonb`)).toMatch(/^23514: .*_versioned/);
+      expect(await set(`compute_optimizer_readiness = '{"v":1.0}'::jsonb`)).toMatch(/^23514: .*_versioned/);
+      expect(await set(`compute_optimizer_readiness = '{"checked_at":"2026-12-14T12:00:00.000Z"}'::jsonb`)).toMatch(/^23514: .*_versioned/);
+      expect(await set(`compute_optimizer_readiness = '{"v":1}'::jsonb`)).toBe('allowed');
+      expect(await set(`compute_optimizer_readiness = '{"v":123456789}'::jsonb`)).toBe('allowed');
+      // The application's own write shape is unchanged and accepted.
+      const appShape = storedReadiness({
+        outcome: { call: 'succeeded', enrollment: 'inactive', readiness: 'not_enrolled', failure: null },
+        decision: 'call', roleKey: 'contract:2;sa:1;voa:1;roa:0', at: new Date('2026-12-14T12:00:00.000Z'), trigger: 'scan',
+      });
+      expect(typeof appShape.v).toBe('number');
+      expect(await set(`compute_optimizer_readiness = $2::jsonb`, [JSON.stringify(appShape)])).toBe('allowed');
       await q('ROLLBACK TO SAVEPOINT app');
 
       // A re-run is refused.
       expect(await failure(relaxed(MIGRATION_SQL))).toMatch(/compute_optimizer_readiness already exists on aws_connection_checks/);
 
-      // The rollback refuses unless every object carries the marker.
+      // N-3 (fix round): the rollback refuses as a non-superuser, and as a superuser that does not own the table; nothing changes.
+      const catalogNow = async () => `${await hasColumn()}|${await constraintNames()}|${await ledger()}|${await otherShape()}`;
       await q(`INSERT INTO schema_migrations (migration_name, checksum) VALUES ($1, 'test') ON CONFLICT (migration_name) DO NOTHING`, [MIGRATION_FILE]);
+      const beforeRefusals = await catalogNow();
+      await q('SAVEPOINT rbapp');
+      await q('SET LOCAL ROLE devcontrol');
+      expect(await failure(relaxed(ROLLBACK_SQL))).toMatch(/^P0001: run as a superuser \(postgres\) -- refusing to roll back\./);
+      await q('ROLLBACK TO SAVEPOINT rbapp');
+      await q('SAVEPOINT rbowner');
+      await q('ALTER TABLE public.aws_connection_checks OWNER TO devcontrol');
+      expect(await failure(relaxed(ROLLBACK_SQL))).toMatch(/^P0001: aws_connection_checks is not owned by the role running this rollback -- refusing to roll back\./);
+      await q('ROLLBACK TO SAVEPOINT rbowner');
+      expect(await catalogNow()).toBe(beforeRefusals);
+      expect((await q('SELECT count(*)::int AS n FROM aws_connection_checks WHERE aws_account_id = $1 AND policy_trigger IS NOT NULL', [connectRow])).rows[0].n).toBe(1);
+
+      // The rollback refuses unless every object carries the marker.
       await q('SAVEPOINT marks');
       await q(`COMMENT ON COLUMN public.aws_connection_checks.compute_optimizer_readiness IS 'something else'`);
       expect(await failure(relaxed(ROLLBACK_SQL))).toMatch(/compute_optimizer_readiness is absent or was not created by the paired migration/);
