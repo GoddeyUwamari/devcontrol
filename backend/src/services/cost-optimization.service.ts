@@ -32,7 +32,8 @@ import { DescribeClusterCommand, DescribeClusterVersionsCommand, ListClustersCom
 import { projectLambdaFunction } from './aws-response-projections';
 import { PoolClient } from 'pg';
 import { CreateRecommendationRequest, RecommendationSeverity } from '../types';
-import { AWSClientFactory, AWSClients } from './aws-client-factory.service';
+import { AWSClientFactory, AWSClients, assumedRoleSourceOf, parseAccountIdFromArn } from './aws-client-factory.service';
+import { awsConnectionIdentity } from '../repositories/aws-accounts.repository';
 import type { ScanContext } from './scan-context';
 import { ConnectionChangedError, connectionIdentityOfClients } from './aws-connection-fence';
 import { fetchMetricDataBatchWithStatus, type BatchMetricQuery } from './cloudwatch-metric-batch.util';
@@ -167,6 +168,12 @@ import {
 import { isEc2RightsizingEnabled } from '../config/ec2-rightsizing-rule';
 import { ComputeOptimizerEc2Source } from './compute-optimizer-ec2-source';
 import type { RightsizingSource, RightsizingSourceRead } from './rightsizing-source';
+import {
+  databaseRightsizingReadinessStore,
+  readRightsizingForScan,
+  type RightsizingConnection,
+  type RightsizingReadinessStore,
+} from './compute-optimizer-scan-read';
 import {
   ec2ResourceIdentity,
   ec2RightsizingDescription,
@@ -443,14 +450,32 @@ class CostOptimizationService {
   /**
    * C4b: EC2 rightsizing runs only while the shared gate is on (isEc2RightsizingEnabled:
    * the catalog rule is 'implemented'; the post-connect permission check uses the same
-   * gate). The rule stays 'planned' until PR-2 (rightsizing itself), not the role contract
-   * v2 publication (Option B, Dec 9: customers on v1 can't run it and get no prompt), so
-   * today no Compute Optimizer call is made and no rightsizing check is recorded on any
-   * run. Tests replace this seam to switch it on.
+   * gate). The rule stays 'planned' until C4b-on (switching rightsizing on and showing the
+   * finding), not the role contract v2 publication (Option B, Dec 9: customers on v1 can't
+   * run it and get no prompt) and not Compute Optimizer PR-2 (plumbing only, D1), so today
+   * no Compute Optimizer call is made and no rightsizing check is recorded on any run.
+   * Tests replace this seam to switch it on; no environment, config or flag can (D6).
    */
   private rightsizingEnabled: () => boolean = () => isEc2RightsizingEnabled();
   /** The rightsizing source for a scan's clients (Decision 1: AWS Compute Optimizer only, no fallback). */
   private rightsizingSourceFor: (clients: AWSClients) => RightsizingSource = (clients) => new ComputeOptimizerEc2Source(clients.computeOptimizer);
+  /** PR-2: the saved compare and readiness the rightsizing read decides from (compute-optimizer-scan-read.ts). Tests replace it. */
+  private rightsizingStore: RightsizingReadinessStore = databaseRightsizingReadinessStore();
+  /**
+   * PR-2: the connection a scan's rightsizing read decides for: the scan context's, or, for a
+   * scan without one, the aws_accounts row its clients were built from. Null (no call) when
+   * neither is known. Tests replace it.
+   */
+  private rightsizingConnectionFor: (scanContext: ScanContext | undefined, connectedClients: AWSClients) => RightsizingConnection | null = (scanContext, connectedClients) => {
+    if (scanContext) {
+      return { awsAccountRowId: scanContext.awsAccountRowId, identity: scanContext.connectionIdentity, roleArn: scanContext.roleArn, awsAccountId: scanContext.awsAccountId };
+    }
+    const account = assumedRoleSourceOf(connectedClients)?.account;
+    const awsAccountId = account ? parseAccountIdFromArn(account.role_arn) : null;
+    return account && awsAccountId
+      ? { awsAccountRowId: account.id, identity: awsConnectionIdentity(account), roleArn: account.role_arn, awsAccountId }
+      : null;
+  };
 
   /**
    * Main analysis function - detects all cost optimization opportunities
@@ -478,6 +503,7 @@ class CostOptimizationService {
       expectedConnection,
       signal,
       onCall,
+      checkpoint,
     }: {
       expectedConnection?: string;
       /**
@@ -488,6 +514,14 @@ class CostOptimizationService {
       signal?: AbortSignal;
       /** Multi-region PR 1b: told of every detector call's command (the cost pass's CloudWatch counts in the home region's log line). */
       onCall?: (command: unknown) => void;
+      /**
+       * Compute Optimizer PR-2 fix round (L-2): the caller's scan lease check
+       * (LeaseSession.checkpoint; throws LeaseLostError once the lease is lost). The rightsizing
+       * read calls it before each save, so a scan that lost its lease saves no compare and no
+       * readiness. Both production callers pass theirs (the discovery scan, the analyze route);
+       * absent only where there is no lease to check.
+       */
+      checkpoint?: () => void;
     } = {}
   ): Promise<{
     observations: DetectorObservation[];
@@ -560,10 +594,22 @@ class CostOptimizationService {
       const idleEC2Promise = this.detectLowActivityEC2Instances(clients, clients.region);
       // C4b: Compute Optimizer is read after the idle check's listing, only when it listed a running
       // instance (no instances, no call) and the account is known; in parallel with the other detectors.
+      // PR-2: and only for a v2-ready role, outside any hold (readRightsizingForScan, D2/D3/D5); home
+      // region only, on the home clients (clients.region), whatever the multi-region state.
+      const rightsizingNow = new Date();
       const rightsizingReadPromise: Promise<RightsizingSourceRead | null> = rightsizingOn
         ? idleEC2Promise.then((idle) =>
             idle.success && (idle.ec2Inventory?.length ?? 0) > 0 && isScanAccountId(scanAccountId)
-              ? this.rightsizingSourceFor(clients).read({ region: clients.region })
+              ? readRightsizingForScan({
+                  organizationId,
+                  region: clients.region,
+                  now: rightsizingNow,
+                  connection: this.rightsizingConnectionFor(scanContext, connectedClients),
+                  iam: clients.iam,
+                  source: this.rightsizingSourceFor(clients),
+                  store: this.rightsizingStore,
+                  checkpoint: checkpoint ?? (() => undefined),
+                })
               : null)
         : Promise.resolve(null);
       const [idleEC2, unusedEIPs, unattachedEBS, gp2ToGp3, s3Lifecycle, lowUsageLambda, dynamoDBCapacity, dynamoDBModeComparison, riOpportunities, idleRDS, oldSnapshots, idleNat, unusedLogGroups, eksExtendedSupport, rightsizingRead] = await Promise.all([
@@ -595,7 +641,7 @@ class CostOptimizationService {
       ]);
       // C4b, home region only like the rest; idle wins, decided before anything is persisted.
       const rightsizing = rightsizingOn
-        ? await this.detectEc2Rightsizing(clients, clients.region, scanAccountId, idleEC2, rightsizingRead)
+        ? await this.detectEc2Rightsizing(clients, clients.region, scanAccountId, idleEC2, rightsizingRead, rightsizingNow)
         : null;
 
       const toRequest = (issue: OptimizationIssue): CreateRecommendationRequest => ({
@@ -867,6 +913,7 @@ class CostOptimizationService {
         unknown: new Set((idle.unknownResourceIds ?? []).map((id) => ec2ResourceIdentity(region, id))),
       },
       read,
+      now,
     };
     const lookup = rightsizingMembershipLookupIds(input);
     const membership: AutoScalingMembership = lookup.length > 0 ? await readAutoScalingMembers(clients.autoScaling, lookup) : { ok: true, memberIds: new Set() };

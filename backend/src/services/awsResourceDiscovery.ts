@@ -2340,8 +2340,8 @@ export class AWSResourceDiscoveryService {
         // Multi-region PR-3: the cost pass's AWS attempts in a sink of their own (both modes).
         const analyze = () =>
           scanDeadline
-            ? costOptimizationService.analyzeAllResources(organizationId, scanContext, { signal: scanDeadline.signal, onCall: costPassCalls!.onCall })
-            : costOptimizationService.analyzeAllResources(organizationId, scanContext);
+            ? costOptimizationService.analyzeAllResources(organizationId, scanContext, { signal: scanDeadline.signal, onCall: costPassCalls!.onCall, checkpoint: () => scan.checkpoint() })
+            : costOptimizationService.analyzeAllResources(organizationId, scanContext, { checkpoint: () => scan.checkpoint() });
         const { observations, riRecommendations, riSucceeded, riFailureReason, homeRegion } = await (observer ? observer.inCostPass(analyze) : analyze());
         // Stopped while it ran (PR 1b, M-2): its answers are incomplete, nothing of it is stored.
         if (scanDeadline?.stoppedDuring('cost')) throw new ScanDeadlineError('cost');

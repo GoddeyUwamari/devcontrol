@@ -98,14 +98,18 @@ export type Ec2RightsizingRule = typeof EC2_RIGHTSIZING_RULE;
  * THE gate for EC2 rightsizing (C4b review B-1): the one source of truth for
  * whether DevControl may call AWS Compute Optimizer at all. It is on only while
  * the catalog rule `ec2_rightsizing` is 'implemented'. The rule stays 'planned'
- * until PR-2 (rightsizing itself) flips it, so today it is off and:
+ * until C4b-on (switching rightsizing on and showing the finding) flips it; Compute
+ * Optimizer PR-2 is plumbing only and leaves it planned (D1). Today it is off and:
  *   - the scan's detector does not run (CostOptimizationService.rightsizingEnabled);
  *   - the post-connect permission check (Connect and Check again) builds no
  *     Compute Optimizer client and makes no Compute Optimizer call
- *     (connect-permission-check.ts runPermissionCheck / probeClientsFor).
- * Every v1 role would be refused, writing an AccessDenied into the customer's
- * CloudTrail. Tests switch it on through those two seams, never through config
- * or the environment, so production cannot turn it on by accident.
+ *     (connect-permission-check.ts runPermissionCheck / probeClientsFor);
+ *   - the scan's client factory builds no Compute Optimizer client
+ *     (aws-client-factory.service.ts buildClients, PR-2 RC-N1).
+ * Once on, only a v2-ready role is called (PR-2, computeOptimizerCallDecision), so a
+ * v1 role never leaves an AccessDenied in the customer's CloudTrail. Tests switch it
+ * on through those seams, never through config, a flag or the environment (D6), so
+ * production cannot turn it on by accident.
  */
 export function isEc2RightsizingEnabled(): boolean {
   return getOptimizationRules().some((rule) => rule.id === EC2_RIGHTSIZING_RULE.id && rule.status === 'implemented');

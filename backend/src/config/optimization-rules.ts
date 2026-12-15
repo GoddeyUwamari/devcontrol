@@ -71,8 +71,9 @@ export const ISSUE_NAT_GATEWAY_IDLE = 'Idle NAT Gateway';
 // C3a (Rule B). The planned cloudwatch_unused_logs id is promoted (founder ruling D2).
 export const ISSUE_CLOUDWATCH_LOG_GROUP_UNUSED = 'Unused Log Group';
 // C4b. The identity the ec2_rightsizing detector will write. The catalog rule
-// stays 'planned' (no `issue` on it) until PR-2 (rightsizing itself) flips it;
-// publishing role contract v2 does not (Option B, Dec 9); while it is planned
+// stays 'planned' (no `issue` on it) until C4b-on (switching rightsizing on) flips
+// it; publishing role contract v2 does not (Option B, Dec 9), nor does Compute
+// Optimizer PR-2 (plumbing only, D1); while it is planned
 // the detector does not run (rightsizingEnabled()
 // in cost-optimization.service.ts), so no row carries this identity yet.
 export const ISSUE_EC2_RIGHTSIZING = 'EC2 Rightsizing';

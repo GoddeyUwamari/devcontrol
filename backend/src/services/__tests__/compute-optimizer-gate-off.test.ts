@@ -1,0 +1,185 @@
+/**
+ * Compute Optimizer PR-2: the gate-off proof (Client ruling + D6). While the catalog rule
+ * ec2_rightsizing is 'planned' (production today), DevControl constructs NO Compute Optimizer
+ * client and sends NO Compute Optimizer command, and no environment variable, config or flag
+ * can turn the gate on.
+ *
+ * Static: which files may import the SDK, construct a client or a command; every client
+ * construction is behind the gate; the gate reads only the catalog; no production caller
+ * passes a gate override. Runtime: with the Compute Optimizer SDK module replaced by recorders,
+ * the scan's factory (buildClients), probeClientsFor and runPermissionCheck (with and without
+ * a role to decide for) construct nothing and send nothing. The scan pipeline's own gate-off
+ * run is in c4b-ec2-rightsizing-pipeline.test.ts ("by default").
+ */
+import { readFileSync } from 'fs';
+import { execFileSync } from 'child_process';
+import { join } from 'path';
+
+const mockClientBuilt = jest.fn();
+const mockCommandBuilt = jest.fn();
+const mockSend = jest.fn();
+jest.mock('@aws-sdk/client-compute-optimizer', () => {
+  class ComputeOptimizerClient {
+    constructor(config: unknown) { mockClientBuilt(config); }
+    send(...args: unknown[]) { return mockSend(...args); }
+    destroy() {}
+  }
+  const command = (name: string) => class {
+    constructor(public input: unknown) { mockCommandBuilt(name); }
+  };
+  return {
+    ComputeOptimizerClient,
+    GetEnrollmentStatusCommand: command('GetEnrollmentStatusCommand'),
+    GetEC2InstanceRecommendationsCommand: command('GetEC2InstanceRecommendationsCommand'),
+  };
+});
+
+import { AWSClientFactory, type TemporaryCredentials } from '../aws-client-factory.service';
+import { probeClientsFor, runPermissionCheck, type OptionalProbeClients, type ProbeClients } from '../connect-permission-check';
+import { isEc2RightsizingEnabled } from '../../config/ec2-rightsizing-rule';
+import { getOptimizationRules } from '../../config/optimization-rules';
+import type { PolicyCompareResult } from '../connect-policy-compare';
+
+const BACKEND = join(__dirname, '..', '..', '..');
+const REPO = join(BACKEND, '..');
+const code = (file: string) => readFileSync(join(BACKEND, 'src', file), 'utf8').replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '');
+/** Tracked production source files (tests excluded) whose text matches `pattern`. */
+function filesMatching(pattern: string): string[] {
+  try {
+    const out = execFileSync('git', ['grep', '-l', '-E', pattern, '--', 'backend/src', 'lib', 'app', 'components', ':!*__tests__*', ':!*.test.*'], { cwd: REPO, encoding: 'utf8' });
+    return out.split('\n').filter(Boolean).sort();
+  } catch (error: unknown) {
+    // git grep exits 1 for "no match" (anything else is a real failure).
+    if ((error as { status?: number }).status === 1) return [];
+    throw error;
+  }
+}
+
+const creds = { accessKeyId: 'AKIAEXAMPLEPLACEHOLDER', secretAccessKey: 'placeholder-secret', sessionToken: 'placeholder-token' } as unknown as TemporaryCredentials;
+const V2 = {
+  unreadable: false, securityAudit: 'attached', viewOnlyAccess: 'attached', readExtras: 'matches', readOnlyAccess: false,
+  otherAwsManaged: [], otherCount: 0, contractVersion: 1, computeOptimizerRead: 'matches', denyExtras: 'matches',
+} as PolicyCompareResult;
+
+/** The six probe clients as fakes (no AWS), plus a recorded Compute Optimizer client when given. */
+function fakeClients(computeOptimizer?: { send: jest.Mock }): ProbeClients & OptionalProbeClients {
+  const ok = () => ({ send: jest.fn().mockResolvedValue({}) });
+  return {
+    ec2: { send: jest.fn().mockResolvedValue({ Regions: [{ RegionName: 'us-east-1', OptInStatus: 'opt-in-not-required', Endpoint: 'ec2.us-east-1.amazonaws.com' }] }) },
+    s3: ok(), lambda: ok() as unknown as ProbeClients['lambda'], cloudWatch: ok(), costExplorer: ok(),
+    resourceExplorer: {
+      send: jest.fn(async (command: any) => {
+        const name = command.constructor.name;
+        if (name === 'GetIndexCommand') return { State: 'ACTIVE', Type: 'LOCAL' };
+        if (name === 'GetDefaultViewCommand') return { ViewArn: 'placeholder-view' };
+        return { Resources: [] };
+      }),
+    },
+    ...(computeOptimizer ? { computeOptimizer } : {}),
+  } as ProbeClients & OptionalProbeClients;
+}
+
+beforeEach(() => {
+  mockClientBuilt.mockClear();
+  mockCommandBuilt.mockClear();
+  mockSend.mockClear();
+  jest.spyOn(console, 'warn').mockImplementation(() => {});
+  jest.spyOn(console, 'log').mockImplementation(() => {});
+});
+afterEach(() => jest.restoreAllMocks());
+
+describe('static: where Compute Optimizer can be reached', () => {
+  it('the gate is off: the catalog rule is literally planned', () => {
+    expect(getOptimizationRules().find((r) => r.id === 'ec2_rightsizing')!.status).toBe('planned');
+    expect(isEc2RightsizingEnabled()).toBe(false);
+    expect(code('config/optimization-rules.ts')).toMatch(/id: 'ec2_rightsizing',[\s\S]{0,400}?status: 'planned'/);
+  });
+
+  it('D6: the gate reads only the catalog; no environment variable, config or flag in either file', () => {
+    for (const file of ['config/ec2-rightsizing-rule.ts', 'config/optimization-rules.ts']) {
+      expect(code(file)).not.toMatch(/process\.env|getenv|featureFlag|feature_flag|platform_feature_switches|readFileSync/i);
+    }
+    const gate = code('config/ec2-rightsizing-rule.ts');
+    const body = gate.slice(gate.indexOf('export function isEc2RightsizingEnabled'));
+    expect(body.slice(0, body.indexOf('\n}') + 2)).toMatch(
+      /^export function isEc2RightsizingEnabled\(\): boolean \{\s*return getOptimizationRules\(\)\.some\(\(rule\) => rule\.id === EC2_RIGHTSIZING_RULE\.id && rule\.status === 'implemented'\);\s*\}$/);
+  });
+
+  it('only three production files import the Compute Optimizer SDK (none in the frontend)', () => {
+    expect(filesMatching('client-compute-optimizer')).toEqual([
+      'backend/src/services/aws-client-factory.service.ts',
+      'backend/src/services/compute-optimizer-ec2-source.ts',
+      'backend/src/services/connect-permission-check.ts',
+    ]);
+  });
+
+  it('clients are constructed in two places, each behind the gate on the same line', () => {
+    expect(filesMatching('new ComputeOptimizerClient\\(')).toEqual([
+      'backend/src/services/aws-client-factory.service.ts',
+      'backend/src/services/connect-permission-check.ts',
+    ]);
+    const factory = code('services/aws-client-factory.service.ts').split('\n').filter((l) => l.includes('new ComputeOptimizerClient('));
+    expect(factory).toEqual([expect.stringMatching(/^\s*\.\.\.\(isEc2RightsizingEnabled\(\) \? \{ computeOptimizer: new ComputeOptimizerClient\(config\) \} : \{\}\),$/)]);
+    const probe = code('services/connect-permission-check.ts').split('\n').filter((l) => l.includes('new ComputeOptimizerClient('));
+    expect(probe).toEqual([expect.stringMatching(/^\s*\.\.\.\(rightsizingOn \? \{ computeOptimizer: new ComputeOptimizerClient\(config\) \} : \{\}\),$/)]);
+    expect(code('services/connect-permission-check.ts')).toMatch(/rightsizingOn: boolean = isEc2RightsizingEnabled\(\),/);
+  });
+
+  it('commands are constructed only by the source and the probe', () => {
+    expect(filesMatching('new (GetEnrollmentStatusCommand|GetEC2InstanceRecommendationsCommand|Get[A-Za-z0-9]*RecommendationsCommand)\\(')).toEqual([
+      'backend/src/services/compute-optimizer-ec2-source.ts',
+      'backend/src/services/connect-permission-check.ts',
+    ]);
+  });
+
+  it('no production caller overrides the gate (rightsizingEnabled / rightsizingOn are test seams only)', () => {
+    // The routes call runPermissionCheck and never pass rightsizingEnabled; probeClientsFor is never given a third argument.
+    const routes = code('routes/aws.routes.ts');
+    expect(routes).not.toMatch(/rightsizingEnabled|rightsizingOn/);
+    // Every `rightsizingEnabled:` in production source is one of the two declarations (none passes a value).
+    const lines = execFileSync('git', ['grep', '-h', '-E', 'rightsizingEnabled\\??\\s*:', '--', 'backend/src', ':!*__tests__*', ':!*.test.*'], { cwd: REPO, encoding: 'utf8' })
+      .split('\n').filter(Boolean).map((l) => l.trim()).sort();
+    expect(lines).toEqual(['private rightsizingEnabled: () => boolean = () => isEc2RightsizingEnabled();', 'rightsizingEnabled?: () => boolean;']);
+    expect(filesMatching('probeClientsFor\\([^)]*,[^)]*,')).toEqual(['backend/src/services/connect-permission-check.ts']);
+    // The scan's seam is a private field set only by its own initializer.
+    expect(filesMatching('\\.rightsizingEnabled\\s*=')).toEqual([]);
+  });
+});
+
+describe('runtime: nothing constructed, nothing sent while the gate is off', () => {
+  it('the scan\'s factory (buildClients): no Compute Optimizer client', () => {
+    const clients = AWSClientFactory.buildClients('us-east-1', creds, '123456789012');
+    expect(clients.computeOptimizer).toBeUndefined();
+    expect(mockClientBuilt).not.toHaveBeenCalled();
+  });
+
+  it('probeClientsFor: no Compute Optimizer client', () => {
+    expect(probeClientsFor(creds, 'us-east-1')).not.toHaveProperty('computeOptimizer');
+    expect(mockClientBuilt).not.toHaveBeenCalled();
+  });
+
+  it('runPermissionCheck, as Connect and Check again call it (a v2-ready role to decide for): no client, no command, no send', async () => {
+    // A Compute Optimizer client is even present: the gate alone keeps it unused.
+    const report = await runPermissionCheck({
+      credentials: creds, region: 'us-east-1', context: 'test', clients: fakeClients({ send: mockSend }),
+      rightsizing: { compare: Promise.resolve(V2), caller: 'check_again' },
+    });
+    expect(report.optional).toEqual([{ capability: 'ec2_rightsizing', action: 'compute-optimizer:GetEnrollmentStatus', status: 'not_verified' }]);
+    expect(mockClientBuilt).not.toHaveBeenCalled();
+    expect(mockCommandBuilt).not.toHaveBeenCalled();
+    expect(mockSend).not.toHaveBeenCalled();
+  });
+
+  it('control: the recorders do record (the gate on through the test seam builds and sends)', async () => {
+    const built = probeClientsFor(creds, 'us-east-1', true);
+    expect(mockClientBuilt).toHaveBeenCalledTimes(1);
+    mockSend.mockResolvedValue({ status: 'Active' });
+    // Only the (recorded) Compute Optimizer client is the built one; the six checks are fakes: no AWS.
+    await runPermissionCheck({
+      credentials: creds, region: 'us-east-1', context: 'test', clients: fakeClients(built.computeOptimizer as never), rightsizingEnabled: () => true,
+      rightsizing: { compare: Promise.resolve(V2), caller: 'connect' },
+    });
+    expect(mockCommandBuilt).toHaveBeenCalledWith('GetEnrollmentStatusCommand');
+    expect(mockSend).toHaveBeenCalledTimes(1);
+  });
+});

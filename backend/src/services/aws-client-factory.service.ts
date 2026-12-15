@@ -38,6 +38,7 @@ import { ApplicationAutoScalingClient } from '@aws-sdk/client-application-auto-s
 import { BackupClient } from '@aws-sdk/client-backup';
 import { SecurityHubClient } from '@aws-sdk/client-securityhub';
 import { ComputeOptimizerClient } from '@aws-sdk/client-compute-optimizer';
+import { isEc2RightsizingEnabled } from '../config/ec2-rightsizing-rule';
 import { pool } from '../config/database';
 import { assumeRoleAsPlatform, isPlatformAwsCredentialsUnavailable } from './platform-sts';
 import { classifyAssumeRoleError, type AssumeRoleErrorKind } from './connect-role-check';
@@ -87,7 +88,8 @@ export interface AWSClients {
   securityHub: SecurityHubClient;
   /**
    * C4b: AWS Compute Optimizer in the home region (EC2 rightsizing). Its reads are in role
-   * contract v2 only; a v1 role is refused, which affects only the rightsizing check.
+   * contract v2 only, and only a v2-ready role is ever called (PR-2, computeOptimizerCallDecision).
+   * Built only while the EC2 rightsizing gate is on (PR-2, RC-N1): absent today.
    * Optional so the many test client sets that predate it stay valid.
    */
   computeOptimizer?: ComputeOptimizerClient;
@@ -347,7 +349,9 @@ export class AWSClientFactory {
       resourceExplorer: new ResourceExplorer2Client(config),
       backup: new BackupClient(config),
       securityHub: new SecurityHubClient(config),
-      computeOptimizer: new ComputeOptimizerClient(config),
+      // RC-N1 (PR-2): never constructed while the gate is off, the shared gate the scan and the
+      // post-connect check use (config/ec2-rightsizing-rule.ts).
+      ...(isEc2RightsizingEnabled() ? { computeOptimizer: new ComputeOptimizerClient(config) } : {}),
       region,
       enabled: true,
       accountId,

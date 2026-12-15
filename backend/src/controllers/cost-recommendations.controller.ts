@@ -532,10 +532,12 @@ export class CostRecommendationsController {
       }
 
       // Run the analysis against this org's connected AWS account
+      const heldSession = session;
       const { observations, riRecommendations, riSucceeded, riFailureReason, homeRegion } = await costOptimizationService.analyzeAllResources(
         organizationId,
         undefined,
-        leaseTarget ? { expectedConnection: leaseTarget.connection } : {}
+        // PR-2 fix round (L-2): the held lease is checked before each Compute Optimizer compare/readiness save.
+        leaseTarget ? { expectedConnection: leaseTarget.connection, ...(heldSession ? { checkpoint: () => heldSession.checkpoint() } : {}) } : {}
       );
       // Without the lease nothing below is written, so this run has no result to report.
       if (!session) throw new CostResultsNotSavedError();
