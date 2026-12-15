@@ -16,7 +16,14 @@
  *   5. v2-ready: a hold in force (D5) means no call, and the held state is read;
  *   6. otherwise the source is read (GetEnrollmentStatus, then the listing when Active).
  * Every decided outcome but a hold and a region without an endpoint is saved with its hold,
- * fenced on the scan's connection, fail-soft. Never throws.
+ * fenced on the scan's connection, fail-soft.
+ *
+ * The scan lease (PR-2 fix round, L-2): `checkpoint` is the caller's lease check
+ * (LeaseSession.checkpoint), called immediately before EACH save, the compare and the
+ * readiness, as the existing scan compare path does before savePolicyResult
+ * (awsResourceDiscovery.ts, "policy compare after a refused listing"). A scan that lost its
+ * lease saves nothing: the check throws LeaseLostError, which is the only error this function
+ * lets out, and the caller stops the scan with it (abortIfLeaseLost / the analyze route).
  */
 import { compareRolePolicies, computeOptimizerCallDecision, computeOptimizerRoleKey, type IamSender, type PolicyCompareResult } from './connect-policy-compare';
 import { computeOptimizerAvailableIn } from './compute-optimizer-ec2-source';
@@ -75,8 +82,10 @@ export async function readRightsizingForScan(params: {
   iam: IamSender | undefined;
   source: RightsizingSource;
   store: RightsizingReadinessStore;
+  /** The caller's scan lease check: throws (LeaseLostError) once the lease is lost. Called before every save. */
+  checkpoint: () => void;
 }): Promise<RightsizingSourceRead> {
-  const { organizationId, region, now, connection, store } = params;
+  const { organizationId, region, now, connection, store, checkpoint } = params;
   if (!computeOptimizerAvailableIn(region)) return { state: 'not_available_in_region' };
   if (!connection) return readWithoutCall('unknown_role');
 
@@ -98,6 +107,7 @@ export async function readRightsizingForScan(params: {
       accountId: connection.awsAccountId,
       context: `Scan rightsizing org ${organizationId}`,
     });
+    checkpoint();
     await store.savePolicy(organizationId, connection, { result: fresh, at: now, trigger: 'scan_rightsizing' });
     compare = fresh;
     decision = computeOptimizerCallDecision(fresh);
@@ -105,6 +115,7 @@ export async function readRightsizingForScan(params: {
   const roleKey = computeOptimizerRoleKey(compare);
 
   if (decision !== 'call') {
+    checkpoint();
     await store.saveReadiness(organizationId, connection, storedReadiness({ outcome: outcomeWithoutCall(decision), decision, roleKey, at: now, trigger: 'scan' }));
     return readWithoutCall(decision);
   }
@@ -114,6 +125,7 @@ export async function readRightsizingForScan(params: {
   if (stored && hold) return heldRead(stored, hold);
 
   const read = await params.source.read({ region, now });
+  checkpoint();
   await store.saveReadiness(organizationId, connection, storedReadiness({ outcome: outcomeOfRead(read), decision, roleKey, at: now, trigger: 'scan' }));
   return read;
 }

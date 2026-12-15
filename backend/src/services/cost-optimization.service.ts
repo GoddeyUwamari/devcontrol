@@ -503,6 +503,7 @@ class CostOptimizationService {
       expectedConnection,
       signal,
       onCall,
+      checkpoint,
     }: {
       expectedConnection?: string;
       /**
@@ -513,6 +514,14 @@ class CostOptimizationService {
       signal?: AbortSignal;
       /** Multi-region PR 1b: told of every detector call's command (the cost pass's CloudWatch counts in the home region's log line). */
       onCall?: (command: unknown) => void;
+      /**
+       * Compute Optimizer PR-2 fix round (L-2): the caller's scan lease check
+       * (LeaseSession.checkpoint; throws LeaseLostError once the lease is lost). The rightsizing
+       * read calls it before each save, so a scan that lost its lease saves no compare and no
+       * readiness. Both production callers pass theirs (the discovery scan, the analyze route);
+       * absent only where there is no lease to check.
+       */
+      checkpoint?: () => void;
     } = {}
   ): Promise<{
     observations: DetectorObservation[];
@@ -599,6 +608,7 @@ class CostOptimizationService {
                   iam: clients.iam,
                   source: this.rightsizingSourceFor(clients),
                   store: this.rightsizingStore,
+                  checkpoint: checkpoint ?? (() => undefined),
                 })
               : null)
         : Promise.resolve(null);

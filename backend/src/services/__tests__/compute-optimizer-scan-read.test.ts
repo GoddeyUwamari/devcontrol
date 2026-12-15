@@ -27,6 +27,7 @@ import { readConnectionChecks } from '../../repositories/aws-connection-checks.r
 import { awsConnectionIdentity } from '../../repositories/aws-accounts.repository';
 import { ensureSharedFixtureTable } from '../../routes/__tests__/shared-fixture-tables';
 import { pool as appPool } from '../../config/database';
+import { LeaseLostError } from '../scan-lease';
 
 const NOW = new Date('2026-12-14T12:00:00.000Z');
 const MIN = 60_000;
@@ -63,7 +64,15 @@ function fakeSource(read: RightsizingSourceRead = AVAILABLE) {
 }
 const iam = { send: jest.fn() } as unknown as policyCompare.IamSender;
 const scan = (store: RightsizingReadinessStore, source: RightsizingSource, over: Partial<Parameters<typeof readRightsizingForScan>[0]> = {}) =>
-  readRightsizingForScan({ organizationId: ORG, region: 'us-east-1', now: NOW, connection: CONNECTION, iam, source, store, ...over });
+  readRightsizingForScan({ organizationId: ORG, region: 'us-east-1', now: NOW, connection: CONNECTION, iam, source, store, checkpoint: () => undefined, ...over });
+/** A scan lease check whose lease is lost: throws as LeaseSession.checkpoint does (placeholder key). */
+const leaseLost = (afterCalls = 0) => {
+  let calls = 0;
+  return jest.fn(() => {
+    calls += 1;
+    if (calls > afterCalls) throw new LeaseLostError('lease_lost', { table: 'aws_scan_leases', organizationId: ORG, awsAccountId: CONNECTION.awsAccountRowId, scanKind: 'discovery' });
+  });
+};
 
 beforeEach(() => {
   jest.spyOn(console, 'warn').mockImplementation(() => {});
@@ -220,6 +229,48 @@ describe('D5: holds on the scan', () => {
   });
 });
 
+describe('L-2: the scan lease is checked immediately before each save (fake store)', () => {
+  const order = (fn: jest.Mock) => fn.mock.invocationCallOrder;
+
+  it('re-compare then read: checked before the compare save, and before the readiness save (after the read)', async () => {
+    const { store } = fakeStore(null, { due: true });
+    jest.spyOn(policyCompare, 'compareRolePolicies').mockResolvedValue(V2);
+    const source = fakeSource();
+    const checkpoint = jest.fn();
+    await scan(store, source, { checkpoint });
+    expect(checkpoint).toHaveBeenCalledTimes(2);
+    expect(order(checkpoint)[0]).toBeLessThan(order(store.savePolicy)[0]);
+    expect(order(checkpoint)[1]).toBeGreaterThan(order(source.read)[0]);
+    expect(order(checkpoint)[1]).toBeLessThan(order(store.saveReadiness)[0]);
+  });
+
+  it('no call (v1): checked before the readiness save', async () => {
+    const { store } = fakeStore(V1);
+    const checkpoint = jest.fn();
+    await scan(store, fakeSource(), { checkpoint });
+    expect(checkpoint).toHaveBeenCalledTimes(1);
+    expect(order(checkpoint)[0]).toBeLessThan(order(store.saveReadiness)[0]);
+  });
+
+  it('nothing to save (a hold in force, a region with no endpoint): the lease is not consulted', async () => {
+    const checkpoint = jest.fn();
+    await scan(fakeStore(V2).store, fakeSource(), { checkpoint, region: 'mx-central-1' });
+    const held = storedReadiness({ outcome: { call: 'succeeded', enrollment: 'inactive', readiness: 'not_enrolled', failure: null }, decision: 'call', roleKey: policyCompare.computeOptimizerRoleKey(V2), at: new Date(NOW.getTime() - MIN), trigger: 'scan' });
+    await scan(fakeStore(V2, { stored: held }).store, fakeSource(), { checkpoint });
+    expect(checkpoint).not.toHaveBeenCalled();
+  });
+
+  it('lease lost: LeaseLostError comes out (the caller stops the scan) and nothing is saved', async () => {
+    const { store } = fakeStore(null, { due: true });
+    jest.spyOn(policyCompare, 'compareRolePolicies').mockResolvedValue(V2);
+    const source = fakeSource();
+    await expect(scan(store, source, { checkpoint: leaseLost() })).rejects.toBeInstanceOf(LeaseLostError);
+    expect(store.savePolicy).not.toHaveBeenCalled();
+    expect(store.saveReadiness).not.toHaveBeenCalled();
+    expect(source.read).not.toHaveBeenCalled();
+  });
+});
+
 describe('the database store (real aws_connection_checks, fenced)', () => {
   const pool = new Pool({
     host: process.env.DB_HOST || 'localhost', port: parseInt(process.env.DB_PORT || '5432'),
@@ -273,6 +324,99 @@ describe('the database store (real aws_connection_checks, fenced)', () => {
     const store = databaseRightsizingReadinessStore(pool);
     expect(await store.saveReadiness(org, { ...c, identity: 'stale-identity' }, readiness(NOW))).toBe(false);
     expect(await store.readReadiness(org, c)).toBeNull();
+  });
+
+  describe('L-2: a scan that lost its lease saves nothing (each save; the existing value is unchanged)', () => {
+    const EARLIER = new Date(NOW.getTime() - 2 * 3600e3);
+    const UNREADABLE = { unreadable: true } as PolicyCompareResult;
+    /** The row as stored: the compare, its trigger and time, and the readiness. */
+    const stored = async (org: string, c: RightsizingConnection) => {
+      const row = (await pool.query(
+        `SELECT policy_result, policy_trigger, policy_checked_at, compute_optimizer_readiness FROM aws_connection_checks WHERE organization_id = $1 AND aws_account_id = $2`,
+        [org, c.awsAccountRowId])).rows[0];
+      return { policy_result: row.policy_result, policy_trigger: row.policy_trigger, policy_checked_at: row.policy_checked_at.toISOString(), readiness: row.compute_optimizer_readiness };
+    };
+    /** A connection with a saved compare (trigger 'connect', two hours ago) and, optionally, a readiness. */
+    async function seeded(compare: PolicyCompareResult, existing: StoredComputeOptimizerReadiness | null) {
+      const { org, connection: c } = await connection();
+      const store = databaseRightsizingReadinessStore(pool);
+      expect(await store.savePolicy(org, c, { result: compare, at: EARLIER, trigger: 'connect' })).toBe(true);
+      if (existing) expect(await store.saveReadiness(org, c, existing)).toBe(true);
+      return { org, c, store, before: await stored(org, c) };
+    }
+    const earlierReadiness = (decision: 'call' | 'update_required') => storedReadiness({
+      outcome: decision === 'call'
+        ? { call: 'succeeded', enrollment: 'active', readiness: 'available', failure: null }
+        : { call: 'none', enrollment: 'not_checked', readiness: 'update_required', failure: null },
+      decision, roleKey: policyCompare.computeOptimizerRoleKey(decision === 'call' ? V2 : V1), at: EARLIER, trigger: 'scan',
+    });
+
+    describe('the compare save (D3 re-compare, trigger scan_rightsizing)', () => {
+      it('lease held: the re-compare is saved', async () => {
+        const { org, c, store } = await seeded(UNREADABLE, null);
+        jest.spyOn(policyCompare, 'compareRolePolicies').mockResolvedValue(V1);
+        expect(await scan(store, fakeSource(), { organizationId: org, connection: c, checkpoint: jest.fn() })).toEqual({ state: 'update_connection' });
+        const after = await stored(org, c);
+        expect(after.policy_trigger).toBe('scan_rightsizing');
+        expect(after.policy_checked_at).toBe(NOW.toISOString());
+        expect(policyCompare.computeOptimizerCallDecision(after.policy_result)).toBe('update_required');
+      });
+
+      it('lease lost: LeaseLostError, the compare is not saved, the stored compare and readiness are unchanged', async () => {
+        const { org, c, store, before } = await seeded(UNREADABLE, null);
+        jest.spyOn(policyCompare, 'compareRolePolicies').mockResolvedValue(V1);
+        await expect(scan(store, fakeSource(), { organizationId: org, connection: c, checkpoint: leaseLost() })).rejects.toBeInstanceOf(LeaseLostError);
+        expect(await stored(org, c)).toEqual(before);
+        expect(before).toMatchObject({ policy_result: { unreadable: true }, policy_trigger: 'connect', readiness: null });
+      });
+
+      it('lease held for the compare, lost before the readiness: the compare is saved, the readiness is not', async () => {
+        const { org, c, store } = await seeded(UNREADABLE, null);
+        jest.spyOn(policyCompare, 'compareRolePolicies').mockResolvedValue(V1);
+        await expect(scan(store, fakeSource(), { organizationId: org, connection: c, checkpoint: leaseLost(1) })).rejects.toBeInstanceOf(LeaseLostError);
+        const after = await stored(org, c);
+        expect(after.policy_trigger).toBe('scan_rightsizing');
+        expect(after.readiness).toBeNull();
+      });
+    });
+
+    describe('the readiness save without a call (a known v1 role)', () => {
+      it('lease held: the new readiness is saved', async () => {
+        const { org, c, store } = await seeded(V1, earlierReadiness('update_required'));
+        const source = fakeSource();
+        await scan(store, source, { organizationId: org, connection: c, checkpoint: jest.fn() });
+        expect(source.read).not.toHaveBeenCalled();
+        expect((await stored(org, c)).readiness).toMatchObject({ checked_at: NOW.toISOString(), permission: 'update_required' });
+      });
+
+      it('lease lost: LeaseLostError, the readiness is not saved, the stored value is unchanged', async () => {
+        const existing = earlierReadiness('update_required');
+        const { org, c, store, before } = await seeded(V1, existing);
+        await expect(scan(store, fakeSource(), { organizationId: org, connection: c, checkpoint: leaseLost() })).rejects.toBeInstanceOf(LeaseLostError);
+        expect(await stored(org, c)).toEqual(before);
+        expect(before.readiness).toEqual(existing);
+      });
+    });
+
+    describe('the readiness save after the read (a v2-ready role, no hold)', () => {
+      it('lease held: the read\'s readiness is saved', async () => {
+        const { org, c, store } = await seeded(V2, earlierReadiness('call'));
+        const source = fakeSource();
+        expect(await scan(store, source, { organizationId: org, connection: c, checkpoint: jest.fn() })).toEqual(AVAILABLE);
+        expect(source.read).toHaveBeenCalledTimes(1);
+        expect((await stored(org, c)).readiness).toMatchObject({ checked_at: NOW.toISOString(), permission: 'v2_ready', readiness: 'available' });
+      });
+
+      it('lease lost: the read has run, but LeaseLostError, the readiness is not saved, the stored value is unchanged', async () => {
+        const existing = earlierReadiness('call');
+        const { org, c, store, before } = await seeded(V2, existing);
+        const source = fakeSource();
+        await expect(scan(store, source, { organizationId: org, connection: c, checkpoint: leaseLost() })).rejects.toBeInstanceOf(LeaseLostError);
+        expect(source.read).toHaveBeenCalledTimes(1);
+        expect(await stored(org, c)).toEqual(before);
+        expect(before.readiness).toEqual(existing);
+      });
+    });
   });
 });
 

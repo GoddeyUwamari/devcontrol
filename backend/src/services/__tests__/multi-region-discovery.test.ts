@@ -1524,12 +1524,17 @@ describe('PR 1b item 7: the cost pass\'s own CloudWatch counts are in the home r
     expect(home[0]).toMatchObject({ outcome: 'ok', cost_pass_get_metric_data_metrics: null, cost_pass_get_metric_statistics_requests: null });
   }, 60_000);
 
-  it('flag off: the cost pass is called exactly as before (two arguments) and no region line is written', async () => {
+  it('flag off: the cost pass is called as before (no deadline signal, no call counter) and no region line is written', async () => {
     const orgId = await insertOrg({ flag: false });
     const { cost } = mockAws();
     await service().discoverAllResources(orgId);
     expect(cost).toHaveBeenCalledTimes(1);
-    expect(cost.mock.calls[0]).toHaveLength(2);
+    // Compute Optimizer PR-2 fix round (L-2): the only third argument is the scan lease check
+    // (checked before each rightsizing compare/readiness save); no signal and no onCall, as before.
+    expect(cost.mock.calls[0]).toHaveLength(3);
+    const options = (cost.mock.calls[0] as unknown[])[2] as Record<string, unknown>;
+    expect(Object.keys(options)).toEqual(['checkpoint']);
+    expect(typeof options.checkpoint).toBe('function');
     expect(regionLogLines()).toEqual([]);
   }, 30_000);
 });

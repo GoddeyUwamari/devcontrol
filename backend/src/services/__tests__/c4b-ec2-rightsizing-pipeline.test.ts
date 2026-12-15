@@ -24,6 +24,9 @@ import { accessDenied, fakeAutoScaling, fakeClassicElb, fakeCloudWatch, fakeEc2,
 import type { PolicyCompareResult } from '../connect-policy-compare';
 import type { RightsizingReadinessStore } from '../compute-optimizer-scan-read';
 import type { StoredComputeOptimizerReadiness } from '../compute-optimizer-readiness';
+import { LeaseLostError } from '../scan-lease';
+import { readFileSync } from 'fs';
+import { join } from 'path';
 
 const ACCOUNT = '123456789012';
 const OTHER_ACCOUNT = '111122223333';
@@ -171,6 +174,35 @@ describe('the catalog keeps ec2_rightsizing planned, so the detector does not ru
     expect(rightsizing).toBeUndefined();
     expect(check).toBeUndefined();
     expect(analysis.observations.find((o) => o.issue === ISSUE_EC2_IDLE_INSTANCE)!.recommendations.map((r) => r.resource_id)).toEqual([QUIET]);
+  });
+});
+
+describe('PR-2 fix round (L-2): the caller\'s scan lease reaches the rightsizing read', () => {
+  it('lease held: analyzeAllResources passes the check through; it runs before the readiness save, which happens', async () => {
+    switchOn();
+    connect();
+    const checkpoint = jest.fn();
+    await costOptimizationService.analyzeAllResources(ORG, undefined, { checkpoint });
+    expect(checkpoint).toHaveBeenCalledTimes(1);
+    expect(checkpoint.mock.invocationCallOrder[0]).toBeLessThan((memory.store.saveReadiness as jest.Mock).mock.invocationCallOrder[0]);
+    expect(memory.saved).toHaveLength(1);
+  });
+
+  it('lease lost: the analysis stops with LeaseLostError and no readiness is saved', async () => {
+    switchOn();
+    connect();
+    const checkpoint = jest.fn(() => { throw new LeaseLostError('lease_lost', { table: 'job_leases', organizationId: ORG, jobName: 'placeholder' }); });
+    await expect(costOptimizationService.analyzeAllResources(ORG, undefined, { checkpoint })).rejects.toBeInstanceOf(LeaseLostError);
+    expect(memory.store.saveReadiness).not.toHaveBeenCalled();
+    expect(memory.saved).toHaveLength(0);
+  });
+
+  it('both production callers pass their lease check (the discovery scan; the analyze route)', () => {
+    const src = (file: string) => readFileSync(join(__dirname, '..', '..', file), 'utf8');
+    const discoveryCalls = src('services/awsResourceDiscovery.ts').match(/costOptimizationService\.analyzeAllResources\([^\n]*/g) ?? [];
+    expect(discoveryCalls).toHaveLength(2);
+    for (const call of discoveryCalls) expect(call).toContain('checkpoint: () => scan.checkpoint()');
+    expect(src('controllers/cost-recommendations.controller.ts')).toContain('checkpoint: () => heldSession.checkpoint()');
   });
 });
 

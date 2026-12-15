@@ -357,7 +357,11 @@ describe('AWS connect PR B: the Cost Analyze race', () => {
     await analyze(orgId);
     const session = await waitSpy.mock.results[0].value;
     expect(session.lease.connection).toBe(identity);
-    expect(analysisSpy).toHaveBeenCalledWith(orgId, undefined, { expectedConnection: identity });
+    // Compute Optimizer PR-2 fix round (L-2): plus the held session's lease check, nothing else.
+    expect(analysisSpy).toHaveBeenCalledWith(orgId, undefined, { expectedConnection: identity, checkpoint: expect.any(Function) });
+    const sessionCheckpoint = jest.spyOn(session, 'checkpoint').mockImplementation(() => undefined);
+    (analysisSpy.mock.calls[0] as any[])[2].checkpoint();
+    expect(sessionCheckpoint).toHaveBeenCalledTimes(1);
   });
 
   it('clients built from another connection: interrupted (409, approved text), nothing saved, no detector runs', async () => {
