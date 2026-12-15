@@ -62,7 +62,10 @@ describe(`${NAME}: static shape`, () => {
     expect([...body.matchAll(/DROP CONSTRAINT (\w+)/g)].map((m) => m[1])).toEqual([ORIGINAL_TRIGGER_CHECK]);
     expect(body).not.toMatch(/\bDEFAULT\b|DROP COLUMN|\bRENAME\b|\bTYPE\b|NOT NULL/i);
     expect(body).toContain("CHECK (policy_trigger IN ('connect', 'check_again', 'scan_access_denied', 'role_replaced', 'scan_rightsizing'))");
-    expect(sql).not.toMatch(/^\s*(UPDATE\s|DELETE\s+FROM|INSERT\s+INTO|DROP\s|TRUNCATE\s|CREATE\s|GRANT\s|REVOKE\s)/im);
+    // Statements only (a statement starts a line); the one DROP is the CONSTRAINT clause of the ALTER above.
+    expect(sql).not.toMatch(/^\s*(UPDATE\s|DELETE\s+FROM|INSERT\s+INTO|DROP\s+(?!CONSTRAINT aws_connection_checks_policy_trigger_check,)|TRUNCATE\s|CREATE\s|GRANT\s|REVOKE\s)/im);
+    // A version is required: an object without "v" must fail the CHECK (a NULL comparison would pass it).
+    expect(body).toContain("COALESCE(compute_optimizer_readiness->>'v', '')");
   });
 
   it('marks every object, refuses as a non-superuser, on a missing or foreign-owned table, on a re-run or a changed CHECK, and verifies itself', () => {
@@ -242,6 +245,8 @@ describe(`${NAME}: applied (CI schema), rolled back, re-applied, refused`, () =>
       expect(await set(`compute_optimizer_readiness = '{"readiness":"available"}'::jsonb`)).toMatch(/^23514: .*_versioned/);
       expect(await set(`compute_optimizer_readiness = '{"v":0}'::jsonb`)).toMatch(/^23514: .*_versioned/);
       expect(await set(`compute_optimizer_readiness = '{"v":"1x"}'::jsonb`)).toMatch(/^23514: .*_versioned/);
+      expect(await set(`compute_optimizer_readiness = '{"v":null}'::jsonb`)).toMatch(/^23514: .*_versioned/);
+      expect(await set(`compute_optimizer_readiness = '"text"'::jsonb`)).toMatch(/^23514: .*_versioned/);
       await q('ROLLBACK TO SAVEPOINT app');
 
       // A re-run is refused.

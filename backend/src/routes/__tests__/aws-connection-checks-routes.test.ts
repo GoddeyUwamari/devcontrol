@@ -51,6 +51,9 @@ import { awsConnectionIdentity } from '../../repositories/aws-accounts.repositor
 import type { RoleCheckPolicy } from '../../services/connect-role-check';
 import type { ProbeClients } from '../../services/connect-permission-check';
 import { DISCOVERY_FAILED_MESSAGE } from '../../services/discovery-job-messages';
+import * as rightsizingRule from '../../config/ec2-rightsizing-rule';
+import * as policyCompare from '../../services/connect-policy-compare';
+import type { PolicyCompareResult } from '../../services/connect-policy-compare';
 
 const mockStsSend = jest.fn();
 jest.mock('@aws-sdk/client-sts', () => ({
@@ -652,6 +655,67 @@ describe('POST /api/aws/accounts/check-again', () => {
     const after = await pool.query(`SELECT aws_account_id::text AS id, role_unique_id, permission_trigger, last_attempt_at FROM aws_connection_checks WHERE organization_id = $1`, [who.orgId]);
     // The old connection's row (no foreign key in the test schema) is exactly as before; the new one has none.
     expect(after.rows).toEqual([{ id: old.id, role_unique_id: before.role_unique_id, permission_trigger: 'connect', last_attempt_at: before.last_attempt_at }]);
+  });
+});
+
+describe('Compute Optimizer PR-2: the computeOptimizer data (D1) and what Connect / Check again store (D4)', () => {
+  const V2 = {
+    unreadable: false, securityAudit: 'attached', viewOnlyAccess: 'attached', readExtras: 'matches', readOnlyAccess: false,
+    otherAwsManaged: [], otherCount: 0, contractVersion: 1, computeOptimizerRead: 'matches', denyExtras: 'matches',
+  } as PolicyCompareResult;
+  const readinessOf = async (orgId: string) =>
+    (await pool.query(`SELECT compute_optimizer_readiness AS r, policy_trigger FROM aws_connection_checks WHERE organization_id = $1`, [orgId])).rows[0];
+
+  it('gate off (production): GET /checks serves the data, never deliverable; Connect and Check again store no readiness and call nothing', async () => {
+    const save = jest.spyOn(checksRepository, 'saveComputeOptimizerReadinessSoft');
+    const read = jest.spyOn(checksRepository, 'readComputeOptimizerReadinessOrNull');
+    const computeOptimizer = { send: jest.fn().mockResolvedValue({ status: 'Active' }) };
+    for (const hooks of allHooks()) hooks.probeClients = { ...probes, computeOptimizer };
+    const who = await connected();
+    const res = await checks();
+    expect(res.status).toBe(200);
+    // The fake IAM role has SecurityAudit + ViewOnlyAccess and no inline policy: not v2-ready, no prompt.
+    expect(res.body.data.computeOptimizer).toEqual({
+      deliverable: false, permission: 'not_capable', regionAvailable: true, updatePrompt: false,
+      readiness: 'not_capable', enrollment: null, messageKey: 'policies_incomplete', checkedAt: null,
+    });
+    expect((await checkAgain()).body.data.computeOptimizer).toMatchObject({ deliverable: false, updatePrompt: false });
+    expect(computeOptimizer.send).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
+    expect(await readinessOf(who.orgId)).toEqual({ r: null, policy_trigger: 'check_again' });
+  });
+
+  it('gate on (test spy only, D6): a v2-ready role is sent ONE GetEnrollmentStatus at Connect; its readiness is stored and served (deliverable still false: v1 offered)', async () => {
+    jest.spyOn(rightsizingRule, 'isEc2RightsizingEnabled').mockReturnValue(true);
+    jest.spyOn(policyCompare, 'compareRolePolicies').mockResolvedValue(V2);
+    const computeOptimizer = { send: jest.fn().mockResolvedValue({ status: 'Inactive' }) };
+    for (const hooks of allHooks()) hooks.probeClients = { ...probes, computeOptimizer };
+    const who = await insertOrg();
+    actAs(who);
+    const res = await connect(roleArnFor(uniqueAccountId()));
+    expect(res.status).toBe(201);
+    expect(computeOptimizer.send).toHaveBeenCalledTimes(1);
+    expect(await readinessOf(who.orgId)).toMatchObject({ r: { v: 1, trigger: 'connect', permission: 'v2_ready', call: 'succeeded', enrollment: 'inactive', readiness: 'not_enrolled', hold: { reason: 'not_enrolled' } } });
+    expect(res.body.checks.computeOptimizer).toMatchObject({ deliverable: false, permission: 'v2_ready', readiness: 'not_enrolled', messageKey: 'turn_on_compute_optimizer', enrollment: 'inactive' });
+    const served = await checks();
+    expect(served.body.data.computeOptimizer).toMatchObject({ permission: 'v2_ready', readiness: 'not_enrolled', checkedAt: expect.any(String) });
+    expect(JSON.stringify(served.body.data.computeOptimizer)).not.toMatch(/arn:|\d{12}/);
+  });
+
+  it('gate on: Check again bypasses the not-enrolled hold (D5) and stores its own result', async () => {
+    jest.spyOn(rightsizingRule, 'isEc2RightsizingEnabled').mockReturnValue(true);
+    jest.spyOn(policyCompare, 'compareRolePolicies').mockResolvedValue(V2);
+    const computeOptimizer = { send: jest.fn().mockResolvedValueOnce({ status: 'Inactive' }).mockResolvedValueOnce({ status: 'Pending' }) };
+    for (const hooks of allHooks()) hooks.probeClients = { ...probes, computeOptimizer };
+    const who = await insertOrg();
+    actAs(who);
+    expect((await connect(roleArnFor(uniqueAccountId()))).status).toBe(201);
+    const res = await checkAgain();
+    expect(res.status).toBe(200);
+    expect(computeOptimizer.send).toHaveBeenCalledTimes(2);
+    expect(await readinessOf(who.orgId)).toMatchObject({ r: { trigger: 'check_again', readiness: 'enrollment_pending', hold: null } });
+    expect(res.body.data.computeOptimizer).toMatchObject({ readiness: 'enrollment_pending', messageKey: 'turning_on' });
   });
 });
 

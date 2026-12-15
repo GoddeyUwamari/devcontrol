@@ -158,9 +158,16 @@ describe('the catalog keeps ec2_rightsizing planned, so the detector does not ru
   });
 
   it('by default: no Compute Optimizer call, no rightsizing observation and no rightsizing check on the run', async () => {
+    // PR-2: a v2-ready store is even in place; the gate alone keeps it, the compare and the connection unread.
+    memory = memoryStore(V2);
+    service.rightsizingStore = memory.store;
+    const connectionFor = jest.fn(originalConnectionFor);
+    service.rightsizingConnectionFor = connectionFor;
     const { computeOptimizer } = connect({ computeOptimizer: fakeComputeOptimizer({ recommendations: () => ({ instanceRecommendations: [overProvisioned(BUSY)] }) }) });
     const { analysis, rightsizing, check } = await analyze();
     expect(computeOptimizer.send).not.toHaveBeenCalled();
+    expect(connectionFor).not.toHaveBeenCalled();
+    for (const method of Object.values(memory.store)) expect(method).not.toHaveBeenCalled();
     expect(rightsizing).toBeUndefined();
     expect(check).toBeUndefined();
     expect(analysis.observations.find((o) => o.issue === ISSUE_EC2_IDLE_INSTANCE)!.recommendations.map((r) => r.resource_id)).toEqual([QUIET]);

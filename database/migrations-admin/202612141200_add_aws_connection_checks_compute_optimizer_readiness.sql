@@ -89,8 +89,9 @@ END $$;
 ALTER TABLE public.aws_connection_checks
   ADD COLUMN compute_optimizer_readiness JSONB,
   ADD CONSTRAINT aws_connection_checks_compute_optimizer_readiness_versioned
-    CHECK (jsonb_typeof(compute_optimizer_readiness) = 'object'
-           AND (compute_optimizer_readiness->>'v') ~ '^[1-9][0-9]{0,8}$'),
+    CHECK (compute_optimizer_readiness IS NULL
+           OR (jsonb_typeof(compute_optimizer_readiness) = 'object'
+               AND COALESCE(compute_optimizer_readiness->>'v', '') ~ '^[1-9][0-9]{0,8}$')),
   DROP CONSTRAINT aws_connection_checks_policy_trigger_check,
   ADD CONSTRAINT aws_connection_checks_policy_trigger_known
     CHECK (policy_trigger IN ('connect', 'check_again', 'scan_access_denied', 'role_replaced', 'scan_rightsizing'));
