@@ -33,6 +33,7 @@ import platformRoutes from '../platform.routes';
 import awsResourcesRoutes from '../awsResources.routes';
 import infrastructureRoutes from '../infrastructure.routes';
 import { AWSResourceDiscoveryService } from '../../services/awsResourceDiscovery';
+import type { NormalizedResourceEntry } from '../../services/resourceExplorer.service';
 import awsCostService from '../../services/aws-cost.service';
 import stripeService from '../../services/stripe.service';
 import { getResourceUsage } from '../../middleware/subscription.middleware';
@@ -517,6 +518,103 @@ describe('Q5: with nothing to mark, every response is byte-identical to the pre-
   });
 });
 
+describe('two organizations, the same VPC ARN: the DescribeVpcs write and Q6 presence stay in each organization (L-3, N-5)', () => {
+  const VPC_ID = 'vpc-0123456789abcdef0';
+  const EARLIER_FALSE = { source: 'resource-explorer', service: 'ec2', tags_state: 'observed', is_default: false, is_default_source: 'ec2:DescribeVpcs', is_default_checked_at: '2026-12-01T00:00:00.000Z' };
+
+  async function row(org: Org, arn: string, type: string, status: string, metadata: object) {
+    await pool.query(
+      `INSERT INTO aws_resources (organization_id, resource_arn, resource_id, resource_name, resource_type, region, status, tags, metadata, compliance_issues)
+       VALUES ($1, $2, $3, $3, $4, 'us-east-1', $5, '{}', $6::jsonb, '[]')`,
+      [org.orgId, arn, arn.split('/').pop(), type, status, JSON.stringify(metadata)]
+    );
+  }
+  const rowsOf = async (org: Org) =>
+    (await pool.query(`SELECT to_jsonb(r) AS r FROM aws_resources r WHERE organization_id = $1 ORDER BY resource_arn`, [org.orgId])).rows.map((x) => x.r);
+
+  /** Org A's Resource Explorer pass in us-east-1, Resource Explorer listing the shared VPC, DescribeVpcs answering it is the default. */
+  async function inventoryOrgA(orgA: Org, sharedArn: string) {
+    const service = new AWSResourceDiscoveryService(pool);
+    const explorer = (service as any).resourceExplorer;
+    const entry: NormalizedResourceEntry = { arn: sharedArn, resourceType: 'vpc' as any, region: 'us-east-1', service: 'ec2', tags: {}, tagsState: 'observed' };
+    explorer.indexState = jest.fn().mockResolvedValue({ state: 'indexed' });
+    explorer.defaultView = jest.fn().mockResolvedValue({ state: 'view', viewArn: `arn:aws:resource-explorer-2:us-east-1:${orgA.accountId}:view/default/00000000-0000-0000-0000-000000000000` });
+    explorer.search = jest.fn().mockResolvedValue({ success: true, complete: false, resources: [{ arn: sharedArn }] });
+    explorer.normalize = jest.fn().mockReturnValue({ allArns: [sharedArn], genericEntries: [entry] });
+    const ec2 = { send: jest.fn().mockResolvedValue({ Vpcs: [{ VpcId: VPC_ID, IsDefault: true }] }) };
+    const client = await pool.connect();
+    try {
+      await (service as any).inventoryResourceExplorer({
+        organizationId: orgA.orgId,
+        region: 'us-east-1',
+        clients: { ec2, resourceExplorer: {} },
+        fenced: <T>(fn: (c: typeof client) => Promise<T>) => fn(client),
+        scan: { checkpoint: () => undefined },
+        connection: 'test',
+        tier: 'starter',
+        allowedTypes: [],
+        totals: { created: 0, updated: 0 },
+        errors: [] as string[],
+        warnings: [] as string[],
+        outcomes: {},
+        ownListedArns: new Set<string>(),
+        ebsArnsFound: new Set<string>(),
+        checkBackupEvidence: async () => ({}),
+      }, ['vpc', 'dynamodb', 'lambda']);
+    } finally {
+      client.release();
+    }
+    expect(ec2.send).toHaveBeenCalledTimes(1);
+  }
+
+  it('org A\'s proof is written on org A\'s row only; org B\'s row with the same ARN, its markers and its Q6 counts are untouched', async () => {
+    // Two workspaces connected to the same AWS account: the same VPC ARN in both.
+    const orgA = await connectedOrg();
+    const orgB = await connectedOrg();
+    const sharedArn = `arn:aws:ec2:us-east-1:${orgA.accountId}:vpc/${VPC_ID}`;
+    await plan(orgA, 'starter');
+    await row(orgA, sharedArn, 'vpc', 'available', { source: 'resource-explorer', service: 'ec2', tags_state: 'observed' });
+    await row(orgA, `arn:aws:ec2:us-east-1:${orgA.accountId}:instance/i-1234567890abcdef0`, 'ec2', 'running', {});
+    // Org B: effective Free (canceled Starter), so its VPC and Lambda are not_on_plan (marked rows,
+    // Q6 presence true); its VPC carries its own earlier proof, false.
+    await plan(orgB, 'starter', { id: 'sub_pr6a_two_orgs_b', status: 'canceled' });
+    await row(orgB, sharedArn, 'vpc', 'available', EARLIER_FALSE);
+    await row(orgB, `arn:aws:lambda:us-east-1:${orgA.accountId}:function/shared-fn`, 'lambda', 'active', {});
+    await row(orgB, `arn:aws:ec2:us-east-1:${orgA.accountId}:instance/i-1234567890abcdef0`, 'ec2', 'running', {});
+
+    const bRowsBefore = await rowsOf(orgB);
+    const bListBefore = await get(orgB, '/services?page=1&limit=50');
+    const bBillingBefore = (await billingSummaryOf(orgB.orgId))!.usage.awsResources;
+    expect(reasonsOf(bListBefore)).toEqual({ [VPC_ID]: 'not_on_plan', 'shared-fn': 'not_on_plan' });
+    expect(bListBefore.counts).toEqual({ needs_attention: 0, no_flagged_issues: 1, not_on_plan: 2 });
+    expect(bBillingBefore).toEqual({ used: 1, limit: 20, notCountedNotOnPlan: 2 });
+    // Org A before: nothing marked; B's marked rows give A no Q6 key.
+    expect((await get(orgA, '/services?page=1&limit=50')).counts).toEqual({ needs_attention: 0, no_flagged_issues: 2 });
+
+    const start = recorded.length;
+    await inventoryOrgA(orgA, sharedArn);
+    // No statement of org A's pass names org B.
+    expect(recorded.slice(start).filter((r) => (r.values ?? []).includes(orgB.orgId))).toEqual([]);
+
+    // Org A: the proof on its own row.
+    const [aVpc] = (await pool.query(`SELECT metadata FROM aws_resources WHERE organization_id = $1 AND resource_arn = $2`, [orgA.orgId, sharedArn])).rows;
+    expect(aVpc.metadata).toMatchObject({ is_default: true, is_default_source: 'ec2:DescribeVpcs' });
+    expect((await billingSummaryOf(orgA.orgId))!.usage.awsResources).toEqual({ used: 1, limit: 60, notCountedDefaultVpcs: 1 });
+    const aList = await get(orgA, '/services?page=1&limit=50');
+    expect(reasonsOf(aList)).toEqual({ [VPC_ID]: 'default_vpc' });
+    // Q6 across organizations: org B's not_on_plan rows never make org A's counts carry the key.
+    expect(aList.counts).toEqual({ needs_attention: 0, no_flagged_issues: 2 });
+    expect(aList.counts).not.toHaveProperty('billing_hold');
+
+    // Org B: every row byte-for-byte as before (metadata, updated_at, last_synced_at), the same markers and counts.
+    expect(await rowsOf(orgB)).toEqual(bRowsBefore);
+    const bListAfter = await get(orgB, '/services?page=1&limit=50');
+    expect(reasonsOf(bListAfter)).toEqual({ [VPC_ID]: 'not_on_plan', 'shared-fn': 'not_on_plan' });
+    expect(bListAfter.counts).toEqual(bListBefore.counts);
+    expect((await billingSummaryOf(orgB.orgId))!.usage.awsResources).toEqual(bBillingBefore);
+  });
+});
+
 describe('tenant isolation', () => {
   it('otherOrg reads only its own rows; no statement during its requests names another organization', async () => {
     const start = recorded.length;
@@ -525,7 +623,8 @@ describe('tenant isolation', () => {
     expect((await get(otherOrg, '/services/coverage')).coverage.total).toBe(1);
     expect((await get(otherOrg, '/services/stats')).stats.total).toBe(1);
     expect((await get(otherOrg, '/platform/stats/dashboard')).data.total_services).toBe(1);
-    const others = [starterVpc, enterprise, freeTerminal, heldStarter, heldOffEarlier].map((o) => o.orgId);
+    // N-5: every other workspace, marked ones included (not only the first five).
+    const others = [starterVpc, enterprise, freeTerminal, heldStarter, heldOffEarlier, heldOnlyEarlier, underByPlan, overByPlan, cleanStarter, cleanFree, cleanHeld, cleanEnterprise].map((o) => o.orgId);
     const leaked = recorded.slice(start).filter((r) => (r.values ?? []).some((v) => others.includes(v as string)));
     expect(leaked).toEqual([]);
     const planStatements = recorded.slice(start).filter((r) => r.text.includes('IS NOT TRUE') || r.text.includes('IS TRUE'));
