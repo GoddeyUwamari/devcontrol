@@ -10,6 +10,8 @@ import {
 } from '../repositories/aws-accounts.repository';
 import type { RegionScanStatus } from '../repositories/multi-region-foundation.repository';
 import { outOfScopeConditionOn, resolveMultiRegionDiscovery, scopeForHome, type MultiRegionDiscoverySetting } from '../repositories/multi-region-switch.repository';
+import { retainedConditionOn } from '../repositories/plan-count.repository';
+import { readPlanCountScope } from '../middleware/subscription.middleware';
 import { readHomeRegionChange } from '../services/home-region.service';
 import { readEksDiscoveryFreshness, type EksDiscoveryFreshness } from '../services/eks-discovery-freshness';
 import {
@@ -562,7 +564,7 @@ export function lastScanWarnings(column: unknown, errorMessage: string | null): 
  * completed_at of a 'completed' job: a 'failed' job may have refreshed some of
  * the inventory, but not which part.
  */
-function coverageStatement(orgId: string, homeRegion: string | null, awsAccountId: string | null, earlierCondition: string | null = null) {
+function coverageStatement(orgId: string, homeRegion: string | null, awsAccountId: string | null, earlierCondition: string | null = null, retainedCondition = 'FALSE') {
   const { where, values } = inventoryWhere(orgId, {});
   const home = values.length + 1;
   const account = values.length + 2;
@@ -613,6 +615,7 @@ function coverageStatement(orgId: string, homeRegion: string | null, awsAccountI
             (SELECT MAX(j.completed_at) FROM resource_discovery_jobs j
               WHERE j.organization_id = $1 AND j.status = 'completed') AS last_successful_scan_at,
             (SELECT COUNT(*) FROM inv)::int AS total,
+            (SELECT COUNT(*) FROM inv WHERE (${retainedCondition}) IS TRUE${earlierCondition === null ? '' : ` AND (${earlierCondition}) IS NOT TRUE`})::int AS plan_excluded,
             (SELECT COUNT(*) FROM inv WHERE inv.region = $${home}::text)::int AS home_count,
             (SELECT COUNT(*) FROM inv WHERE inv.type = 'cloudfront')::int AS cloudfront_count,
             COALESCE(
@@ -976,7 +979,12 @@ export async function readServicesCoverage(db: AwsAccountsQueryable, orgId: stri
   const setting = await resolveMultiRegionDiscovery(db, orgId, account ? { awsAccountRowId: account.id } : 'workspace_default', { logLabel: '[Services/coverage]' });
   const earlierCondition = outOfScopeConditionOn(scopeForHome(setting, account ? homeRegion : null), 'inv.type', 'inv.region');
 
-  const { text, values } = coverageStatement(orgId, homeRegion, awsAccountId, earlierCondition);
+  // Multi-region PR-6a (D6 (b)): rows a billing hold keeps out or not on the plan are not in
+  // the total (proven default VPCs stay in, D2): one more column (plan_excluded), always in
+  // the statement (FALSE where the plan marks nothing), never counting an earlier-scan row
+  // twice. The region rows are scan-result counts and do not change.
+  const planScope = await readPlanCountScope(orgId, db);
+  const { text, values } = coverageStatement(orgId, homeRegion, awsAccountId, earlierCondition, retainedConditionOn(planScope, 'inv.type'));
   const { rows } = await db.query(text, values);
   const row = rows[0];
 
@@ -1016,7 +1024,8 @@ export async function readServicesCoverage(db: AwsAccountsQueryable, orgId: stri
   // Default-on PR-1 (D5): with multi-region off, what earlier scans found outside the home
   // region is in no count. Read only then, and only when there is some.
   const earlier = earlierRegionsOf(row.earlier_regions, regionStatus, change?.previous_home_region ?? null);
-  const counted = earlier ? { total: row.total - earlier.reduce((sum, entry) => sum + entry.resources, 0) } : {};
+  const earlierCount = earlier ? earlier.reduce((sum, entry) => sum + entry.resources, 0) : 0;
+  const counted = earlier || row.plan_excluded > 0 ? { total: row.total - earlierCount - row.plan_excluded } : {};
 
   return {
     account: account

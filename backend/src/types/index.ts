@@ -156,6 +156,11 @@ export interface PlatformStats {
     healthy: number;
     unhealthy: number;
   };
+  /**
+   * Multi-region PR-6a (founder ruling Q2): the resources counted before rows a billing hold
+   * keeps out or not on the plan are left out of total_services; present only when it differs.
+   */
+  listed_resources?: number;
 }
 
 export interface CostBreakdown {
