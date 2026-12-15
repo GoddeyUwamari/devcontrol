@@ -255,6 +255,8 @@ const STRICT = [
   'components/dashboard/data-freshness-card.tsx',
   // PR-ICONS-a: the shared status icons.
   'components/ui/status-icon.tsx',
+  // Check again visibility (founder option A): the shared Check again button style.
+  'components/ui/check-again.tsx',
   // G2: the Costs pages.
   ...COSTS,
   // G1: Infrastructure + Services, Invoices and AI Reports.
