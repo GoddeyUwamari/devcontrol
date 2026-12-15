@@ -10,6 +10,7 @@ import { useEffect, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import awsAccountsService, { type ConnectionChecks, type PolicyCheck } from '@/lib/services/aws-accounts.service'
 import { formatScanTime } from '../services/coverage'
+import { CHECK_AGAIN_BUTTON_CLASS, CheckAgainIcon } from '@/components/ui/check-again'
 import {
   ACCOUNTS_ERROR,
   CHECKING_BUTTON,
@@ -323,9 +324,9 @@ export function CheckAgain({ serverAvailableAt, externalId }: CheckAgainProps) {
           type="button"
           onClick={run}
           disabled={pending || coolingDown}
-          className={`rounded-lg border border-slate-200 bg-white px-3.5 py-1.5 text-ui font-medium transition-colors ${pending || coolingDown ? 'text-ink-muted cursor-default' : 'text-ink hover:border-slate-300 cursor-pointer'}`}
+          className={`${CHECK_AGAIN_BUTTON_CLASS} rounded-lg px-3.5 py-1.5 text-ui`}
         >
-          {pending ? CHECKING_BUTTON : CHECK_AGAIN}
+          {pending ? CHECKING_BUTTON : <><CheckAgainIcon />{CHECK_AGAIN}</>}
         </button>
         {coolingDown && availableAt && !pending && (
           <span className="text-meta text-ink-muted" data-testid="check-again-cooldown">{availableAgainAt(formatAvailableTime(availableAt))}</span>

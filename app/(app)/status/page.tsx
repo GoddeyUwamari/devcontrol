@@ -1,7 +1,8 @@
 'use client'
 
 import { useQuery } from '@tanstack/react-query'
-import { CheckCircle2, XCircle, Loader2, Activity, RefreshCw } from 'lucide-react'
+import { CheckCircle2, XCircle, Loader2, Activity } from 'lucide-react'
+import { CHECK_AGAIN_BUTTON_CLASS, CheckAgainIcon } from '@/components/ui/check-again'
 import { monitoringService } from '@/lib/services/monitoring.service'
 
 /**
@@ -80,9 +81,9 @@ export default function StatusPage() {
         <button
           onClick={() => refetch()}
           disabled={isFetching}
-          className="flex items-center gap-2 bg-white text-slate-600 border border-slate-200 px-3.5 py-2 rounded-lg text-xs font-medium cursor-pointer hover:bg-slate-50 transition-colors whitespace-nowrap disabled:opacity-50 shrink-0"
+          className={`${CHECK_AGAIN_BUTTON_CLASS} px-3.5 py-2 rounded-lg text-xs whitespace-nowrap shrink-0`}
         >
-          <RefreshCw size={13} className={isFetching ? 'animate-spin' : ''} /> Check again
+          <CheckAgainIcon spinning={isFetching} />Check again
         </button>
       </div>
 

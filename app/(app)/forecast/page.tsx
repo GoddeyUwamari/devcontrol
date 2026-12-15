@@ -6,6 +6,7 @@ import { forecastService } from '@/lib/services/forecast.service';
 import { CostForecast, Scenario, ScenarioType } from '@/types/forecast.types';
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
+import { CHECK_AGAIN_BUTTON_CLASS, CheckAgainIcon } from '@/components/ui/check-again';
 import { Input } from '@/components/ui/input';
 import {
   Area, XAxis, YAxis, CartesianGrid, Tooltip,
@@ -275,7 +276,7 @@ export default function ForecastPage() {
             The forecast needs at least {shortHistory.requiredDays} days that AWS Cost Explorer has finished reporting, counted from your first charge.
             {' '}{shortHistory.finishedDays === 1 ? 'There is 1 so far' : `There are ${shortHistory.finishedDays} so far`}. Check back in a few days.
           </p>
-          <Button variant="outline" onClick={loadForecast}><RefreshCw className="w-4 h-4 mr-2" />Check again</Button>
+          <Button variant="outline" className={CHECK_AGAIN_BUTTON_CLASS} onClick={loadForecast}><CheckAgainIcon />Check again</Button>
         </Card>
       </div>
     );
