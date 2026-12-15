@@ -80,6 +80,8 @@ const COMMAND_TO_IAM: Record<string, CommandEntry> = {
   'client-ec2:DescribeVolumesCommand': read('ec2:DescribeVolumes'),
   'client-ec2:paginateDescribeVolumeStatus': read('ec2:DescribeVolumeStatus'),
   'client-ec2:DescribeSecurityGroupsCommand': read('ec2:DescribeSecurityGroups'),
+  // PR-6a (D1): which listed VPCs are default VPCs (is-default filter), once per scanned region with VPCs.
+  'client-ec2:DescribeVpcsCommand': read('ec2:DescribeVpcs'),
   'client-ec2:DescribeAddressesCommand': read('ec2:DescribeAddresses'),
   'client-ec2:DescribeReservedInstancesCommand': read('ec2:DescribeReservedInstances'),
   'client-ec2:DescribeRegionsCommand': read('ec2:DescribeRegions'),

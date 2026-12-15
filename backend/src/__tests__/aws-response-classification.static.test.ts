@@ -63,6 +63,7 @@ const RESPONSE_CLASSIFICATION: Record<string, Classification> = {
   'client-ec2:DescribeVolumesCommand': metadataOnly('volume IDs, size, type, state, attachments, tags'),
   'client-ec2:paginateDescribeVolumeStatus': metadataOnly('volume status checks and events'),
   'client-ec2:DescribeSecurityGroupsCommand': metadataOnly('group IDs, rules (ports, CIDRs, descriptions), tags'),
+  'client-ec2:DescribeVpcsCommand': metadataOnly('VPC IDs, CIDRs, state, is-default flag, tags; only the IDs are kept'),
   'client-ec2:DescribeAddressesCommand': metadataOnly('Elastic IP allocation and association IDs'),
   'client-ec2:DescribeReservedInstancesCommand': metadataOnly('reservation type, count, term and dates'),
   'client-ec2:DescribeRegionsCommand': metadataOnly('region names, endpoints and opt-in status'),

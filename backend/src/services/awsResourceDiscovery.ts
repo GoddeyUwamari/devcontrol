@@ -5,6 +5,7 @@ import {
   EC2Client,
   DescribeInstancesCommand,
   DescribeSecurityGroupsCommand,
+  DescribeVpcsCommand,
   Instance,
   Volume,
   DescribeVolumesCommand,
@@ -245,7 +246,7 @@ import {
   addToS3EvaluationTally,
   formatS3EvaluationTally,
 } from './s3-security-evaluation';
-import { awsErrorForLog, errorStackFrames } from '../utils/aws-error-log';
+import { awsErrorForLog, awsErrorLogFields, errorStackFrames } from '../utils/aws-error-log';
 
 /**
  * Resource types allowed by subscription tier
@@ -344,6 +345,18 @@ const REGIONAL_LISTINGS: Record<RegionalType, { label: string; prefix: string }>
   lambda: { label: 'Lambda functions', prefix: 'Lambda' },
   'load-balancer': { label: 'Load Balancers', prefix: 'Load Balancer' },
 };
+
+/**
+ * PR-6a (D1): a region's complete DescribeVpcs (is-default) answer: the ids of its default
+ * VPCs and when it was read. Only a complete answer is ever one (defaultVpcProof).
+ */
+export interface DefaultVpcProof {
+  defaultIds: ReadonlySet<string>;
+  checkedAt: string;
+}
+
+/** metadata.is_default_source of a VPC row's default-VPC proof. */
+export const DEFAULT_VPC_PROOF_SOURCE = 'ec2:DescribeVpcs';
 
 /**
  * One region's inventory (multi-region PR 1): what its listings, Resource Explorer
@@ -725,9 +738,13 @@ export class AWSResourceDiscoveryService {
     if (searchResult.success) {
       const { allArns, genericEntries } = this.resourceExplorer.normalize(searchResult.resources, region);
       const allowedEntries = genericEntries.filter((e) => allowedGenericTypes.includes(e.resourceType));
+      // PR-6a (D1, FD-3): which of the region's listed VPCs are its default VPC, asked of EC2
+      // once, only when the search listed a VPC the plan includes (never on Free, never in a
+      // region with none). Written only on success; a failure writes nothing.
+      const defaultVpcs = allowedEntries.some((e) => e.resourceType === 'vpc') ? await this.defaultVpcProof(ctx) : null;
 
       try {
-        await this.upsertFenced(fenced, allowedEntries, (entry, client) => this.upsertGenericResource(client, organizationId, entry), ctx.totals, ctx.run);
+        await this.upsertFenced(fenced, allowedEntries, (entry, client) => this.upsertGenericResource(client, organizationId, entry, defaultVpcs), ctx.totals, ctx.run);
         console.log(`✅ [Discovery] Found ${allowedEntries.length} generic resources via Resource Explorer (${searchResult.resources.length} total indexed)`);
       } catch (error: any) {
         abortIfLeaseLost(error);
@@ -3534,6 +3551,37 @@ export class AWSResourceDiscoveryService {
   };
 
   /**
+   * PR-6a (D1, FD-3): the region's default VPC ids, from ec2:DescribeVpcs with the
+   * is-default filter, every page (listAllPages), on the region's own EC2 client -- the call
+   * policy's client, which carries PR-3's attempt counter, so the call is metered like every
+   * other. null when there is no complete answer: any error (AccessDenied, a throttle after
+   * the policy's retries, anything else) or a listing cut off at its page limit. Then
+   * nothing is written and every VPC row keeps the proof it had. Logged by region and error
+   * name only (never AWS text).
+   */
+  private async defaultVpcProof(ctx: RegionInventory): Promise<DefaultVpcProof | null> {
+    try {
+      const listing = await listAllPages('VPCs: DescribeVpcs (is-default)', async (token) => {
+        const page = await ctx.clients.ec2.send(new DescribeVpcsCommand({ Filters: [{ Name: 'is-default', Values: ['true'] }], NextToken: token }));
+        return {
+          // The filter returns default VPCs only; one AWS reports as not default is never taken as one.
+          items: (page.Vpcs || []).filter((vpc) => vpc.IsDefault !== false && typeof vpc.VpcId === 'string').map((vpc) => vpc.VpcId as string),
+          nextToken: page.NextToken,
+        };
+      });
+      if (!listing.complete) {
+        console.warn(`[Discovery] default_vpc_check_failed: ${ctx.region} (incomplete listing)`);
+        return null;
+      }
+      return { defaultIds: new Set(listing.items), checkedAt: new Date().toISOString() };
+    } catch (error: unknown) {
+      abortIfLeaseLost(error);
+      console.warn(`[Discovery] default_vpc_check_failed: ${ctx.region} (${awsErrorLogFields(error).name})`);
+      return null;
+    }
+  }
+
+  /**
    * Upsert a Resource Explorer-sourced generic-inventory resource. Unlike upsertResource
    * (used by the Describe*-based deep-monitored discovery), this never overwrites
    * compliance_issues on conflict, and keeps a known status (see below).
@@ -3577,9 +3625,16 @@ export class AWSResourceDiscoveryService {
   private async upsertGenericResource(
     client: any,
     organizationId: string,
-    entry: NormalizedResourceEntry
+    entry: NormalizedResourceEntry,
+    defaultVpcs: DefaultVpcProof | null = null
   ): Promise<'created' | 'updated'> {
     const resourceId = this.resourceExplorer.extractResourceId(entry.arn);
+    // PR-6a (D1): a VPC row's default-VPC proof, only when the region's DescribeVpcs answered
+    // in full (defaultVpcProof). Otherwise no key is written, and the merge below keeps any
+    // proof an earlier scan wrote. Never on another type.
+    const proof = entry.resourceType === 'vpc' && defaultVpcs !== null
+      ? { is_default: defaultVpcs.defaultIds.has(resourceId), is_default_source: DEFAULT_VPC_PROOF_SOURCE, is_default_checked_at: defaultVpcs.checkedAt }
+      : {};
     const resourceName = entry.tags.Name || resourceId;
     const estimatedMonthlyCost = AWSResourceDiscoveryService.GENERIC_COST_BASELINE[entry.resourceType] ?? 0;
 
@@ -3629,7 +3684,7 @@ export class AWSResourceDiscoveryService {
         entry.resourceType,
         entry.region,
         JSON.stringify(entry.tags || {}),
-        JSON.stringify({ source: 'resource-explorer', service: entry.service, tags_state: entry.tagsState }),
+        JSON.stringify({ source: 'resource-explorer', service: entry.service, tags_state: entry.tagsState, ...proof }),
         estimatedMonthlyCost,
         storedStatusFor(entry.resourceType, UNKNOWN_STATUS),
       ]
