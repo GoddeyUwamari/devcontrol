@@ -119,6 +119,21 @@ exports[`flag OFF: the discovery contract before multi-region scanning a full sc
         "region": "us-east-1",
       },
       {
+        "client": "ec2",
+        "command": "DescribeVpcsCommand",
+        "input": {
+          "Filters": [
+            {
+              "Name": "is-default",
+              "Values": [
+                "true",
+              ],
+            },
+          ],
+        },
+        "region": "us-east-1",
+      },
+      {
         "client": "elbv2",
         "command": "DescribeLoadBalancersCommand",
         "input": {},
@@ -1161,6 +1176,7 @@ exports[`flag OFF: the discovery contract before multi-region scanning a full sc
       "resource-explorer-2:GetIndexCommand",
       "resource-explorer-2:GetDefaultViewCommand",
       "resource-explorer-2:SearchCommand",
+      "ec2:DescribeVpcsCommand",
       "s3-control:GetPublicAccessBlockCommand",
       "s3:GetBucketPolicyCommand",
       "s3:GetBucketPolicyStatusCommand",
@@ -1343,6 +1359,21 @@ exports[`flag OFF: the discovery contract before multi-region scanning a full sc
         "client": "ec2",
         "command": "DescribeVolumesCommand",
         "input": {},
+        "region": "us-east-1",
+      },
+      {
+        "client": "ec2",
+        "command": "DescribeVpcsCommand",
+        "input": {
+          "Filters": [
+            {
+              "Name": "is-default",
+              "Values": [
+                "true",
+              ],
+            },
+          ],
+        },
         "region": "us-east-1",
       },
       {
@@ -2438,6 +2469,7 @@ exports[`flag OFF: the discovery contract before multi-region scanning a full sc
       "resource-explorer-2:GetIndexCommand",
       "resource-explorer-2:GetDefaultViewCommand",
       "resource-explorer-2:SearchCommand",
+      "ec2:DescribeVpcsCommand",
       "s3-control:GetPublicAccessBlockCommand",
       "s3:GetBucketPolicyCommand",
       "s3:GetBucketPolicyStatusCommand",
@@ -2576,6 +2608,21 @@ exports[`flag OFF: the discovery contract before multi-region scanning a full sc
         "client": "ec2",
         "command": "DescribeVolumesCommand",
         "input": {},
+        "region": "us-east-1",
+      },
+      {
+        "client": "ec2",
+        "command": "DescribeVpcsCommand",
+        "input": {
+          "Filters": [
+            {
+              "Name": "is-default",
+              "Values": [
+                "true",
+              ],
+            },
+          ],
+        },
         "region": "us-east-1",
       },
       {
@@ -3705,6 +3752,7 @@ exports[`flag OFF: the discovery contract before multi-region scanning a full sc
       "resource-explorer-2:GetIndexCommand",
       "resource-explorer-2:GetDefaultViewCommand",
       "resource-explorer-2:SearchCommand",
+      "ec2:DescribeVpcsCommand",
       "s3-control:GetPublicAccessBlockCommand",
       "s3:GetBucketPolicyCommand",
       "s3:GetBucketPolicyStatusCommand",

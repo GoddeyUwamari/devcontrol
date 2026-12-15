@@ -174,7 +174,7 @@ export async function countPlanResources(
   const type = 'resource_type';
   const [counts, earlier] = await Promise.all([
     db.query(
-      `SELECT COUNT(*) FILTER (WHERE (${retainedConditionOn(planScope, type)} OR ${defaultVpcConditionOn(planScope, type, 'metadata')}) IS NOT TRUE) AS used,
+      `SELECT COUNT(*) FILTER (WHERE (${retainedConditionOn(planScope, type)} OR ${defaultVpcConditionOn(planScope, type, 'metadata')}) IS NOT TRUE) AS count,
               COUNT(*) FILTER (WHERE (${holdConditionOn(planScope, type)}) IS TRUE) AS billing_hold,
               COUNT(*) FILTER (WHERE (${notOnPlanConditionOn(planScope, type)}) IS TRUE) AS not_on_plan,
               COUNT(*) FILTER (WHERE (${defaultVpcConditionOn(planScope, type, 'metadata')}) IS TRUE) AS default_vpcs
@@ -188,9 +188,12 @@ export async function countPlanResources(
         )
       : Promise.resolve(null),
   ]);
+  // `used` is read exactly as the count it replaces was (subscription.middleware.ts at
+  // 38fcb01a:763, parseInt of the row's `count`): an unreadable value is not made 0. A
+  // missing row throws, as before; checkResourceLimit then answers 500.
   const row = counts.rows[0];
   return {
-    used: Number(row.used),
+    used: parseInt(row.count),
     notCountedFromEarlierScans: earlier ? Number(earlier.rows[0].count) : 0,
     notCountedBillingHold: Number(row.billing_hold),
     notCountedNotOnPlan: Number(row.not_on_plan),

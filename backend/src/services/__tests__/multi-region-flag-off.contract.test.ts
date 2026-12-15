@@ -279,12 +279,12 @@ function mockAwsClients(log: Call[], scenario: Scenario) {
     .mockResolvedValue({ observations: [], riRecommendations: [], riSucceeded: true, homeRegion: HOME });
 }
 
-async function insertOrg(): Promise<string> {
+async function insertOrg(tier: 'starter' | 'free' = 'starter'): Promise<string> {
   const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   const { rows } = await pool.query(
     `INSERT INTO organizations (name, slug, display_name, subscription_tier, subscription_status)
-     VALUES ($1, $2, $3, 'starter', 'active') RETURNING id`,
-    [`MR Contract Org ${suffix}`, `mr-contract-org-${suffix}`, `MR Contract Org ${suffix}`]
+     VALUES ($1, $2, $3, $4, 'active') RETURNING id`,
+    [`MR Contract Org ${suffix}`, `mr-contract-org-${suffix}`, `MR Contract Org ${suffix}`, tier]
   );
   createdOrgIds.push(rows[0].id);
   await connectPlaceholderAccount(pool, rows[0].id);
@@ -431,6 +431,32 @@ describe('flag OFF: the discovery contract before multi-region scanning', () => 
     const failing = await recordScan(failingOrg, FAILING);
 
     expect({ first, later, failing }).toMatchSnapshot();
+
+    // Multi-region PR-6a (D1, FD-3; snapshot regenerated deliberately, founder ruling of
+    // 2026-12-15): the only addition is one DescribeVpcs per scan, in the home region, with
+    // the is-default filter. The fake EC2 client does not answer it, so nothing is written
+    // (the database part of the snapshot is unchanged).
+    for (const scan of [first, later, failing] as Array<{ calls: Call[] }>) {
+      expect(scan.calls.filter((call) => call.command === 'DescribeVpcsCommand')).toEqual([
+        { client: 'ec2', region: HOME, command: 'DescribeVpcsCommand', input: { Filters: [{ Name: 'is-default', Values: ['true'] }] } },
+      ]);
+    }
+  }, 60_000);
+
+  it('PR-6a: with multi-region off, DescribeVpcs is never sent outside the home region, even when Resource Explorer lists a VPC there', async () => {
+    const orgId = await insertOrg();
+    const elsewhere = `arn:aws:ec2:${EU}:${ACCOUNT}:vpc/vpc-00000002`;
+    const scan = (await recordScan(orgId, { ...FULL, explorerArns: [...FULL.explorerArns, elsewhere] })) as { calls: Call[] };
+    const vpcCalls = scan.calls.filter((call) => call.command === 'DescribeVpcsCommand');
+    expect(vpcCalls).toHaveLength(1);
+    expect(vpcCalls.every((call) => call.region === HOME)).toBe(true);
+  }, 60_000);
+
+  it('PR-6a: a Free workspace never sends DescribeVpcs (VPCs are not on its plan)', async () => {
+    const orgId = await insertOrg('free');
+    const scan = (await recordScan(orgId, FULL)) as { calls: Call[] };
+    expect(scan.calls.length).toBeGreaterThan(0);
+    expect(scan.calls.filter((call) => call.command === 'DescribeVpcsCommand')).toEqual([]);
   }, 60_000);
 
   it('a flag row that says OFF (enabled = false) records exactly the scan no row records', async () => {
