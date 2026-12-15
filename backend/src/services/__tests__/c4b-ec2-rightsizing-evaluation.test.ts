@@ -528,8 +528,10 @@ describe('inventory and counts', () => {
       Tags: [{ Key: 'aws:autoscaling:groupName', Value: 'placeholder-asg' }, { Key: 'Name', Value: 'placeholder-name' }],
     } as any, { InstanceType: 'm5.large' } as any])).toEqual([{
       instanceId: A, instanceType: 'm5.xlarge', state: 'running', lifecycle: 'spot', tenancy: 'default',
-      platformDetails: 'Linux/UNIX', autoScalingTag: true, name: 'placeholder-name',
+      platformDetails: 'Linux/UNIX', autoScalingTag: true, name: 'placeholder-name', launchTime: null,
     }]);
+    // PR-2: LaunchTime is kept (ISO) for the too-new count.
+    expect(inventoryFromInstances([{ InstanceId: B, LaunchTime: new Date('2026-11-28T00:00:00.000Z') } as any])[0].launchTime).toBe('2026-11-28T00:00:00.000Z');
   });
 
   it('a mixed fleet balances: every instance once', () => {
@@ -550,5 +552,60 @@ describe('inventory and counts', () => {
     const counts = emptyEc2RightsizingCounts();
     expect(counts.state).toBe('checked');
     expect([counts.flagged, ...Object.values(counts.not_flagged), ...Object.values(counts.excluded), ...Object.values(counts.couldnt_check), ...Object.values(counts.ignored)].every((n) => n === 0)).toBe(true);
+  });
+});
+
+describe('Compute Optimizer PR-2: still analysing (active_not_ready) and too new', () => {
+  const HOUR = 60 * 60 * 1000;
+  const launched = (hoursAgo: number) => new Date(NOW.getTime() - hoursAgo * HOUR).toISOString();
+
+  it('an instance with no record, launched less than 30 hours ago, is excluded as too new (never "no recommendation")', () => {
+    const result = run({ inventory: [instance(A, { launchTime: launched(29.9) })], read: available(), now: NOW });
+    expect(result.counts.excluded.too_new).toBe(1);
+    expect(result.counts.not_flagged.no_recommendation).toBe(0);
+    expect(result.unknownResourceIds).toEqual([]);
+    expectBalanced(result.counts);
+  });
+
+  it('30 hours or older, an unknown launch time, or no clock: no recommendation as before', () => {
+    for (const overrides of [
+      { inventory: [instance(A, { launchTime: launched(30) })], now: NOW },
+      { inventory: [instance(A, { launchTime: null })], now: NOW },
+      { inventory: [instance(A, { launchTime: launched(1) })] },
+    ]) {
+      const result = run({ read: available(), ...overrides });
+      expect(result.counts.not_flagged.no_recommendation).toBe(1);
+      expect(result.counts.excluded.too_new).toBe(0);
+    }
+  });
+
+  it('a too-new instance that does have a record is judged on it', () => {
+    const result = run({ inventory: [instance(A, { launchTime: launched(1) })], now: NOW });
+    expect(result.counts.flagged).toBe(1);
+    expect(result.counts.excluded.too_new).toBe(0);
+  });
+
+  it('while AWS is still analysing (Active < 24 h), an instance with no record is couldn\'t check (still analysing), never "no recommendation"', () => {
+    const read: AvailableRead = { ...available(raw(B)), enrollment: 'active_not_ready' };
+    const result = run({ inventory: [instance(A), instance(B)], read, now: NOW });
+    expect(result.counts.state).toBe('active_not_ready');
+    expect(result.counts.couldnt_check.still_analysing).toBe(1);
+    expect(result.counts.not_flagged.no_recommendation).toBe(0);
+    expect(result.counts.flagged).toBe(1);
+    expect(result.unknownResourceIds).toEqual([A]);
+    expectBalanced(result.counts);
+  });
+
+  it('an Active, settled account keeps "checked" and "no recommendation"', () => {
+    const result = run({ inventory: [instance(A)], read: { ...available(), enrollment: 'active' }, now: NOW });
+    expect(result.counts.state).toBe('checked');
+    expect(result.counts.not_flagged.no_recommendation).toBe(1);
+  });
+
+  it('a not-capable role (no call) is an account-level state: every instance couldn\'t check, never "no recommendation"', () => {
+    const result = run({ inventory: [instance(A), instance(B)], read: { state: 'not_capable' }, now: NOW });
+    expect(result.counts.state).toBe('not_capable');
+    expect(result.counts.couldnt_check.no_aws_evidence).toBe(2);
+    expect(result.counts.not_flagged.no_recommendation).toBe(0);
   });
 });

@@ -324,13 +324,18 @@ describe('B6 (PR-1b part 2, Option B): preparing or publishing role contract v2 
     expect(isEc2RightsizingEnabled()).toBe(false);
   });
 
-  it('the three gate comments name PR-2, never the role contract v2 publication', () => {
+  it('the three gate comments name C4b-on as the flip, never PR-2 (plumbing only, D1) nor the role contract v2 publication', () => {
     const fs = jest.requireActual<typeof import('fs')>('fs');
     const path = jest.requireActual<typeof import('path')>('path');
     const src = path.join(__dirname, '..', '..');
     for (const file of ['config/ec2-rightsizing-rule.ts', 'config/optimization-rules.ts', 'services/cost-optimization.service.ts']) {
       const text = fs.readFileSync(path.join(src, file), 'utf8');
-      expect({ file, publicationFlips: /until the role contract v2 publication PR/.test(text), namesPr2: text.includes('PR-2') }).toEqual({ file, publicationFlips: false, namesPr2: true });
+      expect({
+        file,
+        publicationFlips: /until the role contract v2 publication PR/.test(text),
+        pr2Flips: /until PR-2\b|PR-2 \(rightsizing itself\)/.test(text),
+        namesC4bOn: /until C4b-on/.test(text),
+      }).toEqual({ file, publicationFlips: false, pr2Flips: false, namesC4bOn: true });
     }
   });
 });

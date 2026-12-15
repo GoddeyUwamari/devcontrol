@@ -21,8 +21,11 @@
  *   4. the account-level state: without AWS evidence (not enrolled, not available
  *      in the region, connection needs updating, ...) every instance is couldn't
  *      check, never "no recommendation" and never "no savings";
- *   5. AWS's record: none -> no recommendation (not flagged); an errors[] entry or
- *      conflicting duplicates -> couldn't check;
+ *   5. AWS's record: none -> no recommendation (not flagged), except (PR-2) an
+ *      instance launched less than 30 hours ago (too new: excluded, counted) and,
+ *      while AWS is still analysing a newly enrolled account (active_not_ready),
+ *      couldn't check (still analysing), never "no recommendation"; an errors[]
+ *      entry or conflicting duplicates -> couldn't check;
  *   6. the finding FIRST, before any savings or option field (runbook-confirmed):
  *      a missing or unrecognised finding -> couldn't check (J-9), never Optimized;
  *      UNDER_PROVISIONED and OPTIMIZED -> not flagged, whatever savings AWS
@@ -62,6 +65,8 @@ export interface Ec2InventoryInstance {
   platformDetails: string | null;
   autoScalingTag: boolean;
   name: string | null;
+  /** LaunchTime, ISO (PR-2, too new); null or absent when not known (never read as too new). */
+  launchTime?: string | null;
 }
 
 export function inventoryFromInstances(instances: readonly Instance[]): Ec2InventoryInstance[] {
@@ -74,6 +79,7 @@ export function inventoryFromInstances(instances: readonly Instance[]): Ec2Inven
     platformDetails: i.PlatformDetails ?? null,
     autoScalingTag: (i.Tags ?? []).some((tag) => tag.Key === 'aws:autoscaling:groupName'),
     name: i.Tags?.find((tag) => tag.Key === 'Name')?.Value ?? null,
+    launchTime: i.LaunchTime instanceof Date && Number.isFinite(i.LaunchTime.getTime()) ? i.LaunchTime.toISOString() : null,
   }] : []));
 }
 
@@ -95,7 +101,11 @@ export function parseInstanceArn(arn: string | null): { region: string; accountI
 
 // ─── Counts ─────────────────────────────────────────────────────────────────
 
-export type RightsizingCheckState = 'checked' | 'no_instances' | RightsizingAccountState;
+/** 'active_not_ready' (PR-2): AWS returned records, but the account was enrolled less than 24 hours ago. */
+export type RightsizingCheckState = 'checked' | 'no_instances' | 'active_not_ready' | RightsizingAccountState;
+
+/** AWS needs about 30 hours of metrics for a new instance (Stage A §2.2): younger instances are counted as too new. */
+export const TOO_NEW_MS = 30 * 60 * 60 * 1000;
 
 export type NoEstimateReason =
   | 'instance_type_unknown'
@@ -117,7 +127,7 @@ export interface Ec2RightsizingCheckCounts {
   evaluated: number;
   flagged: number;
   not_flagged: { under_provisioned: number; optimized: number; no_recommendation: number };
-  excluded: { spot: number; other_purchase_option: number; stopped: number; auto_scaling_group: number; ec2_idle: number; aws_idle: number };
+  excluded: { spot: number; other_purchase_option: number; stopped: number; auto_scaling_group: number; ec2_idle: number; aws_idle: number; too_new: number };
   couldnt_check: {
     no_aws_evidence: number;
     unrecognized: number;
@@ -127,6 +137,7 @@ export interface Ec2RightsizingCheckCounts {
     invalid_options: number;
     idle_unknown: number;
     asg_unreadable: number;
+    still_analysing: number;
   };
   ignored: { not_in_inventory: number; account_mismatch: number; region_mismatch: number; unmappable: number };
   /** Flagged findings by price outcome: DevControl estimates, and why the rest have none. */
@@ -142,10 +153,10 @@ export function emptyEc2RightsizingCounts(state: RightsizingCheckState = 'checke
     evaluated: 0,
     flagged: 0,
     not_flagged: { under_provisioned: 0, optimized: 0, no_recommendation: 0 },
-    excluded: { spot: 0, other_purchase_option: 0, stopped: 0, auto_scaling_group: 0, ec2_idle: 0, aws_idle: 0 },
+    excluded: { spot: 0, other_purchase_option: 0, stopped: 0, auto_scaling_group: 0, ec2_idle: 0, aws_idle: 0, too_new: 0 },
     couldnt_check: {
       no_aws_evidence: 0, unrecognized: 0, aws_resource_error: 0, conflicting_records: 0,
-      stale_recommendation: 0, invalid_options: 0, idle_unknown: 0, asg_unreadable: 0,
+      stale_recommendation: 0, invalid_options: 0, idle_unknown: 0, asg_unreadable: 0, still_analysing: 0,
     },
     ignored: { not_in_inventory: 0, account_mismatch: 0, region_mismatch: 0, unmappable: 0 },
     priced: {
@@ -211,6 +222,8 @@ export interface RightsizingInput {
   /** ec2_idle's verdicts this scan, as ec2ResourceIdentity values. */
   idle: { flagged: ReadonlySet<string>; unknown: ReadonlySet<string> };
   read: Exclude<RightsizingSourceRead, { state: 'couldnt_check' }>;
+  /** The scan's clock (PR-2): instances launched less than TOO_NEW_MS before it are too new. Absent: none is. */
+  now?: Date;
 }
 
 export interface RightsizingCandidate {
@@ -266,7 +279,14 @@ type Verdict =
   | { kind: 'couldnt_check'; reason: keyof Ec2RightsizingCheckCounts['couldnt_check'] };
 
 function judge(input: RightsizingInput, membership: AutoScalingMembership | 'assume_not_member'): RightsizingJudgement {
-  const counts = emptyEc2RightsizingCounts(input.inventory.length === 0 && input.read.state === 'available' ? 'no_instances' : input.read.state === 'available' ? 'checked' : input.read.state);
+  const stillAnalysing = input.read.state === 'available' && input.read.enrollment === 'active_not_ready';
+  const counts = emptyEc2RightsizingCounts(
+    input.inventory.length === 0 && input.read.state === 'available' ? 'no_instances'
+      : stillAnalysing ? 'active_not_ready'
+        : input.read.state === 'available' ? 'checked' : input.read.state
+  );
+  const tooNew = (instance: Ec2InventoryInstance) =>
+    input.now !== undefined && typeof instance.launchTime === 'string' && input.now.getTime() - Date.parse(instance.launchTime) < TOO_NEW_MS;
   const flagged: RightsizingCandidate[] = [];
   const unknownResourceIds: string[] = [];
   const inventoryIds = new Set(input.inventory.map((i) => i.instanceId));
@@ -310,7 +330,11 @@ function judge(input: RightsizingInput, membership: AutoScalingMembership | 'ass
 
     if (errorIds.has(instance.instanceId)) return { kind: 'couldnt_check', reason: 'aws_resource_error' };
     const records = recordsById.get(instance.instanceId) ?? [];
-    if (records.length === 0) return { kind: 'not_flagged', reason: 'no_recommendation' };
+    if (records.length === 0) {
+      if (tooNew(instance)) return { kind: 'excluded', reason: 'too_new' };
+      if (stillAnalysing) return { kind: 'couldnt_check', reason: 'still_analysing' };
+      return { kind: 'not_flagged', reason: 'no_recommendation' };
+    }
     if (records.some((r) => !sameRecord(r, records[0]))) return { kind: 'couldnt_check', reason: 'conflicting_records' };
     const record = records[0];
 

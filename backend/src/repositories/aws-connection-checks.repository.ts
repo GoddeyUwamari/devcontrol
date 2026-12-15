@@ -51,6 +51,7 @@ import {
   type PermissionCheckEntry,
 } from '../services/connect-permission-check';
 import type { SourceStatus } from '../services/source-outcome';
+import { parseStoredReadiness, type StoredComputeOptimizerReadiness } from '../services/compute-optimizer-readiness';
 import { insertAuditEventInTransaction, type AuditRequestContext } from '../services/auditEvents.service';
 
 export const AWS_CONNECTION_CHECKS_TABLE = 'aws_connection_checks';
@@ -62,7 +63,14 @@ export const CHECK_AGAIN_COOLDOWN_MS = 5 * 60 * 1000;
 export const SCAN_POLICY_COMPARE_MIN_INTERVAL_MS = 60 * 60 * 1000;
 
 export type PermissionTrigger = 'connect' | 'check_again';
-export type PolicyTrigger = 'connect' | 'check_again' | 'scan_access_denied' | 'role_replaced';
+/**
+ * Why a compare ran. 'scan_rightsizing' (Compute Optimizer PR-2, D3): a scan with the EC2
+ * rightsizing gate on re-compared a role with no usable saved compare before deciding whether
+ * to call Compute Optimizer. The database accepts it once admin migration
+ * 202612141200_add_aws_connection_checks_compute_optimizer_readiness is applied; until then the
+ * save is refused by the CHECK and logged (isComputeOptimizerReadinessUnavailable).
+ */
+export type PolicyTrigger = 'connect' | 'check_again' | 'scan_access_denied' | 'role_replaced' | 'scan_rightsizing';
 export type RoleIdSource = 'connect' | 'scan' | 'check_again';
 
 /** The 8 listing sources whose outcome a scan saves (D1-D10), and the action each one's listing calls. */
@@ -727,4 +735,85 @@ export async function dismissHomeRegionProposal(
     });
     return true;
   });
+}
+
+// ---------------------------------------------------------------------------
+// Compute Optimizer readiness (Compute Optimizer PR-2, D4; column from admin migration
+// 202612141200_add_aws_connection_checks_compute_optimizer_readiness). Written only while the
+// EC2 rightsizing gate is on, so never in production today. Read and written in their own
+// statements, never inside another transaction, so a missing column (the migration not applied
+// yet) fails only that statement: callers treat it as "nothing stored" and log it.
+// ---------------------------------------------------------------------------
+
+/**
+ * The readiness column (42703) or the table (42P01) is not there yet, or (23514) the database
+ * still refuses the 'scan_rightsizing' policy trigger the same migration allows.
+ */
+export function isComputeOptimizerReadinessUnavailable(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  return code === '42703' || code === '42P01' || code === '23514';
+}
+
+/** The stored readiness of the connection, parsed (null: none, or not a known value). Throws when the column is missing (callers decide). */
+export async function readComputeOptimizerReadiness(db: Db, organizationId: string, awsAccountRowId: string): Promise<StoredComputeOptimizerReadiness | null> {
+  const { rows } = await db.query(
+    `SELECT compute_optimizer_readiness AS readiness FROM aws_connection_checks WHERE organization_id = $1 AND aws_account_id = $2`,
+    [organizationId, awsAccountRowId]
+  );
+  return parseStoredReadiness(rows[0]?.readiness ?? null);
+}
+
+/** readComputeOptimizerReadiness, with a missing column or table read as nothing stored. Other failures throw. */
+export async function readComputeOptimizerReadinessOrNull(db: Db, organizationId: string, awsAccountRowId: string): Promise<StoredComputeOptimizerReadiness | null> {
+  try {
+    return await readComputeOptimizerReadiness(db, organizationId, awsAccountRowId);
+  } catch (error: unknown) {
+    if (isComputeOptimizerReadinessUnavailable(error)) return null;
+    throw error;
+  }
+}
+
+/**
+ * Saves a readiness, fenced on the connection the work started with, unless a newer one is saved
+ * (monotonic on checked_at). True when it was saved. Throws when the column is missing.
+ */
+export async function saveComputeOptimizerReadiness(
+  organizationId: string,
+  identity: string,
+  awsAccountRowId: string,
+  saved: StoredComputeOptimizerReadiness,
+  source: FenceConnectionSource = defaultPool
+): Promise<boolean> {
+  return withConnectionFence(source, organizationId, identity, async (client) => {
+    await ensureRow(client, organizationId, awsAccountRowId);
+    const result = await client.query(
+      `UPDATE aws_connection_checks
+          SET compute_optimizer_readiness = $3::jsonb, updated_at = now()
+        WHERE organization_id = $1 AND aws_account_id = $2
+          AND (compute_optimizer_readiness IS NULL
+               OR (compute_optimizer_readiness->>'checked_at')::timestamptz <= $4::timestamptz)`,
+      [organizationId, awsAccountRowId, JSON.stringify(saved), saved.checked_at]
+    );
+    return (result.rowCount ?? 0) > 0;
+  });
+}
+
+/** saveComputeOptimizerReadiness, fail-soft: a missing column is logged as such, any other failure by name. Never throws. */
+export async function saveComputeOptimizerReadinessSoft(
+  organizationId: string,
+  identity: string,
+  awsAccountRowId: string,
+  saved: StoredComputeOptimizerReadiness,
+  source: FenceConnectionSource = defaultPool
+): Promise<boolean> {
+  try {
+    return await saveComputeOptimizerReadiness(organizationId, identity, awsAccountRowId, saved, source);
+  } catch (error: unknown) {
+    if (isComputeOptimizerReadinessUnavailable(error)) {
+      console.warn(`[ComputeOptimizer] readiness not recorded for org ${organizationId} (column not there yet)`);
+    } else {
+      logChecksWriteFailure('compute optimizer readiness', organizationId, error);
+    }
+    return false;
+  }
 }

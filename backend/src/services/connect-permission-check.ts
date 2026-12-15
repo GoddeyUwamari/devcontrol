@@ -53,10 +53,18 @@
  * (isEc2RightsizingEnabled, the same gate as the scan's detector). The catalog rule
  * is planned, so today the gate is off: no Compute Optimizer client is built, no
  * Compute Optimizer call is made, and the capability reads `not_verified` (review
- * B-1). When the gate is on it is probed, but reported apart from `checks`
- * in `optional`. A v1 role is refused it: that reads `update_required` for the
- * EC2 rightsizing capability only ("Update your DevControl connection"), never
- * `denied` in `checks`, so the six-entry result, its count and the Connect
+ * B-1), exactly as before Compute Optimizer PR-2. When the gate is on it is
+ * reported apart from `checks`, in `optional`, and (PR-2) decided from the role's
+ * policy compare, which runs beside the six checks and is awaited by this probe only
+ * (computeOptimizerCallDecision, D2/D3):
+ *   - a known v1 role is never called: `update_required` ("update required" data);
+ *   - a role that is not v2-ready, or whose compare is unknown, is never called:
+ *     `not_verified`;
+ *   - a v2-ready role is called: `verified` with the enrollment value (active,
+ *     active_not_ready, inactive, pending, failed), or `not_verified` when the call
+ *     fails. An AccessDenied is "Couldn't check", never `update_required` (G-2, D7);
+ *   - Check again bypasses DevControl's holds, except one left by AWS throttling (D5).
+ * Never `denied` in `checks`, so the six-entry result, its count and the Connect
  * page's warnings are what they were, and the connection is never failed by it.
  * The probe is free (AWS Compute Optimizer has no charge for it), read-only, and
  * skipped (no call) in a region with no Compute Optimizer endpoint.
@@ -72,7 +80,23 @@ import type { TemporaryRoleCredentials } from './connect-role-check';
 import { describeAccountRegions } from './region-list';
 import { projectLambdaFunction } from './aws-response-projections';
 import { ComputeOptimizerClient, GetEnrollmentStatusCommand } from '@aws-sdk/client-compute-optimizer';
-import { computeOptimizerAvailableIn } from './compute-optimizer-ec2-source';
+import { classifyComputeOptimizerError, computeOptimizerAvailableIn, enrollmentValueOf } from './compute-optimizer-ec2-source';
+import {
+  computeOptimizerCallDecision,
+  computeOptimizerRoleKey,
+  type ComputeOptimizerCallDecision,
+  type PolicyCompareResult,
+} from './connect-policy-compare';
+import {
+  holdInForce,
+  outcomeOfEnrollment,
+  outcomeOfRead,
+  outcomeWithoutCall,
+  type ComputeOptimizerReadiness,
+  type EnrollmentReadiness,
+  type ReadinessOutcome,
+  type StoredComputeOptimizerReadiness,
+} from './compute-optimizer-readiness';
 import { isEc2RightsizingEnabled } from '../config/ec2-rightsizing-rule';
 import { classifyCostExplorerError, isCostExplorerNotReady, type CostExplorerErrorKind } from './cost-explorer-errors';
 
@@ -139,17 +163,53 @@ export function knownRefusedAction(action: unknown, status: unknown, value: unkn
 export type OptionalCapability = 'ec2_rightsizing';
 /**
  *   verified                 the call succeeded: the role has the v2 read.
- *   update_required          AWS refused it by name (a v1 role): "Update your DevControl connection".
+ *   update_required          the role's compare says a known v1 role (PR-2, D2/D3): no call was
+ *                            made. Never from an AccessDenied (G-2, D7).
  *   not_available_in_region  the region has no Compute Optimizer endpoint; no call was made.
- *   not_verified             anything else, including no client, and always while the
- *                            EC2 rightsizing gate is off (the catalog rule is planned):
- *                            then no Compute Optimizer client is built and no call is made.
+ *   not_verified             anything else (not v2-ready, unknown, a failed call, a throttling
+ *                            hold, no client), and always while the EC2 rightsizing gate is
+ *                            off (the catalog rule is planned): then no Compute Optimizer
+ *                            client is built and no call is made.
  */
 export type OptionalCapabilityStatus = 'verified' | 'update_required' | 'not_available_in_region' | 'not_verified';
 export interface OptionalCapabilityEntry {
   capability: OptionalCapability;
   action: 'compute-optimizer:GetEnrollmentStatus';
   status: OptionalCapabilityStatus;
+  /** PR-2, gate on only (absent while it is off): the readiness this check found. */
+  readiness?: ComputeOptimizerReadiness;
+  /** PR-2, gate on only: the enrollment value (permission readiness is `status`, D4). */
+  enrollment?: EnrollmentReadiness;
+}
+
+/** What the gate-on probe decided, for the caller to store (never served). */
+export interface RightsizingProbeOutcome {
+  outcome: ReadinessOutcome;
+  decision: ComputeOptimizerCallDecision;
+  roleKey: string;
+}
+const probeOutcomes = new WeakMap<OptionalCapabilityEntry, RightsizingProbeOutcome>();
+
+/**
+ * The gate-on probe's outcome in `report`, to store as the connection's readiness; null when
+ * there is nothing to store (the gate is off, a region with no endpoint, or a hold in force).
+ */
+export function rightsizingProbeOutcome(report: PermissionCheckReport): RightsizingProbeOutcome | null {
+  for (const entry of report.optional) {
+    const found = probeOutcomes.get(entry);
+    if (found) return found;
+  }
+  return null;
+}
+
+/** PR-2: what the gate-on probe decides from. Ignored while the gate is off. */
+export interface RightsizingProbeInput {
+  /** The role's fresh compare (never throws: compareRolePolicies). Awaited by this probe only. */
+  compare: Promise<PolicyCompareResult>;
+  /** Connect (a new connection: no hold) or Check again (bypasses every hold but AWS throttling, D5). */
+  caller: 'connect' | 'check_again';
+  /** The connection's stored readiness (Check again). */
+  stored?: StoredComputeOptimizerReadiness | null;
 }
 
 export interface PermissionCheckReport {
@@ -340,18 +400,43 @@ function allNotVerified(): PermissionCheckReport {
   };
 }
 
+function capabilityEntry(status: OptionalCapabilityStatus, outcome: ReadinessOutcome, store: Omit<RightsizingProbeOutcome, 'outcome'> | null): OptionalCapabilityEntry {
+  const entry: OptionalCapabilityEntry = { ...RIGHTSIZING_PROBE, status, readiness: outcome.readiness, enrollment: outcome.enrollment };
+  if (store) probeOutcomes.set(entry, { outcome, ...store });
+  return entry;
+}
+
 /**
- * The EC2 rightsizing capability (C4b, J-8): GetEnrollmentStatus in the home region.
- * Only the narrow permission rule makes it update_required; its result (enrolled or not)
- * is not read here: enrollment is the customer's own choice, reported by the scan.
+ * The EC2 rightsizing capability (C4b, J-8; PR-2): decided from the role's compare
+ * (computeOptimizerCallDecision); only a v2-ready role is sent GetEnrollmentStatus, in the
+ * home region, and the enrollment value it returns is read (the ruling on J-8).
  */
-async function rightsizingCapability(client: Sender | undefined, region: string, timeoutMs: number, context: string): Promise<OptionalCapabilityEntry> {
-  if (!computeOptimizerAvailableIn(region)) return { ...RIGHTSIZING_PROBE, status: 'not_available_in_region' };
-  if (!client) return { ...RIGHTSIZING_PROBE, status: 'not_verified' };
+async function rightsizingCapability(
+  client: Sender | undefined,
+  region: string,
+  timeoutMs: number,
+  context: string,
+  input: RightsizingProbeInput | undefined,
+  now: number
+): Promise<OptionalCapabilityEntry> {
+  if (!computeOptimizerAvailableIn(region)) {
+    return capabilityEntry('not_available_in_region', { call: 'none', enrollment: 'not_checked', readiness: 'not_available_in_region', failure: null }, null);
+  }
+  const compare = input ? await input.compare : null;
+  const decision = computeOptimizerCallDecision(compare);
+  const roleKey = computeOptimizerRoleKey(compare);
+  if (decision !== 'call') {
+    return capabilityEntry(decision === 'update_required' ? 'update_required' : 'not_verified', outcomeWithoutCall(decision), { decision, roleKey });
+  }
+  if (input?.caller === 'check_again') {
+    const hold = holdInForce(input.stored ?? null, new Date(now), roleKey, 'check_again');
+    if (hold) return capabilityEntry('not_verified', { call: 'none', enrollment: 'not_checked', readiness: 'couldnt_check', failure: 'rate_limited' }, null);
+  }
+  if (!client) return capabilityEntry('not_verified', { call: 'none', enrollment: 'not_checked', readiness: 'couldnt_check', failure: 'error' }, { decision, roleKey });
   const controller = new AbortController();
   let timer: NodeJS.Timeout | undefined;
   try {
-    await Promise.race([
+    const response = await Promise.race([
       client.send(new GetEnrollmentStatusCommand({}), { abortSignal: controller.signal }),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
@@ -360,12 +445,12 @@ async function rightsizingCapability(client: Sender | undefined, region: string,
         }, timeoutMs);
       }),
     ]);
-    return { ...RIGHTSIZING_PROBE, status: 'verified' };
+    return capabilityEntry('verified', outcomeOfEnrollment(enrollmentValueOf(response, new Date(now))), { decision, roleKey });
   } catch (error: unknown) {
-    const status: OptionalCapabilityStatus = permissionStatusOf(error) === 'denied' ? 'update_required' : 'not_verified';
+    const outcome = outcomeOfRead(classifyComputeOptimizerError(error));
     const name = (error as { name?: unknown } | null)?.name;
-    console.warn(`[Connect AWS] Optional capability ${RIGHTSIZING_PROBE.action}: ${status} (${typeof name === 'string' ? name.slice(0, 64) : 'unknown error'}) for ${context}`);
-    return { ...RIGHTSIZING_PROBE, status };
+    console.warn(`[Connect AWS] Optional capability ${RIGHTSIZING_PROBE.action}: ${outcome.readiness} (${typeof name === 'string' ? name.slice(0, 64) : 'unknown error'}) for ${context}`);
+    return capabilityEntry('not_verified', outcome, { decision, roleKey });
   } finally {
     if (timer) clearTimeout(timer);
   }
@@ -387,6 +472,8 @@ export async function runPermissionCheck(params: {
   clients?: ProbeClients & OptionalProbeClients;
   now?: () => number;
   rightsizingEnabled?: () => boolean;
+  /** PR-2: the compare the rightsizing probe decides from (gate on only). Absent: unknown, no call. */
+  rightsizing?: RightsizingProbeInput;
 }): Promise<PermissionCheckReport> {
   if (!params.credentials && !params.clients) return allNotVerified();
   const rightsizingOn = (params.rightsizingEnabled ?? isEc2RightsizingEnabled)();
@@ -400,7 +487,7 @@ export async function runPermissionCheck(params: {
   const now = (params.now ?? Date.now)();
 
   const optionalPromise: Promise<OptionalCapabilityEntry> = rightsizingOn
-    ? rightsizingCapability(clients.computeOptimizer, params.region, timeoutMs, params.context)
+    ? rightsizingCapability(clients.computeOptimizer, params.region, timeoutMs, params.context, params.rightsizing, now)
     : Promise.resolve({ ...RIGHTSIZING_PROBE, status: 'not_verified' });
   const checks = await Promise.all(PERMISSION_CHECKS.map(async ({ action, run }): Promise<PermissionCheckEntry> => {
     const controller = new AbortController();

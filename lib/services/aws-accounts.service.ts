@@ -281,6 +281,65 @@ export interface ConnectionChecks {
   refusedSources: { scannedAt: string; sources: RefusedSource[] } | null
   /** Present for the organization owner only: when Check again is next available (null: now). */
   checkAgain?: { availableAt: string | null }
+  /**
+   * Compute Optimizer PR-2 (D1): the EC2 rightsizing readiness data and the v1 -> v2 update
+   * prompt, as the backend decided them. Parsed only: no page renders it before C4b-on.
+   * Absent when the server sent none or sent one that isn't fully recognized.
+   */
+  computeOptimizer?: ComputeOptimizerData
+}
+
+/** backend compute-optimizer-readiness.ts ComputeOptimizerView, allowlisted. */
+export interface ComputeOptimizerData {
+  deliverable: boolean
+  permission: 'v2_ready' | 'update_required' | 'not_capable' | 'unknown_role'
+  regionAvailable: boolean
+  updatePrompt: boolean
+  readiness: ComputeOptimizerReadiness | null
+  enrollment: string | null
+  messageKey: string | null
+  checkedAt: string | null
+}
+
+export type ComputeOptimizerReadiness =
+  | 'not_available_in_region' | 'update_required' | 'not_capable' | 'unknown_role' | 'not_enrolled'
+  | 'enrollment_pending' | 'enrollment_failed' | 'active_not_ready' | 'available' | 'couldnt_check'
+
+const CO_PERMISSIONS: readonly string[] = ['v2_ready', 'update_required', 'not_capable', 'unknown_role']
+const CO_READINESS: readonly string[] = [
+  'not_available_in_region', 'update_required', 'not_capable', 'unknown_role', 'not_enrolled',
+  'enrollment_pending', 'enrollment_failed', 'active_not_ready', 'available', 'couldnt_check',
+]
+const CO_ENROLLMENT: readonly string[] = ['active', 'active_not_ready', 'inactive', 'pending', 'failed', 'unrecognized', 'not_checked', 'couldnt_check']
+const CO_MESSAGE_KEYS: readonly string[] = [
+  'not_available_in_region', 'update_connection', 'policies_incomplete', 'couldnt_check', 'turn_on_compute_optimizer',
+  'turning_on', 'enrollment_failed', 'still_analysing', 'available',
+]
+const knownOrNull = (values: readonly string[], value: unknown): string | null | undefined =>
+  value === null ? null : typeof value === 'string' && values.includes(value) ? value : undefined
+
+/** The served Compute Optimizer data, every field checked; null unless all are recognized (never a guess). */
+export function parseComputeOptimizerData(value: unknown): ComputeOptimizerData | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const v = value as Record<string, unknown>
+  if (typeof v.deliverable !== 'boolean' || typeof v.regionAvailable !== 'boolean' || typeof v.updatePrompt !== 'boolean') return null
+  if (typeof v.permission !== 'string' || !CO_PERMISSIONS.includes(v.permission)) return null
+  const readiness = knownOrNull(CO_READINESS, v.readiness ?? null)
+  const enrollment = knownOrNull(CO_ENROLLMENT, v.enrollment ?? null)
+  const messageKey = knownOrNull(CO_MESSAGE_KEYS, v.messageKey ?? null)
+  const checkedAt = v.checkedAt ?? null
+  if (readiness === undefined || enrollment === undefined || messageKey === undefined || !isDateOrNull(checkedAt)) return null
+  return {
+    deliverable: v.deliverable,
+    permission: v.permission as ComputeOptimizerData['permission'],
+    regionAvailable: v.regionAvailable,
+    // Never shown unless the server also says rightsizing is deliverable.
+    updatePrompt: v.updatePrompt && v.deliverable,
+    readiness: readiness as ComputeOptimizerReadiness | null,
+    enrollment,
+    messageKey,
+    checkedAt: checkedAt as string | null,
+  }
 }
 
 /** What a 409 NOT_CONNECTED from /checks means: the server has no checks for an eligible connection. */
@@ -465,6 +524,8 @@ export function parseConnectionChecks(body: unknown): ConnectionChecks | null {
     const availableAt = checkAgain.availableAt ?? null
     checks.checkAgain = { availableAt: isDateOrNull(availableAt) ? availableAt : null }
   }
+  const computeOptimizer = parseComputeOptimizerData(data.computeOptimizer)
+  if (computeOptimizer) checks.computeOptimizer = computeOptimizer
   return checks
 }
 

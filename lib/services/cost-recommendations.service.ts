@@ -57,6 +57,23 @@ export interface CostAnalysisCheck {
     below_floor?: { count?: unknown; floor_gb?: unknown };
     skipped?: { name_too_long?: unknown };
   };
+  /**
+   * The EC2 rightsizing check only (C4b; Compute Optimizer PR-2, G-7): its state and counts by
+   * reason, never instance IDs. Typed for C4b-on; no page reads it yet, and it is never on a run
+   * while the rule is planned. Each field is unknown until checked by whoever reads it.
+   */
+  ec2_rightsizing?: {
+    source?: unknown;
+    state?: unknown;
+    evaluated?: unknown;
+    flagged?: unknown;
+    not_flagged?: Record<string, unknown>;
+    excluded?: Record<string, unknown>;
+    couldnt_check?: Record<string, unknown>;
+    ignored?: Record<string, unknown>;
+    priced?: Record<string, unknown>;
+    aws_estimate_present?: unknown;
+  };
 }
 
 // The scan result banner's types live in lib/types.ts (the marketing pages import lib/types, never this service).

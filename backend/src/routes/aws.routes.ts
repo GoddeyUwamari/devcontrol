@@ -1,7 +1,7 @@
 import { Router, Request, Response, NextFunction } from 'express'
 import awsCostService from '../services/aws-cost.service'
 import { pool } from '../config/database'
-import { withConnectionChange } from '../services/aws-connection-fence'
+import { withConnectionChange, withConnectionFence } from '../services/aws-connection-fence'
 import {
   AWS_ACCOUNT_AMBIGUOUS_MESSAGE,
   awsConnectionIdentity,
@@ -18,6 +18,10 @@ import {
   isChecksTableMissing,
   logChecksWriteFailure,
   readConnectionChecksOrNull,
+  readComputeOptimizerReadiness,
+  readComputeOptimizerReadinessOrNull,
+  isComputeOptimizerReadinessUnavailable,
+  saveComputeOptimizerReadinessSoft,
   saveCheckResults,
   saveHomeRegionProposal,
   isHomeRegionProposalUnavailable,
@@ -40,7 +44,9 @@ import { checkNewConnectionRoleArn, DEVCONTROL_ROLE_NAME_PREFIX } from '../utils
 import { parseAccountIdFromArn, parseAwsAccountId } from '../utils/awsAccountId'
 import { PLATFORM_AWS_UNAVAILABLE_MESSAGE } from '../services/platform-sts'
 import { checkConnectRole, type RoleCheckFailure, type RoleCheckPolicy } from '../services/connect-role-check'
-import { runPermissionCheck, type OptionalProbeClients, type ProbeClients } from '../services/connect-permission-check'
+import { rightsizingProbeOutcome, runPermissionCheck, type OptionalProbeClients, type PermissionCheckReport, type ProbeClients } from '../services/connect-permission-check'
+import { isEc2RightsizingEnabled } from '../config/ec2-rightsizing-rule'
+import { computeOptimizerView, storedReadiness, type ComputeOptimizerView, type ReadinessTrigger, type StoredComputeOptimizerReadiness } from '../services/compute-optimizer-readiness'
 import { resolveOrganizationExternalId } from '../repositories/aws-external-id.repository'
 import { ConnectCheckSlots, type ConnectSlotRefusal } from '../services/connect-check-slots'
 import { releaseRequestConnection } from '../middleware/request-lifecycle'
@@ -266,6 +272,47 @@ function iamClientFor(credentials: { accessKeyId: string; secretAccessKey: strin
   if (connectTestHooks.iam) return connectTestHooks.iam
   if (!credentials) return null
   return new IAMClient({ region: 'us-east-1', credentials, maxAttempts: 1 })
+}
+
+/**
+ * Compute Optimizer PR-2 (D1, D4): the connection's Compute Optimizer data for the checks
+ * responses. Computed from the saved compare at read time; the stored readiness is read only
+ * while the EC2 rightsizing gate is on (never today), and a missing column reads as none.
+ * `deliverable` is false while the gate is off, and nothing renders it before C4b-on.
+ */
+async function computeOptimizerViewFor(
+  orgId: string,
+  account: { id: string; region: string | null },
+  row: { policy_result: PolicyCompareResult | null } | null
+): Promise<ComputeOptimizerView> {
+  const gateOn = isEc2RightsizingEnabled()
+  let stored: StoredComputeOptimizerReadiness | null = null
+  if (gateOn) {
+    try {
+      stored = await readComputeOptimizerReadinessOrNull(pool, orgId, account.id)
+    } catch (err: unknown) {
+      console.warn(`[ComputeOptimizer] readiness not read for org ${orgId} (${err instanceof Error ? err.name : 'unknown error'})`)
+    }
+  }
+  return computeOptimizerView({ policyResult: row?.policy_result, stored, region: account.region ?? 'us-east-1', gateOn, offered: OFFERED_ROLE_CONTRACT })
+}
+
+/** The stored readiness Check again's probe needs (D5 throttling), fenced; null when the gate is off, none is stored, or the column is missing. */
+async function storedReadinessForCheck(orgId: string, identity: string, accountRowId: string): Promise<StoredComputeOptimizerReadiness | null> {
+  if (!isEc2RightsizingEnabled()) return null
+  try {
+    return await withConnectionFence(pool, orgId, identity, (client) => readComputeOptimizerReadiness(client, orgId, accountRowId))
+  } catch (err: unknown) {
+    if (!isComputeOptimizerReadinessUnavailable(err)) console.warn(`[ComputeOptimizer] readiness not read for org ${orgId} (${err instanceof Error ? err.name : 'unknown error'})`)
+    return null
+  }
+}
+
+/** Saves what the gate-on rightsizing probe found (nothing while the gate is off), fenced, fail-soft. */
+async function saveProbeReadiness(orgId: string, identity: string, accountRowId: string, report: PermissionCheckReport, at: Date, trigger: ReadinessTrigger): Promise<void> {
+  const probe = rightsizingProbeOutcome(report)
+  if (!probe) return
+  await saveComputeOptimizerReadinessSoft(orgId, identity, accountRowId, storedReadiness({ ...probe, at, trigger }))
 }
 
 /** The policy compare with a check's credentials; `unreadable` without them. Never throws. */
@@ -556,14 +603,17 @@ async function connectAdmitted(req: Request, res: Response, orgId: string, decod
     // credentials, then are saved for the connection (CP-D3, CP-D4), fail-soft.
     const connected = result.rows[0]
     const checkedAt = new Date()
+    // PR-2: the compare runs beside the six probes; only the Compute Optimizer probe (gate on) waits for it.
+    const policyPromise = comparePoliciesWith(roleCheck.credentials, connected, `Connect AWS org ${orgId}`)
     const [permissionCheck, policyResult, proposal] = await Promise.all([
       runPermissionCheck({
         credentials: roleCheck.credentials,
         region: connected.region ?? 'us-east-1',
         context: `Connect AWS org ${orgId}`,
         clients: connectTestHooks.probeClients,
+        rightsizing: { compare: policyPromise, caller: 'connect' },
       }),
-      comparePoliciesWith(roleCheck.credentials, connected, `Connect AWS org ${orgId}`),
+      policyPromise,
       proposeHomeRegion(roleCheck.credentials, connected, checkedAt),
     ])
     // The home-region proposal (HR-D6): saved once for this new connection, fenced on it, fail-soft.
@@ -584,7 +634,9 @@ async function connectAdmitted(req: Request, res: Response, orgId: string, decod
         permission: { checks: permissionCheck.checks, at: checkedAt, trigger: 'connect' },
         policy: { result: policyResult, at: checkedAt, trigger: 'connect' },
       })
-      checks = connectionChecksView(await readConnectionChecksOrNull(pool, orgId, connected.id), new Date())
+      await saveProbeReadiness(orgId, awsConnectionIdentity(connected), connected.id, permissionCheck, checkedAt, 'connect')
+      const savedChecks = await readConnectionChecksOrNull(pool, orgId, connected.id)
+      checks = { ...connectionChecksView(savedChecks, new Date()), computeOptimizer: await computeOptimizerViewFor(orgId, connected, savedChecks) }
     } catch (checksError: unknown) {
       logChecksWriteFailure('connect checks', orgId, checksError)
     }
@@ -702,7 +754,7 @@ router.get('/accounts/checks', async (req: Request, res: Response) => {
     if (!account) return
     const row = await readConnectionChecksOrNull(pool, orgId, account.id)
     const now = new Date()
-    const view = connectionChecksView(row, now)
+    const view = { ...connectionChecksView(row, now), computeOptimizer: await computeOptimizerViewFor(orgId, account, row) }
     const owner = await isCurrentOwner(req)
     return res.json({
       success: true,
@@ -825,14 +877,18 @@ async function checkAgainAdmitted(req: Request, res: Response, orgId: string) {
   }
 
   const checkedAt = new Date()
+  // PR-2: the compare runs beside the six probes; only the Compute Optimizer probe (gate on) waits for it.
+  // Check again bypasses DevControl's holds, except one left by AWS throttling (D5).
+  const policyPromise = comparePoliciesWith(roleCheck.credentials, account, `Check again org ${orgId}`)
   const [permissionCheck, policyResult] = await Promise.all([
-    runPermissionCheck({
+    storedReadinessForCheck(orgId, identity, account.id).then((stored) => runPermissionCheck({
       credentials: roleCheck.credentials,
       region: account.region ?? 'us-east-1',
       context: `Check again org ${orgId}`,
       clients: connectTestHooks.probeClients,
-    }),
-    comparePoliciesWith(roleCheck.credentials, account, `Check again org ${orgId}`),
+      rightsizing: { compare: policyPromise, caller: 'check_again', stored },
+    })),
+    policyPromise,
   ])
   try {
     await saveCheckResults(orgId, identity, account.id, {
@@ -843,6 +899,7 @@ async function checkAgainAdmitted(req: Request, res: Response, orgId: string) {
   } catch (err: unknown) {
     return fenceFailure(err)
   }
+  await saveProbeReadiness(orgId, identity, account.id, permissionCheck, checkedAt, 'check_again')
 
   // Never the role ARN, the External ID or any AWS value.
   await auditEvents.record({
@@ -859,7 +916,11 @@ async function checkAgainAdmitted(req: Request, res: Response, orgId: string) {
   const row = await readConnectionChecksOrNull(pool, orgId, account.id)
   return res.json({
     success: true,
-    data: { ...connectionChecksView(row, now), checkAgain: { availableAt: checkAgainAvailableAt(row?.check_again_started_at, now) } },
+    data: {
+      ...connectionChecksView(row, now),
+      computeOptimizer: await computeOptimizerViewFor(orgId, account, row),
+      checkAgain: { availableAt: checkAgainAvailableAt(row?.check_again_started_at, now) },
+    },
   })
 }
 

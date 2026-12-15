@@ -4,8 +4,9 @@
  * credential, STS or Compute Optimizer endpoint is constructed or reached.
  *
  * States: not enrolled (Inactive, OptInRequiredException), pending, failed, a region with no
- * endpoint (no call), a v1 role (update_connection), unknown failures (couldn't check, never
- * permissions), and the strict parser (both finding spellings; unknown values kept as
+ * endpoint (no call), an AccessDenied (PR-2, G-2/D7: couldn't check, marked accessDenied; never
+ * update_connection, which only the saved compare decides), unknown failures (couldn't check, never
+ * permissions), Active and still analysing (PR-2), and the strict parser (both finding spellings; unknown values kept as
  * 'unrecognized', never coerced; no AWS text carried).
  */
 import { GetEC2InstanceRecommendationsCommand, GetEnrollmentStatusCommand } from '@aws-sdk/client-compute-optimizer';
@@ -13,6 +14,8 @@ import {
   ComputeOptimizerEc2Source,
   classifyComputeOptimizerError,
   computeOptimizerAvailableIn,
+  enrollmentValueOf,
+  ENROLLMENT_SETTLE_MS,
   parseInstanceRecommendation,
 } from '../compute-optimizer-ec2-source';
 import { COMPUTE_OPTIMIZER_UNAVAILABLE_REGIONS } from '../../config/ec2-rightsizing-rule';
@@ -86,11 +89,34 @@ describe('enrollment and availability states', () => {
     expect(await new ComputeOptimizerEc2Source(client).read({ region: 'us-east-1' })).toEqual({ state: 'couldnt_check', reason: 'error' });
   });
 
-  it.each(['AccessDenied', 'AccessDeniedException', 'UnauthorizedOperation'])('%s (a v1 role) is update_connection on either call', async (name) => {
+  // PR-2 (G-2, D7): the source is called only for a v2-ready role, so a refusal is an SCP, a boundary or an
+  // explicit deny: "Couldn't check", marked accessDenied for the D5 hold. Never update_connection.
+  it.each(['AccessDenied', 'AccessDeniedException', 'UnauthorizedOperation'])('%s is couldn\'t check (accessDenied) on either call, never update_connection', async (name) => {
+    const denied = { state: 'couldnt_check', reason: 'error', accessDenied: true };
     const onEnrollment = fakeComputeOptimizer({ enrollment: () => { throw awsError(name, 400); } });
-    expect(await new ComputeOptimizerEc2Source(onEnrollment).read({ region: 'us-east-1' })).toEqual({ state: 'update_connection' });
+    expect(await new ComputeOptimizerEc2Source(onEnrollment).read({ region: 'us-east-1' })).toEqual(denied);
     const onRecommendations = fakeComputeOptimizer({ pages: [() => { throw awsError(name, 400); }] });
-    expect(await new ComputeOptimizerEc2Source(onRecommendations).read({ region: 'us-east-1' })).toEqual({ state: 'update_connection' });
+    expect(await new ComputeOptimizerEc2Source(onRecommendations).read({ region: 'us-east-1' })).toEqual(denied);
+    expect(classifyComputeOptimizerError(awsError(name, 400))).toEqual(denied);
+  });
+
+  it('PR-2: Active, updated less than 24 hours ago, is still analysing (active_not_ready); the listing is still read', async () => {
+    const now = new Date('2026-12-14T12:00:00.000Z');
+    const client = fakeComputeOptimizer({ enrollment: () => ({ status: 'Active', lastUpdatedTimestamp: new Date(now.getTime() - ENROLLMENT_SETTLE_MS + 1) }) });
+    expect(await new ComputeOptimizerEc2Source(client).read({ region: 'us-east-1', now })).toEqual({ state: 'available', enrollment: 'active_not_ready', records: [], resourceErrorIdentifiers: [] });
+    expect(client.names()).toEqual(['GetEnrollmentStatusCommand', 'GetEC2InstanceRecommendationsCommand']);
+  });
+
+  it('PR-2: Active for exactly 24 hours, or with no update time, is active', async () => {
+    const now = new Date('2026-12-14T12:00:00.000Z');
+    expect(enrollmentValueOf({ status: 'Active', lastUpdatedTimestamp: new Date(now.getTime() - ENROLLMENT_SETTLE_MS) }, now)).toBe('active');
+    expect(enrollmentValueOf({ status: 'Active' }, now)).toBe('active');
+    expect(enrollmentValueOf({ status: 'Active', lastUpdatedTimestamp: 'not a date' }, now)).toBe('active');
+    expect(enrollmentValueOf({ status: 'Inactive', lastUpdatedTimestamp: now }, now)).toBe('inactive');
+    expect(enrollmentValueOf({ status: 'Pending' }, now)).toBe('pending');
+    expect(enrollmentValueOf({ status: 'Failed' }, now)).toBe('failed');
+    expect(enrollmentValueOf({ status: 'active' }, now)).toBe('unrecognized');
+    expect(enrollmentValueOf(undefined, now)).toBe('unrecognized');
   });
 
   it.each([
@@ -151,7 +177,7 @@ describe('the recommendations read', () => {
       pages: [() => ({ instanceRecommendations: [], errors: [{ identifier: ARN('i-0aaaaaaaaaaaaaaaa'), code: 'SomeCode', message: 'free text from AWS' }] })],
     });
     const read = await new ComputeOptimizerEc2Source(client).read({ region: 'us-east-1' });
-    expect(read).toEqual({ state: 'available', records: [], resourceErrorIdentifiers: [ARN('i-0aaaaaaaaaaaaaaaa')] });
+    expect(read).toEqual({ state: 'available', enrollment: 'active', records: [], resourceErrorIdentifiers: [ARN('i-0aaaaaaaaaaaaaaaa')] });
     expect(JSON.stringify(read)).not.toMatch(/free text|SomeCode/);
   });
 });
