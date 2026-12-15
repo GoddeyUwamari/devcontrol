@@ -4,7 +4,9 @@
  * and the real low-activity (ec2_idle) detector run on fake EC2/CloudWatch/ELB/Auto Scaling
  * clients and a fake Compute Optimizer client; the other detectors are stubbed. No AWS SDK
  * client is constructed and no network call is made. The rightsizing switch is turned on
- * here as the v2 publication PR will; the catalog rule itself stays 'planned'.
+ * here through the test seams, as C4b-on will; the catalog rule itself stays 'planned'.
+ * Compute Optimizer PR-2: the connection's saved compare is v2-ready (an in-memory store, which
+ * keeps no hold between scans: holds are tested in compute-optimizer-scan-read.test.ts).
  *
  *   - idle and rightsizing on the same instance: one stored claim, idle's;
  *   - an instance that becomes idle loses its rightsizing row (one claim, never two);
@@ -111,15 +113,34 @@ async function scan(orgId: string, opts: { busy: string[]; enrollment?: string }
   jest.spyOn(console, 'log').mockImplementation(() => {});
 }
 
+/** v2-ready: contract 2 with SecurityAudit and ViewOnlyAccess (PR-2, D2). */
+const V2_COMPARE = {
+  unreadable: false, securityAudit: 'attached', viewOnlyAccess: 'attached', readExtras: 'matches', readOnlyAccess: false,
+  otherAwsManaged: [], otherCount: 0, contractVersion: 1, computeOptimizerRead: 'matches', denyExtras: 'matches',
+};
+const v2ReadyStore = () => ({
+  readChecks: async () => ({ policy_result: V2_COMPARE, policy_checked_at: new Date() }),
+  scanCompareDue: () => false,
+  savePolicy: async () => true,
+  readReadiness: async () => null,
+  saveReadiness: async () => true,
+});
+
 const originalEnabled = service.rightsizingEnabled;
+const originalStore = service.rightsizingStore;
+const originalConnectionFor = service.rightsizingConnectionFor;
 beforeEach(() => {
   service.rightsizingEnabled = () => true;
+  service.rightsizingStore = v2ReadyStore();
+  service.rightsizingConnectionFor = () => ({ awsAccountRowId: '00000000-0000-4000-8000-0000000000a1', identity: 'connection-a1', roleArn: `arn:aws:iam::${ACCOUNT}:role/DevControlRole`, awsAccountId: ACCOUNT });
   jest.spyOn(console, 'warn').mockImplementation(() => {});
   jest.spyOn(console, 'error').mockImplementation(() => {});
   jest.spyOn(console, 'log').mockImplementation(() => {});
 });
 afterEach(() => {
   service.rightsizingEnabled = originalEnabled;
+  service.rightsizingStore = originalStore;
+  service.rightsizingConnectionFor = originalConnectionFor;
   jest.restoreAllMocks();
 });
 afterAll(async () => {
