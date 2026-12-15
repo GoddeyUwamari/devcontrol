@@ -15,6 +15,9 @@
  *   heldOffEarlier  paused subscription (hold), multi-region off: eu-west-1 rows are earlier-
  *                   scan rows only (a default VPC and a Lambda among them); T6 each row left
  *                   out once in Billing, the 402 count and coverage.
+ *   heldOnlyEarlier paused subscription (hold), multi-region off, every held-type row in an
+ *                   earlier-scan region (eu-west-1): nothing is marked billing_hold, so
+ *                   counts carries no billing_hold key (Q6 presence is outside earlier scans).
  *   underByPlan     Free (terminal): 18 EC2 + 5 Lambda: over the limit by row count, under by
  *                   the plan count: no 402 on any of the four checkDiscoveryLimit routes.
  *   overByPlan      Free: 21 EC2: 402 with the body exactly as before (count 21).
@@ -95,6 +98,7 @@ let enterprise: Org;
 let freeTerminal: Org;
 let heldStarter: Org;
 let heldOffEarlier: Org;
+let heldOnlyEarlier: Org;
 let underByPlan: Org;
 let overByPlan: Org;
 let cleanStarter: Org;
@@ -152,6 +156,12 @@ beforeAll(async () => {
   await resource(heldOffEarlier, 'eu-fn', 'lambda', 'eu-west-1', { status: 'active' });
   await resource(heldOffEarlier, 'eu-default-vpc', 'vpc', 'eu-west-1', { status: 'available', metadata: PROVEN });
   await resource(heldOffEarlier, 'eu-web', 'ec2', 'eu-west-1');
+
+  heldOnlyEarlier = await connectedOrg();
+  await plan(heldOnlyEarlier, 'pro', { id: 'sub_pr6a_paused_only_earlier', status: 'paused' });
+  await resource(heldOnlyEarlier, 'web', 'ec2', 'us-east-1');
+  await resource(heldOnlyEarlier, 'eu-fn', 'lambda', 'eu-west-1', { status: 'active' });
+  await resource(heldOnlyEarlier, 'eu-queue', 'sqs', 'eu-west-1', { status: 'active' });
 
   underByPlan = await connectedOrg();
   await plan(underByPlan, 'starter', { id: 'sub_pr6a_under', status: 'canceled' });
@@ -321,6 +331,14 @@ describe('heldOffEarlier: earlier scan first, each row left out once (T6)', () =
     expect(list.services.filter((s: object) => 'from_earlier_scan' in s && 'not_counted_reason' in s)).toEqual([]);
     expect(list.counts).toEqual({ needs_attention: 0, no_flagged_issues: 1, from_earlier_scan: 3, billing_hold: 1 });
     expect((await get(heldOffEarlier, '/services/stats')).stats.total).toBe(1);
+  });
+
+  it('heldOnlyEarlier: every held-type row is from an earlier scan, so counts has no billing_hold key (Q6, M16b)', async () => {
+    const list = await get(heldOnlyEarlier, '/services?page=1&limit=50');
+    expect(reasonsOf(list)).toEqual({ 'eu-fn': 'from_earlier_scan', 'eu-queue': 'from_earlier_scan' });
+    expect(list.counts).toEqual({ needs_attention: 0, no_flagged_issues: 1, from_earlier_scan: 2 });
+    expect((await get(heldOnlyEarlier, '/services?page=1&limit=50&type=ec2')).counts).not.toHaveProperty('billing_hold');
+    expect((await billingSummaryOf(heldOnlyEarlier.orgId))!.usage.awsResources).toEqual({ used: 1, limit: 20, notCountedFromEarlierScans: 2 });
   });
 });
 
