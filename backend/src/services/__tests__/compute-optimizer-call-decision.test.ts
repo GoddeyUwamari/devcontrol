@@ -15,8 +15,10 @@ import {
   COMPUTE_OPTIMIZER_CALL_DECISIONS,
   computeOptimizerCallDecision,
   computeOptimizerRoleKey,
+  savedContractStatus,
   type PolicyCompareResult,
 } from '../connect-policy-compare';
+import { computeOptimizerView } from '../compute-optimizer-readiness';
 
 const VERDICTS = ['matches', 'missing', 'differs', 'unreadable'] as const;
 const ATTACHED = ['attached', 'missing'] as const;
@@ -29,10 +31,11 @@ const compare = (overrides: Record<string, unknown> = {}) => ({
 /** The rule restated without the code's helpers (role contract manifest: v1 = ReadExtras; v2 = all three). */
 function expected(c: { readExtras: string; computeOptimizerRead: string; denyExtras: string; sa: string; voa: string; roa: boolean }): string {
   const managed = c.sa === 'attached' && c.voa === 'attached';
+  // L-1 (D7): an inline policy that could not be read is unknown evidence, whatever else is attached.
+  if ([c.readExtras, c.computeOptimizerRead, c.denyExtras].includes('unreadable')) return 'unknown_role';
   const v2 = c.readExtras === 'matches' && c.computeOptimizerRead === 'matches' && c.denyExtras === 'matches';
   if (v2) return managed ? 'call' : 'not_capable';
   if (c.roa) return 'not_capable';
-  if ([c.readExtras, c.computeOptimizerRead, c.denyExtras].includes('unreadable')) return 'unknown_role';
   const v1 = c.readExtras === 'matches' && c.computeOptimizerRead === 'missing' && c.denyExtras === 'missing';
   if (v1) return managed ? 'update_required' : 'not_capable';
   return 'not_capable';
@@ -69,6 +72,42 @@ describe('D2: the decision over every combination', () => {
     expect(computeOptimizerCallDecision(compare({ ...v1, securityAudit: 'missing' }))).toBe('not_capable');
     expect(computeOptimizerCallDecision(compare({ ...v1, viewOnlyAccess: 'missing' }))).toBe('not_capable');
     expect(computeOptimizerCallDecision(compare({ ...v1, readOnlyAccess: true }))).toBe('not_capable');
+  });
+
+  describe('L-1 (D7): an inline policy that could not be read is "Couldn\'t check", never "policies incomplete"', () => {
+    const view = (c: PolicyCompareResult) => computeOptimizerView({ policyResult: c, stored: null, region: 'us-east-1', gateOn: false, offered: 1 });
+
+    it.each(['readExtras', 'computeOptimizerRead', 'denyExtras'])(
+      'ReadOnlyAccess + SecurityAudit + ViewOnlyAccess, %s unreadable (timeout, AccessDenied, any read error): unknown_role, couldnt_check, no call',
+      (field) => {
+        const c = compare({ readOnlyAccess: true, [field]: 'unreadable' });
+        expect(computeOptimizerCallDecision(c)).toBe('unknown_role');
+        expect(view(c)).toMatchObject({ permission: 'unknown_role', readiness: 'unknown_role', messageKey: 'couldnt_check' });
+        expect(view(c).messageKey).not.toBe('policies_incomplete');
+        // The PR-1b standing is unchanged by this fix (still "capable"): only the Compute Optimizer decision moved.
+        expect(savedContractStatus(c)).toBe('capable');
+      }
+    );
+
+    it('the reviewer\'s case (ReadExtras + ComputeOptimizerRead match, DenyExtras unreadable, ReadOnlyAccess): Couldn\'t check', () => {
+      const c = compare({ readOnlyAccess: true, readExtras: 'matches', computeOptimizerRead: 'matches', denyExtras: 'unreadable' });
+      expect(view(c)).toMatchObject({ permission: 'unknown_role', messageKey: 'couldnt_check' });
+    });
+
+    it('unreadable with a managed policy missing, or beside a policy that differs: still Couldn\'t check', () => {
+      expect(computeOptimizerCallDecision(compare({ readOnlyAccess: true, denyExtras: 'unreadable', securityAudit: 'missing' }))).toBe('unknown_role');
+      expect(computeOptimizerCallDecision(compare({ readOnlyAccess: true, denyExtras: 'unreadable', readExtras: 'differs' }))).toBe('unknown_role');
+    });
+
+    it.each([
+      ['ReadOnlyAccess, every policy read, DenyExtras missing', { readOnlyAccess: true, denyExtras: 'missing' }],
+      ['ReadOnlyAccess, every policy read, ComputeOptimizerRead missing', { readOnlyAccess: true, computeOptimizerRead: 'missing' }],
+      ['no ReadOnlyAccess, every policy read, DenyExtras missing', { denyExtras: 'missing' }],
+    ])('%s: incomplete (not_capable, policies_incomplete), unchanged', (_label, overrides) => {
+      const c = compare(overrides);
+      expect(computeOptimizerCallDecision(c)).toBe('not_capable');
+      expect(view(c)).toMatchObject({ permission: 'not_capable', readiness: 'not_capable', messageKey: 'policies_incomplete' });
+    });
   });
 
   it('D3: no usable compare is unknown_role', () => {

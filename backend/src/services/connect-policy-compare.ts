@@ -360,9 +360,13 @@ export function savedContractStatus(saved: PolicyCompareResult | null | undefine
  *   'update_required'  a known v1 role (contract 1) with both managed policies attached: no call,
  *                      served as "update required" data (D3, Option B);
  *   'unknown_role'     no usable compare: none, unreadable, or one lacking a verdict (D3: no call);
+ *                      and any compare with an inline policy that could not be read (timeout,
+ *                      AccessDenied, any read error), whatever else is attached: unknown evidence
+ *                      is "Couldn't check" (D7), never "policies incomplete" (PR-2 fix round, L-1:
+ *                      ReadOnlyAccess no longer turns an unreadable inline policy into not_capable);
  *   'not_capable'      anything else, with no call: a managed policy missing, a policy that
  *                      differs, a role part-way to v2, or ReadOnlyAccess without the v2 inline
- *                      policies (D2: "anything else is not v2-ready").
+ *                      policies, every inline policy read (D2: "anything else is not v2-ready").
  */
 export type ComputeOptimizerCallDecision = 'call' | 'update_required' | 'not_capable' | 'unknown_role';
 export const COMPUTE_OPTIMIZER_CALL_DECISIONS: readonly ComputeOptimizerCallDecision[] = ['call', 'update_required', 'not_capable', 'unknown_role'];
@@ -370,6 +374,9 @@ export const COMPUTE_OPTIMIZER_CALL_DECISIONS: readonly ComputeOptimizerCallDeci
 export function computeOptimizerCallDecision(compare: PolicyCompareResult | null | undefined): ComputeOptimizerCallDecision {
   const verdicts = savedVerdicts(compare);
   if (!compare || compare.unreadable !== false || !verdicts) return 'unknown_role';
+  // L-1 (D7): checked before the contract, because roleContractVersionOf answers 'capable' for
+  // ReadOnlyAccess before it looks for an unreadable verdict.
+  if ([verdicts.readExtras, verdicts.computeOptimizerRead, verdicts.denyExtras].includes('unreadable')) return 'unknown_role';
   const contract = roleContractVersionOf(verdicts);
   if (contract === 'unknown') return 'unknown_role';
   const managed = compare.securityAudit === 'attached' && compare.viewOnlyAccess === 'attached';
