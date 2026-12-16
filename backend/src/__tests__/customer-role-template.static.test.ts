@@ -229,7 +229,13 @@ describe.each(VERSIONS)('template v%s', (version) => {
  *
  * v2 is frozen once hosted. From the moment v2's bytes are hosted (G14), no entry may be added here for v2:
  * a permission change is then a new version (v3), never a re-pin. v1 is hosted and has never been re-pinned.
- * Any other change to a listed version's bytes or pin fails this block.
+ *
+ * What this block catches: a listed version's bytes that differ from its manifest pin; a manifest pin that differs
+ * from the v1/v2 literals below or from its FIRST_PINS entry as moved by REPINS; a new listed version; and a REPINS
+ * entry added, removed or naming v1.
+ * What it does not catch: an edit to this file's own pins made together with the change they guard. In particular,
+ * amending the existing REPINS entry in place (its `to`, the same `to` in the exact-entry assertion, the v2 literal
+ * and the manifest) passes this block. Only review sees that, as an edit to a dated, founder-approved entry.
  */
 const FIRST_PINS: Record<string, string> = {
   '1': 'be50a2ead56e1052db83832692b388c0f42d0fafe8b3308e015b5888a974b0fe',
