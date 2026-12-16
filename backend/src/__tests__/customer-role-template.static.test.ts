@@ -219,6 +219,32 @@ describe.each(VERSIONS)('template v%s', (version) => {
   });
 });
 
+/**
+ * TT9: a version listed in published-templates.json is frozen. Its file never changes, and its pin is the
+ * SHA-256 it was first listed with (FIRST_PINS), unless REPINS moves it.
+ *
+ * REPINS holds every re-pin of a listed version, each named, dated and with its reason. There is exactly one,
+ * and it is founder-approved: v2 on 2026-12-16, when v2 was listed but not hosted (G14 not started) and no
+ * sandbox gate had run (G6 not started). The RDS read was added then (v2 unpublished; RDS read added before G6).
+ *
+ * v2 is frozen once hosted. From the moment v2's bytes are hosted (G14), no entry may be added here for v2:
+ * a permission change is then a new version (v3), never a re-pin. v1 is hosted and has never been re-pinned.
+ * Any other change to a listed version's bytes or pin fails this block.
+ */
+const FIRST_PINS: Record<string, string> = {
+  '1': 'be50a2ead56e1052db83832692b388c0f42d0fafe8b3308e015b5888a974b0fe',
+  '2': '347d253a13b1c28c1b306970f3f01def57a93e3deb69bcebf69c734a45d040b0',
+};
+const REPINS: ReadonlyArray<{ version: string; date: string; from: string; to: string; reason: string }> = [
+  {
+    version: '2',
+    date: '2026-12-16',
+    from: '347d253a13b1c28c1b306970f3f01def57a93e3deb69bcebf69c734a45d040b0',
+    to: 'ae9d1bf5f507cfbcca00c0174916d671addd39ca48ef02c2441955d904d336ec',
+    reason: 'v2 unpublished; RDS read added before G6',
+  },
+];
+
 describe('TT9 published versions are frozen and linked to the contract', () => {
   it('every published file matches its pinned SHA-256', () => {
     expect(Object.keys(MANIFEST).length).toBeGreaterThan(0);
@@ -231,9 +257,41 @@ describe('TT9 published versions are frozen and linked to the contract', () => {
     expect(MANIFEST['1']).toEqual({ file: 'devcontrol-role.v1.template.json', sourceSha256: 'be50a2ead56e1052db83832692b388c0f42d0fafe8b3308e015b5888a974b0fe', contractVersion: 1 });
   });
 
-  it('v2 is this exact file (prepared, not offered: PR-1b part 2, B4)', () => {
-    expect(MANIFEST['2']).toEqual({ file: 'devcontrol-role.v2.template.json', sourceSha256: '347d253a13b1c28c1b306970f3f01def57a93e3deb69bcebf69c734a45d040b0', contractVersion: 2 });
+  it('v2 is this exact file (prepared, not offered: PR-1b part 2, B4; re-pinned once, 2026-12-16, see REPINS)', () => {
+    expect(MANIFEST['2']).toEqual({ file: 'devcontrol-role.v2.template.json', sourceSha256: 'ae9d1bf5f507cfbcca00c0174916d671addd39ca48ef02c2441955d904d336ec', contractVersion: 2 });
     expect(Object.keys(MANIFEST)).toEqual(['1', '2']);
+  });
+
+  it('the one re-pin of a listed version: v2, 2026-12-16, "v2 unpublished; RDS read added before G6" (founder-approved)', () => {
+    expect(REPINS).toEqual([{
+      version: '2',
+      date: '2026-12-16',
+      from: '347d253a13b1c28c1b306970f3f01def57a93e3deb69bcebf69c734a45d040b0',
+      to: 'ae9d1bf5f507cfbcca00c0174916d671addd39ca48ef02c2441955d904d336ec',
+      reason: 'v2 unpublished; RDS read added before G6',
+    }]);
+  });
+
+  it("every listed version's pin is its first pin, moved only by REPINS, in order: v1 never re-pinned, v2 once", () => {
+    expect(Object.keys(FIRST_PINS)).toEqual(Object.keys(MANIFEST));
+    for (const version of Object.keys(MANIFEST)) {
+      let pin = FIRST_PINS[version];
+      for (const repin of REPINS.filter((r) => r.version === version)) {
+        expect({ version, from: repin.from }).toEqual({ version, from: pin });
+        expect(repin.to).not.toBe(repin.from);
+        pin = repin.to;
+      }
+      expect({ version, sourceSha256: MANIFEST[version].sourceSha256 }).toEqual({ version, sourceSha256: pin });
+    }
+    expect(REPINS.filter((r) => r.version === '1')).toEqual([]);
+    expect(REPINS.map((r) => r.version)).toEqual(['2']);
+  });
+
+  it('v2 becomes frozen once hosted (G14): this was its last re-pin; any later change to v2 is v3', () => {
+    // Deliberately independent of CURRENT_TEMPLATE_VERSION, so the switch PR does not move this test: it stays true
+    // after hosting and after the switch. Adding a second v2 entry (or any entry) fails here and in the exact list above.
+    expect(REPINS.filter((r) => r.version === '2').map((r) => `${r.date}: ${r.reason}`)).toEqual(['2026-12-16: v2 unpublished; RDS read added before G6']);
+    expect(REPINS).toHaveLength(1);
   });
 
   it("the backend's version map equals the manifest, and the offered contract is the current version's", () => {

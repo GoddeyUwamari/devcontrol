@@ -55,15 +55,15 @@ const BACKEND_COPY = path.join(__dirname, '../../config/customer-role-inline-pol
 const ROOT_CO_POLICY = path.join(__dirname, '../../../../lib/aws/customer-role-co-policy.json');
 const BACKEND_CO_COPY = path.join(__dirname, '../../config/customer-role-co-policy.json');
 const coPolicy = () => JSON.parse(fs.readFileSync(ROOT_CO_POLICY, 'utf8'));
-/** SHA-256 of the canonical DevControlComputeOptimizerRead (role contract v2). */
-const CO_POLICY_FINGERPRINT = '51fe499baad6359ae27390e5ae73421a6a0cb9162d2a68e3a83674a9e23b5402';
+/** SHA-256 of the canonical DevControlComputeOptimizerRead (role contract v2; re-pinned 2026-12-16: RDS read added, v2 unpublished, before G6). */
+const CO_POLICY_FINGERPRINT = 'da0a632e370e337992e709f1bae72769789051228cda8b6ac6131cb13c2faca0';
 const ROOT_DENY_EXTRAS = path.join(__dirname, '../../../../lib/aws/customer-role-deny-extras-policy.json');
 const BACKEND_DENY_EXTRAS_COPY = path.join(__dirname, '../../config/customer-role-deny-extras-policy.json');
 const denyPolicy = () => JSON.parse(fs.readFileSync(ROOT_DENY_EXTRAS, 'utf8'));
 /** SHA-256 of the canonical DevControlDenyExtras (role contract v2, Q5 rulings Dec 7). */
 const DENY_EXTRAS_FINGERPRINT = '27e8eed5a24c19d29eaba12ba5c3a54ab08896f54e3835b85cb775c577ad081a';
-/** SHA-256 of each contract's canonical three-policy manifest (roleContractManifest). */
-const MANIFEST_FINGERPRINT = { 1: '4da56a38ca7717ac4540cea7083baa1496439adee2e598652d96110a3144b401', 2: '840a3e28f5186571eaa520952799ca8b53ed026364bce712f14a117cb952e339' } as const;
+/** SHA-256 of each contract's canonical three-policy manifest (roleContractManifest). 2 re-pinned 2026-12-16 with the CO policy; 1 unchanged. */
+const MANIFEST_FINGERPRINT = { 1: '4da56a38ca7717ac4540cea7083baa1496439adee2e598652d96110a3144b401', 2: '46512d8cc480b15772dc80d78ec9c5dc9e2cf462c0b6c9694d9ab5eb1fc88534' } as const;
 
 const contract = () => JSON.parse(fs.readFileSync(ROOT_POLICY, 'utf8').split('<ACCOUNT_ID>').join(ACCOUNT));
 const encode = (doc: unknown) => encodeURIComponent(JSON.stringify(doc));
@@ -165,7 +165,10 @@ describe('computeOptimizerReadVerdict', () => {
   });
 
   it.each([
-    ['GetRDSDatabaseRecommendations added back', (d: any) => { d.Statement[0].Action.push('compute-optimizer:GetRDSDatabaseRecommendations'); }],
+    // Dec 16: GetRDSDatabaseRecommendations is now approved. Its projected-metrics read is not, and the policy
+    // without the RDS read (v2's bytes before the Dec 16 re-pin) is no longer contract 2.
+    ['GetRDSDatabaseRecommendationProjectedMetrics added (not approved)', (d: any) => { d.Statement[0].Action.push('compute-optimizer:GetRDSDatabaseRecommendationProjectedMetrics'); }],
+    ['GetRDSDatabaseRecommendations removed (the four-read policy before the Dec 16 re-pin)', (d: any) => { d.Statement[0].Action = d.Statement[0].Action.filter((a: string) => !a.endsWith('GetRDSDatabaseRecommendations')); }],
     ['compute-optimizer:Get* added to the Allow', (d: any) => { d.Statement[0].Action.push('compute-optimizer:Get*'); }],
     ['GetIdleRecommendations removed', (d: any) => { d.Statement[0].Action = d.Statement[0].Action.filter((a: string) => !a.endsWith('GetIdleRecommendations')); }],
     ['a named write dropped from the Deny', (d: any) => { d.Statement[1].Action = d.Statement[1].Action.filter((a: string) => !a.endsWith('UpdateEnrollmentStatus')); }],
@@ -525,7 +528,7 @@ describe('compareRolePolicies, version-aware (role contract v2)', () => {
 
   it('an edited Compute Optimizer policy differs on its own verdict only: DevControlReadExtras still matches, contract none', async () => {
     const edited = coPolicy();
-    edited.Statement[0].Action.push('compute-optimizer:GetRDSDatabaseRecommendations');
+    edited.Statement[0].Action.push('compute-optimizer:GetRDSDatabaseRecommendationProjectedMetrics');
     const result = await compare(fakeIam({ ...v2Answer, coDocument: encode(edited) }));
     expect(result).toMatchObject({ readExtras: 'matches', computeOptimizerRead: 'differs', denyExtras: 'matches', roleContractVersion: 'none' });
   });

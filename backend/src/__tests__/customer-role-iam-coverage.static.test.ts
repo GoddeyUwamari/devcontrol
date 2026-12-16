@@ -23,7 +23,7 @@
  *
  * Role contract v2 (Compute Optimizer PR-1, founder-approved policy of Dec 4): v1's
  * policy set, DevControlReadExtras byte for byte, plus a second inline policy,
- * DevControlComputeOptimizerRead (lib/aws/customer-role-co-policy.json): exactly four
+ * DevControlComputeOptimizerRead (lib/aws/customer-role-co-policy.json): exactly five
  * Compute Optimizer reads on "*" and an explicit Deny naming every Compute Optimizer
  * write in the Service Authorization Reference, plus prefix wildcards. It is not
  * published: the Connect page and the contract version stay v1. Commands that only
@@ -208,12 +208,16 @@ const APPROVED_DENY = [
 
 const APPROVED_SEARCH_RESOURCE = `arn:aws:resource-explorer-2:*:${ACCOUNT_PLACEHOLDER}:view/*`;
 
-/** DevControlComputeOptimizerRead's Allow: exactly these four, on "*" (founder-approved policy, Dec 4). */
+/**
+ * DevControlComputeOptimizerRead's Allow: exactly these five, on "*" (founder-approved policy, Dec 4; the fifth,
+ * GetRDSDatabaseRecommendations, founder-approved Dec 16 before G6. Its projected-metrics read is not granted).
+ */
 const APPROVED_CO_READS = [
   'compute-optimizer:GetEnrollmentStatus',
   'compute-optimizer:GetEC2InstanceRecommendations',
   'compute-optimizer:GetECSServiceRecommendations',
   'compute-optimizer:GetIdleRecommendations',
+  'compute-optimizer:GetRDSDatabaseRecommendations',
 ];
 /** Every Compute Optimizer Write action in the SAR (2026-12-04): each must be named in the Deny, not only matched by a wildcard. */
 const COMPUTE_OPTIMIZER_WRITES = [
@@ -254,7 +258,6 @@ const OTHER_CO_READS = [
   'compute-optimizer:GetLambdaFunctionRecommendations',
   'compute-optimizer:GetLicenseRecommendations',
   'compute-optimizer:GetRDSDatabaseRecommendationProjectedMetrics',
-  'compute-optimizer:GetRDSDatabaseRecommendations',
   'compute-optimizer:GetRecommendationPreferences',
   'compute-optimizer:GetRecommendationSummaries',
 ];
@@ -264,6 +267,7 @@ const APPROVED_CO_READ_DEPENDENCIES: Record<string, string[]> = {
   'compute-optimizer:GetEC2InstanceRecommendations': ['ec2:DescribeInstances'],
   'compute-optimizer:GetECSServiceRecommendations': ['ecs:ListClusters', 'ecs:ListServices'],
   'compute-optimizer:GetIdleRecommendations': [],
+  'compute-optimizer:GetRDSDatabaseRecommendations': ['rds:DescribeDBClusters', 'rds:DescribeDBInstances'],
 };
 /**
  * DevControlDenyExtras, statement by statement in file order (founder rulings on Q5, Dec 7):
@@ -587,7 +591,7 @@ describe('customer role contract v2 (Compute Optimizer PR-1): DevControlComputeO
       expect(OTHER_CO_READS.filter((a) => !['List', 'Read'].includes(accessOf(a)))).toEqual([]);
     });
 
-    it('the four approved reads exist and are List actions', () => {
+    it('the five approved reads exist and are List actions', () => {
       expect(APPROVED_CO_READS.map((a) => `${a}: ${accessOf(a)}`)).toEqual(APPROVED_CO_READS.map((a) => `${a}: List`));
     });
 
@@ -623,7 +627,7 @@ describe('customer role contract v2 (Compute Optimizer PR-1): DevControlComputeO
       expect(coRaw).not.toMatch(/NotAction|NotResource|Condition/);
     });
 
-    it('the Allow is exactly the four approved reads, with no wildcard', () => {
+    it('the Allow is exactly the five approved reads, with no wildcard', () => {
       expect(coAllow()).toHaveLength(1);
       expect(coAllow()[0].Action).toEqual(APPROVED_CO_READS);
       expect(coAllow()[0].Action.filter((a) => /[*?]/.test(a))).toEqual([]);
@@ -648,8 +652,11 @@ describe('customer role contract v2 (Compute Optimizer PR-1): DevControlComputeO
       expect(APPROVED_CO_DENY_WILDCARDS.filter((w) => /^compute-optimizer:(Get|List|Describe)/i.test(w))).toEqual([]);
     });
 
-    it('under v2: the four reads are allowed, every SAR write is explicitly denied, every other Compute Optimizer read is not granted', () => {
+    it('under v2: the five reads are allowed, every SAR write is explicitly denied, every other Compute Optimizer read is not granted', () => {
       const v2 = policySetV2();
+      // Founder scope, Dec 16: the RDS rightsizing read only, never its projected-metrics read.
+      expect(evaluate(v2, 'compute-optimizer:GetRDSDatabaseRecommendations', '*')).toBe('allowed');
+      expect(evaluate(v2, 'compute-optimizer:GetRDSDatabaseRecommendationProjectedMetrics', '*')).toBe('implicitDeny');
       expect(APPROVED_CO_READS.filter((a) => evaluate(v2, a, '*') !== 'allowed')).toEqual([]);
       expect(sarActions().filter((a) => accessOf(a) === 'Write' && evaluate(v2, a, '*') !== 'explicitDeny')).toEqual([]);
       expect(OTHER_CO_READS.map((a) => `${a}: ${evaluate(v2, a, '*')}`)).toEqual(OTHER_CO_READS.map((a) => `${a}: implicitDeny`));
@@ -664,7 +671,7 @@ describe('customer role contract v2 (Compute Optimizer PR-1): DevControlComputeO
 
     it(`the three v2 inline policies together stay under IAM's ${INLINE_POLICY_AGGREGATE_LIMIT}-character aggregate limit`, () => {
       const minified = (raw: string) => JSON.stringify(JSON.parse(raw.split(ACCOUNT_PLACEHOLDER).join(EXAMPLE_ACCOUNT))).length;
-      expect([minified(inlineRaw), minified(coRaw), minified(denyExtrasRaw)]).toEqual([1104, 1171, 587]);
+      expect([minified(inlineRaw), minified(coRaw), minified(denyExtrasRaw)]).toEqual([1104, 1221, 587]);
       expect(minified(inlineRaw) + minified(coRaw) + minified(denyExtrasRaw)).toBeLessThan(INLINE_POLICY_AGGREGATE_LIMIT);
     });
 
