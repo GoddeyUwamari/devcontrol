@@ -1,5 +1,6 @@
 import { useAuth } from '@/lib/contexts/auth-context';
 import { PLAN_ENTITLEMENTS, type PlanEntitlement } from '@/lib/plan/entitlements';
+import { isBillingHold } from '@/lib/plan/plan-count-copy';
 import type { PaidTier, TierRequiredReason } from '@/lib/plan/tier-required';
 
 type Tier = 'free' | 'starter' | 'pro' | 'enterprise';
@@ -76,6 +77,12 @@ export function usePlan() {
       if (isTier(enforcedTier) && TIER_ORDER[enforcedTier] >= TIER_ORDER[requiredTier]) return undefined;
       return hold === 'payment' ? 'BILLING_RESTRICTED' : 'SUBSCRIPTION_INACTIVE';
     },
+    /**
+     * Multi-region PR-6 (R22-N2): the organization is on a billing hold (organization.entitlementHold,
+     * decided by the server), read here and never inferred from rows or counts. False until the plan
+     * is known. Chooses the held wording and hides upgrade instructions while held (FD-R1, R21-M1).
+     */
+    billingHold: isKnown && isBillingHold(hold),
     status,
     isKnown,
     retry: retryOrganizationLoad,
