@@ -24,6 +24,7 @@ import { ServicesOverview } from './ServicesOverview'
 import { SCAN_BUSY_TEXT, scanBusyAfter } from './scanBusy'
 import { REDESIGN_COPY, type DiscoverOutcome } from './redesignModel'
 import { fromEarlierScanSuffix } from './allResources'
+import { PLAN_COUNT_COPY } from '@/lib/plan/plan-count-copy'
 import { ResourceFocus } from './ResourceFocus'
 import { servicesDemoFixture } from '@/lib/demo/services-demo-fixture'
 import { DEMO_SERVICES, DEMO_STATS } from '@/lib/demo/services-legacy-demo'
@@ -420,7 +421,8 @@ export default function ServicesPage() {
           <div className="flex items-center gap-2.5">
             <span className="text-lg">⚠️</span>
             <span className="text-ui font-medium text-amber-900">
-              You've reached the AWS resource limit on the <strong>{tier}</strong> plan. Upgrade to discover more resources.
+              {/* Multi-region PR-6 (G-1): Scan now is what pauses; scheduled scans keep discovering. */}
+              {PLAN_COUNT_COPY.servicesOverLimitA}<strong>{tier}</strong>{PLAN_COUNT_COPY.servicesOverLimitB}
             </span>
           </div>
           <a href="/settings/billing/upgrade" className="shrink-0 text-label text-white bg-amber-500 hover:bg-amber-600 rounded-lg px-4 py-2 no-underline whitespace-nowrap transition-colors">

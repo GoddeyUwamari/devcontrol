@@ -1,9 +1,7 @@
 'use client'
 
-import { useQuery } from '@tanstack/react-query'
 import type { AWSServicesPage } from '@/lib/services/aws-services.service'
-import { getSubscription } from '@/lib/services/stripe.service'
-import type { Subscription } from '@/types/billing'
+import { useBillingSummary } from '@/lib/hooks/use-billing-summary'
 import { usePlan } from '@/lib/hooks/use-plan'
 import { useCurrentRole } from '@/lib/hooks/use-current-role'
 import { useCustomerPortal } from '@/lib/hooks/use-customer-portal'
@@ -21,8 +19,6 @@ export interface PlanActions {
   portalBusy: boolean
 }
 
-export const BILLING_SUMMARY_KEY = 'billing-summary'
-
 /**
  * The billing summary, for the All resources lines only (founder Q4): read only while the list reports
  * rows a hold keeps out or that are not on the plan, so a workspace with nothing marked makes no new
@@ -31,16 +27,7 @@ export const BILLING_SUMMARY_KEY = 'billing-summary'
  */
 export function usePlanActions(orgId: string | null, page: AWSServicesPage | null | undefined, realMode: boolean): PlanActions | undefined {
   const marked = hasPlanMarks(page)
-  const summary = useQuery<Subscription>({
-    queryKey: [BILLING_SUMMARY_KEY, orgId],
-    queryFn: async () => {
-      const result = await getSubscription()
-      if (!result.success || !result.data) throw new Error('billing summary unavailable')
-      return result.data
-    },
-    enabled: realMode && marked && !!orgId,
-    retry: false, refetchOnWindowFocus: false,
-  })
+  const summary = useBillingSummary(orgId, realMode && marked)
   const { billingHold } = usePlan()
   // The same rule as useIsBillingAdmin (owner or admin; unknown role = no action).
   const role = useCurrentRole()

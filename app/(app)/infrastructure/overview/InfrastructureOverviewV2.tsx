@@ -12,6 +12,7 @@ import type { RecommendationStats } from '@/lib/types'
 import { useAuth } from '@/lib/contexts/auth-context'
 import { useCostSummary } from '@/lib/hooks/useCostSummary'
 import { usePlan } from '@/lib/hooks/use-plan'
+import { useBillingSummary } from '@/lib/hooks/use-billing-summary'
 import { Download } from 'lucide-react'
 import { ExportReportsDialog } from '@/components/aws-resources/ExportReportsDialog'
 import { PlanRequiredNotice } from '@/components/plan/plan-required-notice'
@@ -112,6 +113,10 @@ function OverviewBody({ orgId }: { orgId: string | null }) {
     enabled: realMode, ...QUERY_OPTIONS, refetchOnReconnect: false,
   })
   const limitReached = is402(limitQuery.error) || syncLimit
+  // Multi-region PR-6 (G-7): the Free banner names rows kept from an earlier plan; the count comes from the
+  // billing summary, read on the stored Free plan only. A failed read: no sentence.
+  const billingSummary = useBillingSummary(orgId, realMode && !!isFree)
+  const retainedNotOnPlan = !!isFree && (billingSummary.data?.usage?.awsResources?.notCountedNotOnPlan ?? 0) > 0
 
   const view = describeOverview({
     coverage: loadable(coverageQuery),
@@ -193,7 +198,7 @@ function OverviewBody({ orgId }: { orgId: string | null }) {
         <UnmeasuredKpiTiles />
         <NotConnectedCard />
       </>) : (<>
-        <PlanBanners limitReached={limitReached} isFree={!!isFree} isStarter={!!isStarter} isPro={!!isPro} />
+        <PlanBanners limitReached={limitReached} isFree={!!isFree} isStarter={!!isStarter} isPro={!!isPro} held={plan.billingHold === true} retainedNotOnPlan={retainedNotOnPlan} />
         {view.notice && <RegionNotice notice={view.notice} />}
         {connectedish && view.tiles && <KpiTiles tiles={view.tiles} now={now} />}
         {connectedish && view.attention && <div className="sm:mt-2"><AttentionReview view={view.attention} now={now} onRetry={() => { attentionQuery.refetch(); accountFindingsQuery.refetch() }} /></div>}

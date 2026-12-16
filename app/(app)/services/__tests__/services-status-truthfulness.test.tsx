@@ -319,7 +319,8 @@ describe('/services -- discovery refused by the plan limit', () => {
     const banner = link.parentElement!
     expectNoCutClaims()
     expect(link).toHaveAttribute('href', '/settings/billing/upgrade')
-    expect(banner.textContent).toBe("⚠️You've reached the AWS resource limit on the pro plan. Upgrade to discover more resources.Upgrade plan")
+    // Multi-region PR-6 (G-1, locked P.servicesOverLimitA/B): Scan now pauses; scheduled scans still discover. The button is unchanged (D11).
+    expect(banner.textContent).toBe("⚠️You've reached the AWS resource limit on the pro plan, so Scan now is paused. Scheduled scans still discover new resources.Upgrade plan")
   })
 })
 

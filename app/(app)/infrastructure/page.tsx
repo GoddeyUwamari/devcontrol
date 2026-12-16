@@ -21,6 +21,7 @@ import { useDemoMode } from '@/components/demo/demo-mode-toggle'
 import { useSalesDemo } from '@/lib/demo/sales-demo-data'
 import { DELETION_DETECTION_PAUSED_TEXT, hasDeletionDetectionPaused } from '@/components/aws/discovery-warning-notice'
 import { usePlan } from '@/lib/hooks/use-plan'
+import { PLAN_COUNT_COPY } from '@/lib/plan/plan-count-copy'
 import { ExportReportsDialog } from '@/components/aws-resources/ExportReportsDialog'
 import { PlanRequiredNotice } from '@/components/plan/plan-required-notice'
 import { PLAN_ENTITLEMENTS } from '@/lib/plan/entitlements'
@@ -583,7 +584,7 @@ function InfrastructureContent() {
         <div className="flex items-center justify-between bg-amber-50 border border-amber-400 rounded-xl px-5 py-3.5 mb-6 gap-4">
           <div className="flex items-center gap-2.5">
             <span className="text-lg">⚠️</span>
-            <span className="text-sm font-medium text-amber-800">You've reached your resource limit. Upgrade your plan to see all resources.</span>
+            <span className="text-sm font-medium text-amber-800">{plan.billingHold ? PLAN_COUNT_COPY.infraOverLimitHold : PLAN_COUNT_COPY.infraOverLimit}</span>
           </div>
           <a href="/settings/billing/upgrade" className="shrink-0 text-[13px] font-semibold text-white bg-amber-600 rounded-md px-4 py-1.5 whitespace-nowrap no-underline">
             Upgrade plan
