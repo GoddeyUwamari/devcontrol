@@ -111,6 +111,22 @@ describe.each(VARIANTS)('%s', (_name, flags) => {
   })
 })
 
+describe.each([['V2 + redesign', 'true'], ['V2, redesign off', 'false']] as const)('%s, MK-3b: the cards over listed rows stay (noResources reads listed rows)', (_n, redesign) => {
+  it('"What needs attention" is shown (counted 0, four rows listed)', async () => {
+    vi.stubEnv('NEXT_PUBLIC_SERVICES_V2', 'true')
+    vi.stubEnv('NEXT_PUBLIC_SERVICES_REDESIGN', redesign)
+    h.summary.mockImplementation(async () => ({ success: false }))
+    await renderPage(mk3bPage, mk3bRows)
+    expect(screen.getByRole('region', { name: 'What needs attention' })).toBeInTheDocument()
+  })
+  it('nothing listed: no "What needs attention" (as before)', async () => {
+    vi.stubEnv('NEXT_PUBLIC_SERVICES_V2', 'true')
+    vi.stubEnv('NEXT_PUBLIC_SERVICES_REDESIGN', redesign)
+    await renderPage(page([]), [])
+    expect(screen.queryByRole('region', { name: 'What needs attention' })).toBeNull()
+  })
+})
+
 describe('the numbers shown stay counted (V2 + redesign, MK-3b)', () => {
   it('the All resources header says 0 resources while the four rows stay listed', async () => {
     vi.stubEnv('NEXT_PUBLIC_SERVICES_V2', 'true')

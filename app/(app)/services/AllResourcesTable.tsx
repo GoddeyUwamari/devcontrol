@@ -106,8 +106,9 @@ const ACTION_CLASS = 'whitespace-nowrap font-medium text-violet-700 underline'
 function PlanListLines({ billingHold, notOnPlan, actions }: { billingHold: number; notOnPlan: number; actions: PlanActions | undefined }) {
   return (
     <>
+      {/* The locked markup uses the one testid for both lines (render.tsx headerCount). */}
       {billingHold > 0 && (
-        <p data-testid="billing-hold-line" className="m-0 px-4 sm:px-5 pb-3 text-meta text-slate-600">
+        <p data-testid="not-on-plan-line" className="m-0 px-4 sm:px-5 pb-3 text-meta text-slate-600">
           {PLAN_COUNT_COPY.holdLine(billingHold)}
           {actions?.canUpdateBilling && <>{' '}<button type="button" data-action="open-customer-portal" onClick={actions.onUpdateBilling} disabled={actions.portalBusy} className={ACTION_CLASS}>{PLAN_COUNT_COPY.updateBilling}</button></>}
         </p>

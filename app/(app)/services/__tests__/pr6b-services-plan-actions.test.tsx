@@ -122,7 +122,7 @@ describe('the billing-summary read (Q4)', () => {
       h.summary.mockImplementation(impl)
       await renderPage(mk4Page, mk4Rows)
       await waitFor(() => expect(h.summary).toHaveBeenCalled())
-      expect(screen.getByTestId('billing-hold-line').textContent).toBe(P.holdLine(4))
+      expect(screen.getByTestId('not-on-plan-line').textContent).toBe(P.holdLine(4))
       expect(screen.queryByRole('button', { name: P.updateBilling })).toBeNull()
     })
   }
@@ -155,7 +155,7 @@ describe('MK-4: billing hold', () => {
     await renderPage(mk4Page, mk4Rows)
     await waitFor(() => expect(h.summary).toHaveBeenCalled())
     await waitFor(() => expect(!!screen.queryByRole('button', { name: P.updateBilling })).toBe(shown))
-    expect(screen.getByTestId('billing-hold-line')).toBeInTheDocument()
+    expect(screen.getByTestId('not-on-plan-line').textContent).toMatch(/^4 resources aren't updated or counted/)
   })
   it('owner, not billable (no Manage Billing): no action', async () => {
     h.hold = 'payment'

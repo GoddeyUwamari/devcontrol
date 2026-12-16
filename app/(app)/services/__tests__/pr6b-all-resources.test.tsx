@@ -85,7 +85,7 @@ describe('MK-1 / MK-1b: default VPCs', () => {
     show(mk1Page, mk1Rows)
     expect(notes()).toEqual(Array(5).fill(['not-counted-default_vpc', "Default VPC · not counted toward your plan's resource limit"]))
     expect(header()).toMatch(/^12 resources/)
-    expect(document.querySelector('[data-testid="not-on-plan-line"], [data-testid="billing-hold-line"]')).toBeNull()
+    expect(document.querySelector('[data-testid="not-on-plan-line"]')).toBeNull()
     // The note sits in the Issue cell (7th), after "None flagged".
     const cells = rowOf('vpc-0123456789abcdef0').querySelectorAll('td')
     expect(text(cells[6])).toBe("None flaggedDefault VPC · not counted toward your plan's resource limit") // block spans: textContent has no space
@@ -161,7 +161,7 @@ describe('MK-4 / MK-4c: billing hold', () => {
     const a = actions({ held: true, showUpgradeLink: false })
     show(mk4Page, mk4Rows, { planActions: a })
     expect(header()).toMatch(/^3 resources/)
-    const line = screen.getByTestId('billing-hold-line')
+    const line = screen.getByTestId('not-on-plan-line') // the locked testid for both lines
     expect(text(line)).toBe(`${P.holdLine(4)} ${P.updateBilling}`)
     const button = within(line).getByRole('button', { name: 'Update billing' })
     expect(button).toHaveAttribute('data-action', 'open-customer-portal')
@@ -174,7 +174,7 @@ describe('MK-4 / MK-4c: billing hold', () => {
   it('member, not billable, or the billing read failed: the sentence without the action', () => {
     for (const a of [actions({ held: true, showUpgradeLink: false, canUpdateBilling: false }), undefined]) {
       const v = show(mk4Page, mk4Rows, { planActions: a })
-      expect(text(screen.getByTestId('billing-hold-line'))).toBe(P.holdLine(4))
+      expect(text(screen.getByTestId('not-on-plan-line'))).toBe(P.holdLine(4))
       expect(screen.queryByRole('button', { name: 'Update billing' })).toBeNull()
       v.unmount()
     }
@@ -186,15 +186,15 @@ describe('MK-4 / MK-4c: billing hold', () => {
   it('MK-4c: filtered, the held part with hold wording, never "not on your current plan" (FD-R2)', () => {
     show(mk4cPage, mk4Rows, { filters: REGION, planActions: actions({ held: true, showUpgradeLink: false }) })
     expect(header()).toBe('6 resources matching current filters · 3 not updated while billing needs attention')
-    expect(screen.queryByTestId('billing-hold-line')).toBeNull()
+    expect(screen.queryByTestId('not-on-plan-line')).toBeNull()
   })
   it('held with rows of both kinds (Q5): hold line first, then the not-on-plan line without a link', () => {
     const rows: Row[] = [mk4Rows[0], mk4Rows[3], row('pro-only', 'eks', 'us-east-1', { not_counted_reason: 'not_on_plan' })]
     const p = page(rows, { countsExclude: (r) => !!r.not_counted_reason, extra: { billing_hold: 1, not_on_plan: 1 } })
     // The link stays off because PlanActions says held (usePlanActions: showUpgradeLink = !held && showUpgrade).
     show(p, rows, { planActions: actions({ held: true, showUpgradeLink: false }) })
-    const lines = [...document.querySelectorAll('[data-testid="billing-hold-line"], [data-testid="not-on-plan-line"]')].map((l) => l.getAttribute('data-testid'))
-    expect(lines).toEqual(['billing-hold-line', 'not-on-plan-line'])
+    const lines = [...document.querySelectorAll('[data-testid="not-on-plan-line"]')].map((l) => text(l))
+    expect(lines).toEqual([`${P.holdLine(1)} ${P.updateBilling}`, P.listNotOnPlan(1)])
     expect(screen.queryByRole('link', { name: P.upgradeKeepCurrent })).toBeNull()
   })
 })
