@@ -17,6 +17,7 @@ import {
 } from '@/lib/services/stripe.service';
 import { SERVICE_LIMIT_COPY } from '@/lib/service-limit/copy';
 import { EARLIER_SCAN_COPY } from '@/lib/multi-region/earlier-scan-copy';
+import { PLAN_COUNT_COPY, isBillingHold } from '@/lib/plan/plan-count-copy';
 import { api } from '@/lib/api';
 import { toast } from 'sonner';
 import {
@@ -150,6 +151,19 @@ export default function BillingPage() {
   const resourceUsagePercent =
     awsResources && resourceLimit !== null ? (awsResources.used / resourceLimit) * 100 : 0;
   const apiUsagePercent = apiUsage ? (apiUsage.used / apiUsage.limit) * 100 : 0;
+  // Multi-region PR-6 (locked render.tsx Billing): held = the server's entitlementHold (founder Q1, R22-N2);
+  // on a hold, none of PR-6's lines gives an upgrade instruction (FD-R1, FD-R2).
+  const held = isBillingHold(subscription?.plan?.entitlementHold);
+  const overResourceLimit = awsResources !== null && resourceLimit !== null && resourceUsagePercent > 100;
+  // "Update billing": the Manage Billing action itself (Customer Portal), for whoever sees Manage Billing.
+  const updateBilling = canManageBilling && actions?.manageSubscription === true ? (
+    <>
+      {' '}
+      <button type="button" data-action="open-customer-portal" onClick={handleOpenPortal} disabled={portalLoading} className="whitespace-nowrap font-medium text-violet-700 underline">
+        {PLAN_COUNT_COPY.updateBilling}
+      </button>
+    </>
+  ) : null;
 
   if (loading) {
     return (
@@ -305,9 +319,45 @@ export default function BillingPage() {
                         {EARLIER_SCAN_COPY.billingLine}
                       </p>
                     )}
-                    {awsResources !== null && resourceLimit !== null && resourceUsagePercent > 80 && showUpgrade && (
+                    {/* Multi-region PR-6 (MK-1..MK-5), in the locked order: default VPC, not on plan, hold, approaching (≤ 100 %), over (not held), over (held). */}
+                    {awsResources !== null && resourceLimit !== null && (awsResources.notCountedDefaultVpcs ?? 0) > 0 && (
+                      <p className="text-xs text-muted-foreground" data-testid="billing-default-vpc-line">
+                        {PLAN_COUNT_COPY.billingDefaultVpc}
+                      </p>
+                    )}
+                    {awsResources !== null && (awsResources.notCountedNotOnPlan ?? 0) > 0 && (
+                      <p className="text-xs text-muted-foreground" data-testid="billing-not-on-plan-line">
+                        {PLAN_COUNT_COPY.billingNotOnPlan}
+                        {showUpgrade && !held && (
+                          <>
+                            {' '}
+                            <a href="/settings/billing/upgrade" className="whitespace-nowrap font-medium text-violet-700 underline">
+                              {PLAN_COUNT_COPY.upgradeKeepCurrent}
+                            </a>
+                          </>
+                        )}
+                      </p>
+                    )}
+                    {awsResources !== null && held && (awsResources.notCountedBillingHold ?? 0) > 0 && (
+                      <p className="text-xs text-muted-foreground" data-testid="billing-hold-line">
+                        {PLAN_COUNT_COPY.holdLine(awsResources.notCountedBillingHold ?? 0)}
+                        {!overResourceLimit && updateBilling}
+                      </p>
+                    )}
+                    {awsResources !== null && resourceLimit !== null && resourceUsagePercent > 80 && showUpgrade && resourceUsagePercent <= 100 && (
                       <p className="text-xs text-amber-600 dark:text-amber-500">
                         You&apos;re approaching your resource limit. Consider upgrading your plan.
+                      </p>
+                    )}
+                    {overResourceLimit && !held && showUpgrade && (
+                      <p className="text-xs text-amber-600 dark:text-amber-500" data-testid="billing-over-limit">
+                        {PLAN_COUNT_COPY.billingOverLimit}
+                      </p>
+                    )}
+                    {overResourceLimit && held && (
+                      <p className="text-xs text-amber-600 dark:text-amber-500" data-testid="billing-over-limit-hold">
+                        {PLAN_COUNT_COPY.billingOverLimitHold}
+                        {updateBilling}
                       </p>
                     )}
                   </div>

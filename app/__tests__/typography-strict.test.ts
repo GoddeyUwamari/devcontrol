@@ -61,6 +61,7 @@ const G1 = [
   'app/(app)/services/CoverageStrip.tsx',
   'app/(app)/services/NotCheckedCard.tsx',
   'app/(app)/services/NotCheckedLine.tsx',
+  'app/(app)/services/NotCountedNote.tsx',
   'app/(app)/services/RedesignHeader.tsx',
   'app/(app)/services/RegionCoverageCard.tsx',
   'app/(app)/services/ScanBanner.tsx',

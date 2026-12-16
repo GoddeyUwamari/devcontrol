@@ -560,6 +560,11 @@ export interface PlatformDashboardStats {
   costSource?: 'actual' | 'estimated';
   /** costSource 'estimated' only: K of N priced resources behind the estimate (placeholder-costs F-5). */
   costEstimateCoverage?: { pricedResources: number; totalResources: number; excludedResources?: number; pricedLambdaResources?: number } | null;
+  /**
+   * Multi-region PR-6a: every in-scope row, retained and held ones included, sent only when it differs
+   * from total_services (which leaves those out). For "anything discovered?" decisions only (PR-6b).
+   */
+  listedResources?: number;
 }
 
 /**

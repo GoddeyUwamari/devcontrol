@@ -1,0 +1,7 @@
+GET /api/cost-recommendations/stats
+GET /api/infrastructure
+GET /api/platform/costs/summary
+GET /api/security/account-findings
+GET /api/services
+GET /api/services/coverage
+GET /api/services/stats

@@ -384,7 +384,8 @@ describe('coverage strip (M6)', () => {
     mockGetCoverage.mockResolvedValue(coverage({ account: { connected: false, status: null, home_region: null }, scope: { home_region: null, s3: { in_last_scan: false, regions: [] }, cloudfront: { in_last_scan: false, count: 0 }, enabled_regions: { known: false, count: null } }, last_scan: null, last_successful_scan_at: null }))
     mockGetAccounts.mockResolvedValue([])
     serve([], [])
-    mockGetStats.mockResolvedValue({ ...STATS, total: 0, healthy: 0, needs_attention: 0, aws_accounts_connected: 0, ownership: { owned: 0, unowned: 0, unknown: 0 }, teams: { top: [], all: [], total_teams: 0 } })
+    // Nothing listed: the regions facet (over listed rows, PR-6a) is empty too, not STATS' ten rows.
+    mockGetStats.mockResolvedValue({ ...STATS, total: 0, healthy: 0, needs_attention: 0, aws_accounts_connected: 0, ownership: { owned: 0, unowned: 0, unknown: 0 }, teams: { top: [], all: [], total_teams: 0 }, regions: [] })
     renderPage()
     expect(await within(strip()).findByText('No AWS account connected')).toBeInTheDocument()
     expect(within(strip()).queryByText('AWS account connected')).not.toBeInTheDocument()

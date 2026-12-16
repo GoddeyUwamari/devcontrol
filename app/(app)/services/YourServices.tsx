@@ -24,10 +24,16 @@ export type YourServicesState =
 /** Rows shown before "Show all N". */
 export const SERVICES_PREVIEW_ROWS = 10
 
-export function YourServices({ state, mappedToService, totalResources, redesign = false }: {
+export function YourServices({ state, mappedToService, totalResources, listedResources, redesign = false }: {
   state: YourServicesState
   mappedToService: number | undefined
   totalResources: number | undefined
+  /**
+   * Multi-region PR-6 (founder Q3): every listed resource (listedResourcesOf), for the redesign's
+   * "any resources?" decision, which shows no number. The legacy sentence keeps totalResources, the
+   * counted total its number and mapped_to_service are both over. Absent = totalResources.
+   */
+  listedResources?: number
   /**
    * The Services redesign (PR 3b): no per-service column, no footer sentence
    * or disabled button; one Coming soon line (V2-60) instead, and a secondary
@@ -130,7 +136,7 @@ export function YourServices({ state, mappedToService, totalResources, redesign 
         {!(state.status === 'ready' && state.services.length === 0) && <span className="ml-auto"><AddServiceButton size="sm" variant={addVariant} /></span>}
       </div>
       {body}
-      {redesign && notMapped && typeof totalResources === 'number' && totalResources > 0 && (
+      {redesign && notMapped && typeof (listedResources ?? totalResources) === 'number' && (listedResources ?? totalResources)! > 0 && (
         <p data-testid="coming-soon-line" className="m-0 border-t border-border px-4 py-3 text-ui text-ink-muted dark:text-slate-400">
           <ComingSoonTag /><span className="sr-only">:</span> {REDESIGN_COPY.comingSoon}
         </p>

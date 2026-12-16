@@ -6,6 +6,8 @@ import { AWS_ACCOUNT_AMBIGUOUS_MESSAGE, isAwsAccountAmbiguous } from '../reposit
 import { ApiResponse, PlatformStats } from '../types';
 import { pool } from '../config/database';
 import { readDiscoveryScope, resourceInScopeSql } from '../repositories/multi-region-switch.repository';
+import { planPageFilterSql, retainedConditionOn } from '../repositories/plan-count.repository';
+import { readPlanCountScope } from '../middleware/subscription.middleware';
 import { NO_LIFECYCLE_RESOURCE_TYPES, NOT_APPLICABLE_STATUS, UNKNOWN_STATUS } from '../utils/resourceLifecycle';
 import awsCostService, { CostTrendRange, otherServicesFrom } from '../services/aws-cost.service';
 import { monthOverMonthSection, spendSection } from '../services/cost-context-sections';
@@ -64,6 +66,12 @@ export class StatsController {
       // every statement as before). Spend is never filtered by region (#418): it is the
       // whole bill, read below exactly as before.
       const inScope = resourceInScopeSql(await readDiscoveryScope(pool, organizationId, { logLabel: null }));
+      // Multi-region PR-6a (D6 (b), founder ruling Q2): rows a billing hold keeps out or not on
+      // the plan are in none of these counts either (always in the statement: FALSE where the
+      // plan marks nothing); proven default VPCs stay in (D2). listed_resources is the count
+      // before that exclusion, present only when it differs from total_services.
+      const planScope = await readPlanCountScope(organizationId);
+      const planKept = planPageFilterSql(planScope);
 
       const [
         resourceCountResult,
@@ -73,11 +81,12 @@ export class StatsController {
         recentDeployments,
       ] = await Promise.all([
         pool.query(
-          `SELECT COUNT(*) as total FROM aws_resources WHERE organization_id = $1 AND status != 'terminated'${inScope}`,
+          `SELECT COUNT(*) FILTER (WHERE (${retainedConditionOn(planScope, 'resource_type')}) IS NOT TRUE) as total, COUNT(*) AS listed
+             FROM aws_resources WHERE organization_id = $1 AND status != 'terminated'${inScope}`,
           [organizationId]
         ),
         pool.query(
-          `SELECT COUNT(*) as healthy FROM aws_resources WHERE organization_id = $1 AND status IN ('running', 'active', 'available')${inScope}`,
+          `SELECT COUNT(*) as healthy FROM aws_resources WHERE organization_id = $1 AND status IN ('running', 'active', 'available')${inScope}${planKept}`,
           [organizationId]
         ),
         // Resources with no lifecycle state to judge: a type that has none (stored
@@ -86,7 +95,7 @@ export class StatsController {
         pool.query(
           `SELECT COUNT(*) FILTER (WHERE resource_type = ANY($2::text[]) AND status IN ('running', 'active', 'available')) AS counted_healthy,
                   COUNT(*) FILTER (WHERE resource_type = ANY($2::text[]) OR status IN ('${NOT_APPLICABLE_STATUS}', '${UNKNOWN_STATUS}', 'UNKNOWN')) AS without_state
-             FROM aws_resources WHERE organization_id = $1 AND status != 'terminated'${inScope}`,
+             FROM aws_resources WHERE organization_id = $1 AND status != 'terminated'${inScope}${planKept}`,
           [organizationId, NO_LIFECYCLE_RESOURCE_TYPES]
         ),
         deploymentsRepo.countByStatus(organizationId, 'running'),
@@ -100,6 +109,7 @@ export class StatsController {
         await awsCostService.getMonthlySpendWithFallback(organizationId);
 
       const totalResources = parseInt(resourceCountResult.rows[0].total, 10);
+      const listedResources = parseInt(resourceCountResult.rows[0].listed, 10);
       const withoutLifecycleState = parseInt(noLifecycleResult.rows[0].without_state, 10);
       // A no-lifecycle row an earlier release stored as 'active'/'available' is not healthy either.
       const healthyResources =
@@ -119,6 +129,7 @@ export class StatsController {
           healthy: healthyResources,
           unhealthy: totalResources - healthyResources - withoutLifecycleState,
         },
+        ...(listedResources !== totalResources ? { listed_resources: listedResources } : {}),
       };
 
       const response: ApiResponse<PlatformStats> = { success: true, data: stats };

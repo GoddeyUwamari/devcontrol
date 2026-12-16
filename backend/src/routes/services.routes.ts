@@ -6,7 +6,7 @@ import { createServiceSchema, updateServiceSchema, uuidParamSchema } from '../va
 import { authenticateToken } from '../middleware/auth.middleware';
 import { requireMember } from '../middleware/rbac.middleware';
 import { discoveryRateLimiter } from '../middleware/rateLimiter';
-import { checkDiscoveryLimit, serviceCapacityOf, serviceLimitMessage } from '../middleware/subscription.middleware';
+import { checkDiscoveryLimit, readPlanCountScope, serviceCapacityOf, serviceLimitMessage } from '../middleware/subscription.middleware';
 import { PLAN_NAME } from '../config/plan-names';
 import { isDemoOrganization } from '../demo/demo-workspace';
 import { AWSResourceDiscoveryService, multiRegionAtStartOf } from '../services/awsResourceDiscovery';
@@ -20,6 +20,7 @@ import { AWS_ACCOUNT_AMBIGUOUS_MESSAGE, isAwsAccountAmbiguous, isAwsAccountNotCo
 import { AWS_NOT_CONNECTED_CODE, SCAN_NOT_CONNECTED_MESSAGE } from '../services/aws-connection-messages';
 import { ScanRegionsChecked, readScanRegionsChecked } from '../repositories/multi-region-coverage.repository';
 import { readDiscoveryScope, resolveMultiRegionDiscovery, resourceInScope, resourceInScopeSql, type DiscoveryScope } from '../repositories/multi-region-switch.repository';
+import { NOTHING_MARKED, holdConditionOn, notCountedReasonOf, notOnPlanConditionOn, pageCounts, planPageFilterSql, type NotCountedReason, type PlanCountScope } from '../repositories/plan-count.repository';
 import { INLINE_TAG_TYPES } from '../services/complianceScanner';
 import { displayIssue } from '../services/finding-display';
 import { inventoryCost, inventoryCostColumns } from '../services/inventory-cost';
@@ -507,15 +508,25 @@ function attentionOf(row: AttentionInputs) {
   return { status, ...deriveAttention(status, row.compliance_issues, row.cost_recommendations) };
 }
 
-async function fetchServices(orgId: string, filters: ServiceListFilters, scope?: DiscoveryScope) {
+async function fetchServices(orgId: string, filters: ServiceListFilters, scope?: DiscoveryScope, planScope: PlanCountScope = NOTHING_MARKED) {
   const { where, values } = inventoryWhere(orgId, filters);
 
   // One statement, so the rows, the total and the counts the list derives from
   // them all come from the same snapshot. No ORDER BY: listServices sets the
   // order (byPriorityThenName / byNameThenId), which needs needs_attention and
   // priority_severity first.
+  //
+  // Multi-region PR-6a (founder ruling Q6): the same statement says, on every row, whether
+  // the organization lists any row outside an earlier scan that a billing hold keeps out or
+  // that is not on its plan, whatever the filters (counts.billing_hold / counts.not_on_plan
+  // are present exactly then). Only when no row passes the filters (every count 0) is that
+  // asked on its own (readRetainedPresence).
   const { rows } = await pool.query(
-    `SELECT
+    `WITH presence AS (${retainedPresenceSql(scope, planScope)})
+     SELECT presence.plan_hold_present, presence.plan_not_on_plan_present, listed.*
+       FROM presence
+       CROSS JOIN (
+     SELECT
        r.id,
        COALESCE(r.resource_name, r.resource_id)           AS name,
        r.resource_id,
@@ -536,12 +547,16 @@ async function fetchServices(orgId: string, filters: ServiceListFilters, scope?:
        r.compliance_issues,
        ${COST_RECOMMENDATIONS_SQL} AS cost_recommendations
      FROM ${INVENTORY_FROM}
-     WHERE ${where}`,
+     WHERE ${where}
+       ) listed`,
     values
   );
+  const retainedPresent = rows.length > 0
+    ? { billing_hold: rows[0].plan_hold_present === true, not_on_plan: rows[0].plan_not_on_plan_present === true }
+    : await readRetainedPresence(orgId, scope, planScope);
 
   const now = new Date();
-  return rows.map((row) => {
+  const services = rows.map((row) => {
     const attention = attentionOf(row);
     const { status, priority_severity, reason, needs_attention } = attention;
     return {
@@ -572,12 +587,44 @@ async function fetchServices(orgId: string, filters: ServiceListFilters, scope?:
       attention_cause: attentionCauseOf(attention),
       // Default-on PR-1 (D5, OD-5): only on a row an earlier scan found in a region not
       // scanned now, while multi-region discovery is off. Still listed; in no count.
-      ...(scope && !resourceInScope(scope, { resource_type: row.type, region: row.aws_region }) ? { from_earlier_scan: true as const } : {}),
+      // Multi-region PR-6a: otherwise, why the row is not counted toward the plan, only when
+      // it is not (plan-count.repository, one reason per row; an earlier-scan row gets none).
+      ...notCountedMarkerOf(scope, planScope, row),
     };
   });
+  return { services, retainedPresent };
 }
 
-type ServiceRowOut = Awaited<ReturnType<typeof fetchServices>>[number];
+/**
+ * Multi-region PR-6a (Q6): one row saying whether the organization lists any row, outside an
+ * earlier scan, that a billing hold keeps out (plan_hold_present) or that is not on its plan
+ * (plan_not_on_plan_present). inventoryWhere's own two conditions with no filter: this
+ * organization ($1), not terminated.
+ */
+function retainedPresenceSql(scope: DiscoveryScope | undefined, planScope: PlanCountScope): string {
+  const listedInScope = `r.organization_id = $1 AND r.status != 'terminated'${scope ? resourceInScopeSql(scope, 'r') : ''}`;
+  return `SELECT EXISTS (SELECT 1 FROM aws_resources r WHERE ${listedInScope} AND (${holdConditionOn(planScope, 'r.resource_type')}) IS TRUE) AS plan_hold_present,
+                 EXISTS (SELECT 1 FROM aws_resources r WHERE ${listedInScope} AND (${notOnPlanConditionOn(planScope, 'r.resource_type')}) IS TRUE) AS plan_not_on_plan_present`;
+}
+
+/** retainedPresenceSql on its own: only when the list's statement returned no row. */
+async function readRetainedPresence(orgId: string, scope: DiscoveryScope | undefined, planScope: PlanCountScope): Promise<{ billing_hold: boolean; not_on_plan: boolean }> {
+  const { rows } = await pool.query(retainedPresenceSql(scope, planScope), [orgId]);
+  return { billing_hold: rows[0].plan_hold_present === true, not_on_plan: rows[0].plan_not_on_plan_present === true };
+}
+
+function notCountedMarkerOf(
+  scope: DiscoveryScope | undefined,
+  planScope: PlanCountScope,
+  row: { type: string; aws_region: string | null; metadata: unknown }
+): { from_earlier_scan?: true; not_counted_reason?: NotCountedReason } {
+  if (scope && !resourceInScope(scope, { resource_type: row.type, region: row.aws_region })) return { from_earlier_scan: true as const };
+  const reason = notCountedReasonOf(planScope, { type: row.type, metadata: row.metadata });
+  return reason === null ? {} : { not_counted_reason: reason };
+}
+
+
+type ServiceRowOut = Awaited<ReturnType<typeof fetchServices>>['services'][number];
 
 // The same comparison the page uses (localeCompare with 'en'), so a page the
 // browser re-sorts keeps the server's order. The row id breaks every tie, so
@@ -619,8 +666,12 @@ export interface ServicesListPage {
    * limited. It counts the rows marked from_earlier_scan in exactly the set pagination.total counts
    * (after ?needs_attention), so a header or link can say how many of the listed rows are from an
    * earlier scan. needs_attention and no_flagged_issues leave those rows out.
+   * Multi-region PR-6a (D6 (b), Q6): not_on_plan and billing_hold count the rows marked with
+   * that not_counted_reason in the same set, each present only while the organization lists
+   * any such row; needs_attention and no_flagged_issues leave those rows out too. Proven
+   * default VPCs stay in both (D2).
    */
-  counts: { needs_attention: number; no_flagged_issues: number; from_earlier_scan?: number };
+  counts: { needs_attention: number; no_flagged_issues: number; from_earlier_scan?: number; not_on_plan?: number; billing_hold?: number };
 }
 
 /**
@@ -639,10 +690,13 @@ async function listServices(
   // Default-on PR-1 (D5, OD-5): rows from an earlier scan stay listed (and filtered) but
   // are in neither count. Without a limited scope, counts are exactly as before.
   const scope = await readDiscoveryScope(pool, orgId, { logLabel: null });
-  const all = await fetchServices(orgId, filters, scope.limited ? scope : undefined);
+  // Multi-region PR-6a: rows a billing hold keeps out or not on the plan stay listed (marked)
+  // and are in neither count either; proven default VPCs stay in both (D2).
+  const planScope = await readPlanCountScope(orgId);
+  const { services: all, retainedPresent } = await fetchServices(orgId, filters, scope.limited ? scope : undefined, planScope);
   const needsAttention = all.filter((s) => s.needs_attention);
-  const counted = scope.limited ? all.filter((s) => !('from_earlier_scan' in s)) : all;
-  const countedAttention = scope.limited ? counted.filter((s) => s.needs_attention).length : needsAttention.length;
+  const counted = all.filter((s) => !('from_earlier_scan' in s) && pageCounts(s.not_counted_reason ?? null));
+  const countedAttention = counted.filter((s) => s.needs_attention).length;
   const counts = { needs_attention: countedAttention, no_flagged_issues: counted.length - countedAttention };
 
   const selected = options.needsAttention === true ? needsAttention.sort(byPriorityThenName)
@@ -654,10 +708,16 @@ async function listServices(
   const start = (options.page - 1) * options.limit;
   // FD-3 / FD-1: over `selected`, the set pagination.total counts; only while limited (else as before).
   const fromEarlier = scope.limited ? { from_earlier_scan: selected.filter((s) => 'from_earlier_scan' in s).length } : {};
+  // PR-6a (Q6): over `selected` too, each only while the organization lists such a row.
+  const marked = (reason: NotCountedReason) => selected.filter((s) => s.not_counted_reason === reason).length;
+  const retained = {
+    ...(retainedPresent.not_on_plan ? { not_on_plan: marked('not_on_plan') } : {}),
+    ...(retainedPresent.billing_hold ? { billing_hold: marked('billing_hold') } : {}),
+  };
   return {
     services: selected.slice(start, start + options.limit),
     pagination: { page: options.page, limit: options.limit, total, total_pages: totalPages, has_more: options.page < totalPages },
-    counts: { ...counts, ...fromEarlier },
+    counts: { ...counts, ...fromEarlier, ...retained },
   };
 }
 
@@ -784,18 +844,23 @@ router.get('/stats', authenticateToken, async (req: Request, res: Response): Pro
     // earlier scan of a region not scanned now are in no count here (inScope); the regions
     // facet, the list's ?region values, still lists every region with its listed rows. With
     // no limited scope, the statement is exactly as before.
+    //
+    // Multi-region PR-6a (D6 (b)): rows a billing hold keeps out or not on the plan are in no
+    // count here either (planKept, always in the statement: FALSE where the plan marks
+    // nothing); proven default VPCs stay in (D2). The regions facet is always over the
+    // listed rows, so a region whose only rows are left out stays a ?region value (PR-1's
+    // exception); with nothing left out that is the same set as inv.
     const { where, values } = inventoryWhere(orgId, {});
     const inScope = resourceInScopeSql(await readDiscoveryScope(pool, orgId, { logLabel: null }), 'r');
-    const regionsFrom = inScope === ''
-      ? 'inv'
-      : `(SELECT r.region FROM ${INVENTORY_FROM} WHERE ${where}) listed`;
+    const planKept = planPageFilterSql(await readPlanCountScope(orgId), 'r');
+    const regionsFrom = `(SELECT r.region FROM ${INVENTORY_FROM} WHERE ${where}) listed`;
     const { rows } = await pool.query(
       `WITH inv AS (
          SELECT ROW_NUMBER() OVER () AS rn, r.id, r.resource_type AS type, r.status AS raw_status, r.compliance_issues,
                 ${COST_RECOMMENDATIONS_SQL} AS cost_recommendations,
                 r.region, r.service_id, tg.team_tag, os.ownership
            FROM ${INVENTORY_FROM}
-          WHERE ${where}${inScope}
+          WHERE ${where}${inScope}${planKept}
        ),
        facets AS (
          SELECT json_build_object(

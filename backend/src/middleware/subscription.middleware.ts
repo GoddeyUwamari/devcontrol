@@ -9,7 +9,8 @@ import { pool } from '../config/database';
 import { PLAN_ENTITLEMENTS, type PlanEntitlement } from '../config/plan-entitlements';
 import { isTerminalSubscriptionStatus } from '../config/subscription-status';
 import { PLAN_NAME } from '../config/plan-names';
-import { readDiscoveryScope, resourceInScopeSql, resourceOutOfScopeSql } from '../repositories/multi-region-switch.repository';
+import { readDiscoveryScope } from '../repositories/multi-region-switch.repository';
+import { NOTHING_MARKED, PlanCountScope, countPlanResources, planCountScopeFor } from '../repositories/plan-count.repository';
 
 export type SubscriptionTier = 'free' | 'starter' | 'pro' | 'enterprise';
 
@@ -262,6 +263,9 @@ export function entitlementFields(row: EntitlementRow): {
   return { effectiveTier, entitlementHold: hold, upgradeAvailable: upgradeAvailableOf(row) };
 }
 
+/** A pool, a pool client, or any executor with pg's query(text, values). */
+type EntitlementQueryable = { query(text: string, values?: unknown[]): Promise<{ rows: any[] }> };
+
 /** The columns entitlementOf reads, for the organization lookups below. */
 const ENTITLEMENT_COLUMNS =
   'subscription_tier, billing_lifecycle_state, grace_period_ends_at, stripe_subscription_id, subscription_status, id';
@@ -275,7 +279,7 @@ const ENTITLEMENT_COLUMNS =
  */
 export async function getOrganizationEntitlement(
   organizationId: string,
-  executor: Pool | PoolClient = pool
+  executor: EntitlementQueryable = pool
 ): Promise<Entitlement | null> {
   const result = await executor.query(
     `SELECT ${ENTITLEMENT_COLUMNS}
@@ -283,6 +287,26 @@ export async function getOrganizationEntitlement(
     [organizationId]
   );
   return result.rows.length === 0 ? null : entitlementOf(result.rows[0]);
+}
+
+/**
+ * Multi-region PR-6a: which rows an organization's counts leave out, and why
+ * (repositories/plan-count.repository.ts), from the one entitlement decision:
+ * the stored plan, the effective plan and the hold (entitlementOf), never the
+ * request. No organization: nothing marked.
+ */
+export function planCountScopeOf(entitlement: Entitlement | null): PlanCountScope {
+  if (!entitlement) return NOTHING_MARKED;
+  const limits = TIER_LIMITS[entitlement.effectiveTier];
+  return planCountScopeFor(entitlement, limits ? limits.maxResources : -1);
+}
+
+/** planCountScopeOf for an organization, read by id (getOrganizationEntitlement). */
+export async function readPlanCountScope(
+  organizationId: string,
+  executor: EntitlementQueryable = pool
+): Promise<PlanCountScope> {
+  return planCountScopeOf(await getOrganizationEntitlement(organizationId, executor));
 }
 
 /**
@@ -691,6 +715,10 @@ async function getOrganizationLimits(organizationId: string): Promise<{
     awsResources: number;
     /** Default-on PR-1 (D5): present only while resources from an earlier scan are left out of awsResources. */
     awsResourcesNotCounted?: number;
+    /** Multi-region PR-6a: each present only while such resources are left out of awsResources (plan-count.repository). */
+    awsResourcesNotCountedBillingHold?: number;
+    awsResourcesNotCountedNotOnPlan?: number;
+    awsResourcesNotCountedDefaultVpcs?: number;
   };
 }> {
   // Get organization limits
@@ -707,8 +735,10 @@ async function getOrganizationLimits(organizationId: string): Promise<{
 
   const org = orgResult.rows[0];
   // While the effective tier is below the stored one, the free tier's limits
-  // (limitsTierOf).
-  const { tier, lowered: restricted } = limitsTierOf(org);
+  // (limitsTierOf's rule, from the same one decision the plan count reads).
+  const entitlement = entitlementOf(org);
+  const tier = entitlement.effectiveTier;
+  const restricted = tier !== entitlement.storedTier;
 
   // Default-on PR-1 (D5, OD-4): while multi-region discovery is OFF, resources from an
   // earlier scan of a region not scanned now (other than S3, CloudFront and global rows)
@@ -716,8 +746,11 @@ async function getOrganizationLimits(organizationId: string): Promise<{
   // or nothing outside the home region, the count's statement is exactly as before.
   const scope = await readDiscoveryScope(pool, organizationId, { logLabel: null });
 
-  // Get current usage counts in parallel
-  const [servicesResult, usersResult, deploymentsResult, awsResourcesResult] = await Promise.all([
+  // Get current usage counts in parallel. Multi-region PR-6a: the AWS resource count is the
+  // plan count (countPlanResources): it also leaves out rows a billing hold keeps out, rows
+  // of a type the effective plan does not include, and, on a plan with a resource limit,
+  // proven default VPCs; each left out once.
+  const [servicesResult, usersResult, deploymentsResult, awsCounts] = await Promise.all([
     pool.query(
       'SELECT COUNT(*) FROM services WHERE organization_id = $1',
       [organizationId]
@@ -732,21 +765,10 @@ async function getOrganizationLimits(organizationId: string): Promise<{
        AND deployed_at >= date_trunc('month', CURRENT_DATE)`,
       [organizationId]
     ),
-    pool.query(
-      // Tier resource quota — a soft-terminated resource no longer exists in AWS
-      // and must not count against the org's maxResources limit.
-      `SELECT COUNT(*) FROM aws_resources WHERE organization_id = $1 AND status != 'terminated'${resourceInScopeSql(scope)}`,
-      [organizationId]
-    ),
+    // Tier resource quota — a soft-terminated resource no longer exists in AWS
+    // and must not count against the org's maxResources limit.
+    countPlanResources(pool, organizationId, scope, planCountScopeOf(entitlement)),
   ]);
-
-  // Only while some are left out: how many (the Billing usage line says they aren't counted).
-  const notCounted = scope.limited
-    ? Number((await pool.query(
-        `SELECT COUNT(*) FROM aws_resources WHERE organization_id = $1 AND status != 'terminated'${resourceOutOfScopeSql(scope)}`,
-        [organizationId]
-      )).rows[0].count)
-    : 0;
 
   return {
     tier,
@@ -760,8 +782,12 @@ async function getOrganizationLimits(organizationId: string): Promise<{
       services: parseInt(servicesResult.rows[0].count),
       users: parseInt(usersResult.rows[0].count),
       deploymentsThisMonth: parseInt(deploymentsResult.rows[0].count),
-      awsResources: parseInt(awsResourcesResult.rows[0].count),
-      ...(notCounted > 0 ? { awsResourcesNotCounted: notCounted } : {}),
+      awsResources: awsCounts.used,
+      // Only while some are left out: how many (the Billing usage line says they aren't counted).
+      ...(awsCounts.notCountedFromEarlierScans > 0 ? { awsResourcesNotCounted: awsCounts.notCountedFromEarlierScans } : {}),
+      ...(awsCounts.notCountedBillingHold > 0 ? { awsResourcesNotCountedBillingHold: awsCounts.notCountedBillingHold } : {}),
+      ...(awsCounts.notCountedNotOnPlan > 0 ? { awsResourcesNotCountedNotOnPlan: awsCounts.notCountedNotOnPlan } : {}),
+      ...(awsCounts.notCountedDefaultVpcs > 0 ? { awsResourcesNotCountedDefaultVpcs: awsCounts.notCountedDefaultVpcs } : {}),
     },
   };
 }

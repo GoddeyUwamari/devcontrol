@@ -255,7 +255,7 @@ const CASES: Record<string, () => Promise<{ html: string; requests: string }>> =
   // 4. GET /api/infrastructure answers 402: the resource-limit prompt.
   'limit-402': () => {
     m.getAll.mockRejectedValue(Object.assign(new Error('Payment Required'), { response: { status: 402 } }))
-    return capture({ after: async () => { await screen.findByText(/reached your resource limit/) } })
+    return capture({ after: async () => { await screen.findByText(/reached your plan's resource limit/) } })
   },
   // 5. Free plan banner.
   free: () => {

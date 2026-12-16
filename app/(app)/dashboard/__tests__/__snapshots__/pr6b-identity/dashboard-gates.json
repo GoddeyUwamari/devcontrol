@@ -1,0 +1,634 @@
+[
+  {
+    "isDemoActive": false,
+    "isAwsConnected": false,
+    "statsLoading": false,
+    "gates": {
+      "hasBillingData": false,
+      "hasServicesOnly": false,
+      "isBillingSyncing": false,
+      "showRecommendationSections": false
+    }
+  },
+  {
+    "isDemoActive": false,
+    "isAwsConnected": false,
+    "statsLoading": false,
+    "stats": {
+      "totalServices": 0,
+      "monthlyAwsCost": 0,
+      "costSource": "estimated",
+      "costEstimateCoverage": null
+    },
+    "gates": {
+      "hasBillingData": false,
+      "hasServicesOnly": false,
+      "isBillingSyncing": false,
+      "showRecommendationSections": false
+    }
+  },
+  {
+    "isDemoActive": false,
+    "isAwsConnected": false,
+    "statsLoading": false,
+    "stats": {
+      "totalServices": 4,
+      "monthlyAwsCost": 0,
+      "costSource": "estimated",
+      "costEstimateCoverage": null
+    },
+    "gates": {
+      "hasBillingData": false,
+      "hasServicesOnly": true,
+      "isBillingSyncing": false,
+      "showRecommendationSections": false
+    }
+  },
+  {
+    "isDemoActive": false,
+    "isAwsConnected": false,
+    "statsLoading": false,
+    "stats": {
+      "totalServices": 4,
+      "monthlyAwsCost": 55,
+      "costSource": "actual",
+      "costEstimateCoverage": null
+    },
+    "gates": {
+      "hasBillingData": true,
+      "hasServicesOnly": false,
+      "isBillingSyncing": false,
+      "showRecommendationSections": false
+    }
+  },
+  {
+    "isDemoActive": false,
+    "isAwsConnected": false,
+    "statsLoading": false,
+    "stats": {
+      "totalServices": 0,
+      "monthlyAwsCost": 55,
+      "costSource": "actual",
+      "costEstimateCoverage": null
+    },
+    "gates": {
+      "hasBillingData": true,
+      "hasServicesOnly": false,
+      "isBillingSyncing": false,
+      "showRecommendationSections": false
+    }
+  },
+  {
+    "isDemoActive": false,
+    "isAwsConnected": false,
+    "statsLoading": true,
+    "gates": {
+      "hasBillingData": false,
+      "hasServicesOnly": false,
+      "isBillingSyncing": false,
+      "showRecommendationSections": false
+    }
+  },
+  {
+    "isDemoActive": false,
+    "isAwsConnected": false,
+    "statsLoading": true,
+    "stats": {
+      "totalServices": 0,
+      "monthlyAwsCost": 0,
+      "costSource": "estimated",
+      "costEstimateCoverage": null
+    },
+    "gates": {
+      "hasBillingData": false,
+      "hasServicesOnly": false,
+      "isBillingSyncing": false,
+      "showRecommendationSections": false
+    }
+  },
+  {
+    "isDemoActive": false,
+    "isAwsConnected": false,
+    "statsLoading": true,
+    "stats": {
+      "totalServices": 4,
+      "monthlyAwsCost": 0,
+      "costSource": "estimated",
+      "costEstimateCoverage": null
+    },
+    "gates": {
+      "hasBillingData": false,
+      "hasServicesOnly": true,
+      "isBillingSyncing": false,
+      "showRecommendationSections": false
+    }
+  },
+  {
+    "isDemoActive": false,
+    "isAwsConnected": false,
+    "statsLoading": true,
+    "stats": {
+      "totalServices": 4,
+      "monthlyAwsCost": 55,
+      "costSource": "actual",
+      "costEstimateCoverage": null
+    },
+    "gates": {
+      "hasBillingData": true,
+      "hasServicesOnly": false,
+      "isBillingSyncing": false,
+      "showRecommendationSections": false
+    }
+  },
+  {
+    "isDemoActive": false,
+    "isAwsConnected": false,
+    "statsLoading": true,
+    "stats": {
+      "totalServices": 0,
+      "monthlyAwsCost": 55,
+      "costSource": "actual",
+      "costEstimateCoverage": null
+    },
+    "gates": {
+      "hasBillingData": true,
+      "hasServicesOnly": false,
+      "isBillingSyncing": false,
+      "showRecommendationSections": false
+    }
+  },
+  {
+    "isDemoActive": false,
+    "isAwsConnected": true,
+    "statsLoading": false,
+    "gates": {
+      "hasBillingData": false,
+      "hasServicesOnly": false,
+      "isBillingSyncing": false,
+      "showRecommendationSections": true
+    }
+  },
+  {
+    "isDemoActive": false,
+    "isAwsConnected": true,
+    "statsLoading": false,
+    "stats": {
+      "totalServices": 0,
+      "monthlyAwsCost": 0,
+      "costSource": "estimated",
+      "costEstimateCoverage": null
+    },
+    "gates": {
+      "hasBillingData": false,
+      "hasServicesOnly": false,
+      "isBillingSyncing": true,
+      "showRecommendationSections": false
+    }
+  },
+  {
+    "isDemoActive": false,
+    "isAwsConnected": true,
+    "statsLoading": false,
+    "stats": {
+      "totalServices": 4,
+      "monthlyAwsCost": 0,
+      "costSource": "estimated",
+      "costEstimateCoverage": null
+    },
+    "gates": {
+      "hasBillingData": false,
+      "hasServicesOnly": true,
+      "isBillingSyncing": false,
+      "showRecommendationSections": true
+    }
+  },
+  {
+    "isDemoActive": false,
+    "isAwsConnected": true,
+    "statsLoading": false,
+    "stats": {
+      "totalServices": 4,
+      "monthlyAwsCost": 55,
+      "costSource": "actual",
+      "costEstimateCoverage": null
+    },
+    "gates": {
+      "hasBillingData": true,
+      "hasServicesOnly": false,
+      "isBillingSyncing": false,
+      "showRecommendationSections": true
+    }
+  },
+  {
+    "isDemoActive": false,
+    "isAwsConnected": true,
+    "statsLoading": false,
+    "stats": {
+      "totalServices": 0,
+      "monthlyAwsCost": 55,
+      "costSource": "actual",
+      "costEstimateCoverage": null
+    },
+    "gates": {
+      "hasBillingData": true,
+      "hasServicesOnly": false,
+      "isBillingSyncing": false,
+      "showRecommendationSections": true
+    }
+  },
+  {
+    "isDemoActive": false,
+    "isAwsConnected": true,
+    "statsLoading": true,
+    "gates": {
+      "hasBillingData": false,
+      "hasServicesOnly": false,
+      "isBillingSyncing": false,
+      "showRecommendationSections": false
+    }
+  },
+  {
+    "isDemoActive": false,
+    "isAwsConnected": true,
+    "statsLoading": true,
+    "stats": {
+      "totalServices": 0,
+      "monthlyAwsCost": 0,
+      "costSource": "estimated",
+      "costEstimateCoverage": null
+    },
+    "gates": {
+      "hasBillingData": false,
+      "hasServicesOnly": false,
+      "isBillingSyncing": false,
+      "showRecommendationSections": false
+    }
+  },
+  {
+    "isDemoActive": false,
+    "isAwsConnected": true,
+    "statsLoading": true,
+    "stats": {
+      "totalServices": 4,
+      "monthlyAwsCost": 0,
+      "costSource": "estimated",
+      "costEstimateCoverage": null
+    },
+    "gates": {
+      "hasBillingData": false,
+      "hasServicesOnly": true,
+      "isBillingSyncing": false,
+      "showRecommendationSections": false
+    }
+  },
+  {
+    "isDemoActive": false,
+    "isAwsConnected": true,
+    "statsLoading": true,
+    "stats": {
+      "totalServices": 4,
+      "monthlyAwsCost": 55,
+      "costSource": "actual",
+      "costEstimateCoverage": null
+    },
+    "gates": {
+      "hasBillingData": true,
+      "hasServicesOnly": false,
+      "isBillingSyncing": false,
+      "showRecommendationSections": false
+    }
+  },
+  {
+    "isDemoActive": false,
+    "isAwsConnected": true,
+    "statsLoading": true,
+    "stats": {
+      "totalServices": 0,
+      "monthlyAwsCost": 55,
+      "costSource": "actual",
+      "costEstimateCoverage": null
+    },
+    "gates": {
+      "hasBillingData": true,
+      "hasServicesOnly": false,
+      "isBillingSyncing": false,
+      "showRecommendationSections": false
+    }
+  },
+  {
+    "isDemoActive": true,
+    "isAwsConnected": false,
+    "statsLoading": false,
+    "gates": {
+      "hasBillingData": false,
+      "hasServicesOnly": false,
+      "isBillingSyncing": false,
+      "showRecommendationSections": true
+    }
+  },
+  {
+    "isDemoActive": true,
+    "isAwsConnected": false,
+    "statsLoading": false,
+    "stats": {
+      "totalServices": 0,
+      "monthlyAwsCost": 0,
+      "costSource": "estimated",
+      "costEstimateCoverage": null
+    },
+    "gates": {
+      "hasBillingData": false,
+      "hasServicesOnly": false,
+      "isBillingSyncing": false,
+      "showRecommendationSections": true
+    }
+  },
+  {
+    "isDemoActive": true,
+    "isAwsConnected": false,
+    "statsLoading": false,
+    "stats": {
+      "totalServices": 4,
+      "monthlyAwsCost": 0,
+      "costSource": "estimated",
+      "costEstimateCoverage": null
+    },
+    "gates": {
+      "hasBillingData": false,
+      "hasServicesOnly": false,
+      "isBillingSyncing": false,
+      "showRecommendationSections": true
+    }
+  },
+  {
+    "isDemoActive": true,
+    "isAwsConnected": false,
+    "statsLoading": false,
+    "stats": {
+      "totalServices": 4,
+      "monthlyAwsCost": 55,
+      "costSource": "actual",
+      "costEstimateCoverage": null
+    },
+    "gates": {
+      "hasBillingData": false,
+      "hasServicesOnly": false,
+      "isBillingSyncing": false,
+      "showRecommendationSections": true
+    }
+  },
+  {
+    "isDemoActive": true,
+    "isAwsConnected": false,
+    "statsLoading": false,
+    "stats": {
+      "totalServices": 0,
+      "monthlyAwsCost": 55,
+      "costSource": "actual",
+      "costEstimateCoverage": null
+    },
+    "gates": {
+      "hasBillingData": false,
+      "hasServicesOnly": false,
+      "isBillingSyncing": false,
+      "showRecommendationSections": true
+    }
+  },
+  {
+    "isDemoActive": true,
+    "isAwsConnected": false,
+    "statsLoading": true,
+    "gates": {
+      "hasBillingData": false,
+      "hasServicesOnly": false,
+      "isBillingSyncing": false,
+      "showRecommendationSections": true
+    }
+  },
+  {
+    "isDemoActive": true,
+    "isAwsConnected": false,
+    "statsLoading": true,
+    "stats": {
+      "totalServices": 0,
+      "monthlyAwsCost": 0,
+      "costSource": "estimated",
+      "costEstimateCoverage": null
+    },
+    "gates": {
+      "hasBillingData": false,
+      "hasServicesOnly": false,
+      "isBillingSyncing": false,
+      "showRecommendationSections": true
+    }
+  },
+  {
+    "isDemoActive": true,
+    "isAwsConnected": false,
+    "statsLoading": true,
+    "stats": {
+      "totalServices": 4,
+      "monthlyAwsCost": 0,
+      "costSource": "estimated",
+      "costEstimateCoverage": null
+    },
+    "gates": {
+      "hasBillingData": false,
+      "hasServicesOnly": false,
+      "isBillingSyncing": false,
+      "showRecommendationSections": true
+    }
+  },
+  {
+    "isDemoActive": true,
+    "isAwsConnected": false,
+    "statsLoading": true,
+    "stats": {
+      "totalServices": 4,
+      "monthlyAwsCost": 55,
+      "costSource": "actual",
+      "costEstimateCoverage": null
+    },
+    "gates": {
+      "hasBillingData": false,
+      "hasServicesOnly": false,
+      "isBillingSyncing": false,
+      "showRecommendationSections": true
+    }
+  },
+  {
+    "isDemoActive": true,
+    "isAwsConnected": false,
+    "statsLoading": true,
+    "stats": {
+      "totalServices": 0,
+      "monthlyAwsCost": 55,
+      "costSource": "actual",
+      "costEstimateCoverage": null
+    },
+    "gates": {
+      "hasBillingData": false,
+      "hasServicesOnly": false,
+      "isBillingSyncing": false,
+      "showRecommendationSections": true
+    }
+  },
+  {
+    "isDemoActive": true,
+    "isAwsConnected": true,
+    "statsLoading": false,
+    "gates": {
+      "hasBillingData": false,
+      "hasServicesOnly": false,
+      "isBillingSyncing": false,
+      "showRecommendationSections": true
+    }
+  },
+  {
+    "isDemoActive": true,
+    "isAwsConnected": true,
+    "statsLoading": false,
+    "stats": {
+      "totalServices": 0,
+      "monthlyAwsCost": 0,
+      "costSource": "estimated",
+      "costEstimateCoverage": null
+    },
+    "gates": {
+      "hasBillingData": false,
+      "hasServicesOnly": false,
+      "isBillingSyncing": false,
+      "showRecommendationSections": true
+    }
+  },
+  {
+    "isDemoActive": true,
+    "isAwsConnected": true,
+    "statsLoading": false,
+    "stats": {
+      "totalServices": 4,
+      "monthlyAwsCost": 0,
+      "costSource": "estimated",
+      "costEstimateCoverage": null
+    },
+    "gates": {
+      "hasBillingData": false,
+      "hasServicesOnly": false,
+      "isBillingSyncing": false,
+      "showRecommendationSections": true
+    }
+  },
+  {
+    "isDemoActive": true,
+    "isAwsConnected": true,
+    "statsLoading": false,
+    "stats": {
+      "totalServices": 4,
+      "monthlyAwsCost": 55,
+      "costSource": "actual",
+      "costEstimateCoverage": null
+    },
+    "gates": {
+      "hasBillingData": false,
+      "hasServicesOnly": false,
+      "isBillingSyncing": false,
+      "showRecommendationSections": true
+    }
+  },
+  {
+    "isDemoActive": true,
+    "isAwsConnected": true,
+    "statsLoading": false,
+    "stats": {
+      "totalServices": 0,
+      "monthlyAwsCost": 55,
+      "costSource": "actual",
+      "costEstimateCoverage": null
+    },
+    "gates": {
+      "hasBillingData": false,
+      "hasServicesOnly": false,
+      "isBillingSyncing": false,
+      "showRecommendationSections": true
+    }
+  },
+  {
+    "isDemoActive": true,
+    "isAwsConnected": true,
+    "statsLoading": true,
+    "gates": {
+      "hasBillingData": false,
+      "hasServicesOnly": false,
+      "isBillingSyncing": false,
+      "showRecommendationSections": true
+    }
+  },
+  {
+    "isDemoActive": true,
+    "isAwsConnected": true,
+    "statsLoading": true,
+    "stats": {
+      "totalServices": 0,
+      "monthlyAwsCost": 0,
+      "costSource": "estimated",
+      "costEstimateCoverage": null
+    },
+    "gates": {
+      "hasBillingData": false,
+      "hasServicesOnly": false,
+      "isBillingSyncing": false,
+      "showRecommendationSections": true
+    }
+  },
+  {
+    "isDemoActive": true,
+    "isAwsConnected": true,
+    "statsLoading": true,
+    "stats": {
+      "totalServices": 4,
+      "monthlyAwsCost": 0,
+      "costSource": "estimated",
+      "costEstimateCoverage": null
+    },
+    "gates": {
+      "hasBillingData": false,
+      "hasServicesOnly": false,
+      "isBillingSyncing": false,
+      "showRecommendationSections": true
+    }
+  },
+  {
+    "isDemoActive": true,
+    "isAwsConnected": true,
+    "statsLoading": true,
+    "stats": {
+      "totalServices": 4,
+      "monthlyAwsCost": 55,
+      "costSource": "actual",
+      "costEstimateCoverage": null
+    },
+    "gates": {
+      "hasBillingData": false,
+      "hasServicesOnly": false,
+      "isBillingSyncing": false,
+      "showRecommendationSections": true
+    }
+  },
+  {
+    "isDemoActive": true,
+    "isAwsConnected": true,
+    "statsLoading": true,
+    "stats": {
+      "totalServices": 0,
+      "monthlyAwsCost": 55,
+      "costSource": "actual",
+      "costEstimateCoverage": null
+    },
+    "gates": {
+      "hasBillingData": false,
+      "hasServicesOnly": false,
+      "isBillingSyncing": false,
+      "showRecommendationSections": true
+    }
+  }
+]

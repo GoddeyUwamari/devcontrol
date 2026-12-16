@@ -11,6 +11,7 @@ import { timeAgo } from './coverage'
 import { UnknownOwnerTip } from './UnknownOwnerTip'
 import { ATTENTION_DEFINITION, REDESIGN_COPY, dayText, type FormerHome } from './redesignModel'
 import { fromEarlierScanSuffix } from './allResources'
+import { NotCountedNote } from './NotCountedNote'
 
 /** Redesign (PR 3b) phone layout: each row a stacked block with its labels, so the list never scrolls sideways. */
 const PHONE_TABLE = 'max-sm:block'
@@ -102,7 +103,8 @@ export function Details({ row, redesign = false }: { row: AWSService; redesign?:
       {items.map(([term, value]) => (
         <div key={term} className="min-w-0">
           <dt className="text-label uppercase tracking-[0.04em] text-slate-600">{term}</dt>
-          <dd className="m-0 break-words text-slate-900">{value}</dd>
+          {/* Multi-region PR-6 (N-4, founder Q6): the row's not-counted note under the Issue, as on the row. */}
+          <dd className="m-0 break-words text-slate-900">{term === 'Issue' ? <>{value}<NotCountedNote row={row} /></> : value}</dd>
         </div>
       ))}
     </dl>
