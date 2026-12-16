@@ -18,12 +18,15 @@ export function computeDashboardAwsGates(params: {
   isDemoActive: boolean
   isAwsConnected: boolean
   statsLoading: boolean
-  stats: Pick<PlatformDashboardStats, 'totalServices' | 'monthlyAwsCost' | 'costSource' | 'costEstimateCoverage'> | undefined
+  stats: Pick<PlatformDashboardStats, 'totalServices' | 'listedResources' | 'monthlyAwsCost' | 'costSource' | 'costEstimateCoverage'> | undefined
 }) {
   const { isDemoActive, isAwsConnected, statsLoading, stats } = params
+  // Multi-region PR-6 (FD-B, L-3): "anything discovered?" reads every listed row (rows kept from an earlier
+  // plan or held by a billing hold included); the server sends listed_resources only when it differs.
+  const listed = stats ? stats.listedResources ?? stats.totalServices : 0
   const hasBillingData = !isDemoActive && !!stats && statsHasSpendFigure(stats)
-  const hasServicesOnly = !isDemoActive && !!stats && stats.totalServices > 0 && !hasBillingData
-  const isBillingSyncing = !isDemoActive && isAwsConnected && !statsLoading && !!stats && stats.totalServices === 0 && !hasBillingData
+  const hasServicesOnly = !isDemoActive && !!stats && listed > 0 && !hasBillingData
+  const isBillingSyncing = !isDemoActive && isAwsConnected && !statsLoading && !!stats && listed === 0 && !hasBillingData
   // Requires stats to have loaded at least once (or demo mode, where the
   // stats query never runs) -- otherwise this would show real-looking
   // "no recommendations yet" content during the brief window before the

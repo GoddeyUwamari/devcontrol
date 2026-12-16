@@ -32,6 +32,8 @@ export const platformStatsService = {
       teamsChange: 0,
       costSource: (result.cost_source as 'actual' | 'estimated') ?? 'estimated',
       costEstimateCoverage: estimateCoverageOf(result.cost_estimate_coverage),
+      // Multi-region PR-6a: present only when it differs from total_services; a whole number ≥ 0 or nothing.
+      ...(Number.isInteger(result.listed_resources) && result.listed_resources >= 0 ? { listedResources: result.listed_resources as number } : {}),
     };
   },
 

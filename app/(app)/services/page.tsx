@@ -23,7 +23,7 @@ import { isServicesRedesignEnabled } from './servicesRedesignFlag'
 import { ServicesOverview } from './ServicesOverview'
 import { SCAN_BUSY_TEXT, scanBusyAfter } from './scanBusy'
 import { REDESIGN_COPY, type DiscoverOutcome } from './redesignModel'
-import { fromEarlierScanSuffix } from './allResources'
+import { fromEarlierScanSuffix, listedResourcesOf } from './allResources'
 import { PLAN_COUNT_COPY } from '@/lib/plan/plan-count-copy'
 import { ResourceFocus } from './ResourceFocus'
 import { servicesDemoFixture } from '@/lib/demo/services-demo-fixture'
@@ -381,10 +381,13 @@ export default function ServicesPage() {
   // stopped/failed and no high-severity finding" -- no monitoring source exists
   // -- so real mode says "no flagged issues", and zero resources or a failed
   // request is never read as all-healthy.
+  // Multi-region PR-6 (L-3, founder Q2/Q3): "none" means nothing LISTED (/stats' regions facet: rows from an
+  // earlier scan, kept from an earlier plan or held included), never a counted total of 0; numbers shown stay counted.
+  const listedServices = isDemoActive ? undefined : listedResourcesOf(displayStats)
   const serviceDataState: 'loading' | 'unavailable' | 'none' | 'present' = isDemoActive ? 'present'
     : statsLoading ? 'loading'
     : error ? 'unavailable'
-    : totalServices === 0 ? 'none'
+    : (listedServices ?? totalServices) === 0 ? 'none'
     : 'present'
   const serviceStatusHeadline = serviceDataState === 'loading' ? 'Loading…'
     : serviceDataState === 'unavailable' ? 'Resource data unavailable'
