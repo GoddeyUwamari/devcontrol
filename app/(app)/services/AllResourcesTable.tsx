@@ -1,6 +1,7 @@
 'use client'
 
 import { earlierRegionsOf, showsEarlierScanCopy } from '@/lib/multi-region/earlier-scan-copy'
+import { PLAN_COUNT_COPY } from '@/lib/plan/plan-count-copy'
 import { Fragment, useId, useState } from 'react'
 import { CheckCircle2, Layers, RefreshCw, Scan, SearchX } from 'lucide-react'
 import type { AWSService, AWSServicesPage, ServicesCoverage } from '@/lib/services/aws-services.service'
@@ -14,8 +15,10 @@ import { allResourcesScope, REDESIGN_COPY, formerHomeOf } from './redesignModel'
 import type { StatsState } from './SummaryTiles'
 import {
   type AllResourcesFilters, type ShowFilter, MAX_SEARCH_LENGTH,
-  countsAreNarrowed, filterMissTitle, fromEarlierScanSuffix, hasActiveFilter, isPositiveEmpty, listHeaderCount, regionOptionLabel, showsNoFlaggedLine,
+  countsAreNarrowed, filterMissTitle, filteredHeaderSuffix, hasActiveFilter, isPositiveEmpty, listHeaderCount, listedResourcesOf, planHeaderParts, planListLines, regionOptionLabel, showsNoFlaggedLine,
 } from './allResources'
+import type { PlanActions } from './usePlanActions'
+import { NotCountedNote } from './NotCountedNote'
 
 export type AllResourcesState =
   | { status: 'loading' }
@@ -78,7 +81,9 @@ function Row({ row, explainUnknown = false, redesign = false }: { row: AWSServic
             </p>
           ) : <span className="text-slate-600">None flagged</span>}
           {/* RC-M1 (multi-region default-on PR-1, OD-5): a row of a region not scanned now says so (C-5). */}
-          {row.from_earlier_scan && <span data-testid="from-earlier-scan" className="block text-meta text-slate-600">{REDESIGN_COPY.fromEarlier}</span>}
+          {/* Multi-region PR-6 (D4, D7, FD-2): else the server's one reason for leaving the row out of the plan count
+              (D9: an earlier scan wins). One slot, so unmarked rows render byte for byte as before (useId paths). */}
+          {row.from_earlier_scan ? <span data-testid="from-earlier-scan" className="block text-meta text-slate-600">{REDESIGN_COPY.fromEarlier}</span> : <NotCountedNote row={row} />}
         </td>
         <td className="px-3 py-3 whitespace-nowrap text-slate-600">{row.last_seen_at ? timeAgo(row.last_seen_at, now) : '—'}</td>
       </tr>
@@ -91,6 +96,32 @@ function Row({ row, explainUnknown = false, redesign = false }: { row: AWSServic
   )
 }
 
+const ACTION_CLASS = 'whitespace-nowrap font-medium text-violet-700 underline'
+
+/**
+ * Multi-region PR-6 (MK-3, MK-4; locked render.tsx headerCount): the lines under the header, unfiltered
+ * only. Held rows first, then rows not on the plan (D9, founder Q5). "Update billing" (Customer Portal)
+ * only when allowed; "Upgrade to keep them current" only when Billing offers an upgrade and not held.
+ */
+function PlanListLines({ billingHold, notOnPlan, actions }: { billingHold: number; notOnPlan: number; actions: PlanActions | undefined }) {
+  return (
+    <>
+      {billingHold > 0 && (
+        <p data-testid="billing-hold-line" className="m-0 px-4 sm:px-5 pb-3 text-meta text-slate-600">
+          {PLAN_COUNT_COPY.holdLine(billingHold)}
+          {actions?.canUpdateBilling && <>{' '}<button type="button" data-action="open-customer-portal" onClick={actions.onUpdateBilling} disabled={actions.portalBusy} className={ACTION_CLASS}>{PLAN_COUNT_COPY.updateBilling}</button></>}
+        </p>
+      )}
+      {notOnPlan > 0 && (
+        <p data-testid="not-on-plan-line" className="m-0 px-4 sm:px-5 pb-3 text-meta text-slate-600">
+          {PLAN_COUNT_COPY.listNotOnPlan(notOnPlan)}
+          {actions?.showUpgradeLink && <>{' '}<a href="/settings/billing/upgrade" className={ACTION_CLASS}>{PLAN_COUNT_COPY.upgradeKeepCurrent}</a></>}
+        </p>
+      )}
+    </>
+  )
+}
+
 /**
  * All resources (Phase 1, PR S1-D): every resource of the organization, paged
  * and filtered by the server (S1-A's params), in the attention order. Replaces
@@ -99,7 +130,7 @@ function Row({ row, explainUnknown = false, redesign = false }: { row: AWSServic
  */
 export function AllResourcesTable({
   state, filters, searchInput, onSearchInput, onFilters, onClearFilters, onPage,
-  stats, coverage, knownNoAccount, teamSelectRef, isDiscovering, onAutoDiscover, scanRunning = false, redesign = false,
+  stats, coverage, knownNoAccount, teamSelectRef, isDiscovering, onAutoDiscover, scanRunning = false, redesign = false, planActions,
 }: {
   state: AllResourcesState
   filters: AllResourcesFilters
@@ -123,6 +154,8 @@ export function AllResourcesTable({
    * (Scan now in the header is the only primary one), the Unknown tooltip.
    */
   redesign?: boolean
+  /** Multi-region PR-6: what the held / not-on-plan lines may offer (usePlanActions); absent = nothing. */
+  planActions?: PlanActions
 }) {
   const ids = useId()
   const id = (name: string) => `${ids}-${name}`
@@ -143,6 +176,10 @@ export function AllResourcesTable({
   const total = header?.total
   // The organization's total, only from loaded /stats: never a number from a failed or loading request.
   const orgTotal = !stats.loading && !stats.unavailable && typeof statsData?.total === 'number' ? statsData.total : undefined
+  // Multi-region PR-6 (L-3, founder Q2): "anything listed?" reads every listed row, unfiltered (rows from an earlier
+  // scan, kept from an earlier plan or held included), never the counted total; only from loaded /stats.
+  const orgListed = !stats.loading && !stats.unavailable ? listedResourcesOf(statsData) : undefined
+  const lines = planListLines(page, filters)
 
   const showOptions: { value: ShowFilter; label: string }[] = [
     { value: 'all', label: 'All' },
@@ -173,8 +210,8 @@ export function AllResourcesTable({
   } else if (state.page.pagination.total === 0) {
     const n = orgTotal
     const noAccount = coverage ? !coverage.account.connected : knownNoAccount
-    // No resources at all (loaded /stats total 0): the no-filter states, whatever the filters.
-    const unfilteredState = !filtered || n === 0
+    // No resources at all (nothing listed, from loaded /stats): the no-filter states, whatever the filters.
+    const unfilteredState = !filtered || orgListed === 0
     if (unfilteredState && noAccount) {
       body = (
         <div className="px-5 sm:px-12 py-12 text-center">
@@ -208,7 +245,7 @@ export function AllResourcesTable({
           )}
         </div>
       )
-    } else if (isPositiveEmpty(filters) && n !== 0) {
+    } else if (isPositiveEmpty(filters) && orgListed !== 0) {
       // The count only when /stats is loaded; otherwise the state without it.
       body = (
         <div className="px-5 py-10 text-center">
@@ -275,11 +312,14 @@ export function AllResourcesTable({
   const noFlagged = page?.counts.no_flagged_issues
   return (
     <section aria-labelledby={id('heading')} className="bg-white rounded-xl border border-slate-200 overflow-hidden mb-6">
+      {/* The header and the PR-6 lines share one child slot of the section, so the rows' useId paths (static
+          markup) stay as before for a workspace with nothing marked (PR-6b identity). */}
+      <>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-slate-100 px-4 py-3.5">
         <h2 id={id('heading')} className="m-0 text-section text-slate-900">All resources</h2>
         {typeof total === 'number' && (
           <span className="text-ui text-slate-600">
-            {plural(total, 'resource')}{filtered ? ` matching current filters${fromEarlierScanSuffix(header?.fromEarlierScan ?? 0)}` : scope ? ` ${scope}` : ''}
+            {plural(total, 'resource')}{filtered ? ` matching current filters${filteredHeaderSuffix({ fromEarlierScan: header?.fromEarlierScan ?? 0, ...planHeaderParts(page) })}` : scope ? ` ${scope}` : ''}
           </span>
         )}
         {typeof noFlagged === 'number' && noFlagged > 0 && showsNoFlaggedLine(filters) && (
@@ -288,6 +328,8 @@ export function AllResourcesTable({
           </span>
         )}
       </div>
+      <PlanListLines billingHold={lines.billingHold} notOnPlan={lines.notOnPlan} actions={planActions} />
+      </>
 
       <div className="flex flex-col gap-2 border-b border-slate-100 px-4 py-3">
         {/* Six filters in 1, 2, 3 or 6 equal columns, so every row is full: none is left alone on a second row. */}

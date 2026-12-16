@@ -4,7 +4,8 @@
  * states. Pure, so every filter → query rule is tested without rendering.
  */
 import { EARLIER_SCAN_COPY } from '@/lib/multi-region/earlier-scan-copy'
-import type { AWSService, AWSServicesPage, AWSServicesPageRequest } from '@/lib/services/aws-services.service'
+import { PLAN_COUNT_COPY } from '@/lib/plan/plan-count-copy'
+import type { AWSService, AWSServicesPage, AWSServicesPageRequest, AWSServicesStats } from '@/lib/services/aws-services.service'
 import { TYPE_DISPLAY } from './resourceTypes'
 import { REDESIGN_COPY } from './redesignModel'
 
@@ -110,13 +111,59 @@ export function regionOptionLabel(region: string, count: number, homeRegion: str
  * - Unfiltered, while rows from an earlier scan of regions not scanned now are listed (coverage
  *   earlier_regions; default-on PR-1, D5): the server's counts, which leave them out; the pager
  *   keeps the listed total.
+ * - Multi-region PR-6 (D6 (b), FD-2, L-4, FD-R2): rows kept from an earlier plan (not_on_plan) or held
+ *   by a billing hold (billing_hold) are handled the same way: unfiltered, while the server reports
+ *   them (counts.not_on_plan / counts.billing_hold present), the header shows the counted rows; with
+ *   a filter, the listed rows and the held / not-on-plan parts (0 when absent).
  * - Otherwise the listed total, exactly as before.
  */
 export function listHeaderCount(page: AWSServicesPage | null, filters: AllResourcesFilters, earlierScan: boolean): { total: number; fromEarlierScan: number } | undefined {
   if (!page) return undefined
   if (hasActiveFilter(filters)) return { total: page.pagination.total, fromEarlierScan: page.counts.from_earlier_scan ?? 0 }
-  if (!earlierScan) return { total: page.pagination.total, fromEarlierScan: 0 }
+  if (!earlierScan && !hasPlanMarks(page)) return { total: page.pagination.total, fromEarlierScan: 0 }
   return { total: page.counts.needs_attention + page.counts.no_flagged_issues, fromEarlierScan: 0 }
+}
+
+/** The filtered header's held and not-on-plan parts, from the same answer (0 when the key is absent). Filtered headers only. */
+export function planHeaderParts(page: AWSServicesPage | null | undefined): { billingHold: number; notOnPlan: number } {
+  return { billingHold: page?.counts.billing_hold ?? 0, notOnPlan: page?.counts.not_on_plan ?? 0 }
+}
+
+/** PR-6a (Q6): the server reports rows a billing hold keeps out or that are not on the plan (the key is present while any exist). */
+export function hasPlanMarks(page: AWSServicesPage | null | undefined): boolean {
+  return !!page && (page.counts.not_on_plan !== undefined || page.counts.billing_hold !== undefined)
+}
+
+/**
+ * The filtered header's suffixes after "{n} resources matching current filters", in the D9 order
+ * (founder Q5): from an earlier scan, then held, then not on the plan; each only when k > 0.
+ */
+export function filteredHeaderSuffix(header: { fromEarlierScan: number; billingHold: number; notOnPlan: number }): string {
+  return fromEarlierScanSuffix(header.fromEarlierScan)
+    + (header.billingHold > 0 ? PLAN_COUNT_COPY.filteredHold(header.billingHold) : '')
+    + (header.notOnPlan > 0 ? PLAN_COUNT_COPY.filteredNotOnPlan(header.notOnPlan) : '')
+}
+
+/**
+ * The lines under the All resources header (unfiltered only; MK-3, MK-4): how many listed rows are held
+ * by a billing hold and how many are not on the plan (0 = no line). Hold first, D9 (founder Q5).
+ */
+export function planListLines(page: AWSServicesPage | null, filters: AllResourcesFilters): { billingHold: number; notOnPlan: number } {
+  if (!page || hasActiveFilter(filters)) return { billingHold: 0, notOnPlan: 0 }
+  return { billingHold: page.counts.billing_hold ?? 0, notOnPlan: page.counts.not_on_plan ?? 0 }
+}
+
+/**
+ * Every LISTED resource of the organization, unfiltered (founder Q2, L-3, FD-B): the sum of /stats'
+ * regions facet, which the server computes over every listed row (rows from an earlier scan, kept from
+ * an earlier plan and held by a billing hold included; services.routes.ts), unlike /stats' total,
+ * which is the counted total. For "anything listed?" decisions only, never shown as a number.
+ * Falls back to total when the facet is absent (a response from before it existed).
+ */
+export function listedResourcesOf(stats: Pick<AWSServicesStats, 'total' | 'regions'> | null | undefined): number | undefined {
+  if (!stats) return undefined
+  if (Array.isArray(stats.regions)) return stats.regions.reduce((sum, r) => sum + (Number.isFinite(r.count) ? r.count : 0), 0)
+  return typeof stats.total === 'number' ? stats.total : undefined
 }
 
 /** FD-3 / FD-1: " · {k} from an earlier scan" after a count of listed rows, or '' when k is 0. */
