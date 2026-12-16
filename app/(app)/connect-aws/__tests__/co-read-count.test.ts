@@ -17,7 +17,7 @@ describe('v2 setup copy: Compute Optimizer read count', () => {
   it('states the number of reads the v2 template allows', () => {
     const template = JSON.parse(readFileSync(join(process.cwd(), 'lib/aws/cloudformation/devcontrol-role.v2.template.json'), 'utf8'))
     const actions = allowActions(template)
-    expect(actions).toHaveLength(4)
+    expect(actions).toHaveLength(5)
     expect(ITEM_CO_AFTER).toContain(`It allows ${WORDS[actions!.length]} reads from AWS Compute Optimizer`)
   })
 })
