@@ -31,6 +31,13 @@ export interface AWSService {
   attention_cause?: AttentionCause | null
   /** Multi-region default-on PR-1 (D5): an earlier scan's row in a region not scanned now; listed, in no count. */
   from_earlier_scan?: true
+  /**
+   * Multi-region PR-6a: why a listed row is not counted toward the plan's resource limit, server-marked,
+   * one reason per row (D9: an earlier-scan row carries from_earlier_scan instead); absent otherwise.
+   * default_vpc: a proven default VPC on a plan with a resource limit (still in page totals, D2);
+   * not_on_plan / billing_hold: a row kept from an earlier plan / held by a billing hold (D6 (b), FD-2).
+   */
+  not_counted_reason?: 'default_vpc' | 'not_on_plan' | 'billing_hold'
 }
 
 /**
@@ -328,7 +335,9 @@ export interface AWSServicesPage {
   // The type/env/search-filtered set split by needs_attention; needs_attention= does not narrow these.
   // Multi-region default-on PR-1 (FD-3, FD-1): from_earlier_scan, only while rows from an earlier scan
   // are listed, is how many of the pagination.total rows are marked from_earlier_scan.
-  counts: { needs_attention: number; no_flagged_issues: number; from_earlier_scan?: number }
+  // Multi-region PR-6a (Q6): not_on_plan / billing_hold, present while such rows exist, are how many of the
+  // pagination.total rows carry that not_counted_reason; those rows are in neither needs_attention nor no_flagged_issues.
+  counts: { needs_attention: number; no_flagged_issues: number; from_earlier_scan?: number; not_on_plan?: number; billing_hold?: number }
 }
 
 const awsServicesService = {

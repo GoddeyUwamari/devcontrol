@@ -17,7 +17,8 @@ import { UnownedCard } from './UnownedCard'
 import { SAMPLE_DATA_BANNER, type ServicesDemoFixture } from '@/lib/demo/services-demo-fixture'
 import { AllResourcesTable, type AllResourcesState } from './AllResourcesTable'
 import { NotCheckedCard } from './NotCheckedCard'
-import { type AllResourcesFilters, DEFAULT_FILTERS, allResourcesRequest, demoAllResourcesPage } from './allResources'
+import { type AllResourcesFilters, DEFAULT_FILTERS, allResourcesRequest, demoAllResourcesPage, listedResourcesOf } from './allResources'
+import { usePlanActions } from './usePlanActions'
 import { isServicesCoverageM6Enabled } from './servicesCoverageM6Flag'
 import { describeRegionCoverage } from './regionCoverage'
 import { RegionCoveragePanel } from './RegionCoveragePanel'
@@ -173,6 +174,8 @@ export function ServicesOverview({
     : listQuery.isError ? { status: 'error', retry: () => listQuery.refetch() }
     : { status: 'loading' }
   const listFailed = !demo && listQuery.isError && !knownNoAccount
+  // Multi-region PR-6 (founder Q4): the billing summary is read only while the list reports held or not-on-plan rows.
+  const planActions = usePlanActions(orgId, demo ? null : listQuery.data, realMode)
 
   // The controls above that open the list: each sets its filters and scrolls to it.
   const listRef = useRef<HTMLDivElement>(null)
@@ -230,7 +233,9 @@ export function ServicesOverview({
   const statsData = stats.stats
   // With no resources at all, the list below says why (no account, nothing
   // discovered); the attention and unowned cards have nothing to show.
-  const noResources = !stats.loading && statsData?.total === 0
+  // Multi-region PR-6 (L-3, founder Q2): "no resources" = nothing LISTED, unfiltered (never the counted total).
+  const listedResources = listedResourcesOf(statsData)
+  const noResources = !stats.loading && listedResources === 0
   const retryLoad = () => {
     onRetryLoad?.()
     if (listQuery.isError) listQuery.refetch()
@@ -282,7 +287,7 @@ export function ServicesOverview({
             notConnected
           />
           <NotConnectedCard className="mb-6" />
-          <YourServices state={registeredState} mappedToService={statsData?.mapped_to_service} totalResources={statsData?.total} redesign />
+          <YourServices state={registeredState} mappedToService={statsData?.mapped_to_service} totalResources={statsData?.total} listedResources={stats.loading ? undefined : listedResources} redesign />
         </>) : (<>
         {banner && (
           <ScanBanner view={banner} onDismiss={() => { setDismissedOutcome(outcome); scanNowRef.current?.focus() }} />
@@ -312,7 +317,7 @@ export function ServicesOverview({
             state={coverageState}
             statusHeadline={!stats.loading && listFailed ? 'Resource data unavailable' : statusHeadline}
             inTabWarnings={discovery.warnings}
-            storedResources={!stats.loading && (statsData?.total ?? 0) > 0}
+            storedResources={!stats.loading && (listedResources ?? 0) > 0}
           />
         )}
         {!noResources && (
@@ -322,7 +327,7 @@ export function ServicesOverview({
             redesign={{ needsAttention: stats.loading || stats.unavailable ? undefined : statsData?.needs_attention, formerHome: formerHomeOf(coverage), now }}
           />
         )}
-        <YourServices state={registeredState} mappedToService={statsData?.mapped_to_service} totalResources={statsData?.total} redesign />
+        <YourServices state={registeredState} mappedToService={statsData?.mapped_to_service} totalResources={statsData?.total} listedResources={stats.loading ? undefined : listedResources} redesign />
         {!noResources && statsData && !stats.loading && (
           <UnownedCard stats={statsData} onShowUnowned={() => showList({ show: 'unowned' })} onOpenTeamFilter={openTeamFilter} redesign />
         )}
@@ -342,6 +347,7 @@ export function ServicesOverview({
             isDiscovering={discovery.isDiscovering}
             onAutoDiscover={discovery.onAutoDiscover}
             scanRunning={scanIsRunning(coverage)}
+            planActions={planActions}
             redesign
           />
         </div>
@@ -372,7 +378,7 @@ export function ServicesOverview({
         state={coverageState}
         statusHeadline={!stats.loading && listFailed ? 'Resource data unavailable' : statusHeadline}
         inTabWarnings={discovery.warnings}
-        storedResources={!stats.loading && (statsData?.total ?? 0) > 0}
+        storedResources={!stats.loading && (listedResources ?? 0) > 0}
         regionView={regionView}
         now={regionView ? now : undefined}
       />
@@ -410,6 +416,7 @@ export function ServicesOverview({
           isDiscovering={discovery.isDiscovering}
           onAutoDiscover={discovery.onAutoDiscover}
           scanRunning={scanRunning}
+          planActions={planActions}
         />
       </div>
       {regionView && <RegionCoveragePanel view={regionView} now={now} />}

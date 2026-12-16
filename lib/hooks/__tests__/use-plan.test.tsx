@@ -169,3 +169,22 @@ describe("usePlan: entitlements by the enforced tier", () => {
     expect(p.lacksEntitlement("doraCustomBenchmarks")).toBe(true);
   });
 });
+
+// Multi-region PR-6b (R22-N2): billingHold is organization.entitlementHold, read, never inferred.
+describe("usePlan billingHold", () => {
+  function held(entitlementHold: unknown, organizationStatus = "ready", subscriptionTier: unknown = "starter") {
+    auth.value = {
+      organizationStatus,
+      organization: { id: "org-1", subscriptionTier, effectiveTier: "free", entitlementHold },
+      retryOrganizationLoad: retry,
+    };
+    return renderHook(() => usePlan()).result.current.billingHold;
+  }
+  it.each([["payment"], ["subscription_inactive"]])("%s: held", (v) => expect(held(v)).toBe(true));
+  it.each([[null], [undefined], [""], ["PAYMENT"], ["none"]])("%s: not held", (v) => expect(held(v)).toBe(false));
+  it("not held while the plan is loading or unreadable, whatever the field says", () => {
+    expect(held("payment", "loading")).toBe(false);
+    expect(held("payment", "error")).toBe(false);
+    expect(held("payment", "ready", "team")).toBe(false);
+  });
+});

@@ -1,0 +1,41 @@
+[
+  {
+    "totalServices": 0,
+    "activeDeployments": 0,
+    "monthlyAwsCost": 0,
+    "totalTeams": 0,
+    "servicesChange": 0,
+    "deploymentsChange": 0,
+    "costChange": 0,
+    "teamsChange": 0,
+    "costSource": "estimated",
+    "costEstimateCoverage": null
+  },
+  {
+    "totalServices": 12,
+    "activeDeployments": 2,
+    "monthlyAwsCost": 142.5,
+    "totalTeams": 3,
+    "servicesChange": 0,
+    "deploymentsChange": 0,
+    "costChange": 0,
+    "teamsChange": 0,
+    "costSource": "actual",
+    "costEstimateCoverage": null
+  },
+  {
+    "totalServices": 7,
+    "activeDeployments": 0,
+    "monthlyAwsCost": 0,
+    "totalTeams": 0,
+    "servicesChange": 0,
+    "deploymentsChange": 0,
+    "costChange": 0,
+    "teamsChange": 0,
+    "costSource": "estimated",
+    "costEstimateCoverage": {
+      "pricedResources": 2,
+      "totalResources": 7
+    }
+  }
+]

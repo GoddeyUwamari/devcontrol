@@ -1,0 +1,6 @@
+GET /api/platform/costs/summary
+GET /api/services {"needs_attention":true,"page":1,"limit":6}
+GET /api/services {"sort":"attention","page":1,"limit":50}
+GET /api/services/coverage
+GET /api/services/stats
+GET accounts

@@ -465,7 +465,8 @@ describe('PB-2 / PB-2b the resource-limit prompt', () => {
   it('a 402 from GET /api/infrastructure shows it', async () => {
     m.responses['GET /api/infrastructure'] = fail(402)
     await renderSettled()
-    expect(screen.getByTestId('infra-limit-prompt')).toHaveTextContent("You've reached your resource limit.")
+    // Multi-region PR-6 (locked P.infraOverLimit): scheduled scans continue; upgrade to scan on demand again.
+    expect(screen.getByTestId('infra-limit-prompt')).toHaveTextContent("You've reached your plan's resource limit. Scheduled scans continue; upgrade your plan to scan on demand again.")
   })
   it('a 402 from Sync shows it', async () => {
     m.responses['POST /api/services/discover'] = fail(402)
@@ -566,8 +567,19 @@ describe('PB-1 plan banners and the limit prompt: the same text and links as the
   })
   it('the resource-limit prompt (402)', async () => {
     m.responses['GET /api/infrastructure'] = fail(402)
-    const { off, on } = await both(/reached your resource limit/)
+    const { off, on } = await both(/reached your plan's resource limit/)
     expect(on).toEqual(off)
+    expect(on.text).toContain("Scheduled scans continue; upgrade your plan to scan on demand again.")
+    expect(on.hrefs).toEqual(['/settings/billing/upgrade'])
+  })
+  it('the resource-limit prompt (402) on a billing hold: the held sentence on both pages (R21-M1, R22-N1)', async () => {
+    m.plan = { ...m.plan, billingHold: true }
+    m.responses['GET /api/infrastructure'] = fail(402)
+    const { off, on } = await both(/reached your plan's resource limit/)
+    expect(on).toEqual(off)
+    expect(on.text).toContain("Scheduled scans continue; on-demand scans are paused while your payment needs attention.")
+    expect(on.text).not.toMatch(/upgrade your plan/i)
+    // The prompt's own button is one of the six D11 prompts: unchanged.
     expect(on.hrefs).toEqual(['/settings/billing/upgrade'])
   })
 })
@@ -701,9 +713,13 @@ describe('polling, observed on a fake clock', () => {
     const { client } = await renderSettled()
     const queries = client.getQueryCache().getAll()
     expect(queries.map((q) => q.queryKey[0]).sort()).toEqual([
-      'account-security-findings', 'cost-recommendations-stats', 'infra-overview-attention', 'infra-overview-limit',
+      'account-security-findings', 'billing-summary', 'cost-recommendations-stats', 'infra-overview-attention', 'infra-overview-limit',
       'platform-cost-summary', 'services-coverage', 'services-stats',
     ])
+    // Multi-region PR-6 (G-7): the billing summary is registered but read on stored Free only; this plan is Pro.
+    const billing = queries.find((q) => q.queryKey[0] === 'billing-summary')!
+    expect(billing.state.dataUpdateCount + billing.state.errorUpdateCount).toBe(0)
+    expect(m.calls.some((c) => c.endpoint === 'GET /api/stripe/subscription')).toBe(false)
     for (const q of queries) {
       const o = q.options as { refetchInterval?: unknown; refetchOnWindowFocus?: unknown }
       if (q.queryKey[0] === 'services-coverage') expect(typeof o.refetchInterval).toBe('function')
