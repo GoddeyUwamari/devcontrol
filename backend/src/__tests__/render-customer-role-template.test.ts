@@ -63,9 +63,10 @@ describe('render-customer-role-template', () => {
     expect(result.status).toBe(0);
     const rendered = fs.readFileSync(out, 'utf8');
     expect(rendered).toBe(sourceV2.replace('{{PLATFORM_ACCOUNT_ID}}', ACCOUNT));
-    // The source-SHA check accepts these bytes only: the printed hash is the literal v2 pin.
+    // The source-SHA check accepts these bytes only: the printed hash is the literal v2 pin
+    // (re-pinned once, 2026-12-16: v2 unpublished; RDS read added before G6; TT9 REPINS).
     expect(result.stdout).toBe(
-      'Source SHA-256 347d253a13b1c28c1b306970f3f01def57a93e3deb69bcebf69c734a45d040b0  devcontrol-role.v2.template.json\n'
+      'Source SHA-256 ae9d1bf5f507cfbcca00c0174916d671addd39ca48ef02c2441955d904d336ec  devcontrol-role.v2.template.json\n'
       + `SHA-256 ${sha256(rendered)}  devcontrol-role.v2.json\n`
     );
     expect(JSON.parse(rendered).Description).toBe('DevControl connection role (template v2)');

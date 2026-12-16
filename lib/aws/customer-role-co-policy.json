@@ -8,7 +8,8 @@
         "compute-optimizer:GetEnrollmentStatus",
         "compute-optimizer:GetEC2InstanceRecommendations",
         "compute-optimizer:GetECSServiceRecommendations",
-        "compute-optimizer:GetIdleRecommendations"
+        "compute-optimizer:GetIdleRecommendations",
+        "compute-optimizer:GetRDSDatabaseRecommendations"
       ],
       "Resource": "*"
     },
