@@ -221,3 +221,29 @@ describe('row details panel (N-4, founder Q6)', () => {
     expect(notes()).toEqual([])
   })
 })
+
+describe('review L-2: no "0" in the empty-state sentences while rows are listed (counted 0)', () => {
+  const MISS_NO_NUMBER = 'Try a different resource type, or clear filters to see all resources.'
+  it('MK-3b, Type filter with no match: the filter-miss sentence without a number', () => {
+    show(page([], { extra: { not_on_plan: 0 } }), mk3bRows, { filters: { ...DEFAULT_FILTERS, type: 'ec2' } })
+    expect(screen.getByText(MISS_NO_NUMBER)).toBeInTheDocument()
+    expect(document.body.textContent).not.toMatch(/\b0 resources?\b(?! matching)/)
+  })
+  it('MK-3b, Show = Needs attention with nothing flagged: the title without the "None of the 0" sentence', () => {
+    show(page([], { extra: { not_on_plan: 0 } }), mk3bRows, { filters: { ...DEFAULT_FILTERS, show: 'needs_attention' } })
+    expect(screen.getByText('Nothing needs attention right now')).toBeInTheDocument()
+    expect(screen.queryByText(/None of the/)).toBeNull()
+    expect(screen.getByRole('button', { name: 'Show all resources' })).toBeInTheDocument()
+  })
+  it('counted total above 0: both sentences keep the counted number, as before', () => {
+    const v = show(page([], { extra: { not_on_plan: 0 } }), mk3Rows, { filters: { ...DEFAULT_FILTERS, type: 'ec2' } })
+    expect(screen.getByText('Try a different resource type, or clear filters to see all 3 resources.')).toBeInTheDocument()
+    v.unmount()
+    show(page([], { extra: { not_on_plan: 0 } }), mk3Rows, { filters: { ...DEFAULT_FILTERS, show: 'needs_attention' } })
+    expect(screen.getByText('None of the 3 resources have a flagged issue.')).toBeInTheDocument()
+  })
+  it('nothing listed at all: the no-resources state, as before', () => {
+    show(page([]), [], { filters: { ...DEFAULT_FILTERS, show: 'needs_attention' } })
+    expect(screen.getByText('No resources discovered yet')).toBeInTheDocument()
+  })
+})

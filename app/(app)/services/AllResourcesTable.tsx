@@ -108,13 +108,13 @@ function PlanListLines({ billingHold, notOnPlan, actions }: { billingHold: numbe
     <>
       {/* The locked markup uses the one testid for both lines (render.tsx headerCount). */}
       {billingHold > 0 && (
-        <p data-testid="not-on-plan-line" className="m-0 px-4 sm:px-5 pb-3 text-meta text-slate-600">
+        <p data-testid="not-on-plan-line" className="m-0 px-4 pt-2.5 pb-3 text-meta text-slate-600">
           {PLAN_COUNT_COPY.holdLine(billingHold)}
           {actions?.canUpdateBilling && <>{' '}<button type="button" data-action="open-customer-portal" onClick={actions.onUpdateBilling} disabled={actions.portalBusy} className={ACTION_CLASS}>{PLAN_COUNT_COPY.updateBilling}</button></>}
         </p>
       )}
       {notOnPlan > 0 && (
-        <p data-testid="not-on-plan-line" className="m-0 px-4 sm:px-5 pb-3 text-meta text-slate-600">
+        <p data-testid="not-on-plan-line" className="m-0 px-4 pt-2.5 pb-3 text-meta text-slate-600">
           {PLAN_COUNT_COPY.listNotOnPlan(notOnPlan)}
           {actions?.showUpgradeLink && <>{' '}<a href="/settings/billing/upgrade" className={ACTION_CLASS}>{PLAN_COUNT_COPY.upgradeKeepCurrent}</a></>}
         </p>
@@ -209,7 +209,9 @@ export function AllResourcesTable({
       </div>
     )
   } else if (state.page.pagination.total === 0) {
-    const n = orgTotal
+    // Review L-2: a counted 0 while rows are listed (kept from an earlier plan, held, from an earlier scan) would read as
+    // "all 0 resources"; the sentences then take their existing no-number variants. Otherwise the counted total, as before.
+    const n = orgTotal === 0 && (orgListed ?? 0) > 0 ? undefined : orgTotal
     const noAccount = coverage ? !coverage.account.connected : knownNoAccount
     // No resources at all (nothing listed, from loaded /stats): the no-filter states, whatever the filters.
     const unfilteredState = !filtered || orgListed === 0

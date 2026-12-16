@@ -331,6 +331,14 @@ describe('heldStarter: billing hold, never not_on_plan', () => {
     expect((await get(heldStarter, '/services/stats')).stats.total).toBe(1);
     expect((await get(heldStarter, '/platform/stats/dashboard')).data).toMatchObject({ total_services: 1, listed_resources: 4 });
   });
+
+  it('/stats: the regions facet includes the held rows (PR-6b "anything listed?", review N-6): sum 4 = the unfiltered list total, total 1', async () => {
+    const { stats } = await get(heldStarter, '/services/stats');
+    expect(stats.total).toBe(1);
+    expect(stats.regions).toEqual([{ region: 'us-east-1', count: 4 }]);
+    const sum = stats.regions.reduce((n: number, r: { count: number }) => n + r.count, 0);
+    expect(sum).toBe((await get(heldStarter, '/services?page=1&limit=50')).pagination.total);
+  });
 });
 
 describe('heldOffEarlier: earlier scan first, each row left out once (T6)', () => {
