@@ -165,6 +165,8 @@ describe('fixes 6 and 7: Recent activity display wording (formatter only)', () =
     expect(costActivityMessage('Cost optimization found · Low-activity instance — up to $8.47/month (default estimate, price unknown)')).toBe('Cost opportunity found · Low-activity instance, up to $8.47/mo (default estimate)')
     expect(costActivityMessage('Cost optimization found · Old EBS Snapshot — less than $0.01/month opportunity (upper bound)')).toBe('Cost opportunity found · Old EBS snapshot, less than $0.01/mo')
     expect(costActivityMessage('Cost optimization found · Idle NAT Gateway — no dollar estimate')).toBe('Cost opportunity found · Idle NAT gateway, no dollar estimate')
+    // C3b (S9): the feed's own message for a log group kept forever (no basis: "no dollar estimate").
+    expect(costActivityMessage('Cost optimization found · Log Group With No Retention Limit — no dollar estimate')).toBe('Cost opportunity found · Log group with no retention limit, no dollar estimate')
     // An issue not in the list keeps its text; a message of another shape is unchanged.
     expect(costActivityMessage('Cost optimization found · Brand New Check — up to $1.00/month opportunity')).toBe('Cost opportunity found · Brand New Check, up to $1.00/mo')
     expect(costActivityMessage('Cost optimization found · no separator')).toBe('Cost optimization found · no separator')

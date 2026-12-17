@@ -114,6 +114,15 @@ import {
   type CloudWatchLogsUnusedCheckCounts,
   type NewestStreamRead,
 } from './cloudwatch-logs-unused-evaluation';
+import { CLOUDWATCH_LOGS_RETENTION_RULE } from '../config/cloudwatch-logs-retention-rule';
+import {
+  emptyCloudWatchLogsRetentionCounts,
+  judgeLogGroupRetention,
+  logGroupRetentionDescription,
+  logGroupRetentionFindingMetadata,
+  type CloudWatchLogsRetentionCheckCounts,
+  type UnusedRuleOutcome,
+} from './cloudwatch-logs-retention-evaluation';
 import { EKS_RESOURCE_TYPE } from '../config/eks-extended-support-rule';
 import {
   EKS_PRICE_EVIDENCE,
@@ -162,6 +171,7 @@ import {
   ISSUE_EBS_OLD_SNAPSHOT,
   ISSUE_NAT_GATEWAY_IDLE,
   ISSUE_CLOUDWATCH_LOG_GROUP_UNUSED,
+  ISSUE_CLOUDWATCH_LOG_GROUP_NO_RETENTION,
   ISSUE_EC2_RIGHTSIZING,
   ISSUE_EKS_EXTENDED_SUPPORT,
 } from '../config/optimization-rules';
@@ -367,6 +377,15 @@ interface DetectorResult {
   natIdle?: NatIdleCheckCounts;
   /** See DetectorObservation.cloudwatchLogsUnused. */
   cloudwatchLogsUnused?: CloudWatchLogsUnusedCheckCounts;
+  /** See DetectorObservation.cloudwatchLogsRetention. */
+  cloudwatchLogsRetention?: CloudWatchLogsRetentionCheckCounts;
+  /** See DetectorObservation.runUnknownCount. */
+  runUnknownCount?: number;
+  /**
+   * The unused log group check only (C3a), on success: the log retention check's own result (C3b, Rule A),
+   * judged from the same DescribeLogGroups listing and Rule B's verdicts. In memory only, never stored.
+   */
+  logGroupRetention?: DetectorResult;
   /** See DetectorObservation.ec2Rightsizing. */
   ec2Rightsizing?: Ec2RightsizingCheckCounts;
   /** See DetectorObservation.eksExtendedSupport. */
@@ -411,6 +430,15 @@ export interface DetectorObservation {
   natIdle?: NatIdleCheckCounts;
   /** The unused CloudWatch log group rule's counts by reason, below-floor summary and skipped names (no names). */
   cloudwatchLogsUnused?: CloudWatchLogsUnusedCheckCounts;
+  /** The CloudWatch log retention rule's counts by reason (C3b; no log group or policy names). */
+  cloudwatchLogsRetention?: CloudWatchLogsRetentionCheckCounts;
+  /**
+   * How many of unknownResourceIds this check adds to the run's "couldn't be fully checked" total, when
+   * that is fewer than all of them because another check of the same scan already counts the rest (C3b,
+   * plan Q2: a log group neither CloudWatch check could evaluate is counted once). Absent: all of them.
+   * unknownResourceIds itself stays complete: reconciliation and decisions' detection need every one.
+   */
+  runUnknownCount?: number;
   /** The EC2 rightsizing rule's state and counts by reason (C4b; no instance IDs). */
   ec2Rightsizing?: Ec2RightsizingCheckCounts;
   /** The EKS extended-support rule's counts by reason (no cluster names). */
@@ -639,6 +667,10 @@ class CostOptimizationService {
         this.detectEksExtendedSupport(clients, clients.region, scanAccountId),
         rightsizingReadPromise,
       ]);
+      // C3b (Rule A): judged inside the unused check from its own listing (one card per log group, Rule B wins).
+      // A failed listing fails both checks with the same class; no result at all (never expected) fails it 'error'.
+      const logRetention: DetectorResult = unusedLogGroups.logGroupRetention
+        ?? { success: false, issues: [], failureReason: unusedLogGroups.success ? 'error' : (unusedLogGroups.failureReason ?? 'error') };
       // C4b, home region only like the rest; idle wins, decided before anything is persisted.
       const rightsizing = rightsizingOn
         ? await this.detectEc2Rightsizing(clients, clients.region, scanAccountId, idleEC2, rightsizingRead, rightsizingNow)
@@ -710,6 +742,15 @@ class CostOptimizationService {
           unknownResourceIds: unusedLogGroups.unknownResourceIds,
           endActiveForUnknown: unusedLogGroups.endActiveForUnknown,
           cloudwatchLogsUnused: unusedLogGroups.cloudwatchLogsUnused,
+        },
+        {
+          issue: ISSUE_CLOUDWATCH_LOG_GROUP_NO_RETENTION,
+          success: logRetention.success, failureReason: logRetention.failureReason,
+          recommendations: logRetention.issues.map(toRequest),
+          unknownResourceIds: logRetention.unknownResourceIds,
+          endActiveForUnknown: logRetention.endActiveForUnknown,
+          runUnknownCount: logRetention.runUnknownCount,
+          cloudwatchLogsRetention: logRetention.cloudwatchLogsRetention,
         },
         {
           issue: ISSUE_EKS_EXTENDED_SUPPORT,
@@ -1608,16 +1649,43 @@ class CostOptimizationService {
    * No dollar figure (ruling D3): potentialSavings 0, no savings_basis ("No
    * dollar estimate"); severity is the shared calculateSeverity of no saving,
    * Low (ruling D4).
+   *
+   * C3b: a compatibility wrapper over detectLogGroups(). Rule B's result is
+   * exactly what it was; on success it also carries the log retention check's
+   * result (logGroupRetention, in memory only) for analyzeAllResources.
    */
   private async detectUnusedLogGroups(
     clients: Pick<AWSClients, 'cloudWatchLogs' | 'cloudWatch'>,
     region: string,
     now: Date = new Date()
   ): Promise<DetectorResult> {
+    const { unused, retention } = await this.detectLogGroups(clients, region, now);
+    return unused.success ? { ...unused, logGroupRetention: retention } : unused;
+  }
+
+  /**
+   * Both CloudWatch log group checks from ONE DescribeLogGroups listing: the
+   * unused rule (C3a, Rule B, above; unchanged) and then the log retention rule
+   * (C3b, Rule A: config/cloudwatch-logs-retention-rule.ts, applied by
+   * cloudwatch-logs-retention-evaluation.ts), which reads Rule B's verdict for
+   * each group: one card per group, Rule B wins (ruling D8); Rule B undecided
+   * -> Rule A couldn't check (plan Q1). Rule A makes no AWS call of its own. A
+   * failed, incomplete or missing listing fails both checks with the same
+   * class.
+   */
+  private async detectLogGroups(
+    clients: Pick<AWSClients, 'cloudWatchLogs' | 'cloudWatch'>,
+    region: string,
+    now: Date = new Date()
+  ): Promise<{ unused: DetectorResult; retention: DetectorResult }> {
+    const failBoth = (failureReason: CheckFailureReason): { unused: DetectorResult; retention: DetectorResult } => ({
+      unused: { success: false, issues: [], failureReason },
+      retention: { success: false, issues: [], failureReason },
+    });
     const logs = clients.cloudWatchLogs;
     if (!logs) {
       console.error('[UnusedLogGroups] no CloudWatch Logs client; the check is reported as failed');
-      return { success: false, issues: [], failureReason: 'error' };
+      return failBoth('error');
     }
     let listing: Listing<LogGroup>;
     try {
@@ -1627,39 +1695,70 @@ class CostOptimizationService {
       }, MAX_DESCRIBE_LOG_GROUPS_PAGES);
     } catch (error) {
       console.error('Error listing log groups for the unused check:', (error as Error)?.name ?? 'Error');
-      return { success: false, issues: [], failureReason: classifyCheckFailure(error) };
+      return failBoth(classifyCheckFailure(error));
     }
-    if (!listing.complete) return { success: false, issues: [], failureReason: 'too_many_resources' };
+    if (!listing.complete) return failBoth('too_many_resources');
 
     const window = logGroupUnusedWindow(now);
     const issues: OptimizationIssue[] = [];
     const unknownResourceIds: string[] = [];
     const counts = emptyCloudWatchLogsUnusedCounts();
     const done = (): DetectorResult => ({ success: true, issues, unknownResourceIds, endActiveForUnknown: true, cloudwatchLogsUnused: counts });
+    // C3b: Rule B's verdict per log group name, for Rule A's precedence (review L-1, ruling D8).
+    // - Rule B flagged ANY entry of the name: its card stands for the log group, so Rule A yields
+    //   (a name listed twice, e.g. a group recreated mid-listing, never gets two cards).
+    // - Otherwise only the verdict on the first listing entry of the name is kept (by identity, not by
+    //   when Rule B decides it), because Rule A judges that same entry: a later duplicate decided
+    //   earlier must not stand in, and Rule A's evidence never mixes two entries.
+    const unusedOutcome = new Map<string, UnusedRuleOutcome>();
+    const firstEntry = new Map<string, LogGroup>();
+    const recordOutcome = (group: LogGroup & { logGroupName: string }, outcome: UnusedRuleOutcome) => {
+      if (outcome === 'flagged') unusedOutcome.set(group.logGroupName, 'flagged');
+      else if (firstEntry.get(group.logGroupName) === group && !unusedOutcome.has(group.logGroupName)) unusedOutcome.set(group.logGroupName, outcome);
+    };
 
     const candidates: Array<{ group: LogGroup & { logGroupName: string }; storedBytes: number; createdAt: Date }> = [];
     for (const group of listing.items) {
       if (typeof group.logGroupName !== 'string' || group.logGroupName === '') continue;
       const named = group as LogGroup & { logGroupName: string };
+      if (!firstEntry.has(named.logGroupName)) firstEntry.set(named.logGroupName, named);
       counts.evaluated += 1;
       const scope = judgeLogGroupScope(named, window);
       if (scope.kind === 'excluded') {
         counts.excluded[scope.reason] += 1;
+        recordOutcome(named, scope.reason);
       } else if (scope.kind === 'below_floor') {
         counts.below_floor.count += 1;
         counts.below_floor.stored_bytes += scope.storedBytes;
+        recordOutcome(named, 'below_floor');
       } else if (scope.kind === 'couldnt_check') {
         counts.couldnt_check[scope.reason] += 1;
         unknownResourceIds.push(named.logGroupName);
+        recordOutcome(named, 'couldnt_check');
       } else if (scope.kind === 'skipped') {
         counts.skipped[scope.reason] += 1;
         unknownResourceIds.push(named.logGroupName);
+        recordOutcome(named, scope.reason);
       } else {
         candidates.push({ group: named, storedBytes: scope.storedBytes, createdAt: scope.createdAt });
       }
     }
-    if (candidates.length === 0) return done();
+    if (candidates.length > 0) await this.judgeUnusedCandidates(clients.cloudWatch, logs, candidates, window, region, now, { issues, unknownResourceIds, counts, recordOutcome });
+    const unused = done();
+    return { unused, retention: this.judgeLogRetention(listing.items, unusedOutcome, unknownResourceIds, region, now) };
+  }
 
+  /** Rule B's metric and newest-stream steps for its candidates (C3a, unchanged; moved out of detectLogGroups for C3b). */
+  private async judgeUnusedCandidates(
+    cloudWatch: AWSClients['cloudWatch'],
+    logs: NonNullable<AWSClients['cloudWatchLogs']>,
+    candidates: Array<{ group: LogGroup & { logGroupName: string }; storedBytes: number; createdAt: Date }>,
+    window: ReturnType<typeof logGroupUnusedWindow>,
+    region: string,
+    now: Date,
+    out: { issues: OptimizationIssue[]; unknownResourceIds: string[]; counts: CloudWatchLogsUnusedCheckCounts; recordOutcome: (group: LogGroup & { logGroupName: string }, outcome: UnusedRuleOutcome) => void },
+  ): Promise<void> {
+    const { issues, unknownResourceIds, counts, recordOutcome } = out;
     const { namespace, metric, dimension, stat, period_seconds } = CLOUDWATCH_LOGS_UNUSED_RULE.metric;
     const queries: BatchMetricQuery[] = candidates.map((candidate, i) => ({
       id: `ib${i}`,
@@ -1669,7 +1768,7 @@ class CostOptimizationService {
       period: period_seconds,
       stat,
     }));
-    const fetched = await fetchMetricDataBatchWithStatus(clients.cloudWatch, queries, window.start, window.end).catch((error) => {
+    const fetched = await fetchMetricDataBatchWithStatus(cloudWatch, queries, window.start, window.end).catch((error) => {
       console.error('[UnusedLogGroups] CloudWatch read failed; every candidate is reported as not checked:', (error as Error)?.name ?? 'Error');
       return null;
     });
@@ -1680,9 +1779,11 @@ class CostOptimizationService {
       const verdict = judgeIncomingBytes({ outcome: fetched?.statuses.get(id)?.outcome ?? 'query_failed', series: fetched?.results.get(id) ?? null }, window);
       if (verdict.kind === 'not_unused') {
         counts.not_flagged.ingested_metric += 1;
+        recordOutcome(candidate.group, 'not_unused');
       } else if (verdict.kind === 'couldnt_check') {
         counts.couldnt_check.cloudwatch_failed += 1;
         unknownResourceIds.push(candidate.group.logGroupName);
+        recordOutcome(candidate.group, 'couldnt_check');
       } else {
         quiet.push({ candidate, observed: verdict.observed });
       }
@@ -1695,15 +1796,18 @@ class CostOptimizationService {
       const name = candidate.group.logGroupName;
       if (verdict.kind === 'not_unused') {
         counts.not_flagged.ingested_stream += 1;
+        recordOutcome(candidate.group, 'not_unused');
         return;
       }
       if (verdict.kind === 'couldnt_check') {
         counts.couldnt_check[verdict.reason] += 1;
         unknownResourceIds.push(name);
+        recordOutcome(candidate.group, 'couldnt_check');
         return;
       }
 
       counts.flagged += 1;
+      recordOutcome(candidate.group, 'flagged');
       // No dollar figure (ruling D3): the shared severity of no saving is Low (ruling D4).
       const severity = this.calculateSeverity(0);
       issues.push({
@@ -1735,7 +1839,91 @@ class CostOptimizationService {
         },
       });
     });
-    return done();
+  }
+
+  /**
+   * The log retention rule (C3b, Rule A) over the unused check's own listing and
+   * its verdicts: no AWS call. Each log group name is judged once (the first
+   * listing entry of a name). No dollar figure, fixed Low (rulings D3/D4 and
+   * binding condition 1). Couldn't-check and skipped groups go in
+   * unknownResourceIds (complete, for reconciliation and decisions) with
+   * endActiveForUnknown; runUnknownCount leaves out the ones the unused check
+   * already counts, so the run counts each log group once (plan Q2).
+   */
+  private judgeLogRetention(
+    groups: readonly LogGroup[],
+    unusedOutcome: ReadonlyMap<string, UnusedRuleOutcome>,
+    unusedUnknownIds: readonly string[],
+    region: string,
+    now: Date,
+  ): DetectorResult {
+    const issues: OptimizationIssue[] = [];
+    const unknownResourceIds: string[] = [];
+    const counts = emptyCloudWatchLogsRetentionCounts();
+    const seen = new Set<string>();
+    for (const group of groups) {
+      if (typeof group.logGroupName !== 'string' || group.logGroupName === '' || seen.has(group.logGroupName)) continue;
+      seen.add(group.logGroupName);
+      const named = group as LogGroup & { logGroupName: string };
+      const unused = unusedOutcome.get(named.logGroupName) ?? 'couldnt_check';
+      counts.evaluated += 1;
+      const verdict = judgeLogGroupRetention(named, unused);
+      switch (verdict.kind) {
+        case 'below_floor':
+          counts.below_floor.count += 1;
+          counts.below_floor.stored_bytes += verdict.storedBytes;
+          break;
+        case 'excluded':
+          counts.excluded[verdict.reason] += 1;
+          break;
+        case 'not_flagged':
+          counts.not_flagged[verdict.reason] += 1;
+          break;
+        case 'yielded':
+          counts.yielded[verdict.to] += 1;
+          break;
+        case 'couldnt_check':
+          counts.couldnt_check[verdict.reason] += 1;
+          unknownResourceIds.push(named.logGroupName);
+          break;
+        case 'skipped':
+          counts.skipped[verdict.reason] += 1;
+          if (unused !== 'name_too_long') counts.name_too_long_not_in_unused += 1;
+          unknownResourceIds.push(named.logGroupName);
+          break;
+        case 'flagged': {
+          counts.flagged += 1;
+          if (verdict.retentionPolicyName !== null) counts.flagged_account_policy += 1;
+          // No dollar figure (rulings D3/D4): the shared severity of no saving is Low.
+          const severity = this.calculateSeverity(0);
+          issues.push({
+            resourceId: named.logGroupName,
+            resourceName: named.logGroupName,
+            resourceType: CLOUDWATCH_LOG_GROUP_RESOURCE_TYPE,
+            issue: ISSUE_CLOUDWATCH_LOG_GROUP_NO_RETENTION,
+            description: logGroupRetentionDescription({ storedBytes: verdict.storedBytes, retentionPolicyName: verdict.retentionPolicyName }),
+            potentialSavings: 0,
+            severity,
+            awsRegion: region,
+            metadata: {
+              ...logGroupRetentionFindingMetadata({
+                group: named,
+                storedBytes: verdict.storedBytes,
+                retentionPolicyName: verdict.retentionPolicyName,
+                unusedCheck: verdict.unusedCheck,
+                evaluatedAt: now,
+              }),
+              savings_note: CLOUDWATCH_LOGS_RETENTION_RULE.savings.reason,
+              severity_basis: SEVERITY_BASIS_FIXED_LOW_UNKNOWN_PRICE,
+            },
+          });
+          break;
+        }
+      }
+    }
+    const alreadyCounted = new Set(unusedUnknownIds);
+    const runUnknownCount = new Set(unknownResourceIds.filter((id) => !alreadyCounted.has(id))).size;
+    return { success: true, issues, unknownResourceIds, endActiveForUnknown: true, runUnknownCount, cloudwatchLogsRetention: counts };
   }
 
   /** A log group's newest log stream (newest event first, one stream); 'failed' on any error, never "none". */

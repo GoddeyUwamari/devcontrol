@@ -70,6 +70,8 @@ export const ISSUE_EBS_OLD_SNAPSHOT = 'Old EBS Snapshot';
 export const ISSUE_NAT_GATEWAY_IDLE = 'Idle NAT Gateway';
 // C3a (Rule B). The planned cloudwatch_unused_logs id is promoted (founder ruling D2).
 export const ISSUE_CLOUDWATCH_LOG_GROUP_UNUSED = 'Unused Log Group';
+// C3b (Rule A). The planned cloudwatch_log_retention id is promoted (founder ruling D2).
+export const ISSUE_CLOUDWATCH_LOG_GROUP_NO_RETENTION = 'Log Group With No Retention Limit';
 // C4b. The identity the ec2_rightsizing detector will write. The catalog rule
 // stays 'planned' (no `issue` on it) until C4b-on (switching rightsizing on) flips
 // it; publishing role contract v2 does not (Option B, Dec 9), nor does Compute
@@ -380,9 +382,12 @@ export const OPTIMIZATION_RULES: OptimizationRule[] = [
   {
     id: 'cloudwatch_log_retention',
     service: 'CloudWatch',
-    name: 'Excessive log retention',
-    detail: 'Log groups retaining data far longer than any compliance or operational need',
-    status: 'planned',
+    name: 'Log groups kept forever',
+    // Approved copy (c3b-plan.md §9 S4/S5, Dec 16; replaces the planned "Excessive log retention" row, same id);
+    // the floor is the shared conversion's display (ruling D9). No dollar amount.
+    detail: `Log groups set to never expire that store about ${CLOUDWATCH_LOGS_UNUSED_FLOOR_GB} GB or more; no dollar estimate, because the retention you need is yours to decide`,
+    status: 'implemented',
+    issue: ISSUE_CLOUDWATCH_LOG_GROUP_NO_RETENTION,
   },
 
   // ── Redshift ─────────────────────────────────────────────────────────

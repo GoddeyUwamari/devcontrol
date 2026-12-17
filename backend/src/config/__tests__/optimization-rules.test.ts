@@ -34,6 +34,7 @@ import {
   ISSUE_EBS_OLD_SNAPSHOT,
   ISSUE_NAT_GATEWAY_IDLE,
   ISSUE_EKS_EXTENDED_SUPPORT,
+  ISSUE_CLOUDWATCH_LOG_GROUP_NO_RETENTION,
 } from '../optimization-rules';
 
 describe('OPTIMIZATION_RULES: identity', () => {
@@ -85,6 +86,8 @@ describe('OPTIMIZATION_RULES: implemented vs planned truthfulness', () => {
     'nat_gateway_idle',
     // C3a (the planned id promoted, founder ruling D2)
     'cloudwatch_unused_logs',
+    // C3b (the planned id promoted, founder ruling D2)
+    'cloudwatch_log_retention',
     // EKS extended support (a new id; Stage A §18)
     'eks_extended_support',
   ].sort();
@@ -133,9 +136,10 @@ describe('OPTIMIZATION_RULES: implemented vs planned truthfulness', () => {
     expect(byId['nat_gateway_data_processing'].issue).toBeUndefined();
     // C3a (promoted planned id, no padding: founder ruling D2): 13 of 34, 21 planned, 8 services.
     // EKS extended support (a new id, Stage A §14): 14 of 35, 21 planned, 9 services.
-    expect(getImplementedOptimizationRules()).toHaveLength(14);
+    // C3b (promoted planned id, no padding: founder ruling D2): 15 of 35, 20 planned, 9 services.
+    expect(getImplementedOptimizationRules()).toHaveLength(15);
     expect(OPTIMIZATION_RULES).toHaveLength(35);
-    expect(OPTIMIZATION_RULES.filter((r) => r.status === 'planned')).toHaveLength(21);
+    expect(OPTIMIZATION_RULES.filter((r) => r.status === 'planned')).toHaveLength(20);
     expect(new Set(getImplementedOptimizationRules().map((r) => r.service)).size).toBe(9);
   });
 
@@ -158,7 +162,7 @@ describe('OPTIMIZATION_RULES: implemented vs planned truthfulness', () => {
     expect(byId['eks_extended_support'].detail).not.toMatch(/\b1\.\d+|billed|upgrade to/);
   });
 
-  it('C3a: unused log groups is the promoted planned id, active with its own issue; log retention stays planned until C3b', () => {
+  it('C3a: unused log groups is the promoted planned id, active with its own issue', () => {
     const byId = Object.fromEntries(OPTIMIZATION_RULES.map((r) => [r.id, r]));
     expect(byId['cloudwatch_unused_logs']).toEqual({
       id: 'cloudwatch_unused_logs',
@@ -168,8 +172,21 @@ describe('OPTIMIZATION_RULES: implemented vs planned truthfulness', () => {
       status: 'implemented',
       issue: 'Unused Log Group',
     });
-    expect(byId['cloudwatch_log_retention']).toMatchObject({ service: 'CloudWatch', status: 'planned' });
-    expect(byId['cloudwatch_log_retention'].issue).toBeUndefined();
+  });
+
+  it('C3b: log retention is the promoted planned id (same id), active with its own issue and the approved S4/S5 copy', () => {
+    const byId = Object.fromEntries(OPTIMIZATION_RULES.map((r) => [r.id, r]));
+    expect(byId['cloudwatch_log_retention']).toEqual({
+      id: 'cloudwatch_log_retention',
+      service: 'CloudWatch',
+      name: 'Log groups kept forever',
+      detail: 'Log groups set to never expire that store about 35.7 GB or more; no dollar estimate, because the retention you need is yours to decide',
+      status: 'implemented',
+      issue: 'Log Group With No Retention Limit',
+    });
+    expect(ISSUE_CLOUDWATCH_LOG_GROUP_NO_RETENTION).toBe('Log Group With No Retention Limit');
+    // The planned row's wording is gone (it claimed knowledge of compliance needs; review N-5).
+    expect(OPTIMIZATION_RULES.some((r) => r.name === 'Excessive log retention' || (r.service === 'CloudWatch' && /compliance/i.test(r.detail)))).toBe(false);
   });
 
   it('rds_rightsizing is retired to planned: no issue identity, and the detail says what evidence is missing', () => {
@@ -270,9 +287,9 @@ describe('service display names', () => {
     );
   });
 
-  it('the active services today are EC2 · EBS · RDS · S3 · Lambda · DynamoDB · NAT Gateway · EKS · CloudWatch (14 active checks, EKS extended support)', () => {
+  it('the active services today are EC2 · EBS · RDS · S3 · Lambda · DynamoDB · NAT Gateway · EKS · CloudWatch (15 active checks, C3b log retention)', () => {
     const summary = getOptimizationRuleSummary();
-    expect(summary.implementedCount).toBe(14);
+    expect(summary.implementedCount).toBe(15);
     expect(summary.services.filter((s) => s.implementedCount > 0).map((s) => s.displayName)).toEqual(['EC2', 'EBS', 'RDS', 'S3', 'Lambda', 'DynamoDB', 'NAT Gateway', 'EKS', 'CloudWatch']);
   });
 

@@ -63,6 +63,7 @@ export const SHORT_COST_ISSUE: Record<string, string> = {
   'Old EBS Snapshot': 'Old EBS snapshot',
   'Idle NAT Gateway': 'Idle NAT gateway',
   'Unused Log Group': 'Unused log group',
+  'Log Group With No Retention Limit': 'Log group with no retention limit',
   'EC2 Rightsizing': 'EC2 rightsizing',
   'EKS Extended Support': 'EKS extended support',
 }

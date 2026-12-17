@@ -35,7 +35,10 @@ const DETECTORS = [
 function stubDetectors(failing: readonly string[] = []) {
   for (const name of DETECTORS) {
     jest.spyOn(costOptimizationService as any, name).mockResolvedValue(
-      failing.includes(name) ? { success: false, issues: [], failureReason: 'permissions' } : { success: true, issues: [] }
+      failing.includes(name)
+        ? { success: false, issues: [], failureReason: 'permissions' }
+        // C3b: the unused log group check also carries the log retention check's result (one listing, two checks).
+        : name === 'detectUnusedLogGroups' ? { success: true, issues: [], logGroupRetention: { success: true, issues: [] } } : { success: true, issues: [] }
     );
   }
 }

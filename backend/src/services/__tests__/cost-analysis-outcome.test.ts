@@ -6,6 +6,8 @@ import { emptyNatIdleCounts } from '../nat-gateway-idle-evaluation';
 import { ISSUE_NAT_GATEWAY_IDLE } from '../../config/optimization-rules';
 import { ISSUE_EKS_EXTENDED_SUPPORT } from '../../config/optimization-rules';
 import { emptyEksExtendedSupportCounts } from '../eks-extended-support-evaluation';
+import { ISSUE_CLOUDWATCH_LOG_GROUP_NO_RETENTION } from '../../config/optimization-rules';
+import { emptyCloudWatchLogsRetentionCounts } from '../cloudwatch-logs-retention-evaluation';
 import type { DetectorObservation } from '../cost-optimization.service';
 import type { CreateRecommendationRequest } from '../../types';
 
@@ -150,9 +152,25 @@ describe('summarizeDetectors', () => {
     expect(failed.checks[0]).not.toHaveProperty('eks_extended_support');
   });
 
+  it('C3b: the log retention check adds its counts (no names) and counts only the unknown groups no other check counts', () => {
+    const counts = emptyCloudWatchLogsRetentionCounts();
+    Object.assign(counts, { evaluated: 3, flagged: 1 });
+    counts.couldnt_check.unused_unknown = 1;
+    counts.skipped.name_too_long = 1;
+    const observation: DetectorObservation = { ...ok(ISSUE_CLOUDWATCH_LOG_GROUP_NO_RETENTION, [], ['/placeholder/a', '/placeholder/b']), runUnknownCount: 1, cloudwatchLogsRetention: counts };
+    const summary = summarizeDetectors([observation], true, []);
+    expect(summary.checks[0]).toEqual({ rule_id: 'cloudwatch_log_retention', issue: ISSUE_CLOUDWATCH_LOG_GROUP_NO_RETENTION, outcome: 'complete', detected: 0, unknown: 1, cloudwatch_logs_retention: counts });
+    expect(summary.unknownResourceCount).toBe(1);
+    expect(JSON.stringify(summary.checks)).not.toContain('placeholder');
+    // runUnknownCount absent: every unknown ID counts (every other check, unchanged).
+    expect(summarizeDetectors([ok(ISSUE_CLOUDWATCH_LOG_GROUP_NO_RETENTION, [], ['/placeholder/a', '/placeholder/b'])], true, []).checks[0].unknown).toBe(2);
+    const failed = summarizeDetectors([{ ...bad(ISSUE_CLOUDWATCH_LOG_GROUP_NO_RETENTION), cloudwatchLogsRetention: counts }], true, []);
+    expect(failed.checks[0]).not.toHaveProperty('cloudwatch_logs_retention');
+  });
+
   it('every implemented rule can be named by a check', () => {
     const implemented = getOptimizationRules().filter((rule) => rule.status === 'implemented');
-    expect(implemented).toHaveLength(14);
+    expect(implemented).toHaveLength(15);
     for (const rule of implemented) expect(rule.issue).toEqual(expect.any(String));
   });
 });

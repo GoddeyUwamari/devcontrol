@@ -30,6 +30,7 @@ import {
   ISSUE_EBS_OLD_SNAPSHOT,
   ISSUE_NAT_GATEWAY_IDLE,
   ISSUE_CLOUDWATCH_LOG_GROUP_UNUSED,
+  ISSUE_CLOUDWATCH_LOG_GROUP_NO_RETENTION,
   ISSUE_EC2_RIGHTSIZING,
   ISSUE_EKS_EXTENDED_SUPPORT,
 } from '../config/optimization-rules';
@@ -110,6 +111,8 @@ const HOME_REGION_SCOPED_ISSUES: ReadonlySet<string> = new Set([
   ISSUE_NAT_GATEWAY_IDLE,
   // C3a: lists the home region only (DescribeLogGroups).
   ISSUE_CLOUDWATCH_LOG_GROUP_UNUSED,
+  // C3b: the same home-region listing as C3a.
+  ISSUE_CLOUDWATCH_LOG_GROUP_NO_RETENTION,
   // C4b: home region only (the idle check's DescribeInstances listing + Compute Optimizer there).
   ISSUE_EC2_RIGHTSIZING,
   // EKS extended support: lists the home region only (ListClusters with clients.eks).

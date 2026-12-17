@@ -666,7 +666,12 @@ describe('EKS extended support: wiring in analyzeAllResources (home region, run 
     const clients = { enabled: true, region, accountId: ACCOUNT, ec2: {}, rds: {}, s3: {}, lambda: {}, cloudWatch: {}, backup: {}, eks, getEKSClientForRegion: regional };
     jest.spyOn(AWSClientFactory, 'createClients').mockResolvedValue(clients as any);
     jest.spyOn(OptimizationRuleConfigService.prototype, 'resolveEffectiveConfig').mockResolvedValue({ ruleId: 'lambda_low_usage', parameterId: 'max_invocations', value: 10, source: 'default' } as any);
-    for (const detector of OTHER_DETECTORS) jest.spyOn(service, detector).mockResolvedValue({ success: true, issues: [] });
+    // C3b: the unused log group check also carries the log retention result (the commit-D stub shape).
+    for (const detector of OTHER_DETECTORS) {
+      jest.spyOn(service, detector).mockResolvedValue(
+        detector === 'detectUnusedLogGroups' ? { success: true, issues: [], logGroupRetention: { success: true, issues: [] } } : { success: true, issues: [] },
+      );
+    }
   }
 
   it('the issue is home-region scoped (reconciled in the home region, moved with a home region change)', () => {

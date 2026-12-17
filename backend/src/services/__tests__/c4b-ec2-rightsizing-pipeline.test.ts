@@ -98,6 +98,8 @@ function connect(setup: Setup = {}) {
     { ruleId: 'lambda_low_usage', parameterId: 'max_invocations', value: 10, source: 'default' } as any
   );
   for (const detector of OTHER_DETECTORS) jest.spyOn(service, detector).mockResolvedValue({ success: true, issues: [] });
+  // C3b: the unused log group check also carries the log retention check's result (one listing, two checks).
+  service.detectUnusedLogGroups.mockResolvedValue({ success: true, issues: [], logGroupRetention: { success: true, issues: [] } });
   return { computeOptimizer, clients };
 }
 

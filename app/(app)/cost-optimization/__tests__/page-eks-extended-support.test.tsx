@@ -2,7 +2,7 @@
  * EKS extended support on Cost Optimization, through the existing finding
  * presentation (no new screen), with the rule catalog served exactly as
  * GET /api/cost-recommendations/optimization-rules builds it from
- * backend/src/config/optimization-rules.ts: 14 active checks across 9
+ * backend/src/config/optimization-rules.ts: 15 active checks across 9
  * services, EKS among them; the check listed with its approved detail; the two
  * other EKS checks still planned.
  *
@@ -103,19 +103,19 @@ beforeEach(() => {
 })
 
 describe('EKS extended support: coverage comes from the registry', () => {
-  it('14 active checks across 9 services including EKS; the check listed and explained; node/pod capacity and underutilized nodes still planned', async () => {
+  it('15 active checks across 9 services including EKS; the check listed and explained; node/pod capacity and underutilized nodes still planned', async () => {
     const { container } = renderPage()
-    await waitFor(() => expect(screen.getByTestId('coverage-card-line')).toHaveTextContent(/^AWS cost optimization · 14 active checks$/))
+    await waitFor(() => expect(screen.getByTestId('coverage-card-line')).toHaveTextContent(/^AWS cost optimization · 15 active checks$/))
     // The catalog's total (35) is never shown (scan result banner PR).
     // Lookahead (?!\d|\.\d): "35." ending a sentence is caught; a decimal such as "35.7 GB" is not.
     expect(container.textContent).not.toMatch(/(?<![\d.])35(?!\d|\.\d)|of 35/)
     expect(screen.getByTestId('coverage-services-line')).toHaveTextContent(/^EC2 · EBS · RDS · S3 · Lambda · DynamoDB · NAT Gateway · EKS · CloudWatch$/)
     const names = within(screen.getByTestId('check-names')).getAllByRole('listitem').map((li) => li.textContent)
-    expect(names).toHaveLength(14)
+    expect(names).toHaveLength(15)
     expect(names).toContain('EKS extended support')
     expect(within(screen.getByTestId('how-checks-work')).getByText(EKS_DETAIL)).toBeInTheDocument()
     const planned = within(screen.getByTestId('planned-checks'))
-    expect(planned.getByText('Planned / Coming soon (21)')).toBeInTheDocument()
+    expect(planned.getByText('Planned / Coming soon (20)')).toBeInTheDocument()
     expect(planned.getByText(/EKS — Node\/pod capacity optimization/)).toBeInTheDocument()
     expect(planned.getByText(/EKS — Underutilized nodes/)).toBeInTheDocument()
     expect(planned.queryByText(/EKS extended support/)).not.toBeInTheDocument()
