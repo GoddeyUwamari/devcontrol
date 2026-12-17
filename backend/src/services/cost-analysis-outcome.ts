@@ -16,6 +16,7 @@ import type { OldSnapshotCheckCounts } from './ebs-old-snapshot-evaluation';
 import { AwsCallTimeoutError, isAccessDeniedError, isThrottlingError } from '../utils/awsCallPolicy';
 import type { NatIdleCheckCounts } from './nat-gateway-idle-evaluation';
 import type { CloudWatchLogsUnusedCheckCounts } from './cloudwatch-logs-unused-evaluation';
+import type { CloudWatchLogsRetentionCheckCounts } from './cloudwatch-logs-retention-evaluation';
 import type { Ec2RightsizingCheckCounts } from './ec2-rightsizing-evaluation';
 import type { EksExtendedSupportCheckCounts } from './eks-extended-support-evaluation';
 
@@ -72,6 +73,11 @@ export interface CostAnalysisCheck {
   nat_idle?: NatIdleCheckCounts;
   /** The unused CloudWatch log group check only (C3a), in the same shape plus the below-floor summary and skipped names. Counts only. */
   cloudwatch_logs_unused?: CloudWatchLogsUnusedCheckCounts;
+  /**
+   * The CloudWatch log retention check only (C3b), in the same shape plus yielded (to the unused check),
+   * flagged_account_policy and name_too_long_not_in_unused. Counts only, never log group or policy names.
+   */
+  cloudwatch_logs_retention?: CloudWatchLogsRetentionCheckCounts;
   /**
    * The EC2 rightsizing check only (C4b), in the same shape plus `state`: why there was
    * no AWS evidence (not enrolled, not available in the region, connection needs
@@ -145,13 +151,15 @@ export function summarizeDetectors(
       issue: observation.issue,
       outcome: observation.success ? 'complete' : 'failed',
       detected: observation.success ? observation.recommendations.length : 0,
-      unknown: observation.unknownResourceIds?.length ?? 0,
+      // C3b (plan Q2): a check may count fewer than its unknown IDs, when another check of this scan counts the rest.
+      unknown: observation.runUnknownCount ?? observation.unknownResourceIds?.length ?? 0,
       ...(observation.success ? {} : { failure_reason: observation.failureReason ?? 'error' }),
       ...(observation.success && observation.lowActivity ? { low_activity: observation.lowActivity } : {}),
       ...(observation.success && observation.rdsIdle ? { rds_idle: observation.rdsIdle } : {}),
       ...(observation.success && observation.oldSnapshots ? { old_snapshots: observation.oldSnapshots } : {}),
       ...(observation.success && observation.natIdle ? { nat_idle: observation.natIdle } : {}),
       ...(observation.success && observation.cloudwatchLogsUnused ? { cloudwatch_logs_unused: observation.cloudwatchLogsUnused } : {}),
+      ...(observation.success && observation.cloudwatchLogsRetention ? { cloudwatch_logs_retention: observation.cloudwatchLogsRetention } : {}),
       ...(observation.success && observation.ec2Rightsizing ? { ec2_rightsizing: observation.ec2Rightsizing } : {}),
       ...(observation.success && observation.eksExtendedSupport ? { eks_extended_support: observation.eksExtendedSupport } : {}),
     }));

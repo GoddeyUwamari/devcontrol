@@ -178,6 +178,12 @@ const COVERED_ELSEWHERE: Record<string, { file: string; detector: string; assert
     assertion: /potentialSavings: 0,[^]*expect\(issue\.metadata\.savings_basis\)\.toBeUndefined\(\)/,
     why: 'carries no dollar figure at all (C3a, founder ruling D3)',
   },
+  cloudwatch_log_retention: {
+    file: 'cost-optimization-cloudwatch-logs-retention.test.ts',
+    detector: 'detectLogGroups',
+    assertion: /expect\(issue\.potentialSavings\)\.toBe\(0\);[^]*expect\(issue\.metadata\)\.not\.toHaveProperty\('savings_basis'\)/,
+    why: 'carries no dollar figure at all (C3b, founder rulings D3/D4 and binding condition 1)',
+  },
 };
 
 beforeEach(() => {

@@ -1,8 +1,8 @@
 /**
  * C3a: unused CloudWatch log groups on Cost Optimization, with the rule catalog served exactly as
  * GET /api/cost-recommendations/optimization-rules builds it from backend/src/config/optimization-rules.ts, so
- * the coverage numbers come from the registry itself: "AWS cost optimization · 14 active checks" with
- * CloudWatch among the services, the check listed and explained, log retention still planned (until C3b).
+ * the coverage numbers come from the registry itself: "AWS cost optimization · 15 active checks" with
+ * CloudWatch among the services, the check listed and explained (C3b: log retention is active too, no longer planned).
  *
  * The rows: an unused log group finding reads "No dollar estimate" (grey) under the CloudWatch chip, Low, with
  * the approved description and its AWS-reported size (founder rulings D3, D4, D11). The Summary card collapses
@@ -115,18 +115,18 @@ beforeEach(() => {
 const summaryItems = () => within(screen.getByTestId('summary-lines')).getAllByRole('listitem').map((li) => li.textContent)
 
 describe('C3a: coverage comes from the registry', () => {
-  it('14 active checks across EC2 · EBS · RDS · S3 · Lambda · DynamoDB · NAT Gateway · EKS · CloudWatch; unused log groups listed and explained; log retention still planned', async () => {
+  it('15 active checks across EC2 · EBS · RDS · S3 · Lambda · DynamoDB · NAT Gateway · EKS · CloudWatch; unused log groups listed and explained; log retention no longer planned (C3b)', async () => {
     renderPage()
-    await waitFor(() => expect(screen.getByTestId('coverage-card-line')).toHaveTextContent(/^AWS cost optimization · 14 active checks$/))
+    await waitFor(() => expect(screen.getByTestId('coverage-card-line')).toHaveTextContent(/^AWS cost optimization · 15 active checks$/))
     expect(screen.getByTestId('coverage-services-line')).toHaveTextContent(/^EC2 · EBS · RDS · S3 · Lambda · DynamoDB · NAT Gateway · EKS · CloudWatch$/)
-    expect(screen.getByTestId('coverage-line')).toHaveTextContent(/^14 active checks across EC2 · EBS · RDS · S3 · Lambda · DynamoDB · NAT Gateway · EKS · CloudWatch\.$/)
+    expect(screen.getByTestId('coverage-line')).toHaveTextContent(/^15 active checks across EC2 · EBS · RDS · S3 · Lambda · DynamoDB · NAT Gateway · EKS · CloudWatch\.$/)
     const names = within(screen.getByTestId('check-names')).getAllByRole('listitem').map((li) => li.textContent)
-    expect(names).toHaveLength(14)
+    expect(names).toHaveLength(15)
     expect(names).toContain('Unused log groups')
     expect(within(screen.getByTestId('how-checks-work')).getByText(DETAIL)).toBeInTheDocument()
     const planned = within(screen.getByTestId('planned-checks'))
-    expect(planned.getByText('Planned / Coming soon (21)')).toBeInTheDocument()
-    expect(planned.getByText(/CloudWatch — Excessive log retention/)).toBeInTheDocument()
+    expect(planned.getByText('Planned / Coming soon (20)')).toBeInTheDocument()
+    expect(planned.queryByText(/Excessive log retention/)).not.toBeInTheDocument()
     expect(planned.queryByText(/Unused log groups/)).not.toBeInTheDocument()
   })
 })

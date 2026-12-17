@@ -19,8 +19,10 @@
 export const BYTES_PER_GB = 1024 * 1024 * 1024;
 
 /**
- * Rule B's stored-size floor, in bytes (founder ruling D9). A log group storing
- * fewer bytes is not listed; it is counted in the run's below-floor summary line.
+ * The stored-size floor of both C3 rules, in bytes (founder ruling D9): Rule B
+ * (unused, C3a) and Rule A (never expire, C3b) use this one constant. A log
+ * group storing fewer bytes is not listed; it is counted in the run's
+ * below-floor summary line.
  *
  * Internal derivation only (binding condition 1: never shown to customers; no
  * C3 copy states a dollar amount): $1.00 / $0.028 per GB-month (eu-north-1, the
