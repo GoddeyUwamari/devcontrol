@@ -495,7 +495,9 @@ describe('the discovery scan: asked once before forOrg; the context carries the 
     const source = readFileSync(join(__dirname, '..', 'awsResourceDiscovery.ts'), 'utf8').replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '');
     expect(source.match(/isComputeOptimizerEligible\(/g)).toHaveLength(1);
     expect(source.match(/ScanContext\.forOrg\([^\n]*/g)).toEqual(['ScanContext.forOrg(organizationId, { rightsizingEligible });']);
-    expect(source.indexOf('const rightsizingEligible = await isComputeOptimizerEligible(organizationId);')).toBeLessThan(source.indexOf('ScanContext.forOrg('));
+    const asked = source.indexOf('const rightsizingEligible = await isComputeOptimizerEligible(organizationId);');
+    expect(asked).toBeGreaterThan(-1);
+    expect(asked).toBeLessThan(source.indexOf('ScanContext.forOrg('));
     expect(source).not.toMatch(/organizationHasEntitlement|ec2RightsizingPlanIncludes/);
   });
 });
