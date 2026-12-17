@@ -49,6 +49,7 @@ import {
 } from '../aws-client-factory.service';
 import * as accountsRepository from '../../repositories/aws-accounts.repository';
 import { ScanContext } from '../scan-context';
+import * as healthRecorder from '../connection-health-recorder';
 import { AWSResourceDiscoveryService } from '../awsResourceDiscovery';
 import { OptimizationRuleConfigService } from '../optimization-rule-config.service';
 import { summarizeDetectors } from '../cost-analysis-outcome';
@@ -490,6 +491,78 @@ describe('the discovery scan: asked once before forOrg; the context carries the 
     expectNoRightsizing();
     expect(analysis.observations.map((o) => o.issue)).not.toContain(ISSUE_EC2_RIGHTSIZING);
   });
+
+  /**
+   * L-1 (ON-1 review): a scan's context as discovery builds it, from the organization's real eligibility
+   * answer through the REAL forOrg, createClients, clientsFor and buildClients. Only the edges are
+   * replaced: the account row, the AssumeRole call and the connection-health record.
+   */
+  async function contextOf(org: string): Promise<ScanContext> {
+    jest.spyOn(accountsRepository, 'requireEligibleAwsAccount').mockResolvedValue({
+      id: '00000000-0000-4000-8000-0000000000a1', org_id: org, account_id: ACCOUNT, role_arn: `arn:aws:iam::${ACCOUNT}:role/DevControlRole`,
+      external_id: 'placeholder-external-id', region: 'us-east-1', nickname: null, status: 'active', connected_at: null,
+    } as any);
+    jest.spyOn(AWSClientFactory, 'assumeAccountRole').mockResolvedValue({ credentials: CREDS, expiration: new Date(Date.now() + 3_600_000), attemptedAt: new Date(), roleUniqueId: null });
+    jest.spyOn(healthRecorder, 'recordScanAssumeSuccess').mockResolvedValue({ roleReplacedNow: false });
+    return ScanContext.forOrg(org, { rightsizingEligible: await isComputeOptimizerEligible(org) });
+  }
+  const OTHER_REGIONS = ['eu-west-1', 'ap-southeast-2'];
+  /**
+   * No network: these sets hold real SDK clients, so every `send` but the recorded Compute Optimizer
+   * one is replaced. Auto Scaling (the rightsizing pass's membership read) answers "in no group";
+   * any other send is refused and returned here, so a test can assert there was none.
+   */
+  function seal(clients: AWSClients): jest.SpyInstance[] {
+    const refused: jest.SpyInstance[] = [];
+    for (const [name, client] of Object.entries(clients)) {
+      if (name === 'computeOptimizer' || typeof (client as { send?: unknown } | null)?.send !== 'function') continue;
+      const send: jest.SpyInstance = jest.spyOn(client as { send: () => Promise<unknown> }, 'send');
+      if (name === 'autoScaling') send.mockResolvedValue({ AutoScalingInstances: [] });
+      else refused.push(send.mockRejectedValue(new Error(`${name}: no AWS call in this test`)));
+    }
+    return refused;
+  }
+
+  it.each(['free', 'starter', 'held-pro', 'unreadable'] as const)(
+    'gate on, %s: no Compute Optimizer client is built for any other region the scan covers (nor the home region)',
+    async (who) => {
+      gateOn();
+      if (who === 'unreadable') planUnreadable();
+      const context = await contextOf(await insertOrg(who === 'unreadable' ? 'pro' : who));
+      context.allowRegions(OTHER_REGIONS);
+      for (const region of OTHER_REGIONS) {
+        const clients = context.clientsFor(region);
+        seal(clients);
+        expect(clients.region).toBe(region);
+        expect(clients.ec2).toBeDefined();
+        expect(clients).not.toHaveProperty('computeOptimizer');
+      }
+      expect(context.clientsFor('us-east-1')).not.toHaveProperty('computeOptimizer');
+      expectNoRightsizing();
+    }
+  );
+
+  it.each(['pro', 'enterprise'] as const)(
+    'gate on, %s: unchanged: each other region\'s set has its Compute Optimizer client, and the cost pass never calls it (home region only)',
+    async (plan) => {
+      gateOn();
+      const org = await insertOrg(plan);
+      const context = await contextOf(org);
+      context.allowRegions(OTHER_REGIONS);
+      const otherRegionSends = OTHER_REGIONS.map((region) => jest.spyOn(context.clientsFor(region).computeOptimizer!, 'send'));
+      const refused = ['us-east-1', ...OTHER_REGIONS].flatMap((region) => seal(context.clientsFor(region)));
+      expect(refused.length).toBeGreaterThan(30);
+      expect(mockClientBuilt.mock.calls.map(([config]) => config.region)).toEqual(['us-east-1', ...OTHER_REGIONS]);
+
+      stubOtherDetectors();
+      jest.spyOn(service, 'detectLowActivityEC2Instances').mockResolvedValue({ success: true, issues: [], ec2Inventory: [ec2Instance(BUSY)] });
+      const analysis = await costOptimizationService.analyzeAllResources(org, context);
+      expect(analysis.observations.find((o) => o.issue === ISSUE_EC2_RIGHTSIZING)!.recommendations.map((r) => r.resource_id)).toEqual([BUSY]);
+      expect(sentCommands()).toEqual(['GetEnrollmentStatusCommand', 'GetEC2InstanceRecommendationsCommand']);
+      for (const send of [...otherRegionSends, ...refused]) expect(send).not.toHaveBeenCalled();
+      expect(mockClientBuilt).toHaveBeenCalledTimes(3);
+    }
+  );
 
   it('static: discovery asks once, before forOrg, and passes the answer to it', () => {
     const source = readFileSync(join(__dirname, '..', 'awsResourceDiscovery.ts'), 'utf8').replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '');

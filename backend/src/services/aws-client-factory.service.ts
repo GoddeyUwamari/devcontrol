@@ -289,7 +289,7 @@ export interface CreateClientsOptions {
    * (ScanContext.forOrg, CostOptimizationService.analyzeAllResources), and only after
    * isComputeOptimizerEligible (or, for the analyze route, the scan's own gate and plan check)
    * answered true. Every other caller (CloudWatch, alarms, observability readiness, Security
-   * Hub sync) never passes it and never reads the client.
+   * Hub sync, and validateCredentials below) never passes it and never reads the client.
    */
   computeOptimizer?: boolean;
 }

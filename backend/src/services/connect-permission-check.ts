@@ -459,13 +459,13 @@ async function rightsizingCapability(
 /**
  * Runs every probe at once, each cancelled after `timeoutMs`. Never throws.
  * Without credentials no call is made and every action is not_verified.
- * While the EC2 rightsizing gate is off (`rightsizingEnabled`, defaulting to the shared
- * gate isEc2RightsizingEnabled, which the scan uses too) no Compute Optimizer client is
- * built, none passed in `clients` is used, and the capability is not_verified.
+ * While `rightsizingEnabled` answers false, no Compute Optimizer client is built, none
+ * passed in `clients` is used, and the capability is not_verified.
  * C4b-on ON-1: Connect and Check again (aws.routes.ts) pass, as `rightsizingEnabled`, their
- * isComputeOptimizerEligible answer (the gate AND the plan, failing closed), so an
- * organization whose plan excludes EC2 rightsizing gets the gate-off behaviour above. The default (the gate alone) is for tests only; a static guard pins
- * that every production call passes the eligibility answer.
+ * isComputeOptimizerEligible answer (the EC2 rightsizing gate AND the plan, failing closed),
+ * so nothing is asked of Compute Optimizer while the gate is off, or for an organization
+ * whose plan excludes EC2 rightsizing. There is no default: `rightsizingEnabled` is required,
+ * and the compiler enforces it (a call that leaves it out does not type-check).
  */
 export async function runPermissionCheck(params: {
   credentials: TemporaryRoleCredentials | null;
@@ -474,12 +474,13 @@ export async function runPermissionCheck(params: {
   timeoutMs?: number;
   clients?: ProbeClients & OptionalProbeClients;
   now?: () => number;
-  rightsizingEnabled?: () => boolean;
+  /** Required, no default (ON-1 review L-2): the caller's isComputeOptimizerEligible answer. */
+  rightsizingEnabled: () => boolean;
   /** PR-2: the compare the rightsizing probe decides from (gate on only). Absent: unknown, no call. */
   rightsizing?: RightsizingProbeInput;
 }): Promise<PermissionCheckReport> {
   if (!params.credentials && !params.clients) return allNotVerified();
-  const rightsizingOn = (params.rightsizingEnabled ?? isEc2RightsizingEnabled)();
+  const rightsizingOn = params.rightsizingEnabled();
   let clients: ProbeClients & OptionalProbeClients;
   try {
     clients = params.clients ?? probeClientsFor(params.credentials!, params.region, rightsizingOn);

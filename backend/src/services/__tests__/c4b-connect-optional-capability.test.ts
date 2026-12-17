@@ -3,7 +3,7 @@
  * check, as an optional role contract v2 capability, behind the one EC2 rightsizing gate
  * (isEc2RightsizingEnabled, config/ec2-rightsizing-rule.ts) that the scan's detector uses too.
  *
- *   - gate off (the default: the catalog rule is planned): no Compute Optimizer client is
+ *   - gate off (today: the catalog rule is planned): no Compute Optimizer client is
  *     built, none passed in is used, no Compute Optimizer command is constructed or sent, and
  *     the capability is not_verified. A v1 role therefore writes no AccessDenied into the
  *     customer's CloudTrail.
@@ -50,10 +50,21 @@ import { storedReadiness, type StoredComputeOptimizerReadiness } from '../comput
 import * as rightsizingRule from '../../config/ec2-rightsizing-rule';
 import * as optimizationRules from '../../config/optimization-rules';
 import costOptimizationService from '../cost-optimization.service';
+import { isComputeOptimizerEligible } from '../aws-client-factory.service';
+import * as subscriptionMiddleware from '../../middleware/subscription.middleware';
 
 const ACTIONS = PERMISSION_CHECKS.map((c) => c.action);
 const creds = { accessKeyId: 'ASIAEXAMPLE', secretAccessKey: 'secret-example', sessionToken: 'token-example' };
 const on = () => true;
+/**
+ * What Connect and Check again pass (aws.routes.ts): the real isComputeOptimizerEligible answer, here
+ * for an organization whose plan includes EC2 rightsizing, so the shared gate alone decides it.
+ */
+async function routeAnswer(): Promise<() => boolean> {
+  jest.spyOn(subscriptionMiddleware, 'organizationHasEntitlement').mockResolvedValue(true);
+  const eligible = await isComputeOptimizerEligible('org-optional-capability');
+  return () => eligible;
+}
 const NOT_VERIFIED = { capability: 'ec2_rightsizing', action: 'compute-optimizer:GetEnrollmentStatus', status: 'not_verified' };
 
 /** A compare as compareRolePolicies returns it: role contract v2 with both managed policies (v2-ready) unless overridden. */
@@ -101,7 +112,7 @@ beforeEach(() => {
 });
 afterEach(() => jest.restoreAllMocks());
 
-describe('gate off (the default while ec2_rightsizing is planned): no Compute Optimizer client and no call', () => {
+describe('gate off (while ec2_rightsizing is planned): no Compute Optimizer client and no call', () => {
   it('the shared gate is off: the catalog rule is planned', () => {
     expect(optimizationRules.getOptimizationRules().find((r) => r.id === 'ec2_rightsizing')!.status).toBe('planned');
     expect(rightsizingRule.isEc2RightsizingEnabled()).toBe(false);
@@ -109,7 +120,7 @@ describe('gate off (the default while ec2_rightsizing is planned): no Compute Op
 
   it('a v1 role: no client used, no command built, no call; not_verified; the six checks all verified and unchanged', async () => {
     const send = jest.fn().mockRejectedValue(awsError('AccessDeniedException', 400));
-    const report = await runPermissionCheck({ credentials: creds, region: 'us-east-1', context: 'test', clients: clients(send) });
+    const report = await runPermissionCheck({ credentials: creds, region: 'us-east-1', context: 'test', clients: clients(send), rightsizingEnabled: await routeAnswer() });
     expect(send).not.toHaveBeenCalled();
     expect(mockCoCommandBuilt).not.toHaveBeenCalled();
     expect(mockCoClientBuilt).not.toHaveBeenCalled();
@@ -121,14 +132,14 @@ describe('gate off (the default while ec2_rightsizing is planned): no Compute Op
 
   it('a v2 role answering would be verified, but nothing is asked: not_verified', async () => {
     const send = jest.fn().mockResolvedValue({ status: 'Active' });
-    const report = await runPermissionCheck({ credentials: creds, region: 'us-east-1', context: 'test', clients: clients(send) });
+    const report = await runPermissionCheck({ credentials: creds, region: 'us-east-1', context: 'test', clients: clients(send), rightsizingEnabled: await routeAnswer() });
     expect(send).not.toHaveBeenCalled();
     expect(report.optional).toEqual([NOT_VERIFIED]);
   });
 
   it('a home region with no Compute Optimizer endpoint: still no call, and not_verified (the gate comes first)', async () => {
     const send = jest.fn();
-    const report = await runPermissionCheck({ credentials: creds, region: 'ca-west-1', context: 'test', clients: clients(send) });
+    const report = await runPermissionCheck({ credentials: creds, region: 'ca-west-1', context: 'test', clients: clients(send), rightsizingEnabled: await routeAnswer() });
     expect(send).not.toHaveBeenCalled();
     expect(report.optional).toEqual([NOT_VERIFIED]);
   });
@@ -141,7 +152,7 @@ describe('gate off (the default while ec2_rightsizing is planned): no Compute Op
   });
 
   it('runPermissionCheck on credentials alone (as Connect and Check again call it): no Compute Optimizer client, command or call', async () => {
-    const report = await runPermissionCheck({ credentials: creds, region: 'us-east-1', context: 'test' });
+    const report = await runPermissionCheck({ credentials: creds, region: 'us-east-1', context: 'test', rightsizingEnabled: await routeAnswer() });
     expect(mockCoClientBuilt).not.toHaveBeenCalled();
     expect(mockCoCommandBuilt).not.toHaveBeenCalled();
     expect(report.checks).toHaveLength(6);
@@ -149,7 +160,7 @@ describe('gate off (the default while ec2_rightsizing is planned): no Compute Op
   });
 
   it('no credentials: no call at all, and the capability is not_verified', async () => {
-    const report = await runPermissionCheck({ credentials: null, region: 'us-east-1', context: 'test' });
+    const report = await runPermissionCheck({ credentials: null, region: 'us-east-1', context: 'test', rightsizingEnabled: await routeAnswer() });
     expect(report.optional).toEqual([NOT_VERIFIED]);
     expect(mockCoClientBuilt).not.toHaveBeenCalled();
   });
@@ -310,11 +321,11 @@ describe('one gate: the scan detector and the permission check follow the same s
   const scanGate = () => (costOptimizationService as unknown as { rightsizingEnabled: () => boolean }).rightsizingEnabled();
   async function probeCalls(): Promise<number> {
     const send = jest.fn().mockResolvedValue({ status: 'Active' });
-    await runPermissionCheck({ credentials: creds, region: 'us-east-1', context: 'test', clients: clients(send), ...role(V2) });
+    await runPermissionCheck({ credentials: creds, region: 'us-east-1', context: 'test', clients: clients(send), rightsizingEnabled: await routeAnswer(), ...role(V2) });
     return send.mock.calls.length;
   }
 
-  it('the shared helper switched on: both the scan and the default permission check are on', async () => {
+  it('the shared helper switched on: both the scan and the permission check are on', async () => {
     jest.spyOn(rightsizingRule, 'isEc2RightsizingEnabled').mockReturnValue(true);
     expect(scanGate()).toBe(true);
     expect(await probeCalls()).toBe(1);
