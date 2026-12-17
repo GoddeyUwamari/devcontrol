@@ -392,6 +392,49 @@ describe('log retention: scope', () => {
     expect(names(retention)).toEqual(['/placeholder/twice']);
     expect(retention.cloudwatchLogsRetention?.evaluated).toBe(1);
   });
+
+  // Review L-1 (ruling D8): one name listed twice with DIFFERENT data in one listing (a group
+  // recreated mid-listing). Rule B decides scope-stage verdicts (too new, below the floor...) inside
+  // the listing loop and candidate verdicts (flagged, not unused) after it, so a later entry's
+  // verdict used to stand in for the first entry's, which Rule A judges.
+  it('dedup, different data: an old unused entry then a recreated too-new one gives one card, Rule B\'s (review L-1)', async () => {
+    const name = '/placeholder/recreated';
+    const { unused, retention } = await detect([forever(name), forever(name, { creationTime: NOW.getTime() - 2 * DAY })]);
+    const all = [...names(unused), ...names(retention)];
+    expect(all.filter((n) => n === name)).toHaveLength(1);
+    expect(names(unused)).toEqual([name]);
+    expect(retention.issues).toEqual([]);
+    expect(retention.cloudwatchLogsRetention?.yielded.unused).toBe(1);
+    expect(retention.cloudwatchLogsRetention?.evaluated).toBe(1);
+  });
+
+  it('dedup, different data: Rule A\'s evidence comes from the first entry only, never mixed with a later one (review L-1)', async () => {
+    const name = '/placeholder/recreated';
+    const recreated = NOW.getTime() - 2 * DAY;
+    // Entry 1: old, active in the metric (Rule B: not unused). Entry 2: same name, too new.
+    const { unused, retention } = await detect([forever(name), forever(name, { creationTime: recreated, storedBytes: 2 * BIG })], {
+      metrics: { [name]: ACTIVE },
+    });
+    expect(unused.issues).toEqual([]);
+    expect(names(retention)).toEqual([name]);
+    expect(retention.issues[0].metadata.cloudwatch_logs_no_retention).toMatchObject({
+      unused_check: 'not_unused',
+      creation_time: new Date(OLD).toISOString(),
+      stored_bytes: BIG,
+    });
+    expect(retention.issues[0].description).toBe(S2('100.0'));
+  });
+
+  it('dedup, different data, reverse order: a recreated too-new entry then the old unused one gives one card, Rule B\'s (review L-1)', async () => {
+    const name = '/placeholder/recreated';
+    const { unused, retention } = await detect([forever(name, { creationTime: NOW.getTime() - 2 * DAY }), forever(name)]);
+    const all = [...names(unused), ...names(retention)];
+    expect(all.filter((n) => n === name)).toHaveLength(1);
+    expect(names(unused)).toEqual([name]);
+    expect(retention.issues).toEqual([]);
+    expect(retention.cloudwatchLogsRetention?.yielded.unused).toBe(1);
+    expect(retention.cloudwatchLogsRetention?.evaluated).toBe(1);
+  });
 });
 
 describe('log retention: fixed Low and no dollar figure anywhere (rulings D3/D4, binding condition 1)', () => {

@@ -1704,33 +1704,41 @@ class CostOptimizationService {
     const unknownResourceIds: string[] = [];
     const counts = emptyCloudWatchLogsUnusedCounts();
     const done = (): DetectorResult => ({ success: true, issues, unknownResourceIds, endActiveForUnknown: true, cloudwatchLogsUnused: counts });
-    // C3b: Rule B's verdict per log group name (the first listing entry of a name wins), for Rule A's precedence.
+    // C3b: Rule B's verdict per log group name, for Rule A's precedence (review L-1, ruling D8).
+    // - Rule B flagged ANY entry of the name: its card stands for the log group, so Rule A yields
+    //   (a name listed twice, e.g. a group recreated mid-listing, never gets two cards).
+    // - Otherwise only the verdict on the first listing entry of the name is kept (by identity, not by
+    //   when Rule B decides it), because Rule A judges that same entry: a later duplicate decided
+    //   earlier must not stand in, and Rule A's evidence never mixes two entries.
     const unusedOutcome = new Map<string, UnusedRuleOutcome>();
-    const recordOutcome = (name: string, outcome: UnusedRuleOutcome) => {
-      if (!unusedOutcome.has(name)) unusedOutcome.set(name, outcome);
+    const firstEntry = new Map<string, LogGroup>();
+    const recordOutcome = (group: LogGroup & { logGroupName: string }, outcome: UnusedRuleOutcome) => {
+      if (outcome === 'flagged') unusedOutcome.set(group.logGroupName, 'flagged');
+      else if (firstEntry.get(group.logGroupName) === group && !unusedOutcome.has(group.logGroupName)) unusedOutcome.set(group.logGroupName, outcome);
     };
 
     const candidates: Array<{ group: LogGroup & { logGroupName: string }; storedBytes: number; createdAt: Date }> = [];
     for (const group of listing.items) {
       if (typeof group.logGroupName !== 'string' || group.logGroupName === '') continue;
       const named = group as LogGroup & { logGroupName: string };
+      if (!firstEntry.has(named.logGroupName)) firstEntry.set(named.logGroupName, named);
       counts.evaluated += 1;
       const scope = judgeLogGroupScope(named, window);
       if (scope.kind === 'excluded') {
         counts.excluded[scope.reason] += 1;
-        recordOutcome(named.logGroupName, scope.reason);
+        recordOutcome(named, scope.reason);
       } else if (scope.kind === 'below_floor') {
         counts.below_floor.count += 1;
         counts.below_floor.stored_bytes += scope.storedBytes;
-        recordOutcome(named.logGroupName, 'below_floor');
+        recordOutcome(named, 'below_floor');
       } else if (scope.kind === 'couldnt_check') {
         counts.couldnt_check[scope.reason] += 1;
         unknownResourceIds.push(named.logGroupName);
-        recordOutcome(named.logGroupName, 'couldnt_check');
+        recordOutcome(named, 'couldnt_check');
       } else if (scope.kind === 'skipped') {
         counts.skipped[scope.reason] += 1;
         unknownResourceIds.push(named.logGroupName);
-        recordOutcome(named.logGroupName, scope.reason);
+        recordOutcome(named, scope.reason);
       } else {
         candidates.push({ group: named, storedBytes: scope.storedBytes, createdAt: scope.createdAt });
       }
@@ -1748,7 +1756,7 @@ class CostOptimizationService {
     window: ReturnType<typeof logGroupUnusedWindow>,
     region: string,
     now: Date,
-    out: { issues: OptimizationIssue[]; unknownResourceIds: string[]; counts: CloudWatchLogsUnusedCheckCounts; recordOutcome: (name: string, outcome: UnusedRuleOutcome) => void },
+    out: { issues: OptimizationIssue[]; unknownResourceIds: string[]; counts: CloudWatchLogsUnusedCheckCounts; recordOutcome: (group: LogGroup & { logGroupName: string }, outcome: UnusedRuleOutcome) => void },
   ): Promise<void> {
     const { issues, unknownResourceIds, counts, recordOutcome } = out;
     const { namespace, metric, dimension, stat, period_seconds } = CLOUDWATCH_LOGS_UNUSED_RULE.metric;
@@ -1771,11 +1779,11 @@ class CostOptimizationService {
       const verdict = judgeIncomingBytes({ outcome: fetched?.statuses.get(id)?.outcome ?? 'query_failed', series: fetched?.results.get(id) ?? null }, window);
       if (verdict.kind === 'not_unused') {
         counts.not_flagged.ingested_metric += 1;
-        recordOutcome(candidate.group.logGroupName, 'not_unused');
+        recordOutcome(candidate.group, 'not_unused');
       } else if (verdict.kind === 'couldnt_check') {
         counts.couldnt_check.cloudwatch_failed += 1;
         unknownResourceIds.push(candidate.group.logGroupName);
-        recordOutcome(candidate.group.logGroupName, 'couldnt_check');
+        recordOutcome(candidate.group, 'couldnt_check');
       } else {
         quiet.push({ candidate, observed: verdict.observed });
       }
@@ -1788,18 +1796,18 @@ class CostOptimizationService {
       const name = candidate.group.logGroupName;
       if (verdict.kind === 'not_unused') {
         counts.not_flagged.ingested_stream += 1;
-        recordOutcome(name, 'not_unused');
+        recordOutcome(candidate.group, 'not_unused');
         return;
       }
       if (verdict.kind === 'couldnt_check') {
         counts.couldnt_check[verdict.reason] += 1;
         unknownResourceIds.push(name);
-        recordOutcome(name, 'couldnt_check');
+        recordOutcome(candidate.group, 'couldnt_check');
         return;
       }
 
       counts.flagged += 1;
-      recordOutcome(name, 'flagged');
+      recordOutcome(candidate.group, 'flagged');
       // No dollar figure (ruling D3): the shared severity of no saving is Low (ruling D4).
       const severity = this.calculateSeverity(0);
       issues.push({
