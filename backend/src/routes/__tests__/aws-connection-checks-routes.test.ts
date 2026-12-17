@@ -53,6 +53,7 @@ import type { ProbeClients } from '../../services/connect-permission-check';
 import { DISCOVERY_FAILED_MESSAGE } from '../../services/discovery-job-messages';
 import * as rightsizingRule from '../../config/ec2-rightsizing-rule';
 import * as policyCompare from '../../services/connect-policy-compare';
+import * as subscriptionMiddleware from '../../middleware/subscription.middleware';
 import type { PolicyCompareResult } from '../../services/connect-policy-compare';
 
 const mockStsSend = jest.fn();
@@ -665,6 +666,9 @@ describe('Compute Optimizer PR-2: the computeOptimizer data (D1) and what Connec
   } as PolicyCompareResult;
   const readinessOf = async (orgId: string) =>
     (await pool.query(`SELECT compute_optimizer_readiness AS r, policy_trigger FROM aws_connection_checks WHERE organization_id = $1`, [orgId])).rows[0];
+  /** C4b-on ON-1: the organization's stored plan (and billing state), as the plan gate reads it. */
+  const onPlan = (orgId: string, tier: 'free' | 'starter' | 'pro' | 'enterprise', billing: 'healthy' | 'restricted' = 'healthy') =>
+    pool.query(`UPDATE organizations SET subscription_tier = $2, billing_lifecycle_state = $3 WHERE id = $1`, [orgId, tier, billing]);
 
   it('gate off (production): GET /checks serves the data, never deliverable; Connect and Check again store no readiness and call nothing', async () => {
     const save = jest.spyOn(checksRepository, 'saveComputeOptimizerReadinessSoft');
@@ -692,6 +696,7 @@ describe('Compute Optimizer PR-2: the computeOptimizer data (D1) and what Connec
     const computeOptimizer = { send: jest.fn().mockResolvedValue({ status: 'Inactive' }) };
     for (const hooks of allHooks()) hooks.probeClients = { ...probes, computeOptimizer };
     const who = await insertOrg();
+    await onPlan(who.orgId, 'pro');
     actAs(who);
     const res = await connect(roleArnFor(uniqueAccountId()));
     expect(res.status).toBe(201);
@@ -709,6 +714,7 @@ describe('Compute Optimizer PR-2: the computeOptimizer data (D1) and what Connec
     const computeOptimizer = { send: jest.fn().mockResolvedValueOnce({ status: 'Inactive' }).mockResolvedValueOnce({ status: 'Pending' }) };
     for (const hooks of allHooks()) hooks.probeClients = { ...probes, computeOptimizer };
     const who = await insertOrg();
+    await onPlan(who.orgId, 'pro');
     actAs(who);
     expect((await connect(roleArnFor(uniqueAccountId()))).status).toBe(201);
     const res = await checkAgain();
@@ -716,6 +722,36 @@ describe('Compute Optimizer PR-2: the computeOptimizer data (D1) and what Connec
     expect(computeOptimizer.send).toHaveBeenCalledTimes(2);
     expect(await readinessOf(who.orgId)).toMatchObject({ r: { trigger: 'check_again', readiness: 'enrollment_pending', hold: null } });
     expect(res.body.data.computeOptimizer).toMatchObject({ readiness: 'enrollment_pending', messageKey: 'turning_on' });
+  });
+
+  // C4b-on ON-1: the gate on is not enough; the plan must include EC2 rightsizing (Pro and
+  // Enterprise), read from the organization (effective tier), failing closed.
+  it.each([
+    ['Free', 'free', 'healthy'],
+    ['Starter', 'starter', 'healthy'],
+    ['a held Pro organization (billing restricted)', 'pro', 'restricted'],
+    ['an unreadable plan', 'pro', 'healthy'],
+  ] as const)('gate on, %s: Connect and Check again send nothing to Compute Optimizer and store no readiness', async (label, tier, billing) => {
+    jest.spyOn(rightsizingRule, 'isEc2RightsizingEnabled').mockReturnValue(true);
+    jest.spyOn(policyCompare, 'compareRolePolicies').mockResolvedValue(V2);
+    if (label === 'an unreadable plan') {
+      jest.spyOn(subscriptionMiddleware, 'organizationHasEntitlement').mockRejectedValue(Object.assign(new Error('connection terminated'), { code: '57P01' }));
+    }
+    const save = jest.spyOn(checksRepository, 'saveComputeOptimizerReadinessSoft');
+    const computeOptimizer = { send: jest.fn().mockResolvedValue({ status: 'Active' }) };
+    for (const hooks of allHooks()) hooks.probeClients = { ...probes, computeOptimizer };
+    const who = await insertOrg();
+    await onPlan(who.orgId, tier, billing);
+    actAs(who);
+    const connectRes = await connect(roleArnFor(uniqueAccountId()));
+    expect(connectRes.status).toBe(201);
+    const againRes = await checkAgain();
+    expect(againRes.status).toBe(200);
+    expect(computeOptimizer.send).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+    expect((await readinessOf(who.orgId)).r).toBeNull();
+    // The six permission checks still ran and were stored, exactly as for an entitled organization.
+    expect(againRes.body.data.permissionCheck.checks).toHaveLength(6);
   });
 });
 

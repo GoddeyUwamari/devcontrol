@@ -32,7 +32,7 @@ import { DescribeClusterCommand, DescribeClusterVersionsCommand, ListClustersCom
 import { projectLambdaFunction } from './aws-response-projections';
 import { PoolClient } from 'pg';
 import { CreateRecommendationRequest, RecommendationSeverity } from '../types';
-import { AWSClientFactory, AWSClients, assumedRoleSourceOf, parseAccountIdFromArn } from './aws-client-factory.service';
+import { AWSClientFactory, AWSClients, assumedRoleSourceOf, ec2RightsizingPlanIncludes, parseAccountIdFromArn } from './aws-client-factory.service';
 import { awsConnectionIdentity } from '../repositories/aws-accounts.repository';
 import type { ScanContext } from './scan-context';
 import { ConnectionChangedError, connectionIdentityOfClients } from './aws-connection-fence';
@@ -485,6 +485,13 @@ class CostOptimizationService {
    * Tests replace this seam to switch it on; no environment, config or flag can (D6).
    */
   private rightsizingEnabled: () => boolean = () => isEc2RightsizingEnabled();
+  /**
+   * C4b-on ON-1: whether the organization's plan includes EC2 rightsizing, failing closed
+   * (ec2RightsizingPlanIncludes). Asked only by a scan without a scan context (the analyze route),
+   * only while the gate is on, once, before its clients are built; a discovery scan's context
+   * carries its own answer (ScanContext.rightsizingEligible). Tests replace it.
+   */
+  private rightsizingPlanIncludes: (organizationId: string) => Promise<boolean> = (organizationId) => ec2RightsizingPlanIncludes(organizationId);
   /** The rightsizing source for a scan's clients (Decision 1: AWS Compute Optimizer only, no fallback). */
   private rightsizingSourceFor: (clients: AWSClients) => RightsizingSource = (clients) => new ComputeOptimizerEc2Source(clients.computeOptimizer);
   /** PR-2: the saved compare and readiness the rightsizing read decides from (compute-optimizer-scan-read.ts). Tests replace it. */
@@ -577,7 +584,18 @@ class CostOptimizationService {
     }
     // Every client, the regional ones included, under the call policy: no detector
     // call runs without a time limit.
-    const connectedClients = scanContext ? scanContext.clientsFor(scanContext.region) : await AWSClientFactory.createClients(organizationId);
+    // C4b-on ON-1: EC2 rightsizing for this run is the gate AND the plan, decided once, before any
+    // client is built, failing closed. A discovery scan's context already holds its answer (asked
+    // before its clients were built; never asked again); the analyze route's scan asks here. Not
+    // entitled: no Compute Optimizer client is built and none is called, no readiness is saved and
+    // the run has no EC2 rightsizing check. Gate off: the plan is never read.
+    const rightsizingOn = this.rightsizingEnabled()
+      && (scanContext ? scanContext.rightsizingEligible === true : await this.rightsizingPlanIncludes(organizationId));
+    const connectedClients = scanContext
+      ? scanContext.clientsFor(scanContext.region)
+      : rightsizingOn
+        ? await AWSClientFactory.createClients(organizationId, { computeOptimizer: true })
+        : await AWSClientFactory.createClients(organizationId);
     // The connection these clients were built from (AWS connect PR B): the usage
     // caches the detectors fill are keyed by it.
     const connection = scanContext ? scanContext.connectionIdentity : connectionIdentityOfClients(connectedClients);
@@ -616,7 +634,6 @@ class CostOptimizationService {
     }
 
     try {
-      const rightsizingOn = this.rightsizingEnabled();
       // The scan's own AWS account: Compute Optimizer records are matched to it (aws_resources has no account column).
       const scanAccountId = scanContext?.awsAccountId ?? connectedClients.accountId;
       const idleEC2Promise = this.detectLowActivityEC2Instances(clients, clients.region);

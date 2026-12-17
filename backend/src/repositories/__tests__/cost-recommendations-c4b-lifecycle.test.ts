@@ -134,8 +134,11 @@ const v2ReadyStore = () => ({
 const originalEnabled = service.rightsizingEnabled;
 const originalStore = service.rightsizingStore;
 const originalConnectionFor = service.rightsizingConnectionFor;
+const originalPlanIncludes = service.rightsizingPlanIncludes;
 beforeEach(() => {
   service.rightsizingEnabled = () => true;
+  // C4b-on ON-1: switched on means the gate AND a plan that includes EC2 rightsizing (a Pro organization).
+  service.rightsizingPlanIncludes = async () => true;
   service.rightsizingStore = v2ReadyStore();
   service.rightsizingConnectionFor = () => ({ awsAccountRowId: '00000000-0000-4000-8000-0000000000a1', identity: 'connection-a1', roleArn: `arn:aws:iam::${ACCOUNT}:role/DevControlRole`, awsAccountId: ACCOUNT });
   jest.spyOn(console, 'warn').mockImplementation(() => {});
@@ -146,6 +149,7 @@ afterEach(() => {
   service.rightsizingEnabled = originalEnabled;
   service.rightsizingStore = originalStore;
   service.rightsizingConnectionFor = originalConnectionFor;
+  service.rightsizingPlanIncludes = originalPlanIncludes;
   jest.restoreAllMocks();
 });
 afterAll(async () => {

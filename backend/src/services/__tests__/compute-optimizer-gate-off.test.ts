@@ -119,7 +119,8 @@ describe('static: where Compute Optimizer can be reached', () => {
       'backend/src/services/connect-permission-check.ts',
     ]);
     const factory = code('services/aws-client-factory.service.ts').split('\n').filter((l) => l.includes('new ComputeOptimizerClient('));
-    expect(factory).toEqual([expect.stringMatching(/^\s*\.\.\.\(isEc2RightsizingEnabled\(\) \? \{ computeOptimizer: new ComputeOptimizerClient\(config\) \} : \{\}\),$/)]);
+    // C4b-on ON-1: and only when the caller asks for it (an entitled organization's scan).
+    expect(factory).toEqual([expect.stringMatching(/^\s*\.\.\.\(isEc2RightsizingEnabled\(\) && options\?\.computeOptimizer === true \? \{ computeOptimizer: new ComputeOptimizerClient\(config\) \} : \{\}\),$/)]);
     const probe = code('services/connect-permission-check.ts').split('\n').filter((l) => l.includes('new ComputeOptimizerClient('));
     expect(probe).toEqual([expect.stringMatching(/^\s*\.\.\.\(rightsizingOn \? \{ computeOptimizer: new ComputeOptimizerClient\(config\) \} : \{\}\),$/)]);
     expect(code('services/connect-permission-check.ts')).toMatch(/rightsizingOn: boolean = isEc2RightsizingEnabled\(\),/);
@@ -133,13 +134,23 @@ describe('static: where Compute Optimizer can be reached', () => {
   });
 
   it('no production caller overrides the gate (rightsizingEnabled / rightsizingOn are test seams only)', () => {
-    // The routes call runPermissionCheck and never pass rightsizingEnabled; probeClientsFor is never given a third argument.
+    // C4b-on ON-1: the routes (Connect, Check again) pass rightsizingEnabled ONLY as their
+    // isComputeOptimizerEligible answer (the gate AND the plan), never anything that could turn the
+    // gate on; probeClientsFor is never given a third argument.
     const routes = code('routes/aws.routes.ts');
-    expect(routes).not.toMatch(/rightsizingEnabled|rightsizingOn/);
-    // Every `rightsizingEnabled:` in production source is one of the two declarations (none passes a value).
+    expect(routes.match(/rightsizingEnabled[^\n]*/g)).toEqual(['rightsizingEnabled: () => rightsizingEligible,', 'rightsizingEnabled: () => rightsizingEligible,']);
+    expect(routes.match(/rightsizingEligible = [^\n]*/g)).toEqual(['rightsizingEligible = await isComputeOptimizerEligible(orgId)', 'rightsizingEligible = await isComputeOptimizerEligible(orgId)']);
+    expect(routes.match(/rightsizingEligible\b/g)).toHaveLength(4);
+    expect(routes).not.toMatch(/rightsizingOn/);
+    // Every other `rightsizingEnabled:` in production source is one of the two declarations (none passes a value).
     const lines = execFileSync('git', ['grep', '-h', '-E', 'rightsizingEnabled\\??\\s*:', '--', 'backend/src', ':!*__tests__*', ':!*.test.*'], { cwd: REPO, encoding: 'utf8' })
       .split('\n').filter(Boolean).map((l) => l.trim()).sort();
-    expect(lines).toEqual(['private rightsizingEnabled: () => boolean = () => isEc2RightsizingEnabled();', 'rightsizingEnabled?: () => boolean;']);
+    expect(lines).toEqual([
+      'private rightsizingEnabled: () => boolean = () => isEc2RightsizingEnabled();',
+      'rightsizingEnabled: () => rightsizingEligible,',
+      'rightsizingEnabled: () => rightsizingEligible,',
+      'rightsizingEnabled?: () => boolean;',
+    ]);
     expect(filesMatching('probeClientsFor\\([^)]*,[^)]*,')).toEqual(['backend/src/services/connect-permission-check.ts']);
     // The scan's seam is a private field set only by its own initializer.
     expect(filesMatching('\\.rightsizingEnabled\\s*=')).toEqual([]);

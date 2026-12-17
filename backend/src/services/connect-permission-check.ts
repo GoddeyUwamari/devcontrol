@@ -462,7 +462,10 @@ async function rightsizingCapability(
  * While the EC2 rightsizing gate is off (`rightsizingEnabled`, defaulting to the shared
  * gate isEc2RightsizingEnabled, which the scan uses too) no Compute Optimizer client is
  * built, none passed in `clients` is used, and the capability is not_verified.
- * Only tests pass `rightsizingEnabled`.
+ * C4b-on ON-1: Connect and Check again (aws.routes.ts) pass, as `rightsizingEnabled`, their
+ * isComputeOptimizerEligible answer (the gate AND the plan, failing closed), so an
+ * organization whose plan excludes EC2 rightsizing gets the gate-off behaviour above. The default (the gate alone) is for tests only; a static guard pins
+ * that every production call passes the eligibility answer.
  */
 export async function runPermissionCheck(params: {
   credentials: TemporaryRoleCredentials | null;

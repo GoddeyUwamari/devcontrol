@@ -251,6 +251,8 @@ describe('PLAN_ENTITLEMENTS', () => {
       complianceFrameworks: 'enterprise',
       // Resource inventory export (Pricing PR 1A follow-up; its gate is plan-gates-followup.test.ts).
       resourceInventoryExport: 'starter',
+      // C4b-on ON-1: EC2 rightsizing (Compute Optimizer), Pro and Enterprise (c4b-on-1-plan-gate.test.ts).
+      ec2Rightsizing: 'pro',
     });
   });
 });

@@ -56,7 +56,9 @@ export function stubScanSource(): jest.SpyInstance {
   // Wrapped once: a second stubScanSource() in the same test must not wrap the wrapper.
   if (!jest.isMockFunction(ScanContext.forOrg)) {
     const forOrg = ScanContext.forOrg.bind(ScanContext);
-    jest.spyOn(ScanContext, 'forOrg').mockImplementation((organizationId: string) => buildingFor.run(organizationId, () => forOrg(organizationId)));
+    // forOrg's options (C4b-on ON-1: rightsizingEligible) are passed through unchanged.
+    jest.spyOn(ScanContext, 'forOrg').mockImplementation((organizationId: string, options?: { rightsizingEligible?: boolean }) =>
+      buildingFor.run(organizationId, () => forOrg(organizationId, options)));
   }
   return jest.spyOn(clientFactory, 'assumedRoleSourceOf').mockImplementation(() => ({
     organizationId: sourceRow().org_id,
