@@ -58,6 +58,13 @@ export interface CostAnalysisCheck {
     skipped?: { name_too_long?: unknown };
   };
   /**
+   * The CloudWatch log retention check only (C3b): the part of the long-name count the unused check didn't already
+   * count, so the Summary's long-name line counts each log group once (plan Q3). Counts only; never names.
+   */
+  cloudwatch_logs_retention?: {
+    name_too_long_not_in_unused?: unknown;
+  };
+  /**
    * The EC2 rightsizing check only (C4b; Compute Optimizer PR-2, G-7): its state and counts by
    * reason, never instance IDs. Typed for C4b-on; no page reads it yet, and it is never on a run
    * while the rule is planned. Each field is unknown until checked by whoever reads it.

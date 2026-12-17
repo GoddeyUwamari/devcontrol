@@ -91,9 +91,11 @@ describe('formatSavingsFigure / formatRecommendationSavings: never "$0"', () => 
     expect(LESS_THAN_ONE_CENT).toBe('Less than $0.01')
   })
 
-  it('the no-figure fixtures (rds_idle, cloudwatch_unused_logs, gated DynamoDB, Lambda/S3 without a recorded amount) never read as money zero', () => {
+  it('the no-figure fixtures (rds_idle, cloudwatch_unused_logs, cloudwatch_log_retention, gated DynamoDB, Lambda/S3 without a recorded amount) never read as money zero', () => {
     const noFigure = [
       row(0), // rds_idle unpriced, cloudwatch_unused_logs, RI, NAT/EBS-snapshot unpriced: no basis
+      // C3b: a log group kept forever, exactly as the detector stores it (potential_savings 0, no basis, a savings_note).
+      row(0, undefined, { savings_note: 'stored_size_billing_basis_unconfirmed', severity_basis: 'fixed_low_unknown_price', cloudwatch_logs_no_retention: { stored_bytes: 38_347_922_286, stored_gb: '35.7' } }),
       row(0, CMP), // gated DynamoDB comparison
       row(0, EST), // Lambda stored 0.00, no recorded amount
       row(0, CEIL), // small S3 bucket stored 0.00, no recorded amount
