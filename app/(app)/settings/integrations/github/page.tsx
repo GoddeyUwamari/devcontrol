@@ -41,9 +41,10 @@ export default function GitHubIntegrationPage() {
   // the services-limit header by the limit's own reason. "Update billing" reads the summary only while held.
   const { billingHold } = usePlan()
   const { organization } = useAuth()
-  const rowsHeld = billingHold === true
+  // L-1 (review): the services limit carries the hold reason for any hold, also while the plan is unknown (Q8).
   const limitHeld = (serviceLimit.data?.reason ?? null) !== null
-  const heldBilling = useHeldBillingAction(organization?.id, wantsRepositories && (rowsHeld || limitHeld))
+  const rowsHeld = billingHold === true || limitHeld
+  const heldBilling = useHeldBillingAction(organization?.id, wantsRepositories && rowsHeld)
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), 60_000)
