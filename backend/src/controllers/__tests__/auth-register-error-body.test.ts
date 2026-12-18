@@ -129,7 +129,12 @@ function failInsert(table: 'organizations' | 'users', error: Error) {
       originals.set(client, client.query);
       const realQuery = client.query.bind(client) as unknown as (text: unknown, values?: unknown[]) => Promise<QueryResult>;
       client.query = (async (text: unknown, values?: unknown[]) => {
-        if (typeof text === 'string' && pattern.test(text)) throw error;
+        if (typeof text === 'string' && pattern.test(text)) {
+          // Abort the real transaction first, as a real database error would, so the code
+          // under test must ROLLBACK (TO SAVEPOINT) before its next statement can run.
+          await realQuery('SELECT 1/0').catch(() => undefined);
+          throw error;
+        }
         return realQuery(text, values);
       }) as unknown as PoolClient['query'];
     }

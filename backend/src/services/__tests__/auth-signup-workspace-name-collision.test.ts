@@ -97,7 +97,12 @@ function interceptOrganizationInsert(onOrganizationInsert: () => Error | null) {
       client.query = (async (text: unknown, values?: unknown[]) => {
         if (typeof text === 'string' && /^\s*INSERT INTO organizations\b/.test(text)) {
           const forced = onOrganizationInsert();
-          if (forced) throw forced;
+          if (forced) {
+            // Abort the real transaction first, as a real 23505 would, so the code under
+            // test must ROLLBACK TO SAVEPOINT before its next statement can run.
+            await realQuery('SELECT 1/0').catch(() => undefined);
+            throw forced;
+          }
         }
         return realQuery(text, values);
       }) as unknown as PoolClient['query'];
