@@ -8,7 +8,7 @@
  * Held = the server's entitlementHold (usePlan().billingHold) or the 402's own details.reason.
  */
 import { describe, expect, vi, beforeEach } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 const h = vi.hoisted(() => ({
@@ -73,6 +73,12 @@ beforeEach(() => {
   h.openPortal.mockResolvedValue({ success: true, data: { url: null } })
 })
 
+/** Let the held billing-summary read answer before asserting an absence (an action could only appear after it). */
+async function summarySettled() {
+  await waitFor(() => expect(h.getSubscription).toHaveBeenCalled())
+  await act(async () => { await new Promise((r) => setTimeout(r, 0)) })
+}
+
 describe('D11 Services prompt while held', () => {
   const SOURCES = [
     ['the 402 carries BILLING_RESTRICTED', false, heldBody('BILLING_RESTRICTED')],
@@ -116,6 +122,7 @@ describe('D11 Services prompt while held', () => {
         h.plan = { ...h.plan, billingHold: planHeld }
         h.getSubscription.mockResolvedValue(summary(true))
         const sentence = await refuse(body)
+        await summarySettled()
         const box = sentence.closest('div.flex.items-center.justify-between') as HTMLElement
         expect(box.textContent).toBe(`⚠️${FRD1}`)
         expect(box.querySelector('a, button')).toBeNull()

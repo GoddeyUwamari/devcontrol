@@ -7,7 +7,7 @@
  * Never "See plans". Not held: d11-baseline-new-service.test.tsx.
  */
 import { beforeEach, describe, expect, vi } from 'vitest'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ServiceLimit } from '@/lib/types'
 
@@ -66,11 +66,13 @@ describe('D11 /services/new while held, by viewer', () => {
     })
 
     for (const role of ['member', 'viewer', null] as const) {
-      heldIt(`${reason}, ${role ?? 'role not read'}: the sentence and "Ask an organization owner or admin…"`, () => {
+      heldIt(`${reason}, ${role ?? 'role not read'}: the sentence and "Ask an organization owner or admin…"`, async () => {
         h.role = role
         h.limit = held(reason)
         h.getSubscription.mockResolvedValue(summary(true))
         const n = notice()
+        await waitFor(() => expect(h.getSubscription).toHaveBeenCalled())
+        await act(async () => { await new Promise((r) => setTimeout(r, 0)) })
         expect(n.textContent).toBe(`Service limit reached${SENTENCE(7)} ${ASK}`)
         expect(within(n).queryByRole('link')).toBeNull()
       })

@@ -104,6 +104,12 @@ async function prompt(sentence: string) {
   return el.closest('div.bg-amber-50') as HTMLElement
 }
 
+/** Let the held billing-summary read answer before asserting an absence (an action could only appear after it). */
+async function summarySettled() {
+  await waitFor(() => expect(h.getSubscription).toHaveBeenCalled())
+  await act(async () => { await new Promise((r) => setTimeout(r, 0)) })
+}
+
 describe('D11 Deployments prompt while held', () => {
   for (const [reason, used, max] of [['BILLING_RESTRICTED', 14, 10], ['SUBSCRIPTION_INACTIVE', 10, 10]] as const) {
     const sentence = `You've reached your monthly deployment limit (${used}/${max}). ${TAIL}`
@@ -144,6 +150,7 @@ describe('D11 Deployments prompt while held', () => {
         h.getSubscription.mockResolvedValue(summary(true))
         await recordAndRefuse()
         const box = await prompt(sentence)
+        await summarySettled()
         expect(box.textContent).toBe(`⚠️${sentence}`)
         expect(box.querySelector('a, button')).toBeNull()
       })
