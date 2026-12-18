@@ -15,7 +15,6 @@ import { trackFunnelEventOnce } from './analyticsEvents';
 import { getActiveMembershipRole } from './organization-authorization';
 import { seedNewWorkspaceDefaults } from '../repositories/new-workspace-defaults.repository';
 import { notifySignupAlert } from './founder-alerts.service';
-import { maskEmail } from '../utils/mask-email';
 
 const BCRYPT_ROUNDS = 10;
 const ACCESS_TOKEN_EXPIRY = '7d'; // 7 days
@@ -255,7 +254,7 @@ export class AuthService {
         fullName,
         verificationToken,
       });
-      console.log(`✅ Created organization "${organizationName}" (slug: ${slug}) for ${maskEmail(email)}`);
+      console.log(`✅ Created organization ${organization.id}`);
 
       // Founder alert (growth PR-A): after COMMIT, fire-and-forget. Started on
       // a later microtask so even a synchronous throw becomes a rejection

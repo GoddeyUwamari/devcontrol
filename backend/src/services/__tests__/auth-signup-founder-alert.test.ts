@@ -254,8 +254,9 @@ describe('POST /api/auth/register -> founder alert', () => {
     const resend = fakeResend();
     try {
       const email = uniqueEmail('alert-e2e');
+      const fullName = uniqueName('E2E User');
 
-      const response = await register(validSignup(email, uniqueName('E2E User')));
+      const response = await register(validSignup(email, fullName));
 
       expect(response.status).toBe(201);
       await waitFor(() => lines.some((line) => line.startsWith('[FounderAlert]')));
@@ -276,9 +277,15 @@ describe('POST /api/auth/register -> founder alert', () => {
       const everything = lines.join('\n');
       expect(everything).not.toContain(email);
       expect(everything).not.toContain(FOUNDER);
-      // The signup and the email-service lines show the masked form instead.
-      expect(everything).toContain(`for a***@example.com`);
+      // The signup line names the workspace by id only; the email-service line shows the masked form.
+      expect(everything).toContain(`✅ Created organization ${orgId}`);
       expect(everything).toContain('[Email Service] verification email sent to a***@example.com');
+      // Nothing that identifies the customer: not the email's local part, the full name or the slug.
+      const slug = response.body.data.organization.slug;
+      expect(slug).toContain(email.split('@')[0]);
+      for (const identifying of [email.split('@')[0], fullName, slug]) {
+        expect(everything).not.toContain(identifying);
+      }
     } finally {
       resend.restore();
     }
