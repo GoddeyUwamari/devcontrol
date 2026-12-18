@@ -4,15 +4,12 @@
  * No rewording: change a string only with a new lock. Everything else D11 shows is existing approved
  * copy (PLAN_COUNT_COPY, billingHoldText, GO_TO_BILLING, ASK_BILLING_ADMIN, SERVICE_LIMIT_COPY).
  *
- * q9 and teamHeld are the server's (details.message of a held 402, subscription.middleware.ts
- * BILLING_HOLD_LIMIT_MESSAGE); deployHeld is also drawn by the Deployments prompt from the 402's numbers.
+ * q9, team-held and deploy-held are the server's (details.message of a held 402, subscription.middleware.ts
+ * BILLING_HOLD_LIMIT_MESSAGE); the invite toast and the Deployments prompt show that details.message (RL-1).
  */
 import { planNoticeOf, type PlanNotice, type TierRequiredReason } from '@/lib/plan/tier-required'
 
-const HOLD_TAIL = "Your payment needs attention, so the Visibility plan's limits apply until it's resolved."
-
 export const BILLING_HOLD_COPY = {
-  deployHeld: (used: number | string, max: number | string) => `You've reached your monthly deployment limit (${used}/${max}). ${HOLD_TAIL}`,
   /** FD-3: the disabled higher-plan and "Switch to …" buttons on the upgrade page while held. */
   unavailable: 'Unavailable while billing needs attention',
   /** Q6: Billing usage, 80–100 % while held (no upgrade instruction). */

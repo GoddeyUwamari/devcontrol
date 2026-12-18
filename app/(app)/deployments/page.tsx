@@ -274,7 +274,7 @@ function DeploymentsContent() {
           <div className="flex items-center gap-2.5">
             <span className="text-lg">⚠️</span>
             <span className="text-ui font-medium text-amber-900">
-              {heldLimitMessage !== null ? heldLimitMessage : <>You've reached the monthly limit of recorded deployments on the <strong>{tier}</strong> plan. Upgrade to keep recording deployments.</>}
+              {heldLimitMessage !== null ? heldLimitMessage : <>You&apos;ve reached the monthly limit of recorded deployments on the <strong>{tier}</strong> plan. Upgrade to keep recording deployments.</>}
             </span>
           </div>
           {heldLimitMessage === null ? (
