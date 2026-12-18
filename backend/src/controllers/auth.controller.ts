@@ -4,7 +4,13 @@
  */
 
 import { Request, Response } from 'express';
-import { authService, SESSION_REVOKED_MESSAGE } from '../services/auth.service';
+import {
+  authService,
+  SESSION_REVOKED_MESSAGE,
+  REGISTER_INVALID_EMAIL_MESSAGE,
+  REGISTER_WEAK_PASSWORD_MESSAGE,
+  REGISTER_EMAIL_TAKEN_MESSAGE,
+} from '../services/auth.service';
 
 // Refresh failures whose message is safe to return as-is; anything else
 // (e.g. a database error) is reported generically.
@@ -15,6 +21,17 @@ const REFRESH_ERROR_MESSAGES = new Set([
   'Invalid token type',
   SESSION_REVOKED_MESSAGE,
 ]);
+
+// Registration failures whose message is safe to return as-is (status 400).
+// Anything else -- a database error, a constraint name, an exhausted workspace
+// retry -- gets REGISTER_GENERIC_ERROR (status 500); the server log records only
+// the error's name and code, never its message or the address.
+const REGISTER_ERROR_MESSAGES = new Set([
+  REGISTER_INVALID_EMAIL_MESSAGE,
+  REGISTER_WEAK_PASSWORD_MESSAGE,
+  REGISTER_EMAIL_TAKEN_MESSAGE,
+]);
+export const REGISTER_GENERIC_ERROR = 'Registration failed. Please try again.';
 
 export class AuthController {
   /**
@@ -41,9 +58,20 @@ export class AuthController {
         data: result,
       });
     } catch (error: any) {
-      res.status(400).json({
+      if (REGISTER_ERROR_MESSAGES.has(error?.message)) {
+        res.status(400).json({
+          success: false,
+          error: error.message,
+        });
+        return;
+      }
+      console.error('[Auth] Registration failed:', {
+        name: typeof error?.name === 'string' ? error.name : 'unknown',
+        code: typeof error?.code === 'string' ? error.code : undefined,
+      });
+      res.status(500).json({
         success: false,
-        error: error.message || 'Registration failed',
+        error: REGISTER_GENERIC_ERROR,
       });
     }
   }
