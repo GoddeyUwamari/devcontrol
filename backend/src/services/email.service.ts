@@ -41,12 +41,29 @@ interface PaymentFailedEmailParams {
   graceEndsAt: Date;
 }
 
+/** One founder alert (founder-alerts.service.ts): every value is rendered escaped. */
+export interface FounderAlertEmailParams {
+  to: string;
+  subject: string;
+  templateData: Record<string, string>;
+  /** Aborts the Resend request (the SDK hands it to fetch). */
+  signal: AbortSignal;
+}
+
+/**
+ * How a founder alert went. Carries the provider's error name only -- never
+ * its message, the recipient or the rendered email -- and is not logged here:
+ * the caller writes the one outcome line.
+ */
+export type FounderAlertDelivery = { ok: true } | { ok: false; errorName: string };
+
 export class EmailService {
   private resend: Resend | null = null;
   private invitationTemplate: HandlebarsTemplateDelegate | null = null;
   private verificationTemplate: HandlebarsTemplateDelegate | null = null;
   private passwordResetTemplate: HandlebarsTemplateDelegate | null = null;
   private paymentFailedTemplate: HandlebarsTemplateDelegate | null = null;
+  private founderAlertTemplate: HandlebarsTemplateDelegate | null = null;
 
   constructor() {
     this.setupResendClient();
@@ -54,6 +71,7 @@ export class EmailService {
     this.verificationTemplate = this.loadTemplate('verification-email.html');
     this.passwordResetTemplate = this.loadTemplate('password-reset-email.html');
     this.paymentFailedTemplate = this.loadTemplate('payment-failed-email.html');
+    this.founderAlertTemplate = this.loadTemplate('founder-alert-email.html');
   }
 
   /**
@@ -235,6 +253,27 @@ export class EmailService {
       },
       operation: 'payment failed email',
     });
+  }
+
+  /**
+   * Send one founder alert. Unlike send(), it writes no log line of its own
+   * (the caller logs exactly one outcome, even when it has stopped waiting)
+   * and it passes `signal` to Resend, which hands it to fetch, so aborting it
+   * cancels the HTTP request. Never throws.
+   */
+  async sendFounderAlert(params: FounderAlertEmailParams): Promise<FounderAlertDelivery> {
+    const { to, subject, templateData, signal } = params;
+    if (!this.resend) return { ok: false, errorName: 'ResendNotConfigured' };
+    if (!this.founderAlertTemplate) return { ok: false, errorName: 'TemplateNotLoaded' };
+    try {
+      const html = this.founderAlertTemplate(templateData);
+      if (signal.aborted) return { ok: false, errorName: 'AbortError' };
+      const result = await this.resend.emails.send({ from: this.getSenderAddress(), to, subject, html }, { signal });
+      if (result.error) return { ok: false, errorName: result.error.name || 'ResendError' };
+      return { ok: true };
+    } catch (error: unknown) {
+      return { ok: false, errorName: error instanceof Error ? error.name : 'Error' };
+    }
   }
 }
 
