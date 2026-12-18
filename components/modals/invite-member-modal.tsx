@@ -27,6 +27,7 @@ import {
 } from "@/components/ui/select";
 import { UpgradeModal } from "@/components/billing/upgrade-modal";
 import { logError } from "@/lib/safe-log";
+import { heldMessageOfBody, holdReasonOf402 } from "@/lib/plan/billing-hold-copy";
 
 const inviteMemberSchema = z.object({
   email: z
@@ -99,6 +100,16 @@ export function InviteMemberModal({
       onSuccess?.();
     } catch (error: any) {
       logError("Failed to invite member", error);
+
+      // D11 (FD-1, locked mock invite-toast / team-held): a users-limit 402 that carries a billing-hold
+      // reason is not an upgrade: the toast with the server's own sentence; the form stays open.
+      const heldMessage = holdReasonOf402(error) !== null ? heldMessageOfBody(error?.response?.data) : null;
+      if (heldMessage !== null) {
+        toast.error("Invitation failed", {
+          description: heldMessage,
+        });
+        return;
+      }
 
       // Check if this is a resource limit error (402 Payment Required)
       if (error?.response?.status === 402 || error?.code === 'RESOURCE_LIMIT_REACHED') {

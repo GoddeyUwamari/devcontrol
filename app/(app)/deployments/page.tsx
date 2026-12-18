@@ -25,6 +25,8 @@ import { useWebSocket } from '@/lib/hooks/useWebSocket'
 import { useDemoMode } from '@/components/demo/demo-mode-toggle'
 import { useSalesDemo } from '@/lib/demo/sales-demo-data'
 import { usePlan } from '@/lib/hooks/use-plan'
+import { heldMessageOfBody, holdReasonOfBody } from '@/lib/plan/billing-hold-copy'
+import { HeldUpdateBillingButton } from '@/components/billing/held-update-billing-button'
 import { PLAN_ENTITLEMENTS } from '@/lib/plan/entitlements'
 import { PlanRequiredNotice } from '@/components/plan/plan-required-notice'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -143,6 +145,9 @@ function DeploymentsContent() {
   const cfrPlanRequired = !isDemoActive && plan.lacksEntitlement('doraMetrics')
 
   const [showUpgradePrompt, setShowUpgradePrompt] = useState(false)
+  // D11 (RL-1, locked mock DeployPrompt): the record 402's held sentence (details.message when details.reason
+  // is a billing hold). The list query's 402 (page.tsx effect below) carries no limit body: unchanged.
+  const [heldLimitMessage, setHeldLimitMessage] = useState<string | null>(null)
 
   // Totals, change failure rate and last deployment come from the windowed
   // counts for the whole organization -- never from the page of rows below.
@@ -269,12 +274,16 @@ function DeploymentsContent() {
           <div className="flex items-center gap-2.5">
             <span className="text-lg">⚠️</span>
             <span className="text-ui font-medium text-amber-900">
-              You've reached the monthly limit of recorded deployments on the <strong>{tier}</strong> plan. Upgrade to keep recording deployments.
+              {heldLimitMessage !== null ? heldLimitMessage : <>You've reached the monthly limit of recorded deployments on the <strong>{tier}</strong> plan. Upgrade to keep recording deployments.</>}
             </span>
           </div>
-          <a href="/settings/billing/upgrade" className="shrink-0 text-label text-white bg-amber-500 hover:bg-amber-600 rounded-lg px-4 py-2 no-underline whitespace-nowrap transition-colors">
-            Upgrade plan
-          </a>
+          {heldLimitMessage === null ? (
+            <a href="/settings/billing/upgrade" className="shrink-0 text-label text-white bg-amber-500 hover:bg-amber-600 rounded-lg px-4 py-2 no-underline whitespace-nowrap transition-colors">
+              Upgrade plan
+            </a>
+          ) : !isDemoActive ? (
+            <HeldUpdateBillingButton className="shrink-0 text-label text-white bg-amber-500 rounded-lg px-4 py-2 whitespace-nowrap" />
+          ) : null}
         </div>
       )}
 
@@ -646,7 +655,11 @@ function DeploymentsContent() {
             queryClient.invalidateQueries({ queryKey: ['deployments'] })
             queryClient.invalidateQueries({ queryKey: ['deployment-stats'] })
           }}
-          onPlanLimit={() => { setShowModal(false); setShowUpgradePrompt(true) }}
+          onPlanLimit={(body) => {
+            setShowModal(false)
+            setHeldLimitMessage(holdReasonOfBody(body) !== null ? heldMessageOfBody(body) : null)
+            setShowUpgradePrompt(true)
+          }}
         />
       )}
     </div>

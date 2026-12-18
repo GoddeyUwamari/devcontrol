@@ -30,8 +30,8 @@ export function RecordDeploymentModal({
   onClose: () => void
   /** A record was saved: refresh what shows it. */
   onRecorded: () => void
-  /** The plan's monthly limit was reached (402). */
-  onPlanLimit: () => void
+  /** The plan's monthly limit was reached (402), with the refusal's body (D11 RL-1: details.reason/message while held). */
+  onPlanLimit: (body?: unknown) => void
 }) {
   const [form, setForm] = useState(EMPTY_FORM)
   const [submitting, setSubmitting] = useState(false)
@@ -62,7 +62,7 @@ export function RecordDeploymentModal({
       onRecorded()
       closeTimer.current = setTimeout(onClose, 2000)
     } catch (err: any) {
-      if (err?.response?.status === 402) onPlanLimit()
+      if (err?.response?.status === 402) onPlanLimit(err.response.data)
       else setError(recordErrorMessage(err))
     } finally { setSubmitting(false) }
   }
