@@ -15,7 +15,7 @@ const m = vi.hoisted(() => {
   }
 })
 
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, expect, vi, beforeEach } from 'vitest'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import ComplianceFrameworksPage from '../page'
 import SecurityOverviewV2 from '../../../security/overview/SecurityOverviewV2'
@@ -168,53 +168,5 @@ describe('D11 A5: custom-frameworks notices while held', () => {
     await settled(client)
     expect(within(row).getByRole('link', { name: 'Go to billing' })).toHaveAttribute('href', '/settings/billing')
     expect(within(row).queryByRole('link', { name: 'See plans' })).toBeNull()
-  })
-})
-
-describe('D11 M-1: Security V2 frameworks plan card while held (the Compliance card\'s treatment)', () => {
-  const card = () => document.querySelector('section[aria-labelledby="security-frameworks-heading"]') as HTMLElement
-  /** The card's own lines, after its heading and "Manage frameworks" link. */
-  const lines = (el: HTMLElement) => Array.from(el.children).slice(1).map((c) => c.textContent)
-  for (const reason of ['BILLING_RESTRICTED', 'SUBSCRIPTION_INACTIVE'] as const) {
-    for (const role of ['owner', 'admin'] as const) {
-      heldIt(`${reason}, ${role}: the billing sentence, then "Go to billing"; never "See plans"`, async () => {
-        m.role = role
-        await showSecurity({ [FRAMEWORKS]: held402(reason), [SCANS]: held402(reason) })
-        expect(lines(card())).toEqual([SENT[reason], 'Go to billing'])
-        expect(within(card()).getByRole('link', { name: 'Go to billing' })).toHaveAttribute('href', '/settings/billing')
-        expect(within(card()).queryByRole('link', { name: 'See plans' })).toBeNull()
-        expect(within(card()).queryByText(/on the Revenue Protection plan\./)).toBeNull()
-      })
-    }
-
-    heldIt(`${reason}, member: the sentence, then "Ask an organization owner or admin…", no billing link`, async () => {
-      m.role = 'member'
-      await showSecurity({ [FRAMEWORKS]: held402(reason), [SCANS]: held402(reason) })
-      expect(lines(card())).toEqual([SENT[reason], ASK])
-      expect(within(card()).getByText(ASK).tagName).toBe('P')
-      expect(within(card()).queryByRole('link', { name: /Go to billing|See plans/ })).toBeNull()
-    })
-  }
-
-  heldIt('owner without a Stripe subscription (managed): still "Go to billing" (role only, as the Compliance card); no billing read', async () => {
-    m.role = 'owner'
-    m.org = { id: 'org-1', subscriptionTier: 'enterprise', effectiveTier: 'free', entitlementHold: 'payment', planSource: 'managed' }
-    await showSecurity({ [FRAMEWORKS]: held402('BILLING_RESTRICTED'), [SCANS]: held402('BILLING_RESTRICTED') })
-    expect(lines(card())).toEqual([SENT.BILLING_RESTRICTED, 'Go to billing'])
-    expect(h.log.some((line) => line.includes('/api/stripe'))).toBe(false)
-  })
-
-  heldIt('a 402 without a reason while the plan says held (holdReasonFor): the card still says billing', async () => {
-    m.role = 'owner'
-    m.org = { id: 'org-1', subscriptionTier: 'enterprise', effectiveTier: 'free', entitlementHold: 'subscription_inactive' }
-    await showSecurity({ [FRAMEWORKS]: held402(), [SCANS]: held402() })
-    expect(lines(card())).toEqual([SENT.SUBSCRIPTION_INACTIVE, 'Go to billing'])
-  })
-
-  it('not held (a 402 without a reason, plan not held): today\'s plan sentence and "See plans", unchanged', async () => {
-    m.role = 'owner'
-    await showSecurity({ [FRAMEWORKS]: held402(), [SCANS]: held402() })
-    expect(lines(card())).toEqual(['Custom compliance frameworks are on the Revenue Protection plan.', 'See plans'])
-    expect(within(card()).getByRole('link', { name: 'See plans' })).toHaveAttribute('href', '/settings/billing/upgrade')
   })
 })

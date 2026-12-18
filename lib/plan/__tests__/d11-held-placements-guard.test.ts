@@ -24,8 +24,8 @@ const PLACEMENTS: readonly { placement: string; source: string; heldTest: string
   { placement: 'GitHub repositories page: row lines held by the services limit reason while the plan is unknown (L-1, rm-see-plans-a)', source: 'app/(app)/settings/integrations/github/page.tsx', heldTest: 'app/(app)/settings/integrations/github/__tests__/d11-repositories-page-hold.test.tsx', minHeldCases: 2 },
   { placement: '/services/new limit notice (svcnew-roles)', source: 'app/(app)/services/new/page.tsx', heldTest: 'app/(app)/services/new/__tests__/d11-new-service-hold.test.tsx', minHeldCases: 4 },
   { placement: 'A4 Costs Ask AI banner (hold-feature, rm-see-plans-feat)', source: 'app/(app)/costs/page.tsx', heldTest: 'app/(app)/costs/__tests__/d11-ask-ai-hold.test.tsx', minHeldCases: 4 },
-  { placement: 'A5 Compliance card and start line, Security V2 start line (hold-feature, rm-see-plans-feat)', source: 'app/(app)/compliance/frameworks/page.tsx', heldTest: 'app/(app)/compliance/frameworks/__tests__/d11-frameworks-hold.test.tsx', minHeldCases: 11 },
-  { placement: 'Security V2 frameworks plan card (M-1: hold-feature, rm-see-plans-feat; the Compliance card\'s treatment)', source: 'app/(app)/security/overview/Frameworks.tsx', heldTest: 'app/(app)/compliance/frameworks/__tests__/d11-frameworks-hold.test.tsx', minHeldCases: 11 },
+  { placement: 'A5 Compliance card and start line, Security V2 start line (hold-feature, rm-see-plans-feat)', source: 'app/(app)/compliance/frameworks/page.tsx', heldTest: 'app/(app)/compliance/frameworks/__tests__/d11-frameworks-hold.test.tsx', minHeldCases: 7 },
+  { placement: 'Security V2 frameworks plan card (M-1: hold-feature, rm-see-plans-feat; the Compliance card\'s treatment)', source: 'app/(app)/security/overview/Frameworks.tsx', heldTest: 'app/(app)/security/__tests__/d11-security-frameworks-card-hold.test.tsx', minHeldCases: 4 },
   { placement: 'A6 Operational Health SLO row (a6-chip, hold-feature)', source: 'app/(app)/admin/monitoring/operational-health/operationalHealthModel.ts', heldTest: 'app/(app)/admin/monitoring/__tests__/d11-slo-hold.test.tsx', minHeldCases: 2 },
 ]
 
