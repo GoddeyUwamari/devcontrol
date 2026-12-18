@@ -6,7 +6,7 @@
 import bcrypt from 'bcrypt';
 import { randomUUID } from 'crypto';
 import jwt from 'jsonwebtoken';
-import { Pool } from 'pg';
+import { Pool, PoolClient } from 'pg';
 import { pool } from '../config/database';
 import { encryptionService } from './encryption.service';
 import { emailService } from './email.service';
@@ -27,6 +27,133 @@ const LOCK_DURATION_MINUTES = 30;
 // Single message for every refresh rejection after token verification, so a
 // caller can't distinguish a revoked session from a lost membership.
 export const SESSION_REVOKED_MESSAGE = 'Session not found or has been revoked';
+
+// register() rejections whose message is meant for the person signing up. The
+// controller returns exactly these and nothing else; any other failure (a database
+// error, an exhausted workspace-name retry) is reported generically.
+export const REGISTER_INVALID_EMAIL_MESSAGE = 'Invalid email format';
+export const REGISTER_WEAK_PASSWORD_MESSAGE = 'Password must be at least 8 characters long';
+export const REGISTER_EMAIL_TAKEN_MESSAGE = 'Email already registered';
+
+// The UNIQUE constraints on organizations.name and organizations.slug
+// (database/migrations-admin/004_add_multi_tenancy.sql, PostgreSQL default names).
+// A unique violation is matched by constraint name, never by message text.
+export const ORGANIZATION_NAME_UNIQUE_CONSTRAINT = 'organizations_name_key';
+export const ORGANIZATION_SLUG_UNIQUE_CONSTRAINT = 'organizations_slug_key';
+// Insert attempts for a signup workspace before giving up. Each attempt picks the
+// lowest name and slug that no committed row holds, so a retry is only needed when
+// a concurrent signup takes the same value between the pick and the insert.
+export const MAX_WORKSPACE_INSERT_ATTEMPTS = 10;
+
+const UNIQUE_VIOLATION = '23505';
+
+/** Thrown when every workspace insert attempt hit a name or slug unique violation. */
+export class WorkspaceAllocationError extends Error {
+  constructor() {
+    super('Could not allocate a unique workspace name and slug');
+    this.name = 'WorkspaceAllocationError';
+  }
+}
+
+function uniqueViolationConstraint(error: unknown): string | null {
+  const e = error as { code?: unknown; constraint?: unknown } | null;
+  if (e && e.code === UNIQUE_VIOLATION && typeof e.constraint === 'string') {
+    return e.constraint;
+  }
+  return null;
+}
+
+/**
+ * The lowest free value of `column`: `base` itself, else `base<separator>N` for
+ * N = firstSuffix, firstSuffix + 1, ... A value is taken if any organizations row holds
+ * it (soft-deleted rows included: the UNIQUE constraint covers them) or if it is in
+ * `alsoTaken` (values this signup already lost a race for).
+ */
+async function lowestFreeOrganizationValue(
+  client: PoolClient,
+  column: 'name' | 'slug',
+  base: string,
+  separator: string,
+  firstSuffix: number,
+  alsoTaken: ReadonlySet<string>
+): Promise<string> {
+  const prefix = `${base}${separator}`;
+  // `column` is one of two fixed literals; the values are parameters. left() instead
+  // of LIKE so `%` and `_` in a name or email are never wildcards.
+  const { rows } = await client.query(
+    `SELECT ${column} AS value FROM organizations
+      WHERE ${column} = $1 OR left(${column}, char_length($2)) = $2`,
+    [base, prefix]
+  );
+  const taken = new Set<string>(alsoTaken);
+  for (const row of rows) taken.add(row.value);
+
+  if (!taken.has(base)) return base;
+  for (let n = firstSuffix; ; n++) {
+    const candidate = `${prefix}${n}`;
+    if (!taken.has(candidate)) return candidate;
+  }
+}
+
+/**
+ * Inserts the signup workspace on `client`, inside the caller's transaction. The
+ * database constraint is the authority: each attempt runs under a SAVEPOINT, and a
+ * unique violation on the name or slug constraint rolls back to it and retries with
+ * the next free value, at most MAX_WORKSPACE_INSERT_ATTEMPTS times. Any other error
+ * is rethrown untouched (the transaction is then aborted and the caller rolls back).
+ */
+async function insertSignupWorkspace(
+  client: PoolClient,
+  input: { baseName: string; baseSlug: string; description: string }
+) {
+  const lostNames = new Set<string>();
+  const lostSlugs = new Set<string>();
+
+  for (let attempt = 1; attempt <= MAX_WORKSPACE_INSERT_ATTEMPTS; attempt++) {
+    const name = await lowestFreeOrganizationValue(client, 'name', input.baseName, ' ', 2, lostNames);
+    const slug = await lowestFreeOrganizationValue(client, 'slug', input.baseSlug, '-', 1, lostSlugs);
+
+    await client.query('SAVEPOINT signup_workspace_insert');
+    try {
+      const orgResult = await client.query(
+        `INSERT INTO organizations (
+          name,
+          slug,
+          display_name,
+          description,
+          subscription_tier,
+          max_services,
+          max_users,
+          max_deployments_per_month
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        RETURNING id, name, slug, display_name, subscription_tier, billing_lifecycle_state, grace_period_ends_at,
+                  stripe_subscription_id, subscription_status, created_at`,
+        [
+          name,
+          slug,
+          name,
+          input.description,
+          'free',
+          TIER_LIMITS.free.maxServices,
+          TIER_LIMITS.free.maxUsers,
+          TIER_LIMITS.free.maxDeploymentsPerMonth,
+        ]
+      );
+      await client.query('RELEASE SAVEPOINT signup_workspace_insert');
+      return orgResult.rows[0];
+    } catch (error) {
+      const constraint = uniqueViolationConstraint(error);
+      if (constraint !== ORGANIZATION_NAME_UNIQUE_CONSTRAINT && constraint !== ORGANIZATION_SLUG_UNIQUE_CONSTRAINT) {
+        throw error;
+      }
+      await client.query('ROLLBACK TO SAVEPOINT signup_workspace_insert');
+      if (constraint === ORGANIZATION_NAME_UNIQUE_CONSTRAINT) lostNames.add(name);
+      else lostSlugs.add(slug);
+    }
+  }
+
+  throw new WorkspaceAllocationError();
+}
 
 interface User {
   id: string;
@@ -91,12 +218,12 @@ export class AuthService {
     // Validate email format
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
     if (!emailRegex.test(email)) {
-      throw new Error('Invalid email format');
+      throw new Error(REGISTER_INVALID_EMAIL_MESSAGE);
     }
 
     // Validate password strength
     if (password.length < 8) {
-      throw new Error('Password must be at least 8 characters long');
+      throw new Error(REGISTER_WEAK_PASSWORD_MESSAGE);
     }
 
     // Check if user already exists
@@ -106,7 +233,7 @@ export class AuthService {
     );
 
     if (existingUser.rows.length > 0) {
-      throw new Error('Email already registered');
+      throw new Error(REGISTER_EMAIL_TAKEN_MESSAGE);
     }
 
     // Hash password
@@ -117,27 +244,12 @@ export class AuthService {
     const verificationExpiry = new Date(Date.now() + 24 * 60 * 60 * 1000); // 24 hours
 
     // Generate organization slug from email (e.g., "john-workspace" from "john@example.com")
+    // and the workspace name from the full name. Both are UNIQUE in the database, so a
+    // taken value gets the lowest free suffix: "<slug>-1", "<slug>-2", ... and
+    // "<name> 2", "<name> 3", ... (see insertSignupWorkspace below).
     const emailUsername = email.split('@')[0].toLowerCase();
     const baseSlug = `${emailUsername}-workspace`;
-
-    // Ensure slug is unique by appending a number if needed
-    let slug = baseSlug;
-    let slugCounter = 1;
-    let slugExists = true;
-
-    while (slugExists) {
-      const slugCheck = await pool.query(
-        'SELECT id FROM organizations WHERE slug = $1 AND deleted_at IS NULL',
-        [slug]
-      );
-
-      if (slugCheck.rows.length === 0) {
-        slugExists = false;
-      } else {
-        slug = `${baseSlug}-${slugCounter}`;
-        slugCounter++;
-      }
-    }
+    const baseOrganizationName = `${fullName}'s Workspace`;
 
     // Start transaction - all operations must succeed together
     const client = await pool.connect();
@@ -162,33 +274,13 @@ export class AuthService {
       // Create organization for the user
       // Initial limits come from TIER_LIMITS.free (the single authoritative
       // plan-definition source) -- never hard-code Free-tier values here.
-      const organizationName = `${fullName}'s Workspace`;
-      const orgResult = await client.query(
-        `INSERT INTO organizations (
-          name,
-          slug,
-          display_name,
-          description,
-          subscription_tier,
-          max_services,
-          max_users,
-          max_deployments_per_month
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-        RETURNING id, name, slug, display_name, subscription_tier, billing_lifecycle_state, grace_period_ends_at,
-                  stripe_subscription_id, subscription_status, created_at`,
-        [
-          organizationName,
-          slug,
-          organizationName,
-          `Personal workspace for ${fullName}`,
-          'free',
-          TIER_LIMITS.free.maxServices,
-          TIER_LIMITS.free.maxUsers,
-          TIER_LIMITS.free.maxDeploymentsPerMonth,
-        ]
-      );
-
-      const organization = orgResult.rows[0];
+      const organization = await insertSignupWorkspace(client, {
+        baseName: baseOrganizationName,
+        baseSlug,
+        description: `Personal workspace for ${fullName}`,
+      });
+      const organizationName: string = organization.name;
+      const slug: string = organization.slug;
 
       // Create organization membership (make user the owner)
       await client.query(
