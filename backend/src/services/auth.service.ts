@@ -14,6 +14,7 @@ import { TIER_LIMITS, entitlementFields } from '../middleware/subscription.middl
 import { trackFunnelEventOnce } from './analyticsEvents';
 import { getActiveMembershipRole } from './organization-authorization';
 import { seedNewWorkspaceDefaults } from '../repositories/new-workspace-defaults.repository';
+import { maskEmail } from '../utils/mask-email';
 
 const BCRYPT_ROUNDS = 10;
 const ACCESS_TOKEN_EXPIRY = '7d'; // 7 days
@@ -253,7 +254,7 @@ export class AuthService {
         fullName,
         verificationToken,
       });
-      console.log(`✅ Created organization "${organizationName}" (slug: ${slug}) for ${email}`);
+      console.log(`✅ Created organization "${organizationName}" (slug: ${slug}) for ${maskEmail(email)}`);
 
       return {
         accessToken,

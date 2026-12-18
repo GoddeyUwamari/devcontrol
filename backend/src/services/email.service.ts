@@ -7,6 +7,7 @@ import fs from 'fs';
 import path from 'path';
 import Handlebars from 'handlebars';
 import { Resend } from 'resend';
+import { maskEmail } from '../utils/mask-email';
 
 interface SendParams {
   to: string;
@@ -101,8 +102,8 @@ export class EmailService {
    * throws: a delivery failure must not be distinguishable from success by
    * any caller -- in particular requestPasswordReset's account-enumeration-safe
    * response must not change based on whether the email actually went out.
-   * Failures are logged with safe metadata only (operation, recipient,
-   * provider error name/message) -- never the template data (which carries
+   * Failures are logged with safe metadata only (operation, masked
+   * recipient, provider error name/message) -- never the template data (which carries
    * the raw token) and never the full provider response object.
    */
   private async send(params: SendParams): Promise<boolean> {
@@ -129,17 +130,17 @@ export class EmailService {
 
       if (result.error) {
         console.error(
-          `[Email Service] ${operation} to ${to} failed:`,
+          `[Email Service] ${operation} to ${maskEmail(to)} failed:`,
           result.error.name,
           result.error.message
         );
         return false;
       }
 
-      console.log(`[Email Service] ${operation} sent to ${to} (id: ${result.data?.id})`);
+      console.log(`[Email Service] ${operation} sent to ${maskEmail(to)} (id: ${result.data?.id})`);
       return true;
     } catch (error: any) {
-      console.error(`[Email Service] ${operation} to ${to} threw:`, error?.message || 'unknown error');
+      console.error(`[Email Service] ${operation} to ${maskEmail(to)} threw:`, error?.message || 'unknown error');
       return false;
     }
   }
