@@ -40,6 +40,10 @@ export const REGISTER_EMAIL_TAKEN_MESSAGE = 'Email already registered';
 // A unique violation is matched by constraint name, never by message text.
 export const ORGANIZATION_NAME_UNIQUE_CONSTRAINT = 'organizations_name_key';
 export const ORGANIZATION_SLUG_UNIQUE_CONSTRAINT = 'organizations_slug_key';
+// The UNIQUE constraint on users.email (same migration, PostgreSQL default name).
+// A violation means a concurrent signup committed the same email after the
+// pre-check: register() reports it as REGISTER_EMAIL_TAKEN_MESSAGE.
+export const USERS_EMAIL_UNIQUE_CONSTRAINT = 'users_email_key';
 // Insert attempts for a signup workspace before giving up. Each attempt picks the
 // lowest name and slug that no committed row holds, so a retry is only needed when
 // a concurrent signup takes the same value between the pick and the insert.
@@ -96,7 +100,8 @@ async function lowestFreeOrganizationValue(
 }
 
 /**
- * Inserts the signup workspace on `client`, inside the caller's transaction. The
+ * Inserts the signup workspace on `client`, inside the caller's transaction. Only the
+ * internal, UNIQUE `name` gets a suffix; `display_name` is always `baseName`. The
  * database constraint is the authority: each attempt runs under a SAVEPOINT, and a
  * unique violation on the name or slug constraint rolls back to it and retries with
  * the next free value, at most MAX_WORKSPACE_INSERT_ATTEMPTS times. Any other error
@@ -131,7 +136,7 @@ async function insertSignupWorkspace(
         [
           name,
           slug,
-          name,
+          input.baseName,
           input.description,
           'free',
           TIER_LIMITS.free.maxServices,
@@ -267,7 +272,14 @@ export class AuthService {
         ) VALUES ($1, $2, $3, $4, $5)
         RETURNING id, email, full_name, is_email_verified, created_at`,
         [email.toLowerCase(), passwordHash, fullName, verificationToken, verificationExpiry]
-      );
+      ).catch((error: unknown) => {
+        // Only a unique violation on users_email_key (matched by constraint name) is
+        // the same conflict as the pre-check above; every other error is rethrown as is.
+        if (uniqueViolationConstraint(error) === USERS_EMAIL_UNIQUE_CONSTRAINT) {
+          throw new Error(REGISTER_EMAIL_TAKEN_MESSAGE);
+        }
+        throw error;
+      });
 
       const user = userResult.rows[0];
 

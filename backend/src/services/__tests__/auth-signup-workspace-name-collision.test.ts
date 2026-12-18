@@ -14,6 +14,7 @@ import {
   MAX_WORKSPACE_INSERT_ATTEMPTS,
   ORGANIZATION_NAME_UNIQUE_CONSTRAINT,
   ORGANIZATION_SLUG_UNIQUE_CONSTRAINT,
+  USERS_EMAIL_UNIQUE_CONSTRAINT,
   WorkspaceAllocationError,
 } from '../auth.service';
 import { emailService } from '../email.service';
@@ -138,7 +139,7 @@ afterAll(async () => {
   jest.restoreAllMocks();
 });
 
-describe('organizations unique constraints the retry matches by name', () => {
+describe('unique constraints register() matches by name', () => {
   it('organizations_name_key is UNIQUE (name) and organizations_slug_key is UNIQUE (slug)', async () => {
     const { rows } = await pool.query(
       `SELECT c.conname, array_agg(a.attname::text ORDER BY a.attname) AS columns
@@ -155,10 +156,22 @@ describe('organizations unique constraints the retry matches by name', () => {
       { conname: 'organizations_slug_key', columns: ['slug'] },
     ]);
   });
+
+  it('users_email_key is UNIQUE (email): the constraint register() maps to "Email already registered"', async () => {
+    const { rows } = await pool.query(
+      `SELECT c.conname, array_agg(a.attname::text ORDER BY a.attname) AS columns
+         FROM pg_constraint c
+         JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
+        WHERE c.conrelid = 'users'::regclass AND c.contype = 'u' AND c.conname = $1
+        GROUP BY c.conname`,
+      [USERS_EMAIL_UNIQUE_CONSTRAINT]
+    );
+    expect(rows).toEqual([{ conname: 'users_email_key', columns: ['email'] }]);
+  });
 });
 
 describe('AuthService.register() -- same full name', () => {
-  it('two signups with the same full name both succeed; the first name is unchanged', async () => {
+  it('two signups with the same full name both succeed; the first is unchanged; display_name is the same for both', async () => {
     const suffix = uniqueSuffix();
     const fullName = `Jane Collision ${suffix}`;
     const firstEmail = emailFor('first', suffix);
@@ -171,7 +184,8 @@ describe('AuthService.register() -- same full name', () => {
     expect(first.organization.displayName).toBe(`${fullName}'s Workspace`);
     expect(first.organization.slug).toBe(`first-${suffix}-workspace`);
     expect(second.organization.name).toBe(`${fullName}'s Workspace 2`);
-    expect(second.organization.displayName).toBe(`${fullName}'s Workspace 2`);
+    // Only the internal, unique name is suffixed; the visible name is the same for both.
+    expect(second.organization.displayName).toBe(`${fullName}'s Workspace`);
     expect(second.organization.slug).toBe(`second-${suffix}-workspace`);
     expect(second.organization.id).not.toBe(first.organization.id);
 
@@ -181,18 +195,28 @@ describe('AuthService.register() -- same full name', () => {
       expect(result.organization.subscriptionTier).toBe('free');
       const rows = await rowsForEmail(email);
       expect(rows).toEqual([
-        expect.objectContaining({ role: 'owner', org_id: result.organization.id, name: result.organization.name }),
+        expect.objectContaining({
+          role: 'owner',
+          org_id: result.organization.id,
+          name: result.organization.name,
+          display_name: `${fullName}'s Workspace`,
+        }),
       ]);
     }
   });
 
-  it('three or more signups with the same full name get "", " 2", " 3", " 4"', async () => {
+  it('three or more signups with the same full name get "", " 2", " 3", " 4"; display_name identical', async () => {
     const suffix = uniqueSuffix();
     const fullName = `Many Collision ${suffix}`;
     const names: string[] = [];
+    const displayNames: string[] = [];
+    const emails: string[] = [];
     for (let i = 1; i <= 4; i++) {
-      const result = await register(emailFor(`many${i}`, suffix), fullName);
+      const email = emailFor(`many${i}`, suffix);
+      emails.push(email);
+      const result = await register(email, fullName);
       names.push(result.organization.name);
+      displayNames.push(result.organization.displayName);
     }
     expect(names).toEqual([
       `${fullName}'s Workspace`,
@@ -200,6 +224,10 @@ describe('AuthService.register() -- same full name', () => {
       `${fullName}'s Workspace 3`,
       `${fullName}'s Workspace 4`,
     ]);
+    expect(displayNames).toEqual(Array(4).fill(`${fullName}'s Workspace`));
+    for (const email of emails) {
+      expect((await rowsForEmail(email))[0].display_name).toBe(`${fullName}'s Workspace`);
+    }
   });
 
   it('a name held by a soft-deleted workspace is skipped (the constraint covers deleted rows)', async () => {
@@ -229,12 +257,18 @@ describe('AuthService.register() -- same full name', () => {
     const expected = [baseName, ...Array.from({ length: count - 1 }, (_, i) => `${baseName} ${i + 2}`)].sort();
     expect(names).toEqual(expected);
     expect(new Set(results.map((r) => r.organization.id)).size).toBe(count);
+    expect(results.map((r) => r.organization.displayName)).toEqual(Array(count).fill(baseName));
 
     // Exactly one user, one owner membership and one workspace per email.
     for (const [i, email] of emails.entries()) {
       const rows = await rowsForEmail(email);
       expect(rows).toEqual([
-        expect.objectContaining({ role: 'owner', org_id: results[i].organization.id, name: results[i].organization.name }),
+        expect.objectContaining({
+          role: 'owner',
+          org_id: results[i].organization.id,
+          name: results[i].organization.name,
+          display_name: baseName,
+        }),
       ]);
     }
     expect(await orphanWorkspaces(baseName)).toEqual([]);
@@ -266,6 +300,7 @@ describe('AuthService.register() -- the database constraint decides, not the pre
 
       const result = await pending;
       expect(result.organization.name).toBe(`${baseName} 2`);
+      expect(result.organization.displayName).toBe(baseName);
       expect(result.organization.slug).toBe(`race-name-${suffix}-workspace`);
       expect(result.organization.id).not.toBe(holderOrgId);
     } finally {
