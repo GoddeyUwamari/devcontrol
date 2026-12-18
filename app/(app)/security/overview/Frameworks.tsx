@@ -18,7 +18,7 @@ export { CAN_START_EVALUATION }
  * "Evaluate now" (F2c); F3 starts the evaluation in place. A role not read yet fails closed (disabled, no reason);
  * a viewer sees "Viewers can't start an evaluation". A start that didn't happen keeps the state and says why.
  */
-export function Frameworks({ view, role, starting, problems, holdReasons = {}, planHoldReason, onStart }: {
+export function Frameworks({ view, role, starting, problems, holdReasons = {}, planHoldReason, cardHoldReason, onStart }: {
   view: FrameworksView
   role: string | null
   starting: ReadonlySet<string>
@@ -27,18 +27,28 @@ export function Frameworks({ view, role, starting, problems, holdReasons = {}, p
   holdReasons?: Readonly<Record<string, TierRequiredReason>>
   /** D11 (A5): usePlan().holdReasonFor('enterprise'), for a 402 that carried no reason. */
   planHoldReason?: TierRequiredReason
+  /** D11 (M-1): the frameworks read's 402 billing-hold reason, else the plan's: the plan card says billing. */
+  cardHoldReason?: TierRequiredReason
   onStart: (frameworkId: string) => void
 }) {
   const canStart = role !== null && CAN_START_EVALUATION.includes(role)
   const roleReason = role !== null && !canStart ? EVALUATION_COPY.viewerCantStart : null
+  // D11 (M-1; the Compliance card's held treatment, locked mock A5Card): a plan card refused by a billing hold shows
+  // the billing sentence, then "Go to billing" for an owner/admin or "Ask an organization owner or admin…"; never See plans.
+  const heldCard = view.status === 'plan' && cardHoldReason ? enterpriseHoldNotice(cardHoldReason, canManageBillingRole(role)) : null
   return (
     <section aria-labelledby="security-frameworks-heading" aria-busy={view.status === 'loading' || undefined} className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:p-6">
       <div className="flex items-center justify-between gap-3">
         <h2 id="security-frameworks-heading" className="m-0 text-section text-ink">{PAGE_COPY.frameworksHeading}</h2>
         <Link href={PAGE_HREF.frameworks} className={LINK}>{PAGE_COPY.manage}</Link>
       </div>
-      {view.note && <p className="m-0 text-body text-ink-body">{view.note}</p>}
-      {view.action && <Link href={view.action.href} className={LINK}>{view.action.label}</Link>}
+      {heldCard ? (<>
+        <p className="m-0 text-body text-ink-body">{heldCard.text}</p>
+        {heldCard.link ? <Link href={heldCard.link.href} className={LINK}>{heldCard.link.label}</Link> : <p className="m-0 text-body text-ink-body">{heldCard.note}</p>}
+      </>) : (<>
+        {view.note && <p className="m-0 text-body text-ink-body">{view.note}</p>}
+        {view.action && <Link href={view.action.href} className={LINK}>{view.action.label}</Link>}
+      </>)}
       {view.status === 'ready' && view.frameworks.length === 0 && <p className="m-0 text-body text-ink-body">{SECURITY_COPY.noFrameworks}</p>}
       {view.frameworks.length > 0 && (
         <ul className="m-0 flex list-none flex-col gap-3 p-0">

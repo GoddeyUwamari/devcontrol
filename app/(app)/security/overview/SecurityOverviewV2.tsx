@@ -11,6 +11,7 @@ import { riskScoreService, type RiskScore, type RiskScoreTrendResponse } from '@
 import { useAuth } from '@/lib/contexts/auth-context'
 import { useCurrentRole } from '@/lib/hooks/use-current-role'
 import { usePlan } from '@/lib/hooks/use-plan'
+import { holdReasonOf402 } from '@/lib/plan/billing-hold-copy'
 import { FRAMEWORK_SCANS_LIMIT, useFrameworkEvaluations } from '@/lib/compliance/useFrameworkEvaluations'
 import { useNowEachLocalDay } from '../../services/useNowEachLocalDay'
 import { SCAN_BUSY_TEXT, scanBusyAfter } from '../../services/scanBusy'
@@ -166,6 +167,7 @@ export default function SecurityOverviewV2() {
             problems={evaluation.problems}
             holdReasons={evaluation.holdReasons}
             planHoldReason={plan.holdReasonFor('enterprise')}
+            cardHoldReason={holdReasonOf402(frameworksQuery.error) ?? plan.holdReasonFor('enterprise')}
             onStart={evaluation.start}
           />
         </div>
