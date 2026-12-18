@@ -25,6 +25,8 @@ import { SCAN_BUSY_TEXT, scanBusyAfter } from './scanBusy'
 import { REDESIGN_COPY, type DiscoverOutcome } from './redesignModel'
 import { fromEarlierScanSuffix, listedResourcesOf } from './allResources'
 import { PLAN_COUNT_COPY } from '@/lib/plan/plan-count-copy'
+import { holdReasonOf402 } from '@/lib/plan/billing-hold-copy'
+import { useHeldBillingAction } from '@/lib/hooks/use-held-billing-action'
 import { ResourceFocus } from './ResourceFocus'
 import { servicesDemoFixture } from '@/lib/demo/services-demo-fixture'
 import { DEMO_SERVICES, DEMO_STATS } from '@/lib/demo/services-legacy-demo'
@@ -151,6 +153,8 @@ export default function ServicesPage() {
   // again after it: the Services redesign's scan banner (PR 3b) only.
   const [discoverOutcome,   setDiscoverOutcome]   = useState<DiscoverOutcome | null>(null)
   const [showUpgradePrompt, setShowUpgradePrompt] = useState(false)
+  // D11: the 402's billing-hold reason (details.reason), when the refusal carried one.
+  const [limitHeldBy402, setLimitHeldBy402] = useState(false)
 
   const demoMode      = useDemoMode()
   const salesDemoMode = useSalesDemo((state) => state.enabled)
@@ -160,7 +164,7 @@ export default function ServicesPage() {
   // The Services redesign (PR 3b) inside V2: only its page background gains a dark value.
   const redesignPage  = servicesV2 && isServicesRedesignEnabled()
   const v2Demo        = useMemo(() => (servicesV2 && isDemoActive ? servicesDemoFixture() : null), [servicesV2, isDemoActive])
-  const { tier }      = usePlan()
+  const { tier, billingHold } = usePlan()
   // Every query below is keyed by organization and disabled until it is known,
   // so a response for one organization can never render for another: a late
   // answer for the previous organization lands in that organization's cache
@@ -305,7 +309,10 @@ export default function ServicesPage() {
       const busy = await scanBusyAfter(err, queryClient, orgId)
       if (busy === 'running') return
       if (busy === 'busy') { toast.warning(SCAN_BUSY_TEXT); return }
-      if (err.response?.status === 402) setShowUpgradePrompt(true)
+      if (err.response?.status === 402) {
+        setLimitHeldBy402(holdReasonOf402(err) !== null)
+        setShowUpgradePrompt(true)
+      }
       else setDiscoveryError(err.message || 'Discovery failed — check your AWS connection')
     } finally { setIsDiscovering(false) }
   }
@@ -419,18 +426,30 @@ export default function ServicesPage() {
 
   useEffect(() => { setHealthyExpanded(false) }, [envFilter, templateFilter, search, onlyNeedsAttention])
 
+  // D11 (locked mock ServicesPrompt; FD-R1): held = the server's entitlementHold or the 402's own hold reason.
+  const limitHeld = showUpgradePrompt && (billingHold || limitHeldBy402)
+  const heldBilling = useHeldBillingAction(orgId, realMode && limitHeld)
+
   const upgradePrompt = showUpgradePrompt && (
         <div className="flex items-center justify-between bg-amber-50 border border-amber-400 rounded-xl px-5 py-3.5 mb-6 gap-4 flex-wrap">
           <div className="flex items-center gap-2.5">
             <span className="text-lg">⚠️</span>
             <span className="text-ui font-medium text-amber-900">
               {/* Multi-region PR-6 (G-1): Scan now is what pauses; scheduled scans keep discovering. */}
-              {PLAN_COUNT_COPY.servicesOverLimitA}<strong>{tier}</strong>{PLAN_COUNT_COPY.servicesOverLimitB}
+              {limitHeld
+                ? PLAN_COUNT_COPY.billingOverLimitHold
+                : <>{PLAN_COUNT_COPY.servicesOverLimitA}<strong>{tier}</strong>{PLAN_COUNT_COPY.servicesOverLimitB}</>}
             </span>
           </div>
-          <a href="/settings/billing/upgrade" className="shrink-0 text-label text-white bg-amber-500 hover:bg-amber-600 rounded-lg px-4 py-2 no-underline whitespace-nowrap transition-colors">
-            Upgrade plan
-          </a>
+          {!limitHeld ? (
+            <a href="/settings/billing/upgrade" className="shrink-0 text-label text-white bg-amber-500 hover:bg-amber-600 rounded-lg px-4 py-2 no-underline whitespace-nowrap transition-colors">
+              Upgrade plan
+            </a>
+          ) : heldBilling.canUpdateBilling ? (
+            <button type="button" data-action="open-customer-portal" onClick={heldBilling.onUpdateBilling} disabled={heldBilling.busy} className="shrink-0 text-label text-white bg-amber-500 rounded-lg px-4 py-2 whitespace-nowrap">
+              {PLAN_COUNT_COPY.updateBilling}
+            </button>
+          ) : null}
         </div>
   )
 
