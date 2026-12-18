@@ -11,6 +11,10 @@ import { useIsBillingAdmin } from '@/lib/hooks/use-current-role'
 import { PLANS, cardFeatures, includesPrevious, priceLabel, annualBillingLine, annualToggleLabel } from '@/lib/plan/plan-catalog'
 import { FeatureText } from '@/components/billing/feature-line'
 import { InAppTrialLine } from '@/components/billing/trial-line'
+import { HoldBanners } from '@/components/billing/hold-banners'
+import { isBillingHold } from '@/lib/plan/plan-count-copy'
+import { BILLING_HOLD_COPY } from '@/lib/plan/billing-hold-copy'
+import type { Subscription } from '@/types/billing'
 
 // The paid plans, exactly as the pricing page lists them (lib/plan/plan-catalog.ts).
 const plans = PLANS.filter(p => p.tier !== 'free').map(p => ({
@@ -32,6 +36,8 @@ export default function UpgradePage() {
   // offered now. Never inferred from the tier here.
   const [selfServe, setSelfServe] = useState<'checkout' | 'change_plan' | 'none'>('checkout')
   const [trialEligible, setTrialEligible] = useState(false)
+  // D11: the server's billing summary, for its entitlementHold (never inferred) and the hold banners.
+  const [summary, setSummary] = useState<Subscription | null>(null)
   const router = useRouter()
   // changePlan (modifying an *existing* subscription) is owner/admin-only
   // server-side (StripeController.requireBillingAdmin); createCheckoutSession
@@ -46,6 +52,7 @@ export default function UpgradePage() {
       setCurrentTier(result.success && result.data ? result.data.tier : 'free')
       if (result.success && result.data?.actions) setSelfServe(result.data.actions.selfServe)
       setTrialEligible(result.success && result.data?.trial?.eligible === true)
+      setSummary(result.success && result.data ? result.data : null)
     })
   }, [])
 
@@ -56,6 +63,9 @@ export default function UpgradePage() {
   // (upgrade or downgrade); Checkout again would start a second one. The
   // server decides which (actions.selfServe).
   const hasExistingSubscription = subscriptionLoaded && selfServe === 'change_plan'
+  // D11 (FD-3..FD-5, locked mock UpgradePage): while the server holds the workspace, no plan change is
+  // offered here; Contact Sales stays active, and the hold banner says what to do instead.
+  const held = isBillingHold(summary?.plan?.entitlementHold)
 
   const handlePlanChange = async (plan: typeof plans[0]) => {
     setLoadingTier(plan.tier)
@@ -95,10 +105,12 @@ export default function UpgradePage() {
           Back to Billing
         </Link>
         <h1 className="text-3xl font-bold">
-          {canDowngrade ? 'Change Your Plan' : 'Upgrade Your Plan'}
+          {held || canDowngrade ? 'Change Your Plan' : 'Upgrade Your Plan'}
         </h1>
         <p className="text-muted-foreground mt-1">Choose the plan that fits your team. Cancel anytime.</p>
       </div>
+
+      {held && summary && <HoldBanners subscription={summary} />}
 
       {/* Billing Toggle */}
       <div className="flex justify-center mb-8">
@@ -150,6 +162,8 @@ export default function UpgradePage() {
               // a brand-new subscription from free tier (createCheckoutSession)
               // has no role gate at all, so it stays open to every role.
               const blockedByRole = hasExistingSubscription && !isBillingAdmin
+              // D11 FD-3/FD-4: every plan button but the current one and Contact Sales, disabled with no handler.
+              const heldOff = held && !isCurrent && plan.tier !== 'enterprise'
 
               return (
                 <div
@@ -222,13 +236,13 @@ export default function UpgradePage() {
                       </Link>
                     ) : (
                       <button
-                        onClick={() => {
+                        onClick={heldOff ? undefined : () => {
                           trackLeadQualified(plan.name)
                           if (isCurrent || blockedByRole) return
                           handlePlanChange(plan)
                         }}
-                        disabled={isLoading || isCurrent || blockedByRole}
-                        title={blockedByRole ? 'Only organization owners and admins can change the plan' : undefined}
+                        disabled={isLoading || isCurrent || blockedByRole || heldOff}
+                        title={blockedByRole && !heldOff ? 'Only organization owners and admins can change the plan' : undefined}
                         className={`w-full py-3 px-4 rounded-xl font-semibold text-sm transition-all ${
                           isCurrent
                             ? 'border border-primary/30 text-primary/50 cursor-default'
@@ -246,6 +260,8 @@ export default function UpgradePage() {
                           </span>
                         ) : isCurrent ? (
                           'Current Plan'
+                        ) : heldOff ? (
+                          BILLING_HOLD_COPY.unavailable
                         ) : blockedByRole ? (
                           'Owner/admin required'
                         ) : isDowngrade ? (

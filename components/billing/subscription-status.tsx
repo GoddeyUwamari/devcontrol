@@ -7,7 +7,7 @@ import { Badge } from '@/components/ui/badge';
 import { Calendar, CreditCard, TrendingUp } from 'lucide-react';
 import { openCustomerPortal } from '@/lib/services/stripe.service';
 import { useIsBillingAdmin } from '@/lib/hooks/use-current-role';
-import { PLAN_DISPLAY_NAME, type PaidTier } from '@/lib/plan/plan-names';
+import { InactiveHoldBanner, PaymentHoldBanner, isPaymentHold, planDisplayName } from '@/components/billing/hold-banners';
 
 /** Unix seconds as "Month D, YYYY". */
 export function formatBillingDate(ts: number): string {
@@ -27,12 +27,8 @@ export function formatPriceAmount(amount: number, currency: string): string {
   }).format(amount / 100);
 }
 
-/** The customer-facing plan name; never the internal tier id. */
-export function planDisplayName(tier: string): string {
-  return Object.prototype.hasOwnProperty.call(PLAN_DISPLAY_NAME, tier)
-    ? PLAN_DISPLAY_NAME[tier as PaidTier]
-    : 'Visibility';
-}
+/** The customer-facing plan name; never the internal tier id (hold-banners.tsx, shared with the upgrade page). */
+export { planDisplayName };
 
 interface SubscriptionStatusProps {
   subscription: Subscription;
@@ -118,55 +114,13 @@ export function SubscriptionStatus({ subscription }: SubscriptionStatusProps) {
   // invariant true even if the API response is ever inconsistent.
   // The payment hold comes from the server's decision (plan.entitlementHold)
   // when the summary carries it; isRestricted is the older field.
-  const isRestricted = plan ? plan.entitlementHold === 'payment' : subscription.isRestricted === true;
+  const isRestricted = isPaymentHold(subscription);
   const inGracePeriod = !isRestricted && subscription.isRestricted !== true && subscription.billingLifecycleState === 'grace_period';
-  const subscriptionInactive = plan?.entitlementHold === 'subscription_inactive';
 
   return (
     <>
-      {isRestricted && (
-        <div
-          style={{
-            backgroundColor: 'rgba(220, 38, 38, 0.08)',
-            border: '1px solid #DC2626',
-            borderRadius: '0.75rem',
-            padding: '0.875rem 1rem',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: '0.75rem',
-            marginBottom: '1rem',
-          }}
-        >
-          <p style={{ fontSize: '0.875rem', color: '#991b1b', margin: 0, lineHeight: 1.4 }}>
-            <strong>Access restricted due to a payment issue.</strong>
-            {' '}Your {getTierDisplay()} plan and billing history are preserved -- resolve
-            payment to restore full access.
-            {!canManageBilling && ' Ask an organization owner or admin to update billing.'}
-          </p>
-          {canManageBilling && (
-            <button
-              onClick={handleOpenPortal}
-              disabled={portalLoading}
-              style={{
-                flexShrink: 0,
-                fontSize: '0.75rem',
-                fontWeight: 600,
-                color: '#991b1b',
-                border: '1px solid #DC2626',
-                borderRadius: '0.5rem',
-                padding: '0.375rem 0.75rem',
-                background: 'transparent',
-                cursor: portalLoading ? 'not-allowed' : 'pointer',
-                opacity: portalLoading ? 0.6 : 1,
-                whiteSpace: 'nowrap',
-              }}
-            >
-              {portalLoading ? 'Loading…' : 'Manage Billing'}
-            </button>
-          )}
-        </div>
-      )}
+      {/* D11: the payment hold banner, unchanged in markup; its button needs a Stripe subscription (FD-6). */}
+      <PaymentHoldBanner subscription={subscription} />
 
       {inGracePeriod && (
         <div
@@ -213,48 +167,8 @@ export function SubscriptionStatus({ subscription }: SubscriptionStatusProps) {
         </div>
       )}
 
-      {subscriptionInactive && (
-        <div
-          style={{
-            backgroundColor: 'rgba(220, 38, 38, 0.08)',
-            border: '1px solid #DC2626',
-            borderRadius: '0.75rem',
-            padding: '0.875rem 1rem',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: '0.75rem',
-            marginBottom: '1rem',
-          }}
-        >
-          <p style={{ fontSize: '0.875rem', color: '#991b1b', margin: 0, lineHeight: 1.4 }}>
-            Your {getTierDisplay()} subscription isn&apos;t active, so paid features are paused. Complete or
-            resume it in Manage Billing.
-            {!canManageBilling && ' Ask an organization owner or admin to update billing.'}
-          </p>
-          {canManageBilling && (
-            <button
-              onClick={handleOpenPortal}
-              disabled={portalLoading}
-              style={{
-                flexShrink: 0,
-                fontSize: '0.75rem',
-                fontWeight: 600,
-                color: '#991b1b',
-                border: '1px solid #DC2626',
-                borderRadius: '0.5rem',
-                padding: '0.375rem 0.75rem',
-                background: 'transparent',
-                cursor: portalLoading ? 'not-allowed' : 'pointer',
-                opacity: portalLoading ? 0.6 : 1,
-                whiteSpace: 'nowrap',
-              }}
-            >
-              {portalLoading ? 'Loading…' : 'Manage Billing'}
-            </button>
-          )}
-        </div>
-      )}
+      {/* D11: the subscription-inactive hold banner, unchanged in markup; its button needs a Stripe subscription (FD-6). */}
+      <InactiveHoldBanner subscription={subscription} />
 
       {trialEndsAt && (
         <div

@@ -18,6 +18,7 @@ import {
 import { SERVICE_LIMIT_COPY } from '@/lib/service-limit/copy';
 import { EARLIER_SCAN_COPY } from '@/lib/multi-region/earlier-scan-copy';
 import { PLAN_COUNT_COPY, isBillingHold } from '@/lib/plan/plan-count-copy';
+import { BILLING_HOLD_COPY } from '@/lib/plan/billing-hold-copy';
 import { api } from '@/lib/api';
 import { toast } from 'sonner';
 import {
@@ -251,7 +252,8 @@ export default function BillingPage() {
                 )
               )}
 
-              {showUpgrade && (
+              {/* D11 (Q2, mock ActionsCard): never offered while held, whatever the summary says. */}
+              {showUpgrade && !held && (
                 <Button
                   variant={actions?.manageSubscription ? 'outline' : 'default'}
                   className="w-full"
@@ -344,9 +346,15 @@ export default function BillingPage() {
                         {!overResourceLimit && updateBilling}
                       </p>
                     )}
-                    {awsResources !== null && resourceLimit !== null && resourceUsagePercent > 80 && showUpgrade && resourceUsagePercent <= 100 && (
+                    {awsResources !== null && resourceLimit !== null && resourceUsagePercent > 80 && showUpgrade && !held && resourceUsagePercent <= 100 && (
                       <p className="text-xs text-amber-600 dark:text-amber-500">
                         You&apos;re approaching your resource limit. Consider upgrading your plan.
+                      </p>
+                    )}
+                    {/* D11 Q6 (mock Usage): held, 80–100 %: the approaching line without an upgrade instruction. */}
+                    {awsResources !== null && resourceLimit !== null && resourceUsagePercent > 80 && held && resourceUsagePercent <= 100 && (
+                      <p className="text-xs text-amber-600 dark:text-amber-500" data-testid="billing-approaching-hold">
+                        {BILLING_HOLD_COPY.approaching}
                       </p>
                     )}
                     {overResourceLimit && !held && showUpgrade && (

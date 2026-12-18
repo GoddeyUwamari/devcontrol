@@ -4,6 +4,12 @@
  * never regenerated. Covers the locked boards MK-1b, MK-6, MK-7, MK-8, today's earlier-scan line (C-9),
  * the 80–100 % "approaching" line (kept: D11), a hold with nothing held under the limit, and an
  * unreadable usage. Owner/admin and member.
+ *
+ * D11 (Stage A §10 "will change"; locked mock r2.1 ActionsCard, Usage): the four held snapshots
+ * (held-under-limit-nothing-held, held-approaching-nothing-held × owner/admin, member) were regenerated
+ * once in the D11 Billing commit. Their only differences: no "Upgrade Plan" button while held (Q2), and
+ * the 80–100 % line reads "You're approaching your resource limit." with no upgrade instruction (Q6).
+ * Every non-held snapshot is unchanged.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
