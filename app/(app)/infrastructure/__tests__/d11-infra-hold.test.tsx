@@ -30,6 +30,7 @@ import { toast } from 'sonner'
 import { PLAN_COUNT_COPY as P } from '@/lib/plan/plan-count-copy'
 import { renderInfrastructure, settled } from './overview-harness'
 import { NOW, coverage, STATS, attentionPage, ACCOUNT_FINDINGS, billedSummary, SAVINGS } from './overview-fixtures'
+import { heldIt } from '@/lib/plan/__tests__/d11-held-guard'
 
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
@@ -152,7 +153,7 @@ describe('D11 Infrastructure while held', () => {
       ['entitlementHold', HELD_PLAN, undefined],
       ['the 402 reason only (SUBSCRIPTION_INACTIVE)', STARTER, heldBody('SUBSCRIPTION_INACTIVE')],
     ] as const) {
-      it(`${page}, ${source}, over the limit, owner: r21m1 + Update billing (opens the portal) once; the hold line without its own action`, async () => {
+      heldIt(`${page}, ${source}, over the limit, owner: r21m1 + Update billing (opens the portal) once; the hold line without its own action`, async () => {
         m.plan = plan
         asViewer('owner')
         m.responses['GET /api/infrastructure'] = reject(402, body)
@@ -172,7 +173,7 @@ describe('D11 Infrastructure while held', () => {
     }
 
     for (const v of ['member', 'managed'] as const) {
-      it(`${page}, over the limit, ${v === 'member' ? 'member' : 'managed owner/admin'}: r21m1 alone; the hold line alone; no action at all`, async () => {
+      heldIt(`${page}, over the limit, ${v === 'member' ? 'member' : 'managed owner/admin'}: r21m1 alone; the hold line alone; no action at all`, async () => {
         m.plan = HELD_PLAN
         asViewer(v)
         m.responses['GET /api/infrastructure'] = reject(402, heldBody())
@@ -185,7 +186,7 @@ describe('D11 Infrastructure while held', () => {
       })
     }
 
-    it(`${page}, under the limit, owner: no prompt; the hold line ends with Update billing (once)`, async () => {
+    heldIt(`${page}, under the limit, owner: no prompt; the hold line ends with Update billing (once)`, async () => {
       m.plan = HELD_PLAN
       asViewer('owner', 3)
       await show(v2)
@@ -196,7 +197,7 @@ describe('D11 Infrastructure while held', () => {
       noUpgradeOffers()
     })
 
-    it(`${page}, under the limit, member: the hold line alone`, async () => {
+    heldIt(`${page}, under the limit, member: the hold line alone`, async () => {
       m.plan = HELD_PLAN
       asViewer('member', 1)
       await show(v2)
@@ -206,7 +207,7 @@ describe('D11 Infrastructure while held', () => {
     })
 
     for (const [label, k] of [['no rows held (k = 0)', 0], ['the count absent', null]] as const) {
-      it(`${page}, ${label}: the Starter banner is hidden, no hold line`, async () => {
+      heldIt(`${page}, ${label}: the Starter banner is hidden, no hold line`, async () => {
         m.plan = HELD_PLAN
         asViewer('owner', k)
         await show(v2)
@@ -216,7 +217,7 @@ describe('D11 Infrastructure while held', () => {
       })
     }
 
-    it(`${page}, the billing summary unreadable: no hold line, no Starter banner, no action`, async () => {
+    heldIt(`${page}, the billing summary unreadable: no hold line, no Starter banner, no action`, async () => {
       m.plan = HELD_PLAN
       m.role = 'owner'
       m.responses['GET /api/stripe/subscription'] = reject(500)
@@ -231,7 +232,7 @@ describe('D11 Infrastructure while held', () => {
 
   describe('FD-8: the scan toast on a held 402', () => {
     for (const reason of ['BILLING_RESTRICTED', 'SUBSCRIPTION_INACTIVE']) {
-      it(`V2 Scan now, a 402 with ${reason}: toast.error(details.message), once; never "Scan failed …"`, async () => {
+      heldIt(`V2 Scan now, a 402 with ${reason}: toast.error(details.message), once; never "Scan failed …"`, async () => {
         m.role = 'member'
         m.responses['GET /api/stripe/subscription'] = summary(true, 0)
         m.responses['POST /api/services/discover'] = reject(402, heldBody(reason))
@@ -243,7 +244,7 @@ describe('D11 Infrastructure while held', () => {
         expect(box(R21M1).text).toBe(`⚠️${R21M1}`)
       })
 
-      it(`legacy Sync AWS, a 402 with ${reason}: toast.error(details.message), once; never "Sync failed …"`, async () => {
+      heldIt(`legacy Sync AWS, a 402 with ${reason}: toast.error(details.message), once; never "Sync failed …"`, async () => {
         m.role = 'member'
         m.responses['GET /api/stripe/subscription'] = summary(true, 0)
         m.responses['POST /api/services/discover'] = reject(402, heldBody(reason))

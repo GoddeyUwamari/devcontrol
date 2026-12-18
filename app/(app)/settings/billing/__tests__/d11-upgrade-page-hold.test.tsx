@@ -26,6 +26,7 @@ vi.mock('@/lib/gtag', () => ({ trackLeadQualified: (...a: unknown[]) => h.track(
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
 
 import UpgradePage from '../upgrade/page'
+import { heldIt } from '@/lib/plan/__tests__/d11-held-guard'
 
 type Hold = 'payment' | 'subscription_inactive'
 type Viewer = 'owner' | 'managed' | 'member'
@@ -79,7 +80,7 @@ beforeEach(() => {
 describe('D11 upgrade page while held', () => {
   for (const hold of ['payment', 'subscription_inactive'] as const) {
     for (const viewer of ['owner', 'managed', 'member'] as const) {
-      it(`${hold}, Cost Control, ${viewer}: "Change Your Plan"; higher plans disabled "Unavailable…" with no handler; Contact Sales active`, async () => {
+      heldIt(`${hold}, Cost Control, ${viewer}: "Change Your Plan"; higher plans disabled "Unavailable…" with no handler; Contact Sales active`, async () => {
         await show('starter', hold, viewer)
         expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Change Your Plan')
         expect(cta('Cost Control').textContent).toBe('Current Plan')
@@ -103,7 +104,7 @@ describe('D11 upgrade page while held', () => {
       })
     }
 
-    it(`${hold}, Optimization Engine, owner: "Switch to Cost Control" is "Unavailable…", disabled, no handler; the proration line stays`, async () => {
+    heldIt(`${hold}, Optimization Engine, owner: "Switch to Cost Control" is "Unavailable…", disabled, no handler; the proration line stays`, async () => {
       await show('pro', hold, 'owner')
       expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Change Your Plan')
       const down = cta('Cost Control')
@@ -120,7 +121,7 @@ describe('D11 upgrade page while held', () => {
     })
 
     for (const tier of ['starter', 'pro'] as const) {
-      it(`${hold}, ${PLAN_NAME[tier]}, owner: the hold banner after the header with Manage Billing that opens the portal`, async () => {
+      heldIt(`${hold}, ${PLAN_NAME[tier]}, owner: the hold banner after the header with Manage Billing that opens the portal`, async () => {
         await show(tier, hold, 'owner')
         const p = screen.getByText((_, el) => el?.tagName === 'P' && el.textContent === BANNER[hold](PLAN_NAME[tier]))
         const box = p.parentElement!
@@ -130,13 +131,13 @@ describe('D11 upgrade page while held', () => {
       })
     }
 
-    it(`${hold}, managed owner/admin: the banner sentence alone, no button`, async () => {
+    heldIt(`${hold}, managed owner/admin: the banner sentence alone, no button`, async () => {
       await show('starter', hold, 'managed')
       const p = screen.getByText((_, el) => el?.tagName === 'P' && el.textContent === BANNER[hold]('Cost Control'))
       expect(within(p.parentElement!).queryByRole('button')).toBeNull()
     })
 
-    it(`${hold}, member: the banner sentence and "Ask an organization owner or admin to update billing.", no button`, async () => {
+    heldIt(`${hold}, member: the banner sentence and "Ask an organization owner or admin to update billing.", no button`, async () => {
       await show('starter', hold, 'member')
       const p = screen.getByText((_, el) => el?.tagName === 'P' && el.textContent === `${BANNER[hold]('Cost Control')} Ask an organization owner or admin to update billing.`)
       expect(within(p.parentElement!).queryByRole('button')).toBeNull()

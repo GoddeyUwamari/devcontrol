@@ -7,7 +7,7 @@
  *  - never "Upgrade plan" or a link to the upgrade page.
  * Held = the server's entitlementHold (usePlan().billingHold) or the 402's own details.reason.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, expect, vi, beforeEach } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
@@ -49,6 +49,7 @@ vi.mock('@/lib/services/aws-accounts.service', () => ({
 }))
 
 import ServicesPage from '../page'
+import { heldIt } from '@/lib/plan/__tests__/d11-held-guard'
 
 const FRD1 = "You're over your plan's resource limit, so Scan now is paused while your payment needs attention."
 const heldBody = (reason: string) => ({
@@ -81,7 +82,7 @@ describe('D11 Services prompt while held', () => {
 
   for (const [label, planHeld, body] of SOURCES) {
     for (const role of ['owner', 'admin'] as const) {
-      it(`${label}, ${role} with a Stripe subscription: frd1 and "Update billing" (opens the portal); no upgrade link`, async () => {
+      heldIt(`${label}, ${role} with a Stripe subscription: frd1 and "Update billing" (opens the portal); no upgrade link`, async () => {
         h.role = role
         h.plan = { ...h.plan, billingHold: planHeld }
         h.getSubscription.mockResolvedValue(summary(true))
@@ -97,7 +98,7 @@ describe('D11 Services prompt while held', () => {
       })
     }
 
-    it(`${label}, owner/admin without a Stripe subscription (managed): the sentence alone`, async () => {
+    heldIt(`${label}, owner/admin without a Stripe subscription (managed): the sentence alone`, async () => {
       h.role = 'owner'
       h.plan = { ...h.plan, billingHold: planHeld }
       h.getSubscription.mockResolvedValue(summary(false))
@@ -110,7 +111,7 @@ describe('D11 Services prompt while held', () => {
     })
 
     for (const role of ['member', 'viewer', null] as const) {
-      it(`${label}, ${role ?? 'role not read'}: the sentence alone, no action`, async () => {
+      heldIt(`${label}, ${role ?? 'role not read'}: the sentence alone, no action`, async () => {
         h.role = role
         h.plan = { ...h.plan, billingHold: planHeld }
         h.getSubscription.mockResolvedValue(summary(true))
@@ -123,7 +124,7 @@ describe('D11 Services prompt while held', () => {
     }
   }
 
-  it('owner, the billing summary unreadable: the sentence alone (never an upgrade link)', async () => {
+  heldIt('owner, the billing summary unreadable: the sentence alone (never an upgrade link)', async () => {
     h.role = 'owner'
     h.getSubscription.mockResolvedValue({ success: false })
     const sentence = await refuse(heldBody('BILLING_RESTRICTED'))

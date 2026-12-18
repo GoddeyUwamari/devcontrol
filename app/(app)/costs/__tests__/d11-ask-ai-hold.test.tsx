@@ -27,6 +27,7 @@ vi.mock('@/lib/services/nl-query.service', () => ({ nlQueryService: { executeQue
 import { fireEvent, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import CostsPage from '../page'
+import { heldIt } from '@/lib/plan/__tests__/d11-held-guard'
 
 /** As nl-query.service throws on a refused request: an Error carrying the HTTP status. */
 const refused = (status: number, body: unknown = null) => Object.assign(new Error('Failed to execute query'), { status, body })
@@ -56,7 +57,7 @@ beforeEach(() => {
 describe('D11 A4: Ask AI 402 banner while held', () => {
   for (const reason of ['BILLING_RESTRICTED', 'SUBSCRIPTION_INACTIVE'] as const) {
     for (const role of ['owner', 'admin'] as const) {
-      it(`${reason} (402 body), ${role}: the billing sentence and "Go to billing" to Billing`, async () => {
+      heldIt(`${reason} (402 body), ${role}: the billing sentence and "Go to billing" to Billing`, async () => {
         h.role = role
         h.execute.mockRejectedValue(refused(402, tierRequired(reason)))
         await ask()
@@ -68,7 +69,7 @@ describe('D11 A4: Ask AI 402 banner while held', () => {
       })
     }
     for (const role of ['member', 'viewer', null] as const) {
-      it(`${reason} (402 body), ${role ?? 'role not read'}: the sentence and "Ask an organization owner or admin…", no link`, async () => {
+      heldIt(`${reason} (402 body), ${role ?? 'role not read'}: the sentence and "Ask an organization owner or admin…", no link`, async () => {
         h.role = role
         h.execute.mockRejectedValue(refused(402, tierRequired(reason)))
         await ask()
@@ -80,7 +81,7 @@ describe('D11 A4: Ask AI 402 banner while held', () => {
     }
   }
 
-  it('a bare 402 while the plan says held (holdReasonFor): the held banner, never "See plans"', async () => {
+  heldIt('a bare 402 while the plan says held (holdReasonFor): the held banner, never "See plans"', async () => {
     h.role = 'owner'
     h.planHold = 'SUBSCRIPTION_INACTIVE'
     h.execute.mockRejectedValue(refused(402))
@@ -90,7 +91,7 @@ describe('D11 A4: Ask AI 402 banner while held', () => {
     expect(screen.queryByRole('link', { name: 'See plans' })).toBeNull()
   })
 
-  it('an Enterprise workspace held: names its own plan', async () => {
+  heldIt('an Enterprise workspace held: names its own plan', async () => {
     h.role = 'admin'
     h.tier = 'enterprise'
     h.execute.mockRejectedValue(refused(402, tierRequired('BILLING_RESTRICTED')))

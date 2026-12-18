@@ -9,7 +9,7 @@
  * the sentence alone; member: the sentence and "Ask an organization owner or admin…"). The approved
  * exceptions stay working: Manage Billing and Cancel Subscription.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, expect, vi, beforeEach } from 'vitest'
 import { render, screen, waitFor, fireEvent, within } from '@testing-library/react'
 import type { Subscription } from '@/types/billing'
 
@@ -28,6 +28,7 @@ vi.mock('@/lib/hooks/use-current-role', () => ({ useIsBillingAdmin: () => h.isAd
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
 
 import BillingPage from '../page'
+import { heldIt } from '@/lib/plan/__tests__/d11-held-guard'
 
 type Hold = 'payment' | 'subscription_inactive'
 type Viewer = 'owner' | 'managed' | 'member'
@@ -80,7 +81,7 @@ describe('D11 Billing while held, by viewer', () => {
   for (const hold of ['payment', 'subscription_inactive'] as const) {
     for (const showUpgrade of [false, true]) {
       const stale = showUpgrade ? ' (a stale summary saying showUpgrade)' : ''
-      it(`${hold}, owner${stale}: no Upgrade Plan; Cancel and Manage Billing work; the banner's Manage Billing opens the portal`, async () => {
+      heldIt(`${hold}, owner${stale}: no Upgrade Plan; Cancel and Manage Billing work; the banner's Manage Billing opens the portal`, async () => {
         await show(held(hold, 'owner', 18, showUpgrade), 'owner')
         expect(screen.queryByRole('button', { name: /Upgrade Plan/ })).toBeNull()
         expect(screen.queryByRole('button', { name: /View Plans/ })).toBeNull()
@@ -94,7 +95,7 @@ describe('D11 Billing while held, by viewer', () => {
       })
     }
 
-    it(`${hold}, managed owner/admin (no Stripe subscription): the banner sentence alone, no button, no "Ask…"; no Upgrade Plan`, async () => {
+    heldIt(`${hold}, managed owner/admin (no Stripe subscription): the banner sentence alone, no button, no "Ask…"; no Upgrade Plan`, async () => {
       await show(held(hold, 'managed', 18, false), 'managed')
       const b = banner(hold)
       expect(b.text).toBe(BANNER[hold])
@@ -102,7 +103,7 @@ describe('D11 Billing while held, by viewer', () => {
       expect(screen.queryByRole('button', { name: /Upgrade Plan/ })).toBeNull()
     })
 
-    it(`${hold}, member: the banner sentence and "Ask an organization owner or admin…", no button; no Upgrade Plan`, async () => {
+    heldIt(`${hold}, member: the banner sentence and "Ask an organization owner or admin…", no button; no Upgrade Plan`, async () => {
       await show(held(hold, 'member', 18, true), 'member')
       const b = banner(hold)
       expect(b.text).toBe(BANNER[hold] + ASK)
@@ -112,14 +113,14 @@ describe('D11 Billing while held, by viewer', () => {
     })
 
     for (const viewer of ['owner', 'managed', 'member'] as const) {
-      it(`${hold}, ${viewer}, 18 of 20 (90 %): "You're approaching your resource limit." with no upgrade instruction`, async () => {
+      heldIt(`${hold}, ${viewer}, 18 of 20 (90 %): "You're approaching your resource limit." with no upgrade instruction`, async () => {
         await show(held(hold, viewer, 18, true), viewer)
         expect(screen.getByTestId('billing-approaching-hold').textContent).toBe("You're approaching your resource limit.")
         expect(screen.queryByText(/Consider upgrading your plan/)).toBeNull()
       })
     }
 
-    it(`${hold}, 12 of 20 (60 %): no approaching line`, async () => {
+    heldIt(`${hold}, 12 of 20 (60 %): no approaching line`, async () => {
       await show(held(hold, 'owner', 12, false), 'owner')
       expect(screen.queryByTestId('billing-approaching-hold')).toBeNull()
       expect(screen.queryByText(/approaching your resource limit/)).toBeNull()

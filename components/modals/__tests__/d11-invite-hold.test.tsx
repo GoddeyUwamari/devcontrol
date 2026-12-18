@@ -17,6 +17,7 @@ vi.mock('@/lib/safe-log', () => ({ logError: vi.fn() }))
 vi.mock('@/lib/services/organizations.service', () => ({ organizationsService: { inviteMember: (...a: unknown[]) => h.invite(...a) } }))
 
 import { InviteMemberModal } from '../invite-member-modal'
+import { heldIt } from '@/lib/plan/__tests__/d11-held-guard'
 
 function Harness() {
   const [open, setOpen] = useState(true)
@@ -44,7 +45,7 @@ beforeEach(() => { vi.clearAllMocks() })
 
 describe('D11 invite member while held', () => {
   for (const [reason, used, max] of [['BILLING_RESTRICTED', 5, 1], ['SUBSCRIPTION_INACTIVE', 3, 1]] as const) {
-    it(`${reason}, ${used}/${max}: "Invitation failed" with the team-held sentence; no upgrade dialog; the form stays open`, async () => {
+    heldIt(`${reason}, ${used}/${max}: "Invitation failed" with the team-held sentence; no upgrade dialog; the form stays open`, async () => {
       h.invite.mockRejectedValue(held402(reason, used, max))
       await send()
       await waitFor(() => expect(h.toastError).toHaveBeenCalledWith('Invitation failed', { description: `You've reached your team member limit (${used}/${max}). ${TAIL}` }))

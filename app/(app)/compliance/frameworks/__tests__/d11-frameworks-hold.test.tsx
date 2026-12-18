@@ -15,13 +15,14 @@ const m = vi.hoisted(() => {
   }
 })
 
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, expect, vi, beforeEach } from 'vitest'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import ComplianceFrameworksPage from '../page'
 import SecurityOverviewV2 from '../../../security/overview/SecurityOverviewV2'
 import {
   SCANS_PATH, connectedRoutes, framework, installFetch, newClient, ok, renderWith, scan, settled, type Harness, type Route,
 } from '../../../security/__tests__/security-v2-fixtures'
+import { heldIt } from '@/lib/plan/__tests__/d11-held-guard'
 
 vi.mock('@/lib/services/aws-accounts.service', () => ({
   default: { getAccountsAndConnection: async () => ({ accounts: [{ id: 1, status: 'active' }], connection: 'connected' }) },
@@ -86,7 +87,7 @@ async function showSecurity(routes: Record<string, Route>) {
 describe('D11 A5: custom-frameworks notices while held', () => {
   for (const reason of ['BILLING_RESTRICTED', 'SUBSCRIPTION_INACTIVE'] as const) {
     for (const role of ['owner', 'admin'] as const) {
-      it(`${reason}, ${role}: Compliance plan card: the billing sentence and "Go to billing"`, async () => {
+      heldIt(`${reason}, ${role}: Compliance plan card: the billing sentence and "Go to billing"`, async () => {
         m.role = role
         await showCompliance({ [FRAMEWORKS]: held402(reason), [SCANS]: held402(reason) })
         const plan = screen.getByTestId('compliance-plan')
@@ -95,7 +96,7 @@ describe('D11 A5: custom-frameworks notices while held', () => {
         expect(screen.queryByRole('link', { name: 'See plans' })).toBeNull()
       })
 
-      it(`${reason}, ${role}: Compliance start line: the sentence, then "Go to billing"`, async () => {
+      heldIt(`${reason}, ${role}: Compliance start line: the sentence, then "Go to billing"`, async () => {
         m.role = role
         const client = await showCompliance({ [START]: held402(reason) })
         const row = screen.getByTestId('compliance-custom-framework')
@@ -109,7 +110,7 @@ describe('D11 A5: custom-frameworks notices while held', () => {
         expect(within(row).queryByRole('link', { name: 'See plans' })).toBeNull()
       })
 
-      it(`${reason}, ${role}: Security V2 start line: the sentence, then "Go to billing"`, async () => {
+      heldIt(`${reason}, ${role}: Security V2 start line: the sentence, then "Go to billing"`, async () => {
         m.role = role
         const client = await showSecurity({ [START]: held402(reason) })
         const row = screen.getByTestId('security-framework')
@@ -123,7 +124,7 @@ describe('D11 A5: custom-frameworks notices while held', () => {
       })
     }
 
-    it(`${reason}, member: Compliance plan card: the sentence and an "Ask…" paragraph, no link`, async () => {
+    heldIt(`${reason}, member: Compliance plan card: the sentence and an "Ask…" paragraph, no link`, async () => {
       m.role = 'member'
       await showCompliance({ [FRAMEWORKS]: held402(reason), [SCANS]: held402(reason) })
       const plan = screen.getByTestId('compliance-plan')
@@ -132,7 +133,7 @@ describe('D11 A5: custom-frameworks notices while held', () => {
       expect(within(plan).queryByRole('link')).toBeNull()
     })
 
-    it(`${reason}, member: Compliance start line: the sentence + " Ask…", no link`, async () => {
+    heldIt(`${reason}, member: Compliance start line: the sentence + " Ask…", no link`, async () => {
       m.role = 'member'
       const client = await showCompliance({ [START]: held402(reason) })
       const row = screen.getByTestId('compliance-custom-framework')
@@ -144,7 +145,7 @@ describe('D11 A5: custom-frameworks notices while held', () => {
       expect(within(row).queryByRole('link', { name: /Go to billing|See plans/ })).toBeNull()
     })
 
-    it(`${reason}, member: Security V2 start line: the sentence + " Ask…", no link`, async () => {
+    heldIt(`${reason}, member: Security V2 start line: the sentence + " Ask…", no link`, async () => {
       m.role = 'member'
       const client = await showSecurity({ [START]: held402(reason) })
       const row = screen.getByTestId('security-framework')
@@ -157,7 +158,7 @@ describe('D11 A5: custom-frameworks notices while held', () => {
     })
   }
 
-  it('a 402 without a reason while the plan says held (holdReasonFor): the Security V2 start line says billing', async () => {
+  heldIt('a 402 without a reason while the plan says held (holdReasonFor): the Security V2 start line says billing', async () => {
     m.role = 'owner'
     m.org = { id: 'org-1', subscriptionTier: 'enterprise', effectiveTier: 'free', entitlementHold: 'subscription_inactive' }
     const client = await showSecurity({ [START]: held402() })

@@ -5,7 +5,7 @@
  * server's details.message (real used/max), "Update billing" (Customer Portal) only for an owner/admin
  * with a Stripe subscription, nothing for anyone else, never "Upgrade plan".
  */
-import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
+import { describe, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, within, act, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { AxiosError, type AxiosAdapter, type InternalAxiosRequestConfig } from 'axios'
@@ -29,6 +29,7 @@ vi.mock('@/lib/hooks/use-plan', () => ({ usePlan: () => ({ tier: 'starter', isKn
 vi.mock('@/lib/services/stripe.service', () => ({ getSubscription: (...a: unknown[]) => h.getSubscription(...a), openCustomerPortal: (...a: unknown[]) => h.openPortal(...a) }))
 
 import DeploymentsPage from '../page'
+import { heldIt } from '@/lib/plan/__tests__/d11-held-guard'
 
 const ORG = { id: '00000000-0000-4000-8000-00000000000a', name: 'Org A', slug: 'org-a' }
 const USER = { id: '00000000-0000-4000-8000-0000000000aa', email: 'user@example.invalid', fullName: 'User' }
@@ -107,7 +108,7 @@ describe('D11 Deployments prompt while held', () => {
   for (const [reason, used, max] of [['BILLING_RESTRICTED', 14, 10], ['SUBSCRIPTION_INACTIVE', 10, 10]] as const) {
     const sentence = `You've reached your monthly deployment limit (${used}/${max}). ${TAIL}`
     for (const role of ['owner', 'admin'] as const) {
-      it(`${reason} ${used}/${max}, ${role} with a Stripe subscription: deploy-held and "Update billing" (opens the portal)`, async () => {
+      heldIt(`${reason} ${used}/${max}, ${role} with a Stripe subscription: deploy-held and "Update billing" (opens the portal)`, async () => {
         signIn(role)
         postData = heldBody(reason, used, max)
         h.getSubscription.mockResolvedValue(summary(true))
@@ -124,7 +125,7 @@ describe('D11 Deployments prompt while held', () => {
       })
     }
 
-    it(`${reason}, owner without a Stripe subscription (managed): the sentence alone`, async () => {
+    heldIt(`${reason}, owner without a Stripe subscription (managed): the sentence alone`, async () => {
       signIn('owner')
       postData = heldBody(reason, used, max)
       h.getSubscription.mockResolvedValue(summary(false))
@@ -137,7 +138,7 @@ describe('D11 Deployments prompt while held', () => {
     })
 
     for (const role of ['member', 'viewer'] as const) {
-      it(`${reason}, ${role}: the sentence alone, no action`, async () => {
+      heldIt(`${reason}, ${role}: the sentence alone, no action`, async () => {
         signIn(role)
         postData = heldBody(reason, used, max)
         h.getSubscription.mockResolvedValue(summary(true))

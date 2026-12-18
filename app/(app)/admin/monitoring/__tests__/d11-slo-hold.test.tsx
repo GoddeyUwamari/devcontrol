@@ -10,6 +10,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, act, within } from '@testing-library/react'
 import OperationalHealthV2 from '../operational-health/OperationalHealthV2'
 import { homeOnlyCoverage } from './__fixtures__/discovery-coverage'
+import { heldIt } from '@/lib/plan/__tests__/d11-held-guard'
 
 type Call = { path: string; resolve: (v: unknown) => void; reject: (e: unknown) => void; done?: boolean }
 const m = vi.hoisted(() => ({ calls: [] as Call[], plan: { status: 'known', tier: 'enterprise' }, role: 'owner' as string | null }))
@@ -90,7 +91,7 @@ async function heldRow(reason?: string) {
 describe('D11 A6: Operational Health SLO row while held', () => {
   for (const reason of ['BILLING_RESTRICTED', 'SUBSCRIPTION_INACTIVE'] as const) {
     for (const role of ['owner', 'admin'] as const) {
-      it(`${reason}, ${role}: "Not checked", the billing sentence and "Go to billing →"`, async () => {
+      heldIt(`${reason}, ${role}: "Not checked", the billing sentence and "Go to billing →"`, async () => {
         m.role = role
         const row = await heldRow(reason)
         expect(within(row).getByText(SENT[reason])).toBeInTheDocument()
@@ -98,7 +99,7 @@ describe('D11 A6: Operational Health SLO row while held', () => {
       })
     }
     for (const role of ['member', 'viewer', null] as const) {
-      it(`${reason}, ${role ?? 'role not read'}: "Not checked", the sentence + " Ask…", no link`, async () => {
+      heldIt(`${reason}, ${role ?? 'role not read'}: "Not checked", the sentence + " Ask…", no link`, async () => {
         m.role = role
         const row = await heldRow(reason)
         expect(within(row).getByText(`${SENT[reason]} ${ASK}`)).toBeInTheDocument()

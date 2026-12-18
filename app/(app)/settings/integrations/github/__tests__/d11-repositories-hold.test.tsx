@@ -7,13 +7,14 @@
  *    "Service limit reached · Update billing" for the owner, "Service limit reached" alone otherwise.
  * Not held: d11-baseline-repositories.test.tsx.
  */
-import { describe, it, expect, vi } from 'vitest'
+import { describe, expect, vi } from 'vitest'
 import { render, screen, within, fireEvent } from '@testing-library/react'
 import type { GitHubRepository } from '@/lib/services/github-connection.service'
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }))
 
 import { Repositories } from '../_components/Repositories'
+import { heldIt } from '@/lib/plan/__tests__/d11-held-guard'
 
 const NOW = Date.parse('2026-11-25T12:00:00.000Z')
 const row = () => ({
@@ -34,7 +35,7 @@ function show(o: { canManage: boolean; held: boolean; update: boolean; limit?: L
 const LINE = '3 deployments not recorded this month: plan limit reached'
 
 describe('D11 GitHub repositories while held', () => {
-  it('owner/admin with a Stripe subscription: every row line ends " · Update billing", which opens the portal', () => {
+  heldIt('owner/admin with a Stripe subscription: every row line ends " · Update billing", which opens the portal', () => {
     const onClick = vi.fn()
     show({ canManage: true, held: true, update: true, onClick })
     const lines = screen.getAllByTestId('github-over-limit-r-mobile')
@@ -49,7 +50,7 @@ describe('D11 GitHub repositories while held', () => {
   })
 
   for (const [who, canManage] of [['managed owner/admin', true], ['member', false]] as const) {
-    it(`${who}: the row line alone, nothing after it`, () => {
+    heldIt(`${who}: the row line alone, nothing after it`, () => {
       show({ canManage, held: true, update: false })
       for (const line of screen.getAllByTestId('github-over-limit-r-mobile')) {
         expect(line.textContent).toBe(LINE)
@@ -60,7 +61,7 @@ describe('D11 GitHub repositories while held', () => {
   }
 
   for (const reason of ['BILLING_RESTRICTED', 'SUBSCRIPTION_INACTIVE'] as const) {
-    it(`header, ${reason}, owner: "Service limit reached · Update billing" (even with a stale upgradeAvailable)`, () => {
+    heldIt(`header, ${reason}, owner: "Service limit reached · Update billing" (even with a stale upgradeAvailable)`, () => {
       show({ canManage: true, held: true, update: true, limit: { reached: true, upgradeAvailable: true, reason } })
       const header = screen.getByTestId('github-service-limit')
       expect(header.textContent).toBe('Service limit reached · Update billing')
@@ -68,7 +69,7 @@ describe('D11 GitHub repositories while held', () => {
       expect(within(header).getByRole('button', { name: 'Update billing' })).toBeInTheDocument()
     })
 
-    it(`header, ${reason}, managed owner/admin: "Service limit reached" alone`, () => {
+    heldIt(`header, ${reason}, managed owner/admin: "Service limit reached" alone`, () => {
       show({ canManage: true, held: true, update: false, limit: { reached: true, upgradeAvailable: false, reason } })
       const header = screen.getByTestId('github-service-limit')
       expect(header.textContent).toBe('Service limit reached')
@@ -77,7 +78,7 @@ describe('D11 GitHub repositories while held', () => {
     })
   }
 
-  it('members never see the header, held or not', () => {
+  heldIt('members never see the header, held or not', () => {
     show({ canManage: false, held: true, update: false, limit: { reached: true, upgradeAvailable: false, reason: 'BILLING_RESTRICTED' } })
     expect(screen.queryByTestId('github-service-limit')).toBeNull()
   })
