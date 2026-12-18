@@ -4,6 +4,8 @@ import Link from 'next/link'
 import { CAN_START_EVALUATION, EVALUATION_COPY, SEE_PLANS, START_PROBLEM_TEXT, type StartProblem } from '@/lib/compliance/evaluation'
 import { SECURITY_COPY, type FrameworksView } from './securityModel'
 import { PAGE_COPY, PAGE_HREF } from './securityCopy'
+import { enterpriseHoldNotice } from '@/lib/plan/billing-hold-copy'
+import { canManageBillingRole, type TierRequiredReason } from '@/lib/plan/tier-required'
 
 const LINK = 'inline-flex min-h-11 w-fit items-center text-ui font-semibold text-ink-accent hover:underline'
 const ACTION = 'inline-flex min-h-11 w-fit items-center rounded-lg border border-slate-200 bg-white px-3 text-ui font-semibold text-ink-accent hover:bg-slate-50 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-ink-muted'
@@ -16,11 +18,15 @@ export { CAN_START_EVALUATION }
  * "Evaluate now" (F2c); F3 starts the evaluation in place. A role not read yet fails closed (disabled, no reason);
  * a viewer sees "Viewers can't start an evaluation". A start that didn't happen keeps the state and says why.
  */
-export function Frameworks({ view, role, starting, problems, onStart }: {
+export function Frameworks({ view, role, starting, problems, holdReasons = {}, planHoldReason, onStart }: {
   view: FrameworksView
   role: string | null
   starting: ReadonlySet<string>
   problems: Readonly<Record<string, StartProblem>>
+  /** D11 (A5): a 402 start's billing-hold reason, by framework. */
+  holdReasons?: Readonly<Record<string, TierRequiredReason>>
+  /** D11 (A5): usePlan().holdReasonFor('enterprise'), for a 402 that carried no reason. */
+  planHoldReason?: TierRequiredReason
   onStart: (frameworkId: string) => void
 }) {
   const canStart = role !== null && CAN_START_EVALUATION.includes(role)
@@ -38,7 +44,10 @@ export function Frameworks({ view, role, starting, problems, onStart }: {
         <ul className="m-0 flex list-none flex-col gap-3 p-0">
           {view.frameworks.map((f) => {
             const problem = problems[f.id]
-            const reason = roleReason ?? (problem ? START_PROBLEM_TEXT[problem] : null)
+            // D11 (A5, locked mock A5Security): a 402 start while held says billing, never "See plans".
+            const holdReason = problem === 'plan' ? holdReasons[f.id] ?? planHoldReason : undefined
+            const held = holdReason ? enterpriseHoldNotice(holdReason, canManageBillingRole(role)) : null
+            const reason = roleReason ?? (held ? (held.note ? `${held.text} ${held.note}` : held.text) : problem ? START_PROBLEM_TEXT[problem] : null)
             const reasonId = `security-framework-reason-${f.id}`
             const busy = starting.has(f.id)
             return (
@@ -64,7 +73,8 @@ export function Frameworks({ view, role, starting, problems, onStart }: {
                 {f.action && reason && (
                   <p id={reasonId} role={problem && !roleReason ? 'alert' : undefined} className="m-0 text-meta text-ink-muted">{reason}</p>
                 )}
-                {f.action && !roleReason && problem === 'plan' && <Link href={SEE_PLANS.href} className={LINK}>{SEE_PLANS.label}</Link>}
+                {f.action && !roleReason && problem === 'plan' && !held && <Link href={SEE_PLANS.href} className={LINK}>{SEE_PLANS.label}</Link>}
+                {f.action && !roleReason && held?.link && <Link href={held.link.href} className={LINK}>{held.link.label}</Link>}
               </li>
             )
           })}

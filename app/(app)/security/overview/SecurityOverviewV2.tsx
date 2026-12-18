@@ -10,6 +10,7 @@ import { anomalyService } from '@/lib/services/anomaly.service'
 import { riskScoreService, type RiskScore, type RiskScoreTrendResponse } from '@/lib/services/risk-score.service'
 import { useAuth } from '@/lib/contexts/auth-context'
 import { useCurrentRole } from '@/lib/hooks/use-current-role'
+import { usePlan } from '@/lib/hooks/use-plan'
 import { FRAMEWORK_SCANS_LIMIT, useFrameworkEvaluations } from '@/lib/compliance/useFrameworkEvaluations'
 import { useNowEachLocalDay } from '../../services/useNowEachLocalDay'
 import { SCAN_BUSY_TEXT, scanBusyAfter } from '../../services/scanBusy'
@@ -67,6 +68,7 @@ export default function SecurityOverviewV2() {
   const orgId = organization?.id ?? null
   const enabled = !!orgId
   const role = useCurrentRole()
+  const plan = usePlan()
   const now = useNowEachLocalDay(true)
   const [syncing, setSyncing] = useState(false)
 
@@ -162,6 +164,8 @@ export default function SecurityOverviewV2() {
             role={role}
             starting={evaluation.starting}
             problems={evaluation.problems}
+            holdReasons={evaluation.holdReasons}
+            planHoldReason={plan.holdReasonFor('enterprise')}
             onStart={evaluation.start}
           />
         </div>

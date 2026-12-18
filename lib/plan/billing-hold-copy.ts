@@ -7,7 +7,7 @@
  * q9 and teamHeld are the server's (details.message of a held 402, subscription.middleware.ts
  * BILLING_HOLD_LIMIT_MESSAGE); deployHeld is also drawn by the Deployments prompt from the 402's numbers.
  */
-import type { TierRequiredReason } from '@/lib/plan/tier-required'
+import { planNoticeOf, type PlanNotice, type TierRequiredReason } from '@/lib/plan/tier-required'
 
 const HOLD_TAIL = "Your payment needs attention, so the Visibility plan's limits apply until it's resolved."
 
@@ -43,4 +43,13 @@ export function holdReasonOfBody(body: unknown): TierRequiredReason | null {
 export function heldMessageOfBody(body: unknown): string | null {
   const message = (body as { details?: { message?: unknown } } | null | undefined)?.details?.message
   return typeof message === 'string' && message.length > 0 ? message : null
+}
+
+/**
+ * D11 (A5/A6, locked mock HOLD_ENT): the notice for an Enterprise feature refused by a billing hold: the billing
+ * sentence (the organization's Revenue Protection plan, the only plan with the feature), then "Go to billing" for an
+ * owner/admin or "Ask an organization owner or admin to update billing." for anyone else. Never "See plans".
+ */
+export function enterpriseHoldNotice(reason: TierRequiredReason, canManageBilling: boolean): PlanNotice {
+  return planNoticeOf({ requiredTier: 'enterprise', reason }, { planTier: 'enterprise', canManageBilling })
 }

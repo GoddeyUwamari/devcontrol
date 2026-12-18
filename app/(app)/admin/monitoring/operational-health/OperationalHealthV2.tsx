@@ -10,6 +10,8 @@ import { DEFAULT_RANGE } from './operationalHealthCopy'
 import { useOperationalHealthData } from './useOperationalHealthData'
 import { explorerTypesInPlan, resourceExplorerEvidence } from './discoveryEvidence'
 import { useCheckAgainRole } from './useCheckAgainRole'
+import { useCurrentRole } from '@/lib/hooks/use-current-role'
+import { canManageBillingRole } from '@/lib/plan/tier-required'
 import { useSloSummary } from './useSloSummary'
 import { HealthHeader } from './HealthHeader'
 import { HealthBanner } from './HealthBanner'
@@ -37,7 +39,9 @@ export default function OperationalHealthV2() {
   const [range, setRange] = useState<MonitoringRange>(DEFAULT_RANGE)
   const { resources, alarms, coverage, busy, refresh, retryAlarms, table, tableSource, setTable } = useOperationalHealthData(range)
   const planHook = usePlan()
-  const plan: PlanInfo = { status: planHook.status, tier: planHook.tier }
+  const role = useCurrentRole()
+  // D11 (A6): who may go to billing from a held SLO row (the hold reason is the SLO refusal's own).
+  const plan: PlanInfo = { status: planHook.status, tier: planHook.tier, canManageBilling: canManageBillingRole(role) }
   const { slo, retry: retrySlo } = useSloSummary(plan)
 
   // ECS, EKS, DynamoDB and Aurora: whether the home region's Resource Explorer search is proven complete

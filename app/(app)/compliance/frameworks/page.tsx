@@ -23,6 +23,8 @@ import { useSalesDemo } from '@/lib/demo/sales-demo-data';
 import { PAGE_SUBTITLE_CLASS, PAGE_TITLE_CLASS } from '@/components/ui/typography';
 import { cn } from '@/lib/utils';
 import { EVALUATION_COPY, SEE_PLANS, START_PROBLEM_TEXT } from '@/lib/compliance/evaluation';
+import { enterpriseHoldNotice, holdReasonOf402 } from '@/lib/plan/billing-hold-copy';
+import { GO_TO_BILLING as GO_TO_BILLING_LINK, canManageBillingRole } from '@/lib/plan/tier-required';
 import { FRAMEWORK_SCANS_LIMIT, useFrameworkEvaluations, type FrameworkResults } from '@/lib/compliance/useFrameworkEvaluations';
 import { useNowEachLocalDay } from '../../services/useNowEachLocalDay';
 import { ADMIN_ROLES, COMPLIANCE_COPY, MEMBER_ROLES, describeCompliance, describeSecurityHub, type Loadable } from './complianceModel';
@@ -472,9 +474,22 @@ function ComplianceResultsPage() {
   const frameworks = results.status === 'ready' ? results.data.frameworks : [];
   const kpiCards = [view.tiles.score, view.tiles.critical, view.tiles.high, view.tiles.frameworks];
 
+  // D11 (A5, locked mock A5Card / A5Start): a 402 while held says billing; "Go to billing" for an owner/admin,
+  // "Ask an organization owner or admin…" otherwise; never "See plans". The reason is the 402's, else the plan's.
+  const canGoToBilling = canManageBillingRole(role);
+  const heldStart = (frameworkId: string) => {
+    if (evaluation.problems[frameworkId] !== 'plan') return null;
+    const reason = evaluation.holdReasons[frameworkId] ?? plan.holdReasonFor('enterprise');
+    return reason ? enterpriseHoldNotice(reason, canGoToBilling) : null;
+  };
+  const cardHoldReason = holdReasonOf402(query.error) ?? plan.holdReasonFor('enterprise');
+  const heldCard = cardHoldReason ? enterpriseHoldNotice(cardHoldReason, canGoToBilling) : null;
+
   /** A start control's reason: the viewer's first, else why the last start didn't happen. */
   const startReason = (frameworkId: string): string | null => {
     if (isViewer) return EVALUATION_COPY.viewerCantStart;
+    const held = heldStart(frameworkId);
+    if (held) return held.note ? `${held.text} ${held.note}` : held.text;
     const problem = evaluation.problems[frameworkId];
     return problem ? START_PROBLEM_TEXT[problem] : null;
   };
@@ -498,7 +513,8 @@ function ComplianceResultsPage() {
           <RefreshCw size={11} /> {label}
         </button>
         {reason && <p id={reasonId} role={problem && !isViewer ? 'alert' : undefined} className={REASON}>{reason}</p>}
-        {!isViewer && problem === 'plan' && <Link href={SEE_PLANS.href} className={PLAN_LINK}>{SEE_PLANS.label}</Link>}
+        {!isViewer && problem === 'plan' && !heldStart(frameworkId) && <Link href={SEE_PLANS.href} className={PLAN_LINK}>{SEE_PLANS.label}</Link>}
+        {!isViewer && heldStart(frameworkId)?.link && <Link href={GO_TO_BILLING_LINK.href} className={PLAN_LINK}>{GO_TO_BILLING_LINK.label}</Link>}
       </div>
     );
   };
@@ -572,8 +588,13 @@ function ComplianceResultsPage() {
       {/* KPI strip; below Enterprise, the plan (D7: the existing Enterprise upsell, never "Not yet evaluated"). */}
       {view.status === 'plan' ? (notConnected ? null : (
         <div data-testid="compliance-plan" className="bg-white rounded-xl border border-slate-200 p-4 sm:p-5 mb-6 flex flex-col gap-1.5">
-          <p className="text-ui text-ink-body">{COMPLIANCE_COPY.customFrameworksPlan}</p>
-          <Link href={SEE_PLANS.href} className={PLAN_LINK}>{SEE_PLANS.label}</Link>
+          {heldCard ? (<>
+            <p className="text-ui text-ink-body">{heldCard.text}</p>
+            {heldCard.link ? <Link href={heldCard.link.href} className={PLAN_LINK}>{heldCard.link.label}</Link> : <p className="text-ui text-ink-body">{heldCard.note}</p>}
+          </>) : (<>
+            <p className="text-ui text-ink-body">{COMPLIANCE_COPY.customFrameworksPlan}</p>
+            <Link href={SEE_PLANS.href} className={PLAN_LINK}>{SEE_PLANS.label}</Link>
+          </>)}
         </div>
       )) : (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 mb-6">

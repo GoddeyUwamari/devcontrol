@@ -1,3 +1,4 @@
+import type { TierRequiredReason } from '@/lib/plan/tier-required'
 /**
  * The responses the Operational Health page reads, as the backend sends them:
  * GET /api/observability/resources (OB2, OB2.1, OB3) and GET
@@ -262,7 +263,8 @@ export type Source<T> = { state: 'loading' } | { state: 'ok'; data: T } | { stat
 /** The SLO row's state (O1 decision D13). */
 export type SloState =
   | { state: 'loading' }
-  | { state: 'plan_required' }
+  /** D11 (A6): holdReason when a billing hold is why the Enterprise feature was refused. */
+  | { state: 'plan_required'; holdReason?: TierRequiredReason }
   | { state: 'plan_error' }
   | { state: 'none' }
   | { state: 'ok'; count: number; breached: number; unevaluated: number; notChecked?: number; outsideChecked?: OutsideHomeSloChecks; outsideNotChecked?: OutsideHomeSloChecks }
@@ -277,4 +279,6 @@ export interface OutsideHomeSloChecks {
 export interface PlanInfo {
   status: 'loading' | 'known' | 'error'
   tier: 'free' | 'starter' | 'pro' | 'enterprise'
+  /** D11 (A6): owner/admin (canManageBillingRole): "Go to billing" on a held row; anyone else is asked. */
+  canManageBilling?: boolean
 }

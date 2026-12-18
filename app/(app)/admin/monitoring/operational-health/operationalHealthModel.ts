@@ -19,6 +19,8 @@
  * rows also need that search proven complete (discoveryEvidence.ts): found,
  * none found, partly checked (listed, but a known gap) or couldn't check.
  */
+import { enterpriseHoldNotice } from '@/lib/plan/billing-hold-copy'
+import type { TierRequiredReason } from '@/lib/plan/tier-required'
 import { SLO_READ_STATUSES } from '@/lib/slo-card'
 import { PLAN_DISPLAY_NAME } from '@/lib/plan/plan-names'
 import type { AlarmsData, Breakdown, OutsideHomeSloChecks, PlanInfo, ResourcesData, ResourcesOk, SloState, Source, TypeBreakdown } from './observabilityTypes'
@@ -724,12 +726,18 @@ function alarmsRow(alarms: Source<AlarmsData>): MonitorRow {
   return { ...base, state: 'monitored', stateText: STATE_LABEL.monitored, reason: null, retry: null }
 }
 
-export function sloRow(slo: SloState, seePlans: { label: string; href: string }): MonitorRow {
+export function sloRow(slo: SloState, seePlans: { label: string; href: string }, canManageBilling = false): MonitorRow {
   const base = { key: 'slos', label: 'Service level objectives', service: 'Service level objectives', signals: null }
   switch (slo.state) {
     case 'loading':
       return { ...base, state: 'checking', stateText: STATE_LABEL.checking, reason: null, link: null, retry: null }
     case 'plan_required':
+      // D11 (A6, locked mock A6): refused by a billing hold -> "Not checked", the billing sentence (+ "Ask…" for
+      // anyone but an owner/admin) and "Go to billing →" for an owner/admin; never "On Revenue Protection" / See plans.
+      if (slo.holdReason) {
+        const held = enterpriseHoldNotice(slo.holdReason, canManageBilling)
+        return { ...base, state: 'not_checked', stateText: STATE_LABEL.not_checked, reason: held.note ? `${held.text} ${held.note}` : held.text, link: held.link ? { label: `${held.link.label} →`, href: held.link.href } : null, retry: null }
+      }
       return { ...base, state: 'on_plan', stateText: `On ${PLAN_DISPLAY_NAME.enterprise}`, reason: null, link: { label: `${seePlans.label} →`, href: seePlans.href }, retry: null }
     case 'plan_error':
       return { ...base, state: 'couldnt_check', stateText: STATE_LABEL.couldnt_check, reason: "Your plan couldn't be loaded.", link: null, retry: null }
@@ -785,7 +793,7 @@ export function monitorView(
       case 'alarms':
         return alarmsRow(alarms)
       case 'slos':
-        return sloRow(slo, seePlans)
+        return sloRow(slo, seePlans, plan.canManageBilling === true)
     }
   }
   return {
@@ -797,7 +805,7 @@ export function monitorView(
 /** The SLO row's state from the plan and the evaluation result (O1 §2.5). */
 export function sloStateFor(
   plan: PlanInfo,
-  result: { state: 'idle' } | { state: 'loading' } | { state: 'ok'; statuses: string[]; outsideChecked?: OutsideHomeSloChecks; outsideNotChecked?: OutsideHomeSloChecks } | { state: 'plan_required' } | { state: 'error' }
+  result: { state: 'idle' } | { state: 'loading' } | { state: 'ok'; statuses: string[]; outsideChecked?: OutsideHomeSloChecks; outsideNotChecked?: OutsideHomeSloChecks } | { state: 'plan_required'; holdReason?: TierRequiredReason } | { state: 'error' }
 ): SloState {
   if (plan.status === 'loading') return { state: 'loading' }
   if (plan.status === 'error') return { state: 'plan_error' }
@@ -807,7 +815,8 @@ export function sloStateFor(
     case 'loading':
       return { state: 'loading' }
     case 'plan_required':
-      return { state: 'plan_required' }
+      // D11 (A6): a stored-Enterprise plan always asks; the server's refusal carries the hold reason.
+      return result.holdReason ? { state: 'plan_required', holdReason: result.holdReason } : { state: 'plan_required' }
     case 'error':
       return { state: 'error' }
     case 'ok': {

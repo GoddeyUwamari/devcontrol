@@ -79,6 +79,8 @@ class NLQueryServiceClient {
       const body = await response.json().catch(() => null);
       const err = new Error(typeof body?.message === 'string' ? body.message : 'Failed to execute query');
       (err as any).status = response.status;
+      // D11: keep the refusal's body so a 402's details.reason (billing hold) reaches the page.
+      Object.assign(err, { body });
       throw err;
     }
     const result = await response.json();
