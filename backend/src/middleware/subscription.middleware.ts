@@ -241,11 +241,33 @@ export const TOP_TIER: SubscriptionTier = TIER_HIERARCHY[TIER_HIERARCHY.length -
 
 /**
  * Whether the app offers "Upgrade Plan" to this organization: never on the
- * top plan, and never for a plan our team manages.
+ * top plan, never for a plan our team manages, and never while a billing hold
+ * (entitlementOf, the server's one decision) applies: D11 Q2, upgrading is not
+ * how a hold is resolved.
  */
-export function upgradeAvailableOf(row: Pick<EntitlementRow, 'subscription_tier' | 'stripe_subscription_id'>): boolean {
+export function upgradeAvailableOf(row: EntitlementRow): boolean {
+  if (entitlementOf(row).hold !== null) return false;
   return planSourceOf(row) !== 'managed' && (row.subscription_tier || 'free') !== TOP_TIER;
 }
+
+/** The 402 reason for a billing hold (the same mapping as tierRequiredReasonOf and serviceCapacityOf). */
+function holdReasonOf(hold: EntitlementHold | null): TierRequiredReason | null {
+  return hold === 'payment' ? 'BILLING_RESTRICTED' : hold === 'subscription_inactive' ? 'SUBSCRIPTION_INACTIVE' : null;
+}
+
+/**
+ * D11 (locked mock r2.1, P strings Q9 and FD-1, verbatim): the resource-limit
+ * 402's details.message while a billing hold applies, with the real used/max.
+ * One wording for both hold reasons, as the mock draws it. 'services' has no
+ * held sentence: no route refuses services through checkResourceLimit (service
+ * creation uses ServiceLimitReachedError), so its body stays as today.
+ */
+const BILLING_HOLD_TAIL = "Your payment needs attention, so the Visibility plan's limits apply until it's resolved.";
+export const BILLING_HOLD_LIMIT_MESSAGE: Readonly<Record<'aws_resources' | 'users' | 'deployments', (used: number, max: number) => string>> = {
+  aws_resources: (used, max) => `You've reached your AWS resources limit (${used}/${max}). ${BILLING_HOLD_TAIL}`,
+  users: (used, max) => `You've reached your team member limit (${used}/${max}). ${BILLING_HOLD_TAIL}`,
+  deployments: (used, max) => `You've reached your monthly deployment limit (${used}/${max}). ${BILLING_HOLD_TAIL}`,
+};
 
 /**
  * `effectiveTier` and `entitlementHold` for an organization response: the
@@ -610,7 +632,7 @@ export interface ServiceCapacity {
   effectiveTier: SubscriptionTier;
   /** Set when a billing hold is why the limit is the Free one. */
   reason: TierRequiredReason | null;
-  /** upgradeAvailableOf: never for a managed plan or the top plan. */
+  /** upgradeAvailableOf: never for a managed plan, the top plan or while a billing hold applies. */
   upgradeAvailable: boolean;
 }
 
@@ -635,7 +657,7 @@ export async function serviceCapacityOf(executor: Pool | PoolClient, organizatio
     used: counted.rows[0].used,
     limit,
     effectiveTier,
-    reason: hold === 'payment' ? 'BILLING_RESTRICTED' : hold === 'subscription_inactive' ? 'SUBSCRIPTION_INACTIVE' : null,
+    reason: holdReasonOf(hold),
     upgradeAvailable: upgradeAvailableOf(org),
   };
 }
@@ -697,10 +719,7 @@ export async function assertServiceCapacity(client: PoolClient, organizationId: 
   return capacity;
 }
 
-/**
- * Get organization's resource limits and current usage
- */
-async function getOrganizationLimits(organizationId: string): Promise<{
+type OrganizationLimits = {
   tier: SubscriptionTier;
   limits: {
     maxServices: number;
@@ -720,7 +739,21 @@ async function getOrganizationLimits(organizationId: string): Promise<{
     awsResourcesNotCountedNotOnPlan?: number;
     awsResourcesNotCountedDefaultVpcs?: number;
   };
-}> {
+};
+
+/**
+ * Get organization's resource limits and current usage
+ */
+async function getOrganizationLimits(organizationId: string): Promise<OrganizationLimits> {
+  return (await organizationLimitsAndHold(organizationId)).limits;
+}
+
+/**
+ * getOrganizationLimits, with the billing hold from the same entitlement
+ * decision (D11): checkResourceLimit reads the hold from here, never from the
+ * shape of a limit. getResourceUsage's output is unchanged.
+ */
+async function organizationLimitsAndHold(organizationId: string): Promise<{ limits: OrganizationLimits; hold: EntitlementHold | null }> {
   // Get organization limits
   const orgResult = await pool.query(
     `SELECT subscription_tier, max_services, max_users, max_deployments_per_month,
@@ -770,7 +803,7 @@ async function getOrganizationLimits(organizationId: string): Promise<{
     countPlanResources(pool, organizationId, scope, planCountScopeOf(entitlement)),
   ]);
 
-  return {
+  const limits: OrganizationLimits = {
     tier,
     limits: {
       maxServices: resolveMaxServices(org, tier, restricted),
@@ -790,6 +823,7 @@ async function getOrganizationLimits(organizationId: string): Promise<{
       ...(awsCounts.notCountedDefaultVpcs > 0 ? { awsResourcesNotCountedDefaultVpcs: awsCounts.notCountedDefaultVpcs } : {}),
     },
   };
+  return { limits, hold: entitlement.hold };
 }
 
 /**
@@ -808,7 +842,7 @@ export const checkResourceLimit = (resourceType: ResourceLimitType, incrementBy:
     }
 
     try {
-      const { tier, limits, usage } = await getOrganizationLimits(req.organizationId);
+      const { limits: { tier, limits, usage }, hold } = await organizationLimitsAndHold(req.organizationId);
       const cta = UPGRADE_CTA[tier];
 
       let currentUsage: number;
@@ -843,6 +877,26 @@ export const checkResourceLimit = (resourceType: ResourceLimitType, incrementBy:
 
       // -1 means unlimited
       if (maxLimit !== -1 && currentUsage + incrementBy > maxLimit) {
+        // D11 (Q8, Q9, FD-1): while the server's entitlement decision holds the
+        // organization, the same status, envelope and details fields, plus the hold
+        // reason and the held sentence; no upgrade block. Never inferred from the limit.
+        const reason = holdReasonOf(hold);
+        if (reason !== null && resourceType !== 'services') {
+          res.status(402).json({
+            success: false,
+            error: 'Resource limit reached',
+            code: 'RESOURCE_LIMIT_REACHED',
+            details: {
+              resourceType,
+              currentUsage,
+              maxLimit,
+              tier,
+              reason,
+              message: BILLING_HOLD_LIMIT_MESSAGE[resourceType](currentUsage, maxLimit),
+            },
+          });
+          return;
+        }
         res.status(402).json({
           success: false,
           error: 'Resource limit reached',
