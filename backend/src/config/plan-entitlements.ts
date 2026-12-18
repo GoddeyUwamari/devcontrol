@@ -31,6 +31,13 @@ export const PLAN_ENTITLEMENTS = {
   complianceFrameworks: 'enterprise',
   /** POST /api/aws-resources/export (resource inventory export). */
   resourceInventoryExport: 'starter',
+  /**
+   * C4b-on: EC2 rightsizing (AWS Compute Optimizer). Pro and Enterprise. Below it no Compute
+   * Optimizer client is built and no Compute Optimizer request is made: the scan and the
+   * post-connect check ask isComputeOptimizerEligible (aws-client-factory.service.ts), which
+   * reads this through organizationHasEntitlement and fails closed.
+   */
+  ec2Rightsizing: 'pro',
 } as const satisfies Record<string, SubscriptionTier>;
 
 export type PlanEntitlement = keyof typeof PLAN_ENTITLEMENTS;

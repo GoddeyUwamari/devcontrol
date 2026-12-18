@@ -64,6 +64,14 @@ export class ScanContext {
   readonly connectionIdentity: string;
   /** The role ARN of that row (the policy compare, AWS connect PR D1). */
   readonly roleArn: string;
+  /**
+   * C4b-on ON-1: the scan's one answer to "may this organization's scan call Compute Optimizer"
+   * (isComputeOptimizerEligible: the EC2 rightsizing gate and the plan, failing closed), resolved
+   * by the discovery scan before forOrg. Its clients include a Compute Optimizer client only when
+   * it is true, and the cost pass (analyzeAllResources) reads it instead of checking again, so the
+   * clients and the cost pass can never disagree. False unless forOrg was told otherwise.
+   */
+  readonly rightsizingEligible: boolean;
   private readonly home: AWSClients;
   /** Regions other than the home region this scan may make calls in, and their clients once built. */
   private readonly allowed = new Map<string, AWSClients | undefined>();
@@ -74,8 +82,10 @@ export class ScanContext {
     readonly organizationId: string,
     clients: AWSClients,
     private readonly source: AssumedRoleSource,
-    awsAccountId: string
+    awsAccountId: string,
+    rightsizingEligible: boolean
   ) {
+    this.rightsizingEligible = rightsizingEligible;
     this.awsAccountRowId = source.account.id;
     this.awsAccountId = awsAccountId;
     this.connectionIdentity = awsConnectionIdentity(source.account);
@@ -83,11 +93,17 @@ export class ScanContext {
     this.home = this.withRefresh(clients);
   }
 
-  /** The context of the organization's one eligible account. */
-  static async forOrg(organizationId: string): Promise<ScanContext> {
+  /**
+   * The context of the organization's one eligible account. `rightsizingEligible` (C4b-on ON-1):
+   * the caller's isComputeOptimizerEligible answer; only when it is true are the scan's clients
+   * built with a Compute Optimizer client. Absent or false: none, as for every other caller.
+   */
+  static async forOrg(organizationId: string, { rightsizingEligible = false }: { rightsizingEligible?: boolean } = {}): Promise<ScanContext> {
     let clients: AWSClients;
     try {
-      clients = await AWSClientFactory.createClients(organizationId);
+      clients = rightsizingEligible
+        ? await AWSClientFactory.createClients(organizationId, { computeOptimizer: true })
+        : await AWSClientFactory.createClients(organizationId);
     } catch (error: unknown) {
       await healthRecorder.recordScanAssumeFailure(organizationId, error);
       throw error;
@@ -110,7 +126,7 @@ export class ScanContext {
     const awsAccountId = parseAccountIdFromArn(source.account.role_arn);
     if (!awsAccountId) throw unavailable("has a role ARN that names no 12-digit AWS account");
     if (!source.expiration) throw unavailable('has credentials with no expiry, which could not be refreshed');
-    return new ScanContext(organizationId, clients, source, awsAccountId);
+    return new ScanContext(organizationId, clients, source, awsAccountId, rightsizingEligible);
   }
 
   /** The account's home region: aws_accounts.region, or us-east-1. */
@@ -136,7 +152,11 @@ export class ScanContext {
     }
     let clients = this.allowed.get(region);
     if (!clients) {
-      clients = this.withRefresh(AWSClientFactory.buildClients(region, this.source.credentials, this.home.accountId));
+      // ON-1: another region's set gets a Compute Optimizer client exactly when the home set does
+      // (rightsizing reads the home region only; this keeps an eligible scan's clients as before).
+      clients = this.withRefresh(this.rightsizingEligible
+        ? AWSClientFactory.buildClients(region, this.source.credentials, this.home.accountId, { computeOptimizer: true })
+        : AWSClientFactory.buildClients(region, this.source.credentials, this.home.accountId));
       this.allowed.set(region, clients);
     }
     return clients;

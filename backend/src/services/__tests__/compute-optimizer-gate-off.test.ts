@@ -34,7 +34,8 @@ jest.mock('@aws-sdk/client-compute-optimizer', () => {
   };
 });
 
-import { AWSClientFactory, type TemporaryCredentials } from '../aws-client-factory.service';
+import { AWSClientFactory, isComputeOptimizerEligible, type TemporaryCredentials } from '../aws-client-factory.service';
+import * as subscriptionMiddleware from '../../middleware/subscription.middleware';
 import { probeClientsFor, runPermissionCheck, type OptionalProbeClients, type ProbeClients } from '../connect-permission-check';
 import { isEc2RightsizingEnabled } from '../../config/ec2-rightsizing-rule';
 import { getOptimizationRules } from '../../config/optimization-rules';
@@ -119,10 +120,13 @@ describe('static: where Compute Optimizer can be reached', () => {
       'backend/src/services/connect-permission-check.ts',
     ]);
     const factory = code('services/aws-client-factory.service.ts').split('\n').filter((l) => l.includes('new ComputeOptimizerClient('));
-    expect(factory).toEqual([expect.stringMatching(/^\s*\.\.\.\(isEc2RightsizingEnabled\(\) \? \{ computeOptimizer: new ComputeOptimizerClient\(config\) \} : \{\}\),$/)]);
+    // C4b-on ON-1: and only when the caller asks for it (an entitled organization's scan).
+    expect(factory).toEqual([expect.stringMatching(/^\s*\.\.\.\(isEc2RightsizingEnabled\(\) && options\?\.computeOptimizer === true \? \{ computeOptimizer: new ComputeOptimizerClient\(config\) \} : \{\}\),$/)]);
     const probe = code('services/connect-permission-check.ts').split('\n').filter((l) => l.includes('new ComputeOptimizerClient('));
     expect(probe).toEqual([expect.stringMatching(/^\s*\.\.\.\(rightsizingOn \? \{ computeOptimizer: new ComputeOptimizerClient\(config\) \} : \{\}\),$/)]);
-    expect(code('services/connect-permission-check.ts')).toMatch(/rightsizingOn: boolean = isEc2RightsizingEnabled\(\),/);
+    // ON-1 fix round 2: the probe's answer is required, with no default.
+    expect(code('services/connect-permission-check.ts')).toMatch(/^\s*rightsizingOn: boolean,$/m);
+    expect(code('services/connect-permission-check.ts')).not.toMatch(/rightsizingOn: boolean =/);
   });
 
   it('commands are constructed only by the source and the probe', () => {
@@ -133,35 +137,83 @@ describe('static: where Compute Optimizer can be reached', () => {
   });
 
   it('no production caller overrides the gate (rightsizingEnabled / rightsizingOn are test seams only)', () => {
-    // The routes call runPermissionCheck and never pass rightsizingEnabled; probeClientsFor is never given a third argument.
+    // C4b-on ON-1: the routes (Connect, Check again) pass rightsizingEnabled ONLY as their
+    // isComputeOptimizerEligible answer (the gate AND the plan), never anything that could turn the
+    // gate on; probeClientsFor is never given a third argument.
     const routes = code('routes/aws.routes.ts');
-    expect(routes).not.toMatch(/rightsizingEnabled|rightsizingOn/);
-    // Every `rightsizingEnabled:` in production source is one of the two declarations (none passes a value).
+    expect(routes.match(/rightsizingEnabled[^\n]*/g)).toEqual(['rightsizingEnabled: () => rightsizingEligible,', 'rightsizingEnabled: () => rightsizingEligible,']);
+    expect(routes.match(/rightsizingEligible = [^\n]*/g)).toEqual(['rightsizingEligible = await isComputeOptimizerEligible(orgId)', 'rightsizingEligible = await isComputeOptimizerEligible(orgId)']);
+    expect(routes.match(/rightsizingEligible\b/g)).toHaveLength(4);
+    expect(routes).not.toMatch(/rightsizingOn/);
+    // Every other `rightsizingEnabled:` in production source is one of the two declarations (none passes a value).
     const lines = execFileSync('git', ['grep', '-h', '-E', 'rightsizingEnabled\\??\\s*:', '--', 'backend/src', ':!*__tests__*', ':!*.test.*'], { cwd: REPO, encoding: 'utf8' })
       .split('\n').filter(Boolean).map((l) => l.trim()).sort();
-    expect(lines).toEqual(['private rightsizingEnabled: () => boolean = () => isEc2RightsizingEnabled();', 'rightsizingEnabled?: () => boolean;']);
+    expect(lines).toEqual([
+      'private rightsizingEnabled: () => boolean = () => isEc2RightsizingEnabled();',
+      'rightsizingEnabled: () => boolean;',
+      'rightsizingEnabled: () => rightsizingEligible,',
+      'rightsizingEnabled: () => rightsizingEligible,',
+    ]);
     expect(filesMatching('probeClientsFor\\([^)]*,[^)]*,')).toEqual(['backend/src/services/connect-permission-check.ts']);
     // The scan's seam is a private field set only by its own initializer.
     expect(filesMatching('\\.rightsizingEnabled\\s*=')).toEqual([]);
   });
+
+  it('the compiler refuses a runPermissionCheck call without the eligibility answer (ON-1 review L-2)', () => {
+    // Type-checked, never called. If the field or the argument becomes optional again, the marker
+    // above that call is unused and type-checking this file fails (TS2578).
+    const refused = {
+      // @ts-expect-error rightsizingEnabled is required: no default stands in for the caller's eligibility answer
+      withoutTheField: () => runPermissionCheck({ credentials: null, region: 'us-east-1', context: 'test' }),
+      // @ts-expect-error the argument itself is required
+      withoutTheArgument: () => runPermissionCheck(),
+      // @ts-expect-error probeClientsFor's eligibility answer is required too: no default stands in for it (fix round 2)
+      probeWithoutTheAnswer: () => probeClientsFor(creds, 'us-east-1'),
+    };
+    expect(Object.keys(refused)).toEqual(['withoutTheField', 'withoutTheArgument', 'probeWithoutTheAnswer']);
+  });
 });
 
 describe('runtime: nothing constructed, nothing sent while the gate is off', () => {
+  /**
+   * No network: the factory and probeClientsFor build real SDK clients here (only Compute Optimizer is a
+   * recorder). Every other client's send is replaced by a refusal, and each test asserts none was called.
+   */
+  const refusedSends: jest.SpyInstance[] = [];
+  function sealed<T extends object>(clients: T): T {
+    for (const [name, client] of Object.entries(clients)) {
+      if (name === 'computeOptimizer' || typeof (client as { send?: unknown } | null)?.send !== 'function') continue;
+      refusedSends.push(jest.spyOn(client as { send: () => Promise<unknown> }, 'send').mockRejectedValue(new Error(`${name}: no AWS call in this test`)) as jest.SpyInstance);
+    }
+    return clients;
+  }
+  afterEach(() => {
+    for (const send of refusedSends.splice(0)) expect(send).not.toHaveBeenCalled();
+  });
+
   it('the scan\'s factory (buildClients): no Compute Optimizer client', () => {
-    const clients = AWSClientFactory.buildClients('us-east-1', creds, '123456789012');
+    const clients = sealed(AWSClientFactory.buildClients('us-east-1', creds, '123456789012'));
     expect(clients.computeOptimizer).toBeUndefined();
     expect(mockClientBuilt).not.toHaveBeenCalled();
   });
 
-  it('probeClientsFor: no Compute Optimizer client', () => {
-    expect(probeClientsFor(creds, 'us-east-1')).not.toHaveProperty('computeOptimizer');
+  it('probeClientsFor, given the routes\' own answer (a plan that includes rightsizing): no Compute Optimizer client', async () => {
+    jest.spyOn(subscriptionMiddleware, 'organizationHasEntitlement').mockResolvedValue(true);
+    const eligible = await isComputeOptimizerEligible('org-gate-off');
+    expect(eligible).toBe(false);
+    const built = sealed(probeClientsFor(creds, 'us-east-1', eligible));
+    expect(refusedSends).toHaveLength(6);
+    expect(built).not.toHaveProperty('computeOptimizer');
     expect(mockClientBuilt).not.toHaveBeenCalled();
   });
 
   it('runPermissionCheck, as Connect and Check again call it (a v2-ready role to decide for): no client, no command, no send', async () => {
-    // A Compute Optimizer client is even present: the gate alone keeps it unused.
+    // The routes' own answer (isComputeOptimizerEligible), for a plan that includes rightsizing, and
+    // a Compute Optimizer client is even present: the gate alone keeps it unused.
+    jest.spyOn(subscriptionMiddleware, 'organizationHasEntitlement').mockResolvedValue(true);
+    const eligible = await isComputeOptimizerEligible('org-gate-off');
     const report = await runPermissionCheck({
-      credentials: creds, region: 'us-east-1', context: 'test', clients: fakeClients({ send: mockSend }),
+      credentials: creds, region: 'us-east-1', context: 'test', clients: fakeClients({ send: mockSend }), rightsizingEnabled: () => eligible,
       rightsizing: { compare: Promise.resolve(V2), caller: 'check_again' },
     });
     expect(report.optional).toEqual([{ capability: 'ec2_rightsizing', action: 'compute-optimizer:GetEnrollmentStatus', status: 'not_verified' }]);
@@ -171,7 +223,7 @@ describe('runtime: nothing constructed, nothing sent while the gate is off', () 
   });
 
   it('control: the recorders do record (the gate on through the test seam builds and sends)', async () => {
-    const built = probeClientsFor(creds, 'us-east-1', true);
+    const built = sealed(probeClientsFor(creds, 'us-east-1', true));
     expect(mockClientBuilt).toHaveBeenCalledTimes(1);
     mockSend.mockResolvedValue({ status: 'Active' });
     // Only the (recorded) Compute Optimizer client is the built one; the six checks are fakes: no AWS.

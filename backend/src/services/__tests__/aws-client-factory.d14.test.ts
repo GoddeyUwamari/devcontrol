@@ -121,8 +121,15 @@ describe('D14: only the sweep and the SLO check pass the option; no application 
     const others = files.filter((f) => f.rel !== path.join('services', 'cloudwatch.service.ts'))
       .flatMap((f) => (f.text.match(/\.createClients\([^)]*\)/g) ?? []).map((call) => `${f.rel}: ${call}`))
     expect(others.length).toBeGreaterThan(0)
+    // C4b-on ON-1: the scan's two calls (the analyze route's scan, the discovery scan's context) pass
+    // their own option, { computeOptimizer: true }, never the monitoring one; no other call does.
+    const SCAN_OPTION = /\.createClients\(organizationId, \{ computeOptimizer: true \}\)$/
+    expect(others.filter((call) => SCAN_OPTION.test(call)).sort()).toEqual([
+      `${path.join('services', 'cost-optimization.service.ts')}: .createClients(organizationId, { computeOptimizer: true })`,
+      `${path.join('services', 'scan-context.ts')}: .createClients(organizationId, { computeOptimizer: true })`,
+    ].sort())
     // A comment may name createClients(); no call anywhere else has a second (options) argument.
-    for (const call of others) expect(call).not.toMatch(/\.createClients\([^)]*,[^)]*\)$/)
+    for (const call of others.filter((c) => !SCAN_OPTION.test(c))) expect(call).not.toMatch(/\.createClients\([^)]*,[^)]*\)$/)
     expect(others.filter((call) => /\.createClients\(organizationId\)$/.test(call)).length).toBeGreaterThan(3)
   })
 
