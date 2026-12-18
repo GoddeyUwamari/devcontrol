@@ -144,8 +144,8 @@ describe('gate off (while ec2_rightsizing is planned): no Compute Optimizer clie
     expect(report.optional).toEqual([NOT_VERIFIED]);
   });
 
-  it('probeClientsFor (the production path): the six v1 clients, no Compute Optimizer client constructed', () => {
-    const built = probeClientsFor(creds, 'us-east-1');
+  it('probeClientsFor (the production path): the six v1 clients, no Compute Optimizer client constructed', async () => {
+    const built = probeClientsFor(creds, 'us-east-1', (await routeAnswer())());
     expect(mockCoClientBuilt).not.toHaveBeenCalled();
     expect(Object.keys(built).sort()).toEqual(['cloudWatch', 'costExplorer', 'ec2', 'lambda', 'resourceExplorer', 's3']);
     expect(built).not.toHaveProperty('computeOptimizer');

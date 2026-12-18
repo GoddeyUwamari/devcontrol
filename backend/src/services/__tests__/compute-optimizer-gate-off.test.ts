@@ -124,7 +124,9 @@ describe('static: where Compute Optimizer can be reached', () => {
     expect(factory).toEqual([expect.stringMatching(/^\s*\.\.\.\(isEc2RightsizingEnabled\(\) && options\?\.computeOptimizer === true \? \{ computeOptimizer: new ComputeOptimizerClient\(config\) \} : \{\}\),$/)]);
     const probe = code('services/connect-permission-check.ts').split('\n').filter((l) => l.includes('new ComputeOptimizerClient('));
     expect(probe).toEqual([expect.stringMatching(/^\s*\.\.\.\(rightsizingOn \? \{ computeOptimizer: new ComputeOptimizerClient\(config\) \} : \{\}\),$/)]);
-    expect(code('services/connect-permission-check.ts')).toMatch(/rightsizingOn: boolean = isEc2RightsizingEnabled\(\),/);
+    // ON-1 fix round 2: the probe's answer is required, with no default.
+    expect(code('services/connect-permission-check.ts')).toMatch(/^\s*rightsizingOn: boolean,$/m);
+    expect(code('services/connect-permission-check.ts')).not.toMatch(/rightsizingOn: boolean =/);
   });
 
   it('commands are constructed only by the source and the probe', () => {
@@ -165,20 +167,43 @@ describe('static: where Compute Optimizer can be reached', () => {
       withoutTheField: () => runPermissionCheck({ credentials: null, region: 'us-east-1', context: 'test' }),
       // @ts-expect-error the argument itself is required
       withoutTheArgument: () => runPermissionCheck(),
+      // @ts-expect-error probeClientsFor's eligibility answer is required too: no default stands in for it (fix round 2)
+      probeWithoutTheAnswer: () => probeClientsFor(creds, 'us-east-1'),
     };
-    expect(Object.keys(refused)).toEqual(['withoutTheField', 'withoutTheArgument']);
+    expect(Object.keys(refused)).toEqual(['withoutTheField', 'withoutTheArgument', 'probeWithoutTheAnswer']);
   });
 });
 
 describe('runtime: nothing constructed, nothing sent while the gate is off', () => {
+  /**
+   * No network: the factory and probeClientsFor build real SDK clients here (only Compute Optimizer is a
+   * recorder). Every other client's send is replaced by a refusal, and each test asserts none was called.
+   */
+  const refusedSends: jest.SpyInstance[] = [];
+  function sealed<T extends object>(clients: T): T {
+    for (const [name, client] of Object.entries(clients)) {
+      if (name === 'computeOptimizer' || typeof (client as { send?: unknown } | null)?.send !== 'function') continue;
+      refusedSends.push(jest.spyOn(client as { send: () => Promise<unknown> }, 'send').mockRejectedValue(new Error(`${name}: no AWS call in this test`)) as jest.SpyInstance);
+    }
+    return clients;
+  }
+  afterEach(() => {
+    for (const send of refusedSends.splice(0)) expect(send).not.toHaveBeenCalled();
+  });
+
   it('the scan\'s factory (buildClients): no Compute Optimizer client', () => {
-    const clients = AWSClientFactory.buildClients('us-east-1', creds, '123456789012');
+    const clients = sealed(AWSClientFactory.buildClients('us-east-1', creds, '123456789012'));
     expect(clients.computeOptimizer).toBeUndefined();
     expect(mockClientBuilt).not.toHaveBeenCalled();
   });
 
-  it('probeClientsFor: no Compute Optimizer client', () => {
-    expect(probeClientsFor(creds, 'us-east-1')).not.toHaveProperty('computeOptimizer');
+  it('probeClientsFor, given the routes\' own answer (a plan that includes rightsizing): no Compute Optimizer client', async () => {
+    jest.spyOn(subscriptionMiddleware, 'organizationHasEntitlement').mockResolvedValue(true);
+    const eligible = await isComputeOptimizerEligible('org-gate-off');
+    expect(eligible).toBe(false);
+    const built = sealed(probeClientsFor(creds, 'us-east-1', eligible));
+    expect(refusedSends).toHaveLength(6);
+    expect(built).not.toHaveProperty('computeOptimizer');
     expect(mockClientBuilt).not.toHaveBeenCalled();
   });
 
@@ -198,7 +223,7 @@ describe('runtime: nothing constructed, nothing sent while the gate is off', () 
   });
 
   it('control: the recorders do record (the gate on through the test seam builds and sends)', async () => {
-    const built = probeClientsFor(creds, 'us-east-1', true);
+    const built = sealed(probeClientsFor(creds, 'us-east-1', true));
     expect(mockClientBuilt).toHaveBeenCalledTimes(1);
     mockSend.mockResolvedValue({ status: 'Active' });
     // Only the (recorded) Compute Optimizer client is the built one; the six checks are fakes: no AWS.

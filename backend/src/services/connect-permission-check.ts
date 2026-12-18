@@ -97,7 +97,6 @@ import {
   type ReadinessOutcome,
   type StoredComputeOptimizerReadiness,
 } from './compute-optimizer-readiness';
-import { isEc2RightsizingEnabled } from '../config/ec2-rightsizing-rule';
 import { classifyCostExplorerError, isCostExplorerNotReady, type CostExplorerErrorKind } from './cost-explorer-errors';
 
 export type PermissionStatus = 'verified' | 'denied' | 'not_verified' | 'not_ready';
@@ -371,13 +370,14 @@ export function costExplorerProbeOutcome(kind: CostExplorerErrorKind): { status:
 
 /**
  * Real SDK clients on the connect flow's temporary credentials. Cost Explorer is global (us-east-1).
- * The Compute Optimizer client is built only while the EC2 rightsizing gate is on
- * (`rightsizingOn`, defaulting to the shared gate, off while the catalog rule is planned).
+ * The Compute Optimizer client is built only when `rightsizingOn` is true. It is required, with
+ * no default (ON-1 fix round 2): runPermissionCheck passes its caller's eligibility answer
+ * (isComputeOptimizerEligible: the EC2 rightsizing gate AND the plan, failing closed).
  */
 export function probeClientsFor(
   credentials: TemporaryRoleCredentials,
   region: string,
-  rightsizingOn: boolean = isEc2RightsizingEnabled(),
+  rightsizingOn: boolean,
 ): ProbeClients & OptionalProbeClients {
   const config = { region, credentials, maxAttempts: 1 };
   return {
