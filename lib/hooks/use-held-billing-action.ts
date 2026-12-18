@@ -3,6 +3,7 @@
 import { useBillingSummary } from '@/lib/hooks/use-billing-summary'
 import { useCurrentRole } from '@/lib/hooks/use-current-role'
 import { useCustomerPortal } from '@/lib/hooks/use-customer-portal'
+import type { Subscription } from '@/types/billing'
 
 export interface HeldBillingAction {
   /**
@@ -14,6 +15,8 @@ export interface HeldBillingAction {
   /** Opens the Stripe Customer Portal (the same action as Billing's Manage Billing). */
   onUpdateBilling: () => void
   busy: boolean
+  /** The billing summary once read (only while held); undefined while pending, after a failed read, or not held. */
+  summary: Subscription | undefined
 }
 
 /**
@@ -28,5 +31,5 @@ export function useHeldBillingAction(orgId: string | null | undefined, held: boo
   const portal = useCustomerPortal()
   const canUpdateBilling =
     held && (role === 'owner' || role === 'admin') && summary.isSuccess && summary.data.actions?.manageSubscription === true
-  return { canUpdateBilling, onUpdateBilling: portal.open, busy: portal.busy }
+  return { canUpdateBilling, onUpdateBilling: portal.open, busy: portal.busy, summary: held && summary.isSuccess ? summary.data : undefined }
 }

@@ -13,6 +13,8 @@ import { useAuth } from '@/lib/contexts/auth-context'
 import { useCostSummary } from '@/lib/hooks/useCostSummary'
 import { usePlan } from '@/lib/hooks/use-plan'
 import { useBillingSummary } from '@/lib/hooks/use-billing-summary'
+import { useHeldBillingAction } from '@/lib/hooks/use-held-billing-action'
+import { heldMessageOfBody, holdReasonOf402 } from '@/lib/plan/billing-hold-copy'
 import { Download } from 'lucide-react'
 import { ExportReportsDialog } from '@/components/aws-resources/ExportReportsDialog'
 import { PlanRequiredNotice } from '@/components/plan/plan-required-notice'
@@ -71,6 +73,8 @@ function OverviewBody({ orgId }: { orgId: string | null }) {
   const [sync, setSync] = useState<SyncState>('idle')
   const [inTabWarnings, setInTabWarnings] = useState<string[]>([])
   const [syncLimit, setSyncLimit] = useState(false)
+  // D11: the Scan now 402 carried a billing-hold reason (details.reason).
+  const [syncLimitHeld, setSyncLimitHeld] = useState(false)
 
   // V1–V6 (§4, §17.10): database reads, except the cost summary, which reads the
   // shared 4-hour Cost Explorer cache. Nothing here calls /api/observability/*.
@@ -117,6 +121,11 @@ function OverviewBody({ orgId }: { orgId: string | null }) {
   // billing summary, read on the stored Free plan only. A failed read: no sentence.
   const billingSummary = useBillingSummary(orgId, realMode && !!isFree)
   const retainedNotOnPlan = !!isFree && (billingSummary.data?.usage?.awsResources?.notCountedNotOnPlan ?? 0) > 0
+  // D11 (mock InfraHeld): held = the server's entitlementHold or a 402's own hold reason. The summary is read
+  // only while held (Update billing, and the held-row count for the Starter hold line).
+  const held = plan.billingHold === true || holdReasonOf402(limitQuery.error) !== null || syncLimitHeld
+  const heldBilling = useHeldBillingAction(orgId, realMode && held)
+  const heldRows = heldBilling.summary?.usage?.awsResources ? heldBilling.summary.usage.awsResources.notCountedBillingHold ?? 0 : null
 
   const view = describeOverview({
     coverage: loadable(coverageQuery),
@@ -158,7 +167,15 @@ function OverviewBody({ orgId }: { orgId: string | null }) {
         return
       }
       if (is402(error)) setSyncLimit(true)
-      toast.error(OVERVIEW_COPY.scanFailedToast)
+      // D11 FD-8: only a 402 that carries a billing-hold reason gets the server's sentence; every other
+      // failure, any other 402 included, keeps today's toast.
+      const heldMessage = holdReasonOf402(error) !== null ? heldMessageOfBody((error as { response?: { data?: unknown } }).response?.data) : null
+      if (heldMessage !== null) {
+        setSyncLimitHeld(true)
+        toast.error(heldMessage)
+      } else {
+        toast.error(OVERVIEW_COPY.scanFailedToast)
+      }
       setSync('idle')
     }
   }
@@ -198,7 +215,11 @@ function OverviewBody({ orgId }: { orgId: string | null }) {
         <UnmeasuredKpiTiles />
         <NotConnectedCard />
       </>) : (<>
-        <PlanBanners limitReached={limitReached} isFree={!!isFree} isStarter={!!isStarter} isPro={!!isPro} held={plan.billingHold === true} retainedNotOnPlan={retainedNotOnPlan} />
+        <PlanBanners
+          limitReached={limitReached} isFree={!!isFree} isStarter={!!isStarter} isPro={!!isPro} held={held} retainedNotOnPlan={retainedNotOnPlan}
+          heldRows={heldRows}
+          updateBilling={heldBilling.canUpdateBilling ? { onClick: heldBilling.onUpdateBilling, busy: heldBilling.busy } : null}
+        />
         {view.notice && <RegionNotice notice={view.notice} />}
         {connectedish && view.tiles && <KpiTiles tiles={view.tiles} now={now} />}
         {connectedish && view.attention && <div className="sm:mt-2"><AttentionReview view={view.attention} now={now} onRetry={() => { attentionQuery.refetch(); accountFindingsQuery.refetch() }} /></div>}

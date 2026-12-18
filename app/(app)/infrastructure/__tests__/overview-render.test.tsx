@@ -579,8 +579,10 @@ describe('PB-1 plan banners and the limit prompt: the same text and links as the
     expect(on).toEqual(off)
     expect(on.text).toContain("Scheduled scans continue; on-demand scans are paused while your payment needs attention.")
     expect(on.text).not.toMatch(/upgrade your plan/i)
-    // The prompt's own button is one of the six D11 prompts: unchanged.
-    expect(on.hrefs).toEqual(['/settings/billing/upgrade'])
+    // D11 (Stage A §10 "will change"; locked mock r2.1 InfraHeld, Q4): while held the prompt offers no upgrade.
+    // With no owner/admin role read here, there is no "Update billing" either: the sentence alone, on both pages.
+    expect(on.text).toBe(`⚠️${"You've reached your plan's resource limit. Scheduled scans continue; on-demand scans are paused while your payment needs attention."}`)
+    expect(on.hrefs).toEqual([])
   })
 })
 
