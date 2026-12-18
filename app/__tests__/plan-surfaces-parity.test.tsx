@@ -30,6 +30,8 @@ vi.mock('@/lib/contexts/auth-context', () => ({ useAuth: () => ({ organization: 
 const planState = vi.hoisted(() => ({ tier: 'free' as string }))
 vi.mock('@/lib/hooks/use-plan', () => ({
   usePlan: () => ({ tier: planState.tier, isEnterprise: planState.tier === 'enterprise', isPro: planState.tier === 'pro' || planState.tier === 'enterprise' }),
+  // D11 L-2: the upgrade page's fallback hold signal; no hold here (the summary decides, as before).
+  useBillingHoldIfKnown: () => false,
 }))
 vi.mock('@/lib/services/subscriptions.service', () => ({ subscriptionsService: { getAll: vi.fn(async () => []) } }))
 vi.mock('@/lib/services/organizations.service', () => ({ organizationsService: { getMembers: vi.fn(async () => []), inviteMember: vi.fn() } }))

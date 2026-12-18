@@ -815,3 +815,11 @@ export function useAuth(): AuthContextValue {
   }
   return context;
 }
+
+/**
+ * The auth context when an AuthProvider is above, else undefined (never throws). For a secondary signal a page
+ * can do without (D11 L-2: the upgrade page's fallback hold), so the page still renders where no provider is.
+ */
+export function useOptionalAuth(): AuthContextValue | undefined {
+  return useContext(AuthContext);
+}

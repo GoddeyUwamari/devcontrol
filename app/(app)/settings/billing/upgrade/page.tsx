@@ -13,6 +13,7 @@ import { FeatureText } from '@/components/billing/feature-line'
 import { InAppTrialLine } from '@/components/billing/trial-line'
 import { HoldBanners } from '@/components/billing/hold-banners'
 import { isBillingHold } from '@/lib/plan/plan-count-copy'
+import { useBillingHoldIfKnown } from '@/lib/hooks/use-plan'
 import { BILLING_HOLD_COPY } from '@/lib/plan/billing-hold-copy'
 import type { Subscription } from '@/types/billing'
 
@@ -46,6 +47,8 @@ export default function UpgradePage() {
   // exactly: only the changePlan path (hasExistingSubscription) is blocked
   // for non-admins.
   const isBillingAdmin = useIsBillingAdmin()
+  // D11 L-2 (review): the organization's own hold, so a failed summary read never offers a plan change while held.
+  const planHold = useBillingHoldIfKnown()
 
   useEffect(() => {
     getSubscription().then(result => {
@@ -65,7 +68,7 @@ export default function UpgradePage() {
   const hasExistingSubscription = subscriptionLoaded && selfServe === 'change_plan'
   // D11 (FD-3..FD-5, locked mock UpgradePage): while the server holds the workspace, no plan change is
   // offered here; Contact Sales stays active, and the hold banner says what to do instead.
-  const held = isBillingHold(summary?.plan?.entitlementHold)
+  const held = isBillingHold(summary?.plan?.entitlementHold) || planHold
 
   const handlePlanChange = async (plan: typeof plans[0]) => {
     setLoadingTier(plan.tier)
