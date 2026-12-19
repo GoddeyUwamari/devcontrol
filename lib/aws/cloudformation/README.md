@@ -11,7 +11,7 @@ connect PR D2). Until then the page offers the manual setup only.
 |---|---|
 | `devcontrol-role.v1.template.json` | Template v1: one IAM role with SecurityAudit, job-function/ViewOnlyAccess and the inline policy DevControlReadExtras (`../customer-role-inline-policy.json`), trusting DevControl's AWS account only with the organization's External ID |
 | `devcontrol-role.v2.template.json` | Template v2, **prepared, not offered** (PR-1b part 2): in the manifest with its pinned SHA-256, but `CURRENT_TEMPLATE_VERSION` is still `'1'`, so Launch stack and the manual setup offer v1 and the backend refuses to offer v2 (`isOfferableTemplateVersion('2')` is false). It is not hosted. Offering it is a separate, founder-authorized switch PR. It is v1 plus two more inline policies, DevControlComputeOptimizerRead (`../customer-role-co-policy.json`) and DevControlDenyExtras (`../customer-role-deny-extras-policy.json`: explicit Denies for fourteen actions AWS added to SecurityAudit and ViewOnlyAccess on 2026-11-13 and 2026-12-09), and the v2 labels. DevControlReadExtras is byte-identical to v1, so the policy compare reads a v1 role as "contract 1, both v2 policies missing". A role is contract 2 only when all three inline policies match |
-| `published-templates.json` | Every published or prepared version: its file, the SHA-256 of that file, and the permission-contract version it implements. A test pins each listed file to its SHA-256. A version is offered only when it is `CURRENT_TEMPLATE_VERSION` |
+| `published-templates.json` | Every published or prepared version: its file, the SHA-256 of that file, the permission-contract version it implements, and whether it is hosted (`hosted`: `true` or `false`). A test pins each listed file to its SHA-256, and CI refuses any change to a hosted version's pin. A version is offered only when it is `CURRENT_TEMPLATE_VERSION` |
 
 | Version | Contract | Status |
 |---|---|---|
@@ -32,6 +32,12 @@ rendered from this file by `scripts/render-customer-role-template.js`.
   Denies (2026-12-19). Both are recorded in `REPINS` in
   `backend/src/__tests__/customer-role-template.static.test.ts`. Another re-pin
   before publication needs a new founder decision; after it, a change is v3.
+- **CI holds a hosted version to git history.** In CI's `release-compatibility`
+  job, `.github/scripts/check-published-template-pins.js` compares
+  `published-templates.json` with the merge base. It fails if a version marked
+  `"hosted": true` is removed, or if its `sourceSha256`, its `file` or the marker
+  changes. Editing the tests along with the manifest doesn't get past it. Adding a
+  version, or re-pinning one that is not hosted, stays allowed.
 - **A permission change is a new version.** Changing the inline policies, the
   managed policies or the trust policy adds a new
   `devcontrol-role.v{n}.template.json`, a new entry here, a new role contract in
@@ -151,6 +157,10 @@ one such bucket.
    - Object Lock protects the uploaded *version* only; a new upload to the same key would become the current version. This Deny is what keeps the key from changing.
    - It applies to you too.
    - Then repeat step 5's read-back once.
+8. **Mark it hosted.** In a reviewed PR right after the lock, set
+   `"hosted": true` for the version in `published-templates.json`, and in its
+   exact-entry test. Change nothing else in the entry: CI refuses a PR that marks
+   a version hosted and moves its pin. The marker can't be cleared afterwards.
 
 ### Never public
 
