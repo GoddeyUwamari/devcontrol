@@ -22,6 +22,8 @@ import { useSalesDemo } from '@/lib/demo/sales-demo-data'
 import { DELETION_DETECTION_PAUSED_TEXT, hasDeletionDetectionPaused } from '@/components/aws/discovery-warning-notice'
 import { usePlan } from '@/lib/hooks/use-plan'
 import { PLAN_COUNT_COPY } from '@/lib/plan/plan-count-copy'
+import { heldMessageOfBody, holdReasonOf402 } from '@/lib/plan/billing-hold-copy'
+import { useHeldBillingAction } from '@/lib/hooks/use-held-billing-action'
 import { ExportReportsDialog } from '@/components/aws-resources/ExportReportsDialog'
 import { PlanRequiredNotice } from '@/components/plan/plan-required-notice'
 import { PLAN_ENTITLEMENTS } from '@/lib/plan/entitlements'
@@ -268,6 +270,8 @@ function InfrastructureContent() {
   ]
 
   const [showUpgradePrompt, setShowUpgradePrompt] = useState(false)
+  // D11: the Sync AWS 402 carried a billing-hold reason (details.reason).
+  const [syncLimitHeld,     setSyncLimitHeld]     = useState(false)
   const [isSyncing,         setIsSyncing]         = useState(false)
   const [syncComplete,      setSyncComplete]      = useState(false)
   const [hoveredCard,       setHoveredCard]       = useState<string | null>(null)
@@ -334,6 +338,11 @@ function InfrastructureContent() {
   // The month-to-date figure with its month state (DAY1-D12): no billed days
   // yet is "—", never $0.00.
   const { organization } = useAuth()
+  // D11 (mock InfraHeld; legacy keeps its own classes): held = the server's entitlementHold or a 402's own hold
+  // reason. The billing summary is read only while held (Update billing; the Starter hold line's count).
+  const held = plan.billingHold === true || holdReasonOf402(error) !== null || syncLimitHeld
+  const heldBilling = useHeldBillingAction(organization?.id, !isDemoActive && held)
+  const heldRows = heldBilling.summary?.usage?.awsResources ? heldBilling.summary.usage.awsResources.notCountedBillingHold ?? 0 : null
   const { data: costSummary, isLoading: costSummaryLoading, isError: costSummaryError } = useCostSummary(organization?.id, {
     staleTime: 4 * 60 * 60 * 1000, gcTime: 24 * 60 * 60 * 1000,
     refetchOnWindowFocus: false, refetchOnMount: false, retry: false,
@@ -393,7 +402,15 @@ function InfrastructureContent() {
       toast.success(`Sync complete — ${result.discovered} resources discovered`)
       if (hasDeletionDetectionPaused(result.warnings)) toast.warning(DELETION_DETECTION_PAUSED_TEXT)
       setSyncComplete(true); setTimeout(() => setSyncComplete(false), 3000)
-    } catch {
+    } catch (error) {
+      // D11 FD-8: only a 402 that carries a billing-hold reason gets the server's sentence; every other
+      // failure, any other 402 included, keeps today's toast.
+      const heldMessage = holdReasonOf402(error) !== null ? heldMessageOfBody((error as { response?: { data?: unknown } }).response?.data) : null
+      if (heldMessage !== null) {
+        setSyncLimitHeld(true)
+        toast.error(heldMessage)
+        return
+      }
       toast.error('Sync failed — check your AWS connection')
     } finally {
       setIsSyncing(false)
@@ -584,11 +601,18 @@ function InfrastructureContent() {
         <div className="flex items-center justify-between bg-amber-50 border border-amber-400 rounded-xl px-5 py-3.5 mb-6 gap-4">
           <div className="flex items-center gap-2.5">
             <span className="text-lg">⚠️</span>
-            <span className="text-sm font-medium text-amber-800">{plan.billingHold ? PLAN_COUNT_COPY.infraOverLimitHold : PLAN_COUNT_COPY.infraOverLimit}</span>
+            <span className="text-sm font-medium text-amber-800">{held ? PLAN_COUNT_COPY.infraOverLimitHold : PLAN_COUNT_COPY.infraOverLimit}</span>
           </div>
-          <a href="/settings/billing/upgrade" className="shrink-0 text-[13px] font-semibold text-white bg-amber-600 rounded-md px-4 py-1.5 whitespace-nowrap no-underline">
-            Upgrade plan
-          </a>
+          {/* D11 (Q4): while held, Update billing for the owner, nothing for anyone else; never "Upgrade plan". */}
+          {!held ? (
+            <a href="/settings/billing/upgrade" className="shrink-0 text-[13px] font-semibold text-white bg-amber-600 rounded-md px-4 py-1.5 whitespace-nowrap no-underline">
+              Upgrade plan
+            </a>
+          ) : heldBilling.canUpdateBilling ? (
+            <button type="button" data-action="open-customer-portal" onClick={heldBilling.onUpdateBilling} disabled={heldBilling.busy} className="shrink-0 text-[13px] font-semibold text-white bg-amber-600 rounded-md px-4 py-1.5 whitespace-nowrap">
+              {PLAN_COUNT_COPY.updateBilling}
+            </button>
+          ) : null}
         </div>
       )}
 
@@ -645,7 +669,17 @@ function InfrastructureContent() {
           </Link>
         </div>
       )}
-      {isStarter && !isPro && !isDemoActive && (
+      {/* D11 (Q5, M-8): while held, the Starter banner is the locked hold line when rows are held (its Update
+          billing only when the amber prompt isn't shown), otherwise hidden. */}
+      {isStarter && !isPro && !isDemoActive && held && (heldRows ?? 0) > 0 && (
+        <div data-testid="infra-hold-line" className="mb-5 flex items-center justify-between bg-blue-50 border border-blue-200 rounded-xl px-5 py-3">
+          <p className="text-sm text-blue-800 font-medium">
+            {PLAN_COUNT_COPY.holdLine(heldRows ?? 0)}
+            {!showUpgradePrompt && heldBilling.canUpdateBilling && <>{' '}<button type="button" data-action="open-customer-portal" onClick={heldBilling.onUpdateBilling} disabled={heldBilling.busy} className="whitespace-nowrap font-medium text-violet-700 underline">{PLAN_COUNT_COPY.updateBilling}</button></>}
+          </p>
+        </div>
+      )}
+      {isStarter && !isPro && !isDemoActive && !held && (
         <div className="mb-5 flex items-center justify-between bg-blue-50 border border-blue-200 rounded-xl px-5 py-3">
           <p className="text-sm text-blue-800 font-medium">
             Cost Control shows all 16 supported resource types.

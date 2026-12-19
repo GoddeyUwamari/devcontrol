@@ -3,6 +3,8 @@
 import { useCallback, useRef, useState } from 'react'
 import { api } from '@/lib/api'
 import { SCAN_IN_PROGRESS, type LocalStart, type StartProblem } from './evaluation'
+import { holdReasonOf402 } from '@/lib/plan/billing-hold-copy'
+import type { TierRequiredReason } from '@/lib/plan/tier-required'
 
 export type { StartProblem } from './evaluation'
 
@@ -40,12 +42,15 @@ export function useStartEvaluation(refresh: () => Promise<unknown>) {
   const [starting, setStarting] = useState<ReadonlySet<string>>(new Set())
   const [started, setStarted] = useState<Readonly<Record<string, LocalStart>>>({})
   const [problems, setProblems] = useState<Readonly<Record<string, StartProblem>>>({})
+  // D11 (A5): a 402 start's details.reason, when it is a billing hold (it was dropped before).
+  const [holdReasons, setHoldReasons] = useState<Readonly<Record<string, TierRequiredReason>>>({})
 
   const start = useCallback(async (frameworkId: string) => {
     if (inFlight.current.has(frameworkId)) return
     inFlight.current.add(frameworkId)
     setStarting((prev) => toggled(prev, frameworkId, true))
     setProblems((prev) => without(prev, frameworkId))
+    setHoldReasons((prev) => without(prev, frameworkId))
     try {
       let response: { data?: { data?: { scanId?: unknown } } }
       try {
@@ -54,6 +59,8 @@ export function useStartEvaluation(refresh: () => Promise<unknown>) {
         const status = statusOf(error)
         if (!alreadyRunning(error)) {
           setProblems((prev) => ({ ...prev, [frameworkId]: status === 403 ? 'viewer' : status === 402 ? 'plan' : 'failed' }))
+          const holdReason = holdReasonOf402(error)
+          if (holdReason) setHoldReasons((prev) => ({ ...prev, [frameworkId]: holdReason }))
           return
         }
         setStarted((prev) => ({ ...prev, [frameworkId]: { at: Date.now(), scanId: null } }))
@@ -73,5 +80,5 @@ export function useStartEvaluation(refresh: () => Promise<unknown>) {
     }
   }, [refresh])
 
-  return { start, starting, started, problems }
+  return { start, starting, started, problems, holdReasons }
 }

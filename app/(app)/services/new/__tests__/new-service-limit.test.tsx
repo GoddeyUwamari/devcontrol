@@ -119,14 +119,16 @@ describe('/services/new at the services limit', () => {
     expect(within(notice).queryByRole('link', { name: 'See plans' })).toBeNull()
   })
 
-  it('C4: a billing hold says billing, with "Update billing"', () => {
+  it('C4: a billing hold says billing; with no owner/admin role read, it asks an owner or admin (D11 FD-7)', () => {
+    // D11 (Stage A §10 "will change"; locked mock SvcNew): "Update billing" is now for an owner/admin with a Stripe
+    // subscription only (d11-new-service-hold.test.tsx, by role). Here no role is read: the sentence and "Ask…".
     state.limit = at({ reason: 'BILLING_RESTRICTED', used: 8 })
     mount()
     const notice = screen.getByTestId('service-limit-notice')
     expect(notice).toHaveTextContent(
-      "Billing needs attention, so this workspace has the Visibility limit of 5 services until it's resolved. It has 8. Your existing services aren't affected. Update billing",
+      "Billing needs attention, so this workspace has the Visibility limit of 5 services until it's resolved. It has 8. Your existing services aren't affected. Ask an organization owner or admin to update billing.",
     )
-    expect(within(notice).getByRole('link', { name: 'Update billing' })).toHaveAttribute('href', '/settings/billing')
+    expect(within(notice).queryByRole('link', { name: 'Update billing' })).toBeNull()
     expect(within(notice).queryByRole('link', { name: 'See plans' })).toBeNull()
   })
 

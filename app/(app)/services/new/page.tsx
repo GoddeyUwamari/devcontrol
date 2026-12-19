@@ -35,6 +35,9 @@ import {
   SERVICE_LIMIT_UPDATE_BILLING_HREF,
 } from '@/lib/service-limit/copy'
 import { serviceLimitRefusalMessage } from '@/lib/service-limit/refusal'
+import { useIsBillingAdmin } from '@/lib/hooks/use-current-role'
+import { useBillingSummary } from '@/lib/hooks/use-billing-summary'
+import { ASK_BILLING_ADMIN } from '@/lib/plan/tier-required'
 import type { ServiceLimit } from '@/lib/types'
 import { returnPathAfterCreate } from './return-path'
 
@@ -78,11 +81,21 @@ const NEW_SERVICE_COPY = {
  * the plan's way forward. Existing services are never affected. Explanatory
  * only: POST /api/services refuses on its own (402).
  */
-function ServiceLimitNotice({ limit }: { limit: ServiceLimit & { max: number } }) {
+function ServiceLimitNotice({ limit, orgId }: { limit: ServiceLimit & { max: number }; orgId: string | null | undefined }) {
   const c = SERVICE_LIMIT_COPY
+  // D11 FD-7 (locked mock SvcNew, svcnew-roles): while held, "Update billing" only for an owner/admin whose plan
+  // has a Stripe subscription; another owner/admin sees the sentence alone; anyone else adds "Ask an organization
+  // owner or admin to update billing." The billing summary is read only while held.
+  const isBillingAdmin = useIsBillingAdmin()
+  const summary = useBillingSummary(orgId, !!limit.reason)
   let body: React.ReactNode
   if (limit.reason) {
-    body = <>{c.holdBody(limit.freePlan, limit.max, limit.used)} <Link href={SERVICE_LIMIT_UPDATE_BILLING_HREF} className={NOTICE_LINK}>{c.updateBilling}</Link></>
+    const canUpdate = isBillingAdmin && summary.isSuccess && summary.data.actions?.manageSubscription === true
+    body = canUpdate
+      ? <>{c.holdBody(limit.freePlan, limit.max, limit.used)} <Link href={SERVICE_LIMIT_UPDATE_BILLING_HREF} className={NOTICE_LINK}>{c.updateBilling}</Link></>
+      : isBillingAdmin
+      ? c.holdBody(limit.freePlan, limit.max, limit.used)
+      : `${c.holdBody(limit.freePlan, limit.max, limit.used)} ${ASK_BILLING_ADMIN}`
   } else if (limit.upgradeAvailable) {
     body = <>{c.planBody(limit.plan, limit.max, limit.used)} <Link href={SERVICE_LIMIT_SEE_PLANS_HREF} className={NOTICE_LINK}>{c.seePlans}</Link></>
   } else {
@@ -103,7 +116,7 @@ export default function NewServicePage() {
   const moreOptionsId = useId()
   const moreOptionsHintId = useId()
   const serviceLimit = useServiceLimit()
-  const { user, isLoading: authLoading } = useAuth()
+  const { user, organization, isLoading: authLoading } = useAuth()
   const userEmail = user?.email
   const limit = serviceLimit.data
   const atLimit = limit !== undefined && limit.reached && limit.max !== null
@@ -224,7 +237,7 @@ export default function NewServicePage() {
           </div>
         </CardHeader>
         <CardContent>
-          {atLimit && <div className="mb-6"><ServiceLimitNotice limit={{ ...limit, max: limit.max as number }} /></div>}
+          {atLimit && <div className="mb-6"><ServiceLimitNotice limit={{ ...limit, max: limit.max as number }} orgId={organization?.id} /></div>}
           <form method="post" onSubmit={handleSubmit(onSubmit)} noValidate className="space-y-6">
             {/* Service Name */}
             <div className="space-y-2">

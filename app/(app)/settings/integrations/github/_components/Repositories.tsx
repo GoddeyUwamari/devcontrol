@@ -1,6 +1,7 @@
 'use client'
 
 import { useState } from 'react'
+import { PLAN_COUNT_COPY } from '@/lib/plan/plan-count-copy'
 import Link from 'next/link'
 import { cn } from '@/lib/utils'
 import {
@@ -75,7 +76,11 @@ export interface RepositoriesProps {
    * repository to an existing service is unchanged. Unknown (undefined) shows
    * the link: the server refuses on its own.
    */
-  serviceLimit?: { reached: boolean; upgradeAvailable: boolean }
+  serviceLimit?: { reached: boolean; upgradeAvailable: boolean; reason?: 'BILLING_RESTRICTED' | 'SUBSCRIPTION_INACTIVE' | null }
+  /** D11: a billing hold (usePlan().billingHold): the over-limit row line offers no "See plans". */
+  held?: boolean
+  /** D11 (mock canUpdate): "Update billing" for an owner/admin with a Stripe subscription, while held; null otherwise. */
+  updateBilling?: { onClick: () => void; busy: boolean } | null
 }
 
 const STATUS_LABEL: Record<Exclude<RowStatus, 'removed'>, string> = {
@@ -89,6 +94,10 @@ export function Repositories(props: RepositoriesProps) {
   const [saves, setSaves] = useState<Record<string, SaveState>>({})
   const rows = tableRows(repositories)
   const editable = canManage && !demo
+  const heldRows = props.held === true && !demo
+  const updateBillingAction = props.updateBilling && !demo ? (
+    <> · <button type="button" data-action="open-customer-portal" onClick={props.updateBilling.onClick} disabled={props.updateBilling.busy} className="font-semibold text-ink-accent underline">{PLAN_COUNT_COPY.updateBilling}</button></>
+  ) : null
   const key = (id: string, field: Field) => `${id}:${field}`
 
   const save = async (repository: GitHubRepository, field: Field, shown: string, send: () => Promise<ApiAnswer>) => {
@@ -221,7 +230,9 @@ export function Repositories(props: RepositoriesProps) {
     if (repository.over_limit_this_month > 0) {
       lines.push(
         <span key="limit" data-testid={`github-over-limit-${repository.id}`} className="text-meta text-ink-warning-strong">
-          {REPO_COPY.overLimit(repository.over_limit_this_month)} · {demo ? <span className="font-semibold">{REPO_COPY.seePlans}</span> : <Link href={SEE_PLANS_HREF} className="font-semibold text-ink-accent underline">{REPO_COPY.seePlans}</Link>}
+          {REPO_COPY.overLimit(repository.over_limit_this_month)}
+          {/* D11 (mock RepoLine): while held, Update billing for the owner, nothing for anyone else; never See plans. */}
+          {!heldRows ? <> · {demo ? <span className="font-semibold">{REPO_COPY.seePlans}</span> : <Link href={SEE_PLANS_HREF} className="font-semibold text-ink-accent underline">{REPO_COPY.seePlans}</Link>}</> : updateBillingAction}
         </span>,
       )
     }
@@ -235,9 +246,10 @@ export function Repositories(props: RepositoriesProps) {
   const createService = editable && props.serviceLimit?.reached
     ? (
       // Addendum 2 ruling 1: a managed plan (no upgrade offered) shows only "Service limit reached".
+      // D11 (mock RepoHeader, a3-service-limit): held (ServiceLimit.reason): Update billing for the owner, else the title alone.
       <span data-testid="github-service-limit" className="text-meta text-ink-muted">
         {REPO_COPY.serviceLimitReached}
-        {props.serviceLimit.upgradeAvailable && (
+        {props.serviceLimit.reason ? updateBillingAction : props.serviceLimit.upgradeAvailable && (
           <> · <Link href={SEE_PLANS_HREF} className="font-semibold text-ink-accent underline">{REPO_COPY.seePlans}</Link></>
         )}
       </span>

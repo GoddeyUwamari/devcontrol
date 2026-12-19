@@ -1,4 +1,4 @@
-import { useAuth } from '@/lib/contexts/auth-context';
+import { useAuth, useOptionalAuth } from '@/lib/contexts/auth-context';
 import { PLAN_ENTITLEMENTS, type PlanEntitlement } from '@/lib/plan/entitlements';
 import { isBillingHold } from '@/lib/plan/plan-count-copy';
 import type { PaidTier, TierRequiredReason } from '@/lib/plan/tier-required';
@@ -18,6 +18,30 @@ const TIER_ORDER: Record<Tier, number> = { free: 0, starter: 1, pro: 2, enterpri
 
 function isTier(value: unknown): value is Tier {
   return typeof value === 'string' && Object.prototype.hasOwnProperty.call(TIER_ORDER, value);
+}
+
+type PlanOrganization = { subscriptionTier?: unknown; effectiveTier?: unknown; entitlementHold?: unknown } | null | undefined;
+
+/** The plan's status from the organization read (usePlan's rule, shared). */
+function planStatusOf(organization: PlanOrganization, organizationStatus: string | undefined): PlanStatus {
+  const enforcedTier: unknown = organization?.effectiveTier ?? organization?.subscriptionTier;
+  return organizationStatus === 'ready'
+    ? isTier(organization?.subscriptionTier) && isTier(enforcedTier) ? 'known' : 'error'
+    : organizationStatus === 'error' || organizationStatus === 'none' ? 'error' : 'loading';
+}
+
+/** usePlan().billingHold's rule: the plan is known and the server holds it. */
+function billingHoldOf(organization: PlanOrganization, organizationStatus: string | undefined): boolean {
+  return planStatusOf(organization, organizationStatus) === 'known' && isBillingHold(organization?.entitlementHold);
+}
+
+/**
+ * D11 L-2: usePlan().billingHold, false where no AuthProvider is above (never throws). For a page whose hold comes
+ * from another read first (the upgrade page's billing summary) and that also renders without the provider.
+ */
+export function useBillingHoldIfKnown(): boolean {
+  const auth = useOptionalAuth();
+  return billingHoldOf(auth?.organization, auth?.organizationStatus);
 }
 
 /**
@@ -42,10 +66,7 @@ export function usePlan() {
   const tier: Tier = organization?.subscriptionTier ?? 'free';
   const enforcedTier: unknown = organization?.effectiveTier ?? organization?.subscriptionTier;
 
-  const status: PlanStatus =
-    organizationStatus === 'ready'
-      ? isTier(organization?.subscriptionTier) && isTier(enforcedTier) ? 'known' : 'error'
-      : organizationStatus === 'error' || organizationStatus === 'none' ? 'error' : 'loading';
+  const status: PlanStatus = planStatusOf(organization, organizationStatus);
 
   const isKnown = status === 'known';
   const hold = organization?.entitlementHold;
@@ -82,7 +103,7 @@ export function usePlan() {
      * decided by the server), read here and never inferred from rows or counts. False until the plan
      * is known. Chooses the held wording and hides upgrade instructions while held (FD-R1, R21-M1).
      */
-    billingHold: isKnown && isBillingHold(hold),
+    billingHold: billingHoldOf(organization, organizationStatus),
     status,
     isKnown,
     retry: retryOrganizationLoad,

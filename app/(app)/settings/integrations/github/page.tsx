@@ -7,6 +7,9 @@ import { githubConnectionService, type GitHubInstallation } from '@/lib/services
 import { COPY, REPO_COPY, installationSettingsUrl } from '@/lib/github-connection/copy'
 import { useRegisteredServices } from '@/lib/hooks/use-registered-services'
 import { useServiceLimit } from '@/lib/hooks/use-service-limit'
+import { usePlan } from '@/lib/hooks/use-plan'
+import { useAuth } from '@/lib/contexts/auth-context'
+import { useHeldBillingAction } from '@/lib/hooks/use-held-billing-action'
 import { cn } from '@/lib/utils'
 import { BUTTON_OUTLINE, CARD, Chip, LoadingBlocks, PageHeader } from '@/components/integrations/parts'
 import { ClaimOutcomeCard, ConnectSetup, GitHubOff, ReconnectSetup } from './_components/NotConnected'
@@ -34,6 +37,14 @@ export default function GitHubIntegrationPage() {
   // At the services limit, "Create a service →" becomes the limit line (C8).
   const serviceLimit = useServiceLimit({ enabled: canMapServices })
   const claim = useGitHubClaim(connection.data)
+  // D11 (locked mock RepoLine / RepoHeader): the over-limit row lines are held by the server's entitlementHold,
+  // the services-limit header by the limit's own reason. "Update billing" reads the summary only while held.
+  const { billingHold } = usePlan()
+  const { organization } = useAuth()
+  // L-1 (review): the services limit carries the hold reason for any hold, also while the plan is unknown (Q8).
+  const limitHeld = (serviceLimit.data?.reason ?? null) !== null
+  const rowsHeld = billingHold === true || limitHeld
+  const heldBilling = useHeldBillingAction(organization?.id, wantsRepositories && rowsHeld)
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), 60_000)
@@ -144,6 +155,8 @@ export default function GitHubIntegrationPage() {
           chooseOnGitHubHref={manageTarget ? installationSettingsUrl(manageTarget) : null}
           onChanged={() => queryClient.invalidateQueries({ queryKey: GITHUB_REPOSITORIES_KEY })}
           serviceLimit={serviceLimit.data}
+          held={rowsHeld}
+          updateBilling={heldBilling.canUpdateBilling ? { onClick: heldBilling.onUpdateBilling, busy: heldBilling.busy } : null}
         />
       )}
       {canManage && installations.map((installation) => (

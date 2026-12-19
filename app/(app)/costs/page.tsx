@@ -13,6 +13,8 @@ import {
 } from 'lucide-react'
 import { formatDistanceToNow } from 'date-fns'
 import { usePlan } from '@/lib/hooks/use-plan'
+import { ASK_BILLING_ADMIN, GO_TO_BILLING, billingHoldText, canManageBillingRole, type TierRequiredReason } from '@/lib/plan/tier-required'
+import { holdReasonOf402 } from '@/lib/plan/billing-hold-copy'
 import { useAuth } from '@/lib/contexts/auth-context'
 import { useCurrentRole } from '@/lib/hooks/use-current-role'
 import { useCostSummary, useUtcDay } from '@/lib/hooks/useCostSummary'
@@ -112,13 +114,15 @@ function demoSpendSection(amount: number): ContextSection<CostSpendEvidence> {
 }
 
 export default function CostsPage() {
-  const { isPro } = usePlan()
+  const { isPro, tier, holdReasonFor } = usePlan()
   const [selectedRange, setSelectedRange] = useState<TrendRangeLabel>(DEFAULT_TREND_RANGE)
   const [nlQuery, setNlQuery] = useState('')
   const [nlResult, setNlResult] = useState<NLQueryResult | null>(null)
   const [nlLoading, setNlLoading] = useState(false)
   const [nlError, setNlError] = useState<string | null>(null)
   const [nlUpgradeBanner, setNlUpgradeBanner] = useState(false)
+  // D11 (A4, locked mock A4): the 402's details.reason, when it is a billing hold.
+  const [nlHoldReason, setNlHoldReason] = useState<TierRequiredReason | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
 
   const demoMode = useDemoMode()
@@ -267,7 +271,10 @@ export default function CostsPage() {
       const result = await nlQueryService.executeQuery(nlQuery)
       setNlResult(result)
     } catch (err: any) {
-      if (err?.status === 402) setNlUpgradeBanner(true)
+      if (err?.status === 402) {
+        setNlHoldReason(holdReasonOf402(err))
+        setNlUpgradeBanner(true)
+      }
       else setNlError(err?.message && err.message !== 'Failed to execute query'
         ? err.message
         : 'Could not process query. Try: "What is my AWS spend this month?" or "Show running EC2 instances"')
@@ -801,7 +808,29 @@ export default function CostsPage() {
         </div>
       ) : (
         <>
-          {nlUpgradeBanner && (
+          {nlUpgradeBanner && (nlHoldReason ?? holdReasonFor('pro')) ? (() => {
+            // D11 (A4, locked mock A4): held -> the billing sentence; "Go to billing" for an owner/admin, else
+            // "Ask an organization owner or admin to update billing."; never "See plans".
+            // The plan named is the organization's own paid plan; the 402's reason alone (plan not read) names the
+            // feature's plan, which the stored plan includes (the server sets a reason only then).
+            const reason = (nlHoldReason ?? holdReasonFor('pro'))!
+            const planTier = tier === 'pro' || tier === 'enterprise' ? tier : 'pro'
+            const canGo = canManageBillingRole(role)
+            const notice = { text: billingHoldText(reason, planTier), link: canGo ? GO_TO_BILLING : null, note: canGo ? null : ASK_BILLING_ADMIN }
+            return (
+              <div data-testid="ask-ai-hold" className="flex flex-col sm:flex-row sm:items-center sm:justify-between bg-amber-50 border border-amber-400 rounded-xl px-5 py-3.5 mb-4 gap-3">
+                <div className="flex items-center gap-2.5">
+                  <span className="text-section">⚠️</span>
+                  <span className="text-ui font-medium text-amber-900">{notice.text}{notice.note && <> {notice.note}</>}</span>
+                </div>
+                {notice.link && (
+                  <a href={notice.link.href} className="shrink-0 text-label font-semibold text-white bg-amber-500 hover:bg-amber-600 rounded-lg px-4 py-2 no-underline whitespace-nowrap">
+                    {notice.link.label}
+                  </a>
+                )}
+              </div>
+            )
+          })() : nlUpgradeBanner && (
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between bg-amber-50 border border-amber-400 rounded-xl px-5 py-3.5 mb-4 gap-3">
               <div className="flex items-center gap-2.5">
                 <span className="text-section">⚠️</span>

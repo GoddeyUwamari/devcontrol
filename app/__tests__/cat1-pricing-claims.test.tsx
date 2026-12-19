@@ -33,7 +33,8 @@ vi.mock('@/lib/services/stripe.service', () => ({
 }))
 vi.mock('@/components/demo/demo-mode-toggle', () => ({ useDemoMode: () => false }))
 vi.mock('@/lib/contexts/auth-context', () => ({ useAuth: () => ({ organization: { id: 'org-1' }, user: { id: 'u1' } }) }))
-vi.mock('@/lib/hooks/use-plan', () => ({ usePlan: () => ({ tier: 'free', isEnterprise: false, isPro: false }) }))
+// D11 L-2: useBillingHoldIfKnown is the upgrade page's fallback hold signal; no hold here (the summary decides, as before).
+vi.mock('@/lib/hooks/use-plan', () => ({ usePlan: () => ({ tier: 'free', isEnterprise: false, isPro: false }), useBillingHoldIfKnown: () => false }))
 vi.mock('@/lib/services/subscriptions.service', () => ({ subscriptionsService: { getAll: vi.fn(async () => []) } }))
 vi.mock('@/lib/services/organizations.service', () => ({ organizationsService: { getMembers: vi.fn(async () => []), inviteMember: vi.fn() } }))
 vi.mock('@/lib/services/invoices.service', () => ({ invoicesService: { getAll: vi.fn(async () => []) } }))

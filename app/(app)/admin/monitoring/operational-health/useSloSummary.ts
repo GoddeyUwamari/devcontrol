@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import sloService from '@/lib/services/slo.service'
-import { tierRequiredOf } from '@/lib/plan/tier-required'
+import { tierRequiredOf, type TierRequiredReason } from '@/lib/plan/tier-required'
 import type { OutsideHomeSloChecks, PlanInfo, SloState } from './observabilityTypes'
 import { outsideHomeSloChecks, outsideHomeSloSkips, sloStateFor } from './operationalHealthModel'
 
@@ -10,7 +10,7 @@ type Result =
   | { state: 'idle' }
   | { state: 'loading' }
   | { state: 'ok'; statuses: string[]; outsideChecked?: OutsideHomeSloChecks; outsideNotChecked?: OutsideHomeSloChecks }
-  | { state: 'plan_required' }
+  | { state: 'plan_required'; holdReason?: TierRequiredReason }
   | { state: 'error' }
 
 /**
@@ -42,7 +42,10 @@ export function useSloSummary(plan: PlanInfo): { slo: SloState; retry: () => voi
         })
       })
       .catch((err) => {
-        if (mounted.current) setResult(tierRequiredOf(err) ? { state: 'plan_required' } : { state: 'error' })
+        if (!mounted.current) return
+        // D11 (A6): keep a billing hold's reason (details.reason), which was dropped before.
+        const refused = tierRequiredOf(err)
+        setResult(refused ? { state: 'plan_required', ...(refused.reason ? { holdReason: refused.reason } : {}) } : { state: 'error' })
       })
   }, [])
 
