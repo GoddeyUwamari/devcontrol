@@ -34,6 +34,8 @@ const SHARED_REVIEWED = [
   'components/billing/feature-line.tsx',
   'components/billing/trial-line.tsx',
   'lib/api.ts',
+  // Growth PR-B: the marketing layout and the register page record a campaign link here, and the shared auth context sends and deletes it. Browser storage only, no markup or styling.
+  'lib/attribution/first-touch.ts',
   'lib/billing/offer.ts',
   'lib/contexts/auth-context.tsx',
   // D8b-1: the GitHub callback (a sign-in page) reads its copy here, and logout clears the hand-off state. Text and storage only, no styling.

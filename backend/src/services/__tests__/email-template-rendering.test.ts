@@ -17,8 +17,8 @@ const TEMPLATES_DIR = path.join(__dirname, '..', '..', 'templates');
 
 const PINNED_SHA256: Record<string, { filled: string; empty: string }> = {
   'founder-alert-email.html': {
-    filled: '3ba04447f377b452cbe80cab10c08a24c5a366c3102e3c15a0421e6e9c2296bf',
-    empty: 'd6043d8567e884fc912e73ff7592a71b1f6fbc6ce775c586ad10a6ebe726a2a5',
+    filled: '62db1f6972860adbb5469b6dbe339906ad9e86ef88b5b6765a8de28acf427745',
+    empty: 'cbf998f2c3a2722049fdcdfcea8f8d4b7076dfe71375545ad3f88b95595d0149',
   },
   'invitation-email.html': {
     filled: '72ba6bec7fdc0db07529fd58ee465b335960f5b76e2a295eaf2834de0851e0ca',
@@ -82,15 +82,23 @@ describe('rendered email templates', () => {
       email: 'customer@example.com',
       emailDomain: 'example.com',
       plan: 'free',
+      campaign: 'none recorded',
+      campaignSource: 'example-news',
+      campaignMedium: 'email',
+      campaignName: 'launch-week',
+      referringSite: 'news.example.com',
+      landingPage: '/pricing',
       verified: 'no',
       orgId: 'example-organization-id',
     };
     const rowsOf = (html: string) => [...html.matchAll(/<tr><th>(.*?)<\/th><td>(.*?)<\/td><\/tr>/g)].map(([, label, value]) => [label, value]);
-    const always = [
+    const beforeCampaign = [
       ['Workspace', 'Example Workspace'],
       ['Email', 'customer@example.com'],
       ['Email domain', 'example.com'],
       ['Plan', 'free'],
+    ];
+    const afterCampaign = [
       ['Email verified', 'no'],
       ['Organization ID', 'example-organization-id'],
     ];
@@ -101,11 +109,27 @@ describe('rendered email templates', () => {
       ['Time (UTC)', '2026-01-02T03:04:05Z'],
       ['Connection', 'first connection'],
       ['Minutes since signup', '30'],
-      ...always,
+      ...beforeCampaign,
+      ['Campaign', 'none recorded'],
+      ['Campaign source', 'example-news'],
+      ['Campaign medium', 'email'],
+      ['Campaign name', 'launch-week'],
+      ['Referring site', 'news.example.com'],
+      ['Landing page', '/pricing'],
+      ...afterCampaign,
     ]);
 
-    const optional = ['connection', 'minutesSinceSignup'];
+    const optional = [
+      'connection',
+      'minutesSinceSignup',
+      'campaign',
+      'campaignSource',
+      'campaignMedium',
+      'campaignName',
+      'referringSite',
+      'landingPage',
+    ];
     const withoutOptional = render('founder-alert-email.html', (name) => (optional.includes(name) ? '' : values[name]));
-    expect(rowsOf(withoutOptional)).toEqual([['Time (UTC)', '2026-01-02T03:04:05Z'], ...always]);
+    expect(rowsOf(withoutOptional)).toEqual([['Time (UTC)', '2026-01-02T03:04:05Z'], ...beforeCampaign, ...afterCampaign]);
   });
 });

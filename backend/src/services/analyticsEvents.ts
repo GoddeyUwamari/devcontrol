@@ -34,7 +34,9 @@ export type FunnelEventName =
 
 // Stable IDs, counts, and amounts only -- never free text, request bodies,
 // or secrets. Enforced at the type level so a call site can't accidentally
-// pass through something richer.
+// pass through something richer. One exception: signup_completed may also
+// carry the five campaign fields, whose values utils/signup-attribution.ts
+// has already limited in length and characters.
 export interface FunnelEventProperties {
   [key: string]: string | number | boolean | null;
 }
@@ -47,6 +49,18 @@ interface FunnelEventInput {
 }
 
 const FUNNEL_EVENT_CATEGORY = 'funnel';
+
+const ERROR_FIELD = /^[A-Za-z0-9_]{1,64}$/;
+
+/**
+ * An error's name and code, never its message, detail or the error object: a
+ * database error can quote the row it refused, campaign values included.
+ */
+function errorNameAndCode(error: unknown): string {
+  const { name, code } = (error ?? {}) as { name?: unknown; code?: unknown };
+  const plain = (value: unknown) => (typeof value === 'string' && ERROR_FIELD.test(value) ? value : 'unknown');
+  return `name=${plain(name)} code=${plain(code)}`;
+}
 
 async function withOrgTransaction<T>(
   organizationId: string,
@@ -121,7 +135,7 @@ export async function trackFunnelEventOnce(input: FunnelEventInput): Promise<boo
       return (result.rowCount ?? 0) > 0;
     });
   } catch (error) {
-    console.error(`[FunnelEvent] Failed to record ${input.eventName} (once) for org ${input.organizationId}:`, error);
+    console.error(`[FunnelEvent] Failed to record ${input.eventName} (once) for org ${input.organizationId}: ${errorNameAndCode(error)}`);
     return false;
   }
 }

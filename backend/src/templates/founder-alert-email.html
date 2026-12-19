@@ -51,10 +51,16 @@
       <tr><th>Email</th><td>{{email}}</td></tr>
       <tr><th>Email domain</th><td>{{emailDomain}}</td></tr>
       <tr><th>Plan</th><td>{{plan}}</td></tr>
+      {{#if campaign}}<tr><th>Campaign</th><td>{{campaign}}</td></tr>{{/if}}
+      {{#if campaignSource}}<tr><th>Campaign source</th><td>{{campaignSource}}</td></tr>{{/if}}
+      {{#if campaignMedium}}<tr><th>Campaign medium</th><td>{{campaignMedium}}</td></tr>{{/if}}
+      {{#if campaignName}}<tr><th>Campaign name</th><td>{{campaignName}}</td></tr>{{/if}}
+      {{#if referringSite}}<tr><th>Referring site</th><td>{{referringSite}}</td></tr>{{/if}}
+      {{#if landingPage}}<tr><th>Landing page</th><td>{{landingPage}}</td></tr>{{/if}}
       <tr><th>Email verified</th><td>{{verified}}</td></tr>
       <tr><th>Organization ID</th><td>{{orgId}}</td></tr>
     </table>
-    <p class="footer">Internal DevControl alert, sent only to the address in SIGNUP_ALERT_EMAIL_TO.</p>
+    <p class="footer">Internal DevControl alert, sent only to the address in SIGNUP_ALERT_EMAIL_TO. Campaign details come from the visitor's browser and are not verified.</p>
   </div>
 </body>
 </html>

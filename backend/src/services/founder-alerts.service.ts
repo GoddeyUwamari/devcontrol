@@ -24,11 +24,13 @@
  * workspace or provider message is ever logged.
  *
  * The email carries the customer's full address in its body only (founder
- * decision F3). The subject is fixed text. Never an AWS account ID, role ARN,
+ * decision F3), and the workspace's campaign attribution as the visitor's
+ * browser reported it. The subject is fixed text. Never an AWS account ID, role ARN,
  * External ID, token or secret: none of them is read here.
  */
 import { pool } from '../config/database';
 import { emailService, type FounderAlertDelivery } from './email.service';
+import { attributionFromEventProperties, type SignupAttribution } from '../utils/signup-attribution';
 
 export const FOUNDER_ALERT_TIMEOUT_MS = 5000;
 export const FOUNDER_ALERT_RECIPIENT_ENV = 'SIGNUP_ALERT_EMAIL_TO';
@@ -49,6 +51,7 @@ export interface SignupAlertInput {
   plan: string;
   emailVerified: boolean;
   signedUpAt: Date;
+  attribution?: SignupAttribution;
 }
 
 export interface AwsConnectedAlertInput {
@@ -137,6 +140,22 @@ async function deliver(
   return result.outcome;
 }
 
+/**
+ * The campaign rows: one per field present, or the single "none recorded" row.
+ * Not "direct": without a campaign tag nothing about the visit is recorded.
+ */
+function campaignFields(attribution: SignupAttribution | undefined): Record<string, string> {
+  if (!attribution) return { campaign: 'none recorded' };
+  const rows: Record<string, string | undefined> = {
+    campaignSource: attribution.utm_source,
+    campaignMedium: attribution.utm_medium,
+    campaignName: attribution.utm_campaign,
+    referringSite: attribution.referrer_host,
+    landingPage: attribution.landing_path,
+  };
+  return Object.fromEntries(Object.entries(rows).filter((row): row is [string, string] => row[1] !== undefined));
+}
+
 /** The signup alert's subject and fields, from the registration just committed. */
 export function buildSignupAlert(input: SignupAlertInput): PreparedAlert {
   return {
@@ -148,6 +167,7 @@ export function buildSignupAlert(input: SignupAlertInput): PreparedAlert {
       email: input.email,
       emailDomain: emailDomain(input.email),
       plan: input.plan,
+      ...campaignFields(input.attribution),
       verified: input.emailVerified ? 'yes' : 'no',
       orgId: input.organizationId,
     },
@@ -162,6 +182,8 @@ interface ConnectFacts {
   emailVerified: boolean;
   /** aws_connection_completed rows recorded before this connection. */
   priorConnections: number;
+  /** From the workspace's signup_completed event; absent for workspaces without a campaign. */
+  attribution?: SignupAttribution;
 }
 
 export function buildAwsConnectedAlert(input: AwsConnectedAlertInput, facts: ConnectFacts): PreparedAlert {
@@ -178,6 +200,7 @@ export function buildAwsConnectedAlert(input: AwsConnectedAlertInput, facts: Con
       email: facts.email,
       emailDomain: emailDomain(facts.email),
       plan: facts.plan,
+      ...campaignFields(facts.attribution),
       verified: facts.emailVerified ? 'yes' : 'no',
       orgId: input.organizationId,
     },
@@ -206,7 +229,12 @@ async function loadConnectFacts(input: AwsConnectedAlertInput): Promise<ConnectF
               (SELECT count(*)::int FROM analytics_events ae
                 WHERE ae.organization_id = o.id
                   AND ae.event_name = 'aws_connection_completed'
-                  AND ae.created_at < $3) AS prior_connections
+                  AND ae.created_at < $3) AS prior_connections,
+              (SELECT ae.properties FROM analytics_events ae
+                WHERE ae.organization_id = o.id
+                  AND ae.event_name = 'signup_completed'
+                ORDER BY ae.created_at
+                LIMIT 1) AS signup_properties
          FROM organizations o, users u
         WHERE o.id = $1 AND u.id = $2`,
       [input.organizationId, input.userId, input.connectedAt]
@@ -225,6 +253,7 @@ async function loadConnectFacts(input: AwsConnectedAlertInput): Promise<ConnectF
       email: row.email,
       emailVerified: row.is_email_verified === true,
       priorConnections: Number(row.prior_connections) || 0,
+      attribution: attributionFromEventProperties(row.signup_properties),
     };
   } catch (error) {
     await client.query('ROLLBACK').catch(() => undefined);

@@ -15,6 +15,7 @@ import { trackFunnelEventOnce } from './analyticsEvents';
 import { getActiveMembershipRole } from './organization-authorization';
 import { seedNewWorkspaceDefaults } from '../repositories/new-workspace-defaults.repository';
 import { notifySignupAlert } from './founder-alerts.service';
+import type { SignupAttribution } from '../utils/signup-attribution';
 
 const BCRYPT_ROUNDS = 10;
 const ACCESS_TOKEN_EXPIRY = '7d'; // 7 days
@@ -212,6 +213,8 @@ export class AuthService {
     email: string;
     password: string;
     fullName: string;
+    /** Already checked by parseSignupAttribution; absent for a signup without a campaign. */
+    attribution?: SignupAttribution;
   }): Promise<{
     accessToken: string;
     refreshToken: string;
@@ -219,7 +222,7 @@ export class AuthService {
     organization: any;
     message: string;
   }> {
-    const { email, password, fullName } = data;
+    const { email, password, fullName, attribution } = data;
 
     // Validate email format
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -322,7 +325,7 @@ export class AuthService {
         organizationId: organization.id,
         userId: user.id,
         eventName: 'signup_completed',
-        properties: { tier: organization.subscription_tier },
+        properties: { tier: organization.subscription_tier, ...attribution },
       });
 
       // Generate tokens for immediate login
@@ -371,6 +374,7 @@ export class AuthService {
             plan: organization.subscription_tier,
             emailVerified: user.is_email_verified === true,
             signedUpAt: organization.created_at,
+            attribution,
           })
         )
         .catch(() => undefined);

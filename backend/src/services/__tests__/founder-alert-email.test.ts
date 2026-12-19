@@ -111,6 +111,34 @@ describe('EmailService.sendFounderAlert', () => {
     expect(html).toContain('jane&quot;&gt;&lt;b&gt;doe@example.com');
   });
 
+  it('escapes campaign values even if one that was never checked reached the template', async () => {
+    mockSend.mockResolvedValueOnce({ data: { id: 'email_c' }, error: null });
+    const service = configured();
+    const alert = buildSignupAlert({
+      organizationId: ORG_ID,
+      workspaceName: 'Acme',
+      email: 'ops@example.com',
+      plan: 'free',
+      emailVerified: false,
+      signedUpAt: new Date('2026-12-17T21:04:05Z'),
+      attribution: {
+        utm_source: '<script>1</script>',
+        utm_medium: '<img src=x onerror=alert(1)>',
+        utm_campaign: '"><b>x</b>',
+        referrer_host: '<a href="https://evil.example">x</a>',
+        landing_path: '/<i>x</i>',
+      },
+    });
+
+    await service.sendFounderAlert({ to: FOUNDER, ...alert, signal: new AbortController().signal });
+
+    const { subject, html } = mockSend.mock.calls[0][0];
+    expect(subject).toBe('New DevControl signup');
+    for (const raw of ['<script>', '<img', '"><b>', '<a href', '<i>']) expect(html).not.toContain(raw);
+    expect(html).toContain('<th>Campaign source</th><td>&lt;script&gt;1&lt;/script&gt;</td>');
+    expect(html).toContain("Campaign details come from the visitor's browser and are not verified.");
+  });
+
   it('the connect alert shows first/reconnect and minutes since signup, and carries no AWS identifier', async () => {
     mockSend.mockResolvedValueOnce({ data: { id: 'email_3' }, error: null });
     const service = configured();

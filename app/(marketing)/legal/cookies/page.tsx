@@ -31,7 +31,7 @@ export default function CookiePolicyPage() {
             fontSize: '1rem', color: '#94a3b8',
             lineHeight: 1.75,
           }}>
-            Last updated April 4, 2026
+            Last updated December 19, 2026
           </p>
         </div>
       </section>
@@ -118,11 +118,28 @@ export default function CookiePolicyPage() {
               <p style={{ fontSize: '15px', fontWeight: 700, color: '#0f172a', marginBottom: '8px' }}>
                 Analytics Cookies
               </p>
-              <p style={{ fontSize: '15px', color: '#1f2937', lineHeight: 1.75, margin: 0 }}>
+              <p style={{ fontSize: '15px', color: '#1f2937', lineHeight: 1.75, margin: '0 0 12px' }}>
                 These cookies help us understand how users interact with the DevControl platform. We
                 use this data in aggregate to identify which features are most used, where users
-                encounter difficulty, and how to improve the product. Analytics data is not linked to
-                your personal identity.
+                encounter difficulty, and how to improve the product. We use Google Analytics to
+                collect this data.
+              </p>
+              <p style={{ fontSize: '15px', color: '#1f2937', lineHeight: 1.75, margin: '0 0 12px' }}>
+                We also record which campaign brought you to us. If you arrive through a link with
+                campaign tags, such as a link in one of our emails, we save the campaign source, medium
+                and name from that link, the domain of the website you came from (if your browser shares
+                it), and the path of the page that link opened. We do not save any other part of the
+                link or the full address of the page you came from. This information is kept in your
+                browser&apos;s local storage, not in a cookie, and other websites cannot read it. We use
+                it only to understand which campaigns bring new customers, not to follow you across
+                other websites.
+              </p>
+              <p style={{ fontSize: '15px', color: '#1f2937', lineHeight: 1.75, margin: 0 }}>
+                We use this information for up to 90 days. If you arrive through another campaign link
+                during that time, we keep the first one. After 90 days we stop using it, and we delete
+                it the next time you visit our public website or sign-up page. If you create an account,
+                we save it with your workspace and delete it from your browser. The copy saved with your
+                workspace is kept as described in the Data Retention section of our Privacy Policy.
               </p>
             </div>
           </div>
@@ -153,11 +170,21 @@ export default function CookiePolicyPage() {
               instructions for your browser, search for &quot;manage cookies&quot; in your browser&apos;s help
               documentation.
             </p>
-            <p style={{ fontSize: '16px', color: '#1f2937', lineHeight: 1.8 }}>
+            <p style={{ fontSize: '16px', color: '#1f2937', lineHeight: 1.8, marginBottom: '12px' }}>
               Please note that blocking or deleting session cookies will prevent you from staying
               logged in to DevControl. Core platform features require session cookies to work, and
               disabling them will break authentication. Preference and analytics cookies can be
               disabled without affecting your ability to use the platform.
+            </p>
+            <p style={{ fontSize: '16px', color: '#1f2937', lineHeight: 1.8 }}>
+              Campaign information is kept in your browser&apos;s local storage. You can delete it at
+              any time by clearing the site data for getdevcontrol.com in your browser settings.
+              Clearing site data also signs you out of DevControl. It does not remove campaign
+              information already saved with your workspace. To ask us to delete that, email{' '}
+              <a href="mailto:support@getdevcontrol.com" style={{ color: '#7C3AED', fontWeight: 600 }}>
+                support@getdevcontrol.com
+              </a>
+              .
             </p>
           </div>
           <div style={{ borderTop: '1px solid #E2E8F0', marginBottom: '40px' }} />
