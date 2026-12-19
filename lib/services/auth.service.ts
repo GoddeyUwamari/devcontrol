@@ -1,4 +1,5 @@
 import { api } from "../api";
+import type { FirstTouch } from "../attribution/first-touch";
 import type { User } from "../types";
 import type { Organization } from "./organizations.service";
 
@@ -14,6 +15,8 @@ export interface RegisterRequest {
   email: string;
   password: string;
   fullName: string;
+  /** Sent only when this browser holds a live first touch (lib/attribution/first-touch.ts). */
+  attribution?: FirstTouch;
 }
 
 export interface AuthResponse {

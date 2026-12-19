@@ -13,6 +13,7 @@ import {
 import { useAuth } from "@/lib/contexts/auth-context";
 import { useHydrated } from "@/lib/hooks/useHydrated";
 import { takeUrlCredentials } from "@/lib/url-credentials";
+import { captureFirstTouch } from "@/lib/attribution/first-touch";
 import { Button } from "@/components/marketing-ui/button";
 import { Input } from "@/components/marketing-ui/input";
 import { Label } from "@/components/marketing-ui/label";
@@ -50,6 +51,8 @@ export default function RegisterPage() {
       legacyQuery: ["from"],
     });
     if (from) returnTo.current = from;
+    // A campaign may link straight here, outside the marketing layout's capture.
+    captureFirstTouch();
   }, []);
 
   const {

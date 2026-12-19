@@ -25,6 +25,7 @@ import { logError } from "@/lib/safe-log";
 import { DEFAULT_RETURN_PATH, safeReturnPath } from "@/lib/safe-return-path";
 import { clearPendingInvitation, hasPendingInvitation } from "@/lib/pending-invitation";
 import { clearGitHubConnectionState } from "@/lib/github-connection/pending-claim";
+import { clearFirstTouch, readFirstTouch } from "@/lib/attribution/first-touch";
 import { loginPathReturningHere } from "@/lib/login-redirect";
 
 /**
@@ -365,11 +366,16 @@ export function AuthProvider({ children }: AuthProviderProps) {
     async (email: string, password: string, fullName: string, redirectTo?: string) => {
       const target = postSignInPath(redirectTo);
       try {
+        // The campaign link this browser first arrived through, if any; kept
+        // for a retry if the signup fails, deleted once it has succeeded.
+        const attribution = readFirstTouch();
         const response = await authService.register({
           email,
           password,
           fullName,
+          ...(attribution && { attribution }),
         });
+        clearFirstTouch();
 
         // Backend returns tokens on registration, so we can log user in immediately
         // Check if tokens are in response

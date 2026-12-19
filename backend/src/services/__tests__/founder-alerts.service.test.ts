@@ -300,6 +300,7 @@ describe('what an alert carries', () => {
       email: CUSTOMER,
       emailDomain: 'example.com',
       plan: 'free',
+      campaign: 'none recorded',
       verified: 'no',
       orgId: ORG_ID,
     });
@@ -356,10 +357,45 @@ describe('what an alert carries', () => {
 
   it('carries no field beyond the listed ones (nothing AWS-shaped can ride along)', () => {
     expect(Object.keys(buildAwsConnectedAlert(connectInput, facts(0)).templateData).sort()).toEqual(
-      ['connection', 'email', 'emailDomain', 'heading', 'minutesSinceSignup', 'orgId', 'plan', 'time', 'verified', 'workspaceName'].sort()
+      ['campaign', 'connection', 'email', 'emailDomain', 'heading', 'minutesSinceSignup', 'orgId', 'plan', 'time', 'verified', 'workspaceName'].sort()
     );
     expect(Object.keys(buildSignupAlert(signupInput()).templateData).sort()).toEqual(
-      ['email', 'emailDomain', 'heading', 'orgId', 'plan', 'time', 'verified', 'workspaceName'].sort()
+      ['campaign', 'email', 'emailDomain', 'heading', 'orgId', 'plan', 'time', 'verified', 'workspaceName'].sort()
     );
+  });
+
+  const attribution = {
+    utm_source: 'example-news',
+    utm_medium: 'email',
+    utm_campaign: 'launch-week',
+    referrer_host: 'news.example.com',
+    landing_path: '/pricing',
+  };
+
+  it.each([
+    ['signup', (a?: typeof attribution) => buildSignupAlert({ ...signupInput(), attribution: a })],
+    ['connect', (a?: typeof attribution) => buildAwsConnectedAlert(connectInput, { ...facts(0), attribution: a })],
+  ])('%s: the campaign fields are in the body only, the subject does not change', (_label, build) => {
+    const without = build();
+    const alert = build(attribution);
+    expect(alert.subject).toBe(without.subject);
+    const { campaign, ...base } = without.templateData;
+    expect(campaign).toBe('none recorded');
+    expect(alert.templateData).toEqual({
+      ...base,
+      campaignSource: 'example-news',
+      campaignMedium: 'email',
+      campaignName: 'launch-week',
+      referringSite: 'news.example.com',
+      landingPage: '/pricing',
+    });
+  });
+
+  it('a partial attribution shows only the fields it has', () => {
+    const { templateData } = buildSignupAlert({ ...signupInput(), attribution: { utm_campaign: 'launch-week' } });
+    expect(templateData.campaignName).toBe('launch-week');
+    for (const absent of ['campaign', 'campaignSource', 'campaignMedium', 'referringSite', 'landingPage']) {
+      expect(templateData).not.toHaveProperty(absent);
+    }
   });
 });

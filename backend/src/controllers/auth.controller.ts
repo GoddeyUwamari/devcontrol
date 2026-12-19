@@ -11,6 +11,7 @@ import {
   REGISTER_WEAK_PASSWORD_MESSAGE,
   REGISTER_EMAIL_TAKEN_MESSAGE,
 } from '../services/auth.service';
+import { parseSignupAttribution } from '../utils/signup-attribution';
 
 // Refresh failures whose message is safe to return as-is; anything else
 // (e.g. a database error) is reported generically.
@@ -51,7 +52,9 @@ export class AuthController {
         return;
       }
 
-      const result = await authService.register({ email, password, fullName });
+      // Optional, and never a reason to refuse a signup: anything invalid is dropped.
+      const attribution = parseSignupAttribution(req.body.attribution);
+      const result = await authService.register({ email, password, fullName, attribution });
 
       res.status(201).json({
         success: true,
