@@ -45,7 +45,7 @@ import {
   projectCloudFrontDistribution,
   projectLambdaFunction,
 } from './aws-response-projections';
-import { AWSClients } from './aws-client-factory.service';
+import { AWSClients, isComputeOptimizerEligible } from './aws-client-factory.service';
 import { ScanContext } from './scan-context';
 import { isPlatformAwsCredentialsUnavailable, PLATFORM_AWS_UNAVAILABLE_MESSAGE } from './platform-sts';
 import { COST_NO_CHECK_COMPLETED, DISCOVERY_FAILED_MESSAGE } from './discovery-job-messages';
@@ -1702,9 +1702,14 @@ export class AWSResourceDiscoveryService {
       // account the scan leases. A failure here is recorded as a failed job, as it
       // always was, under the scan lease (recordAccountContextFailure); nothing
       // else is written. An account gone since the guard above records nothing.
+      // C4b-on ON-1: may this scan call Compute Optimizer (the EC2 rightsizing gate and the plan,
+      // failing closed)? Asked once per run, here, before any client is built; the context builds
+      // a Compute Optimizer client only when it is true and carries the answer to the cost pass,
+      // which never asks again. Gate off: the plan is not read and nothing changes.
+      const rightsizingEligible = await isComputeOptimizerEligible(organizationId);
       let scanContext: ScanContext;
       try {
-        scanContext = await ScanContext.forOrg(organizationId);
+        scanContext = await ScanContext.forOrg(organizationId, { rightsizingEligible });
       } catch (error: unknown) {
         await this.recordAccountContextFailure(client, organizationId, allowedTypes, error);
         throw error;

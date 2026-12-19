@@ -97,7 +97,6 @@ import {
   type ReadinessOutcome,
   type StoredComputeOptimizerReadiness,
 } from './compute-optimizer-readiness';
-import { isEc2RightsizingEnabled } from '../config/ec2-rightsizing-rule';
 import { classifyCostExplorerError, isCostExplorerNotReady, type CostExplorerErrorKind } from './cost-explorer-errors';
 
 export type PermissionStatus = 'verified' | 'denied' | 'not_verified' | 'not_ready';
@@ -371,13 +370,14 @@ export function costExplorerProbeOutcome(kind: CostExplorerErrorKind): { status:
 
 /**
  * Real SDK clients on the connect flow's temporary credentials. Cost Explorer is global (us-east-1).
- * The Compute Optimizer client is built only while the EC2 rightsizing gate is on
- * (`rightsizingOn`, defaulting to the shared gate, off while the catalog rule is planned).
+ * The Compute Optimizer client is built only when `rightsizingOn` is true. It is required, with
+ * no default (ON-1 fix round 2): runPermissionCheck passes its caller's eligibility answer
+ * (isComputeOptimizerEligible: the EC2 rightsizing gate AND the plan, failing closed).
  */
 export function probeClientsFor(
   credentials: TemporaryRoleCredentials,
   region: string,
-  rightsizingOn: boolean = isEc2RightsizingEnabled(),
+  rightsizingOn: boolean,
 ): ProbeClients & OptionalProbeClients {
   const config = { region, credentials, maxAttempts: 1 };
   return {
@@ -459,10 +459,13 @@ async function rightsizingCapability(
 /**
  * Runs every probe at once, each cancelled after `timeoutMs`. Never throws.
  * Without credentials no call is made and every action is not_verified.
- * While the EC2 rightsizing gate is off (`rightsizingEnabled`, defaulting to the shared
- * gate isEc2RightsizingEnabled, which the scan uses too) no Compute Optimizer client is
- * built, none passed in `clients` is used, and the capability is not_verified.
- * Only tests pass `rightsizingEnabled`.
+ * While `rightsizingEnabled` answers false, no Compute Optimizer client is built, none
+ * passed in `clients` is used, and the capability is not_verified.
+ * C4b-on ON-1: Connect and Check again (aws.routes.ts) pass, as `rightsizingEnabled`, their
+ * isComputeOptimizerEligible answer (the EC2 rightsizing gate AND the plan, failing closed),
+ * so nothing is asked of Compute Optimizer while the gate is off, or for an organization
+ * whose plan excludes EC2 rightsizing. There is no default: `rightsizingEnabled` is required,
+ * and the compiler enforces it (a call that leaves it out does not type-check).
  */
 export async function runPermissionCheck(params: {
   credentials: TemporaryRoleCredentials | null;
@@ -471,12 +474,13 @@ export async function runPermissionCheck(params: {
   timeoutMs?: number;
   clients?: ProbeClients & OptionalProbeClients;
   now?: () => number;
-  rightsizingEnabled?: () => boolean;
+  /** Required, no default (ON-1 review L-2): the caller's isComputeOptimizerEligible answer. */
+  rightsizingEnabled: () => boolean;
   /** PR-2: the compare the rightsizing probe decides from (gate on only). Absent: unknown, no call. */
   rightsizing?: RightsizingProbeInput;
 }): Promise<PermissionCheckReport> {
   if (!params.credentials && !params.clients) return allNotVerified();
-  const rightsizingOn = (params.rightsizingEnabled ?? isEc2RightsizingEnabled)();
+  const rightsizingOn = params.rightsizingEnabled();
   let clients: ProbeClients & OptionalProbeClients;
   try {
     clients = params.clients ?? probeClientsFor(params.credentials!, params.region, rightsizingOn);

@@ -40,6 +40,7 @@ import { SecurityHubClient } from '@aws-sdk/client-securityhub';
 import { ComputeOptimizerClient } from '@aws-sdk/client-compute-optimizer';
 import { isEc2RightsizingEnabled } from '../config/ec2-rightsizing-rule';
 import { pool } from '../config/database';
+import { organizationHasEntitlement } from '../middleware/subscription.middleware';
 import { assumeRoleAsPlatform, isPlatformAwsCredentialsUnavailable } from './platform-sts';
 import { classifyAssumeRoleError, type AssumeRoleErrorKind } from './connect-role-check';
 import { roleUniqueIdOf } from './connection-health';
@@ -89,7 +90,9 @@ export interface AWSClients {
   /**
    * C4b: AWS Compute Optimizer in the home region (EC2 rightsizing). Its reads are in role
    * contract v2 only, and only a v2-ready role is ever called (PR-2, computeOptimizerCallDecision).
-   * Built only while the EC2 rightsizing gate is on (PR-2, RC-N1): absent today.
+   * Built only while the EC2 rightsizing gate is on (PR-2, RC-N1): absent today. And
+   * (C4b-on ON-1) only for a caller that asks for it (CreateClientsOptions.computeOptimizer),
+   * which only the scan does, for an organization whose plan includes EC2 rightsizing.
    * Optional so the many test client sets that predate it stay valid.
    */
   computeOptimizer?: ComputeOptimizerClient;
@@ -280,6 +283,43 @@ export interface CreateClientsOptions {
    * every other client in the set, and every other caller's clients, are unchanged.
    */
   cloudWatchUse?: 'monitoring';
+  /**
+   * C4b-on ON-1: include the Compute Optimizer client. Honoured only while the EC2 rightsizing
+   * gate is on; absent or false, none is built. Passed true ONLY by the scan
+   * (ScanContext.forOrg, CostOptimizationService.analyzeAllResources), and only after
+   * isComputeOptimizerEligible (or, for the analyze route, the scan's own gate and plan check)
+   * answered true. Every other caller (CloudWatch, alarms, observability readiness, Security
+   * Hub sync, and validateCredentials below) never passes it and never reads the client.
+   */
+  computeOptimizer?: boolean;
+}
+
+/**
+ * C4b-on ON-1: whether the organization's plan includes EC2 rightsizing
+ * (PLAN_ENTITLEMENTS.ec2Rightsizing), resolved as every plan gate is
+ * (organizationHasEntitlement: the effective tier, so a billing hold or a terminal
+ * subscription is not entitled), never from a token or a request. Fails closed: a plan that
+ * can't be read is not entitled (logged with the organization id and the error's name only).
+ */
+export async function ec2RightsizingPlanIncludes(organizationId: string): Promise<boolean> {
+  try {
+    return await organizationHasEntitlement(organizationId, 'ec2Rightsizing');
+  } catch (error: unknown) {
+    console.warn(`[ComputeOptimizer] plan unreadable for org ${organizationId} (${error instanceof Error ? error.name : 'unknown'}); EC2 rightsizing is off for this run`);
+    return false;
+  }
+}
+
+/**
+ * C4b-on ON-1: may DevControl build a Compute Optimizer client and call Compute Optimizer for
+ * this organization now? The EC2 rightsizing gate (isEc2RightsizingEnabled) AND the plan
+ * (ec2RightsizingPlanIncludes, failing closed). With the gate off the plan is not read at all,
+ * so nothing changes while it is off. Resolved once per run: the discovery scan before
+ * ScanContext.forOrg (the context carries the answer to the cost pass), Connect and Check
+ * again before their permission check.
+ */
+export async function isComputeOptimizerEligible(organizationId: string): Promise<boolean> {
+  return isEc2RightsizingEnabled() && (await ec2RightsizingPlanIncludes(organizationId));
 }
 
 export class AWSClientFactory {
@@ -350,8 +390,9 @@ export class AWSClientFactory {
       backup: new BackupClient(config),
       securityHub: new SecurityHubClient(config),
       // RC-N1 (PR-2): never constructed while the gate is off, the shared gate the scan and the
-      // post-connect check use (config/ec2-rightsizing-rule.ts).
-      ...(isEc2RightsizingEnabled() ? { computeOptimizer: new ComputeOptimizerClient(config) } : {}),
+      // post-connect check use (config/ec2-rightsizing-rule.ts). ON-1: and only when the caller
+      // asks for it (an entitled organization's scan); no other caller ever does.
+      ...(isEc2RightsizingEnabled() && options?.computeOptimizer === true ? { computeOptimizer: new ComputeOptimizerClient(config) } : {}),
       region,
       enabled: true,
       accountId,

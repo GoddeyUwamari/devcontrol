@@ -69,6 +69,8 @@ beforeEach(() => { warnSpy = jest.spyOn(console, 'warn').mockImplementation(() =
 afterEach(() => { jest.restoreAllMocks(); });
 
 const creds = { accessKeyId: 'ASIAEXAMPLE', secretAccessKey: 'secret-example', sessionToken: 'token-example' };
+/** The required eligibility answer: no EC2 rightsizing (these tests are about the six checks). */
+const off = () => false;
 
 describe('permissionStatusOf', () => {
   it.each(['AccessDenied', 'AccessDeniedException', 'UnauthorizedOperation'])('%s is denied', (name) => {
@@ -92,7 +94,7 @@ describe('runPermissionCheck', () => {
   });
 
   it('every call succeeding is verified for every action', async () => {
-    const report = await runPermissionCheck({ credentials: creds, region: 'us-east-1', context: 'test', clients: clients() });
+    const report = await runPermissionCheck({ credentials: creds, region: 'us-east-1', context: 'test', rightsizingEnabled: off, clients: clients() });
     expect(report.checks).toEqual(ACTIONS.map((action) => ({ action, status: 'verified' })));
   });
 
@@ -103,7 +105,7 @@ describe('runPermissionCheck', () => {
       resourceExplorer: jest.fn().mockRejectedValue(awsError('ResourceNotFoundException', 404)),
       costExplorer: jest.fn().mockRejectedValue(awsError('ThrottlingException', 400)),
     });
-    const report = await runPermissionCheck({ credentials: creds, region: 'us-east-1', context: 'test', clients: c });
+    const report = await runPermissionCheck({ credentials: creds, region: 'us-east-1', context: 'test', rightsizingEnabled: off, clients: c });
     const byAction = Object.fromEntries(report.checks.map((e) => [e.action, e.status]));
     expect(byAction).toEqual({
       'ec2:DescribeRegions': 'denied',
@@ -124,18 +126,18 @@ describe('runPermissionCheck', () => {
     ['RequestLimitExceeded', 503, 'not_verified'],
   ])('ec2:DescribeRegions follows the same narrow rule: %s (%s) is %s', async (name, status, expected) => {
     const c = clients({ ec2: jest.fn().mockRejectedValue(awsError(name, status)) });
-    const report = await runPermissionCheck({ credentials: creds, region: 'us-east-1', context: 'test', clients: c });
+    const report = await runPermissionCheck({ credentials: creds, region: 'us-east-1', context: 'test', rightsizingEnabled: off, clients: c });
     expect(report.checks.find((e) => e.action === 'ec2:DescribeRegions')!.status).toBe(expected);
   });
 
   it('ec2:DescribeRegions answered without the home region is not_verified, never denied', async () => {
     const c = clients({ ec2: jest.fn().mockResolvedValue({ Regions: [] }) });
-    const report = await runPermissionCheck({ credentials: creds, region: 'us-east-1', context: 'test', clients: c });
+    const report = await runPermissionCheck({ credentials: creds, region: 'us-east-1', context: 'test', rightsizingEnabled: off, clients: c });
     expect(report.checks.find((e) => e.action === 'ec2:DescribeRegions')!.status).toBe('not_verified');
   });
 
   it('no credentials: no AWS call at all, and every action is not_verified', async () => {
-    const report = await runPermissionCheck({ credentials: null, region: 'us-east-1', context: 'test' });
+    const report = await runPermissionCheck({ credentials: null, region: 'us-east-1', context: 'test', rightsizingEnabled: off });
     expect(report.checks).toEqual(ACTIONS.map((action) => ({ action, status: 'not_verified' })));
   });
 
@@ -143,7 +145,7 @@ describe('runPermissionCheck', () => {
     jest.useFakeTimers();
     try {
       const c = clients({ lambda: jest.fn().mockReturnValue(new Promise(() => {})) });
-      const pending = runPermissionCheck({ credentials: creds, region: 'us-east-1', context: 'test', clients: c, timeoutMs: 5_000 });
+      const pending = runPermissionCheck({ credentials: creds, region: 'us-east-1', context: 'test', rightsizingEnabled: off, clients: c, timeoutMs: 5_000 });
       await jest.advanceTimersByTimeAsync(5_000);
       const report = await pending;
       expect(report.checks.find((e) => e.action === 'lambda:ListFunctions')!.status).toBe('not_verified');
@@ -155,7 +157,7 @@ describe('runPermissionCheck', () => {
 
   it('sends read-only, minimal requests: DescribeRegions, and a one-day Cost Explorer window', async () => {
     const c = clients();
-    await runPermissionCheck({ credentials: creds, region: 'us-east-1', context: 'test', clients: c, now: () => Date.UTC(2026, 10, 3, 12) });
+    await runPermissionCheck({ credentials: creds, region: 'us-east-1', context: 'test', rightsizingEnabled: off, clients: c, now: () => Date.UTC(2026, 10, 3, 12) });
     expect(c.mocks.ec2.mock.calls[0][0]).toBeInstanceOf(DescribeRegionsCommand);
     expect(c.mocks.lambda.mock.calls[0][0].input).toEqual({ MaxItems: 1 });
     const ce = c.mocks.costExplorer.mock.calls[0][0];
@@ -170,7 +172,7 @@ describe('runPermissionCheck', () => {
 
   it('the result and logs carry no AWS message or account metadata', async () => {
     const c = clients({ s3: jest.fn().mockRejectedValue(awsError('AccessDenied', 403)) });
-    const report = await runPermissionCheck({ credentials: creds, region: 'us-east-1', context: 'test', clients: c });
+    const report = await runPermissionCheck({ credentials: creds, region: 'us-east-1', context: 'test', rightsizingEnabled: off, clients: c });
     const text = JSON.stringify(report) + JSON.stringify(warnSpy.mock.calls);
     expect(text).not.toContain('not authorized');
     expect(text).not.toContain('123456789012');
@@ -180,12 +182,12 @@ describe('runPermissionCheck', () => {
 
 describe('runPermissionCheck: the Resource Explorer Search probe (region-access PR 1)', () => {
   const searchStatus = async (resourceExplorer: jest.Mock) => {
-    const report = await runPermissionCheck({ credentials: creds, region: 'eu-central-1', context: 'test', clients: clients({ resourceExplorer }) });
+    const report = await runPermissionCheck({ credentials: creds, region: 'eu-central-1', context: 'test', rightsizingEnabled: off, clients: clients({ resourceExplorer }) });
     return report.checks.find((e) => e.action === 'resource-explorer-2:Search')!.status;
   };
   const searches = (mock: jest.Mock) => mock.mock.calls.filter(([command]) => command instanceof SearchCommand).map(([command]) => command.input);
   const searchEntry = async (resourceExplorer: jest.Mock) => {
-    const report = await runPermissionCheck({ credentials: creds, region: 'eu-central-1', context: 'test', clients: clients({ resourceExplorer }) });
+    const report = await runPermissionCheck({ credentials: creds, region: 'eu-central-1', context: 'test', rightsizingEnabled: off, clients: clients({ resourceExplorer }) });
     return report.checks.find((e) => e.action === 'resource-explorer-2:Search');
   };
 
@@ -273,6 +275,7 @@ describe('runPermissionCheck: the Resource Explorer Search probe (region-access 
       credentials: creds,
       region: 'eu-central-1',
       context: 'test',
+      rightsizingEnabled: off,
       clients: clients({
         resourceExplorer: explorer({ view: throws(awsError('AccessDeniedException', 403)) }),
         s3: jest.fn().mockRejectedValue(awsError('AccessDenied', 403)),
@@ -306,7 +309,7 @@ describe('runPermissionCheck: the Cost Explorer probe (Cost Explorer not-ready f
   const plain = (name: string, message: string, status = 400) => Object.assign(new Error(message), { name, $metadata: { httpStatusCode: status } });
   const ceEntry = async (error: unknown) => {
     const c = clients({ costExplorer: jest.fn().mockRejectedValue(error) });
-    const report = await runPermissionCheck({ credentials: creds, region: 'us-east-1', context: 'test org', clients: c });
+    const report = await runPermissionCheck({ credentials: creds, region: 'us-east-1', context: 'test org', rightsizingEnabled: off, clients: c });
     return { report, entry: report.checks.find((e) => e.action === 'ce:GetCostAndUsage')! };
   };
 
@@ -335,7 +338,7 @@ describe('runPermissionCheck: the Cost Explorer probe (Cost Explorer not-ready f
     jest.useFakeTimers();
     try {
       const c = clients({ costExplorer: jest.fn().mockReturnValue(new Promise(() => {})) });
-      const pending = runPermissionCheck({ credentials: creds, region: 'us-east-1', context: 'test', clients: c, timeoutMs: 5_000 });
+      const pending = runPermissionCheck({ credentials: creds, region: 'us-east-1', context: 'test', rightsizingEnabled: off, clients: c, timeoutMs: 5_000 });
       await jest.advanceTimersByTimeAsync(5_000);
       const report = await pending;
       expect(report.checks.find((e) => e.action === 'ce:GetCostAndUsage')).toEqual({ action: 'ce:GetCostAndUsage', status: 'not_verified', cause: 'transient' });
@@ -351,7 +354,7 @@ describe('runPermissionCheck: the Cost Explorer probe (Cost Explorer not-ready f
       cloudWatch: jest.fn().mockRejectedValue(plain('DataUnavailableException', 'x')),
       costExplorer: jest.fn().mockRejectedValue(plain('AccessDeniedException', NOT_ENABLED)),
     });
-    const report = await runPermissionCheck({ credentials: creds, region: 'us-east-1', context: 'test', clients: c });
+    const report = await runPermissionCheck({ credentials: creds, region: 'us-east-1', context: 'test', rightsizingEnabled: off, clients: c });
     expect(report.checks).toEqual([
       { action: 'ec2:DescribeRegions', status: 'verified' },
       { action: 's3:ListAllMyBuckets', status: 'denied' },

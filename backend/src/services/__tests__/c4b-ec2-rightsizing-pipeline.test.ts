@@ -127,10 +127,13 @@ function memoryStore(policy: PolicyCompareResult | null) {
 const originalEnabled = service.rightsizingEnabled;
 const originalStore = service.rightsizingStore;
 const originalConnectionFor = service.rightsizingConnectionFor;
+const originalPlanIncludes = service.rightsizingPlanIncludes;
 let memory: ReturnType<typeof memoryStore>;
 /** The gate on through the test seams (D6), for a connection whose saved compare is `policy`. */
 function switchOn(policy: PolicyCompareResult | null = V2) {
   service.rightsizingEnabled = () => true;
+  // C4b-on ON-1: switched on means the gate AND a plan that includes EC2 rightsizing (a Pro organization).
+  service.rightsizingPlanIncludes = async () => true;
   memory = memoryStore(policy);
   service.rightsizingStore = memory.store;
   service.rightsizingConnectionFor = () => ({ awsAccountRowId: '00000000-0000-4000-8000-0000000000a1', identity: 'connection-a1', roleArn: `arn:aws:iam::${ACCOUNT}:role/DevControlRole`, awsAccountId: ACCOUNT });
@@ -145,6 +148,7 @@ afterEach(() => {
   service.rightsizingEnabled = originalEnabled;
   service.rightsizingStore = originalStore;
   service.rightsizingConnectionFor = originalConnectionFor;
+  service.rightsizingPlanIncludes = originalPlanIncludes;
   jest.restoreAllMocks();
 });
 

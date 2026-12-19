@@ -17,6 +17,7 @@ export const PLAN_ENTITLEMENTS = {
   riskScore: 'pro',
   complianceFrameworks: 'enterprise',
   resourceInventoryExport: 'starter',
+  ec2Rightsizing: 'pro',
 } as const satisfies Record<string, PaidTier>
 
 export type PlanEntitlement = keyof typeof PLAN_ENTITLEMENTS

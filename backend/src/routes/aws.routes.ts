@@ -38,6 +38,7 @@ import { authenticate } from '../middleware/auth.middleware'
 import { AWSResourceDiscoveryService } from '../services/awsResourceDiscovery'
 import { isScanAlreadyRunning } from '../services/scan-session'
 import { trackFunnelEvent, trackFunnelEventOnce } from '../services/analyticsEvents'
+import { notifyAwsConnectedAlert } from '../services/founder-alerts.service'
 import { OrganizationAccessError, requireCurrentRole } from '../services/organization-authorization'
 import { auditEvents, auditRequestContext } from '../services/auditEvents.service'
 import { checkNewConnectionRoleArn, DEVCONTROL_ROLE_NAME_PREFIX } from '../utils/devcontrolRoleArn'
@@ -45,6 +46,7 @@ import { parseAccountIdFromArn, parseAwsAccountId } from '../utils/awsAccountId'
 import { PLATFORM_AWS_UNAVAILABLE_MESSAGE } from '../services/platform-sts'
 import { checkConnectRole, type RoleCheckFailure, type RoleCheckPolicy } from '../services/connect-role-check'
 import { rightsizingProbeOutcome, runPermissionCheck, type OptionalProbeClients, type PermissionCheckReport, type ProbeClients } from '../services/connect-permission-check'
+import { isComputeOptimizerEligible } from '../services/aws-client-factory.service'
 import { isEc2RightsizingEnabled } from '../config/ec2-rightsizing-rule'
 import { computeOptimizerView, storedReadiness, type ComputeOptimizerView, type ReadinessTrigger, type StoredComputeOptimizerReadiness } from '../services/compute-optimizer-readiness'
 import { resolveOrganizationExternalId } from '../repositories/aws-external-id.repository'
@@ -559,6 +561,21 @@ async function connectAdmitted(req: Request, res: Response, orgId: string, decod
       properties: { accountId },
     })
 
+    // Founder alert (growth PR-A): only past the successful INSERT above (the
+    // 409 paths return before this line), fire-and-forget on a later
+    // microtask, never awaited, so this response never depends on it. It gets
+    // no AWS identifier: first vs reconnect is decided from funnel rows older
+    // than this row's connected_at (founder-alerts.service.ts).
+    Promise.resolve()
+      .then(() =>
+        notifyAwsConnectedAlert({
+          organizationId: orgId,
+          userId: req.user!.userId,
+          connectedAt: result.rows[0].connected_at,
+        })
+      )
+      .catch(() => undefined)
+
     // resource_id stays null: it is a UUID column and aws_accounts ids are not
     // guaranteed to be UUIDs. Never the ExternalId or any credential.
     await auditEvents.record({
@@ -604,6 +621,9 @@ async function connectAdmitted(req: Request, res: Response, orgId: string, decod
     const connected = result.rows[0]
     const checkedAt = new Date()
     // PR-2: the compare runs beside the six probes; only the Compute Optimizer probe (gate on) waits for it.
+    // C4b-on ON-1: and only for an organization whose plan includes EC2 rightsizing (the gate and
+    // the plan, failing closed, asked once here): otherwise no Compute Optimizer client, no call, no readiness.
+    const rightsizingEligible = await isComputeOptimizerEligible(orgId)
     const policyPromise = comparePoliciesWith(roleCheck.credentials, connected, `Connect AWS org ${orgId}`)
     const [permissionCheck, policyResult, proposal] = await Promise.all([
       runPermissionCheck({
@@ -611,6 +631,7 @@ async function connectAdmitted(req: Request, res: Response, orgId: string, decod
         region: connected.region ?? 'us-east-1',
         context: `Connect AWS org ${orgId}`,
         clients: connectTestHooks.probeClients,
+        rightsizingEnabled: () => rightsizingEligible,
         rightsizing: { compare: policyPromise, caller: 'connect' },
       }),
       policyPromise,
@@ -879,6 +900,9 @@ async function checkAgainAdmitted(req: Request, res: Response, orgId: string) {
   const checkedAt = new Date()
   // PR-2: the compare runs beside the six probes; only the Compute Optimizer probe (gate on) waits for it.
   // Check again bypasses DevControl's holds, except one left by AWS throttling (D5).
+  // C4b-on ON-1: and only for an organization whose plan includes EC2 rightsizing (the gate and
+  // the plan, failing closed, asked once here): otherwise no Compute Optimizer client, no call, no readiness.
+  const rightsizingEligible = await isComputeOptimizerEligible(orgId)
   const policyPromise = comparePoliciesWith(roleCheck.credentials, account, `Check again org ${orgId}`)
   const [permissionCheck, policyResult] = await Promise.all([
     storedReadinessForCheck(orgId, identity, account.id).then((stored) => runPermissionCheck({
@@ -886,6 +910,7 @@ async function checkAgainAdmitted(req: Request, res: Response, orgId: string) {
       region: account.region ?? 'us-east-1',
       context: `Check again org ${orgId}`,
       clients: connectTestHooks.probeClients,
+      rightsizingEnabled: () => rightsizingEligible,
       rightsizing: { compare: policyPromise, caller: 'check_again', stored },
     })),
     policyPromise,

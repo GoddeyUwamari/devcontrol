@@ -16,6 +16,10 @@ import Handlebars from 'handlebars';
 const TEMPLATES_DIR = path.join(__dirname, '..', '..', 'templates');
 
 const PINNED_SHA256: Record<string, { filled: string; empty: string }> = {
+  'founder-alert-email.html': {
+    filled: '3ba04447f377b452cbe80cab10c08a24c5a366c3102e3c15a0421e6e9c2296bf',
+    empty: 'd6043d8567e884fc912e73ff7592a71b1f6fbc6ce775c586ad10a6ebe726a2a5',
+  },
   'invitation-email.html': {
     filled: '72ba6bec7fdc0db07529fd58ee465b335960f5b76e2a295eaf2834de0851e0ca',
     empty: '16d7062bbb4a4acd721f808fa873daecaca56857a1ce6ebbceaa0779cf31d3bc',
@@ -66,5 +70,42 @@ describe('rendered email templates', () => {
     expect(filled).not.toContain('{{');
     expect(filled).toContain('&lt;b&gt;&amp;&quot;&#x27;&#x60;&#x3D; ');
     expect({ filename, filled: sha256(filled), empty: sha256(empty) }).toEqual({ filename, ...PINNED_SHA256[filename] });
+  });
+
+  it('founder-alert-email.html shows each value in its own row, and the optional rows only when set', () => {
+    const values: Record<string, string> = {
+      heading: 'Example heading',
+      time: '2026-01-02T03:04:05Z',
+      connection: 'first connection',
+      minutesSinceSignup: '30',
+      workspaceName: 'Example Workspace',
+      email: 'customer@example.com',
+      emailDomain: 'example.com',
+      plan: 'free',
+      verified: 'no',
+      orgId: 'example-organization-id',
+    };
+    const rowsOf = (html: string) => [...html.matchAll(/<tr><th>(.*?)<\/th><td>(.*?)<\/td><\/tr>/g)].map(([, label, value]) => [label, value]);
+    const always = [
+      ['Workspace', 'Example Workspace'],
+      ['Email', 'customer@example.com'],
+      ['Email domain', 'example.com'],
+      ['Plan', 'free'],
+      ['Email verified', 'no'],
+      ['Organization ID', 'example-organization-id'],
+    ];
+
+    const full = render('founder-alert-email.html', (name) => values[name]);
+    expect(full).toContain('<h1>Example heading</h1>');
+    expect(rowsOf(full)).toEqual([
+      ['Time (UTC)', '2026-01-02T03:04:05Z'],
+      ['Connection', 'first connection'],
+      ['Minutes since signup', '30'],
+      ...always,
+    ]);
+
+    const optional = ['connection', 'minutesSinceSignup'];
+    const withoutOptional = render('founder-alert-email.html', (name) => (optional.includes(name) ? '' : values[name]));
+    expect(rowsOf(withoutOptional)).toEqual([['Time (UTC)', '2026-01-02T03:04:05Z'], ...always]);
   });
 });

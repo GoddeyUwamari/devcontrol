@@ -249,6 +249,66 @@ describe('EmailService', () => {
     });
   });
 
+  describe('recipient masking in log lines (growth PR-A, F6)', () => {
+    const EmailServiceClass = () =>
+      loadFreshEmailService({ RESEND_API_KEY: 'test-api-key', FRONTEND_URL: 'https://app.example.com' });
+    const RECIPIENT = 'grace.hopper+invite@example.com';
+    const everything = () =>
+      [consoleLogSpy, consoleWarnSpy, consoleErrorSpy].flatMap((spy) => spy.mock.calls.map((call) => call.map(String).join(' '))).join('\n');
+
+    it('a sent email logs the masked recipient and is still delivered to the real one', async () => {
+      mockSend.mockResolvedValueOnce({ data: { id: 'email_m1' }, error: null });
+      const service = new (EmailServiceClass())();
+
+      await expect(service.sendVerificationEmail({ to: RECIPIENT, fullName: 'Grace', verificationToken: 'tok' })).resolves.toBe(true);
+
+      expect(mockSend.mock.calls[0][0].to).toBe(RECIPIENT);
+      expect(consoleLogSpy).toHaveBeenCalledWith('[Email Service] verification email sent to g***@example.com (id: email_m1)');
+      expect(everything()).not.toContain(RECIPIENT);
+      expect(everything()).not.toContain('grace.hopper');
+    });
+
+    it('a provider error logs the masked recipient, the error name and message, unchanged otherwise', async () => {
+      mockSend.mockResolvedValueOnce({ data: null, error: { name: 'validation_error', message: 'Invalid `to` field', statusCode: 422 } });
+      const service = new (EmailServiceClass())();
+
+      await expect(service.sendPasswordResetEmail({ to: RECIPIENT, resetToken: 'tok' })).resolves.toBe(false);
+
+      expect(mockSend.mock.calls[0][0].to).toBe(RECIPIENT);
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
+        '[Email Service] password reset email to g***@example.com failed:',
+        'validation_error',
+        'Invalid `to` field'
+      );
+      expect(everything()).not.toContain(RECIPIENT);
+    });
+
+    it('a thrown send logs the masked recipient and the error message, unchanged otherwise', async () => {
+      mockSend.mockRejectedValueOnce(new Error('network timeout'));
+      const service = new (EmailServiceClass())();
+
+      await expect(
+        service.sendInvitationEmail({ to: RECIPIENT, organizationName: 'Acme', role: 'member', invitationToken: 'tok' })
+      ).resolves.toBe(false);
+
+      expect(mockSend.mock.calls[0][0].to).toBe(RECIPIENT);
+      expect(consoleErrorSpy).toHaveBeenCalledWith('[Email Service] invitation email to g***@example.com threw:', 'network timeout');
+      expect(everything()).not.toContain(RECIPIENT);
+    });
+
+    it('a malformed recipient is logged as [redacted], never echoed, and still handed to Resend as given', async () => {
+      mockSend.mockResolvedValueOnce({ data: null, error: { name: 'validation_error', message: 'bad', statusCode: 422 } });
+      const service = new (EmailServiceClass())();
+      const malformed = 'not an address grace.hopper';
+
+      await service.sendPasswordResetEmail({ to: malformed, resetToken: 'tok' });
+
+      expect(mockSend.mock.calls[0][0].to).toBe(malformed);
+      expect(consoleErrorSpy).toHaveBeenCalledWith('[Email Service] password reset email to [redacted] failed:', 'validation_error', 'bad');
+      expect(everything()).not.toContain('grace.hopper');
+    });
+  });
+
   describe('when RESEND_API_KEY is not configured', () => {
     it('skips sending and returns false without calling Resend', async () => {
       const EmailService = loadFreshEmailService({ RESEND_API_KEY: undefined });
