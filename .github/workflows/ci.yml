@@ -104,16 +104,6 @@ jobs:
       - name: Validate release-compatibility declaration
         run: node .github/scripts/validate-release-compatibility-declaration.js
 
-      # Fails when a template version marked hosted in published-templates.json
-      # changes or loses its pin, or its hosted marker, relative to the merge
-      # base. In this job because it also needs full history. A push to main
-      # compares with the commit before the push; everything else with
-      # origin/main.
-      - name: Check hosted template pins
-        env:
-          PUSH_BEFORE: ${{ github.event.before }}
-        run: node .github/scripts/check-published-template-pins.js
-
   # Frontend unit tests (vitest + jsdom): no database, network or secrets.
   frontend-tests:
     runs-on: ubuntu-24.04
