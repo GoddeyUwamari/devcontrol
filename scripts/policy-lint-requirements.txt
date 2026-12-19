@@ -9,14 +9,16 @@
 # ("pkg_resources has been removed from Setuptools", setuptools NEWS v82.0.0); 81.0.0
 # still ships it, but its own deprecation warning says "pin to Setuptools<81", so the pin
 # is 80.10.2, the last 80.x. Do not raise it to 81 or later while parliament needs it.
+# cfn-lint is 1.63.0 (2026-12-19): the first release after 1.61.0 whose IAM data has the apex
+# prefix, which DevControlDenyExtras denies; 1.61.0 and 1.62.0 report it as unknown (W3037).
 # Changing a pin: pip download every platform above, pip hash each wheel, and keep the
 # aws-account-id-literals guard green (no hash may contain an exactly-12-digit run).
 boto3==1.44.19 \
     --hash=sha256:44a0df026f03730a3b075c0aa21262d2d8361d1457d6d9c86a038548f7e4b537
 botocore==1.44.19 \
     --hash=sha256:9988f00452e58376f2836b27af8572747f14ac00a873b3f4132efeac9c0a12a0
-cfn-lint==1.61.0 \
-    --hash=sha256:0fe32c20bce54dde16b777f453c071b633a76de75e6ee32e5bb7fc12e052856e
+cfn-lint==1.63.0 \
+    --hash=sha256:cfe4137fdff1644ecbaaae975b186993aced968e6bfbffdb67fe74afc68d6de2
 jmespath==1.1.0 \
     --hash=sha256:a5663118de4908c91729bea0acadca56526eb2698e83de10cd116ae0f4e97c64
 json-cfg==0.4.2 \
