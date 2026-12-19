@@ -23,6 +23,7 @@ import {
 } from './ai-context-contract';
 
 import { lastDayOf, monthHasUnfinishedDays, monthName, periodWords, type CostMonthState } from './cost-month-state';
+import { hideAwsAccountIds } from '../utils/awsAccountId';
 
 // Defined in ai-context-contract.ts; re-exported so existing imports keep working.
 export type { ContextDataState, ContextSection, CostExplorerScope, InventoryScope } from './ai-context-contract';
@@ -743,10 +744,13 @@ ${renderEvidence(context.evidence, { except: CHAT_FORMATTED_PROVIDERS, style: 'p
       return;
     }
 
-    const contextString = this.formatContext(context);
+    // MA-D13: the model is told "ending 1234", never a full AWS account ID, in
+    // the context and in the conversation itself.
+    const visible = hideAwsAccountIds({ context, messages });
+    const contextString = this.formatContext(visible.context);
 
     // Context is injected into the first user message.
-    const messagesWithContext = messages.map((m, index) => ({
+    const messagesWithContext = visible.messages.map((m, index) => ({
       role: m.role,
       content: index === 0 && m.role === 'user' ? `${contextString}\n\nUser question: ${m.content}` : m.content,
     }));

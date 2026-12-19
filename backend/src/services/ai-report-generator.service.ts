@@ -47,6 +47,7 @@ import type { AlarmsEvidence, CpuTelemetryEvidence, ResourceHealthEvidence } fro
 import type { CustomFrameworkScansEvidence, FrameworkEvaluationsEvidence } from './ai/evidence/providers/compliance';
 import type { DeploymentRecordsEvidence } from './ai/evidence/providers/delivery';
 import type { ConnectionScopeEvidence, RegionCoverageEvidence } from './ai/evidence/providers/scope';
+import { hideAwsAccountIds } from '../utils/awsAccountId';
 
 type Severity = 'critical' | 'high' | 'medium' | 'low';
 const SEVERITIES: Severity[] = ['critical', 'high', 'medium', 'low'];
@@ -426,7 +427,9 @@ export class AIReportGeneratorService {
   }
 
   /** The model-facing request: every section as toModelEvidence() JSON, plus the claim rules. */
-  buildUserPrompt(data: ReportData, reportType: string): string {
+  buildUserPrompt(reportData: ReportData, reportType: string): string {
+    // MA-D13: the model is told "ending 1234", never a full AWS account ID.
+    const data = hideAwsAccountIds(reportData);
     const sections = (Object.keys(data.sections) as Array<keyof ReportData['sections']>)
       .map(name => {
         const section = data.sections[name] as ContextSection<unknown>;

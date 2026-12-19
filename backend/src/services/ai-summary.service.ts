@@ -48,6 +48,7 @@ import type { EvidenceBundle } from './ai/evidence/types';
 import { SECURITY_EVALUATION_MAX_AGE_SECONDS as EVALUATION_MAX_AGE, topRiskTitle, type PostureCountsEvidence, type TopRiskEvidence } from './ai/evidence/providers/security';
 import type { CostFindingsEvidence } from './ai/evidence/providers/cost';
 import type { AlarmsEvidence, SystemIntelligenceEvidence } from './ai/evidence/providers/operations';
+import { hideAwsAccountIds } from '../utils/awsAccountId';
 
 
 const EMPTY_FIELDS: StructuredDashboardSummary = {
@@ -473,8 +474,10 @@ export class AISummaryService {
   }
 
   private async buildSummary(sections: DashboardSections, evidence: EvidenceBundle): Promise<SummaryFields> {
-    const facts = this.buildFactLines(sections);
-    const topUntrusted = (sections.accountFindings.untrusted ?? []).filter((u) => u.field === 'top title');
+    // MA-D13: the model is told "ending 1234", never a full AWS account ID.
+    const visible = hideAwsAccountIds({ sections, evidence });
+    const facts = this.buildFactLines(visible.sections);
+    const topUntrusted = (visible.sections.accountFindings.untrusted ?? []).filter((u) => u.field === 'top title');
     const fence = topUntrusted.length > 0 ? `\n${untrustedBlock('security.top_risk', topUntrusted)}` : '';
 
     const prompt =
@@ -496,7 +499,7 @@ export class AISummaryService {
       `- cloudSpend: current spend, trend, and optimization potential as stated below, one short sentence.\n` +
       `- systemStatus: the CloudWatch alarm state exactly as stated below, one short clause.\n\n` +
       `Facts:\n${facts.map((f) => `- ${f}`).join('\n')}${fence}\n\n` +
-      renderEvidence(evidence, { except: SUMMARY_FACT_PROVIDERS });
+      renderEvidence(visible.evidence, { except: SUMMARY_FACT_PROVIDERS });
 
     const outcome = await this.aiInsightsService.summarizeDashboard(prompt);
     const fields = outcome.fields ?? EMPTY_FIELDS;
