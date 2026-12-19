@@ -292,8 +292,6 @@ export class AuthService {
         baseSlug,
         description: `Personal workspace for ${fullName}`,
       });
-      const organizationName: string = organization.name;
-      const slug: string = organization.slug;
 
       // Create organization membership (make user the owner)
       await client.query(
