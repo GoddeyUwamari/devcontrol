@@ -2,11 +2,13 @@
   "1": {
     "file": "devcontrol-role.v1.template.json",
     "sourceSha256": "be50a2ead56e1052db83832692b388c0f42d0fafe8b3308e015b5888a974b0fe",
-    "contractVersion": 1
+    "contractVersion": 1,
+    "hosted": true
   },
   "2": {
     "file": "devcontrol-role.v2.template.json",
     "sourceSha256": "5077ef233bf623eaba908c2e95845b941226534d76fab2dd24bafedf4b1bc125",
-    "contractVersion": 2
+    "contractVersion": 2,
+    "hosted": false
   }
 }

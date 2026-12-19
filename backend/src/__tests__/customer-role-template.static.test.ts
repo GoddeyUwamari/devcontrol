@@ -38,7 +38,7 @@ import { checkNewConnectionRoleArn } from '../utils/devcontrolRoleArn';
 
 const REPO_ROOT = path.join(__dirname, '..', '..', '..');
 const TEMPLATE_DIR = path.join(REPO_ROOT, 'lib', 'aws', 'cloudformation');
-const MANIFEST = JSON.parse(fs.readFileSync(path.join(TEMPLATE_DIR, 'published-templates.json'), 'utf8')) as Record<string, { file: string; sourceSha256: string; contractVersion: 1 | 2 }>;
+const MANIFEST = JSON.parse(fs.readFileSync(path.join(TEMPLATE_DIR, 'published-templates.json'), 'utf8')) as Record<string, { file: string; sourceSha256: string; contractVersion: 1 | 2; hosted: boolean }>;
 /** Every published version, each held to TT1-TT10. */
 const VERSIONS = Object.keys(MANIFEST);
 /** Each contract policy's lib file: the JSON the Connect page's manual setup shows and copies. */
@@ -237,7 +237,9 @@ describe.each(VERSIONS)('template v%s', (version) => {
  * entry added, removed or naming v1.
  * What it does not catch: an edit to this file's own pins made together with the change they guard. In particular,
  * amending an existing REPINS entry in place (its `to`, the same `to` in the exact-entry assertion, the v2 literal
- * and the manifest) passes this block. Only review sees that, as an edit to a dated, founder-approved entry.
+ * and the manifest) passes this block. For a version marked `hosted` in the manifest, CI's published-pin guard
+ * (.github/scripts/check-published-template-pins.js) catches it, against git history. For one not hosted yet, only
+ * review sees it, as an edit to a dated, founder-approved entry.
  */
 const FIRST_PINS: Record<string, string> = {
   '1': 'be50a2ead56e1052db83832692b388c0f42d0fafe8b3308e015b5888a974b0fe',
@@ -269,11 +271,11 @@ describe('TT9 published versions are frozen and linked to the contract', () => {
   });
 
   it('v1 is this exact file', () => {
-    expect(MANIFEST['1']).toEqual({ file: 'devcontrol-role.v1.template.json', sourceSha256: 'be50a2ead56e1052db83832692b388c0f42d0fafe8b3308e015b5888a974b0fe', contractVersion: 1 });
+    expect(MANIFEST['1']).toEqual({ file: 'devcontrol-role.v1.template.json', sourceSha256: 'be50a2ead56e1052db83832692b388c0f42d0fafe8b3308e015b5888a974b0fe', contractVersion: 1, hosted: true });
   });
 
   it('v2 is this exact file (prepared, not offered: PR-1b part 2, B4; re-pinned twice, 2026-12-16 and 2026-12-19, see REPINS)', () => {
-    expect(MANIFEST['2']).toEqual({ file: 'devcontrol-role.v2.template.json', sourceSha256: '5077ef233bf623eaba908c2e95845b941226534d76fab2dd24bafedf4b1bc125', contractVersion: 2 });
+    expect(MANIFEST['2']).toEqual({ file: 'devcontrol-role.v2.template.json', sourceSha256: '5077ef233bf623eaba908c2e95845b941226534d76fab2dd24bafedf4b1bc125', contractVersion: 2, hosted: false });
     expect(Object.keys(MANIFEST)).toEqual(['1', '2']);
   });
 
