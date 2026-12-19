@@ -6,6 +6,9 @@
       "Effect": "Deny",
       "Action": [
         "airflow-serverless:GetWorkflow",
+        "apex:GetStatistics",
+        "apex:GetStatisticsTimeSeries",
+        "apex:Search",
         "aws-external-anthropic:GetAgent",
         "aws-external-anthropic:GetSkill",
         "bedrock:ExportAutomatedReasoningPolicyVersion",
@@ -21,7 +24,8 @@
         "access-analyzer:CheckAccessNotGranted",
         "access-analyzer:CheckNoNewAccess",
         "access-analyzer:CheckNoPublicAccess",
-        "aidevops:DescribeSupportLevel"
+        "aidevops:DescribeSupportLevel",
+        "arc-region-switch:GetResourcePolicy"
       ],
       "Resource": "*"
     }

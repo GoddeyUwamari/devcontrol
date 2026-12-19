@@ -1,10 +1,12 @@
 /**
- * Managed-policy drift guards (Compute Optimizer PR-1b; founder rulings on Q5, Dec 7).
+ * Managed-policy drift guards (Compute Optimizer PR-1b; founder rulings on Q5, Dec 7, and
+ * on the G1 refresh, Dec 19).
  *
  * The customer role carries the AWS managed policies SecurityAudit and ViewOnlyAccess.
  * AWS changes them without notice (v94 -> v95 and v47 -> v49 on 2026-11-13 added 399
- * actions, ten of which DevControlDenyExtras now denies). This suite runs offline in
- * CI against pinned, public data and blocks:
+ * actions; v95 -> v96 and v49 -> v50 on 2026-12-09 added 70 more. DevControlDenyExtras
+ * denies ten of the first and four of the second). This suite runs offline in CI against
+ * pinned, public data and blocks:
  *
  *   (1) managed-policy drift: a fixture action with no reviewed entry in
  *       managed-policy-classification.json, and a recorded SAR access level that no
@@ -18,7 +20,7 @@
  * that carry different levels or classifications fail as a conflict, never merged.
  *
  * codestar, deepracer and iotevents are known absent from the current AWS
- * action-reference snapshot (the SAR has no page for them on 2026-12-07).
+ * action-reference snapshot (the SAR has no page for them on 2026-12-19).
  *
  * Nothing here updates a baseline. scripts/refresh-iam-fixtures.py, run by a human,
  * fetches the public documentation and only proposes new fixtures outside the
@@ -35,7 +37,7 @@ const SAR_BASE = 'https://docs.aws.amazon.com/service-authorization/latest/refer
 
 type Level = string;
 type Snapshot = { retrievedOn: string; services: Record<string, { pages: string[]; actions: Record<string, Level> } | null> };
-type Entry = { sar: Level | null; decision: string; source: string; class?: string; ref?: string };
+type Entry = { sar: Level | null; decision: string; source: string; class?: string; ref?: string; note?: string };
 type Classification = { sources: Record<string, string>; classes: Record<string, string>; decisions: Record<string, string>; actions: Record<string, Entry> };
 type WildcardBaseline = { aboveReadList: Record<string, { sar: Level; via: string[]; status: string }>; wildcards: Record<string, string[]> };
 
@@ -47,7 +49,7 @@ const snapshot = JSON.parse(snapshotRaw) as Snapshot;
 const classification = JSON.parse(classificationRaw) as Classification;
 const baseline = JSON.parse(baselineRaw) as WildcardBaseline;
 
-const MANAGED_FIXTURES = ['SecurityAudit-v95.json', 'ViewOnlyAccess-v49.json'];
+const MANAGED_FIXTURES = ['SecurityAudit-v96.json', 'ViewOnlyAccess-v50.json'];
 const managedActions = (): string[] => {
   const all = new Set<string>();
   for (const file of MANAGED_FIXTURES) {
@@ -145,7 +147,7 @@ function wildcardDrift(actions: string[], snap: Snapshot, reviewed: Record<strin
 describe('managed-policy drift guards (offline, pinned public data)', () => {
   describe('the pinned SAR snapshot (fixtures/iam/sar-snapshot.json)', () => {
     it('is the dated public copy, from SAR pages on docs.aws.amazon.com only', () => {
-      expect(snapshot.retrievedOn).toBe('2026-12-07');
+      expect(snapshot.retrievedOn).toBe('2026-12-19');
       const pages = Object.values(snapshot.services).flatMap((s) => s?.pages ?? []);
       expect(pages.filter((u) => !u.startsWith(SAR_BASE) || !/\/list_[a-z0-9-]+\.html$/.test(u))).toEqual([]);
       expect(Object.values(snapshot.services).filter(Boolean).every((s) => Object.keys(s!.actions).length > 0)).toBe(true);
@@ -175,13 +177,23 @@ describe('managed-policy drift guards (offline, pinned public data)', () => {
       expect(missing).toEqual(['deepracer:ListModels', 'iotevents:ListInputs']);
     });
 
-    it('decisions and classes are from the file\'s own lists; Q5 classified 399, the rest are the onboarding baseline', () => {
+    it('decisions and classes are from the file\'s own lists; Q5 classified 399 and G1 70, the rest are the onboarding baseline', () => {
       const entries = Object.entries(classification.actions);
       expect(entries.filter(([, e]) => !classification.decisions[e.decision] || !classification.sources[e.source]).map(([a]) => a)).toEqual([]);
       expect(entries.filter(([, e]) => e.class !== undefined && !classification.classes[e.class]).map(([a]) => a)).toEqual([]);
       const q5 = entries.filter(([, e]) => e.source === 'q5-2026-12-07');
       expect(q5).toHaveLength(399);
       expect(q5.filter(([, e]) => !e.class || !['accept', 'deny:DevControlDenyExtras'].includes(e.decision)).map(([a]) => a)).toEqual([]);
+      const g1 = entries.filter(([, e]) => e.source === 'g1-2026-12-19');
+      expect(g1).toHaveLength(70);
+      expect(g1.filter(([, e]) => !e.class || !['accept', 'deny:DevControlDenyExtras'].includes(e.decision)).map(([a]) => a)).toEqual([]);
+      expect(g1.filter(([, e]) => e.decision !== 'accept').map(([a, e]) => [a, e.class])).toEqual([
+        ['apex:GetStatistics', 'b'], ['apex:GetStatisticsTimeSeries', 'b'], ['apex:Search', 'b'], ['arc-region-switch:GetResourcePolicy', 'c'],
+      ]);
+      // Founder ruling Dec 19: accepted as metadata although AWS publishes no API page for it; the entry says so.
+      expect(classification.actions['mgn:GetLaunchConfigurationDefaults']).toEqual({
+        sar: 'Read', class: 'a', decision: 'accept', ref: 'stage 1b §1', note: 'no public API page (2026-12-19); SAR description only', source: 'g1-2026-12-19',
+      });
       expect(entries.filter(([, e]) => e.source === 'onboarding-2026-10-26' && (e.decision !== 'baseline-accepted' || e.class)).map(([a]) => a)).toEqual([]);
     });
 
@@ -191,14 +203,17 @@ describe('managed-policy drift guards (offline, pinned public data)', () => {
       const decided = Object.entries(classification.actions).filter(([, e]) => e.decision === 'deny:DevControlDenyExtras').map(([a]) => a);
       const deniedNames = groupByActionName(denied.map((a) => [a, null] as const), 'values', key);
       const decidedNames = groupByActionName(decided.map((a) => [a, null] as const), 'values', key);
-      expect([deniedNames.conflicts, deniedNames.groups.size, decidedNames.groups.size]).toEqual([[], 10, 10]);
+      expect([deniedNames.conflicts, deniedNames.groups.size, decidedNames.groups.size]).toEqual([[], 14, 14]);
       expect([...decidedNames.groups.keys()].sort()).toEqual([...deniedNames.groups.keys()].sort());
       expect(decided.filter((a) => !denied.some((p) => actionMatches(p, a)))).toEqual([]);
     });
 
-    it('no action above Read/List (Write, Permissions management, Tagging) is accepted: today only aidevops:DescribeSupportLevel, denied', () => {
+    it('no action above Read/List (Write, Permissions management, Tagging) is accepted: today only aidevops:DescribeSupportLevel and arc-region-switch:GetResourcePolicy, both denied', () => {
       const above = Object.entries(classification.actions).filter(([, e]) => aboveReadList(e.sar));
-      expect(above.map(([a, e]) => [a, e.sar, e.decision])).toEqual([['aidevops:DescribeSupportLevel', 'Write', 'deny:DevControlDenyExtras']]);
+      expect(above.map(([a, e]) => [a, e.sar, e.decision])).toEqual([
+        ['aidevops:DescribeSupportLevel', 'Write', 'deny:DevControlDenyExtras'],
+        ['arc-region-switch:GetResourcePolicy', 'P:Permissions management, Write', 'deny:DevControlDenyExtras'],
+      ]);
     });
   });
 
@@ -222,9 +237,9 @@ describe('managed-policy drift guards (offline, pinned public data)', () => {
       expect(Object.entries(baseline.aboveReadList).filter(([a, f]) => f.sar !== sarLevel(pinned, a)).map(([a]) => a)).toEqual([]);
     });
 
-    it('147 wildcards, 2618 matches; codestar\'s two match nothing (codestar is known absent from the current AWS action-reference snapshot)', () => {
+    it('147 wildcards, 2624 matches; codestar\'s two match nothing (codestar is known absent from the current AWS action-reference snapshot)', () => {
       expect(Object.keys(baseline.wildcards)).toHaveLength(147);
-      expect(Object.values(baseline.wildcards).reduce((n, m) => n + m.length, 0)).toBe(2618);
+      expect(Object.values(baseline.wildcards).reduce((n, m) => n + m.length, 0)).toBe(2624);
       expect(Object.entries(baseline.wildcards).filter(([, m]) => m.length === 0).map(([p]) => p)).toEqual(['codestar:Describe*', 'codestar:List*']);
     });
   });
@@ -264,7 +279,7 @@ describe('managed-policy drift guards (offline, pinned public data)', () => {
   describe('IAM action names are case-insensitive: one normalization, and it never hides a conflict (Q5 ruling, fix round 1)', () => {
     const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
     const managedIn = (file: string) => (JSON.parse(read(file)) as { Statement: Array<{ Action: string | string[] }> }).Statement.flatMap((s) => ([] as string[]).concat(s.Action));
-    /** The real case-only pairs: SecurityAudit v95 and ViewOnlyAccess v49 spell two EKS actions differently. */
+    /** The real case-only pairs: SecurityAudit v96 and ViewOnlyAccess v50 spell two EKS actions differently. */
     const EKS_PAIRS = [
       { securityAudit: 'eks:DescribeNodeGroup', viewOnly: 'eks:DescribeNodegroup', sar: 'Read' },
       { securityAudit: 'eks:ListNodeGroups', viewOnly: 'eks:ListNodegroups', sar: 'List' },
@@ -275,9 +290,9 @@ describe('managed-policy drift guards (offline, pinned public data)', () => {
       return Object.fromEntries(Object.entries(object).map(([k, v]) => [k === from ? to : k, v]));
     };
 
-    it('the real EKS case-only pairs (SecurityAudit v95 vs ViewOnlyAccess v49) merge: same action, same entry, same SAR level', () => {
+    it('the real EKS case-only pairs (SecurityAudit v96 vs ViewOnlyAccess v50) merge: same action, same entry, same SAR level', () => {
       for (const pair of EKS_PAIRS) {
-        expect({ pair, inSecurityAudit: managedIn('SecurityAudit-v95.json').includes(pair.securityAudit), inViewOnly: managedIn('ViewOnlyAccess-v49.json').includes(pair.viewOnly) })
+        expect({ pair, inSecurityAudit: managedIn('SecurityAudit-v96.json').includes(pair.securityAudit), inViewOnly: managedIn('ViewOnlyAccess-v50.json').includes(pair.viewOnly) })
           .toEqual({ pair, inSecurityAudit: true, inViewOnly: true });
         expect(key(pair.securityAudit)).toBe(key(pair.viewOnly));
         expect(pair.securityAudit).not.toBe(pair.viewOnly);
@@ -292,8 +307,8 @@ describe('managed-policy drift guards (offline, pinned public data)', () => {
         ['eks:DescribeNodeGroup', 'eks:DescribeNodegroup'],
         ['eks:ListNodeGroups', 'eks:ListNodegroups'],
       ]);
-      // 1,639 committed entries are 1,637 actions; the two pairs are the only case-only duplicates.
-      expect([Object.keys(classification.actions).length, groups.size]).toEqual([1639, 1637]);
+      // 1,709 committed entries are 1,707 actions; the two pairs are the only case-only duplicates.
+      expect([Object.keys(classification.actions).length, groups.size]).toEqual([1709, 1707]);
       expect([...groups.values()].filter((g) => g.spellings.length > 1).map((g) => g.spellings)).toEqual([
         ['eks:DescribeNodeGroup', 'eks:DescribeNodegroup'],
         ['eks:ListNodeGroups', 'eks:ListNodegroups'],
@@ -480,8 +495,8 @@ describe('managed-policy drift guards (offline, pinned public data)', () => {
     });
   });
 
-  it('the five Deny services\' pinned SAR (sar-deny-extras-2026-12-07.json) agrees with the snapshot', () => {
-    const deny = JSON.parse(read('sar-deny-extras-2026-12-07.json')) as { services: Record<string, { page: string; actions: Record<string, Level> }> };
+  it('the seven Deny services\' pinned SAR (sar-deny-extras-2026-12-19.json) agrees with the snapshot', () => {
+    const deny = JSON.parse(read('sar-deny-extras-2026-12-19.json')) as { services: Record<string, { page: string; actions: Record<string, Level> }> };
     for (const [prefix, entry] of Object.entries(deny.services)) {
       expect({ prefix, pages: snapshot.services[prefix]?.pages, actions: snapshot.services[prefix]?.actions }).toEqual({ prefix, pages: [entry.page], actions: entry.actions });
     }

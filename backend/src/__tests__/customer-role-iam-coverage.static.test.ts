@@ -33,11 +33,13 @@
  * checked against a pinned copy of the SAR (fixtures/iam/compute-optimizer-sar-*.json).
  *
  * Role contract v2 also carries a third inline policy, DevControlDenyExtras
- * (lib/aws/customer-role-deny-extras-policy.json; founder rulings on Q5, Dec 7): two Deny
- * statements naming exactly ten actions that AWS added to SecurityAudit v95 and
- * ViewOnlyAccess v49 on 2026-11-13 (six content reads, three billed Access Analyzer
- * checks, one SAR Write). Exact names, no wildcard, Resource "*". Each name is checked
- * against the pinned SAR (fixtures/iam/sar-deny-extras-2026-12-07.json).
+ * (lib/aws/customer-role-deny-extras-policy.json; founder rulings on Q5, Dec 7, and on G1,
+ * Dec 19): two Deny statements naming exactly fourteen actions that AWS added to
+ * SecurityAudit and ViewOnlyAccess: ten in v95/v49 on 2026-11-13 (six content reads, three
+ * billed Access Analyzer checks, one SAR Write) and four in v96/v50 on 2026-12-09 (three
+ * reads of AWS WAF request-log data, one SAR Permissions management). Exact names, no
+ * wildcard, Resource "*". Each name is checked against the pinned SAR
+ * (fixtures/iam/sar-deny-extras-2026-12-19.json).
  */
 import fs from 'fs';
 import path from 'path';
@@ -49,11 +51,11 @@ const INLINE_POLICY_FILE = path.join(__dirname, '..', '..', '..', 'lib', 'aws', 
 const CO_POLICY_FILE = path.join(__dirname, '..', '..', '..', 'lib', 'aws', 'customer-role-co-policy.json');
 const DENY_EXTRAS_POLICY_FILE = path.join(__dirname, '..', '..', '..', 'lib', 'aws', 'customer-role-deny-extras-policy.json');
 const SAR_FILE = path.join(__dirname, 'fixtures', 'iam', 'compute-optimizer-sar-2026-12-04.json');
-const DENY_EXTRAS_SAR_FILE = path.join(__dirname, 'fixtures', 'iam', 'sar-deny-extras-2026-12-07.json');
+const DENY_EXTRAS_SAR_FILE = path.join(__dirname, 'fixtures', 'iam', 'sar-deny-extras-2026-12-19.json');
 const TEMPLATE_DIR = path.join(__dirname, '..', '..', '..', 'lib', 'aws', 'cloudformation');
 const SNAPSHOTS = [
-  { name: 'SecurityAudit', version: 'v95', file: path.join(__dirname, 'fixtures', 'iam', 'SecurityAudit-v95.json') },
-  { name: 'ViewOnlyAccess', version: 'v49', file: path.join(__dirname, 'fixtures', 'iam', 'ViewOnlyAccess-v49.json') },
+  { name: 'SecurityAudit', version: 'v96', file: path.join(__dirname, 'fixtures', 'iam', 'SecurityAudit-v96.json') },
+  { name: 'ViewOnlyAccess', version: 'v50', file: path.join(__dirname, 'fixtures', 'iam', 'ViewOnlyAccess-v50.json') },
 ];
 
 const ACCOUNT_PLACEHOLDER = '<ACCOUNT_ID>';
@@ -272,11 +274,15 @@ const APPROVED_CO_READ_DEPENDENCIES: Record<string, string[]> = {
   'compute-optimizer:GetRDSDatabaseRecommendations': ['rds:DescribeDBClusters', 'rds:DescribeDBInstances'],
 };
 /**
- * DevControlDenyExtras, statement by statement in file order (founder rulings on Q5, Dec 7):
- * exact names only, Resource "*". Q5 R1a-R1f (content reads) and R2a-R2d (billed checks, SAR Write).
+ * DevControlDenyExtras, statement by statement in file order (founder rulings on Q5, Dec 7, and G1, Dec 19):
+ * exact names only, Resource "*". Q5 R1a-R1f (content reads) and R2a-R2d (billed checks, SAR Write);
+ * G1 F1/F2 (apex: AWS WAF request-log data) and F1 (arc-region-switch: SAR Permissions management).
  */
 const APPROVED_DENY_EXTRAS_CONTENT = [
   'airflow-serverless:GetWorkflow',
+  'apex:GetStatistics',
+  'apex:GetStatisticsTimeSeries',
+  'apex:Search',
   'aws-external-anthropic:GetAgent',
   'aws-external-anthropic:GetSkill',
   'bedrock:ExportAutomatedReasoningPolicyVersion',
@@ -288,8 +294,11 @@ const APPROVED_DENY_EXTRAS_BILLED_WRITE = [
   'access-analyzer:CheckNoNewAccess',
   'access-analyzer:CheckNoPublicAccess',
   'aidevops:DescribeSupportLevel',
+  'arc-region-switch:GetResourcePolicy',
 ];
 const APPROVED_DENY_EXTRAS = [...APPROVED_DENY_EXTRAS_CONTENT, ...APPROVED_DENY_EXTRAS_BILLED_WRITE];
+/** Only SecurityAudit v96 grants these; every other denied name is granted by both managed policies. */
+const GRANTED_BY_SECURITY_AUDIT_ONLY = ['apex:GetStatistics', 'apex:GetStatisticsTimeSeries', 'apex:Search'];
 /**
  * Never in an Allow: each DevControlDenyExtras name an Allow entry names or matches, or that
  * matches it, compared through the one IAM normalization (any case is the same action).
@@ -673,7 +682,7 @@ describe('customer role contract v2 (Compute Optimizer PR-1): DevControlComputeO
 
     it(`the three v2 inline policies together stay under IAM's ${INLINE_POLICY_AGGREGATE_LIMIT}-character aggregate limit`, () => {
       const minified = (raw: string) => JSON.stringify(JSON.parse(raw.split(ACCOUNT_PLACEHOLDER).join(EXAMPLE_ACCOUNT))).length;
-      expect([minified(inlineRaw), minified(coRaw), minified(denyExtrasRaw)]).toEqual([1104, 1221, 587]);
+      expect([minified(inlineRaw), minified(coRaw), minified(denyExtrasRaw)]).toEqual([1104, 1221, 691]);
       expect(minified(inlineRaw) + minified(coRaw) + minified(denyExtrasRaw)).toBeLessThan(INLINE_POLICY_AGGREGATE_LIMIT);
     });
 
@@ -702,23 +711,23 @@ describe('customer role contract v2 (Compute Optimizer PR-1): DevControlComputeO
       expect(denyExtrasRaw).not.toMatch(/NotAction|NotResource|Condition|"Allow"/);
     });
 
-    it('names exactly the ten approved actions, in order, spelled exactly, with no wildcard', () => {
-      expect(APPROVED_DENY_EXTRAS).toHaveLength(10);
+    it('names exactly the fourteen approved actions, in order, spelled exactly, with no wildcard', () => {
+      expect(APPROVED_DENY_EXTRAS).toHaveLength(14);
       expect(doc().Statement.map((s) => s.Action)).toEqual([APPROVED_DENY_EXTRAS_CONTENT, APPROVED_DENY_EXTRAS_BILLED_WRITE]);
       expect(denyExtrasStatements().flatMap((s) => s.Action).filter((a) => /[*?]/.test(a))).toEqual([]);
       const names = groupByActionName(denyExtrasStatements().flatMap((s) => s.Action).map((a) => [a, null] as const), 'values');
-      expect([names.conflicts, names.groups.size]).toEqual([[], 10]);
+      expect([names.conflicts, names.groups.size]).toEqual([[], 14]);
     });
 
-    it('each of the ten is granted by SecurityAudit v95 and by ViewOnlyAccess v49, so only an explicit Deny removes it', () => {
+    it('each of the fourteen is granted by SecurityAudit v96 and, but for the three apex names, by ViewOnlyAccess v50, so only an explicit Deny removes it', () => {
       for (const action of APPROVED_DENY_EXTRAS) {
         expect({ action, securityAudit: evaluate(managedStatements('SecurityAudit'), action, '*') }).toEqual({ action, securityAudit: 'allowed' });
-        expect({ action, viewOnly: evaluate(managedStatements('ViewOnlyAccess'), action, '*') }).toEqual({ action, viewOnly: 'allowed' });
+        expect({ action, viewOnly: evaluate(managedStatements('ViewOnlyAccess'), action, '*') }).toEqual({ action, viewOnly: GRANTED_BY_SECURITY_AUDIT_ONLY.includes(action) ? 'implicitDeny' : 'allowed' });
         expect({ action, v1: evaluate(policySet(), action, '*') }).toEqual({ action, v1: 'allowed' });
       }
     });
 
-    it('under v2 each of the ten is explicitly denied, by DevControlDenyExtras itself', () => {
+    it('under v2 each of the fourteen is explicitly denied, by DevControlDenyExtras itself', () => {
       const v2 = policySetV2();
       expect(APPROVED_DENY_EXTRAS.filter((a) => evaluate(v2, a, '*') !== 'explicitDeny')).toEqual([]);
       const withoutIt = [...policySet(), ...coStatements()];
@@ -747,23 +756,23 @@ describe('customer role contract v2 (Compute Optimizer PR-1): DevControlComputeO
       expect(denyNamesInAllows(APPROVED_DENY_EXTRAS, ['bedrock:GetRetrievalInstructions', 'access-analyzer:ValidatePolicy'])).toEqual([]);
     });
 
-    it('is pinned: these exact bytes (Q5 §5.1, founder-approved Dec 7), and the backend copy is byte-identical', () => {
+    it('is pinned: these exact bytes (Q5 §5.1, founder-approved Dec 7; four Denies added, founder-approved Dec 19), and the backend copy is byte-identical', () => {
       expect(createHash('sha256').update(fs.readFileSync(DENY_EXTRAS_POLICY_FILE)).digest('hex'))
-        .toBe('3e1ebe43d8c6ddc2293755d6d047b2689196a4c932ef8f099aca5176862d3864');
+        .toBe('ccb1ede4327b3f519ef436a4da9fff7588c5c4502a949c5295b431edaccb7585');
       const backendCopy = path.join(__dirname, '..', 'config', 'customer-role-deny-extras-policy.json');
       expect(fs.readFileSync(backendCopy, 'utf-8')).toBe(denyExtrasRaw);
     });
 
-    describe('the pinned SAR for the five services (fixtures/iam/sar-deny-extras-2026-12-07.json)', () => {
+    describe('the pinned SAR for the seven services (fixtures/iam/sar-deny-extras-2026-12-19.json)', () => {
       type DenySar = {
         retrievedOn: string;
         services: Record<string, { page: string; actions: Record<string, string> }>;
-        denied: Record<string, { q5: string; level: string; permissionOnly: boolean; resourceTypes: string[]; description: string }>;
+        denied: Record<string, { q5?: string; g1?: string; level: string; permissionOnly: boolean; resourceTypes: string[]; description: string }>;
       };
       const denySarRaw = fs.readFileSync(DENY_EXTRAS_SAR_FILE, 'utf-8');
       const denySar = JSON.parse(denySarRaw) as DenySar;
-      /** The access level Q5 recorded for each (q5-managed-policy-review.md §3.2, §9). */
-      const Q5_LEVELS: Record<string, string> = {
+      /** The access level recorded for each (Q5: q5-managed-policy-review.md §3.2, §9; G1: g1-refresh-1219.md §3). */
+      const REVIEWED_LEVELS: Record<string, string> = {
         'airflow-serverless:GetWorkflow': 'Read',
         'aws-external-anthropic:GetAgent': 'Read',
         'aws-external-anthropic:GetSkill': 'Read',
@@ -774,16 +783,22 @@ describe('customer role contract v2 (Compute Optimizer PR-1): DevControlComputeO
         'access-analyzer:CheckNoNewAccess': 'Read',
         'access-analyzer:CheckNoPublicAccess': 'Read',
         'aidevops:DescribeSupportLevel': 'Write',
+        'apex:GetStatistics': 'Read',
+        'apex:GetStatisticsTimeSeries': 'Read',
+        'apex:Search': 'Read',
+        'arc-region-switch:GetResourcePolicy': 'Permissions management, Write',
       };
+      /** The SAR lists these in the page's permission-only table ("P:" in the pinned copy). */
+      const PERMISSION_ONLY = ['apex:GetStatistics', 'apex:GetStatisticsTimeSeries', 'apex:Search', 'arc-region-switch:GetResourcePolicy'];
 
-      it('is the dated public copy: five prefixes, each from its SAR page on docs.aws.amazon.com', () => {
-        expect(denySar.retrievedOn).toBe('2026-12-07');
-        expect(Object.keys(denySar.services).sort()).toEqual(['access-analyzer', 'aidevops', 'airflow-serverless', 'aws-external-anthropic', 'bedrock']);
+      it('is the dated public copy: seven prefixes, each from its SAR page on docs.aws.amazon.com', () => {
+        expect(denySar.retrievedOn).toBe('2026-12-19');
+        expect(Object.keys(denySar.services).sort()).toEqual(['access-analyzer', 'aidevops', 'airflow-serverless', 'apex', 'arc-region-switch', 'aws-external-anthropic', 'bedrock']);
         expect(Object.values(denySar.services).map((s) => s.page).filter((u) => !/^https:\/\/docs\.aws\.amazon\.com\/service-authorization\/latest\/reference\/list_[a-z0-9-]+\.html$/.test(u))).toEqual([]);
         expect(Object.values(denySar.services).every((s) => Object.keys(s.actions).length > 0)).toBe(true);
       });
 
-      it('each of the ten Deny names exists in the SAR, spelled exactly (case too), with its recorded access level', () => {
+      it('each of the fourteen Deny names exists in the SAR, spelled exactly (case too), with its recorded access level', () => {
         expect(Object.keys(denySar.denied)).toEqual(APPROVED_DENY_EXTRAS);
         const rows = APPROVED_DENY_EXTRAS.map((action) => {
           const [prefix, name] = [action.slice(0, action.indexOf(':')), action.slice(action.indexOf(':') + 1)];
@@ -798,7 +813,9 @@ describe('customer role contract v2 (Compute Optimizer PR-1): DevControlComputeO
         });
         expect(rows).toEqual(APPROVED_DENY_EXTRAS.map((action) => {
           const name = action.slice(action.indexOf(':') + 1);
-          return { action, exact: Q5_LEVELS[action], sameNameAnyCase: [name], pinned: Q5_LEVELS[action], permissionOnly: false };
+          const permissionOnly = PERMISSION_ONLY.includes(action);
+          const level = REVIEWED_LEVELS[action];
+          return { action, exact: permissionOnly ? `P:${level}` : level, sameNameAnyCase: [name], pinned: level, permissionOnly };
         }));
       });
 
@@ -842,7 +859,7 @@ describe('customer role contract v2 (Compute Optimizer PR-1): DevControlComputeO
     it('parses, and its DevControlReadExtras is byte-identical to v1\'s', () => {
       expect(() => JSON.parse(v2Text())).not.toThrow();
       expect(policyEntryText(v2Text(), 'DevControlReadExtras')).toBe(policyEntryText(v1Text(), 'DevControlReadExtras'));
-      expect(policyEntryText(v2Text(), 'DevControlReadExtras')).not.toMatch(/compute-optimizer|DenyExtras|airflow|anthropic|bedrock|access-analyzer|aidevops/i);
+      expect(policyEntryText(v2Text(), 'DevControlReadExtras')).not.toMatch(/compute-optimizer|DenyExtras|airflow|anthropic|bedrock|access-analyzer|aidevops|apex|arc-region-switch/i);
     });
 
     it('carries DevControlDenyExtras as the file\'s exact text, indented, after DevControlComputeOptimizerRead', () => {
@@ -918,7 +935,7 @@ describe('offline policy lint (scripts/lint-customer-role-policies.py): the allo
     return [...tuple![1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
   };
 
-  it('checks all ten DevControlDenyExtras names, tool-independently, against every Allow (deny-only)', () => {
+  it('checks all fourteen DevControlDenyExtras names, tool-independently, against every Allow (deny-only)', () => {
     expect(tupleIn('DENY_EXTRAS_ACTIONS')).toEqual(APPROVED_DENY_EXTRAS);
     expect(script.match(/for name, entry in deny_extras_in_allow\((template_statements\(template\)|statements\(document\))\):/g)).toHaveLength(2);
     expect(/def deny_extras_in_allow[\s\S]*?\n\n\n/.exec(script)![0]).toContain('for name in DENY_EXTRAS_ACTIONS if');
@@ -954,11 +971,11 @@ describe('offline policy lint (scripts/lint-customer-role-policies.py): the allo
     expect(script.match(/\.lower\(\)/g)).toHaveLength(1);
   });
 
-  it('allow-lists, for Parliament only, exactly the seven DevControlDenyExtras names Parliament 1.6.4 cannot validate, each Deny-only (Q2 ruling)', () => {
+  it('allow-lists, for Parliament only, exactly the eleven DevControlDenyExtras names the pinned Parliament cannot validate, each Deny-only (Q2 ruling)', () => {
     const allowed = tupleIn('ALLOWED_UNKNOWN_DENY_EXTRAS');
     // The three access-analyzer:Check* names are in Parliament's data; the lint derives this set from it on every run.
     expect(allowed).toEqual(APPROVED_DENY_EXTRAS.filter((a) => !a.startsWith('access-analyzer:')));
-    expect(allowed).toHaveLength(7);
+    expect(allowed).toHaveLength(11);
     // Deny-only: in DevControlDenyExtras's Deny, in no Allow of any inline policy.
     expect(allowed.filter((a) => !denyExtrasStatements().some((s) => s.Effect === 'Deny' && s.Action.some((d) => normalizeActionName(d) === normalizeActionName(a))))).toEqual([]);
     const allows = [...inlineStatements(), ...coStatements(), ...denyExtrasStatements()].filter((s) => s.Effect === 'Allow').flatMap((s) => s.Action);
@@ -972,8 +989,8 @@ describe('offline policy lint (scripts/lint-customer-role-policies.py): the allo
     expect(script).toContain("for desc in allowlist_mismatches(ALLOWED_UNKNOWN_DENY_EXTRAS, derived):");
     expect(script).toContain("data = Path(found['origin']).parent / 'iam_definition.json'");
     expect(script).toContain("pinned = pinned_version('parliament')");
-    // Its self-test: an 11th unknown Deny fails in both tools; widening with a known name fails; a finding on a known name is reported.
-    expect(script).toContain("'an 11th unknown DevControlDenyExtras Deny', 'aidevops:DescribeMadeUpSupportLevel',");
+    // Its self-test: a 15th unknown Deny fails in both tools; widening with a known name fails; a finding on a known name is reported.
+    expect(script).toContain("'a 15th unknown DevControlDenyExtras Deny', 'aidevops:DescribeMadeUpSupportLevel',");
     expect(script).toMatch(/label, action, mutate = DENY_EXTRAS_UNKNOWN_CASE[\s\S]*?ok = tools == \{'cfn-lint', 'parliament'\}/);
     expect(script).toContain('failures.extend(widening_cases(base))');
     expect(script).toContain("failures.extend(known_name_finding_case(Path(work) / 'bin-known'))");
