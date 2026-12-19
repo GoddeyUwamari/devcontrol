@@ -65,10 +65,10 @@ jobs:
       # and the script also strips AWS_* and disables instance metadata. Blocking: any
       # unexplained finding fails the lint job, and so the lint-and-build gate. Accepted
       # only: an unknown-action finding for the four Compute Optimizer Deny wildcards,
-      # and a Parliament-only unknown finding for the eleven DevControlDenyExtras names
+      # and a Parliament-only unknown finding for the seven DevControlDenyExtras names
       # Parliament cannot validate (re-derived from its own data on every run), each
       # only where the name is Deny-only. Tool-independent, always failing: any of the
-      # fourteen DevControlDenyExtras names named or matched by an Allow, and any Allow with
+      # ten DevControlDenyExtras names named or matched by an Allow, and any Allow with
       # NotAction. A tool that did not run fails the step (exit 2), never "0 findings".
       # --self-test proves all of this on mutated copies and with stand-in tools.
       - name: Lint customer role policies (cfn-lint, Parliament; offline)
