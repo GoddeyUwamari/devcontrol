@@ -1,6 +1,6 @@
 {
-  "_source": "AWS Service Authorization Reference (public documentation), one 'Actions, resources, and condition keys' page per service prefix, fetched 2026-12-07 for Compute Optimizer PR-1b (DevControlDenyExtras). 'actions' is every action on the page with its access level as printed ('P:' marks the page's permission-only table). 'denied' is the SAR row of each DevControlDenyExtras action, with the Q5 finding it closes (q5-managed-policy-review.md \u00a73.2).",
-  "retrievedOn": "2026-12-07",
+  "_source": "AWS Service Authorization Reference (public documentation), one 'Actions, resources, and condition keys' page per service prefix, fetched 2026-12-19 (G1 stage 1b) for DevControlDenyExtras; the five services first pinned on 2026-12-07 were unchanged. 'actions' is every action on the page with its access level as printed ('P:' marks the page's permission-only table). 'denied' is the SAR row of each DevControlDenyExtras action, with the Q5 finding it closes (q5: q5-managed-policy-review.md \u00a73.2; g1: g1-refresh-1219.md \u00a76).",
+  "retrievedOn": "2026-12-19",
   "services": {
     "access-analyzer": {
       "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_accessanalyzer.html",
@@ -181,6 +181,44 @@
         "TagResource": "Tagging, Write",
         "UntagResource": "Tagging, Write",
         "UpdateWorkflow": "Write"
+      }
+    },
+    "apex": {
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apex.html",
+      "actions": {
+        "GetStatistics": "P:Read",
+        "GetStatisticsTimeSeries": "P:Read",
+        "Search": "P:Read"
+      }
+    },
+    "arc-region-switch": {
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_arc-region-switch.html",
+      "actions": {
+        "ApprovePlanExecutionStep": "Write",
+        "CancelPlanExecution": "Write",
+        "CreatePlan": "Write",
+        "DeletePlan": "Write",
+        "DeleteResourcePolicy": "P:Permissions management, Write",
+        "GetPlan": "Read",
+        "GetPlanEvaluationStatus": "Read",
+        "GetPlanExecution": "Read",
+        "GetPlanInRegion": "Read",
+        "GetResourcePolicy": "P:Permissions management, Write",
+        "ListPlanExecutionEvents": "List",
+        "ListPlanExecutions": "List",
+        "ListPlans": "List",
+        "ListPlansInRegion": "List",
+        "ListRoute53HealthChecks": "List",
+        "ListRoute53HealthChecksInRegion": "List",
+        "ListServiceQuotaWarnings": "List",
+        "ListTagsForResource": "Read",
+        "PutResourcePolicy": "P:Permissions management, Write",
+        "StartPlanExecution": "Write",
+        "TagResource": "Tagging, Write",
+        "UntagResource": "Tagging, Write",
+        "UpdatePlan": "Write",
+        "UpdatePlanExecution": "Write",
+        "UpdatePlanExecutionStep": "Write"
       }
     },
     "aws-external-anthropic": {
@@ -626,6 +664,27 @@
       ],
       "description": "Grants permission to retrieve details about a workflow"
     },
+    "apex:GetStatistics": {
+      "g1": "F2",
+      "level": "Read",
+      "permissionOnly": true,
+      "resourceTypes": [],
+      "description": "Grants permission to retrieve aggregate statistics over AWS WAFv2 request logs within a specified time window"
+    },
+    "apex:GetStatisticsTimeSeries": {
+      "g1": "F2",
+      "level": "Read",
+      "permissionOnly": true,
+      "resourceTypes": [],
+      "description": "Grants permission to retrieve time-bucketed statistics over AWS WAFv2 request logs within a specified time window"
+    },
+    "apex:Search": {
+      "g1": "F1",
+      "level": "Read",
+      "permissionOnly": true,
+      "resourceTypes": [],
+      "description": "Grants permission to search individual AWS WAFv2 request log records within a specified time window"
+    },
     "aws-external-anthropic:GetAgent": {
       "q5": "R1e",
       "level": "Read",
@@ -701,6 +760,15 @@
         "agentspace*"
       ],
       "description": "Grants permission to describe customer support level"
+    },
+    "arc-region-switch:GetResourcePolicy": {
+      "g1": "F1",
+      "level": "Permissions management, Write",
+      "permissionOnly": true,
+      "resourceTypes": [
+        "plan*"
+      ],
+      "description": "Grants permission to get the resource policy of a plan"
     }
   }
 }

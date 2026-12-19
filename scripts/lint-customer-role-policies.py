@@ -22,8 +22,8 @@ action sits in a Deny statement and in no Allow statement of the same document. 
 match no Compute Optimizer action today, which is why both tools report them. Any
 other unknown action (in an Allow, or a fifth Deny entry) fails.
 
-Second exception (founder rulings on Q5, Dec 7; narrowed by the Q2 ruling of the PR-1b
-part 1 fix round): a Parliament UNKNOWN_ACTION or UNKNOWN_PREFIX finding for exactly one
+Second exception (founder rulings on Q5, Dec 7, and G1, Dec 19; narrowed by the Q2 ruling
+of the PR-1b part 1 fix round): a Parliament UNKNOWN_ACTION or UNKNOWN_PREFIX finding for exactly one
 of ALLOWED_UNKNOWN_DENY_EXTRAS, again only where the name is in a Deny statement and in
 no Allow statement of the same document. That allowlist holds only the
 DevControlDenyExtras names the pinned Parliament cannot validate: every lint run derives
@@ -32,10 +32,12 @@ package, at the version pinned in policy-lint-requirements.txt) and fails ("allo
 unless it equals the allowlist exactly. Parliament 1.6.4 has no data for
 airflow-serverless, aws-external-anthropic or aidevops and lacks the three Bedrock
 actions; it knows the three access-analyzer:Check* names, so they are not on the
-allowlist and any Parliament finding for them fails. cfn-lint 1.61.0 knows all ten (it
-reports a misspelling of each), so no cfn-lint finding is accepted for them.
+allowlist and any Parliament finding for them fails. The three apex names and
+arc-region-switch:GetResourcePolicy (2026-12-19) are listed as unknown to it, which the
+same comparison confirms or fails. No cfn-lint finding is accepted for any of the
+fourteen: a name the pinned cfn-lint does not know fails the lint.
 Independently of what either tool knows, the lint fails when any Allow statement of any
-linted document names or matches one of the ten DENY_EXTRAS_ACTIONS (check
+linted document names or matches one of the fourteen DENY_EXTRAS_ACTIONS (check
 "deny-only"), and when any Allow statement anywhere in any template (v1, v2, every
 version) or policy file uses NotAction (check "allow-notaction", founder ruling F2,
 Dec 8): an Allow + NotAction grants everything it does not list, so it is never
@@ -57,9 +59,9 @@ with no output, and the lint read that as 0 findings.)
 
 --self-test lints mutated copies of the files in a temporary directory and fails
 unless: the unmodified copy is clean; an unknown action in the Allow fails; a fifth
-unknown Deny wildcard fails; an allow-listed wildcard moved into the Allow fails; an
-11th unknown name in DevControlDenyExtras's Deny fails in both tools; each of the
-ten DevControlDenyExtras names, moved into an Allow, fails; and each access-analyzer
+unknown Deny wildcard fails; an allow-listed wildcard moved into the Allow fails; a
+15th unknown name in DevControlDenyExtras's Deny fails in both tools; each of the
+fourteen DevControlDenyExtras names, moved into an Allow, fails; and each access-analyzer
 name Parliament knows, added to ALLOWED_UNKNOWN_DENY_EXTRAS (widening), fails; an Allow
 + NotAction fails ("allow-notaction") in the policy file and in the v1 and v2
 templates, though both tools accept it; a Deny + NotAction gets no allow-notaction
@@ -106,10 +108,13 @@ ALLOWED_UNKNOWN_DENY_ACTIONS = (
     'compute-optimizer:Untag*',
 )
 
-# The ten actions DevControlDenyExtras denies (founder rulings on Q5, Dec 7). None may
+# The fourteen actions DevControlDenyExtras denies (founder rulings on Q5, Dec 7, and G1, Dec 19). None may
 # appear in, or be matched by, any Allow statement (check "deny-only"), whatever the tools know.
 DENY_EXTRAS_ACTIONS = (
     'airflow-serverless:GetWorkflow',
+    'apex:GetStatistics',
+    'apex:GetStatisticsTimeSeries',
+    'apex:Search',
     'aws-external-anthropic:GetAgent',
     'aws-external-anthropic:GetSkill',
     'bedrock:ExportAutomatedReasoningPolicyVersion',
@@ -119,6 +124,7 @@ DENY_EXTRAS_ACTIONS = (
     'access-analyzer:CheckNoNewAccess',
     'access-analyzer:CheckNoPublicAccess',
     'aidevops:DescribeSupportLevel',
+    'arc-region-switch:GetResourcePolicy',
 )
 
 # Only the DevControlDenyExtras names the pinned Parliament cannot validate may be reported
@@ -127,12 +133,16 @@ DENY_EXTRAS_ACTIONS = (
 # action data (parliament_cannot_validate); the three access-analyzer names are known to it.
 ALLOWED_UNKNOWN_DENY_EXTRAS = (
     'airflow-serverless:GetWorkflow',
+    'apex:GetStatistics',
+    'apex:GetStatisticsTimeSeries',
+    'apex:Search',
     'aws-external-anthropic:GetAgent',
     'aws-external-anthropic:GetSkill',
     'bedrock:ExportAutomatedReasoningPolicyVersion',
     'bedrock:GetAutomatedReasoningPolicyAnnotations',
     'bedrock:GetRetrievalInstruction',
     'aidevops:DescribeSupportLevel',
+    'arc-region-switch:GetResourcePolicy',
 )
 
 
@@ -571,26 +581,26 @@ def by_effect(effect):
     return pick
 
 
-def ten_moved_into_an_allow(sts: list) -> None:
-    """DevControlDenyExtras's Deny emptied of the ten, and an Allow naming them added."""
+def denied_moved_into_an_allow(sts: list) -> None:
+    """DevControlDenyExtras's Deny emptied of the fourteen, and an Allow naming them added."""
     for s in sts:
         s['Action'] = [a for a in s['Action'] if a not in DENY_EXTRAS_ACTIONS] or ['access-analyzer:ValidatePolicy']
     sts.append({'Sid': 'SelfTestMovedIntoAllow', 'Effect': 'Allow', 'Action': list(DENY_EXTRAS_ACTIONS), 'Resource': '*'})
 
 
-# (label, the 11th name, mutate): an 11th unknown name in DevControlDenyExtras's Deny must fail in both tools.
+# (label, the 15th name, mutate): a 15th unknown name in DevControlDenyExtras's Deny must fail in both tools.
 DENY_EXTRAS_UNKNOWN_CASE = (
-    'an 11th unknown DevControlDenyExtras Deny', 'aidevops:DescribeMadeUpSupportLevel',
+    'a 15th unknown DevControlDenyExtras Deny', 'aidevops:DescribeMadeUpSupportLevel',
     lambda sts: sts[-1]['Action'].append('aidevops:DescribeMadeUpSupportLevel'),
 )
-def ten_lower_cased_into_an_allow(sts: list) -> None:
-    """An Allow naming each of the ten in lower case (the Deny kept): still the same actions, so still reported."""
+def denied_lower_cased_into_an_allow(sts: list) -> None:
+    """An Allow naming each of the fourteen in lower case (the Deny kept): still the same actions, so still reported."""
     sts.append({'Sid': 'SelfTestLowerCasedInAllow', 'Effect': 'Allow', 'Action': [normalize_action(a) for a in DENY_EXTRAS_ACTIONS], 'Resource': '*'})
 
 
-# Each of the ten, moved into an Allow, must be reported by the deny-only check; in lower case too.
-DENY_EXTRAS_MOVED_CASE = ('the ten DevControlDenyExtras names moved into an Allow', ten_moved_into_an_allow)
-DENY_EXTRAS_LOWER_CASE = ('the ten DevControlDenyExtras names, lower-cased, in an Allow', ten_lower_cased_into_an_allow)
+# Each of the fourteen, moved into an Allow, must be reported by the deny-only check; in lower case too.
+DENY_EXTRAS_MOVED_CASE = ('the fourteen DevControlDenyExtras names moved into an Allow', denied_moved_into_an_allow)
+DENY_EXTRAS_LOWER_CASE = ('the fourteen DevControlDenyExtras names, lower-cased, in an Allow', denied_lower_cased_into_an_allow)
 # The DevControlDenyExtras names Parliament knows: each, added to the allowlist (widening), must fail,
 # and a Parliament finding for any of them must be reported, never suppressed.
 KNOWN_TO_PARLIAMENT = tuple(n for n in DENY_EXTRAS_ACTIONS if n not in ALLOWED_UNKNOWN_DENY_EXTRAS)

@@ -60,10 +60,10 @@ const CO_POLICY_FINGERPRINT = 'da0a632e370e337992e709f1bae72769789051228cda8b6ac
 const ROOT_DENY_EXTRAS = path.join(__dirname, '../../../../lib/aws/customer-role-deny-extras-policy.json');
 const BACKEND_DENY_EXTRAS_COPY = path.join(__dirname, '../../config/customer-role-deny-extras-policy.json');
 const denyPolicy = () => JSON.parse(fs.readFileSync(ROOT_DENY_EXTRAS, 'utf8'));
-/** SHA-256 of the canonical DevControlDenyExtras (role contract v2, Q5 rulings Dec 7). */
-const DENY_EXTRAS_FINGERPRINT = '27e8eed5a24c19d29eaba12ba5c3a54ab08896f54e3835b85cb775c577ad081a';
-/** SHA-256 of each contract's canonical three-policy manifest (roleContractManifest). 2 re-pinned 2026-12-16 with the CO policy; 1 unchanged. */
-const MANIFEST_FINGERPRINT = { 1: '4da56a38ca7717ac4540cea7083baa1496439adee2e598652d96110a3144b401', 2: '46512d8cc480b15772dc80d78ec9c5dc9e2cf462c0b6c9694d9ab5eb1fc88534' } as const;
+/** SHA-256 of the canonical DevControlDenyExtras (role contract v2, Q5 rulings Dec 7; re-pinned 2026-12-19: four Denies added, v2 unpublished, before G6). */
+const DENY_EXTRAS_FINGERPRINT = '0996c37bc9d002a5858a6650b92e61fbffd87debc7b8ae9ee5be11e559d8976b';
+/** SHA-256 of each contract's canonical three-policy manifest (roleContractManifest). 2 re-pinned 2026-12-16 with the CO policy and 2026-12-19 with DevControlDenyExtras; 1 unchanged. */
+const MANIFEST_FINGERPRINT = { 1: '4da56a38ca7717ac4540cea7083baa1496439adee2e598652d96110a3144b401', 2: '4486a4ce90d96a453899ec93b64092e43f77f59790773cfa606ea139684f1464' } as const;
 
 const contract = () => JSON.parse(fs.readFileSync(ROOT_POLICY, 'utf8').split('<ACCOUNT_ID>').join(ACCOUNT));
 const encode = (doc: unknown) => encodeURIComponent(JSON.stringify(doc));
@@ -138,6 +138,9 @@ describe('denyExtrasVerdict', () => {
     ['one Deny name misspelled', (d: any) => { d.Statement[1].Action[3] = 'aidevops:DescribeSupportLevels'; }],
     ['a wildcard added', (d: any) => { d.Statement[1].Action.push('access-analyzer:Check*'); }],
     ['a name replaced by a wildcard', (d: any) => { d.Statement[1].Action = ['access-analyzer:Check*', 'aidevops:DescribeSupportLevel']; }],
+    ['the ten-name policy from before the 2026-12-19 re-pin', (d: any) => { for (const st of d.Statement) st.Action = st.Action.filter((x: string) => !/^(apex|arc-region-switch):/.test(x)); }],
+    ['apex:Search dropped', (d: any) => { d.Statement[0].Action = d.Statement[0].Action.filter((x: string) => x !== 'apex:Search'); }],
+    ['the three apex names replaced by a wildcard', (d: any) => { d.Statement[0].Action = [...d.Statement[0].Action.filter((x: string) => !x.startsWith('apex:')), 'apex:*']; }],
     ['a statement removed', (d: any) => { d.Statement.pop(); }],
     ['Effect changed to Allow', (d: any) => { d.Statement[0].Effect = 'Allow'; }],
     ['a Condition added', (d: any) => { d.Statement[0].Condition = { Bool: { 'aws:SecureTransport': 'true' } }; }],

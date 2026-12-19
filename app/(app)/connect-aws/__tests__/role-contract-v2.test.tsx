@@ -126,7 +126,7 @@ const RE = '✓DevControlReadExtras matches the current version'
 const CO_OK = '✓DevControlComputeOptimizerRead matches the current version. DevControl doesn’t call Compute Optimizer yet.'
 const DE_OK = '✓DevControlDenyExtras matches the current version'
 const CO_MISSING_WHY = 'It’s part of the template v2 policy set. DevControl doesn’t use Compute Optimizer yet, so nothing stops working.'
-const DE_MISSING_WHY = 'It’s part of the template v2 policy set. SecurityAudit and ViewOnlyAccess include permissions for ten actions it would deny; without it, those actions aren’t denied.'
+const DE_MISSING_WHY = 'It’s part of the template v2 policy set. SecurityAudit and ViewOnlyAccess include permissions for fourteen actions it would deny; without it, those actions aren’t denied.'
 const CO_MISSING = `ℹNo inline policy named DevControlComputeOptimizerRead${CO_MISSING_WHY}`
 const DE_MISSING = `ℹNo inline policy named DevControlDenyExtras${DE_MISSING_WHY}`
 const CO_DIFFERS = '✕DevControlComputeOptimizerRead differs from the current version'
@@ -139,7 +139,7 @@ const RO_PANEL = 'ReadOnlyAccess attached: it works, but allows more than DevCon
 const CAN_READ_CO = 'AWS Compute Optimizer status and recommendations (allowed by the role; DevControl doesn’t read them yet)'
 const DENY_RE = 'Listing the objects in your buckets, or reading Lambda function configuration, EC2 instance attributes, ECS task definitions, CloudTrail events or CloudFormation templates (DevControlReadExtras).'
 const DENY_CO = 'Turning AWS Compute Optimizer on or off, changing its settings or exporting its recommendations (DevControlComputeOptimizerRead).'
-const DENY_DE = 'Ten actions AWS added to SecurityAudit and ViewOnlyAccess in November 2026: six reads that can return content you store, three IAM Access Analyzer checks billed per call, and one action AWS classifies as a write (DevControlDenyExtras).'
+const DENY_DE = 'Fourteen actions AWS added to SecurityAudit and ViewOnlyAccess in November and December 2026: six reads that can return content you store, three reads of AWS WAF request-log data, three IAM Access Analyzer checks billed per call, and two actions AWS classifies above read-only access (DevControlDenyExtras).'
 const lib = (file: string) => readFileSync(join(process.cwd(), 'lib/aws', file), 'utf-8').trimEnd()
 
 // ---------------------------------------------------------------------------
@@ -164,7 +164,7 @@ describe('board 0 rows 1-7: the setup view follows the offered version', () => {
       'The AWS managed policy ViewOnlyAccess (job-function/ViewOnlyAccess).',
       'An inline policy named DevControlReadExtras with the JSON below. It lets DevControl read your Cost Explorer totals and search your Resource Explorer index, and it blocks some reads DevControl does not need.',
       'An inline policy named DevControlComputeOptimizerRead with the JSON below. It allows five reads from AWS Compute Optimizer and denies every Compute Optimizer action that changes it. DevControl doesn’t use it yet; it’s included so a planned DevControl feature can use it without another change to your role.',
-      'An inline policy named DevControlDenyExtras with the JSON below. It only denies. AWS added ten actions to SecurityAudit and ViewOnlyAccess in November 2026 that DevControl doesn’t use, and this policy denies them: six reads that can return content you store in AWS services, three IAM Access Analyzer checks that AWS bills per call, and one action AWS’s own action list classifies as a write.',
+      'An inline policy named DevControlDenyExtras with the JSON below. It only denies. AWS added fourteen actions to SecurityAudit and ViewOnlyAccess in November and December 2026 that DevControl doesn’t use, and this policy denies them: six reads that can return content you store in AWS services, three reads of AWS WAF request-log data, three IAM Access Analyzer checks that AWS bills per call, and two actions AWS’s own action list classifies above read-only access.',
     ])
     expectNoRemovedText()
   })
