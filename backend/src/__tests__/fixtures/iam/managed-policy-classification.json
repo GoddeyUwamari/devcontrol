@@ -3,7 +3,7 @@
   "sources": {
     "q5-2026-12-07": "The 399 actions AWS added in SecurityAudit v94->v95 and ViewOnlyAccess v47->v49 (2026-11-13), each classified in review-logs/compute-optimizer/q5-managed-policy-review.md §9 and ruled by the founder on 2026-12-07.",
     "g1-2026-12-19": "The 70 actions new to the role in SecurityAudit v95->v96 and ViewOnlyAccess v49->v50 (2026-12-09), each classified in review-logs/compute-optimizer/stage-1b-build.md; denies and scope ruled by the founder on 2026-12-19.",
-    "onboarding-2026-10-26": "Actions already in SecurityAudit v94 / ViewOnlyAccess v47, accepted as a set when the role was designed (onboarding-role-plan §3a) and recorded here as baseline-accepted; not individually re-triaged. Their sar level is as of 2026-12-07."
+    "onboarding-2026-10-26": "Actions already in SecurityAudit v94 / ViewOnlyAccess v47, accepted as a set when the role was designed (onboarding-role-plan §3a) and recorded here as baseline-accepted; not individually re-triaged. Their sar levels are checked against the 2026-12-19 snapshot."
   },
   "classes": {
     "a": "metadata or configuration",
