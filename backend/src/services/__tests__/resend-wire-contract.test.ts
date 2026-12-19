@@ -67,7 +67,8 @@ describe('EmailService through the real resend SDK', () => {
     expect(request.body).toMatchObject({ from: SENDER, to: 'new.user@example.com', subject: 'Verify your email address' });
     // Handlebars escapes "=" in the rendered link.
     expect(request.body.html).toContain(`https://app.example.com/verify-email#token&#x3D;${TOKEN}`);
-    expect(ourLines()).toEqual(['[Email Service] verification email sent to new.user@example.com (id: wire-1)']);
+    expect(ourLines()).toEqual(['[Email Service] verification email sent to n***@example.com (id: wire-1)']);
+    expect(everythingLogged()).not.toContain('new.user@example.com');
   });
 
   it.each([
@@ -80,8 +81,9 @@ describe('EmailService through the real resend SDK', () => {
 
     expect(api.requests).toHaveLength(1);
     expect(ourLines()).toHaveLength(1);
-    expect(ourLines()[0]).toMatch(new RegExp(`^\\[Email Service\\] verification email to new\\.user@example\\.com failed: ${name} `));
+    expect(ourLines()[0]).toMatch(new RegExp(`^\\[Email Service\\] verification email to n\\*\\*\\*@example\\.com failed: ${name} `));
     expect(everythingLogged()).not.toContain(TOKEN);
+    expect(everythingLogged()).not.toContain('new.user@example.com');
   });
 
   it('an unreachable API is a failed send: false, never thrown, without the token', async () => {
@@ -92,7 +94,8 @@ describe('EmailService through the real resend SDK', () => {
     await expect(offline.sendVerificationEmail({ to: 'new.user@example.com', fullName: 'New User', verificationToken: TOKEN })).resolves.toBe(false);
 
     expect(ourLines()).toHaveLength(1);
-    expect(ourLines()[0]).toMatch(/^\[Email Service\] verification email to new\.user@example\.com failed: application_error /);
+    expect(ourLines()[0]).toMatch(/^\[Email Service\] verification email to n\*\*\*@example\.com failed: application_error /);
     expect(everythingLogged()).not.toContain(TOKEN);
+    expect(everythingLogged()).not.toContain('new.user@example.com');
   });
 });

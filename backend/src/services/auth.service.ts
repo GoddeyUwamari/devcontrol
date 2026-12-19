@@ -14,6 +14,7 @@ import { TIER_LIMITS, entitlementFields } from '../middleware/subscription.middl
 import { trackFunnelEventOnce } from './analyticsEvents';
 import { getActiveMembershipRole } from './organization-authorization';
 import { seedNewWorkspaceDefaults } from '../repositories/new-workspace-defaults.repository';
+import { notifySignupAlert } from './founder-alerts.service';
 
 const BCRYPT_ROUNDS = 10;
 const ACCESS_TOKEN_EXPIRY = '7d'; // 7 days
@@ -291,8 +292,6 @@ export class AuthService {
         baseSlug,
         description: `Personal workspace for ${fullName}`,
       });
-      const organizationName: string = organization.name;
-      const slug: string = organization.slug;
 
       // Create organization membership (make user the owner)
       await client.query(
@@ -357,7 +356,24 @@ export class AuthService {
         fullName,
         verificationToken,
       });
-      console.log(`✅ Created organization "${organizationName}" (slug: ${slug}) for ${email}`);
+      console.log(`✅ Created organization ${organization.id}`);
+
+      // Founder alert (growth PR-A): after COMMIT, fire-and-forget. Started on
+      // a later microtask so even a synchronous throw becomes a rejection
+      // that is swallowed here; never awaited, so this registration's
+      // response, status and timing never depend on it.
+      Promise.resolve()
+        .then(() =>
+          notifySignupAlert({
+            organizationId: organization.id,
+            workspaceName: organization.name,
+            email: user.email,
+            plan: organization.subscription_tier,
+            emailVerified: user.is_email_verified === true,
+            signedUpAt: organization.created_at,
+          })
+        )
+        .catch(() => undefined);
 
       return {
         accessToken,

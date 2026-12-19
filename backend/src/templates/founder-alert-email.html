@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{{heading}}</title>
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+      line-height: 1.5;
+      color: #374151;
+      max-width: 600px;
+      margin: 0 auto;
+      padding: 20px;
+      background-color: #f9fafb;
+    }
+    .container {
+      background: white;
+      border-radius: 12px;
+      padding: 28px;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+    }
+    h1 {
+      margin: 0 0 20px 0;
+      font-size: 20px;
+      color: #111827;
+      border-bottom: 3px solid #635BFF;
+      padding-bottom: 12px;
+    }
+    table { border-collapse: collapse; width: 100%; }
+    th {
+      text-align: left;
+      vertical-align: top;
+      padding: 6px 16px 6px 0;
+      color: #6b7280;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    td { padding: 6px 0; color: #111827; word-break: break-word; }
+    .footer { margin-top: 20px; font-size: 12px; color: #9ca3af; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>{{heading}}</h1>
+    <table>
+      <tr><th>Time (UTC)</th><td>{{time}}</td></tr>
+      {{#if connection}}<tr><th>Connection</th><td>{{connection}}</td></tr>{{/if}}
+      {{#if minutesSinceSignup}}<tr><th>Minutes since signup</th><td>{{minutesSinceSignup}}</td></tr>{{/if}}
+      <tr><th>Workspace</th><td>{{workspaceName}}</td></tr>
+      <tr><th>Email</th><td>{{email}}</td></tr>
+      <tr><th>Email domain</th><td>{{emailDomain}}</td></tr>
+      <tr><th>Plan</th><td>{{plan}}</td></tr>
+      <tr><th>Email verified</th><td>{{verified}}</td></tr>
+      <tr><th>Organization ID</th><td>{{orgId}}</td></tr>
+    </table>
+    <p class="footer">Internal DevControl alert, sent only to the address in SIGNUP_ALERT_EMAIL_TO.</p>
+  </div>
+</body>
+</html>

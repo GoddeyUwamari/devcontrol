@@ -38,6 +38,7 @@ import { authenticate } from '../middleware/auth.middleware'
 import { AWSResourceDiscoveryService } from '../services/awsResourceDiscovery'
 import { isScanAlreadyRunning } from '../services/scan-session'
 import { trackFunnelEvent, trackFunnelEventOnce } from '../services/analyticsEvents'
+import { notifyAwsConnectedAlert } from '../services/founder-alerts.service'
 import { OrganizationAccessError, requireCurrentRole } from '../services/organization-authorization'
 import { auditEvents, auditRequestContext } from '../services/auditEvents.service'
 import { checkNewConnectionRoleArn, DEVCONTROL_ROLE_NAME_PREFIX } from '../utils/devcontrolRoleArn'
@@ -559,6 +560,21 @@ async function connectAdmitted(req: Request, res: Response, orgId: string, decod
       eventName: 'aws_connection_completed',
       properties: { accountId },
     })
+
+    // Founder alert (growth PR-A): only past the successful INSERT above (the
+    // 409 paths return before this line), fire-and-forget on a later
+    // microtask, never awaited, so this response never depends on it. It gets
+    // no AWS identifier: first vs reconnect is decided from funnel rows older
+    // than this row's connected_at (founder-alerts.service.ts).
+    Promise.resolve()
+      .then(() =>
+        notifyAwsConnectedAlert({
+          organizationId: orgId,
+          userId: req.user!.userId,
+          connectedAt: result.rows[0].connected_at,
+        })
+      )
+      .catch(() => undefined)
 
     // resource_id stays null: it is a UUID column and aws_accounts ids are not
     // guaranteed to be UUIDs. Never the ExternalId or any credential.
