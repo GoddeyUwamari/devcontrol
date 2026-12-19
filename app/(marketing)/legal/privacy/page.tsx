@@ -50,7 +50,7 @@ export default function PrivacyPolicyPage() {
             fontSize: isMobile ? '0.95rem' : '1rem', color: '#94a3b8',
             lineHeight: 1.75,
           }}>
-            Last updated April 4, 2026
+            Last updated [PR-B GO-LIVE DATE]
           </p>
         </div>
       </section>
@@ -87,7 +87,10 @@ export default function PrivacyPolicyPage() {
             <p style={{ fontSize: isMobile ? '15px' : '16px', color: '#1f2937', lineHeight: 1.8, marginBottom: '12px' }}>
               <strong>Usage data.</strong> We collect data about how you interact with the platform, including
               pages visited, features used, and session duration. This helps us improve the product and
-              detect anomalies.
+              detect anomalies. If you arrived through a link with campaign tags, we also collect the
+              campaign source, medium and name, the domain of the website you came from (if your browser
+              shares it), and the path of the page that link opened. We save this with your workspace
+              when you create an account, and use it to understand which campaigns bring new customers.
             </p>
             <p style={{ fontSize: isMobile ? '15px' : '16px', color: '#1f2937', lineHeight: 1.8 }}>
               <strong>Billing information.</strong> Subscription payments are processed by Stripe, Inc.
@@ -159,10 +162,23 @@ export default function PrivacyPolicyPage() {
               DevControl is hosted. AWS processes data as our infrastructure provider and is bound by its
               own data processing agreements.
             </p>
-            <p style={{ fontSize: isMobile ? '15px' : '16px', color: '#1f2937', lineHeight: 1.8 }}>
+            <p style={{ fontSize: isMobile ? '15px' : '16px', color: '#1f2937', lineHeight: 1.8, marginBottom: '12px' }}>
               <strong>Anthropic, PBC</strong> powers AI features within DevControl, such as cost
               recommendations and anomaly explanations. Data submitted to AI features may be processed
               by Anthropic in accordance with their privacy policy.
+            </p>
+            <p style={{ fontSize: isMobile ? '15px' : '16px', color: '#1f2937', lineHeight: 1.8, marginBottom: '12px' }}>
+              <strong>Google Analytics</strong> measures how visitors use our website and application.
+              Google receives the pages you view, the campaign tags in links you follow to our website,
+              certain actions such as starting an AWS connection or a plan change, and information your
+              browser sends, such as your IP address and device type.
+            </p>
+            <p style={{ fontSize: isMobile ? '15px' : '16px', color: '#1f2937', lineHeight: 1.8 }}>
+              <strong>Resend</strong> delivers account emails, such as email verification, password
+              resets, workspace invitations and weekly summaries. Resend receives the recipient&apos;s
+              email address and the content of each email. It also delivers notices to our own team about
+              new accounts and AWS connections, which can include your email address, workspace name and
+              campaign information.
             </p>
           </div>
           <div style={{ borderTop: '1px solid #E2E8F0', marginBottom: '40px' }} />
@@ -176,6 +192,11 @@ export default function PrivacyPolicyPage() {
               We retain your account data for as long as your account is active. If you delete your
               account, we will permanently delete your personal data, AWS credentials, and usage history
               within 30 days of receiving your deletion request.
+            </p>
+            <p style={{ fontSize: isMobile ? '15px' : '16px', color: '#1f2937', lineHeight: 1.8, marginBottom: '12px' }}>
+              Campaign information in your browser is used for up to 90 days, as described in our Cookie
+              Policy. If you create an account, the copy saved with your workspace is kept and deleted
+              with your account data.
             </p>
             <p style={{ fontSize: isMobile ? '15px' : '16px', color: '#1f2937', lineHeight: 1.8 }}>
               Anonymized, aggregated usage data that cannot be tied back to an individual may be retained
