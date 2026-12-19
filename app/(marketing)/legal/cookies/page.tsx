@@ -31,7 +31,7 @@ export default function CookiePolicyPage() {
             fontSize: '1rem', color: '#94a3b8',
             lineHeight: 1.75,
           }}>
-            Last updated [PR-B GO-LIVE DATE]
+            Last updated December 19, 2026
           </p>
         </div>
       </section>

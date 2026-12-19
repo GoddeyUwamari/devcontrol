@@ -5,6 +5,8 @@
  * auth-signup-attribution suite: if that behaviour changes, this wording has
  * to be approved again, not only edited.
  */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { render } from "@testing-library/react";
 import CookiePolicyPage from "../legal/cookies/page";
@@ -84,5 +86,15 @@ describe("both policies", () => {
     const date = (page: React.ReactElement) => paragraphs(page).find((p) => p.startsWith("Last updated"));
     expect(date(<CookiePolicyPage />)).toBe(date(<PrivacyPolicyPage />));
     expect(date(<CookiePolicyPage />)).not.toBe("Last updated April 4, 2026");
+  });
+
+  it.each([
+    ["cookies", <CookiePolicyPage key="cookies" />],
+    ["privacy", <PrivacyPolicyPage key="privacy" />],
+  ])("%s: no go-live placeholder is left, on the page or in its source", (name, page) => {
+    const placeholder = /\[[^\]]*GO-LIVE[^\]]*\]/i;
+    expect("Last updated [PR-B GO-LIVE DATE]").toMatch(placeholder);
+    expect(render(page).container.textContent).not.toMatch(placeholder);
+    expect(readFileSync(join(__dirname, "..", "legal", name, "page.tsx"), "utf8")).not.toMatch(placeholder);
   });
 });

@@ -50,7 +50,7 @@ export default function PrivacyPolicyPage() {
             fontSize: isMobile ? '0.95rem' : '1rem', color: '#94a3b8',
             lineHeight: 1.75,
           }}>
-            Last updated [PR-B GO-LIVE DATE]
+            Last updated December 19, 2026
           </p>
         </div>
       </section>
