@@ -3,11 +3,14 @@
  * the real auth routes, real Postgres, real AuthService.register. Stubbed:
  * the founder-alert function (to make it throw, reject or hang) or, where the
  * real alert runs, the Resend client inside the shared EmailService (so no
- * email can be sent and every delivery is recorded).
+ * email can be sent and every delivery is recorded). The rollback test also
+ * wraps the pool client, to fail one statement inside the transaction.
  */
 import express from 'express';
 import http from 'http';
-import { Pool } from 'pg';
+import { Pool, PoolClient, QueryResult } from 'pg';
+import { pool } from '../../config/database';
+import { REGISTER_GENERIC_ERROR } from '../../controllers/auth.controller';
 import authRoutes from '../../routes/auth.routes';
 import { emailService } from '../email.service';
 import * as founderAlerts from '../founder-alerts.service';
@@ -65,6 +68,44 @@ function fakeResend(reply: (payload: any) => Promise<unknown> = async () => ({ d
   const previous = (emailService as any).resend;
   (emailService as any).resend = { emails: { send } };
   return { send, restore: () => ((emailService as any).resend = previous) };
+}
+
+/**
+ * Makes register()'s owner-membership INSERT, the statement after the workspace
+ * INSERT, fail with a real database error that aborts the transaction. Just
+ * before that, `workspacesInTransaction` records how many workspaces named
+ * `workspaceName` the transaction itself sees.
+ */
+function failMembershipInsert(workspaceName: string) {
+  const workspacesInTransaction: number[] = [];
+  const realConnect = pool.connect.bind(pool) as (callback?: unknown) => Promise<PoolClient>;
+  const originals = new Map<PoolClient, PoolClient['query']>();
+  const wrapClient = async () => {
+    const client = await realConnect();
+    if (!originals.has(client)) {
+      originals.set(client, client.query);
+      const realQuery = client.query.bind(client) as unknown as (text: unknown, values?: unknown[]) => Promise<QueryResult>;
+      client.query = (async (text: unknown, values?: unknown[]) => {
+        if (typeof text === 'string' && /^\s*INSERT INTO organization_memberships\b/.test(text)) {
+          const { rows } = await realQuery('SELECT count(*)::int AS n FROM organizations WHERE name = $1', [workspaceName]);
+          workspacesInTransaction.push(rows[0].n);
+          return realQuery('SELECT 1/0');
+        }
+        return realQuery(text, values);
+      }) as unknown as PoolClient['query'];
+    }
+    return client;
+  };
+  // pg-pool's own pool.query() uses the callback form: pass it through untouched.
+  const spy = jest.spyOn(pool, 'connect').mockImplementation(((callback?: unknown) =>
+    typeof callback === 'function' ? realConnect(callback) : wrapClient()) as never);
+  return {
+    workspacesInTransaction,
+    restore: () => {
+      spy.mockRestore();
+      for (const [client, realQuery] of originals) client.query = realQuery;
+    },
+  };
 }
 
 async function waitFor(condition: () => boolean, ms = 3000) {
@@ -220,17 +261,26 @@ describe('POST /api/auth/register -> founder alert', () => {
   it('a signup whose transaction rolls back starts no alert and leaves no workspace', async () => {
     const notify = jest.spyOn(founderAlerts, 'notifySignupAlert').mockResolvedValue('sent');
     const email = uniqueEmail('alert-rollback');
-    // users.full_name is VARCHAR(255): the INSERT inside the transaction fails.
-    const tooLong = 'R'.repeat(300);
+    const fullName = uniqueName('Rollback User');
+    const membershipInsert = failMembershipInsert(`${fullName}'s Workspace`);
 
-    const response = await register(validSignup(email, tooLong));
+    let response: Awaited<ReturnType<typeof register>>;
+    try {
+      response = await register(validSignup(email, fullName));
+    } finally {
+      membershipInsert.restore();
+    }
 
-    expect(response.status).toBe(400);
+    // The workspace row existed inside the transaction when it failed, so its absence below is the rollback.
+    expect(membershipInsert.workspacesInTransaction).toEqual([1]);
+    // An unexpected database error is the generic 500 (#440).
+    expect(response.status).toBe(500);
+    expect(response.body).toEqual({ success: false, error: REGISTER_GENERIC_ERROR });
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(notify).not.toHaveBeenCalled();
     const { rows } = await db.query('SELECT count(*)::int AS n FROM users WHERE email = $1', [email]);
     expect(rows[0].n).toBe(0);
-    const { rows: orgs } = await db.query('SELECT count(*)::int AS n FROM organizations WHERE name = $1', [`${tooLong}'s Workspace`]);
+    const { rows: orgs } = await db.query('SELECT count(*)::int AS n FROM organizations WHERE name = $1', [`${fullName}'s Workspace`]);
     expect(orgs[0].n).toBe(0);
   });
 
