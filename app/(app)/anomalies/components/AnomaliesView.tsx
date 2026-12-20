@@ -359,7 +359,7 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
       </section>
 
       <p className="m-0 text-meta leading-[1.5] text-ink-muted md:text-label font-normal" data-testid="footnote">
-        Credits AWS records without a service aren&apos;t included in any service&apos;s figures. While credits cover a service in full, its net spend is $0.00, so a usage increase doesn&apos;t show here until the credits stop covering it. Detection is a fixed rule; AI doesn&apos;t decide what is flagged<span className="hidden md:inline"> or how severe it is</span>. You can use this alongside AWS Cost Anomaly Detection; DevControl doesn&apos;t read its results. DevControl flags from $5 above a service&apos;s usual day; AWS&apos;s default alerts start at $100.
+        Credits AWS records without a service aren&apos;t included in any service&apos;s figures. While credits cover a service in full, its net spend is $0.00, so a usage increase doesn&apos;t appear here and may not be flagged when those credits end. Detection is a fixed rule; AI doesn&apos;t decide what is flagged<span className="hidden md:inline"> or how severe it is</span>. You can use this alongside AWS Cost Anomaly Detection; DevControl doesn&apos;t read its results. DevControl flags from $5 above a service&apos;s usual day; AWS&apos;s default alerts start at $100.
       </p>
 
       {panelGroup && (

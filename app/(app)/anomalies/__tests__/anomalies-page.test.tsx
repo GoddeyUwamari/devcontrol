@@ -417,7 +417,7 @@ describe('/anomalies: the main board', () => {
   // O-1 (founder-approved wording).
   it('the footnote says a usage increase is not shown while credits cover a service in full, on desktop and phone', async () => {
     await renderMain()
-    const sentence = "While credits cover a service in full, its net spend is $0.00, so a usage increase doesn't show here until the credits stop covering it."
+    const sentence = "While credits cover a service in full, its net spend is $0.00, so a usage increase doesn't appear here and may not be flagged when those credits end."
     expect(screen.getByTestId('footnote').firstChild!.textContent).toContain(
       `Credits AWS records without a service aren't included in any service's figures. ${sentence} Detection is a fixed rule`)
   })
@@ -505,7 +505,7 @@ describe('/anomalies: states A–E', () => {
   it.each([
     [16, 'No unusual daily spend in the last 2 finished days', 'Checked the last 2 finished days', 'No day met the rule.'],
     [15, 'No unusual daily spend on the latest finished day', 'Checked the latest finished day', 'No day met the rule.'],
-    [14, 'No finished day checked yet', 'No finished day checked yet', 'The next finished day is the first that can be checked.'],
+    [14, 'No finished day checked yet', 'No finished day checked yet', 'No finished day is eligible for comparison yet.'],
   ])('A with %i finished days of history: the panel and the card say how many days were evaluated', async (accountHistoryDays, title, card, body) => {
     const r = run({ accountHistoryDays })
     await renderMain([], { list: async () => ok(list([], [coverage({ lastDetection: r, lastSuccessfulDetection: r })])) })
@@ -561,7 +561,7 @@ describe('/anomalies: states A–E', () => {
     await renderMain(days)
     fireEvent.click(screen.getByTestId('tab-withdrawn'))
     expect(within(groupRows()[0]).getByTestId('withdrawn-sentence').textContent).toContain('from $64.00 to $31.00')
-    expect(groupRows()[0].textContent).toContain('Withdrawn Nov 24 · was Open')
+    expect(groupRows()[0].textContent).toContain('Withdrawn Nov 24 was Open')
     fireEvent.click(within(groupRows()[0]).getByRole('button', { name: /View details/ }))
     const panel = await screen.findByTestId('anomaly-detail')
     expect(within(panel).getByTestId('detail-withdrawn').textContent).toBe('AWS revised this day and it no longer meets the rule. Kept for your records.')
@@ -573,11 +573,16 @@ describe('/anomalies: states A–E', () => {
     const days = mainDays().filter((d) => d.status === 'withdrawn').map((d) => ({ ...d, statusBeforeWithdrawal: 'acknowledged' as const }))
     await renderMain(days)
     fireEvent.click(screen.getByTestId('tab-withdrawn'))
-    const was = 'Withdrawn Nov 24 · was Acknowledged'
-    expect(within(groupRows()[0]).getByTestId('status-label').textContent).toBe(was)
-    expect(within(screen.getByTestId('anomalies-list')).getByTestId('status-label').textContent).toBe(was)
+    // Table and phone list: two lines, the second smaller and muted. The panel's header line keeps one.
+    for (const el of [groupRows()[0], screen.getByTestId('anomalies-list')]) {
+      const label = within(el).getByTestId('status-label')
+      expect(label.textContent).toBe('Withdrawn Nov 24 was Acknowledged')
+      const second = within(label).getByTestId('status-before')
+      expect(second.textContent).toBe('was Acknowledged')
+      expect(second.className.split(' ')).toEqual(expect.arrayContaining(['block', 'text-label', 'text-ink-muted']))
+    }
     fireEvent.click(within(groupRows()[0]).getByRole('button', { name: /View details/ }))
-    expect(within(await screen.findByTestId('anomaly-detail')).getByTestId('status-label').textContent).toBe(was)
+    expect(within(await screen.findByTestId('anomaly-detail')).getByTestId('status-label').textContent).toBe('Withdrawn Nov 24 · was Acknowledged')
   })
 
   // O-8: withdrawn because its baseline moved. Nothing on the row or in the panel may say AWS revised the day.

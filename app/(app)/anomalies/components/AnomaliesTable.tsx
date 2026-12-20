@@ -71,6 +71,8 @@ export function AnomaliesTable({ groups, accountName, expanded, onToggle, onOpen
             const multi = g.days.length > 1
             const isOpen = multi && expanded.has(g.key)
             const withdrawn = g.status === 'withdrawn'
+            // Days that had different statuses before: "was Open and Not an anomaly" needs more room than one status.
+            const mixedBefore = withdrawn && new Set(g.days.map((d) => d.statusBeforeWithdrawal).filter((b) => b !== null)).size > 1
             const label = serviceLabel(g.service)
             return (
               <Fragment key={g.key}>
@@ -90,7 +92,7 @@ export function AnomaliesTable({ groups, accountName, expanded, onToggle, onOpen
                   <td className={cn(TD, 'py-3.5', withdrawn ? 'text-ink-muted' : 'text-slate-700')}>{accountName(g.awsAccountId)}</td>
                   <td className={cn(TD, 'whitespace-nowrap py-3.5', withdrawn ? 'text-ink-muted' : 'text-slate-700')}>{groupDaysLabel(g)}</td>
                   {withdrawn ? (
-                    <td colSpan={4} className={cn(TD, 'py-3.5 text-ink-muted')} data-testid="withdrawn-sentence">
+                    <td colSpan={4} className={cn(TD, 'py-3.5 text-ink-muted', mixedBefore ? 'pr-52' : 'pr-7')} data-testid="withdrawn-sentence">
                       {g.days.length === 1 ? withdrawnSentence(g.days[0]) : withdrawnPanelNote(g.days)}
                     </td>
                   ) : (
@@ -102,7 +104,8 @@ export function AnomaliesTable({ groups, accountName, expanded, onToggle, onOpen
                     </>
                   )}
                   <td className="py-3.5 pl-6 pr-3 align-middle">
-                    <StatusLabel status={g.status} withdrawnAt={withdrawn ? g.days[g.days.length - 1].withdrawnAt : null} was={withdrawn ? statusBeforeWithdrawal(g.days) : null} />
+                    {/* Two lines, "Withdrawn Nov 24" and "was Open", are wider than this column: they start further left, in the room the sentence leaves, clear of View details. */}
+                    <StatusLabel stacked status={g.status} withdrawnAt={withdrawn ? g.days[g.days.length - 1].withdrawnAt : null} was={withdrawn ? statusBeforeWithdrawal(g.days) : null} className={withdrawn ? cn('w-max', mixedBefore ? '-ml-48 max-w-72' : '-ml-11') : undefined} />
                   </td>
                   <td className="py-3.5 pl-3 pr-5 text-right align-middle">
                     <button type="button" onClick={() => onOpen(g)} aria-label={`View details: ${label}, ${groupDaysLabel(g)}`}
@@ -177,7 +180,7 @@ export function AnomaliesList({ groups, accountName, onOpen, emptyText }: {
                   </span>
                 </>
               )}
-              {g.status !== 'open' && <span className="mt-1 block text-meta"><StatusLabel status={g.status} withdrawnAt={withdrawn ? g.days[g.days.length - 1].withdrawnAt : null} was={withdrawn ? statusBeforeWithdrawal(g.days) : null} /></span>}
+              {g.status !== 'open' && <span className="mt-1 block text-meta"><StatusLabel stacked status={g.status} withdrawnAt={withdrawn ? g.days[g.days.length - 1].withdrawnAt : null} was={withdrawn ? statusBeforeWithdrawal(g.days) : null} /></span>}
             </button>
           </li>
         )

@@ -422,7 +422,7 @@ export function evaluatedDays(coverage: ReadonlyArray<AccountCoverage>): number 
 /** State A's panel: what was checked, and that nothing met the rule. `someTooNew`: services too new to check are named above it. */
 export function nothingFlaggedText(days: number | null, someTooNew: boolean): { title: string; body: string } {
   const below = 'Spend changes by service are still shown below.'
-  if (days === 0) return { title: 'No finished day checked yet', body: `The next finished day is the first that can be checked. ${below}` }
+  if (days === 0) return { title: 'No finished day checked yet', body: `No finished day is eligible for comparison yet. ${below}` }
   const title = days === null ? 'No unusual daily spend in the finished days checked'
     : days === 1 ? 'No unusual daily spend on the latest finished day'
       : `No unusual daily spend in the last ${days} finished days`
