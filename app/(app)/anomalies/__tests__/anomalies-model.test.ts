@@ -327,11 +327,56 @@ describe('withdrawn detail (S-2)', () => {
       + 'AWS later revised Nov 19 to $31.00 and Nov 20 to $26.00, and they no longer meet the rule.')
   })
 
+  // Review L-1: "AWS revised" only where the day's own spend changed, whatever the day's status is now.
+  describe('history of a day that left the rule and met it again', () => {
+    const at = (n: number) => `2026-11-${20 + n}T12:00:00.000Z`
+    const entry = (n: number, reason: string, spend: number | null) => ({
+      dayId: w.id, actor: 'system', from: null, to: (reason === 'no_longer_qualifies' ? 'withdrawn' : 'open') as 'withdrawn' | 'open', reason, note: null,
+      details: spend === null ? null : { spend }, at: at(n),
+    })
+    const open = { ...w, status: 'open' as const, spend: 64, revisedSpend: null, withdrawnAt: null, statusBeforeWithdrawal: null }
+    const texts = (d: typeof w, entries: ReturnType<typeof entry>[], first: number | null = 64) =>
+      historyLines(entries, [d], () => 'x', false, first === null ? undefined : new Map([[d.id, first]])).map((l) => l.text)
+
+    it('the baseline moved both times, $64.00 throughout: never "AWS revised"', () => {
+      expect(texts(open, [entry(0, 'detected', null), entry(1, 'no_longer_qualifies', 64), entry(2, 'requalified', 64)])).toEqual([
+        'Flagged once Nov 19 was finished',
+        'After a later check, Nov 19 no longer meets the rule (withdrawn)',
+        'After a later check, Nov 19 meets the rule again.',
+      ])
+    })
+    it('AWS revised it to $31.00 and back to $64.00: both lines say so', () => {
+      expect(texts(open, [entry(1, 'no_longer_qualifies', 31), entry(2, 'requalified', 64)])).toEqual([
+        'AWS revised Nov 19; it no longer meets the rule (withdrawn)', 'AWS revised Nov 19; it meets the rule again',
+      ])
+    })
+    it('half a cent is the line: $0.004 is not a revision, one cent is', () => {
+      expect(texts(open, [entry(1, 'no_longer_qualifies', 64.004), entry(2, 'requalified', 64)])).toEqual([
+        'After a later check, Nov 19 no longer meets the rule (withdrawn)', 'After a later check, Nov 19 meets the rule again.',
+      ])
+      expect(texts(open, [entry(1, 'no_longer_qualifies', 63.99), entry(2, 'requalified', 64)])).toEqual([
+        'AWS revised Nov 19; it no longer meets the rule (withdrawn)', 'AWS revised Nov 19; it meets the rule again',
+      ])
+    })
+    it('withdrawn again: each withdrawal is judged on its own figures', () => {
+      const again = { ...w, spend: 64, revisedSpend: 31 }
+      expect(texts(again, [entry(1, 'no_longer_qualifies', 64), entry(2, 'requalified', 64), entry(3, 'no_longer_qualifies', 31)])).toEqual([
+        'After a later check, Nov 19 no longer meets the rule (withdrawn)', 'After a later check, Nov 19 meets the rule again.',
+        'AWS revised Nov 19; it no longer meets the rule (withdrawn)',
+      ])
+    })
+    it('a figure that was not recorded is never called a revision', () => {
+      expect(texts(open, [entry(1, 'no_longer_qualifies', 31), entry(2, 'requalified', null)], null)).toEqual([
+        'After a later check, Nov 19 no longer meets the rule (withdrawn)', 'After a later check, Nov 19 meets the rule again.',
+      ])
+    })
+  })
+
   it('history keeps the flagged figures, as history: "was $64.00, Medium"', () => {
     const entries = [{ dayId: w.id, actor: 'system', from: null, to: 'open' as const, reason: 'detected', note: null, details: null, at: '2026-11-20T12:00:00.000Z' }]
     expect(historyLines(entries, [w], () => 'x', false)[0].text).toBe('Flagged once Nov 19 was finished · was $64.00, Medium')
     expect(historyLines(entries, [w], () => 'x', true)[0].text).toBe('Flagged once Nov 19 was finished · was $64.00, Medium')
-    // An open day's history is unchanged.
+    // An open day's history has no figures.
     expect(historyLines(entries, [{ ...w, status: 'open' }], () => 'x', false)[0].text).toBe('Flagged once Nov 19 was finished')
   })
 

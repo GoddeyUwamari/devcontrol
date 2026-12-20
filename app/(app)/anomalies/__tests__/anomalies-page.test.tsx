@@ -177,7 +177,7 @@ describe('/anomalies: the main board', () => {
   it('summary cards come from the open days of the last 30 finished days', async () => {
     await renderMain()
     expect(screen.getByTestId('card-open').textContent).toContain('3')
-    expect(screen.getByTestId('card-open').textContent).toContain('5 flagged days · last 30 finished days')
+    expect(screen.getByTestId('card-open').textContent).toContain('5 flagged days · up to the last 30 finished days')
     expect(screen.getByTestId('card-severity').textContent).toContain('1 high · 1 medium · 1 low')
     expect(screen.getByTestId('card-above').textContent).toContain('$3,283.00')
     expect(screen.getByTestId('card-services').textContent).toContain('EC2 · RDS · S3 · in 2 accounts')
@@ -479,9 +479,9 @@ describe('/anomalies: states A–E', () => {
   it('A: enough history, nothing unusual: the green panel and the quiet cards', async () => {
     await renderMain([], { list: async () => ok(list([], [coverage()])) })
     expect(screen.getByTestId('nothing-unusual').textContent).toBe(
-      'No unusual daily spend in the last 30 finished daysNo day met the rule. Spend changes by service are still shown below.')
+      'No unusual daily spend in up to the last 30 finished daysNo day met the rule. Spend changes by service are still shown below.')
     expect(screen.getByTestId('card-open').textContent).toContain('0')
-    expect(screen.getByTestId('card-open').textContent).toContain('Checked the last 30 finished days')
+    expect(screen.getByTestId('card-open').textContent).toContain('Checked up to the last 30 finished days')
     expect(screen.getByTestId('card-severity').textContent).toContain('NoneNo day flagged')
     expect(screen.getByTestId('card-above').textContent).toContain('Nothing flaggedShown when a day is flagged')
     expect(screen.getByTestId('card-services').textContent).toContain('14')
@@ -503,7 +503,7 @@ describe('/anomalies: states A–E', () => {
   // Fix round 2, S-4: with services too new to check, State A claims only the services that were checked.
   // O-7: the number of days actually evaluated (each needs 14 finished days before it), not a fixed 30.
   it.each([
-    [16, 'No unusual daily spend in the last 2 finished days', 'Checked the last 2 finished days', 'No day met the rule.'],
+    [16, 'No unusual daily spend in up to the last 2 finished days', 'Checked up to the last 2 finished days', 'No day met the rule.'],
     [15, 'No unusual daily spend on the latest finished day', 'Checked the latest finished day', 'No day met the rule.'],
     [14, 'No finished day checked yet', 'No finished day checked yet', 'No finished day is eligible for comparison yet.'],
   ])('A with %i finished days of history: the panel and the card say how many days were evaluated', async (accountHistoryDays, title, card, body) => {
@@ -518,7 +518,7 @@ describe('/anomalies: states A–E', () => {
     const tooNew = [{ service: 'Amazon Simple Queue Service', historyDays: 6, firstEvaluableDay: '2026-12-05' }]
     await renderMain([], { list: async () => ok(list([], [coverage({ servicesTooNew: tooNew })])) })
     expect(screen.getByTestId('nothing-unusual').textContent).toBe(
-      'No unusual daily spend in the last 30 finished daysNo day met the rule for the services checked. Spend changes by service are still shown below.')
+      'No unusual daily spend in up to the last 30 finished daysNo day met the rule for the services checked. Spend changes by service are still shown below.')
     expect(screen.getByTestId('too-new').textContent).toBe("1 service has fewer than 14 finished days and isn't checked yet: SQS.")
   })
 
@@ -624,6 +624,33 @@ describe('/anomalies: states A–E', () => {
       fireEvent.keyDown(document, { key: 'Escape' })
       await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull())
     }
+  })
+
+  // Review L-1, the reviewer's case, through the panel: the API's `first` figures and each entry's own spend decide.
+  it('a day withdrawn by a baseline change that meets the rule again: History never says AWS revised it', async () => {
+    const d = { ...mainDays().find((x) => x.status === 'withdrawn')!, status: 'open' as const, spend: 64, revisedSpend: null, withdrawnAt: null, statusBeforeWithdrawal: null, first: { spend: 64 } }
+    const entry = (reason: string, to: 'open' | 'withdrawn', at: string) => ({ dayId: d.id, actor: 'system', from: null, to, reason, note: null, details: { spend: 64, baseline: 50 }, at })
+    await renderMain([d], { detail: async () => ok(detailFor([d], { history: [
+      entry('no_longer_qualifies', 'withdrawn', '2026-11-24T08:00:00.000Z'), entry('requalified', 'open', '2026-11-25T08:00:00.000Z'),
+    ] })) })
+    fireEvent.click(within(groupRows()[0]).getByRole('button', { name: /View details/ }))
+    const history = (await within(await screen.findByTestId('anomaly-detail')).findByTestId('detail-history'))
+    await waitFor(() => expect(history.textContent).toContain('After a later check, Nov 19 meets the rule again.'))
+    expect(history.textContent).toContain('After a later check, Nov 19 no longer meets the rule (withdrawn)')
+    expect(history.textContent).not.toContain('AWS revised')
+  })
+
+  it('the same day, with AWS having revised its spend down and back up: both History lines say so', async () => {
+    const d = { ...mainDays().find((x) => x.status === 'withdrawn')!, status: 'open' as const, spend: 64, revisedSpend: null, withdrawnAt: null, statusBeforeWithdrawal: null, first: { spend: 64 } }
+    const entry = (reason: string, to: 'open' | 'withdrawn', spend: number, at: string) => ({ dayId: d.id, actor: 'system', from: null, to, reason, note: null, details: { spend }, at })
+    await renderMain([d], { detail: async () => ok(detailFor([d], { history: [
+      entry('no_longer_qualifies', 'withdrawn', 31, '2026-11-24T08:00:00.000Z'), entry('requalified', 'open', 64, '2026-11-25T08:00:00.000Z'),
+    ] })) })
+    fireEvent.click(within(groupRows()[0]).getByRole('button', { name: /View details/ }))
+    const history = (await within(await screen.findByTestId('anomaly-detail')).findByTestId('detail-history'))
+    // Both lists say it: desktop and phone.
+    await waitFor(() => expect(history.textContent!.split('AWS revised Nov 19; it meets the rule again')).toHaveLength(3))
+    expect(history.textContent!.split('AWS revised Nov 19; it no longer meets the rule (withdrawn)')).toHaveLength(3)
   })
 
   // O-8: withdrawn because its baseline moved. Nothing on the row or in the panel may say AWS revised the day.

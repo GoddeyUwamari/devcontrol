@@ -407,9 +407,10 @@ const EVALUATION_HISTORY_DAYS = 14
  * How many of the latest finished days were actually evaluated (O-7). Each run
  * looks at the latest 30 finished days, and a day is evaluated only when 14
  * finished days of history lie before it, so an account with H finished days
- * of history has H - 14 evaluated days, at most 30. With more than one shown
- * account: the smallest count of those with any, so the sentence is true for
- * each of them. null when a run didn't record its history.
+ * of history has H - 14 evaluated days, at most 30. That is the most any of its
+ * services had: one with a shorter history had fewer. With more than one shown
+ * account: the smallest count of those with any (one with none isn't counted).
+ * So the texts say "up to the last N". null when a run didn't record its history.
  */
 export function evaluatedDays(coverage: ReadonlyArray<AccountCoverage>): number | null {
   const runs = coverage.filter((c) => !c.collectingHistory).map((c) => c.lastSuccessfulDetection).filter((r) => r !== null)
@@ -425,7 +426,7 @@ export function nothingFlaggedText(days: number | null, someTooNew: boolean): { 
   if (days === 0) return { title: 'No finished day checked yet', body: `No finished day is eligible for comparison yet. ${below}` }
   const title = days === null ? 'No unusual daily spend in the finished days checked'
     : days === 1 ? 'No unusual daily spend on the latest finished day'
-      : `No unusual daily spend in the last ${days} finished days`
+      : `No unusual daily spend in up to the last ${days} finished days`
   return { title, body: `${someTooNew ? 'No day met the rule for the services checked.' : 'No day met the rule.'} ${below}` }
 }
 
@@ -433,7 +434,7 @@ export function nothingFlaggedText(days: number | null, someTooNew: boolean): { 
 export function checkedDaysLabel(days: number | null): string {
   if (days === null) return 'In the finished days checked'
   if (days === 0) return 'No finished day checked yet'
-  return days === 1 ? 'Checked the latest finished day' : `Checked the last ${days} finished days`
+  return days === 1 ? 'Checked the latest finished day' : `Checked up to the last ${days} finished days`
 }
 
 /** Too-new services across the shown accounts, unique by raw name, in label order. */
@@ -519,8 +520,12 @@ export function creditBannerText(b: CreditBanner, account: string): { title: str
  * baseline moved, so nothing may say AWS revised the day.
  */
 export function spendUnchanged(d: AnomalyDay): boolean {
-  return d.revisedSpend !== null
-    && (Math.abs(d.revisedSpend - d.spend) < ZERO || formatMoney(d.revisedSpend) === formatMoney(d.spend))
+  return d.revisedSpend !== null && sameSpend(d.revisedSpend, d.spend)
+}
+
+/** Two figures for one day's spend that differ by less than half a cent, or print the same. */
+function sameSpend(a: number, b: number): boolean {
+  return Math.abs(a - b) < ZERO || formatMoney(a) === formatMoney(b)
 }
 
 /** "AWS revised this day from $64.00 to $31.00, below the rule's threshold. Kept for your records." */
@@ -893,17 +898,44 @@ const USER_VERB: Partial<Record<AnomalyStatus, string>> = {
 }
 
 /**
+ * The system entries where the day's own spend had changed, so only those say
+ * "AWS revised" (review L-1): a day can also leave or meet the rule because its
+ * baseline moved. Each entry's recorded spend is compared with the spend before
+ * it: for a withdrawal, the flagged figure (the last one for a day withdrawn
+ * now, else the one it was first flagged or last requalified with); for a day
+ * that meets the rule again, the withdrawal's. A figure that isn't recorded
+ * never counts as a change.
+ */
+function revisedEntries(sorted: ReadonlyArray<HistoryEntry>, days: ReadonlyArray<AnomalyDay>, firstSpend: ReadonlyMap<string, number>): Set<HistoryEntry> {
+  const out = new Set<HistoryEntry>()
+  for (const d of days) {
+    const mine = sorted.filter((e) => e.dayId === d.id && e.actor === 'system')
+    const lastWithdrawal = d.status === 'withdrawn' ? mine.filter((e) => e.reason === 'no_longer_qualifies').pop() : undefined
+    let before: number | null = firstSpend.get(d.id) ?? null
+    for (const e of mine) {
+      if (e.reason !== 'no_longer_qualifies' && e.reason !== 'requalified') continue
+      const recorded = typeof e.details?.spend === 'number' ? e.details.spend : null
+      const from = e === lastWithdrawal ? d.spend : before
+      const to = recorded ?? (e === lastWithdrawal ? d.revisedSpend : null)
+      if (from !== null && to !== null && !sameSpend(from, to)) out.add(e)
+      before = to
+    }
+  }
+  return out
+}
+
+/**
  * The group's history, oldest first. One user action across several days (a
  * group action: one call per day) is one line; detection of a later day of the
  * group is "<day> added to this anomaly".
  */
 export function historyLines(entries: ReadonlyArray<HistoryEntry>, days: ReadonlyArray<AnomalyDay>,
-  nameOf: (actor: string) => string, compact: boolean): HistoryLine[] {
+  nameOf: (actor: string) => string, compact: boolean, firstSpend: ReadonlyMap<string, number> = new Map()): HistoryLine[] {
   const dayOf = new Map(days.map((d) => [d.id, d.usageDay]))
   // S-2: a withdrawn day's figures from when it was flagged are history only.
   const wasOf = new Map(days.filter((d) => d.status === 'withdrawn').map((d) => [d.id, ` · was ${formatMoney(d.spend)}, ${SEVERITY_LABEL[d.severity]}`]))
-  const unchanged = new Set(days.filter((d) => d.status === 'withdrawn' && spendUnchanged(d)).map((d) => d.id))
   const mine = entries.filter((e) => dayOf.has(e.dayId)).sort((a, b) => a.at.localeCompare(b.at))
+  const revised = revisedEntries(mine, days, firstSpend)
   const firstDay = [...dayOf.values()].sort()[0]
   const lines: HistoryLine[] = []
   const merged: Array<{ e: HistoryEntry; dayIds: string[] }> = []
@@ -924,11 +956,11 @@ export function historyLines(entries: ReadonlyArray<HistoryEntry>, days: Readonl
         text = (day === firstDay ? `Flagged once ${dayLabel(day)} was finished` : compact ? `${dayLabel(day)} added` : `${dayLabel(day)} added to this anomaly`)
           + (wasOf.get(e.dayId) ?? '')
       } else if (e.reason === 'no_longer_qualifies') {
-        text = unchanged.has(e.dayId)
-          ? `After a later check, ${dayLabel(day)} no longer meets the rule (withdrawn)`
-          : `AWS revised ${dayLabel(day)}; it no longer meets the rule (withdrawn)`
+        text = revised.has(e)
+          ? `AWS revised ${dayLabel(day)}; it no longer meets the rule (withdrawn)`
+          : `After a later check, ${dayLabel(day)} no longer meets the rule (withdrawn)`
       } else if (e.reason === 'requalified') {
-        text = `AWS revised ${dayLabel(day)}; it meets the rule again`
+        text = revised.has(e) ? `AWS revised ${dayLabel(day)}; it meets the rule again` : `After a later check, ${dayLabel(day)} meets the rule again.`
       } else {
         text = `${STATUS_LABEL[e.to]} (${dayLabel(day)})`
       }

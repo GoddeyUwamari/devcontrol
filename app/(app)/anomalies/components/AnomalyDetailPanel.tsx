@@ -103,8 +103,10 @@ export function AnomalyDetailPanel({ group, account, detail, chart, detailState,
   const thresholds = thresholdsOf(detail?.day && (detail.day as unknown as { thresholds?: unknown }).thresholds)
   const flagged = new Set(group.days.map((d) => d.usageDay))
   const ids = new Set(group.days.map((d) => d.id))
-  const history = detail ? historyLines(detail.history.filter((h) => ids.has(h.dayId)), group.days, nameOf, false) : []
-  const historyPhone = detail ? historyLines(detail.history.filter((h) => ids.has(h.dayId)), group.days, nameOf, true) : []
+  // What each day was first flagged with: a day open again carries only its latest figures (review L-1).
+  const firstSpend = new Map((detail?.group.days ?? []).flatMap((d) => (typeof d.first?.spend === 'number' ? [[d.id, d.first.spend] as const] : [])))
+  const history = detail ? historyLines(detail.history.filter((h) => ids.has(h.dayId)), group.days, nameOf, false, firstSpend) : []
+  const historyPhone = detail ? historyLines(detail.history.filter((h) => ids.has(h.dayId)), group.days, nameOf, true, firstSpend) : []
   const userActed = detail?.history.some((h) => ids.has(h.dayId) && h.actor !== 'system') ?? false
   const evidence: CreditEvidence = detail?.creditEvidence ?? { state: 'unknown' }
   const credit = detail ? creditSentence(evidence, detail.creditNote, group.service, creditSince) : null

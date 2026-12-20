@@ -281,7 +281,9 @@ describe('Dashboard AI summary -- monitoring, security, recommendations', () => 
 
   it('System Status is the CloudWatch alarm state (A-D10): a real zero is stated as zero in ALARM, never "no outages"', async () => {
     const zero = await run({ alarmsInAlarm: 0 });
-    expect(zero.prompt).toContain('CloudWatch alarms in us-east-1: 0 in ALARM, 4 configured (current state only). DevControl does not detect outages, incidents, or anomalies: never infer that there are none.');
+    expect(zero.prompt).toContain("CloudWatch alarms in us-east-1: 0 in ALARM, 4 configured (current state only). DevControl does not detect outages or incidents. Cost anomaly results aren't included in this summary; see the Anomalies page.");
+    // Review M-1: DevControl does detect cost anomalies, so no line of the prompt may say it doesn't.
+    expect(zero.prompt).not.toMatch(/(does not|doesn't) (detect|provide)[^.]*anomal/i);
     expect(zero.result.systemStatus).toBe(`No CloudWatch alarms are in ALARM in us-east-1 as of ${ALARMS_AT}. See Operational Health for details.`);
 
     jest.restoreAllMocks();

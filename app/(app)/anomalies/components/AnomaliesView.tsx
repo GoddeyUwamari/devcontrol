@@ -193,7 +193,7 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
     : null
 
   const tabEmpty = tab === 'open' && state.kind === 'checked'
-    ? `No open anomalies for these filters in the last ${filters.period} finished days.`
+    ? `No open anomalies for these filters in up to the last ${filters.period} finished days.`
     : `No ${tab === 'all' ? '' : `${TABS.find((t) => t.key === tab)!.label.toLowerCase()} `}anomalies for these filters.`
 
   return (
@@ -404,7 +404,7 @@ function SummaryCards({ state, summary, evaluated, tooNew, checkedDays }: {
         <p className={label}>{both('Open anomalies', 'Open')}</p>
         <p className={none ? muted : big}>{none ? '—' : summary.openGroups}</p>
         <p className={sub}>{none ? 'Not checked yet' : quiet ? checkedDays
-          : both(`${summary.openDays} flagged ${summary.openDays === 1 ? 'day' : 'days'} · last 30 finished days`, `${summary.openDays} flagged ${summary.openDays === 1 ? 'day' : 'days'}`)}</p>
+          : both(`${summary.openDays} flagged ${summary.openDays === 1 ? 'day' : 'days'} · up to the last 30 finished days`, `${summary.openDays} flagged ${summary.openDays === 1 ? 'day' : 'days'}`)}</p>
       </div>
       <div className={card} data-testid="card-severity">
         <p className={label}>{both('Highest severity', 'Highest')}</p>

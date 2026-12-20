@@ -36,6 +36,8 @@ export interface AnomalyDay {
   /** The day's spend after AWS revised it (withdrawn days only). */
   revisedSpend: number | null
   statusBeforeWithdrawal: Exclude<AnomalyStatus, 'withdrawn'> | null
+  /** The figures the day was first flagged with; only in GET /api/cost-anomalies/:id. */
+  first?: { spend?: number } | null
 }
 
 export interface TooNewService {
