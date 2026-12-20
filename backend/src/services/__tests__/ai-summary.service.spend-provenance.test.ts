@@ -47,6 +47,7 @@ import { AIChatContextRepository } from '../../repositories/ai-chat-context.repo
 import { AIInsightsService } from '../ai-insights.service';
 import { AISummaryController } from '../../controllers/ai-summary.controller';
 import { COMPARISON_BASIS, type ChatContext } from '../ai-chat.service';
+import * as contextContract from '../ai-context-contract';
 import { collectSection, type CostExplorerScope, type InventoryScope } from '../ai-context-contract';
 
 const ORG = '11111111-1111-1111-1111-111111111111';
@@ -390,6 +391,15 @@ describe('Dashboard AI summary -- tenant and caching', () => {
   it('fails closed without an organization id', async () => {
     mockDependencies();
     await expect(new AISummaryService().getSummary('')).rejects.toThrow(/organizationId is required/);
+  });
+
+  // Review N-1: bump this with PROMPT_VERSION whenever the prompt's text changes, so a summary saved from the old text isn't reused.
+  it('the cache fingerprint carries the current prompt version', async () => {
+    mockDependencies();
+    const fingerprint = jest.spyOn(contextContract, 'evidenceFingerprint');
+    await new AISummaryService().getSummary(ORG);
+    expect(fingerprint).toHaveBeenCalledTimes(1);
+    expect(fingerprint.mock.calls[0][0].promptVersion).toBe('dashboard-summary-v8');
   });
 
   it('caches per organization on the evidence fingerprint', async () => {

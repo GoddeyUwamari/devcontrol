@@ -240,6 +240,15 @@ describe('/anomalies: the main board', () => {
     expect(groupRows()).toHaveLength(6)
   })
 
+  // Review N-1: the period is an upper limit, as in the other coverage texts (L-4).
+  it('no open anomaly matches the filters: the message says "up to" the chosen period', async () => {
+    await renderMain(mainDays().filter((d) => d.severity === 'high'))
+    fireEvent.change(screen.getByTestId('severity-filter'), { target: { value: 'low' } })
+    expect(screen.getByTestId('anomalies-table-empty').textContent).toBe('No open anomalies for these filters in up to the last 30 finished days.')
+    fireEvent.change(screen.getByTestId('period-filter'), { target: { value: '7' } })
+    expect(screen.getByTestId('anomalies-table-empty').textContent).toBe('No open anomalies for these filters in up to the last 7 finished days.')
+  })
+
   it('filters: severity, service, period and account narrow the rows and the counts', async () => {
     await renderMain()
     fireEvent.change(screen.getByTestId('severity-filter'), { target: { value: 'high' } })

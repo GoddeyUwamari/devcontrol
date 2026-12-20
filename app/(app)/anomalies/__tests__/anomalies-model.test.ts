@@ -365,6 +365,12 @@ describe('withdrawn detail (S-2)', () => {
         'AWS revised Nov 19; it no longer meets the rule (withdrawn)',
       ])
     })
+    // Review N-1: a day withdrawn now is compared with its last flagged figure, not the first one.
+    it('AWS revised it while it was flagged ($64.00 to $70.00), then only the baseline moved: not "AWS revised"', () => {
+      expect(texts({ ...w, spend: 70, revisedSpend: 70 }, [entry(1, 'no_longer_qualifies', 70)], 64)).toEqual([
+        'After a later check, Nov 19 no longer meets the rule (withdrawn)',
+      ])
+    })
     it('a figure that was not recorded is never called a revision', () => {
       expect(texts(open, [entry(1, 'no_longer_qualifies', 31), entry(2, 'requalified', null)], null)).toEqual([
         'After a later check, Nov 19 no longer meets the rule (withdrawn)', 'After a later check, Nov 19 meets the rule again.',

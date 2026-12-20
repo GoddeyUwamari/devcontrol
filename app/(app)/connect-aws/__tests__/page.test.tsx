@@ -185,8 +185,9 @@ describe('Connect AWS page: Cost Explorer billing note (CE1-D8, replaces DB-D16)
     renderPage()
     const note = await screen.findByTestId('cost-explorer-billing-note')
     expect(note.textContent).toBe(
-      'Cost Explorer bills USD 0.01 per request to your AWS account. DevControl reuses each result for up to 4 hours and fetches fresh data after 00:00 UTC, so a day of use by one or two people typically makes 3–9 requests (USD 0.03–0.09), plus about 3 after each DevControl update. Opening Cost Optimization, the Fargate breakdown on the Costs page, or the 6-month or 1-year cost views each add one request; Check again adds one or two requests; each scheduled cost report adds up to two; connecting an account adds two or three. Spend-anomaly checks (Optimization Engine plan and above) and the weekly summary email (all plans) make background Cost Explorer requests. AWS bills USD 0.01 per page of results, so the cost depends on how much data your account returns.'
+      'Cost Explorer bills per request to your AWS account. DevControl reuses each result for up to 4 hours and fetches fresh data after 00:00 UTC, so a day of use by one or two people typically makes 3–9 requests (USD 0.03–0.09), plus about 3 after each DevControl update. Opening Cost Optimization, the Fargate breakdown on the Costs page, or the 6-month or 1-year cost views each add one request; Check again adds one or two requests; each scheduled cost report adds up to two; connecting an account adds two or three. Spend-anomaly checks (Optimization Engine plan and above) and the weekly summary email (all plans) make background Cost Explorer requests. AWS bills USD 0.01 per page of results, so the cost depends on how much data your account returns.'
     )
+    expect(note.textContent!.split('USD 0.01')).toHaveLength(2) // the price is stated once
     expect(screen.getAllByTestId('cost-explorer-billing-note')).toHaveLength(1)
   })
 })
