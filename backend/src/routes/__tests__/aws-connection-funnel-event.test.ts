@@ -198,6 +198,35 @@ describe('POST /api/aws/accounts -- aws_connection_completed funnel event', () =
     expect(rows[0].event_category).toBe('funnel');
   });
 
+  it('MA-D13: the funnel event stores only the last four digits; the audit row and the connection keep the full account ID', async () => {
+    const orgId = await insertOrg();
+    const userId = await insertUser(orgId);
+    stubAuth(userId, orgId);
+    jest.spyOn(AWSResourceDiscoveryService.prototype, 'discoverAllResources').mockResolvedValue({
+      job_id: 'stub-job', resources_discovered: 0, resources_updated: 0, resources_deleted: 0, errors: [],
+    } as any);
+    const accountId = uniqueAccountId();
+
+    const response = await fetch(`${baseUrl}/accounts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer test-token' },
+      body: JSON.stringify({ roleArn: `arn:aws:iam::${accountId}:role/DevControlRole-${uniqueSuffix()}` }),
+    });
+    expect(response.status).toBe(201);
+
+    const events = (await pool.query('SELECT event_name, properties FROM analytics_events WHERE organization_id = $1', [orgId])).rows;
+    expect(events.find((e) => e.event_name === 'aws_connection_completed').properties).toEqual({ accountLast4: accountId.slice(-4) });
+    expect(JSON.stringify(events)).not.toContain(accountId);
+
+    const audit = await pool.query(`SELECT metadata FROM audit_logs WHERE organization_id = $1 AND action = 'aws_account.connected'`, [orgId]);
+    expect(audit.rows).toHaveLength(1);
+    expect(JSON.stringify(audit.rows[0].metadata)).toContain(accountId);
+
+    // Matching and the stored relation still use the full ID.
+    const connection = await pool.query('SELECT account_id FROM aws_accounts WHERE org_id = $1', [orgId]);
+    expect(connection.rows).toEqual([{ account_id: accountId }]);
+  });
+
   it('a second connect attempt for an already-connected org gets 409 and does NOT emit a second event', async () => {
     const orgId = await insertOrg();
     const userId = await insertUser(orgId);

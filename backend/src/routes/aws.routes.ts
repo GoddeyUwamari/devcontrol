@@ -42,7 +42,7 @@ import { notifyAwsConnectedAlert } from '../services/founder-alerts.service'
 import { OrganizationAccessError, requireCurrentRole } from '../services/organization-authorization'
 import { auditEvents, auditRequestContext } from '../services/auditEvents.service'
 import { checkNewConnectionRoleArn, DEVCONTROL_ROLE_NAME_PREFIX } from '../utils/devcontrolRoleArn'
-import { parseAccountIdFromArn, parseAwsAccountId } from '../utils/awsAccountId'
+import { awsAccountLast4, parseAccountIdFromArn, parseAwsAccountId } from '../utils/awsAccountId'
 import { PLATFORM_AWS_UNAVAILABLE_MESSAGE } from '../services/platform-sts'
 import { checkConnectRole, type RoleCheckFailure, type RoleCheckPolicy } from '../services/connect-role-check'
 import { rightsizingProbeOutcome, runPermissionCheck, type OptionalProbeClients, type PermissionCheckReport, type ProbeClients } from '../services/connect-permission-check'
@@ -554,11 +554,13 @@ async function connectAdmitted(req: Request, res: Response, orgId: string, decod
     // RETURNING already guarantees this branch executes exactly once per
     // org (a second attempt hits the 409 above instead), so no additional
     // dedupe guard is needed.
+    const last4 = awsAccountLast4(accountId)
     await trackFunnelEvent({
       organizationId: orgId,
       userId: req.user!.userId,
       eventName: 'aws_connection_completed',
-      properties: { accountId },
+      // MA-D13: the last four digits only. The audit event below keeps the full ID.
+      properties: last4 ? { accountLast4: last4 } : {},
     })
 
     // Founder alert (growth PR-A): only past the successful INSERT above (the
