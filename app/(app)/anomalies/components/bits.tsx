@@ -18,7 +18,7 @@ export const ABOVE_TEXT: Record<AnomalySeverity, string> = {
   low: 'text-ink-muted',
 }
 
-const STATUS_DOT: Record<AnomalyStatus, string> = {
+export const STATUS_DOT: Record<AnomalyStatus, string> = {
   open: 'bg-[#DC2626]',
   acknowledged: 'bg-[#F59E0B]',
   resolved: 'bg-[#10B981]',
@@ -51,27 +51,14 @@ export function SeverityPill({ severity, size = 'row', struck = false, className
   )
 }
 
-export function StatusLabel({ status, withdrawnAt, was, stacked = false, className }: {
+export function StatusLabel({ status, withdrawnAt, was, className }: {
   status: AnomalyStatus
   withdrawnAt?: string | null
   /** A withdrawn group's status before it was withdrawn (statusBeforeWithdrawal). */
   was?: string | null
-  /** The list rows: a withdrawn group on two lines, "Withdrawn Nov 24" above a smaller "was Open". */
-  stacked?: boolean
   className?: string
 }) {
   const label = status === 'withdrawn' && withdrawnAt ? `Withdrawn ${dayLabel(withdrawnAt.slice(0, 10))}` : STATUS_LABEL[status]
-  if (stacked && status === 'withdrawn') {
-    return (
-      <span data-testid="status-label" className={cn('inline-flex items-start gap-1.5 text-ink-muted', className)}>
-        <span aria-hidden="true" className={cn('mt-1.5 h-[7px] w-[7px] shrink-0 rounded-full', STATUS_DOT[status])} />
-        <span>
-          <span className="block whitespace-nowrap">{label}</span>{' '}
-          {was && <span className="block text-label font-normal text-ink-muted" data-testid="status-before">was {was}</span>}
-        </span>
-      </span>
-    )
-  }
   const text = status === 'withdrawn' && was ? `${label} · was ${was}` : label
   return (
     <span data-testid="status-label" className={cn('inline-flex items-center gap-1.5', status === 'withdrawn' ? 'text-ink-muted' : 'text-slate-700', className)}>

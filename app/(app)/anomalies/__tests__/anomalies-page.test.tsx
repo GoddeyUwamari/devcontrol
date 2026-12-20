@@ -561,7 +561,7 @@ describe('/anomalies: states A–E', () => {
     await renderMain(days)
     fireEvent.click(screen.getByTestId('tab-withdrawn'))
     expect(within(groupRows()[0]).getByTestId('withdrawn-sentence').textContent).toContain('from $64.00 to $31.00')
-    expect(groupRows()[0].textContent).toContain('Withdrawn Nov 24 was Open')
+    expect(groupRows()[0].textContent).toContain('Withdrawn Nov 24 · was Open')
     fireEvent.click(within(groupRows()[0]).getByRole('button', { name: /View details/ }))
     const panel = await screen.findByTestId('anomaly-detail')
     expect(within(panel).getByTestId('detail-withdrawn').textContent).toBe('AWS revised this day and it no longer meets the rule. Kept for your records.')
@@ -573,16 +573,57 @@ describe('/anomalies: states A–E', () => {
     const days = mainDays().filter((d) => d.status === 'withdrawn').map((d) => ({ ...d, statusBeforeWithdrawal: 'acknowledged' as const }))
     await renderMain(days)
     fireEvent.click(screen.getByTestId('tab-withdrawn'))
-    // Table and phone list: two lines, the second smaller and muted. The panel's header line keeps one.
+    // Table and phone list: "Withdrawn" above a smaller, muted date and status. The panel's header line keeps one line.
     for (const el of [groupRows()[0], screen.getByTestId('anomalies-list')]) {
       const label = within(el).getByTestId('status-label')
-      expect(label.textContent).toBe('Withdrawn Nov 24 was Acknowledged')
+      expect(label.textContent).toBe('Withdrawn Nov 24 · was Acknowledged')
       const second = within(label).getByTestId('status-before')
-      expect(second.textContent).toBe('was Acknowledged')
+      expect(second.textContent).toBe('Nov 24 · was Acknowledged')
+      expect(within(label).queryByTestId('earlier-statuses')).toBeNull()
       expect(second.className.split(' ')).toEqual(expect.arrayContaining(['block', 'text-label', 'text-ink-muted']))
     }
     fireEvent.click(within(groupRows()[0]).getByRole('button', { name: /View details/ }))
     expect(within(await screen.findByTestId('anomaly-detail')).getByTestId('status-label').textContent).toBe('Withdrawn Nov 24 · was Acknowledged')
+  })
+
+  // Founder ruling, fix round 2: every combination of earlier statuses. With several, the line gives their number, and
+  // the screen-reader text and the tooltip give all of them.
+  const EARLIER = [['open', 'Open'], ['acknowledged', 'Acknowledged'], ['resolved', 'Resolved'], ['not_anomaly', 'Not an anomaly']] as const
+  const combinations = Array.from({ length: 15 }, (_, i) => EARLIER.filter((_s, bit) => (i + 1) & (1 << bit)))
+  const withdrawnRun = (statuses: typeof combinations[number]) => statuses.map(([statusBeforeWithdrawal], i) => day({
+    id: `00000000-0000-4000-8000-00000000e0${i}0`, service: S3, usageDay: `2026-11-${20 + i}`, spend: 64, baseline: 24, above: 40, severity: 'medium',
+    status: 'withdrawn', withdrawnAt: '2026-11-24T08:00:00.000Z', revisedSpend: 31, statusBeforeWithdrawal,
+  }))
+  const phrase = (names: string[]) => names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
+
+  it.each(combinations.map((c) => [phrase(c.map(([, name]) => name)), c] as const))('E: earlier statuses in full, table and phone list: %s', async (full, statuses) => {
+    await renderMain(withdrawnRun(statuses))
+    fireEvent.click(screen.getByTestId('tab-withdrawn'))
+    expect(groupRows()).toHaveLength(1)
+    for (const el of [groupRows()[0], screen.getByTestId('anomalies-list')]) {
+      const label = within(el).getByTestId('status-label')
+      if (statuses.length === 1) {
+        expect(label.textContent).toBe(`Withdrawn Nov 24 · was ${full}`)
+        continue
+      }
+      const trigger = within(label).getByRole('button', { name: `${statuses.length} earlier statuses: ${full}` })
+      expect(trigger.querySelector('.sr-only')!.textContent).toBe(`: ${full}`)
+      // Never a button inside the card's button.
+      expect(trigger.parentElement!.closest('button')).toBeNull()
+      const tip = `Statuses before it was withdrawn: ${full}`
+      expect(screen.queryByRole('tooltip')).toBeNull()
+      fireEvent.focus(trigger)
+      expect((await screen.findByRole('tooltip')).textContent).toBe(tip)
+      fireEvent.keyDown(document, { key: 'Escape' })
+      await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull())
+      fireEvent.pointerDown(trigger, { pointerType: 'touch' })
+      fireEvent.click(trigger)
+      expect((await screen.findByRole('tooltip')).textContent).toBe(tip)
+      // The tap is the tooltip's, not the card's.
+      expect(screen.queryByTestId('anomaly-detail')).toBeNull()
+      fireEvent.keyDown(document, { key: 'Escape' })
+      await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull())
+    }
   })
 
   // O-8: withdrawn because its baseline moved. Nothing on the row or in the panel may say AWS revised the day.

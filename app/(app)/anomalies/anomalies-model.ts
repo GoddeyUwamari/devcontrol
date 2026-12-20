@@ -590,10 +590,14 @@ export function withdrawnChartPoints(points: ReadonlyArray<ChartPoint>, days: Re
   return points.map((p) => (revised.has(p.date) ? { ...p, spend: revised.get(p.date) as number } : p))
 }
 
-/** The status a withdrawn group had before, for "Withdrawn Nov 24 · was Acknowledged" (O-10); null when none was recorded. */
+/** The different statuses a withdrawn group's days had before (O-10), in day order. */
+export function statusesBeforeWithdrawal(days: ReadonlyArray<AnomalyDay>): string[] {
+  return [...new Set(days.map((d) => d.statusBeforeWithdrawal).filter((s) => s !== null))].map((s) => STATUS_LABEL[s])
+}
+
+/** The same as one phrase, for the panel's "Withdrawn Nov 24 · was Acknowledged"; null when none was recorded. */
 export function statusBeforeWithdrawal(days: ReadonlyArray<AnomalyDay>): string | null {
-  const before = [...new Set(days.map((d) => d.statusBeforeWithdrawal).filter((s) => s !== null))]
-  return before.length ? listLabel(before.map((s) => STATUS_LABEL[s])) : null
+  return listLabel(statusesBeforeWithdrawal(days)) || null
 }
 
 // ─── "Spend changes by service" (existing 90-day trend; no new request) ───
