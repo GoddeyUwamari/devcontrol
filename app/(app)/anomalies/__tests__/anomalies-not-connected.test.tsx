@@ -1,6 +1,6 @@
 /**
  * PR4c empty states, /anomalies (Anomaly Detection). With no AWS account connected:
- *   - below Optimization Engine: the title, subtitle and Coming-soon chip, and the shared card, in place of the bare plan lock;
+ *   - below Optimization Engine: the title, the plan the feature is on (O-11: not "Coming soon") and the shared card, in place of the bare plan lock;
  *   - on the plan: the page with the card below its tiles, and no "N active anomalies", Active / All tabs,
  *     "Priority Issues (N)", filter row, Resolve / Ignore / Assign selected or custom rules panel.
  * Connected (or when the check fails) the page is today's: the plan lock below the plan, everything above it.
@@ -58,6 +58,7 @@ function renderPage() {
 }
 
 const SUBTITLE = 'Anomaly detection on measured AWS data is coming soon. Nothing is being monitored here yet.'
+const BELOW_PLAN_SUBTITLE = 'Unusual daily AWS spend, by service. Anomaly detection is on the Optimization Engine plan.'
 const PLAN_LOCK = 'On the Optimization Engine plan'
 
 function expectNoAnomalyActions() {
@@ -72,13 +73,14 @@ function expectNoAnomalyActions() {
 }
 
 describe('PR4c: /anomalies with no AWS account connected', () => {
-  it('free: title, subtitle, Coming soon and the card in place of the plan lock', async () => {
+  it('free: title, the plan it is on and the card in place of the plan lock; never "coming soon"', async () => {
     renderPage()
     const card = await screen.findByTestId('not-connected-card')
     expect(card.textContent).toBe('No AWS account connectedConnect AWS account')
     expect(screen.getByRole('heading', { level: 1, name: 'Anomaly Detection' })).toBeInTheDocument()
-    expect(screen.getByText(SUBTITLE)).toBeInTheDocument()
-    expect(screen.getByText('Coming soon')).toBeInTheDocument()
+    expect(screen.getByText(BELOW_PLAN_SUBTITLE)).toBeInTheDocument()
+    expect(screen.getByText('Optimization Engine plan')).toBeInTheDocument()
+    expect(document.body.textContent).not.toMatch(/coming soon|Nothing is being monitored/i)
     expect(screen.queryByText(PLAN_LOCK)).toBeNull()
     expect(screen.queryByRole('link', { name: 'See plans' })).toBeNull()
     expectNoAnomalyActions()

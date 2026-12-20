@@ -40,7 +40,7 @@ import systemIntelligenceService from '../../../system-intelligence.service';
 import type { ProviderDefinition } from '../types';
 import { lowActivityMetadata } from '../../../__tests__/helpers/low-activity-fixture';
 import { DATA_SOURCES } from '../data-sources';
-import { LOW_ACTIVITY_FINDING_RULE } from '../render';
+import { LOW_ACTIVITY_FINDING_RULE, statusPhrase } from '../render';
 
 const ORG = '00000000-0000-4000-8000-0000000000c3';
 const NOW = new Date('2026-11-06T12:00:00.000Z');
@@ -441,9 +441,16 @@ describe('security.top_risk with no current evaluation (review M2)', () => {
   });
 });
 
-describe('sources DevControl does not have', () => {
-  it('anomalies (A-D11) and alert history (A-D10) are not_built -- never available, never empty', async () => {
-    expect(await collectProvider(anomaliesProvider, ctx())).toMatchObject({ state: 'not_built', data: null, reason: 'DevControl does not detect cost anomalies yet' });
+describe('sources no context carries', () => {
+  it('anomalies (O-2): missing from this answer, with where they are -- never "DevControl doesn\'t provide this", never available, never empty', async () => {
+    const section = await collectProvider(anomaliesProvider, ctx());
+    expect(section).toMatchObject({ state: 'unavailable', data: null, reason: "Cost anomaly results aren't included in this answer; see the Anomalies page." });
+    const line = statusPhrase(section);
+    expect(line).toBe("not available: Cost anomaly results aren't included in this answer; see the Anomalies page");
+    expect(line).not.toMatch(/doesn't provide|does not detect|never offer it/);
+  });
+
+  it('alert history (A-D10) is not_built -- never available, never empty', async () => {
     expect(await collectProvider(alertHistoryProvider, ctx())).toMatchObject({ state: 'not_built', data: null });
   });
 });

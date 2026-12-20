@@ -20,11 +20,13 @@ export function niceTop(max: number): number {
   return Math.ceil(max / magnitude) * magnitude
 }
 
-export function DetailChart({ points, flagged, withdrawn = false, service, variant }: {
+export function DetailChart({ points, flagged, withdrawn = false, sameSpend = false, service, variant }: {
   points: ChartPoint[]
   flagged: ReadonlySet<string>
   /** The group was withdrawn: its days are marked as revised, not flagged. */
   withdrawn?: boolean
+  /** Withdrawn although a day's own spend didn't change (O-8): the label doesn't say AWS revised it. */
+  sameSpend?: boolean
   service: string
   variant: 'desktop' | 'phone'
 }) {
@@ -60,7 +62,7 @@ export function DetailChart({ points, flagged, withdrawn = false, service, varia
   const labelY = marked.length ? Math.max(12, Math.min(...marked.map(({ p }) => y(p.spend))) - 14) : 0
   const mid = Math.floor((points.length - 1) / 2)
   const aria = `${service} daily spend over ${points.length} finished days, ${dayLabel(points[0].date)} to ${dayLabel(points[points.length - 1].date)}`
-    + (label && withdrawn ? `, ${label} revised by AWS and no longer flagged` : '')
+    + (label && withdrawn ? `, ${label} ${sameSpend ? '' : 'revised by AWS and '}no longer flagged` : '')
     + (label && !withdrawn ? `, flagged on ${label}, highest ${formatMoney(Math.max(...marked.map(({ p }) => p.spend)))}` : '')
 
   return (

@@ -168,7 +168,7 @@ async function renderMain(days: AnomalyDay[] = mainDays(), api: Api = {}) {
 describe('/anomalies: the main board', () => {
   it('header: finished-through day, Checked today, account filter with both accounts', async () => {
     await renderMain()
-    expect(screen.getByTestId('finished-through').textContent).toBe('Finished days through Nov 27 (UTC); later days are still updating.')
+    expect(screen.getByTestId('finished-through').textContent).toBe('Finished days through Nov 27 (UTC); later days aren\'t finished or checked yet.')
     expect(screen.getByTestId('checked-at').textContent).toMatch(/^Checked today, /)
     const options = within(screen.getByTestId('account-filter')).getAllByRole('option').map((o) => o.textContent)
     expect(options).toEqual(['All accounts (2)', 'Production', 'Staging'])
@@ -403,13 +403,23 @@ describe('/anomalies: the main board', () => {
   })
 
   // F-7 (founder-approved wording): one sentence after the existing text, outside the desktop-only span, so it shows on phone too.
+  // O-4 (founder-approved wording) replaced the comparison: our dollar floor is lower than AWS's default, our percent floor isn't.
   it('the footnote ends with the AWS Cost Anomaly Detection sentence on desktop and phone', async () => {
     await renderMain()
     const footnote = screen.getByTestId('footnote')
-    const sentence = "Works alongside AWS Cost Anomaly Detection, with lower thresholds than AWS's default alert configuration and a note when credits may have ended."
+    const sentence = "You can use this alongside AWS Cost Anomaly Detection; DevControl doesn't read its results. DevControl flags from $5 above a service's usual day; AWS's default alerts start at $100."
     expect(footnote.textContent!.endsWith(`or how severe it is. ${sentence}`)).toBe(true)
     const desktopOnly = footnote.querySelector('.hidden.md\\:inline')
     expect(desktopOnly?.textContent).toBe(' or how severe it is')
+    expect(footnote.textContent).not.toMatch(/lower thresholds|credits may have ended/)
+  })
+
+  // O-1 (founder-approved wording).
+  it('the footnote says a usage increase is not shown while credits cover a service in full, on desktop and phone', async () => {
+    await renderMain()
+    const sentence = "While credits cover a service in full, its net spend is $0.00, so a usage increase doesn't show here until the credits stop covering it."
+    expect(screen.getByTestId('footnote').firstChild!.textContent).toContain(
+      `Credits AWS records without a service aren't included in any service's figures. ${sentence} Detection is a fixed rule`)
   })
 
   // Fix round 1, F-12 (founder-approved wording): the sentence names all five of PR-1's checks: the $5 and 50% floors,
@@ -456,10 +466,20 @@ describe('/anomalies: states A–E', () => {
     expect(screen.getByTestId('spend-changes')).toBeTruthy()
   })
 
+  // O-1 case D: with no finished day with spend (credits cover everything), the date would move forward every day.
+  it('B with 0 finished days of spend: still "Collecting history", and no date', async () => {
+    const r = run({ accountHistoryDays: 0 })
+    const cov = [coverage({ lastDetection: r, lastSuccessfulDetection: r, collectingHistory: { historyDays: 0, requiredDays: 14 } })]
+    await renderMain([], { list: async () => ok(list([], cov)) })
+    expect(screen.getByTestId('collecting-history').textContent).toBe(
+      'Collecting history: no finished days with spend yet.A service needs 14 finished days of spend before its days can be compared with a baseline.')
+    expect(document.body.textContent).not.toMatch(/Checks start around|0 of 14/)
+  })
+
   it('A: enough history, nothing unusual: the green panel and the quiet cards', async () => {
     await renderMain([], { list: async () => ok(list([], [coverage()])) })
     expect(screen.getByTestId('nothing-unusual').textContent).toBe(
-      'No unusual daily spend in the last 30 finished daysEvery service stayed within its usual range. Spend changes by service are still shown below.')
+      'No unusual daily spend in the last 30 finished daysNo day met the rule. Spend changes by service are still shown below.')
     expect(screen.getByTestId('card-open').textContent).toContain('0')
     expect(screen.getByTestId('card-open').textContent).toContain('Checked the last 30 finished days')
     expect(screen.getByTestId('card-severity').textContent).toContain('NoneNo day flagged')
@@ -481,12 +501,24 @@ describe('/anomalies: states A–E', () => {
   })
 
   // Fix round 2, S-4: with services too new to check, State A claims only the services that were checked.
-  it('A with services too new to check: "Every service checked stayed …", and the note naming them is shown', async () => {
+  // O-7: the number of days actually evaluated (each needs 14 finished days before it), not a fixed 30.
+  it.each([
+    [16, 'No unusual daily spend in the last 2 finished days', 'Checked the last 2 finished days', 'No day met the rule.'],
+    [15, 'No unusual daily spend on the latest finished day', 'Checked the latest finished day', 'No day met the rule.'],
+    [14, 'No finished day checked yet', 'No finished day checked yet', 'The next finished day is the first that can be checked.'],
+  ])('A with %i finished days of history: the panel and the card say how many days were evaluated', async (accountHistoryDays, title, card, body) => {
+    const r = run({ accountHistoryDays })
+    await renderMain([], { list: async () => ok(list([], [coverage({ lastDetection: r, lastSuccessfulDetection: r })])) })
+    expect(screen.getByTestId('nothing-unusual').textContent).toBe(`${title}${body} Spend changes by service are still shown below.`)
+    expect(screen.getByTestId('card-open').textContent).toContain(card)
+    expect(screen.getByTestId('card-open').textContent).not.toContain('30')
+  })
+
+  it('A with services too new to check: the rule is claimed only for the services checked, and the note naming them is shown', async () => {
     const tooNew = [{ service: 'Amazon Simple Queue Service', historyDays: 6, firstEvaluableDay: '2026-12-05' }]
     await renderMain([], { list: async () => ok(list([], [coverage({ servicesTooNew: tooNew })])) })
     expect(screen.getByTestId('nothing-unusual').textContent).toBe(
-      'No unusual daily spend in the last 30 finished daysEvery service checked stayed within its usual range. Spend changes by service are still shown below.')
-    expect(screen.getByTestId('nothing-unusual').textContent).not.toContain('Every service stayed')
+      'No unusual daily spend in the last 30 finished daysNo day met the rule for the services checked. Spend changes by service are still shown below.')
     expect(screen.getByTestId('too-new').textContent).toBe("1 service has fewer than 14 finished days and isn't checked yet: SQS.")
   })
 
@@ -529,11 +561,44 @@ describe('/anomalies: states A–E', () => {
     await renderMain(days)
     fireEvent.click(screen.getByTestId('tab-withdrawn'))
     expect(within(groupRows()[0]).getByTestId('withdrawn-sentence').textContent).toContain('from $64.00 to $31.00')
-    expect(groupRows()[0].textContent).toContain('Withdrawn Nov 24')
+    expect(groupRows()[0].textContent).toContain('Withdrawn Nov 24 · was Open')
     fireEvent.click(within(groupRows()[0]).getByRole('button', { name: /View details/ }))
     const panel = await screen.findByTestId('anomaly-detail')
     expect(within(panel).getByTestId('detail-withdrawn').textContent).toBe('AWS revised this day and it no longer meets the rule. Kept for your records.')
     expect(within(panel).queryByTestId('detail-actions')).toBeNull()
+  })
+
+  // O-10: the status it had, in the table, the phone list and the panel.
+  it('E: a withdrawn row says which status it had before', async () => {
+    const days = mainDays().filter((d) => d.status === 'withdrawn').map((d) => ({ ...d, statusBeforeWithdrawal: 'acknowledged' as const }))
+    await renderMain(days)
+    fireEvent.click(screen.getByTestId('tab-withdrawn'))
+    const was = 'Withdrawn Nov 24 · was Acknowledged'
+    expect(within(groupRows()[0]).getByTestId('status-label').textContent).toBe(was)
+    expect(within(screen.getByTestId('anomalies-list')).getByTestId('status-label').textContent).toBe(was)
+    fireEvent.click(within(groupRows()[0]).getByRole('button', { name: /View details/ }))
+    expect(within(await screen.findByTestId('anomaly-detail')).getByTestId('status-label').textContent).toBe(was)
+  })
+
+  // O-8: withdrawn because its baseline moved. Nothing on the row or in the panel may say AWS revised the day.
+  it('E: a withdrawn day whose spend did not change: no "AWS revised" in the row, the phone list or the panel', async () => {
+    const days = mainDays().filter((d) => d.status === 'withdrawn').map((d) => ({ ...d, revisedSpend: 64.002 }))
+    const withdrawal = { dayId: days[0].id, actor: 'system', from: 'open' as const, to: 'withdrawn' as const, reason: 'no_longer_qualifies', note: null, details: null, at: '2026-11-24T08:00:00.000Z' }
+    await renderMain(days, { detail: async () => ok(detailFor(days, { history: [withdrawal] })) })
+    fireEvent.click(screen.getByTestId('tab-withdrawn'))
+    const sentence = 'After a later check, this day no longer meets the rule. Kept for your records.'
+    expect(within(groupRows()[0]).getByTestId('withdrawn-sentence').textContent).toBe(sentence)
+    expect(screen.getByTestId('anomalies-list').textContent).toContain(sentence)
+    fireEvent.click(within(groupRows()[0]).getByRole('button', { name: /View details/ }))
+    const panel = await screen.findByTestId('anomaly-detail')
+    await within(panel).findByTestId('detail-chart-desktop')
+    expect(within(panel).getByTestId('detail-withdrawn').textContent).toBe(sentence)
+    expect(within(panel).getByTestId('detail-figures').textContent).toBe('Spend that day$64.00Baseline$24.00/day')
+    expect(within(panel).getByTestId('detail-history').textContent).toContain('After a later check, Nov 19 no longer meets the rule (withdrawn)')
+    expect(document.body.textContent).not.toMatch(/AWS (later )?revised/)
+    for (const variant of ['desktop', 'phone'] as const) {
+      expect(within(panel).getByTestId(`detail-chart-${variant}`).getAttribute('aria-label')).toMatch(/, Nov 19 no longer flagged$/)
+    }
   })
 
   it('a failed latest check is said, with the last good one still shown', async () => {
@@ -686,7 +751,7 @@ describe('/anomalies: the detail panel', () => {
     fireEvent.click(within(within(panel).getByTestId('detail-actions')).getByRole('button', { name: 'Acknowledge' }))
     const result = await screen.findByTestId('action-result')
     expect(result.getAttribute('role')).toBe('alert')
-    expect(result.textContent).toBe('Acknowledged: Nov 24 and Nov 26. Not changed: Nov 25 (it is already acknowledged). Nothing else was changed; try again.')
+    expect(result.textContent).toBe('Acknowledged: Nov 24 and Nov 26. Not changed: Nov 25 (it is already acknowledged). Nothing else was changed.')
     expect(screen.queryByRole('status', { name: /Acknowledged: Nov 24, Nov 25/ })).toBeNull()
     expect(http.post).toHaveBeenCalledTimes(3)
     await waitFor(() => expect(screen.getByRole('heading', { name: 'EC2 spend, Nov 25' })).toBeTruthy())
@@ -816,7 +881,7 @@ describe('fix round 2, B-1: nothing after the finished-through day is treated as
 
   it('header, detail chart, next-day sentence: through Nov 28, never Nov 29..Dec 1', async () => {
     await renderLagged()
-    expect(screen.getByTestId('finished-through').textContent).toBe('Finished days through Nov 28 (UTC); later days are still updating.')
+    expect(screen.getByTestId('finished-through').textContent).toBe('Finished days through Nov 28 (UTC); later days aren\'t finished or checked yet.')
     const panel = await openRow('EC2')
     for (const variant of ['desktop', 'phone'] as const) {
       const aria = within(panel).getByTestId(`detail-chart-${variant}`).getAttribute('aria-label')!
@@ -865,13 +930,13 @@ describe('fix round 2, S-1: the header reads only the connected account\'s runs'
     const days = mainDays()
     await renderMain(days, { list: async () => ok(list(days, [oldCoverage(), coverage()])) })
     const header = () => [screen.getByTestId('finished-through').textContent, screen.getByTestId('checked-at').textContent]
-    expect(header()).toEqual(['Finished days through Nov 27 (UTC); later days are still updating.', expect.stringMatching(/^Checked today, /)])
+    expect(header()).toEqual(['Finished days through Nov 27 (UTC); later days aren\'t finished or checked yet.', expect.stringMatching(/^Checked today, /)])
     // The old account's failed run is not this account's check.
     expect(screen.queryByTestId('check-failed')).toBeNull()
     expect(document.body.textContent).not.toMatch(/Oct 28|Oct 31/)
     // Choosing the old account in the select never brings its runs into the header.
     fireEvent.change(screen.getByTestId('account-filter'), { target: { value: ACCOUNT_B } })
-    expect(header()).toEqual(['Finished days through Nov 27 (UTC); later days are still updating.', expect.stringMatching(/^Checked today, /)])
+    expect(header()).toEqual(['Finished days through Nov 27 (UTC); later days aren\'t finished or checked yet.', expect.stringMatching(/^Checked today, /)])
     expect(document.body.textContent).not.toMatch(/Oct 28|Oct 31/)
   })
 
@@ -1032,5 +1097,135 @@ describe('fix round 2, nits', () => {
     expect(cell(ec2, 'group-above')).toBe('+$600.00')
     // 600 ÷ (150 × 2) = +200%; the mean of +300% and +150% would be +225%.
     expect(cell(ec2, 'group-pct')).toBe('+200%')
+  })
+})
+
+// ─── O-6: today's check on the first visit of the day ─────────────────────
+
+describe('O-6: the saved list is re-read after the trend, never the trend itself', () => {
+  const TODAY = '2026-12-01T15:00:05.000Z'
+  const answer = (at: string, finishedThrough: string) => {
+    const r = run({ finishedAt: at, ceFetchedAt: at, finishedThrough })
+    return ok(list([], [coverage({ lastDetection: r, lastSuccessfulDetection: r })]))
+  }
+  const yesterdays = () => answer('2026-11-30T20:00:00.000Z', '2026-11-26')
+  const todays = () => answer(TODAY, '2026-11-27')
+  const trendCalls = () => http.get.mock.calls.filter(([u]) => u === '/api/platform/costs/trend')
+  const checkedText = () => screen.getByTestId('checked-at').textContent
+  const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+
+  beforeEach(() => {
+    vi.useRealTimers()
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    vi.setSystemTime(new Date('2026-12-01T15:00:00.000Z'))
+  })
+
+  /** Serves `reads[i]` for the i-th list request (the last one repeats) and renders until the trend has answered. */
+  async function open(reads: Array<() => unknown>, trendAnswer: () => Promise<unknown> = async () => ok(trend())) {
+    let n = 0
+    serve({ list: async () => reads[Math.min(n++, reads.length - 1)](), trend: trendAnswer }, [])
+    render(<AnomaliesPage />)
+    await screen.findByTestId('anomalies-page')
+    await waitFor(() => expect(trendCalls()).toHaveLength(1))
+    await pass(0)
+  }
+  /** Every request the page made, by endpoint. */
+  const requests = () => ({ list: listCalls().length, trend: trendCalls().length, all: http.get.mock.calls.length + http.post.mock.calls.length })
+
+  it('call counts: 3 extra list reads at most, 0 extra trend reads, nothing else; then it stops', async () => {
+    await open([yesterdays])
+    expect(requests()).toEqual({ list: 1, trend: 1, all: 2 })
+    await pass(4_000)
+    expect(requests()).toEqual({ list: 2, trend: 1, all: 3 })
+    await pass(4_000)
+    expect(requests()).toEqual({ list: 3, trend: 1, all: 4 })
+    await pass(4_000)
+    expect(requests()).toEqual({ list: 4, trend: 1, all: 5 })
+    await pass(10 * 60_000)
+    expect(requests()).toEqual({ list: 4, trend: 1, all: 5 })
+    // No newer check came: the previous one, with its own time, and no longer said to be updating.
+    expect(checkedText()).toMatch(/^Checked yesterday, |^Checked Nov 30, /)
+    expect(screen.queryByTestId('check-updating')).toBeNull()
+  })
+
+  it('stops as soon as the check is from today; until then the previous result and its real time stay, labelled', async () => {
+    await open([yesterdays, yesterdays, todays])
+    const before = checkedText()
+    expect(before).not.toContain('today')
+    expect(screen.getByTestId('check-updating').textContent).toBe("Updating: looking for today's check")
+    await pass(4_000)
+    expect(checkedText()).toBe(before)
+    expect(screen.getByTestId('finished-through').textContent).toContain('Nov 26')
+    expect(screen.getByTestId('check-updating')).toBeTruthy()
+    await pass(4_000)
+    expect(checkedText()).toMatch(/^Checked today, /)
+    expect(screen.getByTestId('finished-through').textContent).toContain('Nov 27')
+    expect(screen.queryByTestId('check-updating')).toBeNull()
+    await pass(60_000)
+    expect(requests()).toEqual({ list: 3, trend: 1, all: 4 })
+  })
+
+  it('a check from today: no re-read and no label', async () => {
+    await open([todays])
+    expect(screen.queryByTestId('check-updating')).toBeNull()
+    await pass(60_000)
+    expect(requests()).toEqual({ list: 1, trend: 1, all: 2 })
+  })
+
+  it('waits for the trend to answer; a trend that fails starts no check, so nothing is re-read', async () => {
+    let fail: (e: unknown) => void = () => {}
+    await open([yesterdays], () => new Promise((_, reject) => { fail = reject }))
+    await pass(20_000)
+    expect(requests()).toEqual({ list: 1, trend: 1, all: 2 })
+    expect(screen.getByTestId('check-updating')).toBeTruthy()
+    fail(axiosError(500, { success: false }))
+    await pass(60_000)
+    expect(requests()).toEqual({ list: 1, trend: 1, all: 2 })
+    expect(screen.queryByTestId('check-updating')).toBeNull()
+  })
+
+  it('a failed re-read keeps the page (never the error state) and counts as one of the 3', async () => {
+    await open([yesterdays, () => { throw axiosError(500, { success: false }) }])
+    const before = checkedText()
+    await pass(60_000)
+    expect(screen.getByTestId('anomalies-page')).toBeTruthy()
+    expect(screen.queryByTestId('anomalies-error')).toBeNull()
+    expect(checkedText()).toBe(before)
+    expect(requests()).toEqual({ list: 4, trend: 1, all: 5 })
+  })
+
+  it('no successful check yet: "Not checked yet" until the first one is saved', async () => {
+    await open([() => ok(list([], [])), todays])
+    expect(checkedText()).toBe('Not checked yet')
+    await pass(4_000)
+    expect(checkedText()).toMatch(/^Checked today, /)
+  })
+
+  it('a re-read that started before a status change never puts the old status back', async () => {
+    const r = run({ finishedAt: '2026-11-30T20:00:00.000Z', ceFetchedAt: '2026-11-30T20:00:00.000Z' })
+    const cov = [coverage({ lastDetection: r, lastSuccessfulDetection: r })]
+    const before = mainDays()
+    const after = before.map((d) => (d.service === EC2 ? { ...d, status: 'acknowledged' as const } : d))
+    let reads = 0
+    let late: (v: unknown) => void = () => {}
+    serve({
+      list: () => {
+        reads += 1
+        if (reads === 1) return Promise.resolve(ok(list(before, cov)))
+        if (reads === 2) return new Promise((resolve) => { late = resolve }) // the re-read, answered last
+        return Promise.resolve(ok(list(after, cov)))
+      },
+    }, before)
+    render(<AnomaliesPage />)
+    await screen.findByTestId('anomalies-page')
+    await pass(0)
+    await pass(4_000)
+    expect(reads).toBe(2)
+    const panel = await openEc2()
+    fireEvent.click(within(within(panel).getByTestId('detail-actions')).getByRole('button', { name: 'Acknowledge' }))
+    await waitFor(() => expect(screen.getByTestId('tab-acknowledged').textContent).toBe('Acknowledged (1)'))
+    late(ok(list(before, cov)))
+    await pass(0)
+    expect(screen.getByTestId('tab-acknowledged').textContent).toBe('Acknowledged (1)')
   })
 })

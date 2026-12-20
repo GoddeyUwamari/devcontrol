@@ -17,7 +17,7 @@ import { cn } from '@/lib/utils'
 import type { AnomalyDetail, AnomalyStatus, ChartPoint, CreditEvidence } from '@/lib/services/cost-anomalies.service'
 import {
   type ActionSpec, type AnomalyGroup, COST_EXPLORER_URL, actionsFor, creditSentence, dayLabel, formatMoney,
-  formatSignedMoney, historyLines, historyTime, howFoundText, rangeLabel, revisedTotal, serviceLabel, thresholdsOf, whereToLook,
+  formatSignedMoney, historyLines, historyTime, howFoundText, rangeLabel, revisedTotal, serviceLabel, spendUnchanged, statusBeforeWithdrawal, thresholdsOf, whereToLook,
   withdrawnHowFoundText, withdrawnPanelNote,
 } from '../anomalies-model'
 import { ABOVE_TEXT, EYEBROW, SeverityPill, StatusLabel } from './bits'
@@ -111,6 +111,8 @@ export function AnomalyDetailPanel({ group, account, detail, chart, detailState,
   const look = whereToLook(group.service)
   const actions = actionsFor(group.status)
   const revised = withdrawn ? revisedTotal(group.days) : null
+  // O-8: a day withdrawn without a change in its own spend was not revised by AWS, so nothing here says it was.
+  const sameSpend = withdrawn && group.days.some(spendUnchanged)
   const titleId = 'anomaly-detail-title'
 
   const run = async (spec: ActionSpec) => {
@@ -157,7 +159,7 @@ export function AnomalyDetailPanel({ group, account, detail, chart, detailState,
               <div className="mb-2 flex flex-wrap items-center gap-2 md:mb-1.5">
                 {/* S-2: a withdrawn group's severity is history only (see History), never shown as current. */}
                 {!withdrawn && <SeverityPill severity={group.severity} size="panel" />}
-                <StatusLabel status={group.status} withdrawnAt={withdrawn ? group.days[n - 1].withdrawnAt : null} className="text-meta md:text-label font-normal" />
+                <StatusLabel status={group.status} withdrawnAt={withdrawn ? group.days[n - 1].withdrawnAt : null} was={withdrawn ? statusBeforeWithdrawal(group.days) : null} className="text-meta md:text-label font-normal" />
                 <span className="hidden text-label text-ink-muted md:inline font-normal">· {account} account</span>
               </div>
               <h2 id={titleId} className="m-0 hidden text-section font-semibold md:block">{label} spend, {range}{n > 1 ? ` (${n} days)` : ''}</h2>
@@ -171,7 +173,7 @@ export function AnomalyDetailPanel({ group, account, detail, chart, detailState,
 
           {withdrawn && (
             <p className="m-0 rounded-[10px] border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-3 text-meta text-ink-muted" data-testid="detail-withdrawn">
-              {withdrawnPanelNote(n)}
+              {withdrawnPanelNote(group.days)}
             </p>
           )}
 
@@ -179,7 +181,7 @@ export function AnomalyDetailPanel({ group, account, detail, chart, detailState,
           {withdrawn ? (
             // S-2: the revised spend is the main figure; the figures from when it was flagged are in History only.
             <div className="grid grid-cols-2 gap-2.5 md:gap-3" data-testid="detail-figures">
-              <Figure label={n > 1 ? `Revised spend, ${n} days` : 'Revised spend'} value={revised === null ? 'Not recorded' : formatMoney(revised)} />
+              <Figure label={sameSpend ? (n > 1 ? `Spend, ${n} days` : 'Spend that day') : n > 1 ? `Revised spend, ${n} days` : 'Revised spend'} value={revised === null ? 'Not recorded' : formatMoney(revised)} />
               <Figure label="Baseline" value={`${formatMoney(group.baselinePerDay)}/day`} />
             </div>
           ) : (
@@ -199,8 +201,8 @@ export function AnomalyDetailPanel({ group, account, detail, chart, detailState,
             </p>
             {detailState === 'ready' && chart ? (
               <>
-                <div className="hidden md:block"><DetailChart points={chart} flagged={flagged} withdrawn={withdrawn} service={label} variant="desktop" /></div>
-                <div className="md:hidden"><DetailChart points={chart} flagged={flagged} withdrawn={withdrawn} service={label} variant="phone" /></div>
+                <div className="hidden md:block"><DetailChart points={chart} flagged={flagged} withdrawn={withdrawn} sameSpend={sameSpend} service={label} variant="desktop" /></div>
+                <div className="md:hidden"><DetailChart points={chart} flagged={flagged} withdrawn={withdrawn} sameSpend={sameSpend} service={label} variant="phone" /></div>
               </>
             ) : <DetailStatus state={detailState} onRetry={onRetry} />}
           </div>
@@ -213,7 +215,7 @@ export function AnomalyDetailPanel({ group, account, detail, chart, detailState,
                 {group.days.map((d) => (withdrawn ? (
                   <p key={d.id} className="m-0 flex justify-between">
                     <span>{dayLabel(d.usageDay)}</span>
-                    <span className="text-ink-muted">Revised {d.revisedSpend === null ? '—' : formatMoney(d.revisedSpend)}</span>
+                    <span className="text-ink-muted">{spendUnchanged(d) ? '' : 'Revised '}{d.revisedSpend === null ? '—' : formatMoney(d.revisedSpend)}</span>
                   </p>
                 ) : (
                   <p key={d.id} className="m-0 flex justify-between">

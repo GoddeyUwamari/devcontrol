@@ -5,14 +5,15 @@
  * Fixed columns: Severity | Service (16px chevron slot on every row) | AWS
  * account | Days | Spend | Baseline / day | Above baseline | % above | Status |
  * action. An expanded group's day rows put their pill under Severity and their
- * date under Days. Withdrawn rows (state E) say what AWS revised instead of
- * showing figures that no longer apply.
+ * date under Days. Withdrawn rows (state E) say what AWS revised, or that a later
+ * check no longer flags the day, instead of showing figures that no longer apply.
  */
 import { Fragment } from 'react'
 import { cn } from '@/lib/utils'
 import type { AnomalyDay } from '@/lib/services/cost-anomalies.service'
 import {
-  type AnomalyGroup, dayLabel, formatMoney, formatPct, formatSignedMoney, groupDaysLabel, serviceLabel, withdrawnSentence,
+  type AnomalyGroup, dayLabel, formatMoney, formatPct, formatSignedMoney, groupDaysLabel, serviceLabel, statusBeforeWithdrawal, withdrawnPanelNote,
+  withdrawnSentence,
 } from '../anomalies-model'
 import { ABOVE_TEXT, SeverityPill, StatusLabel } from './bits'
 
@@ -90,7 +91,7 @@ export function AnomaliesTable({ groups, accountName, expanded, onToggle, onOpen
                   <td className={cn(TD, 'whitespace-nowrap py-3.5', withdrawn ? 'text-ink-muted' : 'text-slate-700')}>{groupDaysLabel(g)}</td>
                   {withdrawn ? (
                     <td colSpan={4} className={cn(TD, 'py-3.5 text-ink-muted')} data-testid="withdrawn-sentence">
-                      {g.days.length === 1 ? withdrawnSentence(g.days[0]) : 'AWS revised these days and they no longer meet the rule. Kept for your records.'}
+                      {g.days.length === 1 ? withdrawnSentence(g.days[0]) : withdrawnPanelNote(g.days)}
                     </td>
                   ) : (
                     <>
@@ -101,7 +102,7 @@ export function AnomaliesTable({ groups, accountName, expanded, onToggle, onOpen
                     </>
                   )}
                   <td className="py-3.5 pl-6 pr-3 align-middle">
-                    <StatusLabel status={g.status} withdrawnAt={withdrawn ? g.days[g.days.length - 1].withdrawnAt : null} />
+                    <StatusLabel status={g.status} withdrawnAt={withdrawn ? g.days[g.days.length - 1].withdrawnAt : null} was={withdrawn ? statusBeforeWithdrawal(g.days) : null} />
                   </td>
                   <td className="py-3.5 pl-3 pr-5 text-right align-middle">
                     <button type="button" onClick={() => onOpen(g)} aria-label={`View details: ${label}, ${groupDaysLabel(g)}`}
@@ -164,7 +165,7 @@ export function AnomaliesList({ groups, accountName, onOpen, emptyText }: {
               <span className="mb-0.5 block text-meta text-ink-muted">{groupDaysLabel(g)}</span>
               {withdrawn ? (
                 <span className="block text-ui text-ink-muted">
-                  {g.days.length === 1 ? withdrawnSentence(g.days[0]) : 'AWS revised these days and they no longer meet the rule. Kept for your records.'}
+                  {g.days.length === 1 ? withdrawnSentence(g.days[0]) : withdrawnPanelNote(g.days)}
                 </span>
               ) : (
                 <>
@@ -176,7 +177,7 @@ export function AnomaliesList({ groups, accountName, onOpen, emptyText }: {
                   </span>
                 </>
               )}
-              {g.status !== 'open' && <span className="mt-1 block text-meta"><StatusLabel status={g.status} withdrawnAt={withdrawn ? g.days[g.days.length - 1].withdrawnAt : null} /></span>}
+              {g.status !== 'open' && <span className="mt-1 block text-meta"><StatusLabel status={g.status} withdrawnAt={withdrawn ? g.days[g.days.length - 1].withdrawnAt : null} was={withdrawn ? statusBeforeWithdrawal(g.days) : null} /></span>}
             </button>
           </li>
         )

@@ -18,6 +18,7 @@ import { toast } from 'sonner';
 import customAnomalyRulesService, { CustomAnomalyRule } from '@/lib/services/custom-anomaly-rules.service';
 import { PAGE_SUBTITLE_CLASS, PAGE_TITLE_CLASS } from '@/components/ui/typography';
 import { ANOMALY_DETECTION_ACTIVE, COMING_SOON } from '@/lib/features/coming-soon';
+import { PLAN_DISPLAY_NAME } from '@/lib/plan/plan-names';
 import awsAccountsService from '@/lib/services/aws-accounts.service';
 import { NotConnectedCard } from '@/components/aws/not-connected';
 
@@ -138,7 +139,18 @@ export default function LegacyAnomaliesPage({ tierRequired: initialTierRequired 
   // Until the connection check answers: neither the plan lock, the card nor the page (PR4c).
   if (connectionLoading) return <PlanLoadingState />;
 
-  // The page's title and subtitle: the page header, and the not-connected page's (PR4c).
+  // Below the plan with no AWS account (O-11): the feature exists and is on a plan; it isn't "coming soon".
+  const belowPlanTitleBlock = (
+    <div>
+      <div className="flex flex-wrap items-center gap-2.5 mb-1.5">
+        <h1 className={PAGE_TITLE_CLASS}>Anomaly Detection</h1>
+        <span className="text-label font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 whitespace-nowrap">{PLAN_DISPLAY_NAME.pro} plan</span>
+      </div>
+      <p className={PAGE_SUBTITLE_CLASS}>{`Unusual daily AWS spend, by service. Anomaly detection is on the ${PLAN_DISPLAY_NAME.pro} plan.`}</p>
+    </div>
+  );
+
+  // The page's title and subtitle while the detector is off (PR4c).
   const titleBlock = (
         <div>
           <div className="flex flex-wrap items-center gap-2.5 mb-1.5">
@@ -161,7 +173,7 @@ export default function LegacyAnomaliesPage({ tierRequired: initialTierRequired 
   if ((!isPro || tierRequired) && notConnected) {
     return (
       <div className="min-h-screen bg-slate-50 px-4 py-6 sm:px-6 sm:py-8 lg:px-14 lg:py-10 max-w-[1320px] mx-auto">
-        <div className="mb-5">{titleBlock}</div>
+        <div className="mb-5">{belowPlanTitleBlock}</div>
         <NotConnectedCard />
       </div>
     );

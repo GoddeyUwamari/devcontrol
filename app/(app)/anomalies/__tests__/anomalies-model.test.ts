@@ -9,7 +9,7 @@ import {
   ACTIONS, DEFAULT_FILTERS, accountLabel, actionResultText, changeLabel, creditBanner, creditBannerCandidates, creditBannerText,
   creditSentence, filterDays, formatAxisMoney, formatMoney, formatPct, formatSignedMoney, groupDays, groupDaysLabel, groupsForTab,
   historyLines, howFoundText, pageState, rangeLabel, severityCountsLabel, spendChanges, summaryOf, tabCounts, withdrawnSentence, DEFAULT_THRESHOLDS,
-  checkedAt, connectedCoverage, lastFailure, pageFinishedThrough, revisedTotal, withdrawnChartPoints, withdrawnHowFoundText, withdrawnPanelNote,
+  checkedAt, checkedDaysLabel, connectedCoverage, evaluatedDays, lastFailure, nothingFlaggedText, pageFinishedThrough, revisedTotal, statusBeforeWithdrawal, withdrawnChartPoints, withdrawnHowFoundText, withdrawnPanelNote,
   type TrendPoint,
 } from '../anomalies-model'
 import { ACCOUNT_A, ACCOUNT_B, EC2, LAMBDA, RDS, S3, VPC, coverage, day, mainDays, run } from './anomalies-fixtures'
@@ -160,6 +160,23 @@ describe('states', () => {
       .toEqual({ kind: 'collecting', historyDays: 6, requiredDays: 14, startsAround: '2026-12-09' })
   })
 
+  it('B with 0 finished days of spend: no start date (it would move forward every day)', () => {
+    expect(pageState([coverage({ collectingHistory: { historyDays: 0, requiredDays: 14 } })]))
+      .toEqual({ kind: 'collecting', historyDays: 0, requiredDays: 14, startsAround: null })
+  })
+
+  it('O-7: days actually evaluated = finished days of history - 14, at most 30', () => {
+    const cov = (accountHistoryDays: number | null, p = {}) => coverage({ lastSuccessfulDetection: run({ accountHistoryDays }), ...p })
+    expect([13, 14, 15, 16, 43, 44, 45, 87].map((h) => evaluatedDays([cov(h)]))).toEqual([0, 0, 1, 2, 29, 30, 30, 30])
+    expect(evaluatedDays([cov(null)])).toBeNull()
+    expect(evaluatedDays([])).toBeNull()
+    // Two accounts: the smaller count, so the sentence holds for both; one still collecting has no evaluated day.
+    expect(evaluatedDays([cov(87), cov(16)])).toBe(2)
+    expect(evaluatedDays([cov(87), cov(9, { collectingHistory: { historyDays: 9, requiredDays: 14 } })])).toBe(30)
+    expect(nothingFlaggedText(null, false).title).toBe('No unusual daily spend in the finished days checked')
+    expect(checkedDaysLabel(null)).toBe('In the finished days checked')
+  })
+
   it('one account still collecting does not hide another that is checked', () => {
     expect(pageState([coverage({ collectingHistory: { historyDays: 6, requiredDays: 14 } }), coverage({ awsAccountId: ACCOUNT_B })])).toEqual({ kind: 'checked' })
   })
@@ -189,6 +206,28 @@ describe('states', () => {
     // Still above the $ and % floors after the revision: another check failed, so no "threshold" claim.
     expect(withdrawnSentence({ ...w, revisedSpend: 45 })).toBe('AWS revised this day from $64.00 to $45.00, and it no longer meets the rule. Kept for your records.')
   })
+
+  it('E, O-8: spend changed by less than half a cent: not "AWS revised this day from $64.00 to $64.00"', () => {
+    const w = mainDays().find((d) => d.status === 'withdrawn')!
+    const text = 'After a later check, this day no longer meets the rule. Kept for your records.'
+    expect([64, 64.0049, 63.9951].map((revisedSpend) => withdrawnSentence({ ...w, revisedSpend }))).toEqual([text, text, text])
+    // Two amounts that print the same are never shown as a change.
+    expect(withdrawnSentence({ ...w, spend: 64.006, revisedSpend: 64.014 })).toBe(text)
+    expect(withdrawnSentence({ ...w, revisedSpend: 63.99 })).toContain('AWS revised this day from $64.00 to $63.99')
+    const same = { ...w, revisedSpend: 64 }
+    const other = { ...w, id: 'w2', usageDay: '2026-11-20' }
+    expect(withdrawnPanelNote([same, other])).toBe('After a later check, these days no longer meet the rule. Kept for your records.')
+    expect(withdrawnPanelNote([w, other])).toBe('AWS revised these days and they no longer meet the rule. Kept for your records.')
+    expect(withdrawnHowFoundText([same], null)).toMatch(/\(\$24\.00\)\. After a later check, it no longer meets the rule\.$/)
+    expect(withdrawnHowFoundText([same, other], null)).toMatch(/\(\$24\.00\)\. After a later check, they no longer meet the rule\.$/)
+  })
+
+  it('E, O-10: the status before withdrawal; every one when a group had more than one; null when not recorded', () => {
+    const w = mainDays().find((d) => d.status === 'withdrawn')!
+    expect(statusBeforeWithdrawal([w, w])).toBe('Open')
+    expect(statusBeforeWithdrawal([w, { ...w, statusBeforeWithdrawal: 'not_anomaly' }])).toBe('Open and Not an anomaly')
+    expect(statusBeforeWithdrawal([{ ...w, statusBeforeWithdrawal: null }])).toBeNull()
+  })
 })
 
 describe('spend changes by service (existing 90-day trend)', () => {
@@ -216,6 +255,23 @@ describe('spend changes by service (existing 90-day trend)', () => {
     expect(lambda.newDays).toBe(2)
     expect(r.rows[r.rows.length - 1].service).toBe(LAMBDA)
     expect(changeLabel(r.rows.find((x) => x.service === S3)!)).toBe('No change')
+  })
+
+  // O-5: "No change" beside $0.15 and $0.16 wasn't true.
+  it('"No change" only with no difference; any other difference under $0.01 is "Less than $0.01"', () => {
+    const row = (spend: number, average: number) => ({ service: S3, spend, average, newDays: null, change: spend - average, pct: (spend - average) / average })
+    const label = (spend: number, average: number) => changeLabel(row(spend, average))
+    expect(label(0.1535, 0.1565)).toBe('Less than $0.01')
+    expect(label(0.1565, 0.1535)).toBe('Less than $0.01')
+    expect(label(1.0001, 1)).toBe('Less than $0.01')
+    expect(label(0.157, 0.15)).toBe('Less than $0.01')
+    expect(label(0.15, 0.15)).toBe('No change')
+    // Averaging seven equal amounts leaves float noise, which is not a change.
+    expect(label(38.9, Array(7).fill(38.9).reduce((a: number, b: number) => a + b, 0) / 7)).toBe('No change')
+    // $0.01 and more: as before.
+    expect(label(0.03, 0.02)).toBe('+$0.01 · +50%')
+    expect(label(56, 38.9)).toBe('+$17.10 · +44%')
+    expect(label(0.15, 0.17)).toBe('−$0.02 · −12%')
   })
 
   it('no finished day with 7 finished days before it: nothing to compare', () => {
@@ -260,7 +316,7 @@ describe('withdrawn detail (S-2)', () => {
   const w = mainDays().find((d) => d.status === 'withdrawn')!
 
   it('note, revised total and "how this was found" never give the flagged figures or severity as current', () => {
-    expect(withdrawnPanelNote(1)).toBe('AWS revised this day and it no longer meets the rule. Kept for your records.')
+    expect(withdrawnPanelNote([w])).toBe('AWS revised this day and it no longer meets the rule. Kept for your records.')
     expect(revisedTotal([w])).toBe(31)
     expect(revisedTotal([w, { ...w, revisedSpend: null }])).toBeNull()
     const text = withdrawnHowFoundText([w], null)
@@ -351,5 +407,12 @@ describe('group action result', () => {
     const r = actionResultText(ack, [{ day: '2026-11-24', ok: true }, { day: '2026-11-25', ok: false, reason: "the request didn't complete" }])
     expect(r.ok).toBe(false)
     expect(r.text).toBe("Acknowledged: Nov 24. Not changed: Nov 25 (the request didn't complete). Nothing else was changed; try again.")
+  })
+  it('O-9: no "try again" when every failure is a 409; kept when any other failure is among them', () => {
+    const conflict = { day: '2026-11-25', ok: false, reason: 'it is already acknowledged', conflict: true }
+    expect(actionResultText(ack, [{ day: '2026-11-24', ok: true }, conflict]).text)
+      .toBe('Acknowledged: Nov 24. Not changed: Nov 25 (it is already acknowledged). Nothing else was changed.')
+    expect(actionResultText(ack, [conflict, { day: '2026-11-26', ok: false, reason: "the request didn't complete", conflict: false }]).text)
+      .toMatch(/Nothing else was changed; try again\.$/)
   })
 })

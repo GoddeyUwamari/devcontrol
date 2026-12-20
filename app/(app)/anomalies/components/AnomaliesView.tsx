@@ -11,15 +11,15 @@ import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { cn } from '@/lib/utils'
 import api from '@/lib/api'
 import { useAuth } from '@/lib/contexts/auth-context'
-import { costSummaryKey, useUtcDay } from '@/lib/hooks/useCostSummary'
+import { costSummaryKey, useUtcDay, utcDayOf } from '@/lib/hooks/useCostSummary'
 import type { CostSummary } from '@/lib/types'
 import { billingScopePendingFor, consolidatedBillOf } from '../../costs/cost-display'
 import { organizationsService } from '@/lib/services/organizations.service'
 import costAnomaliesService, { type AnomalyDetail, type AnomalyList, statusOf } from '@/lib/services/cost-anomalies.service'
 import {
   type AnomalyGroup, type Filters, type TabKey, DEFAULT_FILTERS, PERIODS, TABS,
-  accountLabel, actionResultText, checkedAt, connectedCoverage, consolidatedBillLabel, detailChartPoints, coverageFor, creditBanner, creditBannerCandidates, creditBannerText,
-  dayLabel, failureReason, filterDays, formatMoney, groupDays, groupOf, groupsForTab, lastFailure, nextUnflaggedDay, pageFinishedThrough,
+  accountLabel, actionResultText, checkedAt, checkedDaysLabel, connectedCoverage, consolidatedBillLabel, detailChartPoints, coverageFor, creditBanner, creditBannerCandidates, creditBannerText,
+  dayLabel, evaluatedDays, failureReason, filterDays, formatMoney, groupDays, groupOf, groupsForTab, lastFailure, nextUnflaggedDay, nothingFlaggedText, pageFinishedThrough,
   pageState, relativeTime, serviceLabel, servicesChecked, severityCountsLabel, spendChanges, summaryOf, tabCounts, tooNewServices, withdrawnChartPoints,
   type TrendPoint, type ActionSpec, SEVERITY_LABEL,
 } from '../anomalies-model'
@@ -27,6 +27,7 @@ import { AnomaliesList, AnomaliesTable } from './AnomaliesTable'
 import { AnomalyDetailPanel } from './AnomalyDetailPanel'
 import { CARD, EYEBROW, SeverityPill } from './bits'
 import { SpendChangesSection } from './SpendChangesSection'
+import { useRereadList } from './useRereadList'
 
 /**
  * Copy bundle item 4: every organization-scoped query here is keyed by the organization's id, the dashboard's
@@ -87,6 +88,8 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
   const failedAt = lastFailure(connectedRuns)
   const tooNew = tooNewServices(coverage)
   const evaluated = servicesChecked(coverage)
+  const daysEvaluated = evaluatedDays(coverage)
+  const nothingFlagged = nothingFlaggedText(daysEvaluated, tooNew.length > 0)
 
   // "Spend changes by service": the existing 90-day trend (connected account only).
   const orgId = organization?.id ?? null
@@ -100,6 +103,15 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
   // costSummaryKey for today (UTC): enabled: false, so no fetch on mount, focus, invalidation or
   // otherwise, and no queryFn. Nothing cached, single account, unknown or an error: the account name.
   const utcDay = useUtcDay()
+  // O-6: the first visit of the day shows the previous check, and the trend request above is what starts today's. Once
+  // the trend has answered (today), the saved list alone is re-read until the check is today's, at most 3 times.
+  const notToday = orgId !== null && accounts.connectedAccountId !== null && (checked === null || checked.slice(0, 10) < utcDay)
+  const rereading = useRereadList({
+    queryKey: listKey(orgId),
+    due: notToday && trend.isSuccess && utcDayOf(trend.dataUpdatedAt) === utcDay,
+    visitKey: `${orgId}|${accounts.connectedAccountId}|${utcDay}`,
+  })
+  const updating = rereading || (notToday && trend.isLoading)
   const costSummary = useQuery<CostSummary>({
     queryKey: costSummaryKey(orgId, utcDay),
     enabled: false,
@@ -165,7 +177,7 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
       const s = settled[i]
       if (s.status === 'fulfilled') return { day: d.usageDay, ok: true }
       const err = s.reason as { response?: { data?: { status?: string } } }
-      return { day: d.usageDay, ok: false, reason: failureReason(statusOf(s.reason), err?.response?.data?.status) }
+      return { day: d.usageDay, ok: false, reason: failureReason(statusOf(s.reason), err?.response?.data?.status), conflict: statusOf(s.reason) === 409 }
     })
     const failedIds = targets.filter((_, i) => !outcomes[i].ok).map((d) => d.id)
     if (failedIds.length && failedIds.length < targets.length) setPanelIds(failedIds)
@@ -199,7 +211,7 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
           {through && (
             <p className="m-0 mt-1.5 flex items-start gap-1.5 text-meta leading-[1.5] text-ink-muted md:mt-1 md:items-center md:text-label font-normal" data-testid="finished-through">
               <span aria-hidden="true" className="mt-1.5 h-[7px] w-[7px] shrink-0 rounded-full bg-[#10B981] md:mt-0" />
-              Finished days through {dayLabel(through)} (UTC); later days are still updating.
+              Finished days through {dayLabel(through)} (UTC); later days aren&apos;t finished or checked yet.
             </p>
           )}
         </div>
@@ -212,6 +224,9 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
           ) : accounts.connectedAccountId !== null ? (
             <span className="mt-1 text-meta font-medium text-ink-muted md:mt-0 md:text-label" data-testid="checked-at">Not checked yet</span>
           ) : null}
+          {updating && (
+            <span role="status" className="mt-1 text-meta text-ink-muted md:mt-0 md:text-label font-normal" data-testid="check-updating">Updating: looking for today&apos;s check</span>
+          )}
           {failedAt && (
             <span className="mt-1 text-meta text-ink-warning md:mt-0 md:text-right md:text-label font-normal" data-testid="check-failed">
               The last check didn&apos;t finish ({relativeTime(failedAt)}){checked ? '; showing the one above' : ''}.
@@ -232,7 +247,7 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
         <CollectingPanel historyDays={state.historyDays} requiredDays={state.requiredDays} startsAround={state.startsAround} />
       ) : (
         <>
-          <SummaryCards state={state.kind} summary={summary} evaluated={evaluated} tooNew={tooNew.length} />
+          <SummaryCards state={state.kind} summary={summary} evaluated={evaluated} tooNew={tooNew.length} checkedDays={checkedDaysLabel(daysEvaluated)} />
 
           {state.kind === 'checked' && tooNew.length > 0 && (
             <section className={cn(CARD, 'flex items-center gap-2.5 px-5 py-3.5')} data-testid="too-new">
@@ -261,9 +276,7 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
             <StatePanel tone="slate" title="Not checked yet"
               body="No check has finished for this account yet. Checks run when DevControl reads daily spend from AWS Cost Explorer, at least once a day." />
           ) : accountDays.length === 0 ? (
-            <StatePanel tone="green" title={`No unusual daily spend in the last ${Math.min(30, list.period.days)} finished days`}
-              body={`${tooNew.length > 0 ? 'Every service checked stayed' : 'Every service stayed'} within its usual range. Spend changes by service are still shown below.`}
-              testId="nothing-unusual" />
+            <StatePanel tone={daysEvaluated === 0 ? 'slate' : 'green'} title={nothingFlagged.title} body={nothingFlagged.body} testId="nothing-unusual" />
           ) : (
             <section className={cn(CARD, 'overflow-hidden')} aria-labelledby="anomalies-heading">
               <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#F1F5F9] px-4 py-3.5 md:px-5 md:py-4">
@@ -346,7 +359,7 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
       </section>
 
       <p className="m-0 text-meta leading-[1.5] text-ink-muted md:text-label font-normal" data-testid="footnote">
-        Credits AWS records without a service aren&apos;t included in any service&apos;s figures. Detection is a fixed rule; AI doesn&apos;t decide what is flagged<span className="hidden md:inline"> or how severe it is</span>. Works alongside AWS Cost Anomaly Detection, with lower thresholds than AWS&apos;s default alert configuration and a note when credits may have ended.
+        Credits AWS records without a service aren&apos;t included in any service&apos;s figures. While credits cover a service in full, its net spend is $0.00, so a usage increase doesn&apos;t show here until the credits stop covering it. Detection is a fixed rule; AI doesn&apos;t decide what is flagged<span className="hidden md:inline"> or how severe it is</span>. You can use this alongside AWS Cost Anomaly Detection; DevControl doesn&apos;t read its results. DevControl flags from $5 above a service&apos;s usual day; AWS&apos;s default alerts start at $100.
       </p>
 
       {panelGroup && (
@@ -368,11 +381,13 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
   )
 }
 
-function SummaryCards({ state, summary, evaluated, tooNew }: {
+function SummaryCards({ state, summary, evaluated, tooNew, checkedDays }: {
   state: 'not_checked' | 'checked'
   summary: ReturnType<typeof summaryOf>
   evaluated: number | null
   tooNew: number
+  /** checkedDaysLabel: how many finished days were evaluated. */
+  checkedDays: string
 }) {
   const none = state === 'not_checked'
   const quiet = state === 'checked' && summary.openGroups === 0
@@ -388,7 +403,7 @@ function SummaryCards({ state, summary, evaluated, tooNew }: {
       <div className={card} data-testid="card-open">
         <p className={label}>{both('Open anomalies', 'Open')}</p>
         <p className={none ? muted : big}>{none ? '—' : summary.openGroups}</p>
-        <p className={sub}>{none ? 'Not checked yet' : quiet ? 'Checked the last 30 finished days'
+        <p className={sub}>{none ? 'Not checked yet' : quiet ? checkedDays
           : both(`${summary.openDays} flagged ${summary.openDays === 1 ? 'day' : 'days'} · last 30 finished days`, `${summary.openDays} flagged ${summary.openDays === 1 ? 'day' : 'days'}`)}</p>
       </div>
       <div className={card} data-testid="card-severity">
@@ -449,7 +464,7 @@ function StatePanel({ tone, title, body, testId }: { tone: 'green' | 'slate'; ti
   )
 }
 
-function CollectingPanel({ historyDays, requiredDays, startsAround }: { historyDays: number; requiredDays: number; startsAround: string }) {
+function CollectingPanel({ historyDays, requiredDays, startsAround }: { historyDays: number; requiredDays: number; startsAround: string | null }) {
   const pct = Math.max(0, Math.min(100, Math.round((historyDays / requiredDays) * 100)))
   return (
     <section className={cn(CARD, 'flex items-start gap-3.5 px-6 py-[22px]')} data-testid="collecting-history">
@@ -457,9 +472,9 @@ function CollectingPanel({ historyDays, requiredDays, startsAround }: { historyD
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#64748B" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></svg>
       </div>
       <div className="min-w-0 flex-1">
-        <p className="m-0 mb-1 text-ui font-semibold">Collecting history: {historyDays} of {requiredDays} finished days</p>
+        <p className="m-0 mb-1 text-ui font-semibold">{startsAround === null ? 'Collecting history: no finished days with spend yet.' : `Collecting history: ${historyDays} of ${requiredDays} finished days`}</p>
         <p className="m-0 mb-3 text-meta leading-[1.55] text-ink-muted">
-          A service needs {requiredDays} finished days of spend before its days can be compared with a baseline. Checks start around {dayLabel(startsAround)}.
+          A service needs {requiredDays} finished days of spend before its days can be compared with a baseline.{startsAround !== null && ` Checks start around ${dayLabel(startsAround)}.`}
         </p>
         <div role="img" aria-label={`${historyDays} of ${requiredDays} days collected`} className="h-1.5 max-w-[420px] overflow-hidden rounded-full bg-[#F1F5F9]">
           <div className="h-1.5 bg-[#A78BFA]" style={{ width: `${pct}%` }} />

@@ -16,8 +16,7 @@
  */
 import { AIChatService, ChatContext, COMPARISON_BASIS, ContextSection, InventoryResources } from '../ai-chat.service';
 import { chatCosts, evidenceBundle } from './chat-context-fixtures';
-import { ANOMALIES_NOT_BUILT_REASON } from '../ai/evidence/providers/not-built';
-import { notBuilt } from '../ai-context-contract';
+import { ANOMALIES_NOT_INCLUDED_REASON } from '../ai/evidence/providers/not-built';
 
 function noData(state: ContextSection<never>['state'], reason: string | null = null): ContextSection<never> {
   return { state, source: 'test source', provenance: null, period: null, completeness: null, derivedFrom: null, asOf: null, scope: null, coverage: null, reason, data: null };
@@ -60,7 +59,7 @@ function baseContext(overrides: Partial<ChatContext> = {}): ChatContext {
     inventoryScope: { kind: 'resource_inventory', connectedAccountId: null, discoveryRegion: null },
     resources: noData('unavailable', 'no resource discovery run has completed as the latest run, so an empty inventory is not a confirmed zero'),
     dora: noData('unavailable', 'no deployments were recorded for this organization in the last 30 days'),
-    evidence: evidenceBundle({ 'anomalies.cost': notBuilt({ source: 'DevControl anomaly detection' }, ANOMALIES_NOT_BUILT_REASON) }),
+    evidence: evidenceBundle({ 'anomalies.cost': noData('unavailable', ANOMALIES_NOT_INCLUDED_REASON) }),
     ...overrides,
   };
 }
@@ -115,11 +114,11 @@ describe('AIChatService.formatContext -- Lambda invocation line', () => {
 describe('AIChatService.formatContext -- anomalies', () => {
   const service = new AIChatService({} as any);
 
-  it('anomalies are not_built: stated as not provided yet, never as detected anomalies or as "none"', () => {
+  it('anomalies: stated as not in this answer, with the page that has them, never as detected anomalies or as "none"', () => {
     const formatted: string = (service as any).formatContext(baseContext());
     const anomalies = formatted.split('\n').find((l) => l.startsWith('- Cost anomalies:')) ?? '';
 
-    expect(anomalies).toBe("- Cost anomalies: DevControl doesn't provide this yet (DevControl does not detect cost anomalies yet) -- never say none were found, and never offer it as a DevControl feature.");
+    expect(anomalies).toBe("- Cost anomalies: not available: Cost anomaly results aren't included in this answer; see the Anomalies page.");
     expect(formatted).not.toMatch(/Detected Anomalies/);
     expect(formatted).not.toMatch(/cost_spike/);
     expect(anomalies).not.toMatch(/none detected/);

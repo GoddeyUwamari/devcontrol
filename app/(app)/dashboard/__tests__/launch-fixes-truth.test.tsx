@@ -135,6 +135,11 @@ describe('item 3: the Anomalies row and freshness line', () => {
     expect(r.row).toMatchObject({ status: 'partial', lines: ['Collecting history: 9 of 14 days · checks start around Dec 6'] })
   })
 
+  it('collecting history with 0 finished days of spend: no start date (it would move forward every day)', () => {
+    const r = cover({ list: list([], [coverage({ collectingHistory: { historyDays: 0, requiredDays: 14 } })]) })
+    expect(r.row).toMatchObject({ status: 'partial', lines: ['Collecting history: no finished days with spend yet'] })
+  })
+
   it('no successful run yet: Not checked; no freshness line without a run', () => {
     const r = cover({ list: list([], [coverage({ lastDetection: null, lastSuccessfulDetection: null })]) })
     expect(r.row).toMatchObject({ status: 'not_checked', lines: ["Anomaly checks haven't run yet"] })

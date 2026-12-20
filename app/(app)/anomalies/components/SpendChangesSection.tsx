@@ -11,7 +11,7 @@
 import { useState } from 'react'
 import { cn } from '@/lib/utils'
 import {
-  type SpendChanges, changeLabel, dayLabel, formatMoney, formatPct, formatSignedMoney, isNotableIncrease, serviceLabel,
+  type SpendChanges, changeLabel, dayLabel, formatMoney, formatPct, formatSignedMoney, isNotableIncrease, serviceLabel, smallChangeLabel,
 } from '../anomalies-model'
 import { CARD } from './bits'
 
@@ -112,7 +112,7 @@ export function SpendChangesSection({ state, account, servicesChecked = null }: 
                   </p>
                 </div>
                 <p className={cn('m-0 text-right text-meta tabular-nums', changeColor(r))}>
-                  {r.change === null ? '—' : Math.abs(r.change) < 0.005 ? 'No change' : (<>{formatSignedMoney(r.change)}<br />{formatPct(r.pct)}</>)}
+                  {r.change === null ? '—' : smallChangeLabel(r) ?? (<>{formatSignedMoney(r.change)}<br />{formatPct(r.pct)}</>)}
                 </p>
               </div>
             ))}

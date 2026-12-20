@@ -368,7 +368,8 @@ export function lastFailure(coverage: ReadonlyArray<AccountCoverage>): string | 
 
 export type PageState =
   | { kind: 'not_checked' }
-  | { kind: 'collecting'; historyDays: number; requiredDays: number; startsAround: string }
+  /** startsAround null: no finished day with spend yet, so no date can be given (it would move forward every day). */
+  | { kind: 'collecting'; historyDays: number; requiredDays: number; startsAround: string | null }
   | { kind: 'checked' }
 
 /**
@@ -387,7 +388,7 @@ export function pageState(coverage: ReadonlyArray<AccountCoverage>): PageState {
     const run = c.lastSuccessfulDetection!
     // One more finished day each calendar day: the missing days after the run's day.
     const runDay = run.finishedAt.slice(0, 10)
-    return { kind: 'collecting', historyDays, requiredDays, startsAround: addDays(runDay, requiredDays - historyDays) }
+    return { kind: 'collecting', historyDays, requiredDays, startsAround: historyDays > 0 ? addDays(runDay, requiredDays - historyDays) : null }
   }
   return { kind: 'checked' }
 }
@@ -396,6 +397,43 @@ export function pageState(coverage: ReadonlyArray<AccountCoverage>): PageState {
 export function servicesChecked(coverage: ReadonlyArray<AccountCoverage>): number | null {
   const values = coverage.map((c) => c.lastSuccessfulDetection?.servicesEvaluated).filter((n): n is number => typeof n === 'number')
   return values.length ? sum(values) : null
+}
+
+/** PR-1's rule constants behind "days actually evaluated" (backend config/cost-anomalies.ts). */
+const EVALUATED_WINDOW_DAYS = 30
+const EVALUATION_HISTORY_DAYS = 14
+
+/**
+ * How many of the latest finished days were actually evaluated (O-7). Each run
+ * looks at the latest 30 finished days, and a day is evaluated only when 14
+ * finished days of history lie before it, so an account with H finished days
+ * of history has H - 14 evaluated days, at most 30. With more than one shown
+ * account: the smallest count of those with any, so the sentence is true for
+ * each of them. null when a run didn't record its history.
+ */
+export function evaluatedDays(coverage: ReadonlyArray<AccountCoverage>): number | null {
+  const runs = coverage.filter((c) => !c.collectingHistory).map((c) => c.lastSuccessfulDetection).filter((r) => r !== null)
+  if (runs.length === 0 || runs.some((r) => typeof r.accountHistoryDays !== 'number')) return null
+  const counts = runs.map((r) => Math.min(EVALUATED_WINDOW_DAYS, Math.max(0, (r.accountHistoryDays as number) - EVALUATION_HISTORY_DAYS)))
+  const some = counts.filter((n) => n > 0)
+  return some.length ? Math.min(...some) : 0
+}
+
+/** State A's panel: what was checked, and that nothing met the rule. `someTooNew`: services too new to check are named above it. */
+export function nothingFlaggedText(days: number | null, someTooNew: boolean): { title: string; body: string } {
+  const below = 'Spend changes by service are still shown below.'
+  if (days === 0) return { title: 'No finished day checked yet', body: `The next finished day is the first that can be checked. ${below}` }
+  const title = days === null ? 'No unusual daily spend in the finished days checked'
+    : days === 1 ? 'No unusual daily spend on the latest finished day'
+      : `No unusual daily spend in the last ${days} finished days`
+  return { title, body: `${someTooNew ? 'No day met the rule for the services checked.' : 'No day met the rule.'} ${below}` }
+}
+
+/** The "Open anomalies" card's line when nothing is open. */
+export function checkedDaysLabel(days: number | null): string {
+  if (days === null) return 'In the finished days checked'
+  if (days === 0) return 'No finished day checked yet'
+  return days === 1 ? 'Checked the latest finished day' : `Checked the last ${days} finished days`
 }
 
 /** Too-new services across the shown accounts, unique by raw name, in label order. */
@@ -475,9 +513,20 @@ export function creditBannerText(b: CreditBanner, account: string): { title: str
 
 // ─── Withdrawn (state E) ───────────────────────────────────────────────────
 
+/**
+ * A withdrawn day whose own spend didn't change (O-8): by less than half a
+ * cent, or not in the two figures as shown. It was withdrawn because its
+ * baseline moved, so nothing may say AWS revised the day.
+ */
+export function spendUnchanged(d: AnomalyDay): boolean {
+  return d.revisedSpend !== null
+    && (Math.abs(d.revisedSpend - d.spend) < ZERO || formatMoney(d.revisedSpend) === formatMoney(d.spend))
+}
+
 /** "AWS revised this day from $64.00 to $31.00, below the rule's threshold. Kept for your records." */
 export function withdrawnSentence(d: AnomalyDay, flagFloor: { minAbove: number; minPct: number } = { minAbove: 5, minPct: 0.5 }): string {
   if (d.revisedSpend === null) return 'AWS revised this day and it no longer meets the rule. Kept for your records.'
+  if (spendUnchanged(d)) return 'After a later check, this day no longer meets the rule. Kept for your records.'
   const above = d.revisedSpend - d.baseline
   const pct = d.baseline >= PCT_BASELINE_FLOOR ? above / d.baseline : null
   const belowFloor = above < flagFloor.minAbove || (pct !== null && pct < flagFloor.minPct)
@@ -492,8 +541,13 @@ export function withdrawnSentence(d: AnomalyDay, flagFloor: { minAbove: number; 
  * appear only as history ("was $64.00, Medium"), never as current figures or
  * "so it is Medium".
  */
-export function withdrawnPanelNote(n: number): string {
-  return n === 1
+export function withdrawnPanelNote(days: ReadonlyArray<AnomalyDay>): string {
+  if (days.some(spendUnchanged)) {
+    return days.length === 1
+      ? 'After a later check, this day no longer meets the rule. Kept for your records.'
+      : 'After a later check, these days no longer meet the rule. Kept for your records.'
+  }
+  return days.length === 1
     ? 'AWS revised this day and it no longer meets the rule. Kept for your records.'
     : 'AWS revised these days and they no longer meet the rule. Kept for your records.'
 }
@@ -509,7 +563,7 @@ export function withdrawnHowFoundText(days: ReadonlyArray<AnomalyDay>, nextDay: 
   if (days.length === 1) {
     const d = days[0]
     parts.push(`When it was flagged, ${dayLabel(d.usageDay)} was compared with the median of the 14 finished days before it (${formatMoney(d.baseline)}).`)
-    parts.push(d.revisedSpend === null
+    parts.push(spendUnchanged(d) ? 'After a later check, it no longer meets the rule.' : d.revisedSpend === null
       ? 'AWS later revised the day, and it no longer meets the rule.'
       : `AWS later revised it to ${formatMoney(d.revisedSpend)}, and it no longer meets the rule.`)
   } else {
@@ -517,7 +571,7 @@ export function withdrawnHowFoundText(days: ReadonlyArray<AnomalyDay>, nextDay: 
     parts.push(sameBaseline
       ? `When they were flagged, each day was compared with the median of the 14 finished days before it (${formatMoney(days[0].baseline)}).`
       : 'When they were flagged, each day was compared with the median of the 14 finished days before it.')
-    parts.push(days.every((d) => d.revisedSpend !== null)
+    parts.push(days.some(spendUnchanged) ? 'After a later check, they no longer meet the rule.' : days.every((d) => d.revisedSpend !== null)
       ? `AWS later revised ${listLabel(days.map((d) => `${dayLabel(d.usageDay)} to ${formatMoney(d.revisedSpend as number)}`))}, and they no longer meet the rule.`
       : 'AWS later revised these days, and they no longer meet the rule.')
   }
@@ -534,6 +588,12 @@ export function withdrawnHowFoundText(days: ReadonlyArray<AnomalyDay>, nextDay: 
 export function withdrawnChartPoints(points: ReadonlyArray<ChartPoint>, days: ReadonlyArray<AnomalyDay>): ChartPoint[] {
   const revised = new Map(days.filter((d) => d.revisedSpend !== null).map((d) => [d.usageDay, d.revisedSpend as number]))
   return points.map((p) => (revised.has(p.date) ? { ...p, spend: revised.get(p.date) as number } : p))
+}
+
+/** The status a withdrawn group had before, for "Withdrawn Nov 24 · was Acknowledged" (O-10); null when none was recorded. */
+export function statusBeforeWithdrawal(days: ReadonlyArray<AnomalyDay>): string | null {
+  const before = [...new Set(days.map((d) => d.statusBeforeWithdrawal).filter((s) => s !== null))]
+  return before.length ? listLabel(before.map((s) => STATUS_LABEL[s])) : null
 }
 
 // ─── "Spend changes by service" (existing 90-day trend; no new request) ───
@@ -607,10 +667,28 @@ export function spendChanges(points: ReadonlyArray<TrendPoint>, through: string 
   return { day: last.date, rows }
 }
 
-/** "+$17.10 · +44%", "No change", "+$10.00 · —". */
+/** Below this a difference is float noise from averaging, not money (Cost Explorer sends at most 10 decimals). */
+const NO_DIFFERENCE = 1e-9
+
+/**
+ * The words for a change too small to print as an amount (O-5), or null for
+ * $0.01 and more. "No change" only when there is no difference and the two
+ * figures beside it print the same; any other difference under $0.01 is said
+ * ($0.15 against $0.16 can be $0.003 apart). Desktop and phone both use it.
+ */
+export function smallChangeLabel(row: SpendChangeRow): string | null {
+  if (row.change === null || row.average === null) return null
+  const size = Math.abs(row.change)
+  if (size < NO_DIFFERENCE && formatMoney(row.spend) === formatMoney(row.average)) return 'No change'
+  // Micro-dollars, so $0.03 against $0.02 (0.00999… as a float) is $0.01.
+  return Math.round(size * 1e6) / 1e6 < 0.01 ? 'Less than $0.01' : null
+}
+
+/** "+$17.10 · +44%", "No change", "Less than $0.01", "+$10.00 · —". */
 export function changeLabel(row: SpendChangeRow): string {
   if (row.change === null) return '—'
-  if (Math.abs(row.change) < ZERO) return 'No change'
+  const small = smallChangeLabel(row)
+  if (small) return small
   return `${formatSignedMoney(row.change)} · ${formatPct(row.pct)}`
 }
 
@@ -820,6 +898,7 @@ export function historyLines(entries: ReadonlyArray<HistoryEntry>, days: Readonl
   const dayOf = new Map(days.map((d) => [d.id, d.usageDay]))
   // S-2: a withdrawn day's figures from when it was flagged are history only.
   const wasOf = new Map(days.filter((d) => d.status === 'withdrawn').map((d) => [d.id, ` · was ${formatMoney(d.spend)}, ${SEVERITY_LABEL[d.severity]}`]))
+  const unchanged = new Set(days.filter((d) => d.status === 'withdrawn' && spendUnchanged(d)).map((d) => d.id))
   const mine = entries.filter((e) => dayOf.has(e.dayId)).sort((a, b) => a.at.localeCompare(b.at))
   const firstDay = [...dayOf.values()].sort()[0]
   const lines: HistoryLine[] = []
@@ -841,7 +920,9 @@ export function historyLines(entries: ReadonlyArray<HistoryEntry>, days: Readonl
         text = (day === firstDay ? `Flagged once ${dayLabel(day)} was finished` : compact ? `${dayLabel(day)} added` : `${dayLabel(day)} added to this anomaly`)
           + (wasOf.get(e.dayId) ?? '')
       } else if (e.reason === 'no_longer_qualifies') {
-        text = `AWS revised ${dayLabel(day)}; it no longer meets the rule (withdrawn)`
+        text = unchanged.has(e.dayId)
+          ? `After a later check, ${dayLabel(day)} no longer meets the rule (withdrawn)`
+          : `AWS revised ${dayLabel(day)}; it no longer meets the rule (withdrawn)`
       } else if (e.reason === 'requalified') {
         text = `AWS revised ${dayLabel(day)}; it meets the rule again`
       } else {
@@ -871,7 +952,8 @@ export function actionsFor(status: AnomalyStatus): ActionSpec[] {
   return ACTIONS.filter((a) => (a.from as readonly string[]).includes(status))
 }
 
-export interface DayOutcome { day: string; ok: boolean; reason?: string }
+/** `conflict`: the API answered 409 (the day's status no longer allows the action), so trying again can't change it. */
+export interface DayOutcome { day: string; ok: boolean; reason?: string; conflict?: boolean }
 
 /** One honest sentence for a group action: which days changed and which didn't. Never a success when any day failed. */
 export function actionResultText(spec: ActionSpec, outcomes: DayOutcome[]): { ok: boolean; text: string } {
@@ -881,7 +963,7 @@ export function actionResultText(spec: ActionSpec, outcomes: DayOutcome[]): { ok
   if (failed.length === 0) return { ok: true, text: `${verb}: ${listLabel(done)}.` }
   const failedText = failed.map((o) => `${dayLabel(o.day)} (${o.reason ?? 'not changed'})`)
   const head = done.length ? `${verb}: ${listLabel(done)}. ` : ''
-  return { ok: false, text: `${head}Not changed: ${listLabel(failedText)}. Nothing else was changed; try again.` }
+  return { ok: false, text: `${head}Not changed: ${listLabel(failedText)}. Nothing else was changed${failed.every((o) => o.conflict) ? '' : '; try again'}.` }
 }
 
 /** Why one day's call failed, in words. */

@@ -51,8 +51,15 @@ export function SeverityPill({ severity, size = 'row', struck = false, className
   )
 }
 
-export function StatusLabel({ status, withdrawnAt, className }: { status: AnomalyStatus; withdrawnAt?: string | null; className?: string }) {
-  const text = status === 'withdrawn' && withdrawnAt ? `Withdrawn ${dayLabel(withdrawnAt.slice(0, 10))}` : STATUS_LABEL[status]
+export function StatusLabel({ status, withdrawnAt, was, className }: {
+  status: AnomalyStatus
+  withdrawnAt?: string | null
+  /** A withdrawn group's status before it was withdrawn (statusBeforeWithdrawal). */
+  was?: string | null
+  className?: string
+}) {
+  const label = status === 'withdrawn' && withdrawnAt ? `Withdrawn ${dayLabel(withdrawnAt.slice(0, 10))}` : STATUS_LABEL[status]
+  const text = status === 'withdrawn' && was ? `${label} · was ${was}` : label
   return (
     <span data-testid="status-label" className={cn('inline-flex items-center gap-1.5', status === 'withdrawn' ? 'text-ink-muted' : 'text-slate-700', className)}>
       <span aria-hidden="true" className={cn('h-[7px] w-[7px] shrink-0 rounded-full', STATUS_DOT[status])} />
