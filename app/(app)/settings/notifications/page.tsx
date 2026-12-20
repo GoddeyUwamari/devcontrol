@@ -138,7 +138,7 @@ export default function NotificationsSettingsPage() {
               <div className="space-y-1 flex-1">
                 <div className="font-semibold text-gray-900">Anomaly Detection Alerts</div>
                 <p className="text-sm text-gray-600">
-                  Anomaly alert emails aren&apos;t sent yet: anomaly detection isn&apos;t active today.
+                  Spend anomalies are checked daily on the Optimization Engine plan and above. Email alerts for anomalies aren&apos;t available yet.
                   Your choice here is saved.
                 </p>
                 <div className="flex items-center gap-2 mt-2">
