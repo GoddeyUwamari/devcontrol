@@ -1,7 +1,7 @@
 /**
  * /costs/efficiency waits for a known workspace before loading anything, and
  * requests /api/anomalies (Pro-only) only for a known Pro-or-above plan. A
- * non-Pro plan gets the page with the existing "not currently available"
+ * non-Pro plan gets the page with the "aren't listed here"
  * anomalies text, never an absence claim. The page has no whole-page gate;
  * its Pro banner shows for a known plan below Pro (presentation only: no
  * request changes with it).
@@ -36,7 +36,7 @@ import EfficiencyPage from '../page'
 
 let trendCalls = 0
 const CONTENT = 'Running state by service'
-const NOT_AVAILABLE = 'Cost anomaly detection is not currently available.'
+const NOT_LISTED = /^Spend anomalies aren't listed here\. See the/
 const BANNER = 'Full Efficiency Analysis — Optimization Engine plan'
 
 const freeReads = () =>
@@ -100,7 +100,7 @@ describe('/costs/efficiency: plan states', () => {
     await screen.findByText(CONTENT)
     expect(freeReads()).toBeGreaterThan(0)
     expect(getAnomalies).not.toHaveBeenCalled()
-    expect(screen.getByText(NOT_AVAILABLE)).toBeTruthy()
+    expect(screen.getByText(NOT_LISTED)).toBeTruthy()
     expect(screen.queryByText('No cost anomalies detected')).toBeNull()
     expect(screen.getByText(BANNER)).toBeTruthy()
   })

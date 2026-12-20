@@ -72,7 +72,9 @@ export function anomalyCoverage(i: {
   }
   if (state.kind === 'collecting') {
     return {
-      row: row('partial', [`Collecting history: ${state.historyDays} of ${state.requiredDays} days · checks start around ${shortDay(state.startsAround)}`]),
+      row: row('partial', [state.startsAround === null
+        ? 'Collecting history: no finished days with spend yet'
+        : `Collecting history: ${state.historyDays} of ${state.requiredDays} days · checks start around ${shortDay(state.startsAround)}`]),
       freshness,
     }
   }

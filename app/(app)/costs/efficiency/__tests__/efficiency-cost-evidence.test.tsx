@@ -33,7 +33,7 @@ vi.mock('recharts', async (importOriginal) => {
 })
 // The page reads the organization for its org- and UTC-day-keyed cost caches (DAY1-D10).
 vi.mock('@/lib/contexts/auth-context', () => ({ useAuth: () => ({ organization: { id: 'org-test', name: 'Org Test' }, user: { id: 'u' } }) }))
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { CostSummary } from '@/lib/types'
 import EfficiencyPage from '../page'
@@ -250,7 +250,10 @@ describe('other KPI cards', () => {
     mockGetAnomalies.mockResolvedValue({ anomalies: [] })
     renderPage()
 
-    expect(await screen.findByText('Cost anomaly detection is not currently available.')).toBeInTheDocument()
+    // O-12: the section reads the legacy API; it points to the page that has the results.
+    const line = await screen.findByText(/^Spend anomalies aren't listed here/)
+    expect(line.textContent).toBe("Spend anomalies aren't listed here. See the Anomalies page.")
+    expect(within(line).getByRole('link', { name: 'Anomalies page' })).toHaveAttribute('href', '/anomalies')
     expect(screen.queryByText('No cost anomalies detected')).not.toBeInTheDocument()
     expect(screen.queryByText('Anomalies could not be retrieved.')).not.toBeInTheDocument()
   })

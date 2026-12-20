@@ -47,6 +47,7 @@ import { AIChatContextRepository } from '../../repositories/ai-chat-context.repo
 import { AIInsightsService } from '../ai-insights.service';
 import { AISummaryController } from '../../controllers/ai-summary.controller';
 import { COMPARISON_BASIS, type ChatContext } from '../ai-chat.service';
+import * as contextContract from '../ai-context-contract';
 import { collectSection, type CostExplorerScope, type InventoryScope } from '../ai-context-contract';
 
 const ORG = '11111111-1111-1111-1111-111111111111';
@@ -281,7 +282,9 @@ describe('Dashboard AI summary -- monitoring, security, recommendations', () => 
 
   it('System Status is the CloudWatch alarm state (A-D10): a real zero is stated as zero in ALARM, never "no outages"', async () => {
     const zero = await run({ alarmsInAlarm: 0 });
-    expect(zero.prompt).toContain('CloudWatch alarms in us-east-1: 0 in ALARM, 4 configured (current state only). DevControl does not detect outages, incidents, or anomalies: never infer that there are none.');
+    expect(zero.prompt).toContain("CloudWatch alarms in us-east-1: 0 in ALARM, 4 configured (current state only). DevControl does not detect outages or incidents. Cost anomaly results aren't included in this summary; see the Anomalies page.");
+    // Review M-1: DevControl does detect cost anomalies, so no line of the prompt may say it doesn't.
+    expect(zero.prompt).not.toMatch(/(does not|doesn't) (detect|provide)[^.]*anomal/i);
     expect(zero.result.systemStatus).toBe(`No CloudWatch alarms are in ALARM in us-east-1 as of ${ALARMS_AT}. See Operational Health for details.`);
 
     jest.restoreAllMocks();
@@ -388,6 +391,15 @@ describe('Dashboard AI summary -- tenant and caching', () => {
   it('fails closed without an organization id', async () => {
     mockDependencies();
     await expect(new AISummaryService().getSummary('')).rejects.toThrow(/organizationId is required/);
+  });
+
+  // Review N-1: bump this with PROMPT_VERSION whenever the prompt's text changes, so a summary saved from the old text isn't reused.
+  it('the cache fingerprint carries the current prompt version', async () => {
+    mockDependencies();
+    const fingerprint = jest.spyOn(contextContract, 'evidenceFingerprint');
+    await new AISummaryService().getSummary(ORG);
+    expect(fingerprint).toHaveBeenCalledTimes(1);
+    expect(fingerprint.mock.calls[0][0].promptVersion).toBe('dashboard-summary-v8');
   });
 
   it('caches per organization on the evidence fingerprint', async () => {

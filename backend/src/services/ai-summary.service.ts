@@ -60,7 +60,8 @@ const EMPTY_FIELDS: StructuredDashboardSummary = {
 
 /** Bump when the prompt or the facts it is built from change, so cached prose is not reused. */
 // v6: "Never show $0" -- open findings with no estimate total are stated as having no dollar estimate.
-const PROMPT_VERSION = 'dashboard-summary-v7';
+// v8: cost anomalies are "not included in this summary", no longer "not detected".
+const PROMPT_VERSION = 'dashboard-summary-v8';
 
 /** Evidence budget for the summary prompt, in estimated tokens. */
 export const SUMMARY_EVIDENCE_BUDGET_TOKENS = 6_000;
@@ -355,7 +356,7 @@ export class AISummaryService {
       facts.push(
         `CloudWatch alarms${region}: ${d.inAlarmComplete ? '' : 'at least '}${d.inAlarmCount} in ALARM, ` +
         `${d.configuredCountComplete ? '' : 'at least '}${d.configuredCount} configured (current state only). ` +
-        'DevControl does not detect outages, incidents, or anomalies: never infer that there are none.'
+        "DevControl does not detect outages or incidents. Cost anomaly results aren't included in this summary; see the Anomalies page."
       );
     } else {
       facts.push(

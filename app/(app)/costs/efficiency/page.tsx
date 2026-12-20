@@ -718,13 +718,14 @@ export default function EfficiencyPage() {
         ) : (
           <div style={{ padding: '32px 0', textAlign: 'center' }}>
             <p className="text-meta text-ink-muted">
-              {/* Real mode: no anomaly detector is connected, so an empty response is not
-                  evidence that no anomalies exist -- never claim their absence. */}
+              {/* Real mode: this section reads the legacy /api/anomalies, which no detector feeds, so an
+                  empty response is not evidence that no anomalies exist -- never claim their absence.
+                  Spend anomalies are on the Anomalies page. */}
               {isDemoActive
                 ? 'No cost anomalies detected'
                 : realAnomaliesError
                   ? 'Anomalies could not be retrieved.'
-                  : 'Cost anomaly detection is not currently available.'}
+                  : <>Spend anomalies aren&apos;t listed here. See the <Link href="/anomalies" className="text-violet-600 underline">Anomalies page</Link>.</>}
             </p>
           </div>
         )}

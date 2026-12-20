@@ -5,7 +5,7 @@
  * and -- for anyone who is not an owner -- that only owners receive it.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import NotificationsSettingsPage from '../page'
 
 const mocks = vi.hoisted(() => ({
@@ -62,5 +62,20 @@ describe('weekly summary toggle copy', () => {
     mocks.role.current = null
     await renderPage()
     expect(screen.queryByText(OWNER_NOTE)).toBeNull()
+  })
+})
+
+describe('anomaly alerts toggle copy (founder ruling, anomalies/pr-a-fix4.md)', () => {
+  it('says anomalies are checked, on which plan, and that no email alert exists yet; the switch and its labels stay', async () => {
+    mocks.role.current = 'owner'
+    await renderPage()
+    const card = screen.getByText('Anomaly Detection Alerts').closest('div.flex.items-start.justify-between') as HTMLElement
+    expect(card.querySelector('p')!.textContent).toBe(
+      "Spend anomalies are checked daily on the Optimization Engine plan and above. Email alerts for anomalies aren't available yet. Your choice here is saved."
+    )
+    expect(card.textContent).toContain('Not sent yet')
+    expect(within(card).getByRole('switch')).toBeTruthy()
+    expect(screen.getAllByRole('switch')).toHaveLength(4)
+    expect(document.body.textContent).not.toMatch(/detection isn.t active/i)
   })
 })

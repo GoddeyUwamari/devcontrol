@@ -5,16 +5,18 @@
  * Fixed columns: Severity | Service (16px chevron slot on every row) | AWS
  * account | Days | Spend | Baseline / day | Above baseline | % above | Status |
  * action. An expanded group's day rows put their pill under Severity and their
- * date under Days. Withdrawn rows (state E) say what AWS revised instead of
- * showing figures that no longer apply.
+ * date under Days. Withdrawn rows (state E) say what AWS revised, or that a later
+ * check no longer flags the day, instead of showing figures that no longer apply.
  */
 import { Fragment } from 'react'
 import { cn } from '@/lib/utils'
 import type { AnomalyDay } from '@/lib/services/cost-anomalies.service'
 import {
-  type AnomalyGroup, dayLabel, formatMoney, formatPct, formatSignedMoney, groupDaysLabel, serviceLabel, withdrawnSentence,
+  type AnomalyGroup, dayLabel, formatMoney, formatPct, formatSignedMoney, groupDaysLabel, serviceLabel, statusesBeforeWithdrawal, withdrawnPanelNote,
+  withdrawnSentence,
 } from '../anomalies-model'
 import { ABOVE_TEXT, SeverityPill, StatusLabel } from './bits'
+import { WithdrawnStatus } from './WithdrawnStatus'
 
 const TD = 'px-3 align-middle'
 const NUM = 'text-right tabular-nums'
@@ -90,7 +92,7 @@ export function AnomaliesTable({ groups, accountName, expanded, onToggle, onOpen
                   <td className={cn(TD, 'whitespace-nowrap py-3.5', withdrawn ? 'text-ink-muted' : 'text-slate-700')}>{groupDaysLabel(g)}</td>
                   {withdrawn ? (
                     <td colSpan={4} className={cn(TD, 'py-3.5 text-ink-muted')} data-testid="withdrawn-sentence">
-                      {g.days.length === 1 ? withdrawnSentence(g.days[0]) : 'AWS revised these days and they no longer meet the rule. Kept for your records.'}
+                      {g.days.length === 1 ? withdrawnSentence(g.days[0]) : withdrawnPanelNote(g.days)}
                     </td>
                   ) : (
                     <>
@@ -101,7 +103,10 @@ export function AnomaliesTable({ groups, accountName, expanded, onToggle, onOpen
                     </>
                   )}
                   <td className="py-3.5 pl-6 pr-3 align-middle">
-                    <StatusLabel status={g.status} withdrawnAt={withdrawn ? g.days[g.days.length - 1].withdrawnAt : null} />
+                    {/* The label uses part of this cell's own padding, so "Acknowledged" fits inside the column. */}
+                    {withdrawn
+                      ? <WithdrawnStatus withdrawnAt={g.days[g.days.length - 1].withdrawnAt} before={statusesBeforeWithdrawal(g.days)} className="-ml-5 -mr-2" />
+                      : <StatusLabel status={g.status} />}
                   </td>
                   <td className="py-3.5 pl-3 pr-5 text-right align-middle">
                     <button type="button" onClick={() => onOpen(g)} aria-label={`View details: ${label}, ${groupDaysLabel(g)}`}
@@ -153,9 +158,17 @@ export function AnomaliesList({ groups, accountName, onOpen, emptyText }: {
     <ul className="m-0 list-none p-0" data-testid="anomalies-list">
       {groups.map((g, i) => {
         const withdrawn = g.status === 'withdrawn'
+        const before = withdrawn ? statusesBeforeWithdrawal(g.days) : []
+        // The tooltip's button can't sit inside the card's button: with several earlier statuses the status line comes
+        // after it, and the card button's ::after covers the whole card, so a tap anywhere else still opens the details.
+        const statusBelow = before.length > 1
+        const status = withdrawn
+          ? <WithdrawnStatus withdrawnAt={g.days[g.days.length - 1].withdrawnAt} before={before} />
+          : <StatusLabel status={g.status} />
         return (
-          <li key={g.key} className={cn(i < groups.length - 1 && 'border-b border-[#F1F5F9]')}>
-            <button type="button" onClick={() => onOpen(g)} className="block w-full cursor-pointer border-none bg-transparent px-4 py-3.5 text-left text-inherit">
+          <li key={g.key} className={cn(i < groups.length - 1 && 'border-b border-[#F1F5F9]', statusBelow && 'relative')}>
+            <button type="button" onClick={() => onOpen(g)}
+              className={cn('block w-full cursor-pointer border-none bg-transparent px-4 py-3.5 text-left text-inherit', statusBelow && "pb-0 after:absolute after:inset-0 after:content-['']")}>
               <span className="mb-1.5 flex items-center gap-2">
                 <SeverityPill severity={g.severity} size="phone" struck={withdrawn} />
                 <span className="text-card-title font-semibold text-ink">{serviceLabel(g.service)}</span>
@@ -164,7 +177,7 @@ export function AnomaliesList({ groups, accountName, onOpen, emptyText }: {
               <span className="mb-0.5 block text-meta text-ink-muted">{groupDaysLabel(g)}</span>
               {withdrawn ? (
                 <span className="block text-ui text-ink-muted">
-                  {g.days.length === 1 ? withdrawnSentence(g.days[0]) : 'AWS revised these days and they no longer meet the rule. Kept for your records.'}
+                  {g.days.length === 1 ? withdrawnSentence(g.days[0]) : withdrawnPanelNote(g.days)}
                 </span>
               ) : (
                 <>
@@ -176,8 +189,9 @@ export function AnomaliesList({ groups, accountName, onOpen, emptyText }: {
                   </span>
                 </>
               )}
-              {g.status !== 'open' && <span className="mt-1 block text-meta"><StatusLabel status={g.status} withdrawnAt={withdrawn ? g.days[g.days.length - 1].withdrawnAt : null} /></span>}
+              {g.status !== 'open' && !statusBelow && <span className="mt-1 block text-meta">{status}</span>}
             </button>
+            {statusBelow && <div className="px-4 pb-3.5 pt-1 text-meta">{status}</div>}
           </li>
         )
       })}

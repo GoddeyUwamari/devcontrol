@@ -368,7 +368,7 @@ describe('Alerts', () => {
 });
 
 describe('Anomalies section', () => {
-  it('is not_built even when resources meet the old cost_spike threshold -- those rows are never shown as anomalies', async () => {
+  it('says the results are not in this answer even when resources meet the old cost_spike threshold -- those rows are never shown as anomalies', async () => {
     const orgId = await insertOrg();
     await insertDiscoveryJob(orgId, 'completed', new Date(COMPLETED_AT));
     // Two EC2 resources at $300 each: >$100 per resource and >$500 per type --
@@ -380,8 +380,8 @@ describe('Anomalies section', () => {
 
     const anomalies = context.evidence.results.find((r) => r.id === 'anomalies.cost')!.section;
     expect(anomalies).toMatchObject({
-      state: 'not_built', source: 'DevControl anomaly detection', provenance: null, asOf: null, data: null,
-      reason: 'DevControl does not detect cost anomalies yet',
+      state: 'unavailable', source: 'DevControl anomaly detection', provenance: null, asOf: null, data: null,
+      reason: "Cost anomaly results aren't included in this answer; see the Anomalies page.",
     });
     const formatted = format(context);
     expect(formatted).not.toMatch(/cost_spike|Detected Anomalies|resources with high spend/);
@@ -471,10 +471,10 @@ describe('gatherContext() negative control: every getter throws', () => {
     for (const name of ['discovery', 'account', 'services', 'resources', 'dora'] as const) {
       expect({ name, state: context[name].state, data: context[name].data }).toEqual({ name, state: 'error', data: null });
     }
-    // Alert history and anomalies have no source to fail -- not_built, still no data.
+    // Alert history (not_built) and anomalies (not in this answer) have no source to fail -- still no data.
     const stateOf = (id: string) => context.evidence.results.find((r) => r.id === id)!.section;
     expect(stateOf('alerts.history')).toMatchObject({ state: 'not_built', data: null });
-    expect(stateOf('anomalies.cost')).toMatchObject({ state: 'not_built', data: null });
+    expect(stateOf('anomalies.cost')).toMatchObject({ state: 'unavailable', data: null });
     // Cost stays an error: no Cost Explorer figure and no estimate -- never $0.
     expect(context.costs).toMatchObject({ state: 'error', provenance: null, data: null });
     expect(context.costs.costExplorer.state).toBe('error');

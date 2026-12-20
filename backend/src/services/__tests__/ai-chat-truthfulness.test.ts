@@ -15,6 +15,7 @@ import { AIChatService, ChatContext, COMPARISON_BASIS, ContextSection, Inventory
 import { chatCosts, evidenceBundle } from './chat-context-fixtures';
 import { collectSection } from '../ai-context-contract';
 import { collectEvidence, EvidenceRegistry } from '../ai/evidence/registry';
+import { ANOMALIES_NOT_INCLUDED_REASON } from '../ai/evidence/providers/not-built';
 import { cpuTelemetryProvider, type CpuTelemetryEvidence } from '../ai/evidence/providers/operations';
 import { CHAT_EVIDENCE_BUDGET_TOKENS } from '../../repositories/ai-chat-context.repository';
 
@@ -32,13 +33,13 @@ function section<T>(state: ContextSection<T>['state'], data: T | null, extra: Pa
 }
 
 const ALARMS_AS_OF = '2026-09-06T10:05:00.000Z';
-/** The evidence bundle every base context carries: alarms could not be read; no alert history; no anomaly detection; no CPU yet. */
+/** The evidence bundle every base context carries: alarms could not be read; no alert history; no anomaly results; no CPU yet. */
 function evidence(alarms: ContextSection<unknown> = noData('error', { source: 'Amazon CloudWatch alarms', failure: { code: 'aws_denied', retryable: false } })) {
   return evidenceBundle({
     'ops.cloudwatch_alarms': alarms,
     'telemetry.cpu': noData('unavailable', { source: 'Amazon CloudWatch CPUUtilization, as DevControl recorded it', reason: 'no EC2 CPU telemetry has been recorded yet' }),
     'alerts.history': noData('not_built', { source: 'DevControl alert history', reason: 'DevControl does not keep a history of past alerts for your organization yet' }),
-    'anomalies.cost': noData('not_built', { source: 'DevControl anomaly detection', reason: 'DevControl does not detect cost anomalies yet' }),
+    'anomalies.cost': noData('unavailable', { source: 'DevControl anomaly detection', reason: ANOMALIES_NOT_INCLUDED_REASON }),
   });
 }
 const alarmsAvailable = (inAlarmCount: number) => section('available', { outcome: inAlarmCount > 0 ? 'found' : 'none_found', inAlarmCount, inAlarmComplete: true, configuredCount: 4, configuredCountComplete: true, items: [] }, { source: 'Amazon CloudWatch alarms', asOf: ALARMS_AS_OF });
@@ -258,7 +259,7 @@ describe('AIChatService formatContext -- section states (PR A contract)', () => 
     const anomalies = formatted.split('\n').find((l) => l.startsWith('- Cost anomalies:')) ?? '';
 
     expect(history).toMatch(/DevControl doesn't provide this yet .*never say none were found/);
-    expect(anomalies).toMatch(/DevControl doesn't provide this yet \(DevControl does not detect cost anomalies yet\)/);
+    expect(anomalies).toMatch(/not available: Cost anomaly results aren't included in this answer; see the Anomalies page\.$/);
     expect(formatted).not.toMatch(/Prometheus|not associated with an organization|Status: Not supported/);
     expect(formatted).not.toMatch(/active alerts: 0|Total active alerts|No recent incidents|recent: none/i);
   });

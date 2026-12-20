@@ -129,6 +129,7 @@ const SM = [
   'app/(app)/anomalies/components/AnomalyDetailPanel.tsx',
   'app/(app)/anomalies/components/DetailChart.tsx',
   'app/(app)/anomalies/components/SpendChangesSection.tsx',
+  'app/(app)/anomalies/components/WithdrawnStatus.tsx',
   'app/(app)/anomalies/components/bits.tsx',
   'app/(app)/anomalies/rules/page.tsx',
   'app/(app)/compliance/page.tsx',

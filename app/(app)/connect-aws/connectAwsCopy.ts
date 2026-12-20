@@ -357,9 +357,14 @@ export const SIDE_READS: readonly string[] = ['EC2, RDS, Lambda, S3 resource met
  * read (billing-scope.ts, started by the first month-to-date fill of the day) and +1 after each update,
  * so 2–8 → 3–9 a day and about 2 → about 3 after an update. Combined with the Fargate clause in the
  * founder-approved text when rebasing onto #417 (billing-scope-build.md §14.3, §14.4, §16).
+ * Background requests (founder ruling, anomalies/pr-a-fix4.md): described in the last two sentences only, with no
+ * request count and no monthly figure, because AWS bills each page of a read and how many pages a read returns has
+ * not been measured. Per organization on Pro or above and UTC day, cost-anomaly-daily.job.ts makes at most one 90-day
+ * trend read and one credit read; nothing else in detection makes a request. The weekly summary email
+ * (weekly-ai-summary.job.ts, every plan) reads the 90-day trend, when it is not cached.
  */
 export const COST_EXPLORER_BILLING_NOTE =
-  'Cost Explorer bills USD 0.01 per request to your AWS account. DevControl reuses each result for up to 4 hours and fetches fresh data after 00:00 UTC, so a day of use by one or two people typically makes 3–9 requests (USD 0.03–0.09), plus about 3 after each DevControl update. Opening Cost Optimization, the Fargate breakdown on the Costs page, or the 6-month or 1-year cost views each add one request; Check again adds one or two requests; each scheduled cost report adds up to two; connecting an account adds two or three.'
+  'Cost Explorer bills per request to your AWS account. DevControl reuses each result for up to 4 hours and fetches fresh data after 00:00 UTC, so a day of use by one or two people typically makes 3–9 requests (USD 0.03–0.09), plus about 3 after each DevControl update. Opening Cost Optimization, the Fargate breakdown on the Costs page, or the 6-month or 1-year cost views each add one request; Check again adds one or two requests; each scheduled cost report adds up to two; connecting an account adds two or three. Spend-anomaly checks (Optimization Engine plan and above) and the weekly summary email (all plans) make background Cost Explorer requests. AWS bills USD 0.01 per page of results, so the cost depends on how much data your account returns.'
 export const SIDE_SECURITY_TITLE = 'Security'
 export const SIDE_SECURITY: readonly string[] = ['Database stored on an encrypted disk (AWS EBS encryption)', 'Role credentials never stored']
 export const SIDE_NEED_HELP = 'Need help?'
