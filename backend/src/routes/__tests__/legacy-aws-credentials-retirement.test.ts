@@ -18,11 +18,10 @@ import morgan from 'morgan';
 import { Pool } from 'pg';
 import organizationsRoutes from '../organizations.routes';
 import { authService } from '../../services/auth.service';
-import { sanitizerMiddleware } from '../../middleware/sanitizer';
 import { requestLogger } from '../../middleware/request-logger';
 import { metricsMiddleware } from '../../middleware/metrics';
 import { errorHandler, notFoundHandler } from '../../middleware/error-handler';
-import { GITHUB_APP_WEBHOOK_BODY_LIMIT, GITHUB_APP_WEBHOOK_PATH } from '../../middleware/body-parsing';
+import { applyInputSanitizer, GITHUB_APP_WEBHOOK_BODY_LIMIT, GITHUB_APP_WEBHOOK_PATH } from '../../middleware/body-parsing';
 
 function dbConfig() {
   return {
@@ -136,7 +135,7 @@ function fullStackApp(): express.Express {
   );
   app.use(express.json());
   app.use(express.urlencoded({ extended: true }));
-  app.use(sanitizerMiddleware);
+  applyInputSanitizer(app);
   app.use(morgan('dev'));
   app.use(requestLogger);
   app.use(metricsMiddleware);
@@ -448,14 +447,26 @@ describe('POST /api/organizations/:id/aws-credentials -- the request body is nev
 
 describe('the log-capture app mirrors the server middleware', () => {
   it("server.ts's global middleware ahead of the API routes is the set the app above runs or leaves out", () => {
-    // server.ts mounts the body parsers through applyBodyParsing(app), so its
-    // app.use calls are read in place of that call.
+    // server.ts mounts the body parsers through applyBodyParsing(app) and the
+    // input sanitizer through applyInputSanitizer(app), so each function's
+    // app.use calls are read in place of its call.
     const bodyParsing = fs.readFileSync(path.join(__dirname, '..', '..', 'middleware', 'body-parsing.ts'), 'utf-8');
-    const bodyParsingCalls = bodyParsing.slice(bodyParsing.indexOf('export function applyBodyParsing'));
+    const functionBody = (name: string) => {
+      const from = bodyParsing.indexOf(`export function ${name}(`);
+      expect(from).toBeGreaterThan(-1);
+      const to = bodyParsing.indexOf('\nexport ', from + 1);
+      return bodyParsing.slice(from, to === -1 ? undefined : to);
+    };
+    const bodyParsingCalls = functionBody('applyBodyParsing');
+    const sanitizerCalls = functionBody('applyInputSanitizer');
     expect(bodyParsingCalls).toContain('app.use(');
+    expect(sanitizerCalls).toContain('app.use(');
     const serverSource = fs.readFileSync(path.join(__dirname, '..', '..', 'server.ts'), 'utf-8');
     expect(serverSource.match(/applyBodyParsing\(app\);/g)).toHaveLength(1);
-    const source = serverSource.replace('applyBodyParsing(app);', bodyParsingCalls);
+    expect(serverSource.match(/applyInputSanitizer\(app\);/g)).toHaveLength(1);
+    const source = serverSource
+      .replace('applyBodyParsing(app);', bodyParsingCalls)
+      .replace('applyInputSanitizer(app);', sanitizerCalls);
     const start = source.indexOf('const app = express();');
     const end = source.indexOf("app.use('/api', routes);");
     expect(start).toBeGreaterThan(-1);

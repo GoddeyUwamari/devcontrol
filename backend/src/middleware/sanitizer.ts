@@ -1,9 +1,13 @@
 /**
  * Input Sanitization Middleware
  * Prevents XSS attacks by sanitizing user input
+ *
+ * Mounted once, through applyInputSanitizer() in body-parsing.ts, by
+ * server.ts and by every test suite that runs it.
  */
 
 import { Request, Response, NextFunction } from 'express';
+import { BadRequestError } from '../utils/errors';
 
 /**
  * Sanitize a string to prevent XSS attacks
@@ -18,6 +22,25 @@ function sanitizeString(str: string): string {
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#x27;')
     .replace(/\//g, '&#x2F;');
+}
+
+/**
+ * The keys of an object that are walked: its own enumerable string keys,
+ * read without calling any method on the object itself (a key named
+ * "hasOwnProperty" is plain data). A "__proto__" key is dropped: writing it
+ * into the output would set the output's prototype.
+ */
+function ownKeys(obj: object): string[] {
+  return Object.keys(obj).filter((key) => key !== '__proto__');
+}
+
+/**
+ * Raw bodies (express.raw gives a Buffer) and other binary views are left
+ * exactly as they are: walking one would turn it into an object with one key
+ * per byte.
+ */
+function isBinary(value: object): boolean {
+  return ArrayBuffer.isView(value) || value instanceof ArrayBuffer;
 }
 
 /**
@@ -43,10 +66,8 @@ function sanitizeObject(obj: any): any {
   // Handle objects
   if (obj && typeof obj === 'object') {
     const sanitized: any = {};
-    for (const key in obj) {
-      if (obj.hasOwnProperty(key)) {
-        sanitized[key] = sanitizeObject(obj[key]);
-      }
+    for (const key of ownKeys(obj)) {
+      sanitized[key] = sanitizeObject(obj[key]);
     }
     return sanitized;
   }
@@ -58,6 +79,12 @@ function sanitizeObject(obj: any): any {
 /**
  * Fields that should NOT be sanitized
  * (e.g., password fields, hashed values, URLs, etc.)
+ *
+ * Matched as a case-insensitive SUBSTRING of a key: a key containing any of
+ * these words, and everything under it, is left as sent. This is the rule
+ * the sanitizer has always applied to the whole field path; applying it per
+ * key gives the same answer, because every word is ASCII letters only and a
+ * path's separators (".", "[", "]", digits) are not letters.
  */
 const SKIP_SANITIZATION_FIELDS = [
   'password',
@@ -79,46 +106,129 @@ const SKIP_SANITIZATION_FIELDS = [
   'callbackUrl',
   'webhookUrl',
 ];
+const SKIP_SANITIZATION_WORDS = SKIP_SANITIZATION_FIELDS.map((field) => field.toLowerCase());
+
+/**
+ * Keys that are also left as sent, matched EXACTLY (case-sensitive). As with
+ * the words above, everything under such a key is left as sent too.
+ *   - SAML: the IdP's signed response and its companions, and the IdP
+ *     certificate, entity ID and claim URIs an owner saves. Encoding a "/" in
+ *     any of them makes SSO fail. They are checked by signature or are
+ *     owner-only configuration, and are never rendered as HTML.
+ *   - Alert credentials: the SMTP password and the custom webhook header
+ *     values. Encoding them makes the SMTP or webhook login fail.
+ */
+const SKIP_SANITIZATION_EXACT_KEYS: ReadonlySet<string> = new Set([
+  'SAMLResponse',
+  'SAMLRequest',
+  'RelayState',
+  'idpCertificate',
+  'idpEntityId',
+  'attributeMapping',
+  'smtpPass',
+  'headers',
+]);
 
 /**
  * Check if a field should be skipped during sanitization
  */
 function shouldSkipField(fieldPath: string): boolean {
-  return SKIP_SANITIZATION_FIELDS.some(skipField =>
-    fieldPath.toLowerCase().includes(skipField.toLowerCase())
-  );
+  const lower = fieldPath.toLowerCase();
+  return SKIP_SANITIZATION_WORDS.some(word => lower.includes(word));
+}
+
+/** Whether a key, and everything under it, is left as sent. */
+function isSkippedKey(key: string): boolean {
+  return SKIP_SANITIZATION_EXACT_KEYS.has(key) || shouldSkipField(key);
+}
+
+/**
+ * The deepest nesting the sanitizer accepts, counting every object and array
+ * (the top-level body or query object is level 1). Only a JSON body can get
+ * this deep: the urlencoded parser refuses more than 32 bracket levels and the
+ * query parser flattens anything past 5.
+ */
+export const SANITIZER_MAX_DEPTH = 64;
+
+class SanitizerDepthError extends Error {}
+
+/**
+ * The walk behind sanitizeObjectSelective. `skip` says whether a key above
+ * this value is on the skip list; `depth` is how many objects and arrays
+ * enclose it. Each key is checked once, so the cost is linear in the size of
+ * the input however deep or long its keys are.
+ */
+function sanitizeValue(value: unknown, skip: boolean, depth: number): unknown {
+  if (typeof value === 'string') {
+    return skip ? value : sanitizeString(value);
+  }
+  if (value === null || typeof value !== 'object' || isBinary(value)) {
+    return value;
+  }
+  if (depth >= SANITIZER_MAX_DEPTH) {
+    throw new SanitizerDepthError();
+  }
+
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeValue(item, skip, depth + 1));
+  }
+
+  const source = value as Record<string, unknown>;
+  const sanitized: Record<string, unknown> = {};
+  for (const key of ownKeys(source)) {
+    sanitized[key] = sanitizeValue(source[key], skip || isSkippedKey(key), depth + 1);
+  }
+  return sanitized;
 }
 
 /**
  * Sanitize object but skip certain fields
  */
 function sanitizeObjectSelective(obj: any, parentKey: string = ''): any {
-  if (obj === null || obj === undefined) {
-    return obj;
-  }
+  return sanitizeValue(obj, parentKey !== '' && isSkippedKey(parentKey), 0);
+}
 
-  if (typeof obj === 'string') {
-    return shouldSkipField(parentKey) ? obj : sanitizeString(obj);
-  }
+/**
+ * The 400 the error handler sends for input the sanitizer refuses, in its
+ * usual { success, error, code } shape. The message is fixed and the stack is
+ * one line, so a refused request logs one short line.
+ */
+function refusal(message: string): BadRequestError {
+  const error = new BadRequestError(message);
+  error.stack = `${error.name}: ${message}`;
+  return error;
+}
 
-  if (Array.isArray(obj)) {
-    return obj.map((item, index) =>
-      sanitizeObjectSelective(item, `${parentKey}[${index}]`)
-    );
-  }
-
-  if (obj && typeof obj === 'object') {
-    const sanitized: any = {};
-    for (const key in obj) {
-      if (obj.hasOwnProperty(key)) {
-        const fieldPath = parentKey ? `${parentKey}.${key}` : key;
-        sanitized[key] = sanitizeObjectSelective(obj[key], fieldPath);
-      }
+/**
+ * Sanitizes req.body and, when `query` is true, req.query.
+ *
+ * Fails closed: input nested deeper than SANITIZER_MAX_DEPTH, or any error
+ * while sanitizing, ends the request with a 400 through the error handler.
+ * The unsanitized input is never passed on.
+ */
+function sanitizeRequest(req: Request, next: NextFunction, query: boolean): void {
+  try {
+    // Sanitize request body
+    if (req.body && typeof req.body === 'object') {
+      req.body = sanitizeObjectSelective(req.body);
     }
-    return sanitized;
-  }
 
-  return obj;
+    // Sanitize query parameters
+    if (query && req.query && typeof req.query === 'object') {
+      req.query = sanitizeObjectSelective(req.query);
+    }
+
+    // Note: We don't sanitize req.params as they're typically controlled by routes
+    // and should be validated with specific schemas instead
+  } catch (error) {
+    next(
+      error instanceof SanitizerDepthError
+        ? refusal('Request input is nested too deeply')
+        : refusal('Invalid request input')
+    );
+    return;
+  }
+  next();
 }
 
 /**
@@ -130,26 +240,19 @@ export function sanitizerMiddleware(
   res: Response,
   next: NextFunction
 ): void {
-  try {
-    // Sanitize request body
-    if (req.body && typeof req.body === 'object') {
-      req.body = sanitizeObjectSelective(req.body);
-    }
+  sanitizeRequest(req, next, true);
+}
 
-    // Sanitize query parameters
-    if (req.query && typeof req.query === 'object') {
-      req.query = sanitizeObjectSelective(req.query);
-    }
-
-    // Note: We don't sanitize req.params as they're typically controlled by routes
-    // and should be validated with specific schemas instead
-
-    next();
-  } catch (error) {
-    console.error('Error in sanitizer middleware:', error);
-    // Don't block the request if sanitization fails, but log it
-    next();
-  }
+/**
+ * The body only, for the raw-body webhook paths, whose query string has never
+ * been sanitized.
+ */
+export function bodySanitizerMiddleware(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): void {
+  sanitizeRequest(req, next, false);
 }
 
 /**
@@ -174,10 +277,8 @@ export function strictSanitizerMiddleware(
       if (Array.isArray(obj)) return obj.map(sanitizeStrict);
       if (obj && typeof obj === 'object') {
         const sanitized: any = {};
-        for (const key in obj) {
-          if (obj.hasOwnProperty(key)) {
-            sanitized[key] = sanitizeStrict(obj[key]);
-          }
+        for (const key of ownKeys(obj)) {
+          sanitized[key] = sanitizeStrict(obj[key]);
         }
         return sanitized;
       }
