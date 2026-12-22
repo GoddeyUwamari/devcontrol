@@ -104,8 +104,8 @@ describe('count-vs-list (founder ruling): the list shows every service the count
 
   it('a couldn\'t-check service alone is listed, not only counted', () => {
     const view = viewOf([ecsRow('svc-couldnt', 'unknown', false, ecsBlock('couldnt_check', 'api_error'))], { total: 1, healthy: 0, degraded: 0, critical: 0, down: 0, monitored: 1, ecs: { scaledToZero: 0, deleting: 0, inactive: 0 } })
-    // No result to pass or fail, so the section keeps its line (unchanged).
-    expect(view).toEqual({ kind: 'line', line: 'No check results yet' })
+    // No result to pass or fail, because the only check failed (PB-4): never "No check results yet".
+    expect(view).toEqual({ kind: 'line', line: "Couldn't check" })
     const withEc2 = viewOf(
       [ec2Row('i-0aaa'), ecsRow('svc-couldnt', 'unknown', false, ecsBlock('couldnt_check', 'api_error'))],
       { total: 2, healthy: 1, degraded: 0, critical: 0, down: 0, monitored: 2, ecs: { scaledToZero: 0, deleting: 0, inactive: 0 } },

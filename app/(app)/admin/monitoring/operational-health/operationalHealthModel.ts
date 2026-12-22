@@ -25,6 +25,7 @@ import { SLO_READ_STATUSES } from '@/lib/slo-card'
 import { PLAN_DISPLAY_NAME } from '@/lib/plan/plan-names'
 import type { AlarmsData, Breakdown, OutsideHomeSloChecks, PlanInfo, ResourcesData, ResourcesOk, SloState, Source, TypeBreakdown } from './observabilityTypes'
 import {
+  CONNECTION_FAILED_LABEL,
   FREE_DISCOVERED_TYPES,
   MEASURED_BY,
   MONITOR_GROUPS,
@@ -106,7 +107,7 @@ export function headerView(resources: Source<ResourcesData>, alarms: Source<Alar
   if (data.status === 'multiple_accounts') return { pill: { tone: 'neutral', text: 'More than one AWS account' }, lastCheck: null, incomplete: false, region }
   if (data.status !== 'ok') {
     return {
-      pill: data.reason === 'connection_failed' ? { tone: 'danger', text: "Couldn't connect to AWS" } : { tone: 'warning', text: "Couldn't check" },
+      pill: data.reason === 'connection_failed' ? { tone: 'danger', text: CONNECTION_FAILED_LABEL } : { tone: 'warning', text: "Couldn't check" },
       lastCheck: null,
       incomplete: false,
       region,

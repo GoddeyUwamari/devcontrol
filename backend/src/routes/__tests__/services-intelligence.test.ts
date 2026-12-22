@@ -1259,18 +1259,21 @@ describe('resource health: agreement with the Dashboard evaluator', () => {
     expect(parsed.success ? [] : parsed.error.issues).toEqual([]);
   });
 
-  it('a failed type block leaves its resources no_signal (evaluation_unavailable), never passing', async () => {
+  it('a failed type block leaves its resources no_signal (undetermined), never passing', async () => {
     fakeAwsClients();
     // The EBS block throws outright; every other block still evaluates.
     jest.spyOn(CloudWatchService.prototype as any, 'evaluateEbsVolumes').mockRejectedValue(new Error('synthetic failure'));
     const shown = await dashboard();
-    expect(shown.services.some((s) => s.resourceType === 'ebs')).toBe(false);
+    // P2: the volumes stay listed, as couldn't check, so both readers say the same of them.
+    const volumes = shown.services.filter((s) => s.resourceType === 'ebs');
+    expect(volumes).toHaveLength(7);
+    expect(volumes.every((s) => s.checkOutcome === 'check_failed' && s.status === 'unknown')).toBe(true);
 
     const { byId } = await healthById();
 
     for (const name of ['volOk', 'volImpaired', 'volWarning', 'volInsufficient', 'volError', 'volDeleting', 'volCreating']) {
       expect(byId.get(fleet[name].id)).toMatchObject({
-        state: 'no_signal', reasons: [{ kind: 'evaluation_unavailable' }], checks: [], evaluated_at: shown.capturedAt,
+        state: 'no_signal', reasons: [{ kind: 'undetermined' }], checks: [{ result: 'undetermined' }], evaluated_at: shown.capturedAt,
       });
     }
     expect(byId.get(fleet.ec2StatusChecks.id)!.state).toBe('checks_passing');

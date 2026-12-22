@@ -452,6 +452,9 @@ export const EKS_COPY = {
   },
 } as const
 
+/** One eligible account whose connection couldn't be used (reason connection_failed): the page's pill and the Dashboard's Monitoring row. */
+export const CONNECTION_FAILED_LABEL = "Couldn't connect to AWS"
+
 /** Reason lines; every one restates a field the backend sent (o2-step1.md §2.2, decision D4). */
 export const ROW_REASON = {
   status: (detail: string) => `Status: ${detail}`,

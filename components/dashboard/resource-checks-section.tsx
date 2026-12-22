@@ -10,7 +10,8 @@ import { StatusIcon } from '@/components/ui/status-icon'
 import { checkResultLabel, resourceTypeLabel } from '@/components/monitoring/ServiceHealthTable'
 import { useInViewOnce, useResourceChecks, type ResourceChecksState } from '@/lib/hooks/useResourceChecks'
 import { ecsLaunchTypeText, ecsNeutralCountParts, ECS_NEUTRAL_COUNTING_NOTE, type ecsAllNeutralLine } from '@/lib/ecs-service-state'
-import { allNeutralLine, checkCountsFrom, eksDashboardCountsFrom, eksNeutralOnlyLine, mapServiceRow, noCheckResultsLine, type CloudWatchMetricsData, type EksDashboardCounts, type HealthSummary, type PaginationMeta, type ServiceHealth } from '@/lib/resource-checks'
+import { allNeutralLine, checkCountsFrom, eksDashboardCountsFrom, eksNeutralOnlyLine, mapServiceRow, noCheckResultsLine, couldntCheckLine, isCouldntCheckServiceRow, type CloudWatchMetricsData, type EksDashboardCounts, type HealthSummary, type PaginationMeta, type ServiceHealth } from '@/lib/resource-checks'
+import { CONNECTION_FAILED_LABEL, STATE_LABEL } from '@/app/(app)/admin/monitoring/operational-health/operationalHealthCopy'
 import { EvidenceBadge, NEUTRAL_COLOR, toneFillClass } from './evidence-badge'
 import { EvidenceInfo, EvidenceSection } from './evidence-info'
 
@@ -30,6 +31,8 @@ export interface ResourceCheckRow {
   label: string
   /** Status of the row as the backend reported it -- only used to color its chip. */
   status: ServiceHealth['status']
+  /** DevControl couldn't check it (its check failed), as opposed to checked with no result. */
+  couldntCheck?: true
 }
 
 /** What the section shows, derived only from the canonical response. */
@@ -38,7 +41,7 @@ export type ResourceChecksView =
    * The last forms: every reporting resource is an ECS service scaled to zero or deleted (ecsAllNeutralLine), or
    * nothing is counted and EKS clusters are being created or deleted (eksNeutralOnlyLine, board 0 row 20).
    */
-  | { kind: 'line'; line: 'Loading…' | 'Could not be retrieved' | 'Not connected' | ReturnType<typeof noCheckResultsLine> | ReturnType<typeof ecsAllNeutralLine> | NonNullable<ReturnType<typeof eksNeutralOnlyLine>> }
+  | { kind: 'line'; line: 'Loading…' | 'Could not be retrieved' | 'Not connected' | typeof CONNECTION_FAILED_LABEL | ReturnType<typeof couldntCheckLine> | ReturnType<typeof noCheckResultsLine> | ReturnType<typeof ecsAllNeutralLine> | NonNullable<ReturnType<typeof eksNeutralOnlyLine>> }
   | {
     kind: 'results'
     /** N: resources whose check passed. */
@@ -78,14 +81,16 @@ const lowerFirst = (s: string) => s.charAt(0).toLowerCase() + s.slice(1)
  * One segment per resourceType present among the checked rows, in response
  * order, in each type's own check wording (checkResultLabel): "EC2: status
  * checks passing · ALB (2): 1 within thresholds, 1 threshold exceeded".
- * Undetermined rows are left out (they are counted separately).
+ * A row whose check failed reads "couldn't check", so its type never drops out of the line;
+ * any other undetermined row is left out (undetermined rows are counted separately).
  */
 export function resourceChecksCaption(rows: ResourceCheckRow[]): string | null {
   const byType = new Map<string, { typeLabel: string; labels: Map<string, number>; count: number }>()
   for (const row of rows) {
-    if (row.status === 'unknown') continue
+    if (row.status === 'unknown' && !row.couldntCheck) continue
+    const label = row.couldntCheck ? STATE_LABEL.couldnt_check : row.label
     const entry = byType.get(row.resourceType) ?? { typeLabel: row.typeLabel, labels: new Map<string, number>(), count: 0 }
-    entry.labels.set(row.label, (entry.labels.get(row.label) ?? 0) + 1)
+    entry.labels.set(label, (entry.labels.get(label) ?? 0) + 1)
     entry.count += 1
     byType.set(row.resourceType, entry)
   }
@@ -103,6 +108,7 @@ export function resourceChecksView(state: ResourceChecksState): ResourceChecksVi
   if (state.status === 'idle' || state.status === 'loading') return { kind: 'line', line: 'Loading…' }
   if (state.status === 'failed') return { kind: 'line', line: 'Could not be retrieved' }
   if (state.status === 'not_connected') return { kind: 'line', line: 'Not connected' }
+  if (state.status === 'connection_failed') return { kind: 'line', line: CONNECTION_FAILED_LABEL }
 
   const data: CloudWatchMetricsData = state.data
   const summary: HealthSummary | undefined = data?.healthSummary
@@ -113,12 +119,15 @@ export function resourceChecksView(state: ResourceChecksState): ResourceChecksVi
   const counts = checkCountsFrom(summary)
   // PR-5a (board 0 row 13): the endpoint's own effective scope, from the same sweep as healthSummary.
   const eks = eksDashboardCountsFrom(summary, data?.multiRegionEffective)
+  const services: unknown[] = Array.isArray(data.services) ? data.services : []
   if (counts.noIssues + counts.withIssues === 0) {
     // Only ECS services scaled to zero or deleted reported: each has a result, nothing is running to
     // check (allNeutralLine). Nothing counted and only EKS clusters being created or deleted: case C
     // (eksNeutralOnlyLine). Any undetermined resource among them keeps "No check results yet" (it has none), with
     // the EKS clusters in other regions named after it (founder, Dec 9: noCheckResultsLine).
-    return { kind: 'line', line: allNeutralLine(counts) ?? eksNeutralOnlyLine(counts, eks) ?? noCheckResultsLine(eks) }
+    // A counted resource whose check failed means "Couldn't check" instead (PB-4): the failure is why there is no result.
+    const couldntCheck = counts.undetermined > 0 && services.some((s) => isCouldntCheckServiceRow(s) && (s as { countedOnDashboard?: unknown }).countedOnDashboard !== false)
+    return { kind: 'line', line: allNeutralLine(counts) ?? eksNeutralOnlyLine(counts, eks) ?? (couldntCheck ? couldntCheckLine(eks) : noCheckResultsLine(eks)) }
   }
 
   // Rows are the checked resources on the response's page: checkResultLabel gives no
@@ -127,13 +136,12 @@ export function resourceChecksView(state: ResourceChecksState): ResourceChecksVi
   // The caption's rows: only those counted in "N resources monitored" (board 0 row 19): a row outside the home region
   // (countedOnDashboard false: an EKS cluster there, or since PR-5a any type) is left out, as healthSummary leaves it out.
   const counted: ResourceCheckRow[] = []
-  const services: unknown[] = Array.isArray(data.services) ? data.services : []
   services.forEach((raw, i) => {
     const row = mapServiceRow(raw)
     const label = checkResultLabel(row)
     if (!label || !row.resourceType) return
     const launchType = row.resourceType === 'ecs' && row.ecs ? ecsLaunchTypeText(row.ecs) : null
-    const view: ResourceCheckRow = { key: `${row.resourceType}:${row.resourceId ?? row.name}:${i}`, resourceType: row.resourceType, typeLabel: resourceTypeLabel(row.resourceType), shortId: shortResourceId(row.resourceId ?? row.name, row.name), launchType, label, status: row.status }
+    const view: ResourceCheckRow = { key: `${row.resourceType}:${row.resourceId ?? row.name}:${i}`, resourceType: row.resourceType, typeLabel: resourceTypeLabel(row.resourceType), shortId: shortResourceId(row.resourceId ?? row.name, row.name), launchType, label, status: row.status, ...(isCouldntCheckServiceRow(raw) ? { couldntCheck: true as const } : {}) }
     rows.push(view)
     if (row.countedOnDashboard !== false) counted.push(view)
   })

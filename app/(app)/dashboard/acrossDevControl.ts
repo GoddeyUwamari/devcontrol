@@ -5,7 +5,8 @@
  *
  * - Monitoring: the resource checks view (resourceChecksView over GET
  *   /api/cloudwatch/metrics, still fetched lazily). Its line states (Loading…,
- *   Could not be retrieved, Not connected, No check results yet) as they are;
+ *   Could not be retrieved, Not connected, Couldn't connect to AWS, Couldn't
+ *   check, No check results yet) as they are;
  *   never a 0 when there are no results.
  * - DORA metrics: useEngineeringHealth's rows (the former Engineering health card).
  * - Compliance: SOC 2 readiness, resource compliance and custom frameworks, in
