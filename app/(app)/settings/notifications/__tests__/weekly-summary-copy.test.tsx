@@ -79,3 +79,37 @@ describe('anomaly alerts toggle copy (founder ruling, anomalies/pr-a-fix4.md)', 
     expect(document.body.textContent).not.toMatch(/detection isn.t active/i)
   })
 })
+
+describe('cost and deployment alerts toggle copy (founder ruling Dec 21, anomalies R-3)', () => {
+  const rowOf = (title: string) =>
+    screen.getByText(title).closest('div.flex.items-start.justify-between') as HTMLElement
+
+  it('says each email is planned and not available yet, that the choice is saved, and keeps the switch', async () => {
+    mocks.role.current = 'owner'
+    await renderPage()
+    expect(rowOf('Cost Alerts').querySelector('p')!.textContent).toBe(
+      "Planned: emails when your AWS spending rises sharply. Cost alert emails aren't available yet. Your choice here is saved."
+    )
+    expect(rowOf('Deployment Alerts').querySelector('p')!.textContent).toBe(
+      "Planned: emails about deployment failures and rollbacks. Deployment alert emails aren't available yet. Your choice here is saved."
+    )
+    for (const title of ['Cost Alerts', 'Deployment Alerts']) {
+      expect(within(rowOf(title)).getByRole('switch')).toBeTruthy()
+    }
+    expect(document.body.textContent).not.toMatch(/Budget threshold alerts|Failure & rollback alerts|budget thresholds are exceeded|performance degradations/)
+  })
+
+  it('all three unsent alert rows say "Not sent yet" with a grey clock, not a green check', async () => {
+    mocks.role.current = 'owner'
+    await renderPage()
+    expect(screen.getAllByText('Not sent yet')).toHaveLength(3)
+    for (const title of ['Anomaly Detection Alerts', 'Cost Alerts', 'Deployment Alerts']) {
+      const status = within(rowOf(title)).getByText('Not sent yet').parentElement as HTMLElement
+      expect(status.querySelector('svg.lucide-clock.text-gray-400')).not.toBeNull()
+      expect(rowOf(title).querySelector('svg.lucide-check')).toBeNull()
+      expect(rowOf(title).querySelector('svg.text-green-600.w-4')).toBeNull()
+    }
+    // The weekly summary is really sent, so its green check stays.
+    expect(rowOf('Weekly summary email').querySelector('svg.lucide-check.text-green-600')).not.toBeNull()
+  })
+})

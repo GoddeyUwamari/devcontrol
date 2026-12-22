@@ -8,7 +8,7 @@
 import { useState, useEffect } from 'react';
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/components/ui/card';
 import { Switch } from '@/components/ui/switch';
-import { Bell, Mail, AlertTriangle, DollarSign, Rocket, Check, Loader2 } from 'lucide-react';
+import { Bell, Mail, AlertTriangle, DollarSign, Rocket, Check, Clock, Loader2 } from 'lucide-react';
 import { userPreferencesService, type EmailPreferences } from '@/lib/services/user-preferences.service';
 import { toast } from 'sonner';
 import { logError } from '@/lib/safe-log';
@@ -142,7 +142,7 @@ export default function NotificationsSettingsPage() {
                   Your choice here is saved.
                 </p>
                 <div className="flex items-center gap-2 mt-2">
-                  <Check className="w-4 h-4 text-green-600" />
+                  <Clock className="w-4 h-4 text-gray-400" />
                   <span className="text-xs text-gray-500">Not sent yet</span>
                 </div>
               </div>
@@ -163,12 +163,12 @@ export default function NotificationsSettingsPage() {
               <div className="space-y-1 flex-1">
                 <div className="font-semibold text-gray-900">Cost Alerts</div>
                 <p className="text-sm text-gray-600">
-                  Receive alerts when your AWS spending increases significantly or when budget
-                  thresholds are exceeded.
+                  Planned: emails when your AWS spending rises sharply. Cost alert emails aren&apos;t available yet.
+                  Your choice here is saved.
                 </p>
                 <div className="flex items-center gap-2 mt-2">
-                  <Check className="w-4 h-4 text-green-600" />
-                  <span className="text-xs text-gray-500">Budget threshold alerts</span>
+                  <Clock className="w-4 h-4 text-gray-400" />
+                  <span className="text-xs text-gray-500">Not sent yet</span>
                 </div>
               </div>
             </div>
@@ -188,12 +188,12 @@ export default function NotificationsSettingsPage() {
               <div className="space-y-1 flex-1">
                 <div className="font-semibold text-gray-900">Deployment Alerts</div>
                 <p className="text-sm text-gray-600">
-                  Get notified about deployment failures, rollbacks, and performance degradations
-                  after deployments.
+                  Planned: emails about deployment failures and rollbacks. Deployment alert emails aren&apos;t available yet.
+                  Your choice here is saved.
                 </p>
                 <div className="flex items-center gap-2 mt-2">
-                  <Check className="w-4 h-4 text-green-600" />
-                  <span className="text-xs text-gray-500">Failure & rollback alerts</span>
+                  <Clock className="w-4 h-4 text-gray-400" />
+                  <span className="text-xs text-gray-500">Not sent yet</span>
                 </div>
               </div>
             </div>
