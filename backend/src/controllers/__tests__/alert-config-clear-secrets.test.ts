@@ -17,6 +17,7 @@ import http from 'http';
 import express, { Request, Response } from 'express';
 import { applyBodyParsing, applyInputSanitizer } from '../../middleware/body-parsing';
 import { errorHandler } from '../../middleware/error-handler';
+import * as sanitizer from '../../middleware/sanitizer';
 import { AlertConfigController, alertConfigs } from '../alert-config.controller';
 import { NetworkGuard, PUBLIC_V4, fakeHttpsRequest, guardNetwork, stubDns } from '../../__tests__/helpers/fake-outbound';
 
@@ -74,18 +75,18 @@ afterEach(() => {
   expect(guard.attempts).toEqual([]);
 });
 
-async function call(method: string, route: string, body?: unknown) {
-  const response = await fetch(`${baseUrl}${route}`, {
-    method,
-    headers: { 'Content-Type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+async function send(method: string, route: string, contentType: string, body?: string) {
+  const response = await fetch(`${baseUrl}${route}`, { method, headers: { 'Content-Type': contentType }, body });
   const text = await response.text();
   for (const secret of SENTINELS) expect(text).not.toContain(secret);
   return { status: response.status, body: text ? JSON.parse(text) : undefined };
 }
 
+const call = (method: string, route: string, body?: unknown) =>
+  send(method, route, 'application/json', body === undefined ? undefined : JSON.stringify(body));
 const save = (body: unknown) => call('PUT', '/config', body);
+/** A save sent as an application/x-www-form-urlencoded body, already encoded. */
+const saveForm = (form: string) => send('PUT', '/config', 'application/x-www-form-urlencoded', form);
 const read = async () => (await call('GET', '/config')).body.data;
 const saveHeaders = (headers: Record<string, string>) =>
   save({ webhook: { enabled: true, url: HOOK_URL, headers } });
@@ -178,6 +179,90 @@ describe('clearSecrets for webhook headers, behind the production sanitizer (F-1
 
     expect(storedHeaders()).toEqual({ 'X-Other': S_OTHER });
   });
+
+  it('header clears before and after a webhook.url clear in one save all apply', async () => {
+    expect((await saveHeaders({ 'X-Auth': S_PLAIN, "X-O'Neil": S_QUOTE, 'X-Other': S_OTHER })).status).toBe(200);
+
+    const res = await save({ clearSecrets: ['webhook.headers.X-Auth', 'webhook.url', "webhook.headers.X-O'Neil"] });
+
+    expect(res.status).toBe(200);
+    expect(alertConfigs.get(ORG).webhook.url).toBe('');
+    expect(storedHeaders()).toEqual({ 'X-Other': S_OTHER });
+  });
+
+  it('a clear removes only the exact name: stored names that start with it are kept (review N-1)', async () => {
+    expect((await saveHeaders({ "X-O'Neil": S_QUOTE, 'X-Other': S_OTHER })).status).toBe(200);
+    const before = JSON.stringify(alertConfigs.get(ORG));
+
+    // No stored name is X-O or X-O' exactly: nothing is removed.
+    expect((await save({ clearSecrets: ['webhook.headers.X-O', "webhook.headers.X-O'", 'webhook.headers.X'] })).status).toBe(200);
+    expect(JSON.stringify(alertConfigs.get(ORG))).toBe(before);
+
+    // With X-O stored as well, clearing it removes X-O and nothing else.
+    expect((await saveHeaders({ 'X-O': S_PLAIN })).status).toBe(200);
+    expect((await save({ clearSecrets: ['webhook.headers.X-O'] })).status).toBe(200);
+    expect(storedHeaders()).toEqual({ "X-O'Neil": S_QUOTE, 'X-Other': S_OTHER });
+  });
+
+  it("clearSecrets in a form-encoded body removes a header named with ' (review N-2)", async () => {
+    expect((await saveHeaders({ "X-O'Neil": S_QUOTE, 'X-A/B': S_PLAIN, 'X-Other': S_OTHER })).status).toBe(200);
+
+    const form = [`webhook.headers.X-O'Neil`, 'webhook.headers.X-A/B']
+      .map((path, i) => `clearSecrets%5B${i}%5D=${encodeURIComponent(path)}`)
+      .join('&');
+    const res = await saveForm(form);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ success: true, message: 'Alert configuration updated' });
+    expect(storedHeaders()).toEqual({ 'X-Other': S_OTHER });
+  });
+
+  it(
+    'one save clearing 4,000 paths against 6,500 stored headers is linear: one encoding per stored name, well under 1 s (review L-1, P-1)',
+    async () => {
+      // Stored names alternate plain and with ', in base 36 so the clear body fits the 100 kB JSON limit.
+      const storedName = (i: number) => (i % 2 === 0 ? `H${i.toString(36)}` : `O'${i.toString(36)}`);
+      const stored: Record<string, string> = {};
+      for (let i = 0; i < 6500; i++) stored[storedName(i)] = S_OTHER;
+      alertConfigs.set(ORG, { webhook: { enabled: true, url: HOOK_URL, headers: stored } });
+
+      // Half the paths name the first 2,000 stored headers (plain and with '), half name nothing.
+      const paths: string[] = [];
+      for (let j = 0; j < 4000; j++) paths.push(`webhook.headers.${j % 2 === 0 ? storedName(j / 2) : `M${j.toString(36)}`}`);
+      const body = JSON.stringify({ clearSecrets: paths });
+      expect(body.length).toBeLessThan(100 * 1024);
+
+      // A plain counter, not a jest spy: a quadratic regression would make millions of calls.
+      // Only the controller's calls are counted; the middleware calls its own local binding.
+      const sanitizerExports = sanitizer as { sanitizeString: (value: string) => string };
+      const original = sanitizerExports.sanitizeString;
+      let encodings = 0;
+      sanitizerExports.sanitizeString = (value: string) => {
+        encodings++;
+        return original(value);
+      };
+      let res: Awaited<ReturnType<typeof send>>;
+      let elapsedMs: number;
+      try {
+        const started = performance.now();
+        res = await send('PUT', '/config', 'application/json', body);
+        elapsedMs = performance.now() - started;
+      } finally {
+        sanitizerExports.sanitizeString = original;
+      }
+
+      expect(res.status).toBe(200);
+      // Generous: about 70 ms locally; about 20 s with the per-path copy this replaced.
+      expect(elapsedMs).toBeLessThan(1000);
+      // Each stored name is encoded once per save.
+      expect(encodings).toBe(6500);
+      const remaining = storedHeaders();
+      expect(Object.keys(remaining)).toHaveLength(6500 - 2000);
+      for (let i = 0; i < 2000; i++) expect(Object.prototype.hasOwnProperty.call(remaining, storedName(i))).toBe(false);
+      for (let i = 2000; i < 6500; i++) expect(Object.prototype.hasOwnProperty.call(remaining, storedName(i))).toBe(true);
+    },
+    60_000
+  );
 });
 
 describe('clearSecrets for webhook headers, controller called directly (no sanitizer)', () => {

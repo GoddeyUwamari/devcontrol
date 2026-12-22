@@ -111,15 +111,28 @@ function redactConfig(config: any): any {
 }
 
 /**
- * The stored header names a clearSecrets header path names. The input
+ * Which stored header names each clearSecrets header name removes. The input
  * sanitizer encodes the clearSecrets strings (`'` arrives as `&#x27;`) but
- * never object keys, so stored names keep those characters: a stored name
- * matches when it equals `name` as sent or once encoded the same way. Two
- * stored names that encode the same are both matched, so neither is left
- * behind. Matching is case-sensitive, as before.
+ * never object keys, so stored names keep those characters: a stored name is
+ * removed by a clear of the name as stored or once encoded the same way. Two
+ * stored names that encode the same are both removed, so neither is left
+ * behind. Matching is exact and case-sensitive, as before. Built once per
+ * save, so a save costs one pass over the stored names plus one lookup per
+ * clear path.
  */
-function storedHeaderNames(headers: Record<string, unknown>, name: string): string[] {
-  return Object.keys(headers).filter((stored) => stored === name || sanitizeString(stored) === name);
+function headerNameIndex(headers: Record<string, unknown>): Map<string, string[]> {
+  const index = new Map<string, string[]>();
+  const add = (name: string, stored: string) => {
+    const names = index.get(name);
+    if (names) names.push(stored);
+    else index.set(name, [stored]);
+  };
+  for (const stored of Object.keys(headers)) {
+    add(stored, stored);
+    const encoded = sanitizeString(stored);
+    if (encoded !== stored) add(encoded, stored);
+  }
+  return index;
 }
 
 /**
@@ -131,15 +144,21 @@ function clearCredentials(config: Record<string, any>, clear: unknown): Record<s
   if (!Array.isArray(clear)) throw new ConfigValidationError('Invalid clearSecrets');
   const cleared: Record<string, any> = { ...config };
   const channelOf = (channel: Channel): Record<string, any> => (isObject(cleared[channel]) ? cleared[channel] : defaultConfig()[channel]);
+  // The webhook headers are copied, and indexed, once: at the first header path.
+  let headers: Record<string, unknown> | undefined;
+  let headerIndex: Map<string, string[]> | undefined;
   for (const path of clear) {
     if (ALERT_CONFIG_SECRET_PATHS.includes(path)) {
       const [channel, field] = (path as string).split('.') as [Channel, string];
       cleared[channel] = { ...channelOf(channel), [field]: '' };
     } else if (typeof path === 'string' && path.startsWith(HEADER_PATH_PREFIX) && path.length > HEADER_PATH_PREFIX.length) {
-      const webhook = channelOf('webhook');
-      const headers = { ...(isObject(webhook.headers) ? webhook.headers : {}) };
-      for (const name of storedHeaderNames(headers, path.slice(HEADER_PATH_PREFIX.length))) delete headers[name];
-      cleared.webhook = { ...webhook, headers };
+      if (!headers || !headerIndex) {
+        const webhook = channelOf('webhook');
+        headers = { ...(isObject(webhook.headers) ? webhook.headers : {}) };
+        headerIndex = headerNameIndex(headers);
+        cleared.webhook = { ...webhook, headers };
+      }
+      for (const stored of headerIndex.get(path.slice(HEADER_PATH_PREFIX.length)) ?? []) delete headers[stored];
     } else {
       throw new ConfigValidationError('Unknown credential in clearSecrets');
     }
