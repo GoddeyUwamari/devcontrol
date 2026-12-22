@@ -1,4 +1,5 @@
 import express, { Express } from 'express';
+import { bodySanitizerMiddleware, sanitizerMiddleware } from './sanitizer';
 
 // ✅ Stripe and GitHub webhook endpoints need RAW body (for signature verification)
 export const GITHUB_APP_WEBHOOK_PATH = '/api/webhooks/github-app';
@@ -43,5 +44,35 @@ export function applyBodyParsing(app: Express): void {
       return next();
     }
     express.urlencoded({ extended: true })(req, res, next);
+  });
+}
+
+/**
+ * Whether a request path is one of RAW_BODY_PATHS as Express matches the raw
+ * mounts above: case-insensitively and with or without a trailing "/".
+ */
+export function isRawBodyPath(path: string): boolean {
+  const lower = path.toLowerCase();
+  return RAW_BODY_PATHS.includes(lower.length > 1 && lower.endsWith('/') ? lower.slice(0, -1) : lower);
+}
+
+/**
+ * Mounts the input sanitizer (middleware/sanitizer.ts), right after
+ * applyBodyParsing. The one mount: server.ts and every test suite that runs
+ * the sanitizer call this, so tests see the production order and skips.
+ *
+ * - A raw webhook body (a Buffer) is never touched, on any path: the
+ *   sanitizer leaves binary values as they are.
+ * - On a raw-body path the query string is not sanitized either, as before.
+ *   The body is still passed through the sanitizer there: it is a Buffer or
+ *   an empty object, unless a request to a variant of the path (a trailing
+ *   "/" or different case) sent a form body, which is then sanitized.
+ */
+export function applyInputSanitizer(app: Express): void {
+  app.use((req, res, next) => {
+    if (isRawBodyPath(req.path)) {
+      return bodySanitizerMiddleware(req, res, next);
+    }
+    sanitizerMiddleware(req, res, next);
   });
 }

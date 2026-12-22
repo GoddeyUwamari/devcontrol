@@ -20,8 +20,7 @@ import { corsMiddleware } from './middleware/cors';
 import { pool, testConnection } from './config/database';
 import { metricsMiddleware } from './middleware/metrics';
 import { standardRateLimiter } from './middleware/rateLimiter';
-import { sanitizerMiddleware } from './middleware/sanitizer';
-import { applyBodyParsing, RAW_BODY_PATHS } from './middleware/body-parsing';
+import { applyBodyParsing, applyInputSanitizer } from './middleware/body-parsing';
 import metricsRoutes from './routes/metrics.routes';
 import { updateBusinessMetrics } from './metrics';
 import { AlertSyncJob } from './jobs/alert-sync.job';
@@ -121,13 +120,8 @@ app.use(corsMiddleware);
 // Body parsing (raw body on webhook routes, JSON/urlencoded elsewhere)
 applyBodyParsing(app);
 
-// Input sanitization (after body parser, prevents XSS) - skip webhook routes
-app.use((req, res, next) => {
-  if (RAW_BODY_PATHS.includes(req.path)) {
-    return next();
-  }
-  sanitizerMiddleware(req, res, next);
-});
+// Input sanitization (after body parser, prevents XSS); raw webhook bodies untouched
+applyInputSanitizer(app);
 
 // Logging middleware
 if (NODE_ENV === 'development') {

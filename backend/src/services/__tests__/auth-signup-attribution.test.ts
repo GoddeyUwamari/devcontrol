@@ -32,7 +32,7 @@ jest.mock('../../middleware/rateLimiter', () => ({
   authRateLimiter: (_req: unknown, _res: unknown, next: () => void) => next(),
 }));
 
-import { sanitizerMiddleware } from '../../middleware/sanitizer';
+import { applyBodyParsing, applyInputSanitizer } from '../../middleware/body-parsing';
 import authRoutes from '../../routes/auth.routes';
 import { trackFunnelEventOnce } from '../analyticsEvents';
 import { emailService } from '../email.service';
@@ -123,8 +123,9 @@ function shape(value: unknown): unknown {
 
 beforeAll(async () => {
   const app = express();
-  app.use(express.json());
-  app.use(sanitizerMiddleware); // server.ts: after body parsing, before the routes
+  // server.ts's body parsers and input sanitizer, through the same functions, before the routes.
+  applyBodyParsing(app);
+  applyInputSanitizer(app);
   app.use('/api/auth', authRoutes);
   server = http.createServer(app);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));

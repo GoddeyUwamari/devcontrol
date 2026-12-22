@@ -27,10 +27,11 @@ import { Pool } from 'pg';
 import { ensureSharedFixtureTable } from './shared-fixture-tables';
 import { signSamlPost } from '@node-saml/node-saml/lib/saml-post-signing';
 import { createSAMLRoutes } from '../saml.routes';
-import { applyBodyParsing } from '../../middleware/body-parsing';
+import { applyBodyParsing, applyInputSanitizer } from '../../middleware/body-parsing';
 import { errorHandler } from '../../middleware/error-handler';
 import { samlService, samlCallbackUrl, SAML_CLOCK_SKEW_MS } from '../../services/saml.service';
 import { authService } from '../../services/auth.service';
+import { encryptionService } from '../../services/encryption.service';
 
 // The production limiters (10 SSO initiations / 15 min / IP) would throttle
 // this suite, which drives dozens of logins from 127.0.0.1. Rate limiting is
@@ -168,11 +169,12 @@ beforeAll(async () => {
   // Shared with other suites: ensured here, never dropped (shared-fixture-tables.ts).
   await ensureSharedFixtureTable(pool, 'sso_configurations');
 
-  // The production body parsers (express.urlencoded's 100 kB default cap)
-  // and error handler (a rejected body becomes a fixed 4xx JSON reply), as
-  // server.ts mounts them.
+  // The production body parsers (express.urlencoded's 100 kB default cap),
+  // input sanitizer and error handler (a rejected body becomes a fixed 4xx
+  // JSON reply), as server.ts mounts them.
   const app = express();
   applyBodyParsing(app);
+  applyInputSanitizer(app);
   app.use('/api/auth/saml', createSAMLRoutes());
   app.use(errorHandler);
   server = http.createServer(app);
@@ -1455,5 +1457,116 @@ describe('/config mutations are owner-only', () => {
     // requireEnterprise answers 402 TIER_REQUIRED, unchanged by this PR.
     expect((await as(owner.id, orgId, 'owner').save(newConfig())).status).toBe(402);
     expect(await storedEntityId(orgId)).toBeNull();
+  });
+});
+
+// ─── Through the production input sanitizer (sanitizer hardening, S-1) ─────
+//
+// The app above mounts applyInputSanitizer exactly as server.ts does. Before
+// the hardening it rewrote every "/" in the SAMLResponse base64, the IdP
+// certificate and the entity ID as "&#x2F;", so SSO set up through the
+// settings page never signed anyone in, and a response whose base64 had a "/"
+// was refused. Whether a response's base64 has a "/" depends on its byte
+// layout, so each fixture below is given one deterministically.
+
+/**
+ * The signed response, base64-encoded with at least one "/". A comment before
+ * the root shifts every byte offset by its length; with 0, 1 or 2 extra
+ * characters the "?" of the ACS URL (?orgId=, in Destination) lands at an
+ * offset of 2 (mod 3) in one of them, and base64 encodes that byte as "/".
+ */
+function signedWithSlash(unsignedXml: string): string {
+  for (let pad = 0; pad < 3; pad++) {
+    const comment = `<!--${'p'.repeat(pad)}-->`;
+    const xml = unsignedXml.startsWith('<?xml') ? unsignedXml.replace('?>', `?>${comment}`) : comment + unsignedXml;
+    const base64 = Buffer.from(signAsIdp(xml), 'utf8').toString('base64');
+    if (base64.includes('/')) return base64;
+  }
+  throw new Error('no padding gave the base64 a "/"');
+}
+
+const unsignedDefault = (c: IdpCtx, extraAttributes?: Record<string, string>) =>
+  Buffer.from(
+    buildResponse(c.orgId, { email: c.email, inResponseTo: c.requestId, signingKey: null, extraAttributes }),
+    'base64'
+  ).toString('utf8');
+
+const SLASH_LAYOUTS: Array<[string, (c: IdpCtx) => string, string | null]> = [
+  ['default (samlp/saml, minified)', (c) => unsignedDefault(c), null],
+  ['Okta-like', oktaLike, null],
+  ['Entra/ADFS-like', entraLike, null],
+  ['non-ASCII display name in raw UTF-8', (c) => genericShape(c, { nameXml: 'Zoë Ångström 日本' }), 'Zoë Ångström 日本'],
+];
+
+describe('SAML through the production input sanitizer', () => {
+  it.each(SLASH_LAYOUTS)(
+    '%s, with a "/" in the base64: signs in as the right user',
+    async (_label, build, expectedName) => {
+      const org = await ssoOrg();
+      const requestId = await initiate(org.orgId);
+      const samlResponse = signedWithSlash(build({ orgId: org.orgId, requestId, email: org.viewer.email, now: Date.now() }));
+      expect(samlResponse).toContain('/');
+      const validate = jest.spyOn(samlService, 'validateCallback');
+
+      const result = await postCallback(org.orgId, samlResponse, 'https://app.example.com/after?x=1');
+
+      expect(result.succeeded).toBe(true);
+      expect(result.token).toMatchObject({ userId: org.viewer.id, organizationId: org.orgId, role: 'viewer', type: 'access' });
+      const identity = await (validate.mock.results[0].value as Promise<{ email: string; name: string }>);
+      if (expectedName != null) expect(identity.name).toBe(expectedName);
+    }
+  );
+
+  it('an owner saves SSO through POST /config: certificate, entity ID and claim URIs are stored as sent, and sign-in works', async () => {
+    // The certificate's base64 body has "/" (a 2048-bit certificate without one is
+    // practically impossible); asserted so the test cannot pass vacuously.
+    expect(idpCert).toContain('/');
+    const orgId = await insertOrg('enterprise');
+    const owner = await memberOf(orgId, 'owner');
+    const member = await memberOf(orgId, 'member');
+    jest.spyOn(authService, 'verifyToken').mockReturnValue({
+      userId: owner.id,
+      email: owner.email,
+      organizationId: orgId,
+      role: 'owner',
+      type: 'access',
+    } as any);
+    const NAME_CLAIM = 'https://claims.example.test/identity/display-name';
+    const config = {
+      providerName: 'Test IdP',
+      idpEntityId: IDP_ENTITY_ID,
+      idpSsoUrl: IDP_SSO_URL,
+      idpCertificate: idpCert,
+      attributeMapping: { email: 'https://claims.example.test/identity/email', name: NAME_CLAIM },
+      isActive: true,
+    };
+
+    const saved = await fetch(`${baseUrl}/config`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
+      body: JSON.stringify(config),
+    });
+    expect(saved.status).toBe(200);
+
+    const row = await samlService.getConfig(orgId);
+    expect(encryptionService.decrypt(row!.idp_certificate)).toBe(idpCert.trim());
+    expect(row!.idp_entity_id).toBe(IDP_ENTITY_ID);
+    expect(row!.attribute_mapping).toEqual(config.attributeMapping);
+
+    // The mapped name claim is the only name in this response, so the name
+    // read back proves the stored claim URI is intact.
+    const requestId = await initiate(orgId);
+    const samlResponse = signedWithSlash(
+      unsignedDefault({ orgId, requestId, email: member.email, now: Date.now() }, { [NAME_CLAIM]: 'Mapped Name' })
+    );
+    expect(samlResponse).toContain('/');
+    const validate = jest.spyOn(samlService, 'validateCallback');
+
+    const result = await postCallback(orgId, samlResponse);
+
+    expect(result.succeeded).toBe(true);
+    expect(result.token).toMatchObject({ userId: member.id, organizationId: orgId, role: 'member', type: 'access' });
+    const identity = await (validate.mock.results[0].value as Promise<{ email: string; name: string }>);
+    expect(identity.name).toBe('Mapped Name');
   });
 });

@@ -36,7 +36,7 @@ jest.mock('../../config/database', () => {
 
 import { pool } from '../../config/database';
 import userPreferencesRoutes from '../user-preferences.routes';
-import { sanitizerMiddleware } from '../../middleware/sanitizer';
+import { applyBodyParsing, applyInputSanitizer } from '../../middleware/body-parsing';
 import { standardRateLimiter } from '../../middleware/rateLimiter';
 import { LEGACY_UNSUBSCRIBE_CUTOFF, signUnsubscribeToken } from '../../services/unsubscribe-token';
 
@@ -70,9 +70,9 @@ beforeAll(async () => {
 
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json());
-  app.use(express.urlencoded({ extended: true }));
-  app.use(sanitizerMiddleware);
+  // server.ts's body parsers and input sanitizer, through the same functions.
+  applyBodyParsing(app);
+  applyInputSanitizer(app);
   // Same order as server.ts: the global limiter runs on all of /api first.
   app.use('/api', standardRateLimiter);
   app.get('/api/ping', (_req, res) => res.send('pong'));
