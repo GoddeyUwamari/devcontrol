@@ -18,7 +18,7 @@ import express, { Request, Response } from 'express';
 import { applyBodyParsing, applyInputSanitizer } from '../../middleware/body-parsing';
 import { errorHandler } from '../../middleware/error-handler';
 import * as sanitizer from '../../middleware/sanitizer';
-import { AlertConfigController, alertConfigs } from '../alert-config.controller';
+import { AlertConfigController, alertConfigs, headerNameIndex, takeHeaderNames } from '../alert-config.controller';
 import { NetworkGuard, PUBLIC_V4, fakeHttpsRequest, guardNetwork, stubDns } from '../../__tests__/helpers/fake-outbound';
 
 const ORG = 'org-f1-clear-secrets';
@@ -27,6 +27,8 @@ const S_QUOTE = 'f1-secret-quote';
 const S_OTHER = 'f1-secret-other';
 const S_PLAIN = 'f1-secret-plain';
 const SENTINELS = [S_QUOTE, S_OTHER, S_PLAIN];
+/** Encoded positions in the review 2 M-1 names: 2^16 stored names under one key. */
+const K_COLLIDING = 16;
 
 let server: http.Server;
 let baseUrl: string;
@@ -204,6 +206,31 @@ describe('clearSecrets for webhook headers, behind the production sanitizer (F-1
     expect(storedHeaders()).toEqual({ "X-O'Neil": S_QUOTE, 'X-Other': S_OTHER });
   });
 
+  it('a clear never removes a stored name that is a prefix of the cleared name (review 2 L-2)', async () => {
+    expect((await saveHeaders({ 'X-O': S_PLAIN, "X-O'": S_QUOTE, 'X-Other': S_OTHER })).status).toBe(200);
+    const before = JSON.stringify(alertConfigs.get(ORG));
+
+    const res = await save({ clearSecrets: ['webhook.headers.X-Other-2', "webhook.headers.X-O'Neil", 'webhook.headers.X-Other2'] });
+
+    expect(res.status).toBe(200);
+    expect(JSON.stringify(alertConfigs.get(ORG))).toBe(before);
+  });
+
+  it('a save that clears headers and is then refused removes no header (review 2 L-1)', async () => {
+    expect((await saveHeaders({ "X-O'Neil": S_QUOTE, 'X-Auth': S_PLAIN, 'X-Other': S_OTHER })).status).toBe(200);
+    const before = JSON.stringify(alertConfigs.get(ORG));
+
+    // The clears run before validation; the http:// Jira URL then refuses the whole save.
+    const res = await save({
+      clearSecrets: ["webhook.headers.X-O'Neil", 'webhook.headers.X-Auth', 'webhook.url'],
+      jira: { enabled: true, baseUrl: 'http://example.atlassian.net' },
+    });
+
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ success: false, error: 'Jira URL must be a public https:// address.' });
+    expect(JSON.stringify(alertConfigs.get(ORG))).toBe(before);
+  });
+
   it("clearSecrets in a form-encoded body removes a header named with ' (review N-2)", async () => {
     expect((await saveHeaders({ "X-O'Neil": S_QUOTE, 'X-A/B': S_PLAIN, 'X-Other': S_OTHER })).status).toBe(200);
 
@@ -263,6 +290,81 @@ describe('clearSecrets for webhook headers, behind the production sanitizer (F-1
     },
     60_000
   );
+
+  it(
+    'one save repeating one clear path against 2^16 stored names that all encode the same stays linear (review 2 M-1)',
+    async () => {
+      // Every mix of ' and a literal &#x27; in K positions encodes to the same key; the review's shape.
+      const stored: Record<string, string> = Object.fromEntries(collidingNames(K_COLLIDING).map((name) => [name, S_QUOTE]));
+      stored['X-Other'] = S_OTHER;
+      alertConfigs.set(ORG, { webhook: { enabled: true, url: HOOK_URL, headers: stored } });
+
+      // One path, repeated as often as a body under the 100 kB JSON limit allows.
+      const path = `webhook.headers.X${"'".repeat(K_COLLIDING)}`;
+      const repeats = Math.floor((100 * 1024 - 32) / (JSON.stringify(path).length + 1));
+      const body = JSON.stringify({ clearSecrets: Array(repeats).fill(path) });
+      expect(repeats).toBeGreaterThan(2500);
+      expect(body.length).toBeLessThan(100 * 1024);
+
+      const started = performance.now();
+      const res = await send('PUT', '/config', 'application/json', body);
+      const elapsedMs = performance.now() - started;
+
+      expect(res.status).toBe(200);
+      // Generous: about 0.1 s here; about 5 s when each repeat walks all 2^16 names again.
+      expect(elapsedMs).toBeLessThan(1500);
+      expect(storedHeaders()).toEqual({ 'X-Other': S_OTHER });
+    },
+    120_000
+  );
+});
+
+/** X followed by every mix of ' and a literal &#x27; in k positions: 2^k names that encode to one key. */
+function collidingNames(k: number): string[] {
+  const names: string[] = [];
+  for (let bits = 0; bits < 1 << k; bits++) {
+    let name = 'X';
+    for (let i = 0; i < k; i++) name += (bits >> i) & 1 ? '&#x27;' : "'";
+    names.push(name);
+  }
+  return names;
+}
+
+describe('header name index: each stored name is walked at most twice per save (review 2 M-1)', () => {
+  const k = 12;
+  const names = collidingNames(k);
+  const key = `X${'&#x27;'.repeat(k)}`;
+
+  it('repeating the same key walks its 2^k names once, then nothing', () => {
+    const index = headerNameIndex(Object.fromEntries(names.map((name) => [name, 'v'])));
+    expect(index.get(key)).toHaveLength(1 << k);
+
+    let walked = 0;
+    for (let repeat = 0; repeat < 3000; repeat++) walked += takeHeaderNames(index, key).length;
+
+    expect(walked).toBe(1 << k);
+    expect(index.has(key)).toBe(false);
+  });
+
+  it('taking every key, each as often as asked, walks exactly 2^(k+1) - 1 names: at most twice per stored name', () => {
+    // Each name is under itself and under the shared key; the all-literal name is the key itself, so once.
+    const index = headerNameIndex(Object.fromEntries(names.map((name) => [name, 'v'])));
+    const keys = [...index.keys()];
+
+    let walked = 0;
+    for (let round = 0; round < 3; round++) for (const name of keys) walked += takeHeaderNames(index, name).length;
+
+    expect(walked).toBe(2 * (1 << k) - 1);
+    expect(index.size).toBe(0);
+  });
+
+  it('a name with no entry walks nothing and changes nothing', () => {
+    const index = headerNameIndex({ "X-O'Neil": 'v', 'X-Other': 'w' });
+
+    expect(takeHeaderNames(index, 'X-Missing')).toEqual([]);
+    expect(takeHeaderNames(index, 'constructor')).toEqual([]);
+    expect([...index.keys()]).toEqual(["X-O'Neil", 'X-O&#x27;Neil', 'X-Other']);
+  });
 });
 
 describe('clearSecrets for webhook headers, controller called directly (no sanitizer)', () => {

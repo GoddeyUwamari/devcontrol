@@ -117,10 +117,12 @@ function redactConfig(config: any): any {
  * removed by a clear of the name as stored or once encoded the same way. Two
  * stored names that encode the same are both removed, so neither is left
  * behind. Matching is exact and case-sensitive, as before. Built once per
- * save, so a save costs one pass over the stored names plus one lookup per
- * clear path.
+ * save, and each entry is taken out when used (takeHeaderNames), so a save
+ * costs one pass over the stored names plus one lookup per clear path, and
+ * walks each stored name at most twice however the clear paths repeat.
+ * Exported for tests.
  */
-function headerNameIndex(headers: Record<string, unknown>): Map<string, string[]> {
+export function headerNameIndex(headers: Record<string, unknown>): Map<string, string[]> {
   const index = new Map<string, string[]>();
   const add = (name: string, stored: string) => {
     const names = index.get(name);
@@ -133,6 +135,20 @@ function headerNameIndex(headers: Record<string, unknown>): Map<string, string[]
     if (encoded !== stored) add(encoded, stored);
   }
   return index;
+}
+
+/**
+ * The stored header names `name` removes, taken out of `index`: a later clear
+ * of the same name finds nothing left to walk. One key can hold many stored
+ * names (every mix of `'` and a literal `&#x27;` encodes the same), so
+ * walking it again for each repeat of a path would cost names x repeats.
+ * Exported for tests.
+ */
+export function takeHeaderNames(index: Map<string, string[]>, name: string): string[] {
+  const names = index.get(name);
+  if (!names) return [];
+  index.delete(name);
+  return names;
 }
 
 /**
@@ -158,7 +174,7 @@ function clearCredentials(config: Record<string, any>, clear: unknown): Record<s
         headerIndex = headerNameIndex(headers);
         cleared.webhook = { ...webhook, headers };
       }
-      for (const stored of headerIndex.get(path.slice(HEADER_PATH_PREFIX.length)) ?? []) delete headers[stored];
+      for (const stored of takeHeaderNames(headerIndex, path.slice(HEADER_PATH_PREFIX.length))) delete headers[stored];
     } else {
       throw new ConfigValidationError('Unknown credential in clearSecrets');
     }
