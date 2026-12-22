@@ -592,6 +592,12 @@ describe('a key named headers anywhere but directly under webhook is sanitized, 
     'webhooks.headers.X-Custom',
     'slack.headers.X-Custom',
     'webhook.Headers.X-Custom',
+    // Re-check N-2: all-caps variants.
+    'webhook.HEADERS.X-Custom',
+    'WEBHOOK.headers.X-Custom',
+    // Re-check N-1: webhook.headers below the top level.
+    'x.webhook.headers.X-Custom',
+    'settings.webhook.headers.X-Custom',
   ];
 
   it.each(ELSEWHERE)('%s is sanitized', async (path) => {
@@ -618,6 +624,82 @@ describe('a key named headers anywhere but directly under webhook is sanitized, 
   it('the other substring skip words still apply inside such a headers map', async () => {
     await postJson(prod, '/api/echo', { resources: { headers: { 'X-Auth-Token': RAW, 'X-Plain': RAW } } });
     expect(seen!.body).toEqual({ resources: { headers: { 'X-Auth-Token': RAW, 'X-Plain': ENCODED } } });
+  });
+});
+
+describe('webhook.headers is exempt only in the body, at the top level, holding a plain object (re-check N-1, N-3)', () => {
+  const HEADERS = { Authorization: 'Bearer ab/cd+ef==', 'X-Custom': RAW };
+  const HEADERS_ENCODED = { Authorization: 'Bearer ab&#x2F;cd+ef==', 'X-Custom': ENCODED };
+  const asForm = (prefix: string, values: Record<string, string>): string =>
+    Object.entries(values)
+      .map(([name, value]) => `${prefix}[${encodeURIComponent(name)}]=${encodeURIComponent(value)}`)
+      .join('&');
+
+  it('body vs query: the same payload is raw in a JSON body and a form body, sanitized in the query string', async () => {
+    await postJson(prod, '/api/echo', { webhook: { headers: HEADERS, name: RAW } });
+    expect(JSON.stringify(seen!.body.webhook.headers)).toBe(JSON.stringify(HEADERS));
+    expect(seen!.body.webhook.name).toBe(ENCODED);
+
+    await postForm(prod, '/api/echo', asForm('webhook[headers]', HEADERS));
+    expect(JSON.stringify(seen!.body.webhook.headers)).toBe(JSON.stringify(HEADERS));
+
+    await get(prod, `/api/echo?${asForm('webhook[headers]', HEADERS)}`);
+    expect(seen!.query).toEqual({ webhook: { headers: HEADERS_ENCODED } });
+  });
+
+  it('body vs query handed to the middleware directly: one walk exempts, the other does not', () => {
+    const payload = () => ({ webhook: { headers: { ...HEADERS } } });
+    const { req, calls } = runDirect(payload(), payload());
+    expect(calls).toEqual([undefined]);
+    expect(req.body).toEqual({ webhook: { headers: HEADERS } });
+    expect(req.query).toEqual({ webhook: { headers: HEADERS_ENCODED } });
+  });
+
+  it('nested webhook.headers is sanitized: under an object and inside an array', async () => {
+    await postJson(prod, '/api/echo', { x: { webhook: { headers: HEADERS } }, items: [{ webhook: { headers: HEADERS } }] });
+    expect(seen!.body).toEqual({ x: { webhook: { headers: HEADERS_ENCODED } }, items: [{ webhook: { headers: HEADERS_ENCODED } }] });
+
+    await postForm(prod, '/api/echo', asForm('x[webhook][headers]', HEADERS));
+    expect(seen!.body).toEqual({ x: { webhook: { headers: HEADERS_ENCODED } } });
+  });
+
+  it('webhook.headers holding a string is sanitized, in a JSON body and a form body', async () => {
+    await postJson(prod, '/api/echo', { webhook: { headers: RAW } });
+    expect(seen!.body).toEqual({ webhook: { headers: ENCODED } });
+
+    await postForm(prod, '/api/echo', `webhook[headers]=${encodeURIComponent(RAW)}`);
+    expect(seen!.body).toEqual({ webhook: { headers: ENCODED } });
+  });
+
+  it('webhook.headers holding an array is sanitized, items and objects inside it too', async () => {
+    await postJson(prod, '/api/echo', { webhook: { headers: [RAW, { 'X-Custom': RAW }] } });
+    expect(seen!.body).toEqual({ webhook: { headers: [ENCODED, { 'X-Custom': ENCODED }] } });
+  });
+
+  it('webhook as an array is sanitized, headers objects in it too', async () => {
+    await postJson(prod, '/api/echo', { webhook: [{ headers: HEADERS }, RAW] });
+    expect(seen!.body).toEqual({ webhook: [{ headers: HEADERS_ENCODED }, ENCODED] });
+  });
+
+  it('an exempt webhook.headers still drops __proto__ keys', async () => {
+    await postJson(prod, '/api/echo', `{"webhook":{"headers":{"__proto__":{"polluted":"<p>"},"X-Custom":${JSON.stringify(RAW)}}}}`);
+    const headers = seen!.body.webhook.headers;
+    expect(Object.getPrototypeOf(headers)).toBe(Object.prototype);
+    expect(Object.keys(headers)).toEqual(['X-Custom']);
+    expect(headers['X-Custom']).toBe(RAW);
+    expect(headers.polluted).toBeUndefined();
+  });
+
+  it(`an exempt webhook.headers still counts toward the depth cap: ${MAX_DEPTH} levels pass, ${MAX_DEPTH + 1} are a 400`, async () => {
+    // Levels: the body, webhook, then headers and the objects under it.
+    const ok = await postJson(prod, '/api/echo', { webhook: { headers: nestedObject(MAX_DEPTH - 2, RAW) } });
+    expect(ok.status).toBe(200);
+    expect(leafOf(seen!.body.webhook.headers)).toBe(RAW);
+
+    seen = undefined;
+    const over = await postJson(prod, '/api/echo', { webhook: { headers: nestedObject(MAX_DEPTH - 1, RAW) } });
+    expect(over).toEqual({ status: 400, json: TOO_DEEP });
+    expect(seen).toBeUndefined();
   });
 });
 
@@ -721,6 +803,14 @@ describe('same output as the previous sanitizer for every input it handled corre
     { webhook: { url: RAW, enabled: true }, slack: { webhookUrl: RAW, channel: RAW }, jira: { apiToken: RAW, email: RAW } },
     // A key named headers is webhook.headers only directly under webhook (review L-1).
     { headers: { a: RAW }, resources: { headers: { b: RAW } }, metadata: [{ headers: RAW }], webhook: { config: { headers: RAW } } },
+    // Shapes that are not req.body.webhook.headers holding a plain object (re-check N-1, N-2).
+    {
+      x: { webhook: { headers: { h: RAW } } },
+      items: [{ webhook: { headers: { h: RAW } } }],
+      WEBHOOK: { headers: { h: RAW } },
+      webhook: { HEADERS: { h: RAW }, headers: RAW },
+    },
+    { webhook: { headers: [RAW, { h: RAW }] } },
   ];
 
   it.each(CORPUS.map((input, i) => [i, input]))('corpus entry %d, as body and as query', (_i, input) => {
