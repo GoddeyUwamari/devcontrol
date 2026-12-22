@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import { AlertNotificationService } from '../services/alert-notification.service';
 import { JIRA_FAILURE_MESSAGES, JiraFailureReason, JiraClient, JiraRequestError } from '../services/jira-client.service';
+import { sanitizeString } from '../middleware/sanitizer';
 import {
   OutboundRefused,
   SMTP_PORTS,
@@ -110,6 +111,18 @@ function redactConfig(config: any): any {
 }
 
 /**
+ * The stored header names a clearSecrets header path names. The input
+ * sanitizer encodes the clearSecrets strings (`'` arrives as `&#x27;`) but
+ * never object keys, so stored names keep those characters: a stored name
+ * matches when it equals `name` as sent or once encoded the same way. Two
+ * stored names that encode the same are both matched, so neither is left
+ * behind. Matching is case-sensitive, as before.
+ */
+function storedHeaderNames(headers: Record<string, unknown>, name: string): string[] {
+  return Object.keys(headers).filter((stored) => stored === name || sanitizeString(stored) === name);
+}
+
+/**
  * `config` with the credentials named in `clear` removed. Throws on a path
  * that names no credential.
  */
@@ -125,7 +138,7 @@ function clearCredentials(config: Record<string, any>, clear: unknown): Record<s
     } else if (typeof path === 'string' && path.startsWith(HEADER_PATH_PREFIX) && path.length > HEADER_PATH_PREFIX.length) {
       const webhook = channelOf('webhook');
       const headers = { ...(isObject(webhook.headers) ? webhook.headers : {}) };
-      delete headers[path.slice(HEADER_PATH_PREFIX.length)];
+      for (const name of storedHeaderNames(headers, path.slice(HEADER_PATH_PREFIX.length))) delete headers[name];
       cleared.webhook = { ...webhook, headers };
     } else {
       throw new ConfigValidationError('Unknown credential in clearSecrets');
