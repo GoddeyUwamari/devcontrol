@@ -179,13 +179,15 @@ export function noCheckResultsLine(eks: EksDashboardCounts): 'No check results y
 
 /**
  * Whether a response row is one DevControl couldn't check: the backend's isCouldntCheckRow rule
- * (couldnt-check-row.ts), from its explicit outcomes only, never from `status: 'unknown'`.
+ * (couldnt-check-row.ts), from its explicit outcomes only, never from `status: 'unknown'`. An EKS cluster
+ * being deleted is left out whatever its health data says, as eksCountOf (eks-cluster-health.ts) does: it
+ * is counted as deleted.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function isCouldntCheckServiceRow(s: any): boolean {
   if (s?.checkOutcome === 'check_failed') return true
   if (s?.resourceType === 'ecs') return s.ecs?.state === 'couldnt_check'
-  return s?.resourceType === 'eks' && s.eks?.health === 'couldnt_check'
+  return s?.resourceType === 'eks' && s.eks?.health === 'couldnt_check' && s.eks.lifecycle !== 'deleting'
 }
 
 /**

@@ -6,6 +6,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { partialPageCheckResults } from '@/backend/src/services/check-results-by-type'
+import { isCouldntCheckRow } from '@/backend/src/services/couldnt-check-row'
+import { evaluateEksClusterState, legacyEksStatusOf } from '@/backend/src/services/eks-cluster-health'
 import { requestCloudWatchMetrics } from '@/lib/resource-checks'
 import { useResourceChecks } from '@/lib/hooks/useResourceChecks'
 import { resourceChecksView, type ResourceChecksView } from '../resource-checks-section'
@@ -167,6 +169,38 @@ describe('more than 25 resources (F1): the row reads the whole fleet, never the 
   it('no failure anywhere and no result: "No check results yet" stays', async () => {
     expect((await rowFor(firstPage(many('lambda', 40, { status: 'unknown', monitored: false }), { monitored: 0 }))).text).toBe(NO_RESULTS)
   })
+})
+
+describe('an EKS cluster being deleted, with no health data from AWS (review M-1)', () => {
+  /** The row's fields as the backend's own evaluator gives them for one DescribeCluster answer. */
+  const eksRow = (status: string) => {
+    const eks = evaluateEksClusterState({ cluster: { status, version: '1.30' } } as never)
+    return svc('eks', 0, { ...legacyEksStatusOf(eks), countedOnDashboard: true, eks })
+  }
+  const DELETED = { eks: { creating: 0, updating: 0, deleting: 1, notFound: 0, outsideHomeRegion: 0, creatingWithoutHealthData: 0, deletingOrDeleted: 1, outsideHomeRegionExisting: 0 } }
+
+  it('10 EC2 passing: counted as deleted, never "EKS: couldn\'t check"', async () => {
+    const cluster = eksRow('DELETING')
+    expect(cluster.eks).toMatchObject({ lifecycle: 'deleting', health: 'couldnt_check' })
+    expect(isCouldntCheckRow(cluster as never)).toBe(false)
+    expect((await rowFor(ok([...many('ec2', 10), cluster], { monitored: 10, healthy: 10, ...DELETED }))).text)
+      .toBe('10 resources monitored · EC2 (10): status checks passing · 1 deleted')
+  })
+
+  it('beside resources checked with no result: "No check results yet", not "Couldn\'t check"', async () => {
+    expect((await rowFor(ok([...many('ebs', 2, { status: 'unknown' }), eksRow('DELETING')], { monitored: 2, ...DELETED }))).text).toBe(NO_RESULTS)
+  })
+
+  it('an active cluster with no health data is still named', async () => {
+    const cluster = eksRow('ACTIVE')
+    expect(isCouldntCheckRow(cluster as never)).toBe(true)
+    expect((await rowFor(ok([svc('ec2', 0), cluster], { healthy: 1 }))).text)
+      .toBe("2 resources monitored · EC2: status checks passing · EKS: couldn't check · 1 undetermined")
+  })
+})
+
+it('"Couldn\'t check" needs the summary to count something undetermined: a failed row alone never decides it (review L-1)', async () => {
+  expect((await rowFor(ok([svc('lambda', 0, failed())], { total: 1, monitored: 0 }))).text).toBe(NO_RESULTS)
 })
 
 describe('the account lookup itself failed: the endpoint\'s 500 (R2)', () => {

@@ -170,6 +170,15 @@ it('zero findings and a failed check are different answers for the same fleet', 
   expect([failed.total, failed.monitored, failed.healthy, undetermined(failed)]).toEqual([15, 15, 10, 5])
 })
 
+it('the total is the eligible inventory, not the rows that came back (review L-1): a check that loses its rows without failing changes nothing', async () => {
+  const rows = wholeFleet()
+  jest.spyOn(CloudWatchService.prototype as any, 'evaluateEbsVolumes').mockResolvedValue([])
+  const { result, snapshotInput } = await sweep(rows)
+  expect([...snapshotInput.failedBlocks]).toEqual([])
+  expect(result.services).toHaveLength(17)
+  expect(result.healthSummary).toMatchObject({ total: 19, monitored: 15, healthy: 15 })
+})
+
 describe('resources that were never eligible stay out of the total', () => {
   it('another region (not checked) and another account: listed once, not counted, with or without the failure', async () => {
     const rows = [resource('lambda', 'fn-home'), resource('lambda', 'fn-eu', EU), resource('lambda', 'fn-other')]

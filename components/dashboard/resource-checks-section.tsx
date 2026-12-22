@@ -140,9 +140,9 @@ export function resourceChecksView(state: ResourceChecksState): ResourceChecksVi
   if (counts.noIssues + counts.withIssues === 0) {
     // Only ECS services scaled to zero or deleted reported: each has a result, nothing is running to
     // check (allNeutralLine). Nothing counted and only EKS clusters being created or deleted: case C
-    // (eksNeutralOnlyLine). Any undetermined resource among them keeps "No check results yet" (it has none), with
-    // the EKS clusters in other regions named after it (founder, Dec 9: noCheckResultsLine).
-    // A counted resource whose check failed means "Couldn't check" instead (PB-4): the failure is why there is no result.
+    // (eksNeutralOnlyLine). Otherwise, a counted resource whose check failed means "Couldn't check" (PB-4): the
+    // failure is why there is no result. With none, "No check results yet". Either names the EKS clusters in
+    // other regions after it (founder, Dec 9: noCheckResultsLine, couldntCheckLine).
     const couldntCheck = counts.undetermined > 0 && (fleet?.map((t) => t.row) ?? services).some((s) => isCouldntCheckServiceRow(s) && (s as { countedOnDashboard?: unknown }).countedOnDashboard !== false)
     return { kind: 'line', line: allNeutralLine(counts) ?? eksNeutralOnlyLine(counts, eks) ?? (couldntCheck ? couldntCheckLine(eks) : noCheckResultsLine(eks)) }
   }
