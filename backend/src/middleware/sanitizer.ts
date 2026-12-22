@@ -115,8 +115,8 @@ const SKIP_SANITIZATION_WORDS = SKIP_SANITIZATION_FIELDS.map((field) => field.to
  *     certificate, entity ID and claim URIs an owner saves. Encoding a "/" in
  *     any of them makes SSO fail. They are checked by signature or are
  *     owner-only configuration, and are never rendered as HTML.
- *   - Alert credentials: the SMTP password and the custom webhook header
- *     values. Encoding them makes the SMTP or webhook login fail.
+ *   - Alert credentials: the SMTP password. Encoding it makes the SMTP
+ *     login fail.
  */
 const SKIP_SANITIZATION_EXACT_KEYS: ReadonlySet<string> = new Set([
   'SAMLResponse',
@@ -126,8 +126,17 @@ const SKIP_SANITIZATION_EXACT_KEYS: ReadonlySet<string> = new Set([
   'idpEntityId',
   'attributeMapping',
   'smtpPass',
-  'headers',
 ]);
+
+/**
+ * The custom webhook header values (alert settings, webhook.headers) are left
+ * as sent too: encoding them makes the webhook login fail. Only a key named
+ * exactly "headers" whose parent is an object under a key named exactly
+ * "webhook" is exempt, with everything under it. A "headers" key anywhere
+ * else is sanitized as usual.
+ */
+const WEBHOOK_KEY = 'webhook';
+const WEBHOOK_HEADERS_KEY = 'headers';
 
 /**
  * Check if a field should be skipped during sanitization
@@ -140,6 +149,11 @@ function shouldSkipField(fieldPath: string): boolean {
 /** Whether a key, and everything under it, is left as sent. */
 function isSkippedKey(key: string): boolean {
   return SKIP_SANITIZATION_EXACT_KEYS.has(key) || shouldSkipField(key);
+}
+
+/** Whether `key`, in an object found under `parentKey`, is webhook.headers. */
+function isWebhookHeaders(key: string, parentKey: string | undefined): boolean {
+  return key === WEBHOOK_HEADERS_KEY && parentKey === WEBHOOK_KEY;
 }
 
 /**
@@ -155,10 +169,12 @@ class SanitizerDepthError extends Error {}
 /**
  * The walk behind sanitizeObjectSelective. `skip` says whether a key above
  * this value is on the skip list; `depth` is how many objects and arrays
- * enclose it. Each key is checked once, so the cost is linear in the size of
- * the input however deep or long its keys are.
+ * enclose it; `parentKey` is the key this value sits under in its parent
+ * object (undefined at the top and for array items). Each key is checked
+ * once, so the cost is linear in the size of the input however deep or long
+ * its keys are.
  */
-function sanitizeValue(value: unknown, skip: boolean, depth: number): unknown {
+function sanitizeValue(value: unknown, skip: boolean, depth: number, parentKey?: string): unknown {
   if (typeof value === 'string') {
     return skip ? value : sanitizeString(value);
   }
@@ -176,7 +192,8 @@ function sanitizeValue(value: unknown, skip: boolean, depth: number): unknown {
   const source = value as Record<string, unknown>;
   const sanitized: Record<string, unknown> = {};
   for (const key of ownKeys(source)) {
-    sanitized[key] = sanitizeValue(source[key], skip || isSkippedKey(key), depth + 1);
+    const skipKey = skip || isSkippedKey(key) || isWebhookHeaders(key, parentKey);
+    sanitized[key] = sanitizeValue(source[key], skipKey, depth + 1, key);
   }
   return sanitized;
 }

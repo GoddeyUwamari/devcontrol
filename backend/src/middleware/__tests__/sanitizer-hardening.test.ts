@@ -565,6 +565,60 @@ describe('alert credentials come through byte for byte', () => {
       headers: { Authorization: 'Bearer ab/cd+ef==', 'X-Custom': RAW },
     });
   });
+
+  it('webhook.headers values are byte-identical, in JSON and form bodies', async () => {
+    const headers = { Authorization: 'Bearer ab/cd+ef==', 'X-Custom': RAW, 'X-Quote': `"'<>/&;` };
+    await postJson(prod, '/api/echo', { webhook: { headers } });
+    expect(JSON.stringify(seen!.body.webhook.headers)).toBe(JSON.stringify(headers));
+
+    const form = Object.entries(headers)
+      .map(([name, value]) => `webhook[headers][${encodeURIComponent(name)}]=${encodeURIComponent(value)}`)
+      .join('&');
+    await postForm(prod, '/api/echo', form);
+    expect(JSON.stringify(seen!.body.webhook.headers)).toBe(JSON.stringify(headers));
+  });
+});
+
+describe('a key named headers anywhere but directly under webhook is sanitized, as before (review L-1)', () => {
+  const ELSEWHERE = [
+    'headers.X-Custom',
+    'resources.headers.X-Custom',
+    'metadata.headers.X-Custom',
+    'tags.headers.X-Custom',
+    'conditions.headers',
+    'settings.alerts.headers.X-Custom',
+    'webhook.config.headers.X-Custom',
+    'Webhook.headers.X-Custom',
+    'webhooks.headers.X-Custom',
+    'slack.headers.X-Custom',
+    'webhook.Headers.X-Custom',
+  ];
+
+  it.each(ELSEWHERE)('%s is sanitized', async (path) => {
+    await postJson(prod, '/api/echo', at(path, RAW));
+    expect(seen!.body).toEqual(at(path, ENCODED));
+  });
+
+  it('headers in an object inside an array under webhook is sanitized', async () => {
+    await postJson(prod, '/api/echo', { webhook: [{ headers: { 'X-Custom': RAW } }] });
+    expect(seen!.body).toEqual({ webhook: [{ headers: { 'X-Custom': ENCODED } }] });
+  });
+
+  it('headers in a form body under another parent is sanitized', async () => {
+    await postForm(prod, '/api/echo', `resources[headers][X-Custom]=${encodeURIComponent(RAW)}`);
+    expect(seen!.body).toEqual({ resources: { headers: { 'X-Custom': ENCODED } } });
+  });
+
+  it('headers in the query string is sanitized, at the top and under another parent', async () => {
+    const value = encodeURIComponent(RAW);
+    await get(prod, `/api/echo?headers[X-Custom]=${value}&tags[headers][X-Custom]=${value}`);
+    expect(seen!.query).toEqual({ headers: { 'X-Custom': ENCODED }, tags: { headers: { 'X-Custom': ENCODED } } });
+  });
+
+  it('the other substring skip words still apply inside such a headers map', async () => {
+    await postJson(prod, '/api/echo', { resources: { headers: { 'X-Auth-Token': RAW, 'X-Plain': RAW } } });
+    expect(seen!.body).toEqual({ resources: { headers: { 'X-Auth-Token': RAW, 'X-Plain': ENCODED } } });
+  });
 });
 
 // ─── Unchanged behaviour ────────────────────────────────────────────────────
@@ -665,6 +719,8 @@ describe('same output as the previous sanitizer for every input it handled corre
     { numbers: [1, 2.5, 0, 1e21], bools: [true, false], nil: null, empty: {}, emptyArr: [], emptyStr: '' },
     { mixed: [[[[RAW]]], { a: [{ b: [{ c: RAW }] }] }], url: { a: [RAW] } },
     { webhook: { url: RAW, enabled: true }, slack: { webhookUrl: RAW, channel: RAW }, jira: { apiToken: RAW, email: RAW } },
+    // A key named headers is webhook.headers only directly under webhook (review L-1).
+    { headers: { a: RAW }, resources: { headers: { b: RAW } }, metadata: [{ headers: RAW }], webhook: { config: { headers: RAW } } },
   ];
 
   it.each(CORPUS.map((input, i) => [i, input]))('corpus entry %d, as body and as query', (_i, input) => {
