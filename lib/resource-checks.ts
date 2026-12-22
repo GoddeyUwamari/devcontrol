@@ -189,6 +189,27 @@ export function isCouldntCheckServiceRow(s: any): boolean {
 }
 
 /**
+ * The whole fleet's counted results when the page holds only part of it, one row per tally with its count
+ * (backend check-results-by-type.ts), shaped as the endpoint's rows so mapServiceRow and checkResultLabel
+ * read them as usual. Null when absent: nothing couldn't be checked, every row is on the page, or an older backend.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function fleetCheckResultRows(checkResults: unknown): Array<{ row: any; count: number }> | null {
+  if (!Array.isArray(checkResults)) return null
+  return checkResults.filter((t) => t && typeof t === 'object' && countOf(t.count) > 0).map((t) => ({
+    row: {
+      resourceType: t.resourceType,
+      status: t.status,
+      monitored: t.monitored,
+      uptime: t.hasUptime === true ? 100 : null,
+      ...(t.ecs ? { ecs: { state: t.ecs.state, stateReason: t.ecs.stateReason, launchType: 'unknown' } } : {}),
+      ...(t.couldntCheck === true ? { checkOutcome: 'check_failed' } : {}),
+    },
+    count: t.count,
+  }))
+}
+
+/**
  * No resource has a result and at least one couldn't be checked: Operational Health's "Couldn't check", with
  * the EKS part noCheckResultsLine adds. "No check results yet" stays for a fleet where nothing failed.
  */

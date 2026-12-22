@@ -4,7 +4,8 @@
  * locked in. Synthetic identifiers only.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { renderHook, waitFor } from '@testing-library/react'
+import { act, renderHook, waitFor } from '@testing-library/react'
+import { partialPageCheckResults } from '@/backend/src/services/check-results-by-type'
 import { requestCloudWatchMetrics } from '@/lib/resource-checks'
 import { useResourceChecks } from '@/lib/hooks/useResourceChecks'
 import { resourceChecksView, type ResourceChecksView } from '../resource-checks-section'
@@ -88,7 +89,7 @@ describe('one type failed among several (P2, PB-3)', () => {
       .toBe('2 resources monitored · EC2: status checks passing · 1 undetermined')
   })
 
-  it('more pages to come: the total and the undetermined count stay; the per-type part is left out as before', async () => {
+  it('more pages to come and nothing failed: the total and the undetermined count stay; the per-type part is left out as before', async () => {
     const { text } = await rowFor(ok(many('ec2', 25), { total: 60, monitored: 60, healthy: 40 }, { pagination: { shown: 25, total: 60, hasMore: true, cursor: 'c' } }))
     expect(text).toBe('60 resources monitored · 20 undetermined')
   })
@@ -118,5 +119,68 @@ describe('no resource has a result (PB-4)', () => {
     respond(ok(services as Json[], summary as Json))
     const r = await requestCloudWatchMetrics()
     expect(line(resourceChecksView(r.kind === 'ok' ? { status: 'ok', data: r.data } : { status: 'failed' }))).toBe(NO_RESULTS)
+  })
+})
+
+describe('more than 25 resources (F1): the row reads the whole fleet, never the first page', () => {
+  /** The first page of a fleet, with the field the backend's own function sends for it. */
+  const firstPage = (fleet: Json[], summary: Json) => {
+    const checkResults = partialPageCheckResults(fleet as never, 25)
+    return ok(fleet.slice(0, 25), { total: fleet.length, monitored: fleet.length, ...summary }, {
+      pagination: { shown: 25, total: fleet.length, hasMore: true, cursor: 'c' }, ...(checkResults ? { checkResults } : {}),
+    })
+  }
+
+  it('40 resources, every check failing: "Couldn\'t check"', async () => {
+    expect(await rowFor(firstPage([...many('ec2', 30, failed()), ...many('lambda', 10, failed('throttled'))], {}))).toEqual({ text: STATE_LABEL.couldnt_check, chip: null })
+  })
+
+  it('no result anywhere and the failures only beyond the first page: "Couldn\'t check", never "No check results yet"', async () => {
+    const fleet = [...many('ec2', 30, { status: 'unknown', monitored: false }), ...many('lambda', 5, failed())]
+    expect((await rowFor(firstPage(fleet, { monitored: 5 }))).text).toBe(STATE_LABEL.couldnt_check)
+  })
+
+  it('failures only beyond the first page, the rest passing: named and counted from the whole fleet', async () => {
+    expect((await rowFor(firstPage([...many('ec2', 30), ...many('lambda', 5, failed())], { healthy: 30 }))).text)
+      .toBe("35 resources monitored · EC2 (30): status checks passing · Lambda (5): couldn't check · 5 undetermined")
+  })
+
+  it('passes, issues and failures across pages: the same text as when every row is on one page', async () => {
+    const eks = { status: 'unknown', monitored: false, eks: { lifecycle: null, health: 'couldnt_check', severity: null, couldntCheckReason: 'describe_refused', issues: [], version: null } }
+    const ecs = (state: string, stateReason: string) => ({ ecs: { state, stateReason, launchType: 'fargate', launchTypeUnknownReason: null, capacityProviders: [], desiredCount: null, runningCount: null, pendingCount: null, deployment: null } })
+    const fleet = [
+      ...many('ec2', 20), ...many('ec2', 4, { uptime: null }), ...many('ec2', 3, failed()), ...many('load-balancer', 2, { status: 'degraded' }),
+      ...many('lambda', 6), ...many('lambda', 2, failed()), ...many('lambda', 3, { status: 'unknown', monitored: false }),
+      svc('ecs', 0, ecs('running', 'tasks_meet_desired')), svc('ecs', 1, { status: 'unknown', monitored: false, ...ecs('couldnt_check', 'api_error') }),
+      svc('eks', 0, eks), ...many('ebs', 1, { status: 'unknown' }), svc('ec2', 99, { ...failed(), countedOnDashboard: false }),
+    ]
+    const summary = { total: 44, monitored: 41, healthy: 31, degraded: 2 }
+    const paged = await rowFor(firstPage(fleet, summary))
+    expect(paged).toEqual(await rowFor(ok(fleet, summary)))
+    expect(paged).toEqual({
+      text: "41 resources monitored · EC2 (27): 20 status checks passing, 4 within thresholds, 3 couldn't check · ALB (2): threshold exceeded · Lambda (8): 6 within thresholds, 2 couldn't check"
+        + " · ECS (2): 1 running, 1 couldn't check · EKS: couldn't check · 8 undetermined",
+      chip: { label: '2 need attention', tone: 'warning' },
+    })
+  })
+
+  it('no failure anywhere and no result: "No check results yet" stays', async () => {
+    expect((await rowFor(firstPage(many('lambda', 40, { status: 'unknown', monitored: false }), { monitored: 0 }))).text).toBe(NO_RESULTS)
+  })
+})
+
+describe('the account lookup itself failed: the endpoint\'s 500 (R2)', () => {
+  it('"Could not be retrieved", no chip, one request and no retry', async () => {
+    vi.useFakeTimers()
+    try {
+      const fetchMock = vi.fn(async () => ({ ok: false, status: 500, json: async () => ({ success: false, error: 'Failed to fetch CloudWatch metrics' }) }))
+      vi.stubGlobal('fetch', fetchMock)
+      const { result, rerender } = renderHook(() => useResourceChecks(true, 'org-1'))
+      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+      expect(monitoringRowParts(resourceChecksView(result.current))).toEqual({ text: 'Could not be retrieved', chip: null })
+      rerender()
+      await act(async () => { await vi.advanceTimersByTimeAsync(10 * 60_000) })
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    } finally { vi.useRealTimers() }
   })
 })

@@ -3,6 +3,7 @@ import { authenticateToken } from '../middleware/auth.middleware'
 import { cloudWatchService } from '../services/cloudwatch.service'
 import { isPlatformAwsCredentialsUnavailable, PLATFORM_AWS_UNAVAILABLE_MESSAGE } from '../services/platform-sts'
 import { clampPageSize, decodeCursor, paginateServices, InvalidCursorError } from '../services/cloudwatch-pagination.util'
+import { partialPageCheckResults } from '../services/check-results-by-type'
 import { awsErrorForLog } from '../utils/aws-error-log'
 import { countEligibleAwsAccounts } from '../repositories/aws-accounts.repository'
 import { pool } from '../config/database'
@@ -43,6 +44,9 @@ router.get('/status', authenticateToken, async (req, res) => {
 // With no metrics, `reason: 'connection_failed'` says the organization HAS an account but its
 // connection could not be used (e.g. AWS refused the role), as GET /api/observability/resources
 // does. Without it, no account is connected. Never on a successful response (frozen, D4).
+//
+// `checkResults` (additive): only when a counted resource couldn't be checked AND the page holds part
+// of the fleet, the whole fleet's results by type. Otherwise the response is exactly what it was.
 router.get('/metrics', authenticateToken, async (req, res) => {
   try {
     const organizationId = (req as any).user?.organizationId
@@ -72,7 +76,9 @@ router.get('/metrics', authenticateToken, async (req, res) => {
     // this response stays exactly what it was.
     const { observability: _observability, ...legacy } = metrics
 
-    res.json({ success: true, data: { ...legacy, services, pagination }, connected: true })
+    const checkResults = partialPageCheckResults(metrics.services, services.length)
+
+    res.json({ success: true, data: { ...legacy, services, pagination, ...(checkResults ? { checkResults } : {}) }, connected: true })
   } catch (err) {
     if (isPlatformAwsCredentialsUnavailable(err)) {
       return res.status(503).json({ success: false, error: PLATFORM_AWS_UNAVAILABLE_MESSAGE })
