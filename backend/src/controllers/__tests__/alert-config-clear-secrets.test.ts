@@ -18,7 +18,10 @@ import express, { Request, Response } from 'express';
 import { applyBodyParsing, applyInputSanitizer } from '../../middleware/body-parsing';
 import { errorHandler } from '../../middleware/error-handler';
 import * as sanitizer from '../../middleware/sanitizer';
-import { AlertConfigController, alertConfigs, headerNameIndex, takeHeaderNames } from '../alert-config.controller';
+import { inspect } from 'util';
+import { AlertConfigController, alertConfigs } from '../alert-config.controller';
+import * as headerIndexModule from '../../utils/webhook-header-index';
+import { headerNameIndex, takeHeaderNames } from '../../utils/webhook-header-index';
 import { NetworkGuard, PUBLIC_V4, fakeHttpsRequest, guardNetwork, stubDns } from '../../__tests__/helpers/fake-outbound';
 
 const ORG = 'org-f1-clear-secrets';
@@ -216,6 +219,55 @@ describe('clearSecrets for webhook headers, behind the production sanitizer (F-1
     expect(JSON.stringify(alertConfigs.get(ORG))).toBe(before);
   });
 
+  it('a clear never matches the end of a stored name, and never ignores spaces around a name (review 3 N-2)', async () => {
+    expect((await saveHeaders({ 'X-Other': S_OTHER, 'X-Auth': S_PLAIN, 'X-Pad ': S_QUOTE })).status).toBe(200);
+    const before = JSON.stringify(alertConfigs.get(ORG));
+
+    const res = await save({
+      clearSecrets: [
+        'webhook.headers.Other', 'webhook.headers.-Other', 'webhook.headers.Auth', 'webhook.headers.th',
+        'webhook.headers.X-Other ', 'webhook.headers. X-Other', 'webhook.headers.X-Auth\t', 'webhook.headers.X-Pad',
+      ],
+    });
+
+    expect(res.status).toBe(200);
+    expect(JSON.stringify(alertConfigs.get(ORG))).toBe(before);
+
+    // The stored name with its trailing space is cleared only by that exact name.
+    expect((await save({ clearSecrets: ['webhook.headers.X-Pad '] })).status).toBe(200);
+    expect(storedHeaders()).toEqual({ 'X-Other': S_OTHER, 'X-Auth': S_PLAIN });
+  });
+
+  it('clearing headers logs no secret value, whether the save succeeds or is refused (review 3 N-1)', async () => {
+    // Every console method and both output streams are watched while the saves run.
+    const logged: unknown[][] = [];
+    for (const method of ['log', 'info', 'warn', 'error', 'debug', 'trace'] as const) {
+      jest.spyOn(console, method).mockImplementation((...args: unknown[]) => void logged.push(args));
+    }
+    for (const stream of [process.stdout, process.stderr]) {
+      const write = stream.write.bind(stream);
+      jest.spyOn(stream, 'write').mockImplementation(((chunk: unknown, ...rest: unknown[]) => {
+        logged.push([chunk]);
+        return (write as (...args: unknown[]) => boolean)(chunk, ...rest);
+      }) as typeof stream.write);
+    }
+    alertConfigs.set(ORG, {
+      webhook: { enabled: true, url: HOOK_URL, headers: { "X-O'Neil": S_QUOTE, 'X-Other': S_OTHER, 'X-Auth': S_PLAIN } },
+    });
+
+    const refused = await save({
+      clearSecrets: ["webhook.headers.X-O'Neil", 'webhook.headers.X-Auth'],
+      jira: { enabled: true, baseUrl: 'http://example.atlassian.net' },
+    });
+    const unknown = await save({ clearSecrets: ['webhook.headers.X-Other', 'webhook.nope'] });
+    const cleared = await save({ clearSecrets: ["webhook.headers.X-O'Neil", 'webhook.headers.X-Auth', 'webhook.headers.X-Missing', 'webhook.url'] });
+
+    expect([refused.status, unknown.status, cleared.status]).toEqual([400, 400, 200]);
+    expect(storedHeaders()).toEqual({ 'X-Other': S_OTHER });
+    const text = logged.map((args) => args.map((arg) => (typeof arg === 'string' ? arg : inspect(arg, { depth: 8 }))).join(' ')).join('\n');
+    for (const secret of SENTINELS) expect(text).not.toContain(secret);
+  });
+
   it('a save that clears headers and is then refused removes no header (review 2 L-1)', async () => {
     expect((await saveHeaders({ "X-O'Neil": S_QUOTE, 'X-Auth': S_PLAIN, 'X-Other': S_OTHER })).status).toBe(200);
     const before = JSON.stringify(alertConfigs.get(ORG));
@@ -306,14 +358,42 @@ describe('clearSecrets for webhook headers, behind the production sanitizer (F-1
       expect(repeats).toBeGreaterThan(2500);
       expect(body.length).toBeLessThan(100 * 1024);
 
-      const started = performance.now();
-      const res = await send('PUT', '/config', 'application/json', body);
-      const elapsedMs = performance.now() - started;
+      // Count, exactly, what the controller asks of the index: one index per save, one take per
+      // path, and the names walked. Repeats must find nothing left to walk.
+      const indexExports = headerIndexModule as {
+        headerNameIndex: typeof headerNameIndex;
+        takeHeaderNames: typeof takeHeaderNames;
+      };
+      const original = { index: indexExports.headerNameIndex, take: indexExports.takeHeaderNames };
+      let indexes = 0;
+      let takes = 0;
+      let walked = 0;
+      indexExports.headerNameIndex = (headers) => {
+        indexes += 1;
+        return original.index(headers);
+      };
+      indexExports.takeHeaderNames = (index, name) => {
+        takes += 1;
+        const names = original.take(index, name);
+        walked += names.length;
+        return names;
+      };
+      let res: Awaited<ReturnType<typeof send>>;
+      let elapsedMs: number;
+      try {
+        const started = performance.now();
+        res = await send('PUT', '/config', 'application/json', body);
+        elapsedMs = performance.now() - started;
+      } finally {
+        indexExports.headerNameIndex = original.index;
+        indexExports.takeHeaderNames = original.take;
+      }
 
       expect(res.status).toBe(200);
-      // Generous: about 0.1 s here; about 5 s when each repeat walks all 2^16 names again.
-      expect(elapsedMs).toBeLessThan(1500);
+      expect({ indexes, takes, walked }).toEqual({ indexes: 1, takes: repeats, walked: 2 ** K_COLLIDING });
       expect(storedHeaders()).toEqual({ 'X-Other': S_OTHER });
+      // Runaway guard only; the counts above are the check. About 0.2 s here, more on a busy runner.
+      expect(elapsedMs).toBeLessThan(5000);
     },
     120_000
   );
