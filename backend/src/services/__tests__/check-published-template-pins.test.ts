@@ -151,6 +151,15 @@ describe('a hosted version never changes', () => {
     expectViolations(guardChange({ 1: V1, 2: V2 }, { 1: V1, 2: V2, 3: { ...V3, hosted: true } }), ['v3 is marked hosted in the same change that adds it']);
   });
 
+  // Diff check D-1: v2 already hosted, as when v3 arrives, and every added version checked, not only the last or the first.
+  it.each<[string, boolean, string[]]>([
+    ['only the first', false, ['v3 is marked hosted in the same change that adds it']],
+    ['both', true, ['v3 is marked hosted in the same change that adds it', 'v4 is marked hosted in the same change that adds it']],
+  ])('with v2 hosted on main, two versions are added and %s already marked hosted', (_label, v4Hosted, expected) => {
+    const v4: Entry = { ...V3, file: 'devcontrol-role.v4.template.json', sourceSha256: sha('d'), hosted: v4Hosted };
+    expectViolations(guardChange(base, { ...base, 3: { ...V3, hosted: true }, 4: v4 }), expected);
+  });
+
   it('an unmarked version on main is held to the freeze too', () => {
     const unmarked = { 1: without(V1, 'hosted'), 2: without(V2, 'hosted') };
     expectViolations(guardChange(unmarked, { 2: { ...V2, sourceSha256: sha('d') } }), ['v1 is hosted and was removed', 'v2 is hosted and its sourceSha256 changed']);
