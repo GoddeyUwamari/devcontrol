@@ -1178,20 +1178,21 @@ export class CostRecommendationsRepository {
    * Get recommendation statistics for an organization
    */
   async getStats(organizationId: string): Promise<RecommendationStats> {
-    const visible = visibleCostFindingSql(await rightsizingVisibleFor(organizationId));
+    // One plan read per call: the same answer filters the rows and decides rule (d) below.
+    const rightsizingVisible = await rightsizingVisibleFor(organizationId);
     const { stats, active } = await this.withOrgClient(organizationId, async (client) => {
       const totalQuery = await client.query(
-        `SELECT COUNT(*) as count FROM cost_recommendations WHERE organization_id = $1${visible}`,
+        `SELECT COUNT(*) as count FROM cost_recommendations WHERE organization_id = $1${visibleCostFindingSql(rightsizingVisible)}`,
         [organizationId]
       );
       const activeQuery = await client.query(
-        `SELECT COUNT(*) as count FROM cost_recommendations WHERE status = $1 AND organization_id = $2${visible}`,
+        `SELECT COUNT(*) as count FROM cost_recommendations WHERE status = $1 AND organization_id = $2${visibleCostFindingSql(rightsizingVisible)}`,
         ['ACTIVE', organizationId]
       );
       // Not a plain SUM(potential_savings): two active recommendations can
       // draw on the same resource's cost -- see estimated-savings.ts.
       const savingsRows = await client.query(
-        `SELECT issue, resource_type, potential_savings, metadata FROM cost_recommendations WHERE status = $1 AND organization_id = $2${visible}`,
+        `SELECT issue, resource_type, potential_savings, metadata FROM cost_recommendations WHERE status = $1 AND organization_id = $2${visibleCostFindingSql(rightsizingVisible)}`,
         ['ACTIVE', organizationId]
       );
       const savings = aggregateEstimatedSavings(savingsRows.rows);
@@ -1206,7 +1207,7 @@ export class CostRecommendationsRepository {
           COALESCE(SUM(CASE WHEN severity = 'MEDIUM' AND status = 'ACTIVE' THEN 1 ELSE 0 END), 0) as medium,
           COALESCE(SUM(CASE WHEN severity = 'LOW' AND status = 'ACTIVE' THEN 1 ELSE 0 END), 0) as low
         FROM cost_recommendations
-        WHERE organization_id = $1${visible}
+        WHERE organization_id = $1${visibleCostFindingSql(rightsizingVisible)}
       `,
         [organizationId]
       );
@@ -1231,8 +1232,8 @@ export class CostRecommendationsRepository {
       };
     });
     // Counted on what the public mapper serves, so a figure §5 rule (d) withholds is not
-    // counted. After the client is released: the mapper may read the plan and connection.
-    return { ...stats, aws_figure_findings: countAwsFigureFindings(await toPublicCostFindings(organizationId, active)) };
+    // counted. After the client is released: the mapper may read the connection.
+    return { ...stats, aws_figure_findings: countAwsFigureFindings(await toPublicCostFindings(organizationId, active, rightsizingVisible)) };
   }
 
   /**

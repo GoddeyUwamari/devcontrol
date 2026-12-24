@@ -87,20 +87,24 @@ async function connectedAwsAccountId(organizationId: string): Promise<string | n
   }
 }
 
-/** The organization's audience now. With the gate off, or a plan without it, the connection is not read. */
-export async function costFindingAudience(organizationId: string): Promise<CostFindingAudience> {
-  if (!(await rightsizingVisibleFor(organizationId))) return NO_AWS_EVIDENCE;
+/**
+ * The organization's audience now. With the gate off, or a plan without it, the connection is not read.
+ * `rightsizingVisible`: the caller's own rightsizingVisibleFor answer, when it has one, so the plan is
+ * not read twice for one answer (ON-1: c4b-on-1-plan-gate.test.ts counts the reads).
+ */
+export async function costFindingAudience(organizationId: string, rightsizingVisible?: boolean): Promise<CostFindingAudience> {
+  if (!(rightsizingVisible ?? (await rightsizingVisibleFor(organizationId)))) return NO_AWS_EVIDENCE;
   return { rightsizingVisible: true, connectedAwsAccountId: await connectedAwsAccountId(organizationId) };
 }
 
-/** Reads the plan and the connection only when a row carries AWS evidence. */
-async function audienceFor(organizationId: string, rows: ReadonlyArray<{ metadata?: unknown }>): Promise<CostFindingAudience> {
-  return rows.some(({ metadata }) => carriesAwsEvidence(metadata)) ? costFindingAudience(organizationId) : NO_AWS_EVIDENCE;
+/** Reads the plan (unless the caller has) and the connection only when a row carries AWS evidence. */
+async function audienceFor(organizationId: string, rows: ReadonlyArray<{ metadata?: unknown }>, rightsizingVisible?: boolean): Promise<CostFindingAudience> {
+  return rows.some(({ metadata }) => carriesAwsEvidence(metadata)) ? costFindingAudience(organizationId, rightsizingVisible) : NO_AWS_EVIDENCE;
 }
 
-/** The organization's own rows, as a response may carry them. */
-export async function toPublicCostFindings<T extends { metadata?: unknown }>(organizationId: string, rows: T[]): Promise<T[]> {
-  const audience = await audienceFor(organizationId, rows);
+/** The organization's own rows, as a response may carry them. `rightsizingVisible`: as costFindingAudience. */
+export async function toPublicCostFindings<T extends { metadata?: unknown }>(organizationId: string, rows: T[], rightsizingVisible?: boolean): Promise<T[]> {
+  const audience = await audienceFor(organizationId, rows, rightsizingVisible);
   // The spread keeps every column, and `metadata` in its place among them.
   return rows.map((row) => (isRecord(row.metadata) ? { ...row, metadata: publicCostMetadata(row.metadata, audience) } : row));
 }

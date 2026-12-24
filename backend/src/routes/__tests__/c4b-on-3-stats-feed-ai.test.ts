@@ -15,6 +15,7 @@ import {
   ISSUE_EC2_AWS_IDLE, ISSUE_EC2_IDLE_INSTANCE, ISSUE_EC2_RIGHTSIZING, ISSUE_S3_LIFECYCLE_OPTIMIZATION,
 } from '../../config/optimization-rules';
 import { register, updateBusinessMetrics } from '../../metrics';
+import * as subscriptionMiddleware from '../../middleware/subscription.middleware';
 import * as accounts from '../../repositories/aws-accounts.repository';
 import { CostRecommendationsRepository } from '../../repositories/cost-recommendations.repository';
 import { ActivityFeedService } from '../../services/activity-feed.service';
@@ -196,6 +197,15 @@ describe('/stats aws_figure_findings', () => {
     await viewAs(org, 'on', 'pro');
     jest.spyOn(accounts, 'findEligibleAwsAccount').mockRejectedValue(new Error('boom'));
     expect(await count(org)).toBe(0);
+  });
+
+  it('reads the plan once and the connection once, however many findings carry a figure', async () => {
+    const org = await orgWith(EVERY_KIND);
+    await viewAs(org, 'on', 'pro');
+    const plan = jest.spyOn(subscriptionMiddleware, 'organizationHasEntitlement');
+    const connection = jest.spyOn(accounts, 'findEligibleAwsAccount');
+    expect((await new CostRecommendationsRepository().getStats(org.orgId)).aws_figure_findings).toBe(5);
+    expect([plan.mock.calls.length, connection.mock.calls.length]).toEqual([1, 1]);
   });
 
   it('after an account switch, before the next scan: the old account\'s rows are not counted and no figure of AWS\'s on them is served', async () => {
