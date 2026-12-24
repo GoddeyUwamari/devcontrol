@@ -23,6 +23,7 @@ import { readDiscoveryScope, resolveMultiRegionDiscovery, resourceInScope, resou
 import { NOTHING_MARKED, holdConditionOn, notCountedReasonOf, notOnPlanConditionOn, pageCounts, planPageFilterSql, type NotCountedReason, type PlanCountScope } from '../repositories/plan-count.repository';
 import { INLINE_TAG_TYPES } from '../services/complianceScanner';
 import { displayIssue } from '../services/finding-display';
+import { rightsizingVisibleFor, visibleCostFindingSql } from '../services/cost-finding-visibility';
 import { inventoryCost, inventoryCostColumns } from '../services/inventory-cost';
 import { awsErrorForLog } from '../utils/aws-error-log';
 
@@ -384,15 +385,16 @@ export const INVENTORY_FROM = `aws_resources r
 
 // A resource's active cost recommendations, scoped by the row's own organization.
 // Only the rule identity of the metadata is read (the label of a low-activity
-// finding, FP2b C-12), never its evidence.
-const COST_RECOMMENDATIONS_SQL = `(SELECT json_agg(json_build_object('issue', cr.issue, 'severity', cr.severity, 'potential_savings', cr.potential_savings,
+// finding, FP2b C-12), never its evidence. EC2 rightsizing only for a plan that
+// includes it (C4b-on ON-2, rightsizingVisibleFor).
+const costRecommendationsSql = (rightsizingVisible: boolean) => `(SELECT json_agg(json_build_object('issue', cr.issue, 'severity', cr.severity, 'potential_savings', cr.potential_savings,
                                          'rule_identity', json_build_object('rule_version', cr.metadata->'rule_version',
                                                                             'rule', json_build_object('id', cr.metadata->'rule'->'id', 'version', cr.metadata->'rule'->'version'))))
         FROM cost_recommendations cr
        WHERE cr.organization_id = r.organization_id
          AND cr.resource_id = r.resource_id
          AND LOWER(cr.resource_type) = r.resource_type
-         AND cr.status = 'ACTIVE'
+         AND cr.status = 'ACTIVE'${visibleCostFindingSql(rightsizingVisible, 'cr')}
      )`;
 
 /**
@@ -510,6 +512,7 @@ function attentionOf(row: AttentionInputs) {
 
 async function fetchServices(orgId: string, filters: ServiceListFilters, scope?: DiscoveryScope, planScope: PlanCountScope = NOTHING_MARKED) {
   const { where, values } = inventoryWhere(orgId, filters);
+  const rightsizingVisible = await rightsizingVisibleFor(orgId);
 
   // One statement, so the rows, the total and the counts the list derives from
   // them all come from the same snapshot. No ORDER BY: listServices sets the
@@ -545,7 +548,7 @@ async function fetchServices(orgId: string, filters: ServiceListFilters, scope?:
        r.last_synced_at,
        r.metadata,
        r.compliance_issues,
-       ${COST_RECOMMENDATIONS_SQL} AS cost_recommendations
+       ${costRecommendationsSql(rightsizingVisible)} AS cost_recommendations
      FROM ${INVENTORY_FROM}
      WHERE ${where}
        ) listed`,
@@ -853,11 +856,12 @@ router.get('/stats', authenticateToken, async (req: Request, res: Response): Pro
     const { where, values } = inventoryWhere(orgId, {});
     const inScope = resourceInScopeSql(await readDiscoveryScope(pool, orgId, { logLabel: null }), 'r');
     const planKept = planPageFilterSql(await readPlanCountScope(orgId), 'r');
+    const rightsizingVisible = await rightsizingVisibleFor(orgId);
     const regionsFrom = `(SELECT r.region FROM ${INVENTORY_FROM} WHERE ${where}) listed`;
     const { rows } = await pool.query(
       `WITH inv AS (
          SELECT ROW_NUMBER() OVER () AS rn, r.id, r.resource_type AS type, r.status AS raw_status, r.compliance_issues,
-                ${COST_RECOMMENDATIONS_SQL} AS cost_recommendations,
+                ${costRecommendationsSql(rightsizingVisible)} AS cost_recommendations,
                 r.region, r.service_id, tg.team_tag, os.ownership
            FROM ${INVENTORY_FROM}
           WHERE ${where}${inScope}${planKept}

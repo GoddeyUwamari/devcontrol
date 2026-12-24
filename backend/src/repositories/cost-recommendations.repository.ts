@@ -15,6 +15,8 @@ import { AuditEventAction, AuditRequestContext, insertAuditEventInTransaction } 
 import { DetectionState, NotConfirmedReason, judgeFreshness } from '../services/cost-finding-freshness';
 import { LatestLeasedRun, latestLeasedRun } from './cost-analysis-runs.repository';
 import { displayIssue } from '../services/finding-display';
+import { rightsizingVisibleFor, visibleCostFindingSql } from '../services/cost-finding-visibility';
+import { NO_AWS_EVIDENCE, publicCostMetadata } from '../services/public-cost-finding';
 import {
   ISSUE_EC2_IDLE_INSTANCE,
   ISSUE_RDS_OVERSIZED_INSTANCE,
@@ -423,11 +425,12 @@ export class CostRecommendationsRepository {
     organizationId: string,
     filters?: RecommendationFilters
   ): Promise<CostRecommendation[]> {
+    const visible = visibleCostFindingSql(await rightsizingVisibleFor(organizationId));
     return this.withOrgClient(organizationId, async (client) => {
       let query = `
         SELECT *
         FROM cost_recommendations
-        WHERE organization_id = $1
+        WHERE organization_id = $1${visible}
       `;
       const params: any[] = [organizationId];
       let paramCount = 1;
@@ -473,8 +476,9 @@ export class CostRecommendationsRepository {
    * Find recommendation by ID
    */
   async findById(id: string, organizationId: string): Promise<CostRecommendation | null> {
+    const visible = visibleCostFindingSql(await rightsizingVisibleFor(organizationId));
     return this.withOrgClient(organizationId, async (client) => {
-      const query = 'SELECT * FROM cost_recommendations WHERE id = $1 AND organization_id = $2';
+      const query = `SELECT * FROM cost_recommendations WHERE id = $1 AND organization_id = $2${visible}`;
       const result = await client.query(query, [id, organizationId]);
       return result.rows[0] || null;
     });
@@ -760,13 +764,14 @@ export class CostRecommendationsRepository {
     organizationId: string,
     actor: CostDecisionActor
   ): Promise<CostRecommendation | null> {
+    const visible = visibleCostFindingSql(await rightsizingVisibleFor(organizationId));
     return this.withOrgClient(organizationId, async (client) => {
       try {
         await client.query('BEGIN');
         await lockReconciliation(client, organizationId);
         const before = await client.query<{ status: RecommendationStatus; issue: string; resource_type: string }>(
           `SELECT status, issue, resource_type FROM cost_recommendations
-           WHERE id = $1::UUID AND organization_id = $2 FOR UPDATE`,
+           WHERE id = $1::UUID AND organization_id = $2${visible} FOR UPDATE`,
           [id, organizationId]
         );
         if (before.rows.length === 0) {
@@ -812,6 +817,7 @@ export class CostRecommendationsRepository {
    * event records the row's status and whether its occurrence was open.
    */
   async delete(id: string, organizationId: string, actor: CostDecisionActor): Promise<boolean> {
+    const visible = visibleCostFindingSql(await rightsizingVisibleFor(organizationId));
     return this.withOrgClient(organizationId, async (client) => {
       try {
         await client.query('BEGIN');
@@ -820,7 +826,7 @@ export class CostRecommendationsRepository {
           status: RecommendationStatus; issue: string; resource_type: string; occurrence_ended_at: Date | null;
         }>(
           `SELECT status, issue, resource_type, occurrence_ended_at FROM cost_recommendations
-           WHERE id = $1 AND organization_id = $2 FOR UPDATE`,
+           WHERE id = $1 AND organization_id = $2${visible} FOR UPDATE`,
           [id, organizationId]
         );
         if (before.rows.length === 0) {
@@ -865,6 +871,7 @@ export class CostRecommendationsRepository {
    * Read-only.
    */
   async getHiddenFindings(organizationId: string): Promise<HiddenFindings> {
+    const visible = visibleCostFindingSql(await rightsizingVisibleFor(organizationId), 'cr');
     return this.withOrgClient(organizationId, async (client) => {
       const decisions = await client.query<{
         id: string; resource_id: string; issue: string; status: 'RESOLVED' | 'DISMISSED'; updated_at: Date;
@@ -877,7 +884,7 @@ export class CostRecommendationsRepository {
          FROM cost_recommendations cr
          WHERE cr.organization_id = $1
            AND cr.status IN ('RESOLVED', 'DISMISSED') AND cr.occurrence_ended_at IS NULL
-           AND cr.issue <> ALL($2::varchar[])
+           AND cr.issue <> ALL($2::varchar[])${visible}
          ORDER BY cr.resource_id, cr.issue, cr.updated_at DESC, cr.id DESC`,
         [organizationId, NEVER_HIDDEN_ISSUES]
       );
@@ -911,6 +918,8 @@ export class CostRecommendationsRepository {
           latestRun: freshnessRun(latestRun),
         });
         const detected = detection?.detected_at ? detection : null;
+        // What this item serves of the detection's metadata comes from its public form.
+        const evidence = publicCostMetadata(detected?.metadata ?? null, NO_AWS_EVIDENCE);
         return {
           id: row.id,
           decision: row.status,
@@ -918,7 +927,7 @@ export class CostRecommendationsRepository {
           decidedBy: actorOf.get(row.id) ?? null,
           decisionCount: parseInt(row.decision_count, 10),
           issue: row.issue,
-          issueLabel: displayIssue(row.issue, detected?.metadata ?? null),
+          issueLabel: displayIssue(row.issue, evidence),
           resourceId: row.resource_id,
           resourceName: row.resource_name,
           resourceType: row.resource_type,
@@ -928,8 +937,8 @@ export class CostRecommendationsRepository {
             reason: freshness.reason,
             lastDetectedAt: detected ? toIso(detected.detected_at) : null,
             potentialSavings: detected ? toNumber(detected.potential_savings) : null,
-            savingsBasis: detected?.metadata?.savings_basis ?? null,
-            priceSource: typeof detected?.metadata?.price_source === 'string' ? detected.metadata.price_source : null,
+            savingsBasis: evidence?.savings_basis ?? null,
+            priceSource: typeof evidence?.price_source === 'string' ? evidence.price_source : null,
             severity: detected?.severity ?? null,
             description: detected?.description ?? null,
           },
@@ -977,6 +986,7 @@ export class CostRecommendationsRepository {
    * ACTIVE row per finding.
    */
   async reopen(id: string, organizationId: string, actor: CostDecisionActor): Promise<ReopenResult> {
+    const visible = visibleCostFindingSql(await rightsizingVisibleFor(organizationId));
     return this.withOrgClient(organizationId, async (client) => {
       try {
         await client.query('BEGIN');
@@ -984,7 +994,7 @@ export class CostRecommendationsRepository {
 
         const target = await client.query<{ resource_id: string; issue: string; resource_type: string }>(
           `SELECT resource_id, issue, resource_type FROM cost_recommendations
-           WHERE id = $1::UUID AND organization_id = $2`,
+           WHERE id = $1::UUID AND organization_id = $2${visible}`,
           [id, organizationId]
         );
         if (target.rows.length === 0) {
@@ -1166,19 +1176,20 @@ export class CostRecommendationsRepository {
    * Get recommendation statistics for an organization
    */
   async getStats(organizationId: string): Promise<RecommendationStats> {
+    const visible = visibleCostFindingSql(await rightsizingVisibleFor(organizationId));
     return this.withOrgClient(organizationId, async (client) => {
       const totalQuery = await client.query(
-        'SELECT COUNT(*) as count FROM cost_recommendations WHERE organization_id = $1',
+        `SELECT COUNT(*) as count FROM cost_recommendations WHERE organization_id = $1${visible}`,
         [organizationId]
       );
       const activeQuery = await client.query(
-        'SELECT COUNT(*) as count FROM cost_recommendations WHERE status = $1 AND organization_id = $2',
+        `SELECT COUNT(*) as count FROM cost_recommendations WHERE status = $1 AND organization_id = $2${visible}`,
         ['ACTIVE', organizationId]
       );
       // Not a plain SUM(potential_savings): two active recommendations can
       // draw on the same resource's cost -- see estimated-savings.ts.
       const savingsRows = await client.query(
-        'SELECT resource_type, potential_savings, metadata FROM cost_recommendations WHERE status = $1 AND organization_id = $2',
+        `SELECT resource_type, potential_savings, metadata FROM cost_recommendations WHERE status = $1 AND organization_id = $2${visible}`,
         ['ACTIVE', organizationId]
       );
       const savings = aggregateEstimatedSavings(savingsRows.rows);
@@ -1193,7 +1204,7 @@ export class CostRecommendationsRepository {
           COALESCE(SUM(CASE WHEN severity = 'MEDIUM' AND status = 'ACTIVE' THEN 1 ELSE 0 END), 0) as medium,
           COALESCE(SUM(CASE WHEN severity = 'LOW' AND status = 'ACTIVE' THEN 1 ELSE 0 END), 0) as low
         FROM cost_recommendations
-        WHERE organization_id = $1
+        WHERE organization_id = $1${visible}
       `,
         [organizationId]
       );
@@ -1223,9 +1234,10 @@ export class CostRecommendationsRepository {
    * and how many carry neither -- so "no figure" is never shown as $0.
    */
   async getActiveSavingsBreakdown(organizationId: string): Promise<ActiveSavingsBreakdown> {
+    const visible = visibleCostFindingSql(await rightsizingVisibleFor(organizationId));
     return this.withOrgClient(organizationId, async (client) => {
       const { rows } = await client.query(
-        'SELECT resource_type, potential_savings, metadata FROM cost_recommendations WHERE status = $1 AND organization_id = $2',
+        `SELECT resource_type, potential_savings, metadata FROM cost_recommendations WHERE status = $1 AND organization_id = $2${visible}`,
         ['ACTIVE', organizationId]
       );
       const savings = aggregateEstimatedSavings(rows);
@@ -1245,9 +1257,10 @@ export class CostRecommendationsRepository {
    * Get count of active recommendations for an organization
    */
   async getActiveCount(organizationId: string): Promise<number> {
+    const visible = visibleCostFindingSql(await rightsizingVisibleFor(organizationId));
     return this.withOrgClient(organizationId, async (client) => {
       const result = await client.query(
-        'SELECT COUNT(*) as count FROM cost_recommendations WHERE status = $1 AND organization_id = $2',
+        `SELECT COUNT(*) as count FROM cost_recommendations WHERE status = $1 AND organization_id = $2${visible}`,
         ['ACTIVE', organizationId]
       );
       return parseInt(result.rows[0].count);

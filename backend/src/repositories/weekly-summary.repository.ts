@@ -26,6 +26,7 @@ import { AccountSecurityFindingsRepository } from './account-security-findings.r
 import { SECURITY_PRELIMINARY_REASON, weeklyFacts, type WeeklyFacts } from '../services/weekly-brief/facts';
 import { connectionChecksView, readConnectionChecksOrNull } from './aws-connection-checks.repository';
 import { latestAnalysisRuns } from './cost-analysis-runs.repository';
+import { rightsizingVisibleFor, visibleRunChecks } from '../services/cost-finding-visibility';
 import { DEMO_EXCLUSION_SQL } from '../demo/demo-workspace';
 import type { HealthDisplay } from '../services/connection-health';
 import { getOrganizationEntitlement, organizationHasEntitlement } from '../middleware/subscription.middleware';
@@ -485,7 +486,7 @@ export class WeeklySummaryRepository {
             : run.run_state === 'completed'
               ? 'completed'
               : run.run_state === 'partial' && isoOf(run.completed_at) ? 'partial' : 'did_not_finish';
-        const checks = Array.isArray(run?.checks) ? run!.checks : null;
+        const checks = Array.isArray(run?.checks) ? visibleRunChecks(run!.checks, await rightsizingVisibleFor(organizationId)) : null;
         return {
           state: 'available',
           data: {

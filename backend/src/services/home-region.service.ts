@@ -49,6 +49,7 @@
  */
 import type { PoolClient } from 'pg';
 import { pool as defaultPool } from '../config/database';
+import { isVisibleCostIssue, rightsizingVisibleFor, visibleCostFindingSql } from './cost-finding-visibility';
 import {
   AwsAccountRow,
   type AwsAccountsQueryable,
@@ -246,9 +247,9 @@ async function eligibleAccount(source: FenceConnectionSource, organizationId: st
 
 const SCOPED_PREDICATE = `organization_id = $1 AND status = 'ACTIVE' AND issue = ANY($2::varchar[]) AND aws_region = $3`;
 
-async function countLeaving(db: Db, organizationId: string, oldHome: string): Promise<CostFindingCounts> {
+async function countLeaving(db: Db, organizationId: string, oldHome: string, rightsizingVisible: boolean): Promise<CostFindingCounts> {
   const { rows } = await db.query(
-    `SELECT issue, count(*)::int AS n FROM cost_recommendations WHERE ${SCOPED_PREDICATE} GROUP BY issue ORDER BY issue`,
+    `SELECT issue, count(*)::int AS n FROM cost_recommendations WHERE ${SCOPED_PREDICATE}${visibleCostFindingSql(rightsizingVisible)} GROUP BY issue ORDER BY issue`,
     [organizationId, [...HOME_REGION_SCOPED_ISSUE_LIST], oldHome]
   );
   return countsOf(rows.map((row: { issue: string; n: number }) => ({ issue: row.issue, n: row.n })));
@@ -290,6 +291,7 @@ export async function previewHomeRegionChange(
   const account = await eligibleAccount(source, organizationId);
   const current = homeRegionOf(account);
   const awsAccountId = awsAccountIdOf(account)!;
+  const rightsizingVisible = await rightsizingVisibleFor(organizationId);
   return onTagged(source, organizationId, async (client) => {
     const state = await readState(client, organizationId, awsAccountId, account.id);
     const preview: HomeRegionPreview = {
@@ -307,7 +309,7 @@ export async function previewHomeRegionChange(
       preview.target = {
         region: targetRegion,
         refusal: refusalFor(targetRegion, current, state),
-        cost_findings_leaving: await countLeaving(client, organizationId, current),
+        cost_findings_leaving: await countLeaving(client, organizationId, current, rightsizingVisible),
         resources_kept_in_old_region: state.multiRegion ? null : await regionalResourcesIn(client, organizationId, current),
       };
     }
@@ -369,6 +371,7 @@ export async function changeHomeRegion(
   const before = await onTagged(source, organizationId, (client) => readState(client, organizationId, awsAccountId, validated.id));
   const refused = refusalFor(to, from, before);
   if (refused) throw new HomeRegionChangeRefusedError(refused);
+  const rightsizingVisible = await rightsizingVisibleFor(organizationId);
 
   try {
     return await withConnectionChange(source, organizationId, async (client) => {
@@ -426,7 +429,10 @@ export async function changeHomeRegion(
         },
         request,
       });
-      return { from, to, source: decidedBy, cost_findings_removed: counts };
+      // The answer counts only findings the organization sees (C4b-on ON-2), as the preview did;
+      // the audit event above records every one removed.
+      const seen = countsOf(removedRows.filter((row) => isVisibleCostIssue(row.issue, rightsizingVisible)).map((row) => ({ issue: row.issue, n: 1 })));
+      return { from, to, source: decidedBy, cost_findings_removed: seen };
     }, lockTimeoutMs === undefined ? {} : { lockTimeoutMs });
   } catch (error: unknown) {
     if ((error as { code?: unknown } | null)?.code === LOCK_NOT_AVAILABLE) throw new HomeRegionChangeRefusedError('busy');

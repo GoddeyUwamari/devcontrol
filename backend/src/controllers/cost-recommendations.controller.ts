@@ -35,6 +35,8 @@ import {
 } from '../services/scan-session';
 import { EMPTY_RECONCILE_COUNTS, ReconcileCounts, addReconcileCounts, summarizeDetectors } from '../services/cost-analysis-outcome';
 import { awsErrorForLog } from '../utils/aws-error-log';
+import { rightsizingVisibleFor, visibleOptimizationRules, visibleRunChecks } from '../services/cost-finding-visibility';
+import { toPublicCostFinding, toPublicCostFindings } from '../services/public-cost-finding';
 
 const repository = new CostRecommendationsRepository();
 const analysisRunsRepository = new CostAnalysisRunsRepository();
@@ -110,12 +112,12 @@ export function failedBeforeAnyWrite(rawMessage: string | null): boolean {
 }
 
 /** The scan result banner's facts for one run row (cost-run-result.ts). */
-function runResultOf(run: CostAnalysisRun) {
+function runResultOf(run: CostAnalysisRun, rightsizingVisible: boolean) {
   return buildCostRunResult({
     id: run.id,
     state: run.run_state,
     completedAt: run.completed_at,
-    checks: run.checks,
+    checks: visibleRunChecks(run.checks, rightsizingVisible),
     newCount: run.new_count,
     openCount: run.open_count,
     unknownResourceCount: run.unknown_resource_count,
@@ -190,7 +192,7 @@ export class CostRecommendationsController {
 
       const response: ApiResponse = {
         success: true,
-        data: recommendations,
+        data: await toPublicCostFindings(organizationId, recommendations),
         total: recommendations.length,
       };
 
@@ -238,10 +240,12 @@ export class CostRecommendationsController {
   /**
    * GET /api/cost-recommendations/optimization-rules
    * The Optimization Rule Registry's catalog + summary counts (see
-   * config/optimization-rules.ts). Not org-scoped -- the registry is static,
-   * code-defined metadata, not data derived from any organization's AWS
-   * account -- so this never queries the database. Requires authentication
-   * only, consistent with every other route on this router.
+   * config/optimization-rules.ts). The registry is static, code-defined
+   * metadata, not data derived from any organization's AWS account. Only one
+   * thing depends on the caller's organization: once EC2 rightsizing is
+   * implemented, a plan without it gets a catalog and counts that leave it out
+   * (visibleOptimizationRules); until then no plan is read. Requires
+   * authentication only, consistent with every other route on this router.
    *
    * This is the single source the frontend now reads to know which checks
    * are actually implemented vs merely registered/planned -- see
@@ -261,7 +265,9 @@ export class CostRecommendationsController {
    */
   async getOptimizationRules(req: Request, res: Response): Promise<void> {
     try {
-      const rules = getOptimizationRules().map((rule) => {
+      const organizationId = (req as any).user?.organizationId;
+      const catalog = visibleOptimizationRules(getOptimizationRules(), !!organizationId && (await rightsizingVisibleFor(organizationId)));
+      const rules = catalog.map((rule) => {
         const parameters = OPTIMIZATION_RULE_PARAMETERS.filter((p) => p.ruleId === rule.id).map((p) => ({
           parameterId: p.parameterId,
           type: p.type,
@@ -277,7 +283,7 @@ export class CostRecommendationsController {
         success: true,
         data: {
           rules,
-          summary: getOptimizationRuleSummary(),
+          summary: getOptimizationRuleSummary(catalog),
         },
       };
       res.json(response);
@@ -449,7 +455,7 @@ export class CostRecommendationsController {
 
       const response: ApiResponse = {
         success: true,
-        data: recommendation,
+        data: await toPublicCostFinding(organizationId, recommendation),
       };
 
       res.json(response);
@@ -791,6 +797,8 @@ export class CostRecommendationsController {
       const source: CostAnalysisRunSource | null = req.query.source === 'all' ? null : 'manual';
       const runs = await analysisRunsRepository.getLatest(organizationId, limit, source);
 
+      const rightsizingVisible = await rightsizingVisibleFor(organizationId);
+
       const data = runs.map((run) => ({
         id: run.id,
         status: legacyRunStatus(run),
@@ -811,7 +819,7 @@ export class CostRecommendationsController {
         persisted_count: run.persisted_count,
         failed_detector_count: run.failed_detector_count,
         unknown_resource_count: run.unknown_resource_count,
-        checks: run.checks,
+        checks: visibleRunChecks(run.checks, rightsizingVisible),
       }));
 
       const response: ApiResponse = { success: true, data };
@@ -842,7 +850,7 @@ export class CostRecommendationsController {
       }
       // A user id that isn't a UUID can't have started a recorded run (the column is a UUID).
       const run = UUID_PATTERN.test(String(userId)) ? await getRunResultForUser(organizationId, userId) : null;
-      const response: ApiResponse = { success: true, data: run ? runResultOf(run) : null };
+      const response: ApiResponse = { success: true, data: run ? runResultOf(run, await rightsizingVisibleFor(organizationId)) : null };
       res.json(response);
     } catch (error) {
       console.error('Error fetching the cost analysis result:', error);
@@ -938,7 +946,7 @@ export class CostRecommendationsController {
           reopened: true,
           rowsEnded: result.rowsEnded,
           activeNow: result.activeNow,
-          recommendation: result.recommendation,
+          recommendation: await toPublicCostFinding(organizationId, result.recommendation),
         },
         message: result.activeNow ? REOPENED_ACTIVE_MESSAGE : REOPENED_PENDING_MESSAGE,
       };
@@ -983,7 +991,7 @@ export class CostRecommendationsController {
 
       const response: ApiResponse = {
         success: true,
-        data: updated,
+        data: await toPublicCostFinding(organizationId, updated),
         message: 'Recommendation marked as resolved',
       };
 
@@ -1124,7 +1132,7 @@ export class CostRecommendationsController {
 
       res.json({
         success: true,
-        data: { recommendation: resolved, workflow: executed },
+        data: { recommendation: await toPublicCostFinding(organizationId, resolved), workflow: executed },
         message: `Instance ${recommendation.resource_id} stopped successfully.`,
       });
     } catch (error: unknown) {
@@ -1184,7 +1192,7 @@ export class CostRecommendationsController {
 
       const response: ApiResponse = {
         success: true,
-        data: updated,
+        data: await toPublicCostFinding(organizationId, updated),
         message: 'Recommendation dismissed',
       };
 
