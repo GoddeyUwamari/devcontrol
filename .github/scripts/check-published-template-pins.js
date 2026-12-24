@@ -9,10 +9,10 @@
  * hosted version:
  *   - is removed, or its `sourceSha256` or `file` changes;
  *   - has its `hosted` marker cleared or removed;
- *   - is marked hosted in the same change that moves its pin (what was hosted
- *     was rendered from the pin already on main).
- * Adding a version stays allowed, and so does a re-pin of a version that is
- * not hosted (founder-ruled; recorded in REPINS, see below).
+ *   - is marked hosted in the same change that moves its pin or adds it (what
+ *     was hosted was rendered from the pin already on main).
+ * Adding a version that is not hosted stays allowed, and so does a re-pin of
+ * one (founder-ruled; recorded in REPINS, see below).
  *
  * Why git and not only a test: customer-role-template.static.test.ts (TT9)
  * pins the same values, but a change that edits the manifest together with the
@@ -102,6 +102,9 @@ function violations(base, head) {
       if (frozen) found.push(`v${version} is hosted and its ${field} changed`);
       else if (after.hosted) found.push(`v${version} is marked hosted in the same change that moves its ${field}`);
     }
+  }
+  for (const [version, after] of Object.entries(head)) {
+    if (after.hosted && !has(base, version)) found.push(`v${version} is marked hosted in the same change that adds it`);
   }
   return found;
 }

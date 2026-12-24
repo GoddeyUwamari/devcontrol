@@ -106,9 +106,10 @@ jobs:
 
       # Fails when a template version marked hosted in published-templates.json
       # changes or loses its pin, or its hosted marker, relative to the merge
-      # base. In this job because it also needs full history. A push to main
-      # compares with the commit before the push; everything else with
-      # origin/main.
+      # base, or when a version is marked hosted in the same change that adds
+      # it or moves its pin. In this job because it also needs full history. A
+      # push to main compares with the commit before the push; everything else
+      # with origin/main.
       - name: Check hosted template pins
         env:
           PUSH_BEFORE: ${{ github.event.before }}

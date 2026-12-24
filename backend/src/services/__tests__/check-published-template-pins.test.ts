@@ -146,6 +146,20 @@ describe('a hosted version never changes', () => {
     ]);
   });
 
+  // Review L-2: a hosted pin was on main first.
+  it('it is added already marked hosted', () => {
+    expectViolations(guardChange({ 1: V1, 2: V2 }, { 1: V1, 2: V2, 3: { ...V3, hosted: true } }), ['v3 is marked hosted in the same change that adds it']);
+  });
+
+  // Diff check D-1: v2 already hosted, as when v3 arrives, and every added version checked, not only the last or the first.
+  it.each<[string, boolean, string[]]>([
+    ['only the first', false, ['v3 is marked hosted in the same change that adds it']],
+    ['both', true, ['v3 is marked hosted in the same change that adds it', 'v4 is marked hosted in the same change that adds it']],
+  ])('with v2 hosted on main, two versions are added and %s already marked hosted', (_label, v4Hosted, expected) => {
+    const v4: Entry = { ...V3, file: 'devcontrol-role.v4.template.json', sourceSha256: sha('d'), hosted: v4Hosted };
+    expectViolations(guardChange(base, { ...base, 3: { ...V3, hosted: true }, 4: v4 }), expected);
+  });
+
   it('an unmarked version on main is held to the freeze too', () => {
     const unmarked = { 1: without(V1, 'hosted'), 2: without(V2, 'hosted') };
     expectViolations(guardChange(unmarked, { 2: { ...V2, sourceSha256: sha('d') } }), ['v1 is hosted and was removed', 'v2 is hosted and its sourceSha256 changed']);
@@ -160,11 +174,14 @@ describe('fails closed on a missing or malformed manifest', () => {
     ['null', 'null', 'manifest is not a JSON object'],
     ['no version', {}, 'manifest lists no version'],
     ['a key that is not a version', { ...good, v3: V3 }, 'manifest has a key that is not a version number'],
+    // Review L-7: the leading zero and the upper-case hash.
+    ['a version key with a leading zero', { ...good, '02': V2 }, 'manifest has a key that is not a version number'],
     ['an entry that is not an object', { ...good, 2: 'x' }, 'manifest is not an object'],
     ['no file', { ...good, 2: without(V2, 'file') }, 'manifest has no valid file'],
     ['an empty file', { ...good, 2: { ...V2, file: '' } }, 'manifest has no valid file'],
     ['no sourceSha256', { ...good, 2: without(V2, 'sourceSha256') }, 'manifest has no valid sourceSha256'],
     ['a short sourceSha256', { ...good, 2: { ...V2, sourceSha256: 'b'.repeat(63) } }, 'manifest has no valid sourceSha256'],
+    ['an upper-case sourceSha256', { ...good, 2: { ...V2, sourceSha256: 'B'.repeat(64) } }, 'manifest has no valid sourceSha256'],
     ['a marker that is not a boolean', { ...good, 2: { ...V2, hosted: 'false' } }, 'manifest must have hosted: true or hosted: false'],
   ];
 
@@ -238,6 +255,33 @@ describe('the base it compares with', () => {
   it('on a push, compares with the commit before the push: origin/main is already the pushed commit', () => {
     const before = pushed(mainHosted, { ...mainHosted, 3: V3 }, { 1: V1, 2: { ...V2_HOSTED, sourceSha256: sha('d') }, 3: V3 });
     expectViolations(runGuard({ GITHUB_EVENT_NAME: 'push', PUSH_BEFORE: before }), ['v2 is hosted and its sourceSha256 changed']);
+  });
+
+  // Review L-1: the events other than a push, with what GitHub really sends in PUSH_BEFORE.
+  it('on a pull request, ignores a non-empty before (the previous head of the PR, sent on every new push to it)', () => {
+    const repinned = { 1: V1, 2: { ...V2_HOSTED, sourceSha256: sha('d') } };
+    history(
+      { ref: ORIGIN_MAIN, manifest: mainHosted, parents: [] },
+      { ref: BRANCH, manifest: repinned, parents: [1] },
+      { ref: BRANCH, manifest: { ...repinned, 3: V3 }, parents: [2] }
+    );
+    const before = execFileSync('git', ['rev-parse', `${BRANCH}~1`], { cwd: dir, env: ENV, encoding: 'utf8' }).trim();
+    expectViolations(runGuard({ GITHUB_EVENT_NAME: 'pull_request', PUSH_BEFORE: before }), ['v2 is hosted and its sourceSha256 changed']);
+  });
+
+  it('a manual run on main passes: a manual deploy is not refused', () => {
+    pushed(main, mainHosted);
+    const result = runGuard({ GITHUB_EVENT_NAME: 'workflow_dispatch', PUSH_BEFORE: '' });
+    expect(result.output).toContain('no hosted version changed since');
+    expect(result.status).toBe(0);
+  });
+
+  it('a manual run on a branch is compared with origin/main', () => {
+    history(
+      { ref: ORIGIN_MAIN, manifest: mainHosted, parents: [] },
+      { ref: BRANCH, manifest: { 1: V1, 2: { ...V2_HOSTED, sourceSha256: sha('d') } }, parents: [1] }
+    );
+    expectViolations(runGuard({ GITHUB_EVENT_NAME: 'workflow_dispatch', PUSH_BEFORE: '' }), ['v2 is hosted and its sourceSha256 changed']);
   });
 
   it.each([
