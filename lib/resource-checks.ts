@@ -6,6 +6,7 @@
  * nothing here re-derives a resource's status.
  */
 
+import { STATE_LABEL } from '@/app/(app)/admin/monitoring/operational-health/operationalHealthCopy'
 import { ecsAllNeutralLine, ecsNeutralCountParts, ecsViewFromMetricsRow, type EcsView } from './ecs-service-state'
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8080'
@@ -177,6 +178,48 @@ export function noCheckResultsLine(eks: EksDashboardCounts): 'No check results y
 }
 
 /**
+ * Whether a response row is one DevControl couldn't check: the backend's isCouldntCheckRow rule
+ * (couldnt-check-row.ts), from its explicit outcomes only, never from `status: 'unknown'`. An EKS cluster
+ * being deleted is left out whatever its health data says, as eksCountOf (eks-cluster-health.ts) does: it
+ * is counted as deleted.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function isCouldntCheckServiceRow(s: any): boolean {
+  if (s?.checkOutcome === 'check_failed') return true
+  if (s?.resourceType === 'ecs') return s.ecs?.state === 'couldnt_check'
+  return s?.resourceType === 'eks' && s.eks?.health === 'couldnt_check' && s.eks.lifecycle !== 'deleting'
+}
+
+/**
+ * The whole fleet's counted results when the page holds only part of it, one row per tally with its count
+ * (backend check-results-by-type.ts), shaped as the endpoint's rows so mapServiceRow and checkResultLabel
+ * read them as usual. Null when absent: nothing couldn't be checked, every row is on the page, or an older backend.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function fleetCheckResultRows(checkResults: unknown): Array<{ row: any; count: number }> | null {
+  if (!Array.isArray(checkResults)) return null
+  return checkResults.filter((t) => t && typeof t === 'object' && countOf(t.count) > 0).map((t) => ({
+    row: {
+      resourceType: t.resourceType,
+      status: t.status,
+      monitored: t.monitored,
+      uptime: t.hasUptime === true ? 100 : null,
+      ...(t.ecs ? { ecs: { state: t.ecs.state, stateReason: t.ecs.stateReason, launchType: 'unknown' } } : {}),
+      ...(t.couldntCheck === true ? { checkOutcome: 'check_failed' } : {}),
+    },
+    count: t.count,
+  }))
+}
+
+/**
+ * No resource has a result and at least one couldn't be checked: Operational Health's "Couldn't check", with
+ * the EKS part noCheckResultsLine adds. "No check results yet" stays for a fleet where nothing failed.
+ */
+export function couldntCheckLine(eks: EksDashboardCounts): typeof STATE_LABEL.couldnt_check | `${typeof STATE_LABEL.couldnt_check} · ${string}` {
+  return eks.otherRegions > 0 ? `${STATE_LABEL.couldnt_check} · ${otherRegionsPartOf(eks)}` : STATE_LABEL.couldnt_check
+}
+
+/**
  * Board 0 row 20, case C (founder, Dec 8), no chip: nothing is counted (no result, nothing undetermined, no ECS
  * service) and EKS clusters are being created or deleted. "No active clusters to check · 1 EKS cluster being
  * created · 1 deleted", only the parts that apply, then the other-region part. Null otherwise.
@@ -229,12 +272,15 @@ export type CloudWatchMetricsData = any
 
 /**
  * 'ok': the endpoint returned check results. 'not_connected': it answered
- * `data: null` (no AWS account for this organization). 'failed': the request
- * failed or returned no success flag.
+ * `data: null` (no AWS account for this organization). 'connection_failed': it
+ * answered `data: null` with that reason (an account whose connection couldn't be
+ * used, e.g. AWS refused the role). 'failed': the request failed or returned no
+ * success flag.
  */
 export type CloudWatchMetricsResult =
   | { kind: 'ok'; data: CloudWatchMetricsData }
   | { kind: 'not_connected' }
+  | { kind: 'connection_failed' }
   | { kind: 'failed' }
 
 /**
@@ -251,7 +297,7 @@ export async function requestCloudWatchMetrics(opts: { range?: string; forceRefr
     const res = await fetch(`${API_URL}/api/cloudwatch/metrics${query ? `?${query}` : ''}`, { headers: { 'Authorization': `Bearer ${authToken()}` } })
     const data = await res.json()
     if (data.success && data.data) return { kind: 'ok', data: data.data }
-    if (data.success && data.data === null) return { kind: 'not_connected' }
+    if (data.success && data.data === null) return { kind: data.reason === 'connection_failed' ? 'connection_failed' : 'not_connected' }
     return { kind: 'failed' }
   } catch {
     return { kind: 'failed' }

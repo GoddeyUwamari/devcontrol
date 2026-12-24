@@ -138,8 +138,9 @@ export interface CloudWatchServiceHealth {
   // Multi-region PR-5b (locked mock board 0 rows 2, 9, 10): the row's check outcome, explicit, so no
   // consumer infers a failure from `status: 'unknown'` or `monitored` (PR-5a placeholders are unknown too):
   //   'check_failed'  a REQUIRED current-window CloudWatch query of the type's health rule failed
-  //                   (REQUIRED_METRICS): status 'unknown', monitored true (counted, FD-7: undetermined,
-  //                   never healthy, 0 or "No telemetry received"), no figure from the failed query.
+  //                   (REQUIRED_METRICS), or the type's whole block did (failedBlockRow): status
+  //                   'unknown', monitored true (counted, FD-7: undetermined, never healthy, 0 or
+  //                   "No telemetry received"), no figure from the failed query.
   //                   checkFailure says how, worst first: access_denied, then throttled, then query_failed.
   //   'not_checked'   PR-5a's regional gate left the row unchecked (notEvaluatedRow): listed, never counted.
   // Absent: every required query answered (with datapoints, or with none: monitored false, "no telemetry").
@@ -385,7 +386,10 @@ const isEcsStateRow = (row: Pick<CloudWatchServiceHealth, 'resourceType' | 'ecs'
  */
 export function fleetHealthOf(
   allServices: Array<Pick<CloudWatchServiceHealth, 'status' | 'monitored' | 'resourceType' | 'ecs' | 'eks' | 'countedOnDashboard' | 'checkOutcome'> & { region?: string | null }>,
-  homeRegion?: string
+  homeRegion?: string,
+  // The eligible inventory's size, known before any check ran (computeMetrics): how a check ended
+  // can never change it. Absent (a direct call with rows only): the counted rows.
+  eligibleTotal?: number
 ): {
   healthSummary: CloudWatchHealthSummary
   systemStatus: CloudWatchSystemStatus
@@ -404,7 +408,7 @@ export function fleetHealthOf(
     homeRegion === undefined || (typeof s.region === 'string' && s.region !== '' && s.region !== homeRegion)
   const eksNeutral = eksNeutralCountsOf(countedServices, allServices.filter((s) => s.resourceType === 'eks' && s.countedOnDashboard === false && inOtherRegion(s)))
   const healthSummary: CloudWatchHealthSummary = {
-    total: countedServices.length,
+    total: eligibleTotal ?? countedServices.length,
     healthy: monitoredServices.filter((s) => s.status === 'healthy').length,
     degraded: monitoredServices.filter((s) => s.status === 'degraded').length,
     critical: monitoredServices.filter((s) => s.status === 'critical').length,
@@ -1129,14 +1133,8 @@ function isFromEarlierScan(resource: Pick<InventoryRow, 'resource_type' | 'regio
   return typeof resource.region === 'string' && resource.region !== '' && !resourceInScope(scope, resource)
 }
 
-/**
- * The legacy row of a resource the sweep's gate left unchecked (another region): listed, never
- * counted (FD-2: countedOnDashboard false), no status claimed. Its description is its type's
- * existing one, built from the stored row only. PR-5b: its outcome is explicit (not_checked, never a
- * failure and never "no telemetry"), and it says when it is from an earlier scan (isFromEarlierScan),
- * so the Monitoring table words it with Operational Health's labels (lock record N-2).
- */
-function notEvaluatedRow(resource: InventoryRow, scope: DiscoveryScope): CloudWatchServiceHealth {
+/** A row built from the stored inventory only: no status claimed, no figure, not monitored. */
+function storedOnlyRow(resource: InventoryRow): CloudWatchServiceHealth {
   const descriptions: Partial<Record<string, string>> = {
     ec2: `EC2 · ${resource.resource_id}`,
     rds: `RDS · ${resource.metadata?.engine ?? 'database'}`,
@@ -1146,6 +1144,7 @@ function notEvaluatedRow(resource: InventoryRow, scope: DiscoveryScope): CloudWa
     ecs: 'ECS service',
     eks: 'EKS cluster',
     ebs: `EBS · ${resource.metadata?.volume_type ?? 'volume'}`,
+    cloudfront: 'CloudFront distribution',
     aurora: 'Aurora cluster',
   }
   return {
@@ -1161,6 +1160,49 @@ function notEvaluatedRow(resource: InventoryRow, scope: DiscoveryScope): CloudWa
     errorRate: null,
     critical: false,
     monitored: false,
+  }
+}
+
+/**
+ * Whether the sweep lists a legacy row for this inventory row whatever its check's outcome: an
+ * evaluated type (a load balancer only when it is an ALB), with a metric dimension when its type
+ * is read by one. The rest of the inventory (S3, API Gateway, network load balancers) has none.
+ */
+function hasLegacyRow(resource: InventoryRow): boolean {
+  if (resource.resource_type === 's3' || resource.resource_type === 'api-gateway') return false
+  if (resource.resource_type === 'load-balancer' && resource.metadata?.type !== 'application') return false
+  const capability = (resourceTypeRegistry as Partial<Record<string, Pick<ResourceCapability, 'getDimensionValue'>>>)[resource.resource_type]
+  return !capability || capability.getDimensionValue(resource) !== null
+}
+
+/**
+ * The legacy row of a resource whose whole type block failed (failedBlocks), so it was due a check
+ * and got no result: PR-5b's failed required check (undetermined, counted), so the type stays in
+ * healthSummary's total instead of vanishing from it. Never not_checked: that is PR-5a's gate.
+ *
+ * RDS keeps its usual inventory-only row: its legacy row is decided by the stored status alone,
+ * never by a query, so the failed block took nothing from it (OB3).
+ */
+function failedBlockRow(resource: InventoryRow, homeRegion: string): CloudWatchServiceHealth {
+  if (resource.resource_type === 'rds') return rdsCapability.healthRule(resource, {}, { lookbackSeconds: 0, dims: [], outcomes: {} }).service
+  return {
+    ...asCheckFailed(storedOnlyRow(resource), 'query_failed'),
+    // As each type's evaluated rows have it.
+    critical: resource.resource_type === 'ec2' || resource.resource_type === 'aurora',
+    ...(resource.resource_type === 'eks' ? { region: resource.region ?? null, countedOnDashboard: isEksCountedOnDashboard(resource.region, homeRegion) } : {}),
+  }
+}
+
+/**
+ * The legacy row of a resource the sweep's gate left unchecked (another region): listed, never
+ * counted (FD-2: countedOnDashboard false), no status claimed. Its description is its type's
+ * existing one, built from the stored row only. PR-5b: its outcome is explicit (not_checked, never a
+ * failure and never "no telemetry"), and it says when it is from an earlier scan (isFromEarlierScan),
+ * so the Monitoring table words it with Operational Health's labels (lock record N-2).
+ */
+function notEvaluatedRow(resource: InventoryRow, scope: DiscoveryScope): CloudWatchServiceHealth {
+  return {
+    ...storedOnlyRow(resource),
     region: resource.region ?? null,
     countedOnDashboard: false,
     checkOutcome: 'not_checked',
@@ -2413,6 +2455,11 @@ export class CloudWatchService {
     // placeholder in services[], unknown/outside_region in the snapshot), never dropped.
     const checked = resources.filter((r) => isCheckedBySweep(r, clients.region, gate))
     const notChecked = resources.filter((r) => !isCheckedBySweep(r, clients.region, gate))
+    // healthSummary.total: the eligible inventory, counted here, before any check runs, so no
+    // check's outcome (a failed type block included) can change it. Counted by the same rule as
+    // each row's countedOnDashboard below.
+    const connectedAccountId = clients.accountId ?? parseAwsAccountId(account.account_id)
+    const eligibleTotal = resources.filter((r) => hasLegacyRow(r) && isCountedOnDashboard(r, clients.region, connectedAccountId)).length
     // OB2: how each resource's queries ended (written by the evaluators below), and the
     // types whose whole evaluation block failed. Read only to build `observability`.
     const evidence: EvidenceSink = new Map()
@@ -2485,7 +2532,7 @@ export class CloudWatchService {
     // unexpected rejection (anything not already handled by that block's own internal
     // AWS-error handling inside evaluateResource/evaluateEcsService/evaluateEksService,
     // which already return safe 'unknown'/empty results and never throw for ordinary AWS
-    // errors) degrades that one type to its existing empty/unknown representation instead
+    // errors) degrades that one type to couldn't-check rows (failedBlockRow, below) instead
     // of failing the other six blocks or the whole response. This is strictly more
     // failure-isolated than the prior sequential-await chain, where an unhandled
     // rejection in an earlier block already prevented every later block from running at
@@ -2720,16 +2767,27 @@ export class CloudWatchService {
     // All ten tasks above have already started (each async IIFE runs synchronously up
     // to its own first await) -- this Promise.all() only waits for them, in a fixed input
     // order that determines the destructured order below regardless of completion timing.
-    const [ec2Checked, albChecked, rdsChecked, lambdaChecked, dynamoChecked, ecsChecked, eksChecked, ebsChecked, cloudfrontServices, auroraChecked] =
+    const [ec2Checked, albChecked, rdsChecked, lambdaChecked, dynamoChecked, ecsChecked, eksChecked, ebsChecked, cloudfrontChecked, auroraChecked] =
       await Promise.all([ec2Task, albTask, rdsTask, lambdaTask, dynamoTask, ecsTask, eksTask, ebsTask, cloudfrontTask, auroraTask])
 
     // PR-5a (FD-2): each unchecked row as a placeholder among its type's rows, in inventory
-    // order (pagination depends on it). A type whose whole block failed keeps its failure
-    // representation for the rows it checked; its unchecked rows are listed all the same.
+    // order (pagination depends on it). A type whose whole block failed lists the rows it was due
+    // to check as couldn't check (failedBlockRow), so they stay in the totals: a failure never
+    // makes the fleet look smaller or healthier. Its unchecked rows are listed all the same.
     // PR-5b: the discovery scope of the sweep's own setting (the snapshot uses the same, below).
     const placeholderScope = discoveryScopeOf(setting, clients.region)
+    const failedBlockRowIds = new Set<string>()
     const listed = (all: InventoryRow[], evaluated: CloudWatchServiceHealth[]): CloudWatchServiceHealth[] => {
       const placeholders = notChecked.filter((r) => all.includes(r)).map((r) => notEvaluatedRow(r, placeholderScope))
+      if (all.length > 0 && failedBlocks.has(all[0].resource_type)) {
+        const ofThisType = new Set(all)
+        for (const resource of checked) {
+          if (!ofThisType.has(resource) || !hasLegacyRow(resource)) continue
+          const row = failedBlockRow(resource, clients.region)
+          failedBlockRowIds.add(row.resourceDbId)
+          placeholders.push(row)
+        }
+      }
       return placeholders.length === 0 ? evaluated : inInventoryOrder(all, [...evaluated, ...placeholders], (s) => s.resourceDbId)
     }
     const ec2Services = listed(ec2InstancesAll, ec2Checked)
@@ -2740,6 +2798,7 @@ export class CloudWatchService {
     const ecsServices = listed(ecsServicesInventoryAll, ecsChecked)
     const eksServices = listed(eksClustersInventoryAll, eksChecked)
     const ebsServices = listed(ebsVolumesAll, ebsChecked)
+    const cloudfrontServices = listed(cloudfrontDistributionsAll, cloudfrontChecked)
     const auroraServices = listed(auroraClustersAll, auroraChecked)
 
     const uptimeValues = ec2Services.map((s) => s.uptime).filter((v): v is number => v !== null)
@@ -2768,7 +2827,6 @@ export class CloudWatchService {
     // same rule (and the same connected account) Operational Health's verdicts use below. Any other
     // row (another region, no recorded region, or a concrete other account) gets countedOnDashboard
     // false; a row already marked false stays false.
-    const connectedAccountId = clients.accountId ?? parseAwsAccountId(account.account_id)
     const inventoryById = new Map(resources.map((r) => [r.id, r]))
     const scoped = (service: CloudWatchServiceHealth): CloudWatchServiceHealth => {
       if (service.countedOnDashboard === false) return service
@@ -2800,7 +2858,7 @@ export class CloudWatchService {
     // resources contribute a status" rule, same down > critical > degraded > healthy
     // systemStatus precedence -- moved server-side because that derivation stops being
     // correct once services[] is only a page rather than the whole fleet.
-    const { healthSummary, systemStatus } = fleetHealthOf(allServices, clients.region)
+    const { healthSummary, systemStatus } = fleetHealthOf(allServices, clients.region, eligibleTotal)
 
     const observability = await this.buildObservabilitySnapshot({
       organizationId,
@@ -2813,7 +2871,8 @@ export class CloudWatchService {
       sweepAt: now,
       setting,
       resources,
-      services: allServices,
+      // Evaluated rows only: a failed block is already query_failed there (failedBlocks).
+      services: failedBlockRowIds.size === 0 ? allServices : allServices.filter((s) => !failedBlockRowIds.has(s.resourceDbId)),
       evidence,
       failedBlocks,
       latencySeries: albLatencySeries,

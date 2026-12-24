@@ -156,8 +156,9 @@ export function resourceHealthFrom(
   }
 
   const evaluated = { evaluated_at: evaluation.capturedAt, source: RESOURCE_HEALTH_SOURCE } as const;
-  // The evaluation ran but has no row: its type's block failed, or the
-  // resource could not be mapped to a metric dimension.
+  // The evaluation ran but has no row: the resource could not be mapped to a metric
+  // dimension, or it was not in the inventory that evaluation read. (A type whose
+  // block failed keeps its rows, as couldn't check: failedBlockRow.)
   if (!row) {
     return { state: 'no_signal', checks: [], reasons: [{ kind: 'evaluation_unavailable' }], ...evaluated };
   }

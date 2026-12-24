@@ -338,7 +338,7 @@ describe('GET /api/cloudwatch/metrics -- the platform identity unavailable', () 
     expect(computeSpy).toHaveBeenCalledTimes(2);
   });
 
-  it('through the real computeMetrics: createClients failing on the platform identity is a 503, not cached, while an organization failure is still "not connected"', async () => {
+  it('through the real computeMetrics: createClients failing on the platform identity is a 503, not cached, while an organization failure is a failed connection', async () => {
     const orgId = await insertOrg('real-compute');
     await stubAuth(orgId);
     jest.spyOn(console, 'error').mockImplementation(() => {});
@@ -353,10 +353,11 @@ describe('GET /api/cloudwatch/metrics -- the platform identity unavailable', () 
     expect(await unavailable.json()).toEqual({ success: false, error: PLATFORM_AWS_UNAVAILABLE_MESSAGE });
 
     // Not cached as null: the next request runs computeMetrics() again, and an
-    // organization-side failure is still answered as not connected.
-    const notConnected = await getMetrics();
-    expect(notConnected.status).toBe(200);
-    expect(await notConnected.json()).toEqual({ success: true, data: null, connected: false });
+    // organization-side failure says its connection failed (it has an account).
+    jest.spyOn(accountsRepository, 'countEligibleAwsAccounts').mockResolvedValue(1);
+    const connectionFailed = await getMetrics();
+    expect(connectionFailed.status).toBe(200);
+    expect(await connectionFailed.json()).toEqual({ success: true, data: null, connected: false, reason: 'connection_failed' });
     expect(createClients).toHaveBeenCalledTimes(2);
   });
 

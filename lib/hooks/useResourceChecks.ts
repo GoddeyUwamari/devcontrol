@@ -34,6 +34,8 @@ export type ResourceChecksState =
   | { status: 'loading' }
   | { status: 'ok'; data: CloudWatchMetricsData }
   | { status: 'not_connected' }
+  /** An account is connected, but its connection couldn't be used. */
+  | { status: 'connection_failed' }
   | { status: 'failed' }
 
 /**

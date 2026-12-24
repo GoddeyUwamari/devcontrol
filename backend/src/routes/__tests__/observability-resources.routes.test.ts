@@ -322,9 +322,9 @@ describe('GET /api/observability/resources', () => {
     jest.spyOn(AWSClientFactory, 'createClients').mockRejectedValue(new Error('AWS_NOT_CONNECTED: org has not connected an AWS account'))
     const { body } = await get('/observability/resources')
     expect(body.data).toMatchObject({ status: 'failed', reason: 'connection_failed', account_count: 1, resources: null, type_summary: null })
-    // The old route keeps its meaning: data null.
+    // The old route: data null as before, with the same reason.
     const legacy = await get('/cloudwatch/metrics?refresh=true')
-    expect(legacy.body).toEqual({ success: true, data: null, connected: false })
+    expect(legacy.body).toEqual({ success: true, data: null, connected: false, reason: 'connection_failed' })
   })
 
   it('is not served under /api/system', async () => {

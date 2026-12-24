@@ -3,7 +3,10 @@ import { authenticateToken } from '../middleware/auth.middleware'
 import { cloudWatchService } from '../services/cloudwatch.service'
 import { isPlatformAwsCredentialsUnavailable, PLATFORM_AWS_UNAVAILABLE_MESSAGE } from '../services/platform-sts'
 import { clampPageSize, decodeCursor, paginateServices, InvalidCursorError } from '../services/cloudwatch-pagination.util'
+import { partialPageCheckResults } from '../services/check-results-by-type'
 import { awsErrorForLog } from '../utils/aws-error-log'
+import { countEligibleAwsAccounts } from '../repositories/aws-accounts.repository'
+import { pool } from '../config/database'
 
 const router = Router()
 
@@ -37,6 +40,13 @@ router.get('/status', authenticateToken, async (req, res) => {
 // triggers a redundant AWS evaluation. `healthSummary`/`systemStatus` on `metrics` are
 // already complete-fleet-derived and pass through unchanged regardless of which page is
 // requested.
+//
+// With no metrics, `reason: 'connection_failed'` says the organization HAS an account but its
+// connection could not be used (e.g. AWS refused the role), as GET /api/observability/resources
+// does. Without it, no account is connected. Never on a successful response (frozen, D4).
+//
+// `checkResults` (additive): only when a counted resource couldn't be checked AND the page holds part
+// of the fleet, the whole fleet's results by type. Otherwise the response is exactly what it was.
 router.get('/metrics', authenticateToken, async (req, res) => {
   try {
     const organizationId = (req as any).user?.organizationId
@@ -47,7 +57,8 @@ router.get('/metrics', authenticateToken, async (req, res) => {
     const forceRefresh = req.query.refresh === 'true'
     const metrics = await cloudWatchService.getMetrics(organizationId, range, forceRefresh)
     if (!metrics) {
-      return res.json({ success: true, data: null, connected: false })
+      const connectionFailed = (await countEligibleAwsAccounts(pool, organizationId)) > 0
+      return res.json({ success: true, data: null, connected: false, ...(connectionFailed ? { reason: 'connection_failed' } : {}) })
     }
 
     let cursor
@@ -65,7 +76,9 @@ router.get('/metrics', authenticateToken, async (req, res) => {
     // this response stays exactly what it was.
     const { observability: _observability, ...legacy } = metrics
 
-    res.json({ success: true, data: { ...legacy, services, pagination }, connected: true })
+    const checkResults = partialPageCheckResults(metrics.services, services.length)
+
+    res.json({ success: true, data: { ...legacy, services, pagination, ...(checkResults ? { checkResults } : {}) }, connected: true })
   } catch (err) {
     if (isPlatformAwsCredentialsUnavailable(err)) {
       return res.status(503).json({ success: false, error: PLATFORM_AWS_UNAVAILABLE_MESSAGE })
