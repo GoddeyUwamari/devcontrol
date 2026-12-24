@@ -179,7 +179,7 @@ describe('/stats aws_figure_findings', () => {
     ['idle, default kept', defaultPrice('i'), 0],
     ['dismissed', { ...rightsizing('i', usd(58)), status: 'DISMISSED' }, 0],
     ['resolved', { ...awsIdle('i', usd(34)), status: 'RESOLVED' }, 0],
-  ] as Array<[string, Rec, number]>)('one finding, %s: %3$i', async (_name, rec, expected) => {
+  ] as Array<[string, Rec, number]>)('one finding, %s', async (_name, rec, expected) => {
     const org = await orgWith([rec]);
     await viewAs(org, 'on', 'pro');
     expect(await count(org)).toBe(expected);
