@@ -241,8 +241,8 @@ export interface RecommendationStats {
   unestimated_findings: number;
   /**
    * Active findings that show a USD figure of AWS's own (C4b-on ON-3): a count, never a sum,
-   * and AWS's figures are in none of the totals above. 0 while EC2 rightsizing is off or not
-   * on the plan.
+   * and AWS's figures are in none of the totals above. Only findings from the AWS account
+   * connected now (rule d). 0 while EC2 rightsizing is off or not on the plan.
    */
   aws_figure_findings: number;
   by_severity: {

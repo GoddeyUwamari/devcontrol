@@ -8,7 +8,8 @@
  * existing field is ever lost: every key a detector writes must be listed
  * (cost-finding-metadata.test.ts reads them from the detectors' source).
  *
- * Top-level keys only: whatever a listed key holds is served as it is, and so is the row's
+ * Top-level keys only: whatever a listed key holds is served as it is (except AWS's figures in
+ * `ec2_rightsizing`, AWS_RIGHTSIZING_ESTIMATE_KEY below), and so is the row's
  * `description`. C4b-on must put no account id, and no figure only rule (d) may show, in either.
  *
  * Pure data, no imports.
@@ -33,6 +34,13 @@ export const SERVER_ONLY_METADATA_KEYS = [C4B_SERVER_IDENTITY_KEY, F1_DEFAULT_KE
  * the row was made from the AWS account that is connected now (§5 rule d).
  */
 export const AWS_ENRICHED_METADATA_KEYS = [AWS_IDLE_ESTIMATE_KEY, AWS_RIGHTSIZING_SIGNAL_KEY] as const;
+
+/**
+ * AWS's own monthly figures on an EC2 rightsizing finding, inside `ec2_rightsizing`. Served as the
+ * keys above are (founder ruling on rule d, Dec 24 2026); the rest of `ec2_rightsizing` always is.
+ */
+export const EC2_RIGHTSIZING_KEY = 'ec2_rightsizing';
+export const AWS_RIGHTSIZING_ESTIMATE_KEY = 'aws_compute_optimizer_estimate';
 
 /** C4b-on's display-safe keys. (`ec2_rightsizing` is one too; a detector already writes it, so it is listed below.) */
 export const C4B_DISPLAY_METADATA_KEYS = [DEVCONTROL_LOW_ACTIVITY_KEY] as const;

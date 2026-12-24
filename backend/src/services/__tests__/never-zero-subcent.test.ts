@@ -192,7 +192,7 @@ describe('which detectors record it', () => {
       'backend/src/config/cost-finding-metadata.ts': ["'savings_unrounded_usd',"],
       // A reader: selects the JSON value and passes it to savingsFigure in a local object (no write).
       'backend/src/services/activity-feed.service.ts': [
-        "import { EC2_PRICE_SOURCE_DEFAULT, LESS_THAN_ONE_CENT, SAVINGS_UNROUNDED_FIELD, savingsFigure } from './estimated-savings';",
+        "import { AWS_ESTIMATE_BASIS, EC2_PRICE_SOURCE_DEFAULT, LESS_THAN_ONE_CENT, SAVINGS_UNROUNDED_FIELD, savingsFigure } from './estimated-savings';",
         "metadata->'savings_unrounded_usd' AS savings_unrounded_usd,",
         'type Row = { potential_savings: unknown; savings_basis: unknown; price_source?: unknown; savings_unrounded_usd?: unknown };',
         'metadata: { savings_basis: row.savings_basis, [SAVINGS_UNROUNDED_FIELD]: row.savings_unrounded_usd },',

@@ -32,8 +32,6 @@ import { ensureSharedFixtureTable } from './shared-fixture-tables';
 
 const A = '111122223333';
 const B = '444455556666';
-// Many reads per test: the 5 s default is too short on a loaded machine.
-jest.setTimeout(20_000);
 const harness = createRoleGateHarness('c4b-on-3');
 const { pool, sendAs } = harness;
 
@@ -113,7 +111,10 @@ const count = async (org: RoleGateOrg) => (await stats(org)).aws_figure_findings
 const feed = async (org: RoleGateOrg) => (await new ActivityFeedService().getActivityFeed(org.orgId)).filter((e) => e.type === 'optimization').map((e) => e.message);
 async function evidence(org: RoleGateOrg, provider = 'cost.findings') {
   const bundle = await collectEvidence(defaultEvidenceRegistry(), { organizationId: org.orgId, consumer: 'test', select: { providerIds: [provider] }, budgetTokens: 20_000 });
-  return bundle.results.find((r) => r.id === provider)!.section as any;
+  const section = bundle.results.find((r) => r.id === provider)!.section as any;
+  // A section that failed to load (Postgres out of connections, say) would hold no finding to find.
+  expect({ provider, loaded: Boolean(section.data), why: section.data ? null : section.reason }).toEqual({ provider, loaded: true, why: null });
+  return section;
 }
 
 beforeAll(async () => {
@@ -138,6 +139,7 @@ const EVERY_KIND: Rec[] = [
   rightsizing('i-rs-ondemand', null, usd(58)),
   rightsizing('i-rs-none', null),
   rightsizing('i-rs-cny', cny(300), cny(400)),
+  rightsizing('i-rs-other', usd(58), null, B),
   awsIdle('i-aws', usd(34)),
   awsIdle('i-aws-none', null),
   awsIdle('i-aws-other', usd(34), B),
@@ -153,8 +155,8 @@ const EVERY_KIND: Rec[] = [
 describe('/stats aws_figure_findings', () => {
   it.each([
     ['on', 'pro', A, 5], ['on', 'enterprise', A, 5],
-    // Rightsizing rows show their figure whatever the account (rule d names two keys); ON-6 ends another account's rows.
-    ['on', 'pro', B, 4], ['on', 'pro', null, 2],
+    // Only the connected account's own rows, rightsizing included (founder ruling on rule d, Dec 24 2026).
+    ['on', 'pro', B, 3], ['on', 'pro', null, 0],
     ['on', 'free', A, 0], ['on', 'starter', A, 0], ['on', 'held-pro', A, 0],
     ['off', 'pro', A, 0], ['off', 'enterprise', A, 0], ['off', 'free', A, 0],
   ] as const)('gate %s, %s, connected to %s: %i', async (gate, plan, connected, expected) => {
@@ -168,6 +170,8 @@ describe('/stats aws_figure_findings', () => {
     ['rightsizing, On-Demand', rightsizing('i', null, usd(58)), 1],
     ['rightsizing, none', rightsizing('i', null), 0],
     ['rightsizing, not USD', rightsizing('i', cny(300)), 0],
+    ['rightsizing, another account', rightsizing('i', usd(41.5), usd(58), B), 0],
+    ['rightsizing, no stored account', rightsizing('i', usd(41.5), usd(58), null), 0],
     ['AWS-only idle', awsIdle('i', usd(34)), 1],
     ['AWS-only idle, none', awsIdle('i', null), 0],
     ['AWS-only idle, $0', awsIdle('i', usd(0)), 0],
@@ -191,7 +195,37 @@ describe('/stats aws_figure_findings', () => {
     const org = await orgWith([rightsizing('i-rs', usd(58)), awsIdle('i-aws', usd(34))]);
     await viewAs(org, 'on', 'pro');
     jest.spyOn(accounts, 'findEligibleAwsAccount').mockRejectedValue(new Error('boom'));
-    expect(await count(org)).toBe(1);
+    expect(await count(org)).toBe(0);
+  });
+
+  it('after an account switch, before the next scan: the old account\'s rows are not counted and no figure of AWS\'s on them is served', async () => {
+    const FIGURE = 987.65;
+    const org = await orgWith([
+      rightsizing('i-rs', usd(FIGURE), usd(FIGURE)), awsIdle('i-aws', usd(FIGURE)), listPrice('i-list', 30, usd(FIGURE)), replacedDefault('i-default', usd(FIGURE)),
+    ]);
+    await viewAs(org, 'on', 'pro');
+    const { rows } = await pool.query('SELECT id, resource_id FROM cost_recommendations WHERE organization_id = $1', [org.orgId]);
+    const read = async () => {
+      const texts = [await send(org, 'GET', '/cost-recommendations'), JSON.stringify(await feed(org))];
+      for (const { id } of rows) texts.push(await send(org, 'GET', `/cost-recommendations/${id}`));
+      return texts;
+    };
+    expect(await count(org)).toBe(4);
+    for (const text of await read()) expect(text).toContain('987.65');
+
+    await pool.query('UPDATE aws_accounts SET role_arn = $2 WHERE org_id = $1', [org.orgId, `arn:aws:iam::${B}:role/DevControlRole`]);
+    expect(await count(org)).toBe(0);
+    for (const text of await read()) expect(text).not.toMatch(/987\.65|aws_compute_optimizer_estimate|aws_idle_estimate/);
+    expect(await feed(org)).toEqual([
+      'Cost optimization found · EC2 Rightsizing — no AWS figure',
+      'Cost optimization found · Idle instance, reported by AWS — no AWS figure',
+      'Cost optimization found · Low-activity instance — up to $30.00/month',
+      'Cost optimization found · Low-activity instance — no dollar estimate',
+    ]);
+    const { id } = rows.find((row) => row.resource_id === 'i-rs');
+    const dismissed = await send(org, 'PATCH', `/cost-recommendations/${id}/dismiss`);
+    expect(JSON.parse(dismissed).data).toMatchObject({ status: 'DISMISSED', metadata: { savings_basis: 'aws_estimate', ec2_rightsizing: {} } });
+    expect(dismissed).not.toMatch(/987\.65|aws_compute_optimizer_estimate/);
   });
 
   it('counts the findings the list shows a figure on, and no response carries the stored account', async () => {
@@ -283,6 +317,7 @@ describe('activity feed', () => {
       'Cost optimization found · EC2 Rightsizing — AWS estimate $58.00/mo',
       'Cost optimization found · EC2 Rightsizing — no AWS figure',
       'Cost optimization found · EC2 Rightsizing — no AWS figure',
+      'Cost optimization found · EC2 Rightsizing — no AWS figure',
       'Cost optimization found · Idle instance, reported by AWS — AWS estimate $34.00/mo',
       'Cost optimization found · Idle instance, reported by AWS — no AWS figure',
       'Cost optimization found · Idle instance, reported by AWS — no AWS figure',
@@ -331,11 +366,17 @@ describe('AI evidence (rule c)', () => {
     expect(text).not.toMatch(/\b(58|34|28|61)\b|aws_idle_estimate|aws_estimate|Rightsizing|reported by AWS/);
   });
 
-  it('the CPU evidence names no gated finding either', async () => {
-    const org = await orgWith([rightsizing('i-rs', usd(58)), awsIdle('i-aws', usd(34)), listPrice('i-list', 30, usd(28))]);
-    await viewAs(org, 'on', 'pro');
-    const text = JSON.stringify(await evidence(org, 'telemetry.cpu'));
-    for (const id of ['i-rs', 'i-aws"']) expect(text).not.toContain(id);
+  it.each(['pro', 'enterprise'] as const)('gate on, %s: the CPU evidence names no gated finding, even one that carries average_cpu', async (plan) => {
+    const withCpu = (rec: Rec): Rec => ({ ...rec, metadata: { ...rec.metadata, average_cpu: 1.25, days_analyzed: 7 } });
+    const org = await orgWith([
+      withCpu(rightsizing('i-rs-cpu', usd(58))), withCpu(awsIdle('i-aws-cpu', usd(34))), listPrice('i-list', 30, usd(28)),
+      // The earlier CPU-only check's finding: the same key, and it is evidence.
+      withCpu({ resource: 'i-earlier', issue: ISSUE_EC2_IDLE_INSTANCE, savings: 20, metadata: { savings_basis: 'estimated: placeholder' } }),
+    ]);
+    await viewAs(org, 'on', plan);
+    const cpu = await evidence(org, 'telemetry.cpu');
+    expect(cpu.data.items.map((i: any) => [i.instanceId, i.basis]).sort()).toEqual([['i-earlier', 'idle_finding_7_day_average'], ['i-list', 'low_activity_finding_30_day_peak']]);
+    for (const section of [cpu, await evidence(org)]) expect(JSON.stringify(section)).not.toMatch(/i-rs-cpu|i-aws-cpu/);
   });
 });
 

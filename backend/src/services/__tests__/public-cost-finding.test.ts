@@ -37,6 +37,21 @@ describe('publicCostMetadata', () => {
     expect(served(metadataFrom(stored), audience)).toEqual(keys);
   });
 
+  it.each([
+    ['the same account', { rightsizingVisible: true, connectedAwsAccountId: A }, A, true],
+    ['another account', { rightsizingVisible: true, connectedAwsAccountId: B }, A, false],
+    ['no stored account', { rightsizingVisible: true, connectedAwsAccountId: A }, undefined, false],
+    ['not connected', { rightsizingVisible: true, connectedAwsAccountId: null }, A, false],
+    ['not entitled', NO_AWS_EVIDENCE, A, false],
+  ])('AWS\'s figures inside ec2_rightsizing, %s: the rest of it is always served, in order', (_name, audience, stored, figures) => {
+    const estimate = { aws_compute_optimizer_estimate: { on_demand_monthly: { currency: 'USD', value: 58 } } };
+    const metadata = { ec2_rightsizing: { source: 'x', ...estimate, disclosure: 'y' }, savings_basis: 'aws_estimate', c4b_server_identity: { aws_account_id: stored } };
+    const before = JSON.stringify(metadata);
+    expect(JSON.stringify(publicCostMetadata(metadata, audience)))
+      .toBe(JSON.stringify({ ec2_rightsizing: { source: 'x', ...(figures ? estimate : {}), disclosure: 'y' }, savings_basis: 'aws_estimate' }));
+    expect(JSON.stringify(metadata)).toBe(before);
+  });
+
   it('drops any key nobody listed, and never changes its input', () => {
     const metadata = { savings_basis: 'x', something_new: { aws_account_id: A }, constructor: 1 };
     const before = JSON.stringify(metadata);
