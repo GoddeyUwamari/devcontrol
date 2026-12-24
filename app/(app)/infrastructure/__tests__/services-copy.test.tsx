@@ -193,6 +193,10 @@ describe('GET /api/cost-recommendations/stats mapping', () => {
     respond(extra)
     expect(await costRecommendationsService.getStats()).toMatchObject({ estimatedFindings: null, unestimatedFindings: null })
   })
+  it.each([[2, 2], [0, 0], [undefined, null], [null, null], ['2', null], [-1, null], [1.5, null]])('aws_figure_findings %s maps to %s (C4b-on ON-3)', async (sent, mapped) => {
+    respond({ aws_figure_findings: sent })
+    expect((await costRecommendationsService.getStats()).awsFigureFindings).toBe(mapped)
+  })
 })
 
 // ── Security-group rows ──

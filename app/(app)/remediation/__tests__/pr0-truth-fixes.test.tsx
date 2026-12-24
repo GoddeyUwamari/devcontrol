@@ -71,6 +71,18 @@ describe('/remediation PR-0 truth fixes', () => {
     vi.restoreAllMocks()
   })
 
+  it('C4b-on ON-3: a completed stop on a finding whose only figure is AWS\'s (stored 0.00) adds nothing to the sum', async () => {
+    const done = (id: string, estimated_savings: string) => ({ ...wf(id, `i-0${id}`, 'completed'), estimated_savings })
+    const respond = (rows: unknown[]) => vi.spyOn(api, 'get').mockImplementation(async () => ok(rows) as never)
+    respond([done('aws', '0.00'), done('listed', '30.00')])
+    const { view } = await renderWithKnownPlan(<RemediationPage />, 'enterprise')
+    await waitFor(() => expect(kpi('Estimated savings')).toMatch(/^\$30(\.00)?\/mo$/))
+    view.unmount()
+    respond([done('aws', '0.00')])
+    await renderWithKnownPlan(<RemediationPage />, 'enterprise')
+    await waitFor(() => expect(kpi('Estimated savings')).toBe('None yet'))
+  })
+
   it('Reject sends the reason typed into the panel', async () => {
     stubList()
     const post = vi.spyOn(api, 'post').mockResolvedValue(ok({ ...PENDING, status: 'rejected' }) as never)

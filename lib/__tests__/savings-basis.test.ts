@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  AWS_ESTIMATE_BASIS,
   DEFAULT_PRICE_DISCLOSURE,
   DEFAULT_PRICE_SOURCE,
   DEFAULT_PRICE_SUFFIX,
@@ -129,5 +130,16 @@ describe('rankBySavings', () => {
     ]
     expect(rankBySavings(recs).map((r) => r.id)).toEqual(['estimate-big', 'comparison', 'estimate-small', 'ceiling-big', 'ceiling-small', 'none-big'])
     expect(recs[0].id).toBe('ceiling-big') // input not mutated
+  })
+})
+
+describe('an aws_estimate finding (C4b-on ON-3)', () => {
+  it('is neither an estimate nor a ceiling: "No dollar estimate", whatever is stored', () => {
+    expect(AWS_ESTIMATE_BASIS).toBe('aws_estimate')
+    for (const potentialSavings of [0, 58]) {
+      const rec = { potentialSavings, metadata: { savings_basis: AWS_ESTIMATE_BASIS, price_source: DEFAULT_PRICE_SOURCE } }
+      expect(savingsBasisKind(rec)).toBeNull()
+      expect(formatRecommendationSavings(rec, formatSavingsCents)).toBe(NO_DOLLAR_ESTIMATE)
+    }
   })
 })
