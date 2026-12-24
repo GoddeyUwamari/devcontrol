@@ -147,7 +147,7 @@ function wildcardDrift(actions: string[], snap: Snapshot, reviewed: Record<strin
 describe('managed-policy drift guards (offline, pinned public data)', () => {
   describe('the pinned SAR snapshot (fixtures/iam/sar-snapshot.json)', () => {
     it('is the dated public copy, from SAR pages on docs.aws.amazon.com only', () => {
-      expect(snapshot.retrievedOn).toBe('2026-12-19');
+      expect(snapshot.retrievedOn).toBe('2026-12-24');
       const pages = Object.values(snapshot.services).flatMap((s) => s?.pages ?? []);
       expect(pages.filter((u) => !u.startsWith(SAR_BASE) || !/\/list_[a-z0-9-]+\.html$/.test(u))).toEqual([]);
       expect(Object.values(snapshot.services).filter(Boolean).every((s) => Object.keys(s!.actions).length > 0)).toBe(true);
@@ -237,9 +237,9 @@ describe('managed-policy drift guards (offline, pinned public data)', () => {
       expect(Object.entries(baseline.aboveReadList).filter(([a, f]) => f.sar !== sarLevel(pinned, a)).map(([a]) => a)).toEqual([]);
     });
 
-    it('147 wildcards, 2624 matches; codestar\'s two match nothing (codestar is known absent from the current AWS action-reference snapshot)', () => {
+    it('147 wildcards, 2626 matches; codestar\'s two match nothing (codestar is known absent from the current AWS action-reference snapshot)', () => {
       expect(Object.keys(baseline.wildcards)).toHaveLength(147);
-      expect(Object.values(baseline.wildcards).reduce((n, m) => n + m.length, 0)).toBe(2624);
+      expect(Object.values(baseline.wildcards).reduce((n, m) => n + m.length, 0)).toBe(2626);
       expect(Object.entries(baseline.wildcards).filter(([, m]) => m.length === 0).map(([p]) => p)).toEqual(['codestar:Describe*', 'codestar:List*']);
     });
   });
