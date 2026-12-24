@@ -51,6 +51,7 @@ import * as accountsRepository from '../../repositories/aws-accounts.repository'
 import { ScanContext } from '../scan-context';
 import * as healthRecorder from '../connection-health-recorder';
 import { AWSResourceDiscoveryService } from '../awsResourceDiscovery';
+import { CostRecommendationsRepository } from '../../repositories/cost-recommendations.repository';
 import { OptimizationRuleConfigService } from '../optimization-rule-config.service';
 import { summarizeDetectors } from '../cost-analysis-outcome';
 import { probeClientsFor } from '../connect-permission-check';
@@ -457,8 +458,12 @@ describe('the discovery scan: asked once before forOrg; the context carries the 
     gateOn();
     const org = await insertOrg('pro', true);
     const read = jest.spyOn(subscriptionMiddleware, 'organizationHasEntitlement');
+    const getStats = jest.spyOn(CostRecommendationsRepository.prototype, 'getStats');
     const { forOrg, createClients, analysis, runChecks } = await discover(org);
-    expect(read).toHaveBeenCalledTimes(1);
+    // The scan asks once. The only later reads are the run's own figures: ON-2's plan predicate, once per getStats.
+    const firstStats = Math.min(...getStats.mock.invocationCallOrder);
+    expect(read.mock.invocationCallOrder.filter((order) => order < firstStats)).toHaveLength(1);
+    expect(read).toHaveBeenCalledTimes(1 + getStats.mock.calls.length);
     expect(read.mock.invocationCallOrder[0]).toBeLessThan(forOrg.mock.invocationCallOrder[0]);
     expect(forOrg.mock.calls).toEqual([[org, { rightsizingEligible: true }]]);
     expect(createClients.mock.calls).toEqual([[org, { computeOptimizer: true }]]);
