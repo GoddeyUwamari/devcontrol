@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import { AlertNotificationService } from '../services/alert-notification.service';
 import { JIRA_FAILURE_MESSAGES, JiraFailureReason, JiraClient, JiraRequestError } from '../services/jira-client.service';
+import { headerNameIndex, takeHeaderNames } from '../utils/webhook-header-index';
 import {
   OutboundRefused,
   SMTP_PORTS,
@@ -118,15 +119,21 @@ function clearCredentials(config: Record<string, any>, clear: unknown): Record<s
   if (!Array.isArray(clear)) throw new ConfigValidationError('Invalid clearSecrets');
   const cleared: Record<string, any> = { ...config };
   const channelOf = (channel: Channel): Record<string, any> => (isObject(cleared[channel]) ? cleared[channel] : defaultConfig()[channel]);
+  // The webhook headers are copied, and indexed, once: at the first header path.
+  let headers: Record<string, unknown> | undefined;
+  let headerIndex: Map<string, string[]> | undefined;
   for (const path of clear) {
     if (ALERT_CONFIG_SECRET_PATHS.includes(path)) {
       const [channel, field] = (path as string).split('.') as [Channel, string];
       cleared[channel] = { ...channelOf(channel), [field]: '' };
     } else if (typeof path === 'string' && path.startsWith(HEADER_PATH_PREFIX) && path.length > HEADER_PATH_PREFIX.length) {
-      const webhook = channelOf('webhook');
-      const headers = { ...(isObject(webhook.headers) ? webhook.headers : {}) };
-      delete headers[path.slice(HEADER_PATH_PREFIX.length)];
-      cleared.webhook = { ...webhook, headers };
+      if (!headers || !headerIndex) {
+        const webhook = channelOf('webhook');
+        headers = { ...(isObject(webhook.headers) ? webhook.headers : {}) };
+        headerIndex = headerNameIndex(headers);
+        cleared.webhook = { ...webhook, headers };
+      }
+      for (const stored of takeHeaderNames(headerIndex, path.slice(HEADER_PATH_PREFIX.length))) delete headers[stored];
     } else {
       throw new ConfigValidationError('Unknown credential in clearSecrets');
     }
