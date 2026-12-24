@@ -188,6 +188,8 @@ describe('which detectors record it', () => {
         '...subCentSavingsMetadata(monthlySavingsCeiling),',
         '...subCentSavingsMetadata(monthlyCost),',
       ],
+      // The public response allow-list (C4b-on ON-2): names the key so it is still served (no write).
+      'backend/src/config/cost-finding-metadata.ts': ["'savings_unrounded_usd',"],
       // A reader: selects the JSON value and passes it to savingsFigure in a local object (no write).
       'backend/src/services/activity-feed.service.ts': [
         "import { EC2_PRICE_SOURCE_DEFAULT, LESS_THAN_ONE_CENT, SAVINGS_UNROUNDED_FIELD, savingsFigure } from './estimated-savings';",
