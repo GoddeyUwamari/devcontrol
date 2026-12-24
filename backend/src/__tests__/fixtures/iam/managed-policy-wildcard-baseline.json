@@ -1,5 +1,5 @@
 {
- "_about": "What each wildcard in the pinned managed-policy fixtures matches in sar-snapshot.json (2026-12-19). managed-policy-drift.static.test.ts expands every wildcard against the snapshot and fails on any match not listed here (a new SAR action under a granted wildcard) or listed but gone. Seeded from the 2026-12-07 snapshot; on 2026-12-19 (G1 stage 1b) eight new matches were reviewed and added and two that are gone were removed; four of the eight (securityhub:GetProviderDeployment, securityhub:GetProviderTenant, securityhub:ListProviderDeployments, securityhub:ListProviderTenants) had no public API page (2026-12-19), so their review rests on the SAR description only; the wildcards themselves were accepted with the role (onboarding-2026-10-26) and their expansions were not individually re-triaged (Q5 P-3). Edit by hand only, after review; scripts/refresh-iam-fixtures.py only proposes.",
+ "_about": "What each wildcard in the pinned managed-policy fixtures matches in sar-snapshot.json (2026-12-24). managed-policy-drift.static.test.ts expands every wildcard against the snapshot and fails on any match not listed here (a new SAR action under a granted wildcard) or listed but gone. Seeded from the 2026-12-07 snapshot; on 2026-12-19 (G1 stage 1b) eight new matches were reviewed and added and two that are gone were removed; four of the eight (securityhub:GetProviderDeployment, securityhub:GetProviderTenant, securityhub:ListProviderDeployments, securityhub:ListProviderTenants) had no public API page (2026-12-19), so their review rests on the SAR description only; on 2026-12-24 two new connect:List* matches (connect:ListAnalyticsDashboards, connect:ListAnalyticsWidgets) were reviewed against their public API pages (name, ID, ARN, status, type and last-modified fields only) and added, with no new Deny (founder decision D1); the wildcards themselves were accepted with the role (onboarding-2026-10-26) and their expansions were not individually re-triaged (Q5 P-3). Edit by hand only, after review; scripts/refresh-iam-fixtures.py only proposes.",
  "aboveReadList": {
   "iot:ListSubscriptions": {
    "sar": "Write",
@@ -622,8 +622,10 @@
   ],
   "connect:List*": [
    "connect:ListAgentStatuses",
+   "connect:ListAnalyticsDashboards",
    "connect:ListAnalyticsDataAssociations",
    "connect:ListAnalyticsDataLakeDataSets",
+   "connect:ListAnalyticsWidgets",
    "connect:ListApprovedOrigins",
    "connect:ListAssociatedContacts",
    "connect:ListAttachedFilesConfigurations",
