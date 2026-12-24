@@ -324,8 +324,9 @@ describe('AI evidence (rule c)', () => {
     expect(section.data.items.map((i: any) => [i.resourceId, i.estimatedMonthlySavings, i.savingsBasis])).toEqual([['i-list', 30, 'estimate'], ['i-default', 0, 'unknown']]);
     // Nothing was cut from the list, so it isn't reported as cut.
     expect(section.truncation ?? null).toBeNull();
-    // No figure of AWS's reaches the model.
-    expect(JSON.stringify(section)).not.toMatch(/\b(58|34|28|61)\b|aws_idle_estimate|aws_estimate|Rightsizing|reported by AWS/);
+    // No figure of AWS's reaches the model. Times and ids aside: their digits can be any number.
+    const text = JSON.stringify(section).replace(/\d{4}-\d{2}-\d{2}T[\d:.]+Z/g, '<time>').replace(/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/g, '<id>');
+    expect(text).not.toMatch(/\b(58|34|28|61)\b|aws_idle_estimate|aws_estimate|Rightsizing|reported by AWS/);
   });
 
   it('the CPU evidence names no gated finding either', async () => {
