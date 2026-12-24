@@ -36,8 +36,9 @@ rendered from this file by `scripts/render-customer-role-template.js`.
   job, `.github/scripts/check-published-template-pins.js` compares
   `published-templates.json` with the merge base. It fails if a version marked
   `"hosted": true` is removed, or if its `sourceSha256`, its `file` or the marker
-  changes. Editing the tests along with the manifest doesn't get past it. Adding a
-  version, or re-pinning one that is not hosted, stays allowed.
+  changes, or if a version is added already marked hosted. Editing the tests along
+  with the manifest doesn't get past it. Adding a version that is not hosted, or
+  re-pinning one, stays allowed.
 - **A permission change is a new version.** Changing the inline policies, the
   managed policies or the trust policy adds a new
   `devcontrol-role.v{n}.template.json`, a new entry here, a new role contract in
