@@ -345,9 +345,11 @@ describe('rule (b): a viewer without EC2 rightsizing', () => {
     expect((await json(org, '/cost-recommendations/stats')).data).toMatchObject({ total_recommendations: 10, active_recommendations: 7, by_severity: { high: 2, medium: 0, low: 5 } });
     expect((await json(org, '/cost-recommendations/hidden')).data.items).toHaveLength(3);
     const all = await readAll(org);
-    for (const name of ['services list', 'home region preview', 'activity feed', 'AI evidence', 'services intelligence', 'analysis runs']) {
+    for (const name of ['services list', 'home region preview', 'activity feed', 'services intelligence', 'analysis runs']) {
       expect(`${name}: ${all[name].includes(ISSUE_EC2_RIGHTSIZING)}`).toBe(`${name}: true`);
     }
+    // ON-3, rule (c): never AI evidence, on any plan.
+    expect(all['AI evidence']).not.toContain(ISSUE_EC2_RIGHTSIZING);
     expect(JSON.parse(all['active count'])).toBe(7);
     expect(JSON.parse(all['savings breakdown']).active).toBe(7);
   });

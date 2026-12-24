@@ -6,15 +6,16 @@
  * only when it adds more than $0). This test fails if the two sides diverge.
  */
 import { describe, expect, it } from 'vitest'
-import { LESS_THAN_ONE_CENT, SAVINGS_UNROUNDED_FIELD, isPricedFigure, savingsFigure } from '../savings-basis'
+import { AWS_ESTIMATE_BASIS, LESS_THAN_ONE_CENT, SAVINGS_UNROUNDED_FIELD, isPricedFigure, savingsFigure } from '../savings-basis'
 import {
+  AWS_ESTIMATE_BASIS as BACKEND_AWS_ESTIMATE_BASIS,
   countSavingsFindings,
   LESS_THAN_ONE_CENT as BACKEND_LESS_THAN_ONE_CENT,
   SAVINGS_UNROUNDED_FIELD as BACKEND_SAVINGS_UNROUNDED_FIELD,
   savingsFigure as backendSavingsFigure,
 } from '../../backend/src/services/estimated-savings'
 
-const BASES: unknown[] = [undefined, null, '', 42, 'guess: x', 'estimated: list price', 'comparison: x', 'ceiling: x', 'scenario: x']
+const BASES: unknown[] = [undefined, null, '', 42, 'guess: x', 'estimated: list price', 'comparison: x', 'ceiling: x', 'scenario: x', AWS_ESTIMATE_BASIS]
 const FIGURES: (number | string | null)[] = [null, 0, '0', '0.00', -0.5, Number.NaN, 0.004, 0.01, '0.01', 0.996, 12.4, '41.27', '', 'abc']
 const FIELDS: unknown[] = [undefined, 0, 0.0012, 0.0049, 0.01, -0.001, '0.003', null]
 
@@ -27,6 +28,7 @@ const metadataOf = ({ basis, field }: { basis: unknown; field: unknown }) => ({
 describe('page and backend apply one row rule', () => {
   it('the same field name and wording on both sides', () => {
     expect(BACKEND_SAVINGS_UNROUNDED_FIELD).toBe(SAVINGS_UNROUNDED_FIELD)
+    expect(BACKEND_AWS_ESTIMATE_BASIS).toBe(AWS_ESTIMATE_BASIS)
     // The page starts its row text with it; the backend puts it mid-sentence.
     expect(BACKEND_LESS_THAN_ONE_CENT).toBe(LESS_THAN_ONE_CENT.charAt(0).toLowerCase() + LESS_THAN_ONE_CENT.slice(1))
   })

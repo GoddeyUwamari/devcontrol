@@ -12,7 +12,7 @@ import { pool } from '../../../../config/database';
 import { defineProvider, ref, summarizeItems, untrustedFor, withOrgClient } from './shared';
 import { discoveryGated } from './inventory';
 import { isLowActivityFinding } from '../../../finding-display';
-import { rightsizingVisibleFor, visibleCostFindingSql } from '../../../cost-finding-visibility';
+import { isVisibleCostIssue, visibleCostFindingSql } from '../../../cost-finding-visibility';
 import { aggregateInventoryCosts, inventoryCost, inventoryCostColumns, inventoryListBasis, PRICED_RESOURCES_UNIT, type InventoryCost } from '../../../inventory-cost';
 
 export const spendProvider = defineProvider<SpendEvidence>({
@@ -242,11 +242,14 @@ export const costFindingsProvider = defineProvider<CostFindingsEvidence>({
         coverage: 'findings from DevControl cost analysis of discovered resources; savings are estimates of potential savings, never realized savings',
       },
       async () => {
-        const visible = visibleCostFindingSql(await rightsizingVisibleFor(organizationId));
+        // EC2 rightsizing and AWS-only idle findings are never AI evidence, on any plan (C4b-on
+        // ON-3, plan §5 rule c, B9): not in the items, the totals or the lifecycle counts. An idle
+        // finding whose default AWS's figure replaced is listed with no dollar figure.
+        const rightsizingVisible = false;
         const [active, lifecycleRows] = await Promise.all([
-          basis.activeCostRecommendations(),
+          basis.activeCostRecommendations().then((recs) => recs.filter((r) => isVisibleCostIssue(String(r.issue), rightsizingVisible))),
           withOrgClient(organizationId, (client) => client.query<{ status: string; n: string }>(
-            `SELECT status, COUNT(*)::text AS n FROM cost_recommendations WHERE organization_id = $1${visible} GROUP BY status`,
+            `SELECT status, COUNT(*)::text AS n FROM cost_recommendations WHERE organization_id = $1${visibleCostFindingSql(rightsizingVisible)} GROUP BY status`,
             [organizationId]
           )),
         ]);

@@ -31,6 +31,8 @@ import { RecentActivityCard } from '@/components/dashboard/recent-activity-card'
 import { ScanCoverageCard } from '@/components/dashboard/scan-coverage-card'
 import { complianceRowChip, doraRowChip, doraRowText } from '../acrossDevControl'
 import { activityDisplayMessage, costActivityMessage, securityActivityMessage } from '../activityMessage'
+import { ISSUE_EC2_AWS_IDLE, ISSUE_EC2_RIGHTSIZING } from '../../../../backend/src/config/optimization-rules'
+import { awsEstimatePhrase } from '../../../../backend/src/services/aws-estimate-figure'
 import { LIVE_HEALTH_LABEL, NOT_CHECKED_LINE, scanCoverageRows } from '../scanCoverage'
 import { SECURITY_SCORE_BANDS, securityScoreBand } from '../securityHealthKpi'
 import type { ActivityEvent } from '@/lib/services/activity-feed.service'
@@ -179,6 +181,22 @@ describe('fixes 6 and 7: Recent activity display wording (formatter only)', () =
     expect(cost).toHaveAttribute('title', stored)
     expect(classes(cost)).not.toContain('line-clamp-1')
     expect(classes(sync)).toContain('line-clamp-1')
+  })
+})
+
+// ── C4b-on ON-3 ──
+describe('C4b-on ON-3: AWS figures in Recent activity (locked mock r8, MK-R)', () => {
+  // The feed's stored message, built from the backend's own issue and phrase.
+  const stored = (issue: string, phrase: string) => `Cost optimization found · ${issue} — ${phrase}`
+  it.each([
+    [stored(ISSUE_EC2_RIGHTSIZING, awsEstimatePhrase(58)), 'Cost opportunity found · EC2 rightsizing, AWS estimate $58.00/mo'],
+    [stored(ISSUE_EC2_RIGHTSIZING, awsEstimatePhrase(null)), 'Cost opportunity found · EC2 rightsizing, no AWS figure'],
+    [stored(ISSUE_EC2_AWS_IDLE, awsEstimatePhrase(34)), 'Cost opportunity found · Idle instance (AWS), AWS estimate $34.00/mo'],
+    [stored(ISSUE_EC2_AWS_IDLE, awsEstimatePhrase(null)), 'Cost opportunity found · Idle instance (AWS), no AWS figure'],
+    [stored('Low-activity instance', awsEstimatePhrase(61)), 'Cost opportunity found · Low-activity instance, AWS estimate $61.00/mo'],
+    [stored('Low-activity instance', 'up to $30.00/month'), 'Cost opportunity found · Low-activity instance, up to $30.00/mo'],
+  ])('%s', (message, shown) => {
+    expect(costActivityMessage(message)).toBe(shown)
   })
 })
 

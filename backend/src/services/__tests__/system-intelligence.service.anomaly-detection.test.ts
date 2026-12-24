@@ -32,7 +32,7 @@ const STATES: AnomalyDetectionState[] = ['on', 'collecting', 'not_run', 'off', '
 function mockCostInputs(opts: { billed: number; savings: number }) {
   jest.spyOn(CostRecommendationsRepository.prototype, 'getStats').mockResolvedValue({
     total_recommendations: 0, active_recommendations: 1, total_potential_savings: opts.savings,
-    potential_savings_by_resource_type: {}, potential_savings_ceiling: 0, potential_savings_ceiling_by_resource_type: {}, estimated_findings: 0, unestimated_findings: 0, by_severity: { high: 0, medium: 0, low: 0 },
+    potential_savings_by_resource_type: {}, potential_savings_ceiling: 0, potential_savings_ceiling_by_resource_type: {}, estimated_findings: 0, unestimated_findings: 0, aws_figure_findings: 0, by_severity: { high: 0, medium: 0, low: 0 },
   });
   mockQuery.mockImplementation(async (sql: string) => {
     if (sql.includes('resource_discovery_jobs')) return { rowCount: 1, rows: [{ '?column?': 1 }] };

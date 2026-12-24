@@ -12,9 +12,12 @@
 import { PoolClient } from 'pg';
 import { pool } from '../config/database';
 import { formatSavingsCents } from '../utils/formatSavingsCurrency';
-import { EC2_PRICE_SOURCE_DEFAULT, LESS_THAN_ONE_CENT, SAVINGS_UNROUNDED_FIELD, savingsFigure } from './estimated-savings';
+import { AWS_IDLE_ESTIMATE_KEY, C4B_SERVER_IDENTITY_KEY } from '../config/cost-finding-metadata';
+import { AWS_ESTIMATE_BASIS, EC2_PRICE_SOURCE_DEFAULT, LESS_THAN_ONE_CENT, SAVINGS_UNROUNDED_FIELD, savingsFigure } from './estimated-savings';
 import { displayIssue, isLowActivityFinding } from './finding-display';
-import { rightsizingVisibleFor, visibleCostFindingSql } from './cost-finding-visibility';
+import { PLAN_GATED_COST_ISSUES, visibleCostFindingSql } from './cost-finding-visibility';
+import { costFindingAudience, publicCostMetadata, type CostFindingAudience } from './public-cost-finding';
+import { awsEstimatePhrase, awsMonthlyFigure } from './aws-estimate-figure';
 import { ANOMALY_DETECTION_ACTIVE } from './anomaly-detection.service';
 
 export type ActivityEventType = 'sync' | 'optimization' | 'security' | 'score' | 'anomaly';
@@ -69,11 +72,11 @@ export class ActivityFeedService {
   }
 
   async getActivityFeed(organizationId: string): Promise<ActivityEvent[]> {
-    const rightsizingVisible = await rightsizingVisibleFor(organizationId);
+    const audience = await costFindingAudience(organizationId);
     return this.withOrgClient(organizationId, async (client) => {
       const [syncs, optimizations, securityFindings, scores, anomalies] = await Promise.all([
         this.runSource('resource_discovery_jobs', () => this.getSyncEvents(client, organizationId)),
-        this.runSource('cost_recommendations', () => this.getOptimizationEvents(client, organizationId, rightsizingVisible)),
+        this.runSource('cost_recommendations', () => this.getOptimizationEvents(client, organizationId, audience)),
         this.runSource('account_security_findings', () => this.getSecurityEvents(client, organizationId)),
         this.runSource('risk_score_history', () => this.getScoreEvents(client, organizationId)),
         // Anomaly detection is not operating while this is false, so its old
@@ -166,13 +169,17 @@ export class ActivityFeedService {
   // DISMISSED row no longer is (the same ACTIVE scope as getStats()). There is
   // no resolution/dismissal event wording yet, so those rows are not shown. EC2
   // rightsizing only for a plan that includes it (C4b-on ON-2).
-  private async getOptimizationEvents(client: PoolClient, organizationId: string, rightsizingVisible: boolean): Promise<ActivityEvent[]> {
+  private async getOptimizationEvents(client: PoolClient, organizationId: string, audience: CostFindingAudience): Promise<ActivityEvent[]> {
+    const { rightsizingVisible } = audience;
     const result = await client.query(
       `SELECT created_at, potential_savings, issue, severity, metadata->>'savings_basis' AS savings_basis,
               metadata->>'price_source' AS price_source,
               metadata->'savings_unrounded_usd' AS savings_unrounded_usd,
               metadata->'rule_version' AS rule_version, metadata->'rule'->>'id' AS rule_id,
-              metadata->'rule'->'version' AS rule_object_version
+              metadata->'rule'->'version' AS rule_object_version,
+              metadata->'${AWS_IDLE_ESTIMATE_KEY}' AS aws_idle_estimate,
+              metadata->'${C4B_SERVER_IDENTITY_KEY}' AS server_identity,
+              metadata->'ec2_rightsizing'->'aws_compute_optimizer_estimate' AS aws_rightsizing_estimate
        FROM cost_recommendations
        WHERE organization_id = $1 AND status = 'ACTIVE'${visibleCostFindingSql(rightsizingVisible)}
        ORDER BY created_at DESC LIMIT $2`,
@@ -211,12 +218,25 @@ export class ActivityFeedService {
         ? `${phrase} (default estimate, price unknown)`
         : phrase;
     };
+    // AWS's own figure, attributed to AWS (C4b-on ON-3, locked mock MK-R): on a finding only AWS
+    // makes, and on a low-activity finding whose default AWS's figure replaced. A genuine list
+    // price keeps "up to". A figure rule (d) withholds is not read, and that low-activity
+    // finding then has no dollar estimate.
+    const awsPhrase = (row: Row & { issue: string; aws_idle_estimate?: unknown; server_identity?: unknown; aws_rightsizing_estimate?: unknown }): string | null => {
+      const figure = awsMonthlyFigure(row.issue, publicCostMetadata({
+        ec2_rightsizing: { aws_compute_optimizer_estimate: row.aws_rightsizing_estimate },
+        [AWS_IDLE_ESTIMATE_KEY]: row.aws_idle_estimate,
+        [C4B_SERVER_IDENTITY_KEY]: row.server_identity,
+      }, audience));
+      if (PLAN_GATED_COST_ISSUES.includes(row.issue)) return awsEstimatePhrase(figure);
+      return row.savings_basis === AWS_ESTIMATE_BASIS && figure !== null ? awsEstimatePhrase(figure) : null;
+    };
     return result.rows.map((row) => {
       const ruleIdentity = { rule_version: row.rule_version, rule: { id: row.rule_id, version: row.rule_object_version } };
       const lowActivity = isLowActivityFinding(row.issue, ruleIdentity);
       return {
         type: 'optimization' as const,
-        message: `Cost optimization found · ${displayIssue(row.issue, ruleIdentity)} — ${lowActivity ? lowActivityPhrase(row) : savingsPhrase(row)}`,
+        message: `Cost optimization found · ${displayIssue(row.issue, ruleIdentity)} — ${awsPhrase(row) ?? (lowActivity ? lowActivityPhrase(row) : savingsPhrase(row))}`,
         timestamp: new Date(row.created_at).toISOString(),
         severity: row.severity ? String(row.severity).toLowerCase() : undefined,
       };

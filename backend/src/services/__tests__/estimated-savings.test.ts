@@ -7,7 +7,7 @@
  */
 import { EC2Client } from '@aws-sdk/client-ec2';
 import costOptimizationService from '../cost-optimization.service';
-import { aggregateEstimatedSavings, classifySavingsBasis, countedEstimateAmounts, countSavingsFindings, describeCeilings, describeCeilingsWithoutEstimate, SavingsRecommendation } from '../estimated-savings';
+import { AWS_ESTIMATE_BASIS, aggregateEstimatedSavings, classifySavingsBasis, countedEstimateAmounts, countSavingsFindings, describeCeilings, describeCeilingsWithoutEstimate, SavingsRecommendation } from '../estimated-savings';
 
 const ESTIMATED = 'estimated: list price';
 
@@ -282,5 +282,29 @@ describe('detectReservedInstanceOpportunities: a coverage gap with no dollar fig
 
     expect(result.total).toBe(70);
     expect(result.ceilingTotal).toBe(0);
+  });
+});
+
+describe('an aws_estimate finding (C4b-on ON-3)', () => {
+  const claim = { kind: 'full_resource_cost' as const, resource_ids: ['i-a'] };
+  const fleet: SavingsRecommendation = { resource_type: 'EC2', potential_savings: 49, metadata: { savings_basis: ESTIMATED, savings_claim: { kind: 'fleet_discount', resource_ids: ['i-a', 'i-b'], per_resource_savings: 24.5, counted_resources: 2 } } };
+  const withBasis = (savings_basis: unknown, potential_savings: number): SavingsRecommendation => ({ resource_type: 'EC2', potential_savings, metadata: { savings_basis, savings_claim: claim } });
+
+  it('is neither an estimate nor a ceiling, and adds nothing even with an amount stored', () => {
+    expect(AWS_ESTIMATE_BASIS).toBe('aws_estimate');
+    expect(classifySavingsBasis(AWS_ESTIMATE_BASIS)).toBeNull();
+    for (const amount of [0, 58]) {
+      const recs = [withBasis(AWS_ESTIMATE_BASIS, amount)];
+      expect(aggregateEstimatedSavings(recs)).toEqual({ total: 0, byResourceType: {}, ceilingTotal: 0, ceilingByResourceType: {} });
+      expect(countSavingsFindings(recs)).toEqual({ estimatedFindings: 0, ceilingFindings: 0, unestimatedFindings: 1 });
+    }
+  });
+
+  it('FD-6: still claims its instance, so the fleet discount is the same before and after AWS\'s figure replaces the default', () => {
+    expect(countedEstimateAmounts([withBasis(ESTIMATED, 50), fleet])).toEqual([50, 24.5]);
+    expect(countedEstimateAmounts([withBasis(AWS_ESTIMATE_BASIS, 0), fleet])).toEqual([null, 24.5]);
+    // Any other row with no supported basis claims nothing, as before.
+    expect(countedEstimateAmounts([withBasis(null, 0), fleet])).toEqual([null, 49]);
+    expect(countedEstimateAmounts([withBasis('ceiling: x', 5), fleet])).toEqual([null, 49]);
   });
 });

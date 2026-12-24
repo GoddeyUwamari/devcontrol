@@ -138,7 +138,9 @@ describe('an existing us-east-1 account is unchanged by HR-1 (T7)', () => {
     const replaced = await repository.replaceReservedInstanceRecommendations(orgId, { homeRegion: HOME },
       [rec('ri-opportunity-m5.large', ISSUE_EC2_RESERVED_INSTANCE_OPPORTUNITY, HOME, 30)], leases.of(orgId));
 
-    const stats = await repository.getStats(orgId);
+    // C4b-on ON-3: the one key added since, 0 while EC2 rightsizing is off. The snapshot is not re-recorded.
+    const { aws_figure_findings: awsFigureFindings, ...stats } = await repository.getStats(orgId);
+    expect(awsFigureFindings).toBe(0);
     expect({ reconciled, replaced, state: await costState(orgId), stats }).toMatchSnapshot();
   });
 

@@ -24,6 +24,7 @@ import type { ContextDataState } from '../../../ai-context-contract';
 import { defineProvider, iso, ref, summarizeItems, untrustedFor, withOrgClient } from './shared';
 import { LOW_ACTIVITY_RULE } from '../../../../config/low-activity-rule';
 import { isLowActivityFinding } from '../../../finding-display';
+import { isVisibleCostIssue } from '../../../cost-finding-visibility';
 
 type PeekedEvaluation = { data: CloudWatchMetrics | null; cachedAt: number } | null;
 
@@ -286,7 +287,9 @@ export const cpuTelemetryProvider = defineProvider<CpuTelemetryEvidence>({
           const cpu = s.metrics?.find((m) => m.label === 'CPU');
           return cpu ? [{ instanceId: s.resourceId, cpuPercent: cpu.value }] : [];
         });
-      const activeRecommendations = await basis.activeCostRecommendations();
+      // EC2 rightsizing and AWS-only idle findings are never AI evidence, on any plan (C4b-on plan §5
+      // rule c), whatever CPU figure their metadata carries.
+      const activeRecommendations = (await basis.activeCostRecommendations()).filter((r) => isVisibleCostIssue(String(r.issue), false));
       // A low-activity finding's evidence is its 30-day peak (FP2b); a finding
       // written by the earlier CPU-only check carries a 7-day average instead.
       const lowActivityHours = LOW_ACTIVITY_RULE.window.days * LOW_ACTIVITY_RULE.completeness.hours_per_day_required;
