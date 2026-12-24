@@ -330,6 +330,7 @@ export const costRecommendationsService = {
       potentialSavingsCeilingByResourceType: result.potential_savings_ceiling_by_resource_type ?? {},
       estimatedFindings: findingCount(result.estimated_findings),
       unestimatedFindings: findingCount(result.unestimated_findings),
+      awsFigureFindings: findingCount(result.aws_figure_findings),
       bySeverity: {
         high: result.by_severity?.high || 0,
         medium: result.by_severity?.medium || 0,

@@ -71,11 +71,16 @@ async function connectedAwsAccountId(organizationId: string): Promise<string | n
   }
 }
 
+/** The organization's audience now. With the gate off, or a plan without it, the connection is not read. */
+export async function costFindingAudience(organizationId: string): Promise<CostFindingAudience> {
+  if (!(await rightsizingVisibleFor(organizationId))) return NO_AWS_EVIDENCE;
+  return { rightsizingVisible: true, connectedAwsAccountId: await connectedAwsAccountId(organizationId) };
+}
+
 /** Reads the plan and the connection only when a row carries AWS evidence. */
 async function audienceFor(organizationId: string, rows: ReadonlyArray<{ metadata?: unknown }>): Promise<CostFindingAudience> {
   const carriesEvidence = rows.some(({ metadata }) => isRecord(metadata) && AWS_ENRICHED_METADATA_KEYS.some((key) => has(metadata, key)));
-  if (!carriesEvidence || !(await rightsizingVisibleFor(organizationId))) return NO_AWS_EVIDENCE;
-  return { rightsizingVisible: true, connectedAwsAccountId: await connectedAwsAccountId(organizationId) };
+  return carriesEvidence ? costFindingAudience(organizationId) : NO_AWS_EVIDENCE;
 }
 
 /** The organization's own rows, as a response may carry them. */

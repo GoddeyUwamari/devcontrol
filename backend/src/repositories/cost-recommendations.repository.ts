@@ -10,6 +10,8 @@ import {
 import { DetectorObservation } from '../services/cost-optimization.service';
 import { HeldLease, beginFenced } from '../services/scan-lease';
 import { aggregateEstimatedSavings, countSavingsFindings } from '../services/estimated-savings';
+import { countAwsFigureFindings } from '../services/aws-estimate-figure';
+import { toPublicCostFindings } from '../services/public-cost-finding';
 import { EMPTY_RECONCILE_COUNTS, ReconcileCounts } from '../services/cost-analysis-outcome';
 import { AuditEventAction, AuditRequestContext, insertAuditEventInTransaction } from '../services/auditEvents.service';
 import { DetectionState, NotConfirmedReason, judgeFreshness } from '../services/cost-finding-freshness';
@@ -1177,7 +1179,7 @@ export class CostRecommendationsRepository {
    */
   async getStats(organizationId: string): Promise<RecommendationStats> {
     const visible = visibleCostFindingSql(await rightsizingVisibleFor(organizationId));
-    return this.withOrgClient(organizationId, async (client) => {
+    const { stats, active } = await this.withOrgClient(organizationId, async (client) => {
       const totalQuery = await client.query(
         `SELECT COUNT(*) as count FROM cost_recommendations WHERE organization_id = $1${visible}`,
         [organizationId]
@@ -1189,7 +1191,7 @@ export class CostRecommendationsRepository {
       // Not a plain SUM(potential_savings): two active recommendations can
       // draw on the same resource's cost -- see estimated-savings.ts.
       const savingsRows = await client.query(
-        `SELECT resource_type, potential_savings, metadata FROM cost_recommendations WHERE status = $1 AND organization_id = $2${visible}`,
+        `SELECT issue, resource_type, potential_savings, metadata FROM cost_recommendations WHERE status = $1 AND organization_id = $2${visible}`,
         ['ACTIVE', organizationId]
       );
       const savings = aggregateEstimatedSavings(savingsRows.rows);
@@ -1210,21 +1212,27 @@ export class CostRecommendationsRepository {
       );
 
       return {
-        total_recommendations: parseInt(totalQuery.rows[0].count),
-        active_recommendations: parseInt(activeQuery.rows[0].count),
-        total_potential_savings: savings.total,
-        potential_savings_by_resource_type: savings.byResourceType,
-        potential_savings_ceiling: savings.ceilingTotal,
-        potential_savings_ceiling_by_resource_type: savings.ceilingByResourceType,
-        estimated_findings: findings.estimatedFindings,
-        unestimated_findings: findings.unestimatedFindings,
-        by_severity: {
-          high: parseInt(severityQuery.rows[0].high),
-          medium: parseInt(severityQuery.rows[0].medium),
-          low: parseInt(severityQuery.rows[0].low),
+        active: savingsRows.rows as Array<{ issue: string; metadata: unknown }>,
+        stats: {
+          total_recommendations: parseInt(totalQuery.rows[0].count),
+          active_recommendations: parseInt(activeQuery.rows[0].count),
+          total_potential_savings: savings.total,
+          potential_savings_by_resource_type: savings.byResourceType,
+          potential_savings_ceiling: savings.ceilingTotal,
+          potential_savings_ceiling_by_resource_type: savings.ceilingByResourceType,
+          estimated_findings: findings.estimatedFindings,
+          unestimated_findings: findings.unestimatedFindings,
+          by_severity: {
+            high: parseInt(severityQuery.rows[0].high),
+            medium: parseInt(severityQuery.rows[0].medium),
+            low: parseInt(severityQuery.rows[0].low),
+          },
         },
       };
     });
+    // Counted on what the public mapper serves, so a figure §5 rule (d) withholds is not
+    // counted. After the client is released: the mapper may read the plan and connection.
+    return { ...stats, aws_figure_findings: countAwsFigureFindings(await toPublicCostFindings(organizationId, active)) };
   }
 
   /**

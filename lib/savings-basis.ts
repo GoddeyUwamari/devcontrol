@@ -16,6 +16,9 @@ const ESTIMATE_BASIS_PREFIXES = ['estimated:', 'comparison:']
 // 'scenario:' is DynamoDB capacity's pre-relabel prefix for the same upper bound.
 const CEILING_BASIS_PREFIXES = ['ceiling:', 'scenario:']
 
+/** The finding's only figure is AWS's own (backend AWS_ESTIMATE_BASIS): not a DevControl estimate or ceiling, and in no total. */
+export const AWS_ESTIMATE_BASIS = 'aws_estimate'
+
 export const NO_DOLLAR_ESTIMATE = 'No dollar estimate'
 
 export function savingsBasisKind(rec: { metadata?: Record<string, unknown> | null }): SavingsBasisKind | null {

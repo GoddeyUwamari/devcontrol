@@ -65,6 +65,7 @@ export const SHORT_COST_ISSUE: Record<string, string> = {
   'Unused Log Group': 'Unused log group',
   'Log Group With No Retention Limit': 'Log group with no retention limit',
   'EC2 Rightsizing': 'EC2 rightsizing',
+  'Idle instance, reported by AWS': 'Idle instance (AWS)',
   'EKS Extended Support': 'EKS extended support',
 }
 

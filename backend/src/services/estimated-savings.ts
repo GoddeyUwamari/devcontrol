@@ -57,6 +57,13 @@ export const SEVERITY_BASIS_FIXED_LOW_UNKNOWN_PRICE = 'fixed_low_unknown_price';
 const ESTIMATE_BASIS_PREFIXES = ['estimated:', 'comparison:'];
 const CEILING_BASIS_PREFIXES = ['ceiling:', 'scenario:'];
 
+/**
+ * savings_basis of a finding whose only figure is AWS's own (C4b-on): potential_savings is
+ * stored as 0.00 and AWS's figure stays in metadata. Neither an estimate nor a ceiling, so
+ * classifySavingsBasis() gives null and it is in no total. Mirror: lib/savings-basis.ts.
+ */
+export const AWS_ESTIMATE_BASIS = 'aws_estimate';
+
 /** What a recommendation's savings figure is, or null when it has no supported basis. */
 export function classifySavingsBasis(basis: unknown): SavingsBasisKind | null {
   if (typeof basis !== 'string') return null;
@@ -115,13 +122,15 @@ function roundCents(amount: number): number {
  * same order as `recs`: the estimate after the fleet-discount clamp, or null
  * for a row that is not an estimate or has no figure. A 0 here (a gate-blocked
  * comparison, or a fleet discount whose pool is already claimed) adds nothing.
+ * A finding with AWS's figure adds nothing but still claims its instance, so
+ * the fleet discount doesn't rise when AWS's figure replaces a default (FD-6).
  */
 export function countedEstimateAmounts(recs: SavingsRecommendation[]): Array<number | null> {
   const isEstimate = (rec: SavingsRecommendation) => classifySavingsBasis(rec.metadata?.savings_basis) === 'estimate';
 
   const fullyClaimed = new Set<string>();
   for (const rec of recs) {
-    if (!isEstimate(rec)) continue;
+    if (!isEstimate(rec) && rec.metadata?.savings_basis !== AWS_ESTIMATE_BASIS) continue;
     const claim = claimOf(rec);
     if (claim?.kind === 'full_resource_cost') claim.resource_ids.forEach((id) => fullyClaimed.add(id));
   }

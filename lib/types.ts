@@ -782,6 +782,8 @@ export interface RecommendationStats {
    */
   estimatedFindings?: number | null;
   unestimatedFindings?: number | null;
+  /** Open findings that show a USD figure of AWS's own: a count, never in a total. null when the API does not send it. */
+  awsFigureFindings?: number | null;
   bySeverity: {
     high: number;
     medium: number;
