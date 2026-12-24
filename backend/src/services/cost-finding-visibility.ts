@@ -6,6 +6,10 @@
  * but read as if they did not exist: in no list, count, total, feed, email or AI payload, and
  * a 404 for every action on their ids. Upgrading shows them again, unchanged.
  *
+ * Audit history is exempt (founder ruling, Dec 24 2026): an organization's past actions stay in
+ * GET /api/audit-logs whatever its plan. Those entries hold ids, issues and statuses, never a
+ * finding's metadata, description or figure (c4b-on-2-readers.test.ts).
+ *
  * Every read of cost_recommendations takes its predicate from visibleCostFindingSql, and the
  * answer from rightsizingVisibleFor. cost-finding-readers-guard.test.ts fails on a read that
  * does neither.

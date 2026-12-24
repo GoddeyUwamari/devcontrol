@@ -10,8 +10,12 @@
  *     facts, AI evidence or log, for anyone.
  *   - A row with none of the C4b-on keys is served byte for byte as it is stored.
  *
+ *   - Audit history is not a reader of findings: it is served unfiltered (founder ruling, Dec 24 2026),
+ *     and never holds a C4b-on metadata value.
+ *
  * The gate is a test spy only (D6). No test reaches AWS. Placeholder accounts only.
  */
+import path from 'path';
 import { EC2Client, DescribeInstancesCommand } from '@aws-sdk/client-ec2';
 import { STSClient } from '@aws-sdk/client-sts';
 import { pool as appPool } from '../../config/database';
@@ -34,6 +38,7 @@ import { AWSClientFactory } from '../../services/aws-client-factory.service';
 import costOptimizationService from '../../services/cost-optimization.service';
 import { composeWeeklyBrief } from '../../services/weekly-brief/rules';
 import { lowActivityMetadata } from '../../services/__tests__/helpers/low-activity-fixture';
+import auditLogsRoutes from '../auditLogs.routes';
 import awsRoutes from '../aws.routes';
 import costRecommendationsRoutes from '../cost-recommendations.routes';
 import { createRemediationRoutes } from '../remediation.routes';
@@ -129,8 +134,8 @@ interface Seeded {
   ids: Record<'idle' | 's3' | 'rightsizing' | 'awsIdle' | 'rightsizingDismissed' | 'rightsizingResolved' | 'sameAccount' | 'otherAccount' | 'noAccount' | 'enrichedDismissed', string>;
 }
 
-/** An organization connected to account A, with one finding of every kind. */
-async function seeded({ connected = ACCOUNT_A as string | null } = {}): Promise<Seeded> {
+/** An organization connected to account A, with one finding of every kind. `figures` multiplies every saving. */
+async function seeded({ connected = ACCOUNT_A as string | null, figures = 1 } = {}): Promise<Seeded> {
   const org = await harness.buildOrg();
   const id = org.orgId;
   if (connected) {
@@ -162,11 +167,11 @@ async function seeded({ connected = ACCOUNT_A as string | null } = {}): Promise<
   });
   const enrichedDismissed: Rec = { ...enriched(ACCOUNT_A, 'i-enriched-dismissed'), status: 'DISMISSED' };
   const ids = {
-    idle: await insertRec(id, { resource: 'i-idle', issue: ISSUE_EC2_IDLE_INSTANCE, savings: 8.5, metadata: lowActivityMetadata() }),
-    s3: await insertRec(id, { resource: 'bucket-placeholder', type: 'S3', issue: ISSUE_S3_LIFECYCLE_OPTIMIZATION, savings: 3, metadata: { savings_basis: 'ceiling: placeholder' } }),
+    idle: await insertRec(id, { resource: 'i-idle', issue: ISSUE_EC2_IDLE_INSTANCE, savings: 8.5 * figures, metadata: lowActivityMetadata() }),
+    s3: await insertRec(id, { resource: 'bucket-placeholder', type: 'S3', issue: ISSUE_S3_LIFECYCLE_OPTIMIZATION, savings: 3 * figures, metadata: { savings_basis: 'ceiling: placeholder' } }),
     // HIGH, with a counted figure, so a reader that let it through would show it in every number.
-    rightsizing: await insertRec(id, { resource: 'i-rs', issue: ISSUE_EC2_RIGHTSIZING, savings: 900, severity: 'HIGH', metadata: { ...rightsizingMetadata(ACCOUNT_A, 'i-rs'), savings_basis: 'estimated: leak probe' } }),
-    awsIdle: await insertRec(id, { resource: 'i-aws', issue: ISSUE_EC2_AWS_IDLE, savings: 700, severity: 'HIGH', metadata: { ...rightsizingMetadata(ACCOUNT_A, 'i-aws'), savings_basis: 'estimated: leak probe' } }),
+    rightsizing: await insertRec(id, { resource: 'i-rs', issue: ISSUE_EC2_RIGHTSIZING, savings: 900 * figures, severity: 'HIGH', metadata: { ...rightsizingMetadata(ACCOUNT_A, 'i-rs'), savings_basis: 'estimated: leak probe' } }),
+    awsIdle: await insertRec(id, { resource: 'i-aws', issue: ISSUE_EC2_AWS_IDLE, savings: 700 * figures, severity: 'HIGH', metadata: { ...rightsizingMetadata(ACCOUNT_A, 'i-aws'), savings_basis: 'estimated: leak probe' } }),
     rightsizingDismissed: await insertRec(id, dismissed),
     rightsizingResolved: await insertRec(id, resolved),
     sameAccount: await insertRec(id, enriched(ACCOUNT_A, 'i-same')),
@@ -239,7 +244,30 @@ async function stateOf(org: RoleGateOrg) {
   };
 }
 
+/** Two enabled regions, so the home region can change. */
+const listRegions = (org: RoleGateOrg) => pool.query(
+  `INSERT INTO aws_account_regions (organization_id, aws_account_id, region, opt_in_status, enabled, scan_enabled, last_listed_at)
+   VALUES ($1, $2, 'us-east-1', 'opt-in-not-required', true, true, NOW()), ($1, $2, 'us-west-2', 'opt-in-not-required', true, true, NOW())`,
+  [org.orgId, ACCOUNT_A]
+);
+
+/** Lets execute-remediation stop the finding's instance: the real route and service, with AWS stubbed. */
+async function allowStop(id: string): Promise<void> {
+  // The self-protection guard only accepts an instance-shaped id.
+  await pool.query('UPDATE cost_recommendations SET resource_id = $2 WHERE id = $1', [id, 'i-0aaaaaaaaaaaaaaaa']);
+  process.env.ENABLE_AUTOMATED_REMEDIATION = 'true';
+  configureSelfProtectionPlaceholders();
+  standInForExecutionRole();
+  jest.spyOn(STSClient.prototype, 'send').mockImplementation(async () => ({ Credentials: { AccessKeyId: 'stub', SecretAccessKey: 'stub', SessionToken: 'stub' } }) as never);
+  jest.spyOn(EC2Client.prototype, 'send').mockImplementation(async (command: unknown) =>
+    (command instanceof DescribeInstancesCommand ? { Reservations: [{ Instances: [{ Tags: [] }] }] } : {}) as never);
+}
+
 let logged: string[];
+
+/** This checkout's own path is not part of what is logged: a stack trace names it, and a folder can have a 12-digit name. */
+const CHECKOUT = path.resolve(__dirname, '../../../..');
+const withoutCheckoutPath = (text: string) => text.split(CHECKOUT).join('<checkout>');
 
 function expectNothingServerOnly(text: string, where: string) {
   for (const secret of NEVER) expect(`${where}: ${text.includes(secret) ? `contains ${secret}` : 'clean'}`).toBe(`${where}: clean`);
@@ -255,6 +283,7 @@ beforeAll(async () => {
     app.use('/api/services/intelligence', servicesIntelligenceRoutes);
     app.use('/api/services', servicesRoutes);
     app.use('/api/aws', awsRoutes);
+    app.use('/api/audit-logs', auditLogsRoutes);
     app.use('/api/remediation', createRemediationRoutes(appPool));
   });
 });
@@ -263,7 +292,7 @@ beforeEach(() => {
   logged = [];
   for (const level of ['log', 'info', 'warn', 'error', 'debug'] as const) {
     jest.spyOn(console, level).mockImplementation((...args: unknown[]) => {
-      logged.push(args.map((a) => (a instanceof Error ? `${a.stack}` : typeof a === 'string' ? a : JSON.stringify(a))).join(' '));
+      logged.push(withoutCheckoutPath(args.map((a) => (a instanceof Error ? `${a.stack}` : typeof a === 'string' ? a : JSON.stringify(a))).join(' ')));
     });
   }
   // No AWS: every client build and every STS or EC2 send refuses.
@@ -384,11 +413,7 @@ describe('rule (b): a viewer without EC2 rightsizing', () => {
     // Home-scoped here: four low-activity findings and one rightsizing finding.
     for (const [viewer, seen] of [[{ gate: 'on', plan: 'starter' }, 4], [{ gate: 'on', plan: 'pro' }, 5]] as Array<[Viewer, number]>) {
       const { org } = await seeded();
-      await pool.query(
-        `INSERT INTO aws_account_regions (organization_id, aws_account_id, region, opt_in_status, enabled, scan_enabled, last_listed_at)
-         VALUES ($1, $2, 'us-east-1', 'opt-in-not-required', true, true, NOW()), ($1, $2, 'us-west-2', 'opt-in-not-required', true, true, NOW())`,
-        [org.orgId, ACCOUNT_A]
-      );
+      await listRegions(org);
       await viewAs(org, viewer);
       const preview = await json(org, '/aws/accounts/home-region?region=us-west-2');
       expect(preview.data.target.cost_findings_leaving.total).toBe(seen);
@@ -435,12 +460,17 @@ describe('counts (locked mock, row 85)', () => {
     expect(read).not.toHaveBeenCalled();
   });
 
-  it('a run recorded on Pro: after a downgrade its checks leave rightsizing out, in the history and the banner', async () => {
+  it('a run recorded on Pro: after a downgrade its checks leave rightsizing out, in the history, the banner and the weekly email', async () => {
     const { org } = await seeded();
+    // The email names the checks only when nothing is open.
+    await pool.query('DELETE FROM cost_recommendations WHERE organization_id = $1', [org.orgId]);
     for (const [viewer, total] of [[{ gate: 'on', plan: 'pro' }, 3], [{ gate: 'on', plan: 'starter' }, 2]] as Array<[Viewer, number]>) {
       await viewAs(org, viewer);
       expect((await json(org, '/cost-recommendations/analysis-runs')).data[0].checks).toEqual(CHECKS.slice(0, total));
       expect((await json(org, '/cost-recommendations/analysis-runs/my-result')).data).toMatchObject({ checksTotal: total, checksRan: total });
+      const weekly = await READERS['weekly email facts and wording'](org);
+      expect(weekly).toContain(`"checks":{"total":${total},"complete":${total}}`);
+      expect(weekly).toContain(`all ${total} active checks ran`);
     }
   });
 
@@ -534,19 +564,70 @@ describe('never served: the stored account, the server identity and the replaced
   it('a completed execute-remediation serves the resolved row without them', async () => {
     const { org, ids } = await seeded();
     await viewAs(org, { gate: 'on', plan: 'enterprise' });
-    // The self-protection guard only accepts an instance-shaped id.
-    await pool.query('UPDATE cost_recommendations SET resource_id = $2 WHERE id = $1', [ids.sameAccount, 'i-0aaaaaaaaaaaaaaaa']);
-    process.env.ENABLE_AUTOMATED_REMEDIATION = 'true';
-    configureSelfProtectionPlaceholders();
-    standInForExecutionRole();
-    jest.spyOn(STSClient.prototype, 'send').mockImplementation(async () => ({ Credentials: { AccessKeyId: 'stub', SecretAccessKey: 'stub', SessionToken: 'stub' } }) as never);
-    jest.spyOn(EC2Client.prototype, 'send').mockImplementation(async (command: unknown) =>
-      (command instanceof DescribeInstancesCommand ? { Reservations: [{ Instances: [{ Tags: [] }] }] } : {}) as never);
+    await allowStop(ids.sameAccount);
     const res = await sendAs(org.orgId, org.owner, 'POST', `/cost-recommendations/${ids.sameAccount}/execute-remediation`);
     const text = await res.text();
     expect({ status: res.status, row: JSON.parse(text).data?.recommendation?.status }).toEqual({ status: 200, row: 'RESOLVED' });
     expect(Object.keys(JSON.parse(text).data.recommendation.metadata)).toEqual(expect.arrayContaining(AWS_KEYS));
     expectNothingServerOnly(text, 'execute-remediation');
+  });
+});
+
+describe('audit history (founder ruling, Dec 24 2026: exempt from the plan rule)', () => {
+  const C4B_KEYS = [...AWS_KEYS, C4B_SERVER_IDENTITY_KEY, F1_DEFAULT_KEY];
+  // Values no audit event has a reason to hold: every leaf of the four keys is one of these.
+  const PROBE = {
+    [AWS_IDLE_ESTIMATE_KEY]: { monthly: { currency: 'probe-idle-currency', value: 61.23 } },
+    [AWS_RIGHTSIZING_SIGNAL_KEY]: { recommended_instance_type: 'probe-signal-type' },
+    [C4B_SERVER_IDENTITY_KEY]: { aws_account_id: ACCOUNT_A, identity: `EC2|${ACCOUNT_A}|probe-identity`, fingerprint: { instance_type: 'probe-fingerprint' } },
+    [F1_DEFAULT_KEY]: { potential_savings: 57.31, savings_basis: 'probe-default-basis' },
+  };
+  const VALUES = ['probe-', '61.23', '57.31', ACCOUNT_A];
+
+  it('every decision, a stop and a home region change on rows that carry all four keys: neither the stored entries nor GET /api/audit-logs hold a key or value, on any plan', async () => {
+    const { org, ids } = await seeded();
+    for (const table of ['cost_recommendations', 'cost_finding_detections']) {
+      await pool.query(`UPDATE ${table} SET metadata = metadata || $2::jsonb WHERE organization_id = $1`, [org.orgId, JSON.stringify(PROBE)]);
+    }
+    await listRegions(org);
+    await viewAs(org, { gate: 'on', plan: 'enterprise' });
+    await allowStop(ids.sameAccount);
+    for (const [method, route] of [
+      ['PATCH', `${ids.awsIdle}/resolve`], ['PATCH', `${ids.otherAccount}/dismiss`], ['POST', `${ids.rightsizingDismissed}/reopen`],
+      ['DELETE', ids.rightsizingResolved], ['POST', `${ids.sameAccount}/execute-remediation`], ['PATCH', `${ids.rightsizing}/dismiss`],
+    ]) {
+      const res = await sendAs(org.orgId, org.owner, method, `/cost-recommendations/${route}`);
+      expect({ route, status: res.status }).toEqual({ route, status: 200 });
+    }
+    const { changeHomeRegion } = await import('../../services/home-region.service');
+    await changeHomeRegion({ organizationId: org.orgId, actorId: org.owner, to: 'us-west-2', request: null });
+    await pool.query('DELETE FROM aws_account_regions WHERE organization_id = $1', [org.orgId]);
+
+    const stored = (await pool.query('SELECT * FROM audit_logs WHERE organization_id = $1', [org.orgId])).rows;
+    const workflow = (await pool.query(
+      'SELECT al.* FROM remediation_audit_log al JOIN remediation_workflows w ON w.id = al.workflow_id WHERE w.organization_id = $1', [org.orgId]
+    )).rows;
+    expect(workflow.length).toBeGreaterThan(0);
+    const holds = (text: string) => [...C4B_KEYS, ...VALUES].filter((trace) => text.includes(trace));
+    expect({ stored: holds(JSON.stringify(stored)), workflow: holds(JSON.stringify(workflow)) }).toEqual({ stored: [], workflow: [] });
+
+    const answers: string[] = [];
+    for (const viewer of [...VISIBLE, ...HIDDEN]) {
+      await viewAs(org, viewer);
+      const answer = await get(org, '/audit-logs');
+      expect({ viewer, holds: holds(answer) }).toEqual({ viewer, holds: [] });
+      answers.push(answer);
+    }
+    // The exemption: the same whole history for every plan, the decisions on findings it no longer sees included.
+    expect(new Set(answers).size).toBe(1);
+    const { data } = JSON.parse(answers[0]) as { data: Array<{ action: string; resource_id: string; metadata: Record<string, unknown> }> };
+    expect(data).toHaveLength(stored.length);
+    expect(data.map((entry) => entry.action)).toEqual(expect.arrayContaining([
+      'cost_recommendation.resolved', 'cost_recommendation.dismissed', 'cost_recommendation.reopened', 'cost_recommendation.deleted', 'aws_account.home_region_changed',
+    ]));
+    expect(data.find((entry) => entry.resource_id === ids.rightsizing)!.metadata.issue).toBe(ISSUE_EC2_RIGHTSIZING);
+    const change = data.find((entry) => entry.action === 'aws_account.home_region_changed')!;
+    expect(change.metadata.removed_findings).toEqual(expect.arrayContaining([{ issue: ISSUE_EC2_RIGHTSIZING, resource_id: 'i-rs-dismissed', region: 'us-east-1' }]));
   });
 });
 
@@ -573,6 +654,29 @@ describe('rows with none of the C4b-on keys are served byte for byte as stored',
 });
 
 describe('two organizations with the same resources', () => {
+  // Most readers return no id, only figures, issues and severities, so a leak shows as a changed answer.
+  it('no reader of one changes when the other gets the same resources with other figures', async () => {
+    const one = await seeded();
+    await viewAs(one.org, { gate: 'on', plan: 'enterprise' });
+    const alone = await readAll(one.org);
+    const two = await seeded({ connected: ACCOUNT_B, figures: 3 });
+    // On each shared resource the other also has its worst finding, of an issue the first doesn't have there.
+    for (const [resource, issue] of [['i-idle', ISSUE_EC2_AWS_IDLE], ['i-rs', ISSUE_EC2_AWS_IDLE], ['i-aws', ISSUE_EC2_RIGHTSIZING]]) {
+      await insertRec(two.org.orgId, { resource, issue, savings: 5000, severity: 'HIGH' });
+    }
+    await setPlan(two.org.orgId, 'enterprise');
+    const together = await readAll(one.org);
+    expect(Object.keys(READERS).filter((name) => together[name] !== alone[name])).toEqual([]);
+
+    // The services readers by name: each organization's own severity and reason, and its own counts.
+    const attention = async (org: RoleGateOrg) => Object.fromEntries(((await json(org, '/services')).services as Array<{ name: string; priority_severity: string; reason: string }>)
+      .map(({ name, priority_severity, reason }) => [name, [priority_severity, reason]]));
+    const needing = async (org: RoleGateOrg) => (await json(org, '/services/stats')).stats.needs_attention;
+    expect(await attention(one.org)).toEqual({ 'i-idle': ['low', expect.any(String)], 'i-rs': ['high', ISSUE_EC2_RIGHTSIZING], 'i-aws': ['high', ISSUE_EC2_AWS_IDLE] });
+    expect(await attention(two.org)).toEqual({ 'i-idle': ['high', ISSUE_EC2_AWS_IDLE], 'i-rs': ['high', ISSUE_EC2_AWS_IDLE], 'i-aws': ['high', ISSUE_EC2_RIGHTSIZING] });
+    expect([await needing(one.org), await needing(two.org)]).toEqual([2, 3]);
+  });
+
   it('each sees and changes only its own findings, and rule (d) uses its own connection', async () => {
     const one = await seeded({ connected: ACCOUNT_A });
     const two = await seeded({ connected: ACCOUNT_B });

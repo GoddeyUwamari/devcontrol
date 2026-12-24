@@ -8,6 +8,9 @@
  * existing field is ever lost: every key a detector writes must be listed
  * (cost-finding-metadata.test.ts reads them from the detectors' source).
  *
+ * Top-level keys only: whatever a listed key holds is served as it is, and so is the row's
+ * `description`. C4b-on must put no account id, and no figure only rule (d) may show, in either.
+ *
  * Pure data, no imports.
  */
 
