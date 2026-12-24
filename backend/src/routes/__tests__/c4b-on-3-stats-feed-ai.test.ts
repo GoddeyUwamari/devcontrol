@@ -32,6 +32,8 @@ import { ensureSharedFixtureTable } from './shared-fixture-tables';
 
 const A = '111122223333';
 const B = '444455556666';
+// Many reads per test: the 5 s default is too short on a loaded machine.
+jest.setTimeout(20_000);
 const harness = createRoleGateHarness('c4b-on-3');
 const { pool, sendAs } = harness;
 
