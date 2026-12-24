@@ -14,6 +14,7 @@ import { pool } from '../config/database';
 import { formatSavingsCents } from '../utils/formatSavingsCurrency';
 import { EC2_PRICE_SOURCE_DEFAULT, LESS_THAN_ONE_CENT, SAVINGS_UNROUNDED_FIELD, savingsFigure } from './estimated-savings';
 import { displayIssue, isLowActivityFinding } from './finding-display';
+import { rightsizingVisibleFor, visibleCostFindingSql } from './cost-finding-visibility';
 import { ANOMALY_DETECTION_ACTIVE } from './anomaly-detection.service';
 
 export type ActivityEventType = 'sync' | 'optimization' | 'security' | 'score' | 'anomaly';
@@ -68,10 +69,11 @@ export class ActivityFeedService {
   }
 
   async getActivityFeed(organizationId: string): Promise<ActivityEvent[]> {
+    const rightsizingVisible = await rightsizingVisibleFor(organizationId);
     return this.withOrgClient(organizationId, async (client) => {
       const [syncs, optimizations, securityFindings, scores, anomalies] = await Promise.all([
         this.runSource('resource_discovery_jobs', () => this.getSyncEvents(client, organizationId)),
-        this.runSource('cost_recommendations', () => this.getOptimizationEvents(client, organizationId)),
+        this.runSource('cost_recommendations', () => this.getOptimizationEvents(client, organizationId, rightsizingVisible)),
         this.runSource('account_security_findings', () => this.getSecurityEvents(client, organizationId)),
         this.runSource('risk_score_history', () => this.getScoreEvents(client, organizationId)),
         // Anomaly detection is not operating while this is false, so its old
@@ -162,8 +164,9 @@ export class ActivityFeedService {
 
   // ACTIVE only: "found" is worded as a current opportunity, which a RESOLVED or
   // DISMISSED row no longer is (the same ACTIVE scope as getStats()). There is
-  // no resolution/dismissal event wording yet, so those rows are not shown.
-  private async getOptimizationEvents(client: PoolClient, organizationId: string): Promise<ActivityEvent[]> {
+  // no resolution/dismissal event wording yet, so those rows are not shown. EC2
+  // rightsizing only for a plan that includes it (C4b-on ON-2).
+  private async getOptimizationEvents(client: PoolClient, organizationId: string, rightsizingVisible: boolean): Promise<ActivityEvent[]> {
     const result = await client.query(
       `SELECT created_at, potential_savings, issue, severity, metadata->>'savings_basis' AS savings_basis,
               metadata->>'price_source' AS price_source,
@@ -171,7 +174,7 @@ export class ActivityFeedService {
               metadata->'rule_version' AS rule_version, metadata->'rule'->>'id' AS rule_id,
               metadata->'rule'->'version' AS rule_object_version
        FROM cost_recommendations
-       WHERE organization_id = $1 AND status = 'ACTIVE'
+       WHERE organization_id = $1 AND status = 'ACTIVE'${visibleCostFindingSql(rightsizingVisible)}
        ORDER BY created_at DESC LIMIT $2`,
       [organizationId, PER_SOURCE_LIMIT]
     );

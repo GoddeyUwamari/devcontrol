@@ -17,6 +17,7 @@
 import { PoolClient } from 'pg';
 import { pool } from '../config/database';
 import { findEligibleAwsAccount } from './aws-accounts.repository';
+import { rightsizingVisibleFor, visibleCostFindingSql } from '../services/cost-finding-visibility';
 import {
   FrameworkEvaluationRows,
   frameworkEvaluationStorageAvailable,
@@ -83,13 +84,14 @@ type Queryable = Pick<PoolClient, 'query'>;
 
 export class ServicesIntelligenceRepository {
   async read(organizationId: string): Promise<ServicesIntelligenceRows> {
+    const rightsizingVisible = await rightsizingVisibleFor(organizationId);
     const client = await pool.connect();
     try {
       await client.query('BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
       try {
         // Transaction-local: gone at COMMIT/ROLLBACK, so nothing outlives this read.
         await client.query("SELECT set_config('app.current_organization_id', $1, true)", [organizationId]);
-        const rows = await this.readWith(client, organizationId);
+        const rows = await this.readWith(client, organizationId, rightsizingVisible);
         await client.query('COMMIT');
         return rows;
       } catch (err) {
@@ -105,9 +107,10 @@ export class ServicesIntelligenceRepository {
   /**
    * The statements themselves, on a connection the caller has already tagged.
    * Separate from read() so the same SQL can be run under a role that RLS
-   * applies to.
+   * applies to. EC2 rightsizing findings are read only when the caller says the
+   * organization sees them (C4b-on ON-2).
    */
-  async readWith(executor: Queryable, organizationId: string): Promise<ServicesIntelligenceRows> {
+  async readWith(executor: Queryable, organizationId: string, rightsizingVisible = false): Promise<ServicesIntelligenceRows> {
     // Inventory = non-terminated rows (a NULL status is still inventory).
     // service_id comes from the joined service, not the column: a reference
     // to a service outside this organization resolves to NULL, so the
@@ -159,7 +162,7 @@ export class ServicesIntelligenceRepository {
       `SELECT cr.id, cr.resource_id, cr.resource_type, cr.issue, cr.severity, cr.status, cr.metadata
          FROM cost_recommendations cr
         WHERE cr.organization_id = $1
-          AND cr.status = 'ACTIVE'
+          AND cr.status = 'ACTIVE'${visibleCostFindingSql(rightsizingVisible, 'cr')}
         ORDER BY cr.id ASC`,
       [organizationId]
     );

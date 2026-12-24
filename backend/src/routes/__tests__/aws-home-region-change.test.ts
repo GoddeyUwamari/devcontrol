@@ -30,6 +30,7 @@ import { HOME_REGION_SCOPED_ISSUE_LIST } from '../../repositories/cost-recommend
 import {
   ISSUE_EBS_UNATTACHED_VOLUME,
   ISSUE_EC2_IDLE_INSTANCE,
+  ISSUE_EC2_RIGHTSIZING,
   ISSUE_LAMBDA_LOW_USAGE,
   ISSUE_S3_LIFECYCLE_OPTIMIZATION,
 } from '../../config/optimization-rules';
@@ -146,8 +147,14 @@ describe('PUT /api/aws/accounts/home-region: the change (T2)', () => {
     // C1: idle RDS and old EBS snapshots are home-scoped too (8 + 2); C2: idle NAT gateways (10 + 1);
     // C3a: unused log groups (11 + 1); C4b: EC2 rightsizing (12 + 1); EKS extended support (13 + 1);
     // C3b: CloudWatch log retention (14 + 1).
-    expect(body.data.cost_findings_removed.total).toBe(15);
-    expect(Object.keys(body.data.cost_findings_removed.by_issue).sort()).toEqual([...HOME_REGION_SCOPED_ISSUE_LIST]);
+    // C4b-on ON-2: the answer leaves out EC2 rightsizing while no plan is shown it (gate off);
+    // the finding is removed all the same and the audit event counts it.
+    expect(body.data.cost_findings_removed.total).toBe(14);
+    expect(Object.keys(body.data.cost_findings_removed.by_issue).sort()).toEqual(HOME_REGION_SCOPED_ISSUE_LIST.filter((issue) => issue !== ISSUE_EC2_RIGHTSIZING));
+    const { rows } = await pool.query(`SELECT metadata FROM audit_logs WHERE organization_id = $1 AND action = 'aws_account.home_region_changed'`, [org.orgId]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].metadata.cost_findings_removed.total).toBe(15);
+    expect(Object.keys(rows[0].metadata.cost_findings_removed.by_issue).sort()).toEqual([...HOME_REGION_SCOPED_ISSUE_LIST]);
     expect((await stateOf(org)).recs).toEqual([]);
   });
 

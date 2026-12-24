@@ -79,6 +79,9 @@ export const ISSUE_CLOUDWATCH_LOG_GROUP_NO_RETENTION = 'Log Group With No Retent
 // the detector does not run (rightsizingEnabled()
 // in cost-optimization.service.ts), so no row carries this identity yet.
 export const ISSUE_EC2_RIGHTSIZING = 'EC2 Rightsizing';
+// C4b-on: an instance only AWS reports idle. Named in ON-2 so every reader already hides it
+// from plans without EC2 rightsizing (cost-finding-visibility.ts); no detector writes it until ON-5.
+export const ISSUE_EC2_AWS_IDLE = 'Idle instance, reported by AWS';
 // EKS extended support (Stage A: ecs-eks/eks-extended-support-stage-a.md). A new
 // id; eks_capacity and eks_underutilized_nodes stay planned.
 export const ISSUE_EKS_EXTENDED_SUPPORT = 'EKS Extended Support';
@@ -452,14 +455,15 @@ export interface OptimizationRuleSummary {
  * Deliberately does not hardcode "30" anywhere -- these numbers are derived
  * from OPTIMIZATION_RULES so they can never drift from what's actually
  * registered (see optimization-rules.test.ts for the guard that keeps the
- * registry itself matching the product-approved rule set).
+ * registry itself matching the product-approved rule set). `rules`: the catalog the
+ * caller serves, when it is not the whole registry (visibleOptimizationRules).
  */
-export function getOptimizationRuleSummary(): OptimizationRuleSummary {
-  const implementedCount = OPTIMIZATION_RULES.filter((r) => r.status === 'implemented').length;
-  const plannedCount = OPTIMIZATION_RULES.length - implementedCount;
+export function getOptimizationRuleSummary(rules: readonly OptimizationRule[] = OPTIMIZATION_RULES): OptimizationRuleSummary {
+  const implementedCount = rules.filter((r) => r.status === 'implemented').length;
+  const plannedCount = rules.length - implementedCount;
 
   const services = OPTIMIZATION_RULE_SERVICES.map((service) => {
-    const rulesForService = OPTIMIZATION_RULES.filter((r) => r.service === service);
+    const rulesForService = rules.filter((r) => r.service === service);
     return {
       service,
       displayName: serviceDisplayName(service),
@@ -470,7 +474,7 @@ export function getOptimizationRuleSummary(): OptimizationRuleSummary {
   });
 
   return {
-    totalRules: OPTIMIZATION_RULES.length,
+    totalRules: rules.length,
     implementedCount,
     plannedCount,
     services,
