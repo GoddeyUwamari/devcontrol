@@ -265,7 +265,7 @@ export class CostRecommendationsController {
    */
   async getOptimizationRules(req: Request, res: Response): Promise<void> {
     try {
-      const organizationId = (req as any).user?.organizationId;
+      const organizationId = req.user?.organizationId;
       const catalog = visibleOptimizationRules(getOptimizationRules(), !!organizationId && (await rightsizingVisibleFor(organizationId)));
       const rules = catalog.map((rule) => {
         const parameters = OPTIMIZATION_RULE_PARAMETERS.filter((p) => p.ruleId === rule.id).map((p) => ({

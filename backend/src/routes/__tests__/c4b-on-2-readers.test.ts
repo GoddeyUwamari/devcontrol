@@ -76,10 +76,12 @@ const rightsizingMetadata = (account: string, resource: string) => ({
 
 interface Rec { resource: string; issue: string; status?: string; savings?: number; severity?: string; type?: string; metadata?: unknown }
 
+/** A decided row was decided an hour ago, before its detection (a minute ago): no seeded time falls inside a read. */
 async function insertRec(orgId: string, rec: Rec): Promise<string> {
   const { rows } = await pool.query(
-    `INSERT INTO cost_recommendations (organization_id, resource_id, resource_name, resource_type, issue, description, potential_savings, severity, aws_region, metadata, status)
-     VALUES ($1, $2, $2, $3, $4, 'placeholder', $5, $6, 'us-east-1', $7, $8) RETURNING id`,
+    `INSERT INTO cost_recommendations (organization_id, resource_id, resource_name, resource_type, issue, description, potential_savings, severity, aws_region, metadata, status, created_at, updated_at)
+     SELECT $1, $2, $2, $3, $4, 'placeholder', $5, $6, 'us-east-1', $7, $8, seeded.at, seeded.at
+       FROM (SELECT NOW() - CASE WHEN $8 = 'ACTIVE' THEN interval '0' ELSE interval '1 hour' END AS at) seeded RETURNING id`,
     [orgId, rec.resource, rec.type ?? 'EC2', rec.issue, rec.savings ?? 0, rec.severity ?? 'LOW',
       rec.metadata === undefined ? '{}' : JSON.stringify(rec.metadata), rec.status ?? 'ACTIVE']
   );
@@ -89,7 +91,7 @@ async function insertRec(orgId: string, rec: Rec): Promise<string> {
 async function insertDetection(orgId: string, rec: Rec, runId: string): Promise<void> {
   await pool.query(
     `INSERT INTO cost_finding_detections (organization_id, resource_id, issue, run_id, outcome, observed_at, detected_at, resource_name, resource_type, aws_region, description, potential_savings, severity, metadata)
-     VALUES ($1, $2, $3, $4, 'detected', NOW() + interval '1 second', NOW() + interval '1 second', $2, 'EC2', 'us-east-1', 'placeholder', $5, $6, $7)`,
+     VALUES ($1, $2, $3, $4, 'detected', NOW() - interval '1 minute', NOW() - interval '1 minute', $2, 'EC2', 'us-east-1', 'placeholder', $5, $6, $7)`,
     [orgId, rec.resource, rec.issue, runId, rec.savings ?? 0, rec.severity ?? 'LOW', JSON.stringify(rec.metadata ?? {})]
   );
 }
