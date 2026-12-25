@@ -336,7 +336,8 @@ export function neutralSpendLine(section: ContextSection<CostSpendEvidence>): st
 
 /**
  * The Costs CSV's first line. A consolidated bill whose scope is current names the whole bill, with the
- * account count as today's and its date: the file can cover earlier months (founder ruling 4, 2026-12-25).
+ * account count (the connected account included) and the date the scope was read, never the export's date:
+ * the file can cover earlier months (founder ruling, 2026-12-25).
  * One account, or a scope that is unknown, pending, undated or out of date: the line without any scope.
  */
 export function csvBasisLine(summary: Pick<CostSummary, 'spend' | 'billingScopePending' | 'billingScopeAsOf'> | undefined, note: string): string {
@@ -345,7 +346,7 @@ export function csvBasisLine(summary: Pick<CostSummary, 'spend' | 'billingScopeP
   const asOf = new Date(summary?.billingScopeAsOf ?? NaN)
   if (!bill || Number.isNaN(asOf.getTime())) return `${base} · ${note}`
   const day = asOf.toLocaleDateString('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric', year: 'numeric' })
-  return `${base}, whole AWS bill (currently ${bill.accountCount} accounts, as of ${day}) · ${note}`
+  return `${base}, whole AWS bill (${bill.accountCount} accounts as of ${day}) · ${note}`
 }
 
 /** Added after a coverage row's existing text when the bill is consolidated: inventory and security cover the connected account only. */

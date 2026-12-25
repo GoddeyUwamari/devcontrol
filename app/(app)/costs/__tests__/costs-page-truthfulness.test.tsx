@@ -579,7 +579,7 @@ describe('Costs page -- trend basis', () => {
     const scope = { kind: 'cost_explorer', connectedAccountId: null, linkedAccountFilter: 'none', regions: 'all', consolidatedBilling: true, linkedAccountCount: 2 }
     const plain = await exported({ spend, monthOverMonth: mom(0, 0) })
     const payer = await exported({ spend: { ...spend, scope }, monthOverMonth: mom(0, 0), billingScopeAsOf: '2026-12-07T00:30:00.000Z' })
-    expect(payer[0]).toBe('"AWS Cost Explorer daily totals, whole AWS bill (currently 3 accounts, as of Dec 7, 2026) · After credits and refunds; amounts below $0 count as $0"')
+    expect(payer[0]).toBe('"AWS Cost Explorer daily totals, whole AWS bill (3 accounts as of Dec 7, 2026) · After credits and refunds; amounts below $0 count as $0"')
     expect(payer.slice(1)).toEqual(plain.slice(1))
     expect(plain.length).toBeGreaterThan(2)
     click.mockRestore()

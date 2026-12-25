@@ -192,17 +192,17 @@ describe('R1: the summary sentence', () => {
     const plain = (consolidatedBill?: { accountCount: number; asOf: string }, d = days) =>
       summarySentence(facts({ costTrend: available(SOURCES.trend, { days: d, ...(consolidatedBill ? { consolidatedBill } : {}) }) })).plain;
 
-    it("names the whole bill, with the count as today's and its UTC date; the rest of the sentence is unchanged", () => {
+    it("names the whole bill, with the count and the UTC date it was read (not the report's date); the rest of the sentence is unchanged", () => {
       const today = plain();
       expect(today).toMatch(/^Spend for the 7 finished days was \$7\.00/);
-      expect(plain({ accountCount: 3, asOf: '2026-11-16T00:30:00.000Z' }))
-        .toBe(today.replace('Spend for', 'Spend on your whole AWS bill (currently 3 accounts, as of Nov 16, 2026) for'));
+      expect(plain({ accountCount: 3, asOf: '2026-11-15T23:30:00.000Z' }))
+        .toBe(today.replace('Spend for', 'Spend on your whole AWS bill (3 accounts as of Nov 15, 2026) for'));
     });
 
     it('one finished day', () => {
       const oneDay = trend(day => ({ state: day === '2026-11-09' ? 'final' : 'not_reported', services: { EC2: 1 } }));
       expect(plain({ accountCount: 2, asOf: '2026-11-16T09:00:00.000Z' }, oneDay))
-        .toMatch(/^Spend on your whole AWS bill \(currently 2 accounts, as of Nov 16, 2026\) for the 1 finished day was \$1\.00/);
+        .toMatch(/^Spend on your whole AWS bill \(2 accounts as of Nov 16, 2026\) for the 1 finished day was \$1\.00/);
     });
 
     it('no known consolidated scope: no word about whose bill it is', () => {

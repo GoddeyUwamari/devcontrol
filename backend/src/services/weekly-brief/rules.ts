@@ -308,14 +308,14 @@ function deliverySentence(d: AvailableDelivery): string {
 }
 
 /**
- * " on your whole AWS bill (currently 3 accounts, as of Dec 7, 2026)" for a
- * consolidated bill, else "". The count is today's, not the week's, so it
- * carries its own date (founder ruling 4, 2026-12-25). Any other scope says
- * nothing about whose bill it is.
+ * " on your whole AWS bill (3 accounts as of Dec 7, 2026)" for a
+ * consolidated bill, else "". The count includes the connected account. The date
+ * is when the scope was read, never the report's date or the week's (founder
+ * ruling, 2026-12-25). Any other scope says nothing about whose bill it is.
  */
 function billWords(c: Extract<CostFacts, { state: 'available' }>): string {
   const bill = c.consolidatedBill;
-  return bill ? ` on your whole AWS bill (currently ${bill.accountCount} accounts, as of ${formatDateWithYear(bill.asOf)})` : '';
+  return bill ? ` on your whole AWS bill (${bill.accountCount} accounts as of ${formatDateWithYear(bill.asOf)})` : '';
 }
 
 function spendSentence(c: CostFacts): string | null {

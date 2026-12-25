@@ -296,9 +296,9 @@ describe('csvBasisLine', () => {
   const NEUTRAL = `AWS Cost Explorer daily totals · ${NOTE}`
   const READ_AT = '2026-12-07T00:30:00.000Z'
 
-  it("a consolidated bill: the whole bill, the count as today's, and its UTC date", () => {
+  it("a consolidated bill: the whole bill, the count with the connected account in it (2 linked + 1), and the UTC date it was read", () => {
     expect(csvBasisLine({ spend: section(consolidated(2)), billingScopeAsOf: READ_AT }, NOTE))
-      .toBe(`AWS Cost Explorer daily totals, whole AWS bill (currently 3 accounts, as of Dec 7, 2026) · ${NOTE}`)
+      .toBe(`AWS Cost Explorer daily totals, whole AWS bill (3 accounts as of Dec 7, 2026) · ${NOTE}`)
   })
 
   it.each<[string, Parameters<typeof csvBasisLine>[0]]>([
