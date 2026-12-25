@@ -42,7 +42,7 @@ import { monthHasUnfinishedDays, monthName, monthOnly, periodWords, type CostMon
 import { noUrgentFindingsLine, reviewedFindingsLine } from './top-risk-selection';
 import { collectEvidence, fingerprintSections, sectionOf } from './ai/evidence/registry';
 import { defaultEvidenceRegistry } from './ai/evidence/providers';
-import { INVENTORY_ESTIMATE_RULE, LOW_ACTIVITY_FINDING_RULE, renderEvidence, statusPhrase, untrustedBlock, UNTRUSTED_TEXT_RULE } from './ai/evidence/render';
+import { ACCOUNT_ID_RULE, INVENTORY_ESTIMATE_RULE, LOW_ACTIVITY_FINDING_RULE, renderEvidence, statusPhrase, untrustedBlock, UNTRUSTED_TEXT_RULE } from './ai/evidence/render';
 import { inventoryRunRateCoverageText, inventoryTotalBasis } from './inventory-cost';
 import type { EvidenceBundle } from './ai/evidence/types';
 import { SECURITY_EVALUATION_MAX_AGE_SECONDS as EVALUATION_MAX_AGE, topRiskTitle, type PostureCountsEvidence, type TopRiskEvidence } from './ai/evidence/providers/security';
@@ -61,7 +61,7 @@ const EMPTY_FIELDS: StructuredDashboardSummary = {
 /** Bump when the prompt or the facts it is built from change, so cached prose is not reused. */
 // v6: "Never show $0" -- open findings with no estimate total are stated as having no dollar estimate.
 // v8: cost anomalies are "not included in this summary", no longer "not detected".
-const PROMPT_VERSION = 'dashboard-summary-v8';
+const PROMPT_VERSION = 'dashboard-summary-v9';
 
 /** Evidence budget for the summary prompt, in estimated tokens. */
 export const SUMMARY_EVIDENCE_BUDGET_TOKENS = 6_000;
@@ -225,7 +225,7 @@ export class AISummaryService {
         return this.result(cached.fields, cached.timestamp, systemStatus);
       }
 
-      const fields = await this.buildSummary(sections, evidence);
+      const fields = await this.buildSummary(organizationId, sections, evidence);
       const timestamp = Date.now();
       this.cache.set(organizationId, { fields, fingerprint, timestamp });
       return this.result(fields, timestamp, systemStatus);
@@ -474,8 +474,8 @@ export class AISummaryService {
     return { topRisk: null, topRiskStatus: evaluatedAndEmpty ? 'none_identified' : 'unavailable' };
   }
 
-  private async buildSummary(sections: DashboardSections, evidence: EvidenceBundle): Promise<SummaryFields> {
-    // MA-D13: the model is told "ending 1234", never a full AWS account ID.
+  private async buildSummary(organizationId: string, sections: DashboardSections, evidence: EvidenceBundle): Promise<SummaryFields> {
+    // MA-D13: the model gets an account's last four digits, never a full AWS account ID.
     const visible = hideAwsAccountIds({ sections, evidence });
     const facts = this.buildFactLines(visible.sections);
     const topUntrusted = (visible.sections.accountFindings.untrusted ?? []).filter((u) => u.field === 'top title');
@@ -492,7 +492,7 @@ export class AISummaryService {
       `generic advice or filler. Each field should be a short, plain-English clause or sentence, ` +
       `not a list. If a fact needed for a field is not present below, leave that field null ` +
       `rather than guessing.\n\n` +
-      `Evidence rules:\n${EVIDENCE_CLAIM_RULES.split('\n').map(rule => `- ${rule}`).join('\n')}\n- ${UNTRUSTED_TEXT_RULE}\n- ${LOW_ACTIVITY_FINDING_RULE}\n- ${INVENTORY_ESTIMATE_RULE}\n\n` +
+      `Evidence rules:\n${EVIDENCE_CLAIM_RULES.split('\n').map(rule => `- ${rule}`).join('\n')}\n- ${UNTRUSTED_TEXT_RULE}\n- ${ACCOUNT_ID_RULE}\n- ${LOW_ACTIVITY_FINDING_RULE}\n- ${INVENTORY_ESTIMATE_RULE}\n\n` +
       `Fields to populate:\n` +
       `- overallHealth: the composite System Intelligence score (if present) plus a brief ` +
       `clause of context on what's driving it.\n` +
@@ -502,7 +502,7 @@ export class AISummaryService {
       `Facts:\n${facts.map((f) => `- ${f}`).join('\n')}${fence}\n\n` +
       renderEvidence(visible.evidence, { except: SUMMARY_FACT_PROVIDERS });
 
-    const outcome = await this.aiInsightsService.summarizeDashboard(prompt);
+    const outcome = await this.aiInsightsService.summarizeDashboard(prompt, organizationId);
     const fields = outcome.fields ?? EMPTY_FIELDS;
     const risk = this.topRiskFor(sections);
 

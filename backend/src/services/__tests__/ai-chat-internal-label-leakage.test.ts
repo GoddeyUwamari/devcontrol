@@ -11,6 +11,7 @@
  * text shown to users directly.
  */
 import { setModelClientForTests } from '../ai/model-client';
+import { setConnectionReaderForTests } from '../ai/account-id-guard';
 import { Pool } from 'pg';
 import { AIChatService, ChatContext, COMPARISON_BASIS, ContextSection } from '../ai-chat.service';
 import { AIChatContextRepository } from '../../repositories/ai-chat-context.repository';
@@ -142,10 +143,12 @@ async function finalModelInput(context: ChatContext, question = 'What is my AWS 
     abort: () => undefined,
   });
   setModelClientForTests({ messages: { stream, create: jest.fn() } } as never);
+  setConnectionReaderForTests(async () => []);
   try {
-    for await (const _chunk of service.chat([{ role: 'user', content: question }], context)) { /* drain */ }
+    for await (const _chunk of service.chat([{ role: 'user', content: question }], context, 'org-fixture')) { /* drain */ }
   } finally {
     setModelClientForTests(undefined);
+    setConnectionReaderForTests(undefined);
   }
 
   expect(stream).toHaveBeenCalledTimes(1);
@@ -205,7 +208,7 @@ describe('the non-LLM fallback text shown to users never exposes internal identi
   ])('%s question', async (_label, question) => {
     for (const context of [everyStateContext(), estimatedCostContext()]) {
       const chunks: string[] = [];
-      for await (const chunk of new AIChatService({} as Pool).chat([{ role: 'user', content: question }], context)) chunks.push(chunk);
+      for await (const chunk of new AIChatService({} as Pool).chat([{ role: 'user', content: question }], context, 'org-fixture')) chunks.push(chunk);
       expectNoInternalLabels(chunks.join(''));
     }
   });

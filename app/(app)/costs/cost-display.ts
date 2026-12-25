@@ -8,7 +8,7 @@
  * (spend.data.monthState, cost-month-state.ts): "no billed days yet" is never
  * shown as $0.
  */
-import type { ContextSection, CostMonthOverMonthEvidence, CostMonthState, CostSpendEvidence } from '@/lib/types'
+import type { ContextSection, CostMonthOverMonthEvidence, CostMonthState, CostSpendEvidence, CostSummary } from '@/lib/types'
 import { annualizeMonthly, formatSavingsCurrency, formatUsdCents } from '@/lib/utils'
 
 /** Cents precision, so a real sub-dollar amount never reads as "$0"; negatives (credits) keep their sign. */
@@ -332,6 +332,20 @@ export function neutralSpendLine(section: ContextSection<CostSpendEvidence>): st
   const period = spendPeriodLabel(section)
   const asOf = costAsOfTime(section.asOf)
   return ['Cost Explorer', ...(period ? [period] : []), ...(asOf ? [`as of ${asOf}`] : [])].join(' · ')
+}
+
+/**
+ * The Costs CSV's first line. A consolidated bill whose scope is current names the whole bill, with the
+ * account count as today's and its date: the file can cover earlier months (founder ruling 4, 2026-12-25).
+ * One account, or a scope that is unknown, pending, undated or out of date: the line without any scope.
+ */
+export function csvBasisLine(summary: Pick<CostSummary, 'spend' | 'billingScopePending' | 'billingScopeAsOf'> | undefined, note: string): string {
+  const base = 'AWS Cost Explorer daily totals'
+  const bill = billingScopePendingFor(summary?.spend, summary?.billingScopePending) ? null : consolidatedBillOf(summary?.spend)
+  const asOf = new Date(summary?.billingScopeAsOf ?? NaN)
+  if (!bill || Number.isNaN(asOf.getTime())) return `${base} · ${note}`
+  const day = asOf.toLocaleDateString('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric', year: 'numeric' })
+  return `${base}, whole AWS bill (currently ${bill.accountCount} accounts, as of ${day}) · ${note}`
 }
 
 /** Added after a coverage row's existing text when the bill is consolidated: inventory and security cover the connected account only. */

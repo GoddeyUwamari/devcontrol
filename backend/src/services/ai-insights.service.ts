@@ -103,12 +103,12 @@ export class AIInsightsService {
    * API key, the call fails, or the answer is not one valid tool call, so the
    * caller shows only its deterministic fields.
    */
-  async generateStructuredDashboardSummary(prompt: string): Promise<StructuredDashboardSummary | null> {
-    return (await this.summarizeDashboard(prompt)).fields;
+  async generateStructuredDashboardSummary(prompt: string, organizationId: string): Promise<StructuredDashboardSummary | null> {
+    return (await this.summarizeDashboard(prompt, organizationId)).fields;
   }
 
   /** As generateStructuredDashboardSummary(), saying who wrote the result. */
-  async summarizeDashboard(prompt: string): Promise<DashboardSummaryOutcome> {
+  async summarizeDashboard(prompt: string, organizationId: string): Promise<DashboardSummaryOutcome> {
     if (!getModelClient()) {
       console.log('[AI Insights] No API key - skipping dashboard summary');
       return { fields: null, source: 'ai_unavailable' };
@@ -117,7 +117,7 @@ export class AIInsightsService {
     const result = await runModel(
       'dashboard_summary',
       'dashboard_summary',
-      { messages: [{ role: 'user', content: `${prompt}${TOOL_INSTRUCTION}` }], tools: [DASHBOARD_SUMMARY_TOOL] },
+      { organizationId, messages: [{ role: 'user', content: `${prompt}${TOOL_INSTRUCTION}` }], tools: [DASHBOARD_SUMMARY_TOOL] },
       (outcome): Interpretation<StructuredDashboardSummary> => {
         if (outcome.kind === 'text') return { ok: false, reason: 'no_tool_call' };
         const call = outcome.calls.find((c) => c.name === DASHBOARD_SUMMARY_TOOL_NAME);

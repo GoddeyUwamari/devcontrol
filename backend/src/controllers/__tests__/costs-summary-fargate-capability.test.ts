@@ -124,3 +124,38 @@ describe('GET /costs/summary: fargateSpendBreakdown and billingScopePending toge
       expect(JSON.stringify({ ...body, data: rest })).toBe(JSON.stringify(baseline));
     });
 });
+
+// MA-D13 copy (founder ruling 4, 2026-12-25): the consolidated count's own date, for the Costs CSV.
+describe('GET /costs/summary: billingScopeAsOf', () => {
+  const AS_OF = '2026-12-07T08:00:00.000Z';
+  function summaryWith(scope: Record<string, unknown>, bill: { accountCount: number; asOf: string } | null | Error) {
+    jest.spyOn(AIChatContextRepository.prototype, 'gatherCostContext').mockResolvedValue({
+      costs: {
+        state: 'available', costExplorer: { state: 'available', reason: null, code: null }, monthState: { reason: null },
+        scope: { kind: 'cost_explorer', connectedAccountId: null, linkedAccountFilter: 'none', regions: 'all', ...scope },
+      },
+    } as never);
+    jest.spyOn(awsCostService, 'billingScopePending').mockResolvedValue(false);
+    const lookup = jest.spyOn(awsCostService, 'currentConsolidatedBill');
+    if (bill instanceof Error) lookup.mockRejectedValue(bill); else lookup.mockResolvedValue(bill);
+    return lookup;
+  }
+  const payer = { consolidatedBilling: true, linkedAccountCount: 2 };
+
+  it('a consolidated bill whose scope is current: when it was read, and no Cost Explorer request', async () => {
+    summaryWith(payer, { accountCount: 3, asOf: AS_OF });
+    expect((await costSummary()).data.billingScopeAsOf).toBe(AS_OF);
+    expect(mockCostExplorerSend).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, Record<string, unknown>, { accountCount: number; asOf: string } | null | Error]>([
+    ['out of date or being read again', payer, null],
+    ['a count that changed since', payer, { accountCount: 4, asOf: AS_OF }],
+    ['a failed lookup', payer, new Error('x')],
+    ['one account', { consolidatedBilling: false }, { accountCount: 3, asOf: AS_OF }],
+    ['unknown', { consolidatedBilling: 'unknown' }, { accountCount: 3, asOf: AS_OF }],
+  ])('absent: %s', async (_name, scope, bill) => {
+    summaryWith(scope, bill);
+    expect('billingScopeAsOf' in (await costSummary()).data).toBe(false);
+  });
+});

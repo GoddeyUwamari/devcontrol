@@ -5,7 +5,7 @@
  */
 import fs from 'fs';
 import path from 'path';
-import { awsAccountEnding, awsAccountLast4, hideAwsAccountIds } from '../awsAccountId';
+import { awsAccountEnding, awsAccountLast4, hideAwsAccountIds, maskAccountIds, mentionsAccountId } from '../awsAccountId';
 
 const ID = '111122223333';
 const OTHER = '444455556666';
@@ -41,16 +41,16 @@ describe('hideAwsAccountIds', () => {
       `two: arn:aws:iam::${ID}:root, arn:aws:iam::${OTHER}:root`,
       'arn:aws:s3:::plain-bucket',
     ])).toEqual([
-      'arn:aws:iam::ending 3333:user/someone',
-      'arn:aws-us-gov:sns:us-gov-west-1:ending 6666:topic',
-      'two: arn:aws:iam::ending 3333:root, arn:aws:iam::ending 6666:root',
+      'arn:aws:iam::…3333:user/someone',
+      'arn:aws-us-gov:sns:us-gov-west-1:…6666:topic',
+      'two: arn:aws:iam::…3333:root, arn:aws:iam::…6666:root',
       'arn:aws:s3:::plain-bucket',
     ]);
   });
 
   it('every other mention of the connected ID is hidden, whatever the order', () => {
     expect(hideAwsAccountIds({ text: `cdk-assets-${ID}-us-east-1, ${ID}.dkr.ecr and ${ID}`, scope: { connectedAccountId: ID } }))
-      .toEqual({ text: 'cdk-assets-ending 3333-us-east-1, ending 3333.dkr.ecr and ending 3333', scope: { connectedAccountId: 'ending 3333' } });
+      .toEqual({ text: 'cdk-assets-…3333-us-east-1, …3333.dkr.ecr and ending 3333', scope: { connectedAccountId: 'ending 3333' } });
   });
 
   it('other digit runs are left alone: timestamps, longer numbers, numbers', () => {
@@ -65,6 +65,43 @@ describe('hideAwsAccountIds', () => {
     const before = JSON.stringify(input);
     expect(hideAwsAccountIds(input).at).toBe(at);
     expect(JSON.stringify(input)).toBe(before);
+  });
+});
+
+describe('maskAccountIds: "…3333" inside an ARN or a name, "ending 3333" on its own', () => {
+  it.each([
+    [`Is ${ID} scanned?`, 'Is ending 3333 scanned?'],
+    [`It is ${ID}.`, 'It is ending 3333.'],
+    [`(${ID}), "${ID}"`, '(ending 3333), "ending 3333"'],
+    [`Account:${ID}`, 'Account:ending 3333'],
+    ['1111-2222-3333 and 1111 2222 3333', 'ending 3333 and ending 3333'],
+    ['1111\u20112222\u20113333', 'ending 3333'],
+    ['1111%202222%203333', 'ending 3333'],
+    [`arn:aws:ec2:us-east-1:${ID}:instance/i-0abc`, 'arn:aws:ec2:us-east-1:…3333:instance/i-0abc'],
+    [`arn%3Aaws%3Aiam%3A%3A${ID}%3Arole%2Fx`, 'arn%3Aaws%3Aiam%3A%3A…3333%3Arole%2Fx'],
+    [`cdk-assets-${ID}-us-east-1`, 'cdk-assets-…3333-us-east-1'],
+    [`logs-${ID}`, 'logs-…3333'],
+    [`https://sqs.us-east-1.amazonaws.com/${ID}/queue`, 'https://sqs.us-east-1.amazonaws.com/…3333/queue'],
+    [`id=%20${ID}`, 'id=%20…3333'],
+    [JSON.stringify({ note: `line\n${ID}`, accountId: ID }), '{"note":"line\\nending 3333","accountId":"ending 3333"}'],
+    [`\\u0020${ID}`, '\\u0020ending 3333'],
+  ])('%s', (text, expected) => {
+    expect(mentionsAccountId(text, [ID])).toBe(true);
+    expect(maskAccountIds(text, [ID])).toBe(expected);
+    expect(mentionsAccountId(expected, [ID])).toBe(false);
+  });
+
+  it('several IDs in one text; with no IDs nothing changes', () => {
+    expect(maskAccountIds(`${ID} and ${OTHER}`, [ID, OTHER])).toBe('ending 3333 and ending 6666');
+    expect(maskAccountIds(`${ID}`, [])).toBe(ID);
+    expect(mentionsAccountId(ID, [])).toBe(false);
+  });
+
+  it.each([
+    `backup-${STAMP}`, `9${ID}`, `${ID}4`, '1766102400000', '$1,111.22 on 2222-33-33', 'i-0123456789abcdef0', OTHER,
+    '1111-2222-3334', '1111,2222,3333', '3333', '42 instances, 99.95%', '2026-12-25T00:00:00.000Z',
+  ])('left byte for byte: %s', (text) => {
+    expect(maskAccountIds(text, [ID])).toBe(text);
   });
 });
 

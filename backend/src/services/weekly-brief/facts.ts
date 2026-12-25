@@ -181,6 +181,8 @@ export type CostFacts =
       undetermined: string[];
       comparison: CostComparison;
       services: ServiceLines;
+      /** Present only for a consolidated bill whose scope is known today: the account count now, and when it was read. */
+      consolidatedBill?: { accountCount: number; asOf: string };
     }
   | { state: 'not_connected' }
   | { state: 'unavailable'; reason: string }
@@ -293,6 +295,7 @@ export function costFacts(section: WeeklyEvidence['costTrend'], window: DayWindo
     undetermined,
     comparison,
     services,
+    ...(section.data.consolidatedBill ? { consolidatedBill: section.data.consolidatedBill } : {}),
   };
 }
 

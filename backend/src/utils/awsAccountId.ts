@@ -43,6 +43,54 @@ const ACCOUNT_ID_FIELDS: ReadonlySet<string> = new Set(['connectedAccountId', 'a
 /** The account field of any ARN, in every partition: arn:aws:iam::123456789012:user/x. */
 const ARN_ACCOUNT = /(arn:[a-z0-9-]+:[a-z0-9-]*:[a-z0-9-]*:)(\d{12})(?!\d)/gi;
 
+/** "…1234": how an account ID reads inside an ARN or a resource name (founder ruling 1, 2026-12-25). */
+function maskInsideName(id: string): string {
+  return `…${id.slice(-4)}`;
+}
+
+/** What may stand between an ID's groups of four: 1234-5678-9012, 1234 5678 9012, their typographic and URL-encoded forms. */
+const GROUP_SEPARATOR = '(?:[\\s\\u2010-\\u2015\\u2212-]|%20|%2D)?';
+/**
+ * Not in the middle of a longer number. The digits that end an escape (%20,
+ * \u0020) belong to the escape, not to a number.
+ */
+const NO_DIGIT_BEFORE = '(?:(?<!\\d)|(?<=%[0-9a-f]{2})|(?<=\\\\u[0-9a-f]{4}))';
+
+/** Every way one of `ids` can be written in text, or null when there are none. Each must be 12 digits. */
+function accountMentions(ids: Iterable<string>): RegExp | null {
+  const forms = [...new Set(ids)].map((id) => [id.slice(0, 4), id.slice(4, 8), id.slice(8)].join(GROUP_SEPARATOR));
+  return forms.length > 0 ? new RegExp(`${NO_DIGIT_BEFORE}(?:${forms.join('|')})(?!\\d)`, 'gi') : null;
+}
+
+/** Text right before an ID that makes it part of a name, path or ARN (an escaped \n, \r or \t is white space, not a letter). */
+const NAME_BEFORE = /(?:[a-z_/@%-]|%[0-9a-f]{2})$/i;
+const ESCAPED_SPACE_BEFORE = /\\[nrt]$/;
+/** Text right after an ID that makes it part of a name, path or ARN. */
+const NAME_AFTER = /^(?:[a-z_/@%-]|[.:][a-z0-9/*])/i;
+
+/**
+ * `text` with every mention of `ids` (12-digit AWS account IDs) shortened to
+ * the last four digits, bare, dashed, spaced or URL-encoded: "…1234" inside an
+ * ARN or a resource name, "ending 1234" on its own. Nothing else changes:
+ * another 12-digit number, a longer number, an amount or a date stays.
+ */
+export function maskAccountIds(text: string, ids: Iterable<string>): string {
+  const mentions = accountMentions(ids);
+  if (!mentions) return text;
+  return text.replace(mentions, (match: string, offset: number) => {
+    const id = match.slice(-4);
+    const before = text.slice(Math.max(0, offset - 6), offset);
+    const after = text.slice(offset + match.length, offset + match.length + 2);
+    const inName = (NAME_BEFORE.test(before) && !ESCAPED_SPACE_BEFORE.test(before)) || NAME_AFTER.test(after);
+    return inName ? maskInsideName(id) : `ending ${id}`;
+  });
+}
+
+/** Whether `text` still names one of `ids` in full, in any form maskAccountIds() shortens. */
+export function mentionsAccountId(text: string, ids: Iterable<string>): boolean {
+  return accountMentions(ids)?.test(text) ?? false;
+}
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (value === null || typeof value !== 'object') return false;
   const prototype = Object.getPrototypeOf(value);
@@ -66,21 +114,23 @@ function collectAccountIds(value: unknown, found: Set<string>): void {
  * inputs, before any text is cut to length:
  *   - a connectedAccountId / accountId field becomes "ending 1234" (null when
  *     malformed, which the prompts state as unknown);
- *   - the account field of an ARN becomes "ending 1234", whichever account;
- *   - any other mention of an ID those fields hold (a bucket name, a queue URL,
- *     the customer's own question) becomes "ending 1234".
+ *   - the account field of an ARN becomes "…1234", whichever account;
+ *   - any other mention of an ID those fields hold is shortened by
+ *     maskAccountIds(): "…1234" inside a resource name, "ending 1234" in a
+ *     sentence.
  * Other 12-digit runs are left alone: they may be timestamps or amounts. The
  * input is never changed, so what the customer sees keeps its own values.
+ *
+ * This knows only the IDs its input names. The outbound guard
+ * (services/ai/account-id-guard.ts) covers the workspace's IDs from the
+ * database, on every request.
  */
 export function hideAwsAccountIds<T>(input: T): T {
   const ids = new Set<string>();
   collectAccountIds(input, ids);
-  const mentions = ids.size > 0 ? new RegExp(`(?<!\\d)(?:${[...ids].join('|')})(?!\\d)`, 'g') : null;
 
-  const hideText = (text: string): string => {
-    const arnsHidden = text.replace(ARN_ACCOUNT, (_match, prefix: string, id: string) => `${prefix}${awsAccountEnding(id)}`);
-    return mentions ? arnsHidden.replace(mentions, (id) => `${awsAccountEnding(id)}`) : arnsHidden;
-  };
+  const hideText = (text: string): string =>
+    maskAccountIds(text.replace(ARN_ACCOUNT, (_match, prefix: string, id: string) => `${prefix}${maskInsideName(id)}`), ids);
   const hide = (value: unknown): unknown => {
     if (typeof value === 'string') return hideText(value);
     if (Array.isArray(value)) return value.map(hide);

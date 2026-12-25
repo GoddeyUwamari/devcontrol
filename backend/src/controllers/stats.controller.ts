@@ -32,6 +32,24 @@ async function billingScopePendingFor(organizationId: string, costs: ChatCostSec
   }
 }
 
+/**
+ * When the consolidated scope this summary shows was read (MA-D13 copy, founder
+ * ruling 4, 2026-12-25), for copy that states the account count with its date
+ * (the Costs CSV). From the cost service's cache only: no Cost Explorer
+ * request. Null for any other scope, one that is out of date or being read
+ * again, a count that changed since, or a lookup error.
+ */
+async function billingScopeAsOfFor(organizationId: string, costs: ChatCostSection): Promise<string | null> {
+  const scope = costs.scope;
+  if (scope?.kind !== 'cost_explorer' || scope.consolidatedBilling !== true || typeof scope.linkedAccountCount !== 'number') return null;
+  try {
+    const bill = await awsCostService.currentConsolidatedBill(organizationId);
+    return bill && bill.accountCount === scope.linkedAccountCount + 1 ? bill.asOf : null;
+  } catch {
+    return null;
+  }
+}
+
 const deploymentsRepo = new DeploymentsRepository();
 const VALID_TREND_RANGES: CostTrendRange[] = ['7d', '30d', '90d', '6mo', '1yr'];
 
@@ -271,7 +289,9 @@ export class StatsController {
       // otherwise, so every other response is byte-for-byte what it was) tells the page to ask once
       // more; that second answer comes from the backend's caches, with no Cost Explorer request.
       const pending = await billingScopePendingFor(organizationId, costs) ? { billingScopePending: true as const } : {};
-      res.json({ success: true, data: { spend, monthOverMonth, monthStateReason, ...notReady, ...fargate, ...pending } });
+      // Present only while the summary shows a consolidated bill whose scope is current.
+      const billingScopeAsOf = await billingScopeAsOfFor(organizationId, costs);
+      res.json({ success: true, data: { spend, monthOverMonth, monthStateReason, ...notReady, ...fargate, ...pending, ...(billingScopeAsOf ? { billingScopeAsOf } : {}) } });
     } catch (error: any) {
       // The raw failure can carry SQL or AWS detail: server log only.
       console.error('[Stats Controller] Cost summary error:', error?.message ?? error);

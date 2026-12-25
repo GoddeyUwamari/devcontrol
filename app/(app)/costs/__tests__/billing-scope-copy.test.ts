@@ -13,7 +13,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import type { CostSummary } from '@/lib/types'
-import { billingScopePendingFor, consolidatedBillOf, costAsOfTime, neutralSpendLine, THIS_ACCOUNT_ONLY } from '../cost-display'
+import { billingScopePendingFor, consolidatedBillOf, csvBasisLine, costAsOfTime, neutralSpendLine, THIS_ACCOUNT_ONLY } from '../cost-display'
 import { consolidatedSpendLine, coverageRows, type CoverageInput } from '../cost-intelligence'
 import { scanCoverageRows, SECURITY_COVERAGE_LINE } from '../../dashboard/scanCoverage'
 import { liveMultiRegionCoverage } from '../../dashboard/__tests__/__fixtures__/multi-region-partial'
@@ -286,5 +286,31 @@ describe('billingScopePending: every scope line takes its neutral form', () => {
     expect(coverageRows({ ...input, spend: { ...input.spend, scopePending: false } }).find((r) => r.id === 'spend')!.detail)
       .toBe(`Your whole AWS bill: this account and 4 linked accounts · Cost Explorer · Dec 1–4 (UTC) · as of ${asOf}`)
     expect(dashRows(section(consolidated(4)), { costScopePending: false }).find((r) => r.key === 'costs')!.lines[0]).toBe(`Whole bill, 5 AWS accounts · ${CAPTION}`)
+  })
+})
+
+// ─── Costs CSV, first line (MA-D13 copy, founder ruling 4, 2026-12-25) ─────
+
+describe('csvBasisLine', () => {
+  const NOTE = 'After credits and refunds; amounts below $0 count as $0'
+  const NEUTRAL = `AWS Cost Explorer daily totals · ${NOTE}`
+  const READ_AT = '2026-12-07T00:30:00.000Z'
+
+  it("a consolidated bill: the whole bill, the count as today's, and its UTC date", () => {
+    expect(csvBasisLine({ spend: section(consolidated(2)), billingScopeAsOf: READ_AT }, NOTE))
+      .toBe(`AWS Cost Explorer daily totals, whole AWS bill (currently 3 accounts, as of Dec 7, 2026) · ${NOTE}`)
+  })
+
+  it.each<[string, Parameters<typeof csvBasisLine>[0]]>([
+    ['one account', { spend: section(SINGLE), billingScopeAsOf: READ_AT }],
+    ['unknown', { spend: section(UNKNOWN), billingScopeAsOf: READ_AT }],
+    ['no scope', { spend: section(undefined), billingScopeAsOf: READ_AT }],
+    ['pending', { spend: section(consolidated(2)), billingScopeAsOf: READ_AT, billingScopePending: true }],
+    ['out of date: no date from the server', { spend: section(consolidated(2)) }],
+    ['a malformed date', { spend: section(consolidated(2)), billingScopeAsOf: 'x' }],
+    ['an inventory estimate', { spend: section(consolidated(2), { provenance: 'estimated' }), billingScopeAsOf: READ_AT }],
+    ['no summary (loading or an error)', undefined],
+  ])('%s: the line without any scope', (_name, summary) => {
+    expect(csvBasisLine(summary, NOTE)).toBe(NEUTRAL)
   })
 })

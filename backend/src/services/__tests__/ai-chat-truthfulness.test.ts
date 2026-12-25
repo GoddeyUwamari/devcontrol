@@ -191,7 +191,7 @@ describe('AIChatService getFallbackResponse (non-LLM degraded path)', () => {
   async function fallbackFor(question: string, context: ChatContext): Promise<string> {
     const service = new AIChatService(pool);
     const chunks: string[] = [];
-    for await (const chunk of service.chat([{ role: 'user', content: question }], context)) {
+    for await (const chunk of service.chat([{ role: 'user', content: question }], context, 'org-fixture')) {
       chunks.push(chunk);
     }
     return chunks.join('');
@@ -322,7 +322,7 @@ describe('AIChatService getFallbackResponse -- section states', () => {
 
   async function fallbackFor(question: string, context: ChatContext): Promise<string> {
     const chunks: string[] = [];
-    for await (const chunk of new AIChatService(pool).chat([{ role: 'user', content: question }], context)) chunks.push(chunk);
+    for await (const chunk of new AIChatService(pool).chat([{ role: 'user', content: question }], context, 'org-fixture')) chunks.push(chunk);
     return chunks.join('');
   }
 

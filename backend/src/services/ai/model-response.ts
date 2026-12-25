@@ -55,6 +55,8 @@ export type ModelErrorCode =
   | 'auth'
   | 'not_found'
   | 'api_error'
+  /** Never sent: the account-ID guard could not run (account-id-guard.ts). */
+  | 'privacy_guard'
   | 'unknown';
 
 export type ModelOutcome =
