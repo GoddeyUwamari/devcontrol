@@ -308,9 +308,11 @@ export type LegacyStatus = 'healthy' | 'degraded' | 'critical' | 'down' | 'unkno
  * was deleted (DRAINING: its tasks are stopping; INACTIVE: gone). Operational Health
  * reads them as stopped, Services Intelligence as not running.
  */
-export const ECS_NEUTRAL_STATES: ReadonlySet<EcsServiceState> = new Set<EcsServiceState>(['scaled_to_zero', 'deleting', 'inactive'])
+const NEUTRAL_STATES = ['scaled_to_zero', 'deleting', 'inactive'] as const satisfies readonly EcsServiceState[]
+export type EcsNeutralState = (typeof NEUTRAL_STATES)[number]
+export const ECS_NEUTRAL_STATES: ReadonlySet<EcsServiceState> = new Set<EcsServiceState>(NEUTRAL_STATES)
 
-export function isEcsNeutralState(state: EcsServiceState | undefined): boolean {
+export function isEcsNeutralState(state: EcsServiceState | undefined): state is EcsNeutralState {
   return state !== undefined && ECS_NEUTRAL_STATES.has(state)
 }
 
