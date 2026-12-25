@@ -148,6 +148,9 @@ export class ScheduledReportsService {
       } catch (error: any) {
         console.error(`[ScheduledReports] Report ${report.id} failed:`, error);
 
+        // Deleted while it ran: no failed run is recorded either.
+        if (!(await isActiveWorkspace(client, report.organization_id))) return;
+
         // Log failed execution
         await this.repository.logExecution({
           scheduled_report_id: report.id,

@@ -109,7 +109,10 @@ it('scheduled report: due, then the workspace is deleted: nothing generated or l
   expect((await pool.query('SELECT count(*)::int AS n FROM scheduled_report_executions WHERE scheduled_report_id = $1', [rows[0].id])).rows[0].n).toBe(0);
 });
 
-it.each([['stays live', false], ['is deleted', true]])('scheduled report: the workspace %s while the report is generated', async (_label, deleted) => {
+it.each([
+  ['stays live', 'succeeds', false, false], ['is deleted', 'succeeds', true, false],
+  ['stays live', 'fails', false, true], ['is deleted', 'fails', true, true],
+])('scheduled report: the workspace %s while the report is generated, and generation %s', async (_label, _outcome, deleted, fails) => {
   const org = await connectedOrg();
   const { rows } = await pool.query(
     `INSERT INTO scheduled_reports (organization_id, name, report_type, schedule_type, schedule_time, delivery_email, email_recipients, delivery_slack, slack_channels, enabled, next_run_at)
@@ -119,19 +122,21 @@ it.each([['stays live', false], ['is deleted', true]])('scheduled report: the wo
   jest.spyOn(internals.repository, 'findDueReports').mockResolvedValue(rows);
   jest.spyOn(internals, 'generateReport').mockImplementation(async () => {
     if (deleted) await organizationService.deleteOrganization(org.id, '00000000-0000-4000-8000-0000000000b1');
+    if (fails) throw new Error('generation failed');
     return { pdf: Buffer.from('x'), recordsProcessed: 1, fileSizeBytes: 1 };
   });
   const email = jest.spyOn(internals, 'deliverViaEmail').mockResolvedValue(undefined);
   const slack = jest.spyOn(internals, 'deliverViaSlack').mockResolvedValue('sent');
   await service.processScheduledReports();
-  const sent = deleted ? 0 : 1;
+  const sent = deleted || fails ? 0 : 1;
+  const status = fails ? 'failed' : 'success';
   expect(email).toHaveBeenCalledTimes(sent);
   expect(slack).toHaveBeenCalledTimes(sent);
   expect((await pool.query('SELECT status, email_sent, slack_sent FROM scheduled_report_executions WHERE scheduled_report_id = $1', [rows[0].id])).rows)
-    .toEqual(deleted ? [] : [{ status: 'success', email_sent: true, slack_sent: true }]);
+    .toEqual(deleted ? [] : [{ status, email_sent: !fails, slack_sent: !fails }]);
   const after = (await pool.query('SELECT * FROM scheduled_reports WHERE id = $1', [rows[0].id])).rows;
   if (deleted) expect(after).toEqual(rows);
-  else expect(after[0].last_run_status).toBe('success');
+  else expect(after[0].last_run_status).toBe(status);
 });
 
 describe('the customer role is never assumed for a deleted workspace (founder ruling L1)', () => {
