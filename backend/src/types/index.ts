@@ -143,14 +143,17 @@ export interface CreateTeamRequest {
 export interface PlatformStats {
   total_services: number;
   active_deployments: number;
-  total_infrastructure_cost: number;
+  /** null only with cost_currency_not_usd: there is no figure to show, never 0. */
+  total_infrastructure_cost: number | null;
   cost_source: SpendProvenance;
   /**
    * Only with cost_source 'estimated': how many resources the inventory estimate covers
    * ("Estimated from K of N priced resources", ruling F-5). null for billed spend.
    */
   cost_estimate_coverage?: { priced_resources: number; total_resources: number; excluded_resources: number; priced_lambda_resources: number } | null;
-  free_tier_remaining: number;
+  free_tier_remaining: number | null;
+  /** Present only when Cost Explorer answered in another currency, or with none (FD-7). */
+  cost_currency_not_usd?: true;
   recent_deployments: Deployment[];
   service_health: {
     healthy: number;

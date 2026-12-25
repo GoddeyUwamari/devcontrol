@@ -3,6 +3,7 @@ import { AWSResourcesRepository } from '../repositories/awsResources.repository'
 import { InfrastructureRepository } from '../repositories/infrastructure.repository';
 import { CreateInfrastructureRequest, InfrastructureFilters, ApiResponse } from '../types';
 import awsCostService from '../services/aws-cost.service';
+import { COST_CURRENCY_NOT_SHOWN_TEXT, CURRENCY_NOT_USD } from '../services/cost-currency';
 import { pool } from '../config/database';
 import { withConnectionFence, isConnectionChanged } from '../services/aws-connection-fence';
 import { AwsAccountNotConnectedError } from '../repositories/aws-accounts.repository';
@@ -271,6 +272,12 @@ export class InfrastructureController {
           error: `AWS API error: ${error.message || 'Unknown error'}`,
         };
         res.status(502).json(response);
+        return;
+      }
+
+      // Currency truth (FD-7): amounts that are not all in USD are never stored or returned as dollars.
+      if (awsCosts.currencyNotUsd) {
+        res.status(422).json({ success: false, code: CURRENCY_NOT_USD, error: COST_CURRENCY_NOT_SHOWN_TEXT });
         return;
       }
 

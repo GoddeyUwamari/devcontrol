@@ -39,7 +39,7 @@ import { CHART_TICK, CHART_TOOLTIP } from '@/lib/chart-theme'
 import { DEFAULT_PRICE_SUFFIX, countSubCentFigures, formatRecommendationSavings, isDefaultPriceEstimate } from '@/lib/savings-basis'
 import { CostExplorerNotReadyNote, costExplorerNotReady, STATUS_COST_EXPLORER_NOT_READY, withNotReadySpend } from './CostExplorerNotReady'
 import { describeMonthOverMonth, describeSpend, MOM_BASIS_LABEL, MOM_NET_NOTE, noFinalDayThisMonth, previousMonthLine, roundCents } from './cost-display'
-import { isNotReportedYet, isStillUpdating, NOT_REPORTED_TOOLTIP, STILL_UPDATING_LEGEND, TREND_TOTALS_NOTE, unreportedTrendNote } from '@/lib/cost-trend-basis'
+import { anyPointNotUsd, COST_CURRENCY_NOT_SHOWN_TEXT, isNotReportedYet, isStillUpdating, NOT_REPORTED_TOOLTIP, STILL_UPDATING_LEGEND, TREND_TOTALS_NOTE, unreportedTrendNote } from '@/lib/cost-trend-basis'
 import { costsTrendChartData, costsTrendTooltipLines, type CostsTrendRow } from './trend-chart-data'
 import {
   acrossCategories, activeChecks, canRunCostAnalysis, costDrivers, coverageRows, DEFAULT_TREND_RANGE, describeSavingsTile, formatDriverAmount, lastAnalysisParts, opportunityFigure, PAGE_SUBTITLE,
@@ -304,7 +304,9 @@ export default function CostsPage() {
   const summaryLine = useMemo(() => trendSummary(windowPoints), [windowPoints])
   const summaryTopDrivers = topDrivers(drivers)
   // Whether the trend has real Cost Explorer points to show; an empty or failed series is never drawn as $0.
-  const hasTrendData = isDemoActive || (!costTrendLoading && !costTrendError && costTrend.length > 0)
+  // A day in the window that is not all in USD (FD-7): no chart, total, average or driver, and the message instead.
+  const trendCurrencyNotUsd = !isDemoActive && anyPointNotUsd(windowPoints)
+  const hasTrendData = isDemoActive || (!costTrendLoading && !costTrendError && costTrend.length > 0 && !trendCurrencyNotUsd)
 
   // Copy bundle item 5: Cost Explorer isn't enabled or its data isn't ready yet: the Connect page's copy and state.
   const ceNotReady = costExplorerNotReady(costSummary, { isError: costSummaryError, isDemo: isDemoActive })
@@ -418,10 +420,12 @@ export default function CostsPage() {
     // cost drivers and their dates (safeguard 1). Real per-day/per-category numbers, or the demo's own points.
     const rows: (string | number)[][] = []
     // The real rows are trend totals: say so in the file, which travels without the page.
-    if (!isDemoActive) rows.push([`AWS Cost Explorer daily totals · ${TREND_TOTALS_NOTE}`])
+    // Days that are not all in USD are left out, and that line says why (FD-7).
+    if (!isDemoActive) rows.push([`AWS Cost Explorer daily totals · ${TREND_TOTALS_NOTE}${trendCurrencyNotUsd ? ` · ${COST_CURRENCY_NOT_SHOWN_TEXT}` : ''}`])
     rows.push(['Date', 'Service', 'Cost'])
     // Cents, not whole dollars: a sub-dollar day must not export as 0.
     for (const p of windowPoints) {
+      if (p.currencyNotUsd) continue
       // A day Cost Explorer has not reported yet has no amounts, never $0.
       if (isNotReportedYet(p)) {
         rows.push([p.date, 'Total', NOT_REPORTED_TOOLTIP])
@@ -737,6 +741,7 @@ export default function CostsPage() {
             <p className="text-meta text-ink-muted m-0">
               {costTrendError
                 ? (ceNotReady ? STATUS_COST_EXPLORER_NOT_READY : 'The spend trend could not be retrieved from AWS Cost Explorer.')
+                : trendCurrencyNotUsd ? COST_CURRENCY_NOT_SHOWN_TEXT
                 : 'No AWS Cost Explorer spend data is available for this range.'}
             </p>
           </div>
@@ -943,6 +948,7 @@ export default function CostsPage() {
         message={
           !isDemoActive && costTrendLoading ? 'Loading…'
             : costTrendError ? (ceNotReady ? STATUS_COST_EXPLORER_NOT_READY : 'Cost by service could not be retrieved from AWS Cost Explorer.')
+            : trendCurrencyNotUsd ? COST_CURRENCY_NOT_SHOWN_TEXT
             : !hasTrendData ? 'No AWS Cost Explorer spend data is available for this range.'
             : 'Cost by AWS service is not available for this range.'
         }

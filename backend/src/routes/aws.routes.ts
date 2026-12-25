@@ -1,5 +1,6 @@
 import { Router, Request, Response, NextFunction } from 'express'
 import awsCostService from '../services/aws-cost.service'
+import { COST_CURRENCY_NOT_SHOWN_TEXT, CURRENCY_NOT_USD } from '../services/cost-currency'
 import { pool } from '../config/database'
 import { withConnectionChange, withConnectionFence } from '../services/aws-connection-fence'
 import {
@@ -333,6 +334,10 @@ router.get('/costs/monthly', async (req: Request, res: Response) => {
   try {
     const orgId = req.user!.organizationId
     const costs = await awsCostService.fetchMonthlyCosts(orgId)
+    if (costs.currencyNotUsd) {
+      // Currency truth (FD-7): no amount at all, and why.
+      return res.json({ period: costs.period, total: null, byService: [], reason: CURRENCY_NOT_USD, message: COST_CURRENCY_NOT_SHOWN_TEXT })
+    }
     res.json(costs)
   } catch (error) {
     // The real error stays in the server log: AWS messages can name ARNs and

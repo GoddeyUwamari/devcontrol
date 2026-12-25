@@ -994,3 +994,28 @@ describe('guards over every fixture and variant, HTML and text (brief review H-1
     });
   });
 });
+
+describe('currency truth (FD-7): a day of either week not all in USD', () => {
+  const MESSAGE = "Cost Explorer returned a currency that DevControl can't show here.";
+  const usdDays = trend(() => ({ state: 'final', services: { 'Amazon Simple Storage Service': 3.21 } }));
+  const withDay = (date: string | null) => facts({
+    costTrend: available(SOURCES.trend, { days: usdDays.map(d => (d.date === date ? { ...d, currencyNotUsd: true as const } : d)) }),
+  });
+
+  it.each([['this week', '2026-11-10'], ['the week before', '2026-11-03']])('%s: the message in the tile, the cost section and the summary; no amount', (_label, date) => {
+    const f = withDay(date);
+    expect(f.cost).toEqual({ state: 'unavailable', reason: MESSAGE, currencyNotUsd: true });
+    expect(tiles(f)[1]).toMatchObject({ label: 'AWS SPEND', value: '—', lines: [MESSAGE] });
+    const section = JSON.stringify(costSection(f));
+    expect(section).toContain(MESSAGE);
+    expect(section).not.toMatch(/\$\d|returned no data/);
+    expect(JSON.stringify(brief(f))).not.toMatch(/3\.21|22\.47/);
+  });
+
+  it('USD, and a day outside both weeks: unchanged', () => {
+    expect(withDay(null).cost.state).toBe('available');
+    expect(withDay('2026-10-20').cost).toEqual(withDay(null).cost);
+    expect(JSON.stringify(brief(withDay(null)))).not.toContain(MESSAGE);
+    expect(tiles(withDay(null))[1].value).toMatch(/^\$/);
+  });
+});

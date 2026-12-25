@@ -14,11 +14,12 @@ import { useAuth } from '@/lib/contexts/auth-context'
 import { costSummaryKey, useUtcDay, utcDayOf } from '@/lib/hooks/useCostSummary'
 import type { CostSummary } from '@/lib/types'
 import { billingScopePendingFor, consolidatedBillOf } from '../../costs/cost-display'
+import { anyPointNotUsd, COST_CURRENCY_NOT_SHOWN_TEXT } from '@/lib/cost-trend-basis'
 import { organizationsService } from '@/lib/services/organizations.service'
 import costAnomaliesService, { type AnomalyDetail, type AnomalyList, statusOf } from '@/lib/services/cost-anomalies.service'
 import {
   type AnomalyGroup, type Filters, type TabKey, DEFAULT_FILTERS, PERIODS, TABS,
-  accountLabel, actionResultText, checkedAt, checkedDaysLabel, connectedCoverage, consolidatedBillLabel, detailChartPoints, coverageFor, creditBanner, creditBannerCandidates, creditBannerText,
+  accountLabel, actionResultText, checkedAt, checkedDaysLabel, connectedCoverage, consolidatedBillLabel, currencyRefused, detailChartPoints, coverageFor, creditBanner, creditBannerCandidates, creditBannerText,
   dayLabel, evaluatedDays, failureReason, filterDays, formatMoney, groupDays, groupOf, groupsForTab, lastFailure, nextUnflaggedDay, nothingFlaggedText, pageFinishedThrough,
   pageState, relativeTime, serviceLabel, servicesChecked, severityCountsLabel, spendChanges, summaryOf, tabCounts, tooNewServices, withdrawnChartPoints,
   type TrendPoint, type ActionSpec, SEVERITY_LABEL,
@@ -94,6 +95,10 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
   // "Spend changes by service": the existing 90-day trend (connected account only).
   const orgId = organization?.id ?? null
   const trend = useQuery({ queryKey: TREND_KEY(orgId), queryFn: fetchTrend, enabled: orgId !== null, staleTime: 5 * 60_000, refetchOnWindowFocus: false, retry: false })
+  // Currency truth (FD-7): the trend is not all in USD, or the latest check was refused for that. The cards, the stored
+  // findings and their panel then give way to the message; no figure is shown as dollars it may not be.
+  const trendNotUsd = anyPointNotUsd(trend.data ?? [])
+  const refused = currencyRefused(coverage) || (trendNotUsd && (filters.account === 'all' || filters.account === accounts.connectedAccountId))
   const changes = useMemo(() => (trend.data ? spendChanges(trend.data, through) : null), [trend.data, through])
   const connectedName = accounts.connectedAccountId ? accountName(accounts.connectedAccountId) : null
   // Ruling Q6: when the connected account's Cost Explorer scope is a consolidated bill, the trend is
@@ -227,7 +232,7 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
           {updating && (
             <span role="status" className="mt-1 text-meta text-ink-muted md:mt-0 md:text-label font-normal" data-testid="check-updating">Updating: looking for today&apos;s check</span>
           )}
-          {failedAt && (
+          {failedAt && !currencyRefused(connectedRuns) && (
             <span className="mt-1 text-meta text-ink-warning md:mt-0 md:text-right md:text-label font-normal" data-testid="check-failed">
               The last check didn&apos;t finish ({relativeTime(failedAt)}){checked ? '; showing the one above' : ''}.
             </span>
@@ -243,7 +248,9 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
         </div>
       </section>
 
-      {state.kind === 'collecting' ? (
+      {refused ? (
+        <StatePanel tone="slate" title="No spend figures" body={COST_CURRENCY_NOT_SHOWN_TEXT} testId="currency-not-usd" />
+      ) : state.kind === 'collecting' ? (
         <CollectingPanel historyDays={state.historyDays} requiredDays={state.requiredDays} startsAround={state.startsAround} />
       ) : (
         <>
@@ -340,7 +347,7 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
       )}
 
       <SpendChangesSection
-        state={trend.isLoading ? { kind: 'loading' } : trend.isError ? { kind: 'error' } : { kind: 'ready', data: changes }}
+        state={trend.isLoading ? { kind: 'loading' } : trend.isError ? { kind: 'error' } : trendNotUsd ? { kind: 'currency' } : { kind: 'ready', data: changes }}
         account={trendScopeName}
         servicesChecked={state.kind === 'checked' && summary.openGroups === 0 ? evaluated : null}
       />
@@ -362,7 +369,7 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
         Credits AWS records without a service aren&apos;t included in any service&apos;s figures. While credits cover a service in full, its net spend is $0.00, so a usage increase doesn&apos;t appear here and may not be flagged when those credits end. Detection is a fixed rule; AI doesn&apos;t decide what is flagged<span className="hidden md:inline"> or how severe it is</span>. You can use this alongside AWS Cost Anomaly Detection; DevControl doesn&apos;t read its results. DevControl flags from $5 above a service&apos;s usual day; AWS&apos;s default alerts start at $100.
       </p>
 
-      {panelGroup && (
+      {panelGroup && !refused && (
         <AnomalyDetailPanel
           group={panelGroup}
           account={accountName(panelGroup.awsAccountId)}

@@ -8,6 +8,7 @@ import {
 import { CloudWatchService }
   from './cloudwatch.service'
 import awsCostService from './aws-cost.service'
+import { anyPointNotUsd, COST_CURRENCY_NOT_SHOWN_TEXT } from './cost-currency'
 import type { ContextDataState, SpendProvenance } from './ai-context-contract'
 import { ANOMALY_DETECTION_ACTIVE } from './anomaly-detection.service'
 import { anomalyDetectionState, type AnomalyDetectionState } from './cost-anomalies/detection-state'
@@ -19,6 +20,8 @@ export const COST_BILLED_BASIS = 'Based on AWS Cost Explorer billed spend for th
 export const COST_INSUFFICIENT_DATA = 'Insufficient data'
 export const COST_INSUFFICIENT_DATA_REASON =
   'Insufficient data: AWS Cost Explorer has no usable billed spend for the last 30 days, so cost is not included in the overall score.'
+/** The same state when that spend is not all in USD (FD-7). */
+export const COST_CURRENCY_REASON = `${COST_CURRENCY_NOT_SHOWN_TEXT} Cost is not included in the overall score.`
 /** Cost Intelligence's window (app/(app)/costs/cost-intelligence.ts trendWindow/trendSummary): the last 30 points of the 30d trend. */
 export const COST_SPEND_WINDOW_DAYS = 30
 
@@ -231,8 +234,12 @@ export class SystemIntelligenceService {
       // the overall score. Never the inventory sum.
       let monthlySpend: number | undefined
       let costSource: SpendProvenance | undefined
+      let spendCurrencyNotUsd = false
       try {
-        const trailing = trailing30DaySpend(await awsCostService.fetchCostTrend(organizationId, '30d'))
+        const trend = await awsCostService.fetchCostTrend(organizationId, '30d')
+        // Not all in USD (FD-7): no usable spend, so insufficient data with that reason.
+        spendCurrencyNotUsd = anyPointNotUsd(trend.slice(-COST_SPEND_WINDOW_DAYS))
+        const trailing = spendCurrencyNotUsd ? null : trailing30DaySpend(trend)
         if (trailing !== null) {
           monthlySpend = trailing.total
           costSource = 'actual'
@@ -330,7 +337,7 @@ export class SystemIntelligenceService {
         ...(!costAnalysisRan
           ? { state: 'unavailable' as const, reason: 'No cost scan has completed yet.' }
           : score === null
-            ? { state: 'unavailable' as const, insufficientData: true, reason: COST_INSUFFICIENT_DATA_REASON }
+            ? { state: 'unavailable' as const, insufficientData: true, reason: spendCurrencyNotUsd ? COST_CURRENCY_REASON : COST_INSUFFICIENT_DATA_REASON }
           : limitations.length > 0
             ? { state: 'partial' as const, reason: reasonSentences.map(l => `${l}.`).join(' ') }
             : { state: 'available' as const, reason: null }),
@@ -782,7 +789,7 @@ export class SystemIntelligenceService {
           return `${name}: ${reason.endsWith('.') ? reason : `${reason}.`}`
         })
       if (costExcluded) {
-        partialReasons.unshift(`Cost: ${COST_INSUFFICIENT_DATA_REASON} The score is weighted over Security and Alert Coverage only.`)
+        partialReasons.unshift(`Cost: ${cost.reason ?? COST_INSUFFICIENT_DATA_REASON} The score is weighted over Security and Alert Coverage only.`)
       }
       if (partialReasons.length > 0) {
         composite_state = 'partial'

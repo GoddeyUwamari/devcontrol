@@ -5,9 +5,10 @@
  * page says COST_CURRENCY_NOT_SHOWN_TEXT instead.
  *
  * The reads carry `currencyNotUsd: true` only then, so a USD answer is exactly
- * what it was. Applied today by GET /api/platform/costs/summary and the Fargate
- * breakdown; every other reader of these amounts is unchanged
- * (review-logs/costs/currency-truth-build.md lists them).
+ * what it was. Every reader of these amounts that a customer or a model can see
+ * refuses them: the cost section (AI surfaces, GET /api/platform/costs/summary)
+ * through withoutNonUsdAmounts, every daily or monthly series through
+ * anyPointNotUsd, and a read with no figure to give through CostCurrencyNotUsdError.
  *
  * Pure: no AWS, database or clock reads beyond the `now` it is given.
  */
@@ -35,7 +36,12 @@ export function anyAmountNotUsd(results: ReadonlyArray<{ Groups?: ReadonlyArray<
   }));
 }
 
-/** A read whose amounts are not all in USD, where the caller cannot return a figure at all (the Fargate breakdown). */
+/** Whether any of these trend points carries amounts that are not all in USD. */
+export function anyPointNotUsd(points: ReadonlyArray<{ currencyNotUsd?: true }>): boolean {
+  return points.some((p) => p.currencyNotUsd === true);
+}
+
+/** A read whose amounts are not all in USD, where the caller cannot return a figure at all (the Fargate breakdown, the forecast). */
 export class CostCurrencyNotUsdError extends Error {
   readonly code = CURRENCY_NOT_USD;
   constructor() {

@@ -11,6 +11,7 @@ vi.mock('@/lib/api', () => ({
 }))
 
 import { platformStatsService } from '../platform-stats.service'
+import { describeStatsSpend } from '@/app/(app)/costs/cost-display'
 
 const stats = (extra: Record<string, unknown>) => {
   mockGet.mockResolvedValue({ data: { success: true, data: { total_services: 3, total_infrastructure_cost: 142, cost_source: 'estimated', ...extra } } })
@@ -42,5 +43,19 @@ describe('platformStatsService.getDashboardStats: costEstimateCoverage', () => {
     ['negative', { cost_estimate_coverage: { priced_resources: -1, total_resources: 20 } }],
   ])('%s -> null', async (_name, extra) => {
     expect((await stats(extra)).costEstimateCoverage).toBeNull()
+  })
+})
+
+describe('platformStatsService.getDashboardStats: currency truth (FD-7)', () => {
+  it('cost_currency_not_usd becomes costCurrencyNotUsd; every reader of the figure shows the message, never $0', async () => {
+    const mapped = await stats({ cost_source: 'actual', total_infrastructure_cost: null, free_tier_remaining: null, cost_currency_not_usd: true })
+    expect(mapped).toMatchObject({ costCurrencyNotUsd: true, costSource: 'actual' })
+    expect(describeStatsSpend(mapped, { isLoading: false, isError: false })).toMatchObject({ value: '—', sub: "Cost Explorer returned a currency that DevControl can't show here.", amount: null })
+  })
+
+  it('USD: no currency field, the amount as before', async () => {
+    const mapped = await stats({ cost_source: 'actual' })
+    expect(mapped).not.toHaveProperty('costCurrencyNotUsd')
+    expect(describeStatsSpend(mapped, { isLoading: false, isError: false }).amount).toBe(142)
   })
 })

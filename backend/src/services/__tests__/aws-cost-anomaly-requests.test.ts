@@ -156,6 +156,16 @@ describe('credit evidence: MONTHLY UnblendedCost by RECORD_TYPE then SERVICE, as
     ]);
   });
 
+  it.each<[string, Record<string, string>]>([['EUR', { Amount: '-300.00', Unit: 'EUR' }], ['no currency', { Amount: '-300.00' }]])(
+    'currency truth (FD-7): credits in %s fail the read; no amount reaches the dollar rule', async (_label, UnblendedCost) => {
+      mockCostExplorerSend.mockResolvedValue({
+        ResultsByTime: [{ TimePeriod: { Start: '2026-11-01', End: '2026-12-01' }, Groups: [
+          { Keys: ['Usage', 'AWS Lambda'], Metrics: usd('12.00') }, { Keys: ['Credit', 'AWS Lambda'], Metrics: { UnblendedCost } },
+        ] }],
+      });
+      await expect(service.fetchCreditRecordTypes(ORG, ACCOUNT_ROW as never, creditReadPeriodUtc(new Date(NOW)))).rejects.toMatchObject({ code: 'currency_not_usd' });
+    });
+
   it('a group without the UnblendedCost metric fails the read, never $0', async () => {
     mockCostExplorerSend.mockResolvedValue({
       ResultsByTime: [{ TimePeriod: { Start: '2026-11-01', End: '2026-12-01' }, Groups: [{ Keys: ['Credit', 'AWS Lambda'], Metrics: {} }] }],

@@ -887,6 +887,16 @@ describe('the spend sparkline (launch fix 9: the last 14 complete days)', () => 
     expect(trendRanges()).toEqual(expect.arrayContaining(['7d', '30d']))
   })
 
+  it('currency truth (FD-7): a day not all in USD: no line and no note', async () => {
+    costSummarySpy.mockResolvedValue({ spend: withMonthState(NOV()), monthOverMonth: mom(2.9, 0.5, true) })
+    trendFetch({ '30d': Array.from({ length: 19 }, (_, i) => point(utcDaysAgo(20 - i), 1, i === 10 ? { currencyNotUsd: true } : {})) })
+    renderDashboard()
+    await settled()
+    await waitFor(() => expect(trendRanges()).toContain('30d'))
+    await act(async () => {})
+    expect(within(kpi('/costs')).queryByTestId('kpi-sparkline-block')).toBeNull()
+  })
+
   it('fewer than 7 complete days: no line, the note, never $0 padding', async () => {
     costSummarySpy.mockResolvedValue({ spend: withMonthState(NOV()), monthOverMonth: mom(2.9, 0.5, true) })
     trendFetch({ '30d': [

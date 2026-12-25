@@ -11,7 +11,7 @@ import { readPlanCountScope } from '../middleware/subscription.middleware';
 import { NO_LIFECYCLE_RESOURCE_TYPES, NOT_APPLICABLE_STATUS, UNKNOWN_STATUS } from '../utils/resourceLifecycle';
 import awsCostService, { CostTrendRange, otherServicesFrom } from '../services/aws-cost.service';
 import { monthOverMonthSection, spendSection } from '../services/cost-context-sections';
-import { COST_CURRENCY_NOT_SHOWN_TEXT, CURRENCY_NOT_USD, isCostCurrencyNotUsdError, withoutNonUsdAmounts } from '../services/cost-currency';
+import { CURRENCY_NOT_USD, isCostCurrencyNotUsdError } from '../services/cost-currency';
 import { awsErrorForLog } from '../utils/aws-error-log';
 import { FARGATE_SPEND_NOT_ENABLED, fargateSpendBreakdownEnabled } from '../config/fargate-spend';
 import type { ChatCostSection } from '../services/ai-chat.service';
@@ -106,7 +106,7 @@ export class StatsController {
       // Live Cost Explorer, falling back to the DB estimate — see
       // AWSCostService.getMonthlySpendWithFallback (the single canonical
       // implementation of this decision, shared with system-intelligence.service.ts).
-      const { amount: totalCost, source: costSource, estimateCoverage } =
+      const { amount: totalCost, source: costSource, estimateCoverage, currencyNotUsd } =
         await awsCostService.getMonthlySpendWithFallback(organizationId);
 
       const totalResources = parseInt(resourceCountResult.rows[0].total, 10);
@@ -124,7 +124,9 @@ export class StatsController {
         cost_estimate_coverage: estimateCoverage
           ? { priced_resources: estimateCoverage.pricedResources, total_resources: estimateCoverage.totalResources, excluded_resources: estimateCoverage.excludedResources, priced_lambda_resources: estimateCoverage.pricedLambdaResources }
           : null,
-        free_tier_remaining: Math.max(0, 25 - totalCost),
+        // Currency truth (FD-7): no figure and nothing worked out from it when the month is not all in USD.
+        free_tier_remaining: totalCost === null ? null : Math.max(0, 25 - totalCost),
+        ...(currencyNotUsd ? { cost_currency_not_usd: true as const } : {}),
         recent_deployments: recentDeployments,
         service_health: {
           healthy: healthyResources,
@@ -248,7 +250,7 @@ export class StatsController {
    * is a state, never 0 or 0%. `fargateSpendBreakdown: true` only while the
    * Fargate breakdown flag is on (the Costs page's capability bit, L-4).
    * Currency truth (FD-7): when the month-to-date read is not all in USD, spend
-   * carries no amount and says so (withoutNonUsdAmounts).
+   * carries no amount and says so (collectCosts, withoutNonUsdAmounts).
    */
   async getCostSummary(req: Request, res: Response): Promise<void> {
     const organizationId = (req as any).user?.organizationId;
@@ -258,11 +260,8 @@ export class StatsController {
     }
 
     try {
-      const { costs: gathered } = await this.costContext.gatherCostContext(organizationId);
-      const costs = withoutNonUsdAmounts(gathered);
-      const [spendEvidence, monthOverMonth] = await Promise.all([spendSection(costs, { previousMonth: true }), monthOverMonthSection(costs)]);
-      // The section's own reason too: the Infrastructure overview words a missing figure with it.
-      const spend = costs.currencyNotUsd ? { ...spendEvidence, reason: COST_CURRENCY_NOT_SHOWN_TEXT } : spendEvidence;
+      const { costs } = await this.costContext.gatherCostContext(organizationId);
+      const [spend, monthOverMonth] = await Promise.all([spendSection(costs, { previousMonth: true }), monthOverMonthSection(costs)]);
       // The month state's reason as a code and words, in every state. A section
       // without data (e.g. DAY1-D17 cost_metric_missing) keeps only its words.
       const monthStateReason = costs.monthState?.reason ?? null;

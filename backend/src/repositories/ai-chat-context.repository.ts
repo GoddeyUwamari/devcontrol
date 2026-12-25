@@ -34,6 +34,7 @@ import {
   type CostMonthState,
 } from '../services/cost-month-state';
 import { COST_EXPLORER_NOT_READY_REASON, classifyCostExplorerError, isCostExplorerNotReady } from '../services/cost-explorer-errors';
+import { COST_CURRENCY_NOT_SHOWN_TEXT, withoutNonUsdAmounts } from '../services/cost-currency';
 import { DORAMetricsRepository } from './dora-metrics.repository';
 import { DORAMetricsService } from '../services/dora-metrics.service';
 import { AWSResourcesRepository } from './awsResources.repository';
@@ -346,10 +347,11 @@ export class AIChatContextRepository {
    * netTotal), so a credit on one service is never lost to the $0 floor of
    * `total` (the sum of floored categories). A compared day without byService
    * makes the whole comparison unavailable: the clamped `total` is never used
-   * in its place.
+   * in its place. A compared day whose amounts are not all in USD does the same
+   * (FD-7), with currencyNotUsd.
    */
   private computeMonthOverMonthComparison(
-    costTrend: Array<{ date: string; total: number; reportState?: CostReportState; byService?: Array<{ service: string; amount: number }> }>,
+    costTrend: Array<{ date: string; total: number; reportState?: CostReportState; byService?: Array<{ service: string; amount: number }>; currencyNotUsd?: true }>,
     asOf: string | null = null,
     now: Date = new Date()
   ): CostComparison {
@@ -400,6 +402,7 @@ export class AIChatContextRepository {
     let currentSum = 0, currentDays = 0;
     let lastSum = 0, lastDays = 0;
     let netUnknown = false;
+    let currencyNotUsd = false;
 
     for (const entry of costTrend ?? []) {
       const [y, m, d] = entry.date.split('-').map(Number);
@@ -407,6 +410,7 @@ export class AIChatContextRepository {
       const inCurrent = y === curYear && month === curMonth && d <= expectedCurrentDays;
       const inPrevious = !inCurrent && y === lastMonthYear && month === lastMonth && d <= expectedPreviousDays;
       if (!inCurrent && !inPrevious) continue;
+      if (entry.currencyNotUsd) currencyNotUsd = true;
       const net = trendPointNet(entry);
       if (net === null) {
         netUnknown = true;
@@ -422,6 +426,17 @@ export class AIChatContextRepository {
     }
 
     const coverage = { currentDays, previousDays: lastDays, expectedCurrentDays, expectedPreviousDays };
+    if (currencyNotUsd) {
+      return {
+        ...emptyComparison('unavailable', COST_CURRENCY_NOT_SHOWN_TEXT),
+        currentWindow,
+        previousWindow,
+        coverage,
+        finishedThrough,
+        asOf,
+        currencyNotUsd: true,
+      };
+    }
     if (netUnknown) {
       return {
         ...emptyComparison('unavailable', NO_NET_AMOUNTS_NOTE),
@@ -477,7 +492,9 @@ export class AIChatContextRepository {
    * Every outcome carries an explicit state, and a failure is never a number:
    *   - Cost Explorer succeeded: 'actual', including a real $0 or a
    *     net-negative (credit) total -- a successful result is billing data
-   *     whatever its value. Scope is the connected role's billing scope,
+   *     whatever its value, unless it is not all in USD: then the section
+   *     carries no amount and says why (withoutNonUsdAmounts), and no estimate
+   *     stands in. Scope is the connected role's billing scope,
    *     not-region-filtered, consolidation unknown (see CostExplorerScope).
    *   - Cost Explorer unavailable/failed, but aws_resources carries estimates:
    *     'estimated', with inventory scope and coverage -- the same DB fallback
@@ -572,7 +589,7 @@ export class AIChatContextRepository {
         now
       );
 
-      return {
+      return withoutNonUsdAmounts({
         state: 'available',
         source: COST_EXPLORER_SOURCE,
         provenance: 'actual',
@@ -592,7 +609,7 @@ export class AIChatContextRepository {
           ? { start: monthlyCost.previousMonth.period.start, endExclusive: monthlyCost.previousMonth.period.end, amount: roundCents(monthlyCost.previousMonth.total) }
           : null,
         ...(monthlyCost.currencyNotUsd ? { currencyNotUsd: true as const } : {}),
-      };
+      }, now);
     }
 
     const noCurrentPeriod = emptyComparison('unavailable', 'no Cost Explorer data for the current period, so there is nothing to compare');

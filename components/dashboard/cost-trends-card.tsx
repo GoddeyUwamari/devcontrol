@@ -12,7 +12,7 @@ interface CostTrendsCardProps {
   isDemoActive: boolean
   hasBillingData: boolean
   /** Passed through to CostTrendChart, report state included (not_reported is a gap, updating is lighter). */
-  costTrend: Array<{ date: string; compute: number; storage: number; database: number; network: number; other: number; total: number; lineItems?: number; reportState?: CostReportState; provisional?: boolean }>
+  costTrend: Array<{ date: string; compute: number; storage: number; database: number; network: number; other: number; total: number; lineItems?: number; reportState?: CostReportState; provisional?: boolean; currencyNotUsd?: true }>
   costTrendLoading: boolean
   /** The trend request failed -- shown as such, never as an empty (zero-spend) chart. */
   costTrendError?: boolean

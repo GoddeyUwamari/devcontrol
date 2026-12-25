@@ -126,3 +126,26 @@ describe('review L-1: the "so far" amount has a thousands separator, as on Costs
     expect(costsTrendTooltipLines({ reportState: 'updating', total: 1234.5 }, 'day')).toEqual([tip.textContent])
   })
 })
+
+describe('currency truth (FD-7)', () => {
+  const MESSAGE = "Cost Explorer returned a currency that DevControl can't show here."
+  const draw = (flaggedDate: string | null) => {
+    open.index = -1
+    const data = REAL.map((p) => (p.date === flaggedDate ? { ...p, currencyNotUsd: true } : p))
+    return render(<CostTrendChart data={data as never} dateRange="7d" onDateRangeChange={() => {}} now={NOW} />)
+  }
+
+  it('a shown day not all in USD: the message, no chart, no amount', () => {
+    const { container } = draw('2026-11-12')
+    expect(screen.getByText(MESSAGE)).toBeInTheDocument()
+    expect(container.querySelector('.recharts-surface')).toBeNull()
+    // The subtitle's fixed "shown as $0." note is the only "$" left.
+    expect(container.textContent!.replace('are shown as $0.', '')).not.toContain('$')
+  })
+
+  it.each([['all USD', null], ['only a day that is not drawn (Nov 9)', '2026-11-09']])('%s: the chart as before', (_label, date) => {
+    const { container } = draw(date)
+    expect(screen.queryByText(MESSAGE)).toBeNull()
+    expect(container.querySelector('.recharts-surface')).not.toBeNull()
+  })
+})

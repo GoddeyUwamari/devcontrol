@@ -95,7 +95,7 @@ it.each<[string, (start: string, index: number) => string | undefined]>([
   const { spend, monthStateReason } = await costSummary();
   expect(spend).toMatchObject({
     state: 'available', provenance: 'actual', reason: MESSAGE,
-    data: { amount: null, basis: 'billed_month_to_date', topServices: [], previousMonth: null, monthState: { state: 'unavailable', amount: null, amountUsable: false, previousMonth: null, reason: { code: 'currency_not_usd', text: MESSAGE } } },
+    data: { amount: null, basis: 'billed_month_to_date', topServices: null, previousMonth: null, monthState: { state: 'unavailable', amount: null, amountUsable: false, previousMonth: null, reason: { code: 'currency_not_usd', text: MESSAGE } } },
   });
   expect(monthStateReason).toEqual({ code: 'currency_not_usd', text: MESSAGE });
   // No figure of the read, or of the inventory estimate, is anywhere in the section.

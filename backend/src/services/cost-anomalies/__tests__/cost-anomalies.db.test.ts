@@ -232,6 +232,21 @@ describe('idempotency: repeated runs, retries and concurrent runs', () => {
     ]);
   });
 
+  it('currency truth (FD-7): a series not all in USD writes only a failed run currency_not_usd; stored findings stay as they were; USD detects again', async () => {
+    const a = await org();
+    const usdSeries = trend({ S: spiky({ 0: 45, 5: 70 }) });
+    expect(await detect(a, usdSeries)).toMatchObject({ outcome: 'ok', inserted: 2 });
+    const stored = await days(a);
+    const storedHistory = await history(a);
+    // What the read carries for a day in EUR and for a day with no currency alike (cost-currency.ts).
+    const blocked = trend({ S: spiky({ 0: 900, 5: 1, 9: 800 }) }).map((p, i) => (i === 30 ? { ...p, currencyNotUsd: true as const } : p));
+    expect(await detect(a, blocked)).toEqual({ outcome: 'failed', errorCode: 'currency_not_usd' });
+    expect(await days(a)).toEqual(stored);
+    expect(await history(a)).toEqual(storedHistory);
+    expect((await runs(a)).map((r) => [r.outcome, r.error_code]).sort()).toEqual([['failed', 'currency_not_usd'], ['ok', null]]);
+    expect(await detect(a, usdSeries)).toMatchObject({ outcome: 'ok', inserted: 0 });
+  });
+
   it('a run that fails part-way writes nothing but a failed run; the retry gives exactly one clean result', async () => {
     const a = await org();
     const series = trend({ S: spiky({ 0: 45, 5: 70 }) });

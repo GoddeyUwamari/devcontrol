@@ -37,6 +37,7 @@ import { AIChatContextRepository } from '../repositories/ai-chat-context.reposit
 import { spendSection, type SpendEvidence } from './cost-context-sections';
 import { lastIncludedDay } from './ai-chat.service';
 import { monthHasUnfinishedDays, monthOnly } from './cost-month-state';
+import { COST_CURRENCY_NOT_SHOWN_TEXT, CURRENCY_NOT_USD } from './cost-currency';
 import { describeIntent, validateIntent, type ValidatedIntent } from './nl-query-guard';
 import type { NLQueryIntent } from './nl-query.service';
 import {
@@ -462,6 +463,9 @@ export class NLQueryExecutorService {
         evidence,
         summary: `No billed days yet for the current UTC month (${month.period.start}${last !== month.period.start ? ` through ${last}` : ''}): AWS Cost Explorer has not reported any ${monthOnly(month.period.month)} charges. This is missing data, not a $0 spend.`,
       };
+    }
+    if (month?.reason?.code === CURRENCY_NOT_USD) {
+      return { type: 'costs', outcome: 'unavailable', rows: [], columns, evidence, summary: COST_CURRENCY_NOT_SHOWN_TEXT };
     }
     if (d.amount === null) {
       return { type: 'costs', outcome: 'unavailable', rows: [], columns, evidence, summary: `Cost data is not available: ${month?.reason?.text ?? 'no usable amount'}. This is missing data, not a $0 spend.` };

@@ -31,7 +31,7 @@ import { CHART_TICK } from '@/lib/chart-theme'
 import { describeSpend, formatUsd, roundCents } from '../cost-display'
 import { CostExplorerNotReadyNote, costExplorerNotReady, STATUS_COST_EXPLORER_NOT_READY, withNotReadySpend } from '../CostExplorerNotReady'
 import Link from 'next/link'
-import { isNotReportedYet, isStillUpdating, STILL_UPDATING_LEGEND, stillUpdatingTooltip, TREND_TOTALS_NOTE, unreportedTrendNote, type CostReportState } from '@/lib/cost-trend-basis'
+import { anyPointNotUsd, COST_CURRENCY_NOT_SHOWN_TEXT, isNotReportedYet, isStillUpdating, STILL_UPDATING_LEGEND, stillUpdatingTooltip, TREND_TOTALS_NOTE, unreportedTrendNote, type CostReportState } from '@/lib/cost-trend-basis'
 
 /** Fill opacity of a month AWS Cost Explorer is still updating: the same colors, lighter. */
 const UPDATING_BAR_OPACITY = 0.45
@@ -288,7 +288,7 @@ export default function EfficiencyPage() {
   // (e.g. no connected account). A failed request is an error, not an empty series.
   // Keyed ['cost-trend', '6mo', org, UTC day], distinct from the Costs page's own key. (Since PR A the Dashboard keeps
   // its { points, otherServices } under ['cost-trend', 'dashboard', range, org, day], so this entry is this page's own.)
-  const { data: realCostTrend = [], isError: realCostTrendError } = useQuery<Array<{ date: string; compute: number; storage: number; database: number; network: number; other: number; total: number; lineItems?: number; reportState?: CostReportState; provisional?: boolean }>>({
+  const { data: realCostTrend = [], isError: realCostTrendError } = useQuery<Array<{ date: string; compute: number; storage: number; database: number; network: number; other: number; total: number; lineItems?: number; currencyNotUsd?: true; reportState?: CostReportState; provisional?: boolean }>>({
     queryKey: ['cost-trend', '6mo', orgId ?? null, utcDay],
     queryFn: async () => {
       const token = document.cookie.split(';').find(c => c.trim().startsWith('auth-token='))?.split('=')[1] || localStorage.getItem('accessToken')
@@ -381,11 +381,13 @@ export default function EfficiencyPage() {
   const barColors = isDemoActive ? DEMO_SERVICE_COLORS : REAL_SERVICE_COLORS
   // A month Cost Explorer has not reported yet keeps its label with no bar and
   // says so (DAY1-D14); its zeros are never a measured $0.
+  // A month that is not all in USD (FD-7): no chart, and the message instead; the export leaves that month out.
+  const barCurrencyNotUsd = !isDemoActive && anyPointNotUsd(realCostTrend)
   const barNotReportedNote = isDemoActive ? null : unreportedTrendNote(realCostTrend, 'month')
   const barHasUpdating = !isDemoActive && realCostTrend.some(isStillUpdating)
-  const barData: Array<Record<string, string | number | boolean>> = isDemoActive
+  const usdBarData: Array<Record<string, string | number | boolean>> = isDemoActive
     ? DEMO_BAR_DATA
-    : realCostTrend.map(p => ({
+    : realCostTrend.filter(p => !p.currencyNotUsd).map(p => ({
         month:    MONTH_LABELS[parseInt(p.date.slice(5, 7), 10) - 1] ?? p.date,
         notReported: isNotReportedYet(p),
         updating: isStillUpdating(p),
@@ -396,6 +398,8 @@ export default function EfficiencyPage() {
         Network:  roundCents(p.network),
         Other:    roundCents(p.other),
       }))
+
+  const barData = barCurrencyNotUsd ? [] : usdBarData
 
   // Max stacked total across months — decides whether the Y-axis ticks
   // render as "$XK" or plain dollars (see formatAxisDollar).
@@ -419,8 +423,9 @@ export default function EfficiencyPage() {
   const handleExport = () => {
     const cols = Object.keys(barColors)
     const rows = [
+      ...(barCurrencyNotUsd ? [[COST_CURRENCY_NOT_SHOWN_TEXT]] : []),
       ['Month', ...cols, 'Total'],
-      ...barData.filter(d => !d.notReported).map(d => [
+      ...usdBarData.filter(d => !d.notReported).map(d => [
         d.month, ...cols.map(c => d[c] ?? 0),
         cols.reduce((sum, c) => sum + (Number(d[c]) || 0), 0),
       ]),
@@ -540,6 +545,7 @@ export default function EfficiencyPage() {
               <p className="text-meta text-ink-muted">
                 {!isDemoActive && realCostTrendError
                   ? (ceNotReady ? STATUS_COST_EXPLORER_NOT_READY : 'The spend trend could not be retrieved from AWS Cost Explorer.')
+                  : barCurrencyNotUsd ? COST_CURRENCY_NOT_SHOWN_TEXT
                   : 'No cost trend data available yet'}
               </p>
             </div>

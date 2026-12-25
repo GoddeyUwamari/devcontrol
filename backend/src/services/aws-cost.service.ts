@@ -306,7 +306,7 @@ export interface CostTrendPoint {
   // not_reported period, which has no line items, still reads as a gap there).
   provisional?: boolean
   // Currency truth (FD-7, cost-currency.ts): present only when this period's
-  // amounts are not all in USD. Read by the Costs page's Fargate card.
+  // amounts are not all in USD. Every reader of the point's amounts refuses them then.
   currencyNotUsd?: true
 }
 
@@ -1149,13 +1149,15 @@ class AWSCostService {
    * data, not a failure; the first hours of a month are monthState
    * no_billed_days_yet, not a $0 month (this bare figure feeds only the
    * Dashboard's connection gates). Only a failed fetch falls back to the
-   * inventory estimate.
+   * inventory estimate. A month that is not all in USD is 'actual' with no
+   * amount (FD-7): Cost Explorer did answer, so no estimate stands in.
    */
   async getMonthlySpendWithFallback(
     organizationId: string
-  ): Promise<{ amount: number; source: SpendProvenance; estimateCoverage?: { pricedResources: number; totalResources: number; excludedResources: number; pricedLambdaResources: number } }> {
+  ): Promise<{ amount: number | null; source: SpendProvenance; currencyNotUsd?: true; estimateCoverage?: { pricedResources: number; totalResources: number; excludedResources: number; pricedLambdaResources: number } }> {
     try {
       const liveCost = await this.fetchMonthlyCosts(organizationId)
+      if (liveCost.currencyNotUsd) return { amount: null, source: 'actual', currencyNotUsd: true }
       return { amount: liveCost.total, source: 'actual' }
     } catch (_err) {
       // Live fetch failed — fall through to the DB estimate below, same as
@@ -1406,7 +1408,8 @@ class AWSCostService {
    * organization per day, from the daily job only): MONTHLY UnblendedCost,
    * GroupBy RECORD_TYPE then SERVICE, over `period` (every page). Never
    * cached, never used for any spend figure. A group without the metric fails
-   * the read (CostMetricMissingError), never $0.
+   * the read (CostMetricMissingError), never $0; so do amounts that are not all
+   * in USD (CostCurrencyNotUsdError), which the rule's dollar floor cannot judge.
    */
   async fetchCreditRecordTypes(
     organizationId: string,
@@ -1426,6 +1429,7 @@ class AWSCostService {
       ],
     })
     AWSCostService.costReadSucceeded(orgService, organizationId, account, readStartedAt)
+    if (anyAmountNotUsd(results)) throw new CostCurrencyNotUsdError()
     return results.flatMap((result) => {
       const month = (result.TimePeriod?.Start || '').slice(0, 7) + '-01'
       return (result.Groups ?? []).map((group) => ({

@@ -29,6 +29,7 @@ import { monitoringService } from '@/lib/services/monitoring.service'
 import awsServicesService, { type ServicesCoverage } from '@/lib/services/aws-services.service'
 import { costRecommendationsService } from '@/lib/services/cost-recommendations.service'
 import { computeDashboardAwsGates } from './dashboardAwsGates'
+import { anyPointNotUsd } from '@/lib/cost-trend-basis'
 import { computeAwsConnectionState } from './dashboardAwsConnection'
 import { parseAwsConnection, parseConnectionHealth, type AwsAccountsAndConnection } from '@/lib/services/aws-accounts.service'
 import { computeDashboardSpendCard, DEMO_SPEND_CHANGE_LINE } from './dashboardSpendCard'
@@ -65,7 +66,7 @@ import { sparklinePath, spendSparkline as spendSparklineOf } from './spendSparkl
 
 type CostRange = '7d' | '30d' | '90d' | '6mo' | '1yr'
 
-type TrendPoint = { date: string; compute: number; storage: number; database: number; network: number; other: number; total: number; netTotal?: number | null; lineItems?: number; reportState?: CostReportState; provisional?: boolean }
+type TrendPoint = { date: string; compute: number; storage: number; database: number; network: number; other: number; total: number; netTotal?: number | null; lineItems?: number; reportState?: CostReportState; provisional?: boolean; currencyNotUsd?: true }
 
 // Precise (always-2-decimal) currency display for exact dollar figures like
 // current spend -- same Intl.NumberFormat convention already used for money
@@ -424,7 +425,8 @@ export default function DashboardPage() {
     refetchOnWindowFocus: false, refetchOnMount: false, retry: false,
     enabled: billedSpend && hasBillingData && !!organization?.id,
   })
-  const sparkline = billedSpend && monthTrendData ? spendSparklineOf(monthTrendData.points, utcDay) : null
+  // Not all in USD (FD-7): no line and no note; the tile itself says why.
+  const sparkline = billedSpend && monthTrendData && !anyPointNotUsd(monthTrendData.points) ? spendSparklineOf(monthTrendData.points, utcDay) : null
   const spendSparkline = sparkline === null ? null
     : sparkline.kind === 'line' ? { path: sparklinePath(sparkline.values), caption: sparkline.caption }
     : { note: sparkline.note }

@@ -19,6 +19,19 @@ export interface TrendReportFields {
   reportState?: CostReportState | (string & {})
   provisional?: boolean
   lineItems?: number
+  /** Present only when the period's amounts are not all in USD (FD-7): none of them may be shown. */
+  currencyNotUsd?: true
+}
+
+/**
+ * Currency truth (FD-7; approved text, Stage 2 FD-6): shown in place of a Cost Explorer amount that is not in USD, or
+ * has no currency. Never converted, never $0. The backend's copy is COST_CURRENCY_NOT_SHOWN_TEXT (cost-currency.ts).
+ */
+export const COST_CURRENCY_NOT_SHOWN_TEXT = "Cost Explorer returned a currency that DevControl can't show here."
+
+/** Whether any of these periods is not all in USD: then no total, average or chart may be drawn from them. */
+export function anyPointNotUsd(points: ReadonlyArray<{ currencyNotUsd?: true }>): boolean {
+  return points.some((p) => p.currencyNotUsd === true)
 }
 
 /**

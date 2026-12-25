@@ -29,6 +29,7 @@ import {
 } from './ai-context-contract';
 import type { CostMonthState } from './cost-month-state';
 import { PRICED_RESOURCES_UNIT } from './inventory-cost';
+import { COST_CURRENCY_NOT_SHOWN_TEXT } from './cost-currency';
 import { COMPARISON_BASIS, lastIncludedDay, type ChatCostSection } from './ai-chat.service';
 
 export interface SpendEvidence {
@@ -45,7 +46,7 @@ export interface SpendEvidence {
    *                               price (estimateCoverage); not billed spend
    */
   basis: 'billed_month_to_date' | 'estimated_monthly_run_rate';
-  /** Cost Explorer SERVICE categories (not per-resource costs); null for estimates. */
+  /** Cost Explorer SERVICE categories (not per-resource costs); null for estimates, and when the month is not all in USD. */
   topServices: Array<{ service: string; amount: number; sharePercent: number | null }> | null;
   /**
    * Only for the inventory estimate: K of N -- the estimate sums the pricedResources of the
@@ -141,13 +142,14 @@ export async function spendSection(costs: ChatCostSection, options: { previousMo
       data: {
         amount: current,
         basis: 'billed_month_to_date',
-        topServices: (topSpenders ?? []).map(s => ({ service: s.service, amount: s.cost, sharePercent: s.percentage })),
+        topServices: costs.currencyNotUsd ? null : (topSpenders ?? []).map(s => ({ service: s.service, amount: s.cost, sharePercent: s.percentage })),
         lastDayInProgress,
         finishedThrough: costs.comparison.finishedThrough,
         ...(options.previousMonth ? { previousMonth: costs.previousMonth ?? null } : {}),
         ...monthState,
       },
-      reason: lastDayInProgress ? 'month-to-date; the last day of the period is still being billed, so it is incomplete' : null,
+      // Currency truth (FD-7): why there is no amount, for a page and for a model.
+      reason: costs.currencyNotUsd ? COST_CURRENCY_NOT_SHOWN_TEXT : lastDayInProgress ? 'month-to-date; the last day of the period is still being billed, so it is incomplete' : null,
     }));
   }
 
@@ -228,7 +230,7 @@ export async function monthOverMonthSection(costs: ChatCostSection): Promise<Con
     };
   });
 
-  return deriveSection(
+  const section = await deriveSection(
     {
       source: COMPARISON_SOURCE,
       scope,
@@ -241,4 +243,6 @@ export async function monthOverMonthSection(costs: ChatCostSection): Promise<Con
     [trend] as const,
     ([windows]) => ({ ...windows, basis: COMPARISON_BASIS })
   );
+  // deriveSection names only the missing input; the currency reason is stated itself (FD-7).
+  return c.currencyNotUsd ? { ...section, reason: COST_CURRENCY_NOT_SHOWN_TEXT } : section;
 }

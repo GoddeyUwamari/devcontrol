@@ -81,6 +81,8 @@ export interface WeeklyTrendDay {
   total: number;
   reportState: CostReportState | null;
   byService: { service: string; amount: number }[] | null;
+  /** Present only when the day's amounts are not all in USD (FD-7): the email then states no amount. */
+  currencyNotUsd?: true;
 }
 
 /** The 30-day daily trend, in date order: it covers this week's 7 days and the same weekdays of the week before. */
@@ -569,6 +571,7 @@ export class WeeklySummaryRepository {
               total: point.total,
               reportState: point.reportState ?? null,
               byService: Array.isArray(point.byService) ? point.byService : null,
+              ...(point.currencyNotUsd ? { currencyNotUsd: true as const } : {}),
             })),
           },
         };

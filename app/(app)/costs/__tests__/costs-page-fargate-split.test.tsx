@@ -74,8 +74,8 @@ function renderPage(client = newClient()) {
   return { client, ...utils }
 }
 /** The page has settled: the trend, the summary and the connection are in. */
-async function settled() {
-  await screen.findByTestId('drivers-total')
+async function settled(loaded: () => Promise<unknown> = () => screen.findByTestId('drivers-total')) {
+  await loaded()
   await waitFor(() => expect(screen.getByTestId('header-status-chip')).toBeTruthy())
   await waitFor(() => expect(mockGetCostSummary).toHaveBeenCalled())
   await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
@@ -858,7 +858,7 @@ describe('currency truth (FD-7): amounts not in USD', () => {
     const points = trendWithEcs().map((p) => (p.date === '2026-12-02' ? { ...p, currencyNotUsd: true } : p))
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ success: true, data: points }) }))
     renderPage()
-    await settled()
+    await settled(() => screen.findAllByText(MESSAGE)) // the trend and the drivers show it too: no drivers total
     expectMessageOnly(await screen.findByTestId('fargate-card'))
     expect(fargateCalls()).toBe(0)
   })
@@ -867,7 +867,7 @@ describe('currency truth (FD-7): amounts not in USD', () => {
     const points = trendWithEcs().map((p) => (p.date < '2026-12-01' ? { ...p, currencyNotUsd: true } : p))
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ success: true, data: points }) }))
     renderPage()
-    await settled()
+    await settled(() => screen.findAllByText(MESSAGE)) // the trend and the drivers show it too: no drivers total
     expect((await screen.findByTestId('fargate-card')).getAttribute('data-state')).toBe('collapsed')
   })
 

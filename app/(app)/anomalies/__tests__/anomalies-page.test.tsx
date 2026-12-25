@@ -1311,3 +1311,37 @@ describe('O-6: the saved list is re-read after the trend, never the trend itself
     expect(screen.getByTestId('tab-acknowledged').textContent).toBe('Acknowledged (1)')
   })
 })
+
+describe('currency truth (FD-7): Cost Explorer amounts not all in USD', () => {
+  const MESSAGE = "Cost Explorer returned a currency that DevControl can't show here."
+  const refusedRun = () => coverage({ lastDetection: run({ outcome: 'failed', errorCode: 'currency_not_usd' }) })
+  const flaggedTrend = () => trend().map((p, i) => (i === 3 ? { ...p, currencyNotUsd: true } : p))
+
+  it('the latest check was refused: the message replaces every stored figure', async () => {
+    const days = mainDays()
+    serve({ list: async () => ok(list(days, [refusedRun(), coverage({ awsAccountId: ACCOUNT_B })])) }, days)
+    render(<AnomaliesPage />)
+    expect(await screen.findByTestId('currency-not-usd')).toHaveTextContent(MESSAGE)
+    expect(screen.queryByTestId('check-failed')).toBeNull()
+    expect(document.body.textContent).not.toMatch(/\$1,410|\$1,380|\$310/)
+  })
+
+  it('the trend is flagged: the message there and in Spend changes, no amount anywhere', async () => {
+    const days = mainDays()
+    serve({ trend: async () => ok(flaggedTrend()) }, days)
+    render(<AnomaliesPage />)
+    expect(await screen.findByTestId('currency-not-usd')).toHaveTextContent(MESSAGE)
+    expect(screen.getByTestId('spend-changes-status')).toHaveTextContent(MESSAGE)
+    // The page's fixed rule text names $5 and $100; no finding's or service's amount is left.
+    expect(document.body.textContent).not.toMatch(/\$(1,|3\d|4\d\d|5\d|221|108)/)
+  })
+
+  it('USD: the findings and Spend changes as before, no message', async () => {
+    const days = mainDays()
+    serve({}, days)
+    render(<AnomaliesPage />)
+    expect(await screen.findByTestId('spend-changes-table')).toBeInTheDocument()
+    expect(document.body.textContent).toMatch(/\$/)
+    expect(document.body.textContent).not.toContain(MESSAGE)
+  })
+})

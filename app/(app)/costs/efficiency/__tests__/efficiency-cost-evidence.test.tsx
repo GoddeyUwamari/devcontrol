@@ -366,3 +366,46 @@ describe('a month AWS Cost Explorer is still updating (trend-lag-build.md)', () 
     expect(screen.queryByTestId('bars-updating-legend')).toBeNull()
   })
 })
+
+describe('currency truth (FD-7): a month not all in USD', () => {
+  const MESSAGE = "Cost Explorer returned a currency that DevControl can't show here."
+  const months = (flag: boolean) => [
+    { date: '2026-08-01', compute: 0.21, storage: 0.1, database: 0, network: 0, other: 0, total: 0.31, ...(flag ? { currencyNotUsd: true } : {}) },
+    { date: '2026-09-01', compute: 0.3, storage: 0.1, database: 0, network: 0, other: 0, total: 0.4 },
+  ]
+  const original = { create: URL.createObjectURL, revoke: URL.revokeObjectURL }
+  afterEach(() => { URL.createObjectURL = original.create; URL.revokeObjectURL = original.revoke })
+
+  async function exported(): Promise<string[]> {
+    let blob: Blob | null = null
+    URL.createObjectURL = (b: Blob) => { blob = b; return 'blob:test' }
+    URL.revokeObjectURL = () => {}
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    screen.getByRole('button', { name: 'Export' }).click()
+    return new Promise((resolve) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(String(reader.result).split('\n'))
+      reader.readAsText(blob as unknown as Blob)
+    })
+  }
+
+  it('the message in place of the chart; the export leaves that month out and says why first', async () => {
+    vi.stubGlobal('fetch', trendFetch(true, months(true)))
+    renderPage()
+    expect(await screen.findByText(MESSAGE)).toBeInTheDocument()
+    expect(screen.queryByText('No cost trend data available yet')).toBeNull()
+    const rows = await exported()
+    expect(rows[0]).toBe(MESSAGE)
+    expect(rows[1]).toMatch(/^Month,/)
+    expect(rows.slice(2).map((r) => r.split(',')[0])).toEqual(['Sep'])
+    expect(rows.join('\n')).not.toContain('$')
+  })
+
+  it('USD: no message, both months exported', async () => {
+    vi.stubGlobal('fetch', trendFetch(true, months(false)))
+    renderPage()
+    await waitFor(() => expect(client.getQueryCache().findAll({ queryKey: ['cost-trend', '6mo'] })[0]?.state.data).toHaveLength(2))
+    expect(screen.queryByText(MESSAGE)).toBeNull()
+    expect((await exported()).map((r) => r.split(',')[0])).toEqual(['Month', 'Aug', 'Sep'])
+  })
+})

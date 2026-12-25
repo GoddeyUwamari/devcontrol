@@ -384,7 +384,7 @@ export class AISummaryService {
           : d.lastDayInProgress ? '; the current day is still being billed' : '';
         facts.push(`AWS Cost Explorer month-to-date billed spend${period} is ${money(d.amount)}${credit}${freshness}.${month?.state === 'latest_days_updating' ? previousMonthSentence(month) : ''}`);
       } else if (d.basis === 'billed_month_to_date' || d.amount === null) {
-        facts.push(`Cloud spend: not available (${month?.reason?.text ?? month?.state ?? 'no usable amount'}). Do not describe spend as $0 or unchanged.`);
+        facts.push(`Cloud spend: not available (${(month?.reason?.text ?? month?.state ?? 'no usable amount').replace(/\.$/, '')}). Do not describe spend as $0 or unchanged.`);
       } else {
         // F-5: priced resources only, with K of N; never called spend.
         const coverage = d.estimateCoverage

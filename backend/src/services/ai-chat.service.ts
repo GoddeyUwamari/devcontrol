@@ -23,6 +23,7 @@ import {
 } from './ai-context-contract';
 
 import { lastDayOf, monthHasUnfinishedDays, monthName, periodWords, type CostMonthState } from './cost-month-state';
+import { COST_CURRENCY_NOT_SHOWN_TEXT } from './cost-currency';
 import { hideAwsAccountIds } from '../utils/awsAccountId';
 
 // Defined in ai-context-contract.ts; re-exported so existing imports keep working.
@@ -63,6 +64,8 @@ export interface CostComparison {
   asOf: string | null;
   /** How the window totals are calculated -- stated so the model can't read them as net billed spend. */
   basis: string;
+  /** Present only when a compared day is not all in USD (FD-7): no totals, and the note says so. */
+  currencyNotUsd?: true;
 }
 
 /**
@@ -182,8 +185,8 @@ export type ChatCostSection = ContextSection<ChatCostFigures> & {
   previousMonth?: { start: string; endExclusive: string; amount: number } | null;
   /**
    * Currency truth (FD-7): present only when the month-to-date read's amounts are
-   * not all in USD. Not part of `data`; only the cost summary endpoint acts on it
-   * (withoutNonUsdAmounts), so AI surfaces are unchanged.
+   * not all in USD. The section then carries no amount at all (withoutNonUsdAmounts),
+   * and every surface says why instead.
    */
   currencyNotUsd?: true;
 };
@@ -549,6 +552,10 @@ Your goal: Help users understand their AWS environment, reduce cost, improve rel
         }
       }
       const month = costs.monthState;
+      if (costs.currencyNotUsd) {
+        lines.push(`- Month-to-date spend, top services and the previous month's total: not available. ${COST_CURRENCY_NOT_SHOWN_TEXT} Say that when asked about spend. Never state an amount, a currency, a conversion or an estimate, and never say the spend is $0.`);
+        return lines.join('\n');
+      }
       if (month && !month.amountUsable) {
         lines.push(month.state === 'no_billed_days_yet'
           ? `- Month-to-date spend: none reported yet — AWS Cost Explorer has no billed days for the current UTC month (${monthName(month.period.month)}; ${month.period.start} through ${lastDayOf(month.period)}). This is missing data, not $0: never say the spend is $0, that nothing was spent, or that spend is unchanged.`
@@ -817,6 +824,13 @@ ${renderEvidence(context.evidence, { except: CHAT_FORMATTED_PROVIDERS, style: 'p
         return `**🔍 What's happening**
 
 There are no billed days yet for the current UTC month (${periodWords(month.period)}), so there is no month-to-date figure yet — this is not $0.${previousSentence}
+
+*Note: AI service temporarily unavailable - this is a simplified analysis.*`;
+      }
+      if (costs.currencyNotUsd) {
+        return `**🔍 What's happening**
+
+${COST_CURRENCY_NOT_SHOWN_TEXT}
 
 *Note: AI service temporarily unavailable - this is a simplified analysis.*`;
       }

@@ -2807,7 +2807,8 @@ export class CloudWatchService {
     let monthlyCost: number | null = null
     try {
       const cost = await awsCostService.fetchMonthlyCosts(organizationId)
-      monthlyCost = cost.total
+      // Not all in USD (FD-7): no figure, so the page says cost data is unavailable.
+      monthlyCost = cost.currencyNotUsd ? null : cost.total
     } catch (err) {
       console.error('[CloudWatch] Monthly cost fetch failed:', awsErrorForLog(err))
     }

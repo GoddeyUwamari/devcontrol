@@ -558,6 +558,8 @@ export interface PlatformDashboardStats {
   totalTeams: number;
   teamsChange: number;
   costSource?: 'actual' | 'estimated';
+  /** Cost Explorer answered in another currency, or with none (FD-7): monthlyAwsCost is no figure then, never a $0. */
+  costCurrencyNotUsd?: true;
   /** costSource 'estimated' only: K of N priced resources behind the estimate (placeholder-costs F-5). */
   costEstimateCoverage?: { pricedResources: number; totalResources: number; excludedResources?: number; pricedLambdaResources?: number } | null;
   /**

@@ -9,17 +9,18 @@
  *     that the next 30 days count from today (forecastStartDate).
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 const getForecast = vi.hoisted(() => vi.fn())
+const generateScenario = vi.hoisted(() => vi.fn())
 const toastError = vi.hoisted(() => vi.fn())
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }))
 vi.mock('@/lib/hooks/use-plan', () => ({
   usePlan: () => ({ status: 'known', isKnown: true, isFree: false, isStarter: true, isPro: true, isEnterprise: false, tier: 'pro', canAccess: () => true }),
 }))
-vi.mock('@/lib/services/forecast.service', () => ({ forecastService: { getForecast, generateScenario: vi.fn() } }))
+vi.mock('@/lib/services/forecast.service', () => ({ forecastService: { getForecast, generateScenario } }))
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: toastError, info: vi.fn() } }))
 // PR4a: /forecast reads the connection first; these cases are a connected organization.
 vi.mock('@/lib/services/aws-accounts.service', () => ({ default: { getAccountsAndConnection: async () => ({ accounts: [{ id: 'a', status: 'active' }], connection: 'connected' }) } }))
@@ -129,5 +130,31 @@ describe('R3-L2 / R3-L3 on a real forecast', () => {
     renderPage()
     await screen.findByText('Cost Forecasting')
     expect(screen.queryByTestId('forecast-estimated-legend')).toBeNull()
+  })
+})
+
+describe('currency truth (FD-7): the cost history is not all in USD', () => {
+  const MESSAGE = "Cost Explorer returned a currency that DevControl can't show here."
+  const refusal = () => Object.assign(new Error('x'), { status: 422, body: { success: false, code: 'currency_not_usd', error: MESSAGE } })
+
+  it('the 422 shows the message and no amount; no error card, no error toast', async () => {
+    getForecast.mockRejectedValue(refusal())
+    renderPage()
+    const card = await screen.findByTestId('forecast-currency-not-usd')
+    expect(card).toHaveTextContent(MESSAGE)
+    expect(document.body.textContent).not.toMatch(/\$/)
+    expect(screen.queryByText('Unable to Load Forecast')).toBeNull()
+    expect(toastError).not.toHaveBeenCalled()
+  })
+
+  it('a scenario refused for that says the message; a USD forecast never does', async () => {
+    getForecast.mockResolvedValue(forecast(SEVEN))
+    generateScenario.mockRejectedValue(refusal())
+    renderPage()
+    const tab = await screen.findByText(/What-If Scenarios/)
+    expect(screen.queryByText(MESSAGE)).toBeNull()
+    fireEvent.click(tab)
+    fireEvent.click(await screen.findByText('Traffic Increase'))
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith(MESSAGE))
   })
 })
