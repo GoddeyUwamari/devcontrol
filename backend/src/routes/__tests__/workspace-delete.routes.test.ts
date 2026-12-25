@@ -173,11 +173,20 @@ describe('DELETE /api/organizations/:id: one transaction', () => {
   it('deletes the workspace and retires its connection at the same instant, naming who asked', async () => {
     const ws = await workspace();
     await seedConnection(ws.orgId);
+    // Other workspaces, one mid-disconnect: only the deleted workspace's own connection may change.
+    const others = [await workspace(), await workspace()];
+    await seedConnection(others[0].orgId);
+    await seedConnection(others[1].orgId, undefined, 'disconnecting');
+    const otherRows = async () => (await pool.query('SELECT * FROM aws_accounts WHERE org_id = ANY($1) ORDER BY org_id', [others.map((o) => o.orgId)])).rows;
+    const before = await otherRows();
+    expect(before).toHaveLength(2);
     expect(await del(ws)).toEqual({ status: 200, body: { success: true, message: 'Organization deleted successfully' } });
     const after = await state(ws.orgId);
     expect(after).toMatchObject({ status: 'disconnected', disconnect_requested_by: ws.userId });
     expect(after.deleted_at).not.toBeNull();
     for (const at of [after.disconnected_at, after.disconnect_requested_at]) expect(at.getTime()).toBe(after.deleted_at.getTime());
+    expect(await otherRows()).toEqual(before);
+    expect(await state(others[0].orgId)).toEqual(UNCHANGED);
   });
 
   it.each([
@@ -328,6 +337,22 @@ describe('connect against delete', () => {
       status: 401, body: { success: false, error: 'Organization membership is not active', code: 'MEMBERSHIP_REVOKED' } });
     expect(await state(ws.orgId)).toMatchObject({ deleted_at: expect.any(Date), status: null });
     expect(discover).not.toHaveBeenCalled();
+  }, 30_000);
+
+  it.each([
+    ['connect', '/aws/accounts', false],
+    ['Check again', '/aws/accounts/check-again', true],
+  ])('%s: deleted between two attempts of the role check, the role is not assumed again', async (_label, path, connected) => {
+    const ws = await workspace();
+    if (connected) await seedConnection(ws.orgId);
+    mockStsSend.mockImplementationOnce(async () => {
+      await pool.query('UPDATE organizations SET deleted_at = NOW() WHERE id = $1', [ws.orgId]);
+      throw Object.assign(new Error('slow down'), { name: 'ThrottlingException' });
+    });
+    expect(await request(ws, 'POST', path, { roleArn: roleArn(accountIdFor()) })).toEqual({
+      status: 401, body: { success: false, error: 'Organization membership is not active', code: 'MEMBERSHIP_REVOKED' } });
+    expect(mockStsSend).toHaveBeenCalledTimes(1);
+    expect((await state(ws.orgId)).status).toBe(connected ? 'active' : null);
   }, 30_000);
 
   it('connect commits while delete waits: the new connection is retired', async () => {

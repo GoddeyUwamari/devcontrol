@@ -285,7 +285,7 @@ export class ResourceDiscoveryJob {
     }
 
     console.log(
-      `[Resource Discovery Job] Scanned ${summary.scanned}, skipped ${summary.skipped} (no AWS connection), ` +
+      `[Resource Discovery Job] Scanned ${summary.scanned}, skipped ${summary.skipped} (no AWS connection or workspace deleted), ` +
       `inactive ${summary.inactive}, failed ${summary.failed}, locked ${summary.locked}, platform_failed ${summary.platformFailed}` +
       (summary.notAttempted > 0 ? `, ${summary.notAttempted} remaining not checked (stopped early)` : '')
     );

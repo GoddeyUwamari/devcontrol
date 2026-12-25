@@ -96,12 +96,17 @@ function logSafeName(err: unknown): string {
  * sts:AssumeRole as the platform, on a new region-only STS client. `context`
  * names the caller in the log line; it must carry no secret. `abortSignal`,
  * when given, cancels the request (the SDK then rejects with an AbortError).
+ *
+ * `assertWorkspaceActive` is required (soft-delete PR 1): this is the one place a
+ * customer's role is assumed, first time or credential refresh, so a deleted
+ * workspace's role is refused here, before any client is built. Callers pass
+ * activeWorkspaceGuard (organizations/active-workspace.ts); its error is rethrown as is.
  */
 export async function assumeRoleAsPlatform(
   region: string,
   input: AssumeRoleCommandInput,
   context: string,
-  options: { abortSignal?: AbortSignal } = {}
+  options: { assertWorkspaceActive: () => Promise<void>; abortSignal?: AbortSignal }
 ): Promise<AssumeRoleCommandOutput> {
   // The local stack (DEVCONTROL_LOCAL_STACK=1, config/local-stack-guard.ts)
   // has no platform AWS identity by design: refuse before any client is
@@ -111,6 +116,7 @@ export async function assumeRoleAsPlatform(
     console.error(`[${PLATFORM_AWS_CREDENTIALS_UNAVAILABLE}] ${context}: AWS is disabled in the local stack`);
     throw new PlatformAwsCredentialsUnavailableError(new Error('AWS is disabled in the local stack'));
   }
+  await options.assertWorkspaceActive();
   try {
     const client = new STSClient({ region });
     const command = new AssumeRoleCommand(input);

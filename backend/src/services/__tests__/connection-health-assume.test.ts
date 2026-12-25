@@ -142,16 +142,16 @@ describe('checkConnectRole returns the role ID and takes a session name', () => 
       Credentials: { AccessKeyId: 'ASIAEXAMPLE', SecretAccessKey: 'secret-example', SessionToken: 'token-example' },
       AssumedRoleUser: { AssumedRoleId: `${ROLE_ID}:devcontrol-validation`, Arn: 'x' },
     });
-    const ok = await checkConnectRole({ region: 'us-east-1', roleArn: ACCOUNT.role_arn, externalId: 'placeholder-external-id', context: 't', assume });
+    const ok = await checkConnectRole({ region: 'us-east-1', roleArn: ACCOUNT.role_arn, externalId: 'placeholder-external-id', context: 't', assertWorkspaceActive: async () => undefined, assume });
     expect(ok).toMatchObject({ ok: true, roleUniqueId: ROLE_ID });
     expect(assume.mock.calls[0][0]).toMatchObject({ RoleSessionName: 'devcontrol-validation' });
-    await checkConnectRole({ region: 'us-east-1', roleArn: ACCOUNT.role_arn, externalId: 'placeholder-external-id', context: 't', assume, sessionName: 'devcontrol-check' });
+    await checkConnectRole({ region: 'us-east-1', roleArn: ACCOUNT.role_arn, externalId: 'placeholder-external-id', context: 't', assertWorkspaceActive: async () => undefined, assume, sessionName: 'devcontrol-check' });
     expect(assume.mock.calls[1][0]).toMatchObject({ RoleSessionName: 'devcontrol-check' });
   });
 
   it('no AssumedRoleUser: roleUniqueId null', async () => {
     const assume = jest.fn().mockResolvedValue({ Credentials: { AccessKeyId: 'a', SecretAccessKey: 'b', SessionToken: 'c' } });
-    expect(await checkConnectRole({ region: 'us-east-1', roleArn: ACCOUNT.role_arn, externalId: 'x', context: 't', assume })).toMatchObject({ ok: true, roleUniqueId: null });
+    expect(await checkConnectRole({ region: 'us-east-1', roleArn: ACCOUNT.role_arn, externalId: 'x', context: 't', assertWorkspaceActive: async () => undefined, assume })).toMatchObject({ ok: true, roleUniqueId: null });
   });
 });
 
@@ -311,6 +311,9 @@ describe('static', () => {
       .matchAll(/UPDATE\s+(?:public\.)?aws_accounts\s+SET\s+([^`]*?)\s+WHERE/gi)].map((m) => m[1].replace(/\s+/g, ' ').trim());
     // Home region HR-1: one statement, and it sets the region only (never status).
     expect(setsIn('services/home-region.service.ts')).toEqual(['region = $4']);
+    // Its WHERE clause limits it to the one workspace: a wider one would disconnect every customer.
+    expect(writers.find((s) => s.file.startsWith('repositories/'))!.text)
+      .toMatch(/disconnect_requested_by = \$2\s+WHERE org_id = \$1 AND status IN \('active', 'disconnecting'\)`,\s+\[organizationId, requestedByUserId\]/);
     // Soft-delete PR 1: one statement (retireConnection), called only by the owner's workspace delete.
     expect(setsIn('repositories/aws-accounts.repository.ts')).toEqual([
       "status = 'disconnected', disconnected_at = NOW(), disconnect_requested_at = NOW(), disconnect_requested_by = $2"]);

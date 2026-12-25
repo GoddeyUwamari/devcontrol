@@ -36,7 +36,7 @@ import { compareRolePolicies, type IamSender, type PolicyCompareResult } from '.
 import { OFFERED_ROLE_CONTRACT } from '../services/customer-role-template'
 import { IAMClient } from '@aws-sdk/client-iam'
 import { MEMBERSHIP_REVOKED_CODE, authenticate } from '../middleware/auth.middleware'
-import { assertActiveWorkspaceForWrite, isWorkspaceNotActive } from '../organizations/active-workspace'
+import { activeWorkspaceGuard, assertActiveWorkspaceForWrite, isWorkspaceNotActive } from '../organizations/active-workspace'
 import { AWSResourceDiscoveryService } from '../services/awsResourceDiscovery'
 import { isScanAlreadyRunning } from '../services/scan-session'
 import { trackFunnelEvent, trackFunnelEventOnce } from '../services/analyticsEvents'
@@ -460,6 +460,19 @@ router.post('/accounts', requireCurrentOwner, async (req: Request, res: Response
 })
 
 /**
+ * The role was not assumed, or nothing was saved, because the workspace is deleted: the
+ * answer authenticate gives this user's next request. Otherwise the workspace could not be read.
+ */
+function workspaceGuardRefused(res: Response, orgId: string, err: unknown) {
+  if (isWorkspaceNotActive(err)) {
+    console.log(`[Connect AWS] Org ${orgId} is no longer an active workspace; nothing saved`)
+    return res.status(401).json({ success: false, error: 'Organization membership is not active', code: MEMBERSHIP_REVOKED_CODE })
+  }
+  console.error(`[Connect AWS] Could not check the workspace for org ${orgId}:`, awsErrorForLog(err))
+  return res.status(500).json({ success: false, code: 'CONNECT_STATE_UNAVAILABLE', message: CONNECT_STATE_UNAVAILABLE_MESSAGE })
+}
+
+/**
  * The connect flow once admitted. The request's pooled connection is given back
  * before the first AWS call and never held while waiting on AWS; each database
  * statement after that borrows a fresh connection tagged for this organization
@@ -508,9 +521,12 @@ async function connectAdmitted(req: Request, res: Response, orgId: string, decod
       roleArn: decodedRoleArn,
       externalId,
       context: `Connect AWS org ${orgId}`,
+      assertWorkspaceActive: activeWorkspaceGuard(pool, orgId),
       signal: cancel.signal,
       policy: connectTestHooks.roleCheckPolicy,
     })
+  } catch (guardError: unknown) {
+    return workspaceGuardRefused(res, orgId, guardError)
   } finally {
     res.off('close', onClose)
   }
@@ -687,8 +703,7 @@ async function connectAdmitted(req: Request, res: Response, orgId: string, decod
     if (isWorkspaceNotActive(dbError)) {
       // Deleted while the role was being checked. Nothing was saved; the answer is the
       // one authenticate gives this user's next request.
-      console.log(`[Connect AWS] Org ${orgId} is no longer an active workspace; nothing saved`)
-      return res.status(401).json({ success: false, error: 'Organization membership is not active', code: MEMBERSHIP_REVOKED_CODE })
+      return workspaceGuardRefused(res, orgId, dbError)
     }
     if (isAwsAccountInUseViolation(dbError)) {
       // Only reached once the role check proved the caller controls this AWS account.
@@ -890,10 +905,13 @@ async function checkAgainAdmitted(req: Request, res: Response, orgId: string) {
       roleArn: account.role_arn,
       externalId: account.external_id,
       context: `Check again org ${orgId}`,
+      assertWorkspaceActive: activeWorkspaceGuard(pool, orgId),
       signal: cancel.signal,
       policy: connectTestHooks.roleCheckPolicy,
       sessionName: 'devcontrol-check',
     })
+  } catch (guardError: unknown) {
+    return workspaceGuardRefused(res, orgId, guardError)
   } finally {
     res.off('close', onClose)
   }

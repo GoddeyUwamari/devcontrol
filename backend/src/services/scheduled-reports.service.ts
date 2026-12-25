@@ -108,6 +108,13 @@ export class ScheduledReportsService {
         // Generate report
         const reportData = await this.generateReport(report, client);
 
+        // Deleted while it was being generated: checked again right before the send. Not
+        // sent, and no execution or status is written, as for one deleted before the run.
+        if (!(await isActiveWorkspace(client, report.organization_id))) {
+          console.log(`[ScheduledReports] Report ${report.id} not sent: organization ${report.organization_id} is no longer an active workspace`);
+          return;
+        }
+
         // Deliver report
         const deliveryResults = await this.deliverReport(report, reportData, client);
 

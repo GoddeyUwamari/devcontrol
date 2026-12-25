@@ -375,7 +375,7 @@ describe('ResourceDiscoveryJob — which organizations are scanned, and how each
       `[Resource Discovery Job] Platform AWS credentials unavailable for 2 organizations in a row (last org ${credB.id}); stopping this run, 2 remaining organizations not checked`,
     ]);
     expect(logged(log)).toContain(
-      '[Resource Discovery Job] Scanned 0, skipped 1 (no AWS connection), inactive 0, failed 0, locked 0, platform_failed 2, 2 remaining not checked (stopped early)'
+      '[Resource Discovery Job] Scanned 0, skipped 1 (no AWS connection or workspace deleted), inactive 0, failed 0, locked 0, platform_failed 2, 2 remaining not checked (stopped early)'
     );
   });
 
@@ -500,7 +500,7 @@ describe('ResourceDiscoveryJob — which organizations are scanned, and how each
     expect(summary).toEqual({ scanned: 2, skipped: 2, inactive: 1, failed: 1, locked: 0, platformFailed: 1, notAttempted: 0 });
     const summaryLines = logged(log).filter((line) => line.startsWith('[Resource Discovery Job] Scanned '));
     expect(summaryLines).toEqual([
-      '[Resource Discovery Job] Scanned 2, skipped 2 (no AWS connection), inactive 1, failed 1, locked 0, platform_failed 1',
+      '[Resource Discovery Job] Scanned 2, skipped 2 (no AWS connection or workspace deleted), inactive 1, failed 1, locked 0, platform_failed 1',
     ]);
     expect(mockDiscoverAllResources.mock.calls.map(([id]) => id)).toEqual([scannedA.id, failing.id, platformFailing.id, scannedB.id]);
   });

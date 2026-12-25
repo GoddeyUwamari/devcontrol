@@ -145,6 +145,12 @@ export class LeaseSession {
     this.heartbeat.checkpoint();
   }
 
+  /** checkpoint(), with the connection read now (LeaseHeartbeat.recheck): before each phase of AWS calls. */
+  async recheck(): Promise<void> {
+    if (this.fenceFailure) throw this.fenceFailure;
+    await this.heartbeat.recheck();
+  }
+
   /**
    * `fn` in one fenced transaction on `client` (withFencedTransaction): database
    * statements only. Checks the session first; a fence that fails marks it lost.

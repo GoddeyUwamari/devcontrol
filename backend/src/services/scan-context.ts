@@ -25,6 +25,12 @@
  * same credentials object (AWSClientFactory.buildClients), so they need no AssumeRole
  * of their own and every refresh reaches them too.
  *
+ * stopWhen() gives the context the scan's lease check, made before every request of
+ * every client it hands out: once the lease is known lost (the workspace was deleted,
+ * the connection changed, another scan took over) no further request is sent, in
+ * whatever phase the scan is. A refresh is refused for a deleted workspace whether or
+ * not the lease has noticed yet (platform-sts.ts).
+ *
  * Every AssumeRole made here (the first and each refresh) is recorded as the
  * connection's health (AWS connect PR D1, connection-health-recorder.ts),
  * fail-soft: a failed record never fails or changes the scan.
@@ -77,6 +83,7 @@ export class ScanContext {
   private readonly allowed = new Map<string, AWSClients | undefined>();
   private refreshing: Promise<void> | undefined;
   private refreshFailure: unknown;
+  private assertRunning: () => void = () => undefined;
 
   private constructor(
     readonly organizationId: string,
@@ -162,6 +169,11 @@ export class ScanContext {
     return clients;
   }
 
+  /** From now on `check` (the lease session's checkpoint) runs before every request; its error is the request's. */
+  stopWhen(check: () => void): void {
+    this.assertRunning = check;
+  }
+
   /** Assumes the role again when the credentials are within the refresh window of expiring. */
   async ensureFreshCredentials(): Promise<void> {
     const source = this.source;
@@ -207,12 +219,13 @@ export class ScanContext {
     await this.refreshing;
   }
 
-  /** The same clients, each checking the credentials before every request. */
+  /** The same clients, each checking the lease and the credentials before every request. */
   private withRefresh(clients: AWSClients): AWSClients {
     const attach = <T>(client: T): T => {
       if (hasMiddlewareStack(client)) {
         client.middlewareStack.add(
           (next) => async (args) => {
+            this.assertRunning();
             await this.ensureFreshCredentials();
             return next(args);
           },

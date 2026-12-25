@@ -10,7 +10,9 @@
  *               another table);
  *   execution   the workspace can be deleted after it was picked, so work also
  *               checks again: isActiveWorkspace() before AWS calls, and
- *               assertActiveWorkspaceForWrite() inside a write transaction.
+ *               assertActiveWorkspaceForWrite() inside a write transaction. Every
+ *               AssumeRole into a customer's role runs activeWorkspaceGuard() first
+ *               (services/platform-sts.ts requires it).
  *
  * backend/src/__tests__/job-demo-exclusion.static.test.ts fails when a scheduled
  * job neither applies the rule nor is a reviewed exception with a written reason.
@@ -54,6 +56,21 @@ export function isWorkspaceNotActive(err: unknown): err is WorkspaceNotActiveErr
   return err instanceof WorkspaceNotActiveError;
 }
 
+/** Whether the workspace is active could not be read, so the work that needed the answer was refused. */
+export class WorkspaceCheckFailedError extends Error {
+  readonly code = 'WORKSPACE_CHECK_FAILED';
+
+  constructor(readonly organizationId: string, readonly cause: unknown) {
+    super(`WORKSPACE_CHECK_FAILED: org ${organizationId} could not be read; the AWS role was not assumed`);
+    this.name = 'WorkspaceCheckFailedError';
+  }
+}
+
+/** Refused by activeWorkspaceGuard(), so AWS was never asked: never an AssumeRole failure. */
+export function isWorkspaceGuardRefusal(err: unknown): err is WorkspaceNotActiveError | WorkspaceCheckFailedError {
+  return isWorkspaceNotActive(err) || err instanceof WorkspaceCheckFailedError;
+}
+
 const ACTIVE_WORKSPACE_ROW_SQL = `SELECT 1 FROM organizations o WHERE o.id = $1 AND ${ACTIVE_WORKSPACE_SQL}`;
 
 /**
@@ -64,6 +81,23 @@ const ACTIVE_WORKSPACE_ROW_SQL = `SELECT 1 FROM organizations o WHERE o.id = $1 
 export async function isActiveWorkspace(db: Pick<Pool | PoolClient, 'query'>, organizationId: string): Promise<boolean> {
   const { rows } = await db.query(ACTIVE_WORKSPACE_ROW_SQL, [organizationId]);
   return rows.length > 0;
+}
+
+/**
+ * The check assumeRoleAsPlatform (services/platform-sts.ts) makes right before every
+ * AssumeRole into a customer's role, a credential refresh included: throws
+ * WorkspaceNotActiveError, or WorkspaceCheckFailedError when it can't be read.
+ */
+export function activeWorkspaceGuard(db: Pick<Pool | PoolClient, 'query'>, organizationId: string): () => Promise<void> {
+  return async () => {
+    let active: boolean;
+    try {
+      active = await isActiveWorkspace(db, organizationId);
+    } catch (error: unknown) {
+      throw new WorkspaceCheckFailedError(organizationId, error);
+    }
+    if (!active) throw new WorkspaceNotActiveError(organizationId);
+  };
 }
 
 /**
