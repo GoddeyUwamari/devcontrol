@@ -48,8 +48,12 @@ function maskInsideName(id: string): string {
   return `…${id.slice(-4)}`;
 }
 
-/** What may stand between an ID's groups of four: 1234-5678-9012, 1234 5678 9012, their typographic and URL-encoded forms. */
-const GROUP_SEPARATOR = '(?:[\\s\\u2010-\\u2015\\u2212-]|%20|%2D)?';
+/**
+ * What may stand between an ID's groups of four: nothing, or any run of white
+ * space, dashes and dots (1234-5678-9012, 1234 - 5678 - 9012, 1234.5678.9012),
+ * in their typographic, URL-encoded and JSON-escaped forms too.
+ */
+const GROUP_SEPARATOR = '(?:[\\s\\u2010-\\u2015\\u2212.-]|%20|%2D|%2E|\\\\[nrt])*';
 /**
  * Not in the middle of a longer number. The digits that end an escape (%20,
  * \u0020) belong to the escape, not to a number.
@@ -70,7 +74,7 @@ const NAME_AFTER = /^(?:[a-z_/@%-]|[.:][a-z0-9/*])/i;
 
 /**
  * `text` with every mention of `ids` (12-digit AWS account IDs) shortened to
- * the last four digits, bare, dashed, spaced or URL-encoded: "…1234" inside an
+ * the last four digits, bare or in groups (GROUP_SEPARATOR): "…1234" inside an
  * ARN or a resource name, "ending 1234" on its own. Nothing else changes:
  * another 12-digit number, a longer number, an amount or a date stays.
  */

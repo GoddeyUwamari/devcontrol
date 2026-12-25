@@ -77,6 +77,20 @@ describe('maskAccountIds: "…3333" inside an ARN or a name, "ending 3333" on it
     ['1111-2222-3333 and 1111 2222 3333', 'ending 3333 and ending 3333'],
     ['1111\u20112222\u20113333', 'ending 3333'],
     ['1111%202222%203333', 'ending 3333'],
+    // Any run of spaces, dashes and dots between the groups (review L1).
+    ['is 1111 - 2222 - 3333 mine', 'is ending 3333 mine'],
+    ['1111  2222  3333', 'ending 3333'],
+    ['1111--2222---3333', 'ending 3333'],
+    ['1111 -2222- 3333', 'ending 3333'],
+    ['1111 - 2222  3333', 'ending 3333'],
+    ['11112222 - 3333', 'ending 3333'],
+    ['1111.2222.3333.', 'ending 3333.'],
+    ['1111 . 2222 .- 3333', 'ending 3333'],
+    ['1111 \u2013 2222 \u2014 3333', 'ending 3333'],
+    ['1111\u00a0\u00a02222\t\n3333', 'ending 3333'],
+    ['1111%20%2D%202222%2E3333', 'ending 3333'],
+    [JSON.stringify('1111\n\n2222\t3333'), '"ending 3333"'],
+    ['bucket-1111--2222--3333-logs', 'bucket-…3333-logs'],
     [`arn:aws:ec2:us-east-1:${ID}:instance/i-0abc`, 'arn:aws:ec2:us-east-1:…3333:instance/i-0abc'],
     [`arn%3Aaws%3Aiam%3A%3A${ID}%3Arole%2Fx`, 'arn%3Aaws%3Aiam%3A%3A…3333%3Arole%2Fx'],
     [`cdk-assets-${ID}-us-east-1`, 'cdk-assets-…3333-us-east-1'],
@@ -99,7 +113,8 @@ describe('maskAccountIds: "…3333" inside an ARN or a name, "ending 3333" on it
 
   it.each([
     `backup-${STAMP}`, `9${ID}`, `${ID}4`, '1766102400000', '$1,111.22 on 2222-33-33', 'i-0123456789abcdef0', OTHER,
-    '1111-2222-3334', '1111,2222,3333', '3333', '42 instances, 99.95%', '2026-12-25T00:00:00.000Z',
+    '1111-2222-3334', '1111,2222,3333', '1111 - 2222 - 3334', '1111  2222  33334', '91111 - 2222 - 3333', '1111 - 2222', '4444 - 5555 - 6666',
+    '1111 to 2222 to 3333', '1111.22 - 2222.33 - 3333.44', '10.111.122.223', '2026-12-25  12:00 - 13:00', '  --  ..  ', '3333', '42 instances, 99.95%', '2026-12-25T00:00:00.000Z',
   ])('left byte for byte: %s', (text) => {
     expect(maskAccountIds(text, [ID])).toBe(text);
   });

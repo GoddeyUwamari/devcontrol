@@ -7,7 +7,10 @@
  */
 import { collectSection, type ContextSection } from '../../../ai-context-contract';
 import { AISummaryService, type DashboardSections } from '../../../ai-summary.service';
-import { AIInsightsService, type SummarySource } from '../../../ai-insights.service';
+import { AIInsightsService, DASHBOARD_SUMMARY_TOOL_NAME, type SummarySource } from '../../../ai-insights.service';
+import { ACCOUNT_READ_TIMEOUT_MS, setConnectionReaderForTests } from '../../account-id-guard';
+import { setModelClientForTests } from '../../model-client';
+import { fakeModel, msg, toolBlock } from '../../__tests__/fake-model';
 import type { EvidenceBundle, ProviderResult } from '../types';
 
 const ORG = '00000000-0000-4000-8000-0000000000d4';
@@ -103,6 +106,49 @@ describe('who wrote the summary (L4)', () => {
     (AISummaryService.prototype.gatherEvidence as jest.Mock).mockRejectedValueOnce(new Error('boom'));
     const r = await new AISummaryService().getSummary(ORG);
     expect(r).toMatchObject({ summarySource: 'ai_unavailable', aiGeneratedAt: null, topRiskStatus: 'unavailable' });
+  });
+
+  describe('through the real model client (MA-D13 review L2)', () => {
+    const written = { message: msg([toolBlock(DASHBOARD_SUMMARY_TOOL_NAME, { overallHealth: { score: 80, context: 'steady' }, topRisk: null, cloudSpend: null, systemStatus: null })], 'tool_use') };
+    beforeEach(() => {
+      summarize.mockRestore();
+      jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    });
+    afterEach(() => {
+      setModelClientForTests(undefined);
+      setConnectionReaderForTests(undefined);
+      jest.useRealTimers();
+    });
+
+    it.each<[string, () => Promise<never>]>([
+      ['the account lookup fails', async () => { throw new Error('down'); }],
+      ['the account lookup times out', () => new Promise<never>(() => undefined)],
+    ])('%s: nothing is sent or cached, and the next request gets the AI summary', async (_name, lookup) => {
+      jest.useFakeTimers();
+      const fake = fakeModel([written]);
+      setModelClientForTests(fake.client);
+      setConnectionReaderForTests(lookup);
+      const service = new AISummaryService();
+      const refused = service.getSummary(ORG);
+      await jest.advanceTimersByTimeAsync(ACCOUNT_READ_TIMEOUT_MS);
+      expect(await refused).toMatchObject({ summarySource: 'ai_unavailable', aiGeneratedAt: null });
+      expect(fake.requests).toHaveLength(0);
+
+      setConnectionReaderForTests(async () => []);
+      expect(await service.getSummary(ORG)).toMatchObject({ summarySource: 'ai_written', overallHealth: { score: 80, context: 'steady' } });
+      expect((await service.getSummary(ORG)).summarySource).toBe('ai_written');
+      expect(fake.requests).toHaveLength(1); // the good answer is cached as before
+    });
+
+    it('a provider error is still cached: one request', async () => {
+      const fake = fakeModel([{ error: new Error('provider down') }, written]);
+      setModelClientForTests(fake.client);
+      setConnectionReaderForTests(async () => []);
+      const service = new AISummaryService();
+      expect((await service.getSummary(ORG)).summarySource).toBe('ai_unavailable');
+      expect((await service.getSummary(ORG)).summarySource).toBe('ai_unavailable');
+      expect(fake.requests).toHaveLength(1);
+    });
   });
 
   it('System Status is never the model\'s, and is recomputed on every request, cache hit or not', async () => {

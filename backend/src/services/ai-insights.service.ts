@@ -93,6 +93,8 @@ export type SummarySource = 'ai_written' | 'facts_only' | 'ai_unavailable';
 export interface DashboardSummaryOutcome {
   fields: StructuredDashboardSummary | null;
   source: SummarySource;
+  /** The account-ID guard refused the request: nothing was sent, so the caller must not cache this. */
+  notSent?: true;
 }
 
 export class AIInsightsService {
@@ -127,6 +129,7 @@ export class AIInsightsService {
       }
     );
     if (result.ok) return { fields: result.value, source: 'ai_written' };
+    if (result.reason === 'error_privacy_guard') return { fields: null, source: 'ai_unavailable', notSent: true };
     const unreachable = result.reason === 'not_configured' || result.reason.startsWith('error_');
     return { fields: null, source: unreachable ? 'ai_unavailable' : 'facts_only' };
   }

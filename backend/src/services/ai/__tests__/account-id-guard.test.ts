@@ -154,6 +154,12 @@ describe('guardModelRequest', () => {
       .rejects.toMatchObject({ reason: 'id_left' });
   });
 
+  it.each(['1111 - 2222 - 3333', '1111  2222  3333', '1111 -- 2222.3333', '1111.2222.3333'])('a run of separators, "%s": hidden in text, refused in a key', async (form) => {
+    expect((await guardModelRequest(ORG, request({ system: `Is ${form} mine?` }))).system).toBe('Is ending 3333 mine?');
+    await expect(guardModelRequest(ORG, request({ tools: [{ name: 't', input_schema: { type: 'object', properties: { [form]: {} } } }] })))
+      .rejects.toMatchObject({ reason: 'id_left' });
+  });
+
   it("a malformed account_id is not fatal when the connection's role names the account", async () => {
     connections([row('ph-1', `arn:aws:iam::${LIVE}:role/x`)]);
     expect((await guardModelRequest(ORG, request({ system: LIVE }))).system).toBe('ending 3333');
@@ -220,7 +226,7 @@ describe('every feature is guarded, and falls back when the guard refuses', () =
     expect(fake.requests[0].body.messages[0].content).toContain('Facts: bucket logs-…3333');
     connections([row(null)]);
     const refused = model();
-    expect(await new AIInsightsService().summarizeDashboard('Facts', ORG)).toEqual({ fields: null, source: 'ai_unavailable' });
+    expect(await new AIInsightsService().summarizeDashboard('Facts', ORG)).toEqual({ fields: null, source: 'ai_unavailable', notSent: true });
     expect(refused.requests).toHaveLength(0);
   });
 

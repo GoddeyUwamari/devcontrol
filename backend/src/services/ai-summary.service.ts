@@ -225,9 +225,11 @@ export class AISummaryService {
         return this.result(cached.fields, cached.timestamp, systemStatus);
       }
 
-      const fields = await this.buildSummary(organizationId, sections, evidence);
+      const { fields, notSent } = await this.buildSummary(organizationId, sections, evidence);
       const timestamp = Date.now();
-      this.cache.set(organizationId, { fields, fingerprint, timestamp });
+      // A request the account-ID guard refused (a failed or slow lookup) was never sent: the next
+      // dashboard load tries again. Every other outcome, a provider error included, is cached.
+      if (!notSent) this.cache.set(organizationId, { fields, fingerprint, timestamp });
       return this.result(fields, timestamp, systemStatus);
     } catch (error: any) {
       // Not cached: the next request retries instead of serving a failure for 4h.
@@ -474,7 +476,7 @@ export class AISummaryService {
     return { topRisk: null, topRiskStatus: evaluatedAndEmpty ? 'none_identified' : 'unavailable' };
   }
 
-  private async buildSummary(organizationId: string, sections: DashboardSections, evidence: EvidenceBundle): Promise<SummaryFields> {
+  private async buildSummary(organizationId: string, sections: DashboardSections, evidence: EvidenceBundle): Promise<{ fields: SummaryFields; notSent: boolean }> {
     // MA-D13: the model gets an account's last four digits, never a full AWS account ID.
     const visible = hideAwsAccountIds({ sections, evidence });
     const facts = this.buildFactLines(visible.sections);
@@ -507,9 +509,8 @@ export class AISummaryService {
     const risk = this.topRiskFor(sections);
 
     return {
-      ...fields,
-      ...risk,
-      summarySource: outcome.source,
+      fields: { ...fields, ...risk, summarySource: outcome.source },
+      notSent: outcome.notSent === true,
     };
   }
 }
