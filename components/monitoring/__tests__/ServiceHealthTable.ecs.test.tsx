@@ -14,6 +14,8 @@ const ecsBlock = (state: string, stateReason: string, over: Record<string, unkno
   state, stateReason, launchType: 'fargate', launchTypeUnknownReason: null, capacityProviders: [],
   desiredCount: 2, runningCount: 2, pendingCount: 0, deployment: null, ...over,
 })
+/** As AWS returns a deleted service, or one scaled to 0 after its deployment failed: the state must come from `state`, never from desired 0. */
+const DESIRED_ZERO = { desiredCount: 0, runningCount: 0 }
 const raw = (name: string, status: string, monitored: boolean, ecs?: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({
   resourceId: `arn:aws:ecs:us-east-1:123456789012:service/c/${name}`, name, description: 'ECS · c', resourceType: 'ecs', status,
   uptime: null, responseTimeMs: null, errorRate: null, critical: false, monitored, ...(ecs ? { ecs } : {}), ...extra,
@@ -29,10 +31,10 @@ describe('ECS rows: state chip and launch type chip', () => {
     ['below desired', 'degraded', true, ecsBlock('degraded', 'tasks_below_desired'), 'Fewer tasks than desired', 'bg-amber-500'],
     ['no tasks', 'critical', true, ecsBlock('degraded', 'no_tasks_running'), 'No tasks running', 'bg-red-600'],
     ['deployment tasks failing', 'degraded', true, ecsBlock('degraded', 'deployment_tasks_failing'), 'Deployment tasks failing', 'bg-amber-500'],
-    ['deployment failed', 'critical', true, ecsBlock('deployment_failed', 'rollout_failed'), 'Deployment failed', 'bg-red-600'],
+    ['deployment failed', 'critical', true, ecsBlock('deployment_failed', 'rollout_failed', DESIRED_ZERO), 'Deployment failed', 'bg-red-600'],
     ['scaled to zero', 'unknown', true, ecsBlock('scaled_to_zero', 'desired_zero'), 'Scaled to zero', 'bg-gray-300'],
-    ['being deleted', 'unknown', true, ecsBlock('deleting', 'service_draining'), 'Being deleted', 'bg-gray-300'],
-    ['deleted', 'unknown', true, ecsBlock('inactive', 'service_inactive'), 'Deleted', 'bg-gray-300'],
+    ['being deleted', 'unknown', true, ecsBlock('deleting', 'service_draining', DESIRED_ZERO), 'Being deleted', 'bg-gray-300'],
+    ['deleted', 'unknown', true, ecsBlock('inactive', 'service_inactive', DESIRED_ZERO), 'Deleted', 'bg-gray-300'],
   ])('%s', (name, status, monitored, ecs, label, dot) => {
     renderRows([raw(name, status, monitored, ecs)])
     const row = rowOf(name)
@@ -112,6 +114,8 @@ describe('phone widths (below sm): rows and the range buttons wrap; sm and up is
     const chips = chip.parentElement!
     const row = chips.parentElement!.parentElement!.parentElement!
     const metrics = row.children[1]
+    // A long name never squeezes the status dot (row left side: dot, then name).
+    expect(classesOf(row.children[0].children[0])).toContain('shrink-0')
     expect(classesOf(row)).toEqual(['flex', 'items-center', 'justify-between', 'max-sm:flex-col', 'max-sm:items-start', 'max-sm:gap-3'])
     expect(classesOf(chips)).toEqual(['flex', 'items-center', 'gap-2', 'max-sm:flex-wrap'])
     expect(classesOf(metrics)).toEqual(['flex', 'items-center', 'gap-8', 'max-sm:flex-wrap', 'max-sm:gap-x-6', 'max-sm:gap-y-2', 'max-sm:pl-7'])

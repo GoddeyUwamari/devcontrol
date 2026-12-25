@@ -320,7 +320,7 @@ describe('founder ruling (N-2): an ECS service in couldn\'t check is counted as 
   })
 })
 
-describe('one neutral list: evidence, Operational Health, SI and the legacy status agree for every state', () => {
+describe('one neutral list: evidence, Operational Health, SI, the legacy status and healthSummary.ecs agree for every state', () => {
   const RESPONSE_PER_STATE: Record<string, unknown> = {
     running: svc(),
     scaled_to_zero: svc({ desiredCount: 0, runningCount: 0 }),
@@ -341,6 +341,9 @@ describe('one neutral list: evidence, Operational Health, SI and the legacy stat
     expect(row.ecs!.state).toBe(state)
     const neutral = isEcsNeutralState(state)
     const health = resourceHealthFrom({ type: 'ecs', lifecycleState: 'unknown', metadataType: null }, { capturedAt: SWEEP.toISOString() }, row)
+    // In exactly one of healthSummary.ecs's counts when neutral, in none otherwise.
+    const counted = Object.values(fleetHealthOf([row]).healthSummary.ecs).reduce((sum, n) => sum + n, 0)
+    expect(counted).toBe(neutral ? 1 : 0)
     expect({
       legacyNeutral: row.status === 'unknown' && row.monitored === true,
       stoppedEvidence: evidence?.stopped === true,
