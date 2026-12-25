@@ -50,6 +50,8 @@ export interface CostTrendPointView {
   byServiceDisplay?: { service: string; amount: number; color: string }[]
   /** Every service as Cost Explorer names it, unclamped (credits and refunds netted in). Read for the Fargate split's ECS figure. */
   byService?: { service: string; amount: number }[]
+  /** Present only when the day's amounts are not all in USD (FD-7). Read for the Fargate card. */
+  currencyNotUsd?: true
 }
 
 /** The page's range tabs (founder ruling Q7: 7D / 30D / 3M, all daily). */

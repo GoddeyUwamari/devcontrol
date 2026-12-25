@@ -180,6 +180,12 @@ export type ChatCostSection = ContextSection<ChatCostFigures> & {
    * exposes it.
    */
   previousMonth?: { start: string; endExclusive: string; amount: number } | null;
+  /**
+   * Currency truth (FD-7): present only when the month-to-date read's amounts are
+   * not all in USD. Not part of `data`; only the cost summary endpoint acts on it
+   * (withoutNonUsdAmounts), so AI surfaces are unchanged.
+   */
+  currencyNotUsd?: true;
 };
 
 export interface ChatContext {

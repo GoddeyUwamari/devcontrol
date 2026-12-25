@@ -15,6 +15,7 @@ import { StatsController } from '../stats.controller';
 import awsCostService from '../../services/aws-cost.service';
 import { FARGATE_SPEND_BREAKDOWN_ENABLED_ENV } from '../../config/fargate-spend';
 import { AWS_ACCOUNT_AMBIGUOUS_MESSAGE, AwsAccountAmbiguousError } from '../../repositories/aws-accounts.repository';
+import { CostCurrencyNotUsdError } from '../../services/cost-currency';
 import { FARGATE_SPEND_BASIS, FARGATE_SPEND_BUCKETS, type FargateSpend } from '../../services/fargate-spend';
 
 const ORG_ID = '00000000-0000-0000-0000-0000000000f1';
@@ -76,6 +77,14 @@ describe('flag on', () => {
     const { req, res, json } = mockReqRes();
     await new StatsController().getFargateSpend(req, res);
     expect(json).toHaveBeenCalledWith({ success: true, data: null, reason: 'not_connected' });
+  });
+
+  it('amounts not all in USD (FD-7): data null with reason currency_not_usd, never a figure', async () => {
+    fetch.mockRejectedValue(new CostCurrencyNotUsdError());
+    const { req, res, json, status } = mockReqRes();
+    await new StatsController().getFargateSpend(req, res);
+    expect(status).not.toHaveBeenCalled();
+    expect(json).toHaveBeenCalledWith({ success: true, data: null, reason: 'currency_not_usd' });
   });
 
   it('more than one eligible account: 409', async () => {

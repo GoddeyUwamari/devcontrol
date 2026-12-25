@@ -45,8 +45,8 @@ export interface FargateSpend {
   unrecognisedUsageTypes: string[]
 }
 
-/** What the endpoint answered: a breakdown, or no connected account. */
-export type FargateSpendResult = { kind: 'data'; data: FargateSpend } | { kind: 'not_connected' }
+/** What the endpoint answered: a breakdown, no connected account, or amounts that are not all in USD (FD-7). */
+export type FargateSpendResult = { kind: 'data'; data: FargateSpend } | { kind: 'not_connected' } | { kind: 'currency_not_usd' }
 
 /**
  * A failed read. `status` is the HTTP status (503 flag off, 502 failed or held read, 409 more than one
@@ -110,6 +110,7 @@ export async function getFargateSpend(): Promise<FargateSpendResult> {
   }
   const b = body as { success?: unknown; data?: unknown; reason?: unknown } | null
   if (b?.success === true && b.data === null && b.reason === 'not_connected') return { kind: 'not_connected' }
+  if (b?.success === true && b.data === null && b.reason === 'currency_not_usd') return { kind: 'currency_not_usd' }
   if (b?.success === true && isFargateSpend(b.data)) return { kind: 'data', data: b.data }
   throw new FargateSpendRequestError(null, null)
 }

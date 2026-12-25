@@ -337,6 +337,38 @@ describe('S-1: the unknown-name log', () => {
  * fargate.probe.test.ts), adopted as committed tests. P1 and P2 pinned behaviour that was
  * already right; P3-P6 pinned the findings and now assert the fixed behaviour.
  */
+describe('currency truth (FD-7): amounts not all in USD', () => {
+  type Unit = string | undefined;
+  /** The ECS fixture with each group's unit replaced. */
+  const withUnits = (unitOf: (index: number) => Unit) => (input: Input) => {
+    const response = ecsResponse(input);
+    return { ResultsByTime: response.ResultsByTime.map((r) => ({ ...r, Groups: r.Groups.map((group, i) => {
+      const { Amount } = group.Metrics.UnblendedCost;
+      const Unit = unitOf(i);
+      return { ...group, Metrics: { UnblendedCost: Unit === undefined ? { Amount } : { Amount, Unit } } };
+    }) })) };
+  };
+  const answerWith = (ecs: (input: Input) => unknown) =>
+    mockCostExplorerSend.mockImplementation(async (command: Sent) => (isEcsRead(command.input) ? ecs(command.input) : ceLedgerResponse(command.input, '2026-12-01')));
+
+  it.each<[string, (i: number) => Unit]>([
+    ['EUR', () => 'EUR'],
+    ['a missing unit', () => undefined],
+    ['mixed units (one EUR group)', (i) => (i === 3 ? 'EUR' : 'USD')],
+  ])('%s: refused as a currency answer; held 4 h as that same answer with no request; then read again', async (_label, unitOf) => {
+    answerWith(withUnits(unitOf));
+    at('2026-12-04T10:00:00Z');
+    await expect(service.fetchFargateSpend(ORG)).rejects.toMatchObject({ code: 'currency_not_usd' });
+    at('2026-12-04T13:59:59Z');
+    await expect(service.fetchFargateSpend(ORG)).rejects.toMatchObject({ code: 'currency_not_usd' });
+    expect(ecsReads()).toHaveLength(1);
+    answerWith(ecsResponse);
+    at('2026-12-04T14:00:01Z');
+    await expect(service.fetchFargateSpend(ORG)).resolves.toMatchObject({ basis: { currency: 'USD' } });
+    expect(ecsReads()).toHaveLength(2);
+  });
+});
+
 describe('reviewer probes P1-P6', () => {
   type In = Input & { NextPageToken?: string };
   const ORG_B = '00000000-0000-4000-8000-0000000000b2';

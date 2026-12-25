@@ -844,3 +844,54 @@ describe('founder ruling RC-N1: the footer on each card', () => {
     else expect(card()!.textContent).not.toContain('The total includes')
   })
 })
+
+describe('currency truth (FD-7): amounts not in USD', () => {
+  const MESSAGE = "Cost Explorer returned a currency that DevControl can't show here."
+  const expectMessageOnly = (c: HTMLElement) => {
+    expect(c.getAttribute('data-state')).toBe('currency')
+    expect(within(c).getByText(MESSAGE)).toBeTruthy()
+    expect(c.textContent).not.toMatch(/[$€\d]/)
+    expect(within(c).queryByRole('button')).toBeNull()
+  }
+
+  it('the trend this card reads is not in USD: the message, no figure, no button, 0 requests', async () => {
+    const points = trendWithEcs().map((p) => (p.date === '2026-12-02' ? { ...p, currencyNotUsd: true } : p))
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ success: true, data: points }) }))
+    renderPage()
+    await settled()
+    expectMessageOnly(await screen.findByTestId('fargate-card'))
+    expect(fargateCalls()).toBe(0)
+  })
+
+  it('only days of an earlier month are not in USD: this month\'s card is unchanged', async () => {
+    const points = trendWithEcs().map((p) => (p.date < '2026-12-01' ? { ...p, currencyNotUsd: true } : p))
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ success: true, data: points }) }))
+    renderPage()
+    await settled()
+    expect((await screen.findByTestId('fargate-card')).getAttribute('data-state')).toBe('collapsed')
+  })
+
+  it('the breakdown itself is not in USD: 1 request, then the message', async () => {
+    answers = [{ body: { success: true, data: null, reason: 'currency_not_usd' } }]
+    renderPage()
+    await settled()
+    await openCard()
+    await waitFor(() => expect(card()!.getAttribute('data-state')).toBe('currency'))
+    expectMessageOnly(card()!)
+    expect(fargateCalls()).toBe(1)
+  })
+
+  it('the Costs headline: the message in place of the amount, never $0', async () => {
+    const s = summary()
+    mockGetCostSummary.mockResolvedValue({ ...s, spend: { ...s.spend, reason: MESSAGE, data: { ...s.spend.data, amount: null, topServices: [], previousMonth: null, monthState: {
+      version: 1, state: 'unavailable', period: { month: '2026-12', start: '2026-12-01', endExclusive: '2026-12-05', calendar: 'UTC' }, amount: null, amountUsable: false,
+      costBasis: 'unblended_net_after_credits', lineItems: 0, finishedThrough: '2026-12-02', billedThrough: null, reportDays: null, ceEstimated: null, asOf: null,
+      reason: { code: 'currency_not_usd', text: MESSAGE }, previousMonth: null } } } })
+    renderPage()
+    await settled()
+    const tile = screen.getByTestId('kpi-mtd')
+    await waitFor(() => expect(within(tile).getByText(MESSAGE)).toBeTruthy())
+    expect(screen.getByTestId('kpi-mtd-value').textContent).toBe('—')
+    expect(tile.textContent).not.toMatch(/[$€]/)
+  })
+})

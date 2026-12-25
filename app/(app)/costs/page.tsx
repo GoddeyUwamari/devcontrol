@@ -50,7 +50,7 @@ import { CostDriversCard } from './CostDriversCard'
 import { OPPORTUNITIES_ANCHOR, OPPORTUNITY_LIMIT, OpportunitiesCard, type OpportunityRow } from './OpportunitiesCard'
 import { PageCoverageCard } from './PageCoverageCard'
 import { FargateSplitCard } from './FargateSplitCard'
-import { ecsMonthToDate, FARGATE_CARD_ID } from './fargate-split'
+import { ecsMonthCurrencyNotUsd, ecsMonthToDate, FARGATE_CARD_ID } from './fargate-split'
 import { useFargateSplit } from './useFargateSplit'
 import { DEMO_FINDING_COUNT, DEMO_GROWTH_PERCENT, DEMO_HOME_REGION, DEMO_STATS, demoAnalysisAt, demoMtdSpend, demoRecommendations, demoTrendPoints } from './demo-data'
 
@@ -450,12 +450,14 @@ export default function CostsPage() {
   const accountConnected = !isDemoActive && awsAccounts?.connection === 'connected'
   // ── FARGATE SPLIT (founder LOCKED v2, Dec 4): shown only with the server's capability bit, a connected account and
   // an ECS month to date the page already has that isn't $0 or missing. Only its button requests the breakdown. ──
+  const ecsPoints = isDemoActive ? undefined : ecsMonthToDate(costTrend) !== null ? costTrend : cachedThirtyDayTrend
   const fargate = useFargateSplit({
     orgId,
     utcDay,
     available: !isDemoActive && costSummary?.fargateSpendBreakdown === true,
     connected: accountConnected,
-    ecsMonthToDate: isDemoActive ? null : ecsMonthToDate(costTrend) ?? ecsMonthToDate(cachedThirtyDayTrend),
+    ecsMonthToDate: ecsMonthToDate(ecsPoints),
+    ecsCurrencyNotUsd: ecsMonthCurrencyNotUsd(ecsPoints),
   })
   const costDataAsOf = !isDemoActive && costSummary?.spend.asOf && !notConnected && !connectionLoading
     ? new Date(costSummary.spend.asOf).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })

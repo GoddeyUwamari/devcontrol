@@ -29,6 +29,7 @@ import {
   fargateSpendBreakdownEnabled,
 } from '../config/fargate-spend'
 import { buildFargateSpend, type FargateSpend } from './fargate-spend'
+import { anyAmountNotUsd, CostCurrencyNotUsdError, isCostCurrencyNotUsdError } from './cost-currency'
 import { classifyUsageType, usageTypeForLog } from './fargate-usage-types'
 import {
   BILLING_SCOPE_FAILURE_TTL_MS,
@@ -71,6 +72,9 @@ export interface MonthlyCost {
   // month-to-date figure reads monthState.amount (null when not usable), never
   // a bare 0. Optional for the same reason as fetchedAt.
   monthState?: CostMonthState
+  // Currency truth (FD-7, cost-currency.ts): present only when the response's
+  // amounts (this month's or the previous month's) are not all in USD.
+  currencyNotUsd?: true
 }
 
 interface MonthlyCostCacheEntry {
@@ -88,10 +92,14 @@ interface FargateSpendCacheEntry {
   timestamp: number
 }
 
-/** A failed Fargate fill (M-3): when it failed and how long it is held, nothing else. Never data, never $0. */
+/**
+ * A failed Fargate fill (M-3): when it failed and how long it is held, nothing else. Never data, never $0.
+ * `currencyNotUsd`: Cost Explorer answered, but not in USD (FD-7), so calls in the window get that same answer.
+ */
 interface FargateSpendFailureEntry {
   timestamp: number
   holdMs: number
+  currencyNotUsd?: true
 }
 
 /**
@@ -297,6 +305,9 @@ export interface CostTrendPoint {
   // Kept for older consumers: true unless reportState is 'final' (so a
   // not_reported period, which has no line items, still reads as a gap there).
   provisional?: boolean
+  // Currency truth (FD-7, cost-currency.ts): present only when this period's
+  // amounts are not all in USD. Read by the Costs page's Fargate card.
+  currencyNotUsd?: true
 }
 
 type CostCategory = 'compute' | 'storage' | 'database' | 'network' | 'other'
@@ -978,6 +989,7 @@ class AWSCostService {
           asOf: fetchedAt,
           previousMonth,
         }, now),
+        ...(anyAmountNotUsd(results) ? { currencyNotUsd: true as const } : {}),
       }
     } catch (error) {
       console.error('Error fetching monthly costs:', awsErrorForLog(error))
@@ -1307,6 +1319,7 @@ class AWSCostService {
    * load. The window: a read refused past MAX_COST_EXPLORER_PAGES (CostExplorerPageCapError,
    * which will keep failing as the month to date only grows) is held as long as a success,
    * MONTHLY_COST_CACHE_TTL (4 h, Q-F7); any other failure FARGATE_SPEND_FAILURE_TTL_MS (30 min).
+   * An answer that is not all in USD throws CostCurrencyNotUsdError (FD-7), held 4 h as itself.
    */
   async fetchFargateSpend(organizationId: string): Promise<FargateSpend> {
     if (!fargateSpendBreakdownEnabled()) {
@@ -1330,6 +1343,7 @@ class AWSCostService {
     }
     const failed = this.fargateSpendFailures.get(key)
     if (failed && Date.now() - failed.timestamp < failed.holdMs) {
+      if (failed.currencyNotUsd) throw new CostCurrencyNotUsdError()
       throw new Error(`${FARGATE_SPEND_RECENTLY_FAILED}: the last read failed less than ${failed.holdMs / 60000} minutes ago; not retried yet`)
     }
 
@@ -1370,12 +1384,14 @@ class AWSCostService {
     })().catch((error: unknown) => {
       // M-3: remember the failure (its time and hold only), so the next calls in the window
       // spend nothing. Q-F7: the 20-page refusal is held as long as a success would be cached.
-      const holdMs = error instanceof CostExplorerPageCapError ? AWSCostService.MONTHLY_COST_CACHE_TTL : FARGATE_SPEND_FAILURE_TTL_MS
+      // FD-7: an answer that is not in USD won't be on a retry either; held as long.
+      const currencyNotUsd = isCostCurrencyNotUsdError(error)
+      const holdMs = currencyNotUsd || error instanceof CostExplorerPageCapError ? AWSCostService.MONTHLY_COST_CACHE_TTL : FARGATE_SPEND_FAILURE_TTL_MS
       const failedAt = Date.now()
       for (const [k, entry] of this.fargateSpendFailures) {
         if (failedAt - entry.timestamp >= entry.holdMs) this.fargateSpendFailures.delete(k)
       }
-      this.fargateSpendFailures.set(key, { timestamp: failedAt, holdMs })
+      this.fargateSpendFailures.set(key, { timestamp: failedAt, holdMs, ...(currencyNotUsd ? { currencyNotUsd: true as const } : {}) })
       throw error
     }).finally(() => {
       this.fargateSpendInFlight.delete(key)
@@ -1490,6 +1506,7 @@ class AWSCostService {
         netTotal: trendPointNet({ byService }),
         lineItems: (result.Groups || []).length,
         estimated: typeof result.Estimated === 'boolean' ? result.Estimated : null,
+        ...(anyAmountNotUsd([result]) ? { currencyNotUsd: true as const } : {}),
       }
     })
 

@@ -36,6 +36,7 @@
  */
 import type { ResultByTime } from '@aws-sdk/client-cost-explorer';
 import { costMetricAmount } from './cost-month-state';
+import { anyAmountNotUsd, CostCurrencyNotUsdError } from './cost-currency';
 import type { CostReportState } from './cost-trend-report-state';
 import {
   ALL_COMPONENTS,
@@ -164,7 +165,8 @@ function day(iso: string): string {
 
 /**
  * The breakdown from the read's results (every page merged) and the account's
- * day states. `period` is the read's own TimePeriod.
+ * day states. `period` is the read's own TimePeriod. Amounts that are not all in
+ * USD fail the whole read (CostCurrencyNotUsdError): the basis says USD.
  */
 export function buildFargateSpend(input: {
   period: { start: string; end: string };
@@ -172,6 +174,7 @@ export function buildFargateSpend(input: {
   accountDays: ReadonlyArray<AccountDayState>;
   fetchedAt: string;
 }): FargateSpend {
+  if (anyAmountNotUsd(input.results)) throw new CostCurrencyNotUsdError();
   const accountState = new Map<string, CostReportState | undefined>();
   for (const p of input.accountDays) accountState.set(day(p.date), p.reportState);
 

@@ -79,7 +79,9 @@ export type CostMonthReasonCode =
   // ready yet (DataUnavailableException / BillingViewHealthStatusException). Pages show one
   // state for both.
   | 'cost_explorer_not_enabled'
-  | 'cost_explorer_not_ready';
+  | 'cost_explorer_not_ready'
+  // Currency truth (FD-7, cost-currency.ts): Cost Explorer answered in a currency other than USD, or without one.
+  | 'currency_not_usd';
 
 export interface CostMonthPeriod {
   /** 'YYYY-MM' of the UTC calendar month. */

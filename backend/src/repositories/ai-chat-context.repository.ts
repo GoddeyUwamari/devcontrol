@@ -591,6 +591,7 @@ export class AIChatContextRepository {
         previousMonth: monthlyCost.previousMonth
           ? { start: monthlyCost.previousMonth.period.start, endExclusive: monthlyCost.previousMonth.period.end, amount: roundCents(monthlyCost.previousMonth.total) }
           : null,
+        ...(monthlyCost.currencyNotUsd ? { currencyNotUsd: true as const } : {}),
       };
     }
 

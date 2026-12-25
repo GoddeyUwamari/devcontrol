@@ -11,6 +11,7 @@ import { readPlanCountScope } from '../middleware/subscription.middleware';
 import { NO_LIFECYCLE_RESOURCE_TYPES, NOT_APPLICABLE_STATUS, UNKNOWN_STATUS } from '../utils/resourceLifecycle';
 import awsCostService, { CostTrendRange, otherServicesFrom } from '../services/aws-cost.service';
 import { monthOverMonthSection, spendSection } from '../services/cost-context-sections';
+import { COST_CURRENCY_NOT_SHOWN_TEXT, CURRENCY_NOT_USD, isCostCurrencyNotUsdError, withoutNonUsdAmounts } from '../services/cost-currency';
 import { awsErrorForLog } from '../utils/aws-error-log';
 import { FARGATE_SPEND_NOT_ENABLED, fargateSpendBreakdownEnabled } from '../config/fargate-spend';
 import type { ChatCostSection } from '../services/ai-chat.service';
@@ -196,6 +197,7 @@ export class StatsController {
    * - Flag off (FARGATE_SPEND_BREAKDOWN_ENABLED not exactly "true"): 503
    *   FARGATE_SPEND_NOT_ENABLED, before any read.
    * - No connected account: { success: true, data: null, reason: 'not_connected' }.
+   * - Amounts not all in USD (FD-7): { success: true, data: null, reason: 'currency_not_usd' }.
    * - More than one eligible account: 409, as the trend.
    * - Any other failure: 502. Never an empty or $0 breakdown. That includes a call
    *   inside the negative-cache window after a failed read (FARGATE_SPEND_RECENTLY_FAILED,
@@ -223,6 +225,10 @@ export class StatsController {
         res.json({ success: true, data: null, reason: 'not_connected' });
         return;
       }
+      if (isCostCurrencyNotUsdError(error)) {
+        res.json({ success: true, data: null, reason: CURRENCY_NOT_USD });
+        return;
+      }
       console.error('Error fetching Fargate spend:', awsErrorForLog(error));
       res.status(502).json({ success: false, error: 'The Fargate spend breakdown could not be retrieved' });
     }
@@ -241,6 +247,8 @@ export class StatsController {
    * inventory estimate stays 'estimated', and a missing figure or comparison
    * is a state, never 0 or 0%. `fargateSpendBreakdown: true` only while the
    * Fargate breakdown flag is on (the Costs page's capability bit, L-4).
+   * Currency truth (FD-7): when the month-to-date read is not all in USD, spend
+   * carries no amount and says so (withoutNonUsdAmounts).
    */
   async getCostSummary(req: Request, res: Response): Promise<void> {
     const organizationId = (req as any).user?.organizationId;
@@ -250,8 +258,11 @@ export class StatsController {
     }
 
     try {
-      const { costs } = await this.costContext.gatherCostContext(organizationId);
-      const [spend, monthOverMonth] = await Promise.all([spendSection(costs, { previousMonth: true }), monthOverMonthSection(costs)]);
+      const { costs: gathered } = await this.costContext.gatherCostContext(organizationId);
+      const costs = withoutNonUsdAmounts(gathered);
+      const [spendEvidence, monthOverMonth] = await Promise.all([spendSection(costs, { previousMonth: true }), monthOverMonthSection(costs)]);
+      // The section's own reason too: the Infrastructure overview words a missing figure with it.
+      const spend = costs.currencyNotUsd ? { ...spendEvidence, reason: COST_CURRENCY_NOT_SHOWN_TEXT } : spendEvidence;
       // The month state's reason as a code and words, in every state. A section
       // without data (e.g. DAY1-D17 cost_metric_missing) keeps only its words.
       const monthStateReason = costs.monthState?.reason ?? null;

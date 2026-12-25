@@ -8,6 +8,7 @@ import {
   FARGATE_USAGE_TITLE, FARGATE_WINDOWS_SUFFIX, fargateCollapsedLine, fargateNothingReported, fargateOtherDisclosure,
   fargateOtherEcsDisclosure, fargateSplitView, type FargateEcsRow, type FargateUsageTypeLine,
 } from './fargate-split'
+import { COST_CURRENCY_NOT_SHOWN_TEXT } from './cost-display'
 import type { FargateSplitState } from './useFargateSplit'
 
 const HEADING_ID = 'fargate-split-heading'
@@ -112,6 +113,16 @@ export function FargateSplitCard({ state, onShow, onCollapse }: { state: Fargate
         {heading(FARGATE_COLLAPSED_TITLE, 'text-card-title')}
         {/* Announced (review N-7): the loading line it replaces was a status too. */}
         <p className="m-0 text-ui text-slate-700" role="status">{FARGATE_LOAD_FAILED}</p>
+      </section>
+    )
+  }
+
+  if (state.kind === 'currency') {
+    // FD-7: the amounts are not in USD. No figure, no $0, and no button: a request would not change the answer.
+    return (
+      <section id={FARGATE_CARD_ID} aria-labelledby={HEADING_ID} className={`${SECTION} p-4 sm:p-5 flex flex-col gap-2`} data-testid="fargate-card" data-state="currency">
+        {heading(FARGATE_COLLAPSED_TITLE, 'text-card-title')}
+        <p className="m-0 text-ui text-slate-700" role="status">{COST_CURRENCY_NOT_SHOWN_TEXT}</p>
       </section>
     )
   }

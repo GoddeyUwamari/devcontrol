@@ -45,6 +45,17 @@ export function isCostExplorerNotReadyCode(code: string | null | undefined): boo
   return code === 'cost_explorer_not_enabled' || code === 'cost_explorer_not_ready'
 }
 
+/**
+ * Currency truth (FD-7; approved text, Stage 2 FD-6): shown in place of a Cost Explorer amount that is not in USD, or
+ * has no currency. Never converted, never $0. The backend's copy is COST_CURRENCY_NOT_SHOWN_TEXT (cost-currency.ts).
+ */
+export const COST_CURRENCY_NOT_SHOWN_TEXT = "Cost Explorer returned a currency that DevControl can't show here."
+
+/** The month-to-date read is not all in USD: the summary carries no amount (month state reason currency_not_usd). */
+export function spendCurrencyNotUsd(section: ContextSection<CostSpendEvidence> | undefined): boolean {
+  return section?.data?.monthState?.reason?.code === 'currency_not_usd'
+}
+
 export interface SpendDisplay {
   label: string
   value: string
@@ -108,6 +119,8 @@ export function describeSpend(section: ContextSection<CostSpendEvidence> | undef
   if ((section.state !== 'available' && section.state !== 'partial') || !section.data) {
     return missing('Not available · no AWS Cost Explorer data or inventory estimate')
   }
+
+  if (spendCurrencyNotUsd(section)) return missing(COST_CURRENCY_NOT_SHOWN_TEXT)
 
   const { amount, basis, lastDayInProgress } = section.data
   if (section.provenance === 'estimated' || basis === 'estimated_monthly_run_rate') {

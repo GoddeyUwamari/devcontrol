@@ -14,7 +14,7 @@
  * Router only permits a fixed set of named exports from a page file.
  */
 import type { CostSummary } from '@/lib/types'
-import { describeComparisonWindows, describeMonthOverMonth, describeSpend, estimateCoverageSub, formatUsd, LATEST_DAYS_REPORTING, MOM_BASIS_LABEL, monthHasUnfinishedDays, monthStateOf, NO_BILLED_DAYS_YET, noBilledDaysThisMonth, noChargesReportedYet, noFinalDayThisMonth, previousMonthLine, spendPeriodLabel } from '../costs/cost-display'
+import { describeComparisonWindows, describeMonthOverMonth, describeSpend, estimateCoverageSub, formatUsd, LATEST_DAYS_REPORTING, MOM_BASIS_LABEL, monthHasUnfinishedDays, monthStateOf, NO_BILLED_DAYS_YET, noBilledDaysThisMonth, noChargesReportedYet, noFinalDayThisMonth, previousMonthLine, spendCurrencyNotUsd, spendPeriodLabel } from '../costs/cost-display'
 
 /**
  * The change line's colour in every direction (PR A): neutral grey, never red,
@@ -157,6 +157,11 @@ export function computeDashboardSpendCard(params: {
   // The inventory estimate (PR A): the value and its "K of N priced · not AWS billed" line,
   // never a change line beside it (the comparison is Cost Explorer's, not the estimate's).
   if (spend.provenance === 'estimated') trend = undefined
+  // FD-7: Cost Explorer's amounts are not in USD, so no change line either (it can be a dollar amount).
+  if (spendCurrencyNotUsd(costSummary?.spend)) {
+    trend = undefined
+    comparison = 'Month-over-month not available'
+  }
   return { label: spend.label, value, trend, caption, previousMonth: previousMonthLineNet(costSummary?.spend), evidence: { source: spend.sub, comparison } }
 }
 
