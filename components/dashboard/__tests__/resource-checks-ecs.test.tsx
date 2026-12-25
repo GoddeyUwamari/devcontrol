@@ -21,6 +21,8 @@ const ecsBlock = (state: string, stateReason: string, over: Record<string, unkno
   state, stateReason, launchType: 'fargate', launchTypeUnknownReason: null, capacityProviders: [],
   desiredCount: 2, runningCount: 2, pendingCount: 0, deployment: null, ...over,
 })
+/** As AWS returns a deleted service, or one scaled to 0 after its deployment failed: the state must come from `state`, never from desired 0. */
+const DESIRED_ZERO = { desiredCount: 0, runningCount: 0 }
 const ecsRow = (id: string, status: string, monitored: boolean, ecs: Record<string, unknown> | undefined) => ({
   resourceId: `arn:aws:ecs:us-east-1:123456789012:service/c/${id}`, name: id, description: '', resourceType: 'ecs', status,
   uptime: null, responseTimeMs: null, errorRate: null, critical: false, monitored, ...(ecs ? { ecs } : {}),
@@ -34,10 +36,10 @@ const PER_STATE = [
   { id: 'svc-below', status: 'degraded', monitored: true, ecs: ecsBlock('degraded', 'tasks_below_desired'), label: 'Fewer tasks than desired' },
   { id: 'svc-none', status: 'critical', monitored: true, ecs: ecsBlock('degraded', 'no_tasks_running'), label: 'No tasks running' },
   { id: 'svc-depfail', status: 'degraded', monitored: true, ecs: ecsBlock('degraded', 'deployment_tasks_failing'), label: 'Deployment tasks failing' },
-  { id: 'svc-failed', status: 'critical', monitored: true, ecs: ecsBlock('deployment_failed', 'rollout_failed'), label: 'Deployment failed' },
+  { id: 'svc-failed', status: 'critical', monitored: true, ecs: ecsBlock('deployment_failed', 'rollout_failed', DESIRED_ZERO), label: 'Deployment failed' },
   { id: 'svc-zero', status: 'unknown', monitored: true, ecs: ecsBlock('scaled_to_zero', 'desired_zero'), label: 'Scaled to zero' },
-  { id: 'svc-deleting', status: 'unknown', monitored: true, ecs: ecsBlock('deleting', 'service_draining'), label: 'Being deleted' },
-  { id: 'svc-inactive', status: 'unknown', monitored: true, ecs: ecsBlock('inactive', 'service_inactive'), label: 'Deleted' },
+  { id: 'svc-deleting', status: 'unknown', monitored: true, ecs: ecsBlock('deleting', 'service_draining', DESIRED_ZERO), label: 'Being deleted' },
+  { id: 'svc-inactive', status: 'unknown', monitored: true, ecs: ecsBlock('inactive', 'service_inactive', DESIRED_ZERO), label: 'Deleted' },
   { id: 'svc-couldnt', status: 'unknown', monitored: false, ecs: ecsBlock('couldnt_check', 'counts_missing'), label: 'Undetermined' },
 ]
 
@@ -255,7 +257,7 @@ describe('the rendered section', () => {
       success: true,
       data: {
         healthSummary: { total: 2, healthy: 0, degraded: 0, critical: 0, down: 0, monitored: 2, ecs: { scaledToZero: 1, deleting: 0, inactive: 1 } },
-        services: [ecsRow('svc-zero', 'unknown', true, ecsBlock('scaled_to_zero', 'desired_zero')), ecsRow('svc-gone', 'unknown', true, ecsBlock('inactive', 'service_inactive'))],
+        services: [ecsRow('svc-zero', 'unknown', true, ecsBlock('scaled_to_zero', 'desired_zero')), ecsRow('svc-gone', 'unknown', true, ecsBlock('inactive', 'service_inactive', DESIRED_ZERO))],
         pagination: { shown: 2, total: 2, hasMore: false, cursor: null }, capturedAt: new Date().toISOString(),
       },
     }
