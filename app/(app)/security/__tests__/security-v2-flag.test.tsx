@@ -161,12 +161,22 @@ describe('SecurityContent is the page at af3262e', () => {
       '{finding.title}</p>\n',
     ],
   ]
+  // Services polish (founder-approved app-wide white page): the wrapper's background is the shared page token. Undone the same way.
+  const WHITE_PAGE_EDITS: Array<[after: string, before: string]> = [
+    [
+      '<div className="min-h-screen bg-[var(--app-page-bg)] px-4 py-6 sm:px-6 sm:py-8 lg:px-14 lg:py-10 max-w-[1320px] mx-auto">',
+      '<div className="min-h-screen bg-slate-50 px-4 py-6 sm:px-6 sm:py-8 lg:px-14 lg:py-10 max-w-[1320px] mx-auto">',
+    ],
+  ]
   const current = readFileSync(join(process.cwd(), 'app/(app)/security/page.tsx'), 'utf8')
-  const source = [...D10_EDITS, ...RC_M1_EDITS].reduce((text, [after, before]) => (text.split(after).length === 2 ? text.replace(after, () => before) : text), current)
+  const source = [...D10_EDITS, ...RC_M1_EDITS, ...WHITE_PAGE_EDITS].reduce((text, [after, before]) => (text.split(after).length === 2 ? text.replace(after, () => before) : text), current)
 
   it('D10: each region edit occurs exactly once, and no "us-east-1" literal is left in the page', () => {
     for (const [after] of D10_EDITS) expect(current.split(after)).toHaveLength(2)
     expect(current).not.toContain('us-east-1')
+  })
+  it('white page: the wrapper background edit occurs exactly once', () => {
+    for (const [after] of WHITE_PAGE_EDITS) expect(current.split(after)).toHaveLength(2)
   })
   it('RC-M1: each earlier-scan edit occurs exactly once', () => {
     for (const [after] of RC_M1_EDITS) expect(current.split(after)).toHaveLength(2)

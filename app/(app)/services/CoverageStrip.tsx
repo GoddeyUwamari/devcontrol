@@ -2,12 +2,15 @@
 
 import { useState } from 'react'
 import { AlertTriangle, Info, RefreshCw } from 'lucide-react'
+import { cn } from '@/lib/utils'
+import { APP_CARD } from '@/components/ui/app-card'
 import type { ServicesCoverage } from '@/lib/services/aws-services.service'
 import { describeCoverage, warningNotes, type CoverageChip, type CoverageNote } from './coverage'
 import type { RegionChip, RegionCoverageView, RegionNote } from './regionCoverage'
 import { REGION_COVERAGE_ID } from './RegionCoveragePanel'
 import { RichText } from './ScanTime'
 import { servicesExplorerNotes } from './redesignModel'
+import { LAYOUT, TAP } from './redesignTone'
 
 export type CoverageState =
   | { status: 'loading' }
@@ -41,7 +44,7 @@ function Note({ note }: { note: CoverageNote }) {
  */
 export const STORED_RESOURCES_NOTE = '· showing resources from a previous connection'
 
-export function CoverageStrip({ state, statusHeadline, inTabWarnings, storedResources = false, now: nowProp, regionView }: {
+export function CoverageStrip({ state, statusHeadline, inTabWarnings, storedResources = false, now: nowProp, regionView, redesign = false }: {
   state: CoverageState
   /** /stats counts stored resources (total > 0). With no account connected they are from a previous connection. */
   storedResources?: boolean
@@ -51,6 +54,8 @@ export function CoverageStrip({ state, statusHeadline, inTabWarnings, storedReso
   now?: number
   /** The region coverage view (multi-region M6); null or absent renders the Phase 1 strip. */
   regionView?: RegionCoverageView | null
+  /** The redesign's card frame and spacing, for the states it still draws with this strip (loading, error). */
+  redesign?: boolean
 }) {
   // "N min ago" is read against the time the strip mounted.
   const [mountedAt] = useState(() => Date.now())
@@ -60,14 +65,14 @@ export function CoverageStrip({ state, statusHeadline, inTabWarnings, storedReso
   const notes = view ? view.notes : warningNotes([], inTabWarnings)
 
   return (
-    <section aria-label="Account and scan coverage" className="bg-white rounded-xl border border-slate-200 p-4 mb-4 flex flex-col gap-3">
+    <section aria-label="Account and scan coverage" className={redesign ? cn(APP_CARD, LAYOUT.section, 'flex flex-col gap-3 bg-white p-4 sm:px-5') : 'bg-white rounded-xl border border-slate-200 p-4 mb-4 flex flex-col gap-3'}>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-ui">
         {state.status === 'loading' && <span role="status" className="text-slate-600">Loading scan coverage…</span>}
         {state.status === 'error' && (
           <span role="alert" className="flex flex-wrap items-center gap-2 text-slate-700">
             Scan coverage could not be loaded.
             {state.retry && (
-              <button type="button" onClick={state.retry} className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-label text-slate-700 hover:border-slate-300">
+              <button type="button" onClick={state.retry} className={cn('inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-label text-slate-700 hover:border-slate-300', redesign && 'max-sm:min-h-11')}>
                 <RefreshCw size={12} aria-hidden="true" /> Try again
               </button>
             )}
@@ -78,7 +83,7 @@ export function CoverageStrip({ state, statusHeadline, inTabWarnings, storedReso
             <span className="font-semibold text-slate-900">No AWS account connected</span>
             {/* A real space, so the sentence reads as one (the flex gap is visual only). */}
             {storedResources && <>{' '}<span className="text-slate-700">{STORED_RESOURCES_NOTE}</span></>}
-            <a href="/connect-aws" className="text-violet-700 underline-offset-2 hover:underline">Connect AWS account</a>
+            <a href="/connect-aws" className={cn('text-violet-700 underline-offset-2 hover:underline', redesign && TAP)}>Connect AWS account</a>
           </span>
         )}
         {view?.connected && (

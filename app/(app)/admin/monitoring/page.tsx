@@ -459,7 +459,7 @@ function MonitoringContent() {
   if (!metricsAvailable && !isDemoActive && !loading && !error && awsConnected === null && !cloudWatchMetrics) {
     return (
       <ErrorBoundary>
-        <div className="min-h-screen bg-slate-50 px-4 py-6 sm:px-6 sm:py-8 lg:px-14 lg:py-10 max-w-[1320px] mx-auto">
+        <div className="min-h-screen bg-[var(--app-page-bg)] px-4 py-6 sm:px-6 sm:py-8 lg:px-14 lg:py-10 max-w-[1320px] mx-auto">
           <DevControlPlatformStatus checked={platformStatus.checked} available={platformStatus.available} services={platformStatus.services} />
           <MonitoringEmptyState onSetup={() => router.push('/settings/monitoring')} />
         </div>
@@ -468,7 +468,7 @@ function MonitoringContent() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 px-4 py-6 sm:px-6 sm:py-8 lg:px-14 lg:py-10 max-w-[1320px] mx-auto">
+    <div className="min-h-screen bg-[var(--app-page-bg)] px-4 py-6 sm:px-6 sm:py-8 lg:px-14 lg:py-10 max-w-[1320px] mx-auto">
       <style>{`@keyframes pulse { 0%, 100% { opacity: 0.6; } 50% { opacity: 0.3; } }`}</style>
 
       {/* Page header */}

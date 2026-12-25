@@ -1,12 +1,16 @@
 'use client'
 
 import Link from 'next/link'
+import { AlertTriangle, DollarSign, Layers, LayoutGrid, Tag, type LucideIcon } from 'lucide-react'
+import { cn } from '@/lib/utils'
+import { APP_CARD } from '@/components/ui/app-card'
 import type { AWSServicesStats, ServicesCoverage } from '@/lib/services/aws-services.service'
 import type { CostSummary } from '@/lib/types'
 import { billedThroughInPeriod, formatUsd, LATEST_DAYS_REPORTING, monthStateOf, NO_BILLED_DAYS_YET, shortDay } from '../costs/cost-display'
 import { ComingSoonTag } from './ComingSoonTag'
 import { inventoryGap, resourcesScopeCaption } from './coverage'
 import { NO_OWNER_TAG_LABEL } from './ownership'
+import { LAYOUT, TAP, TONE } from './redesignTone'
 
 export interface StatsState { loading: boolean; unavailable: boolean; stats: AWSServicesStats | undefined }
 export interface RegisteredState { loading: boolean; error: boolean; count: number | undefined }
@@ -63,22 +67,49 @@ export function noFlaggedIssuesCaption(shown: string): string {
 export const CONNECT_ACCOUNT_TEXT = 'Connect an AWS account'
 export const NOT_SCANNED_TEXT = 'Not scanned yet'
 
+const LINK = 'text-violet-700 hover:underline'
+
 /** Why there is no count: a link to connect an account, or "Not scanned yet". */
-function GapCaption({ gap }: { gap: 'no-account' | 'not-scanned' }) {
+function GapCaption({ gap, linkClass, textClass }: { gap: 'no-account' | 'not-scanned'; linkClass: string; textClass: string }) {
   return gap === 'no-account'
-    ? <p className="m-0 text-meta"><Link href="/connect-aws" className="text-violet-700 hover:underline">{CONNECT_ACCOUNT_TEXT}</Link></p>
-    : <p className="m-0 text-meta text-slate-600">{NOT_SCANNED_TEXT}</p>
+    ? <p className="m-0 text-meta"><Link href="/connect-aws" className={linkClass}>{CONNECT_ACCOUNT_TEXT}</Link></p>
+    : <p className={textClass}>{NOT_SCANNED_TEXT}</p>
 }
 
-function Tile({ label, value, tone, aside, children }: { label: string; value: string; tone?: 'danger' | 'unmeasured'; aside?: string | null; children?: React.ReactNode }) {
+/** The redesign's tile (locked mock): the shared card frame, a small icon on the label, 30 px values (26 on a phone). */
+function RedesignTile({ label, value, tone, aside, icon: Icon, className, children }: TileProps & { icon: LucideIcon }) {
+  return (
+    <div className={cn(APP_CARD, 'flex min-w-0 flex-col gap-1 bg-card p-3.5 sm:gap-1.5 sm:px-5 sm:py-[18px]', className)}>
+      <h2 className={cn('m-0 flex items-center gap-1.5 text-label uppercase tracking-[0.04em]', TONE.muted)}><Icon size={14} aria-hidden="true" className="shrink-0" />{label}</h2>
+      <div className="flex flex-wrap items-baseline gap-x-2">
+        <p className={cn('m-0 text-kpi tabular-nums app-kpi-tile', tone === 'danger' ? TONE.danger : tone === 'unmeasured' ? TONE.muted : TONE.ink)}>{value}</p>
+        {/* The scope beside the count (V2-20). */}
+        {aside && <span data-testid="attention-scope" className={cn('text-meta', TONE.muted)}>{aside}</span>}
+      </div>
+      {children}
+    </div>
+  )
+}
+
+/** "View all {n} →" on a tile: its own line, 44 px tall on a phone. */
+function ViewAll({ count, onClick }: { count: number; onClick: () => void }) {
+  return (
+    <button type="button" onClick={onClick} className={cn('inline-flex min-h-11 items-center self-start text-meta font-semibold sm:min-h-8', TONE.link, TONE.focus)}>
+      View all {count.toLocaleString('en-US')} →
+    </button>
+  )
+}
+
+interface TileProps { label: string; value: string; tone?: 'danger' | 'unmeasured'; aside?: string | null; className?: string; children?: React.ReactNode }
+
+function Tile({ icon, ...tile }: TileProps & { /** The redesign's label icon; absent: today's tile. */ icon?: LucideIcon }) {
+  if (icon) return <RedesignTile icon={icon} {...tile} />
+  const { label, value, tone, children } = tile
   const kpi = <p className={`m-0 text-kpi tabular-nums leading-none ${tone === 'danger' ? 'text-red-700' : tone === 'unmeasured' ? 'text-ink-muted' : 'text-slate-900'}`}>{value}</p>
   return (
     <div className={`bg-white rounded-xl p-4 border flex flex-col gap-1.5 ${tone === 'danger' ? 'border-red-200' : 'border-slate-200'}`}>
       <h2 className="m-0 text-label uppercase tracking-[0.04em] text-slate-700">{label}</h2>
-      {aside ? (
-        // The redesign's scope beside the count (V2-20).
-        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">{kpi}<span data-testid="attention-scope" className="text-meta text-slate-700">{aside}</span></div>
-      ) : kpi}
+      {kpi}
       {children}
     </div>
   )
@@ -102,7 +133,7 @@ const SEVERITY_CHIPS = [
 ] as const
 
 /** The five tiles (Q11): Needs attention, Unowned, Resources, Services, AWS spend. */
-export function SummaryTiles({ stats: statsState, coverage, registered, spend, onShowUnowned, redesign, notConnected = false }: {
+export function SummaryTiles({ stats: statsState, coverage, registered, spend, onShowUnowned, onShowNeedsAttention, redesign, notConnected = false }: {
   stats: StatsState
   /**
    * No AWS account connected (PR2, the redesign only): the inventory and spend tiles are label and "—" with
@@ -114,8 +145,10 @@ export function SummaryTiles({ stats: statsState, coverage, registered, spend, o
   coverage: ServicesCoverage | undefined
   registered: RegisteredState
   spend: SpendState
-  /** "Show them": All resources with Show = Unowned. */
+  /** "Show them" ("View all N →" in the redesign): All resources with Show = Unowned. */
   onShowUnowned?: () => void
+  /** The redesign's "View all N →" on Needs attention: All resources with Show = Needs attention. */
+  onShowNeedsAttention?: () => void
 }) {
   const { stats } = statsState
   const ownership = stats?.ownership
@@ -132,9 +165,16 @@ export function SummaryTiles({ stats: statsState, coverage, registered, spend, o
   // Red only when something is flagged.
   const flagged = !notConnected && !gap && !statsState.loading && !statsState.unavailable && (stats?.needs_attention ?? 0) > 0
 
+  const icon = (i: LucideIcon) => (redesign ? i : undefined)
+  // The redesign: 2 columns on a phone with spend across both, 5 equal-height tiles from lg.
+  const grid = redesign ? cn(LAYOUT.section, 'grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-5') : 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 mb-6'
+  const spendClass = redesign ? 'col-span-2 lg:col-span-1' : undefined
+  const linkClass = redesign ? cn(TONE.link, TAP) : LINK
+  const caption = redesign ? cn('m-0 text-meta', TONE.muted) : 'm-0 text-meta text-slate-600'
+
   const servicesTile = (
-    <Tile label="Services" value={kpi(registered.count, { loading: registered.loading, unavailable: registered.error })}>
-      <p className="m-0 text-meta text-slate-600">
+    <Tile icon={icon(LayoutGrid)} label="Services" value={kpi(registered.count, { loading: registered.loading, unavailable: registered.error })}>
+      <p className={caption}>
         registered{!redesign && stats?.mapped_to_service === 0 && stats.total > 0 && <> · resources not mapped to services yet <ComingSoonTag /></>}
       </p>
     </Tile>
@@ -142,19 +182,19 @@ export function SummaryTiles({ stats: statsState, coverage, registered, spend, o
 
   if (notConnected) {
     return (
-      <section aria-label="Summary" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 mb-6">
-        <Tile label="Needs attention" value="—" tone="unmeasured" />
-        <Tile label={unownedLabel} value="—" tone="unmeasured" />
-        <Tile label="Resources" value="—" tone="unmeasured" />
+      <section aria-label="Summary" className={grid}>
+        <Tile icon={icon(AlertTriangle)} label="Needs attention" value="—" tone="unmeasured" />
+        <Tile icon={icon(Tag)} label={unownedLabel} value="—" tone="unmeasured" />
+        <Tile icon={icon(Layers)} label="Resources" value="—" tone="unmeasured" />
         {servicesTile}
-        <Tile label="AWS spend, month to date" value="—" tone="unmeasured" />
+        <Tile icon={icon(DollarSign)} className={spendClass} label="AWS spend, month to date" value="—" tone="unmeasured" />
       </section>
     )
   }
 
   return (
-    <section aria-label="Summary" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 mb-6">
-      <Tile label="Needs attention" value={count(stats?.needs_attention)} tone={flagged ? 'danger' : undefined} aside={redesign && flagged ? redesign.attentionScope : null}>
+    <section aria-label="Summary" className={grid}>
+      <Tile icon={icon(AlertTriangle)} label="Needs attention" value={count(stats?.needs_attention)} tone={flagged ? 'danger' : undefined} aside={redesign && flagged ? redesign.attentionScope : null}>
         {bySeverity && flagged && (
           <ul aria-label="Needs attention by severity" className="m-0 flex list-none flex-wrap gap-1.5 p-0">
             {SEVERITY_CHIPS.filter((s) => bySeverity[s.key] > 0).map((s) => (
@@ -162,37 +202,41 @@ export function SummaryTiles({ stats: statsState, coverage, registered, spend, o
             ))}
           </ul>
         )}
-        <p className="m-0 text-meta text-slate-600">{noFlaggedIssuesCaption(count(stats?.healthy))}</p>
-        {gap && <GapCaption gap={gap} />}
+        <p className={caption}>{noFlaggedIssuesCaption(count(stats?.healthy))}</p>
+        {gap && <GapCaption gap={gap} linkClass={linkClass} textClass={caption} />}
+        {redesign && flagged && onShowNeedsAttention && <ViewAll count={stats!.needs_attention} onClick={onShowNeedsAttention} />}
       </Tile>
 
-      <Tile label={unownedLabel} value={count(ownership?.unowned)}>
-        {gap && <GapCaption gap={gap} />}
+      <Tile icon={icon(Tag)} label={unownedLabel} value={count(ownership?.unowned)}>
+        {gap && <GapCaption gap={gap} linkClass={linkClass} textClass={caption} />}
         {!gap && unownedPercent !== null && !statsState.loading && (
-          <p className="m-0 text-meta text-slate-600">
+          <p className={caption}>
             {unownedPercent}% of resources whose tags we could read have neither an Owner nor a Team tag
-            {onShowUnowned && (ownership?.unowned ?? 0) > 0 && (
+            {!redesign && onShowUnowned && (ownership?.unowned ?? 0) > 0 && (
               <> · <button type="button" onClick={onShowUnowned} className="font-semibold text-violet-700 hover:underline">Show them</button></>
             )}
           </p>
         )}
+        {redesign && !gap && !statsState.loading && !statsState.unavailable && onShowUnowned && ownership && ownership.unowned > 0 && (
+          <ViewAll count={ownership.unowned} onClick={onShowUnowned} />
+        )}
       </Tile>
 
-      <Tile label="Resources" value={count(stats?.total)}>
-        {gap && <GapCaption gap={gap} />}
-        {!gap && scope && <p className="m-0 text-meta text-slate-600">{scope}</p>}
-        {!gap && redesign?.resourcesEarlier && <p data-testid="resources-earlier" className="m-0 text-meta text-slate-600">{redesign.resourcesEarlier}</p>}
+      <Tile icon={icon(Layers)} label="Resources" value={count(stats?.total)}>
+        {gap && <GapCaption gap={gap} linkClass={linkClass} textClass={caption} />}
+        {!gap && scope && <p className={caption}>{scope}</p>}
+        {!gap && redesign?.resourcesEarlier && <p data-testid="resources-earlier" className={caption}>{redesign.resourcesEarlier}</p>}
       </Tile>
 
       {servicesTile}
 
-      <Tile label="AWS spend, month to date" value={spendView.kind === 'loading' ? '…' : spendView.kind === 'billed' ? spendView.value : '—'}>
+      <Tile icon={icon(DollarSign)} className={spendClass} label="AWS spend, month to date" value={spendView.kind === 'loading' ? '…' : spendView.kind === 'billed' ? spendView.value : '—'}>
         {(spendView.kind === 'billed' || spendView.kind === 'no_billed_days') && (
-          <p className="m-0 text-meta text-slate-600">{spendView.notes.join(' · ')}{!redesign && <> · per service <ComingSoonTag /></>}</p>
+          <p className={caption}>{spendView.notes.join(' · ')}{!redesign && <> · per service <ComingSoonTag /></>}</p>
         )}
         {spendView.kind === 'unavailable' && (
-          <p className="m-0 text-meta text-slate-600">
-            {SPEND_UNAVAILABLE_TEXT} · <Link href="/costs" className="text-violet-700 hover:underline">Costs</Link>
+          <p className={caption}>
+            {SPEND_UNAVAILABLE_TEXT} · <Link href="/costs" className={linkClass}>Costs</Link>
           </p>
         )}
       </Tile>

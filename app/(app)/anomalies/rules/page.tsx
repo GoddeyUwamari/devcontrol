@@ -64,7 +64,7 @@ export default function AnomalyRulesPage() {
   }
 
   return (
-    <div className="mx-auto box-border min-h-screen max-w-[1320px] bg-[#F8FAFC] px-4 pb-8 pt-6 text-ink md:px-14 md:pb-12 md:pt-10" data-testid="anomaly-rules-page">
+    <div className="mx-auto box-border min-h-screen max-w-[1320px] bg-[var(--app-page-bg)] px-4 pb-8 pt-6 text-ink md:px-14 md:pb-12 md:pt-10" data-testid="anomaly-rules-page">
       <section className="mb-6 flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0 flex-[1_1_520px]">
           <div className="mb-1.5 flex flex-wrap items-center gap-2.5">

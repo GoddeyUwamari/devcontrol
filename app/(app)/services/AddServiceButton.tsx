@@ -25,7 +25,7 @@ export function AddServiceButton({ size = 'md', variant = 'primary' }: {
   const sizeClass = size === 'sm' ? 'px-3 py-1.5 text-label' : 'px-3.5 py-2 text-label'
   const label = <><Plus size={13} aria-hidden="true" /> Add Service</>
   // The primary classes are today's, unchanged (the redesign flag-off snapshots).
-  const secondary = 'inline-flex items-center gap-1.5 rounded-lg border border-border bg-card font-semibold text-ink dark:text-slate-100'
+  const secondary = 'inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-[var(--app-card-line)] bg-card font-semibold text-ink dark:text-slate-100 sm:min-h-9'
 
   if (canAdd) {
     return (
@@ -43,7 +43,7 @@ export function AddServiceButton({ size = 'md', variant = 'primary' }: {
         disabled
         aria-describedby={role !== null ? reasonId : undefined}
         className={variant === 'secondary'
-          ? `inline-flex items-center gap-1.5 rounded-lg border border-border bg-muted font-semibold text-ink-muted cursor-not-allowed dark:text-slate-400 ${sizeClass}`
+          ? `inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-border bg-muted font-semibold text-ink-muted cursor-not-allowed dark:text-slate-400 sm:min-h-9 ${sizeClass}`
           : `inline-flex items-center gap-1.5 rounded-lg bg-violet-600 font-semibold text-white opacity-50 cursor-not-allowed ${sizeClass}`}
       >
         {label}

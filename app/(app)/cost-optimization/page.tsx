@@ -510,7 +510,7 @@ export default function CostOptimizationPage() {
   };
 
   return (
-    <div className="min-h-screen bg-gray-50 px-4 pt-page-top pb-6 sm:px-6 sm:pb-8 lg:px-14 lg:pb-10 max-w-[1320px] mx-auto">
+    <div className="min-h-screen bg-[var(--app-page-bg)] px-4 pt-page-top pb-6 sm:px-6 sm:pb-8 lg:px-14 lg:pb-10 max-w-[1320px] mx-auto">
       {/* ── RESULT BANNER: only a run this user started (running, then its result until closed). Never a scheduled run. ── */}
       {bannerSlotShown && resultView && (
         <ScanResultBanner

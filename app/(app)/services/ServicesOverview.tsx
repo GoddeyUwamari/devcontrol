@@ -32,6 +32,9 @@ import { RedesignHeader } from './RedesignHeader'
 import { ScanBanner } from './ScanBanner'
 import { RegionCoverageCard } from './RegionCoverageCard'
 import { NotCheckedLine } from './NotCheckedLine'
+import { APP_CARD } from '@/components/ui/app-card'
+import { cn } from '@/lib/utils'
+import { LAYOUT } from './redesignTone'
 import { useHomeRegion } from './useHomeRegion'
 import { ConnectAwsHeaderButton, HeaderActionLoading, NotConnectedCard, NotConnectedLoading } from '@/components/aws/not-connected'
 
@@ -286,7 +289,7 @@ export function ServicesOverview({
             redesign={{ attentionScope: null, resourcesScope: null, resourcesEarlier: null }}
             notConnected
           />
-          <NotConnectedCard className="mb-6" />
+          <NotConnectedCard className={cn(APP_CARD, LAYOUT.section)} />
           <YourServices state={registeredState} mappedToService={statsData?.mapped_to_service} totalResources={statsData?.total} listedResources={stats.loading ? undefined : listedResources} redesign />
         </>) : (<>
         {banner && (
@@ -307,6 +310,7 @@ export function ServicesOverview({
           }}
           spend={spend}
           onShowUnowned={() => showList({ show: 'unowned' })}
+          onShowNeedsAttention={() => showList({ show: 'needs_attention' })}
           redesign={{ attentionScope: attentionScopeCaption(statsData), resourcesScope: captions.scope, resourcesEarlier: captions.earlier }}
         />
         {coverage && connected ? (
@@ -318,6 +322,7 @@ export function ServicesOverview({
             statusHeadline={!stats.loading && listFailed ? 'Resource data unavailable' : statusHeadline}
             inTabWarnings={discovery.warnings}
             storedResources={!stats.loading && (listedResources ?? 0) > 0}
+            redesign
           />
         )}
         {!noResources && (

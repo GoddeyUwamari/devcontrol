@@ -7,7 +7,7 @@ import { PAGE_SUBTITLE_CLASS, PAGE_TITLE_CLASS } from '@/components/ui/typograph
 import { cn } from '@/lib/utils'
 import { SCAN_RUNNING_HINT, SERVICES_HEADING } from './ServicesHeader'
 import { REDESIGN_COPY, type RedesignScanLine, type RedesignScanState } from './redesignModel'
-import { TONE } from './redesignTone'
+import { LAYOUT, TONE } from './redesignTone'
 
 const SCAN_DOT: Record<RedesignScanState, string> = {
   finished: 'bg-[var(--fill-success)]',
@@ -15,6 +15,11 @@ const SCAN_DOT: Record<RedesignScanState, string> = {
   failed: 'bg-[var(--fill-danger)]',
   none: 'bg-slate-400 dark:bg-slate-500',
 }
+
+/** The locked mock's title: the app's title role at 700, and 24/32 on a phone (28/36 from sm): app-title-strong, app/globals.css. */
+const TITLE = 'mb-1 sm:mb-1.5 app-title-strong dark:text-slate-100'
+/** Deployments and Scan now share a row on a phone, half each. */
+const HEADER_BUTTON = 'min-h-11 justify-center text-meta font-semibold max-sm:flex-1 sm:min-h-10'
 
 export const SCAN_HINT_ID = 'services-scan-running-hint'
 
@@ -41,19 +46,19 @@ export const RedesignHeader = forwardRef<HTMLButtonElement, {
   const busy = isDiscovering || scanRunning
   const hint = scanRunning && !isDiscovering
   return (
-    <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+    <div className={cn(LAYOUT.section, 'flex flex-col gap-3.5 sm:flex-row sm:items-end sm:justify-between sm:gap-6')}>
       <div className="min-w-0">
-        <h1 className={cn(PAGE_TITLE_CLASS, 'mb-1 dark:text-slate-100')}>{SERVICES_HEADING}</h1>
+        <h1 className={cn(PAGE_TITLE_CLASS, TITLE)}>{SERVICES_HEADING}</h1>
         <p className={cn(PAGE_SUBTITLE_CLASS, 'm-0 dark:text-slate-400')}>{REDESIGN_SUBTITLE}</p>
         {scan && (
-          <p data-testid="services-scan-line" data-state={scan.state} role="status" className={cn('m-0 mt-1 flex items-center gap-2 text-meta', TONE.muted)}>
+          <p data-testid="services-scan-line" data-state={scan.state} role="status" className={cn('m-0 mt-2 flex items-center gap-2 text-meta sm:mt-2.5', TONE.muted)}>
             <span aria-hidden="true" className={cn('inline-block size-2 shrink-0 rounded-full', SCAN_DOT[scan.state])} />
             {scan.text}
           </p>
         )}
       </div>
-      <div className="flex flex-wrap items-center gap-2">
-        <Link href="/deployments" className={cn(TONE.secondaryButton, 'px-3.5 py-2 no-underline')}>
+      <div className="flex flex-wrap items-center gap-2.5">
+        <Link href="/deployments" className={cn(TONE.secondaryButton, HEADER_BUTTON, 'px-3.5 py-2 no-underline')}>
           <Rocket size={13} aria-hidden="true" /> Deployments
         </Link>
         {altAction ?? <button
@@ -62,7 +67,7 @@ export const RedesignHeader = forwardRef<HTMLButtonElement, {
           onClick={onScanNow}
           disabled={busy}
           aria-describedby={hint ? SCAN_HINT_ID : undefined}
-          className={cn(TONE.primaryButton, TONE.focus)}
+          className={cn(TONE.primaryButton, HEADER_BUTTON, 'px-4', TONE.focus)}
         >
           {busy
             ? <><RefreshCw size={13} aria-hidden="true" className="animate-spin" /> {REDESIGN_COPY.scanning}</>

@@ -220,7 +220,9 @@ describe('D4: one needs-attention sentence on Services (redesign) and Infrastruc
   })
   it('source: the Services table shows it in the redesign and keeps its text with the redesign off (flag-off unchanged)', () => {
     const s = src('app/(app)/services/AttentionTable.tsx')
-    expect(s).toContain('{redesign ? ATTENTION_DEFINITION : ATTENTION_DESCRIPTION}')
+    // Services polish: the definition sits on its own line, after View all; the flag-off text stays where it was.
+    expect(s).toMatch(/\{redesign && <span[^>]*>\{ATTENTION_DEFINITION\}<\/span>\}/)
+    expect(s).toMatch(/\{!redesign && <span[^>]*>\{ATTENTION_DESCRIPTION\}<\/span>\}/)
     expect(s).toContain("export const ATTENTION_DESCRIPTION = 'Critical and high findings, high-severity cost recommendations, stopped or failed resources'")
   })
 })

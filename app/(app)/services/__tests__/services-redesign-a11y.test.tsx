@@ -264,7 +264,8 @@ describe('forced dark mode (no theme switch)', () => {
     await show(STATES.regional_failure())
     const card = document.getElementById('region-coverage')!
     expect(card.className).toMatch(/\bbg-card\b/)
-    expect(card.className).toMatch(/\bborder-border\b/)
+    // The shared card frame: its line is --border in dark mode (app/globals.css).
+    expect(card.className).toContain('border-[var(--app-card-line)]')
     const header = screen.getByTestId('services-scan-line').closest('div')!.parentElement!
     for (const root of [card, screen.getByTestId('not-checked'), header]) {
       for (const el of [root, ...root.querySelectorAll('*')]) {

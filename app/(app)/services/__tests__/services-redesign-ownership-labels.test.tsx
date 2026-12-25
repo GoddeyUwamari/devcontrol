@@ -76,7 +76,7 @@ describe('UnownedCard', () => {
     [true, 1, '1 resource has no owner tag', 'No owner tag'],
     [false, 3, '3 resources are unowned', 'Unowned'],
     [false, 1, '1 resource is unowned', 'Unowned'],
-  ])('redesign %s, %i: heading %j, bar %j; the explanation and Show the N unchanged', (redesign, n, heading, bar) => {
+  ])('redesign %s, %i: heading %j, bar %j; the explanation unchanged; the button shows the list', (redesign, n, heading, bar) => {
     let shown = 0
     render(<UnownedCard stats={stats(n)} redesign={redesign} onShowUnowned={() => { shown++ }} />)
     const card = screen.getByRole('heading', { level: 2 }).closest('section')!
@@ -84,7 +84,7 @@ describe('UnownedCard', () => {
     expect(card).toHaveTextContent('They have neither an Owner nor a Team tag, so nobody is on the hook for them. A resource with only a Team tag counts as owned by that team.')
     const bars = within(screen.getByRole('list', { name: 'Resources per team' })).getAllByRole('listitem').map((li) => li.textContent)
     expect(bars).toEqual(['platform5', `${bar}${n}`])
-    fireEvent.click(screen.getByRole('button', { name: `Show the ${n}` }))
+    fireEvent.click(screen.getByRole('button', { name: redesign ? `View all ${n}` : `Show the ${n}` }))
     expect(shown).toBe(1)
   })
 })

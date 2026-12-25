@@ -4,6 +4,7 @@ import React, { useEffect, useRef } from 'react'
 import { ReactFlow, ReactFlowProvider, Background, Controls, MiniMap, Node, Edge, useNodesState, useEdgesState, MarkerType, Panel } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
 import { Loader2, AlertCircle, RefreshCw, Network } from 'lucide-react'
+import { APP_CARD } from '@/components/ui/app-card'
 import { Button } from '@/components/ui/button'
 import { useDependencyGraph } from '@/lib/hooks/use-dependencies'
 
@@ -143,7 +144,7 @@ function DependencyGraphInner({ organizationId, graphRef: externalRef, onNodeCli
           pannable
           zoomable
         />
-        <Panel position="top-right" className="bg-white p-4 rounded-lg shadow-md space-y-2">
+        <Panel position="top-right" className={`${APP_CARD} bg-white p-4 space-y-2`}>
           <div className="text-ui font-semibold">Legend</div>
           <div className="flex items-center gap-2 text-meta">
             <div className="w-8 h-0.5 bg-gray-500" />

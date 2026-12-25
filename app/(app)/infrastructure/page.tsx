@@ -594,7 +594,7 @@ function InfrastructureContent() {
   })()
 
   return (
-    <div className="px-4 py-6 sm:px-6 sm:py-8 lg:px-14 lg:py-10 max-w-[1320px] mx-auto min-h-screen bg-gray-50 overflow-x-hidden">
+    <div className="px-4 py-6 sm:px-6 sm:py-8 lg:px-14 lg:py-10 max-w-[1320px] mx-auto min-h-screen bg-[var(--app-page-bg)] overflow-x-hidden">
 
       {/* UPGRADE PROMPT */}
       {showUpgradePrompt && (

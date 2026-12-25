@@ -10,7 +10,7 @@ import { HOME_REGION_COPY, HOME_REGION_ERROR_CODES, changedText, connectionAccou
 import { homeRegionOf, multiRegionOf, scanIsRunning } from './redesignModel'
 import { HomeRegionBanner } from './HomeRegionBanner'
 import { HomeRegionDialog } from './HomeRegionDialog'
-import { SURFACE, TONE } from './redesignTone'
+import { SURFACE, TAP, TONE } from './redesignTone'
 import { REDESIGN_COPY } from './redesignModel'
 
 /**
@@ -85,7 +85,7 @@ export function useHomeRegion({ orgId, realMode, coverage }: { orgId: string | n
       {changed && (
         <div role="status" data-testid="home-region-changed" className={cn('mb-4 flex items-start gap-2 rounded-lg border px-3 py-2 text-ui', SURFACE.success)}>
           <p className={cn('m-0 min-w-0 flex-1', TONE.success)}>{changed}</p>
-          <button type="button" aria-label={REDESIGN_COPY.dismiss} onClick={() => setChanged(null)} className={cn('-m-1 shrink-0 rounded p-1', TONE.muted, TONE.focus)}>
+          <button type="button" aria-label={REDESIGN_COPY.dismiss} onClick={() => setChanged(null)} className={cn('-m-1 shrink-0 rounded p-1', TAP, 'max-sm:before:-inset-x-2.5', TONE.muted, TONE.focus)}>
             <X size={14} aria-hidden="true" />
           </button>
         </div>
