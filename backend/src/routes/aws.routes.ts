@@ -8,6 +8,7 @@ import {
   findEligibleAwsAccount,
   homeRegionOf,
   isAwsAccountAmbiguous,
+  isAwsAccountInUseViolation,
   type AwsAccountRow,
 } from '../repositories/aws-accounts.repository'
 import {
@@ -34,7 +35,8 @@ import type { AssumeResult } from '../services/connection-health'
 import { compareRolePolicies, type IamSender, type PolicyCompareResult } from '../services/connect-policy-compare'
 import { OFFERED_ROLE_CONTRACT } from '../services/customer-role-template'
 import { IAMClient } from '@aws-sdk/client-iam'
-import { authenticate } from '../middleware/auth.middleware'
+import { MEMBERSHIP_REVOKED_CODE, authenticate } from '../middleware/auth.middleware'
+import { assertActiveWorkspaceForWrite, isWorkspaceNotActive } from '../organizations/active-workspace'
 import { AWSResourceDiscoveryService } from '../services/awsResourceDiscovery'
 import { isScanAlreadyRunning } from '../services/scan-session'
 import { trackFunnelEvent, trackFunnelEventOnce } from '../services/analyticsEvents'
@@ -260,6 +262,13 @@ async function proposeHomeRegion(
 
 /** What the owner is told when the organization already has a connection (B1, approved copy). */
 export const ALREADY_CONNECTED_MESSAGE = 'This organization already has a connected AWS account. To disconnect or change accounts, contact us.'
+
+/**
+ * What the owner is told when the AWS account is already connected to a workspace
+ * (FD-6, approved copy). One text for every case, including an account whose old
+ * workspace was deleted, so it reveals nothing about that workspace.
+ */
+export const AWS_ACCOUNT_IN_USE_MESSAGE = 'This AWS account is connected to another DevControl workspace. Disconnect it there first, or contact us.'
 
 /** Check again (AWS connect PR D1), approved copy B5-B8. */
 export const CHECK_AGAIN_MESSAGES = {
@@ -516,9 +525,12 @@ async function connectAdmitted(req: Request, res: Response, orgId: string, decod
   // organization's connection lock taken EXCLUSIVE (aws-connection-fence.ts), so it
   // waits for every in-flight fenced write and every write fenced after it sees the
   // new connection. A lock wait past its limit fails like any save error (500,
-  // SAVE_FAILED) and saves nothing.
+  // SAVE_FAILED) and saves nothing. Deleting the workspace takes the same lock, so the
+  // workspace is checked again under it: one deleted during the role check above gets no
+  // connection, and one deleted after this commits has the new connection retired.
   try {
     const result = await withConnectionChange(pool, orgId, async (client) => {
+      await assertActiveWorkspaceForWrite(client, orgId)
       const inserted = await client.query(
         `INSERT INTO aws_accounts (org_id, role_arn, account_id, nickname, external_id, region, connected_at, status)
          VALUES ($1, $2, $3, $4, $5, 'us-east-1', NOW(), 'active')
@@ -672,6 +684,18 @@ async function connectAdmitted(req: Request, res: Response, orgId: string, decod
       message: 'AWS account connected successfully',
     })
   } catch (dbError: any) {
+    if (isWorkspaceNotActive(dbError)) {
+      // Deleted while the role was being checked. Nothing was saved; the answer is the
+      // one authenticate gives this user's next request.
+      console.log(`[Connect AWS] Org ${orgId} is no longer an active workspace; nothing saved`)
+      return res.status(401).json({ success: false, error: 'Organization membership is not active', code: MEMBERSHIP_REVOKED_CODE })
+    }
+    if (isAwsAccountInUseViolation(dbError)) {
+      // Only reached once the role check proved the caller controls this AWS account.
+      // Nothing about the other workspace is returned or logged, nor the account ID.
+      console.log(`[Connect AWS] Org ${orgId}: the AWS account is already connected to a workspace; nothing saved`)
+      return res.status(409).json({ success: false, code: 'AWS_ACCOUNT_IN_USE', message: AWS_ACCOUNT_IN_USE_MESSAGE })
+    }
     console.error('[aws/accounts POST]', awsErrorForLog(dbError))
     return res.status(500).json({
       success: false,

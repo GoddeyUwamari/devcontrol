@@ -6,12 +6,17 @@ import { isPlatformAwsCredentialsUnavailable, isPlatformCredentialFailure } from
 import { awsConnectionIdentity, readAwsAccountConnection } from '../repositories/aws-accounts.repository';
 import { LeaseSession, LeaseTiming, isScanAlreadyRunning, onTaggedConnection, openDiscoveryJobSession } from '../services/scan-session';
 import { awsErrorForLog } from '../utils/aws-error-log';
+import { DEMO_EXCLUSION_SQL } from '../demo/demo-workspace';
+import { ACTIVE_WORKSPACE_SQL, isWorkspaceNotActive } from '../organizations/active-workspace';
 
 /** One scheduled run's outcome per organization. Every organization lands in exactly one count. */
 export interface DiscoveryRunSummary {
   /** Discovery ran to completion (its own sub-step errors included). */
   scanned: number;
-  /** No aws_accounts row: nothing to discover, no job row, no AWS calls. */
+  /**
+   * Nothing to discover, no job row, no AWS calls: no aws_accounts row, or the
+   * workspace was deleted or deactivated after this run picked it.
+   */
   skipped: number;
   /** aws_accounts rows, none of them eligible (status 'active'): no job row, no AWS calls. */
   inactive: number;
@@ -100,12 +105,13 @@ export class ResourceDiscoveryJob {
   }
 
   /**
-   * Run discovery for all active organizations
+   * Run discovery for every active workspace (organizations/active-workspace.ts),
+   * never the demo.
    */
   private async runDiscoveryForAllOrganizations(): Promise<void> {
     // Get all active organizations
     const result = await this.pool.query(
-      `SELECT id, name FROM organizations WHERE is_active = true`
+      `SELECT o.id, o.name FROM organizations o WHERE ${ACTIVE_WORKSPACE_SQL} AND ${DEMO_EXCLUSION_SQL}`
     );
 
     const organizations = result.rows;
@@ -197,6 +203,11 @@ export class ResourceDiscoveryJob {
             console.log(`[Resource Discovery Job] Skipping org ${org.id}: a scan for its AWS account is already running (scan lease held)`);
             scanLeaseHeld = true;
             summary.locked++;
+            continue;
+          }
+          if (isWorkspaceNotActive(error)) {
+            console.log(`[Resource Discovery Job] Skipping org ${org.id}: its workspace is no longer active`);
+            summary.skipped++;
             continue;
           }
           if (isPlatformAwsCredentialsUnavailable(error) && isPlatformCredentialFailure(error.cause)) {

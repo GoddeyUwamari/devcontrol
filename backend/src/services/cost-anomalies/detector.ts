@@ -29,6 +29,10 @@
  *      duplicate impossible even if the lock were bypassed.
  *   3. On any failure the transaction rolls back (nothing half-written) and a
  *      failed run row is written on its own, without detail beyond a code.
+ *   Both transactions first lock the workspace as active
+ *   (organizations/active-workspace.ts): one deleted since the fetch gets no row
+ *   at all. This run is not connection-fenced, so retiring the AWS connection on
+ *   delete would not stop it.
  *
  * Logs codes and counts only: never amounts, service names or AWS messages.
  */
@@ -37,6 +41,7 @@ import type { CostTrendPoint } from '../aws-cost.service';
 import type { AwsAccountRow } from '../../repositories/aws-accounts.repository';
 import * as repo from '../../repositories/cost-anomalies.repository';
 import { ConnectionSource, withOrgTransaction } from '../github-app/db';
+import { assertActiveWorkspaceForWrite, isWorkspaceNotActive } from '../../organizations/active-workspace';
 import { DayEvaluation } from './rule';
 import { accountSeriesFrom, chartSeries, evaluateAccount } from './series';
 
@@ -60,7 +65,7 @@ export interface DetectionDeps {
 export type DetectionResult =
   | { outcome: 'ok'; runId: string; flagged: number; inserted: number; withdrawn: number; requalified: number; revised: number }
   | { outcome: 'failed'; errorCode: string }
-  | { outcome: 'skipped'; reason: 'account_id_unknown' };
+  | { outcome: 'skipped'; reason: 'account_id_unknown' | 'workspace_not_active' };
 
 const PREFIX = '[cost-anomalies]';
 
@@ -112,6 +117,7 @@ export async function runDetection(deps: DetectionDeps, input: DetectionInput): 
 
   try {
     const result = await withOrgTransaction(deps.source, input.organizationId, async (client) => {
+      await assertActiveWorkspaceForWrite(client, input.organizationId);
       await repo.lockAccount(client, input.organizationId, awsAccountId);
       const counts = { flagged: 0, inserted: 0, withdrawn: 0, requalified: 0, revised: 0 };
       const stored = evaluation.evaluatedFrom && evaluation.finishedThrough
@@ -174,12 +180,20 @@ export async function runDetection(deps: DetectionDeps, input: DetectionInput): 
     deps.log(`${PREFIX} org ${input.organizationId}: ${input.trigger} run ok (flagged ${result.flagged}, new ${result.inserted}, withdrawn ${result.withdrawn}, requalified ${result.requalified}, revised ${result.revised})`);
     return { outcome: 'ok', ...result };
   } catch (error) {
+    const notActive = (): DetectionResult => {
+      deps.log(`${PREFIX} org ${input.organizationId}: skipped (workspace_not_active)`);
+      return { outcome: 'skipped', reason: 'workspace_not_active' };
+    };
+    if (isWorkspaceNotActive(error)) return notActive();
     const errorCode = (error as { code?: unknown })?.code === 'identity_race' ? 'identity_race' : 'detection_failed';
     deps.log(`${PREFIX} org ${input.organizationId}: ${input.trigger} run failed (${errorCode}${typeof (error as any)?.code === 'string' ? `, ${(error as any).code}` : ''})`);
     try {
-      await withOrgTransaction(deps.source, input.organizationId, (client) =>
-        repo.insertRun(client, input.organizationId, { ...base, finishedAt: deps.now(), outcome: 'failed', errorCode }));
-    } catch {
+      await withOrgTransaction(deps.source, input.organizationId, async (client) => {
+        await assertActiveWorkspaceForWrite(client, input.organizationId);
+        await repo.insertRun(client, input.organizationId, { ...base, finishedAt: deps.now(), outcome: 'failed', errorCode });
+      });
+    } catch (recordError) {
+      if (isWorkspaceNotActive(recordError)) return notActive();
       deps.log(`${PREFIX} org ${input.organizationId}: the failed run could not be recorded`);
     }
     return { outcome: 'failed', errorCode };

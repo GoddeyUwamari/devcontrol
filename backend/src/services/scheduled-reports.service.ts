@@ -12,6 +12,7 @@ import {
 import { ReportGeneratorService } from './report-generator.service';
 import { ResourceFilters } from '../types/aws-resources.types';
 import { OutboundRefused, safeHttpsPost } from '../utils/safe-outbound';
+import { isActiveWorkspace } from '../organizations/active-workspace';
 import { getOrganizationEntitlement, tierRequiredReasonOf } from '../middleware/subscription.middleware';
 
 export class ScheduledReportsService {
@@ -71,6 +72,14 @@ export class ScheduledReportsService {
       );
 
       try {
+        // Deleted or deactivated since the due list was read: nothing is generated,
+        // sent or written, and the schedule is left exactly as it is. Without this the
+        // missing entitlement below would disable it.
+        if (!(await isActiveWorkspace(client, report.organization_id))) {
+          console.log(`[ScheduledReports] Skipped report ${report.id}: organization ${report.organization_id} is not an active workspace`);
+          return;
+        }
+
         // Verify the organization's effective tier is still Enterprise (the
         // plan the gates enforce, lowered by a billing hold or a terminal
         // subscription).

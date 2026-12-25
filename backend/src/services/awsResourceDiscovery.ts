@@ -105,6 +105,7 @@ export function withMultiRegionAtStart(result: DiscoveryResult, on: boolean): Di
   MULTI_REGION_AT_START.set(result, on);
   return result;
 }
+import { isActiveWorkspace, isWorkspaceNotActive, WorkspaceNotActiveError } from '../organizations/active-workspace';
 import { errorNameOf, inRegionLogContext, regionSafe, sourceDiagnostic } from './region-log-context';
 import {
   HOME_REGION_SOURCES,
@@ -1680,6 +1681,17 @@ export class AWSResourceDiscoveryService {
         [organizationId]
       );
 
+      // The active-workspace guard (soft-delete PR 1), first: a deleted or inactive
+      // workspace is never scanned, whoever started the scan and however long ago it was
+      // queued. Refused before any AWS call and before anything is written, like the
+      // no-account guard below. A workspace deleted later than this, while the scan runs,
+      // has its AWS connection retired by the delete: every fenced write is then refused,
+      // and the scan stops at its next checkpoint after the lease heartbeat notices
+      // (normally within about a minute; until then AWS calls may still be made).
+      if (!(await isActiveWorkspace(client, organizationId))) {
+        throw new WorkspaceNotActiveError(organizationId);
+      }
+
       // The no-account guard (PR1): with no eligible (status 'active') AWS account
       // the scan is refused here, before any AWS call and before anything is
       // written (no job row, no lease). Every scan path comes through here: Scan now,
@@ -2646,6 +2658,11 @@ export class AWSResourceDiscoveryService {
       if (isAwsAccountNotConnected(error)) {
         // Refused (PR1): nothing was written. The caller answers 409 NOT_CONNECTED.
         console.log(`⏭️  [Discovery] Org ${organizationId} has no connected AWS account; the scan was not started, nothing written`);
+        throw error;
+      }
+      if (isWorkspaceNotActive(error)) {
+        // Refused (soft-delete PR 1): nothing was written.
+        console.log(`⏭️  [Discovery] Org ${organizationId} is not an active workspace; the scan was not started, nothing written`);
         throw error;
       }
       if (isLeaseLost(error)) {

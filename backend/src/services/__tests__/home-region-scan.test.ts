@@ -249,7 +249,7 @@ describe('T6: no scan path writes the home region', () => {
     expect(JSON.parse(before).region).toBe(HOME);
   });
 
-  it('statically: the only application statements that write aws_accounts are the connect INSERT and the change\'s UPDATE of region alone', () => {
+  it('statically: the only application statements that write aws_accounts are the connect INSERT, the change\'s UPDATE of region alone, and the workspace delete\'s UPDATE, which leaves region alone', () => {
     const SRC = path.join(__dirname, '../..');
     const files: string[] = [];
     const walk = (dir: string) => {
@@ -267,9 +267,11 @@ describe('T6: no scan path writes the home region', () => {
       const text = fs.readFileSync(file, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/[^\n]*/g, '$1');
       for (const m of text.matchAll(/\b(UPDATE\s+aws_accounts|INSERT\s+INTO\s+aws_accounts|DELETE\s+FROM\s+aws_accounts|TRUNCATE\s+(TABLE\s+)?aws_accounts|ALTER\s+TABLE\s+aws_accounts)\b[^`]*/gi)) {
         writers.push(`${path.relative(SRC, file)}: ${m[0].replace(/\s+/g, ' ').trim().slice(0, 60)}`);
+        if (file.endsWith('aws-accounts.repository.ts')) expect(m[0]).not.toMatch(/\bregion\b/i);
       }
     }
     expect(writers.sort()).toEqual([
+      "repositories/aws-accounts.repository.ts: UPDATE aws_accounts SET status = 'disconnected', disconnecte",
       'routes/aws.routes.ts: INSERT INTO aws_accounts (org_id, role_arn, account_id, nick',
       'services/home-region.service.ts: UPDATE aws_accounts SET region = $4 WHERE id = $1 AND org_id',
     ]);

@@ -26,9 +26,28 @@ CREATE TABLE IF NOT EXISTS aws_accounts (
   region VARCHAR(32) DEFAULT 'us-east-1',
   connected_at TIMESTAMPTZ,
   status VARCHAR(32),
+  disconnect_requested_at TIMESTAMPTZ,
+  disconnect_requested_by UUID,
+  disconnecting_at TIMESTAMPTZ,
+  disconnected_at TIMESTAMPTZ,
+  cleanup_attempts INTEGER NOT NULL DEFAULT 0,
+  cleanup_last_error_code VARCHAR(64),
+  cleanup_stalled_at TIMESTAMPTZ,
   CONSTRAINT aws_accounts_org_id_key UNIQUE (org_id),
   CONSTRAINT aws_accounts_account_id_key UNIQUE (account_id)
 );
+-- The disconnect columns, for a local database created before they were listed
+-- above. In production they come from admin migration 202611051200, which skips
+-- this table here because it does not exist yet when migrations run. Deleting a
+-- workspace writes them.
+ALTER TABLE aws_accounts
+  ADD COLUMN IF NOT EXISTS disconnect_requested_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS disconnect_requested_by UUID,
+  ADD COLUMN IF NOT EXISTS disconnecting_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS disconnected_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS cleanup_attempts INTEGER NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS cleanup_last_error_code VARCHAR(64),
+  ADD COLUMN IF NOT EXISTS cleanup_stalled_at TIMESTAMPTZ;
 
 -- aws_connect_sessions -- read by POST /api/aws/accounts (aws.routes.ts)
 -- before it validates a role; without it the request fails with
