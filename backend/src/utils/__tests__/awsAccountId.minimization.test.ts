@@ -90,6 +90,9 @@ describe('maskAccountIds: "…3333" inside an ARN or a name, "ending 3333" on it
     ['1111\u00a0\u00a02222\t\n3333', 'ending 3333'],
     ['1111%20%2D%202222%2E3333', 'ending 3333'],
     [JSON.stringify('1111\n\n2222\t3333'), '"ending 3333"'],
+    // JSON-escaped twice, and three times (review N3).
+    [JSON.stringify(JSON.stringify('1111\n2222\r\n\t3333')), JSON.stringify('"ending 3333"')],
+    [JSON.stringify(JSON.stringify(JSON.stringify('is 1111\n2222\t3333'))), JSON.stringify(JSON.stringify('"is ending 3333"'))],
     ['bucket-1111--2222--3333-logs', 'bucket-…3333-logs'],
     [`arn:aws:ec2:us-east-1:${ID}:instance/i-0abc`, 'arn:aws:ec2:us-east-1:…3333:instance/i-0abc'],
     [`arn%3Aaws%3Aiam%3A%3A${ID}%3Arole%2Fx`, 'arn%3Aaws%3Aiam%3A%3A…3333%3Arole%2Fx'],
@@ -114,9 +117,28 @@ describe('maskAccountIds: "…3333" inside an ARN or a name, "ending 3333" on it
   it.each([
     `backup-${STAMP}`, `9${ID}`, `${ID}4`, '1766102400000', '$1,111.22 on 2222-33-33', 'i-0123456789abcdef0', OTHER,
     '1111-2222-3334', '1111,2222,3333', '1111 - 2222 - 3334', '1111  2222  33334', '91111 - 2222 - 3333', '1111 - 2222', '4444 - 5555 - 6666',
-    '1111 to 2222 to 3333', '1111.22 - 2222.33 - 3333.44', '10.111.122.223', '2026-12-25  12:00 - 13:00', '  --  ..  ', '3333', '42 instances, 99.95%', '2026-12-25T00:00:00.000Z',
+    '1111 to 2222 to 3333', '1111.22 - 2222.33 - 3333.44', '10.111.122.223', '1111\\\\n2222\\\\n3334', '4444\\\\n5555\\\\n6666', '1111\\\\2222\\\\3333', '1111\\\\x2222\\\\x3333', '2026-12-25  12:00 - 13:00', '  --  ..  ', '3333', '42 instances, 99.95%', '2026-12-25T00:00:00.000Z',
   ])('left byte for byte: %s', (text) => {
     expect(maskAccountIds(text, [ID])).toBe(text);
+  });
+});
+
+describe('long text is masked in linear time', () => {
+  // 100 KB each. Linear takes a few ms; a quadratic pattern takes far longer than the limit.
+  const fill = (unit: string) => unit.repeat(Math.ceil(100_000 / unit.length));
+  it.each([
+    ['backslashes', `1111${fill('\\')}`],
+    ['backslashes after two groups', `1111${fill('\\')}n2222${fill('\\')}`],
+    ['escaped line breaks', `1111${fill('\\\\n')}2222${fill('\\\\t')}`],
+    ['spaces, dashes and dots', `1111${fill(' -.')}2222${fill(' -.')}`],
+    ['first groups over and over', fill('1111\\\\n2222\\\\n')],
+    ['digits', fill('1')],
+  ])('%s', (_name, text) => {
+    const start = performance.now();
+    expect(maskAccountIds(text, [ID])).toBe(text);
+    expect(mentionsAccountId(text, [ID])).toBe(false);
+    expect(performance.now() - start).toBeLessThan(1_000);
+    expect(maskAccountIds(`${text} ${ID}`, [ID]).endsWith(`3333`)).toBe(true);
   });
 });
 

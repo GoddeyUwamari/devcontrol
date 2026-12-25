@@ -51,9 +51,9 @@ function maskInsideName(id: string): string {
 /**
  * What may stand between an ID's groups of four: nothing, or any run of white
  * space, dashes and dots (1234-5678-9012, 1234 - 5678 - 9012, 1234.5678.9012),
- * in their typographic, URL-encoded and JSON-escaped forms too.
+ * in their typographic, URL-encoded and JSON-escaped (once or more) forms too.
  */
-const GROUP_SEPARATOR = '(?:[\\s\\u2010-\\u2015\\u2212.-]|%20|%2D|%2E|\\\\[nrt])*';
+const GROUP_SEPARATOR = '(?:[\\s\\u2010-\\u2015\\u2212.-]|%20|%2D|%2E|\\\\+[nrt])*';
 /**
  * Not in the middle of a longer number. The digits that end an escape (%20,
  * \u0020) belong to the escape, not to a number.

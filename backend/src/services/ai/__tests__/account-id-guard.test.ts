@@ -160,6 +160,15 @@ describe('guardModelRequest', () => {
       .rejects.toMatchObject({ reason: 'id_left' });
   });
 
+  it.each([
+    ['once', '1111\\n2222\\r\\t3333'],
+    ['twice', '1111\\\\n2222\\\\r\\\\t3333'],
+  ])('line breaks and tabs JSON-escaped %s: hidden in text, refused in a key (review N3)', async (_times, form) => {
+    expect((await guardModelRequest(ORG, request({ system: `Is ${form} mine?` }))).system).toBe('Is ending 3333 mine?');
+    await expect(guardModelRequest(ORG, request({ tools: [{ name: 't', input_schema: { type: 'object', properties: { [form]: {} } } }] })))
+      .rejects.toMatchObject({ reason: 'id_left' });
+  });
+
   it("a malformed account_id is not fatal when the connection's role names the account", async () => {
     connections([row('ph-1', `arn:aws:iam::${LIVE}:role/x`)]);
     expect((await guardModelRequest(ORG, request({ system: LIVE }))).system).toBe('ending 3333');
