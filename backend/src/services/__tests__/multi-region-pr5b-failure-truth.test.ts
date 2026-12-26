@@ -23,6 +23,16 @@ import * as switchRepository from '../../repositories/multi-region-switch.reposi
 import { pool as appPool } from '../../config/database'
 import { deleteFleetOrgs, fakeClients, insertFleetOrg, type FleetResource } from '../../routes/__tests__/observability-fleet-fixture'
 
+// No platform AWS identity, as in CI: anything these stubs do not cover (the month's cost, say) is refused
+// here instead of asking real STS. A module mock, so restoreAllMocks() never lifts it under a late call.
+jest.mock('../platform-sts', () => {
+  const actual = jest.requireActual('../platform-sts')
+  return {
+    ...actual,
+    assumeRoleAsPlatform: async () => { throw new actual.PlatformAwsCredentialsUnavailableError(new Error('no AWS in this test')) },
+  }
+})
+
 const pool = new Pool({
   host: process.env.DB_HOST || 'localhost',
   port: parseInt(process.env.DB_PORT || '5432'),

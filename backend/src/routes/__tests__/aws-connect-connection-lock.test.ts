@@ -1,7 +1,7 @@
 /**
  * AWS connect PR B, over the real route (real authenticate middleware, real
- * RLS-context wiring, real database), with STS, the permission probes and the
- * background discovery kickoff stubbed:
+ * RLS-context wiring, real database), with STS, IAM, the permission probes and
+ * the background discovery kickoff stubbed:
  *   - POST /api/aws/accounts takes the organization's connection lock
  *     EXCLUSIVE in the INSERT's transaction: it waits for an in-flight
  *     shared-locked (fenced) write, and every write fenced after it sees the
@@ -18,6 +18,7 @@ import { authService } from '../../services/auth.service';
 import { AWSResourceDiscoveryService } from '../../services/awsResourceDiscovery';
 import * as accountsRepository from '../../repositories/aws-accounts.repository';
 import { AWS_CONNECTION_LOCK_KEY_SQL, ConnectionChangedError, assertConnectionUnchanged, currentConnectionIdentity, lockConnectionShared } from '../../services/aws-connection-fence';
+import { fakeIam } from './fake-iam';
 import { ensureSharedFixtureTable } from './shared-fixture-tables';
 import type { RoleCheckPolicy } from '../../services/connect-role-check';
 import type { ProbeClients } from '../../services/connect-permission-check';
@@ -131,6 +132,7 @@ beforeEach(() => {
   jest.spyOn(console, 'log').mockImplementation(() => {});
   connectTestHooks.roleCheckPolicy = instantPolicy();
   connectTestHooks.probeClients = probeClients();
+  connectTestHooks.iam = fakeIam();
 });
 
 afterEach(() => {

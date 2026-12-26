@@ -31,6 +31,15 @@ jest.mock('../../../aws-cost.service', () => ({
     getCostTrendFetchedAt: jest.fn(),
   },
 }));
+// No platform AWS identity, as in CI: the providers' own alarm and readiness reads are refused
+// here instead of asking real STS. A module mock, so restoreAllMocks() never lifts it under a late call.
+jest.mock('../../../platform-sts', () => {
+  const actual = jest.requireActual('../../../platform-sts');
+  return {
+    ...actual,
+    assumeRoleAsPlatform: async () => { throw new actual.PlatformAwsCredentialsUnavailableError(new Error('no AWS in this test')); },
+  };
+});
 
 import { EvidenceDb, type OrgSeed } from './db-fixture';
 import { collectEvidence, sectionOf } from '../registry';

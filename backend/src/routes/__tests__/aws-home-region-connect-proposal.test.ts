@@ -26,6 +26,7 @@ import { authService } from '../../services/auth.service';
 import { AWSResourceDiscoveryService } from '../../services/awsResourceDiscovery';
 import * as checksRepository from '../../repositories/aws-connection-checks.repository';
 import { pool as appPool } from '../../config/database';
+import { fakeIam } from './fake-iam';
 import { ensureSharedFixtureTable } from './shared-fixture-tables';
 import type { RoleCheckPolicy } from '../../services/connect-role-check';
 import type { ProbeClients } from '../../services/connect-permission-check';
@@ -79,18 +80,6 @@ function instantPolicy(): RoleCheckPolicy {
 function probeClients(): ProbeClients {
   const make = (region?: boolean) => ({ send: jest.fn(() => Promise.resolve(region ? { Regions: [{ RegionName: 'us-east-1', OptInStatus: 'opt-in-not-required' }] } : {})) });
   return { ec2: make(true), s3: make(), lambda: make(), cloudWatch: make(), costExplorer: make(), resourceExplorer: make() } as unknown as ProbeClients;
-}
-function fakeIam() {
-  return {
-    send: jest.fn(async (command: any) => {
-      const name = command?.constructor?.name;
-      if (name === 'ListAttachedRolePoliciesCommand') {
-        return { AttachedPolicies: [{ PolicyArn: 'arn:aws:iam::aws:policy/SecurityAudit' }, { PolicyArn: 'arn:aws:iam::aws:policy/job-function/ViewOnlyAccess' }], IsTruncated: false };
-      }
-      if (name === 'ListRolePoliciesCommand') return { PolicyNames: [], IsTruncated: false };
-      throw new Error('unexpected IAM command');
-    }),
-  };
 }
 const stsOk = () => ({
   Credentials: { AccessKeyId: 'ASIAEXAMPLE', SecretAccessKey: 'secret-example', SessionToken: 'token-example', Expiration: new Date(Date.now() + 900e3) },
