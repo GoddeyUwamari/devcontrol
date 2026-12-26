@@ -460,7 +460,7 @@ describe('C4b-on ON-4: the idle read in the scan', () => {
     expect(memory.saved[0]).toMatchObject({ failure: 'too_many_resources', hold: { reason: 'transient' } });
   });
 
-  it('nothing consumes the idle records yet (ON-5): the run\'s findings and check are the same with and without them', async () => {
+  it('nothing consumes the idle records or the idle error list yet (ON-5): the run\'s findings and check are the same with and without them', async () => {
     const run = async (idle: () => unknown) => {
       switchOn();
       connect({ computeOptimizer: fakeComputeOptimizer({ recommendations: () => ({ instanceRecommendations: [overProvisioned(BUSY)] }), idle }) });
@@ -469,7 +469,9 @@ describe('C4b-on ON-4: the idle read in the scan', () => {
     };
     const without = await run(() => ({ idleRecommendations: [] }));
     const withIdle = await run(() => ({ idleRecommendations: [{ resourceArn: arn(BUSY), finding: 'Idle', savingsOpportunity: { estimatedMonthlySavings: { currency: 'USD', value: 98765 } } }] }));
+    const withIdleError = await run(() => ({ idleRecommendations: [], errors: [{ identifier: arn(BUSY), code: 'SomeCode', message: 'placeholder' }] }));
     expect(without).toContain(BUSY);
     expect(withIdle).toBe(without);
+    expect(withIdleError).toBe(without);
   });
 });

@@ -33,6 +33,8 @@ import { ensureSharedFixtureTable } from './shared-fixture-tables';
 import { ELIGIBLE_STOP_METADATA, insertEligibleStopFinding } from './eligible-stop-finding';
 import { configureSelfProtectionPlaceholders, currentWorkflowParams, standInForExecutionRole } from './remediation-test-env';
 import { lowActivityMetadata } from '../../services/__tests__/helpers/low-activity-fixture';
+import { EC2_RIGHTSIZING_RULE } from '../../config/ec2-rightsizing-rule';
+import { LOW_ACTIVITY_RULE } from '../../config/low-activity-rule';
 
 const harness = createRoleGateHarness('stop-instance-workflow-refusal');
 const { pool, sendAs } = harness;
@@ -209,7 +211,9 @@ describe('create refuses a stop that is not backed by an eligible finding', () =
     ['a marked finding for another issue on the same instance', { issue: 'Old-Generation Instance' }, 'finding_mismatch'],
     // FP PR 2b condition 7 (FP2b-Q13): the low-activity evidence must be at most 13 hours old.
     ['(f) low-activity evidence evaluated 14 hours ago', { metadata: lowActivityMetadata({ evaluatedAt: new Date(Date.now() - 14 * 3_600_000) }) }, 'evidence_stale'],
-    ['(f) the marker with no low-activity evidence', { metadata: { rule_version: 2 } }, 'evidence_stale'],
+    ['(f) the marker with no low-activity evidence', { metadata: { rule_version: 2, rule: LOW_ACTIVITY_RULE } }, 'evidence_stale'],
+    // ON-4 review L-1 (FD-A): another rule's version 2, with fresh low-activity evidence.
+    ['(a) the EC2 rightsizing rule\'s version 2', { metadata: { ...lowActivityMetadata(), rule: EC2_RIGHTSIZING_RULE } }, 'marker_not_allowed'],
   ])('%s: 403, nothing written, audited with the reason', async (_label, options, reason) => {
     const resourceId = instanceId();
     const recommendationId = await insertFinding(resourceId, options as any);

@@ -110,6 +110,12 @@ export type RightsizingSourceRead =
       idleRecords: IdleRecord[];
       /** Per-resource errors AWS returned in a successful response: identifiers only, never AWS's message or code text. */
       resourceErrorIdentifiers: string[];
+      /**
+       * The same for the idle read (founder decision FD-C), kept apart: the evaluation acts on the EC2
+       * list above, and AWS's documentation does not settle what an entry here means (G17). An
+       * instance listed here is not known to be "not idle". Nothing consumes it until ON-5.
+       */
+      idleResourceErrorIdentifiers: string[];
     }
   /** AWS Compute Optimizer isn't enabled for this account (Inactive, or OptInRequiredException). Never "no savings". */
   | { state: 'not_enrolled' }

@@ -82,13 +82,14 @@ const FINDINGS: Readonly<Record<string, RightsizingFinding>> = Object.freeze({
 
 /**
  * The idle finding values AWS documents (SDK IdleFinding). Not yet seen from the live API: the EC2
- * finding above came back in another spelling than its documentation, so G17 confirms these. Any
- * other spelling is unrecognized, never idle.
+ * finding above came back in another spelling than its documentation, so these are matched in any
+ * letter case (keys are lower case; founder decision FD-B) and G17 records the live spelling. Any
+ * other value is unrecognized, never idle.
  */
 const IDLE_FINDINGS: Readonly<Record<string, IdleFinding>> = Object.freeze({
-  Idle: 'idle',
-  Unattached: 'unattached',
-  Unused: 'unused',
+  idle: 'idle',
+  unattached: 'unattached',
+  unused: 'unused',
 });
 
 /** The 20 EC2 finding reason codes (SDK InstanceRecommendationFindingReasonCode). */
@@ -206,9 +207,10 @@ function idleAmount(value: unknown): ReportedAmount | null {
 /** One IdleRecommendation, normalised. Pure. AWS's findingDescription is free text: never read. */
 export function parseIdleRecommendation(raw: unknown): IdleRecord {
   const r = (raw ?? {}) as Record<string, unknown>;
+  const spelling = typeof r.finding === 'string' ? r.finding.toLowerCase() : '';
   const finding = r.finding === undefined || r.finding === null
     ? null
-    : (typeof r.finding === 'string' && Object.prototype.hasOwnProperty.call(IDLE_FINDINGS, r.finding) && IDLE_FINDINGS[r.finding]) || UNRECOGNIZED;
+    : Object.prototype.hasOwnProperty.call(IDLE_FINDINGS, spelling) ? IDLE_FINDINGS[spelling] : UNRECOGNIZED;
   return {
     instanceArn: str(r.resourceArn),
     finding,
@@ -217,6 +219,13 @@ export function parseIdleRecommendation(raw: unknown): IdleRecord {
     lookBack: finite(r.lookBackPeriodInDays),
     lastRefresh: isoTime(r.lastRefreshTimestamp),
   };
+}
+
+/** The identifiers in a successful response's errors[]: never AWS's code or message text. */
+function errorIdentifiers(errors: unknown): string[] {
+  return (Array.isArray(errors) ? errors : [])
+    .map((e) => str((e as { identifier?: unknown } | null)?.identifier))
+    .filter((identifier): identifier is string => identifier !== null);
 }
 
 /** Error names AWS uses for "your permissions do not allow this" (the permission check's narrow rule). */
@@ -292,10 +301,7 @@ export class ComputeOptimizerEc2Source implements RightsizingSource {
     try {
       const listing = await listAllPages<unknown>('EC2 rightsizing: GetEC2InstanceRecommendations', async (token) => {
         const page = await this.client!.send(new GetEC2InstanceRecommendationsCommand({ maxResults: RECOMMENDATIONS_PAGE_SIZE, nextToken: token }));
-        for (const e of page?.errors ?? []) {
-          const identifier = str((e as { identifier?: unknown } | null)?.identifier);
-          if (identifier) resourceErrorIdentifiers.push(identifier);
-        }
+        resourceErrorIdentifiers.push(...errorIdentifiers(page?.errors));
         return { items: page?.instanceRecommendations ?? [], nextToken: page?.nextToken };
       });
       if (!listing.complete) return { state: 'couldnt_check', reason: 'too_many_resources' };
@@ -306,6 +312,7 @@ export class ComputeOptimizerEc2Source implements RightsizingSource {
     }
 
     // Only after the EC2 listing was read in full (C4b-on ON-4). A failure here fails the whole read (FD-3).
+    const idleResourceErrorIdentifiers: string[] = [];
     try {
       const idle = await listAllPages<unknown>('EC2 rightsizing: GetIdleRecommendations', async (token) => {
         const page = await this.client!.send(new GetIdleRecommendationsCommand({
@@ -313,10 +320,14 @@ export class ComputeOptimizerEc2Source implements RightsizingSource {
           maxResults: IDLE_RECOMMENDATIONS_PAGE_SIZE,
           nextToken: token,
         }));
+        idleResourceErrorIdentifiers.push(...errorIdentifiers(page?.errors));
         return { items: page?.idleRecommendations ?? [], nextToken: page?.nextToken };
       });
       if (!idle.complete) return { state: 'couldnt_check', reason: 'too_many_resources' };
-      return { state: 'available', enrollment, records, idleRecords: idle.items.map(parseIdleRecommendation), resourceErrorIdentifiers };
+      return {
+        state: 'available', enrollment, records, idleRecords: idle.items.map(parseIdleRecommendation),
+        resourceErrorIdentifiers, idleResourceErrorIdentifiers,
+      };
     } catch (error) {
       console.warn(`[EC2Rightsizing] GetIdleRecommendations did not succeed (${errorName(error)?.slice(0, 64) ?? 'unknown error'})`);
       return classifyComputeOptimizerError(error);

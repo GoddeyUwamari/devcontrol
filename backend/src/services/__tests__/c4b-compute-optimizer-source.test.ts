@@ -108,7 +108,7 @@ describe('enrollment and availability states', () => {
   it('PR-2: Active, updated less than 24 hours ago, is still analysing (active_not_ready); the listing is still read', async () => {
     const now = new Date('2026-12-14T12:00:00.000Z');
     const client = fakeComputeOptimizer({ enrollment: () => ({ status: 'Active', lastUpdatedTimestamp: new Date(now.getTime() - ENROLLMENT_SETTLE_MS + 1) }) });
-    expect(await new ComputeOptimizerEc2Source(client).read({ region: 'us-east-1', now })).toEqual({ state: 'available', enrollment: 'active_not_ready', records: [], idleRecords: [], resourceErrorIdentifiers: [] });
+    expect(await new ComputeOptimizerEc2Source(client).read({ region: 'us-east-1', now })).toEqual({ state: 'available', enrollment: 'active_not_ready', records: [], idleRecords: [], resourceErrorIdentifiers: [], idleResourceErrorIdentifiers: [] });
     expect(client.names()).toEqual(['GetEnrollmentStatusCommand', 'GetEC2InstanceRecommendationsCommand', 'GetIdleRecommendationsCommand']);
   });
 
@@ -182,7 +182,7 @@ describe('the recommendations read', () => {
       pages: [() => ({ instanceRecommendations: [], errors: [{ identifier: ARN('i-0aaaaaaaaaaaaaaaa'), code: 'SomeCode', message: 'free text from AWS' }] })],
     });
     const read = await new ComputeOptimizerEc2Source(client).read({ region: 'us-east-1' });
-    expect(read).toEqual({ state: 'available', enrollment: 'active', records: [], idleRecords: [], resourceErrorIdentifiers: [ARN('i-0aaaaaaaaaaaaaaaa')] });
+    expect(read).toEqual({ state: 'available', enrollment: 'active', records: [], idleRecords: [], resourceErrorIdentifiers: [ARN('i-0aaaaaaaaaaaaaaaa')], idleResourceErrorIdentifiers: [] });
     expect(JSON.stringify(read)).not.toMatch(/free text|SomeCode/);
   });
 });
@@ -221,7 +221,7 @@ describe('the idle read (C4b-on ON-4)', () => {
 
   it.each([[{}], [undefined]])('an answer with no list (%p) is read in full, with no idle instance', async (answer) => {
     const client = fakeComputeOptimizer({ idlePages: [() => answer] });
-    expect(await read(client)).toEqual({ state: 'available', enrollment: 'active', records: [], idleRecords: [], resourceErrorIdentifiers: [] });
+    expect(await read(client)).toEqual({ state: 'available', enrollment: 'active', records: [], idleRecords: [], resourceErrorIdentifiers: [], idleResourceErrorIdentifiers: [] });
     expect(client.names()).toEqual([E, R, I]);
   });
 
@@ -252,6 +252,26 @@ describe('the idle read (C4b-on ON-4)', () => {
     const logged = warn.mock.calls.flat().join(' ');
     expect(logged).toContain(`GetIdleRecommendations did not succeed (${name})`);
     expect(logged).not.toMatch(/not authorized|\d{12}/);
+  });
+
+  it('errors[] on every idle page: identifiers only, in their own field, never mixed with the EC2 list (FD-C)', async () => {
+    const failed = (identifier: unknown) => ({ identifier, code: 'SomeCode', message: 'free text from AWS', resourceType: 'EC2Instance' });
+    const client = fakeComputeOptimizer({
+      pages: [() => ({ instanceRecommendations: [], errors: [failed(ARN('i-0cccccccccccccccc'))] })],
+      idlePages: [
+        () => ({ idleRecommendations: [idle('i-0dddddddddddddddd')], errors: [failed(ARN('i-0aaaaaaaaaaaaaaaa'))], nextToken: 'i2' }),
+        () => ({ idleRecommendations: [], errors: [failed(ARN('i-0bbbbbbbbbbbbbbbb')), failed(undefined), failed(''), failed(7), null] }),
+      ],
+    });
+    const result = await read(client);
+    expect(result).toMatchObject({
+      state: 'available',
+      resourceErrorIdentifiers: [ARN('i-0cccccccccccccccc')],
+      idleResourceErrorIdentifiers: [ARN('i-0aaaaaaaaaaaaaaaa'), ARN('i-0bbbbbbbbbbbbbbbb')],
+    });
+    // An entry is not an idle record.
+    expect(result.state === 'available' && result.idleRecords.map((r) => r.instanceArn)).toEqual([ARN('i-0dddddddddddddddd')]);
+    expect(JSON.stringify(result)).not.toMatch(/free text|SomeCode/);
   });
 
   it.each([
@@ -303,7 +323,9 @@ describe('the idle read (C4b-on ON-4)', () => {
 
     it.each([
       ['Idle', 'idle'], ['Unattached', 'unattached'], ['Unused', 'unused'],
-      ['IDLE', 'unrecognized'], ['idle', 'unrecognized'], ['NotIdle', 'unrecognized'], ['toString', 'unrecognized'], ['', 'unrecognized'], [42, 'unrecognized'],
+      // Any letter case (FD-B): the live spelling is not known until G17.
+      ['IDLE', 'idle'], ['idle', 'idle'], ['UNATTACHED', 'unattached'], ['unused', 'unused'],
+      ['NotIdle', 'unrecognized'], ['NOT_IDLE', 'unrecognized'], [' Idle', 'unrecognized'], ['constructor', 'unrecognized'], ['toString', 'unrecognized'], ['', 'unrecognized'], [42, 'unrecognized'],
       [undefined, null], [null, null],
     ])('finding %p reads as %p', (finding, expected) => {
       expect(parseIdleRecommendation({ ...raw, finding }).finding).toBe(expected);
