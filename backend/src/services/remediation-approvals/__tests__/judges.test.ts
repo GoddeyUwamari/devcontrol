@@ -195,7 +195,7 @@ describe('source rules', () => {
       .filter((f) => /\bclaimApproval\b|\bclaimStep\b/.test(text(f)));
     expect(callers).toEqual([]);
   });
-  it('the confirm length is the provisional 4', () => {
+  it('the confirm length is the approved 4', () => {
     expect(HIGH_RISK_CONFIRM_CHARACTERS).toBe(4);
   });
 });

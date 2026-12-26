@@ -32,7 +32,7 @@ export const PRODUCTION_ENVIRONMENT_PREFIXES: readonly string[] = ['prod-', 'pro
 
 /**
  * High risk: the person types this many last characters of the instance ID
- * (Q20). PROVISIONAL: the number was never ruled; 4 is the plan's recommendation.
+ * (Q20). Approved by the founder, 2026-12-25.
  */
 export const HIGH_RISK_CONFIRM_CHARACTERS = 4;
 
