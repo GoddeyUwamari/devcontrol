@@ -79,9 +79,15 @@ export const ISSUE_CLOUDWATCH_LOG_GROUP_NO_RETENTION = 'Log Group With No Retent
 // the detector does not run (rightsizingEnabled()
 // in cost-optimization.service.ts), so no row carries this identity yet.
 export const ISSUE_EC2_RIGHTSIZING = 'EC2 Rightsizing';
-// C4b-on: an instance only AWS reports idle. Named in ON-2 so every reader already hides it
-// from plans without EC2 rightsizing (cost-finding-visibility.ts); no detector writes it until ON-5.
+// C4b-on: an instance only AWS reports idle. The EC2 rightsizing rule's second finding: hidden
+// with it from plans without EC2 rightsizing (cost-finding-visibility.ts), written with it only
+// while the gate is on, and part of its check (checkIssueFor).
 export const ISSUE_EC2_AWS_IDLE = 'Idle instance, reported by AWS';
+
+/** The issue a run records `issue`'s check under: its own, except the AWS-only idle finding, which is part of the EC2 rightsizing check. */
+export function checkIssueFor(issue: string): string {
+  return issue === ISSUE_EC2_AWS_IDLE ? ISSUE_EC2_RIGHTSIZING : issue;
+}
 // EKS extended support (Stage A: ecs-eks/eks-extended-support-stage-a.md). A new
 // id; eks_capacity and eks_underutilized_nodes stay planned.
 export const ISSUE_EKS_EXTENDED_SUPPORT = 'EKS Extended Support';

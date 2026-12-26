@@ -8,7 +8,6 @@ import { join } from 'path';
 import {
   AWS_ESTIMATE_LABEL,
   COMMITMENTS_DISCLOSURE,
-  NO_DEVCONTROL_ESTIMATE,
   awsMonthlyAmountText,
   ec2ResourceIdentity,
   ec2RightsizingDescription,
@@ -25,6 +24,7 @@ import {
 } from '../ec2-rightsizing-evaluation';
 import { parseInstanceRecommendation } from '../compute-optimizer-ec2-source';
 import type { RightsizingSourceRead } from '../rightsizing-source';
+import type { LowActivityOutcome } from '../low-activity-evaluation';
 import { EC2_RIGHTSIZING_RULE } from '../../config/ec2-rightsizing-rule';
 import { aggregateEstimatedSavings, countSavingsFindings, savingsFigure } from '../estimated-savings';
 
@@ -76,11 +76,21 @@ function raw(id: string, overrides: Record<string, unknown> = {}) {
 
 type AvailableRead = Extract<RightsizingSourceRead, { state: 'available' }>;
 const available = (...records: unknown[]): AvailableRead => ({ state: 'available', records: records.map(parseInstanceRecommendation), idleRecords: [], resourceErrorIdentifiers: [], idleResourceErrorIdentifiers: [] });
-const noIdle = { flagged: new Set<string>(), unknown: new Set<string>() };
+/** The low-activity check's verdicts by ec2ResourceIdentity; an instance in neither set was judged not low activity (its CPU peaked). */
+interface Idle { flagged: ReadonlySet<string>; unknown: ReadonlySet<string> }
+const noIdle: Idle = { flagged: new Set<string>(), unknown: new Set<string>() };
+function outcomes(inventory: readonly Ec2InventoryInstance[], idle: Idle): RightsizingInput['lowActivity'] {
+  return new Map<string, LowActivityOutcome>([
+    ...inventory.map((i): [string, LowActivityOutcome] => [ec2ResourceIdentity(REGION, i.instanceId), { kind: 'not_low_activity', reason: 'cpu_peak' }]),
+    ...[...idle.unknown].map((id): [string, LowActivityOutcome] => [id, { kind: 'couldnt_check', reason: 'cloudwatch_incomplete' }]),
+    ...[...idle.flagged].map((id): [string, LowActivityOutcome] => [id, { kind: 'low_activity', reason: null }]),
+  ]);
+}
 const noMembers = { ok: true as const, memberIds: new Set<string>() };
 
-function run(overrides: Partial<RightsizingInput> = {}, membership: Parameters<typeof judgeEc2Rightsizing>[1] = noMembers) {
-  const input: RightsizingInput = { region: REGION, scanAccountId: ACCOUNT, inventory: [instance(A)], idle: noIdle, read: available(raw(A)), ...overrides };
+function run({ idle = noIdle, ...overrides }: Partial<RightsizingInput> & { idle?: Idle } = {}, membership: Parameters<typeof judgeEc2Rightsizing>[1] = noMembers) {
+  const inventory = overrides.inventory ?? [instance(A)];
+  const input: RightsizingInput = { region: REGION, scanAccountId: ACCOUNT, inventory, lowActivity: outcomes(inventory, idle), read: available(raw(A)), ...overrides };
   return judgeEc2Rightsizing(input, membership);
 }
 
@@ -108,25 +118,22 @@ describe('matrix 1: an over-provisioned running instance is a finding, with prov
     expectBalanced(result.counts);
   });
 
-  it('the finding text runs AWS evidence -> AWS recommendation -> DevControl price -> DevControl finding, AWS\'s figure labelled', () => {
+  it('the finding text is the locked one (rs-desc): the recommendation, AWS\'s evidence and its qualifications, and no dollar amount', () => {
     const text = ec2RightsizingDescription(run().flagged[0]);
-    const steps = ['AWS evidence:', 'AWS recommendation:', 'DevControl price calculation:', `${AWS_ESTIMATE_LABEL}:`, 'DevControl finding:'];
-    const positions = steps.map((step) => text.indexOf(step));
-    expect(positions.every((p) => p >= 0)).toBe(true);
-    expect([...positions].sort((a, b) => a - b)).toEqual(positions);
-    expect(text).toContain('AWS Compute Optimizer finds this instance over-provisioned (CPU over-provisioned) from its last 14 days of metrics, last refreshed 2026-11-27.');
-    expect(text).toContain('AWS recommendation: m5.large instead of m5.xlarge (its top-ranked option;');
-    expect(text).toContain(`DevControl price calculation: ${NO_DEVCONTROL_ESTIMATE}, because DevControl has no regional EC2 list price`);
-    expect(text).toContain(`${AWS_ESTIMATE_LABEL}: $70/mo at On-Demand rates. This is AWS's figure, not a DevControl estimate, and not confirmed savings.`);
-    expect(text).toContain('AWS did not have memory data for this instance');
-    expect(text).toContain(COMMITMENTS_DISCLOSURE);
-    expect(text).not.toMatch(/guarantee|will save|oversized|\$0(?![.\d])|\$0\.00/i);
+    expect(text).toBe(
+      "AWS Compute Optimizer recommends m5.large instead of m5.xlarge. It finds this instance over-provisioned (CPU over-provisioned) from its last 14 days of metrics, last refreshed 2026-11-27."
+      + " AWS rates the current size's performance risk very low. AWS didn't have memory data for this instance (that needs the CloudWatch agent)."
+      + " AWS rates the recommended size's performance risk 1 on a scale of 0 to 4, with very low migration effort. Check the workload before resizing."
+    );
+    // The commitments caveat is kept with the evidence; the card shows it under the figure (fig-basis).
+    expect((ec2RightsizingFindingMetadata(run().flagged[0], NOW).ec2_rightsizing as any).disclosure).toBe(COMMITMENTS_DISCLOSURE);
+    expect(text).not.toMatch(/guarantee|will save|oversized|\$/i);
   });
 
   it('no DevControl dollar figure anywhere a total reads: AWS\'s figure is evidence, never counted', () => {
     const candidate = run().flagged[0];
     const metadata = ec2RightsizingFindingMetadata(candidate, NOW);
-    expect(metadata).not.toHaveProperty('savings_basis');
+    expect(metadata.savings_basis).toBe('aws_estimate');
     expect(metadata).not.toHaveProperty('savings_claim');
     expect(metadata.provenance).toEqual(['aws_evidence', 'aws_recommendation', 'devcontrol_price_calculation', 'devcontrol_finding']);
     const details = metadata.ec2_rightsizing as Record<string, any>;
@@ -243,9 +250,10 @@ describe('matrix 3 and J-4: ec2_idle wins, decided before anything is persisted'
     expect(run({ idle: { flagged: new Set([ec2ResourceIdentity('eu-west-1', A)]), unknown: new Set() } }).flagged).toHaveLength(1);
   });
 
-  it('AWS\'s own idle flag also suppresses rightsizing', () => {
+  it('AWS\'s own idle flag also suppresses rightsizing: the AWS-only idle finding takes the instance (B3)', () => {
     const result = run({ read: available(raw(A, { idle: 'True' })) });
     expect(result.flagged).toEqual([]);
+    expect(result.awsIdle.map((c) => c.instance.instanceId)).toEqual([A]);
     expect(result.counts.excluded.aws_idle).toBe(1);
   });
 });
@@ -288,7 +296,7 @@ describe('matrix 4 and J-2: Spot, stopped and Auto Scaling group members are exc
 
   it('membership is read only for the instances that would otherwise be flagged', () => {
     const input: RightsizingInput = {
-      region: REGION, scanAccountId: ACCOUNT, idle: noIdle,
+      region: REGION, scanAccountId: ACCOUNT, lowActivity: outcomes([instance(A), instance(B), instance(C)], noIdle),
       inventory: [instance(A), instance(B), instance(C, { lifecycle: 'spot' })],
       read: available(raw(A), raw(B, { finding: 'OPTIMIZED' }), raw(C)),
     };
@@ -307,7 +315,9 @@ describe('matrix 6, 8, 7: account-level states never read as "no savings" or "no
       expect(result.counts.not_flagged.no_recommendation).toBe(0);
       expect(result.counts.not_flagged.optimized).toBe(0);
       expect(result.counts.excluded.spot).toBe(1);
+      // Still undecided for reconciliation (a decision on it stays open), but no unknown resource of the run (P-1).
       expect(result.unknownResourceIds).toEqual([A]);
+      expect(result.runUnknownCount).toBe(0);
       expectBalanced(result.counts);
     }
   );
@@ -428,13 +438,12 @@ describe('matrix 9 and J-1: pricing never becomes $0; missing dimensions are nam
     expect(ec2RightsizingDevControlEstimate({ ...dims, ...overrides })).toEqual({ kind: 'none', reason, dimensions: { ...dims, ...overrides } });
   });
 
-  it('a flagged instance with no OS in the listing reads "No DevControl estimate" with that reason, never $0', () => {
+  it('a flagged instance with no OS in the listing has no DevControl estimate, with that reason, never $0', () => {
     const result = run({ inventory: [instance(A, { platformDetails: null })] });
     expect(result.flagged[0].estimate.reason).toBe('operating_system_unknown');
     expect(result.counts.priced.no_devcontrol_estimate.operating_system_unknown).toBe(1);
-    const text = ec2RightsizingDescription(result.flagged[0]);
-    expect(text).toContain(`${NO_DEVCONTROL_ESTIMATE}, because the instance's operating system is not known to DevControl`);
-    expect(text).not.toMatch(/\$0(?![.\d])|\$0\.00/);
+    expect((ec2RightsizingFindingMetadata(result.flagged[0], NOW).ec2_rightsizing as any).devcontrol_price_calculation).toMatchObject({ outcome: 'no_devcontrol_estimate', reason: 'operating_system_unknown' });
+    expect(ec2RightsizingDescription(result.flagged[0])).not.toContain('$');
   });
 
   it('the evaluation never reads the us-east-1 list-price table or its $50 default', () => {
@@ -460,16 +469,15 @@ describe('matrix 10: AWS\'s figure as text', () => {
   it('a genuine sub-cent AWS figure keeps its original amount in metadata', () => {
     const recommendationOptions = [{ rank: 1, instanceType: 'm5.large', performanceRisk: 1, savingsOpportunity: { estimatedMonthlySavings: { currency: 'USD', value: 0.004 } } }];
     const candidate = run({ read: available(raw(A, { recommendationOptions })) }).flagged[0];
-    expect(ec2RightsizingDescription(candidate)).toContain(`${AWS_ESTIMATE_LABEL}: less than $0.01/mo at On-Demand rates.`);
+    expect(ec2RightsizingDescription(candidate)).not.toContain('$');
     expect((ec2RightsizingFindingMetadata(candidate, NOW).ec2_rightsizing as any).aws_compute_optimizer_estimate.on_demand_monthly).toEqual({ currency: 'USD', value: 0.004 });
   });
 
-  it('no AWS figure says so, and never $0', () => {
+  it('no AWS figure is stored as none, and never $0', () => {
     const recommendationOptions = [{ rank: 1, instanceType: 'm5.large', performanceRisk: 1 }];
     const candidate = run({ read: available(raw(A, { recommendationOptions })) }).flagged[0];
-    const text = ec2RightsizingDescription(candidate);
-    expect(text).toContain(`${AWS_ESTIMATE_LABEL}: AWS gave no savings figure for this recommendation.`);
-    expect(text).not.toMatch(/\$0(?![.\d])|\$0\.00/);
+    expect((ec2RightsizingFindingMetadata(candidate, NOW).ec2_rightsizing as any).aws_compute_optimizer_estimate).toMatchObject({ on_demand_monthly: null, after_discounts_monthly: null });
+    expect(ec2RightsizingDescription(candidate)).not.toContain('$');
   });
 
   it('both AWS figures are labelled AWS\'s, the after-discounts one as such', () => {
@@ -478,8 +486,12 @@ describe('matrix 10: AWS\'s figure as text', () => {
       savingsOpportunity: { estimatedMonthlySavings: { currency: 'USD', value: 70 } },
       savingsOpportunityAfterDiscounts: { estimatedMonthlySavings: { currency: 'USD', value: 41 } },
     }];
-    const text = ec2RightsizingDescription(run({ read: available(raw(A, { recommendationOptions })) }).flagged[0]);
-    expect(text).toContain(`${AWS_ESTIMATE_LABEL}: $70/mo at On-Demand rates; $41/mo after the discounts AWS applied. This is AWS's figure, not a DevControl estimate, and not confirmed savings. AWS based it on Cost Explorer data.`);
+    const candidate = run({ read: available(raw(A, { recommendationOptions })) }).flagged[0];
+    expect((ec2RightsizingFindingMetadata(candidate, NOW).ec2_rightsizing as any).aws_compute_optimizer_estimate).toEqual({
+      label: AWS_ESTIMATE_LABEL, on_demand_monthly: { currency: 'USD', value: 70 }, after_discounts_monthly: { currency: 'USD', value: 41 },
+      savings_estimation_source: 'CostExplorerRightsizing', counted_in_totals: false,
+    });
+    expect(ec2RightsizingDescription(candidate)).not.toMatch(/\$|70|41/);
   });
 });
 
@@ -489,7 +501,7 @@ describe('runbook-confirmed shapes (fixture coverage, not a contract)', () => {
     expect(candidate.option.rank).toBe(1);
     expect(candidate.otherOptions).toEqual([{ rank: 2, instance_type: 'r5.large' }, { rank: 3, instance_type: 't3.xlarge' }]);
     expect(candidate.record.options.filter((o) => o.rank !== 1).map((o) => [o.awsOnDemandMonthlySavings, o.awsAfterDiscountsMonthlySavings])).toEqual([[null, null], [null, null]]);
-    expect(ec2RightsizingDescription(candidate)).not.toMatch(/\$0(?![.\d])|\$0\.00/);
+    expect(ec2RightsizingDescription(candidate)).not.toContain('$');
   });
 
   it('a rank-1 option without saving fields: still a finding (by finding), with no AWS figure', () => {
@@ -500,7 +512,7 @@ describe('runbook-confirmed shapes (fixture coverage, not a contract)', () => {
     const result = run({ read: available(raw(A, { recommendationOptions })) });
     expect(result.flagged).toHaveLength(1);
     expect(result.counts.aws_estimate_present).toBe(0);
-    expect(ec2RightsizingDescription(result.flagged[0])).toContain(`${AWS_ESTIMATE_LABEL}: AWS gave no savings figure for this recommendation.`);
+    expect((ec2RightsizingFindingMetadata(result.flagged[0], NOW).ec2_rightsizing as any).aws_compute_optimizer_estimate).toMatchObject({ on_demand_monthly: null, after_discounts_monthly: null });
   });
 
   it('an absent idle field is not read as idle: the finding stands; AWS idle False is the same', () => {
@@ -509,9 +521,9 @@ describe('runbook-confirmed shapes (fixture coverage, not a contract)', () => {
   });
 
   it('no Memory metric: the finding says AWS had no memory data; CostExplorerRightsizing with savings present is labelled AWS\'s', () => {
-    const text = ec2RightsizingDescription(run().flagged[0]);
-    expect(text).toContain('AWS did not have memory data for this instance (that needs the CloudWatch agent).');
-    expect(text).toContain('AWS based it on Cost Explorer data.');
+    const candidate = run().flagged[0];
+    expect(ec2RightsizingDescription(candidate)).toContain("AWS didn't have memory data for this instance (that needs the CloudWatch agent).");
+    expect((ec2RightsizingFindingMetadata(candidate, NOW).ec2_rightsizing as any).aws_compute_optimizer_estimate).toMatchObject({ label: AWS_ESTIMATE_LABEL, savings_estimation_source: 'CostExplorerRightsizing' });
   });
 
   it('an empty errors[] changes nothing', () => {

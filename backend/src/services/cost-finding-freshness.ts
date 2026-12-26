@@ -25,7 +25,7 @@
  */
 import type { CostAnalysisCheck } from './cost-analysis-outcome';
 import type { CostAnalysisRunStatus } from '../repositories/cost-analysis-runs.repository';
-import { ISSUE_EC2_IDLE_INSTANCE } from '../config/optimization-rules';
+import { ISSUE_EC2_IDLE_INSTANCE, checkIssueFor } from '../config/optimization-rules';
 import { hasLowActivityRuleIdentity } from '../config/low-activity-rule';
 
 export type DetectionState = 'still_detected' | 'not_confirmed';
@@ -79,7 +79,8 @@ export function judgeFreshness({ issue, decidedAt, observation, latestRun }: Fre
   if (!latestRun) return notConfirmed('not_checked_since');
   if (!CONFIRMING_RUN_STATES.has(latestRun.run_state)) return notConfirmed('analysis_incomplete');
 
-  const check = latestRun.checks?.find((entry) => entry.issue === issue);
+  const checkIssue = checkIssueFor(issue);
+  const check = latestRun.checks?.find((entry) => entry.issue === checkIssue);
   if (!check) return notConfirmed('analysis_incomplete');
   if (check.outcome !== 'complete') return notConfirmed('check_failed');
 

@@ -19,13 +19,14 @@ import { OptimizationRuleConfigService } from '../optimization-rule-config.servi
 import { summarizeDetectors } from '../cost-analysis-outcome';
 import { buildCostRunResult } from '../cost-run-result';
 import { aggregateEstimatedSavings, savingsFigure } from '../estimated-savings';
-import { ISSUE_EC2_IDLE_INSTANCE, ISSUE_EC2_RIGHTSIZING, OPTIMIZATION_RULES } from '../../config/optimization-rules';
+import { ISSUE_EC2_AWS_IDLE, ISSUE_EC2_IDLE_INSTANCE, ISSUE_EC2_RIGHTSIZING, OPTIMIZATION_RULES } from '../../config/optimization-rules';
 import { accessDenied, fakeAutoScaling, fakeClassicElb, fakeCloudWatch, fakeEc2, fakeElb } from './helpers/low-activity-aws';
 import type { PolicyCompareResult } from '../connect-policy-compare';
 import type { RightsizingReadinessStore } from '../compute-optimizer-scan-read';
 import type { StoredComputeOptimizerReadiness } from '../compute-optimizer-readiness';
 import { LeaseLostError } from '../scan-lease';
 import { EC2_RIGHTSIZING_RULE } from '../../config/ec2-rightsizing-rule';
+import * as evaluation from '../ec2-rightsizing-evaluation';
 import { runPermissionCheck } from '../connect-permission-check';
 import { readFileSync } from 'fs';
 import { join } from 'path';
@@ -247,12 +248,12 @@ describe('switched on (test seams, as C4b-on will): rightsizing in the pipeline'
     const rec = rightsizing!.recommendations[0];
     expect(rec).toMatchObject({ resource_type: 'EC2', issue: ISSUE_EC2_RIGHTSIZING, aws_region: 'us-east-1', potential_savings: 0, severity: 'LOW' });
     expect(rec.metadata).toMatchObject({ savings_note: 'no_regional_price_source', severity_basis: 'fixed_low_unknown_price' });
-    expect(rec.metadata).not.toHaveProperty('savings_basis');
+    expect(rec.metadata!.savings_basis).toBe('aws_estimate');
     expect(savingsFigure(rec)).toEqual({ kind: 'none' });
     // AWS's $70.08 is evidence only: no total includes it.
     expect(aggregateEstimatedSavings(rightsizing!.recommendations)).toEqual({ total: 0, byResourceType: {}, ceilingTotal: 0, ceilingByResourceType: {} });
-    expect(rec.description).toContain('AWS Compute Optimizer estimate: $70/mo at On-Demand rates.');
-    expect(rec.description).toContain('No DevControl estimate');
+    expect(rec.description).toMatch(/^AWS Compute Optimizer recommends m5\.large instead of m5\.xlarge\./);
+    expect(rec.description).not.toMatch(/\$|70/);
 
     expect(check).toMatchObject({ rule_id: null, outcome: 'complete', detected: 1, unknown: 0 });
     expect(check!.ec2_rightsizing).toMatchObject({ state: 'checked', evaluated: 2, flagged: 1, excluded: { ec2_idle: 1 } });
@@ -295,18 +296,19 @@ describe('switched on (test seams, as C4b-on will): rightsizing in the pipeline'
     expect(computeOptimizer.calls).toEqual(['GetEnrollmentStatusCommand']);
     expect(rightsizing!.recommendations).toEqual([]);
     expect(rightsizing!.unknownResourceIds).toEqual([BUSY]);
-    expect(check).toMatchObject({ outcome: 'complete', detected: 0, unknown: 1 });
+    // P-1: one state of the account, not an unknown instance.
+    expect(check).toMatchObject({ outcome: 'complete', detected: 0, unknown: 0 });
     expect(check!.ec2_rightsizing).toMatchObject({ state: 'not_enrolled', couldnt_check: { no_aws_evidence: 1 }, not_flagged: { no_recommendation: 0 } });
-    // The run's banner facts: amber "couldn't be fully checked", never a clean "no opportunities".
+    // The run's banner no longer counts the instance; the account's state is on the check for the account message (ON-7, ON-8).
     const result = buildCostRunResult({ id: 'r', state: summary.state, completedAt: null, checks: summary.checks, newCount: 0, openCount: 0, unknownResourceCount: summary.unknownResourceCount, message: null, findingsUnchanged: false });
-    expect(result.unknownResourceCount).toBeGreaterThan(0);
+    expect(result.unknownResourceCount).toBe(0);
   });
 
   it('OptInRequiredException on the recommendations call is the same not-enrolled state', async () => {
     switchOn();
     connect({ computeOptimizer: fakeComputeOptimizer({ recommendations: () => { throw awsError('OptInRequiredException'); } }) });
     const { check } = await analyze();
-    expect(check).toMatchObject({ outcome: 'complete', unknown: 1 });
+    expect(check).toMatchObject({ outcome: 'complete', unknown: 0 });
     expect(check!.ec2_rightsizing!.state).toBe('not_enrolled');
   });
 
@@ -315,7 +317,7 @@ describe('switched on (test seams, as C4b-on will): rightsizing in the pipeline'
     const { computeOptimizer } = connect({ computeOptimizer: fakeComputeOptimizer({ enrollment: () => { throw accessDenied(); } }) });
     const { analysis, check, summary } = await analyze();
     expect(computeOptimizer.send).not.toHaveBeenCalled();
-    expect(check).toMatchObject({ outcome: 'complete', unknown: 1 });
+    expect(check).toMatchObject({ outcome: 'complete', unknown: 0 });
     expect(check!.ec2_rightsizing!.state).toBe('update_connection');
     expect(check).not.toHaveProperty('failure_reason');
     expect(summary.failedDetectorCount).toBe(0);
@@ -355,8 +357,31 @@ describe('switched on (test seams, as C4b-on will): rightsizing in the pipeline'
     const { computeOptimizer } = connect({ region: 'ca-west-1' });
     const { check } = await analyze();
     expect(computeOptimizer.send).not.toHaveBeenCalled();
-    expect(check).toMatchObject({ outcome: 'complete', unknown: 1 });
+    expect(check).toMatchObject({ outcome: 'complete', unknown: 0 });
     expect(check!.ec2_rightsizing).toMatchObject({ state: 'not_available_in_region', not_flagged: { no_recommendation: 0 } });
+  });
+
+  it.each(['rightsizing', 'AWS-only idle', 'low-activity'])('a %s finding that would store the account ID where it is served: the check fails, none of its findings is stored, ec2_idle\'s stay as they were', async (kind) => {
+    connect();
+    const today = (await analyze()).analysis.observations.find((o) => o.issue === ISSUE_EC2_IDLE_INSTANCE)!.recommendations;
+    switchOn();
+    const own = jest.requireActual('../ec2-rightsizing-evaluation').storedFindingViolation;
+    const bad = { rightsizing: ISSUE_EC2_RIGHTSIZING, 'AWS-only idle': ISSUE_EC2_AWS_IDLE, 'low-activity': ISSUE_EC2_IDLE_INSTANCE }[kind];
+    jest.spyOn(evaluation, 'storedFindingViolation').mockImplementation((finding: any, account) =>
+      own(finding.issue === bad ? { ...finding, description: `${finding.description} ${account}` } : finding, account));
+    const answer = kind === 'AWS-only idle'
+      ? { idle: () => ({ idleRecommendations: [{ resourceArn: arn(BUSY), finding: 'Idle' }] }) }
+      : { recommendations: () => ({ instanceRecommendations: [overProvisioned(BUSY), overProvisioned(QUIET)] }) };
+    connect({ computeOptimizer: fakeComputeOptimizer(answer) });
+    const { analysis, check, summary } = await analyze();
+    const found = (issue: string) => analysis.observations.find((o) => o.issue === issue)!;
+    expect(check).toMatchObject({ outcome: 'failed', failure_reason: 'error', detected: 0 });
+    expect(summary.failedDetectorCount).toBe(1);
+    expect([found(ISSUE_EC2_RIGHTSIZING).recommendations, found(ISSUE_EC2_AWS_IDLE).recommendations]).toEqual([[], []]);
+    const bare = (recs: typeof today) => recs.map(({ metadata, ...rec }) => ({ ...rec, keys: Object.keys(metadata!) }));
+    expect(bare(found(ISSUE_EC2_IDLE_INSTANCE).recommendations)).toEqual(bare(today));
+    // The log names the kind of defect, never the account.
+    expect(JSON.stringify((console.error as jest.Mock).mock.calls)).not.toContain(ACCOUNT);
   });
 
   it('an unknown failure fails the check as "Couldn\'t check" with its class, never permissions', async () => {
@@ -474,18 +499,26 @@ describe('C4b-on ON-4: the idle read in the scan', () => {
     expect(memory.saved[0]).toMatchObject({ failure: 'too_many_resources', hold: { reason: 'transient' } });
   });
 
-  it('nothing consumes the idle records or the idle error list yet (ON-5): the run\'s findings and check are the same with and without them', async () => {
+  it('the idle records and the idle error list decide the instance (ON-5): idle is the AWS-only idle finding, an error is couldn\'t check', async () => {
     const run = async (idle: () => unknown) => {
       switchOn();
       connect({ computeOptimizer: fakeComputeOptimizer({ recommendations: () => ({ instanceRecommendations: [overProvisioned(BUSY)] }), idle }) });
-      const { rightsizing, check } = await analyze();
-      return JSON.stringify({ rightsizing, check }).replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, '<time>');
+      const { analysis, rightsizing, check, summary } = await analyze();
+      expect(summary.checks.filter((c) => c.issue === ISSUE_EC2_AWS_IDLE)).toEqual([]);
+      return { over: rightsizing!.recommendations.map((r) => r.resource_id), idle: analysis.observations.find((o) => o.issue === ISSUE_EC2_AWS_IDLE)!, check: check! };
     };
     const without = await run(() => ({ idleRecommendations: [] }));
+    expect([without.over, without.idle.recommendations, without.check.detected, without.check.unknown]).toEqual([[BUSY], [], 1, 0]);
+
     const withIdle = await run(() => ({ idleRecommendations: [{ resourceArn: arn(BUSY), finding: 'Idle', savingsOpportunity: { estimatedMonthlySavings: { currency: 'USD', value: 98765 } } }] }));
+    expect(withIdle.over).toEqual([]);
+    expect(withIdle.idle.recommendations).toHaveLength(1);
+    expect(withIdle.idle.recommendations[0]).toMatchObject({ resource_id: BUSY, potential_savings: 0, severity: 'LOW', metadata: { savings_basis: 'aws_estimate', aws_idle_estimate: { monthly: { currency: 'USD', value: 98765 }, kind: 'ondemand' } } });
+    // One check for both kinds of finding.
+    expect(withIdle.check).toMatchObject({ detected: 1, unknown: 0, ec2_rightsizing: { flagged: 0, excluded: { aws_idle: 1 } } });
+
     const withIdleError = await run(() => ({ idleRecommendations: [], errors: [{ identifier: arn(BUSY), code: 'SomeCode', message: 'placeholder' }] }));
-    expect(without).toContain(BUSY);
-    expect(withIdle).toBe(without);
-    expect(withIdleError).toBe(without);
+    expect([withIdleError.over, withIdleError.idle.recommendations]).toEqual([[], []]);
+    expect(withIdleError.check).toMatchObject({ detected: 0, unknown: 1, ec2_rightsizing: { couldnt_check: { aws_idle_error: 1 } } });
   });
 });

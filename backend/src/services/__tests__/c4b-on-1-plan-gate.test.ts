@@ -562,7 +562,7 @@ describe('the discovery scan: asked once before forOrg; the context carries the 
       expect(mockClientBuilt.mock.calls.map(([config]) => config.region)).toEqual(['us-east-1', ...OTHER_REGIONS]);
 
       stubOtherDetectors();
-      jest.spyOn(service, 'detectLowActivityEC2Instances').mockResolvedValue({ success: true, issues: [], ec2Inventory: [ec2Instance(BUSY)] });
+      jest.spyOn(service, 'detectLowActivityEC2Instances').mockResolvedValue({ success: true, issues: [], ec2Inventory: [ec2Instance(BUSY)], lowActivityOutcomes: new Map([[BUSY, { kind: 'not_low_activity', reason: 'cpu_peak' }]]) });
       const analysis = await costOptimizationService.analyzeAllResources(org, context);
       expect(analysis.observations.find((o) => o.issue === ISSUE_EC2_RIGHTSIZING)!.recommendations.map((r) => r.resource_id)).toEqual([BUSY]);
       expect(sentCommands()).toEqual(['GetEnrollmentStatusCommand', 'GetEC2InstanceRecommendationsCommand', 'GetIdleRecommendationsCommand']);

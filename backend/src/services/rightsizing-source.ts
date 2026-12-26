@@ -75,7 +75,6 @@ export type IdleFinding = 'idle' | 'unattached' | 'unused';
 
 /**
  * One idle recommendation for an EC2 instance (C4b-on ON-4). AWS sends no estimation source on these.
- * Read and returned only: nothing consumes it until ON-5.
  */
 export interface IdleRecord {
   instanceArn: string | null;
@@ -111,9 +110,9 @@ export type RightsizingSourceRead =
       /** Per-resource errors AWS returned in a successful response: identifiers only, never AWS's message or code text. */
       resourceErrorIdentifiers: string[];
       /**
-       * The same for the idle read (founder decision FD-C), kept apart: the evaluation acts on the EC2
-       * list above, and AWS's documentation does not settle what an entry here means (G17). An
-       * instance listed here is not known to be "not idle". Nothing consumes it until ON-5.
+       * The same for the idle read (founder decision FD-C), kept apart: AWS's documentation does not
+       * settle what an entry here means (G17). An instance listed here is not known to be "not idle",
+       * so the evaluation counts it as couldn't check (FD-D, provisional).
        */
       idleResourceErrorIdentifiers: string[];
     }
