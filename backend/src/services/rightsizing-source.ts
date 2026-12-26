@@ -70,6 +70,27 @@ export interface RightsizingRecord {
   options: RightsizingOption[];
 }
 
+/** AWS's idle finding for a resource (the three values AWS documents, for every resource type). */
+export type IdleFinding = 'idle' | 'unattached' | 'unused';
+
+/**
+ * One idle recommendation for an EC2 instance (C4b-on ON-4). AWS sends no estimation source on these.
+ * Read and returned only: nothing consumes it until ON-5.
+ */
+export interface IdleRecord {
+  instanceArn: string | null;
+  /** null when AWS sent no finding: never read as idle. */
+  finding: IdleFinding | Unrecognized | null;
+  /** AWS's monthly estimate at On-Demand rates, in the currency AWS sent; null when there is none or its currency is not known. */
+  onDemand: ReportedAmount | null;
+  /** The same after the discounts AWS applied. */
+  afterDiscounts: ReportedAmount | null;
+  /** Days of utilization AWS analysed. */
+  lookBack: number | null;
+  /** When AWS last generated the recommendation (ISO time). */
+  lastRefresh: string | null;
+}
+
 /**
  * The account's enrollment as AWS reported it (Compute Optimizer PR-2, P2-D5 readiness):
  *   active            Active, and AWS last updated it 24 hours ago or more;
@@ -85,6 +106,8 @@ export type RightsizingSourceRead =
       /** Absent on reads made before PR-2: read as 'active'. */
       enrollment?: ActiveEnrollment;
       records: RightsizingRecord[];
+      /** Every idle EC2 instance AWS reported, read in full. Required: a failed or partial idle read is never an empty list (FD-3). */
+      idleRecords: IdleRecord[];
       /** Per-resource errors AWS returned in a successful response: identifiers only, never AWS's message or code text. */
       resourceErrorIdentifiers: string[];
     }

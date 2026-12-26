@@ -42,7 +42,7 @@ const compare = (overrides: Record<string, unknown> = {}) => ({
 }) as PolicyCompareResult;
 const V2 = compare();
 const V1 = compare({ computeOptimizerRead: 'missing', denyExtras: 'missing' });
-const AVAILABLE: RightsizingSourceRead = { state: 'available', enrollment: 'active', records: [], resourceErrorIdentifiers: [] };
+const AVAILABLE: RightsizingSourceRead = { state: 'available', enrollment: 'active', records: [], idleRecords: [], resourceErrorIdentifiers: [] };
 
 function fakeStore(policy: PolicyCompareResult | null, options: { due?: boolean; stored?: StoredComputeOptimizerReadiness | null; readThrows?: boolean } = {}) {
   const saved: StoredComputeOptimizerReadiness[] = [];

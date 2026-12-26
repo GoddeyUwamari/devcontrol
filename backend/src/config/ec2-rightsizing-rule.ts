@@ -66,10 +66,10 @@ export const COMPUTE_OPTIMIZER_UNAVAILABLE_REGIONS: readonly string[] = Object.f
 
 export const EC2_RIGHTSIZING_RULE = deepFreeze({
   id: 'ec2_rightsizing',
-  version: 1,
+  version: 2,
   source: {
     provider: 'aws_compute_optimizer',
-    calls: ['compute-optimizer:GetEnrollmentStatus', 'compute-optimizer:GetEC2InstanceRecommendations'],
+    calls: ['compute-optimizer:GetEnrollmentStatus', 'compute-optimizer:GetEC2InstanceRecommendations', 'compute-optimizer:GetIdleRecommendations'],
     never_called: ['compute-optimizer:UpdateEnrollmentStatus', 'compute-optimizer:PutRecommendationPreferences'],
     fallback: 'none',
     scope: 'home_region',

@@ -31,6 +31,7 @@ jest.mock('@aws-sdk/client-compute-optimizer', () => {
     ComputeOptimizerClient,
     GetEnrollmentStatusCommand: command('GetEnrollmentStatusCommand'),
     GetEC2InstanceRecommendationsCommand: command('GetEC2InstanceRecommendationsCommand'),
+    GetIdleRecommendationsCommand: command('GetIdleRecommendationsCommand'),
   };
 });
 
@@ -134,6 +135,28 @@ describe('static: where Compute Optimizer can be reached', () => {
       'backend/src/services/compute-optimizer-ec2-source.ts',
       'backend/src/services/connect-permission-check.ts',
     ]);
+  });
+
+  it('C4b-on ON-4: GetIdleRecommendations is reachable only through the gated scan read', () => {
+    // One construction, in the source's read(), and no other production file names the command.
+    expect(filesMatching('GetIdleRecommendationsCommand')).toEqual(['backend/src/services/compute-optimizer-ec2-source.ts']);
+    const source = code('services/compute-optimizer-ec2-source.ts');
+    expect(source.match(/new GetIdleRecommendationsCommand\(/g)).toHaveLength(1);
+    expect(source.indexOf('new GetIdleRecommendationsCommand(')).toBeGreaterThan(source.indexOf('async read('));
+    // The source is built only by the scan's seam, which is used once, inside the gated read.
+    expect(filesMatching('new ComputeOptimizerEc2Source\\(')).toEqual(['backend/src/services/cost-optimization.service.ts']);
+    expect(filesMatching('readRightsizingForScan\\(')).toEqual(['backend/src/services/compute-optimizer-scan-read.ts', 'backend/src/services/cost-optimization.service.ts']);
+    const service = code('services/cost-optimization.service.ts');
+    expect(service.match(/new ComputeOptimizerEc2Source\(/g)).toHaveLength(1);
+    expect(service.match(/this\.rightsizingSourceFor\(/g)).toHaveLength(1);
+    expect(service.match(/readRightsizingForScan\(/g)).toHaveLength(1);
+    // The gate comes first: rightsizingOn starts with it, and the read is only in rightsizingOn's true branch.
+    expect(service.match(/const rightsizingOn = [^\n]*/g)).toEqual(['const rightsizingOn = this.rightsizingEnabled()']);
+    expect(service).toMatch(/const rightsizingOn = this\.rightsizingEnabled\(\)\s*&& \(/);
+    const gated = /const rightsizingReadPromise: [^=]*= rightsizingOn\s*\? (idleEC2Promise\.then\([\s\S]*?: null\))\s*: Promise\.resolve\(null\);/.exec(service);
+    expect(gated).not.toBeNull();
+    expect(gated![1]).toContain('readRightsizingForScan({');
+    expect(gated![1]).toContain('source: this.rightsizingSourceFor(clients)');
   });
 
   it('no production caller overrides the gate (rightsizingEnabled / rightsizingOn are test seams only)', () => {

@@ -1,10 +1,13 @@
 /**
  * AWS Compute Optimizer as the EC2 rightsizing source (C4b; Decision 1).
  *
- * Two read-only calls, both in role contract v2 only (the inline policy
- * DevControlComputeOptimizerRead, lib/aws/customer-role-co-policy.json):
+ * Three read-only calls, all in role contract v2 only (the inline policy
+ * DevControlComputeOptimizerRead, lib/aws/customer-role-co-policy.json), in this order:
  *   - GetEnrollmentStatus, once per scan in the home region;
- *   - GetEC2InstanceRecommendations, every page, only when the account is Active.
+ *   - GetEC2InstanceRecommendations, every page, only when the account is Active;
+ *   - GetIdleRecommendations (C4b-on ON-4), every page, EC2 instances only, and only
+ *     after the EC2 listing was read in full. If it fails, the whole read fails with the
+ *     same states and holds (FD-3): never the EC2 records without the idle ones.
  * It never constructs UpdateEnrollmentStatus, a preferences write or an export
  * (customer-role-iam-coverage.static.test.ts), never passes accountIds (the
  * management-account parameter) and never asks for enhanced metrics or a longer
@@ -33,12 +36,14 @@
  * documentation's camel case included) is unrecognized: skipped and counted. Nothing AWS writes as free text (statusReason, errors[].message,
  * an exception's message) is read, logged or returned.
  */
-import { GetEC2InstanceRecommendationsCommand, GetEnrollmentStatusCommand } from '@aws-sdk/client-compute-optimizer';
+import { GetEC2InstanceRecommendationsCommand, GetEnrollmentStatusCommand, GetIdleRecommendationsCommand } from '@aws-sdk/client-compute-optimizer';
 import { COMPUTE_OPTIMIZER_UNAVAILABLE_REGIONS } from '../config/ec2-rightsizing-rule';
 import { listAllPages } from '../utils/awsCallPolicy';
 import { classifyCheckFailure } from './cost-analysis-outcome';
 import type {
   ActiveEnrollment,
+  IdleFinding,
+  IdleRecord,
   MigrationEffort,
   PerformanceRiskLevel,
   RecommendationSourceKind,
@@ -59,6 +64,13 @@ export type ComputeOptimizerSender = { send: (command: any, options?: { abortSig
 /** At most 1000 per page (AWS documented maximum). */
 export const RECOMMENDATIONS_PAGE_SIZE = 1000;
 
+/**
+ * At most 100 per page: GetIdleRecommendations has its own documented maximum, not the EC2 call's
+ * 1000 (https://docs.aws.amazon.com/compute-optimizer/latest/APIReference/API_GetIdleRecommendations.html,
+ * maxResults, read 2026-12-25). Sandbox gate G17 confirms it live.
+ */
+export const IDLE_RECOMMENDATIONS_PAGE_SIZE = 100;
+
 const UNRECOGNIZED: Unrecognized = 'unrecognized';
 
 /** The finding values the live API returned (runbook-confirmed): upper snake case only. Anything else is unrecognized. */
@@ -66,6 +78,17 @@ const FINDINGS: Readonly<Record<string, RightsizingFinding>> = Object.freeze({
   OVER_PROVISIONED: 'over_provisioned',
   UNDER_PROVISIONED: 'under_provisioned',
   OPTIMIZED: 'optimized',
+});
+
+/**
+ * The idle finding values AWS documents (SDK IdleFinding). Not yet seen from the live API: the EC2
+ * finding above came back in another spelling than its documentation, so G17 confirms these. Any
+ * other spelling is unrecognized, never idle.
+ */
+const IDLE_FINDINGS: Readonly<Record<string, IdleFinding>> = Object.freeze({
+  Idle: 'idle',
+  Unattached: 'unattached',
+  Unused: 'unused',
 });
 
 /** The 20 EC2 finding reason codes (SDK InstanceRecommendationFindingReasonCode). */
@@ -109,6 +132,10 @@ function known<T extends string>(value: unknown, allowed: ReadonlySet<string>): 
 
 function finite(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function isoTime(value: unknown): string | null {
+  return value instanceof Date && Number.isFinite(value.getTime()) ? value.toISOString() : null;
 }
 
 /** AWS's monthly savings estimate, or null when AWS sent none. A malformed amount is no amount, never 0. */
@@ -163,12 +190,32 @@ export function parseInstanceRecommendation(raw: unknown): RightsizingRecord {
     }),
     currentPerformanceRisk: known<PerformanceRiskLevel>(r.currentPerformanceRisk, RISK_LEVELS),
     lookBackPeriodInDays: finite(r.lookBackPeriodInDays),
-    lastRefreshTimestamp: r.lastRefreshTimestamp instanceof Date && Number.isFinite(r.lastRefreshTimestamp.getTime())
-      ? r.lastRefreshTimestamp.toISOString()
-      : null,
+    lastRefreshTimestamp: isoTime(r.lastRefreshTimestamp),
     memoryAnalysed: metrics.some((m) => (m as { name?: unknown } | null)?.name === 'Memory'),
     savingsEstimationSource: known<SavingsEstimationSource>(preferences.savingsEstimationMode?.source, SAVINGS_SOURCES),
     options: (Array.isArray(r.recommendationOptions) ? r.recommendationOptions : []).map(parseOption),
+  };
+}
+
+/** An idle record's amount: as reportedAmount, but a currency DevControl does not know is no figure (plan section 4). CNY is kept as CNY, never converted. */
+function idleAmount(value: unknown): ReportedAmount | null {
+  const amount = reportedAmount(value);
+  return amount && amount.currency !== UNRECOGNIZED ? amount : null;
+}
+
+/** One IdleRecommendation, normalised. Pure. AWS's findingDescription is free text: never read. */
+export function parseIdleRecommendation(raw: unknown): IdleRecord {
+  const r = (raw ?? {}) as Record<string, unknown>;
+  const finding = r.finding === undefined || r.finding === null
+    ? null
+    : (typeof r.finding === 'string' && Object.prototype.hasOwnProperty.call(IDLE_FINDINGS, r.finding) && IDLE_FINDINGS[r.finding]) || UNRECOGNIZED;
+  return {
+    instanceArn: str(r.resourceArn),
+    finding,
+    onDemand: idleAmount(r.savingsOpportunity),
+    afterDiscounts: idleAmount(r.savingsOpportunityAfterDiscounts),
+    lookBack: finite(r.lookBackPeriodInDays),
+    lastRefresh: isoTime(r.lastRefreshTimestamp),
   };
 }
 
@@ -240,8 +287,9 @@ export class ComputeOptimizerEc2Source implements RightsizingSource {
     if (enrollment === 'failed') return { state: 'enrollment_failed' };
     if (enrollment === 'unrecognized') return { state: 'couldnt_check', reason: 'error' };
 
+    const resourceErrorIdentifiers: string[] = [];
+    let records: RightsizingRecord[];
     try {
-      const resourceErrorIdentifiers: string[] = [];
       const listing = await listAllPages<unknown>('EC2 rightsizing: GetEC2InstanceRecommendations', async (token) => {
         const page = await this.client!.send(new GetEC2InstanceRecommendationsCommand({ maxResults: RECOMMENDATIONS_PAGE_SIZE, nextToken: token }));
         for (const e of page?.errors ?? []) {
@@ -251,9 +299,26 @@ export class ComputeOptimizerEc2Source implements RightsizingSource {
         return { items: page?.instanceRecommendations ?? [], nextToken: page?.nextToken };
       });
       if (!listing.complete) return { state: 'couldnt_check', reason: 'too_many_resources' };
-      return { state: 'available', enrollment, records: listing.items.map(parseInstanceRecommendation), resourceErrorIdentifiers };
+      records = listing.items.map(parseInstanceRecommendation);
     } catch (error) {
       console.warn(`[EC2Rightsizing] GetEC2InstanceRecommendations did not succeed (${errorName(error)?.slice(0, 64) ?? 'unknown error'})`);
+      return classifyComputeOptimizerError(error);
+    }
+
+    // Only after the EC2 listing was read in full (C4b-on ON-4). A failure here fails the whole read (FD-3).
+    try {
+      const idle = await listAllPages<unknown>('EC2 rightsizing: GetIdleRecommendations', async (token) => {
+        const page = await this.client!.send(new GetIdleRecommendationsCommand({
+          filters: [{ name: 'ResourceType', values: ['EC2Instance'] }],
+          maxResults: IDLE_RECOMMENDATIONS_PAGE_SIZE,
+          nextToken: token,
+        }));
+        return { items: page?.idleRecommendations ?? [], nextToken: page?.nextToken };
+      });
+      if (!idle.complete) return { state: 'couldnt_check', reason: 'too_many_resources' };
+      return { state: 'available', enrollment, records, idleRecords: idle.items.map(parseIdleRecommendation), resourceErrorIdentifiers };
+    } catch (error) {
+      console.warn(`[EC2Rightsizing] GetIdleRecommendations did not succeed (${errorName(error)?.slice(0, 64) ?? 'unknown error'})`);
       return classifyComputeOptimizerError(error);
     }
   }

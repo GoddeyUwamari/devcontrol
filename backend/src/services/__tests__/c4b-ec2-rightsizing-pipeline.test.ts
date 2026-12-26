@@ -25,6 +25,7 @@ import type { PolicyCompareResult } from '../connect-policy-compare';
 import type { RightsizingReadinessStore } from '../compute-optimizer-scan-read';
 import type { StoredComputeOptimizerReadiness } from '../compute-optimizer-readiness';
 import { LeaseLostError } from '../scan-lease';
+import { runPermissionCheck } from '../connect-permission-check';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 
@@ -59,13 +60,14 @@ function awsError(name: string): Error {
 }
 
 /** A fake Compute Optimizer client that records the command names it receives. */
-function fakeComputeOptimizer(answer: { enrollment?: () => unknown; recommendations?: () => unknown } = {}) {
+function fakeComputeOptimizer(answer: { enrollment?: () => unknown; recommendations?: () => unknown; idle?: () => unknown } = {}) {
   const calls: string[] = [];
   const send = jest.fn(async (command: any) => {
     const name = command.constructor.name as string;
     calls.push(name);
     if (name === 'GetEnrollmentStatusCommand') return (answer.enrollment ?? (() => ({ status: 'Active' })))();
     if (name === 'GetEC2InstanceRecommendationsCommand') return (answer.recommendations ?? (() => ({ instanceRecommendations: [] })))();
+    if (name === 'GetIdleRecommendationsCommand') return (answer.idle ?? (() => ({ idleRecommendations: [] })))();
     throw new Error(`unexpected ${name}`);
   });
   return { send, calls };
@@ -225,7 +227,7 @@ describe('switched on (test seams, as C4b-on will): rightsizing in the pipeline'
     // Across every observation, each instance carries at most one EC2 finding.
     const ec2Ids = analysis.observations.flatMap((o) => o.recommendations).filter((r) => r.resource_type === 'EC2').map((r) => r.resource_id);
     expect(new Set(ec2Ids).size).toBe(ec2Ids.length);
-    expect(computeOptimizer.calls).toEqual(['GetEnrollmentStatusCommand', 'GetEC2InstanceRecommendationsCommand']);
+    expect(computeOptimizer.calls).toEqual(['GetEnrollmentStatusCommand', 'GetEC2InstanceRecommendationsCommand', 'GetIdleRecommendationsCommand']);
 
     const rec = rightsizing!.recommendations[0];
     expect(rec).toMatchObject({ resource_type: 'EC2', issue: ISSUE_EC2_RIGHTSIZING, aws_region: 'us-east-1', potential_savings: 0, severity: 'LOW' });
@@ -374,5 +376,97 @@ describe('switched on (test seams, as C4b-on will): rightsizing in the pipeline'
     const { check } = await analyze();
     expect(check).toMatchObject({ outcome: 'failed', failure_reason: 'error' });
     expect(computeOptimizer.send).not.toHaveBeenCalled();
+  });
+});
+
+describe('C4b-on ON-4: the idle read in the scan', () => {
+  const E = 'GetEnrollmentStatusCommand';
+  const R = 'GetEC2InstanceRecommendationsCommand';
+  const I = 'GetIdleRecommendationsCommand';
+  const WRITES = /^(Update|Put|Delete|Export|Create|Start|Tag|Untag)/;
+
+  it('a v2 role: enrollment once, the EC2 pages, the idle pages, nothing else, and no write', async () => {
+    switchOn();
+    let ec2Page = 0;
+    let idlePage = 0;
+    const { computeOptimizer } = connect({ computeOptimizer: fakeComputeOptimizer({
+      recommendations: () => (ec2Page++ === 0 ? { instanceRecommendations: [overProvisioned(BUSY)], nextToken: 'r2' } : { instanceRecommendations: [] }),
+      idle: () => (idlePage++ < 2 ? { idleRecommendations: [], nextToken: `i${idlePage}` } : { idleRecommendations: [] }),
+    }) });
+    await analyze();
+    expect(computeOptimizer.calls).toEqual([E, R, R, I, I, I]);
+    expect(computeOptimizer.calls.filter((name) => WRITES.test(name))).toEqual([]);
+  });
+
+  it.each([
+    ['a known v1 role', V1],
+    ['a role that is not capable', compare({ viewOnlyAccess: 'missing' })],
+    ['an unknown role', null],
+  ])('%s: 0 calls', async (_label, policy) => {
+    switchOn(policy);
+    const { computeOptimizer } = connect();
+    await analyze();
+    expect(computeOptimizer.calls).toEqual([]);
+  });
+
+  const HOUR = 60 * 60 * 1000;
+  it.each([
+    ['AccessDeniedException', { failure: 'access_denied', call: 'access_denied' }, 'access_denied', 24 * HOUR, true, [E, R, I]],
+    ['ThrottlingException', { failure: 'rate_limited', call: 'failed' }, 'transient', HOUR / 2, false, [E, R, I, I]],
+    ['TimeoutError', { failure: 'timeout', call: 'failed' }, 'transient', HOUR / 2, true, [E, R, I]],
+  ] as const)('%s on the idle call: couldn\'t check with no finding (FD-3), the D5 hold, 0 calls while held; Check again as before', async (name, outcome, reason, holdMs, checkAgainCalls, calls) => {
+    switchOn();
+    const { computeOptimizer } = connect({ computeOptimizer: fakeComputeOptimizer({
+      recommendations: () => ({ instanceRecommendations: [overProvisioned(BUSY)] }), idle: () => { throw awsError(name); },
+    }) });
+    const { rightsizing, check, analysis } = await analyze();
+    // The scan's call policy (awsCallPolicy.ts) retries a throttled call once, as it does for every other call.
+    expect(computeOptimizer.calls).toEqual(calls);
+    expect(rightsizing!.recommendations).toEqual([]);
+    expect(check).toMatchObject({ outcome: 'failed', detected: 0, failure_reason: outcome.failure === 'access_denied' ? 'error' : outcome.failure });
+    // The low-activity check is not affected.
+    expect(analysis.observations.find((o) => o.issue === ISSUE_EC2_IDLE_INSTANCE)!.recommendations.map((r) => r.resource_id)).toEqual([QUIET]);
+    expect(memory.saved).toHaveLength(1);
+    const [stored] = memory.saved;
+    expect(stored).toMatchObject({ readiness: 'couldnt_check', ...outcome, hold: { reason } });
+    expect(Date.parse(stored.hold!.until) - Date.parse(stored.checked_at)).toBe(holdMs);
+
+    // The next scan, while the hold is in force: no call.
+    await analyze();
+    expect(computeOptimizer.calls).toEqual(calls);
+
+    // Check again: bypasses DevControl's own holds with its one enrollment call; never a throttling hold.
+    const probe = fakeComputeOptimizer();
+    const ok = { send: jest.fn().mockResolvedValue({}) };
+    await runPermissionCheck({
+      credentials: null, region: 'us-east-1', context: 'test', rightsizingEnabled: () => true,
+      clients: { ec2: ok, s3: ok, lambda: ok, cloudWatch: ok, costExplorer: ok, resourceExplorer: ok, computeOptimizer: probe } as any,
+      rightsizing: { compare: Promise.resolve(V2), stored, caller: 'check_again' },
+    });
+    expect(probe.calls).toEqual(checkAgainCalls ? [E] : []);
+  });
+
+  it('an idle listing that never ends: too many resources, no finding, held as a transient failure', async () => {
+    switchOn();
+    connect({ computeOptimizer: fakeComputeOptimizer({
+      recommendations: () => ({ instanceRecommendations: [overProvisioned(BUSY)] }), idle: () => ({ idleRecommendations: [], nextToken: 'again' }),
+    }) });
+    const { rightsizing, check } = await analyze();
+    expect(rightsizing!.recommendations).toEqual([]);
+    expect(check).toMatchObject({ outcome: 'failed', failure_reason: 'too_many_resources' });
+    expect(memory.saved[0]).toMatchObject({ failure: 'too_many_resources', hold: { reason: 'transient' } });
+  });
+
+  it('nothing consumes the idle records yet (ON-5): the run\'s findings and check are the same with and without them', async () => {
+    const run = async (idle: () => unknown) => {
+      switchOn();
+      connect({ computeOptimizer: fakeComputeOptimizer({ recommendations: () => ({ instanceRecommendations: [overProvisioned(BUSY)] }), idle }) });
+      const { rightsizing, check } = await analyze();
+      return JSON.stringify({ rightsizing, check }).replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, '<time>');
+    };
+    const without = await run(() => ({ idleRecommendations: [] }));
+    const withIdle = await run(() => ({ idleRecommendations: [{ resourceArn: arn(BUSY), finding: 'Idle', savingsOpportunity: { estimatedMonthlySavings: { currency: 'USD', value: 98765 } } }] }));
+    expect(without).toContain(BUSY);
+    expect(withIdle).toBe(without);
   });
 });
