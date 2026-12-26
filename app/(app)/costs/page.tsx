@@ -538,7 +538,7 @@ export default function CostsPage() {
   })()
 
   return (
-    <div className="min-h-screen bg-gray-50 px-4 pt-page-top pb-6 sm:px-6 sm:pb-8 lg:px-14 lg:pb-10 max-w-[1320px] mx-auto overflow-x-hidden">
+    <div className="min-h-screen bg-[var(--app-page-bg)] px-4 pt-page-top pb-6 sm:px-6 sm:pb-8 lg:px-14 lg:pb-10 max-w-[1320px] mx-auto overflow-x-hidden">
 
       {/* ── RESULT BANNER (PR B): only a run this user started (running, then its result until closed), at the top of
           the page as on Cost Optimization. Never a scheduled run. ── */}

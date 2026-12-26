@@ -155,7 +155,7 @@ export default function SSOSettingsPage() {
   // ── Locked state for non-enterprise ──────────────────────────────────────
   if (!isEnterprise || tierRequired) {
     return (
-      <div className="max-w-[1320px] mx-auto px-4 py-6 sm:px-6 sm:py-8 lg:px-14 lg:py-10 bg-gray-50 min-h-screen">
+      <div className="max-w-[1320px] mx-auto px-4 py-6 sm:px-6 sm:py-8 lg:px-14 lg:py-10 bg-[var(--app-page-bg)] min-h-screen">
         <div className="mb-8">
           <h1 className="text-2xl sm:text-3xl font-bold text-gray-900">SSO & SAML</h1>
           <p className="text-gray-500 text-sm mt-1.5">Configure SAML 2.0 single sign-on for your organization.</p>
@@ -191,7 +191,7 @@ export default function SSOSettingsPage() {
   }
 
   return (
-    <div className="max-w-[1320px] mx-auto px-4 py-6 sm:px-6 sm:py-8 lg:px-14 lg:py-10 bg-gray-50 min-h-screen">
+    <div className="max-w-[1320px] mx-auto px-4 py-6 sm:px-6 sm:py-8 lg:px-14 lg:py-10 bg-[var(--app-page-bg)] min-h-screen">
 
       {/* Header */}
       <div className="mb-8">

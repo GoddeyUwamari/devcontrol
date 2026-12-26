@@ -197,7 +197,7 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
     : `No ${tab === 'all' ? '' : `${TABS.find((t) => t.key === tab)!.label.toLowerCase()} `}anomalies for these filters.`
 
   return (
-    <div className="mx-auto box-border flex min-h-screen max-w-[1320px] flex-col gap-3.5 bg-[#F8FAFC] px-4 pb-8 pt-6 text-ink md:gap-5 md:px-14 md:pb-14 md:pt-9" data-testid="anomalies-page">
+    <div className="mx-auto box-border flex min-h-screen max-w-[1320px] flex-col gap-3.5 bg-[var(--app-page-bg)] px-4 pb-8 pt-6 text-ink md:gap-5 md:px-14 md:pb-14 md:pt-9" data-testid="anomalies-page">
 
       {/* Header */}
       <section className="flex flex-wrap items-start justify-between gap-0 md:gap-4">

@@ -21,7 +21,9 @@ export function UnknownOwnerTip({ label }: { label: string }) {
         onBlur={() => setOpen(false)}
         onClick={() => setOpen(true)}
         onKeyDown={(e) => { if (e.key === 'Escape') setOpen(false) }}
-        className="inline-flex items-center gap-1 rounded bg-muted px-2 py-0.5 text-label text-ink dark:text-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-600"
+        className={cn('inline-flex items-center gap-1 rounded bg-muted px-2 py-0.5 text-label text-ink dark:text-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-600',
+          // 44 px tall on a phone, upwards only: the row below it (Action) has a touch area of its own.
+          "max-sm:relative max-sm:before:absolute max-sm:before:inset-x-0 max-sm:before:bottom-0 max-sm:before:-top-7 max-sm:before:content-['']")}
       >
         {label}
         <span aria-hidden="true" className="inline-flex h-3.5 w-3.5 items-center justify-center rounded-full border border-current leading-none">?</span>

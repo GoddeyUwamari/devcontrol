@@ -206,7 +206,7 @@ export default function OptimizationControlsPage() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 px-4 pt-page-top pb-6 sm:px-6 sm:pb-8 lg:px-14 lg:pb-10 max-w-[1320px] mx-auto">
+    <div className="min-h-screen bg-[var(--app-page-bg)] px-4 pt-page-top pb-6 sm:px-6 sm:pb-8 lg:px-14 lg:pb-10 max-w-[1320px] mx-auto">
       <div className="mb-8">
         <h1 className={cn(PAGE_TITLE_CLASS, 'mb-1.5')}>Optimization Controls</h1>
         <p className={cn(PAGE_SUBTITLE_CLASS, 'max-w-xl')}>

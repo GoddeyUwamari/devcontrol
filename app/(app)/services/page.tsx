@@ -442,11 +442,11 @@ export default function ServicesPage() {
             </span>
           </div>
           {!limitHeld ? (
-            <a href="/settings/billing/upgrade" className="shrink-0 text-label text-white bg-amber-500 hover:bg-amber-600 rounded-lg px-4 py-2 no-underline whitespace-nowrap transition-colors">
+            <a href="/settings/billing/upgrade" className={`shrink-0 text-label text-white bg-amber-500 hover:bg-amber-600 rounded-lg px-4 py-2 no-underline whitespace-nowrap transition-colors${redesignPage ? ' max-sm:inline-flex max-sm:min-h-11 max-sm:items-center' : ''}`}>
               Upgrade plan
             </a>
           ) : heldBilling.canUpdateBilling ? (
-            <button type="button" data-action="open-customer-portal" onClick={heldBilling.onUpdateBilling} disabled={heldBilling.busy} className="shrink-0 text-label text-white bg-amber-500 rounded-lg px-4 py-2 whitespace-nowrap">
+            <button type="button" data-action="open-customer-portal" onClick={heldBilling.onUpdateBilling} disabled={heldBilling.busy} className={`shrink-0 text-label text-white bg-amber-500 rounded-lg px-4 py-2 whitespace-nowrap${redesignPage ? ' max-sm:min-h-11' : ''}`}>
               {PLAN_COUNT_COPY.updateBilling}
             </button>
           ) : null}
@@ -460,12 +460,12 @@ export default function ServicesPage() {
   )
 
   // /services?resource=<id> only (§17.4), below the page's heading; renders nothing without it.
-  const resourceFocus = <Suspense fallback={null}><ResourceFocus orgId={orgId} isDemoActive={isDemoActive} /></Suspense>
+  const resourceFocus = <Suspense fallback={null}><ResourceFocus orgId={orgId} isDemoActive={isDemoActive} redesign={redesignPage} /></Suspense>
 
   return (
     <div className={redesignPage
-      ? 'min-h-screen bg-gray-50 px-4 py-6 sm:px-6 sm:py-8 lg:px-14 lg:py-10 max-w-[1320px] mx-auto font-sans dark:bg-background'
-      : 'min-h-screen bg-gray-50 px-4 py-6 sm:px-6 sm:py-8 lg:px-14 lg:py-10 max-w-[1320px] mx-auto font-sans'}>
+      ? 'min-h-screen bg-[var(--app-page-bg)] px-4 py-6 sm:px-6 sm:py-8 lg:px-14 lg:py-10 max-w-[1320px] mx-auto font-sans'
+      : 'min-h-screen bg-[var(--app-page-bg)] px-4 py-6 sm:px-6 sm:py-8 lg:px-14 lg:py-10 max-w-[1320px] mx-auto font-sans'}>
       <style>{`@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }`}</style>
 
       {servicesV2 ? (

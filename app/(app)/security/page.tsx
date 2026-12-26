@@ -23,9 +23,11 @@ import type { AnomalyDetection } from '@/types/anomaly.types'
 import {
   Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle,
 } from '@/components/ui/dialog'
+import { APP_CARD } from '@/components/ui/app-card'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { logError } from '@/lib/safe-log'
+import { cn } from '@/lib/utils'
 import dynamic from 'next/dynamic'
 import { isSecurityV2Enabled } from './securityV2Flag'
 import { REDESIGN_COPY } from '../services/redesignModel'
@@ -401,7 +403,7 @@ function SecurityContent() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 px-4 py-6 sm:px-6 sm:py-8 lg:px-14 lg:py-10 max-w-[1320px] mx-auto">
+    <div className="min-h-screen bg-[var(--app-page-bg)] px-4 py-6 sm:px-6 sm:py-8 lg:px-14 lg:py-10 max-w-[1320px] mx-auto">
 
       {/* ── PAGE HEADER ── */}
       <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between mb-8">
@@ -496,7 +498,7 @@ function SecurityContent() {
 
       {/* ── 3 KPI CARDS ── */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-7">
-        <div className="bg-white rounded-xl p-5 border border-slate-100 border-t-[3px] border-t-violet-600">
+        <div className={`${APP_CARD} bg-white p-5 border-t-[3px] border-t-violet-600`}>
           <p className="text-xs font-semibold text-slate-500 uppercase tracking-widest mb-3">Security Score</p>
           {riskLoading ? <Loader2 size={18} className="text-slate-300" /> : (
             <>
@@ -511,7 +513,7 @@ function SecurityContent() {
             </>
           )}
         </div>
-        <div className={`bg-white rounded-xl p-5 border ${criticalAnomalies > 0 ? 'border-red-100' : 'border-slate-100'}`}>
+        <div className={cn(APP_CARD, 'bg-white p-5', criticalAnomalies > 0 && 'border-red-100')}>
           <p className="text-xs font-semibold text-slate-500 uppercase tracking-widest mb-3">Active Anomalies</p>
           {anomalyLoading ? <Loader2 size={18} className="text-slate-300" /> : !demoMode && anomalyError && !anomalyData ? (
             <>
@@ -532,7 +534,7 @@ function SecurityContent() {
             </>
           )}
         </div>
-        <div className="bg-white rounded-xl p-5 border border-slate-100">
+        <div className={`${APP_CARD} bg-white p-5`}>
           <p className="text-xs font-semibold text-slate-500 uppercase tracking-widest mb-3">Compliance Status</p>
           {(demoMode ? frameworksLoading : frameworksLoading || scansLoading) ? <Loader2 size={18} className="text-slate-300" /> : !hasFrameworkData ? (
             <>
@@ -567,7 +569,7 @@ function SecurityContent() {
 
       {/* ── RISK TREND + SECURITY GAPS ── */}
       <div className="grid grid-cols-1 sm:grid-cols-[3fr_2fr] gap-5 mb-7">
-        <div className="bg-white rounded-xl p-5 sm:p-8 border border-slate-100">
+        <div className={`${APP_CARD} bg-white p-5 sm:p-8`}>
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-6">
             <div>
               <h2 className="text-xs font-semibold text-slate-500 uppercase tracking-widest mb-1">Security Score Trend</h2>
@@ -610,7 +612,7 @@ function SecurityContent() {
           )}
         </div>
 
-        <div className="bg-white rounded-xl p-5 sm:p-8 border border-slate-100">
+        <div className={`${APP_CARD} bg-white p-5 sm:p-8`}>
           <h2 className="text-xs font-semibold text-slate-500 uppercase tracking-widest mb-5">Top Security Gaps</h2>
           <div className="flex flex-col gap-4">
             {riskLoading && !demoMode ? (
@@ -651,7 +653,7 @@ function SecurityContent() {
       {/* ── ANOMALIES + COMPLIANCE + ACCOUNT FINDINGS ── */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5 mb-7">
         {/* Active Anomalies */}
-        <div className="bg-white rounded-xl p-5 border border-slate-100">
+        <div className={`${APP_CARD} bg-white p-5`}>
           <div className="flex items-center justify-between mb-5">
             <h2 className="text-xs font-semibold text-slate-500 uppercase tracking-widest">Active Anomalies</h2>
             <a href="/anomalies" className="text-xs font-semibold text-violet-600 no-underline flex items-center gap-1">View all <ChevronRight size={12} /></a>
@@ -702,7 +704,7 @@ function SecurityContent() {
         </div>
 
         {/* Compliance Frameworks */}
-        <div className="bg-white rounded-xl p-5 border border-slate-100">
+        <div className={`${APP_CARD} bg-white p-5`}>
           <div className="flex items-center justify-between mb-5">
             <h2 className="text-xs font-semibold text-slate-500 uppercase tracking-widest">Compliance Frameworks</h2>
             <a href="/compliance/frameworks" className="text-xs font-semibold text-violet-600 no-underline flex items-center gap-1">Manage <ChevronRight size={12} /></a>
@@ -760,7 +762,7 @@ function SecurityContent() {
         </div>
 
         {/* Account Security Findings */}
-        <div id="findings" className="bg-white rounded-xl p-5 border border-slate-100">
+        <div id="findings" className={`${APP_CARD} bg-white p-5`}>
           <div className="flex items-center justify-between mb-1">
             <h2 className="text-xs font-semibold text-slate-500 uppercase tracking-widest">Account Security Findings</h2>
           </div>
@@ -853,7 +855,7 @@ function SecurityContent() {
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         {navCards.map(({ icon: Icon, label, desc, href, color, bg }) => (
           <a key={href} href={href} className="no-underline group">
-            <div className="bg-white rounded-xl p-5 sm:p-6 border border-slate-100 flex items-center gap-4 cursor-pointer hover:border-slate-300 hover:shadow-sm transition-all">
+            <div className={`${APP_CARD} bg-white p-5 sm:p-6 flex items-center gap-4 cursor-pointer hover:border-slate-300 transition-all`}>
               <div className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0" style={{ background: bg }}>
                 <Icon size={17} style={{ color }} />
               </div>

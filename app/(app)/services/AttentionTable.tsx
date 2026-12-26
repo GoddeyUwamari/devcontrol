@@ -3,6 +3,8 @@
 import { Fragment, useState } from 'react'
 import Link from 'next/link'
 import { CheckCircle2, RefreshCw } from 'lucide-react'
+import { cn } from '@/lib/utils'
+import { APP_CARD } from '@/components/ui/app-card'
 import type { AWSService, AWSServicesPage } from '@/lib/services/aws-services.service'
 import { SeverityBadge } from '@/components/ui/severity-badge'
 import { TYPE_DISPLAY } from './resourceTypes'
@@ -12,11 +14,13 @@ import { UnknownOwnerTip } from './UnknownOwnerTip'
 import { ATTENTION_DEFINITION, REDESIGN_COPY, dayText, type FormerHome } from './redesignModel'
 import { fromEarlierScanSuffix } from './allResources'
 import { NotCountedNote } from './NotCountedNote'
+import { LAYOUT, TAP } from './redesignTone'
 
 /** Redesign (PR 3b) phone layout: each row a stacked block with its labels, so the list never scrolls sideways. */
-const PHONE_TABLE = 'max-sm:block'
-const PHONE_ROW = 'max-sm:block max-sm:py-2'
-const PHONE_CELL = 'max-sm:flex max-sm:min-w-0 max-sm:gap-3 max-sm:whitespace-normal max-sm:px-4 max-sm:py-1 max-sm:text-left max-sm:before:w-20 max-sm:before:shrink-0 max-sm:before:text-ink-muted max-sm:before:content-[attr(data-label)]'
+export const PHONE_TABLE = 'max-sm:block'
+export const PHONE_ROW = 'max-sm:block max-sm:py-2.5'
+/** The label and its value share a text baseline. */
+export const PHONE_CELL = 'max-sm:flex max-sm:items-baseline max-sm:min-w-0 max-sm:gap-3 max-sm:whitespace-normal max-sm:px-4 max-sm:py-1 max-sm:text-left max-sm:before:w-20 max-sm:before:shrink-0 max-sm:before:text-ink-muted max-sm:before:content-[attr(data-label)]'
 
 /** Rows in the compact table (Q18): the server's order, severity then name. */
 export const ATTENTION_ROWS = 6
@@ -112,11 +116,11 @@ export function Details({ row, redesign = false }: { row: AWSService; redesign?:
 }
 
 // aria-controls names the detail row only while it is in the DOM.
-function Action({ row, expanded, onToggle, detailsId }: { row: AWSService; expanded: boolean; onToggle: () => void; detailsId: string }) {
+function Action({ row, expanded, onToggle, detailsId, redesign }: { row: AWSService; expanded: boolean; onToggle: () => void; detailsId: string; redesign: boolean }) {
   // No Fix in Phase 1 (Q4): a cost recommendation is reviewed on its own page.
   if (row.attention_cause === 'cost_recommendation') {
     return (
-      <Link href="/cost-optimization" aria-label={`Review ${row.name}`} className="inline-flex items-center rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-label text-slate-700 no-underline hover:border-slate-300">
+      <Link href="/cost-optimization" aria-label={`Review ${row.name}`} className={cn('inline-flex items-center rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-label text-slate-700 no-underline hover:border-slate-300', redesign && 'max-sm:min-h-11')}>
         Review
       </Link>
     )
@@ -128,7 +132,10 @@ function Action({ row, expanded, onToggle, detailsId }: { row: AWSService; expan
       aria-expanded={expanded}
       aria-controls={expanded ? detailsId : undefined}
       aria-label={`${expanded ? 'Hide details' : 'View details'} for ${row.name}`}
-      className="inline-flex items-center rounded-lg px-2.5 py-1 text-label text-violet-700 hover:bg-violet-50"
+      className={redesign
+        // The padding is for the hover tint only: the negative margins keep the words on the Action label's line and edge.
+        ? cn('-mx-2.5 -my-1 inline-flex items-center rounded-lg px-2.5 py-1 text-ui font-semibold text-violet-700 hover:bg-violet-50', TAP)
+        : 'inline-flex items-center rounded-lg px-2.5 py-1 text-label text-violet-700 hover:bg-violet-50'}
     >
       {expanded ? 'Hide details' : 'View details'}
     </button>
@@ -167,7 +174,7 @@ export function AttentionTable({ state, totalResources, onViewAll, onShowAll, re
     return row.aws_region ?? '—'
   }
   const [expanded, setExpanded] = useState<string | null>(null)
-  const ph = (base: string, phone: string) => (redesign ? `${base} ${phone}` : base)
+  const ph = (base: string, phone: string) => (redesign ? cn(base, LAYOUT.cell, phone) : base)
   const total = state.status === 'ready' ? state.page.pagination.total : null
   // Default-on PR-1 (FD-1): how many of the rows "View all" opens are from an earlier scan (the server's count, same set).
   const fromEarlier = state.status === 'ready' ? state.page.counts.from_earlier_scan ?? 0 : 0
@@ -180,7 +187,7 @@ export function AttentionTable({ state, totalResources, onViewAll, onShowAll, re
       <div role="alert" className="px-5 py-8 text-center">
         <p className="text-ui font-semibold text-slate-900 mb-1">The resource list could not be loaded</p>
         <p className="text-meta text-slate-600 mb-4 leading-relaxed">This is a loading error, not an empty result.</p>
-        <button type="button" onClick={state.retry} className="bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 px-4 py-2 rounded-lg text-label cursor-pointer inline-flex items-center gap-1.5">
+        <button type="button" onClick={state.retry} className={cn('bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 px-4 py-2 rounded-lg text-label cursor-pointer inline-flex items-center gap-1.5', redesign && 'max-sm:min-h-11')}>
           <RefreshCw size={13} aria-hidden="true" /> Try again
         </button>
       </div>
@@ -194,7 +201,7 @@ export function AttentionTable({ state, totalResources, onViewAll, onShowAll, re
         {typeof n === 'number' && (
           <p className="text-meta text-slate-600 mb-4 leading-relaxed">None of the {n} resource{n !== 1 ? 's have' : ' has'} a flagged issue.</p>
         )}
-        <button type="button" onClick={onShowAll} className="bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 px-4 py-2 rounded-lg text-label cursor-pointer">
+        <button type="button" onClick={onShowAll} className={cn('bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 px-4 py-2 rounded-lg text-label cursor-pointer', redesign && 'max-sm:min-h-11')}>
           Show all resources
         </button>
       </div>
@@ -202,15 +209,15 @@ export function AttentionTable({ state, totalResources, onViewAll, onShowAll, re
   } else {
     body = (
       <div className="overflow-x-auto">
-        <table className={ph('w-full text-ui', PHONE_TABLE)}>
+        <table className={redesign ? cn('w-full text-ui', PHONE_TABLE) : 'w-full text-ui'}>
           <thead className={redesign ? 'max-sm:hidden' : undefined}>
             <tr className="border-b border-slate-100 bg-slate-50 text-left text-label uppercase tracking-[0.04em] text-slate-600">
-              <th scope="col" className="px-4 py-2.5">Severity</th>
+              <th scope="col" className={ph('px-4 py-2.5', '')}>Severity</th>
               <th scope="col" className="px-3 py-2.5">Issue</th>
               <th scope="col" className="px-3 py-2.5">Resource</th>
               <th scope="col" className="px-3 py-2.5">Region</th>
               <th scope="col" className="px-3 py-2.5">Owner / team</th>
-              <th scope="col" className="px-4 py-2.5 text-right">Action</th>
+              <th scope="col" className={ph('px-4 py-2.5 text-right', '')}>Action</th>
             </tr>
           </thead>
           <tbody className={redesign ? 'max-sm:block' : undefined}>
@@ -219,7 +226,7 @@ export function AttentionTable({ state, totalResources, onViewAll, onShowAll, re
               const detailsId = `attention-details-${row.id}`
               return (
                 <Fragment key={row.id}>
-                  <tr className={ph('border-b border-slate-100 align-middle', PHONE_ROW)}>
+                  <tr className={redesign ? cn('border-b border-slate-100 align-top last:border-b-0', PHONE_ROW) : 'border-b border-slate-100 align-middle'}>
                     <td className={ph('px-4 py-3 whitespace-nowrap', PHONE_CELL)} data-label={redesign ? 'Severity' : undefined}>
                       {row.priority_severity && <SeverityBadge severity={row.priority_severity} label={SEVERITY_LABEL[row.priority_severity]} />}
                     </td>
@@ -236,11 +243,11 @@ export function AttentionTable({ state, totalResources, onViewAll, onShowAll, re
                     <td className={ph('px-3 py-3 whitespace-nowrap font-mono text-meta text-slate-700', PHONE_CELL)} data-label={redesign ? 'Region' : undefined}>{regionText(row)}</td>
                     <td className={ph('px-3 py-3 whitespace-nowrap', PHONE_CELL)} data-label={redesign ? 'Owner' : undefined}><OwnerCell row={row} explainUnknown={!!redesign} redesign={!!redesign} /></td>
                     <td className={ph('px-4 py-3 text-right whitespace-nowrap', PHONE_CELL)} data-label={redesign ? 'Action' : undefined}>
-                      <Action row={row} expanded={isOpen} detailsId={detailsId} onToggle={() => setExpanded(isOpen ? null : row.id)} />
+                      <Action redesign={!!redesign} row={row} expanded={isOpen} detailsId={detailsId} onToggle={() => setExpanded(isOpen ? null : row.id)} />
                     </td>
                   </tr>
                   {isOpen && (
-                    <tr id={detailsId} className={ph('border-b border-slate-100 bg-slate-50', 'max-sm:block')}>
+                    <tr id={detailsId} className={redesign ? 'border-b border-slate-100 bg-slate-50 max-sm:block' : 'border-b border-slate-100 bg-slate-50'}>
                       <td colSpan={6} className={ph('px-4 py-4', 'max-sm:block')}><Details row={row} redesign={!!redesign} /></td>
                     </tr>
                   )}
@@ -254,20 +261,24 @@ export function AttentionTable({ state, totalResources, onViewAll, onShowAll, re
   }
 
   return (
-    <section aria-labelledby="attention-heading" className="bg-white rounded-xl border border-slate-200 overflow-hidden mb-6">
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-slate-100 px-4 py-3.5">
+    <section aria-labelledby="attention-heading" className={redesign ? cn(APP_CARD, LAYOUT.section, 'bg-white overflow-hidden') : 'bg-white rounded-xl border border-slate-200 overflow-hidden mb-6'}>
+      <div className={redesign ? cn('flex flex-wrap items-baseline gap-x-4 gap-y-1 border-slate-100', LAYOUT.cardHeader) : 'flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-slate-100 px-4 py-3.5'}>
         <h2 id="attention-heading" className="m-0 text-section text-slate-900">What needs attention</h2>
         {redesign && typeof redesign.needsAttention === 'number' && redesign.needsAttention > 0 && (
-          <span data-testid="attention-count" className="text-ui font-semibold text-slate-900">
+          <span data-testid="attention-count" className="text-ui font-semibold text-slate-900 max-sm:basis-full">
             {redesign.needsAttention.toLocaleString('en-US')} {redesign.needsAttention === 1 ? 'resource needs' : 'resources need'} attention
           </span>
         )}
-        <span className="text-ui text-slate-600">{redesign ? ATTENTION_DEFINITION : ATTENTION_DESCRIPTION}</span>
+        {!redesign && <span className="text-ui text-slate-600">{ATTENTION_DESCRIPTION}</span>}
+        {/* The redesign: beside the count, so the definition has a line of its own; on a phone, below the definition. */}
         {total !== null && total > 0 && (
-          <button type="button" onClick={onViewAll} className="ml-auto text-ui font-semibold text-violet-700 hover:underline">
+          <button type="button" onClick={onViewAll} className={redesign
+            ? 'ml-auto text-ui font-semibold text-violet-700 hover:underline max-sm:order-last max-sm:ml-0 max-sm:min-h-11'
+            : 'ml-auto text-ui font-semibold text-violet-700 hover:underline'}>
             View all {total}{fromEarlierScanSuffix(fromEarlier)} →
           </button>
         )}
+        {redesign && <span className="basis-full text-ui text-slate-600">{ATTENTION_DEFINITION}</span>}
       </div>
       {body}
     </section>
