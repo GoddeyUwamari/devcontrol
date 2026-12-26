@@ -46,8 +46,8 @@
 -- These hold for ordinary SQL by devcontrol. A superuser, or the table owner
 -- after disabling a trigger, is not bound by them.
 --
--- Retention (Q12; 2026-12-25 item 4): two years from the approval's creation,
--- every linked record with it; a closed workspace's rows from 14 days after
+-- Retention (Q12; 2026-12-25 item 4; 2026-12-26 FD-2 (b)): two years from the approval's creation,
+-- every linked record with it; a closed workspace's rows from 7 days after
 -- organizations.deleted_at. remediation_purge() is the only thing that deletes.
 -- It runs only as the role devcontrol_remediation_purge, which devcontrol is not
 -- a member of and which nobody can log in as.
@@ -475,7 +475,7 @@ CREATE FUNCTION public.remediation_purge(
 LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   run_at CONSTANT TIMESTAMPTZ := now();
-  closed_before CONSTANT TIMESTAMPTZ := run_at - interval '14 days';
+  closed_before CONSTANT TIMESTAMPTZ := run_at - interval '7 days';
   overdue_before CONSTANT TIMESTAMPTZ := run_at - interval '25 days';
   created_before CONSTANT TIMESTAMPTZ := run_at - interval '2 years';
   held UUID[] := '{}';

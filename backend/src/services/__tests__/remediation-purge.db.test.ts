@@ -119,12 +119,16 @@ describe('two years from the approval being created', () => {
 });
 
 describe('a closed workspace', () => {
-  it('stays until day 14, then every row goes, however new', async () => {
+  it('stays until day 7, then every row goes, however new', async () => {
     const { ws } = await full();
-    await close(ws.id, '13 days 23 hours');
-    await purge('delete');
-    expect(Math.min(...Object.values(await counts(ws.id)))).toBeGreaterThan(0);
-    await close(ws.id, '14 days');
+    const before = await counts(ws.id);
+    expect(Math.min(...Object.values(before))).toBeGreaterThan(0);
+    for (const early of ['6 days', '6 days 23 hours']) {
+      await close(ws.id, early);
+      await purge('delete');
+      expect({ early, rows: await counts(ws.id) }).toEqual({ early, rows: before });
+    }
+    await close(ws.id, '7 days');
     expect(await purge('delete')).toMatchObject({ exit: 0 });
     expect(await total(ws.id)).toBe(0);
   });

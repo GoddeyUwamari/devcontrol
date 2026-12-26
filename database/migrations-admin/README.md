@@ -1764,7 +1764,7 @@ attributes is refused. `devcontrol` is not a member of it.
 **Retention.** `remediation_purge(mode, limit)` is the only thing that deletes
 these rows, and runs only as that role. It removes an approval with everything
 linked to it two years after the approval was created, and a closed workspace's
-rows from 14 days after `organizations.deleted_at`. `dry_run` counts and changes
+rows from 7 days after `organizations.deleted_at`. `dry_run` counts and changes
 nothing. It asks `remediation_purge_is_held(organization)` first, the hook for
 legal holds (always false today). An operator runs it once a day with
 `backend/scripts/purge-remediation-records.js`: `REMEDIATION_PURGE_MODE` is

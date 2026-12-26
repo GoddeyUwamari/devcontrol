@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Retention purge for remediation records (202612251200): two years from an
- * approval's creation, or 14 days after a workspace is closed. Run it once a
+ * approval's creation, or 7 days after a workspace is closed. Run it once a
  * day. Not an HTTP endpoint and not a job in the application: the application's
  * database role cannot delete these rows. This connects as an operator who may
  * SET ROLE devcontrol_remediation_purge, and does everything as that role.
