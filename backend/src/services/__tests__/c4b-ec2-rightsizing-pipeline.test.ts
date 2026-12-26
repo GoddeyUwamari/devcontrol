@@ -25,6 +25,7 @@ import type { PolicyCompareResult } from '../connect-policy-compare';
 import type { RightsizingReadinessStore } from '../compute-optimizer-scan-read';
 import type { StoredComputeOptimizerReadiness } from '../compute-optimizer-readiness';
 import { LeaseLostError } from '../scan-lease';
+import { EC2_RIGHTSIZING_RULE } from '../../config/ec2-rightsizing-rule';
 import { runPermissionCheck } from '../connect-permission-check';
 import { readFileSync } from 'fs';
 import { join } from 'path';
@@ -395,6 +396,8 @@ describe('C4b-on ON-4: the idle read in the scan', () => {
     }) });
     await analyze();
     expect(computeOptimizer.calls).toEqual([E, R, R, I, I, I]);
+    // The rule names exactly the calls made, in order.
+    expect(EC2_RIGHTSIZING_RULE.source.calls).toEqual([...new Set(computeOptimizer.calls)].map((name) => `compute-optimizer:${name.replace(/Command$/, '')}`));
     expect(computeOptimizer.calls.filter((name) => WRITES.test(name))).toEqual([]);
   });
 
