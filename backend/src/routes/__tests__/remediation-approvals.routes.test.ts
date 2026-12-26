@@ -121,7 +121,7 @@ describe('approvals', () => {
     for (const { text } of [seen, listed]) expect(text).not.toMatch(/@example\.com/);
     for (const { text } of [made, seen, listed]) {
       expect(text).not.toContain(ws.accountId);
-      expect(text).not.toMatch(/arn:aws|\$|"50/);
+      expect(text).not.toMatch(/arn:aws|\$|[:"]50(\.0+)?[",}]/);
     }
     expect((await send(ws, ws.member, 'POST', `/${approval.id}/revoke`)).status).toBe(403);
     expect((await send(ws, ws.owner, 'POST', `/${approval.id}/revoke`)).status).toBe(200);
