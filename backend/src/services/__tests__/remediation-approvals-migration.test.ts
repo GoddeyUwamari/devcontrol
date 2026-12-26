@@ -84,7 +84,7 @@ const SHAPE = `
     UNION ALL SELECT 'trigger|' || pg_get_triggerdef(t.oid) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid WHERE c.relnamespace = 'public'::regnamespace AND NOT t.tgisinternal
     UNION ALL SELECT format('policy|%s|%s|%s|%s', polrelid::regclass, polname, pg_get_expr(polqual, polrelid), pg_get_expr(polwithcheck, polrelid)) FROM pg_policy
     UNION ALL SELECT format('function|%s|%s|%s', oid::regprocedure, md5(prosrc), proacl::text) FROM pg_proc WHERE pronamespace = 'public'::regnamespace
-    UNION ALL SELECT format('column grant|%s|%s|%s', a.attrelid::regclass, a.attname, a.attacl::text) FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid WHERE c.relnamespace = 'public'::regnamespace AND a.attacl IS NOT NULL
+    UNION ALL SELECT format('column grant|%s|%s|%s', a.attrelid::regclass, a.attname, a.attacl::text) FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid WHERE c.relnamespace = 'public'::regnamespace AND NOT a.attisdropped AND a.attacl IS NOT NULL
     UNION ALL SELECT format('grant|%s|%s|%s', c.relname, a.grantee::regrole, a.privilege_type) FROM pg_class c, aclexplode(c.relacl) a WHERE c.relnamespace = 'public'::regnamespace AND a.grantee <> 0
   ) s ORDER BY line`;
 

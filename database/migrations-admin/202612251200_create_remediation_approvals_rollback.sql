@@ -51,6 +51,11 @@ DROP TABLE public.remediation_events;
 DROP TABLE public.remediation_snapshots;
 DROP TABLE public.remediation_verifications;
 
+-- Back to the table-wide UPDATE of 202611051200. A REVOKE on the table also removes the column grants;
+-- before the columns are dropped, or their grants would stay on what PostgreSQL keeps of them.
+REVOKE UPDATE ON TABLE public.remediation_executions, public.remediation_step_claims FROM devcontrol;
+GRANT UPDATE ON TABLE public.remediation_executions, public.remediation_step_claims TO devcontrol;
+
 DROP TRIGGER remediation_step_claim_guard ON public.remediation_step_claims;
 DROP TRIGGER remediation_execution_guard ON public.remediation_executions;
 ALTER TABLE public.remediation_step_claims
@@ -84,10 +89,6 @@ DROP FUNCTION public.remediation_execution_guard();
 DROP FUNCTION public.remediation_approval_guard();
 DROP FUNCTION public.remediation_approval_stamp();
 DROP FUNCTION public.remediation_pause_state_guard();
-
--- Back to the table-wide UPDATE of 202611051200. A REVOKE on the table also removes the column grants.
-REVOKE UPDATE ON TABLE public.remediation_executions, public.remediation_step_claims FROM devcontrol;
-GRANT UPDATE ON TABLE public.remediation_executions, public.remediation_step_claims TO devcontrol;
 
 REVOKE ALL ON TABLE public.remediation_executions, public.remediation_step_claims FROM devcontrol_remediation_purge;
 REVOKE SELECT (id, deleted_at) ON TABLE public.organizations FROM devcontrol_remediation_purge;
