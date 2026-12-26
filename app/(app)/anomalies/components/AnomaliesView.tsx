@@ -99,6 +99,8 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
   // findings and their panel then give way to the message; no figure is shown as dollars it may not be.
   const trendNotUsd = anyPointNotUsd(trend.data ?? [])
   const refused = currencyRefused(coverage) || (trendNotUsd && (filters.account === 'all' || filters.account === accounts.connectedAccountId))
+  // Then the header leaves out its green "Checked ..." stamp and finished-through line: an earlier run's, not the current state.
+  const stampsHidden = refused || currencyRefused(connectedRuns)
   const changes = useMemo(() => (trend.data ? spendChanges(trend.data, through) : null), [trend.data, through])
   const connectedName = accounts.connectedAccountId ? accountName(accounts.connectedAccountId) : null
   // Ruling Q6: when the connected account's Cost Explorer scope is a consolidated bill, the trend is
@@ -213,7 +215,7 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
             <span className="hidden md:inline">Daily net spend from AWS Cost Explorer, after credits and refunds AWS records against each service.</span>
             <span className="md:hidden">After credits and refunds AWS records against each service.</span>
           </p>
-          {through && (
+          {through && !stampsHidden && (
             <p className="m-0 mt-1.5 flex items-start gap-1.5 text-meta leading-[1.5] text-ink-muted md:mt-1 md:items-center md:text-label font-normal" data-testid="finished-through">
               <span aria-hidden="true" className="mt-1.5 h-[7px] w-[7px] shrink-0 rounded-full bg-[#10B981] md:mt-0" />
               Finished days through {dayLabel(through)} (UTC); later days aren&apos;t finished or checked yet.
@@ -221,7 +223,7 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
           )}
         </div>
         <div className="flex w-full flex-col items-start gap-0 md:w-auto md:items-end md:gap-2">
-          {checked ? (
+          {checked ? !stampsHidden && (
             <span className="mt-1 inline-flex items-center gap-1.5 text-meta font-medium text-emerald-700 md:mt-0 md:text-label" data-testid="checked-at">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#047857" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 6L9 17l-5-5" /></svg>
               Checked {relativeTime(checked)}

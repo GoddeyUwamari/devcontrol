@@ -277,6 +277,35 @@ describe('Active Alerts -- Safeguards in place needs a connected AWS account', (
     expect(mockAnomalyList).toHaveBeenCalledTimes(1)
   })
 
+  describe('the latest check was refused for its currency (FD-7)', () => {
+    const MESSAGE = "Cost Explorer returned a currency that DevControl can't show here."
+    const listWith = (awsAccountId: string, errorCode: string) => ({ ...ANOMALY_LIST, coverage: [{ awsAccountId, lastDetection: { outcome: 'failed', errorCode }, lastSuccessfulDetection: null }] })
+
+    it('the connected account: the row stays, no tick or success colour, with the approved text', async () => {
+      mockPlan.current = { isKnown: true, tier: 'pro' }
+      mockAnomalyList.mockResolvedValue(listWith('000000000000', 'currency_not_usd'))
+      renderPage()
+
+      const section = await screen.findByTestId('safeguards-in-place')
+      expect(within(section).getByText('Anomaly detection is on')).toBeInTheDocument()
+      expect(within(section).getByText(MESSAGE)).toBeInTheDocument()
+      expect(within(section).queryByTestId('safeguard-status-icon')).toBeNull()
+      expect(section.querySelector('svg')).toBeNull()
+      expect(section.innerHTML).not.toMatch(/green|emerald/)
+      expect(within(section).getByRole('link', { name: 'View anomalies →' })).toHaveAttribute('href', '/anomalies')
+    })
+
+    it.each([['a former account', '111122223333', 'currency_not_usd'], ['another failure', '000000000000', 'ce_throttled']])('%s: the row as before', async (_name, accountId, code) => {
+      mockPlan.current = { isKnown: true, tier: 'pro' }
+      mockAnomalyList.mockResolvedValue(listWith(accountId, code))
+      renderPage()
+
+      const section = await screen.findByTestId('safeguards-in-place')
+      expect(within(section).getByTestId('safeguard-status-icon')).toHaveClass('text-green-600')
+      expect(section).not.toHaveTextContent(MESSAGE)
+    })
+  })
+
   it('Pro + no connected account: no section, and no anomaly request', async () => {
     mockPlan.current = { isKnown: true, tier: 'pro' }
     mockAccounts.mockResolvedValue(accounts('not_connected'))

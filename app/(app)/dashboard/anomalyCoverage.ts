@@ -19,7 +19,8 @@
  *   amounts are not all in USD (FD-7): the approved text, no counts.
  *   "N open" = open anomaly rows (groups) in the last 30 finished days, as the page's summary.
  * - Freshness: "checked daily · last run <when>", <when> = the latest detection
- *   run's finish time in local time (formatLocalWhen, as the other lines).
+ *   run's finish time in local time (formatLocalWhen, as the other lines). No line
+ *   when that check was refused for its currency: it checked nothing.
  */
 import type { AnomalyList } from '@/lib/services/cost-anomalies.service'
 import { isNotEnabled, statusOf } from '@/lib/services/cost-anomalies.service'
@@ -68,7 +69,7 @@ export function anomalyCoverage(i: {
   const failed = lastFailure(coverage) !== null
 
   // Refused, not unfinished: earlier results and counts may come from the same amounts.
-  if (currencyRefused(coverage)) return { row: row('not_checked', [COST_CURRENCY_NOT_SHOWN_TEXT]), freshness }
+  if (currencyRefused(coverage)) return { row: row('not_checked', [COST_CURRENCY_NOT_SHOWN_TEXT]), freshness: null }
 
   const state = pageState(coverage)
   if (state.kind === 'not_checked') {

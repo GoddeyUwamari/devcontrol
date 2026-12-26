@@ -1323,6 +1323,9 @@ describe('currency truth (FD-7): Cost Explorer amounts not all in USD', () => {
     render(<AnomaliesPage />)
     expect(await screen.findByTestId('currency-not-usd')).toHaveTextContent(MESSAGE)
     expect(screen.queryByTestId('check-failed')).toBeNull()
+    // The earlier successful run's green stamp and its finished-through line are left out, with nothing in their place.
+    expect(screen.queryByTestId('checked-at')).toBeNull()
+    expect(screen.queryByTestId('finished-through')).toBeNull()
     expect(document.body.textContent).not.toMatch(/\$1,410|\$1,380|\$310/)
   })
 
@@ -1342,6 +1345,8 @@ describe('currency truth (FD-7): Cost Explorer amounts not all in USD', () => {
     render(<AnomaliesPage />)
     expect(await screen.findByTestId('spend-changes-table')).toBeInTheDocument()
     expect(document.body.textContent).toMatch(/\$/)
+    expect(screen.getByTestId('checked-at')).toHaveTextContent(/^Checked /)
+    expect(screen.getByTestId('finished-through')).toHaveTextContent(/^Finished days through /)
     expect(document.body.textContent).not.toContain(MESSAGE)
   })
 })
