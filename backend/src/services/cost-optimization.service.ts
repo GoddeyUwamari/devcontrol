@@ -46,6 +46,7 @@ import {
   lowActivityWindow,
   type InstanceMetricReadings,
   type LowActivityCheckCounts,
+  type LowActivityOutcome,
   type MetricReading,
 } from './low-activity-evaluation';
 import { readAutoScalingMembers, readLowActivityTopology } from './low-activity-topology';
@@ -172,6 +173,7 @@ import {
   ISSUE_NAT_GATEWAY_IDLE,
   ISSUE_CLOUDWATCH_LOG_GROUP_UNUSED,
   ISSUE_CLOUDWATCH_LOG_GROUP_NO_RETENTION,
+  ISSUE_EC2_AWS_IDLE,
   ISSUE_EC2_RIGHTSIZING,
   ISSUE_EKS_EXTENDED_SUPPORT,
 } from '../config/optimization-rules';
@@ -185,6 +187,8 @@ import {
   type RightsizingReadinessStore,
 } from './compute-optimizer-scan-read';
 import {
+  awsIdleDescription,
+  awsIdleFindingMetadata,
   ec2ResourceIdentity,
   ec2RightsizingDescription,
   ec2RightsizingFindingMetadata,
@@ -192,6 +196,8 @@ import {
   inventoryFromInstances,
   judgeEc2Rightsizing,
   rightsizingMembershipLookupIds,
+  storedFindingViolation,
+  withAwsSignal,
   type AutoScalingMembership,
   type Ec2RightsizingCheckCounts,
 } from './ec2-rightsizing-evaluation';
@@ -395,6 +401,15 @@ interface DetectorResult {
    * rightsizing (C4b) uses as this scan's own inventory. In memory only, never stored.
    */
   ec2Inventory?: Instance[];
+  /** The low-activity EC2 check only: its outcome for every listed instance (C4b-on ON-5). In memory only. */
+  lowActivityOutcomes?: ReadonlyMap<string, LowActivityOutcome>;
+}
+
+/** The EC2 rightsizing check's result (C4b-on ON-5): its two kinds of finding, and ec2_idle's findings with AWS's signal beside them. */
+interface Ec2RightsizingResult {
+  overProvisioned: DetectorResult;
+  awsIdle: DetectorResult;
+  lowActivityIssues: OptimizationIssue[];
 }
 
 // One entry per non-RI detector category, tagged with the fixed `issue`
@@ -435,7 +450,8 @@ export interface DetectorObservation {
   /**
    * How many of unknownResourceIds this check adds to the run's "couldn't be fully checked" total, when
    * that is fewer than all of them because another check of the same scan already counts the rest (C3b,
-   * plan Q2: a log group neither CloudWatch check could evaluate is counted once). Absent: all of them.
+   * plan Q2: a log group neither CloudWatch check could evaluate is counted once), or because the account's
+   * Compute Optimizer state left them undecided (C4b-on P-1: one message for the account). Absent: all of them.
    * unknownResourceIds itself stays complete: reconciliation and decisions' detection need every one.
    */
   runUnknownCount?: number;
@@ -692,6 +708,8 @@ class CostOptimizationService {
       const rightsizing = rightsizingOn
         ? await this.detectEc2Rightsizing(clients, clients.region, scanAccountId, idleEC2, rightsizingRead, rightsizingNow)
         : null;
+      // C4b-on ON-5: ec2_idle's own findings, with AWS's signal beside them where the rightsizing check read one.
+      const idleEC2Issues = rightsizing?.lowActivityIssues ?? idleEC2.issues;
 
       const toRequest = (issue: OptimizationIssue): CreateRecommendationRequest => ({
         resource_id: issue.resourceId,
@@ -709,7 +727,7 @@ class CostOptimizationService {
         {
           issue: ISSUE_EC2_IDLE_INSTANCE,
           success: idleEC2.success, failureReason: idleEC2.failureReason,
-          recommendations: idleEC2.issues.map(toRequest),
+          recommendations: idleEC2Issues.map(toRequest),
           unknownResourceIds: idleEC2.unknownResourceIds,
           endActiveForUnknown: idleEC2.endActiveForUnknown,
           lowActivity: idleEC2.lowActivity,
@@ -777,15 +795,17 @@ class CostOptimizationService {
           endActiveForUnknown: eksExtendedSupport.endActiveForUnknown,
           eksExtendedSupport: eksExtendedSupport.eksExtendedSupport,
         },
+        // C4b-on ON-5: one check, two kinds of finding, each reconciled under its own issue (checkIssueFor).
         ...(rightsizing
-          ? [{
-              issue: ISSUE_EC2_RIGHTSIZING,
-              success: rightsizing.success, failureReason: rightsizing.failureReason,
-              recommendations: rightsizing.issues.map(toRequest),
-              unknownResourceIds: rightsizing.unknownResourceIds,
-              endActiveForUnknown: rightsizing.endActiveForUnknown,
-              ec2Rightsizing: rightsizing.ec2Rightsizing,
-            }]
+          ? ([[ISSUE_EC2_RIGHTSIZING, rightsizing.overProvisioned], [ISSUE_EC2_AWS_IDLE, rightsizing.awsIdle]] as const).map(([issue, result]): DetectorObservation => ({
+              issue,
+              success: result.success, failureReason: result.failureReason,
+              recommendations: result.issues.map(toRequest),
+              unknownResourceIds: result.unknownResourceIds,
+              endActiveForUnknown: result.endActiveForUnknown,
+              runUnknownCount: result.runUnknownCount,
+              ec2Rightsizing: result.ec2Rightsizing,
+            }))
           : []),
       ];
 
@@ -843,7 +863,8 @@ class CostOptimizationService {
     counts.evaluated = instances.length;
     const issues: OptimizationIssue[] = [];
     const unknownResourceIds: string[] = [];
-    const done = (): DetectorResult => ({ success: true, issues, unknownResourceIds, endActiveForUnknown: true, lowActivity: counts, ec2Inventory: instances });
+    const outcomes = new Map<string, LowActivityOutcome>();
+    const done = (): DetectorResult => ({ success: true, issues, unknownResourceIds, endActiveForUnknown: true, lowActivity: counts, ec2Inventory: instances, lowActivityOutcomes: outcomes });
     if (instances.length === 0) return done();
 
     const window = lowActivityWindow(now);
@@ -869,6 +890,7 @@ class CostOptimizationService {
     instances.forEach((instance, i) => {
       const readings: InstanceMetricReadings = { cpu: reading(`c${i}`), networkIn: reading(`n${i}`), networkOut: reading(`o${i}`) };
       const verdict = judgeLowActivityMetrics(readings, instance.LaunchTime, window);
+      if (verdict.kind !== 'quiet') outcomes.set(instance.InstanceId, verdict);
       if (verdict.kind === 'not_low_activity') counts.not_low_activity[verdict.reason] += 1;
       else if (verdict.kind === 'couldnt_check') {
         counts.couldnt_check[verdict.reason] += 1;
@@ -887,6 +909,7 @@ class CostOptimizationService {
         },
         topology
       );
+      outcomes.set(instance.InstanceId, verdict.kind === 'clear' ? { kind: 'low_activity', reason: null } : verdict);
       if (verdict.kind === 'not_low_activity') {
         counts.not_low_activity[verdict.reason] += 1;
         continue;
@@ -931,9 +954,9 @@ class CostOptimizationService {
    *
    * Its inventory is the low-activity check's running-instance listing from this
    * scan; when that listing failed, this check fails with the same reason (there is
-   * nothing to map AWS's records to). The idle check's verdicts are passed in, so an
-   * idle instance (or one idle couldn't check) never gets a rightsizing finding: one
-   * instance, one savings claim, decided before anything is persisted (J-4).
+   * nothing to map AWS's records to). The idle check's outcome for every instance is
+   * passed in, so one instance has at most one finding, decided before anything is
+   * persisted: ec2_idle's, else the AWS-only idle one, else over-provisioned (B3).
    *
    * Reads: the source's records (already read by analyzeAllResources) and, only for
    * the remaining candidates, their Auto Scaling membership. Without AWS evidence (not
@@ -941,9 +964,10 @@ class CostOptimizationService {
    * completes with every undecided instance counted as couldn't check, and the state
    * recorded; an unknown failure fails the check ("Couldn't check").
    *
-   * No DevControl dollar figure: stored at 0 with no savings_basis ("No dollar
-   * estimate"), the reason in savings_note, fixed Low severity. AWS's own figures are
-   * labelled evidence in metadata, never counted in any total.
+   * No DevControl dollar figure: stored at 0 with savings_basis 'aws_estimate' ("No
+   * dollar estimate"), fixed Low severity. AWS's own figures are labelled evidence in
+   * metadata, never counted in any total. ec2_idle's findings come back with AWS's
+   * signal beside them (withAwsSignal); a check that failed returns them as they were.
    */
   private async detectEc2Rightsizing(
     clients: Pick<AWSClients, 'autoScaling'>,
@@ -952,24 +976,26 @@ class CostOptimizationService {
     idle: DetectorResult,
     read: RightsizingSourceRead | null,
     now: Date = new Date()
-  ): Promise<DetectorResult> {
-    if (!idle.success || !idle.ec2Inventory) return { success: false, issues: [], failureReason: idle.failureReason ?? 'error' };
-    if (!isScanAccountId(accountId)) return { success: false, issues: [], failureReason: 'error' };
+  ): Promise<Ec2RightsizingResult> {
+    const failed = (failureReason: CheckFailureReason): Ec2RightsizingResult => {
+      const result: DetectorResult = { success: false, issues: [], failureReason };
+      return { overProvisioned: result, awsIdle: result, lowActivityIssues: idle.issues };
+    };
+    if (!idle.success || !idle.ec2Inventory) return failed(idle.failureReason ?? 'error');
+    if (!isScanAccountId(accountId)) return failed('error');
     const inventory = inventoryFromInstances(idle.ec2Inventory);
     if (inventory.length === 0) {
-      return { success: true, issues: [], unknownResourceIds: [], endActiveForUnknown: true, ec2Rightsizing: emptyEc2RightsizingCounts('no_instances') };
+      const none: DetectorResult = { success: true, issues: [], unknownResourceIds: [], endActiveForUnknown: true };
+      return { overProvisioned: { ...none, ec2Rightsizing: emptyEc2RightsizingCounts('no_instances') }, awsIdle: none, lowActivityIssues: idle.issues };
     }
-    if (!read) return { success: false, issues: [], failureReason: 'error' };
-    if (read.state === 'couldnt_check') return { success: false, issues: [], failureReason: read.reason };
+    if (!read) return failed('error');
+    if (read.state === 'couldnt_check') return failed(read.reason);
 
     const input = {
       region,
       scanAccountId: accountId,
       inventory,
-      idle: {
-        flagged: new Set(idle.issues.map((issue) => ec2ResourceIdentity(issue.awsRegion, issue.resourceId))),
-        unknown: new Set((idle.unknownResourceIds ?? []).map((id) => ec2ResourceIdentity(region, id))),
-      },
+      lowActivity: new Map([...(idle.lowActivityOutcomes ?? [])].map(([id, outcome]) => [ec2ResourceIdentity(region, id), outcome])),
       read,
       now,
     };
@@ -977,25 +1003,56 @@ class CostOptimizationService {
     const membership: AutoScalingMembership = lookup.length > 0 ? await readAutoScalingMembers(clients.autoScaling, lookup) : { ok: true, memberIds: new Set() };
     const judgement = judgeEc2Rightsizing(input, membership);
 
-    const issues: OptimizationIssue[] = [];
-    for (const candidate of judgement.flagged) {
-      issues.push({
-        resourceId: candidate.instance.instanceId,
-        resourceName: candidate.instance.name || candidate.instance.instanceId,
-        resourceType: 'EC2',
-        issue: ISSUE_EC2_RIGHTSIZING,
-        description: ec2RightsizingDescription(candidate),
-        potentialSavings: 0,
-        severity: 'LOW',
-        awsRegion: region,
-        metadata: {
-          ...ec2RightsizingFindingMetadata(candidate, now),
-          savings_note: candidate.estimate.reason,
-          severity_basis: SEVERITY_BASIS_FIXED_LOW_UNKNOWN_PRICE,
-        },
-      });
+    const overProvisioned: OptimizationIssue[] = judgement.flagged.map((candidate) => ({
+      resourceId: candidate.instance.instanceId,
+      resourceName: candidate.instance.name || candidate.instance.instanceId,
+      resourceType: 'EC2',
+      issue: ISSUE_EC2_RIGHTSIZING,
+      description: ec2RightsizingDescription(candidate),
+      potentialSavings: 0,
+      severity: 'LOW',
+      awsRegion: region,
+      metadata: {
+        ...ec2RightsizingFindingMetadata(candidate, now),
+        savings_note: candidate.estimate.reason,
+        severity_basis: SEVERITY_BASIS_FIXED_LOW_UNKNOWN_PRICE,
+      },
+    }));
+    const awsIdle: OptimizationIssue[] = judgement.awsIdle.map((candidate) => ({
+      resourceId: candidate.instance.instanceId,
+      resourceName: candidate.instance.name || candidate.instance.instanceId,
+      resourceType: 'EC2',
+      issue: ISSUE_EC2_AWS_IDLE,
+      description: awsIdleDescription(candidate),
+      potentialSavings: 0,
+      severity: 'LOW',
+      awsRegion: region,
+      metadata: {
+        ...awsIdleFindingMetadata(candidate, now),
+        severity_basis: SEVERITY_BASIS_FIXED_LOW_UNKNOWN_PRICE,
+      },
+    }));
+    const lowActivityIssues = idle.issues.map((issue) => {
+      const signal = judgement.lowActivitySignals.get(issue.resourceId);
+      return signal ? withAwsSignal(issue, signal, accountId) : issue;
+    });
+
+    // A finding that would serve the account ID, or an amount rule (d) couldn't withhold, is a defect: store none of them.
+    for (const issue of [...overProvisioned, ...awsIdle, ...lowActivityIssues]) {
+      const violation = storedFindingViolation(issue, accountId);
+      if (violation) {
+        console.error(`[EC2Rightsizing] a finding would store ${violation} where it is served; the check is reported as failed`);
+        return failed('error');
+      }
     }
-    return { success: true, issues, unknownResourceIds: judgement.unknownResourceIds, endActiveForUnknown: true, ec2Rightsizing: judgement.counts };
+
+    const { unknownResourceIds, runUnknownCount } = judgement;
+    const checked = { success: true, unknownResourceIds, runUnknownCount, endActiveForUnknown: true };
+    return {
+      overProvisioned: { ...checked, issues: overProvisioned, ec2Rightsizing: judgement.counts },
+      awsIdle: { ...checked, issues: awsIdle },
+      lowActivityIssues,
+    };
   }
 
   /**

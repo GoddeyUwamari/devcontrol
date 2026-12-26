@@ -412,8 +412,8 @@ describe('rule (b): a viewer without EC2 rightsizing', () => {
   });
 
   it('a home region change: the answer counts what the viewer sees, the audit event every finding removed', async () => {
-    // Home-scoped here: four low-activity findings and one rightsizing finding.
-    for (const [viewer, seen] of [[{ gate: 'on', plan: 'starter' }, 4], [{ gate: 'on', plan: 'pro' }, 5]] as Array<[Viewer, number]>) {
+    // Home-scoped here: four low-activity findings, one rightsizing finding and one AWS-only idle finding (ON-5).
+    for (const [viewer, seen] of [[{ gate: 'on', plan: 'starter' }, 4], [{ gate: 'on', plan: 'pro' }, 6]] as Array<[Viewer, number]>) {
       const { org } = await seeded();
       await listRegions(org);
       await viewAs(org, viewer);
@@ -423,7 +423,7 @@ describe('rule (b): a viewer without EC2 rightsizing', () => {
       const changed = await changeHomeRegion({ organizationId: org.orgId, actorId: org.owner, to: 'us-west-2', request: null });
       expect(changed.cost_findings_removed).toEqual(preview.data.target.cost_findings_leaving);
       const audit = await pool.query(`SELECT metadata FROM audit_logs WHERE organization_id = $1 AND action = 'aws_account.home_region_changed'`, [org.orgId]);
-      expect(audit.rows[0].metadata.cost_findings_removed.total).toBe(5);
+      expect(audit.rows[0].metadata.cost_findings_removed.total).toBe(6);
       await pool.query('DELETE FROM aws_account_regions WHERE organization_id = $1', [org.orgId]);
     }
   });
