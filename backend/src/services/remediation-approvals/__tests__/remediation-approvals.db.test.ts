@@ -235,6 +235,16 @@ describe("one run per approval, whatever the application does (review M-1)", () 
     expect(await code(sql(ws.id, `UPDATE remediation_executions SET state = 'running' WHERE id = $1`, [executionId]))).toBe('RM004');
     expect(await code(sql(ws.id, `UPDATE remediation_step_claims SET state = 'claimed' WHERE fencing_token = $1`, [fencingToken]))).toBe('RM004');
   });
+
+  it.each(['completed', 'failed', 'cancelled', 'stopped_by_disconnect', 'outcome_unknown'])('a run that ended as %s cannot run again', async (ended) => {
+    const ws = await fx.workspace();
+    const { executionId } = await service.claimApproval(deps(ws), ws.id, ws.admin, await approve(ws));
+    await withOrgTransaction(app, ws.id, async (c) => {
+      expect((await c.query('UPDATE remediation_executions SET state = $2, finished_at = now() WHERE id = $1', [executionId, ended])).rowCount).toBe(1);
+    });
+    expect(await code(sql(ws.id, `UPDATE remediation_executions SET state = 'running' WHERE id = $1`, [executionId]))).toBe('RM004');
+    expect(await code(admin.query(`UPDATE remediation_executions SET state = 'running' WHERE id = $1`, [executionId]))).toBe('RM004');
+  });
 });
 
 describe('only the original approver applies "Approve only" (Q23)', () => {
