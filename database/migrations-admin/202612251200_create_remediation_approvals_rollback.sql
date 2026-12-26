@@ -40,7 +40,7 @@ BEGIN
     IF filled THEN RAISE EXCEPTION '% holds rows -- refusing to roll back.', t; END IF;
   END LOOP;
   FOREACH f IN ARRAY ARRAY['remediation_purge(text,integer)', 'remediation_purge_is_held(uuid)', 'remediation_step_claim_guard()', 'remediation_execution_guard()',
-                           'remediation_approval_guard()', 'remediation_approval_stamp()', 'remediation_pause_state_guard()'] LOOP
+                           'remediation_verification_guard()', 'remediation_approval_guard()', 'remediation_approval_stamp()', 'remediation_pause_state_guard()'] LOOP
     IF NOT starts_with(COALESCE(obj_description(to_regprocedure('public.' || f), 'pg_proc'), ''), marker) THEN
       RAISE EXCEPTION '% is missing or was not created by the paired migration -- refusing to proceed.', f;
     END IF;
@@ -84,6 +84,7 @@ DROP TABLE public.remediation_pause_states;
 
 DROP FUNCTION public.remediation_purge(TEXT, INTEGER);
 DROP FUNCTION public.remediation_purge_is_held(UUID);
+DROP FUNCTION public.remediation_verification_guard();
 DROP FUNCTION public.remediation_step_claim_guard();
 DROP FUNCTION public.remediation_execution_guard();
 DROP FUNCTION public.remediation_approval_guard();

@@ -25,7 +25,7 @@ const TABLES: Record<string, { privileges: string[]; updatable?: string[] }> = {
   remediation_access_roles: { privileges: ['INSERT', 'SELECT'], updatable: ['last_checked_at', 'last_ready_at', 'removed_at', 'status', 'status_code'] },
   aws_org_remediation_external_ids: { privileges: ['INSERT', 'SELECT'], updatable: [] },
   remediation_approvals: { privileges: ['INSERT', 'SELECT'], updatable: ['closed_at', 'closed_reason', 'status'] },
-  remediation_verifications: { privileges: ['INSERT', 'SELECT', 'UPDATE'] },
+  remediation_verifications: { privileges: ['INSERT', 'SELECT'], updatable: [] },
   remediation_snapshots: { privileges: ['INSERT', 'SELECT'], updatable: ['state', 'state_checked_at'] },
   remediation_events: { privileges: ['INSERT', 'SELECT'], updatable: [] },
 };

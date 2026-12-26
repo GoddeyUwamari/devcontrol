@@ -1746,7 +1746,9 @@ It also extends `remediation_executions` and `remediation_step_claims`
 (`202611051200`), which have had no writer: one run per approval, ever, and only
 the two known AWS steps. Triggers refuse any change to what a run or a step claim
 belongs to, and `devcontrol` may update only their status and timestamp columns
-(it had UPDATE on every column; the rollback gives that back).
+(it had UPDATE on every column; the rollback gives that back). A new run must be
+`running` and use its approval's AWS connection. A recorded verification result
+cannot be changed, and `devcontrol` cannot update a verification at all.
 
 **`devcontrol` can DELETE from none of them.** Its exact privileges are listed at
 the top of the file, and the self-check refuses to commit if any differ.

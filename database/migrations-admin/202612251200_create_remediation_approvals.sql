@@ -12,7 +12,7 @@
 --   remediation_access_roles              SELECT, INSERT, UPDATE (check result columns only)
 --   aws_org_remediation_external_ids      SELECT, INSERT
 --   remediation_approvals                 SELECT, INSERT, UPDATE (status, closed_at, closed_reason)
---   remediation_verifications             SELECT, INSERT, UPDATE
+--   remediation_verifications             SELECT, INSERT
 --   remediation_snapshots                 SELECT, INSERT, UPDATE (state, state_checked_at)
 --   remediation_events                    SELECT, INSERT (append-only)
 --   remediation_executions                SELECT, INSERT, UPDATE (state, phase, outcome_code, finished_at)
@@ -28,16 +28,21 @@
 --   * status only moves forward, and 'approved' becomes 'executing' only before
 --     expires_at, while not paused, in the pause epoch it was approved in;
 --   * one run per approval, ever (Q10): approval_id is unique, a run can be
---     inserted only for an approval that is 'executing', and a trigger refuses
---     any change to a run's id, workspace, approval, workflow, kind, connection
---     or started_at, also by the table owner. devcontrol cannot delete a run;
+--     inserted only for an approval that is 'executing', with that approval's
+--     AWS connection, and in state 'running'; and a trigger refuses any change to
+--     a run's id, workspace, approval, workflow, kind, connection or started_at,
+--     also by the table owner. The started_at given at insert is not checked.
+--     devcontrol cannot delete a run;
 --   * a run that has left 'running' never returns to it. Its other status
 --     columns may still be updated: how a run ended is not immutable here;
 --   * each of the two known steps is claimed at most once per run, never while
 --     paused, after a pause that followed the approval, or for a run that has
 --     ended. A trigger refuses any change to a claim's fencing token, workspace,
 --     run, step, attempt or claimed_at, and a claim never returns to 'claimed'.
---     Nothing here can start an instance (Q5).
+--     Nothing here can start an instance (Q5);
+--   * at most one verification per run. A trigger refuses any change to its id,
+--     workspace, run or started_at, and any change at all once its outcome is no
+--     longer 'verifying', also by the table owner. devcontrol cannot update one.
 -- These hold for ordinary SQL by devcontrol. A superuser, or the table owner
 -- after disabling a trigger, is not bound by them.
 --
@@ -305,15 +310,21 @@ ALTER TABLE public.remediation_step_claims
 CREATE FUNCTION public.remediation_execution_guard() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
-  approval_status TEXT;
+  approval RECORD;
   mutable CONSTANT TEXT[] := ARRAY['state', 'phase', 'outcome_code', 'precheck', 'repeat_precheck', 'finished_at'];
 BEGIN
   IF TG_OP = 'INSERT' THEN
-    SELECT status INTO approval_status FROM public.remediation_approvals
+    SELECT status, aws_connection_id INTO approval FROM public.remediation_approvals
      WHERE id = NEW.approval_id AND organization_id = NEW.organization_id FOR SHARE;
     -- No readable approval counts as not in use.
-    IF approval_status IS DISTINCT FROM 'executing' THEN
+    IF approval.status IS DISTINCT FROM 'executing' THEN
       RAISE EXCEPTION 'a run needs an approval that is being used' USING ERRCODE = 'RM004';
+    END IF;
+    IF NEW.aws_connection_id IS DISTINCT FROM approval.aws_connection_id THEN
+      RAISE EXCEPTION 'a run uses the AWS connection of its approval' USING ERRCODE = 'RM004';
+    END IF;
+    IF NEW.state IS DISTINCT FROM 'running' THEN
+      RAISE EXCEPTION 'a run starts as running' USING ERRCODE = 'RM004';
     END IF;
     RETURN NEW;
   END IF;
@@ -379,6 +390,22 @@ CREATE TABLE public.remediation_verifications (
   CONSTRAINT remediation_verifications_verified CHECK (
     (outcome = 'verified') = (verified_at IS NOT NULL) AND (outcome <> 'verified' OR observed_state IS NOT DISTINCT FROM 'stopped'))
 );
+
+CREATE FUNCTION public.remediation_verification_guard() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  mutable CONSTANT TEXT[] := ARRAY['last_polled_at', 'polls', 'observed_state', 'outcome', 'verified_at'];
+BEGIN
+  IF (to_jsonb(NEW) - mutable) IS DISTINCT FROM (to_jsonb(OLD) - mutable) THEN
+    RAISE EXCEPTION 'what a verification belongs to cannot be changed' USING ERRCODE = 'RM003';
+  END IF;
+  IF OLD.outcome <> 'verifying' AND to_jsonb(NEW) IS DISTINCT FROM to_jsonb(OLD) THEN
+    RAISE EXCEPTION 'a recorded verification result cannot be changed' USING ERRCODE = 'RM003';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER remediation_verification_guard BEFORE UPDATE ON public.remediation_verifications
+  FOR EACH ROW EXECUTE FUNCTION public.remediation_verification_guard();
 
 CREATE TABLE public.remediation_snapshots (
   id                 UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -621,7 +648,7 @@ GRANT SELECT, INSERT, UPDATE ON TABLE public.remediation_pause_states TO devcont
 GRANT SELECT, INSERT, UPDATE (status, status_code, last_checked_at, last_ready_at, removed_at) ON TABLE public.remediation_access_roles TO devcontrol;
 GRANT SELECT, INSERT ON TABLE public.aws_org_remediation_external_ids TO devcontrol;
 GRANT SELECT, INSERT, UPDATE (status, closed_at, closed_reason) ON TABLE public.remediation_approvals TO devcontrol;
-GRANT SELECT, INSERT, UPDATE ON TABLE public.remediation_verifications TO devcontrol;
+GRANT SELECT, INSERT ON TABLE public.remediation_verifications TO devcontrol;
 GRANT SELECT, INSERT, UPDATE (state, state_checked_at) ON TABLE public.remediation_snapshots TO devcontrol;
 GRANT SELECT, INSERT ON TABLE public.remediation_events TO devcontrol;
 -- 202611051200 granted UPDATE on every column of these two. SELECT and INSERT stay.
@@ -636,8 +663,8 @@ GRANT SELECT, DELETE ON TABLE public.remediation_pause_states, public.remediatio
   public.remediation_snapshots, public.remediation_events TO devcontrol_remediation_purge;
 
 REVOKE ALL ON FUNCTION public.remediation_pause_state_guard(), public.remediation_approval_stamp(), public.remediation_approval_guard(),
-  public.remediation_execution_guard(), public.remediation_step_claim_guard(), public.remediation_purge_is_held(UUID),
-  public.remediation_purge(TEXT, INTEGER) FROM PUBLIC, devcontrol;
+  public.remediation_execution_guard(), public.remediation_step_claim_guard(), public.remediation_verification_guard(),
+  public.remediation_purge_is_held(UUID), public.remediation_purge(TEXT, INTEGER) FROM PUBLIC, devcontrol;
 GRANT EXECUTE ON FUNCTION public.remediation_purge_is_held(UUID), public.remediation_purge(TEXT, INTEGER) TO devcontrol_remediation_purge;
 
 COMMENT ON TABLE public.remediation_pause_states IS '[202612251200_create_remediation_approvals] Pause applying: one row per workspace, its epoch, who paused and resumed.';
@@ -652,6 +679,7 @@ COMMENT ON FUNCTION public.remediation_approval_stamp() IS '[202612251200_create
 COMMENT ON FUNCTION public.remediation_approval_guard() IS '[202612251200_create_remediation_approvals]';
 COMMENT ON FUNCTION public.remediation_execution_guard() IS '[202612251200_create_remediation_approvals]';
 COMMENT ON FUNCTION public.remediation_step_claim_guard() IS '[202612251200_create_remediation_approvals]';
+COMMENT ON FUNCTION public.remediation_verification_guard() IS '[202612251200_create_remediation_approvals]';
 COMMENT ON FUNCTION public.remediation_purge_is_held(UUID) IS '[202612251200_create_remediation_approvals] Hook for legal holds: always false today.';
 COMMENT ON FUNCTION public.remediation_purge(TEXT, INTEGER) IS '[202612251200_create_remediation_approvals] One bounded retention pass, dry_run or delete, only as devcontrol_remediation_purge.';
 COMMENT ON COLUMN public.remediation_executions.approval_id IS '[202612251200_create_remediation_approvals] The approval this run used. Unique, and never changes: an approval is used at most once.';
@@ -669,7 +697,7 @@ DECLARE
     "remediation_access_roles": "INSERT,SELECT,UPDATE(last_checked_at,last_ready_at,removed_at,status,status_code)",
     "aws_org_remediation_external_ids": "INSERT,SELECT",
     "remediation_approvals": "INSERT,SELECT,UPDATE(closed_at,closed_reason,status)",
-    "remediation_verifications": "INSERT,SELECT,UPDATE",
+    "remediation_verifications": "INSERT,SELECT",
     "remediation_snapshots": "INSERT,SELECT,UPDATE(state,state_checked_at)",
     "remediation_events": "INSERT,SELECT",
     "remediation_executions": "INSERT,SELECT,UPDATE(finished_at,outcome_code,phase,state)",

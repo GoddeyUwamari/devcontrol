@@ -138,8 +138,10 @@ describe('an approval is used once (Q10)', () => {
   it('the database refuses it too: no second execution, no way back to approved', async () => {
     const ws = await fx.workspace();
     const id = await approve(ws);
-    await service.claimApproval(deps(ws), ws.id, ws.admin, id);
-    expect(await code(sql(ws.id, `INSERT INTO remediation_executions (organization_id, workflow_id, approval_id, aws_connection_id, state) VALUES ($1, $2, $2, $3, 'failed')`, [ws.id, id, ws.accountRowId]))).toBe('23505');
+    const { executionId } = await service.claimApproval(deps(ws), ws.id, ws.admin, id);
+    // Also once the first run has ended, when only the approval's own unique constraint is left to refuse it.
+    await admin.query(`UPDATE remediation_executions SET state = 'failed' WHERE id = $1`, [executionId]);
+    expect(await code(sql(ws.id, `INSERT INTO remediation_executions (organization_id, workflow_id, approval_id, aws_connection_id) VALUES ($1, $2, $2, $3)`, [ws.id, id, ws.accountRowId]))).toBe('23505');
     expect(await code(sql(ws.id, `UPDATE remediation_approvals SET status = 'approved' WHERE id = $1`, [id]))).toBe('RM004');
     expect(await code(sql(ws.id, `INSERT INTO remediation_executions (organization_id, workflow_id, approval_id, aws_connection_id) VALUES ($1, gen_random_uuid(), $2, $3)`, [ws.id, id, ws.accountRowId]))).toBe('23514');
   });
@@ -244,6 +246,91 @@ describe("one run per approval, whatever the application does (review M-1)", () 
     });
     expect(await code(sql(ws.id, `UPDATE remediation_executions SET state = 'running' WHERE id = $1`, [executionId]))).toBe('RM004');
     expect(await code(admin.query(`UPDATE remediation_executions SET state = 'running' WHERE id = $1`, [executionId]))).toBe('RM004');
+  });
+
+  /** An approval in use without its run yet, as between the service's two statements; `then` runs as devcontrol and is rolled back. */
+  async function inUse(then: (ws: Workspace, insertRun: (connectionId: string, state: string) => Promise<string>) => Promise<void>) {
+    const ws = await fx.workspace();
+    const id = await approve(ws);
+    await withOrgClient(app, ws.id, async (c) => {
+      await c.query('BEGIN');
+      try {
+        await c.query(`UPDATE remediation_approvals SET status = 'executing' WHERE id = $1`, [id]);
+        await then(ws, async (connectionId, state) => {
+          await c.query('SAVEPOINT s');
+          const result = await code(c.query('INSERT INTO remediation_executions (organization_id, workflow_id, approval_id, aws_connection_id, state) VALUES ($1, $2, $2, $3, $4)', [ws.id, id, connectionId, state]));
+          await c.query('ROLLBACK TO SAVEPOINT s');
+          return result;
+        });
+      } finally {
+        await c.query('ROLLBACK');
+      }
+    });
+  }
+
+  it("a new run uses its approval's AWS connection (N-10)", async () => {
+    const stranger = await fx.workspace();
+    await inUse(async (ws, insertRun) => {
+      expect(await insertRun(stranger.accountRowId, 'running')).toBe('RM004');
+      expect(await insertRun(ws.accountRowId, 'running')).toBe('allowed');
+    });
+  });
+
+  it('a new run cannot arrive already ended (N-10)', async () => {
+    await inUse(async (ws, insertRun) => {
+      for (const ended of ['completed', 'failed', 'cancelled', 'stopped_by_disconnect', 'outcome_unknown']) {
+        expect({ ended, code: await insertRun(ws.accountRowId, ended) }).toEqual({ ended, code: 'RM004' });
+      }
+      expect(await insertRun(ws.accountRowId, 'running')).toBe('allowed');
+    });
+  });
+
+  it("the service's own run is running, on the approval's connection", async () => {
+    const ws = await fx.workspace();
+    const { executionId } = await service.claimApproval(deps(ws), ws.id, ws.admin, await approve(ws));
+    expect((await admin.query('SELECT state, aws_connection_id FROM remediation_executions WHERE id = $1', [executionId])).rows[0]).toEqual({ state: 'running', aws_connection_id: ws.accountRowId });
+  });
+});
+
+describe('a verification result is recorded once (review L-3)', () => {
+  /** A run whose verification is recorded as devcontrol, and a second run without one. */
+  async function recorded(outcome: 'verifying' | 'verified') {
+    const ws = await fx.workspace();
+    const { executionId } = await service.claimApproval(deps(ws), ws.id, ws.admin, await approve(ws));
+    const instanceId = 'i-0eeeeeeeeeeeeeeee';
+    const second = { ...ws, instanceId, findingId: await fx.finding(ws.id, instanceId) };
+    const { executionId: otherRun } = await service.claimApproval(deps(second), ws.id, ws.admin, await approve(second));
+    await withOrgTransaction(app, ws.id, async (c) => {
+      await c.query(`INSERT INTO remediation_verifications (organization_id, execution_id, observed_state, outcome, verified_at)
+                     VALUES ($1, $2, $3, $4::text, CASE WHEN $4::text = 'verified' THEN now() END)`, [ws.id, executionId, outcome === 'verified' ? 'stopped' : 'stopping', outcome]);
+    });
+    return { ws, executionId, otherRun };
+  }
+  const REWRITE = `outcome = 'failed', verified_at = NULL, observed_state = 'running'`;
+
+  it("the review's attack, as devcontrol by direct SQL: neither moved to another run nor rewritten; no column can be updated", async () => {
+    const { ws, executionId, otherRun } = await recorded('verified');
+    for (const change of [`execution_id = '${otherRun}'`, REWRITE, 'id = gen_random_uuid()', 'organization_id = organization_id', 'started_at = now()', 'last_polled_at = now()', 'polls = 1',
+      `observed_state = 'stopped'`, `outcome = 'verified'`, 'verified_at = now()']) {
+      expect({ change, code: await code(sql(ws.id, `UPDATE remediation_verifications SET ${change} WHERE execution_id = $1`, [executionId])) }).toEqual({ change, code: '42501' });
+    }
+    expect((await admin.query('SELECT outcome, observed_state FROM remediation_verifications WHERE execution_id = $1', [executionId])).rows).toEqual([{ outcome: 'verified', observed_state: 'stopped' }]);
+  });
+
+  it('nor by the table owner, by trigger', async () => {
+    const { executionId, otherRun } = await recorded('verified');
+    for (const change of [REWRITE, 'polls = polls + 1', `verified_at = verified_at + interval '1 hour'`, `execution_id = '${otherRun}'`]) {
+      expect({ change, code: await code(admin.query(`UPDATE remediation_verifications SET ${change} WHERE execution_id = $1`, [executionId])) }).toEqual({ change, code: 'RM003' });
+    }
+  });
+
+  it('while verifying, its run is fixed but its result can still be recorded, once', async () => {
+    const { executionId, otherRun } = await recorded('verifying');
+    const change = (set: string) => code(admin.query(`UPDATE remediation_verifications SET ${set} WHERE execution_id = $1`, [executionId]));
+    for (const set of [`execution_id = '${otherRun}'`, 'id = gen_random_uuid()', `started_at = started_at - interval '1 hour'`]) expect({ set, code: await change(set) }).toEqual({ set, code: 'RM003' });
+    expect(await change('polls = polls + 1, last_polled_at = now()')).toBe('allowed');
+    expect(await change(`outcome = 'not_confirmed'`)).toBe('allowed');
+    expect(await change(`outcome = 'verified', observed_state = 'stopped', verified_at = now()`)).toBe('RM003');
   });
 });
 
