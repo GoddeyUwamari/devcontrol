@@ -379,6 +379,14 @@ function describeMarker(finding: StopFindingRow | null): string {
   return typeof version;
 }
 
+/** The id of the rule that wrote the finding, for the audit record: the id only, and only when it reads like one. */
+function describeRuleId(finding: StopFindingRow | null): string {
+  if (!finding) return 'no_finding';
+  const id = (finding.metadata as { rule?: { id?: unknown } | null } | null)?.rule?.id;
+  if (id === undefined || id === null) return 'missing';
+  return typeof id === 'string' && /^[a-z0-9_]{1,64}$/.test(id) ? id : 'unrecognized';
+}
+
 export class RemediationService {
   private audit: Pick<ReturnType<typeof createAuditEventWriter>, 'record'>;
 
@@ -426,6 +434,7 @@ export class RemediationService {
         recommendation_id: hasReference ? recommendationId : null,
         instance_id: resourceId,
         rule_version_seen: describeMarker(finding),
+        rule_id_seen: describeRuleId(finding),
       },
       request: input.context?.request ?? { ipAddress: input.ipAddress ?? null, userAgent: null },
     };
