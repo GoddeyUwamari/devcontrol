@@ -100,6 +100,8 @@ export interface TrendPointWithServices extends TrendReportFields {
   date: string
   /** Every service, unclamped (credits and refunds netted in), as the trend response carries it. */
   byService?: ReadonlyArray<{ service: string; amount: number }>
+  /** Present only when the day's amounts are not all in USD (FD-7). */
+  currencyNotUsd?: true
 }
 
 /**
@@ -124,6 +126,13 @@ export function ecsMonthToDate(points: ReadonlyArray<TrendPointWithServices> | n
     }
   }
   return reported > 0 ? sum : null
+}
+
+/** Whether a reported day behind ecsMonthToDate() is not in USD (FD-7): that figure is then never shown. */
+export function ecsMonthCurrencyNotUsd(points: ReadonlyArray<TrendPointWithServices> | null | undefined): boolean {
+  if (!points || points.length === 0) return false
+  const month = points[points.length - 1].date.slice(0, 7)
+  return points.some((p) => p.date.slice(0, 7) === month && !isNotReportedYet(p) && p.currencyNotUsd === true)
 }
 
 // ─── Days ───────────────────────────────────────────────────────────────────

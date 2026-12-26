@@ -19,6 +19,7 @@
 
 import { hasEvidence, type ContextSection } from '../ai-context-contract';
 import { normalizeServiceName } from '../aws-cost.service';
+import { COST_CURRENCY_NOT_SHOWN_TEXT } from '../cost-currency';
 import type {
   DayWindow,
   WeeklyAnalysisEvidence,
@@ -183,7 +184,8 @@ export type CostFacts =
       services: ServiceLines;
     }
   | { state: 'not_connected' }
-  | { state: 'unavailable'; reason: string }
+  /** `currencyNotUsd`: a day of either week is not all in USD (FD-7), so no amount is stated and `reason` is the message. */
+  | { state: 'unavailable'; reason: string; currencyNotUsd?: true }
   | { state: 'error' };
 
 /** How many service lines a block shows (founder Q8: top 3 in both lists). */
@@ -237,6 +239,9 @@ export function costFacts(section: WeeklyEvidence['costTrend'], window: DayWindo
   if (!hasEvidence(section)) return { state: 'unavailable', reason: section.reason ?? 'no data' };
 
   const byDay = new Map(section.data.days.map(d => [d.date, d]));
+  if (daysOf(window).some(day => byDay.get(day)?.currencyNotUsd || byDay.get(weekEarlier(day))?.currencyNotUsd)) {
+    return { state: 'unavailable', reason: COST_CURRENCY_NOT_SHOWN_TEXT, currencyNotUsd: true };
+  }
   const finishedDays: string[] = [];
   const updatingDays: string[] = [];
   const notReported: string[] = [];

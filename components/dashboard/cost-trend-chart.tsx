@@ -21,7 +21,7 @@ import {
   ReferenceLine,
   ReferenceArea,
 } from 'recharts';
-import { isNotReportedYet, isStillUpdating, NO_CHARGES_NOTE, NOT_REPORTED_LEGEND, NOT_REPORTED_TOOLTIP, STILL_UPDATING_LEGEND, stillUpdatingTooltip, todaySoFarTooltip, todayUpdatingTooltip, type CostReportState } from '@/lib/cost-trend-basis';
+import { anyPointNotUsd, COST_CURRENCY_NOT_SHOWN_TEXT, isNotReportedYet, isStillUpdating, NO_CHARGES_NOTE, NOT_REPORTED_LEGEND, NOT_REPORTED_TOOLTIP, STILL_UPDATING_LEGEND, stillUpdatingTooltip, todaySoFarTooltip, todayUpdatingTooltip, type CostReportState } from '@/lib/cost-trend-basis';
 import { isUtcToday, sevenDayPoints, TODAY_LABEL, trendDateLabel, xAxisInterval } from './cost-trend-window';
 import { KEEP_CLEAR_OF_FLOATING } from '@/lib/floating-keep-clear';
 
@@ -72,6 +72,8 @@ interface CostDataPoint {
   lineItems?: number;
   /** The backend's report state: not_reported is a gap (never $0), updating is drawn lighter. */
   reportState?: CostReportState;
+  /** Present only when the period's amounts are not all in USD (FD-7): the chart then shows the message, no amount. */
+  currencyNotUsd?: true;
   /** Kept for a backend that predates reportState (with lineItems 0: not reported yet). */
   provisional?: boolean;
 }
@@ -371,6 +373,9 @@ export function CostTrendChart({
   // The 7-day view: the 7 UTC days ending today, today's bar last (today-bar T1).
   const shown = dateRange === '7d' ? sevenDayPoints(data, now ?? new Date()) : data;
 
+  // Currency truth (FD-7): one shown period that is not all in USD, and nothing is drawn.
+  const blockedMessage = unavailableMessage ?? (anyPointNotUsd(shown) ? COST_CURRENCY_NOT_SHOWN_TEXT : null);
+
   const hasServiceBreakdown = shown.some((d) => d.byServiceDisplay && d.byServiceDisplay.length > 0);
 
   // Stable service order + color, built from first-seen order across all points —
@@ -631,9 +636,9 @@ export function CostTrendChart({
         </div>
       </CardHeader>
       <CardContent>
-        {unavailableMessage ? (
+        {blockedMessage ? (
           <div className="h-[300px] flex items-center justify-center text-center px-4">
-            <p className="text-ui text-ink-muted">{unavailableMessage}</p>
+            <p className="text-ui text-ink-muted">{blockedMessage}</p>
           </div>
         ) : (
         <>

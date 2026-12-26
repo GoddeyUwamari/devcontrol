@@ -108,7 +108,7 @@ async function insertOrgWithAwsAccount(): Promise<string> {
 function costExplorerResponse(service: string, amount: string) {
   const { start, end } = monthToDatePeriodUtc(new Date());
   return {
-    ResultsByTime: [{ TimePeriod: { Start: start, End: end }, Groups: [{ Keys: [service], Metrics: { UnblendedCost: { Amount: amount } } }] }],
+    ResultsByTime: [{ TimePeriod: { Start: start, End: end }, Groups: [{ Keys: [service], Metrics: { UnblendedCost: { Amount: amount, Unit: 'USD' } } }] }],
   };
 }
 

@@ -307,7 +307,7 @@ function deliverySentence(d: AvailableDelivery): string {
 }
 
 function spendSentence(c: CostFacts): string | null {
-  if (c.state === 'unavailable') return 'AWS Cost Explorer returned no data for this week.';
+  if (c.state === 'unavailable') return c.currencyNotUsd ? c.reason : 'AWS Cost Explorer returned no data for this week.';
   if (c.state !== 'available') return null;
   const n = c.finished.days.length;
   const unfinished = unfinishedSummary(c);
@@ -380,7 +380,7 @@ function securityTile(f: WeeklyFacts): BriefTile {
 function spendTile(f: WeeklyFacts): BriefTile {
   const c = f.cost;
   if (c.state !== 'available') {
-    const why = c.state === 'unavailable' ? 'AWS Cost Explorer returned no data for this week'
+    const why = c.state === 'unavailable' ? (c.currencyNotUsd ? c.reason : 'AWS Cost Explorer returned no data for this week')
       : c.state === 'not_connected' ? 'No AWS account is connected' : COULDNT_RETRIEVE;
     return { label: 'AWS SPEND', sublabel: null, value: '—', lines: [why] };
   }
@@ -568,7 +568,7 @@ export function costSection(f: WeeklyFacts): BriefCostSection {
   if (c.state === 'error') {
     lines.push(line(`AWS Cost Explorer spend for ${formatDays(windowDays(f))} couldn't be retrieved.`));
   } else if (c.state === 'unavailable') {
-    lines.push(line('AWS Cost Explorer returned no data for this week.'));
+    lines.push(line(c.currencyNotUsd ? c.reason : 'AWS Cost Explorer returned no data for this week.'));
   } else if (c.state === 'not_connected') {
     lines.push(line('Not connected. Cost Explorer spend appears here after you connect AWS.'));
   } else {

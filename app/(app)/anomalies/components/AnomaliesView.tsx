@@ -14,11 +14,12 @@ import { useAuth } from '@/lib/contexts/auth-context'
 import { costSummaryKey, useUtcDay, utcDayOf } from '@/lib/hooks/useCostSummary'
 import type { CostSummary } from '@/lib/types'
 import { billingScopePendingFor, consolidatedBillOf } from '../../costs/cost-display'
+import { anyPointNotUsd, COST_CURRENCY_NOT_SHOWN_TEXT } from '@/lib/cost-trend-basis'
 import { organizationsService } from '@/lib/services/organizations.service'
 import costAnomaliesService, { type AnomalyDetail, type AnomalyList, statusOf } from '@/lib/services/cost-anomalies.service'
 import {
   type AnomalyGroup, type Filters, type TabKey, DEFAULT_FILTERS, PERIODS, TABS,
-  accountLabel, actionResultText, checkedAt, checkedDaysLabel, connectedCoverage, consolidatedBillLabel, detailChartPoints, coverageFor, creditBanner, creditBannerCandidates, creditBannerText,
+  accountLabel, actionResultText, allAccountsList, checkedAt, checkedDaysLabel, connectedCoverage, consolidatedBillLabel, currencyRefused, detailChartPoints, coverageFor, creditBanner, creditBannerCandidates, creditBannerText,
   dayLabel, evaluatedDays, failureReason, filterDays, formatMoney, groupDays, groupOf, groupsForTab, lastFailure, nextUnflaggedDay, nothingFlaggedText, pageFinishedThrough,
   pageState, relativeTime, serviceLabel, servicesChecked, severityCountsLabel, spendChanges, summaryOf, tabCounts, tooNewServices, withdrawnChartPoints,
   type TrendPoint, type ActionSpec, SEVERITY_LABEL,
@@ -66,16 +67,18 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
     .sort((a, b) => accountName(a).localeCompare(accountName(b))), [list, accountName])
 
   // Everything below follows the account filter; the cards also ignore severity, service and period (last 30 finished days).
-  const coverage = coverageFor(list, filters.account)
+  // Under "All accounts" a former account refused for its currency is left out (R4-1): `view`, never `list`, feeds the figures.
+  const view = useMemo(() => (filters.account === 'all' ? allAccountsList(list, accounts.connectedAccountId) : list), [list, filters.account, accounts.connectedAccountId])
+  const coverage = coverageFor(view, filters.account)
   const state = pageState(coverage)
-  const accountDays = useMemo(() => list.days.filter((d) => filters.account === 'all' || d.awsAccountId === filters.account), [list.days, filters.account])
-  const summary = useMemo(() => summaryOf(list.days, filters.account, throughDay), [list.days, filters.account, throughDay])
-  const shown = useMemo(() => groupDays(filterDays(list.days, filters, throughDay)), [list.days, filters, throughDay])
+  const accountDays = useMemo(() => view.days.filter((d) => filters.account === 'all' || d.awsAccountId === filters.account), [view.days, filters.account])
+  const summary = useMemo(() => summaryOf(view.days, filters.account, throughDay), [view.days, filters.account, throughDay])
+  const shown = useMemo(() => groupDays(filterDays(view.days, filters, throughDay)), [view.days, filters, throughDay])
   const counts = tabCounts(shown)
   const rows = groupsForTab(shown, tab)
   const services = useMemo(() => [...new Set(accountDays.map((d) => d.service))].sort((a, b) => serviceLabel(a).localeCompare(serviceLabel(b))), [accountDays])
   const [expanded, setExpanded] = useState<Set<string>>(() => {
-    const firstMulti = groupsForTab(groupDays(filterDays(list.days, DEFAULT_FILTERS, throughDay)), 'open').find((g) => g.days.length > 1)
+    const firstMulti = groupsForTab(groupDays(filterDays(view.days, DEFAULT_FILTERS, throughDay)), 'open').find((g) => g.days.length > 1)
     return new Set(firstMulti ? [firstMulti.key] : [])
   })
   const toggle = (key: string) => setExpanded((s) => { const n = new Set(s); if (n.has(key)) n.delete(key); else n.add(key); return n })
@@ -94,6 +97,13 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
   // "Spend changes by service": the existing 90-day trend (connected account only).
   const orgId = organization?.id ?? null
   const trend = useQuery({ queryKey: TREND_KEY(orgId), queryFn: fetchTrend, enabled: orgId !== null, staleTime: 5 * 60_000, refetchOnWindowFocus: false, retry: false })
+  // Currency truth (FD-7): the trend is not all in USD, or the latest check was refused for that (the
+  // connected account's, or the selected account's). The cards, the stored
+  // findings and their panel then give way to the message; no figure is shown as dollars it may not be.
+  const trendNotUsd = anyPointNotUsd(trend.data ?? [])
+  const refused = currencyRefused(coverage) || (trendNotUsd && (filters.account === 'all' || filters.account === accounts.connectedAccountId))
+  // Then the header leaves out its green "Checked ..." stamp and finished-through line: an earlier run's, not the current state.
+  const stampsHidden = refused || currencyRefused(connectedRuns)
   const changes = useMemo(() => (trend.data ? spendChanges(trend.data, through) : null), [trend.data, through])
   const connectedName = accounts.connectedAccountId ? accountName(accounts.connectedAccountId) : null
   // Ruling Q6: when the connected account's Cost Explorer scope is a consolidated bill, the trend is
@@ -139,7 +149,7 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
 
   // Detail panel: tracked by its day ids, so it follows the days through status changes. One status per panel (N-2): if a
   // re-read leaves its days with different statuses, it keeps the days with the status of the first one it opened on.
-  const tracked = panelIds ? list.days.filter((d) => panelIds.includes(d.id)) : []
+  const tracked = panelIds ? view.days.filter((d) => panelIds.includes(d.id)) : []
   const lead = tracked.find((d) => d.id === panelIds?.[0]) ?? tracked[0]
   const panelDays = lead ? tracked.filter((d) => d.status === lead.status) : []
   const panelGroup: AnomalyGroup | null = panelDays.length ? groupOf(panelDays) : null
@@ -208,7 +218,7 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
             <span className="hidden md:inline">Daily net spend from AWS Cost Explorer, after credits and refunds AWS records against each service.</span>
             <span className="md:hidden">After credits and refunds AWS records against each service.</span>
           </p>
-          {through && (
+          {through && !stampsHidden && (
             <p className="m-0 mt-1.5 flex items-start gap-1.5 text-meta leading-[1.5] text-ink-muted md:mt-1 md:items-center md:text-label font-normal" data-testid="finished-through">
               <span aria-hidden="true" className="mt-1.5 h-[7px] w-[7px] shrink-0 rounded-full bg-[#10B981] md:mt-0" />
               Finished days through {dayLabel(through)} (UTC); later days aren&apos;t finished or checked yet.
@@ -216,7 +226,7 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
           )}
         </div>
         <div className="flex w-full flex-col items-start gap-0 md:w-auto md:items-end md:gap-2">
-          {checked ? (
+          {checked ? !stampsHidden && (
             <span className="mt-1 inline-flex items-center gap-1.5 text-meta font-medium text-emerald-700 md:mt-0 md:text-label" data-testid="checked-at">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#047857" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 6L9 17l-5-5" /></svg>
               Checked {relativeTime(checked)}
@@ -227,7 +237,7 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
           {updating && (
             <span role="status" className="mt-1 text-meta text-ink-muted md:mt-0 md:text-label font-normal" data-testid="check-updating">Updating: looking for today&apos;s check</span>
           )}
-          {failedAt && (
+          {failedAt && !currencyRefused(connectedRuns) && (
             <span className="mt-1 text-meta text-ink-warning md:mt-0 md:text-right md:text-label font-normal" data-testid="check-failed">
               The last check didn&apos;t finish ({relativeTime(failedAt)}){checked ? '; showing the one above' : ''}.
             </span>
@@ -243,7 +253,9 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
         </div>
       </section>
 
-      {state.kind === 'collecting' ? (
+      {refused ? (
+        <StatePanel tone="slate" title="No spend figures" body={COST_CURRENCY_NOT_SHOWN_TEXT} testId="currency-not-usd" />
+      ) : state.kind === 'collecting' ? (
         <CollectingPanel historyDays={state.historyDays} requiredDays={state.requiredDays} startsAround={state.startsAround} />
       ) : (
         <>
@@ -340,7 +352,7 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
       )}
 
       <SpendChangesSection
-        state={trend.isLoading ? { kind: 'loading' } : trend.isError ? { kind: 'error' } : { kind: 'ready', data: changes }}
+        state={trend.isLoading ? { kind: 'loading' } : trend.isError ? { kind: 'error' } : trendNotUsd ? { kind: 'currency' } : { kind: 'ready', data: changes }}
         account={trendScopeName}
         servicesChecked={state.kind === 'checked' && summary.openGroups === 0 ? evaluated : null}
       />
@@ -362,7 +374,7 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
         Credits AWS records without a service aren&apos;t included in any service&apos;s figures. While credits cover a service in full, its net spend is $0.00, so a usage increase doesn&apos;t appear here and may not be flagged when those credits end. Detection is a fixed rule; AI doesn&apos;t decide what is flagged<span className="hidden md:inline"> or how severe it is</span>. You can use this alongside AWS Cost Anomaly Detection; DevControl doesn&apos;t read its results. DevControl flags from $5 above a service&apos;s usual day; AWS&apos;s default alerts start at $100.
       </p>
 
-      {panelGroup && (
+      {panelGroup && !refused && (
         <AnomalyDetailPanel
           group={panelGroup}
           account={accountName(panelGroup.awsAccountId)}

@@ -4,6 +4,7 @@ import { CostForecast, TimeSeriesPoint, ForecastPeriod, ForecastWindow } from '.
 import { ForecastMLService } from './forecast-ml.service';
 import awsCostService from './aws-cost.service';
 import { addDays, forecastHistoryPoints, forecastHistoryStats, forecastProjectionSeries, utcDay, utcMidnight } from './forecast-history';
+import { anyPointNotUsd, CostCurrencyNotUsdError } from './cost-currency';
 import { legacyForecastFields } from './forecast-legacy-compat';
 
 /** The forecast needs at least this many days AWS Cost Explorer has finished reporting. */
@@ -129,7 +130,8 @@ export class CostForecastService {
    * the same live source as the dashboard's cost trend): finished days' net
    * amounts from the first charge (forecastHistoryPoints). A failed Cost
    * Explorer read propagates (the forecast fails as an error), so it is never
-   * mistaken for "not enough finished days yet".
+   * mistaken for "not enough finished days yet". A series that is not all in
+   * USD is refused (CostCurrencyNotUsdError, FD-7): nothing is projected from it.
    */
   private async getHistoricalCosts(
     organizationId: string,
@@ -138,6 +140,7 @@ export class CostForecastService {
   ): Promise<TimeSeriesPoint[]> {
     const range = days <= 7 ? '7d' : days <= 30 ? '30d' : '90d';
     const trend = await awsCostService.fetchCostTrend(organizationId, range);
+    if (anyPointNotUsd(trend)) throw new CostCurrencyNotUsdError();
     return forecastHistoryPoints(trend, now, days);
   }
 

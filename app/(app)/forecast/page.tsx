@@ -26,6 +26,7 @@ import { PAGE_SUBTITLE_CLASS, PAGE_TITLE_CLASS } from '@/components/ui/typograph
 import { CHART_TICK, CHART_TOOLTIP } from '@/lib/chart-theme';
 import awsAccountsService from '@/lib/services/aws-accounts.service';
 import { NotConnectedCard } from '@/components/aws/not-connected';
+import { COST_CURRENCY_NOT_SHOWN_TEXT } from '@/lib/cost-trend-basis';
 import { forecastDay, formatProjectedUsd, formatRecordedUsd, formatSignedUsd } from '@/lib/forecast-money';
 import { buildForecastChart, forecastMethodLabel, formatYAxisTick, yAxisWidth } from './forecast-chart';
 
@@ -50,6 +51,12 @@ function shortHistoryOf(error: unknown): ShortHistory | null {
 function isNotConnectedRefusal(error: unknown): boolean {
   const e = error as { status?: number; body?: { code?: string } } | null;
   return e?.status === 409 && e.body?.code === 'NOT_CONNECTED';
+}
+
+/** The forecast's and the scenarios' 422 when the cost history is not all in USD (FD-7): nothing is projected. */
+function isCurrencyRefusal(error: unknown): boolean {
+  const e = error as { status?: number; body?: { code?: string } } | null;
+  return e?.status === 422 && e.body?.code === 'currency_not_usd';
 }
 
 const stripMarkdown = (text: string) =>
@@ -104,6 +111,7 @@ export default function ForecastPage() {
   const [tierRequired, setTierRequired] = useState<TierRequired | null>(null);
   const planNotice = usePlanNotice(tierRequired);
   const [shortHistory, setShortHistory] = useState<ShortHistory | null>(null);
+  const [currencyRefused, setCurrencyRefused] = useState(false);
 
   // PR4a empty states: the server's connection state, the same query (and cache entry) as Costs and
   // Cost Optimization. Not connected only when the server says so; a failed or ambiguous check is
@@ -156,6 +164,7 @@ export default function ForecastPage() {
   const loadForecast = async () => {
     setIsLoading(true);
     setShortHistory(null);
+    setCurrencyRefused(false);
     try {
       const data = await forecastService.getForecast('90d');
       if (mountedRef.current) setForecast(data);
@@ -165,6 +174,11 @@ export default function ForecastPage() {
         // The shared connection entry is out of date: refresh it for every page that reads it.
         setRefusedNotConnected(true);
         void queryClient.invalidateQueries({ queryKey: ['aws-accounts'] });
+        return;
+      }
+      if (isCurrencyRefusal(error)) {
+        setForecast(null);
+        setCurrencyRefused(true);
         return;
       }
       const required = tierRequiredOf(error);
@@ -188,6 +202,7 @@ export default function ForecastPage() {
     } catch (error: unknown) {
       const required = tierRequiredOf(error);
       if (required) setTierRequired(required);
+      else if (isCurrencyRefusal(error)) toast.error(COST_CURRENCY_NOT_SHOWN_TEXT);
       else toast.error('Failed to generate scenario');
     }
   };
@@ -262,6 +277,18 @@ export default function ForecastPage() {
           <p className="text-gray-600 mt-4">Generating AI-powered forecast...</p>
           <p className="text-ui text-ink-muted mt-1">Analyzing 90 days of cost data</p>
         </div>
+      </div>
+    );
+  }
+
+  if (currencyRefused) {
+    return (
+      <div className="flex items-center justify-center h-[calc(100vh-200px)] px-4">
+        <Card className="p-8 text-center max-w-md" data-testid="forecast-currency-not-usd">
+          <Brain className="w-12 h-12 text-ink-muted mx-auto mb-4" />
+          <h3 className="text-ui font-semibold mb-2">No forecast</h3>
+          <p className="text-ui text-ink-muted">{COST_CURRENCY_NOT_SHOWN_TEXT}</p>
+        </Card>
       </div>
     );
   }

@@ -12,7 +12,7 @@ import { isNotReportedYet, isStillUpdating, type CostReportState } from '@/lib/c
 import { couldntRunSentence, resourcesNotFullyChecked } from '../cost-optimization/costScanBanner'
 import { costChecksRegionLine } from '../cost-optimization/costOptimizationCopy'
 import type { CostScanState } from '../cost-optimization/costScanState'
-import { billingScopePendingFor, consolidatedBillOf, costAsOfTime, formatUsd, LATEST_DAYS_REPORTING, monthHasUnfinishedDays, neutralSpendLine, spendPeriodLabel } from './cost-display'
+import { billingScopePendingFor, consolidatedBillOf, COST_CURRENCY_NOT_SHOWN_TEXT, costAsOfTime, formatUsd, LATEST_DAYS_REPORTING, monthHasUnfinishedDays, neutralSpendLine, spendCurrencyNotUsd, spendPeriodLabel } from './cost-display'
 import { utcChartLabel } from './trend-chart-data'
 
 /** The page subtitle (spec item 5). */
@@ -50,6 +50,8 @@ export interface CostTrendPointView {
   byServiceDisplay?: { service: string; amount: number; color: string }[]
   /** Every service as Cost Explorer names it, unclamped (credits and refunds netted in). Read for the Fargate split's ECS figure. */
   byService?: { service: string; amount: number }[]
+  /** Present only when the day's amounts are not all in USD (FD-7): the chart, its totals, the drivers and the Fargate card show no amount then. */
+  currencyNotUsd?: true
 }
 
 /** The page's range tabs (founder ruling Q7: 7D / 30D / 3M, all daily). */
@@ -362,6 +364,8 @@ function spendRow({ spend, trend }: CoverageInput): CoverageRow {
   if (spend.isLoading || trend.isLoading) return row(null, LOADING)
   const section = spend.section
   if (spend.isError || !section || section.state === 'error') return row('unavailable', "Spend couldn't be retrieved from AWS Cost Explorer.")
+  // Currency truth (FD-7): Cost Explorer answered, but no amount can be shown.
+  if (spendCurrencyNotUsd(section)) return row('unavailable', COST_CURRENCY_NOT_SHOWN_TEXT)
   if (section.provenance === 'estimated') {
     return row('partly_checked', "AWS Cost Explorer spend wasn't available, so month-to-date shows an estimate from your resource inventory.")
   }

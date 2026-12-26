@@ -227,6 +227,15 @@ describe('What this page covers (spec item 12): real signals, never the whole ac
     expect(row(rows, 'spend').status).toBe('checked')
   })
 
+  it('amounts refused for their currency (FD-7): AWS spend "unavailable" with the approved text alone, whatever the bill\'s scope or the trend', () => {
+    const data = { amount: null, basis: 'billed_month_to_date', lastDayInProgress: true, monthState: { state: 'unavailable', reason: { code: 'currency_not_usd', text: 'x' } } }
+    const scope = { kind: 'cost_explorer', consolidatedBilling: true, linkedAccountCount: 4 }
+    for (const isError of [false, true]) {
+      const rows = coverageRows(input({ spend: { section: spendSection({ data, scope }), isLoading: false, isError: false }, trend: { isLoading: false, isError } }))
+      expect(row(rows, 'spend')).toEqual({ id: 'spend', label: 'AWS spend', status: 'unavailable', detail: "Cost Explorer returned a currency that DevControl can't show here." })
+    }
+  })
+
   it('a check that could not run: "partly checked" with the count and the reason', () => {
     const rows = coverageRows(input({ scan: scanOf('partial'), runs: [run()] }))
     expect(row(rows, 'checks')).toMatchObject({ status: 'partly_checked', detail: "2 of 3 checks ran. 1 check couldn't run because of missing permissions." })

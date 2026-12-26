@@ -6,6 +6,7 @@ import { ExportColumn } from '../types/export.types';
 import { ResourceFilters } from '../types/aws-resources.types';
 import { activeComplianceFindings } from '../utils/frameworkApplicability';
 import awsCostService, { type MonthlyCost } from './aws-cost.service';
+import { COST_CURRENCY_NOT_SHOWN_TEXT } from './cost-currency';
 import {
   aggregateInventoryCosts,
   formatInventoryUsd,
@@ -99,7 +100,7 @@ export function costSummaryHeadlineLines(billed: BilledSpendHeadline): string[] 
   if (billed.state === 'unavailable') {
     return [
       'Billed spend: unavailable',
-      `AWS Cost Explorer billed spend is unavailable (${billed.reason}).`,
+      billed.reason === COST_CURRENCY_NOT_SHOWN_TEXT ? billed.reason : `AWS Cost Explorer billed spend is unavailable (${billed.reason}).`,
       'No inventory estimate is shown in its place; see the appendix for priced resources.',
     ];
   }
@@ -154,6 +155,8 @@ export class ReportGeneratorService {
         reason: message.startsWith('AWS_NOT_CONNECTED') ? 'no connected AWS account' : 'the AWS Cost Explorer request failed',
       };
     }
+    // Currency truth (FD-7): no headline and no service table from amounts that are not all in USD.
+    if (costs.currencyNotUsd) return { state: 'unavailable', reason: COST_CURRENCY_NOT_SHOWN_TEXT };
     const month = costs.monthState;
     if (!month || !month.amountUsable || !Number.isFinite(costs.total)) {
       return {

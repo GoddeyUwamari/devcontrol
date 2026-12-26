@@ -99,14 +99,14 @@ const row = async (orgId: string) =>
        FROM aws_connection_checks WHERE organization_id = $1`, [orgId])).rows[0];
 
 /** The proposal's Cost Explorer double: one page with these region amounts. */
-function costExplorer(groups: Record<string, string> | Error) {
+function costExplorer(groups: Record<string, string> | Error, Unit = 'USD') {
   return {
     send: jest.fn(async (command: GetCostAndUsageCommand) => {
       expect(command).toBeInstanceOf(GetCostAndUsageCommand);
       if (groups instanceof Error) throw groups;
       return {
         $metadata: {},
-        ResultsByTime: [{ Groups: Object.entries(groups).map(([region, amount]) => ({ Keys: [region], Metrics: { UnblendedCost: { Amount: amount, Unit: 'USD' } } })) }],
+        ResultsByTime: [{ Groups: Object.entries(groups).map(([region, amount]) => ({ Keys: [region], Metrics: { UnblendedCost: { Amount: amount, Unit } } })) }],
       };
     }),
   };
@@ -279,6 +279,12 @@ describe('F7: the home-region proposal retry, after the flip only, once', () => 
     const ce = costExplorer(CLEAR_LEADER);
     expect(await read(a.orgId, a.account, ce)).toEqual({ flipped: false, proposal: 'not_run' });
     expect(ce.send).not.toHaveBeenCalled();
+  });
+
+  it('a retry answered in EUR is not saved (FD-7): the stored unavailable stays, without a proposal', async () => {
+    const { orgId, account } = await connection({ permission: results({ status: 'not_ready' }), proposalState: 'unavailable' });
+    expect(await read(orgId, account, costExplorer(CLEAR_LEADER, 'EUR'))).toEqual({ flipped: true, proposal: 'unavailable' });
+    expect(await row(orgId)).toMatchObject({ proposal_state: 'unavailable', proposal: null });
   });
 
   it('a retry that is unavailable again is not saved, and logs the error name only', async () => {

@@ -366,6 +366,31 @@ export function lastFailure(coverage: ReadonlyArray<AccountCoverage>): string | 
   return failures.length ? failures.sort().pop() as string : null
 }
 
+/**
+ * Whether the latest detection of any shown account was refused because its
+ * Cost Explorer amounts are not all in USD (FD-7, the run's error code). The
+ * stored figures of that account may come from the same amounts, so the page
+ * then shows the message in place of every one of them.
+ */
+export function currencyRefused(coverage: ReadonlyArray<AccountCoverage>): boolean {
+  return coverage.some((c) => c.lastDetection?.outcome === 'failed' && c.lastDetection.errorCode === 'currency_not_usd')
+}
+
+/**
+ * What "All accounts" shows (founder ruling R4-1, 2026-12-25): everything except a FORMER
+ * account whose latest check was refused for its currency. That account is never checked again,
+ * so its refusal must not stand for the connected account, and its stored amounts may not be
+ * dollars, so its days, counts and coverage are left out. Selecting it still shows the message.
+ * With no known connected account nothing is left out: a refused account then still gives the
+ * message, never a page that looks as if nothing was found.
+ */
+export function allAccountsList(list: AnomalyList, connectedAccountId: string | null): AnomalyList {
+  if (connectedAccountId === null) return list
+  const left = new Set(list.coverage.filter((c) => c.awsAccountId !== connectedAccountId && currencyRefused([c])).map((c) => c.awsAccountId))
+  if (left.size === 0) return list
+  return { ...list, coverage: list.coverage.filter((c) => !left.has(c.awsAccountId)), days: list.days.filter((d) => !left.has(d.awsAccountId)) }
+}
+
 export type PageState =
   | { kind: 'not_checked' }
   /** startsAround null: no finished day with spend yet, so no date can be given (it would move forward every day). */
@@ -612,6 +637,8 @@ export interface TrendPoint {
   date: string
   reportState?: 'final' | 'updating' | 'not_reported'
   byService?: Array<{ service: string; amount: number }>
+  /** Present only when the day's amounts are not all in USD (FD-7): none of them is shown. */
+  currencyNotUsd?: true
 }
 
 export interface SpendChangeRow {
@@ -755,7 +782,7 @@ export function detailChartPoints(
   const spendBy = new Map<string, number>()
   for (const p of trend) {
     const date = typeof p.date === 'string' ? p.date.slice(0, 10) : ''
-    if (p.reportState !== 'final' || !Array.isArray(p.byService) || !TREND_DAY.test(date) || date > through) continue
+    if (p.currencyNotUsd || p.reportState !== 'final' || !Array.isArray(p.byService) || !TREND_DAY.test(date) || date > through) continue
     let amount = spendBy.get(date) ?? 0
     for (const g of p.byService) if (g.service === finding.service && Number.isFinite(g.amount)) amount += g.amount
     spendBy.set(date, amount)
@@ -795,7 +822,7 @@ export function nextUnflaggedDay(
   if (day > through) return null
   const flaggedNext = days.some((d) => d.awsAccountId === group.awsAccountId && d.service === group.service && d.usageDay === day && d.status !== 'withdrawn')
   const p = trend.find((x) => x.date === day)
-  if (flaggedNext || !p || p.reportState !== 'final' || !p.byService) return null
+  if (flaggedNext || !p || p.currencyNotUsd || p.reportState !== 'final' || !p.byService) return null
   return { day, spend: p.byService.filter((g) => g.service === group.service).reduce((s, g) => s + g.amount, 0) }
 }
 

@@ -16,7 +16,9 @@
  *   - at most 2 pages (a third page means the answer is not used: unavailable).
  * Group keys that are not region codes (global, NoRegion, empty) are not regional
  * spend: they are summed apart (non_region_amount) and never count in the rule.
- * Amounts at or below 0 never count as spend.
+ * Amounts at or below 0 never count as spend. Amounts that are not all in USD (another
+ * unit, a missing one, or a mix, on any page) are never used: the answer is unavailable
+ * (FD-7, currency_not_usd), so no proposal is built or stored from them.
  *
  * Rule (HR-D5), the region R with the highest spend is proposed only when:
  *   1. the regional spend over the 30 days totals at least USD 5.00;
@@ -48,6 +50,7 @@ import { GetCostAndUsageCommand, Granularity, Metric } from '@aws-sdk/client-cos
 import type { StoredHomeRegionProposal } from '../repositories/aws-connection-checks.repository';
 import { MAX_REGION_NAME_LENGTH, REGION_NAME_PATTERN } from './region-list';
 import { COST_METRIC_KEY } from './cost-month-state';
+import { anyAmountNotUsd, CURRENCY_NOT_USD } from './cost-currency';
 
 export const PROPOSAL_RULE = {
   version: 2,
@@ -76,7 +79,7 @@ export type ProposalOutcome = 'proposed' | 'below_minimum' | 'near_tie' | 'curre
 
 export type SpendFetch =
   | { ok: true; spend: RegionSpend[]; period: { start: string; end: string } }
-  | { ok: false; reason: 'denied' | 'failed' | 'timed_out' | 'too_many_pages' | 'malformed' };
+  | { ok: false; reason: 'denied' | 'failed' | 'timed_out' | 'too_many_pages' | 'malformed' | typeof CURRENCY_NOT_USD };
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -135,6 +138,8 @@ export async function fetchRegionSpend(
           totals.set(key, (totals.get(key) ?? 0) + amount);
         }
       }
+      // Currency truth (FD-7): the rule's minimum and the banner's "$" are US dollars.
+      if (anyAmountNotUsd(output?.ResultsByTime ?? [])) return { ok: false, reason: CURRENCY_NOT_USD };
       token = output?.NextPageToken || undefined;
       if (!token) break;
       if (page >= PROPOSAL_RULE.maxPages) return { ok: false, reason: 'too_many_pages' };

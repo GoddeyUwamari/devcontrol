@@ -153,6 +153,16 @@ describe('item 3: the Anomalies row and freshness line', () => {
     expect(r.row!.lines[1]).toBe("Last check didn't finish · results through Nov 27")
   })
 
+  it('a check refused for its currency (FD-7): Not checked with the approved text, never "didn\'t finish" and no counts or freshness line, with or without an earlier success', () => {
+    const refused = run({ outcome: 'failed', errorCode: 'currency_not_usd', finishedAt: '2026-12-02T08:00:00.000Z' })
+    for (const c of [coverage({ lastDetection: refused }), coverage({ lastDetection: refused, lastSuccessfulDetection: null })]) {
+      expect(cover({ list: list(mainDays(), [c]) })).toEqual({
+        row: { key: 'anomalies', label: 'Anomalies', status: 'not_checked', lines: ["Cost Explorer returned a currency that DevControl can't show here."] },
+        freshness: null,
+      })
+    }
+  })
+
   it('below the plan that includes anomaly detection (or the API\'s 402): "Not on your plan", the plain line, no freshness', () => {
     for (const r of [cover({ plan: 'not_included' }), cover({ error: httpError(402, 'TIER_REQUIRED') })]) {
       expect(r.row).toEqual({ key: 'anomalies', label: 'Anomalies', status: 'not_on_plan', lines: [ANOMALIES_NOT_ON_PLAN_LINE] })

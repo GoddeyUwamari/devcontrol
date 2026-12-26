@@ -6,6 +6,7 @@ import { ScenarioPlanningService } from '../services/scenario-planning.service';
 import { releaseRequestConnection } from '../middleware/request-lifecycle';
 import { isAwsAccountNotConnected } from '../repositories/aws-accounts.repository';
 import { AWS_NOT_CONNECTED_CODE, FORECAST_NOT_CONNECTED_MESSAGE } from '../services/aws-connection-messages';
+import { COST_CURRENCY_NOT_SHOWN_TEXT, CURRENCY_NOT_USD, isCostCurrencyNotUsdError } from '../services/cost-currency';
 import { awsErrorForLog } from '../utils/aws-error-log';
 
 /**
@@ -78,6 +79,10 @@ export class ForecastController {
           requiredDays: error.requiredDays,
         });
       }
+      if (isCostCurrencyNotUsdError(error)) {
+        // Not a failure (FD-7): there is no dollar history to project from.
+        return res.status(422).json({ success: false, code: CURRENCY_NOT_USD, error: COST_CURRENCY_NOT_SHOWN_TEXT });
+      }
       logForecastError('Error', error);
       res.status(500).json({
         success: false,
@@ -114,6 +119,10 @@ export class ForecastController {
         scenario,
       });
     } catch (error: any) {
+      if (isCostCurrencyNotUsdError(error)) {
+        // Not a failure (FD-7): there is no dollar history to project from.
+        return res.status(422).json({ success: false, code: CURRENCY_NOT_USD, error: COST_CURRENCY_NOT_SHOWN_TEXT });
+      }
       logForecastError('Scenario error', error);
       res.status(500).json({
         success: false,

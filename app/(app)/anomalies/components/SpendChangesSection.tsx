@@ -10,6 +10,7 @@
  */
 import { useState } from 'react'
 import { cn } from '@/lib/utils'
+import { COST_CURRENCY_NOT_SHOWN_TEXT } from '@/lib/cost-trend-basis'
 import {
   type SpendChanges, changeLabel, dayLabel, formatMoney, formatPct, formatSignedMoney, isNotableIncrease, serviceLabel, smallChangeLabel,
 } from '../anomalies-model'
@@ -19,7 +20,8 @@ const DESKTOP_ROWS = 5
 const PHONE_ROWS = 3
 
 export function SpendChangesSection({ state, account, servicesChecked = null }: {
-  state: { kind: 'loading' } | { kind: 'error' } | { kind: 'ready'; data: SpendChanges | null }
+  /** 'currency': the trend is not all in USD (FD-7). */
+  state: { kind: 'loading' } | { kind: 'error' } | { kind: 'currency' } | { kind: 'ready'; data: SpendChanges | null }
   /** What the trend covers: the connected account's name, "Consolidated bill (<N> accounts)" for a consolidated bill (ruling Q6), or null when unknown. */
   account: string | null
   /** The "Services checked" card's count when that card is shown; null otherwise. */
@@ -31,6 +33,7 @@ export function SpendChangesSection({ state, account, servicesChecked = null }: 
   if (state.kind !== 'ready' || !state.data) {
     const text = state.kind === 'loading' ? 'Loading spend by service…'
       : state.kind === 'error' ? "Couldn't load spend by service."
+      : state.kind === 'currency' ? COST_CURRENCY_NOT_SHOWN_TEXT
         : 'Not enough finished days to compare yet: each service needs the 7 finished days before the latest one.'
     return (
       <section className={cn(CARD, 'overflow-hidden')} data-testid="spend-changes" aria-busy={state.kind === 'loading'}>

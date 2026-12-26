@@ -27,6 +27,9 @@
  *        - one cost_anomaly_runs row, outcome ok, with the counts.
  *      The unique identity (organization, account, service, day) makes a
  *      duplicate impossible even if the lock were bypassed.
+ *      A series that is not all in USD (FD-7) is never evaluated: the rule's
+ *      floors are dollars. Only a failed run 'currency_not_usd' is recorded,
+ *      and every stored row is left exactly as it is.
  *   3. On any failure the transaction rolls back (nothing half-written) and a
  *      failed run row is written on its own, without detail beyond a code.
  *
@@ -36,6 +39,7 @@ import { COST_ANOMALY_RULE_VERSION, COST_ANOMALY_THRESHOLDS } from '../../config
 import type { CostTrendPoint } from '../aws-cost.service';
 import type { AwsAccountRow } from '../../repositories/aws-accounts.repository';
 import * as repo from '../../repositories/cost-anomalies.repository';
+import { anyPointNotUsd, CostCurrencyNotUsdError, CURRENCY_NOT_USD, isCostCurrencyNotUsdError } from '../cost-currency';
 import { ConnectionSource, withOrgTransaction } from '../github-app/db';
 import { DayEvaluation } from './rule';
 import { accountSeriesFrom, chartSeries, evaluateAccount } from './series';
@@ -111,6 +115,7 @@ export async function runDetection(deps: DetectionDeps, input: DetectionInput): 
   };
 
   try {
+    if (anyPointNotUsd(input.series)) throw new CostCurrencyNotUsdError();
     const result = await withOrgTransaction(deps.source, input.organizationId, async (client) => {
       await repo.lockAccount(client, input.organizationId, awsAccountId);
       const counts = { flagged: 0, inserted: 0, withdrawn: 0, requalified: 0, revised: 0 };
@@ -174,7 +179,8 @@ export async function runDetection(deps: DetectionDeps, input: DetectionInput): 
     deps.log(`${PREFIX} org ${input.organizationId}: ${input.trigger} run ok (flagged ${result.flagged}, new ${result.inserted}, withdrawn ${result.withdrawn}, requalified ${result.requalified}, revised ${result.revised})`);
     return { outcome: 'ok', ...result };
   } catch (error) {
-    const errorCode = (error as { code?: unknown })?.code === 'identity_race' ? 'identity_race' : 'detection_failed';
+    const errorCode = isCostCurrencyNotUsdError(error) ? CURRENCY_NOT_USD
+      : (error as { code?: unknown })?.code === 'identity_race' ? 'identity_race' : 'detection_failed';
     deps.log(`${PREFIX} org ${input.organizationId}: ${input.trigger} run failed (${errorCode}${typeof (error as any)?.code === 'string' ? `, ${(error as any).code}` : ''})`);
     try {
       await withOrgTransaction(deps.source, input.organizationId, (client) =>

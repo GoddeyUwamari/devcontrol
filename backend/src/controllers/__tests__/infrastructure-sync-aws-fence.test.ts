@@ -135,6 +135,18 @@ describe('sync-aws: the cost total is written only under the connection fence', 
     expect(await costRow(orgId)).toEqual({ cost: '12.34' });
   });
 
+  it('currency truth (FD-7): costs not all in USD answer 422 with the message, no amount, and nothing is written', async () => {
+    const orgId = await insertOrg();
+    await connectPlaceholderAccount(pool, orgId);
+    await seedCostRow(orgId);
+    const identity = await currentConnectionIdentity(pool, orgId);
+    jest.spyOn(awsCostService, 'fetchMonthlyCostsWithConnection').mockResolvedValue({ costs: { ...COSTS, currencyNotUsd: true }, connection: identity! });
+    expect(await sync(orgId)).toEqual({
+      status: 422, body: { success: false, code: 'currency_not_usd', error: "Cost Explorer returned a currency that DevControl can't show here." },
+    });
+    expect(await costRow(orgId)).toEqual({ cost: '1.00' });
+  });
+
   it('the connection changed after the costs were fetched: 409, and nothing is written', async () => {
     const orgId = await insertOrg();
     await connectPlaceholderAccount(pool, orgId);

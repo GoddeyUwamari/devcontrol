@@ -15,6 +15,8 @@
  *
  * Placeholders only.
  */
+import awsCostService from '../../services/aws-cost.service';
+import { awsConnectionIdentity, findEligibleAwsAccount } from '../../repositories/aws-accounts.repository';
 import awsRoutes, { HOME_REGION_FORBIDDEN_MESSAGE, HOME_REGION_OWNER_ONLY_CODE } from '../aws.routes';
 import { createRoleGateHarness } from './role-gate-harness';
 import { ensureSharedFixtureTable } from './shared-fixture-tables';
@@ -137,6 +139,55 @@ describe('GET /api/aws/accounts: home_region_proposal (state, region and the sto
     const view = (await (await accounts(org)).json()).home_region_proposal;
     expect(Object.keys(view).sort()).toEqual(['current', 'non_region_amount', 'other_regions', 'period', 'region', 'shares', 'state']);
     expect([...view.shares.map((s: any) => s.share), view.other_regions.share].reduce((a: number, b: number) => a + b, 0)).toBe(100);
+  });
+});
+
+describe('read-time currency guard (FD-7, founder decision 2026-12-25)', () => {
+  const caches = awsCostService as unknown as Record<'monthlyCostCache' | 'costTrendCache', Map<string, unknown>>;
+  const clear = () => { caches.monthlyCostCache.clear(); caches.costTrendCache.clear(); };
+  beforeEach(clear);
+  afterEach(clear);
+
+  type Seed = { month?: boolean; trend?: boolean };
+  /** Cache entries for the organization's own connection; true: not in USD. */
+  async function seed(org: { orgId: string }, { month, trend }: Seed) {
+    const identity = awsConnectionIdentity((await findEligibleAwsAccount(pool, org.orgId))!);
+    const flag = (notUsd: boolean) => (notUsd ? { currencyNotUsd: true } : {});
+    if (month !== undefined) caches.monthlyCostCache.set(JSON.stringify([org.orgId, identity, 'month_to_date', 'a', 'b']), { data: { total: 1, byService: [], ...flag(month) }, timestamp: Date.now() });
+    if (trend !== undefined) caches.costTrendCache.set(JSON.stringify([org.orgId, identity, 'trend', '90d', 'a', 'b', 'DAILY']), { data: [{ date: 'a' }, { date: 'b', ...flag(trend) }], timestamp: Date.now() });
+  }
+  const storedRow = async (org: { orgId: string }) => (await pool.query(`SELECT * FROM aws_connection_checks WHERE organization_id = $1`, [org.orgId])).rows;
+
+  it.each<[string, string, Seed]>([
+    ['month to date not in USD', 'proposed', { month: true }],
+    ['trend not in USD', 'proposed', { trend: true }],
+    ['either one', 'split', { month: false, trend: true }],
+    ['a decided proposal too', 'dismissed', { month: true }],
+  ])('%s (%s): no proposal in the response, the stored row untouched, no cost read', async (_name, state, cached) => {
+    const org = await connectedOrg();
+    await setProposal(org, state, PROPOSAL('us-west-2'), state === 'dismissed');
+    await seed(org, cached);
+    const before = await storedRow(org);
+    const reads = [jest.spyOn(awsCostService, 'fetchMonthlyCosts'), jest.spyOn(awsCostService, 'fetchMonthlyCostsWithConnection'), jest.spyOn(awsCostService, 'fetchCostTrend')];
+    const res = await accounts(org);
+    expect(res.status).toBe(200);
+    expect((await res.json()).home_region_proposal).toBeNull();
+    expect(await storedRow(org)).toEqual(before);
+    for (const read of reads) expect(read).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, Seed]>([['nothing cached', {}], ['cached costs in USD', { month: false, trend: false }]])('%s: the stored proposal, exactly as before', async (_name, cached) => {
+    const org = await connectedOrg();
+    await setProposal(org, 'proposed', PROPOSAL('us-west-2'));
+    await seed(org, cached);
+    expect((await (await accounts(org)).json()).home_region_proposal).toEqual({ state: 'proposed', region: 'us-west-2', ...VIEW_EVIDENCE(PROPOSAL('us-west-2')) });
+  });
+
+  it("another organization's non-USD costs never hide this one's proposal", async () => {
+    const [a, b] = [await connectedOrg(), await connectedOrg()];
+    await setProposal(a, 'proposed', PROPOSAL('us-west-2'));
+    await seed(b, { month: true, trend: true });
+    expect((await (await accounts(a)).json()).home_region_proposal.state).toBe('proposed');
   });
 });
 

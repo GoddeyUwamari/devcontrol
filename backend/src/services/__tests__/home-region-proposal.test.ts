@@ -185,6 +185,26 @@ describe('the request (§B.1)', () => {
     expect(await fetchRegionSpend(ce(answer), '123456789012', NOW)).toEqual({ ok: false, reason: 'malformed' });
   });
 
+  const inUnits = (groups: Array<[string, string, string | undefined]>, token?: string) => ({
+    $metadata: {},
+    NextPageToken: token,
+    ResultsByTime: [{ Groups: groups.map(([k, Amount, Unit]) => ({ Keys: [k], Metrics: { UnblendedCost: Unit === undefined ? { Amount } : { Amount, Unit } } })) }],
+  });
+  it.each([
+    ['EUR', [inUnits([['eu-west-1', '90', 'EUR'], ['us-east-1', '10', 'EUR']])]],
+    ['a missing currency', [inUnits([['eu-west-1', '90', undefined], ['us-east-1', '10', undefined]])]],
+    ['mixed units on one page', [inUnits([['eu-west-1', '90', 'USD'], ['us-east-1', '10', 'EUR']])]],
+    ['a non-USD second page', [inUnits([['eu-west-1', '90', 'USD']], 'next-1'), inUnits([['us-east-1', '10', 'EUR']])]],
+  ])('%s: unavailable (currency_not_usd), no proposal and no amount (FD-7)', async (_name, answers) => {
+    expect(await evaluateHomeRegionProposal(ce(...answers), '123456789012', 'us-east-1', NOW))
+      .toEqual({ state: 'unavailable', proposal: null, reason: 'currency_not_usd', errorName: undefined });
+  });
+
+  it('the same amounts in USD: proposed, as before', async () => {
+    expect(await evaluateHomeRegionProposal(ce(inUnits([['eu-west-1', '90', 'USD'], ['us-east-1', '10', 'USD']])), '123456789012', 'us-east-1', NOW))
+      .toMatchObject({ state: 'proposed', proposal: { region: 'eu-west-1', total_amount: 100 } });
+  });
+
   it.each([
     ['AccessDeniedException', 'denied'],
     ['UnrecognizedClientException', 'denied'],

@@ -14,7 +14,7 @@ import type { AnomalyDay } from '@/lib/services/cost-anomalies.service'
 import { costSummaryKey, utcDayOf } from '@/lib/hooks/useCostSummary'
 import { axiosError, tierRequiredBody } from '@/lib/plan/__tests__/tier-required-fixture'
 import {
-  ACCOUNT_A, ACCOUNT_B, EC2, RDS, S3, coverage, day, detailFor, list, mainDays, run,
+  ACCOUNT_A, ACCOUNT_B, EC2, RDS, S3, coverage, day, detailFor, list, mainDays, run, LAMBDA, VPC,
 } from './anomalies-fixtures'
 
 // ─── The API, per URL ─────────────────────────────────────────────────────
@@ -1309,5 +1309,119 @@ describe('O-6: the saved list is re-read after the trend, never the trend itself
     late(ok(list(before, cov)))
     await pass(0)
     expect(screen.getByTestId('tab-acknowledged').textContent).toBe('Acknowledged (1)')
+  })
+})
+
+describe('currency truth (FD-7): Cost Explorer amounts not all in USD', () => {
+  const MESSAGE = "Cost Explorer returned a currency that DevControl can't show here."
+  const refusedRun = () => coverage({ lastDetection: run({ outcome: 'failed', errorCode: 'currency_not_usd' }) })
+  const flaggedTrend = () => trend().map((p, i) => (i === 3 ? { ...p, currencyNotUsd: true } : p))
+
+  it('the latest check was refused: the message replaces every stored figure', async () => {
+    const days = mainDays()
+    serve({ list: async () => ok(list(days, [refusedRun(), coverage({ awsAccountId: ACCOUNT_B })])) }, days)
+    render(<AnomaliesPage />)
+    expect(await screen.findByTestId('currency-not-usd')).toHaveTextContent(MESSAGE)
+    expect(screen.queryByTestId('check-failed')).toBeNull()
+    // The earlier successful run's green stamp and its finished-through line are left out, with nothing in their place.
+    expect(screen.queryByTestId('checked-at')).toBeNull()
+    expect(screen.queryByTestId('finished-through')).toBeNull()
+    expect(document.body.textContent).not.toMatch(/\$1,410|\$1,380|\$310/)
+  })
+
+  // R4-1: the customer connected an account billed in EUR (refused daily), then a USD account instead. The former
+  // account's rows were stored before the refusals, and its refusal stays its latest run for good.
+  describe('a former account was refused, the connected account is in USD', () => {
+    const FORMER = 'Account ending 3333'
+    const formerDay = (p: Partial<AnomalyDay> = {}) => day({ awsAccountId: ACCOUNT_B, service: LAMBDA, usageDay: '2026-11-26', spend: 7777, baseline: 1111, severity: 'high', ...p })
+    const formerRefused = () => coverage({
+      awsAccountId: ACCOUNT_B, servicesTooNew: [{ service: VPC, historyDays: 3 } as never],
+      lastDetection: run({ awsAccountId: ACCOUNT_B, outcome: 'failed', errorCode: 'currency_not_usd', finishedAt: '2026-11-30T12:00:00.000Z' }),
+    })
+    const connectedDays = () => mainDays().filter((d) => d.awsAccountId === ACCOUNT_A)
+    const formerDays = () => [formerDay(), formerDay({ usageDay: '2026-11-25', status: 'resolved' })]
+    const open = async (days: AnomalyDay[], cov: ReturnType<typeof coverage>[]) => {
+      accounts.value = { accounts: [{ id: 1, account_id: ACCOUNT_A, nickname: 'Production', status: 'active' }], connection: 'connected' }
+      serve({ list: async () => ok(list(days, cov)) }, days)
+      const view = render(<AnomaliesPage />)
+      await screen.findByTestId('spend-changes-table')
+      return view
+    }
+    const select = (account: string) => fireEvent.change(screen.getByTestId('account-filter'), { target: { value: account } })
+    const figures = () => ['summary-cards', 'anomalies-table', 'checked-at', 'finished-through', 'tab-open', 'tab-resolved', 'service-filter'].map((id) => screen.getByTestId(id).textContent)
+
+    it('"All accounts": exactly the connected account\'s page, and none of the former account\'s rows, counts or amounts', async () => {
+      const control = await open(connectedDays(), [coverage()])
+      const expected = figures()
+      control.unmount()
+
+      await open([...connectedDays(), ...formerDays()], [formerRefused(), coverage()])
+      expect(screen.queryByTestId('currency-not-usd')).toBeNull()
+      expect(screen.getByTestId('checked-at')).toHaveTextContent(/^Checked today/)
+      expect(figures()).toEqual(expected)
+      expect(screen.queryByTestId('too-new')).toBeNull()
+      expect(document.body.textContent).toContain('$1,410')
+      expect(document.body.textContent).not.toMatch(/7,777|6,666|1,111/)
+      expect(document.body.textContent).not.toContain(MESSAGE)
+    })
+
+    it('the former account selected: the approved text, no figures; back to "All accounts": the figures again', async () => {
+      await open([...connectedDays(), ...formerDays()], [formerRefused(), coverage()])
+      expect(screen.getByRole('option', { name: FORMER })).toBeInTheDocument()
+      select(ACCOUNT_B)
+      expect(screen.getByTestId('currency-not-usd')).toHaveTextContent(MESSAGE)
+      expect(screen.queryByTestId('summary-cards')).toBeNull()
+      expect(document.body.textContent).not.toMatch(/7,777|6,666|1,111/)
+      select('all')
+      expect(screen.queryByTestId('currency-not-usd')).toBeNull()
+      expect(screen.getByTestId('summary-cards')).toBeInTheDocument()
+    })
+
+    it('a former account that was not refused stays in "All accounts"', async () => {
+      await open([...connectedDays(), ...formerDays()], [coverage({ awsAccountId: ACCOUNT_B }), coverage()])
+      expect(document.body.textContent).toContain('7,777')
+    })
+
+    it('no connected account known: a refused account still gives the message, never an empty page', async () => {
+      accounts.value = new Error('accounts failed')
+      const days = formerDays()
+      serve({ list: async () => ok(list(days, [formerRefused()])) }, days)
+      render(<AnomaliesPage />)
+      expect(await screen.findByTestId('currency-not-usd')).toHaveTextContent(MESSAGE)
+      expect(document.body.textContent).not.toMatch(/7,777|6,666|1,111/)
+    })
+  })
+
+  it('N-6: another account selected while the connected account\'s check was refused: its figures, but no stamp or finished-through line', async () => {
+    const days = mainDays()
+    serve({ list: async () => ok(list(days, [refusedRun(), coverage({ awsAccountId: ACCOUNT_B })])) }, days)
+    render(<AnomaliesPage />)
+    await screen.findByTestId('currency-not-usd')
+    fireEvent.change(screen.getByTestId('account-filter'), { target: { value: ACCOUNT_B } })
+    expect(screen.queryByTestId('currency-not-usd')).toBeNull()
+    expect(screen.getByTestId('summary-cards')).toBeInTheDocument()
+    expect(screen.queryByTestId('checked-at')).toBeNull()
+    expect(screen.queryByTestId('finished-through')).toBeNull()
+  })
+
+  it('the trend is flagged: the message there and in Spend changes, no amount anywhere', async () => {
+    const days = mainDays()
+    serve({ trend: async () => ok(flaggedTrend()) }, days)
+    render(<AnomaliesPage />)
+    expect(await screen.findByTestId('currency-not-usd')).toHaveTextContent(MESSAGE)
+    expect(screen.getByTestId('spend-changes-status')).toHaveTextContent(MESSAGE)
+    // The page's fixed rule text names $5 and $100; no finding's or service's amount is left.
+    expect(document.body.textContent).not.toMatch(/\$(1,|3\d|4\d\d|5\d|221|108)/)
+  })
+
+  it('USD: the findings and Spend changes as before, no message', async () => {
+    const days = mainDays()
+    serve({}, days)
+    render(<AnomaliesPage />)
+    expect(await screen.findByTestId('spend-changes-table')).toBeInTheDocument()
+    expect(document.body.textContent).toMatch(/\$/)
+    expect(screen.getByTestId('checked-at')).toHaveTextContent(/^Checked /)
+    expect(screen.getByTestId('finished-through')).toHaveTextContent(/^Finished days through /)
+    expect(document.body.textContent).not.toContain(MESSAGE)
   })
 })

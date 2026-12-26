@@ -15,16 +15,18 @@
  *   checked: "Unusual daily AWS spend by service · N services checked, N open · daily"
  *   (Partly checked, plus "Last check didn't finish · …" when a run failed after the last success);
  *   collecting: Partly checked, the history it has and needs;
- *   not checked: no successful run yet.
+ *   not checked: no successful run yet; or the latest check was refused because the
+ *   amounts are not all in USD (FD-7): the approved text, no counts.
  *   "N open" = open anomaly rows (groups) in the last 30 finished days, as the page's summary.
  * - Freshness: "checked daily · last run <when>", <when> = the latest detection
- *   run's finish time in local time (formatLocalWhen, as the other lines).
+ *   run's finish time in local time (formatLocalWhen, as the other lines). No line
+ *   when that check was refused for its currency: it checked nothing.
  */
 import type { AnomalyList } from '@/lib/services/cost-anomalies.service'
 import { isNotEnabled, statusOf } from '@/lib/services/cost-anomalies.service'
 import { formatLocalWhen } from '@/lib/utils/localTime'
-import { connectedCoverage, finishedThrough, lastFailure, pageState, servicesChecked, summaryOf } from '../anomalies/anomalies-model'
-import { shortDay } from '../costs/cost-display'
+import { connectedCoverage, currencyRefused, finishedThrough, lastFailure, pageState, servicesChecked, summaryOf } from '../anomalies/anomalies-model'
+import { COST_CURRENCY_NOT_SHOWN_TEXT, shortDay } from '../costs/cost-display'
 import type { ScanCoverageRow } from './scanCoverage'
 
 export const ANOMALIES_LABEL = 'Anomalies'
@@ -65,6 +67,9 @@ export function anomalyCoverage(i: {
   const lastRun = runs.length ? formatLocalWhen(runs[runs.length - 1], i.now) : null
   const freshness = lastRun ? `checked ${ANOMALIES_CADENCE} · last run ${lastRun}` : null
   const failed = lastFailure(coverage) !== null
+
+  // Refused, not unfinished: earlier results and counts may come from the same amounts.
+  if (currencyRefused(coverage)) return { row: row('not_checked', [COST_CURRENCY_NOT_SHOWN_TEXT]), freshness: null }
 
   const state = pageState(coverage)
   if (state.kind === 'not_checked') {

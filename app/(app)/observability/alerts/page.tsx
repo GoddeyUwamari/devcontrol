@@ -14,6 +14,8 @@ import { usePlan } from '@/lib/hooks/use-plan';
 import { feature, includes } from '@/lib/plan/plan-catalog';
 import costAnomaliesService from '@/lib/services/cost-anomalies.service';
 import awsAccountsService from '@/lib/services/aws-accounts.service';
+import { connectedCoverage, currencyRefused } from '@/app/(app)/anomalies/anomalies-model';
+import { COST_CURRENCY_NOT_SHOWN_TEXT } from '@/lib/cost-trend-basis';
 import { COMING_SOON } from '@/lib/features/coming-soon';
 
 function generateTrendData(days: number) {
@@ -99,6 +101,10 @@ function AlertsContent() {
     staleTime: 60_000,
   });
   const anomalyDetectionOn = planIncludesAnomalies && awsConnected && anomalies.isSuccess;
+  // Currency truth (FD-7): on, but the connected account's latest check was refused because its
+  // amounts are not all in USD. The row stays, without the success tick, and says so.
+  const connectedAccountId = awsAccounts?.accounts.find((a) => a.status === 'active')?.account_id ?? null;
+  const anomalyCurrencyRefused = currencyRefused(connectedCoverage(anomalies.data?.coverage ?? [], connectedAccountId));
 
   useEffect(() => {
     const urlDateRange = searchParams.get('dateRange') as DateRangeOption;
@@ -223,10 +229,11 @@ function AlertsContent() {
           <div className="flex flex-col gap-2">
             <div className="flex items-center justify-between bg-slate-50 rounded-lg px-3.5 py-3">
               <div className="flex items-start gap-2.5">
-                <CheckCircle2 size={14} className="text-green-600 shrink-0 mt-px" aria-hidden="true" data-testid="safeguard-status-icon" />
+                {!anomalyCurrencyRefused && <CheckCircle2 size={14} className="text-green-600 shrink-0 mt-px" aria-hidden="true" data-testid="safeguard-status-icon" />}
                 <div>
                   <p className="text-xs font-medium text-slate-900 mb-0.5">Anomaly detection is on</p>
                   <p className="text-xs text-slate-500">Unusual daily AWS spend by service</p>
+                  {anomalyCurrencyRefused && <p className="text-xs text-slate-500">{COST_CURRENCY_NOT_SHOWN_TEXT}</p>}
                 </div>
               </div>
               <a href="/anomalies" className="text-xs text-violet-700 bg-violet-50 rounded px-2.5 py-1 shrink-0 no-underline hover:bg-violet-100 transition-colors">View anomalies →</a>

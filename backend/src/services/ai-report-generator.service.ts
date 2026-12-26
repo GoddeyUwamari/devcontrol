@@ -618,7 +618,7 @@ FOCUS: Comprehensive review across the cost, security, and deployment evidence s
       return `AWS Cost Explorer has no billed days yet for the current UTC month (${periodWords(month.period)}); there is no month-to-date figure yet.`;
     }
     if (d.amount === null) {
-      return `Cloud spend is not available: ${month?.reason?.text ?? 'no usable amount'}.`;
+      return `Cloud spend is not available: ${(month?.reason?.text ?? 'no usable amount').replace(/\.$/, '')}.`;
     }
     if (d.basis === 'estimated_monthly_run_rate') {
       // F-5: priced resources only, with K of N; never billed spend.

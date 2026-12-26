@@ -11,6 +11,7 @@ import { readPlanCountScope } from '../middleware/subscription.middleware';
 import { NO_LIFECYCLE_RESOURCE_TYPES, NOT_APPLICABLE_STATUS, UNKNOWN_STATUS } from '../utils/resourceLifecycle';
 import awsCostService, { CostTrendRange, otherServicesFrom } from '../services/aws-cost.service';
 import { monthOverMonthSection, spendSection } from '../services/cost-context-sections';
+import { CURRENCY_NOT_USD, isCostCurrencyNotUsdError } from '../services/cost-currency';
 import { awsErrorForLog } from '../utils/aws-error-log';
 import { FARGATE_SPEND_NOT_ENABLED, fargateSpendBreakdownEnabled } from '../config/fargate-spend';
 import type { ChatCostSection } from '../services/ai-chat.service';
@@ -105,7 +106,7 @@ export class StatsController {
       // Live Cost Explorer, falling back to the DB estimate — see
       // AWSCostService.getMonthlySpendWithFallback (the single canonical
       // implementation of this decision, shared with system-intelligence.service.ts).
-      const { amount: totalCost, source: costSource, estimateCoverage } =
+      const { amount: totalCost, source: costSource, estimateCoverage, currencyNotUsd } =
         await awsCostService.getMonthlySpendWithFallback(organizationId);
 
       const totalResources = parseInt(resourceCountResult.rows[0].total, 10);
@@ -123,7 +124,9 @@ export class StatsController {
         cost_estimate_coverage: estimateCoverage
           ? { priced_resources: estimateCoverage.pricedResources, total_resources: estimateCoverage.totalResources, excluded_resources: estimateCoverage.excludedResources, priced_lambda_resources: estimateCoverage.pricedLambdaResources }
           : null,
-        free_tier_remaining: Math.max(0, 25 - totalCost),
+        // Currency truth (FD-7): no figure and nothing worked out from it when the month is not all in USD.
+        free_tier_remaining: totalCost === null ? null : Math.max(0, 25 - totalCost),
+        ...(currencyNotUsd ? { cost_currency_not_usd: true as const } : {}),
         recent_deployments: recentDeployments,
         service_health: {
           healthy: healthyResources,
@@ -196,6 +199,7 @@ export class StatsController {
    * - Flag off (FARGATE_SPEND_BREAKDOWN_ENABLED not exactly "true"): 503
    *   FARGATE_SPEND_NOT_ENABLED, before any read.
    * - No connected account: { success: true, data: null, reason: 'not_connected' }.
+   * - Amounts not all in USD (FD-7): { success: true, data: null, reason: 'currency_not_usd' }.
    * - More than one eligible account: 409, as the trend.
    * - Any other failure: 502. Never an empty or $0 breakdown. That includes a call
    *   inside the negative-cache window after a failed read (FARGATE_SPEND_RECENTLY_FAILED,
@@ -223,6 +227,10 @@ export class StatsController {
         res.json({ success: true, data: null, reason: 'not_connected' });
         return;
       }
+      if (isCostCurrencyNotUsdError(error)) {
+        res.json({ success: true, data: null, reason: CURRENCY_NOT_USD });
+        return;
+      }
       console.error('Error fetching Fargate spend:', awsErrorForLog(error));
       res.status(502).json({ success: false, error: 'The Fargate spend breakdown could not be retrieved' });
     }
@@ -241,6 +249,8 @@ export class StatsController {
    * inventory estimate stays 'estimated', and a missing figure or comparison
    * is a state, never 0 or 0%. `fargateSpendBreakdown: true` only while the
    * Fargate breakdown flag is on (the Costs page's capability bit, L-4).
+   * Currency truth (FD-7): when the month-to-date read is not all in USD, spend
+   * carries no amount and says so (collectCosts, withoutNonUsdAmounts).
    */
   async getCostSummary(req: Request, res: Response): Promise<void> {
     const organizationId = (req as any).user?.organizationId;

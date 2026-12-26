@@ -197,6 +197,29 @@ describe('SystemIntelligenceService cost component -- consolidated monthly-spend
     expect(cost.reason).toContain('Based on AWS Cost Explorer billed spend for the last 30 days');
   });
 
+  it('currency truth (FD-7): a window day not in USD gives no score, no spend and the message; one before the window changes nothing', async () => {
+    const orgId = await insertOrgWithAwsAccount();
+    await insertActiveRecommendation(orgId, 'i-eur', 0.96);
+    const flagged = (index: number) => trend30d(25).map((p, i) => (i === index ? { ...p, currencyNotUsd: true as const } : p));
+    mockBilled(flagged(12));
+    const service = new SystemIntelligenceService();
+    stubSecurityAndObservability(service, 90, 60);
+    const result = await service.getSystemIntelligence(orgId);
+    expect(result.components.cost).toMatchObject({ score: null, insufficientData: true, state: 'unavailable' });
+    expect(result.components.cost.reason).toBe("Cost Explorer returned a currency that DevControl can't show here. Cost is not included in the overall score.");
+    expect(result.components.cost.monthlySpend).toBeUndefined();
+    expect(result.components.cost.costSource).toBeUndefined();
+    expect(JSON.stringify(result.components.cost)).not.toContain('$25');
+
+    jest.restoreAllMocks();
+    const other = await insertOrgWithAwsAccount();
+    await insertActiveRecommendation(other, 'i-usd', 0.96);
+    mockBilled(flagged(0));
+    const usd = new SystemIntelligenceService();
+    stubSecurityAndObservability(usd, 90, 60);
+    expect((await usd.getSystemIntelligence(other)).components.cost).toMatchObject({ score: 96, costSource: 'actual' });
+  });
+
   it('days Cost Explorer has not reported add nothing (as on Cost Intelligence)', async () => {
     const orgId = await insertOrgWithAwsAccount();
     await insertActiveRecommendation(orgId, 'i-gap', 10);

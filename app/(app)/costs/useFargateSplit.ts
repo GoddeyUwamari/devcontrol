@@ -19,6 +19,8 @@ export type FargateSplitState =
   | { kind: 'collapsed'; ecsMonthToDate: number; loaded: boolean }
   | { kind: 'loading' }
   | { kind: 'failed' }
+  /** Cost Explorer's amounts are not all in USD (FD-7): the message, no figure and no button. */
+  | { kind: 'currency' }
   | { kind: 'loaded'; data: FargateSpend }
 
 /**
@@ -33,11 +35,13 @@ export type FargateSplitState =
  *   taken back when it settles. So once the page is gone (no observer, the entry kept 4 h), an unscoped
  *   `queryClient.refetchQueries()` or `invalidateQueries({ refetchType: 'all' })` anywhere in the app skips it
  *   (React Query treats a `skipToken` entry as disabled): no request, and a 503 stays in the entry (review N-2).
+ * - Not in USD (FD-7), by the page's own trend or by the endpoint's answer: the message only, collapsed or open.
+ *   When the trend already says so, nothing is ever requested.
  * - 503 (flag off): hidden for the session, never requested again. not_connected and "no Fargate spend"
  *   (lineItems 0 with totals): hidden. 502 (including the backend's held failure), 409 and anything
  *   else: failed, no figure, no retry.
  */
-export function useFargateSplit({ orgId, utcDay, available, connected, ecsMonthToDate }: {
+export function useFargateSplit({ orgId, utcDay, available, connected, ecsMonthToDate, ecsCurrencyNotUsd = false }: {
   orgId: string | null | undefined
   utcDay: string
   /** The server's capability bit (CostSummary.fargateSpendBreakdown === true). */
@@ -45,6 +49,8 @@ export function useFargateSplit({ orgId, utcDay, available, connected, ecsMonthT
   connected: boolean
   /** The ECS month to date from the page's own trend read; null when missing. */
   ecsMonthToDate: number | null
+  /** That figure is not in USD (ecsMonthCurrencyNotUsd). */
+  ecsCurrencyNotUsd?: boolean
 }): { state: FargateSplitState; show: () => void; collapse: () => void } {
   const queryClient = useQueryClient()
   const queryKey = fargateSplitKey(orgId, utcDay)
@@ -71,14 +77,16 @@ export function useFargateSplit({ orgId, utcDay, available, connected, ecsMonthT
   const flagOff = query.error instanceof FargateSpendRequestError && query.error.status === 503
   const hidden = !eligible || flagOff || result?.kind === 'not_connected' || (result?.kind === 'data' && noFargateSpend(result.data))
 
+  const currencyNotUsd = ecsCurrencyNotUsd || result?.kind === 'currency_not_usd'
   const state: FargateSplitState = hidden ? { kind: 'hidden' }
+    : currencyNotUsd ? { kind: 'currency' }
     : !expanded ? { kind: 'collapsed', ecsMonthToDate: ecsMonthToDate!, loaded: result?.kind === 'data' }
     : query.fetchStatus === 'fetching' || (result === undefined && !query.isError) ? { kind: 'loading' }
     : result?.kind === 'data' ? { kind: 'loaded', data: result.data }
     : { kind: 'failed' }
 
   const show = () => {
-    if (!eligible) return
+    if (!eligible || ecsCurrencyNotUsd) return
     setOpenFor(entry)
     if (query.data !== undefined || query.fetchStatus === 'fetching') return
     void queryClient.fetchQuery(onClick)

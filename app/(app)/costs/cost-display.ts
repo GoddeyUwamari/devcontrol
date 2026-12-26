@@ -9,6 +9,7 @@
  * shown as $0.
  */
 import type { ContextSection, CostMonthOverMonthEvidence, CostMonthState, CostSpendEvidence } from '@/lib/types'
+import { COST_CURRENCY_NOT_SHOWN_TEXT } from '@/lib/cost-trend-basis'
 import { annualizeMonthly, formatSavingsCurrency, formatUsdCents } from '@/lib/utils'
 
 /** Cents precision, so a real sub-dollar amount never reads as "$0"; negatives (credits) keep their sign. */
@@ -43,6 +44,13 @@ export const COST_EXPLORER_NOT_READY_TEXT = "AWS Cost Explorer isn't ready for t
 export const COST_EXPLORER_NOT_READY_SUB = `Not available · ${COST_EXPLORER_NOT_READY_TEXT}`
 export function isCostExplorerNotReadyCode(code: string | null | undefined): boolean {
   return code === 'cost_explorer_not_enabled' || code === 'cost_explorer_not_ready'
+}
+
+export { COST_CURRENCY_NOT_SHOWN_TEXT }
+
+/** The month-to-date read is not all in USD: the summary carries no amount (month state reason currency_not_usd). */
+export function spendCurrencyNotUsd(section: ContextSection<CostSpendEvidence> | undefined): boolean {
+  return section?.data?.monthState?.reason?.code === 'currency_not_usd'
 }
 
 export interface SpendDisplay {
@@ -187,12 +195,13 @@ export function billedThroughInPeriod(section: ContextSection<CostSpendEvidence>
  * run-rate the backend falls back to) is never called spend.
  */
 export function describeStatsSpend(
-  stats: { monthlyAwsCost: number; costSource?: 'actual' | 'estimated'; costEstimateCoverage?: { pricedResources: number; totalResources: number; excludedResources?: number; pricedLambdaResources?: number } | null } | undefined,
+  stats: { monthlyAwsCost: number; costCurrencyNotUsd?: true; costSource?: 'actual' | 'estimated'; costEstimateCoverage?: { pricedResources: number; totalResources: number; excludedResources?: number; pricedLambdaResources?: number } | null } | undefined,
   { isLoading, isError }: QueryStatus
 ): SpendDisplay {
   const missing = (sub: string): SpendDisplay => ({ label: ACTUAL_SPEND_LABEL, value: '—', sub, amount: null, provenance: null })
   if (isLoading) return missing('Loading…')
   if (isError || !stats || !Number.isFinite(stats.monthlyAwsCost)) return missing('Could not be retrieved')
+  if (stats.costCurrencyNotUsd) return missing(COST_CURRENCY_NOT_SHOWN_TEXT)
   const amount = stats.monthlyAwsCost
   if (!statsHasSpendFigure(stats)) return missing(NO_SPEND_FIGURE_SUB)
   if (stats.costSource === 'actual') {
@@ -433,6 +442,8 @@ export function describeMonthOverMonth(
   const missing = (sub: string): MonthOverMonthDisplay => ({ value: '—', sub, changePercent: null, direction: null, includesToday: false })
   if (isLoading) return missing('Loading…')
   if (isError || !section || section.state === 'error') return missing('Comparison could not be retrieved')
+  // A compared day is not all in USD (FD-7): the backend's reason, word for word.
+  if (!section.data && section.reason === COST_CURRENCY_NOT_SHOWN_TEXT) return missing(COST_CURRENCY_NOT_SHOWN_TEXT)
   if ((section.state !== 'available' && section.state !== 'partial') || !section.data) {
     return missing(noFinishedDay
       ? `No comparison yet · ${LATEST_DAYS_REPORTING}`

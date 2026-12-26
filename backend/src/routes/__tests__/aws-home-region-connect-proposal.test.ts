@@ -87,14 +87,14 @@ const stsOk = () => ({
 });
 
 /** A Cost Explorer double: one page with these region amounts (strings, as Cost Explorer sends them). */
-function costExplorer(groups: Record<string, string> | Error) {
+function costExplorer(groups: Record<string, string> | Error, Unit: string | undefined = 'USD') {
   return {
     send: jest.fn(async (command: GetCostAndUsageCommand, _options?: { abortSignal?: AbortSignal }) => {
       expect(command).toBeInstanceOf(GetCostAndUsageCommand);
       if (groups instanceof Error) throw groups;
       return {
         $metadata: {},
-        ResultsByTime: [{ Groups: Object.entries(groups).map(([region, amount]) => ({ Keys: [region], Metrics: { UnblendedCost: { Amount: amount, Unit: 'USD' } } })) }],
+        ResultsByTime: [{ Groups: Object.entries(groups).map(([region, amount]) => ({ Keys: [region], Metrics: { UnblendedCost: { Amount: amount, Unit } } })) }],
       };
     }),
   };
@@ -257,6 +257,14 @@ describe('POST /api/aws/accounts: the home-region proposal (HR-D5, HR-D6)', () =
     connectTestHooks.costExplorer = costExplorer(Object.assign(new Error('Rate exceeded'), { name: 'ThrottlingException' }));
     expect((await call('POST', '/accounts', { roleArn: roleArnFor(uniqueAccountId()) })).status).toBe(201);
     expect(await proposalRow(orgId)).toMatchObject({ state: 'unavailable', proposal: null });
+  });
+
+  it('amounts in EUR (FD-7): unavailable is stored without a proposal; the connect succeeds and nothing is shown', async () => {
+    const { orgId } = await ownerOrg();
+    connectTestHooks.costExplorer = costExplorer({ 'eu-west-1': '90.00', 'us-east-1': '10.00' }, 'EUR');
+    expect((await call('POST', '/accounts', { roleArn: roleArnFor(uniqueAccountId()) })).status).toBe(201);
+    expect(await proposalRow(orgId)).toMatchObject({ state: 'unavailable', proposal: null });
+    expect((await call('GET', '/accounts')).body.home_region_proposal).toMatchObject({ state: 'unavailable', region: null, shares: [], current: null, non_region_amount: null });
   });
 
   it('an empty answer (no regional usage): no_signal exactly, no prompt (review L-1)', async () => {
