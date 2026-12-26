@@ -4,11 +4,16 @@
  */
 
 import { Request, Response } from 'express';
-import { organizationService } from '../services/organization.service';
+import { OrganizationHasServicesError, organizationService } from '../services/organization.service';
 import { auditRequestContext } from '../services/auditEvents.service';
 import { OrganizationAccessError, OrganizationRole } from '../services/organization-authorization';
 import type { WebSocketServer } from '../websocket/server';
 import { assertDestination, slackWebhookUrlError } from '../utils/safe-outbound';
+import { awsErrorForLog } from '../utils/aws-error-log';
+
+/** A delete that could not get its locks in time (55P03), or lost a deadlock (40P01): it changed nothing. */
+const WORKSPACE_BUSY_SQLSTATES: ReadonlySet<unknown> = new Set(['55P03', '40P01']);
+export const WORKSPACE_BUSY_MESSAGE = 'This workspace is busy right now. Nothing was changed. Please try again in a minute.';
 
 /**
  * Status for a failed membership operation: authorization/seat errors from
@@ -243,17 +248,24 @@ export class OrganizationController {
     try {
       const { id } = req.params;
 
-      await organizationService.deleteOrganization(id);
+      await organizationService.deleteOrganization(id, req.user!.userId);
 
       res.status(200).json({
         success: true,
         message: 'Organization deleted successfully',
       });
-    } catch (error: any) {
-      res.status(400).json({
-        success: false,
-        error: error.message || 'Failed to delete organization',
-      });
+    } catch (error: unknown) {
+      if (error instanceof OrganizationHasServicesError) {
+        res.status(400).json({ success: false, error: error.message });
+        return;
+      }
+      if (WORKSPACE_BUSY_SQLSTATES.has((error as { code?: unknown } | null)?.code)) {
+        res.status(503).json({ success: false, code: 'WORKSPACE_BUSY', error: WORKSPACE_BUSY_MESSAGE });
+        return;
+      }
+      // The error's name and SQLSTATE only: never its message, to the log or the client.
+      console.error('[Organizations] Delete failed:', awsErrorForLog(error));
+      res.status(500).json({ success: false, error: 'Failed to delete organization' });
     }
   }
 

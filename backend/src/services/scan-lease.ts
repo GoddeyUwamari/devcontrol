@@ -565,6 +565,23 @@ export class LeaseHeartbeat {
     if (this.lossReason) throw new LeaseLostError(this.lossReason, this.lease.key);
   }
 
+  /**
+   * checkpoint(), after reading the work's connection now instead of waiting for the
+   * next renewal: throws at once when it is no longer the active one (deleting the
+   * workspace retires it). For the start of a phase of AWS calls. A read that fails
+   * is logged and leaves the answer to the heartbeat, which counts its own failures.
+   */
+  async recheck(): Promise<void> {
+    this.checkpoint();
+    try {
+      const active = await this.onOwnConnection((client) => this.bounded(client, () => this.connectionActive(client)));
+      if (!active) this.markLost('account_changed');
+    } catch (error: unknown) {
+      console.error(`[ScanLease] Connection check of ${describeKey(this.lease.key)} failed; the heartbeat decides:`, errorMessage(error));
+    }
+    this.checkpoint();
+  }
+
   /** Stops renewing; an in-flight renewal is awaited (it is bounded, so this returns). Does not release. */
   async stop(): Promise<void> {
     if (this.timer) clearTimeout(this.timer);

@@ -19,10 +19,12 @@ import { WebSocketServer } from '../websocket/server';
 import { MetricsEvents } from '../services/metricsEvents';
 import { updateBusinessMetrics } from '../metrics';
 import { excludeDemoOrganizationSql } from '../demo/demo-workspace';
+import { excludeInactiveOrganizationSql } from '../organizations/active-workspace';
 
-/** excludeDemoOrganizationSql()'s output for any column, and nothing else. */
-const DEMO_ANTI_JOIN = new RegExp(
-  excludeDemoOrganizationSql('placeholder_column').replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace('placeholder_column', '[a-z_]+\\.[a-z_]+'),
+/** The two exclusion helpers' output for any column, and nothing else. */
+const EXCLUSION_SUBQUERIES = new RegExp(
+  [excludeDemoOrganizationSql, excludeInactiveOrganizationSql].map((helper) =>
+    helper('placeholder_column').replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace('placeholder_column', '[a-z_]+\\.[a-z_]+')).join('|'),
   'g'
 );
 
@@ -72,10 +74,11 @@ describe('the business-metrics loop emits no socket event', () => {
     expect(broadcast).not.toHaveBeenCalled();
     for (const method of metricsEventMethods) expect(method).not.toHaveBeenCalled();
     // It never even lists organizations: it has nobody to send to. The demo
-    // exclusion's anti-join (demo/demo-workspace.ts, exactly as the helper
-    // writes it) reads one flag to leave rows out; it lists no organization.
+    // and deleted-workspace exclusions (demo/demo-workspace.ts and
+    // organizations/active-workspace.ts, exactly as the helpers write them)
+    // read flags to leave rows out; they list no organization.
     expect(pool.query.mock.calls.map(([sql]) => sql)
-      .some((sql: string) => /FROM organizations/.test(sql.replace(DEMO_ANTI_JOIN, '')))).toBe(false);
+      .some((sql: string) => /FROM organizations/.test(sql.replace(EXCLUSION_SUBQUERIES, '')))).toBe(false);
   });
 });
 

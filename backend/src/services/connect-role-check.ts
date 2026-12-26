@@ -34,6 +34,7 @@
  * number, and, for the attempt the check gives up on only, AWS's message (server
  * log only, as before). Never the ExternalId or credentials.
  */
+import { isWorkspaceGuardRefusal } from '../organizations/active-workspace';
 import { assumeRoleAsPlatform, isPlatformAwsCredentialsUnavailable } from './platform-sts';
 import { isThrottlingError } from '../utils/awsCallPolicy';
 import { roleUniqueIdOf } from './connection-health';
@@ -188,13 +189,15 @@ const RETRIED: ReadonlySet<AssumeRoleErrorKind> = new Set(['trust_denied', 'tran
 /**
  * Checks that DevControl can assume `roleArn` with `externalId`. Never throws for
  * an AWS failure; returns the classified outcome. `context` names the caller in
- * logs and must carry no secret.
+ * logs and must carry no secret. `assertWorkspaceActive` runs before every attempt
+ * (platform-sts.ts); when it refuses, its error is thrown: AWS was not asked.
  */
 export async function checkConnectRole(params: {
   region: string;
   roleArn: string;
   externalId: string;
   context: string;
+  assertWorkspaceActive: () => Promise<void>;
   signal?: AbortSignal;
   policy?: RoleCheckPolicy;
   assume?: AssumeFn;
@@ -203,7 +206,7 @@ export async function checkConnectRole(params: {
 }): Promise<RoleCheckResult> {
   const policy = params.policy ?? DEFAULT_ROLE_CHECK_POLICY;
   const assume: AssumeFn = params.assume
-    ?? ((input, abortSignal) => assumeRoleAsPlatform(params.region, input, params.context, { abortSignal }));
+    ?? ((input, abortSignal) => assumeRoleAsPlatform(params.region, input, params.context, { assertWorkspaceActive: params.assertWorkspaceActive, abortSignal }));
   const input: AssumeRoleCommandInput = {
     RoleArn: params.roleArn,
     RoleSessionName: params.sessionName ?? 'devcontrol-validation',
@@ -222,6 +225,7 @@ export async function checkConnectRole(params: {
         : null;
       return { ok: true, attempts: attempt, credentials, roleUniqueId: roleUniqueIdOf(output?.AssumedRoleUser?.AssumedRoleId) };
     } catch (error: unknown) {
+      if (isWorkspaceGuardRefusal(error)) throw error;
       if (params.signal?.aborted) return { ok: false, failure: 'cancelled', attempts: attempt };
       const kind = classifyAssumeRoleError(error);
       const delay = roleCheckBackoffMs(attempt, policy);

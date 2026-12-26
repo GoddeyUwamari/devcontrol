@@ -1,6 +1,8 @@
 /**
  * Demo workspace PR-1a, behaviour: every org-selecting job and platform
  * aggregate leaves the demo organization out and still includes a real one.
+ * Soft-delete PR 1: the jobs and platform counts also leave a deleted and an
+ * inactive workspace out, except the reviewed exceptions, which still visit them.
  *
  * Each case runs in ONE transaction on a connection of its own, rolled back
  * at the end: the demo and real organizations, and every row they own, never
@@ -43,6 +45,7 @@ import { listScanRecoveryOrganizations } from '../services/custom-compliance.ser
 import { listActivationFunnelOrganizations } from '../services/activationFunnel.service';
 import { GracePeriodEnforcementJob } from '../jobs/grace-period-enforcement.job';
 import { listOrganizationIds } from '../jobs/github-app-events.job';
+import { ResourceDiscoveryJob } from '../jobs/resourceDiscovery.job';
 import { ScheduledReportsRepository } from '../repositories/scheduled-reports.repository';
 import { WeeklySummaryRepository } from '../repositories/weekly-summary.repository';
 import { onboardingService } from '../services/onboarding.service';
@@ -65,7 +68,7 @@ function dbConfig() {
 let seq = 0;
 const unique = (label: string) => `demo-excl-${label}-${process.pid}-${Date.now()}-${seq++}`;
 
-interface Orgs { client: Client; demo: string; real: string }
+interface Orgs { client: Client; demo: string; real: string; deleted: string; inactive: string }
 
 /** One transaction with a demo and a real organization; the module pool uses the same connection. */
 async function withOrgs(fn: (orgs: Orgs) => Promise<void>): Promise<void> {
@@ -82,8 +85,12 @@ async function withOrgs(fn: (orgs: Orgs) => Promise<void>): Promise<void> {
     };
     const demo = await org('demo', true);
     const real = await org('real', false);
+    const deleted = await org('deleted', false);
+    await client.query('UPDATE organizations SET deleted_at = NOW() WHERE id = $1', [deleted]);
+    const inactive = await org('inactive', false);
+    await client.query('UPDATE organizations SET is_active = false WHERE id = $1', [inactive]);
     mockCurrent = client;
-    await fn({ client, demo, real });
+    await fn({ client, demo, real, deleted, inactive });
   } finally {
     mockCurrent = null;
     await client.query('ROLLBACK').catch(() => undefined);
@@ -132,63 +139,83 @@ describe('org-selecting jobs leave the demo out and keep the real organization',
     ['RiskScoreSnapshotJob (listRiskSnapshotOrganizations)', (c: Client) => listRiskSnapshotOrganizations(c as never)],
     ['startup scan recovery (listScanRecoveryOrganizations)', (c: Client) => listScanRecoveryOrganizations(c as never)],
   ])('%s', async (_label, select) => {
-    await withOrgs(async ({ client, demo, real }) => {
+    await withOrgs(async ({ client, demo, real, deleted, inactive }) => {
       const ids = (await select(client)).map((r: { id: string }) => r.id);
       expect(ids).toContain(real);
       expect(ids).not.toContain(demo);
+      // Startup recovery closes a dead scan's own rows, so it still visits a deleted workspace (reviewed exception).
+      const visitsDeleted = _label.startsWith('startup');
+      for (const id of [deleted, inactive]) expect(ids.includes(id)).toBe(visitsDeleted);
+    });
+  });
+
+  it('ResourceDiscoveryJob: only the live workspace reaches the scan loop', async () => {
+    await withOrgs(async ({ client, demo, real, deleted, inactive }) => {
+      const job = new ResourceDiscoveryJob(asPool(client));
+      const scan = jest.spyOn(job, 'scanOrganizations').mockResolvedValue({} as never);
+      await job.triggerManualScan();
+      const ids = scan.mock.calls[0][0].map((o) => o.id);
+      expect(ids).toContain(real);
+      for (const id of [demo, deleted, inactive]) expect(ids).not.toContain(id);
     });
   });
 
   it('CostAnomalyDailyJob (listCostAnomalyDailyOrganizations): Pro and above only, never the demo', async () => {
-    await withOrgs(async ({ client, demo, real }) => {
+    await withOrgs(async ({ client, demo, real, deleted, inactive }) => {
       const source = { connect: async () => ({ query: client.query.bind(client), release: () => undefined }) };
       expect(await listCostAnomalyDailyOrganizations(source as never)).not.toContain(real); // free
       // The demo organization can hold no paid plan (organizations_demo_holds_no_billing_or_credentials); the
       // selection leaves it out by DEMO_EXCLUSION_SQL as well (the static inventory checks that).
-      await client.query(`UPDATE organizations SET subscription_tier = 'pro' WHERE id = $1`, [real]);
+      await client.query(`UPDATE organizations SET subscription_tier = 'pro' WHERE id = ANY($1)`, [[real, deleted, inactive]]);
       const ids = await listCostAnomalyDailyOrganizations(source as never);
       expect(ids).toContain(real);
-      expect(ids).not.toContain(demo);
+      for (const id of [demo, deleted, inactive]) expect(ids).not.toContain(id);
     });
   });
 
-  it('GitHubAppEventsJob (listOrganizationIds)', async () => {
-    await withOrgs(async ({ client, demo, real }) => {
+  it('GitHubAppEventsJob (listOrganizationIds): the retry leaves deleted workspaces out; the cleanup still visits them', async () => {
+    await withOrgs(async ({ client, demo, real, deleted, inactive }) => {
       const source = { connect: async () => ({ query: client.query.bind(client), release: () => undefined }) };
-      const ids = await listOrganizationIds(source as never);
-      expect(ids).toContain(real);
-      expect(ids).not.toContain(demo);
+      const retry = await listOrganizationIds(source as never, 'retry');
+      expect(retry).toContain(real);
+      for (const id of [demo, deleted, inactive]) expect(retry).not.toContain(id);
+      const cleanup = await listOrganizationIds(source as never, 'cleanup');
+      expect(cleanup).toEqual(expect.arrayContaining([real, deleted, inactive]));
+      expect(cleanup).not.toContain(demo);
     });
   });
 
   it('ScheduledReportsJob (findDueReports): a due demo report is never picked, even with the DB refusal disabled', async () => {
-    await withOrgs(async ({ client, demo, real }) => {
+    await withOrgs(async ({ client, demo, real, deleted, inactive }) => {
       // The migration refuses demo rows; disable that (in this transaction only) to test the job's own exclusion.
       await client.query('ALTER TABLE scheduled_reports DISABLE TRIGGER demo_workspace_refuse_row');
       const insert = `INSERT INTO scheduled_reports (organization_id, name, report_type, schedule_type, schedule_time, delivery_email, enabled, next_run_at)
                       VALUES ($1, $2, 'cost_summary', 'daily', '09:00', true, true, NOW() - interval '1 minute') RETURNING id`;
       const demoReport = (await client.query(insert, [demo, unique('demo-report')])).rows[0].id;
       const realReport = (await client.query(insert, [real, unique('real-report')])).rows[0].id;
+      const goneReports = [];
+      for (const org of [deleted, inactive]) goneReports.push((await client.query(insert, [org, unique('gone-report')])).rows[0].id);
       const due = (await new ScheduledReportsRepository(asPool(client)).findDueReports()).map((r) => r.id);
       expect(due).toContain(realReport);
-      expect(due).not.toContain(demoReport);
+      for (const id of [demoReport, ...goneReports]) expect(due).not.toContain(id);
     });
   });
 
   it('WeeklyAISummaryJob: a verified, opted-in demo owner is never a page entry or a recipient', async () => {
-    await withOrgs(async ({ client, demo, real }) => {
+    await withOrgs(async ({ client, demo, real, deleted, inactive }) => {
       // users.email_weekly_summary exists in production only (legacy backend/migrations/010), so, as
       // weekly-summary-recipient.test.ts does, session TEMP tables shadow the three tables the queries read.
       await client.query(`
         CREATE TEMP TABLE organizations (id uuid PRIMARY KEY, created_at timestamptz NOT NULL DEFAULT NOW(), deleted_at timestamptz,
-          is_demo boolean NOT NULL DEFAULT false) ON COMMIT DROP;
+          is_active boolean DEFAULT true, is_demo boolean NOT NULL DEFAULT false) ON COMMIT DROP;
         CREATE TEMP TABLE users (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), email text, full_name text,
           email_weekly_summary boolean, is_email_verified boolean, deleted_at timestamptz) ON COMMIT DROP;
         CREATE TEMP TABLE organization_memberships (organization_id uuid, user_id uuid, role text, created_at timestamptz DEFAULT NOW(),
           joined_at timestamptz, is_active boolean DEFAULT true, invitation_token text) ON COMMIT DROP;
       `);
-      await client.query(`INSERT INTO organizations (id, is_demo) VALUES ($1, true), ($2, false)`, [demo, real]);
-      for (const org of [demo, real]) {
+      await client.query(`INSERT INTO organizations (id, is_demo, is_active, deleted_at) VALUES
+        ($1, true, true, NULL), ($2, false, true, NULL), ($3, false, true, NOW()), ($4, false, false, NULL)`, [demo, real, deleted, inactive]);
+      for (const org of [demo, real, deleted, inactive]) {
         const { rows } = await client.query(
           `INSERT INTO users (email, full_name, is_email_verified, email_weekly_summary)
            VALUES ($1, 'weekly probe', true, true) RETURNING id`, [`${unique('owner')}@probe.invalid`]);
@@ -206,34 +233,37 @@ describe('org-selecting jobs leave the demo out and keep the real organization',
         after = page[page.length - 1];
       }
       expect(pages).toContain(real);
-      expect(pages).not.toContain(demo);
-      expect(await repository.getRecipients(demo, client as never)).toEqual([]);
+      for (const org of [demo, deleted, inactive]) {
+        expect(pages).not.toContain(org);
+        expect(await repository.getRecipients(org, client as never)).toEqual([]);
+      }
       expect(await repository.getRecipients(real, client as never)).toHaveLength(1);
     });
   });
 
-  it('GracePeriodEnforcementJob: a real organization past its grace is restricted; the demo cannot even enter grace', async () => {
-    await withOrgs(async ({ client, demo, real }) => {
+  it('GracePeriodEnforcementJob: a real organization past its grace is restricted, deleted or not (billing stays accurate: a reviewed exception); the demo cannot even enter grace', async () => {
+    await withOrgs(async ({ client, demo, real, deleted }) => {
       await client.query(
         `UPDATE organizations SET billing_lifecycle_state = 'grace_period', payment_failed_at = NOW() - interval '8 days',
-                                  grace_period_ends_at = NOW() - interval '1 day' WHERE id = $1`, [real]);
+                                  grace_period_ends_at = NOW() - interval '1 day' WHERE id = ANY($1)`, [[real, deleted]]);
       await client.query('SAVEPOINT demo_grace');
       await expect(client.query(
         `UPDATE organizations SET billing_lifecycle_state = 'grace_period', grace_period_ends_at = NOW() - interval '1 day' WHERE id = $1`,
         [demo])).rejects.toThrow(/organizations_demo_holds_no_billing_or_credentials/);
       await client.query('ROLLBACK TO SAVEPOINT demo_grace');
       await new GracePeriodEnforcementJob(asPool(client)).enforceExpiredGracePeriods();
-      const { rows } = await client.query(`SELECT id, billing_lifecycle_state FROM organizations WHERE id = ANY($1)`, [[demo, real]]);
-      expect(Object.fromEntries(rows.map((r) => [r.id, r.billing_lifecycle_state]))).toEqual({ [demo]: 'healthy', [real]: 'restricted' });
+      const { rows } = await client.query(`SELECT id, billing_lifecycle_state FROM organizations WHERE id = ANY($1)`, [[demo, real, deleted]]);
+      expect(Object.fromEntries(rows.map((r) => [r.id, r.billing_lifecycle_state]))).toEqual({ [demo]: 'healthy', [real]: 'restricted', [deleted]: 'restricted' });
     });
   });
 });
 
 describe('platform aggregates leave the demo out and count the real organization', () => {
   it('activation funnel organizations', async () => {
-    await withOrgs(async ({ client, demo, real }) => {
+    await withOrgs(async ({ client, demo, real, deleted }) => {
       const ids = await listActivationFunnelOrganizations(client as never);
       expect(ids).toContain(real);
+      expect(ids).toContain(deleted); // historical reporting is unchanged (FD-5)
       expect(ids).not.toContain(demo);
     });
   });
@@ -267,7 +297,7 @@ describe('platform aggregates leave the demo out and count the real organization
   it('business metrics (Prometheus gauges): demo services, deployments, alerts and cost recommendations are not counted', async () => {
     const errors = jest.spyOn(console, 'error').mockImplementation(() => undefined);
     try {
-      await withOrgs(async ({ client, demo, real }) => {
+      await withOrgs(async ({ client, demo, real, deleted, inactive }) => {
         const gauge = async (g: { get: () => Promise<{ values: Array<{ value: number; labels: Record<string, unknown> }> }> }, labels: Record<string, string> = {}) =>
           (await g.get()).values.find((v) => Object.entries(labels).every(([k, val]) => v.labels[k] === val))?.value ?? 0;
         const read = async () => {
@@ -298,7 +328,7 @@ describe('platform aggregates leave the demo out and count the real organization
             [unique('vol'), org]);
         };
         const base = await read();
-        await seed(demo);
+        for (const org of [demo, deleted, inactive]) await seed(org);
         expect(await read()).toEqual(base);
         await seed(real);
         const after = await read();
@@ -321,11 +351,14 @@ describe('platform aggregates leave the demo out and count the real organization
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/organizations/founding-count`;
     try {
-      await withOrgs(async ({ client, real }) => {
+      await withOrgs(async ({ client, real, deleted, inactive }) => {
         const count = async () => (await (await fetch(url)).json()).count as number;
         const base = await count();
         // The demo cannot be stored on a paid tier at all (its CHECK); a real paid organization counts.
         await client.query(`UPDATE organizations SET subscription_tier = 'pro' WHERE id = $1`, [real]);
+        expect(await count()).toBe(base + 1);
+        // Paid, but deleted or inactive: not a founding member.
+        await client.query(`UPDATE organizations SET subscription_tier = 'pro' WHERE id = ANY($1)`, [[deleted, inactive]]);
         expect(await count()).toBe(base + 1);
         const { rows } = await client.query(
           `SELECT count(*)::int AS n FROM organizations o WHERE o.subscription_tier != 'free' AND NOT (${DEMO_EXCLUSION_SQL})`);

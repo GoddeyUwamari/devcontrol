@@ -5,6 +5,7 @@ import { AccountSecurityFindingsRepository } from '../repositories/account-secur
 import { calculateRiskScore, RiskScore } from '../utils/riskScoring';
 import { CONNECTION_FENCE_STATEMENT_TIMEOUT_MS, currentConnectionIdentity, lockConnectionShared } from './aws-connection-fence';
 import { DEMO_EXCLUSION_SQL } from '../demo/demo-workspace';
+import { ACTIVE_WORKSPACE_SQL, lockActiveWorkspace } from '../organizations/active-workspace';
 
 type SeverityCounts = { critical: number; high: number; medium: number; low: number };
 
@@ -34,12 +35,13 @@ export interface RiskScoreTrendResponse {
 }
 
 /**
- * The organizations the daily risk snapshot covers: every active one except
- * the demo organization (demo/demo-workspace.ts).
+ * The organizations the daily risk snapshot covers: every active
+ * workspace (organizations/active-workspace.ts) except the demo
+ * (demo/demo-workspace.ts).
  */
 export async function listRiskSnapshotOrganizations(executor: Pool | PoolClient): Promise<Array<{ id: string; name: string }>> {
   const { rows } = await executor.query<{ id: string; name: string }>(
-    `SELECT o.id, o.name FROM organizations o WHERE o.is_active = true AND ${DEMO_EXCLUSION_SQL}`
+    `SELECT o.id, o.name FROM organizations o WHERE ${ACTIVE_WORKSPACE_SQL} AND ${DEMO_EXCLUSION_SQL}`
   );
   return rows;
 }
@@ -150,7 +152,8 @@ export class RiskTrackingService {
    * connection lock is held from the first read to the commit, so no connection
    * change can land between what was read and what is recorded. With no eligible
    * AWS connection nothing is recorded: AWS-derived rows left from a connection
-   * that is no longer active are not scored.
+   * that is no longer active are not scored. A workspace deleted since it was
+   * picked records nothing either.
    */
   private async storeDailySnapshotFenced(organizationId: string, client: PoolClient): Promise<boolean> {
     await client.query('BEGIN');
@@ -158,8 +161,9 @@ export class RiskTrackingService {
       // The same per-statement limit as every other connection-fenced transaction.
       await client.query(`SET LOCAL statement_timeout = ${CONNECTION_FENCE_STATEMENT_TIMEOUT_MS}`);
       await lockConnectionShared(client, organizationId);
+      const active = await lockActiveWorkspace(client, organizationId);
       const connection = await currentConnectionIdentity(client, organizationId);
-      const stored = connection !== null && (await this.storeDailySnapshotIn(organizationId, client));
+      const stored = active && connection !== null && (await this.storeDailySnapshotIn(organizationId, client));
       await client.query('COMMIT');
       return stored;
     } catch (error) {

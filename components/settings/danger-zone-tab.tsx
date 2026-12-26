@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { Trash2, AlertTriangle, Loader2 } from "lucide-react";
+import { Trash2, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import type { Organization } from "@/lib/services/organizations.service";
 import { organizationsService } from "@/lib/services/organizations.service";
@@ -21,11 +21,24 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Alert, AlertDescription } from "@/components/ui/alert";
 import { logError } from "@/lib/safe-log";
 
 interface DangerZoneTabProps {
   organization: Organization;
+}
+
+/**
+ * What deleting does (FD-4, approved copy). A delete is soft: data is kept, so
+ * never say it is erased or permanent. Shown on the card and in the dialog.
+ */
+function DeleteEffect({ name }: { name: string }) {
+  return (
+    <>
+      This deletes <strong className="text-foreground">{name}</strong> for
+      everyone in it. DevControl disconnects from its AWS account and scans
+      stop. You can&apos;t undo this yourself.
+    </>
+  );
 }
 
 export function DangerZoneTab({ organization }: DangerZoneTabProps) {
@@ -39,7 +52,7 @@ export function DangerZoneTab({ organization }: DangerZoneTabProps) {
 
   const handleDeleteOrganization = async () => {
     if (!isConfirmValid) {
-      toast.error("Please type the organization name correctly");
+      toast.error("Please type the workspace name correctly");
       return;
     }
 
@@ -47,8 +60,8 @@ export function DangerZoneTab({ organization }: DangerZoneTabProps) {
     try {
       await organizationsService.delete(organization.id);
 
-      toast.success("Organization deleted", {
-        description: "The organization and all its data have been permanently deleted.",
+      toast.success("Workspace deleted", {
+        description: "Nobody can open it anymore, and its AWS scans have stopped.",
       });
 
       // Refresh organizations list
@@ -71,7 +84,7 @@ export function DangerZoneTab({ organization }: DangerZoneTabProps) {
       const message =
         error.response?.data?.error ||
         error.response?.data?.message ||
-        "Failed to delete organization";
+        "Failed to delete workspace";
       toast.error("Delete failed", {
         description: message,
       });
@@ -86,36 +99,19 @@ export function DangerZoneTab({ organization }: DangerZoneTabProps) {
         <CardHeader>
           <CardTitle className="text-destructive">Danger Zone</CardTitle>
           <CardDescription>
-            Irreversible and destructive actions
+            Delete this workspace
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-6">
-          {/* Warning Alert */}
-          <Alert variant="destructive">
-            <AlertTriangle className="h-4 w-4" />
-            <AlertDescription>
-              <strong>Warning:</strong> Actions in this section are permanent and
-              cannot be undone. Please proceed with caution.
-            </AlertDescription>
-          </Alert>
-
-          {/* Delete Organization Section */}
+          {/* Delete Workspace Section */}
           <div className="rounded-lg border border-destructive/50 p-6 space-y-4">
             <div>
               <h3 className="text-lg font-semibold text-destructive mb-2">
-                Delete Organization
+                Delete Workspace
               </h3>
               <p className="text-sm text-muted-foreground">
-                Once you delete an organization, there is no going back. This will
-                permanently delete:
+                <DeleteEffect name={organization.name} />
               </p>
-              <ul className="mt-2 text-sm text-muted-foreground space-y-1 list-disc list-inside">
-                <li>All services and deployments</li>
-                <li>All infrastructure resources</li>
-                <li>All team members and invitations</li>
-                <li>All settings and integrations</li>
-                <li>All historical data and metrics</li>
-              </ul>
             </div>
 
             <div className="pt-4 border-t border-destructive/20">
@@ -125,7 +121,7 @@ export function DangerZoneTab({ organization }: DangerZoneTabProps) {
                 className="w-full sm:w-auto"
               >
                 <Trash2 className="mr-2 h-4 w-4" />
-                Delete this organization
+                Delete this workspace
               </Button>
             </div>
           </div>
@@ -149,25 +145,18 @@ export function DangerZoneTab({ organization }: DangerZoneTabProps) {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle className="text-destructive">
-              Delete organization permanently?
+              Delete this workspace?
             </AlertDialogTitle>
             <AlertDialogDescription asChild>
               <div className="space-y-4">
                 <p>
-                  This action <strong>cannot be undone</strong>. This will
-                  permanently delete the{" "}
-                  <strong className="text-foreground">{organization.name}</strong>{" "}
-                  organization and all associated data.
+                  <DeleteEffect name={organization.name} />
                 </p>
-
-                <Alert variant="destructive">
-                  <AlertTriangle className="h-4 w-4" />
-                  <AlertDescription>
-                    <strong>Warning:</strong> All services, deployments,
-                    infrastructure resources, and team member access will be
-                    permanently lost.
-                  </AlertDescription>
-                </Alert>
+                <p>
+                  The workspace&apos;s data, including billing and audit records,
+                  is not erased. This does not cancel a paid plan. To stop
+                  billing, cancel your plan first in Billing.
+                </p>
 
                 <div className="space-y-2">
                   <Label htmlFor="confirm">
@@ -187,7 +176,7 @@ export function DangerZoneTab({ organization }: DangerZoneTabProps) {
                   />
                   {confirmText && !isConfirmValid && (
                     <p className="text-sm text-destructive">
-                      Organization name doesn't match
+                      Workspace name doesn&apos;t match
                     </p>
                   )}
                 </div>
@@ -214,7 +203,7 @@ export function DangerZoneTab({ organization }: DangerZoneTabProps) {
               ) : (
                 <>
                   <Trash2 className="mr-2 h-4 w-4" />
-                  Delete Organization
+                  Delete Workspace
                 </>
               )}
             </AlertDialogAction>

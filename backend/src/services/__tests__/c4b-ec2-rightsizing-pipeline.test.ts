@@ -188,8 +188,11 @@ describe('PR-2 fix round (L-2): the caller\'s scan lease reaches the rightsizing
     switchOn();
     connect();
     const checkpoint = jest.fn();
-    await costOptimizationService.analyzeAllResources(ORG, undefined, { checkpoint });
-    expect(checkpoint).toHaveBeenCalledTimes(1);
+    const onCall = jest.fn();
+    await costOptimizationService.analyzeAllResources(ORG, undefined, { checkpoint, onCall });
+    // Before each AWS call (soft-delete PR 1), before the readiness save, and once at the end of the pass.
+    expect(onCall.mock.calls.length).toBeGreaterThan(0);
+    expect(checkpoint).toHaveBeenCalledTimes(onCall.mock.calls.length + 2);
     expect(checkpoint.mock.invocationCallOrder[0]).toBeLessThan((memory.store.saveReadiness as jest.Mock).mock.invocationCallOrder[0]);
     expect(memory.saved).toHaveLength(1);
   });
@@ -201,6 +204,17 @@ describe('PR-2 fix round (L-2): the caller\'s scan lease reaches the rightsizing
     await expect(costOptimizationService.analyzeAllResources(ORG, undefined, { checkpoint })).rejects.toBeInstanceOf(LeaseLostError);
     expect(memory.store.saveReadiness).not.toHaveBeenCalled();
     expect(memory.saved).toHaveLength(0);
+  });
+
+  it('lease lost once Compute Optimizer has answered: still no readiness saved, and the pass stops with LeaseLostError', async () => {
+    switchOn();
+    const { computeOptimizer } = connect();
+    const checkpoint = jest.fn(() => {
+      if (computeOptimizer.calls.length > 0) throw new LeaseLostError('account_changed', { table: 'job_leases', organizationId: ORG, jobName: 'placeholder' });
+    });
+    await expect(costOptimizationService.analyzeAllResources(ORG, undefined, { checkpoint })).rejects.toBeInstanceOf(LeaseLostError);
+    expect(computeOptimizer.calls).toHaveLength(1);
+    expect(memory.store.saveReadiness).not.toHaveBeenCalled();
   });
 
   it('both production callers pass their lease check (the discovery scan; the analyze route)', () => {

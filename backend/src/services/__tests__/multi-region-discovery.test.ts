@@ -31,6 +31,7 @@ import { AWSResourceDiscoveryService, MultiRegionTiming, multiRegionAtStartOf } 
 import * as switchModule from '../../repositories/multi-region-switch.repository';
 import * as regionRunModule from '../region-run';
 import { AWSClientFactory } from '../aws-client-factory.service';
+import { organizationService } from '../organization.service';
 import costOptimizationService from '../cost-optimization.service';
 import { DISCOVERY_INTERRUPTED_MESSAGE, LeaseSession, LeaseTiming } from '../scan-session';
 import * as scanSessionModule from '../scan-session';
@@ -2442,3 +2443,51 @@ describe('D3: multi-region switched off while a scan runs', () => {
   }, 60_000);
 });
 
+describe('the workspace is deleted while its scan runs (soft-delete PR 1, D3)', () => {
+  const remove = (orgId: string) => organizationService.deleteOrganization(orgId, '00000000-0000-4000-8000-0000000000b1');
+  /** With the production heartbeat (60 s), so only the checks before each phase can stop these scans. */
+  const slowHeartbeat = (svc: AWSResourceDiscoveryService) => { (svc as any).leaseTiming = {}; return svc; };
+  /** `answer`, deleting the workspace first, the first time it is asked. */
+  const deleting = (orgId: () => string, log: () => Call[], answer: unknown) => {
+    const seen = { callsBefore: -1 };
+    return { seen, answer: async () => {
+      if (seen.callsBefore < 0) { await remove(orgId()); seen.callsBefore = log().length; }
+      return answer;
+    } };
+  };
+
+  it.each([
+    ['the region list', 'ec2', 'DescribeRegionsCommand', REGION_LIST],
+    ['the EC2, EBS and RDS listings (their last call)', 'rds', 'DescribeDBInstancesCommand', { DBInstances: [] }],
+    ['the S3 listing', 's3', 'ListBucketsCommand', { Buckets: [] }],
+    ['the Lambda and load balancer listings (their last call)', 'elb', 'DescribeLoadBalancersCommand', { LoadBalancers: [] }],
+    ['the security group scan', 'ec2', 'DescribeSecurityGroupsCommand', { SecurityGroups: [] }],
+    ['the IAM scan', 'iam', 'ListUsersCommand', { Users: [] }],
+  ])('home region only, deleted during %s: no AWS call follows', async (_label, client, command, reply) => {
+    quietConsole();
+    const orgId = await insertOrg({ flag: false });
+    let log: Call[] = [];
+    const hook = deleting(() => orgId, () => log, reply);
+    const aws = mockAws({ [HOME]: { [client]: { [command]: hook.answer } } as RegionAnswers });
+    log = aws.log;
+    await expect(slowHeartbeat(service()).discoverAllResources(orgId)).rejects.toMatchObject({ reason: 'account_changed' });
+    expect(hook.seen.callsBefore).toBeGreaterThan(0);
+    expect(log.slice(hook.seen.callsBefore)).toEqual([]);
+    expect(aws.cost).not.toHaveBeenCalled();
+    expect(await job(orgId)).toMatchObject({ status: 'failed' });
+  });
+
+  it('every region: deleted while the first is scanned, no other region starts, and no later phase does', async () => {
+    quietConsole();
+    const orgId = await insertOrg();
+    let log: Call[] = [];
+    const hook = deleting(() => orgId, () => log, { LoadBalancers: [] });
+    const aws = mockAws({ [HOME]: { elb: { DescribeLoadBalancersCommand: hook.answer } } });
+    log = aws.log;
+    await expect(slowHeartbeat(service({ regionPool: 1 })).discoverAllResources(orgId)).rejects.toMatchObject({ reason: 'account_changed' });
+    const after = log.slice(hook.seen.callsBefore);
+    expect(after.filter((call) => call.region !== HOME)).toEqual([]);
+    expect(after.filter((call) => call.client === 'iam')).toEqual([]);
+    expect(aws.cost).not.toHaveBeenCalled();
+  });
+});

@@ -18,6 +18,8 @@ import {
 } from './organization-authorization';
 import { auditEvents, AuditRequestContext } from './auditEvents.service';
 import { seedNewWorkspaceDefaults } from '../repositories/new-workspace-defaults.repository';
+import { retireConnection } from '../repositories/aws-accounts.repository';
+import { withConnectionChange } from './aws-connection-fence';
 
 interface CreateOrganizationData {
   name: string;
@@ -40,6 +42,14 @@ interface InviteUserData {
   // Untrusted request input -- validated at runtime in inviteUser().
   role: unknown;
   invitedBy: string;
+}
+
+/** Refused: the workspace still has services. The message is shown to the owner. */
+export class OrganizationHasServicesError extends Error {
+  constructor(serviceCount: number) {
+    super(`Cannot delete organization with ${serviceCount} active services. Please delete all services first.`);
+    this.name = 'OrganizationHasServicesError';
+  }
 }
 
 export class OrganizationService {
@@ -269,27 +279,36 @@ export class OrganizationService {
   }
 
   /**
-   * Delete organization (soft delete)
+   * Delete a workspace (soft delete) and retire its AWS connection, in ONE
+   * transaction: either both happen or neither does. Its data is not erased and
+   * its subscription is not cancelled.
+   *
+   * The transaction holds the organization's connection lock EXCLUSIVE
+   * (aws-connection-fence.ts), so it waits for fenced writes already running, and
+   * a connect or a write that starts later sees the deleted workspace. Then the
+   * organization row is locked FOR UPDATE, which waits for guarded writes
+   * (organizations/active-workspace.ts) and uncommitted service inserts. Lock
+   * order: connection lock, then organization row.
+   *
+   * Throws OrganizationHasServicesError, or the database's own error (55P03 when a
+   * lock was not free in time, 40P01 on a deadlock): nothing was changed. Deleting
+   * a workspace that is already deleted succeeds and changes nothing.
+   *
+   * A scan already running stops writing at once, but may go on calling AWS until
+   * its lease heartbeat notices, normally within about a minute (accepted, D3).
    */
-  async deleteOrganization(organizationId: string): Promise<void> {
-    // Check if organization has any services
-    const servicesResult = await pool.query(
-      'SELECT COUNT(*) FROM services WHERE organization_id = $1',
-      [organizationId]
-    );
+  async deleteOrganization(organizationId: string, deletedByUserId: string): Promise<void> {
+    await withConnectionChange(pool, organizationId, async (client) => {
+      const { rows } = await client.query('SELECT deleted_at FROM organizations WHERE id = $1 FOR UPDATE', [organizationId]);
+      if (rows.length === 0 || rows[0].deleted_at !== null) return;
 
-    const serviceCount = parseInt(servicesResult.rows[0].count);
+      const services = await client.query('SELECT COUNT(*) FROM services WHERE organization_id = $1', [organizationId]);
+      const serviceCount = parseInt(services.rows[0].count);
+      if (serviceCount > 0) throw new OrganizationHasServicesError(serviceCount);
 
-    if (serviceCount > 0) {
-      throw new Error(
-        `Cannot delete organization with ${serviceCount} active services. Please delete all services first.`
-      );
-    }
-
-    await pool.query(
-      'UPDATE organizations SET deleted_at = NOW() WHERE id = $1',
-      [organizationId]
-    );
+      await retireConnection(client, organizationId, deletedByUserId);
+      await client.query('UPDATE organizations SET deleted_at = NOW() WHERE id = $1 AND deleted_at IS NULL', [organizationId]);
+    });
   }
 
   /**

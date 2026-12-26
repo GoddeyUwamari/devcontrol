@@ -1,5 +1,6 @@
 import { Pool, PoolClient } from 'pg';
 import { excludeDemoOrganizationSql } from '../demo/demo-workspace';
+import { excludeInactiveOrganizationSql } from '../organizations/active-workspace';
 
 export interface ScheduledReport {
   id: string;
@@ -180,7 +181,8 @@ export class ScheduledReportsRepository {
    * Find all due reports across all organizations (for cron job)
    * Returns enabled reports where next_run_at <= NOW(), never the demo
    * organization's (it cannot hold one: admin migration 202611141200 refuses
-   * the row; excluded here all the same, like every job).
+   * the row; excluded here all the same, like every job), and never a deleted or
+   * inactive workspace's.
    */
   async findDueReports(): Promise<ScheduledReport[]> {
     const query = `
@@ -189,6 +191,7 @@ export class ScheduledReportsRepository {
         AND next_run_at IS NOT NULL
         AND next_run_at <= NOW()
         AND ${excludeDemoOrganizationSql('scheduled_reports.organization_id')}
+        AND ${excludeInactiveOrganizationSql('scheduled_reports.organization_id')}
       ORDER BY next_run_at ASC
     `;
 

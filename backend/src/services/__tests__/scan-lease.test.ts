@@ -893,6 +893,24 @@ describe('scan-lease: L8 heartbeat', () => {
     });
   });
 
+  it('recheck: an active connection passes; a retired one is lost at once, without a renewal; a failed read leaves it to the heartbeat', async () => {
+    await withSchema(async (env) => {
+      const org = await env.organization(ACCOUNT_A);
+      const db = await env.connection(org);
+      const lease = (await acquireScanLease(db, scanKey(org), 'h'))!;
+      jest.spyOn(console, 'error').mockImplementation(() => undefined);
+      const refused = new LeaseHeartbeat({ connect: async () => { throw new Error('connection refused'); } }, lease);
+      for (let i = 0; i <= MAX_CONSECUTIVE_RENEW_ERRORS; i++) await refused.recheck();
+      expect(refused.lost).toBe(false);
+      const heartbeat = new LeaseHeartbeat(env.pool(), lease);
+      await heartbeat.recheck();
+      expect(heartbeat.lost).toBe(false);
+      await env.admin.query(`UPDATE ${env.schema}.aws_accounts SET status = 'disconnected' WHERE org_id = $1`, [org]);
+      await expect(heartbeat.recheck()).rejects.toMatchObject({ code: 'SCAN_LEASE_LOST', reason: 'account_changed' });
+      expect(heartbeat.lost).toBe(true);
+    });
+  });
+
   it('F3: a renewal that cannot complete is cut off by its statement timeout and settles as an error; stop() returns', async () => {
     await withSchema(async (env) => {
       const org = await env.organization();
