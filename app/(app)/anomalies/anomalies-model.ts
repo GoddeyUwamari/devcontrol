@@ -376,6 +376,21 @@ export function currencyRefused(coverage: ReadonlyArray<AccountCoverage>): boole
   return coverage.some((c) => c.lastDetection?.outcome === 'failed' && c.lastDetection.errorCode === 'currency_not_usd')
 }
 
+/**
+ * What "All accounts" shows (founder ruling R4-1, 2026-12-25): everything except a FORMER
+ * account whose latest check was refused for its currency. That account is never checked again,
+ * so its refusal must not stand for the connected account, and its stored amounts may not be
+ * dollars, so its days, counts and coverage are left out. Selecting it still shows the message.
+ * With no known connected account nothing is left out: a refused account then still gives the
+ * message, never a page that looks as if nothing was found.
+ */
+export function allAccountsList(list: AnomalyList, connectedAccountId: string | null): AnomalyList {
+  if (connectedAccountId === null) return list
+  const left = new Set(list.coverage.filter((c) => c.awsAccountId !== connectedAccountId && currencyRefused([c])).map((c) => c.awsAccountId))
+  if (left.size === 0) return list
+  return { ...list, coverage: list.coverage.filter((c) => !left.has(c.awsAccountId)), days: list.days.filter((d) => !left.has(d.awsAccountId)) }
+}
+
 export type PageState =
   | { kind: 'not_checked' }
   /** startsAround null: no finished day with spend yet, so no date can be given (it would move forward every day). */

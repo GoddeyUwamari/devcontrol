@@ -19,7 +19,7 @@ import { organizationsService } from '@/lib/services/organizations.service'
 import costAnomaliesService, { type AnomalyDetail, type AnomalyList, statusOf } from '@/lib/services/cost-anomalies.service'
 import {
   type AnomalyGroup, type Filters, type TabKey, DEFAULT_FILTERS, PERIODS, TABS,
-  accountLabel, actionResultText, checkedAt, checkedDaysLabel, connectedCoverage, consolidatedBillLabel, currencyRefused, detailChartPoints, coverageFor, creditBanner, creditBannerCandidates, creditBannerText,
+  accountLabel, actionResultText, allAccountsList, checkedAt, checkedDaysLabel, connectedCoverage, consolidatedBillLabel, currencyRefused, detailChartPoints, coverageFor, creditBanner, creditBannerCandidates, creditBannerText,
   dayLabel, evaluatedDays, failureReason, filterDays, formatMoney, groupDays, groupOf, groupsForTab, lastFailure, nextUnflaggedDay, nothingFlaggedText, pageFinishedThrough,
   pageState, relativeTime, serviceLabel, servicesChecked, severityCountsLabel, spendChanges, summaryOf, tabCounts, tooNewServices, withdrawnChartPoints,
   type TrendPoint, type ActionSpec, SEVERITY_LABEL,
@@ -67,16 +67,18 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
     .sort((a, b) => accountName(a).localeCompare(accountName(b))), [list, accountName])
 
   // Everything below follows the account filter; the cards also ignore severity, service and period (last 30 finished days).
-  const coverage = coverageFor(list, filters.account)
+  // Under "All accounts" a former account refused for its currency is left out (R4-1): `view`, never `list`, feeds the figures.
+  const view = useMemo(() => (filters.account === 'all' ? allAccountsList(list, accounts.connectedAccountId) : list), [list, filters.account, accounts.connectedAccountId])
+  const coverage = coverageFor(view, filters.account)
   const state = pageState(coverage)
-  const accountDays = useMemo(() => list.days.filter((d) => filters.account === 'all' || d.awsAccountId === filters.account), [list.days, filters.account])
-  const summary = useMemo(() => summaryOf(list.days, filters.account, throughDay), [list.days, filters.account, throughDay])
-  const shown = useMemo(() => groupDays(filterDays(list.days, filters, throughDay)), [list.days, filters, throughDay])
+  const accountDays = useMemo(() => view.days.filter((d) => filters.account === 'all' || d.awsAccountId === filters.account), [view.days, filters.account])
+  const summary = useMemo(() => summaryOf(view.days, filters.account, throughDay), [view.days, filters.account, throughDay])
+  const shown = useMemo(() => groupDays(filterDays(view.days, filters, throughDay)), [view.days, filters, throughDay])
   const counts = tabCounts(shown)
   const rows = groupsForTab(shown, tab)
   const services = useMemo(() => [...new Set(accountDays.map((d) => d.service))].sort((a, b) => serviceLabel(a).localeCompare(serviceLabel(b))), [accountDays])
   const [expanded, setExpanded] = useState<Set<string>>(() => {
-    const firstMulti = groupsForTab(groupDays(filterDays(list.days, DEFAULT_FILTERS, throughDay)), 'open').find((g) => g.days.length > 1)
+    const firstMulti = groupsForTab(groupDays(filterDays(view.days, DEFAULT_FILTERS, throughDay)), 'open').find((g) => g.days.length > 1)
     return new Set(firstMulti ? [firstMulti.key] : [])
   })
   const toggle = (key: string) => setExpanded((s) => { const n = new Set(s); if (n.has(key)) n.delete(key); else n.add(key); return n })
@@ -95,7 +97,8 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
   // "Spend changes by service": the existing 90-day trend (connected account only).
   const orgId = organization?.id ?? null
   const trend = useQuery({ queryKey: TREND_KEY(orgId), queryFn: fetchTrend, enabled: orgId !== null, staleTime: 5 * 60_000, refetchOnWindowFocus: false, retry: false })
-  // Currency truth (FD-7): the trend is not all in USD, or the latest check was refused for that. The cards, the stored
+  // Currency truth (FD-7): the trend is not all in USD, or the latest check was refused for that (the
+  // connected account's, or the selected account's). The cards, the stored
   // findings and their panel then give way to the message; no figure is shown as dollars it may not be.
   const trendNotUsd = anyPointNotUsd(trend.data ?? [])
   const refused = currencyRefused(coverage) || (trendNotUsd && (filters.account === 'all' || filters.account === accounts.connectedAccountId))
@@ -146,7 +149,7 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
 
   // Detail panel: tracked by its day ids, so it follows the days through status changes. One status per panel (N-2): if a
   // re-read leaves its days with different statuses, it keeps the days with the status of the first one it opened on.
-  const tracked = panelIds ? list.days.filter((d) => panelIds.includes(d.id)) : []
+  const tracked = panelIds ? view.days.filter((d) => panelIds.includes(d.id)) : []
   const lead = tracked.find((d) => d.id === panelIds?.[0]) ?? tracked[0]
   const panelDays = lead ? tracked.filter((d) => d.status === lead.status) : []
   const panelGroup: AnomalyGroup | null = panelDays.length ? groupOf(panelDays) : null
