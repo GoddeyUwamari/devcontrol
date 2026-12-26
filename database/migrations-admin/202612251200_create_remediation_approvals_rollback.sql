@@ -10,7 +10,7 @@
 -- 202611051200_aws_disconnect_expand, whose objects it uses.
 --
 -- Restores remediation_executions and remediation_step_claims to their
--- 202611051200 shape, drops the seven marked tables and the marked functions
+-- 202611051200 shape and grants, drops the seven marked tables and the marked functions
 -- (never with CASCADE) and deletes the schema_migrations row. The role
 -- devcontrol_remediation_purge stays, with no privilege left in this database:
 -- roles belong to the whole server, and another database may use it.
@@ -39,7 +39,7 @@ BEGIN
     EXECUTE format('SELECT EXISTS (SELECT 1 FROM public.%I)', t) INTO filled;
     IF filled THEN RAISE EXCEPTION '% holds rows -- refusing to roll back.', t; END IF;
   END LOOP;
-  FOREACH f IN ARRAY ARRAY['remediation_purge(text,integer)', 'remediation_purge_is_held(uuid)', 'remediation_step_claim_guard()',
+  FOREACH f IN ARRAY ARRAY['remediation_purge(text,integer)', 'remediation_purge_is_held(uuid)', 'remediation_step_claim_guard()', 'remediation_execution_guard()',
                            'remediation_approval_guard()', 'remediation_approval_stamp()', 'remediation_pause_state_guard()'] LOOP
     IF NOT starts_with(COALESCE(obj_description(to_regprocedure('public.' || f), 'pg_proc'), ''), marker) THEN
       RAISE EXCEPTION '% is missing or was not created by the paired migration -- refusing to proceed.', f;
@@ -52,6 +52,7 @@ DROP TABLE public.remediation_snapshots;
 DROP TABLE public.remediation_verifications;
 
 DROP TRIGGER remediation_step_claim_guard ON public.remediation_step_claims;
+DROP TRIGGER remediation_execution_guard ON public.remediation_executions;
 ALTER TABLE public.remediation_step_claims
   DROP CONSTRAINT remediation_step_claims_execution_org_fk,
   DROP CONSTRAINT remediation_step_claims_sent_once,
@@ -79,9 +80,14 @@ DROP TABLE public.remediation_pause_states;
 DROP FUNCTION public.remediation_purge(TEXT, INTEGER);
 DROP FUNCTION public.remediation_purge_is_held(UUID);
 DROP FUNCTION public.remediation_step_claim_guard();
+DROP FUNCTION public.remediation_execution_guard();
 DROP FUNCTION public.remediation_approval_guard();
 DROP FUNCTION public.remediation_approval_stamp();
 DROP FUNCTION public.remediation_pause_state_guard();
+
+-- Back to the table-wide UPDATE of 202611051200. A REVOKE on the table also removes the column grants.
+REVOKE UPDATE ON TABLE public.remediation_executions, public.remediation_step_claims FROM devcontrol;
+GRANT UPDATE ON TABLE public.remediation_executions, public.remediation_step_claims TO devcontrol;
 
 REVOKE ALL ON TABLE public.remediation_executions, public.remediation_step_claims FROM devcontrol_remediation_purge;
 REVOKE SELECT (id, deleted_at) ON TABLE public.organizations FROM devcontrol_remediation_purge;

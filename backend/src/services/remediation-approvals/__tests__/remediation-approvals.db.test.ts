@@ -145,6 +145,98 @@ describe('an approval is used once (Q10)', () => {
   });
 });
 
+describe("one run per approval, whatever the application does (review M-1)", () => {
+  /** Two used approvals in one workspace, each with its run; the first run has claimed the stop. */
+  async function twoRuns() {
+    const ws = await fx.workspace();
+    const used = await approve(ws);
+    const { executionId } = await service.claimApproval(deps(ws), ws.id, ws.admin, used);
+    const { fencingToken } = await service.claimStep(deps(ws), ws.id, executionId, 'stop_instances');
+    await admin.query(`UPDATE remediation_approvals SET status = 'executed', closed_at = now(), closed_reason = 'done' WHERE id = $1`, [used]);
+    const other = await approve(ws);
+    return { ws, used, other, executionId, fencingToken };
+  }
+
+  it("the review's attack, as devcontrol by direct SQL: a used run cannot be moved to another approval, so no second stop is claimed", async () => {
+    const ws = await fx.workspace();
+    const used = await approve(ws);
+    const { executionId } = await service.claimApproval(deps(ws), ws.id, ws.admin, used);
+    await service.claimStep(deps(ws), ws.id, executionId, 'stop_instances');
+    // An unused approval of a second instance, to move the used run to.
+    const instanceId = 'i-0dddddddddddddddd';
+    const second = { ...ws, instanceId, findingId: await fx.finding(ws.id, instanceId) };
+    const spare = await approve(second);
+    await withOrgClient(app, ws.id, async (c) => {
+      await c.query('BEGIN');
+      // Each statement on its own savepoint, so the attack goes on as far as it can.
+      const attempt = async (text: string, values: unknown[]) => {
+        await c.query('SAVEPOINT s');
+        const result = await code(c.query(text, values));
+        if (result !== 'allowed') await c.query('ROLLBACK TO SAVEPOINT s');
+        return result;
+      };
+      const newRun = 'INSERT INTO remediation_executions (organization_id, workflow_id, approval_id, aws_connection_id) VALUES ($1, $2, $2, $3)';
+      const newStop = `INSERT INTO remediation_step_claims (organization_id, execution_id, step)
+                       SELECT organization_id, id, 'stop_instances' FROM remediation_executions WHERE approval_id = $1`;
+      try {
+        expect(await attempt(newRun, [ws.id, used, ws.accountRowId])).toBe('23505');
+        expect(await attempt('UPDATE remediation_executions SET approval_id = $2, workflow_id = $2 WHERE id = $1', [executionId, spare])).toBe('42501');
+        expect(await attempt(newRun, [ws.id, used, ws.accountRowId])).toBe('23505');
+        expect(await attempt(newStop, [used])).toBe('23505');
+        // The same through the claim: moving it, or renaming its step, to free its place.
+        expect(await attempt(`UPDATE remediation_step_claims SET step = 'create_snapshot' WHERE execution_id = $1`, [executionId])).toBe('42501');
+        expect(await attempt(newStop, [used])).toBe('23505');
+        expect((await c.query(`SELECT count(*)::int AS n FROM remediation_step_claims WHERE step = 'stop_instances'`)).rows[0].n).toBe(1);
+      } finally {
+        await c.query('ROLLBACK');
+      }
+    });
+  });
+
+  it('devcontrol may update no link, identity or start time of a run or a claim', async () => {
+    const { ws, other, executionId, fencingToken } = await twoRuns();
+    for (const change of [`approval_id = '${other}'`, `workflow_id = '${other}'`, 'organization_id = organization_id', 'id = gen_random_uuid()', 'aws_connection_id = gen_random_uuid()', `kind = 'execute'`, 'started_at = now()', `precheck = '{}'`]) {
+      expect({ change, code: await code(sql(ws.id, `UPDATE remediation_executions SET ${change} WHERE id = $1`, [executionId])) }).toEqual({ change, code: '42501' });
+    }
+    for (const change of ['execution_id = gen_random_uuid()', 'organization_id = organization_id', `step = 'create_snapshot'`, 'attempt = 1', 'claimed_at = now()', `aws_request_id = 'x'`]) {
+      expect({ change, code: await code(sql(ws.id, `UPDATE remediation_step_claims SET ${change} WHERE fencing_token = $1`, [fencingToken])) }).toEqual({ change, code: '42501' });
+    }
+  });
+
+  it('nor may the table owner, by trigger', async () => {
+    const { other, executionId, fencingToken } = await twoRuns();
+    for (const change of [`approval_id = '${other}', workflow_id = '${other}'`, 'id = gen_random_uuid()', 'aws_connection_id = gen_random_uuid()', `started_at = started_at - interval '1 hour'`]) {
+      expect({ change, code: await code(admin.query(`UPDATE remediation_executions SET ${change} WHERE id = $1`, [executionId])) }).toEqual({ change, code: 'RM003' });
+    }
+    for (const change of ['execution_id = gen_random_uuid()', `step = 'create_snapshot'`, `claimed_at = claimed_at - interval '1 hour'`]) {
+      expect({ change, code: await code(admin.query(`UPDATE remediation_step_claims SET ${change} WHERE fencing_token = $1`, [fencingToken])) }).toEqual({ change, code: 'RM003' });
+    }
+  });
+
+  it('a run needs an approval that is being used: not one never claimed, ended, or of another workspace', async () => {
+    const { ws, used, other } = await twoRuns();
+    const insert = (org: string, approval: string) => code(sql(org, 'INSERT INTO remediation_executions (organization_id, workflow_id, approval_id, aws_connection_id) VALUES ($1, $2, $2, $3)', [org, approval, ws.accountRowId]));
+    expect(await insert(ws.id, other)).toBe('RM004');
+    expect(await insert(ws.id, used)).toBe('RM004');
+    const stranger = await fx.workspace();
+    expect(await insert(stranger.id, other)).toBe('RM004');
+  });
+
+  it('normal status updates work as devcontrol; an ended run or claim does not go back', async () => {
+    const ws = await fx.workspace();
+    const { executionId } = await service.claimApproval(deps(ws), ws.id, ws.admin, await approve(ws));
+    const { fencingToken } = await service.claimStep(deps(ws), ws.id, executionId, 'create_snapshot');
+    await withOrgTransaction(app, ws.id, async (c) => {
+      expect((await c.query(`UPDATE remediation_step_claims SET state = 'in_flight_at_disconnect', marked_in_flight_at = now() WHERE fencing_token = $1`, [fencingToken])).rowCount).toBe(1);
+      expect((await c.query(`UPDATE remediation_step_claims SET state = 'succeeded', outcome_at = now(), outcome_code = 'ok' WHERE fencing_token = $1`, [fencingToken])).rowCount).toBe(1);
+      expect((await c.query(`UPDATE remediation_executions SET phase = 'waiting_for_snapshot' WHERE id = $1`, [executionId])).rowCount).toBe(1);
+      expect((await c.query(`UPDATE remediation_executions SET state = 'failed', phase = 'done', outcome_code = 'snapshot_failed', finished_at = now() WHERE id = $1`, [executionId])).rowCount).toBe(1);
+    });
+    expect(await code(sql(ws.id, `UPDATE remediation_executions SET state = 'running' WHERE id = $1`, [executionId]))).toBe('RM004');
+    expect(await code(sql(ws.id, `UPDATE remediation_step_claims SET state = 'claimed' WHERE fencing_token = $1`, [fencingToken]))).toBe('RM004');
+  });
+});
+
 describe('only the original approver applies "Approve only" (Q23)', () => {
   it("anyone else's attempt is refused and uses nothing up", async () => {
     const ws = await fx.workspace();

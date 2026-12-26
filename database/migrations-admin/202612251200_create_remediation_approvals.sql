@@ -15,7 +15,8 @@
 --   remediation_verifications             SELECT, INSERT, UPDATE
 --   remediation_snapshots                 SELECT, INSERT, UPDATE (state, state_checked_at)
 --   remediation_events                    SELECT, INSERT (append-only)
---   remediation_executions, remediation_step_claims   unchanged (SELECT, INSERT, UPDATE)
+--   remediation_executions                SELECT, INSERT, UPDATE (state, phase, outcome_code, finished_at)
+--   remediation_step_claims               SELECT, INSERT, UPDATE (state, marked_in_flight_at, outcome_at, outcome_code)
 -- and DELETE on none of them.
 --
 -- Rules the database itself enforces, whatever the application does:
@@ -26,9 +27,19 @@
 --     which may become NULL when that user's row is deleted (Q13);
 --   * status only moves forward, and 'approved' becomes 'executing' only before
 --     expires_at, while not paused, in the pause epoch it was approved in;
---   * one execution per approval, ever (UNIQUE approval_id, Q10);
---   * no AWS step is claimed while paused or for a run that has ended, and only
---     the two known steps exist: nothing here can start an instance (Q5).
+--   * one run per approval, ever (Q10): approval_id is unique, a run can be
+--     inserted only for an approval that is 'executing', and a trigger refuses
+--     any change to a run's id, workspace, approval, workflow, kind, connection
+--     or started_at, also by the table owner. devcontrol cannot delete a run;
+--   * a run that has left 'running' never returns to it. Its other status
+--     columns may still be updated: how a run ended is not immutable here;
+--   * each of the two known steps is claimed at most once per run, never while
+--     paused, after a pause that followed the approval, or for a run that has
+--     ended. A trigger refuses any change to a claim's fencing token, workspace,
+--     run, step, attempt or claimed_at, and a claim never returns to 'claimed'.
+--     Nothing here can start an instance (Q5).
+-- These hold for ordinary SQL by devcontrol. A superuser, or the table owner
+-- after disabling a trigger, is not bound by them.
 --
 -- Retention (Q12; 2026-12-25 item 4): two years from the approval's creation,
 -- every linked record with it; a closed workspace's rows from 14 days after
@@ -291,12 +302,48 @@ ALTER TABLE public.remediation_step_claims
   ADD CONSTRAINT remediation_step_claims_execution_org_fk FOREIGN KEY (execution_id, organization_id)
     REFERENCES public.remediation_executions (id, organization_id);
 
+CREATE FUNCTION public.remediation_execution_guard() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  approval_status TEXT;
+  mutable CONSTANT TEXT[] := ARRAY['state', 'phase', 'outcome_code', 'precheck', 'repeat_precheck', 'finished_at'];
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    SELECT status INTO approval_status FROM public.remediation_approvals
+     WHERE id = NEW.approval_id AND organization_id = NEW.organization_id FOR SHARE;
+    -- No readable approval counts as not in use.
+    IF approval_status IS DISTINCT FROM 'executing' THEN
+      RAISE EXCEPTION 'a run needs an approval that is being used' USING ERRCODE = 'RM004';
+    END IF;
+    RETURN NEW;
+  END IF;
+  IF (to_jsonb(NEW) - mutable) IS DISTINCT FROM (to_jsonb(OLD) - mutable) THEN
+    RAISE EXCEPTION 'what a run belongs to cannot be changed' USING ERRCODE = 'RM003';
+  END IF;
+  IF OLD.state <> 'running' AND NEW.state = 'running' THEN
+    RAISE EXCEPTION 'a run that has ended cannot run again' USING ERRCODE = 'RM004';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER remediation_execution_guard BEFORE INSERT OR UPDATE ON public.remediation_executions
+  FOR EACH ROW EXECUTE FUNCTION public.remediation_execution_guard();
+
 CREATE FUNCTION public.remediation_step_claim_guard() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   state RECORD;
   run RECORD;
+  mutable CONSTANT TEXT[] := ARRAY['state', 'marked_in_flight_at', 'outcome_at', 'outcome_code', 'aws_request_id'];
 BEGIN
+  IF TG_OP = 'UPDATE' THEN
+    IF (to_jsonb(NEW) - mutable) IS DISTINCT FROM (to_jsonb(OLD) - mutable) THEN
+      RAISE EXCEPTION 'what a step claim belongs to cannot be changed' USING ERRCODE = 'RM003';
+    END IF;
+    IF OLD.state <> 'claimed' AND NEW.state = 'claimed' THEN
+      RAISE EXCEPTION 'a step cannot be claimed again' USING ERRCODE = 'RM004';
+    END IF;
+    RETURN NEW;
+  END IF;
   SELECT paused, pause_epoch INTO state FROM public.remediation_pause_states WHERE organization_id = NEW.organization_id FOR SHARE;
   SELECT e.state AS run_state, a.status, a.pause_epoch INTO run
     FROM public.remediation_executions e JOIN public.remediation_approvals a ON a.id = e.approval_id
@@ -309,7 +356,7 @@ BEGIN
   END IF;
   RETURN NEW;
 END $$;
-CREATE TRIGGER remediation_step_claim_guard BEFORE INSERT ON public.remediation_step_claims
+CREATE TRIGGER remediation_step_claim_guard BEFORE INSERT OR UPDATE ON public.remediation_step_claims
   FOR EACH ROW EXECUTE FUNCTION public.remediation_step_claim_guard();
 
 -- ---------------------------------------------------------------------------
@@ -577,6 +624,10 @@ GRANT SELECT, INSERT, UPDATE (status, closed_at, closed_reason) ON TABLE public.
 GRANT SELECT, INSERT, UPDATE ON TABLE public.remediation_verifications TO devcontrol;
 GRANT SELECT, INSERT, UPDATE (state, state_checked_at) ON TABLE public.remediation_snapshots TO devcontrol;
 GRANT SELECT, INSERT ON TABLE public.remediation_events TO devcontrol;
+-- 202611051200 granted UPDATE on every column of these two. SELECT and INSERT stay.
+REVOKE UPDATE ON TABLE public.remediation_executions, public.remediation_step_claims FROM devcontrol;
+GRANT UPDATE (state, phase, outcome_code, finished_at) ON TABLE public.remediation_executions TO devcontrol;
+GRANT UPDATE (state, marked_in_flight_at, outcome_at, outcome_code) ON TABLE public.remediation_step_claims TO devcontrol;
 
 GRANT USAGE ON SCHEMA public TO devcontrol_remediation_purge;
 GRANT SELECT (id, deleted_at) ON TABLE public.organizations TO devcontrol_remediation_purge;
@@ -585,7 +636,8 @@ GRANT SELECT, DELETE ON TABLE public.remediation_pause_states, public.remediatio
   public.remediation_snapshots, public.remediation_events TO devcontrol_remediation_purge;
 
 REVOKE ALL ON FUNCTION public.remediation_pause_state_guard(), public.remediation_approval_stamp(), public.remediation_approval_guard(),
-  public.remediation_step_claim_guard(), public.remediation_purge_is_held(UUID), public.remediation_purge(TEXT, INTEGER) FROM PUBLIC, devcontrol;
+  public.remediation_execution_guard(), public.remediation_step_claim_guard(), public.remediation_purge_is_held(UUID),
+  public.remediation_purge(TEXT, INTEGER) FROM PUBLIC, devcontrol;
 GRANT EXECUTE ON FUNCTION public.remediation_purge_is_held(UUID), public.remediation_purge(TEXT, INTEGER) TO devcontrol_remediation_purge;
 
 COMMENT ON TABLE public.remediation_pause_states IS '[202612251200_create_remediation_approvals] Pause applying: one row per workspace, its epoch, who paused and resumed.';
@@ -598,10 +650,11 @@ COMMENT ON TABLE public.remediation_events IS '[202612251200_create_remediation_
 COMMENT ON FUNCTION public.remediation_pause_state_guard() IS '[202612251200_create_remediation_approvals]';
 COMMENT ON FUNCTION public.remediation_approval_stamp() IS '[202612251200_create_remediation_approvals]';
 COMMENT ON FUNCTION public.remediation_approval_guard() IS '[202612251200_create_remediation_approvals]';
+COMMENT ON FUNCTION public.remediation_execution_guard() IS '[202612251200_create_remediation_approvals]';
 COMMENT ON FUNCTION public.remediation_step_claim_guard() IS '[202612251200_create_remediation_approvals]';
 COMMENT ON FUNCTION public.remediation_purge_is_held(UUID) IS '[202612251200_create_remediation_approvals] Hook for legal holds: always false today.';
 COMMENT ON FUNCTION public.remediation_purge(TEXT, INTEGER) IS '[202612251200_create_remediation_approvals] One bounded retention pass, dry_run or delete, only as devcontrol_remediation_purge.';
-COMMENT ON COLUMN public.remediation_executions.approval_id IS '[202612251200_create_remediation_approvals] The approval this run used. Unique: an approval is used at most once.';
+COMMENT ON COLUMN public.remediation_executions.approval_id IS '[202612251200_create_remediation_approvals] The approval this run used. Unique, and never changes: an approval is used at most once.';
 
 -- ---------------------------------------------------------------------------
 -- Self-check before commit.
@@ -619,8 +672,8 @@ DECLARE
     "remediation_verifications": "INSERT,SELECT,UPDATE",
     "remediation_snapshots": "INSERT,SELECT,UPDATE(state,state_checked_at)",
     "remediation_events": "INSERT,SELECT",
-    "remediation_executions": "INSERT,SELECT,UPDATE",
-    "remediation_step_claims": "INSERT,SELECT,UPDATE"}';
+    "remediation_executions": "INSERT,SELECT,UPDATE(finished_at,outcome_code,phase,state)",
+    "remediation_step_claims": "INSERT,SELECT,UPDATE(marked_in_flight_at,outcome_at,outcome_code,state)"}';
 BEGIN
   FOR t, want IN SELECT * FROM jsonb_each_text(expected) LOOP
     IF NOT (SELECT c.relrowsecurity AND c.relforcerowsecurity AND pg_get_userbyid(c.relowner) = current_user

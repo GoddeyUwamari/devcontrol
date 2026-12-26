@@ -30,6 +30,11 @@ const TABLES: Record<string, { privileges: string[]; updatable?: string[] }> = {
   remediation_events: { privileges: ['INSERT', 'SELECT'], updatable: [] },
 };
 const NEW_TABLES = Object.keys(TABLES);
+/** The two tables of 202611051200 it extends: UPDATE on every column before, on these only after. */
+const EXTENDED: Record<string, string[]> = {
+  remediation_executions: ['finished_at', 'outcome_code', 'phase', 'state'],
+  remediation_step_claims: ['marked_in_flight_at', 'outcome_at', 'outcome_code', 'state'],
+};
 const statements = (sql: string) => sql.replace(/--[^\n]*/g, '');
 
 describe('202612251200_create_remediation_approvals: static shape', () => {
@@ -79,6 +84,7 @@ const SHAPE = `
     UNION ALL SELECT 'trigger|' || pg_get_triggerdef(t.oid) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid WHERE c.relnamespace = 'public'::regnamespace AND NOT t.tgisinternal
     UNION ALL SELECT format('policy|%s|%s|%s|%s', polrelid::regclass, polname, pg_get_expr(polqual, polrelid), pg_get_expr(polwithcheck, polrelid)) FROM pg_policy
     UNION ALL SELECT format('function|%s|%s|%s', oid::regprocedure, md5(prosrc), proacl::text) FROM pg_proc WHERE pronamespace = 'public'::regnamespace
+    UNION ALL SELECT format('column grant|%s|%s|%s', a.attrelid::regclass, a.attname, a.attacl::text) FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid WHERE c.relnamespace = 'public'::regnamespace AND a.attacl IS NOT NULL
     UNION ALL SELECT format('grant|%s|%s|%s', c.relname, a.grantee::regrole, a.privilege_type) FROM pg_class c, aclexplode(c.relacl) a WHERE c.relnamespace = 'public'::regnamespace AND a.grantee <> 0
   ) s ORDER BY line`;
 
@@ -98,6 +104,10 @@ describe('202612251200_create_remediation_approvals: applied, refused, rolled ba
         await q('ROLLBACK TO SAVEPOINT s');
       }
     };
+    const updatable = async (t: string): Promise<{ table: boolean; columns: string[] }> => (await q(`
+      SELECT has_table_privilege('devcontrol', $1::regclass, 'UPDATE') AS "table",
+             ARRAY(SELECT a.attname::text FROM pg_attribute a WHERE a.attrelid = $1::regclass AND a.attnum > 0 AND NOT a.attisdropped
+                    AND has_column_privilege('devcontrol', a.attrelid, a.attnum, 'UPDATE') ORDER BY 1) AS columns`, [`public.${t}`])).rows[0];
     const shape = async () => (await q(SHAPE)).rows.map((r) => r.line as string);
     try {
       await q('BEGIN');
@@ -108,6 +118,7 @@ describe('202612251200_create_remediation_approvals: applied, refused, rolled ba
       expect(before.filter((l) => /remediation_(approval|pause|access|event|snapshot|verification|purge)|remediation_external/.test(l))).toEqual([]);
       expect((await q('SELECT count(*)::int AS n FROM schema_migrations WHERE migration_name = $1', [MIGRATION_FILE])).rows[0].n).toBe(0);
       expect(await refused(ROLLBACK_SQL)).toMatch(/remediation_events does not exist/);
+      for (const t of Object.keys(EXTENDED)) expect({ t, table: (await updatable(t)).table }).toEqual({ t, table: true });
 
       // Refuses while either extended table holds a row.
       const org = (await q(`INSERT INTO organizations (name, slug, display_name) VALUES ($1, $1, $1) RETURNING id::text AS id`, [`rem-mig-${Date.now()}`])).rows[0].id;
@@ -116,12 +127,15 @@ describe('202612251200_create_remediation_approvals: applied, refused, rolled ba
       expect(await refused(MIGRATION_SQL)).toMatch(/holds rows -- refusing to proceed/);
       await q('ROLLBACK TO SAVEPOINT filled');
       await q('SAVEPOINT role');
-      await q('ALTER ROLE devcontrol_remediation_purge LOGIN');
-      expect(await refused(MIGRATION_SQL)).toMatch(/exists with other attributes -- refusing/);
+      // Under a throwaway name: the real role is shared by every database on the server, and is never altered here.
+      const otherRole = `rem_mig_role_${process.pid}_${Date.now()}`;
+      await q(`CREATE ROLE ${otherRole} LOGIN`);
+      expect(await refused(MIGRATION_SQL.split('devcontrol_remediation_purge').join(otherRole))).toMatch(/exists with other attributes -- refusing/);
       await q('ROLLBACK TO SAVEPOINT role');
 
       await q(MIGRATION_SQL);
       expect(await shape()).toEqual(applied);
+      for (const [t, columns] of Object.entries(EXTENDED)) expect({ t, ...(await updatable(t)) }).toEqual({ t, table: false, columns });
       for (const [t, want] of Object.entries(TABLES)) {
         const state = (await q(`
           SELECT pg_get_userbyid(c.relowner) = current_user AS owned_by_runner, c.relrowsecurity AS rls, c.relforcerowsecurity AS force,
