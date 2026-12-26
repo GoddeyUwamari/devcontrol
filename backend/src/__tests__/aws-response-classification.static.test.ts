@@ -67,6 +67,7 @@ const RESPONSE_CLASSIFICATION: Record<string, Classification> = {
   'client-ec2:DescribeAddressesCommand': metadataOnly('Elastic IP allocation and association IDs'),
   'client-ec2:DescribeReservedInstancesCommand': metadataOnly('reservation type, count, term and dates'),
   'client-ec2:DescribeRegionsCommand': metadataOnly('region names, endpoints and opt-in status'),
+  'client-ec2:DescribeInstanceTypesCommand': metadataOnly('public instance type specifications; only the instance-store flag is read'),
   'client-rds:DescribeDBInstancesCommand': metadataOnly('instance class, engine, status, storage, endpoints; master secret only as an ARN; PendingModifiedValues.MasterUserPassword is masked by AWS and never read'),
   'client-rds:DescribeDBClustersCommand': metadataOnly('cluster class, engine, members, status; master secret only as an ARN; PendingModifiedValues.MasterUserPassword is masked by AWS and never read'),
   'client-s3:ListBucketsCommand': metadataOnly('bucket names and creation dates'),

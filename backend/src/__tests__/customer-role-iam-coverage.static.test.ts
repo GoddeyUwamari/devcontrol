@@ -87,6 +87,8 @@ const COMMAND_TO_IAM: Record<string, CommandEntry> = {
   'client-ec2:DescribeAddressesCommand': read('ec2:DescribeAddresses'),
   'client-ec2:DescribeReservedInstancesCommand': read('ec2:DescribeReservedInstances'),
   'client-ec2:DescribeRegionsCommand': read('ec2:DescribeRegions'),
+  // Remediation approvals: whether an instance type has instance-store disks (SecurityAudit ec2:Describe*).
+  'client-ec2:DescribeInstanceTypesCommand': read('ec2:DescribeInstanceTypes'),
   'client-rds:DescribeDBInstancesCommand': read('rds:DescribeDBInstances'),
   'client-rds:DescribeDBClustersCommand': read('rds:DescribeDBClusters'),
   'client-s3:ListBucketsCommand': read('s3:ListAllMyBuckets'),

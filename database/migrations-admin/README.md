@@ -102,8 +102,9 @@ Currently: **`202608221231_enable_rls_on_anomaly_rules.sql`**,
 **`202611301200_github_held_delivery_retention.sql`**,
 **`202612011200_create_cost_anomalies.sql`**,
 **`202612091200_create_platform_feature_switches.sql`**,
-**`202612091400_add_discovery_job_region_history.sql`**, and
-**`202612141200_add_aws_connection_checks_compute_optimizer_readiness.sql`**.
+**`202612091400_add_discovery_job_region_history.sql`**,
+**`202612141200_add_aws_connection_checks_compute_optimizer_readiness.sql`**, and
+**`202612251200_create_remediation_approvals.sql`**.
 
 `202611111200_create_aws_connection_checks.sql` (AWS connect PR D1a) creates
 the tenant table `aws_connection_checks`, one row per AWS connection: health
@@ -1733,3 +1734,60 @@ drops the marked column and constraints (never with `CASCADE`) and deletes the
 superuser that owns `aws_connection_checks` (the same preflight as the apply
 file), the column and both constraints carry the marker, and the original CHECK
 name is free.
+
+## Classification -- `202612251200_create_remediation_approvals.sql`
+
+Auto-Remediation PR-1. Creates seven tenant tables, postgres-owned, with row
+level security enabled and forced and one tenant policy each:
+`remediation_pause_states`, `remediation_access_roles`,
+`aws_org_remediation_external_ids`, `remediation_approvals`,
+`remediation_verifications`, `remediation_snapshots` and `remediation_events`.
+It also extends `remediation_executions` and `remediation_step_claims`
+(`202611051200`), which have had no writer: one run per approval, ever, and only
+the two known AWS steps.
+
+**`devcontrol` can DELETE from none of them.** Its exact privileges are listed at
+the top of the file, and the self-check refuses to commit if any differ.
+Approvals are immutable by trigger: only their status moves forward, and
+`approved_by` may become NULL when that user's row is deleted. The database clock
+sets the 24-hour expiry.
+
+**New role: `devcontrol_remediation_purge`** (`NOLOGIN BYPASSRLS`): SELECT and
+DELETE on the nine remediation tables, `organizations (id, deleted_at)`, and
+nothing else. It is created once per server. A role of that name with other
+attributes is refused. `devcontrol` is not a member of it.
+
+**Retention.** `remediation_purge(mode, limit)` is the only thing that deletes
+these rows, and runs only as that role. It removes an approval with everything
+linked to it two years after the approval was created, and a closed workspace's
+rows from 14 days after `organizations.deleted_at`. `dry_run` counts and changes
+nothing. It asks `remediation_purge_is_held(organization)` first, the hook for
+legal holds (always false today). An operator runs it once a day with
+`backend/scripts/purge-remediation-records.js`: `REMEDIATION_PURGE_MODE` is
+`dry_run` unless set, and exit code 2 is the day-25 alert. It must be set to
+`delete` before `REMEDIATION_APPROVALS_ENABLED` is turned on.
+
+It refuses, with nothing applied, as a non-superuser, when a new table exists,
+when an extended table is missing, unmarked or **holds any row**, or when
+`202611141200_demo_workspace_foundation` is not applied. One transaction, as
+`postgres`, 3 s lock timeout; ACCESS EXCLUSIVE on the two empty tables.
+
+**Safe in either order with the release.** Until it is applied, the new routes
+answer 503. The flag is off, and only pausing is reachable without it.
+
+### Rollback
+
+`202612251200_create_remediation_approvals_rollback.sql`, manual only, as
+`postgres`, in one transaction, **before** the rollbacks of
+`202611141200_demo_workspace_foundation` and `202611051200_aws_disconnect_expand`:
+
+```bash
+psql -v ON_ERROR_STOP=1 --single-transaction -d <database> \
+  -f 202612251200_create_remediation_approvals_rollback.sql
+```
+
+It refuses, with nothing changed, while any of the seven tables holds a row
+(they are customers' history, and a pause is a safety setting) or an object has
+no marker. It restores the two extended tables exactly, never uses `CASCADE`,
+and deletes the `schema_migrations` row. The role stays, with no privilege left
+in this database, because roles belong to the whole server.

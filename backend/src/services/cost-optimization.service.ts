@@ -451,7 +451,7 @@ function isScanAccountId(accountId: string | undefined): accountId is string {
 }
 
 /** Every private IPv4 and IPv6 address on an instance's network interfaces. */
-function instanceIpAddresses(instance: Instance): string[] {
+export function instanceIpAddresses(instance: Instance): string[] {
   const ips = new Set<string>();
   if (instance.PrivateIpAddress) ips.add(instance.PrivateIpAddress);
   if (instance.Ipv6Address) ips.add(instance.Ipv6Address);

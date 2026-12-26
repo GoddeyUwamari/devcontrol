@@ -1,0 +1,176 @@
+/**
+ * /api/remediation-approvals over HTTP against live Postgres, with the service
+ * on the devcontrol role. Only authService.verifyToken is stubbed (to choose
+ * the caller); role and plan are the database's. AWS is faked.
+ */
+import express from 'express';
+import http from 'http';
+import { pool as appPool } from '../../config/database';
+import { errorHandler } from '../../middleware/error-handler';
+import { authService } from '../../services/auth.service';
+import { adminPool, devcontrolPool, fakeClients, Fixtures, prepare, setSelfProtection, Workspace } from '../../services/remediation-approvals/__tests__/fixtures';
+import { createRemediationApprovalsRoutes } from '../remediation-approvals.routes';
+
+const admin = adminPool();
+const source = devcontrolPool();
+const fx = new Fixtures(admin);
+let restoreEnv: () => void;
+let enabled = true;
+let current: Workspace;
+const clients = jest.fn(async () => fakeClients(current));
+const connect = jest.fn(() => source.connect());
+let server: http.Server;
+let baseUrl = '';
+
+/** The token always claims "owner": only the database's role may count. */
+async function send(ws: Workspace, userId: string, method: string, path: string, body?: unknown): Promise<{ status: number; body: any; text: string }> {
+  current = ws;
+  jest.spyOn(authService, 'verifyToken').mockReturnValue({ userId, email: 'token-claim@example.com', organizationId: ws.id, role: 'owner', type: 'access' } as unknown as ReturnType<typeof authService.verifyToken>);
+  const res = await fetch(`${baseUrl}${path}`, { method, headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const text = await res.text();
+  return { status: res.status, body: JSON.parse(text), text };
+}
+const count = async (ws: Workspace) => (await admin.query('SELECT count(*)::int AS n FROM remediation_approvals WHERE organization_id = $1', [ws.id])).rows[0].n;
+
+beforeAll(async () => {
+  restoreEnv = setSelfProtection();
+  await prepare(admin);
+  const app = express();
+  app.use(express.json());
+  app.use('/api/remediation-approvals', createRemediationApprovalsRoutes({ source: { connect } as never, enabled: () => enabled, clients }));
+  app.use(errorHandler);
+  server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, resolve));
+  baseUrl = `http://127.0.0.1:${(server.address() as { port: number }).port}/api/remediation-approvals`;
+});
+beforeEach(() => {
+  enabled = true;
+  clients.mockClear();
+  connect.mockClear();
+  jest.spyOn(console, 'error').mockImplementation(() => undefined);
+});
+afterEach(() => jest.restoreAllMocks());
+afterAll(async () => {
+  restoreEnv();
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  await fx.cleanup();
+  await source.end();
+  await admin.end();
+  await appPool.end();
+});
+
+const ID = '00000000-0000-4000-8000-000000000000';
+const GATED: Array<[string, string, unknown?]> = [
+  ['GET', '/'], ['GET', `/${ID}`], ['POST', '/', { findingId: ID }], ['POST', `/${ID}/revoke`], ['POST', `/${ID}/precheck`], ['POST', `/${ID}/apply`],
+];
+
+describe('gates', () => {
+  it('no token: 401 on every route', async () => {
+    for (const [method, path] of [...GATED, ['GET', '/pause'], ['POST', '/pause'], ['POST', '/resume']] as Array<[string, string]>) {
+      expect({ path, status: (await fetch(`${baseUrl}${path}`, { method })).status }).toEqual({ path, status: 401 });
+    }
+  });
+
+  it('flag off: every approval route answers 503 and touches no remediation table or AWS client', async () => {
+    const ws = await fx.workspace();
+    enabled = false;
+    for (const [method, path, body] of GATED) {
+      expect({ path, ...(await send(ws, ws.owner, method, path, body)) }).toMatchObject({ path, status: 503, body: { code: 'REMEDIATION_APPROVALS_NOT_ENABLED' } });
+    }
+    expect(connect).not.toHaveBeenCalled();
+    expect(clients).not.toHaveBeenCalled();
+  });
+
+  it('below Enterprise: 402, flag on or off', async () => {
+    const ws = await fx.workspace('pro');
+    for (const flag of [true, false]) {
+      enabled = flag;
+      for (const [method, path, body] of GATED) expect({ path, status: (await send(ws, ws.owner, method, path, body)).status }).toEqual({ path, status: 402 });
+    }
+    expect(connect).not.toHaveBeenCalled();
+  });
+
+  it('pause and resume work below Enterprise with the flag off; resume is for owners', async () => {
+    const ws = await fx.workspace('free');
+    enabled = false;
+    expect((await send(ws, ws.viewer, 'GET', '/pause')).body.data).toMatchObject({ paused: false });
+    expect((await send(ws, ws.member, 'POST', '/pause')).status).toBe(403);
+    expect((await send(ws, ws.admin, 'POST', '/pause')).body.data).toMatchObject({ paused: true, pausedBy: 'Rem admin', approvalsVoided: 0 });
+    expect((await send(ws, ws.admin, 'POST', '/resume')).status).toBe(403);
+    expect((await send(ws, ws.viewer, 'GET', '/pause')).body.data).toMatchObject({ paused: true });
+    expect((await send(ws, ws.owner, 'POST', '/resume')).body.data).toMatchObject({ paused: false, resumedBy: 'Rem owner' });
+  });
+});
+
+describe('approvals', () => {
+  it('approves, lists, shows history, revokes; members read but never write; emails only to owners and admins (Q21)', async () => {
+    const ws = await fx.workspace();
+    for (const who of [ws.member, ws.viewer]) expect((await send(ws, who, 'POST', '/', { findingId: ws.findingId })).status).toBe(403);
+    // Anything but the finding and the confirmation is ignored.
+    const made = await send(ws, ws.admin, 'POST', '/', { findingId: ws.findingId, mode: 'approve_and_apply', risk: 'low', resourceId: 'i-0ffffffffffffffff', organizationId: ID });
+    expect(made.status).toBe(201);
+    const { approval } = made.body.data;
+    expect(approval).toMatchObject({
+      status: 'approved', mode: 'approve_only', resourceId: ws.instanceId, account: { nickname: 'Sandbox', lastFour: ws.accountId.slice(-4) },
+      risk: { level: 'low', provisional: true }, evidence: { savings: { state: 'no_price' } }, approvedBy: { name: 'Rem admin', email: expect.stringContaining('@example.com') }, approvedByYou: true,
+    });
+    const seen = await send(ws, ws.member, 'GET', `/${approval.id}`);
+    expect(seen.body.data).toMatchObject({ approval: { approvedBy: { name: 'Rem admin' }, approvedByYou: false }, history: [{ event: 'approval.created', actorName: 'Rem admin' }] });
+    const listed = await send(ws, ws.viewer, 'GET', '/');
+    expect(listed.body.data).toMatchObject({ truncated: false, approvals: [{ id: approval.id }] });
+    for (const { text } of [seen, listed]) expect(text).not.toMatch(/@example\.com/);
+    for (const { text } of [made, seen, listed]) {
+      expect(text).not.toContain(ws.accountId);
+      expect(text).not.toMatch(/arn:aws|\$|"50/);
+    }
+    expect((await send(ws, ws.member, 'POST', `/${approval.id}/revoke`)).status).toBe(403);
+    expect((await send(ws, ws.owner, 'POST', `/${approval.id}/revoke`)).status).toBe(200);
+    expect((await send(ws, ws.owner, 'GET', `/${approval.id}`)).body.data.approval).toMatchObject({ status: 'revoked', approvedByYou: false });
+  });
+
+  it('apply always refuses, builds no AWS client and uses nothing up', async () => {
+    const ws = await fx.workspace();
+    const { id } = (await send(ws, ws.admin, 'POST', '/', { findingId: ws.findingId })).body.data.approval;
+    clients.mockClear();
+    process.env.ENABLE_AUTOMATED_REMEDIATION = 'true';
+    try {
+      expect(await send(ws, ws.owner, 'POST', `/${id}/apply`)).toMatchObject({ status: 403, body: { error: 'Only the person who approved this can apply it.' } });
+      expect(await send(ws, ws.admin, 'POST', `/${id}/apply`)).toMatchObject({ status: 409, body: { code: 'REMEDIATION_EXECUTION_NOT_AVAILABLE' } });
+    } finally {
+      delete process.env.ENABLE_AUTOMATED_REMEDIATION;
+    }
+    expect(clients).not.toHaveBeenCalled();
+    expect((await admin.query(`SELECT a.status, (SELECT count(*)::int FROM remediation_executions e WHERE e.approval_id = a.id) AS runs FROM remediation_approvals a WHERE a.id = $1`, [id])).rows[0]).toEqual({ status: 'approved', runs: 0 });
+    expect((await send(ws, ws.admin, 'POST', `/${id}/precheck`)).body.data).toMatchObject({ passed: false, refusals: [{ code: 'role_not_ready' }] });
+  });
+
+  it('paused: approving is refused with a fixed message', async () => {
+    const ws = await fx.workspace();
+    await send(ws, ws.admin, 'POST', '/pause');
+    expect(await send(ws, ws.admin, 'POST', '/', { findingId: ws.findingId })).toMatchObject({ status: 409, body: { code: 'PAUSED' } });
+    expect(await count(ws)).toBe(0);
+  });
+
+  it("another workspace's id, an unknown id and a malformed one all answer 404; a bad body 400", async () => {
+    const [a, b] = [await fx.workspace(), await fx.workspace()];
+    const { id } = (await send(a, a.admin, 'POST', '/', { findingId: a.findingId })).body.data.approval;
+    for (const target of [id, ID, 'nope']) {
+      for (const [method, path] of [['GET', ''], ['POST', '/revoke'], ['POST', '/precheck'], ['POST', '/apply']]) {
+        expect({ target, path, status: (await send(b, b.owner, method, `/${target}${path}`)).status }).toEqual({ target, path, status: 404 });
+      }
+    }
+    expect((await send(b, b.owner, 'POST', '/', { findingId: a.findingId })).status).toBe(404);
+    for (const body of [{}, { findingId: 'x' }, { findingId: b.findingId, confirm: 5 }]) expect((await send(b, b.owner, 'POST', '/', body)).status).toBe(400);
+  });
+
+  it('a database failure shows nothing of itself; missing tables answer 503', async () => {
+    const ws = await fx.workspace();
+    connect.mockRejectedValueOnce(Object.assign(new Error('relation "remediation_approvals" does not exist'), { code: '42P01' }));
+    const missing = await send(ws, ws.owner, 'GET', '/');
+    expect(missing).toMatchObject({ status: 503, body: { code: 'REMEDIATION_NOT_AVAILABLE' } });
+    connect.mockRejectedValueOnce(new Error('secret database text'));
+    const failed = await send(ws, ws.owner, 'GET', '/');
+    expect(failed.status).toBe(500);
+    for (const { text } of [missing, failed]) expect(text).not.toMatch(/relation|secret/);
+  });
+});
