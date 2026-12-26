@@ -38,7 +38,7 @@ import { PAGE_SUBTITLE_CLASS, PAGE_TITLE_CLASS } from '@/components/ui/typograph
 import { CHART_TICK, CHART_TOOLTIP } from '@/lib/chart-theme'
 import { DEFAULT_PRICE_SUFFIX, countSubCentFigures, formatRecommendationSavings, isDefaultPriceEstimate } from '@/lib/savings-basis'
 import { CostExplorerNotReadyNote, costExplorerNotReady, STATUS_COST_EXPLORER_NOT_READY, withNotReadySpend } from './CostExplorerNotReady'
-import { describeMonthOverMonth, describeSpend, MOM_BASIS_LABEL, MOM_NET_NOTE, noFinalDayThisMonth, previousMonthLine, roundCents } from './cost-display'
+import { csvBasisLine, describeMonthOverMonth, describeSpend, MOM_BASIS_LABEL, MOM_NET_NOTE, noFinalDayThisMonth, previousMonthLine, roundCents } from './cost-display'
 import { isNotReportedYet, isStillUpdating, NOT_REPORTED_TOOLTIP, STILL_UPDATING_LEGEND, TREND_TOTALS_NOTE, unreportedTrendNote } from '@/lib/cost-trend-basis'
 import { costsTrendChartData, costsTrendTooltipLines, type CostsTrendRow } from './trend-chart-data'
 import {
@@ -418,7 +418,7 @@ export default function CostsPage() {
     // cost drivers and their dates (safeguard 1). Real per-day/per-category numbers, or the demo's own points.
     const rows: (string | number)[][] = []
     // The real rows are trend totals: say so in the file, which travels without the page.
-    if (!isDemoActive) rows.push([`AWS Cost Explorer daily totals · ${TREND_TOTALS_NOTE}`])
+    if (!isDemoActive) rows.push([csvBasisLine(costSummaryError ? undefined : costSummary, TREND_TOTALS_NOTE)])
     rows.push(['Date', 'Service', 'Cost'])
     // Cents, not whole dollars: a sub-dollar day must not export as 0.
     for (const p of windowPoints) {

@@ -187,6 +187,38 @@ describe('R1: the summary sentence', () => {
     });
   });
 
+  describe('spend on a consolidated bill (founder rulings 3 and 4, 2026-12-25)', () => {
+    const days = trend(day => ({ state: 'final', services: { EC2: 1 } }));
+    const plain = (consolidatedBill?: { accountCount: number; asOf: string }, d = days) =>
+      summarySentence(facts({ costTrend: available(SOURCES.trend, { days: d, ...(consolidatedBill ? { consolidatedBill } : {}) }) })).plain;
+
+    it("names the whole bill, with the count and the UTC date it was read (not the report's date); the rest of the sentence is unchanged", () => {
+      const today = plain();
+      expect(today).toMatch(/^Spend for the 7 finished days was \$7\.00/);
+      expect(plain({ accountCount: 3, asOf: '2026-11-15T23:30:00.000Z' }))
+        .toBe(today.replace('Spend for', 'Spend on your whole AWS bill (3 accounts as of Nov 15, 2026) for'));
+    });
+
+    it('one finished day', () => {
+      const oneDay = trend(day => ({ state: day === '2026-11-09' ? 'final' : 'not_reported', services: { EC2: 1 } }));
+      expect(plain({ accountCount: 2, asOf: '2026-11-16T09:00:00.000Z' }, oneDay))
+        .toMatch(/^Spend on your whole AWS bill \(2 accounts as of Nov 16, 2026\) for the 1 finished day was \$1\.00/);
+    });
+
+    it('no known consolidated scope: no word about whose bill it is', () => {
+      expect(plain()).not.toMatch(/whole|bill|account|scope|unknown/i);
+    });
+
+    it('nothing else in the email changes', () => {
+      const brief = (consolidatedBill?: { accountCount: number; asOf: string }) => composeWeeklyBrief(
+        facts({ costTrend: available(SOURCES.trend, { days, ...(consolidatedBill ? { consolidatedBill } : {}) }) }), { organizationName: FIXTURE_ORG_NAME, planName: 'Optimization Engine' });
+      const { summary: a, ...withBill } = brief({ accountCount: 3, asOf: '2026-11-16T00:30:00.000Z' });
+      const { summary: b, ...without } = brief();
+      expect(withBill).toEqual(without);
+      expect(a.bold).toBe(b.bold);
+    });
+  });
+
   it('C (connection broken): the D-10 clause first (scan and analysis, each with its time), failed deployments in bold, missing spend stated', () => {
     const s = summarySentence(fixtureFacts('C'));
     expect(s.bold).toBe(

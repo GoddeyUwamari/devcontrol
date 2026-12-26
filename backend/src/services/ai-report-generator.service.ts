@@ -37,7 +37,7 @@ import { runModel, type Interpretation } from './ai/model-client';
 import type { FallbackReason } from './ai/model-response';
 import { collectEvidence, sectionOf } from './ai/evidence/registry';
 import { defaultEvidenceRegistry } from './ai/evidence/providers';
-import { canSeeLines, INVENTORY_ESTIMATE_RULE, LOW_ACTIVITY_FINDING_RULE, untrustedBlock, UNTRUSTED_TEXT_RULE } from './ai/evidence/render';
+import { ACCOUNT_ID_RULE, canSeeLines, INVENTORY_ESTIMATE_RULE, LOW_ACTIVITY_FINDING_RULE, untrustedBlock, UNTRUSTED_TEXT_RULE } from './ai/evidence/render';
 import { INVENTORY_PRICE_BASIS, inventoryRunRateCoverageText, inventoryTotalBasis } from './inventory-cost';
 import type { EvidenceBundle } from './ai/evidence/types';
 import type { ConfigChecksEvidence, AccountFindingsEvidence, RiskScoreEvidence, SecurityHubEvidence } from './ai/evidence/providers/security';
@@ -361,6 +361,7 @@ const PROMPT_RULES = [
   LOW_ACTIVITY_FINDING_RULE,
   'When a section has no evidence, say that data is not available in the relevant analysis -- do not fill it in.',
   UNTRUSTED_TEXT_RULE,
+  ACCOUNT_ID_RULE,
 ].map(rule => `- ${rule}`).join('\n');
 
 function money(amount: number): string {
@@ -409,6 +410,7 @@ export class AIReportGeneratorService {
       'report',
       'ai_reports',
       {
+        organizationId: data.organizationId,
         system: this.buildSystemPrompt(reportType),
         messages: [{ role: 'user', content: this.buildUserPrompt(data, reportType) }],
         jsonSchema: REPORT_OUTPUT_SCHEMA,
@@ -428,7 +430,7 @@ export class AIReportGeneratorService {
 
   /** The model-facing request: every section as toModelEvidence() JSON, plus the claim rules. */
   buildUserPrompt(reportData: ReportData, reportType: string): string {
-    // MA-D13: the model is told "ending 1234", never a full AWS account ID.
+    // MA-D13: the model gets an account's last four digits, never a full AWS account ID.
     const data = hideAwsAccountIds(reportData);
     const sections = (Object.keys(data.sections) as Array<keyof ReportData['sections']>)
       .map(name => {

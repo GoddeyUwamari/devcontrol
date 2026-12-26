@@ -52,7 +52,7 @@ export class AnomalyAIService {
     const result = await runModel<ReturnType<AnomalyAIService['parseValidationResponse']>>(
       'anomaly',
       'anomaly_ai',
-      { messages: [{ role: 'user', content: this.buildValidationPrompt(hideAwsAccountIds(anomaly)) }] },
+      { organizationId: anomaly.organizationId, messages: [{ role: 'user', content: this.buildValidationPrompt(hideAwsAccountIds(anomaly)) }] },
       (outcome) => (outcome.kind === 'text' ? { ok: true, value: this.parseValidationResponse(outcome.text) } : { ok: false, reason: 'unexpected_tool' })
     );
     if (!result.ok) return this.applyFallback(anomaly);

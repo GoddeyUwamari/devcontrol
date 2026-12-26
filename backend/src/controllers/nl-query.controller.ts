@@ -31,7 +31,8 @@ export class NLQueryController {
         return;
       }
 
-      console.log(`[NL Query] Parsing: "${query}" for org ${organizationId}`);
+      // The question is customer text and can name an AWS account: only its length is logged.
+      console.log(`[NL Query] Parsing a question (${query.length} characters)`);
 
       const intent = await this.service.parseQuery(query, organizationId);
 

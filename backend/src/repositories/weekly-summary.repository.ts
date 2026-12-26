@@ -86,6 +86,12 @@ export interface WeeklyTrendDay {
 /** The 30-day daily trend, in date order: it covers this week's 7 days and the same weekdays of the week before. */
 export interface WeeklyCostTrendEvidence {
   days: WeeklyTrendDay[];
+  /**
+   * Only when today's cached billing scope says the bill is consolidated: how
+   * many AWS accounts it covers now, and when that was read. Absent when it is
+   * one account, not known or out of date.
+   */
+  consolidatedBill?: { accountCount: number; asOf: string };
 }
 
 export interface WeeklySecurityEvidence {
@@ -248,6 +254,15 @@ const COST_EXPLORER_SCOPE: CostExplorerScope = {
   consolidatedBilling: 'unknown',
   regions: 'all',
 };
+
+/** The cached consolidated bill (no AWS request), or null: a failed lookup never costs the email its spend. */
+async function cachedConsolidatedBill(organizationId: string): Promise<{ accountCount: number; asOf: string } | null> {
+  try {
+    return (await awsCostService.currentConsolidatedBill(organizationId)) ?? null;
+  } catch {
+    return null;
+  }
+}
 
 function isoDay(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
@@ -560,6 +575,7 @@ export class WeeklySummaryRepository {
         }
         if (trend.length === 0) return { state: 'unavailable', reason: 'AWS Cost Explorer returned no daily data' };
         const asOf = await awsCostService.getCostTrendFetchedAt(organizationId, '30d');
+        const consolidatedBill = await cachedConsolidatedBill(organizationId);
         return {
           state: 'available',
           asOf,
@@ -570,6 +586,7 @@ export class WeeklySummaryRepository {
               reportState: point.reportState ?? null,
               byService: Array.isArray(point.byService) ? point.byService : null,
             })),
+            ...(consolidatedBill ? { consolidatedBill } : {}),
           },
         };
       }

@@ -113,7 +113,9 @@ const reply = (target: string, filters = 'null', period = 'none', confidence = '
   `TARGET: ${target}\nACTION: filter\nFILTERS: ${filters}\nEXPLANATION: model-written text\nCONFIDENCE: ${confidence}\nPERIOD: ${period}`;
 
 /** Every tenant-data query the request made (not the plan-tier lookup or query-analytics logging). */
-const dataQueries = () => mockCalls.filter(c => !c.sql.includes('subscription_tier') && !c.sql.includes('nl_query_analytics'));
+/** The outbound guard's read of the workspace's own account IDs, before the question goes to the model (account-id-guard.ts). */
+const GUARD_READ = 'SELECT account_id, role_arn FROM aws_accounts WHERE org_id = $1';
+const dataQueries = () => mockCalls.filter(c => !c.sql.includes('subscription_tier') && !c.sql.includes('nl_query_analytics') && c.sql !== GUARD_READ);
 
 async function ask(query: string, org = PRO_ORG, extraBody: object = {}) {
   const res = await fetch(`${baseUrl}/api/nl-query/execute`, {

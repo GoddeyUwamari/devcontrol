@@ -1125,6 +1125,29 @@ class AWSCostService {
   }
 
   /**
+   * How many AWS accounts the CURRENT connection's bill covers, and when Cost
+   * Explorer said so (MA-D13 copy, founder rulings 3 and 4, 2026-12-25): for
+   * copy that states the count with its date. From the cache only: never a
+   * Cost Explorer request, never a fill. Null unless today's (UTC) read decided
+   * the bill is consolidated and still stands: a single account, an unread,
+   * failed or unknown scope, a read in flight, and a value Check again marked
+   * stale are all null, and the copy then says nothing about scope.
+   */
+  async currentConsolidatedBill(organizationId: string): Promise<{ accountCount: number; asOf: string } | null> {
+    let account: AwsAccountRow
+    try {
+      account = await requireEligibleAwsAccount(this.dbPool || pool, organizationId)
+    } catch {
+      return null
+    }
+    const key = AWSCostService.billingScopeKey(organizationId, awsConnectionIdentity(account), new Date())
+    if (this.billingScopeInFlight.has(key)) return null
+    const entry = this.billingScopeCache.get(key)
+    if (!entry || entry.stale || entry.data.scope !== 'consolidated') return null
+    return { accountCount: entry.data.accountCount, asOf: new Date(entry.timestamp).toISOString() }
+  }
+
+  /**
    * Canonical "live Cost Explorer spend, or DB estimate if unavailable" decision —
    * previously duplicated independently in stats.controller.ts and
    * system-intelligence.service.ts. Reuses fetchMonthlyCosts()'s own per-org cache/

@@ -695,6 +695,11 @@ export interface CostSummary {
    * BILLING_SCOPE_REFETCH_DELAY_MS. Absent means false.
    */
   billingScopePending?: true;
+  /**
+   * When the consolidated billing scope in `spend.scope` was read (ISO). Present only while that scope
+   * is current; absent for one account, an unknown, pending or out-of-date scope.
+   */
+  billingScopeAsOf?: string;
 }
 
 // Cost Metrics

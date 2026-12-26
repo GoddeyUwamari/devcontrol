@@ -31,7 +31,7 @@ export class ForecastAIService {
     const result = await runModel<ParsedAnswer>(
       'forecast',
       'forecast_ai',
-      { messages: [{ role: 'user', content: this.buildAnalysisPrompt(facts) }] },
+      { organizationId: forecast.organizationId, messages: [{ role: 'user', content: this.buildAnalysisPrompt(facts) }] },
       (outcome) => (outcome.kind === 'text' ? { ok: true, value: this.parseAIResponse(outcome.text) } : { ok: false, reason: 'unexpected_tool' })
     );
 

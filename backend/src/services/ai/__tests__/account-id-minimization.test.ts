@@ -3,7 +3,7 @@
  * on real evidence (the evidence suites' database fixture) with a recording
  * model client, and the ENTIRE outbound body is searched: system prompt,
  * messages, tools, output schema, metadata. The account is named
- * "ending 8888" wherever it is named at all.
+ * "ending 8888" on its own and "…8888" inside an ARN or a resource name.
  *
  * The fixture plants the ID everywhere AWS or the customer can put it: the
  * connection, an IAM finding's ARN, a finding title, a resource name (a CDK
@@ -39,6 +39,7 @@ import { AIChatService } from '../../ai-chat.service';
 import { AIReportGeneratorService } from '../../ai-report-generator.service';
 import { AISummaryService } from '../../ai-summary.service';
 import { AnomalyAIService } from '../../anomaly-ai.service';
+import { NLQueryService } from '../../nl-query.service';
 import { setModelClientForTests } from '../model-client';
 import { fakeModel, type RecordedRequest } from './fake-model';
 
@@ -107,7 +108,7 @@ const QUESTION = 'What security risks and alarms need attention, which idle reso
 async function askChat(messages: Array<{ role: 'user' | 'assistant'; content: string }>) {
   const context = await asOrg(() => new AIChatContextRepository(db.roleApp).gatherContext(org.id, messages));
   const before = JSON.stringify(context);
-  await new AIChatService(db.roleApp).chatSync(messages, context);
+  await new AIChatService(db.roleApp).chatSync(messages, context, org.id);
   // What DevControl itself works from keeps the full ID.
   expect(JSON.stringify(context)).toBe(before);
   return context;
@@ -123,10 +124,10 @@ describe('AI assistant', () => {
     expect(body).toContain('- Connected AWS account: ending 8888');
     expect(body).toContain('connected AWS account ending 8888');
     // The planted text was really there: an IAM ARN, a title, names, an alarm.
-    expect(body).toContain('arn:aws:iam::ending 8888:user/fixture-user');
+    expect(body).toContain('arn:aws:iam::…8888:user/fixture-user');
     expect(body).toContain('IAM user in ending 8888 has no MFA');
-    expect(body).toContain('fixture-cdk-assets-ending 8888-us-east-1');
-    expect(body).toContain('fixture-alarm-ending 8888 arn:aws:sns:us-east-1:ending 3333:fixture');
+    expect(body).toContain('fixture-cdk-assets-…8888-us-east-1');
+    expect(body).toContain('fixture-alarm-…8888 arn:aws:sns:us-east-1:…3333:fixture');
   });
 
   it('hides the ID in every turn of the conversation too', async () => {
@@ -139,7 +140,7 @@ describe('AI assistant', () => {
     expectNoFullId(body);
     expect(requests[0].body.messages[0].content).toContain('User question: Is account ending 8888 scanned?');
     expect(requests[0].body.messages.slice(1).map((m: { content: string }) => m.content))
-      .toEqual(['Yes, ending 8888 is scanned.', 'And arn:aws:iam::ending 8888:role/x?']);
+      .toEqual(['Yes, ending 8888 is scanned.', 'And arn:aws:iam::…8888:role/x?']);
   });
 });
 
@@ -164,7 +165,7 @@ describe('AI reports', () => {
     await service.generateWeeklyReport(data, 'executive_summary');
     const content: string = requests[0].body.messages[0].content;
     expect(content).toContain('"connectedAccountId":"ending 8888"');
-    expect(content).toContain('arn:aws:iam::ending 8888:user/fixture-user');
+    expect(content).toContain('arn:aws:iam::…8888:user/fixture-user');
   });
 });
 
@@ -190,7 +191,7 @@ describe('anomaly explanation', () => {
     const [explained] = await new AnomalyAIService().explainAnomalies([{ ...anomaly }]);
     const body = outbound();
     expectNoFullId(body);
-    expect(body).toContain('arn:aws:sns:us-east-1:ending 3333:fixture');
+    expect(body).toContain('arn:aws:sns:us-east-1:…3333:fixture');
     expect(explained.resourceName).toBe(anomaly.resourceName);
   });
 });
@@ -205,5 +206,38 @@ describe('a malformed or missing account ID gives no suffix', () => {
     expect(content).toContain('- Connected AWS account: unknown');
     expect(content).not.toMatch(/[Aa]ccount:? ending/);
     expect(content).not.toContain('account 88888888888');
+    // The context names no ID to hide, so only the outbound guard can (the connection's role names it).
+    expectNoFullId(outbound());
+    expect(content).toContain('fixture-cdk-assets-…8888-us-east-1');
+  });
+});
+
+describe('the outbound guard, on the real connection rows', () => {
+  const setStatus = (status: string) => db.admin.query('UPDATE aws_accounts SET status = $2 WHERE org_id = $1', [org.id, status]);
+  afterEach(async () => { await setStatus('active'); });
+
+  it('a retired connection: its ID is hidden though the context no longer names an account', async () => {
+    await setStatus('disconnected');
+    const context = await askChat([{ role: 'user', content: QUESTION }]);
+    expect(context.account.data).toBeNull();
+    expect(JSON.stringify(context)).toContain(org.accountId);
+    expectNoFullId(outbound());
+  });
+
+  it('Ask AI: an ID typed in any form is hidden, and the workspace ID is never sent', async () => {
+    const typed = ['8888-8888-8888', '8888 8888 8888', org.accountId];
+    await asOrg(() => new NLQueryService(db.roleApp).parseQuery(`buckets in ${typed.join(' or ')}`, org.id)).catch(() => undefined);
+    const body = outbound();
+    expectNoFullId(body);
+    for (const form of typed) expect(body).not.toContain(form);
+    expect(body).toContain('buckets in ending 8888 or ending 8888 or ending 8888');
+    expect(body).not.toContain(org.id);
+  });
+
+  it("another workspace's request: this workspace's ID is not looked up, so it is left as typed", async () => {
+    const other = await db.seedOrg('acct-min-other', 1, '7');
+    await asOrg(() => new NLQueryService(db.roleApp).parseQuery(`is ${org.accountId} or ${other.accountId} mine`, other.id)).catch(() => undefined);
+    const body = outbound();
+    expect(body).toContain(`is ${org.accountId} or ending 7777 mine`);
   });
 });
