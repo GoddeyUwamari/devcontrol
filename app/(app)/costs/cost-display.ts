@@ -117,8 +117,6 @@ export function describeSpend(section: ContextSection<CostSpendEvidence> | undef
     return missing('Not available · no AWS Cost Explorer data or inventory estimate')
   }
 
-  if (spendCurrencyNotUsd(section)) return missing(COST_CURRENCY_NOT_SHOWN_TEXT)
-
   const { amount, basis, lastDayInProgress } = section.data
   if (section.provenance === 'estimated' || basis === 'estimated_monthly_run_rate') {
     // An estimate without its K of N coverage is not shown (F-5).

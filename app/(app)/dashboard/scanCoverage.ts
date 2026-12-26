@@ -10,7 +10,8 @@
  * - Costs: the spend tile's face caption (dashboardSpendCard's caption), the same
  *   wording for the same fact (basis, range, updating state). Chip: billed spend
  *   is Checked, a partial section or an inventory estimate Partly checked, no
- *   usable figure Not checked.
+ *   usable figure Not checked. Amounts refused for their currency (FD-7): Not
+ *   checked, with the approved text alone.
  * - Resources: the partly-checked sentence (regionPartial.ts) with a "See
  *   regions" link to the region coverage; when nothing was partly checked, the
  *   Services page's organising line.
@@ -46,7 +47,7 @@ import { describePostureComponent } from '@/components/dashboard/posture-evidenc
 import { complianceScanPending, SECURITY_STATUS_BADGE } from './securityHealthKpi'
 import { REGION_COVERAGE_HREF, regionPartialSentence, resourcesCoverageLines } from './regionPartial'
 import { multiRegionOf, organisingLine, REDESIGN_COPY } from '../services/redesignModel'
-import { billingScopePendingFor, consolidatedBillOf, THIS_ACCOUNT_ONLY } from '../costs/cost-display'
+import { billingScopePendingFor, consolidatedBillOf, COST_CURRENCY_NOT_SHOWN_TEXT, spendCurrencyNotUsd, THIS_ACCOUNT_ONLY } from '../costs/cost-display'
 
 export type ScanCoverageStatus = 'checked' | 'partial' | 'not_checked' | 'not_on_plan'
 
@@ -96,7 +97,9 @@ export function scanCoverageRows(i: {
   // While the summary's billing-scope read is pending (founder addendum): no scope phrase at all.
   const bill = billingScopePendingFor(i.costSpend, i.costScopePending) ? null : consolidatedBillOf(i.costSpend)
 
-  if (i.costSource) {
+  if (spendCurrencyNotUsd(i.costSpend)) {
+    rows.push({ key: 'costs', label: 'Costs', status: 'not_checked', lines: [COST_CURRENCY_NOT_SHOWN_TEXT] })
+  } else if (i.costSource) {
     const costLine = bill ? `Whole bill, ${bill.accountCount} AWS accounts · ${i.costSource}` : i.costSource
     rows.push({ key: 'costs', label: 'Costs', status: costStatus(i.costSpend), lines: [costLine] })
   }

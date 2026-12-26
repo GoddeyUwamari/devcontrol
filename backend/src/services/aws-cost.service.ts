@@ -29,7 +29,7 @@ import {
   fargateSpendBreakdownEnabled,
 } from '../config/fargate-spend'
 import { buildFargateSpend, type FargateSpend } from './fargate-spend'
-import { anyAmountNotUsd, CostCurrencyNotUsdError, isCostCurrencyNotUsdError } from './cost-currency'
+import { anyAmountNotUsd, anyPointNotUsd, CostCurrencyNotUsdError, isCostCurrencyNotUsdError } from './cost-currency'
 import { classifyUsageType, usageTypeForLog } from './fargate-usage-types'
 import {
   BILLING_SCOPE_FAILURE_TTL_MS,
@@ -1286,6 +1286,27 @@ class AWSCostService {
 
     this.costTrendInFlight.set(cacheKey, fetchPromise)
     return fetchPromise
+  }
+
+  /**
+   * Whether this connection's cached costs are not all in USD (FD-7, round 3): the home-region
+   * banner's read-time guard. From the cache only: never a Cost Explorer request, never a fill,
+   * and it doesn't wait for one in flight. Looks at the newest month-to-date entry and the newest
+   * trend entry this process holds for the organization AND connection, whatever their age (an
+   * expired entry is still the last thing Cost Explorer said about the currency). False when
+   * nothing is cached: the caller then behaves as it did before the guard.
+   */
+  cachedCostsNotUsd(organizationId: string, connection: string): boolean {
+    const newest = <T>(cache: Map<string, { data: T; timestamp: number }>, kind: string): T | null => {
+      const prefix = costCacheKey(organizationId, connection, [kind]).slice(0, -1) + ','
+      let found: { data: T; timestamp: number } | null = null
+      for (const [key, entry] of cache) {
+        if (key.startsWith(prefix) && (!found || entry.timestamp >= found.timestamp)) found = entry
+      }
+      return found ? found.data : null
+    }
+    return newest(this.monthlyCostCache, 'month_to_date')?.currencyNotUsd === true
+      || anyPointNotUsd(newest(this.costTrendCache, 'trend') ?? [])
   }
 
   /**

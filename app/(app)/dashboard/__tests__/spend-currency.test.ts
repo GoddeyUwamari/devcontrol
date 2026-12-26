@@ -6,6 +6,7 @@
 import { describe, it, expect } from 'vitest'
 import type { CostSummary } from '@/lib/types'
 import { computeDashboardSpendCard } from '../dashboardSpendCard'
+import { scanCoverageRows } from '../scanCoverage'
 import { describeSpend } from '../../costs/cost-display'
 import { describeServicesSpend } from '../../services/SummaryTiles'
 
@@ -48,6 +49,18 @@ describe('month to date not in USD', () => {
     const s = summary(50, true)
     expect(describeSpend(s.spend, { isLoading: false, isError: false })).toMatchObject({ value: '—', sub: MESSAGE, amount: null, provenance: null })
     expect(describeServicesSpend({ loading: false, error: false, summary: s })).toEqual({ kind: 'unavailable' })
+  })
+
+  const costsRow = (s: CostSummary) => scanCoverageRows({
+    coverage: undefined, securityReason: null, resourceScanCompleted: true, resourceComplianceError: false,
+    costSource: card(s).caption, costSpend: s.spend, intelligence: { loading: false, components: undefined },
+  }).find((r) => r.key === 'costs')
+
+  it('the "What this scan covers" Costs row: Not checked, the message alone (a consolidated bill too)', () => {
+    const s = summary(50, true)
+    const consolidated = { ...s, spend: { ...s.spend, scope: { kind: 'cost_explorer', consolidatedBilling: true, linkedAccountCount: 4 } } } as unknown as CostSummary
+    for (const c of [s, consolidated]) expect(costsRow(c)).toEqual({ key: 'costs', label: 'Costs', status: 'not_checked', lines: [MESSAGE] })
+    expect(costsRow(summary(50, false))).toMatchObject({ status: 'checked', lines: [card(summary(50, false)).caption] })
   })
 
   it('USD: unchanged', () => {

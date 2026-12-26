@@ -1097,7 +1097,11 @@ router.post('/accounts/home-region/proposal/dismiss', requireCurrentOwnerForHome
 /**
  * The eligible connection's home-region proposal for GET /api/aws/accounts
  * (home-region-proposal.ts homeRegionProposalView), or null: no eligible
- * connection, no proposal, or the HR-0 columns not there yet. Fail-soft: a
+ * connection, no proposal, or the HR-0 columns not there yet. Null too when the
+ * connection's costs already in this process's cache are not all in USD (FD-7): the
+ * stored amounts may be the same ones, and the banner would show them with "$". The
+ * guard never asks Cost Explorer; with nothing cached the stored proposal is shown as
+ * before. The stored row is never changed. Fail-soft: a
  * failed read is logged by name and reads null, never failing the response.
  */
 async function readProposalView(orgId: string, account: AwsAccountRow | null): Promise<HomeRegionProposalView | null> {
@@ -1105,6 +1109,7 @@ async function readProposalView(orgId: string, account: AwsAccountRow | null): P
   try {
     const stored = await readHomeRegionProposal(pool, orgId, account.id)
     if (!stored || stored.state === null) return null
+    if (awsCostService.cachedCostsNotUsd(orgId, awsConnectionIdentity(account))) return null
     const awsAccountId = parseAccountIdFromArn(account.role_arn ?? '')
     const regions = awsAccountId ? await listAccountRegions(pool, orgId, awsAccountId) : []
     return homeRegionProposalView(stored, homeRegionOf(account), regions)

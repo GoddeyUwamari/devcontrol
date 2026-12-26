@@ -41,6 +41,8 @@ import { ReportGeneratorService } from '../report-generator.service';
 import { ForecastController } from '../../controllers/forecast.controller';
 import { StatsController } from '../../controllers/stats.controller';
 import { fakeClients } from '../../routes/__tests__/observability-fleet-fixture';
+import { awsConnectionIdentity } from '../../repositories/aws-accounts.repository';
+import { withoutNonUsdAmounts } from '../cost-currency';
 import awsRoutes from '../../routes/aws.routes';
 import { ACCOUNT_ROW, ceLedgerResponse, type CeInput } from '../../controllers/__tests__/dashboard-money-fixtures';
 
@@ -296,4 +298,54 @@ describe('GET /api/aws/costs/monthly', () => {
     expect(body).toMatchObject({ total: 186.2, period: { start: '2026-12-01' } });
     expect(JSON.stringify(body)).not.toMatch(/currency/i);
   });
+});
+
+describe('cachedCostsNotUsd (the home-region banner\'s guard)', () => {
+  const connection = () => awsConnectionIdentity(ACCOUNT_ROW as never);
+  const cached = () => awsCostService.cachedCostsNotUsd(ORG, connection());
+  const month = () => awsCostService.fetchMonthlyCosts(ORG);
+  const trend = () => awsCostService.fetchCostTrend(ORG, '30d');
+
+  it('nothing cached: false, and Cost Explorer is not asked', () => {
+    ledgerIn('EUR');
+    expect(cached()).toBe(false);
+    expect(mockCostExplorerSend).not.toHaveBeenCalled();
+  });
+
+  it.each(BLOCKED.flatMap(([label, unit]) => [['month to date', month], ['trend', trend]].map(([name, read]) => [label, name, unit, read] as [string, string, string | undefined, () => Promise<unknown>])))(
+    '%s, %s cached: true, for that organization and connection only, with no further request', async (_label, _name, unit, read) => {
+      ledgerIn(unit);
+      await read();
+      await awsCostService.settleBillingScopeReads();
+      const sent = mockCostExplorerSend.mock.calls.length;
+      expect(cached()).toBe(true);
+      expect(awsCostService.cachedCostsNotUsd('another-org', connection())).toBe(false);
+      expect(awsCostService.cachedCostsNotUsd(ORG, 'another-connection')).toBe(false);
+      expect(mockCostExplorerSend).toHaveBeenCalledTimes(sent);
+    });
+
+  it('USD cached: false', async () => {
+    ledgerIn('USD');
+    await month();
+    await trend();
+    expect(cached()).toBe(false);
+  });
+
+  it('an expired entry still answers; a newer USD read replaces the answer', async () => {
+    ledgerIn('EUR');
+    await month();
+    jest.setSystemTime(new Date('2026-12-16T18:00:00.000Z'));
+    expect(cached()).toBe(true);
+    ledgerIn('USD');
+    await month();
+    expect(cached()).toBe(false);
+  });
+});
+
+it('withoutNonUsdAmounts fails closed for a section without a date range (review N-1)', async () => {
+  ledgerIn('USD');
+  const costs = await contextCosts();
+  const refused = withoutNonUsdAmounts({ ...costs, currencyNotUsd: true, period: { kind: 'point_in_time' } }, new Date());
+  expect(refused.data).toMatchObject({ current: null, topSpenders: null });
+  expect(refused).toMatchObject({ previousMonth: null, monthState: { state: 'unavailable', amount: null, period: { start: '2026-12-01' }, reason: { code: 'currency_not_usd', text: MESSAGE } } });
 });

@@ -13,7 +13,7 @@
  * Pure: no AWS, database or clock reads beyond the `now` it is given.
  */
 import type { ChatCostSection } from './ai-chat.service';
-import { COST_METRIC_KEY, unavailableCostMonthState } from './cost-month-state';
+import { COST_METRIC_KEY, monthToDatePeriodUtc, unavailableCostMonthState } from './cost-month-state';
 
 /** The approved customer text (Stage 2, FD-6), word for word. The frontend's copy is in cost-display.ts. */
 export const COST_CURRENCY_NOT_SHOWN_TEXT = "Cost Explorer returned a currency that DevControl can't show here.";
@@ -61,8 +61,9 @@ export function isCostCurrencyNotUsdError(error: unknown): error is CostCurrency
  * 'actual' and no inventory estimate stands in. Otherwise the section itself.
  */
 export function withoutNonUsdAmounts(costs: ChatCostSection, now: Date = new Date()): ChatCostSection {
-  if (costs.currencyNotUsd !== true || !costs.data || costs.period?.kind !== 'range') return costs;
-  const period = { start: costs.period.start, end: costs.period.endExclusive };
+  if (costs.currencyNotUsd !== true || !costs.data) return costs;
+  // A section without a date range is refused too: the state then names the current month to date.
+  const period = costs.period?.kind === 'range' ? { start: costs.period.start, end: costs.period.endExclusive } : monthToDatePeriodUtc(now);
   return {
     ...costs,
     data: { ...costs.data, current: null, topSpenders: null },
