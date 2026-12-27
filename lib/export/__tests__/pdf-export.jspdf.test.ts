@@ -142,7 +142,7 @@ describe('dependency report PDF (real jsPDF)', () => {
     expect(text).toContain('Dependency Graph')
     expect(text).toContain('fixture-svc-01')
     expect(text).toContain('fixture-db-60')
-    expect(text).toContain('1. fixture-svc-01 -> fixture-svc-02 -> fixture-svc-01')
+    expect(text).toMatch(/Detected cycles:\D*fixture-svc-01 -> fixture-svc-02 -> fixture-svc-01/) // no number before it
     expect(text).not.toContain('(Graph could not be embedded in this report)')
     expect(text).toContain('Page 6 of 6')
     // The graph's controls were hidden only for the capture.

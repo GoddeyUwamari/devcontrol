@@ -132,7 +132,7 @@ describe('PDF report', () => {
     expect(text).toContain('Services in dependencies: 3')
     expect(text).toContain('Total Dependencies: 2')
     expect(text).toContain('• 1 of 2 dependencies are marked critical')
-    expect(text).toContain('1. API -> QUEUE -> API')
+    expect(pdfText).toContain('• API -> QUEUE -> API')
     expect(text).toContain('⚠ Circular dependency found - may cause deployment issues')
     expect(text).not.toMatch(/\d+ circular/i)
     expect(tables).toEqual([{
@@ -140,6 +140,17 @@ describe('PDF report', () => {
       body: [['API', 'DB', 'data', 'Yes', 'reads orders'], ['API', 'QUEUE', 'runtime', 'No', '']],
     }])
     expect(text).not.toMatch(MADE_UP)
+  })
+
+  it('lists several cycles without numbering or counting them', async () => {
+    const { exportData, stats } = prepareDependencyExport(DEPS, CYCLES, NOW)
+    await exportDependencyReport(exportData, stats, null, ['API → QUEUE → API', 'API → DB → API', 'DB → QUEUE → DB'])
+
+    const start = pdfText.findIndex((line) => line.endsWith('Detected cycles:'))
+    expect(start).toBeGreaterThan(-1)
+    expect(pdfText.slice(start + 1, start + 4)).toEqual(['• API -> QUEUE -> API', '• API -> DB -> API', '• DB -> QUEUE -> DB'])
+    // The only other digits after the heading are the page footer's.
+    expect(pdfText.slice(start).filter((line) => /\d/.test(line) && !/^Page \d+ of \d+$/.test(line))).toEqual([])
   })
 
   it('no cycles: says none were detected, without calling the architecture healthy', async () => {

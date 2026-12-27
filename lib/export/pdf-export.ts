@@ -294,8 +294,9 @@ export async function exportDependencyReport(
       );
 
       yPosition += 0.4;
-      cyclePaths.forEach((path, index) => {
-        doc.text(`${index + 1}. ${path.replace(/→/g, '->')}`, margin + 0.2, yPosition, { maxWidth: contentWidth - 0.2 });
+      // Not numbered: detection does not list every cycle, so there is no total to imply.
+      cyclePaths.forEach((path) => {
+        doc.text(`• ${path.replace(/→/g, '->')}`, margin + 0.2, yPosition, { maxWidth: contentWidth - 0.2 });
         yPosition += 0.3;
       });
     }
