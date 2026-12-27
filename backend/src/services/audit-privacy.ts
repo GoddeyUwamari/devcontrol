@@ -2,10 +2,11 @@
  * What an audit trail may store about an error, and what each role may read
  * back (PR-P; founder decisions B, N-1, FD-5, FD-11).
  *
- * Owners read audit rows as stored. Everyone else reads them with:
+ * Nobody, owners included, reads raw error text an old row stored: a code
+ * stands in its place (Amendment 2). Otherwise owners read audit rows as
+ * stored. Everyone else reads them with:
  *   - an AWS account ID shortened to its last four digits ("…3333");
- *   - the account inside the CONNECTION's role ARN shortened the same way;
- *   - raw error text replaced by a code.
+ *   - the account inside the CONNECTION's role ARN shortened the same way.
  * Resource ARNs stay whole for every member (FD-5), and so does any other
  * 12-digit value. Stored rows are never changed: this only shapes answers.
  */
@@ -61,7 +62,7 @@ export interface KnownAwsConnections {
 }
 
 /** Only the membership role `authenticate` read from the database; anything but 'owner' is not one. */
-export function readsAuditInFull(role: unknown): boolean {
+export function readsAccountIdsInFull(role: unknown): boolean {
   return role === 'owner';
 }
 
@@ -103,20 +104,22 @@ function shortener(known: KnownAwsConnections, aboutConnection: boolean): (value
   return shorten;
 }
 
+/** A stored value when it is one of the codes; anything else was text. */
+const storedCode = (value: unknown): AuditErrorCode => AUDIT_ERROR_CODES.find((code) => code === value) ?? 'unspecified';
+
 /**
  * Raw error text sits in exactly two known places (every writer in the
  * repository's history was checked): `metadata.error` of security.scan.failed,
  * whose only metadata it is, and the `errorMessage` key the audit list serves
- * as error_message. Nothing is guessed from what a text looks like.
+ * as error_message. A code takes the text's place, and every other detail
+ * stays. Nothing is guessed from what a text looks like.
  */
 function withoutErrorText(action: string, metadata: unknown): unknown {
   if (action === 'security.scan.failed') {
-    const stored = isPlainObject(metadata) ? metadata.error_code : undefined;
-    return { error_code: AUDIT_ERROR_CODES.find((code) => code === stored) ?? 'unspecified' };
+    return { error_code: storedCode(isPlainObject(metadata) ? metadata.error_code : undefined) };
   }
-  if (!isPlainObject(metadata) || !('errorMessage' in metadata)) return metadata;
-  const { errorMessage: _errorMessage, ...rest } = metadata;
-  return rest;
+  if (!isPlainObject(metadata) || !metadata.errorMessage) return metadata;
+  return { ...metadata, errorMessage: storedCode(metadata.errorMessage) };
 }
 
 export interface AuditRowForReading {
@@ -125,18 +128,23 @@ export interface AuditRowForReading {
   error_message?: string | null;
 }
 
-/** `rows` as a member who is not an owner reads them. The input is not changed. */
-export function auditRowsForNonOwner<T extends AuditRowForReading>(rows: readonly T[], known: KnownAwsConnections): T[] {
-  return rows.map((row) => {
-    const shorten = shortener(known, row.action.startsWith('aws_account.'));
-    const visible = { ...row, metadata: withoutErrorText(row.action, row.metadata), error_message: null };
-    return shorten(visible) as T;
-  });
+/** `rows` as every role may read them: a code where raw error text was stored. The input is not changed. */
+export function auditRowsWithoutErrorText<T extends AuditRowForReading>(rows: readonly T[]): T[] {
+  return rows.map((row) => ({
+    ...row,
+    metadata: withoutErrorText(row.action, row.metadata),
+    ...(row.error_message ? { error_message: storedCode(row.error_message) } : {}),
+  }));
 }
 
-/** A remediation workflow's audit trail as `role` reads it. The input is not changed. */
-export function remediationTrailFor<T extends { note?: string | null }>(role: unknown, entries: readonly T[]): T[] {
+/** `rows` with the connection's account ID and role ARN shortened, for a member who is not an owner. The input is not changed. */
+export function auditRowsForNonOwner<T extends AuditRowForReading>(rows: readonly T[], known: KnownAwsConnections): T[] {
+  return rows.map((row) => shortener(known, row.action.startsWith('aws_account.'))(row) as T);
+}
+
+/** A remediation workflow's audit trail as every role reads it. The input is not changed. */
+export function remediationTrailWithoutErrorText<T extends { note?: string | null }>(entries: readonly T[]): T[] {
   return entries.map((entry) =>
-    !readsAuditInFull(role) && RAW_EXECUTION_FAILED_NOTE.test(entry.note ?? '') ? { ...entry, note: executionFailedNote('unspecified') } : entry
+    RAW_EXECUTION_FAILED_NOTE.test(entry.note ?? '') ? { ...entry, note: executionFailedNote('unspecified') } : entry
   );
 }

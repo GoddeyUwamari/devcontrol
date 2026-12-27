@@ -112,13 +112,11 @@ async function read(role: Role, query = '', jwtRole: Role = 'owner') {
 }
 
 describe('GET /api/audit-logs', () => {
-  it('an owner reads every row as stored', async () => {
+  it('an owner reads every account ID and other detail as stored', async () => {
     // The token's own role claim says viewer: only the membership counts.
     const { row } = await read('owner', '', 'viewer');
     expect(row(ids.nested).metadata).toEqual(NESTED);
     expect(row(ids.retired).metadata.awsAccountId).toBe(retired);
-    expect(row(ids.rawScan).metadata).toEqual({ error: RAW });
-    expect(row(ids.rawMessage).error_message).toBe(RAW);
   });
 
   // sendAs puts role "owner" in the token for every caller here.
@@ -135,12 +133,15 @@ describe('GET /api/audit-logs', () => {
     expect(row(ids.mention).metadata).toEqual({ requestBody: { account: last4(retired) } });
   });
 
-  it.each(NON_OWNERS)('%s: old raw error text is a code; a stored code is kept', async (role) => {
+  it.each(['owner', ...NON_OWNERS] as Role[])('%s: old raw error text is a code; a stored code and every other detail are kept', async (role) => {
     const { text, row } = await read(role);
     expect(text).not.toMatch(/not authorized|assumed-role/);
     expect(row(ids.rawScan).metadata).toEqual({ error_code: 'unspecified' });
     expect(row(ids.codedScan).metadata).toEqual({ error_code: 'throttled' });
-    expect(row(ids.rawMessage)).toMatchObject({ metadata: { statusCode: 500 }, error_message: null, status_code: 500 });
+    expect(row(ids.rawMessage)).toMatchObject({
+      action: 'service.updated', resource_type: 'service', metadata: { errorMessage: 'unspecified', statusCode: 500 }, error_message: 'unspecified', status_code: 500,
+    });
+    expect(row(ids.mention).error_message).toBeNull();
   });
 
   it('no filter, page or caller-supplied role lifts it, and no organization parameter crosses over', async () => {
@@ -178,8 +179,7 @@ describe('GET /api/remediation/:id, the audit trail', () => {
     const { data } = await res.json() as { data: { auditLog: Array<{ note: string }> } };
     return data.auditLog.map((entry) => entry.note).sort();
   };
-  it('an owner reads the notes as stored', async () => expect(await notes('owner')).toContain(`Execution failed: ${RAW}`));
-  it.each(NON_OWNERS)('%s: only the old raw failure note is replaced', async (role) => {
+  it.each(['owner', ...NON_OWNERS] as Role[])('%s: only the old raw failure note is replaced', async (role) => {
     expect(await notes(role)).toEqual(['Execution failed [throttled]', 'Execution failed [unspecified]', 'Rejected: Execution failed: by hand', 'Workflow created']);
   });
   it('another organization gets 404', async () => {

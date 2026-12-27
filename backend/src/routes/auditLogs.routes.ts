@@ -12,7 +12,8 @@ const router = Router();
 /**
  * GET /api/audit-logs
  * Query audit logs with filters (requires authentication). Every member may
- * read them; only an owner sees full AWS account IDs and old raw error text.
+ * read them; only an owner sees full AWS account IDs, and nobody sees old raw
+ * error text (a code stands in its place).
  * The page and its CSV export are built from this answer alone.
  */
 router.get('/', authenticate, async (req: Request, res: Response): Promise<void> => {

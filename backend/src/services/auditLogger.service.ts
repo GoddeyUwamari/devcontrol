@@ -5,7 +5,7 @@
 
 import { pool } from '../config/database';
 import { parseAccountIdFromArn, parseAwsAccountId } from '../utils/awsAccountId';
-import { auditRowsForNonOwner, readsAuditInFull, type KnownAwsConnections } from './audit-privacy';
+import { auditRowsForNonOwner, auditRowsWithoutErrorText, readsAccountIdsInFull, type KnownAwsConnections } from './audit-privacy';
 
 export interface AuditLogFilters {
   organizationId: string;
@@ -63,14 +63,14 @@ async function knownAwsConnections(organizationId: string): Promise<KnownAwsConn
 export const auditLogger = {
   /**
    * Audit logs as a caller holding `role` may read them (audit-privacy.ts):
-   * the only read a route may answer with. `role` is the current membership
+   * the only read a route may answer with. No role reads stored error text. `role` is the current membership
    * role from `authenticate`, never a value the caller sent. If the connection
    * values can't be read, this throws rather than answer unshortened.
    */
   async getLogsForRole(filters: AuditLogFilters, role: unknown): Promise<AuditLog[]> {
-    if (readsAuditInFull(role)) return this.getLogs(filters);
+    if (readsAccountIdsInFull(role)) return auditRowsWithoutErrorText(await this.getLogs(filters));
     const [logs, known] = await Promise.all([this.getLogs(filters), knownAwsConnections(filters.organizationId)]);
-    return auditRowsForNonOwner(logs, known);
+    return auditRowsForNonOwner(auditRowsWithoutErrorText(logs), known);
   },
 
   /**
