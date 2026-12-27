@@ -324,7 +324,7 @@ export function coverageFor(list: AnomalyList, account: Filters['account']): Acc
  * is connected or the accounts list didn't load.
  */
 export function connectedCoverage(coverage: ReadonlyArray<AccountCoverage>, connectedAccountId: string | null): AccountCoverage[] {
-  return connectedAccountId === null ? [] : coverage.filter((c) => c.awsAccountId === connectedAccountId)
+  return connectedAccountId === null ? [] : coverage.filter((c) => c.connected ?? c.awsAccountId === connectedAccountId)
 }
 
 /**

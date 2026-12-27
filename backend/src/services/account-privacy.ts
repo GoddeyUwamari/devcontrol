@@ -33,14 +33,20 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype;
 }
 
-/** `answer` with every evidence scope's `connectedAccountId`, at any depth, as `role` reads it. Every other field is as it was. */
-export function scopesFor<T>(role: unknown, answer: T): T {
+/** `answer` with the account ID in every `field`, at any depth, as `role` reads it. Every other field is as it was. */
+function withAccountIdsFor<T>(role: unknown, answer: T, field: string): T {
   if (isOwner(role)) return answer;
   const copy = (value: unknown): unknown => {
     if (Array.isArray(value)) return value.map(copy);
     if (!isPlainObject(value)) return value;
     return Object.fromEntries(Object.entries(value).map(([key, item]) =>
-      [key, key === 'connectedAccountId' ? accountIdFor(role, typeof item === 'string' ? item : null) : copy(item)]));
+      [key, key === field ? accountIdFor(role, typeof item === 'string' ? item : null) : copy(item)]));
   };
   return copy(answer) as T;
 }
+
+/** An answer's evidence scopes (`connectedAccountId`) as `role` reads them. */
+export const scopesFor = <T>(role: unknown, answer: T): T => withAccountIdsFor(role, answer, 'connectedAccountId');
+
+/** A spend-anomaly answer (`awsAccountId` on days, groups, coverage and runs) as `role` reads it. */
+export const anomaliesFor = <T>(role: unknown, answer: T): T => withAccountIdsFor(role, answer, 'awsAccountId');

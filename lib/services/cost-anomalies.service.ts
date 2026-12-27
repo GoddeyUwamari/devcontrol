@@ -67,6 +67,7 @@ export interface AnomalyRun {
 }
 
 export interface AccountCoverage {
+  /** Full for the organization owner; the last four digits ("…3333") for every other role, here and on days and runs. */
   awsAccountId: string
   /** Whether this is the connected account, as the server decides it. Absent from a server older than PR-P. */
   connected?: boolean

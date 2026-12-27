@@ -51,7 +51,7 @@ beforeAll(async () => {
   await connect(other.orgId, otherAccount);
   for (const id of [former, account]) {
     const run = await runDetection({ source: pool, now: () => new Date(), log: () => undefined }, {
-      organizationId: org.orgId, account: { account_id: id }, series: trendPoints('2026-11-27', { 'AWS Lambda': Array(60).fill(10) }), fetchedAt: '2026-12-01T20:00:00.000Z', trigger: 'daily',
+      organizationId: org.orgId, account: { account_id: id }, series: trendPoints('2026-11-27', { 'AWS Lambda': Array.from({ length: 60 }, (_, i) => (i === 56 ? 70 : 10 + ((i * 7) % 5) / 10)) }), fetchedAt: '2026-12-01T20:00:00.000Z', trigger: 'daily',
     });
     expect(run.outcome).toBe('ok');
   }
@@ -89,11 +89,12 @@ async function read(role: Role, route: string, jwtRole: Role = 'owner') {
   return { text, body: JSON.parse(text) as Record<string, any> };
 }
 
-/** Every `connectedAccountId` in a value, at any depth. */
-function scopeIds(value: unknown): unknown[] {
+/** Every `field` in a value, at any depth. */
+function idsAt(value: unknown, field: string): unknown[] {
   if (value === null || typeof value !== 'object') return [];
-  return Object.entries(value).flatMap(([key, item]) => (key === 'connectedAccountId' ? [item] : scopeIds(item)));
+  return Object.entries(value).flatMap(([key, item]) => (key === field ? [item] : idsAt(item, field)));
 }
+const scopeIds = (value: unknown) => idsAt(value, 'connectedAccountId');
 
 const ROUTES: Array<[string, (body: Record<string, any>) => unknown[]]> = [
   ['/aws/accounts', (b) => b.data.map((row: { account_id: string }) => row.account_id)],
@@ -158,11 +159,51 @@ describe('structure and unrelated values', () => {
   });
 });
 
-it('anomaly coverage says which account is connected, so no page has to match on four digits', async () => {
-  for (const role of ['owner', 'viewer'] as Role[]) {
-    const { coverage } = (await read(role, '/cost-anomalies')).body.data;
-    expect(coverage.map((c: any) => [c.awsAccountId, c.connected]).sort()).toEqual([[account, true], [former, false]].sort());
-  }
+describe('GET /cost-anomalies (Amendment 3)', () => {
+  const list = async (role: Role, query = '') => (await read(role, `/cost-anomalies${query}`));
+  const stored = async () => (await pool.query(
+    `SELECT id::text AS id, aws_account_id, status FROM cost_anomaly_days WHERE organization_id = $1 ORDER BY id`, [org.orgId])).rows;
+
+  it('an owner reads full IDs everywhere, and which account is connected', async () => {
+    const { body } = await list('owner', '');
+    expect(body.data.coverage.map((c: any) => [c.awsAccountId, c.connected]).sort()).toEqual([[account, true], [former, false]].sort());
+    for (const part of ['days', 'groups', 'coverage']) {
+      expect(new Set(idsAt(body.data[part], 'awsAccountId'))).toEqual(new Set([account, former]));
+    }
+  });
+
+  it.each(NON_OWNERS)('%s reads the last four digits on days, groups, coverage and runs; the flag and figures stay', async (role) => {
+    const full = (await list('owner')).body.data;
+    for (const query of ['', `?role=owner&user_role=owner&organizationId=${other.orgId}`]) {
+      const { text, body } = await list(role, query);
+      expect(text).not.toMatch(new RegExp(`${account}|${former}|${otherAccount}`));
+      expect(body.data.coverage.map((c: any) => [c.awsAccountId, c.connected]).sort()).toEqual([[last4(account), true], [last4(former), false]].sort());
+      expect(body.data).toEqual(JSON.parse(JSON.stringify(full).split(account).join(last4(account)).split(former).join(last4(former))));
+    }
+  });
+
+  it('one finding, and the answer to a status change', async () => {
+    const id = (await stored()).find((row) => row.aws_account_id === account).id;
+    const owner = await read('owner', `/cost-anomalies/${id}`);
+    expect(new Set(idsAt(owner.body.data, 'awsAccountId'))).toEqual(new Set([account]));
+    for (const role of NON_OWNERS) {
+      const { text, body } = await read(role, `/cost-anomalies/${id}`);
+      expect(text).not.toContain(account);
+      expect(new Set(idsAt(body.data, 'awsAccountId'))).toEqual(new Set([last4(account)]));
+    }
+    const before = await stored();
+    const changed = await harness.sendAs(org.orgId, org.member, 'POST', `/cost-anomalies/${id}/acknowledge`, {});
+    expect(changed.status).toBe(200);
+    expect((await changed.json() as any).data.day).toMatchObject({ awsAccountId: last4(account), status: 'acknowledged' });
+    expect(await stored()).toEqual(before.map((row) => (row.id === id ? { ...row, status: 'acknowledged' } : row)));
+  });
+
+  it("another organization is refused, and reads none of it from its own", async () => {
+    const id = (await stored())[0].id;
+    expect((await harness.sendAs(org.orgId, other.owner, 'GET', '/cost-anomalies')).status).toBe(401);
+    expect((await harness.sendAs(other.orgId, other.owner, 'GET', `/cost-anomalies/${id}`)).status).toBe(404);
+    expect((await (await harness.sendAs(other.orgId, other.owner, 'GET', '/cost-anomalies')).json() as any).data).toMatchObject({ days: [], coverage: [] });
+  });
 });
 
 describe('the helper', () => {

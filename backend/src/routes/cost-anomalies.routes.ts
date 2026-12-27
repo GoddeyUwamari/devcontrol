@@ -27,6 +27,8 @@
  * Another organization's id, or an id that is not a UUID, answers 404,
  * exactly like an id that does not exist. 'withdrawn' is set by detection
  * only: no route sets it, and a withdrawn finding refuses every action (409).
+ * An owner reads full AWS account IDs, everyone else the last four digits
+ * (PR-P); coverage's `connected` flag says which account is connected.
  * Errors answer a generic body; no database or AWS message is returned.
  * No Cost Explorer request is made by any route.
  */
@@ -37,6 +39,7 @@ import { requireMember } from '../middleware/rbac.middleware';
 import { requireTier } from '../middleware/subscription.middleware';
 import { findEligibleAwsAccount, isAwsAccountAmbiguous, type AwsAccountsQueryable } from '../repositories/aws-accounts.repository';
 import * as repo from '../repositories/cost-anomalies.repository';
+import { anomaliesFor } from '../services/account-privacy';
 import { CreditEvidenceState, creditNoteFor } from '../services/cost-anomalies/credit-evidence';
 import { addDays, Severity } from '../services/cost-anomalies/rule';
 import { ConnectionSource, defaultSource, withOrgClient, withOrgTransaction } from '../services/github-app/db';
@@ -267,7 +270,7 @@ export function createCostAnomaliesRoutes(overrides: Partial<CostAnomaliesRouteD
           coverage: coverageOf(runs, await connectedAccountIdOf(client, organizationId)),
         };
       });
-      res.json({ success: true, data });
+      res.json({ success: true, data: anomaliesFor(req.user?.role, data) });
     } catch {
       failed(res, 'list');
     }
@@ -300,7 +303,7 @@ export function createCostAnomaliesRoutes(overrides: Partial<CostAnomaliesRouteD
         };
       });
       if (!data) return notFound(res);
-      res.json({ success: true, data });
+      res.json({ success: true, data: anomaliesFor(req.user?.role, data) });
     } catch {
       failed(res, 'detail');
     }
@@ -322,7 +325,7 @@ export function createCostAnomaliesRoutes(overrides: Partial<CostAnomaliesRouteD
           res.status(409).json({ success: false, code: 'INVALID_TRANSITION', error: 'This finding cannot change to that status.', status: result.conflict });
           return;
         }
-        res.json({ success: true, data: { day: dayView(result.changed) } });
+        res.json({ success: true, data: anomaliesFor(req.user?.role, { day: dayView(result.changed) }) });
       } catch {
         failed(res, path);
       }
