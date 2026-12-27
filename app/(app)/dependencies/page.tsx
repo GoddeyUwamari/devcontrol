@@ -206,11 +206,12 @@ function DependenciesContent({ organizationId }: { organizationId: string | null
   } else {
     const critical = dependencies.filter(d => d.isCritical).length
     const runtime = dependencies.filter(d => d.dependencyType === 'runtime').length
-    const cyclesValue = cyclesQuery.isError ? 'Unavailable' : cyclesQuery.isPending ? '—' : String(cycles.length)
+    // Never a number: detection does not list every cycle.
+    const cyclesValue = cyclesQuery.isError ? 'Unavailable' : cyclesQuery.isPending ? '—' : cycles.length > 0 ? 'Found' : 'None found'
 
     body = (
       <>
-        {/* Counts, all from the rows above */}
+        {/* All from the rows above and the detected cycles */}
         <div className="grid gap-4 grid-cols-2 md:grid-cols-4">
           {[
             ['Total dependencies', String(dependencies.length)],
@@ -229,7 +230,7 @@ function DependenciesContent({ organizationId }: { organizationId: string | null
           <Alert variant="destructive" role="alert">
             <AlertTriangle className="h-4 w-4" aria-hidden="true" />
             <AlertDescription>
-              <strong>Warning:</strong> {cycles.length} circular dependency cycle{cycles.length > 1 ? 's' : ''} detected.
+              <strong>Circular dependency found:</strong> {cycles[0].path}.{' '}
               This can cause deployment issues and runtime failures.
               {' '}
               <button

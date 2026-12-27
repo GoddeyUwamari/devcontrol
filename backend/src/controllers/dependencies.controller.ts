@@ -340,7 +340,8 @@ export class DependenciesController {
 
   /**
    * GET /api/dependencies/cycles
-   * Detect circular dependencies
+   * Detect circular dependencies. The answer is whether there is one, with
+   * real examples; their number is not a total (see the repository method).
    */
   async detectCycles(
     req: Request,
@@ -364,7 +365,7 @@ export class DependenciesController {
         success: true,
         data: cycles || [],
         message: cycles && cycles.length > 0
-          ? `Found ${cycles.length} circular dependency cycle(s)`
+          ? 'Circular dependency found'
           : 'No circular dependencies detected',
       };
 

@@ -22,7 +22,7 @@ export async function exportDependenciesToCSV(
       ['Services in dependencies', stats.totalServices.toString()],
       ['Total dependencies', stats.totalDependencies.toString()],
       ['Critical dependencies', stats.criticalDependencies.toString()],
-      ['Circular dependencies', stats.circularDependencies === null ? 'Unavailable' : stats.circularDependencies.toString()],
+      ['Circular dependencies', stats.circularDependencyFound === null ? 'Unavailable' : stats.circularDependencyFound ? 'Found' : 'None found'],
       [], // Blank row separator
     ];
 

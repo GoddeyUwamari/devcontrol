@@ -4,7 +4,8 @@
  * rows, and the detected cycle paths. Nothing the old exports made up -- a
  * "direct" type for every row, an "active" status, "architecture is healthy",
  * "require immediate attention", generic recommended actions, a devcontrol.io
- * URL -- and a failed cycle check is "Unavailable", never 0.
+ * URL. Cycles are "Found" or "None found", never a total (detection does not
+ * list every cycle), and a failed cycle check is "Unavailable".
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { exportDependenciesToCSV } from '../csv-export'
@@ -61,13 +62,13 @@ describe('prepareDependencyExport', () => {
       totalServices: 3,
       totalDependencies: 2,
       criticalDependencies: 1,
-      circularDependencies: 1,
+      circularDependencyFound: true,
       exportDate: '2026-10-19T12:00:00.000Z',
     })
   })
 
-  it('cycles that failed to load are null, not 0', () => {
-    expect(prepareDependencyExport(DEPS, null, NOW).stats.circularDependencies).toBeNull()
+  it('cycles that failed to load are null, not "none"', () => {
+    expect(prepareDependencyExport(DEPS, null, NOW).stats.circularDependencyFound).toBeNull()
   })
 })
 
@@ -94,11 +95,18 @@ describe('CSV export', () => {
     expect(lines).toContain('"Services in dependencies","3"')
     expect(lines).toContain('"Total dependencies","2"')
     expect(lines).toContain('"Critical dependencies","1"')
-    expect(lines).toContain('"Circular dependencies","1"')
+    expect(lines).toContain('"Circular dependencies","Found"')
     expect(lines).toContain('"Service Name","Depends On","Type","Critical","Description"')
     expect(lines).toContain('"API","DB","data","Yes","reads orders"')
     expect(lines).toContain('"API","QUEUE","runtime","No",""')
     expect(csv).not.toMatch(MADE_UP)
+  })
+
+  it('no cycles is "None found"', async () => {
+    const { exportData, stats } = prepareDependencyExport(DEPS, [], NOW)
+    await exportDependenciesToCSV(exportData, stats)
+    await vi.waitFor(() => expect(csv).not.toBe(''))
+    expect(csv.split('\r\n')).toContain('"Circular dependencies","None found"')
   })
 
   it('a failed cycle check is "Unavailable"', async () => {
@@ -125,6 +133,8 @@ describe('PDF report', () => {
     expect(text).toContain('Total Dependencies: 2')
     expect(text).toContain('• 1 of 2 dependencies are marked critical')
     expect(text).toContain('1. API -> QUEUE -> API')
+    expect(text).toContain('⚠ Circular dependency found - may cause deployment issues')
+    expect(text).not.toMatch(/\d+ circular/i)
     expect(tables).toEqual([{
       head: [['Service', 'Depends On', 'Type', 'Critical', 'Description']],
       body: [['API', 'DB', 'data', 'Yes', 'reads orders'], ['API', 'QUEUE', 'runtime', 'No', '']],

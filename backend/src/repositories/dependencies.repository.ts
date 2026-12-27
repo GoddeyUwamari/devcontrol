@@ -329,8 +329,18 @@ export class DependenciesRepository {
   }
 
   /**
-   * Detect circular dependencies using DFS
-   * Returns all cycles found in the dependency graph
+   * Detect circular dependencies using one depth-first search
+   *
+   * Returns at least one cycle when the graph has any, and an empty list only
+   * when it has none. Each returned cycle is real: every service in it depends
+   * on the next one, and the last depends on the first.
+   *
+   * It does NOT return every cycle: the search visits each service once, and
+   * of several cycles through the same set of services it keeps one. Never
+   * present the length of this list as the number of cycles.
+   *
+   * The search follows the rows in query order, so the ORDER BY decides which
+   * cycles are returned: the same dependencies always give the same ones.
    */
   async detectCircularDependencies(organizationId: string): Promise<CircularDependency[]> {
     // Get all dependencies for this organization
@@ -345,6 +355,7 @@ export class DependenciesRepository {
       JOIN services ss ON sd.source_service_id = ss.id AND ss.organization_id = $1
       JOIN services ts ON sd.target_service_id = ts.id AND ts.organization_id = $1
       WHERE sd.organization_id = $1
+      ORDER BY sd.source_service_id, sd.target_service_id, sd.id
     `;
 
     const result = await pool.query(query, [organizationId]);
