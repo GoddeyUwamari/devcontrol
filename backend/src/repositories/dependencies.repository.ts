@@ -311,14 +311,19 @@ export class DependenciesRepository {
     const criticalPath = upstream.some((d) => d.is_critical) ||
                         downstream.some((d) => d.is_critical);
 
+    // There is one row per dependency, and two services can be linked by
+    // several dependency types: the totals count services, not rows.
+    const countServices = (rows: { id: string }[]) => new Set(rows.map((row) => row.id)).size;
+    const downstreamServices = countServices(downstream);
+
     return {
       service_id: service.id,
       service_name: service.name,
       upstream_dependencies: upstream,
       downstream_dependencies: downstream,
-      total_upstream: upstream.length,
-      total_downstream: downstream.length,
-      total_affected_if_fails: downstream.length,
+      total_upstream: countServices(upstream),
+      total_downstream: downstreamServices,
+      total_affected_if_fails: downstreamServices,
       critical_path: criticalPath,
     };
   }

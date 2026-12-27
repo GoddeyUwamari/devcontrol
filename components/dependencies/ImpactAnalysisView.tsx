@@ -90,9 +90,10 @@ export function ImpactAnalysisView({ organizationId, selectedServiceId, onSelect
                   </p>
                 ) : (
                   <div className="space-y-2">
+                    {/* One row per dependency: a service linked by two types has two rows. */}
                     {analysis.upstreamDependencies.map((dep) => (
                       <div
-                        key={dep.id}
+                        key={`${dep.id}:${dep.dependencyType}`}
                         className="flex items-center justify-between p-2 border rounded"
                       >
                         <span className="font-medium">{dep.name}</span>
@@ -129,7 +130,7 @@ export function ImpactAnalysisView({ organizationId, selectedServiceId, onSelect
                   <div className="space-y-2">
                     {analysis.downstreamDependencies.map((dep) => (
                       <div
-                        key={dep.id}
+                        key={`${dep.id}:${dep.dependencyType}`}
                         className="flex items-center justify-between p-2 border rounded"
                       >
                         <span className="font-medium">{dep.name}</span>
