@@ -1,4 +1,5 @@
 import api, { handleApiResponse } from '../api';
+import { decodeSanitizedText } from '../utils/sanitized-text';
 import type {
   ServiceDependency,
   CreateDependencyPayload,
@@ -13,6 +14,10 @@ import type {
  * The /api/dependencies endpoints (backend/src/routes/dependencies.routes.ts).
  * Every read is scoped by the backend to the organization in the caller's
  * access token; writes are admin-only there.
+ *
+ * Descriptions arrive as the backend's input sanitizer stored them and are
+ * decoded here, once, for every reader: the list and its search, the side
+ * panel, the graph and the exports. Nothing downstream may decode again.
  */
 export const dependenciesService = {
   /**
@@ -36,7 +41,7 @@ export const dependenciesService = {
       sourceServiceId: d.source_service_id,
       targetServiceId: d.target_service_id,
       dependencyType: d.dependency_type,
-      description: d.description,
+      description: decodeSanitizedText(d.description),
       isCritical: d.is_critical,
       metadata: d.metadata,
       createdBy: d.created_by,
@@ -72,7 +77,7 @@ export const dependenciesService = {
       sourceServiceId: d.source_service_id,
       targetServiceId: d.target_service_id,
       dependencyType: d.dependency_type,
-      description: d.description,
+      description: decodeSanitizedText(d.description),
       isCritical: d.is_critical,
       metadata: d.metadata,
       createdBy: d.created_by,
@@ -111,7 +116,7 @@ export const dependenciesService = {
         data: e.data ? {
           dependencyType: e.data.dependency_type,
           isCritical: e.data.is_critical,
-          description: e.data.description,
+          description: decodeSanitizedText(e.data.description),
         } : undefined,
       })),
     };
