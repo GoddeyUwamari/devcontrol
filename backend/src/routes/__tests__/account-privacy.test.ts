@@ -290,6 +290,43 @@ describe('two accounts with the same last four digits (review L-2)', () => {
     expect(changed.day).toMatchObject({ awsAccountId: `…${tail}`, accountKey: key, status: 'acknowledged' });
     expect(await rows()).toEqual(before.map((row) => (row.aws_account_id === first ? { ...row, status: 'acknowledged' } : row)));
   });
+
+  // A constant or unkeyed fallback would answer 200 with keys anyone could work out; leaving the key out would merge accounts again.
+  describe.each([['missing', undefined], ['empty', '']])('JWT_SECRET %s', (_, value) => {
+    const secret = process.env.JWT_SECRET;
+    beforeEach(() => {
+      if (value === undefined) delete process.env.JWT_SECRET;
+      else process.env.JWT_SECRET = value;
+    });
+    afterEach(() => {
+      if (secret === undefined) delete process.env.JWT_SECRET;
+      else process.env.JWT_SECRET = secret;
+    });
+
+    const findings = async () => (await pool.query(
+      `SELECT id::text AS id FROM cost_anomaly_days WHERE organization_id = $1 AND status = 'open' ORDER BY aws_account_id`, [sameAccounts.orgId])).rows;
+    const expectSafeError = async (role: Role, method: string, route: string) => {
+      const logged = jest.spyOn(console, 'error').mockImplementation(() => {});
+      const res = await harness.sendAs(sameAccounts.orgId, sameAccounts[role], method, `/cost-anomalies${route}`, method === 'POST' ? {} : undefined);
+      const text = await res.text();
+      expect(res.status).toBe(500);
+      expect(JSON.parse(text)).toEqual({ success: false, error: 'Something went wrong' });
+      expect(JSON.stringify(logged.mock.calls)).not.toMatch(new RegExp(`${first}|${second}`));
+    };
+
+    it.each(NON_OWNERS)('%s gets a generic error, with no account key and no account ID', async (role) => {
+      await expectSafeError(role, 'GET', '');
+      await expectSafeError(role, 'GET', `/${(await findings())[0].id}`);
+    });
+
+    it("the answer to a member's status change is the same generic error", async () => {
+      await expectSafeError('member', 'POST', `/${(await findings())[0].id}/acknowledge`);
+    });
+
+    it('an owner, who gets no key, still reads the list', async () => {
+      expect(idsAt(await send(sameAccounts, 'owner', 'GET', ''), 'accountKey')).toEqual([]);
+    });
+  });
 });
 
 describe('the helper', () => {
