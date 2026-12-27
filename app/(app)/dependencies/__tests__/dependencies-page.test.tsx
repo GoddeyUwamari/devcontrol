@@ -357,6 +357,38 @@ describe('real data', () => {
     expect(await screen.findByText(CYCLE.path)).toBeInTheDocument()
   })
 
+  /** A cycle of two services stored with these names, as the backend joins them. */
+  const cycleNamed = (first: string, second: string) => ({
+    ...CYCLE,
+    cycle: [{ service_id: 'svc-api', service_name: first }, { service_id: 'svc-queue', service_name: second }],
+    path: `${first} → ${second} → ${first}`,
+  })
+
+  it.each([
+    ['encoded by the input sanitizer', 'Auth&#x2F;API', 'Mail Queue', 'Auth/API → Mail Queue → Auth/API.'],
+    ['one encoded, one stored before the sanitizer', 'Auth&#x2F;API', 'Web/Mail', 'Auth/API → Web/Mail → Auth/API.'],
+    ['typed entities stay', 'R&amp;D', 'Mail Queue', 'R&amp;D → Mail Queue → R&amp;D.'],
+  ])('the cycle alert shows service names as typed: %s', async (_label, first, second, expected) => {
+    signInAs(ORG.a)
+    server.cycles = () => [cycleNamed(first, second)]
+    await mountPage()
+    const alert = (await screen.findByText('Circular dependency found:')).parentElement!
+    expect(alert.textContent).toContain(`Circular dependency found: ${expected}`)
+  })
+
+  it('a script payload in a service name is inert text in the cycle alert', async () => {
+    signInAs(ORG.a)
+    server.cycles = () => [cycleNamed(
+      '&lt;script&gt;window.__pwned = 1&lt;&#x2F;script&gt;',
+      '&lt;img src=x onerror=&quot;window.__pwned = 1&quot;&gt;',
+    )]
+    await mountPage()
+    const alert = (await screen.findByText('Circular dependency found:')).parentElement!
+    expect(alert.textContent).toContain('<script>window.__pwned = 1</script> → <img src=x onerror="window.__pwned = 1"> → <script>')
+    expect(alert.querySelector('script, img')).toBeNull()
+    expect((window as { __pwned?: unknown }).__pwned).toBeUndefined()
+  })
+
   it('several detected cycles show no total anywhere on the page', async () => {
     signInAs(ORG.a)
     const other = { ...CYCLE, cycle: [CYCLE.cycle[0], { service_id: 'svc-db', service_name: 'Orders DB' }], path: 'Checkout API → Orders DB → Checkout API' }

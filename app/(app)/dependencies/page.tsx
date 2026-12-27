@@ -30,6 +30,7 @@ import {
 } from '@/components/dependencies/DependencyList'
 import { EnhancedEmptyState } from '@/components/dependencies/EnhancedEmptyState'
 import { ExportMenu } from '@/components/dependencies/ExportMenu'
+import { decodeSanitizedText } from '@/lib/utils/sanitized-text'
 import type { CircularDependency, ServiceDependency } from '@/lib/types'
 
 // Dynamically import React Flow component to avoid SSR issues
@@ -67,6 +68,16 @@ function toAppError(error: unknown): AppError {
 
 function display(value: unknown): string {
   return typeof value === 'string' && value.trim() !== '' ? value : NO_DATA
+}
+
+/**
+ * A cycle as "A → B → A", with each service name as it was typed. Decoded name
+ * by name, not from the joined path: one name stored unencoded would leave the
+ * whole path as it is. Plain text; render it as text only.
+ */
+function cycleText({ cycle }: CircularDependency): string {
+  const names = cycle.map(service => decodeSanitizedText(service.serviceName))
+  return [...names, names[0]].join(' → ')
 }
 
 /**
@@ -230,7 +241,7 @@ function DependenciesContent({ organizationId }: { organizationId: string | null
           <Alert variant="destructive" role="alert">
             <AlertTriangle className="h-4 w-4" aria-hidden="true" />
             <AlertDescription>
-              <strong>Circular dependency found:</strong> {cycles[0].path}.{' '}
+              <strong>Circular dependency found:</strong> {cycleText(cycles[0])}.{' '}
               This can cause deployment issues and runtime failures.
               {' '}
               <button
