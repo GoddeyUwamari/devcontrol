@@ -13,6 +13,7 @@ import {
 } from '../middleware/rbac.middleware';
 import { checkResourceLimit } from '../middleware/subscription.middleware';
 import { validateParams } from '../middleware/validation';
+import { refuseWorkspaceClosure } from '../middleware/workspace-closure.middleware';
 import { organizationMemberParamsSchema } from '../validators/schemas';
 import { DEMO_EXCLUSION_SQL } from '../demo/demo-workspace';
 
@@ -70,11 +71,13 @@ router.patch(
   organizationController.updateOrganization.bind(organizationController)
 );
 
-// Organization deletion (requires owner only)
+// Organization deletion (requires owner only). Temporarily refused for owners
+// too (FD-18): refuseWorkspaceClosure answers before the controller runs.
 router.delete(
   '/:id',
   requireOwnOrg,
   requireOwner,
+  refuseWorkspaceClosure,
   organizationController.deleteOrganization.bind(organizationController)
 );
 
