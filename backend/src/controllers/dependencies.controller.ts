@@ -10,6 +10,27 @@ import { NotFoundError, ValidationError } from '../utils/errors';
 
 const repository = new DependenciesRepository();
 
+// PROVISIONAL wording, until the copy in the redesign mock is locked. This is
+// the only place it is written; the page shows the API's text as it is.
+const DUPLICATE_DEPENDENCY_MESSAGE = 'This dependency already exists.';
+
+// The (source, target, type) uniqueness rule under either of its names: the
+// constraint from database/migrations-admin/006 (PostgreSQL shortens the
+// generated name to 63 characters) and the index from the older
+// migrations/010, which defines the same table.
+const DUPLICATE_DEPENDENCY_CONSTRAINTS = new Set([
+  'service_dependencies_organization_id_source_service_id_targ_key',
+  'idx_service_dependencies_unique',
+]);
+
+// Only the unique violation on that rule. Every other database error,
+// including a unique violation on any other constraint, is left to the
+// caller's generic handling.
+function isDuplicateDependency(error: unknown): boolean {
+  const { code, constraint } = (error ?? {}) as { code?: unknown; constraint?: unknown };
+  return code === '23505' && typeof constraint === 'string' && DUPLICATE_DEPENDENCY_CONSTRAINTS.has(constraint);
+}
+
 export class DependenciesController {
   /**
    * GET /api/dependencies
@@ -142,6 +163,12 @@ export class DependenciesController {
         res.status(400).json({
           success: false,
           error: error.message,
+        });
+      } else if (isDuplicateDependency(error)) {
+        res.status(409).json({
+          success: false,
+          error: DUPLICATE_DEPENDENCY_MESSAGE,
+          message: DUPLICATE_DEPENDENCY_MESSAGE,
         });
       } else {
         console.error('Error creating dependency:', error);
