@@ -3,24 +3,34 @@
  *
  * Drives the real organization routes over HTTP with real signed
  * tokens against live Postgres, as a direct API caller would. Every row of
- * every workspace-scoped table is compared before and after. The control at the
- * end proves the same fixture WOULD close without the refusal, so the
- * comparison is not vacuous.
+ * every workspace-scoped table is compared before and after, and everything the
+ * request sends out of the process is recorded. Controls prove that the same
+ * fixture WOULD close without the refusal and that each recorder records, so
+ * neither check is vacuous.
  */
 import express from 'express';
 import fs from 'fs';
 import http from 'http';
+import net from 'net';
 import path from 'path';
 import jwt from 'jsonwebtoken';
+import cron from 'node-cron';
+import nodemailer from 'nodemailer';
 import { randomInt, randomUUID } from 'crypto';
-import { Pool } from 'pg';
+import { Client, Pool } from 'pg';
 import organizationRoutes from '../organizations.routes';
 import { ensureSharedFixtureTable } from './shared-fixture-tables';
 import { SUPPORT_EMAIL } from '../../config/weekly-email-paths';
 import {
   WORKSPACE_CLOSURE_UNAVAILABLE_CODE,
   WORKSPACE_CLOSURE_UNAVAILABLE_MESSAGE,
+  refuseWorkspaceClosure,
 } from '../../middleware/workspace-closure.middleware';
+import { AlertNotificationService } from '../../services/alert-notification.service';
+import { auditEvents } from '../../services/auditEvents.service';
+import { EmailService, emailService } from '../../services/email.service';
+import * as founderAlerts from '../../services/founder-alerts.service';
+import { onboardingEvents } from '../../services/onboardingEvents';
 import { authService } from '../../services/auth.service';
 import { organizationService } from '../../services/organization.service';
 import { pool as appPool } from '../../config/database';
@@ -43,6 +53,7 @@ const REFUSAL = {
 
 const orgIds: string[] = [];
 const userIds: string[] = [];
+let app: express.Express;
 let server: http.Server;
 let baseUrl: string;
 let scopedTables: { table: string; column: string }[];
@@ -126,6 +137,90 @@ async function call(bearer: string | null, method: string, urlPath: string, body
   return { status: res.status, body: (await res.json()) as { error?: string; data: { length: number; displayName?: string } } };
 }
 
+interface SideEffects {
+  /** Every statement on every database connection of the process, sorted. */
+  sql: string[];
+  /** Every email, notification, webhook, connection, event or job started. */
+  outbound: string[];
+}
+
+let recording: SideEffects | null = null;
+
+/**
+ * Passes every query and TCP connection of the process through, noting it while
+ * recording. Installed once for the file: the app's request lease keeps a
+ * reference to client.query, so a wrapper put in and taken out per recording
+ * would outlive its recording there.
+ */
+function installRecorder(): void {
+  const query = Client.prototype.query as (...args: unknown[]) => unknown;
+  (Client.prototype as { query: unknown }).query = function recordedQuery(this: unknown, ...args: unknown[]) {
+    const text = typeof args[0] === 'string' ? args[0] : (args[0] as { text?: string }).text;
+    recording?.sql.push(String(text).replace(/\s+/g, ' ').trim());
+    return query.apply(this, args);
+  };
+
+  const own = [(server.address() as { port: number }).port, parseInt(process.env.DB_PORT || '5432')];
+  const connect = net.Socket.prototype.connect as (...args: unknown[]) => unknown;
+  (net.Socket.prototype as { connect: unknown }).connect = function recordedConnect(this: unknown, ...args: unknown[]) {
+    const first = (Array.isArray(args[0]) ? args[0][0] : args[0]) as { port?: unknown } | number;
+    const port = Number(typeof first === 'object' ? first.port : first);
+    if (!own.includes(port)) recording?.outbound.push(`connection to port ${port}`);
+    return connect.apply(this, args);
+  };
+  // `net` is shared by every test file this worker runs.
+  uninstallRecorder = () => {
+    (net.Socket.prototype as { connect: unknown }).connect = connect;
+  };
+}
+let uninstallRecorder = (): void => undefined;
+
+/**
+ * Runs `action` and records what it does besides answering. Two layers for
+ * what goes out: the TCP connections (webhooks, Slack, SMTP, Stripe, AWS queues
+ * and topics all need one) and the senders themselves, which give up before
+ * connecting when they are not configured, as here. An audit row or a job kept
+ * in the database is SQL. The senders are stubbed: nothing is ever sent.
+ */
+async function recordSideEffects(action: () => Promise<unknown>): Promise<SideEffects> {
+  const effects: SideEffects = { sql: [], outbound: [] };
+  const { outbound } = effects;
+  const spies: jest.SpyInstance[] = [];
+  const stub = (target: object, method: string, label: string, result?: unknown) => {
+    spies.push(jest.spyOn(target as Record<string, () => unknown>, method).mockImplementation(() => {
+      outbound.push(label);
+      return result;
+    }));
+  };
+
+  for (const method of Object.getOwnPropertyNames(EmailService.prototype).filter((name) => name.startsWith('send'))) {
+    stub(EmailService.prototype, method, `email: ${method}`, Promise.resolve(true));
+  }
+  stub(nodemailer, 'createTransport', 'smtp', { sendMail: async () => undefined });
+  stub(AlertNotificationService.prototype, 'sendAlert', 'alert', Promise.resolve([]));
+  stub(founderAlerts, 'notifySignupAlert', 'founder alert', Promise.resolve('skipped'));
+  stub(founderAlerts, 'notifyAwsConnectedAlert', 'founder alert', Promise.resolve('skipped'));
+  stub(onboardingEvents, 'emit', 'onboarding event', true);
+  stub(cron, 'schedule', 'scheduled job');
+  // Live updates to open browser tabs: any use of the socket server counts.
+  app.set('wsServer', new Proxy({}, {
+    get: (_target, method) => () => { outbound.push(`websocket: ${String(method)}`); },
+  }));
+
+  recording = effects;
+  try {
+    await action();
+    // Fire-and-forget work the answer did not wait for.
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  } finally {
+    recording = null;
+    app.set('wsServer', undefined);
+    spies.forEach((spy) => spy.mockRestore());
+  }
+  effects.sql.sort();
+  return effects;
+}
+
 beforeAll(async () => {
   await ensureSharedFixtureTable(pool, 'aws_accounts');
   const { rows } = await pool.query(
@@ -139,17 +234,19 @@ beforeAll(async () => {
      ORDER BY 1, 2`
   );
   scopedTables = rows;
-  const app = express();
+  app = express();
   app.use(express.json());
   app.use('/api/organizations', organizationRoutes);
   server = http.createServer(app);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   baseUrl = `http://127.0.0.1:${(server.address() as { port: number }).port}/api/organizations`;
+  installRecorder();
 });
 
 afterEach(() => jest.restoreAllMocks());
 
 afterAll(async () => {
+  uninstallRecorder();
   await new Promise<void>((resolve) => server.close(() => resolve()));
   await pool.query('DELETE FROM scheduled_reports WHERE organization_id = ANY($1)', [orgIds]);
   await pool.query('DELETE FROM aws_accounts WHERE org_id = ANY($1)', [orgIds]);
@@ -174,7 +271,7 @@ describe('the refusal', () => {
     ['admin', 403],
     ['member', 403],
     ['viewer', 403],
-  ] as const)('%s: refused with %i, and no row of the workspace changes', async (role, status) => {
+  ] as const)('%s: refused with %i, and no row of the workspace changes and nothing is sent', async (role, status) => {
     const workspace = await createWorkspace();
     const closure = jest.spyOn(organizationService, 'deleteOrganization');
     const before = await snapshot(workspace);
@@ -183,9 +280,22 @@ describe('the refusal', () => {
     expect(before.aws_accounts).toHaveLength(1);
     expect(before.scheduled_reports).toHaveLength(1);
 
-    const res = await call(token(workspace.users[role], workspace.orgId, role), 'DELETE', `/${workspace.orgId}`);
+    const bearer = token(workspace.users[role], workspace.orgId, role);
+    // Signing in and nothing else: the same caller, turned away at an unknown id.
+    const signInOnly = await recordSideEffects(async () => {
+      expect((await call(bearer, 'DELETE', `/${randomUUID()}`)).status).toBe(404);
+    });
+    let res!: Awaited<ReturnType<typeof call>>;
+    const effects = await recordSideEffects(async () => {
+      res = await call(bearer, 'DELETE', `/${workspace.orgId}`);
+    });
 
     expect(res.status).toBe(status);
+    expect(effects.outbound).toEqual([]);
+    // No audit write, queued job or anything else beyond signing in.
+    expect(effects.sql.length).toBeGreaterThan(0);
+    expect(effects.sql).toEqual(signInOnly.sql);
+    expect(effects.sql.filter((text) => !/^SELECT\b/i.test(text) && !/^INSERT INTO api_usage\b/.test(text))).toEqual([]);
     if (role === 'owner') expect(res.body).toEqual(REFUSAL);
     else expect(res.body.error).toBe('Insufficient permissions');
     expect(closure).not.toHaveBeenCalled();
@@ -206,6 +316,48 @@ describe('the refusal', () => {
       expect(res).toEqual({ status: 409, body: REFUSAL });
     }
     expect(await snapshot(workspace)).toEqual(before);
+  });
+
+  // No list of names could cover every switch someone might add, so nothing at
+  // all may be consulted: not the request (headers, query, body, role) and not
+  // the environment.
+  it('reads nothing from the request or the environment, and cannot pass the request on', () => {
+    const reads: string[] = [];
+    const trap = (label: string) => new Proxy({}, {
+      get: (_target, key) => { reads.push(`${label}.${String(key)}`); return undefined; },
+      has: (_target, key) => { reads.push(`${key as string} in ${label}`); return false; },
+      ownKeys: () => { reads.push(`keys of ${label}`); return []; },
+    });
+    const next = jest.fn();
+    const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+    const env = jest.replaceProperty(process, 'env', trap('env') as NodeJS.ProcessEnv);
+    try {
+      (refuseWorkspaceClosure as (...args: unknown[]) => void)(trap('req'), res, next);
+    } finally {
+      env.restore();
+    }
+
+    expect(reads).toEqual([]);
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status.mock.calls).toEqual([[409]]);
+    expect(res.json.mock.calls).toEqual([[REFUSAL]]);
+  });
+
+  // The same for a switch read when the module loads, or kept in the database.
+  it('has no condition, no other dependency, and no condition around where it is mounted', () => {
+    const read = (file: string) =>
+      fs.readFileSync(path.join(__dirname, '..', '..', file), 'utf8').replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, '');
+
+    const refusal = read('middleware/workspace-closure.middleware.ts');
+    expect([...refusal.matchAll(/\bfrom '([^']+)'/g)].map((match) => match[1])).toEqual([
+      'express',
+      '../config/weekly-email-paths',
+    ]);
+    expect(refusal).not.toMatch(/\?|&&|\|\||\b(if|switch|for|while|try|async|await|next|process|globalThis|require)\b|\bimport\s*\(/);
+
+    expect(read('routes/organizations.routes.ts')).toMatch(
+      /^router\.delete\(\s*'\/:id',\s*requireOwnOrg,\s*requireOwner,\s*refuseWorkspaceClosure,\s*organizationController\.deleteOrganization\.bind\(organizationController\)\s*\);$/m
+    );
   });
 });
 
@@ -245,6 +397,32 @@ describe('the rest of the workspace still works', () => {
 });
 
 describe('the block covers every way in', () => {
+  it('control: the recorder sees an email, a connection, an event, a job, a socket update and an audit write', async () => {
+    const { orgId, users } = await createWorkspace();
+    const effects = await recordSideEffects(async () => {
+      await emailService.sendInvitationEmail({} as Parameters<typeof emailService.sendInvitationEmail>[0]);
+      nodemailer.createTransport({});
+      await AlertNotificationService.prototype.sendAlert({} as Parameters<AlertNotificationService['sendAlert']>[0]);
+      await founderAlerts.notifySignupAlert({} as founderAlerts.SignupAlertInput);
+      // Refused or not, the attempt is what counts.
+      await fetch('http://127.0.0.1:65535/').catch(() => undefined);
+      onboardingEvents.emit('fd18');
+      cron.schedule('* * * * *', () => undefined);
+      app.get('wsServer').broadcast('fd18', {});
+      await auditEvents.record({
+        organizationId: orgId,
+        actorId: users.owner,
+        action: 'organization_membership.removed',
+        resourceType: 'organization_membership',
+      });
+    });
+    expect(effects.outbound).toEqual([
+      'email: sendInvitationEmail', 'smtp', 'alert', 'founder alert', 'connection to port 65535',
+      'onboarding event', 'scheduled job', 'websocket: broadcast',
+    ]);
+    expect(effects.sql.some((text) => /^INSERT INTO audit_logs\b/.test(text))).toBe(true);
+  });
+
   it('control: the kept closure code would have closed this workspace', async () => {
     const workspace = await createWorkspace();
     const before = await snapshot(workspace);
@@ -275,6 +453,5 @@ describe('the block covers every way in', () => {
 
     const routes = fs.readFileSync(path.join(src, 'routes/organizations.routes.ts'), 'utf8');
     expect(routes.match(/organizationController\.deleteOrganization/g)).toHaveLength(1);
-    expect(routes).toMatch(/refuseWorkspaceClosure,\s*organizationController\.deleteOrganization/);
   });
 });
