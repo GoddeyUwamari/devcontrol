@@ -10,6 +10,7 @@
  * fresh membership read), never a value the caller sent. Nothing stored or
  * cached is changed: every function returns a copy.
  */
+import crypto from 'crypto';
 import { shortAccountId, shortRoleArn } from './audit-privacy';
 import { parseAwsAccountId } from '../utils/awsAccountId';
 
@@ -33,14 +34,20 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype;
 }
 
-/** `answer` with the account ID in every `field`, at any depth, as `role` reads it. Every other field is as it was. */
-function withAccountIdsFor<T>(role: unknown, answer: T, field: string): T {
+/**
+ * `answer` with the account ID in every `field`, at any depth, as `role` reads it. Every other field is as it was.
+ * With `keyOf`, a non-owner also gets `accountKey` beside each shortened ID, to tell two accounts with the same last four digits apart.
+ */
+function withAccountIdsFor<T>(role: unknown, answer: T, field: string, keyOf?: (accountId: string) => string): T {
   if (isOwner(role)) return answer;
   const copy = (value: unknown): unknown => {
     if (Array.isArray(value)) return value.map(copy);
     if (!isPlainObject(value)) return value;
-    return Object.fromEntries(Object.entries(value).map(([key, item]) =>
-      [key, key === field ? accountIdFor(role, typeof item === 'string' ? item : null) : copy(item)]));
+    return Object.fromEntries(Object.entries(value).flatMap(([key, item]): Array<[string, unknown]> => {
+      if (key !== field) return [[key, copy(item)]];
+      const id = typeof item === 'string' ? item : null;
+      return [[key, accountIdFor(role, id)], ...(keyOf && id !== null ? [['accountKey', keyOf(id)] as [string, unknown]] : [])];
+    }));
   };
   return copy(answer) as T;
 }
@@ -48,5 +55,23 @@ function withAccountIdsFor<T>(role: unknown, answer: T, field: string): T {
 /** An answer's evidence scopes (`connectedAccountId`) as `role` reads them. */
 export const scopesFor = <T>(role: unknown, answer: T): T => withAccountIdsFor(role, answer, 'connectedAccountId');
 
-/** A spend-anomaly answer (`awsAccountId` on days, groups, coverage and runs) as `role` reads it. */
-export const anomaliesFor = <T>(role: unknown, answer: T): T => withAccountIdsFor(role, answer, 'awsAccountId');
+const ACCOUNT_KEY_INFO = 'devcontrol/anomaly-account-key/v1';
+
+/**
+ * An opaque key per (organization, account): the same on every request, different in every other organization.
+ * A keyed hash, because a plain hash of a 12-digit ID can be reversed by trying every ID. Its key is derived
+ * (HKDF) from JWT_SECRET, so it changes when that secret does: a page may compare keys, never store them.
+ */
+function accountKeys(organizationId: string): (accountId: string) => string {
+  const secret = process.env.JWT_SECRET;
+  if (!secret) throw new Error('JWT_SECRET is not set; cannot make account keys');
+  const key = Buffer.from(crypto.hkdfSync('sha256', secret, Buffer.alloc(0), ACCOUNT_KEY_INFO, 32));
+  return (accountId) => crypto.createHmac('sha256', key).update(`${organizationId}\n${accountId}`).digest('base64url');
+}
+
+/**
+ * A spend-anomaly answer (`awsAccountId` on days, groups, coverage and runs) as `role` reads it: unchanged for an
+ * owner; for everyone else the last four digits, plus `accountKey`, which the pages group and match by.
+ */
+export const anomaliesFor = <T>(role: unknown, organizationId: string, answer: T): T =>
+  (isOwner(role) ? answer : withAccountIdsFor(role, answer, 'awsAccountId', accountKeys(organizationId)));

@@ -5,6 +5,7 @@
  * rest of a role ARN unchanged. Real routes, real authenticate, live Postgres;
  * only AWS itself is faked. Account IDs are generated.
  */
+import { createHash } from 'crypto';
 import { createRoleGateHarness, type Role, type RoleGateOrg } from './role-gate-harness';
 import { ensureSharedFixtureTable } from './shared-fixture-tables';
 import awsRoutes from '../aws.routes';
@@ -88,6 +89,9 @@ async function read(role: Role, route: string, jwtRole: Role = 'owner') {
   const text = await res.text();
   return { text, body: JSON.parse(text) as Record<string, any> };
 }
+
+/** A value without the opaque account keys a non-owner also gets. */
+const withoutKeys = (value: unknown) => JSON.parse(JSON.stringify(value, (key, item) => (key === 'accountKey' ? undefined : item)));
 
 /** Every `field` in a value, at any depth. */
 function idsAt(value: unknown, field: string): unknown[] {
@@ -178,7 +182,7 @@ describe('GET /cost-anomalies (Amendment 3)', () => {
       const { text, body } = await list(role, query);
       expect(text).not.toMatch(new RegExp(`${account}|${former}|${otherAccount}`));
       expect(body.data.coverage.map((c: any) => [c.awsAccountId, c.connected]).sort()).toEqual([[last4(account), true], [last4(former), false]].sort());
-      expect(body.data).toEqual(JSON.parse(JSON.stringify(full).split(account).join(last4(account)).split(former).join(last4(former))));
+      expect(withoutKeys(body.data)).toEqual(JSON.parse(JSON.stringify(full).split(account).join(last4(account)).split(former).join(last4(former))));
     }
   });
 
@@ -203,6 +207,88 @@ describe('GET /cost-anomalies (Amendment 3)', () => {
     expect((await harness.sendAs(org.orgId, other.owner, 'GET', '/cost-anomalies')).status).toBe(401);
     expect((await harness.sendAs(other.orgId, other.owner, 'GET', `/cost-anomalies/${id}`)).status).toBe(404);
     expect((await (await harness.sendAs(other.orgId, other.owner, 'GET', '/cost-anomalies')).json() as any).data).toMatchObject({ days: [], coverage: [] });
+  });
+});
+
+describe('two accounts with the same last four digits (review L-2)', () => {
+  const tail = String(Math.floor(1000 + Math.random() * 9000));
+  const [first, second] = ['31415926', '27182818'].map((head) => `${head}${tail}`);
+  let twin: RoleGateOrg;
+  let sameAccounts: RoleGateOrg;
+  /** One flagged day per account: adjacent days of one service, so grouping by the last four digits would join them. */
+  const detect = async (orgId: string, id: string, spikeAt: number) => {
+    const run = await runDetection({ source: pool, now: () => new Date(), log: () => undefined }, {
+      organizationId: orgId, account: { account_id: id }, series: trendPoints('2026-11-27', { 'AWS Lambda': Array.from({ length: 60 }, (_, i) => (i === spikeAt ? 70 : 10 + ((i * 7) % 5) / 10)) }), fetchedAt: '2026-12-01T20:00:00.000Z', trigger: 'daily',
+    });
+    expect(run.outcome).toBe('ok');
+  };
+  const send = async (of: RoleGateOrg, role: Role, method: string, route: string) => {
+    const res = await harness.sendAs(of.orgId, of[role], method, `/cost-anomalies${route}`, method === 'POST' ? {} : undefined);
+    expect(res.status).toBe(200);
+    return (await res.json() as any).data;
+  };
+  const rows = async () => (await pool.query(
+    `SELECT id::text AS id, aws_account_id, status FROM cost_anomaly_days WHERE organization_id = $1 ORDER BY aws_account_id`, [twin.orgId])).rows;
+
+  beforeAll(async () => {
+    [twin, sameAccounts] = [await harness.buildOrg(), await harness.buildOrg()];
+    await connect(twin.orgId, first);
+    for (const of of [twin, sameAccounts]) {
+      await detect(of.orgId, first, 56);
+      await detect(of.orgId, second, 57);
+    }
+  });
+
+  it.each(NON_OWNERS)('%s: the shown IDs are the same, the keys keep days, groups and coverage apart', async (role) => {
+    const data = await send(twin, role, 'GET', '');
+    const connectedKey = data.coverage.find((c: any) => c.connected).accountKey;
+    const formerKey = data.coverage.find((c: any) => !c.connected).accountKey;
+    expect(connectedKey).not.toBe(formerKey);
+    for (const part of ['days', 'groups', 'coverage']) {
+      expect(data[part]).toHaveLength(2);
+      expect(new Set(idsAt(data[part], 'awsAccountId'))).toEqual(new Set([`…${tail}`]));
+      expect(new Set(idsAt(data[part], 'accountKey'))).toEqual(new Set([connectedKey, formerKey]));
+    }
+    for (const c of data.coverage) expect(new Set(idsAt(c, 'accountKey'))).toEqual(new Set([c.accountKey]));
+    // Each key names its own account, on the list, on one finding and on every request.
+    for (const row of await rows()) {
+      const key = row.aws_account_id === first ? connectedKey : formerKey;
+      expect(data.days.find((d: any) => d.id === row.id).accountKey).toBe(key);
+      expect(new Set(idsAt(await send(twin, role, 'GET', `/${row.id}`), 'accountKey'))).toEqual(new Set([key]));
+    }
+    expect(idsAt(await send(twin, 'viewer', 'GET', ''), 'accountKey')).toEqual(idsAt(data, 'accountKey'));
+  });
+
+  it('a key shows no digits of the ID, is no plain hash of it, and differs in another organization', async () => {
+    // One after the other: the harness's token stub names one caller at a time.
+    const mine = new Set(idsAt(await send(twin, 'viewer', 'GET', ''), 'accountKey') as string[]);
+    const theirs = new Set(idsAt(await send(sameAccounts, 'viewer', 'GET', ''), 'accountKey') as string[]);
+    expect([mine.size, theirs.size]).toEqual([2, 2]);
+    expect([...mine].filter((key) => theirs.has(key))).toEqual([]);
+    for (const key of [...mine, ...theirs]) {
+      expect(key).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      for (const id of [first, second]) {
+        expect(key).not.toContain(id.slice(0, 8));
+        for (const text of [id, `${twin.orgId}\n${id}`]) expect(key).not.toBe(createHash('sha256').update(text).digest('base64url'));
+      }
+    }
+  });
+
+  it('an owner reads the full IDs and no key', async () => {
+    const data = await send(twin, 'owner', 'GET', '');
+    expect(new Set(idsAt(data, 'awsAccountId'))).toEqual(new Set([first, second]));
+    expect(idsAt([data, await send(twin, 'owner', 'GET', `/${data.days[0].id}`)], 'accountKey')).toEqual([]);
+  });
+
+  it("a member's status change on one account's group changes only that account", async () => {
+    const before = await rows();
+    const data = await send(twin, 'member', 'GET', '');
+    const key = data.coverage.find((c: any) => c.connected).accountKey;
+    const group = data.groups.find((g: any) => g.accountKey === key);
+    expect(group.dayIds).toHaveLength(1);
+    const changed = await send(twin, 'member', 'POST', `/${group.dayIds[0]}/acknowledge`);
+    expect(changed.day).toMatchObject({ awsAccountId: `…${tail}`, accountKey: key, status: 'acknowledged' });
+    expect(await rows()).toEqual(before.map((row) => (row.aws_account_id === first ? { ...row, status: 'acknowledged' } : row)));
   });
 });
 

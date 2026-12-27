@@ -28,6 +28,7 @@
  * exactly like an id that does not exist. 'withdrawn' is set by detection
  * only: no route sets it, and a withdrawn finding refuses every action (409).
  * An owner reads full AWS account IDs, everyone else the last four digits
+ * plus an opaque `accountKey`, because two accounts can end in the same four
  * (PR-P); coverage's `connected` flag says which account is connected.
  * Errors answer a generic body; no database or AWS message is returned.
  * No Cost Explorer request is made by any route.
@@ -270,7 +271,7 @@ export function createCostAnomaliesRoutes(overrides: Partial<CostAnomaliesRouteD
           coverage: coverageOf(runs, await connectedAccountIdOf(client, organizationId)),
         };
       });
-      res.json({ success: true, data: anomaliesFor(req.user?.role, data) });
+      res.json({ success: true, data: anomaliesFor(req.user?.role, organizationId, data) });
     } catch {
       failed(res, 'list');
     }
@@ -303,7 +304,7 @@ export function createCostAnomaliesRoutes(overrides: Partial<CostAnomaliesRouteD
         };
       });
       if (!data) return notFound(res);
-      res.json({ success: true, data: anomaliesFor(req.user?.role, data) });
+      res.json({ success: true, data: anomaliesFor(req.user?.role, organizationId, data) });
     } catch {
       failed(res, 'detail');
     }
@@ -325,7 +326,7 @@ export function createCostAnomaliesRoutes(overrides: Partial<CostAnomaliesRouteD
           res.status(409).json({ success: false, code: 'INVALID_TRANSITION', error: 'This finding cannot change to that status.', status: result.conflict });
           return;
         }
-        res.json({ success: true, data: anomaliesFor(req.user?.role, { day: dayView(result.changed) }) });
+        res.json({ success: true, data: anomaliesFor(req.user?.role, organizationId, { day: dayView(result.changed) }) });
       } catch {
         failed(res, path);
       }

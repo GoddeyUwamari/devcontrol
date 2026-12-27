@@ -8,8 +8,9 @@
  * "-$0.00": |x| < $0.005 is $0.00 with no sign. Percentages are whole numbers
  * ("+339%"), "—" when the baseline was under $0.01.
  */
-import type {
-  AccountCoverage, AnomalyDay, AnomalyList, AnomalySeverity, AnomalyStatus, ChartPoint, CreditEvidence, HistoryEntry,
+import {
+  type AccountCoverage, type AccountRef, type AnomalyDay, type AnomalyList, type AnomalySeverity, type AnomalyStatus, type ChartPoint,
+  type CreditEvidence, type HistoryEntry, accountKeyOf,
 } from '@/lib/services/cost-anomalies.service'
 import { serviceLabel } from '@/lib/aws-service-names'
 
@@ -124,9 +125,10 @@ export { serviceLabel }
 /**
  * An AWS account's name on the page: its nickname, else "Account ending 1234".
  * Accounts the organization no longer has in its list keep their last four digits.
+ * `nicknames` is looked up by `accountKey` (accountKeyOf), never by a shortened ID.
  */
-export function accountLabel(awsAccountId: string, nicknames: ReadonlyMap<string, string | null>): string {
-  const nick = nicknames.get(awsAccountId)
+export function accountLabel(awsAccountId: string, nicknames: ReadonlyMap<string, string | null>, accountKey = awsAccountId): string {
+  const nick = nicknames.get(accountKey)
   if (nick && nick.trim()) return nick.trim()
   return `Account ending ${awsAccountId.slice(-4)}`
 }
@@ -142,10 +144,9 @@ export function consolidatedBillLabel(accountCount: number): string {
 
 // ─── Groups (D3: one stored row per day, consecutive days shown as one row) ──
 
-export interface AnomalyGroup {
+export interface AnomalyGroup extends AccountRef {
   /** Stable key: account, service, status and first day. */
   key: string
-  awsAccountId: string
   service: string
   status: AnomalyStatus
   /** Ascending by usage day. */
@@ -173,13 +174,13 @@ const PCT_BASELINE_FLOOR = 0.01
  */
 export function groupDays(days: ReadonlyArray<AnomalyDay>): AnomalyGroup[] {
   const sorted = [...days].sort((a, b) =>
-    a.awsAccountId.localeCompare(b.awsAccountId) || a.service.localeCompare(b.service)
+    accountKeyOf(a).localeCompare(accountKeyOf(b)) || a.service.localeCompare(b.service)
     || a.status.localeCompare(b.status) || a.usageDay.localeCompare(b.usageDay))
   const runs: AnomalyDay[][] = []
   for (const d of sorted) {
     const run = runs[runs.length - 1]
     const prev = run?.[run.length - 1]
-    if (prev && prev.awsAccountId === d.awsAccountId && prev.service === d.service && prev.status === d.status
+    if (prev && accountKeyOf(prev) === accountKeyOf(d) && prev.service === d.service && prev.status === d.status
       && addDays(prev.usageDay, 1) === d.usageDay) {
       run.push(d)
     } else {
@@ -196,8 +197,9 @@ export function groupOf(run: AnomalyDay[]): AnomalyGroup {
   const above = sum(days.map((d) => d.above))
   const baselinePerDay = baselineSum / days.length
   return {
-    key: `${days[0].awsAccountId}|${days[0].service}|${days[0].status}|${days[0].usageDay}`,
+    key: `${accountKeyOf(days[0])}|${days[0].service}|${days[0].status}|${days[0].usageDay}`,
     awsAccountId: days[0].awsAccountId,
+    accountKey: days[0].accountKey,
     service: days[0].service,
     status: days[0].status,
     days,
@@ -242,6 +244,7 @@ export const PERIODS = [7, 30, 60, 90] as const
 export type Period = (typeof PERIODS)[number]
 
 export interface Filters {
+  /** An accountKeyOf value. */
   account: string | 'all'
   severity: AnomalySeverity | 'all'
   service: string | 'all'
@@ -254,7 +257,7 @@ export const DEFAULT_FILTERS: Filters = { account: 'all', severity: 'all', servi
 export function filterDays(days: ReadonlyArray<AnomalyDay>, f: Filters, throughDay: string): AnomalyDay[] {
   const fromDay = addDays(throughDay, -(f.period - 1))
   return days.filter((d) => d.usageDay >= fromDay
-    && (f.account === 'all' || d.awsAccountId === f.account)
+    && (f.account === 'all' || accountKeyOf(d) === f.account)
     && (f.severity === 'all' || d.severity === f.severity)
     && (f.service === 'all' || d.service === f.service))
 }
@@ -298,7 +301,7 @@ export function summaryOf(days: ReadonlyArray<AnomalyDay>, account: Filters['acc
     severityCounts,
     above: sum(scoped.map((d) => d.above)),
     services,
-    accounts: new Set(scoped.map((d) => d.awsAccountId)).size,
+    accounts: new Set(scoped.map(accountKeyOf)).size,
   }
 }
 
@@ -312,7 +315,7 @@ export function severityCountsLabel(c: Summary['severityCounts']): string {
 // ─── Coverage: what was checked, when, and the page state ─────────────────
 
 export function coverageFor(list: AnomalyList, account: Filters['account']): AccountCoverage[] {
-  return account === 'all' ? list.coverage : list.coverage.filter((c) => c.awsAccountId === account)
+  return account === 'all' ? list.coverage : list.coverage.filter((c) => accountKeyOf(c) === account)
 }
 
 /**
@@ -324,18 +327,19 @@ export function coverageFor(list: AnomalyList, account: Filters['account']): Acc
  * is connected or the accounts list didn't load.
  */
 export function connectedCoverage(coverage: ReadonlyArray<AccountCoverage>, connectedAccountId: string | null): AccountCoverage[] {
-  return connectedAccountId === null ? [] : coverage.filter((c) => c.connected ?? c.awsAccountId === connectedAccountId)
+  return connectedAccountId === null ? [] : coverage.filter((c) => c.connected ?? accountKeyOf(c) === connectedAccountId)
 }
 
 /**
- * The connected account's ID as the anomalies answer spells it: the coverage row
- * the server flags. The accounts list can't be matched on, because a non-owner
- * reads only an ID's last four digits there (PR-P). Without a flagged row (no
- * runs yet, or an older server) it is the accounts list's own value.
+ * The connected account as the anomalies answer identifies it (accountKeyOf): the
+ * coverage row the server flags. The accounts list can't be matched on, because a
+ * non-owner reads only an ID's last four digits there (PR-P). Without a flagged row
+ * (no runs yet, or an older server) it is the accounts list's own value.
  */
-export function connectedAccountIdOf(coverage: ReadonlyArray<AccountCoverage> | undefined, listedAccountId: string | null): string | null {
+export function connectedAccountKeyOf(coverage: ReadonlyArray<AccountCoverage> | undefined, listedAccountId: string | null): string | null {
   if (listedAccountId === null) return null
-  return coverage?.find((c) => c.connected)?.awsAccountId ?? listedAccountId
+  const flagged = coverage?.find((c) => c.connected)
+  return flagged ? accountKeyOf(flagged) : listedAccountId
 }
 
 /**
@@ -463,8 +467,7 @@ export function listLabel(items: string[]): string {
 
 // ─── Credits may have ended (state D; stage-a D15 + PR-1's credit evidence) ──
 
-export interface CreditBanner {
-  awsAccountId: string
+export interface CreditBanner extends AccountRef {
   usageDay: string
   services: string[]
   /** "May" when every service's last credit month is the same month before usageDay; null otherwise. */
@@ -473,16 +476,16 @@ export interface CreditBanner {
 }
 
 /** Open days that could be the D15 pattern: 3+ services of one account on one day, each up from a usual daily spend at or under $0.00. */
-export function creditBannerCandidates(days: ReadonlyArray<AnomalyDay>): Array<{ awsAccountId: string; usageDay: string; days: AnomalyDay[] }> {
+export function creditBannerCandidates(days: ReadonlyArray<AnomalyDay>): Array<AccountRef & { usageDay: string; days: AnomalyDay[] }> {
   const byKey = new Map<string, AnomalyDay[]>()
   for (const d of days) {
     if (d.status !== 'open' || d.baseline >= ZERO) continue
-    const key = `${d.awsAccountId}|${d.usageDay}`
+    const key = `${accountKeyOf(d)}|${d.usageDay}`
     byKey.set(key, [...(byKey.get(key) ?? []), d])
   }
   return [...byKey.values()]
     .filter((ds) => new Set(ds.map((d) => d.service)).size >= 3)
-    .map((ds) => ({ awsAccountId: ds[0].awsAccountId, usageDay: ds[0].usageDay, days: ds }))
+    .map((ds) => ({ awsAccountId: ds[0].awsAccountId, accountKey: ds[0].accountKey, usageDay: ds[0].usageDay, days: ds }))
     .sort((a, b) => b.usageDay.localeCompare(a.usageDay))
 }
 
@@ -491,7 +494,7 @@ export function creditBannerCandidates(days: ReadonlyArray<AnomalyDay>): Array<{
  * of those services before (PR-1 credit evidence 'recorded'). Unknown or
  * not-recorded evidence for any of them: no banner. Never inferred from spend.
  */
-export function creditBanner(candidate: { awsAccountId: string; usageDay: string; days: AnomalyDay[] },
+export function creditBanner(candidate: AccountRef & { usageDay: string; days: AnomalyDay[] },
   evidence: ReadonlyMap<string, CreditEvidence | undefined>): CreditBanner | null {
   const services = [...new Set(candidate.days.map((d) => d.service))]
   const months: string[] = []
@@ -505,6 +508,7 @@ export function creditBanner(candidate: { awsAccountId: string; usageDay: string
   const before = same && months[0] < dayMonth
   return {
     awsAccountId: candidate.awsAccountId,
+    accountKey: candidate.accountKey,
     usageDay: candidate.usageDay,
     services: services.sort((a, b) => serviceLabel(a).localeCompare(serviceLabel(b))),
     lastCreditMonth: before ? MONTH_NAMES[Number(months[0].slice(5, 7)) - 1] : null,
@@ -755,13 +759,13 @@ function medianOf(values: number[]): number {
 export function detailChartPoints(
   stored: ReadonlyArray<ChartPoint>,
   trend: ReadonlyArray<TrendPoint> | undefined,
-  finding: { awsAccountId: string; service: string },
+  finding: AccountRef & { service: string },
   trendAccountId: string | null,
   /** pageFinishedThrough: no day after it is drawn (B-1); null draws the stored chart only. */
   through: string | null,
 ): ChartPoint[] {
   const unchanged = [...stored]
-  if (stored.length === 0 || !trend || trendAccountId === null || finding.awsAccountId !== trendAccountId || through === null) return unchanged
+  if (stored.length === 0 || !trend || trendAccountId === null || accountKeyOf(finding) !== trendAccountId || through === null) return unchanged
 
   const spendBy = new Map<string, number>()
   for (const p of trend) {
@@ -795,16 +799,16 @@ export function detailChartPoints(
  * same account and service is stored for it. Otherwise null: no sentence.
  */
 export function nextUnflaggedDay(
-  group: Pick<AnomalyGroup, 'awsAccountId' | 'service' | 'lastDay'>,
+  group: Pick<AnomalyGroup, 'awsAccountId' | 'accountKey' | 'service' | 'lastDay'>,
   trend: ReadonlyArray<TrendPoint> | undefined,
   days: ReadonlyArray<AnomalyDay>,
   connectedAccountId: string | null,
   through: string | null,
 ): { day: string; spend: number } | null {
-  if (!trend || through === null || group.awsAccountId !== connectedAccountId) return null
+  if (!trend || through === null || accountKeyOf(group) !== connectedAccountId) return null
   const day = addDays(group.lastDay, 1)
   if (day > through) return null
-  const flaggedNext = days.some((d) => d.awsAccountId === group.awsAccountId && d.service === group.service && d.usageDay === day && d.status !== 'withdrawn')
+  const flaggedNext = days.some((d) => accountKeyOf(d) === accountKeyOf(group) && d.service === group.service && d.usageDay === day && d.status !== 'withdrawn')
   const p = trend.find((x) => x.date === day)
   if (flaggedNext || !p || p.reportState !== 'final' || !p.byService) return null
   return { day, spend: p.byService.filter((g) => g.service === group.service).reduce((s, g) => s + g.amount, 0) }

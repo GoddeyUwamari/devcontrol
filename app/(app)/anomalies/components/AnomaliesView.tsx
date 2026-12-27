@@ -15,7 +15,7 @@ import { costSummaryKey, useUtcDay, utcDayOf } from '@/lib/hooks/useCostSummary'
 import type { CostSummary } from '@/lib/types'
 import { billingScopePendingFor, consolidatedBillOf } from '../../costs/cost-display'
 import { organizationsService } from '@/lib/services/organizations.service'
-import costAnomaliesService, { type AnomalyDetail, type AnomalyList, statusOf } from '@/lib/services/cost-anomalies.service'
+import costAnomaliesService, { type AnomalyDetail, type AnomalyList, accountKeyOf, statusOf } from '@/lib/services/cost-anomalies.service'
 import {
   type AnomalyGroup, type Filters, type TabKey, DEFAULT_FILTERS, PERIODS, TABS,
   accountLabel, actionResultText, checkedAt, checkedDaysLabel, connectedCoverage, consolidatedBillLabel, detailChartPoints, coverageFor, creditBanner, creditBannerCandidates, creditBannerText,
@@ -47,9 +47,9 @@ async function fetchTrend(): Promise<TrendPoint[]> {
 }
 
 export interface AccountInfo {
-  /** account_id -> nickname, for every AWS account row the organization has. */
+  /** accountKeyOf value -> nickname, for every AWS account row the organization has. */
   nicknames: ReadonlyMap<string, string | null>
-  /** The connected account's id (the one the cost trend covers), or null. */
+  /** The connected account (the one the cost trend covers) as an accountKeyOf value, or null. */
   connectedAccountId: string | null
 }
 
@@ -61,14 +61,15 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
   const [panelIds, setPanelIds] = useState<string[] | null>(null)
   const throughDay = list.period.throughDay
 
-  const accountName = useCallback((id: string) => accountLabel(id, accounts.nicknames), [accounts.nicknames])
-  const accountIds = useMemo(() => [...new Set([...list.coverage.map((c) => c.awsAccountId), ...list.days.map((d) => d.awsAccountId)])]
-    .sort((a, b) => accountName(a).localeCompare(accountName(b))), [list, accountName])
+  // Accounts are told apart by accountKeyOf; the ID (last four digits for a non-owner) is only what their name shows.
+  const idByKey = useMemo(() => new Map([...list.coverage, ...list.days].map((a) => [accountKeyOf(a), a.awsAccountId] as const)), [list])
+  const accountName = useCallback((key: string) => accountLabel(idByKey.get(key) ?? key, accounts.nicknames, key), [idByKey, accounts.nicknames])
+  const accountKeys = useMemo(() => [...idByKey.keys()].sort((a, b) => accountName(a).localeCompare(accountName(b))), [idByKey, accountName])
 
   // Everything below follows the account filter; the cards also ignore severity, service and period (last 30 finished days).
   const coverage = coverageFor(list, filters.account)
   const state = pageState(coverage)
-  const accountDays = useMemo(() => list.days.filter((d) => filters.account === 'all' || d.awsAccountId === filters.account), [list.days, filters.account])
+  const accountDays = useMemo(() => list.days.filter((d) => filters.account === 'all' || accountKeyOf(d) === filters.account), [list.days, filters.account])
   const summary = useMemo(() => summaryOf(list.days, filters.account, throughDay), [list.days, filters.account, throughDay])
   const shown = useMemo(() => groupDays(filterDays(list.days, filters, throughDay)), [list.days, filters, throughDay])
   const counts = tabCounts(shown)
@@ -189,7 +190,7 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
   const closePanel = useCallback(() => setPanelIds(null), [])
 
   const creditSince = panelGroup
-    ? (list.coverage.find((c) => c.awsAccountId === panelGroup.awsAccountId)?.lastCreditRead ?? null)
+    ? (list.coverage.find((c) => accountKeyOf(c) === accountKeyOf(panelGroup))?.lastCreditRead ?? null)
     : null
 
   const tabEmpty = tab === 'open' && state.kind === 'checked'
@@ -236,8 +237,8 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
             AWS account
             <select value={filters.account} onChange={(e) => setFilters((f) => ({ ...f, account: e.target.value }))} data-testid="account-filter"
               className="h-11 rounded-lg border border-[#E2E8F0] bg-white px-3 font-[inherit] text-ui text-slate-700 md:h-[34px] md:px-2.5 md:text-label font-normal">
-              <option value="all">All accounts ({accountIds.length})</option>
-              {accountIds.map((id) => <option key={id} value={id}>{accountName(id)}</option>)}
+              <option value="all">All accounts ({accountKeys.length})</option>
+              {accountKeys.map((key) => <option key={key} value={key}>{accountName(key)}</option>)}
             </select>
           </label>
         </div>
@@ -260,9 +261,9 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
           )}
 
           {banners.map((b) => {
-            const t = creditBannerText(b, accountName(b.awsAccountId))
+            const t = creditBannerText(b, accountName(accountKeyOf(b)))
             return (
-              <section key={`${b.awsAccountId}|${b.usageDay}`} className="flex items-start gap-3 rounded-xl border border-[#FDE68A] bg-[#FFFBEB] px-5 py-4" data-testid="credit-banner">
+              <section key={`${accountKeyOf(b)}|${b.usageDay}`} className="flex items-start gap-3 rounded-xl border border-[#FDE68A] bg-[#FFFBEB] px-5 py-4" data-testid="credit-banner">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#B45309" strokeWidth="2" strokeLinecap="round" aria-hidden="true" className="mt-px shrink-0"><circle cx="12" cy="12" r="9" /><path d="M12 8v5M12 16h.01" /></svg>
                 <div>
                   <p className="m-0 mb-1 text-ui font-semibold text-amber-900">{t.title}</p>
@@ -365,7 +366,7 @@ export function AnomaliesView({ list, accounts }: { list: AnomalyList; accounts:
       {panelGroup && (
         <AnomalyDetailPanel
           group={panelGroup}
-          account={accountName(panelGroup.awsAccountId)}
+          account={accountName(accountKeyOf(panelGroup))}
           detail={detail.data}
           chart={chart}
           detailState={detail.isError ? 'error' : detail.data ? 'ready' : 'loading'}
