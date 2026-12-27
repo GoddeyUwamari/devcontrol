@@ -11,6 +11,7 @@ import { assumeRoleAsPlatform } from './platform-sts';
 import { findEligibleAwsAccount, type AwsAccountRow } from '../repositories/aws-accounts.repository';
 import { regionFromLocationConstraint } from './s3-bucket-tags.util';
 import { createAuditEventWriter, type AuditEvent, type AuditRequestContext } from './auditEvents.service';
+import { auditErrorCode, executionFailedNote } from './audit-privacy';
 import {
   STOP_NOT_ELIGIBLE_PREFIX,
   STOP_NOT_ELIGIBLE_PUBLIC_MESSAGE,
@@ -1216,7 +1217,8 @@ export class RemediationService {
         organizationId,
         'failed',
         { execution_log: log },
-        isStopRefusal(err?.message) ? line : `Execution failed: ${err.message}`,
+        // The audit trail takes a code, never the error's text (PR-P).
+        isStopRefusal(err?.message) ? line : executionFailedNote(auditErrorCode(err)),
         executedBy,
         ipAddress
       );

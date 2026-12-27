@@ -684,6 +684,21 @@ describe('H. positive control: every gate satisfied', () => {
     expect(starts[0].input.InstanceIds).toEqual([INSTANCE]);
     expect(pool.query.mock.calls.some(([sql, values]: [string, unknown[]]) => /UPDATE remediation_workflows/.test(sql) && values[0] === 'rolled_back')).toBe(true);
   });
+
+  it('a stop AWS refuses: the audit trail takes a code, never the AWS text (PR-P)', async () => {
+    const text = 'User: arn:aws:sts::111122223333:assumed-role/x/s is not authorized to perform: ec2:StopInstances';
+    ec2Send.mockImplementation(async (command: unknown) => {
+      if (command instanceof StopInstancesCommand) throw Object.assign(new Error(text), { name: 'UnauthorizedOperation', $metadata: { httpStatusCode: 403 } });
+      return command instanceof DescribeInstancesCommand ? { Reservations: [{ Instances: [{ Tags: [] }] }] } : {};
+    });
+    const pool = fakePool(workflowRow());
+
+    await expect(new RemediationService(pool, { record: jest.fn() }).execute('wf-containment', ORG, USER)).rejects.toThrow(text);
+
+    const trail = pool.query.mock.calls.filter(([sql]: [string]) => /INSERT INTO remediation_audit_log/.test(sql));
+    expect(trail[trail.length - 1][1]).toContain('Execution failed [access_denied]');
+    expect(JSON.stringify(trail)).not.toContain('not authorized');
+  });
 });
 
 // ─── I ───────────────────────────────────────────────────────────────────────

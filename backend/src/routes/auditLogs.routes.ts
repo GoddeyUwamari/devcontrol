@@ -11,7 +11,9 @@ const router = Router();
 
 /**
  * GET /api/audit-logs
- * Query audit logs with filters (requires authentication)
+ * Query audit logs with filters (requires authentication). Every member may
+ * read them; only an owner sees full AWS account IDs and old raw error text.
+ * The page and its CSV export are built from this answer alone.
  */
 router.get('/', authenticate, async (req: Request, res: Response): Promise<void> => {
   try {
@@ -29,7 +31,7 @@ router.get('/', authenticate, async (req: Request, res: Response): Promise<void>
     };
 
     const [logs, total] = await Promise.all([
-      auditLogger.getLogs(filters),
+      auditLogger.getLogsForRole(filters, req.user!.role),
       auditLogger.getCount(filters),
     ]);
 

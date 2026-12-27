@@ -13,6 +13,7 @@ import { z } from 'zod';
 import { authenticateToken } from '../middleware/auth.middleware';
 import { requireEnterprise } from '../middleware/subscription.middleware';
 import { requireMember } from '../middleware/rbac.middleware';
+import { remediationTrailFor } from '../services/audit-privacy';
 import { remediationExecuteRateLimiter } from '../middleware/rateLimiter';
 import {
   RemediationService,
@@ -180,7 +181,7 @@ export function createRemediationRoutes(pool: Pool): Router {
         res.status(404).json({ success: false, error: 'Workflow not found' });
         return;
       }
-      res.json({ success: true, data: workflow });
+      res.json({ success: true, data: { ...workflow, auditLog: remediationTrailFor(req.user?.role, workflow.auditLog ?? []) } });
     } catch (err: any) {
       logRemediationError('get', req.params.id, err);
       res.status(500).json({ success: false, error: 'Failed to fetch workflow' });

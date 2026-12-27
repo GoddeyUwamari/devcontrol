@@ -4,6 +4,8 @@
  */
 
 import { pool } from '../config/database';
+import { parseAccountIdFromArn, parseAwsAccountId } from '../utils/awsAccountId';
+import { auditRowsForNonOwner, readsAuditInFull, type KnownAwsConnections } from './audit-privacy';
 
 export interface AuditLogFilters {
   organizationId: string;
@@ -31,13 +33,49 @@ export interface AuditLog {
   path?: string;
   status_code?: number;
   duration_ms?: number;
-  error_message?: string;
+  error_message?: string | null;
   created_at: string;
+}
+
+/**
+ * The AWS account IDs and role ARNs of the organization's connections, in every
+ * status, plus the IDs its own connection events recorded (a connection since
+ * removed). aws_accounts has no RLS, so the organization is named explicitly.
+ */
+async function knownAwsConnections(organizationId: string): Promise<KnownAwsConnections> {
+  const [connections, recorded] = await Promise.all([
+    pool.query('SELECT account_id, role_arn FROM aws_accounts WHERE org_id = $1', [organizationId]),
+    pool.query(
+      `SELECT DISTINCT metadata->>'awsAccountId' AS account_id FROM audit_logs
+        WHERE organization_id = $1 AND resource_type = 'aws_account'`,
+      [organizationId]
+    ),
+  ]);
+  const accountIds = new Set<string>();
+  const roleArns = new Set<string>();
+  for (const { account_id, role_arn } of [...connections.rows, ...recorded.rows] as Array<{ account_id: string | null; role_arn?: string | null }>) {
+    for (const id of [parseAwsAccountId(account_id), parseAccountIdFromArn(role_arn ?? '')]) if (id) accountIds.add(id);
+    if (role_arn) roleArns.add(role_arn);
+  }
+  return { accountIds, roleArns };
 }
 
 export const auditLogger = {
   /**
-   * Get audit logs with filters
+   * Audit logs as a caller holding `role` may read them (audit-privacy.ts):
+   * the only read a route may answer with. `role` is the current membership
+   * role from `authenticate`, never a value the caller sent. If the connection
+   * values can't be read, this throws rather than answer unshortened.
+   */
+  async getLogsForRole(filters: AuditLogFilters, role: unknown): Promise<AuditLog[]> {
+    if (readsAuditInFull(role)) return this.getLogs(filters);
+    const [logs, known] = await Promise.all([this.getLogs(filters), knownAwsConnections(filters.organizationId)]);
+    return auditRowsForNonOwner(logs, known);
+  },
+
+  /**
+   * Get audit logs with filters, exactly as stored (never answer a request
+   * with these: see getLogsForRole)
    */
   async getLogs(filters: AuditLogFilters): Promise<AuditLog[]> {
     const conditions: string[] = ['al.organization_id = $1'];
