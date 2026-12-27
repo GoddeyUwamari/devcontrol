@@ -72,8 +72,10 @@ const ROLE_ARN = /^(arn:[a-z0-9-]+:iam::)(\d{12})(:role\/.+)$/;
 /** What can continue a role name or path: the match is then another, longer ARN. */
 const ARN_CONTINUES = '(?![A-Za-z0-9_+=,@/-]|\\.[A-Za-z0-9_])';
 
-const shortId = (id: string): string => `…${awsAccountLast4(id)}`;
-const shortRoleArn = (arn: string): string => arn.replace(ROLE_ARN, (_all, before: string, id: string, after: string) => `${before}${shortId(id)}${after}`);
+/** "…3333" for a 12-digit account ID. */
+export const shortAccountId = (id: string): string => `…${awsAccountLast4(id)}`;
+/** A role ARN with only its account segment shortened; any other text as it was. */
+export const shortRoleArn = (arn: string): string => arn.replace(ROLE_ARN, (_all, before: string, id: string, after: string) => `${before}${shortAccountId(id)}${after}`);
 const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -88,7 +90,7 @@ function shortener(known: KnownAwsConnections, aboutConnection: boolean): (value
   const shorten = (value: unknown, key?: string): unknown => {
     if (typeof value === 'string' || typeof value === 'number') {
       const id = parseAwsAccountId(String(value));
-      if (id !== null && (known.accountIds.has(id) || (key !== undefined && ACCOUNT_ID_KEY.test(key)))) return shortId(id);
+      if (id !== null && (known.accountIds.has(id) || (key !== undefined && ACCOUNT_ID_KEY.test(key)))) return shortAccountId(id);
       if (typeof value === 'number') return value;
       // A connection event's own role ARN, even when that connection's row is gone.
       if (aboutConnection && key !== undefined && ROLE_ARN_KEY.test(key)) return shortRoleArn(value);

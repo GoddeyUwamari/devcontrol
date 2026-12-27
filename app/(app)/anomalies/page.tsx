@@ -24,6 +24,7 @@ import awsAccountsService from '@/lib/services/aws-accounts.service'
 import { NotConnectedCard } from '@/components/aws/not-connected'
 import costAnomaliesService, { isNotEnabled } from '@/lib/services/cost-anomalies.service'
 import LegacyAnomaliesPage from './LegacyAnomaliesPage'
+import { connectedAccountIdOf } from './anomalies-model'
 import { AnomaliesView, listKey } from './components/AnomaliesView'
 
 function Header() {
@@ -66,11 +67,11 @@ export default function AnomaliesPage() {
   const accounts = useMemo(() => {
     const rows = awsAccounts?.accounts ?? []
     const connected = awsAccounts?.connection === 'connected' ? rows.find((a) => a.status === 'active') ?? null : null
-    return {
-      nicknames: new Map(rows.map((a) => [a.account_id, a.nickname] as const)),
-      connectedAccountId: connected?.account_id ?? null,
-    }
-  }, [awsAccounts])
+    const connectedAccountId = connectedAccountIdOf(list.data?.coverage, connected?.account_id ?? null)
+    const nicknames = new Map(rows.map((a) => [a.account_id, a.nickname] as const))
+    if (connected && connectedAccountId !== null) nicknames.set(connectedAccountId, connected.nickname)
+    return { nicknames, connectedAccountId }
+  }, [awsAccounts, list.data])
 
   if (plan.status === 'loading') return <PlanLoadingState />
   if (plan.status === 'error') return <WorkspaceLoadError onRetry={plan.retry} />

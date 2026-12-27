@@ -328,6 +328,17 @@ export function connectedCoverage(coverage: ReadonlyArray<AccountCoverage>, conn
 }
 
 /**
+ * The connected account's ID as the anomalies answer spells it: the coverage row
+ * the server flags. The accounts list can't be matched on, because a non-owner
+ * reads only an ID's last four digits there (PR-P). Without a flagged row (no
+ * runs yet, or an older server) it is the accounts list's own value.
+ */
+export function connectedAccountIdOf(coverage: ReadonlyArray<AccountCoverage> | undefined, listedAccountId: string | null): string | null {
+  if (listedAccountId === null) return null
+  return coverage?.find((c) => c.connected)?.awsAccountId ?? listedAccountId
+}
+
+/**
  * The page's ONE finished-through day (fix round 2, B-1): PR-1's own answer,
  * the connected account's latest successful detection's `finishedThrough`.
  * The header shows it, and nothing on the page treats a later day as finished:

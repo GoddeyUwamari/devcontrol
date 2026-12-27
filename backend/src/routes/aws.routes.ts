@@ -48,6 +48,7 @@ import { checkConnectRole, type RoleCheckFailure, type RoleCheckPolicy } from '.
 import { rightsizingProbeOutcome, runPermissionCheck, type OptionalProbeClients, type PermissionCheckReport, type ProbeClients } from '../services/connect-permission-check'
 import { isComputeOptimizerEligible } from '../services/aws-client-factory.service'
 import { isEc2RightsizingEnabled } from '../config/ec2-rightsizing-rule'
+import { connectionRowFor } from '../services/account-privacy'
 import { computeOptimizerView, storedReadiness, type ComputeOptimizerView, type ReadinessTrigger, type StoredComputeOptimizerReadiness } from '../services/compute-optimizer-readiness'
 import { resolveOrganizationExternalId } from '../repositories/aws-external-id.repository'
 import { ConnectCheckSlots, type ConnectSlotRefusal } from '../services/connect-check-slots'
@@ -1111,7 +1112,8 @@ async function readProposalView(orgId: string, account: AwsAccountRow | null): P
 
 // GET /api/aws/accounts
 // Returns only the accounts belonging to the calling org. external_id is
-// included for the owner only; for every other role the field is absent.
+// included for the owner only; for every other role the field is absent, and
+// account_id and role_arn's account are their last four digits (FD-11).
 // `connection` (readConnectionState) is the server's own answer to "is AWS
 // connected": consumers use it, never `data.length`.
 // The response depends on the caller, so it is never stored.
@@ -1128,7 +1130,7 @@ router.get('/accounts', async (req: Request, res: Response) => {
     const owner = await isCurrentOwner(req)
     const data = owner
       ? result.rows
-      : result.rows.map(({ external_id: _externalId, ...account }) => account)
+      : result.rows.map(({ external_id: _externalId, ...account }) => connectionRowFor('member', account))
     const { state, account } = await readConnectionState(req.user!.organizationId)
     const health = state === 'connected' && account ? await readHealthSummary(req.user!.organizationId, account) : undefined
     const connection = health ? { state, health } : { state }

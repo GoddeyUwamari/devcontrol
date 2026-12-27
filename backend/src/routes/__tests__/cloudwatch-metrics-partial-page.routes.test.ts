@@ -6,7 +6,7 @@
  * No database: authentication and the pool are mocked, and the sweep's result is given. Placeholders only.
  */
 jest.mock('../../middleware/auth.middleware', () => ({
-  authenticateToken: (req: any, _res: any, next: () => void) => { req.user = { organizationId: 'org-1' }; next() },
+  authenticateToken: (req: any, _res: any, next: () => void) => { req.user = { organizationId: 'org-1', role: 'owner' }; next() },
 }))
 jest.mock('../../config/database', () => ({ pool: { query: jest.fn(async () => { throw new Error('no database in this test') }) } }))
 

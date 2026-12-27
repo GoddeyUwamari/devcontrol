@@ -68,6 +68,8 @@ export interface AnomalyRun {
 
 export interface AccountCoverage {
   awsAccountId: string
+  /** Whether this is the connected account, as the server decides it. Absent from a server older than PR-P. */
+  connected?: boolean
   lastDetection: AnomalyRun | null
   lastSuccessfulDetection: AnomalyRun | null
   lastCreditRead: AnomalyRun | null
