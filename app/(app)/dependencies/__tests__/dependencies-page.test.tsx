@@ -364,19 +364,26 @@ describe('real data', () => {
     path: `${first} → ${second} → ${first}`,
   })
 
+  /** The list view's cycle warning, reached from the alert. */
+  const listWarning = async () => {
+    await click('View details')
+    return (await screen.findByText('Circular Dependency:')).parentElement!
+  }
+
   it.each([
-    ['encoded by the input sanitizer', 'Auth&#x2F;API', 'Mail Queue', 'Auth/API → Mail Queue → Auth/API.'],
-    ['one encoded, one stored before the sanitizer', 'Auth&#x2F;API', 'Web/Mail', 'Auth/API → Web/Mail → Auth/API.'],
-    ['typed entities stay', 'R&amp;D', 'Mail Queue', 'R&amp;D → Mail Queue → R&amp;D.'],
-  ])('the cycle alert shows service names as typed: %s', async (_label, first, second, expected) => {
+    ['encoded by the input sanitizer', 'Auth&#x2F;API', 'Mail Queue', 'Auth/API → Mail Queue → Auth/API'],
+    ['one encoded, one stored before the sanitizer', 'Auth&#x2F;API', 'Web/Mail', 'Auth/API → Web/Mail → Auth/API'],
+    ['typed entities stay', 'R&amp;D', 'Mail Queue', 'R&amp;D → Mail Queue → R&amp;D'],
+  ])('the cycle alert and the list warning show service names as typed: %s', async (_label, first, second, expected) => {
     signInAs(ORG.a)
     server.cycles = () => [cycleNamed(first, second)]
     await mountPage()
     const alert = (await screen.findByText('Circular dependency found:')).parentElement!
-    expect(alert.textContent).toContain(`Circular dependency found: ${expected}`)
+    expect(alert.textContent).toContain(`Circular dependency found: ${expected}.`)
+    expect((await listWarning()).textContent).toBe(`Circular Dependency: ${expected}`)
   })
 
-  it('a script payload in a service name is inert text in the cycle alert', async () => {
+  it('a script payload in a service name is inert text in the cycle alert and the list warning', async () => {
     signInAs(ORG.a)
     server.cycles = () => [cycleNamed(
       '&lt;script&gt;window.__pwned = 1&lt;&#x2F;script&gt;',
@@ -384,8 +391,10 @@ describe('real data', () => {
     )]
     await mountPage()
     const alert = (await screen.findByText('Circular dependency found:')).parentElement!
-    expect(alert.textContent).toContain('<script>window.__pwned = 1</script> → <img src=x onerror="window.__pwned = 1"> → <script>')
-    expect(alert.querySelector('script, img')).toBeNull()
+    for (const element of [alert, await listWarning()]) {
+      expect(element.textContent).toContain('<script>window.__pwned = 1</script> → <img src=x onerror="window.__pwned = 1"> → <script>')
+      expect(element.querySelector('script, img')).toBeNull()
+    }
     expect((window as { __pwned?: unknown }).__pwned).toBeUndefined()
   })
 
