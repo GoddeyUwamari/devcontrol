@@ -53,7 +53,7 @@ async function insertOrg(plan: 'starter' | 'pro' = 'pro'): Promise<string> {
   return rows[0].id;
 }
 
-type Aws = { idle?: string[]; over?: string[]; enrollment?: string; idleErrors?: string[] };
+type Aws = { idle?: string[]; over?: string[]; enrollment?: string; idleErrors?: string[]; idleReadError?: Error };
 const arn = (id: string) => `arn:aws:ec2:us-east-1:${ACCOUNT}:instance/${id}`;
 const saving = (value: number) => ({ estimatedMonthlySavings: { currency: 'USD', value } });
 
@@ -67,6 +67,7 @@ async function scan(org: string, gate: 'on' | 'off', aws: Aws = {}, opts: { ec2E
       calls.push(name);
       if (name === 'GetEnrollmentStatusCommand') return { status: aws.enrollment ?? 'Active' };
       if (name === 'GetIdleRecommendationsCommand') {
+        if (aws.idleReadError) throw aws.idleReadError;
         return {
           idleRecommendations: (aws.idle ?? []).map((id) => ({ resourceArn: arn(id), finding: 'Idle', savingsOpportunity: saving(61), savingsOpportunityAfterDiscounts: saving(28) })),
           errors: (aws.idleErrors ?? []).map((id) => ({ identifier: arn(id), code: 'placeholder', message: 'placeholder' })),
@@ -168,6 +169,21 @@ describe('one finding per instance, stored', () => {
     await scan(org, 'on', aws);
     const rows = (await rowsOf(org)).filter((row) => row.resource_id === BUSY) as Array<Row & { occurrence_ended_at: Date | null }>;
     expect(rows.map((row) => [row.id, row.status, row.occurrence_ended_at])).toEqual([[id, 'DISMISSED', null]]);
+  });
+
+  it('a failed rightsizing check is not "checked, nothing found": a dismissed AWS-only idle finding survives it and does not come back', async () => {
+    const org = await insertOrg();
+    await scan(org, 'on', { idle: [BUSY] });
+    const { id, issue } = await rowOf(org, BUSY);
+    expect(issue).toBe(ISSUE_EC2_AWS_IDLE);
+    await pool.query(`UPDATE cost_recommendations SET status = 'DISMISSED' WHERE id = $1`, [id]);
+    const stored = async () => ((await rowsOf(org)) as Array<Row & { occurrence_ended_at: Date | null }>)
+      .filter((row) => row.resource_id === BUSY).map((row) => [row.id, row.status, row.occurrence_ended_at]);
+
+    expect(await scan(org, 'on', { idleReadError: new Error('placeholder') })).toContain('GetIdleRecommendationsCommand');
+    expect(await stored()).toEqual([[id, 'DISMISSED', null]]);
+    await scan(org, 'on', { idle: [BUSY] });
+    expect(await stored()).toEqual([[id, 'DISMISSED', null]]);
   });
 });
 
