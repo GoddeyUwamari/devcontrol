@@ -296,6 +296,7 @@ describe('each stage refuses an ineligible stop before writing or calling AWS', 
         recommendation_id: REC,
         instance_id: INSTANCE,
         rule_version_seen: 'missing',
+        rule_id_seen: 'missing',
       },
       request: { ipAddress: '203.0.113.7', userAgent: 'test-agent' },
     });
@@ -316,7 +317,7 @@ describe('each stage refuses an ineligible stop before writing or calling AWS', 
     expect(audit.record.mock.calls[0][0]).toMatchObject({
       resourceType: 'remediation_workflow',
       resourceId: null,
-      metadata: { stage: 'create', reason: 'no_finding', recommendation_id: null, rule_version_seen: 'no_finding' },
+      metadata: { stage: 'create', reason: 'no_finding', recommendation_id: null, rule_version_seen: 'no_finding', rule_id_seen: 'no_finding' },
     });
   });
 
@@ -333,7 +334,7 @@ describe('each stage refuses an ineligible stop before writing or calling AWS', 
       actorId: USER,
       resourceType: 'remediation_workflow',
       resourceId: WF,
-      metadata: { stage: 'approve', reason: 'finding_not_active', workflow_id: WF, rule_version_seen: 'number:2' },
+      metadata: { stage: 'approve', reason: 'finding_not_active', workflow_id: WF, rule_version_seen: 'number:2', rule_id_seen: 'ec2_low_activity' },
       request: { ipAddress: '203.0.113.7', userAgent: null },
     });
   });
@@ -353,6 +354,22 @@ describe('each stage refuses an ineligible stop before writing or calling AWS', 
     expect(getCreds).not.toHaveBeenCalled();
     expect(ec2Send).not.toHaveBeenCalled();
     expect(audit.record.mock.calls[0][0].metadata).toMatchObject({ stage: 'execute', reason: 'marker_not_allowed', rule_version_seen: 'number:1' });
+  });
+
+  it.each([
+    ['another rule at the allowed version', { id: 'ec2_rightsizing', version: 2 }, 'ec2_rightsizing'],
+    ['a rule with no id', { version: 2 }, 'missing'],
+    ['an id that is not a string', { id: { nested: 'placeholder' } }, 'unrecognized'],
+    ['an id that does not read like one', { id: 'arn:aws:ec2:us-east-1:111122223333:instance/i-1' }, 'unrecognized'],
+    ['an id longer than any rule has', { id: 'a'.repeat(65) }, 'unrecognized'],
+    ['no rule object', null, 'missing'],
+  ])('the audit record names the rule that wrote a refused finding, by its id only (ON-4 N-3): %s', async (_name, rule, seen) => {
+    const pool = fakePool(APPROVED_STOP, [finding({ metadata: { rule_version: 2, rule, note: 'placeholder-other-metadata' } })]);
+    const audit = { record: jest.fn(async (_event: any) => undefined) };
+    await expect(new RemediationService(pool, audit).execute(WF, ORG, USER)).rejects.toThrow(`${STOP_NOT_ELIGIBLE_PREFIX} marker_not_allowed`);
+    const { metadata } = audit.record.mock.calls[0][0];
+    expect(metadata).toMatchObject({ reason: 'marker_not_allowed', rule_version_seen: 'number:2', rule_id_seen: seen });
+    expect(JSON.stringify(metadata)).not.toMatch(/111122223333|placeholder/);
   });
 
   it('execute: a workflow with no finding attached is refused (stored before PR 2a)', async () => {

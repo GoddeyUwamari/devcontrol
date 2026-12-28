@@ -14,37 +14,53 @@
  *   evaluated = flagged + not_flagged + excluded + couldnt_check (each summed).
  * The order, for one instance:
  *   1. purchase option: Spot (and other non-on-demand options) excluded;
- *   2. ec2_idle precedence (J-4): an instance the idle check flagged is excluded
- *      here, one it couldn't check is couldn't check: one instance never carries
- *      two savings claims. Decided here, before anything is persisted;
- *   3. an Auto Scaling group tag: excluded (J-2, counted);
- *   4. the account-level state: without AWS evidence (not enrolled, not available
+ *   2. DevControl's own low-activity finding (ec2_idle) wins: excluded here. What AWS
+ *      says about the instance goes beside that finding (lowActivitySignals), never
+ *      into a second one;
+ *   3. AWS's idle verdict (B3): an instance the idle read lists under errors is
+ *      couldn't check (FD-D), one AWS reports idle is the AWS-only idle finding,
+ *      whatever AWS says of its size, whatever DevControl's low-activity check said,
+ *      and in an Auto Scaling group too. Only AWS's `Idle` counts;
+ *   4. an instance the low-activity check couldn't check: couldn't check (it might
+ *      still be idle), then an Auto Scaling group tag: excluded (J-2, counted);
+ *   5. the account-level state: without AWS evidence (not enrolled, not available
  *      in the region, connection needs updating, ...) every instance is couldn't
- *      check, never "no recommendation" and never "no savings";
- *   5. AWS's record: none -> no recommendation (not flagged), except (PR-2) an
+ *      check, never "no recommendation" and never "no savings". It is one state of
+ *      the account, so the run counts no unknown resource for it (P-1);
+ *   6. AWS's record: none -> no recommendation (not flagged), except (PR-2) an
  *      instance launched less than 30 hours ago (too new: excluded, counted) and,
  *      while AWS is still analysing a newly enrolled account (active_not_ready),
  *      couldn't check (still analysing), never "no recommendation"; an errors[]
  *      entry or conflicting duplicates -> couldn't check;
- *   6. the finding FIRST, before any savings or option field (runbook-confirmed):
+ *   7. the finding FIRST, before any savings or option field (runbook-confirmed):
  *      a missing or unrecognised finding -> couldn't check (J-9), never Optimized;
  *      UNDER_PROVISIONED and OPTIMIZED -> not flagged, whatever savings AWS
  *      attached (a real UNDER_PROVISIONED instance had a rank-1 saving);
- *   7. OVER_PROVISIONED only: any other value DevControl does not recognise ->
- *      couldn't check (J-9); AWS's state not running -> stopped; AWS idle ->
- *      excluded (an absent idle field is not read as either value); an ASG source
+ *   8. OVER_PROVISIONED only: any other value DevControl does not recognise ->
+ *      couldn't check (J-9); AWS's state not running -> stopped; an ASG source
  *      -> excluded;
- *   8. AWS's current type must be the listed type, and exactly one valid rank-1
+ *   9. AWS's current type must be the listed type, and exactly one valid rank-1
  *      option must exist (chosen by rank, never by which options carry savings);
  *  10. Auto Scaling membership read for the remaining candidates: a member is
  *      excluded, an unreadable membership is couldn't check;
  *  11. flagged.
  */
 import type { Instance } from '@aws-sdk/client-ec2';
+import {
+  AWS_IDLE_ESTIMATE_KEY,
+  AWS_RIGHTSIZING_SIGNAL_KEY,
+  C4B_SERVER_IDENTITY_KEY,
+  DEVCONTROL_LOW_ACTIVITY_KEY,
+  F1_DEFAULT_KEY,
+} from '../config/cost-finding-metadata';
 import { EC2_RIGHTSIZING_RULE } from '../config/ec2-rightsizing-rule';
+import { ISSUE_EC2_IDLE_INSTANCE } from '../config/optimization-rules';
 import { formatSavingsCurrency } from '../utils/formatSavingsCurrency';
-import { LESS_THAN_ONE_CENT } from './estimated-savings';
+import { awsMonthlyFigure } from './aws-estimate-figure';
+import { AWS_ESTIMATE_BASIS, EC2_PRICE_SOURCE_DEFAULT, LESS_THAN_ONE_CENT } from './estimated-savings';
+import type { LowActivityOutcome } from './low-activity-evaluation';
 import type {
+  IdleRecord,
   ReportedAmount,
   RightsizingAccountState,
   RightsizingOption,
@@ -117,6 +133,9 @@ export type NoEstimateReason =
 /**
  * What one run of the rule decided, stored on the run's check as
  * `ec2_rightsizing`. Counts and the state only, never instance identifiers.
+ * `flagged` is the over-provisioned findings; `excluded.ec2_idle` and
+ * `excluded.aws_idle` are the instances an idle finding took instead (DevControl's
+ * and the AWS-only one).
  * `ignored` counts AWS records that matched no instance of this scan (other
  * accounts, other regions, instances not in the listing); it is not part of
  * `evaluated`.
@@ -138,6 +157,8 @@ export interface Ec2RightsizingCheckCounts {
     idle_unknown: number;
     asg_unreadable: number;
     still_analysing: number;
+    /** Listed under the idle read's errors (FD-D): not known to be "not idle". */
+    aws_idle_error: number;
   };
   ignored: { not_in_inventory: number; account_mismatch: number; region_mismatch: number; unmappable: number };
   /** Flagged findings by price outcome: DevControl estimates, and why the rest have none. */
@@ -156,7 +177,7 @@ export function emptyEc2RightsizingCounts(state: RightsizingCheckState = 'checke
     excluded: { spot: 0, other_purchase_option: 0, stopped: 0, auto_scaling_group: 0, ec2_idle: 0, aws_idle: 0, too_new: 0 },
     couldnt_check: {
       no_aws_evidence: 0, unrecognized: 0, aws_resource_error: 0, conflicting_records: 0,
-      stale_recommendation: 0, invalid_options: 0, idle_unknown: 0, asg_unreadable: 0, still_analysing: 0,
+      stale_recommendation: 0, invalid_options: 0, idle_unknown: 0, asg_unreadable: 0, still_analysing: 0, aws_idle_error: 0,
     },
     ignored: { not_in_inventory: 0, account_mismatch: 0, region_mismatch: 0, unmappable: 0 },
     priced: {
@@ -203,14 +224,6 @@ export function ec2RightsizingDevControlEstimate(dimensions: PriceDimensions): D
   return none('no_regional_price_source');
 }
 
-const NO_ESTIMATE_TEXT: Readonly<Record<NoEstimateReason, string>> = Object.freeze({
-  instance_type_unknown: 'the instance type is not known to DevControl',
-  operating_system_unknown: "the instance's operating system is not known to DevControl",
-  tenancy_unknown: "the instance's tenancy is not known to DevControl",
-  tenancy_not_default: 'DevControl does not price dedicated or host tenancy',
-  no_regional_price_source: 'DevControl has no regional EC2 list price for this instance type, region, operating system and tenancy yet',
-});
-
 // ─── Judging ────────────────────────────────────────────────────────────────
 
 export type AutoScalingMembership = { ok: true; memberIds: ReadonlySet<string> } | { ok: false };
@@ -219,15 +232,40 @@ export interface RightsizingInput {
   region: string;
   scanAccountId: string;
   inventory: readonly Ec2InventoryInstance[];
-  /** ec2_idle's verdicts this scan, as ec2ResourceIdentity values. */
-  idle: { flagged: ReadonlySet<string>; unknown: ReadonlySet<string> };
+  /** The low-activity check's outcome this scan by ec2ResourceIdentity. An instance with none reads as one it couldn't check. */
+  lowActivity: ReadonlyMap<string, LowActivityOutcome>;
   read: Exclude<RightsizingSourceRead, { state: 'couldnt_check' }>;
   /** The scan's clock (PR-2): instances launched less than TOO_NEW_MS before it are too new. Absent: none is. */
   now?: Date;
 }
 
-export interface RightsizingCandidate {
+/** What both findings of the rule store about the instance besides AWS's evidence. */
+interface FindingContext {
   instance: Ec2InventoryInstance;
+  /** The scan's own AWS account: stored for matching on the server, never served (FD-2). */
+  accountId: string;
+  lowActivity: LowActivityOutcome;
+}
+
+/** AWS's idle verdict for one instance, from the idle read or, without a record there, from the EC2 record's own idle field (no figure). */
+export interface AwsIdleEvidence {
+  onDemand: ReportedAmount | null;
+  afterDiscounts: ReportedAmount | null;
+  lookBack: number | null;
+  lastRefresh: string | null;
+}
+
+/** An instance only AWS reports idle. */
+export interface AwsIdleCandidate extends FindingContext {
+  idle: AwsIdleEvidence;
+}
+
+/** What AWS says about an instance DevControl's low-activity check flagged: idle, or else over-provisioned. */
+export type LowActivitySignal =
+  | { kind: 'aws_idle'; idle: AwsIdleEvidence }
+  | { kind: 'aws_over_provisioned'; record: RightsizingRecord; option: RightsizingCandidate['option'] };
+
+export interface RightsizingCandidate extends FindingContext {
   record: RightsizingRecord;
   option: RightsizingOption & { rank: 1; instanceType: string; performanceRisk: number };
   otherOptions: Array<{ rank: number; instance_type: string }>;
@@ -236,8 +274,13 @@ export interface RightsizingCandidate {
 
 export interface RightsizingJudgement {
   flagged: RightsizingCandidate[];
-  /** Instances this scan could not decide: their earlier findings are not kept as fresh evidence. */
+  awsIdle: AwsIdleCandidate[];
+  /** By instance ID, for the instances of ec2_idle's findings AWS has a signal for. */
+  lowActivitySignals: Map<string, LowActivitySignal>;
+  /** Instances this scan could not decide: their earlier findings are not kept as fresh evidence, and decisions on them stay open. */
   unknownResourceIds: string[];
+  /** How many of them the run counts as unknown: none that only the account's state left undecided (P-1). */
+  runUnknownCount: number;
   counts: Ec2RightsizingCheckCounts;
 }
 
@@ -270,10 +313,14 @@ function rankOneOption(record: RightsizingRecord): RightsizingCandidate['option'
   return option as RightsizingCandidate['option'];
 }
 
-const sameRecord = (a: RightsizingRecord, b: RightsizingRecord) => JSON.stringify(a) === JSON.stringify(b);
+/** An instance the low-activity check reported nothing for (never expected): its metrics were not read. */
+const NO_OUTCOME: LowActivityOutcome = { kind: 'couldnt_check', reason: 'cloudwatch_failed' };
+
+const sameRecord = <T extends RightsizingRecord | IdleRecord>(a: T, b: T) => JSON.stringify(a) === JSON.stringify(b);
 
 type Verdict =
-  | { kind: 'flag'; candidate: Omit<RightsizingCandidate, 'estimate'> }
+  | { kind: 'flag'; candidate: Pick<RightsizingCandidate, 'record' | 'option' | 'otherOptions'> }
+  | { kind: 'aws_idle'; idle: AwsIdleEvidence }
   | { kind: 'not_flagged'; reason: keyof Ec2RightsizingCheckCounts['not_flagged'] }
   | { kind: 'excluded'; reason: keyof Ec2RightsizingCheckCounts['excluded'] }
   | { kind: 'couldnt_check'; reason: keyof Ec2RightsizingCheckCounts['couldnt_check'] };
@@ -288,12 +335,23 @@ function judge(input: RightsizingInput, membership: AutoScalingMembership | 'ass
   const tooNew = (instance: Ec2InventoryInstance) =>
     input.now !== undefined && typeof instance.launchTime === 'string' && input.now.getTime() - Date.parse(instance.launchTime) < TOO_NEW_MS;
   const flagged: RightsizingCandidate[] = [];
+  const awsIdle: AwsIdleCandidate[] = [];
+  const lowActivitySignals = new Map<string, LowActivitySignal>();
   const unknownResourceIds: string[] = [];
+  let runUnknownCount = 0;
   const inventoryIds = new Set(input.inventory.map((i) => i.instanceId));
 
   // AWS's records for this scan's instances; everything else is ignored and counted.
   const recordsById = new Map<string, RightsizingRecord[]>();
-  const errorIds = new Set<string>();
+  const idleRecordsById = new Map<string, IdleRecord[]>();
+  let errorIds: ReadonlySet<string> = new Set();
+  let idleErrorIds: ReadonlySet<string> = new Set();
+  /** The instances of this scan a response's errors[] names, by ARN of this account and region or by bare instance ID. */
+  const instancesNamed = (identifiers: readonly string[]): Set<string> => new Set(identifiers.flatMap((identifier) => {
+    const arn = parseInstanceArn(identifier);
+    const id = arn && arn.accountId === input.scanAccountId && arn.region === input.region ? arn.instanceId : identifier;
+    return inventoryIds.has(id) ? [id] : [];
+  }));
   if (input.read.state === 'available') {
     for (const record of input.read.records) {
       const arn = parseInstanceArn(record.instanceArn);
@@ -306,28 +364,42 @@ function judge(input: RightsizingInput, membership: AutoScalingMembership | 'ass
       if (!inventoryIds.has(arn.instanceId)) { counts.ignored.not_in_inventory += 1; continue; }
       recordsById.set(arn.instanceId, [...(recordsById.get(arn.instanceId) ?? []), record]);
     }
-    for (const identifier of input.read.resourceErrorIdentifiers) {
-      const arn = parseInstanceArn(identifier);
-      const id = arn && arn.accountId === input.scanAccountId && arn.region === input.region ? arn.instanceId : identifier;
-      if (inventoryIds.has(id)) errorIds.add(id);
+    // The idle records by the same mapping. `ignored` stays a count of the EC2 records.
+    for (const record of input.read.idleRecords) {
+      const arn = parseInstanceArn(record.instanceArn);
+      if (!arn || arn.accountId !== input.scanAccountId || arn.region !== input.region || !inventoryIds.has(arn.instanceId)) continue;
+      idleRecordsById.set(arn.instanceId, [...(idleRecordsById.get(arn.instanceId) ?? []), record]);
     }
+    errorIds = instancesNamed(input.read.resourceErrorIdentifiers);
+    idleErrorIds = instancesNamed(input.read.idleResourceErrorIdentifiers);
   }
 
-  const verdictFor = (instance: Ec2InventoryInstance): Verdict => {
-    if (instance.lifecycle === 'spot') return { kind: 'excluded', reason: 'spot' };
-    if (instance.lifecycle !== null && NON_ON_DEMAND_LIFECYCLES.has(instance.lifecycle)) return { kind: 'excluded', reason: 'other_purchase_option' };
-    if (instance.lifecycle !== null) return { kind: 'couldnt_check', reason: 'unrecognized' };
-    if (instance.state !== 'running') {
-      return instance.state !== null && NOT_RUNNING_STATES.has(instance.state)
-        ? { kind: 'excluded', reason: 'stopped' }
-        : { kind: 'couldnt_check', reason: 'unrecognized' };
+  /** AWS's idle verdict for one instance: idle, undecided, or null (AWS doesn't report it idle). */
+  const awsIdleVerdict = (instance: Ec2InventoryInstance): Exclude<Verdict, { kind: 'flag' | 'not_flagged' }> | null => {
+    if (idleErrorIds.has(instance.instanceId)) return { kind: 'couldnt_check', reason: 'aws_idle_error' };
+    const idleRecords = idleRecordsById.get(instance.instanceId) ?? [];
+    if (idleRecords.length > 0) {
+      const [record] = idleRecords;
+      if (idleRecords.some((r) => !sameRecord(r, record))) return { kind: 'couldnt_check', reason: 'conflicting_records' };
+      // Unattached and Unused are other resource types' findings: on an instance they are not understood, so not "not idle" either.
+      if (record.finding !== 'idle') return { kind: 'couldnt_check', reason: 'unrecognized' };
+      const { onDemand, afterDiscounts, lookBack, lastRefresh } = record;
+      return { kind: 'aws_idle', idle: { onDemand, afterDiscounts, lookBack, lastRefresh } };
     }
-    const identity = ec2ResourceIdentity(input.region, instance.instanceId);
-    if (input.idle.flagged.has(identity)) return { kind: 'excluded', reason: 'ec2_idle' };
-    if (input.idle.unknown.has(identity)) return { kind: 'couldnt_check', reason: 'idle_unknown' };
-    if (instance.autoScalingTag) return { kind: 'excluded', reason: 'auto_scaling_group' };
-    if (input.read.state !== 'available') return { kind: 'couldnt_check', reason: 'no_aws_evidence' };
 
+    // No idle record: the EC2 record's own idle field still says it, with no figure. An unreadable record says nothing here.
+    const records = recordsById.get(instance.instanceId) ?? [];
+    if (errorIds.has(instance.instanceId) || records.length === 0 || records.some((r) => !sameRecord(r, records[0]))) return null;
+    const [record] = records;
+    if (record.idle !== 'true') return null;
+    if (record.finding === null || record.finding === 'unrecognized' || hasUnrecognised(record)) return { kind: 'couldnt_check', reason: 'unrecognized' };
+    if (record.instanceState !== null && record.instanceState !== 'running') return { kind: 'excluded', reason: 'stopped' };
+    if (record.currentInstanceType !== instance.instanceType) return { kind: 'couldnt_check', reason: 'stale_recommendation' };
+    return { kind: 'aws_idle', idle: { onDemand: null, afterDiscounts: null, lookBack: record.lookBackPeriodInDays, lastRefresh: record.lastRefreshTimestamp } };
+  };
+
+  /** Steps 6 to 11: AWS's sizing verdict for an instance it does not report idle. */
+  const sizingVerdict = (instance: Ec2InventoryInstance, membership: AutoScalingMembership | 'assume_not_member'): Verdict => {
     if (errorIds.has(instance.instanceId)) return { kind: 'couldnt_check', reason: 'aws_resource_error' };
     const records = recordsById.get(instance.instanceId) ?? [];
     if (records.length === 0) {
@@ -346,7 +418,6 @@ function judge(input: RightsizingInput, membership: AutoScalingMembership | 'ass
     // OVER_PROVISIONED only from here.
     if (hasUnrecognised(record)) return { kind: 'couldnt_check', reason: 'unrecognized' };
     if (record.instanceState !== null && record.instanceState !== 'running') return { kind: 'excluded', reason: 'stopped' };
-    if (record.idle === 'true') return { kind: 'excluded', reason: 'aws_idle' };
     if (record.sourceKinds.includes('auto_scaling_group')) return { kind: 'excluded', reason: 'auto_scaling_group' };
     if (record.sourceKinds.includes('other')) return { kind: 'couldnt_check', reason: 'unrecognized' };
 
@@ -362,7 +433,28 @@ function judge(input: RightsizingInput, membership: AutoScalingMembership | 'ass
       .filter((o) => o !== option && o.rank !== null && o.instanceType !== null)
       .map((o) => ({ rank: o.rank as number, instance_type: o.instanceType as string }))
       .sort((a, b) => a.rank - b.rank || a.instance_type.localeCompare(b.instance_type));
-    return { kind: 'flag', candidate: { instance, record, option, otherOptions } };
+    return { kind: 'flag', candidate: { record, option, otherOptions } };
+  };
+
+  const outcomeOf = (instance: Ec2InventoryInstance) => input.lowActivity.get(ec2ResourceIdentity(input.region, instance.instanceId));
+
+  const verdictFor = (instance: Ec2InventoryInstance): Verdict => {
+    if (instance.lifecycle === 'spot') return { kind: 'excluded', reason: 'spot' };
+    if (instance.lifecycle !== null && NON_ON_DEMAND_LIFECYCLES.has(instance.lifecycle)) return { kind: 'excluded', reason: 'other_purchase_option' };
+    if (instance.lifecycle !== null) return { kind: 'couldnt_check', reason: 'unrecognized' };
+    if (instance.state !== 'running') {
+      return instance.state !== null && NOT_RUNNING_STATES.has(instance.state)
+        ? { kind: 'excluded', reason: 'stopped' }
+        : { kind: 'couldnt_check', reason: 'unrecognized' };
+    }
+    const outcome = outcomeOf(instance);
+    if (outcome?.kind === 'low_activity') return { kind: 'excluded', reason: 'ec2_idle' };
+    const idle = input.read.state === 'available' ? awsIdleVerdict(instance) : null;
+    if (idle) return idle;
+    if (outcome === undefined || outcome.kind === 'couldnt_check') return { kind: 'couldnt_check', reason: 'idle_unknown' };
+    if (instance.autoScalingTag) return { kind: 'excluded', reason: 'auto_scaling_group' };
+    if (input.read.state !== 'available') return { kind: 'couldnt_check', reason: 'no_aws_evidence' };
+    return sizingVerdict(instance, membership);
   };
 
   for (const instance of input.inventory) {
@@ -374,10 +466,24 @@ function judge(input: RightsizingInput, membership: AutoScalingMembership | 'ass
         break;
       case 'excluded':
         counts.excluded[verdict.reason] += 1;
+        if (verdict.reason === 'ec2_idle' && input.read.state === 'available') {
+          // Beside ec2_idle's finding: AWS's idle verdict, else its size recommendation. An idle verdict AWS left undecided adds neither.
+          const idle = awsIdleVerdict(instance);
+          // The low-activity check already found this instance in no Auto Scaling group.
+          const sizing = idle ? null : sizingVerdict(instance, 'assume_not_member');
+          if (idle?.kind === 'aws_idle') lowActivitySignals.set(instance.instanceId, idle);
+          else if (sizing?.kind === 'flag') lowActivitySignals.set(instance.instanceId, { kind: 'aws_over_provisioned', record: sizing.candidate.record, option: sizing.candidate.option });
+        }
+        break;
+      case 'aws_idle':
+        counts.excluded.aws_idle += 1;
+        awsIdle.push({ instance, accountId: input.scanAccountId, lowActivity: outcomeOf(instance) ?? NO_OUTCOME, idle: verdict.idle });
         break;
       case 'couldnt_check':
         counts.couldnt_check[verdict.reason] += 1;
         unknownResourceIds.push(instance.instanceId);
+        // P-1: what the account's state leaves undecided is one message for the account, not N unknown instances.
+        if (input.read.state === 'available' && verdict.reason !== 'still_analysing') runUnknownCount += 1;
         break;
       case 'flag': {
         const { candidate } = verdict;
@@ -392,12 +498,12 @@ function judge(input: RightsizingInput, membership: AutoScalingMembership | 'ass
         counts.flagged += 1;
         counts.priced.no_devcontrol_estimate[estimate.reason] += 1;
         if (candidate.option.awsOnDemandMonthlySavings || candidate.option.awsAfterDiscountsMonthlySavings) counts.aws_estimate_present += 1;
-        flagged.push({ ...candidate, estimate });
+        flagged.push({ ...candidate, instance, accountId: input.scanAccountId, lowActivity: outcomeOf(instance) ?? NO_OUTCOME, estimate });
         break;
       }
     }
   }
-  return { flagged, unknownResourceIds, counts };
+  return { flagged, awsIdle, lowActivitySignals, unknownResourceIds, runUnknownCount, counts };
 }
 
 /** The instances that would be flagged if none were an Auto Scaling group member: the only ones whose membership is read. */
@@ -426,15 +532,8 @@ function reasonText(code: string): string {
 
 const RISK_TEXT: Readonly<Record<string, string>> = Object.freeze({ VeryLow: 'very low', Low: 'low', Medium: 'medium', High: 'high' });
 
-const SAVINGS_SOURCE_TEXT: Readonly<Record<string, string>> = Object.freeze({
-  PublicPricing: 'public pricing',
-  CostExplorerRightsizing: 'Cost Explorer data',
-  CostOptimizationHub: 'Cost Optimization Hub data',
-});
-
 /** The label AWS's own figures always carry (J-1): never DevControl's estimate. */
 export const AWS_ESTIMATE_LABEL = 'AWS Compute Optimizer estimate';
-export const NO_DEVCONTROL_ESTIMATE = 'No DevControl estimate';
 export const COMMITMENTS_DISCLOSURE = 'If Reserved Instances or Savings Plans cover this instance, actual savings may differ.';
 
 /**
@@ -455,11 +554,11 @@ function riskNumber(value: number): string {
 }
 
 /**
- * The finding text, in provenance order (C4b): AWS evidence, AWS recommendation,
- * DevControl price calculation, AWS's own estimate (labelled), DevControl finding.
+ * The rightsizing finding text (locked mock, rs-desc). It carries no dollar amount: a description is
+ * served as stored, and AWS's figures only under §5 rule (d), from metadata.
  */
 export function ec2RightsizingDescription(candidate: RightsizingCandidate): string {
-  const { record, option, estimate } = candidate;
+  const { record, option } = candidate;
   const reasons = record.reasonCodes.length > 0 ? ` (${record.reasonCodes.map(reasonText).join(', ')})` : '';
   const window = record.lookBackPeriodInDays !== null ? `from its last ${record.lookBackPeriodInDays} days of metrics` : "from AWS's lookback period";
   const refreshed = record.lastRefreshTimestamp ? `, last refreshed ${record.lastRefreshTimestamp.slice(0, 10)}` : '';
@@ -468,34 +567,28 @@ export function ec2RightsizingDescription(candidate: RightsizingCandidate): stri
     : '';
   const memory = record.memoryAnalysed
     ? ' AWS analysed memory for this instance.'
-    : ' AWS did not have memory data for this instance (that needs the CloudWatch agent).';
-  const evidence = `AWS evidence: AWS Compute Optimizer finds this instance over-provisioned${reasons} ${window}${refreshed}.${currentRisk}${memory}`;
+    : " AWS didn't have memory data for this instance (that needs the CloudWatch agent).";
+  const effort = option.migrationEffort && option.migrationEffort !== 'unrecognized' ? `, with ${RISK_TEXT[option.migrationEffort]} migration effort` : '';
+  const platform = option.platformDifferences.length > 0 ? ` AWS notes platform differences for the recommended type: ${option.platformDifferences.join(', ')}.` : '';
+  return `AWS Compute Optimizer recommends ${option.instanceType} instead of ${record.currentInstanceType}. It finds this instance over-provisioned${reasons} ${window}${refreshed}.${currentRisk}${memory} AWS rates the recommended size's performance risk ${riskNumber(option.performanceRisk)} on a scale of 0 to 4${effort}.${platform} Check the workload before resizing.`;
+}
 
-  const details = [
-    'its top-ranked option',
-    `AWS's predicted performance risk ${riskNumber(option.performanceRisk)} on a scale of 0 to 4`,
-    ...(option.migrationEffort && option.migrationEffort !== 'unrecognized' ? [`migration effort ${RISK_TEXT[option.migrationEffort]}`] : []),
-    ...(option.platformDifferences.length > 0 ? [`platform differences: ${option.platformDifferences.join(', ')}`] : []),
-  ];
-  const recommendation = `AWS recommendation: ${option.instanceType} instead of ${record.currentInstanceType} (${details.join('; ')}).`;
+/** Why DevControl's own check did not flag the instance (locked mock, aws-idle-why-*). */
+const AWS_IDLE_WHY: Readonly<Record<Exclude<LowActivityOutcome['reason'], null>, string>> = Object.freeze({
+  cpu_peak: "DevControl's own low-activity check found it active: its CPU peaked above 10% in the last 30 days.",
+  network: "DevControl's own low-activity check found it active: its network traffic was above 5 MB on some days in the last 30.",
+  load_balancer: "DevControl's own low-activity check doesn't look at instances registered with a load balancer.",
+  auto_scaling: "DevControl's own low-activity check doesn't look at instances in an Auto Scaling group.",
+  too_new_or_restarted: "DevControl's own low-activity check needs 30 days of history, and this instance started or restarted more recently.",
+  cloudwatch_failed: "DevControl's own low-activity check couldn't read this instance's CloudWatch metrics.",
+  cloudwatch_incomplete: "DevControl's own low-activity check couldn't read this instance's CloudWatch metrics.",
+  topology_unreadable: "DevControl's own low-activity check couldn't read whether this instance is behind a load balancer or in an Auto Scaling group.",
+});
 
-  const price = `DevControl price calculation: ${NO_DEVCONTROL_ESTIMATE}, because ${NO_ESTIMATE_TEXT[estimate.reason]}.`;
-
-  const onDemand = awsMonthlyAmountText(option.awsOnDemandMonthlySavings);
-  const afterDiscounts = awsMonthlyAmountText(option.awsAfterDiscountsMonthlySavings);
-  const basis = record.savingsEstimationSource && record.savingsEstimationSource !== 'unrecognized'
-    ? ` AWS based it on ${SAVINGS_SOURCE_TEXT[record.savingsEstimationSource]}.`
-    : '';
-  const awsFigures = [
-    ...(onDemand ? [`${onDemand} at On-Demand rates`] : []),
-    ...(afterDiscounts ? [`${afterDiscounts} after the discounts AWS applied`] : []),
-  ];
-  const awsEstimate = awsFigures.length > 0
-    ? `${AWS_ESTIMATE_LABEL}: ${awsFigures.join('; ')}. This is AWS's figure, not a DevControl estimate, and not confirmed savings.${basis}`
-    : `${AWS_ESTIMATE_LABEL}: AWS gave no savings figure for this recommendation.`;
-
-  const finding = `DevControl finding: this instance may be larger than its workload needs. Check the workload before resizing. ${COMMITMENTS_DISCLOSURE}`;
-  return [evidence, recommendation, price, awsEstimate, finding].join(' ');
+/** The AWS-only idle finding text (locked mock, aws-idle-desc). No dollar amount, as above. */
+export function awsIdleDescription(candidate: AwsIdleCandidate): string {
+  const why = candidate.lowActivity.reason === null ? '' : ` ${AWS_IDLE_WHY[candidate.lowActivity.reason]}`;
+  return `AWS Compute Optimizer reports this instance idle.${why} Check with its owner before stopping it: an idle reading doesn't prove nothing depends on it.`;
 }
 
 function ruleSnapshot(): Record<string, unknown> {
@@ -504,7 +597,21 @@ function ruleSnapshot(): Record<string, unknown> {
 
 const amount = (a: ReportedAmount | null) => (a ? { currency: a.currency, value: a.value } : null);
 
-/** The rule identity, provenance and evidence stored on an EC2 rightsizing finding. No savings_basis: DevControl has no figure. */
+/**
+ * AWS's figure as stored (build plan §4): the after-discounts amount when AWS sent one, else
+ * On-Demand, in the currency AWS sent, and which of the two it is.
+ */
+function awsEstimate(onDemand: ReportedAmount | null, afterDiscounts: ReportedAmount | null, source: string | null) {
+  const monthly = afterDiscounts ?? onDemand;
+  return { monthly: amount(monthly), kind: afterDiscounts ? 'after' : onDemand ? 'ondemand' : null, source, counted_in_totals: false };
+}
+/** AWS sends no estimation source on idle records. */
+const awsIdleEstimate = (idle: AwsIdleEvidence) => awsEstimate(idle.onDemand, idle.afterDiscounts, null);
+
+/** The scan's account, for §5 rule (d) and for matching. Server-only: never served. ON-6 adds the identity and fingerprint. */
+const serverIdentity = (accountId: string) => ({ aws_account_id: accountId });
+
+/** The rule identity, provenance and evidence stored on an EC2 rightsizing finding. savings_basis says the only figure is AWS's: DevControl has none. */
 export function ec2RightsizingFindingMetadata(candidate: RightsizingCandidate, evaluatedAt: Date): Record<string, unknown> {
   const { record, option, estimate } = candidate;
   return {
@@ -512,6 +619,9 @@ export function ec2RightsizingFindingMetadata(candidate: RightsizingCandidate, e
     rule: ruleSnapshot(),
     provenance: ['aws_evidence', 'aws_recommendation', 'devcontrol_price_calculation', 'devcontrol_finding'],
     instance_type: record.currentInstanceType,
+    savings_basis: AWS_ESTIMATE_BASIS,
+    [DEVCONTROL_LOW_ACTIVITY_KEY]: candidate.lowActivity,
+    [C4B_SERVER_IDENTITY_KEY]: serverIdentity(candidate.accountId),
     ec2_rightsizing: {
       evaluated_at: evaluatedAt.toISOString(),
       source: EC2_RIGHTSIZING_RULE.source.provider,
@@ -548,4 +658,85 @@ export function ec2RightsizingFindingMetadata(candidate: RightsizingCandidate, e
       disclosure: COMMITMENTS_DISCLOSURE,
     },
   };
+}
+
+/** The same for an AWS-only idle finding (rule ec2_rightsizing, ISSUE_EC2_AWS_IDLE). */
+export function awsIdleFindingMetadata(candidate: AwsIdleCandidate, evaluatedAt: Date): Record<string, unknown> {
+  const { instance, idle } = candidate;
+  return {
+    rule_version: EC2_RIGHTSIZING_RULE.version,
+    rule: ruleSnapshot(),
+    instance_type: instance.instanceType,
+    savings_basis: AWS_ESTIMATE_BASIS,
+    [AWS_IDLE_ESTIMATE_KEY]: awsIdleEstimate(idle),
+    [DEVCONTROL_LOW_ACTIVITY_KEY]: candidate.lowActivity,
+    [C4B_SERVER_IDENTITY_KEY]: serverIdentity(candidate.accountId),
+    ec2_rightsizing: {
+      evaluated_at: evaluatedAt.toISOString(),
+      source: EC2_RIGHTSIZING_RULE.source.provider,
+      aws_evidence: { finding: 'IDLE', look_back_period_days: idle.lookBack, last_refresh: idle.lastRefresh },
+    },
+  };
+}
+
+// ─── AWS's signal beside a low-activity finding ─────────────────────────────
+
+interface FindingFigure {
+  potentialSavings: number;
+  metadata?: Record<string, unknown>;
+}
+
+/**
+ * A low-activity (ec2_idle) finding with AWS's signal beside it (B3, R1). Its own evidence, rule
+ * identity, severity and text are untouched, and AWS's figure is in no total. F-1: when DevControl
+ * only has the default price and AWS sent a USD figure above $0, the finding is stored at 0 as an
+ * AWS estimate, with the exact figure and basis it replaced kept in f1_default for a restore (§14a).
+ */
+export function withAwsSignal<T extends FindingFigure>(finding: T, signal: LowActivitySignal, accountId: string): T {
+  const metadata: Record<string, unknown> = {
+    ...finding.metadata,
+    [DEVCONTROL_LOW_ACTIVITY_KEY]: { kind: 'low_activity', reason: null } satisfies LowActivityOutcome,
+    [C4B_SERVER_IDENTITY_KEY]: serverIdentity(accountId),
+  };
+  if (signal.kind === 'aws_over_provisioned') {
+    const { option, record } = signal;
+    metadata[AWS_RIGHTSIZING_SIGNAL_KEY] = {
+      finding: 'OVER_PROVISIONED',
+      recommended_instance_type: option.instanceType,
+      ...awsEstimate(option.awsOnDemandMonthlySavings, option.awsAfterDiscountsMonthlySavings, record.savingsEstimationSource),
+    };
+    return { ...finding, metadata };
+  }
+
+  metadata[AWS_IDLE_ESTIMATE_KEY] = awsIdleEstimate(signal.idle);
+  if (metadata.price_source !== EC2_PRICE_SOURCE_DEFAULT || awsMonthlyFigure(ISSUE_EC2_IDLE_INSTANCE, metadata) === null) return { ...finding, metadata };
+  metadata[F1_DEFAULT_KEY] = { potential_savings: finding.potentialSavings, savings_basis: metadata.savings_basis };
+  metadata.savings_basis = AWS_ESTIMATE_BASIS;
+  return { ...finding, potentialSavings: 0, metadata };
+}
+
+// ─── What a stored finding must not carry ───────────────────────────────────
+
+/** An amount of money in text. */
+const MONEY_AMOUNT = /[$¥€£]\s*\d|\b(?:USD|CNY)\b/;
+
+/**
+ * Descriptions, and whatever a served metadata key holds, are served as stored (public-cost-finding.ts
+ * filters top-level keys only). So neither may carry the account ID, nor an amount of AWS's outside the
+ * keys rule (d) withholds. Returns what broke the rule, or null; the scan stores no finding that breaks it.
+ */
+export function storedFindingViolation(finding: { description: string; metadata?: Record<string, unknown> }, accountId: string): 'account_id' | 'aws_amount' | null {
+  const { [C4B_SERVER_IDENTITY_KEY]: _identity, [F1_DEFAULT_KEY]: _default, [AWS_IDLE_ESTIMATE_KEY]: idle, [AWS_RIGHTSIZING_SIGNAL_KEY]: signal, ...rest } = finding.metadata ?? {};
+  // As a number of its own: not a run of digits inside a longer one, such as a metric's decimals.
+  const names = new RegExp(`(?<![\\d.])${accountId}(?!\\d)`);
+  if (names.test(finding.description) || names.test(JSON.stringify([rest, idle, signal]))) return 'account_id';
+  if (MONEY_AMOUNT.test(finding.description)) return 'aws_amount';
+  const { aws_compute_optimizer_estimate: _estimate, ...rightsizing } = (rest.ec2_rightsizing ?? {}) as Record<string, unknown>;
+  return holdsAmount({ ...rest, ec2_rightsizing: rightsizing }) ? 'aws_amount' : null;
+}
+
+/** Whether a reported amount ({ currency, value }) sits anywhere inside. */
+function holdsAmount(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null) return false;
+  return (Object.prototype.hasOwnProperty.call(value, 'currency') && Object.prototype.hasOwnProperty.call(value, 'value')) || Object.values(value).some(holdsAmount);
 }
