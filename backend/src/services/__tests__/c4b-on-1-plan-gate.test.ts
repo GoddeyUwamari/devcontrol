@@ -35,6 +35,7 @@ jest.mock('@aws-sdk/client-compute-optimizer', () => {
     ComputeOptimizerClient,
     GetEnrollmentStatusCommand: command('GetEnrollmentStatusCommand'),
     GetEC2InstanceRecommendationsCommand: command('GetEC2InstanceRecommendationsCommand'),
+    GetIdleRecommendationsCommand: command('GetIdleRecommendationsCommand'),
   };
 });
 
@@ -175,6 +176,7 @@ function answerComputeOptimizer() {
   mockSend.mockImplementation(async (command: { constructor: { name: string } }) => {
     if (command.constructor.name === 'GetEnrollmentStatusCommand') return { status: 'Active' };
     if (command.constructor.name === 'GetEC2InstanceRecommendationsCommand') return { instanceRecommendations: [overProvisioned(BUSY)] };
+    if (command.constructor.name === 'GetIdleRecommendationsCommand') return { idleRecommendations: [] };
     throw new Error(`unexpected ${command.constructor.name}`);
   });
 }
@@ -366,13 +368,13 @@ describe('the analyze route\'s scan (analyzeAllResources, no scan context)', () 
     }
   );
 
-  it.each(['pro', 'enterprise'] as const)('gate on, %s: unchanged: one client, the same two calls, the readiness saved, the check on the run', async (plan) => {
+  it.each(['pro', 'enterprise'] as const)('gate on, %s: unchanged: one client, the same three calls, the readiness saved, the check on the run', async (plan) => {
     gateOn();
     const org = await insertOrg(plan);
     const { createClients, analysis, checkIssues } = await analyze(org);
     expect(createClients.mock.calls).toEqual([[org, { computeOptimizer: true }]]);
     expect(mockClientBuilt).toHaveBeenCalledTimes(1);
-    expect(sentCommands()).toEqual(['GetEnrollmentStatusCommand', 'GetEC2InstanceRecommendationsCommand']);
+    expect(sentCommands()).toEqual(['GetEnrollmentStatusCommand', 'GetEC2InstanceRecommendationsCommand', 'GetIdleRecommendationsCommand']);
     expect(store.saveReadiness).toHaveBeenCalled();
     expect(checkIssues).toContain(ISSUE_EC2_RIGHTSIZING);
     expect(analysis.observations.find((o) => o.issue === ISSUE_EC2_RIGHTSIZING)!.recommendations.map((r) => r.resource_id)).toEqual([BUSY]);
@@ -468,7 +470,7 @@ describe('the discovery scan: asked once before forOrg; the context carries the 
     expect(forOrg.mock.calls).toEqual([[org, { rightsizingEligible: true }]]);
     expect(createClients.mock.calls).toEqual([[org, { computeOptimizer: true }]]);
     expect(mockClientBuilt).toHaveBeenCalledTimes(1);
-    expect(sentCommands()).toEqual(['GetEnrollmentStatusCommand', 'GetEC2InstanceRecommendationsCommand']);
+    expect(sentCommands()).toEqual(['GetEnrollmentStatusCommand', 'GetEC2InstanceRecommendationsCommand', 'GetIdleRecommendationsCommand']);
     expect(store.saveReadiness).toHaveBeenCalled();
     expect(analysis.observations.find((o: { issue: string }) => o.issue === ISSUE_EC2_RIGHTSIZING).recommendations.map((r: { resource_id: string }) => r.resource_id)).toEqual([BUSY]);
     expect(runChecks).toContain(ISSUE_EC2_RIGHTSIZING);
@@ -563,7 +565,7 @@ describe('the discovery scan: asked once before forOrg; the context carries the 
       jest.spyOn(service, 'detectLowActivityEC2Instances').mockResolvedValue({ success: true, issues: [], ec2Inventory: [ec2Instance(BUSY)] });
       const analysis = await costOptimizationService.analyzeAllResources(org, context);
       expect(analysis.observations.find((o) => o.issue === ISSUE_EC2_RIGHTSIZING)!.recommendations.map((r) => r.resource_id)).toEqual([BUSY]);
-      expect(sentCommands()).toEqual(['GetEnrollmentStatusCommand', 'GetEC2InstanceRecommendationsCommand']);
+      expect(sentCommands()).toEqual(['GetEnrollmentStatusCommand', 'GetEC2InstanceRecommendationsCommand', 'GetIdleRecommendationsCommand']);
       for (const send of [...otherRegionSends, ...refused]) expect(send).not.toHaveBeenCalled();
       expect(mockClientBuilt).toHaveBeenCalledTimes(3);
     }

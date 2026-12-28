@@ -75,7 +75,7 @@ function raw(id: string, overrides: Record<string, unknown> = {}) {
 }
 
 type AvailableRead = Extract<RightsizingSourceRead, { state: 'available' }>;
-const available = (...records: unknown[]): AvailableRead => ({ state: 'available', records: records.map(parseInstanceRecommendation), resourceErrorIdentifiers: [] });
+const available = (...records: unknown[]): AvailableRead => ({ state: 'available', records: records.map(parseInstanceRecommendation), idleRecords: [], resourceErrorIdentifiers: [], idleResourceErrorIdentifiers: [] });
 const noIdle = { flagged: new Set<string>(), unknown: new Set<string>() };
 const noMembers = { ok: true as const, memberIds: new Set<string>() };
 
@@ -322,7 +322,7 @@ describe('matrix 11: enrolled, no recommendation for an instance', () => {
   });
 
   it('an errors[] entry for the instance is couldn\'t check, not "no recommendation"', () => {
-    const read: AvailableRead = { state: 'available', records: [], resourceErrorIdentifiers: [arn(A)] };
+    const read: AvailableRead = { state: 'available', records: [], idleRecords: [], resourceErrorIdentifiers: [arn(A)], idleResourceErrorIdentifiers: [] };
     const result = run({ read });
     expect(result.counts.couldnt_check.aws_resource_error).toBe(1);
     expect(result.counts.not_flagged.no_recommendation).toBe(0);
