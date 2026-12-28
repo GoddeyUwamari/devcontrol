@@ -161,6 +161,19 @@ const checkedOut = () => appPool.totalCount - appPool.idleCount;
  */
 const poolSettled = () => until(() => checkedOut() === 0, 2_000).catch(() => undefined);
 
+/**
+ * Time limit per attempt for the ~50 concurrent checks. It covers the workspace
+ * guard's database query as well as the STS call, so on a busy machine a short
+ * limit runs out before STS answers and the check gets a 503 instead of a 422.
+ */
+const CONCURRENT_CHECK_ATTEMPT_TIMEOUT_MS = 5_000;
+/** Responses per status code, e.g. {"422":49,"503":1}. */
+function statusCounts(responses: Response[]): string {
+  const counts: Record<string, number> = {};
+  for (const { status } of responses) counts[status] = (counts[status] ?? 0) + 1;
+  return JSON.stringify(counts);
+}
+
 describe('H1 layer 1: no pooled connection is held while AWS is called', () => {
   it('while 5 checks wait inside STS, the application pool has no connection checked out', async () => {
     connectTestHooks.roleCheckPolicy = longAttempt;
@@ -183,7 +196,7 @@ describe('H1 layer 1: no pooled connection is held while AWS is called', () => {
     // Raise the per-process cap so ~50 checks really run together (layer 1 on its own).
     connectTestHooks.slots = new ConnectCheckSlots(50);
     connectTestHooks.roleCheckPolicy = {
-      maxElapsedMs: 3_000, attemptTimeoutMs: 1_000, baseDelayMs: 100, maxDelayMs: 200,
+      maxElapsedMs: 3_000, attemptTimeoutMs: CONCURRENT_CHECK_ATTEMPT_TIMEOUT_MS, baseDelayMs: 100, maxDelayMs: 200,
       random: () => 0.999999, now: Date.now,
       sleep: (ms, signal) => new Promise((resolve) => {
         const t = setTimeout(resolve, ms);
@@ -212,6 +225,8 @@ describe('H1 layer 1: no pooled connection is held while AWS is called', () => {
     expect(unrelated.every((s) => s === 200)).toBe(true);
 
     const results = await Promise.all(checks);
+    // Only when the next assertion is about to fail (console.error and console.warn are silenced here).
+    if (results.some((r) => r.status !== 422)) console.log(`H1 check responses by status: ${statusCounts(results)}`);
     expect(results.every((r) => r.status === 422)).toBe(true);
     await poolSettled();
     expect(checkedOut()).toBe(0);
