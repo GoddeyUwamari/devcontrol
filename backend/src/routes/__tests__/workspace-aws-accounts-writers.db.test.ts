@@ -184,17 +184,19 @@ describe('connect', () => {
     expect(await funnelAndAudit(ws)).toEqual({ funnel: 1, audit: 1 });
   });
 
-  it('T-42: a refused connect writes no row: already connected, account in use, role check failed', async () => {
-    const [owner, other, denied] = [await workspace(), await workspace(), await workspace()];
+  it('T-42: a refused connect writes no row: already connected, account in use, workspace closed, role check failed', async () => {
+    const [owner, other, denied, gone] = [await workspace(), await workspace(), await workspace(), await workspace()];
     const accountId = newAccountId();
     expect((await connect(owner, accountId)).status).toBe(201);
     const before = await copies(owner);
     expect((await connect(owner, newAccountId())).body.code).toBe('ALREADY_CONNECTED');
     expect((await connect(other, accountId)).body.code).toBe('AWS_ACCOUNT_IN_USE');
+    await close(gone);
+    expect((await connect(gone, newAccountId())).status).toBe(401);
     mockStsSend.mockRejectedValue(Object.assign(new Error('no'), { name: 'AccessDenied' }));
     expect((await connect(denied, newAccountId())).status).toBeGreaterThanOrEqual(400);
     expect(await copies(owner)).toEqual(before);
-    for (const ws of [other, denied]) expect([await connections(ws), await copies(ws)]).toEqual([[], []]);
+    for (const ws of [other, denied, gone]) expect([await connections(ws), await copies(ws)]).toEqual([[], []]);
   });
 
   it('T-43: an account already known reuses its row and UUID: first time set or kept, end time cleared', async () => {
