@@ -28,6 +28,7 @@ import { connectionChecksView, readConnectionChecksOrNull } from './aws-connecti
 import { latestAnalysisRuns } from './cost-analysis-runs.repository';
 import { rightsizingVisibleFor, visibleRunChecks } from '../services/cost-finding-visibility';
 import { DEMO_EXCLUSION_SQL } from '../demo/demo-workspace';
+import { ACTIVE_WORKSPACE_SQL } from '../organizations/active-workspace';
 import type { HealthDisplay } from '../services/connection-health';
 import { getOrganizationEntitlement, organizationHasEntitlement } from '../middleware/subscription.middleware';
 import { PLAN_NAME } from '../config/plan-names';
@@ -305,7 +306,7 @@ export function weeklySummaryPeriod(now: Date): WeeklySummaryPeriod {
 const WEEKLY_SUMMARY_RECIPIENT_PREDICATES = `om.role = 'owner'
          AND om.is_active = true
          AND om.joined_at IS NOT NULL
-         AND o.deleted_at IS NULL
+         AND ${ACTIVE_WORKSPACE_SQL}
          AND u.deleted_at IS NULL
          AND u.email IS NOT NULL
          AND u.email_weekly_summary = true

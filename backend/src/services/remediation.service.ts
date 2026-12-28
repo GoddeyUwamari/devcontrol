@@ -8,6 +8,7 @@
 
 import { Pool } from 'pg';
 import { assumeRoleAsPlatform } from './platform-sts';
+import { activeWorkspaceGuard } from '../organizations/active-workspace';
 import { findEligibleAwsAccount, type AwsAccountRow } from '../repositories/aws-accounts.repository';
 import { regionFromLocationConstraint } from './s3-bucket-tags.util';
 import { createAuditEventWriter, type AuditEvent, type AuditRequestContext } from './auditEvents.service';
@@ -696,7 +697,7 @@ export class RemediationService {
       RoleSessionName: `devcontrol-remediation-${Date.now()}`,
       ExternalId: externalId,
       DurationSeconds: 900, // 15 minutes — enough for any single action
-    }, `RemediationService org ${organizationId}`);
+    }, `RemediationService org ${organizationId}`, { assertWorkspaceActive: activeWorkspaceGuard(this.pool, organizationId) });
 
     const creds = assumed.Credentials;
     if (!creds?.AccessKeyId || !creds.SecretAccessKey || !creds.SessionToken) {

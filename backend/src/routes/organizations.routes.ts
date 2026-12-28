@@ -17,6 +17,7 @@ import { validateParams } from '../middleware/validation';
 import { refuseWorkspaceClosure } from '../middleware/workspace-closure.middleware';
 import { organizationMemberParamsSchema } from '../validators/schemas';
 import { DEMO_EXCLUSION_SQL } from '../demo/demo-workspace';
+import { ACTIVE_WORKSPACE_SQL } from '../organizations/active-workspace';
 
 const router = Router();
 
@@ -43,8 +44,10 @@ router.get('/founding-count', async (req, res) => {
     const { pool } = await import('../config/database');
     const result = await pool.query(
       // The demo organization is stored on free (its CHECK); excluded all the same.
+      // A deleted or inactive workspace is not a founding member.
       `SELECT COUNT(*)::int AS count FROM organizations o
-       WHERE o.subscription_tier != 'free' AND o.subscription_tier IS NOT NULL AND ${DEMO_EXCLUSION_SQL}`
+       WHERE o.subscription_tier != 'free' AND o.subscription_tier IS NOT NULL
+         AND ${ACTIVE_WORKSPACE_SQL} AND ${DEMO_EXCLUSION_SQL}`
     );
     res.json({ count: result.rows[0].count });
   } catch {

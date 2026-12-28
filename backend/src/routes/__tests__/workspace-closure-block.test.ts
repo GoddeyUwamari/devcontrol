@@ -426,7 +426,7 @@ describe('the block covers every way in', () => {
   it('control: the kept closure code would have closed this workspace', async () => {
     const workspace = await createWorkspace();
     const before = await snapshot(workspace);
-    await organizationService.deleteOrganization(workspace.orgId, ...([workspace.users.owner] as unknown as []));
+    await organizationService.deleteOrganization(workspace.orgId, workspace.users.owner);
     const after = await snapshot(workspace);
     expect(after.organizations).not.toEqual(before.organizations);
     expect(JSON.parse(after.organizations[0]).deleted_at).not.toBeNull();
