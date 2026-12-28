@@ -41,7 +41,13 @@ const R2_ROLLBACK_SQL = fs.readFileSync(path.join(ADMIN_DIR, '202611301200_githu
 // Anomalies PR-1 attaches demo_workspace_refuse_row to its four tables too: rolled back first, re-applied last.
 const CA_MIGRATION_SQL = fs.readFileSync(path.join(ADMIN_DIR, '202612011200_create_cost_anomalies.sql'), 'utf8');
 const CA_ROLLBACK_SQL = fs.readFileSync(path.join(ADMIN_DIR, '202612011200_create_cost_anomalies_rollback.sql'), 'utf8');
+// Multi-account S2-1 attaches it to workspace_aws_accounts. Re-applying copies the connections, so other
+// suites' leftover rows (not always a 12-digit account) are cleared first, in the rolled-back transaction.
+const WA_MIGRATION_SQL = fs.readFileSync(path.join(ADMIN_DIR, '202701041200_create_workspace_aws_accounts.sql'), 'utf8');
+const WA_ROLLBACK_SQL = fs.readFileSync(path.join(ADMIN_DIR, '202701041200_create_workspace_aws_accounts_rollback.sql'), 'utf8');
+const CLEAR_CONNECTIONS_SQL = `DO $$ BEGIN IF to_regclass('public.aws_accounts') IS NOT NULL THEN DELETE FROM public.aws_accounts; END IF; END $$`;
 async function rollBackDependents(client: { query: (sql: string) => Promise<unknown> }): Promise<void> {
+  await client.query(relaxed(WA_ROLLBACK_SQL));
   await client.query(relaxed(CA_ROLLBACK_SQL));
   await client.query(relaxed(R2_ROLLBACK_SQL));
   await client.query(relaxed(D8A_ROLLBACK_SQL));
@@ -50,6 +56,8 @@ async function reapplyDependents(client: { query: (sql: string) => Promise<unkno
   await client.query(relaxed(D8A_MIGRATION_SQL));
   await client.query(relaxed(R2_MIGRATION_SQL));
   await client.query(relaxed(CA_MIGRATION_SQL));
+  await client.query(CLEAR_CONNECTIONS_SQL);
+  await client.query(WA_MIGRATION_SQL.replace(/SET LOCAL lock_timeout = '3s';/g, "SET LOCAL lock_timeout = '60s';"));
 }
 const MARKER = '[202611141200_demo_workspace_foundation]';
 const INTEGRATION_TABLES = [

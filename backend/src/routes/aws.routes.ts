@@ -9,6 +9,7 @@ import {
   homeRegionOf,
   isAwsAccountAmbiguous,
   isAwsAccountInUseViolation,
+  recordConnectedAccount,
   type AwsAccountRow,
 } from '../repositories/aws-accounts.repository'
 import {
@@ -576,6 +577,11 @@ async function connectAdmitted(req: Request, res: Response, orgId: string, decod
          RETURNING id, org_id, account_id, role_arn, nickname, external_id, region, connected_at, status`,
         [orgId, decodedRoleArn, accountId, nickname ?? null, externalId]
       )
+      // The account's own row, in the same transaction and not behind a savepoint: both
+      // are saved or neither is.
+      if (inserted.rows.length > 0) {
+        await recordConnectedAccount(client, orgId, inserted.rows[0].account_id, inserted.rows[0].nickname)
+      }
       // The connection's first health (ok) and its role ID baseline, in the same
       // transaction (AWS connect PR D1). Behind a savepoint: if it cannot be written
       // (the table not there yet, D1-D13), the connection is still saved.

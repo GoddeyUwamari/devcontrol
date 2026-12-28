@@ -102,8 +102,9 @@ Currently: **`202608221231_enable_rls_on_anomaly_rules.sql`**,
 **`202611301200_github_held_delivery_retention.sql`**,
 **`202612011200_create_cost_anomalies.sql`**,
 **`202612091200_create_platform_feature_switches.sql`**,
-**`202612091400_add_discovery_job_region_history.sql`**, and
-**`202612141200_add_aws_connection_checks_compute_optimizer_readiness.sql`**.
+**`202612091400_add_discovery_job_region_history.sql`**,
+**`202612141200_add_aws_connection_checks_compute_optimizer_readiness.sql`**, and
+**`202701041200_create_workspace_aws_accounts.sql`**.
 
 `202611111200_create_aws_connection_checks.sql` (AWS connect PR D1a) creates
 the tenant table `aws_connection_checks`, one row per AWS connection: health
@@ -1733,3 +1734,81 @@ drops the marked column and constraints (never with `CASCADE`) and deletes the
 superuser that owns `aws_connection_checks` (the same preflight as the apply
 file), the column and both constraints carry the marker, and the original CHECK
 name is free.
+
+## Classification -- `202701041200_create_workspace_aws_accounts.sql`
+
+Multi-account Stage 2, S2-1: `workspace_aws_accounts`, one row per (workspace,
+AWS account), separate from the connection. `aws_accounts` stays the source of
+truth for connections and nicknames and **is not altered**; the new table holds
+a copy. Nothing reads it yet. It is `postgres`-owned, row level security enabled
+and forced, one tenant policy (`organization_id` =
+`app.current_organization_id`), the `demo_workspace_refuse_row` trigger
+(202611141200), and `SELECT, INSERT, UPDATE` for `devcontrol`, **never
+`DELETE`**.
+
+- `state`: `connected`, `billing_visible` (on the bill, not connected; nothing
+  writes it yet) or `disconnected`. `disconnected_at` NULL means the time is not
+  known, never a guess.
+- `is_primary`: only a `connected` account, at most one per workspace; the
+  database enforces both. While a workspace has one connection, it is the primary.
+- Writers: connect and workspace deletion, each in the transaction that changes
+  `aws_accounts` (`backend/src/repositories/aws-accounts.repository.ts`).
+- Closing a workspace keeps its `organizations` row, so `ON DELETE CASCADE` never
+  runs for it: its rows become `disconnected` and **stay stored** until they are
+  deleted explicitly.
+
+After creating the table, the migration copies the current connections: one row
+per connection of an open workspace, the demo workspace left out. It stops, with
+nothing changed, on a missing or malformed account ID, a missing status, or a
+workspace with two live connections. Where `aws_accounts` does not exist (CI, a
+new local database) it copies nothing.
+
+One transaction, as `postgres`, 3 s lock timeout. Locks until COMMIT: `SHARE ROW
+EXCLUSIVE` on `organizations` (the foreign key), then `SHARE` on `aws_accounts`.
+Connects, workspace deletions and home-region changes wait meanwhile. If a lock
+is not free in 3 s, or on a deadlock, everything rolls back: run it again.
+
+**Apply it, separately authorized, BEFORE merging the release that ships it.**
+Merging deploys, and that release refuses every new connection and every
+workspace deletion while the table is missing. The release already running never
+touches the table. Order: apply; run the consistency query, which must pass;
+merge; confirm every backend process runs the new release; run the query again.
+
+### Consistency and reconciliation
+
+Both live in `database/maintenance/`, outside this directory, because the runner
+and CI apply every `.sql` file here that is not a rollback. As `postgres`:
+
+```bash
+# read-only: sees_all_rows must be true and the seven "must all be 0" counts 0
+psql -X -x -v ON_ERROR_STOP=1 -d <database> -f workspace_aws_accounts_consistency.sql
+# preview of the repair: prints the two counts and rolls back
+psql -X -d <database> -f reconcile_workspace_aws_accounts.sql
+# the repair itself; needs its own authorization
+psql -X -d <database> -v commit=yes -f reconcile_workspace_aws_accounts.sql
+```
+
+Rows go wrong when a release without the two writers runs while the table exists
+(between the migration and the deploy, or after a code rollback). Reconcile after
+the next deploy. The repair adds missing rows and corrects wrong ones; a second
+run changes nothing. A mismatch at any other time is a defect or an unrecorded
+account switch: find the cause first.
+
+### Rollback
+
+`202701041200_create_workspace_aws_accounts_rollback.sql`, manual only, as
+`postgres`, in one transaction, **after** reverting the AI-guard release that
+reads this table (if it is deployed) and then the S2-1 release, each deploy
+confirmed:
+
+```bash
+psql -v ON_ERROR_STOP=1 --single-transaction -d <database> \
+  -f 202701041200_create_workspace_aws_accounts_rollback.sql
+```
+
+Roll it back **before** `202611141200_demo_workspace_foundation_rollback.sql`. It
+drops the table (checked for the migration's marker, never with `CASCADE`, so it
+fails while another table refers to it) and deletes the `schema_migrations` row.
+It loses the row UUIDs, the first-seen and disconnect times and, after an account
+switch, **the only record of the former account's nickname and dates**: export
+those rows privately first. `aws_accounts` is not touched.

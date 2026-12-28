@@ -120,6 +120,8 @@ const EXPECTED_CORRECT = [
   'aws_connection_checks',
   // Anomalies PR-1 (admin migration 202612011200); behaviour as devcontrol in cost-anomalies.db.test.ts:
   'cost_anomaly_runs', 'cost_anomaly_days', 'cost_anomaly_status_history', 'cost_anomaly_credit_evidence',
+  // Multi-account S2-1 (admin migration 202701041200):
+  'workspace_aws_accounts',
 ];
 
 /** The nine tables of C-G and devcontrol's exact privileges on each, derived from the application's statements. */
@@ -140,6 +142,7 @@ const C_G_PRIVILEGES: Record<string, string[]> = {
  */
 const CREATED_CORRECT_PRIVILEGES: Record<string, string[]> = {
   aws_connection_checks: ['INSERT', 'SELECT', 'UPDATE'],
+  workspace_aws_accounts: ['INSERT', 'SELECT', 'UPDATE'],
 };
 /** Every table the behaviour block runs as devcontrol. */
 const TOWN_PRIVILEGES: Record<string, string[]> = { ...C_G_PRIVILEGES, ...CREATED_CORRECT_PRIVILEGES };
@@ -333,6 +336,10 @@ const ROW: Record<string, (org: string, label: string) => [string, unknown[]]> =
   aws_connection_checks: (org) => [
     `INSERT INTO aws_connection_checks (aws_account_id, organization_id) VALUES ($1, $2)
      ON CONFLICT (aws_account_id) DO UPDATE SET updated_at = now()`, [connectionRowOf[org], org]],
+  // Any 12 digits, one account per label.
+  workspace_aws_accounts: (org, label) => [
+    `INSERT INTO workspace_aws_accounts (organization_id, aws_account_id, state, first_seen_source)
+     VALUES ($1, lpad((abs(hashtext($2))::bigint)::text, 12, '0'), 'billing_visible', 'billing')`, [org, label]],
 };
 const TOWN_TABLES = Object.keys(TOWN_PRIVILEGES);
 /** Each probe organization's aws_accounts row id (aws_connection_checks rows reference it). */
@@ -364,7 +371,7 @@ async function rolledBack<T>(c: PoolClient, fn: () => Promise<T>): Promise<T> {
   }
 }
 
-describe('T-OWN behaviour: the nine C-G tables and the D1a table as devcontrol', () => {
+describe('T-OWN behaviour: the nine C-G tables, the D1a table and the S2-1 table as devcontrol', () => {
   beforeAll(async () => {
     appPool = installTenantTagReset(new Pool({ ...dbConfig(), max: 2, options: '-c role=devcontrol' }));
     const { rows } = await admin.query(

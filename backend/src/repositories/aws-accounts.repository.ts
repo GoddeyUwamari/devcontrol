@@ -138,12 +138,49 @@ export async function requireEligibleAwsAccount(db: AwsAccountsQueryable, organi
 }
 
 /**
+ * Records the connection just saved in workspace_aws_accounts, the per-account copy
+ * of aws_accounts (admin migration 202701041200), inside the transaction that
+ * inserted it (withConnectionChange, services/aws-connection-fence.ts, which also
+ * sets the workspace row level security needs). `accountId` and `nickname` are the
+ * values the insert returned.
+ *
+ * An account the workspace already has a row for (on its bill, or connected before)
+ * reuses that row and its UUID. It becomes the primary account unless the workspace
+ * has one. Not behind a savepoint: an error must undo the connection too, so the two
+ * tables never disagree.
+ */
+export async function recordConnectedAccount(
+  client: { query(text: string, values?: unknown[]): Promise<unknown> },
+  organizationId: string,
+  accountId: string,
+  nickname: string | null
+): Promise<void> {
+  await client.query(
+    `INSERT INTO workspace_aws_accounts AS w
+       (organization_id, aws_account_id, state, nickname, is_primary, first_connected_at, first_seen_source)
+     VALUES ($1, $2, 'connected', $3,
+             NOT EXISTS (SELECT 1 FROM workspace_aws_accounts p WHERE p.organization_id = $1 AND p.is_primary),
+             NOW(), 'connect')
+     ON CONFLICT (organization_id, aws_account_id) DO UPDATE
+        SET state = 'connected', nickname = EXCLUDED.nickname,
+            is_primary = w.is_primary OR EXCLUDED.is_primary,
+            first_connected_at = COALESCE(w.first_connected_at, EXCLUDED.first_connected_at),
+            disconnected_at = NULL, updated_at = NOW()`,
+    [organizationId, accountId, nickname]
+  );
+}
+
+/**
  * Retires the organization's AWS connection when its workspace is deleted, inside
  * the caller's transaction, which must hold the organization's connection lock
  * EXCLUSIVE (withConnectionChange, services/aws-connection-fence.ts). The row is
  * kept with status 'disconnected', so it is no longer eligible: every fence, scan
  * and reader then treats the organization as not connected. Returns how many rows
  * were retired; zero (nothing connected) is normal.
+ *
+ * The account's row in workspace_aws_accounts becomes 'disconnected' in the same
+ * transaction. An error there undoes the deletion; how many rows it changed is not
+ * checked, because a mismatch in that copy must never stop a workspace from closing.
  *
  * The row still holds UNIQUE(org_id) and UNIQUE(account_id), so no workspace can
  * connect this AWS account until that row is released (a later change).
@@ -159,6 +196,12 @@ export async function retireConnection(
             disconnect_requested_at = NOW(), disconnect_requested_by = $2
       WHERE org_id = $1 AND status IN ('active', 'disconnecting')`,
     [organizationId, requestedByUserId]
+  );
+  await client.query(
+    `UPDATE workspace_aws_accounts
+        SET state = 'disconnected', is_primary = false, disconnected_at = NOW(), updated_at = NOW()
+      WHERE organization_id = $1 AND state = 'connected'`,
+    [organizationId]
   );
   return rowCount ?? 0;
 }
