@@ -31,6 +31,16 @@ import costRecommendationsRoutes from '../cost-recommendations.routes';
 import { RoleGateOrg, createRoleGateHarness } from './role-gate-harness';
 import { ensureSharedFixtureTable } from './shared-fixture-tables';
 
+// No platform AWS identity, as in CI: anything these stubs do not cover (the month's cost, say) is refused
+// here instead of asking real STS. A module mock, so restoreAllMocks() never lifts it under a late call.
+jest.mock('../../services/platform-sts', () => {
+  const actual = jest.requireActual('../../services/platform-sts');
+  return {
+    ...actual,
+    assumeRoleAsPlatform: async () => { throw new actual.PlatformAwsCredentialsUnavailableError(new Error('no AWS in this test')); },
+  };
+});
+
 const A = '111122223333';
 const B = '444455556666';
 const harness = createRoleGateHarness('c4b-on-3');

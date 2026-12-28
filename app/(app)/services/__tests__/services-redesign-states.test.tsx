@@ -160,14 +160,14 @@ describe('tab 1: all regions checked', () => {
     expect(text(tiles)).not.toMatch(/Coming soon|per service/)
   })
 
-  // In-app polish: label only. The count, the line under it and Show them are unchanged.
-  it('the Unowned tile is labelled "No owner tag", with the same count, caption and Show them', async () => {
+  // In-app polish: label only. The count and the line under it are unchanged; Show them reads View all {n} → (Services polish).
+  it('the Unowned tile is labelled "No owner tag", with the same count and caption, and View all', async () => {
     await show(tab1())
     const tiles = screen.getByRole('region', { name: 'Summary' })
     expect(within(tiles).queryByRole('heading', { name: 'Unowned' })).toBeNull()
     const tile = within(tiles).getByRole('heading', { level: 2, name: 'No owner tag' }).parentElement!
-    expect(text(tile)).toBe('No owner tag3' + '43% of resources whose tags we could read have neither an Owner nor a Team tag · Show them')
-    expect(within(tile).getByRole('button', { name: 'Show them' })).toBeInTheDocument()
+    expect(text(tile)).toBe('No owner tag3' + '43% of resources whose tags we could read have neither an Owner nor a Team tag' + 'View all 3 →')
+    expect(within(tile).getByRole('button', { name: 'View all 3 →' })).toBeInTheDocument()
   })
 
   it('green banner after Scan now (scan.id = jobId), muted counts; dismiss returns focus to Scan now', async () => {
@@ -498,7 +498,7 @@ describe('tab 14: Coming soon, ownership, the Unknown tooltip', () => {
     // Card: heading with the count, the same explanation, and the bar row named like the tile.
     const own = screen.getByRole('heading', { name: '3 resources have no owner tag' }).closest('section')!
     expect(within(own).getByRole('list', { name: 'Resources per team' }).lastElementChild).toHaveTextContent(/^No owner tag3$/)
-    expect(within(own).getByRole('button', { name: 'Show the 3' })).toBeInTheDocument()
+    expect(within(own).getByRole('button', { name: 'View all 3' })).toBeInTheDocument()
     // Row chips in All resources and in What needs attention, same orange chip.
     const chips = within(list).getAllByText('No owner tag')
     expect(chips).toHaveLength(3)

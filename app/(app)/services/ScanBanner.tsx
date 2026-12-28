@@ -3,7 +3,7 @@
 import { AlertTriangle, Check, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { REDESIGN_COPY, type BannerView } from './redesignModel'
-import { SURFACE, TONE } from './redesignTone'
+import { SURFACE, TAP, TONE } from './redesignTone'
 
 const TEXT_TONE: Record<BannerView['tone'], string> = {
   success: TONE.success,
@@ -28,7 +28,7 @@ export function ScanBanner({ view, onDismiss }: { view: BannerView; onDismiss: (
         {view.text}
         {view.counts && <span className={TONE.muted}> · {view.counts}</span>}
       </p>
-      <button type="button" aria-label={REDESIGN_COPY.dismiss} onClick={onDismiss} className={cn('-m-1 shrink-0 rounded p-1', TONE.muted, TONE.focus)}>
+      <button type="button" aria-label={REDESIGN_COPY.dismiss} onClick={onDismiss} className={cn('-m-1 shrink-0 rounded p-1', TAP, 'max-sm:before:-inset-x-2.5', TONE.muted, TONE.focus)}>
         <X size={14} aria-hidden="true" />
       </button>
     </div>

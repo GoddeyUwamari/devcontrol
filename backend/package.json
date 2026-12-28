@@ -90,7 +90,8 @@
     "preset": "ts-jest",
     "testEnvironment": "<rootDir>/jest.environment.js",
     "setupFilesAfterEnv": [
-      "<rootDir>/jest.setup-pools.js"
+      "<rootDir>/jest.setup-pools.js",
+      "<rootDir>/jest.setup-aws-guard.js"
     ],
     "testMatch": [
       "**/__tests__/**/*.test.ts"

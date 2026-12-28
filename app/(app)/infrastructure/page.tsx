@@ -25,9 +25,10 @@ import { PLAN_COUNT_COPY } from '@/lib/plan/plan-count-copy'
 import { heldMessageOfBody, holdReasonOf402 } from '@/lib/plan/billing-hold-copy'
 import { useHeldBillingAction } from '@/lib/hooks/use-held-billing-action'
 import { ExportReportsDialog } from '@/components/aws-resources/ExportReportsDialog'
+import { APP_CARD } from '@/components/ui/app-card'
 import { PlanRequiredNotice } from '@/components/plan/plan-required-notice'
 import { PLAN_ENTITLEMENTS } from '@/lib/plan/entitlements'
-import { formatSavingsCurrency, formatSavingsTotal } from '@/lib/utils'
+import { cn, formatSavingsCurrency, formatSavingsTotal } from '@/lib/utils'
 import { DEFAULT_PRICE_SUFFIX, describeSavingsTotal, isDefaultPriceEstimate, rankBySavings, savingsFigure, type SavingsBasisKind } from '@/lib/savings-basis'
 import { formatCalculatedAgo } from './calculatedAgo'
 import { describeAttentionCard } from './attentionCard'
@@ -594,7 +595,7 @@ function InfrastructureContent() {
   })()
 
   return (
-    <div className="px-4 py-6 sm:px-6 sm:py-8 lg:px-14 lg:py-10 max-w-[1320px] mx-auto min-h-screen bg-gray-50 overflow-x-hidden">
+    <div className="px-4 py-6 sm:px-6 sm:py-8 lg:px-14 lg:py-10 max-w-[1320px] mx-auto min-h-screen bg-[var(--app-page-bg)] overflow-x-hidden">
 
       {/* UPGRADE PROMPT */}
       {showUpgradePrompt && (
@@ -797,14 +798,14 @@ function InfrastructureContent() {
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-5 mb-7">
 
         {/* Total Resources */}
-        <div className="bg-white rounded-xl p-4 sm:p-8 border border-gray-200/50">
+        <div className={`${APP_CARD} bg-white p-4 sm:p-8`}>
           <p className="text-xs font-semibold text-slate-500 uppercase tracking-widest mb-4">Total Resources</p>
           <div className="text-3xl sm:text-4xl font-bold text-slate-900 tracking-tight leading-none mb-2">{statsLoading && !isDemoActive ? '—' : (totalResources ?? '—')}</div>
           <p className="text-[13px] text-slate-500 leading-relaxed">{isDemoActive ? 'Across all regions' : regionCount > 0 ? `Across ${regionCount} region${regionCount !== 1 ? 's' : ''}` : 'Across all regions'}</p>
         </div>
 
         {/* Monthly Cost */}
-        <div className="bg-white rounded-xl p-4 sm:p-8 border border-gray-200/50">
+        <div className={`${APP_CARD} bg-white p-4 sm:p-8`}>
           <p className="text-xs font-semibold text-slate-500 uppercase tracking-widest mb-4" data-testid="infrastructure-spend-label">{isDemoActive ? 'Est. monthly (priced resources)' : spendDisplay.label}</p>
           <div className="text-3xl sm:text-4xl font-bold text-slate-900 tracking-tight leading-none mb-2" data-testid="infrastructure-spend-value">
             {isDemoActive ? demoInventoryTotal.value : spendDisplay.value}
@@ -814,7 +815,7 @@ function InfrastructureContent() {
 
         {/* Healthy */}
         <div
-          className={`bg-white rounded-xl p-4 sm:p-8 border transition-colors cursor-pointer ${hoveredCard === 'active' || statusFilter === 'active' ? 'border-violet-700' : 'border-gray-200/50'}`}
+          className={cn(APP_CARD, 'bg-white p-4 sm:p-8 transition-colors cursor-pointer', (hoveredCard === 'active' || statusFilter === 'active') && 'border-violet-700')}
           onMouseEnter={() => setHoveredCard('active')}
           onMouseLeave={() => setHoveredCard(null)}
           onClick={() => setStatusFilter(statusFilter === 'active' ? null : 'active')}
@@ -904,7 +905,7 @@ function InfrastructureContent() {
       </div>
 
       {/* RESOURCE TABLE */}
-      <div className="bg-white rounded-2xl border border-slate-100 overflow-hidden">
+      <div className={`${APP_CARD} bg-white overflow-hidden`}>
 
         {/* Table header + filters */}
         <div className="px-7 py-5 border-b border-slate-100">

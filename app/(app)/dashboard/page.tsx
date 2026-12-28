@@ -587,7 +587,7 @@ export default function DashboardPage() {
   // padding 96 px (Option B, Dec 7): at least the floating assistant button (56 px) + 16 px, so
   // the last card scrolls fully clear of it; sm and up unchanged.
   return (
-    <div className="px-4 pt-page-top pb-24 sm:px-6 sm:pb-8 lg:px-14 lg:pb-10 max-w-[1400px] mx-auto min-h-screen bg-[var(--surface-1)]">
+    <div className="px-4 pt-page-top pb-24 sm:px-6 sm:pb-8 lg:px-14 lg:pb-10 max-w-[1400px] mx-auto min-h-screen bg-[var(--app-page-bg)] dark:bg-[var(--surface-1)]">
 
       {/* The unconnected preview is its own hero (headline, the way to connect, a labelled sample). */}
       {awsConnection !== 'unconnected' && (

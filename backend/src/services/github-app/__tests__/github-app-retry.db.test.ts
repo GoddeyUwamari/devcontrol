@@ -1007,6 +1007,20 @@ describe('the job (ruling 2: flag; ruling 9: concurrency and interruption)', () 
     expect(await deploymentCount(org)).toBe(0);
   });
 
+  it('a workspace deleted after it was picked: the event is skipped byte-identical, its attempt not counted; the cleanup still visits it', async () => {
+    const org = await fx.org();
+    const c = await connected(org);
+    const id = await store(fx.admin, org, c, { status: 'failed', reason: 'db_40p01', attempts: 1, age: '2 hours', processedAge: '2 hours' });
+    const hold = await store(fx.admin, org, c, { reason: NOT_CLAIMED_REASON, attempts: 1, age: '8 days' });
+    await fx.admin.query('UPDATE organizations SET deleted_at = NOW() WHERE id = $1', [org]);
+    const before = await wholeRow(id);
+    expect(await retry(org)).toMatchObject({ considered: 1, skipped: 1, recorded: 0, failed: 0, gaveUp: 0 });
+    expect(await wholeRow(id)).toBe(before);
+    expect(await deploymentCount(org)).toBe(0);
+    await expireOrganization(fx.app, org);
+    expect(await rowOf(hold)).toMatchObject({ status: 'ignored', reason: 'hold_expired' });
+  });
+
   it('flag on: the retry runs, and its log lines carry codes and counts only', async () => {
     const org = await fx.org();
     const c = await connected(org);

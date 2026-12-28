@@ -3,6 +3,7 @@
 import { useState } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { useQuery } from '@tanstack/react-query'
+import { cn } from '@/lib/utils'
 import awsServicesService, { type InventoryResource } from '@/lib/services/aws-services.service'
 import { lastSeenText, STATUS_LABEL, typeLabel } from './AttentionTable'
 
@@ -15,13 +16,14 @@ export const RESOURCE_NOT_FOUND_TEXT = "This resource isn't in your current inve
  * without the parameter, and nothing in demo or sales demo (Q-R3). The state
  * is the Services page's own wording (STATUS_LABEL); no cost is shown.
  */
-export function ResourceFocus({ orgId, isDemoActive }: { orgId: string | null; isDemoActive: boolean }) {
+export function ResourceFocus({ orgId, isDemoActive, redesign = false }: { orgId: string | null; isDemoActive: boolean; /** 44 px buttons on a phone. */ redesign?: boolean }) {
   const resourceId = useSearchParams()?.get('resource') ?? null
   if (!resourceId || isDemoActive) return null
-  return <ResourceCard key={resourceId} orgId={orgId} resourceId={resourceId} />
+  return <ResourceCard key={resourceId} orgId={orgId} resourceId={resourceId} redesign={redesign} />
 }
 
-function ResourceCard({ orgId, resourceId }: { orgId: string | null; resourceId: string }) {
+function ResourceCard({ orgId, resourceId, redesign }: { orgId: string | null; resourceId: string; redesign: boolean }) {
+  const phoneTap = redesign && 'max-sm:min-h-11'
   const router = useRouter()
   const [now] = useState(() => Date.now())
   const query = useQuery<InventoryResource | null>({
@@ -39,7 +41,7 @@ function ResourceCard({ orgId, resourceId }: { orgId: string | null; resourceId:
     body = (
       <div className="flex flex-col gap-2">
         <p className="m-0 text-ui text-slate-700">{RESOURCE_NOT_FOUND_TEXT}</p>
-        <button type="button" onClick={close} className="w-fit text-ui font-semibold text-violet-700 hover:underline">Show all resources</button>
+        <button type="button" onClick={close} className={cn('w-fit text-ui font-semibold text-violet-700 hover:underline', phoneTap)}>Show all resources</button>
       </div>
     )
   } else {
@@ -67,7 +69,7 @@ function ResourceCard({ orgId, resourceId }: { orgId: string | null; resourceId:
     <section aria-labelledby="resource-focus-heading" data-testid="resource-focus" className="mb-6 rounded-xl border border-violet-200 bg-white p-4 sm:p-6">
       <div className="mb-3 flex items-center justify-between gap-4">
         <h2 id="resource-focus-heading" className="m-0 text-section text-slate-900">Resource</h2>
-        <button type="button" onClick={close} className="rounded-lg border border-slate-200 bg-white px-3 py-1 text-label text-slate-700">Close</button>
+        <button type="button" onClick={close} className={cn('rounded-lg border border-slate-200 bg-white px-3 py-1 text-label text-slate-700', phoneTap)}>Close</button>
       </div>
       {body}
     </section>

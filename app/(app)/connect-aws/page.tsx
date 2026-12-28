@@ -126,7 +126,7 @@ export default function ConnectAwsPage() {
   const savedPolicy = view === 'connected' ? savedChecks.data?.policyCheck ?? null : null
 
   return (
-    <div className="min-h-screen bg-gray-50 font-sans px-4 pt-page-top pb-6 sm:px-6 sm:pb-8 lg:px-14 lg:pb-10 overflow-x-hidden">
+    <div className="min-h-screen bg-[var(--app-page-bg)] font-sans px-4 pt-page-top pb-6 sm:px-6 sm:pb-8 lg:px-14 lg:pb-10 overflow-x-hidden">
       <div className="max-w-7xl mx-auto">
         <div className="grid grid-cols-1 lg:grid-cols-[2fr_1fr] gap-8 lg:gap-12 items-start">
 

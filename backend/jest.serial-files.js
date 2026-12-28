@@ -42,6 +42,7 @@ const SERIAL_TEST_FILES = [
   'src/controllers/__tests__/newsletter-subscribe.test.ts',
   'src/repositories/__tests__/framework-evaluations.repository.test.ts',
   'src/repositories/__tests__/weekly-summary-we2-reads.db.test.ts',
+  'src/routes/__tests__/aws-account-in-use.production-constraints.test.ts',
   'src/routes/__tests__/services-coverage.test.ts',
   'src/services/__tests__/anomaly-rules-rls-migration.test.ts',
   'src/services/__tests__/aws-connection-checks-home-region-proposal-migration.test.ts',

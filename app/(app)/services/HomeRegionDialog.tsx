@@ -132,7 +132,7 @@ export function HomeRegionDialog({ orgId, mode, preselect, evidence, scanInProgr
       <div aria-hidden="true" className="absolute inset-0 bg-black/40" onClick={onClose} />
       <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={titleId} onKeyDown={onKeyDown} data-testid="home-region-dialog"
         className={cn(TONE.card, 'relative z-10 max-h-[90vh] w-full max-w-md overflow-y-auto px-5 py-4 shadow-lg')}>
-        <button type="button" aria-label={HOME_REGION_COPY.close} onClick={onClose} className={cn('absolute right-3 top-3 rounded p-1', TONE.muted, TONE.focus)}>
+        <button type="button" aria-label={HOME_REGION_COPY.close} onClick={onClose} className={cn('absolute right-3 top-3 rounded p-1 max-sm:right-1 max-sm:top-1 max-sm:p-3.5', TONE.muted, TONE.focus)}>
           <X size={16} aria-hidden="true" />
         </button>
         <h2 id={titleId} className={cn('m-0 pr-8 text-section', TONE.ink)}>{mode === 'split' ? HOME_REGION_COPY.dialogTitleSplit : HOME_REGION_COPY.dialogTitle}</h2>
@@ -142,7 +142,7 @@ export function HomeRegionDialog({ orgId, mode, preselect, evidence, scanInProgr
           <label htmlFor={selectId} className={cn('text-label', TONE.ink)}>{HOME_REGION_COPY.selectLabel}</label>
           <select id={selectId} aria-describedby={helpId} value={selected} disabled={!base.data || submitting}
             onChange={(e) => { setSelected(e.target.value); setError(null); setScanHold(null) }}
-            className={cn('rounded-lg border border-border bg-card px-3 py-2 text-ui', TONE.ink, TONE.focus)}>
+            className={cn('rounded-lg border border-border bg-card px-3 py-2 text-ui max-sm:min-h-11', TONE.ink, TONE.focus)}>
             {!base.data && <option value="">{HOME_REGION_COPY.loading}</option>}
             {base.data && <option value="" disabled>{HOME_REGION_COPY.placeholder}</option>}
             {options.map((o) => <option key={o.value} value={o.value} disabled={o.disabled}>{o.label}</option>)}

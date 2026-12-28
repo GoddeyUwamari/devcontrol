@@ -161,12 +161,72 @@ describe('SecurityContent is the page at af3262e', () => {
       '{finding.title}</p>\n',
     ],
   ]
+  // Services polish (founder-approved app-wide white page): the wrapper's background is the shared page token. Undone the same way.
+  const WHITE_PAGE_EDITS: Array<[after: string, before: string]> = [
+    [
+      '<div className="min-h-screen bg-[var(--app-page-bg)] px-4 py-6 sm:px-6 sm:py-8 lg:px-14 lg:py-10 max-w-[1320px] mx-auto">',
+      '<div className="min-h-screen bg-slate-50 px-4 py-6 sm:px-6 sm:py-8 lg:px-14 lg:py-10 max-w-[1320px] mx-auto">',
+    ],
+  ]
+  // Services polish follow-up (founder-approved): the cards that sit on the white page take the shared APP_CARD frame. Undone the same way.
+  const CARD_FRAME_EDITS: Array<[after: string, before: string]> = [
+    [
+      'import { APP_CARD } from \'@/components/ui/app-card\'\n',
+      '',
+    ],
+    [
+      'import { cn } from \'@/lib/utils\'\n',
+      '',
+    ],
+    [
+      '<div className={`${APP_CARD} bg-white p-5 border-t-[3px] border-t-violet-600`}>',
+      '<div className="bg-white rounded-xl p-5 border border-slate-100 border-t-[3px] border-t-violet-600">',
+    ],
+    [
+      '<div className={cn(APP_CARD, \'bg-white p-5\', criticalAnomalies > 0 && \'border-red-100\')}>',
+      '<div className={`bg-white rounded-xl p-5 border ${criticalAnomalies > 0 ? \'border-red-100\' : \'border-slate-100\'}`}>',
+    ],
+    [
+      '<div className={`${APP_CARD} bg-white p-5`}>\n          <p className="text-xs font-semibold text-slate-500 uppercase tracking-widest mb-3">Compliance Status</p>',
+      '<div className="bg-white rounded-xl p-5 border border-slate-100">\n          <p className="text-xs font-semibold text-slate-500 uppercase tracking-widest mb-3">Compliance Status</p>',
+    ],
+    [
+      '<div className={`${APP_CARD} bg-white p-5 sm:p-8`}>\n          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-6">',
+      '<div className="bg-white rounded-xl p-5 sm:p-8 border border-slate-100">\n          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-6">',
+    ],
+    [
+      '<div className={`${APP_CARD} bg-white p-5 sm:p-8`}>\n          <h2 className="text-xs font-semibold text-slate-500 uppercase tracking-widest mb-5">Top Security Gaps</h2>',
+      '<div className="bg-white rounded-xl p-5 sm:p-8 border border-slate-100">\n          <h2 className="text-xs font-semibold text-slate-500 uppercase tracking-widest mb-5">Top Security Gaps</h2>',
+    ],
+    [
+      '<div className={`${APP_CARD} bg-white p-5`}>\n          <div className="flex items-center justify-between mb-5">\n            <h2 className="text-xs font-semibold text-slate-500 uppercase tracking-widest">Active Anomalies</h2>',
+      '<div className="bg-white rounded-xl p-5 border border-slate-100">\n          <div className="flex items-center justify-between mb-5">\n            <h2 className="text-xs font-semibold text-slate-500 uppercase tracking-widest">Active Anomalies</h2>',
+    ],
+    [
+      '<div className={`${APP_CARD} bg-white p-5`}>\n          <div className="flex items-center justify-between mb-5">\n            <h2 className="text-xs font-semibold text-slate-500 uppercase tracking-widest">Compliance Frameworks</h2>',
+      '<div className="bg-white rounded-xl p-5 border border-slate-100">\n          <div className="flex items-center justify-between mb-5">\n            <h2 className="text-xs font-semibold text-slate-500 uppercase tracking-widest">Compliance Frameworks</h2>',
+    ],
+    [
+      '<div id="findings" className={`${APP_CARD} bg-white p-5`}>',
+      '<div id="findings" className="bg-white rounded-xl p-5 border border-slate-100">',
+    ],
+    [
+      '<div className={`${APP_CARD} bg-white p-5 sm:p-6 flex items-center gap-4 cursor-pointer hover:border-slate-300 transition-all`}>',
+      '<div className="bg-white rounded-xl p-5 sm:p-6 border border-slate-100 flex items-center gap-4 cursor-pointer hover:border-slate-300 hover:shadow-sm transition-all">',
+    ],
+  ]
   const current = readFileSync(join(process.cwd(), 'app/(app)/security/page.tsx'), 'utf8')
-  const source = [...D10_EDITS, ...RC_M1_EDITS].reduce((text, [after, before]) => (text.split(after).length === 2 ? text.replace(after, () => before) : text), current)
+  const source = [...D10_EDITS, ...RC_M1_EDITS, ...WHITE_PAGE_EDITS, ...CARD_FRAME_EDITS].reduce((text, [after, before]) => (text.split(after).length === 2 ? text.replace(after, () => before) : text), current)
 
   it('D10: each region edit occurs exactly once, and no "us-east-1" literal is left in the page', () => {
     for (const [after] of D10_EDITS) expect(current.split(after)).toHaveLength(2)
     expect(current).not.toContain('us-east-1')
+  })
+  it('white page: the wrapper background edit occurs exactly once', () => {
+    for (const [after] of WHITE_PAGE_EDITS) expect(current.split(after)).toHaveLength(2)
+  })
+  it('card frame: each edit occurs exactly once', () => {
+    for (const [after] of CARD_FRAME_EDITS) expect(current.split(after)).toHaveLength(2)
   })
   it('RC-M1: each earlier-scan edit occurs exactly once', () => {
     for (const [after] of RC_M1_EDITS) expect(current.split(after)).toHaveLength(2)

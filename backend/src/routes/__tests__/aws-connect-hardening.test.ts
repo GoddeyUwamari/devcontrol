@@ -1,7 +1,7 @@
 /**
  * PR A connect hardening, over the real route (real authenticate middleware,
- * real RLS-context wiring, real database), with STS, the permission probes and
- * the background discovery kickoff stubbed:
+ * real RLS-context wiring, real database), with STS, IAM, the permission probes
+ * and the background discovery kickoff stubbed:
  *   - one stable External ID per organization, shown by connect-init and sent
  *     by POST, with no connect session needed;
  *   - a database failure answered with a safe 500 instead of a hung request;
@@ -16,6 +16,7 @@ import awsRoutes, { connectTestHooks, resetConnectTestHooks, ROLE_CHECK_RESPONSE
 import { authService } from '../../services/auth.service';
 import { AWSResourceDiscoveryService } from '../../services/awsResourceDiscovery';
 import * as externalIdRepository from '../../repositories/aws-external-id.repository';
+import { fakeIam } from './fake-iam';
 import { ensureSharedFixtureTable } from './shared-fixture-tables';
 import type { RoleCheckPolicy } from '../../services/connect-role-check';
 import type { ProbeClients } from '../../services/connect-permission-check';
@@ -150,6 +151,7 @@ beforeEach(() => {
   jest.spyOn(console, 'warn').mockImplementation(() => {});
   connectTestHooks.roleCheckPolicy = instantPolicy();
   connectTestHooks.probeClients = probeClients();
+  connectTestHooks.iam = fakeIam();
 });
 
 afterEach(() => {

@@ -93,7 +93,7 @@ export function pricingFaqs(trial: { on: boolean; days: number; plansOr: string 
       icon: AlertCircle,
       question: 'What happens if I exceed my resource limit?',
       answer:
-        "You're never charged automatically for going over. Once you're over your plan's resource limit, the inventory asks you to upgrade, and DevControl keeps discovering every resource. Email warnings as you approach the limit are coming soon.",
+        "You're never charged automatically for going over. The limit counts resources in every AWS Region DevControl scans; default VPCs aren't counted. Once you're over it, Scan now is paused until you upgrade or have fewer resources. Scheduled scans continue.",
     },
     {
       icon: Shield,

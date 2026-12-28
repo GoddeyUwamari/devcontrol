@@ -109,7 +109,7 @@ export function createFixtures(label: string) {
    */
   async function grantDeploymentWrites(): Promise<void> {
     await grantRetried('GRANT SELECT, UPDATE ON services TO devcontrol');
-    await grantRetried('GRANT SELECT ON organizations TO devcontrol');
+    await grantRetried('GRANT SELECT, UPDATE ON organizations TO devcontrol');
     await grantRetried('GRANT SELECT, INSERT ON deployments TO devcontrol');
     // trigger_track_deployment_created writes one analytics row per insert, on every path.
     await grantRetried('GRANT SELECT, INSERT ON analytics_events TO devcontrol');

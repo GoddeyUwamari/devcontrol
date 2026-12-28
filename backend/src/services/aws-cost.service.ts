@@ -9,6 +9,7 @@ import {
 import { Pool } from 'pg'
 import { pool } from '../config/database'
 import { assumeRoleAsPlatform } from './platform-sts'
+import { activeWorkspaceGuard } from '../organizations/active-workspace'
 import { AwsAccountRow, awsConnectionIdentity, requireEligibleAwsAccount } from '../repositories/aws-accounts.repository'
 import type { SpendProvenance } from './ai-context-contract'
 import {
@@ -801,7 +802,7 @@ class AWSCostService {
       RoleSessionName: 'DevControlCostSession',
       ExternalId: externalId ?? undefined,
       DurationSeconds: 3600,
-    }, `AWSCostService org ${organizationId}`)
+    }, `AWSCostService org ${organizationId}`, { assertWorkspaceActive: activeWorkspaceGuard(dbPool, organizationId) })
 
     const credentials = {
       accessKeyId: assumed.Credentials!.AccessKeyId!,
