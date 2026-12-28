@@ -10,6 +10,10 @@
  * once in the D11 Billing commit. Their only differences: no "Upgrade Plan" button while held (Q2), and
  * the 80–100 % line reads "You're approaching your resource limit." with no upgrade instruction (Q6).
  * Every non-held snapshot is unchanged.
+ *
+ * L7 (founder rulings F1, F2, 2026-12-27): the snapshots of plans with a limit were regenerated once. Their only
+ * difference is the added Region line (billing-regions-line) under the usage bar; mk1b-enterprise (unlimited) and
+ * usage-unavailable are unchanged.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'

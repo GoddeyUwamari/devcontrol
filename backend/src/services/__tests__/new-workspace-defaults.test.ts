@@ -401,6 +401,25 @@ describe('D2: a second workspace is new; existing workspaces are untouched (T3, 
   });
 });
 
+// ─── L8: a creation refused at the owned-workspace cap ────────────────────────
+
+describe('L8: a creation refused at the owned-workspace cap seeds nothing', () => {
+  it('default on, three workspaces owned: refused before any insert; no flag row is added', async () => {
+    await setSwitch(true, true);
+    const a = await register('l8');
+    await createOrg(a.userId, 'l8b');
+    await createOrg(a.userId, 'l8c');
+    const flagRows = async () => (await admin.query('SELECT count(*)::int AS n FROM organization_feature_flags')).rows[0].n;
+    const before = await flagRows();
+    const logs = probeConnections();
+    const slug = unique('l8d');
+    await expect(organizationService.createOrganization({ name: slug, slug, displayName: slug, createdBy: a.userId }))
+      .rejects.toMatchObject({ statusCode: 409, code: 'WORKSPACE_LIMIT_REACHED' });
+    expect(logs.flat().some((e) => /INSERT/i.test(e.sql) || e.sql.includes(SEED_FN))).toBe(false);
+    expect(await flagRows()).toBe(before);
+  });
+});
+
 // ─── FD-G: tag ordering on the creation connection ────────────────────────────
 
 describe('FD-G: the tag is the new workspace only for the seed call, on the transaction\'s own connection', () => {

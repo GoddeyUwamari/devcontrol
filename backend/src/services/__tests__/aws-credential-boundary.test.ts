@@ -268,6 +268,24 @@ describe('backend source', () => {
     expect(stsModules).toEqual([{ file: 'services/platform-sts.ts', sts: 1 }]);
   });
 
+  it('every caller that assumes a customer role passes the real workspace check (soft-delete PR 1)', () => {
+    const callers = files
+      .map((file) => ({ file: path.relative(SOURCE_ROOT, file).split(path.sep).join('/'), text: fs.readFileSync(file, 'utf8') }))
+      .filter(({ file }) => file !== 'services/platform-sts.ts')
+      .map(({ file, text }) => ({
+        file,
+        calls: (text.match(/(?<!function )\b(assumeRoleAsPlatform|checkConnectRole)\(/g) ?? []).length,
+        // A guard on the calling workspace, or (connect-role-check.ts) the one its own caller passed.
+        guards: (text.match(/assertWorkspaceActive: (activeWorkspaceGuard\((this\.pool|dbPool|pool), (organizationId|orgId)\)|params\.assertWorkspaceActive)/g) ?? []).length,
+      }))
+      .filter(({ calls }) => calls > 0);
+    expect(callers.map(({ file }) => file).sort()).toEqual([
+      'routes/aws.routes.ts', 'services/aws-client-factory.service.ts', 'services/aws-cost.service.ts',
+      'services/connect-role-check.ts', 'services/remediation.service.ts',
+    ]);
+    for (const { file, calls, guards } of callers) expect([file, guards]).toEqual([file, calls]);
+  });
+
   it('the modules allowed to check that the platform keys are present build no AWS client', () => {
     for (const allowed of PRESENCE_CHECK_ONLY) {
       const analysis = analyze(allowed, fs.readFileSync(path.join(SOURCE_ROOT, allowed), 'utf8'));

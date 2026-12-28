@@ -53,7 +53,7 @@ beforeAll(async () => {
   client = await appPool.connect();
   await client.query(`
     CREATE TEMP TABLE organizations (id uuid PRIMARY KEY, created_at timestamptz NOT NULL, deleted_at timestamptz,
-      is_demo boolean NOT NULL DEFAULT false);
+      is_active boolean DEFAULT true, is_demo boolean NOT NULL DEFAULT false);
     CREATE TEMP TABLE users (
       id uuid PRIMARY KEY, email text, full_name text,
       email_weekly_summary boolean, is_email_verified boolean, deleted_at timestamptz

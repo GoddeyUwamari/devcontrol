@@ -144,8 +144,8 @@ export async function exportDependencyReport(
       cardX + cardWidth + 0.2,
       cardY,
       'Circular Dependencies',
-      stats.circularDependencies === null ? 'Unavailable' : stats.circularDependencies.toString(),
-      stats.circularDependencies ? '#ef4444' : primaryBlue
+      stats.circularDependencyFound === null ? 'Unavailable' : stats.circularDependencyFound ? 'Found' : 'None found',
+      stats.circularDependencyFound ? '#ef4444' : primaryBlue
     );
 
     yPosition = cardY + cardHeight + 0.5;
@@ -167,10 +167,10 @@ export async function exportDependencyReport(
       insights.push(`• ${stats.criticalDependencies} of ${stats.totalDependencies} dependencies are marked critical`);
     }
 
-    if (stats.circularDependencies === null) {
+    if (stats.circularDependencyFound === null) {
       insights.push('• Circular dependency detection was unavailable for this report');
-    } else if (stats.circularDependencies > 0) {
-      insights.push(`⚠ ${stats.circularDependencies} circular dependency cycles detected - may cause deployment issues`);
+    } else if (stats.circularDependencyFound) {
+      insights.push('⚠ Circular dependency found - may cause deployment issues');
     } else {
       insights.push('• No circular dependencies detected');
     }
@@ -294,8 +294,9 @@ export async function exportDependencyReport(
       );
 
       yPosition += 0.4;
-      cyclePaths.forEach((path, index) => {
-        doc.text(`${index + 1}. ${path.replace(/→/g, '->')}`, margin + 0.2, yPosition, { maxWidth: contentWidth - 0.2 });
+      // Not numbered: detection does not list every cycle, so there is no total to imply.
+      cyclePaths.forEach((path) => {
+        doc.text(`• ${path.replace(/→/g, '->')}`, margin + 0.2, yPosition, { maxWidth: contentWidth - 0.2 });
         yPosition += 0.3;
       });
     }

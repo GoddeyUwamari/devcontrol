@@ -1,5 +1,6 @@
 import { Registry, Counter, Histogram, Gauge, collectDefaultMetrics } from 'prom-client'
 import { excludeDemoOrganizationSql } from '../demo/demo-workspace'
+import { excludeInactiveOrganizationSql } from '../organizations/active-workspace'
 
 export const register = new Registry()
 
@@ -112,6 +113,7 @@ export const alertsMTTRMinutes = new Gauge({
 // Prometheus gauges only: this platform-wide loop never emits a socket event.
 // It reads across every organization, so anything it sent to an organization
 // would be another organization's data, or a sum over all of them.
+// Every query leaves out the demo and deleted or inactive workspaces.
 export async function updateBusinessMetrics(dbPool: any) {
   try {
     // Services
@@ -121,6 +123,7 @@ export async function updateBusinessMetrics(dbPool: any) {
         COUNT(*) FILTER (WHERE status = 'active') as active
       FROM services
       WHERE ${excludeDemoOrganizationSql('services.organization_id')}
+        AND ${excludeInactiveOrganizationSql('services.organization_id')}
     `)
 
     if (services.rows.length > 0) {
@@ -134,6 +137,7 @@ export async function updateBusinessMetrics(dbPool: any) {
       FROM infrastructure_resources
       WHERE resource_type = 'AWS_COST_TOTAL' AND aws_id = 'cost-explorer-total'
         AND ${excludeDemoOrganizationSql('infrastructure_resources.organization_id')}
+        AND ${excludeInactiveOrganizationSql('infrastructure_resources.organization_id')}
       LIMIT 1
     `)
 
@@ -150,6 +154,7 @@ export async function updateBusinessMetrics(dbPool: any) {
         WHERE status IN ('Running', 'Active')
         AND resource_type != 'AWS_COST_TOTAL'
         AND ${excludeDemoOrganizationSql('infrastructure_resources.organization_id')}
+        AND ${excludeInactiveOrganizationSql('infrastructure_resources.organization_id')}
       `)
 
       if (infra.rows.length > 0) {
@@ -173,6 +178,7 @@ export async function updateBusinessMetrics(dbPool: any) {
       FROM cost_recommendations
       WHERE status = 'ACTIVE'
         AND ${excludeDemoOrganizationSql('cost_recommendations.organization_id')}
+        AND ${excludeInactiveOrganizationSql('cost_recommendations.organization_id')}
     `)
 
     if (recommendations.rows.length > 0) {
@@ -193,6 +199,7 @@ export async function updateBusinessMetrics(dbPool: any) {
       FROM deployments
       WHERE deployed_at >= $1
         AND ${excludeDemoOrganizationSql('deployments.organization_id')}
+        AND ${excludeInactiveOrganizationSql('deployments.organization_id')}
     `, [thirtyDaysAgo])
 
     if (deploymentFreq.rows.length > 0) {
@@ -210,6 +217,7 @@ export async function updateBusinessMetrics(dbPool: any) {
         WHERE status = 'success'
           AND deployed_at >= $1
           AND ${excludeDemoOrganizationSql('deployments.organization_id')}
+          AND ${excludeInactiveOrganizationSql('deployments.organization_id')}
       )
       SELECT AVG(EXTRACT(EPOCH FROM (deployed_at - previous_deploy_at)) / 3600) as avg_hours
       FROM successful_deployments
@@ -228,6 +236,7 @@ export async function updateBusinessMetrics(dbPool: any) {
       FROM deployments
       WHERE deployed_at >= $1
         AND ${excludeDemoOrganizationSql('deployments.organization_id')}
+        AND ${excludeInactiveOrganizationSql('deployments.organization_id')}
     `, [thirtyDaysAgo])
 
     if (failureRate.rows.length > 0) {
@@ -248,6 +257,7 @@ export async function updateBusinessMetrics(dbPool: any) {
         FROM deployments
         WHERE deployed_at >= $1
           AND ${excludeDemoOrganizationSql('deployments.organization_id')}
+          AND ${excludeInactiveOrganizationSql('deployments.organization_id')}
       )
       SELECT AVG(EXTRACT(EPOCH FROM (next_deploy_at - deployed_at)) / 60) as avg_minutes
       FROM deployments_ordered
@@ -270,6 +280,7 @@ export async function updateBusinessMetrics(dbPool: any) {
       FROM alert_history
       WHERE started_at >= $1
         AND ${excludeDemoOrganizationSql('alert_history.organization_id')}
+        AND ${excludeInactiveOrganizationSql('alert_history.organization_id')}
     `, [thirtyDaysAgo])
 
     if (alerts.rows.length > 0) {

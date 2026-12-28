@@ -1,6 +1,7 @@
 import cron from 'node-cron';
 import { COST_ANOMALY_DAILY_CRON, COST_ANOMALY_RULE_VERSION, costAnomalyDetectionEnabled } from '../config/cost-anomalies';
 import { DEMO_EXCLUSION_SQL } from '../demo/demo-workspace';
+import { ACTIVE_WORKSPACE_SQL, WorkspaceNotActiveError, assertActiveWorkspaceForWrite, isActiveWorkspace, isWorkspaceNotActive } from '../organizations/active-workspace';
 import { entitlementOf, tierMeetsRequirement } from '../middleware/subscription.middleware';
 import { AwsAccountRow, awsConnectionIdentity, findEligibleAwsAccount } from '../repositories/aws-accounts.repository';
 import * as repo from '../repositories/cost-anomalies.repository';
@@ -35,6 +36,8 @@ import { ConnectionSource, defaultSource, withOrgClient, withOrgTransaction } fr
  * skipped and touches no table and no AWS API. Safe to run twice at once: a
  * session advisory try-lock lets one process run; the runs table decides
  * "already done today"; each organization's write is its own transaction.
+ * A workspace deleted during the run stops there: it is checked again before
+ * each of the two Cost Explorer reads and inside every write.
  * Logs organization ids, codes and counts only.
  */
 
@@ -63,7 +66,7 @@ export async function listCostAnomalyDailyOrganizations(source: ConnectionSource
     const { rows } = await client.query(
       `SELECT o.id::text AS id, o.subscription_tier, o.billing_lifecycle_state, o.grace_period_ends_at, o.stripe_subscription_id, o.subscription_status
          FROM organizations o
-        WHERE o.is_active = true AND o.deleted_at IS NULL AND ${DEMO_EXCLUSION_SQL}
+        WHERE ${ACTIVE_WORKSPACE_SQL} AND ${DEMO_EXCLUSION_SQL}
         ORDER BY o.id`
     );
     return rows.filter((row) => tierMeetsRequirement(entitlementOf(row).effectiveTier, 'pro')).map((row) => row.id as string);
@@ -102,6 +105,13 @@ export interface DailySummary {
 
 export type DailyRunResult = { ran: true; summary: DailySummary } | { ran: false; reason: 'feature_off' | 'lock_held' };
 
+/** Before a Cost Explorer read: the workspace may have been deleted since it was picked. */
+async function requireActiveWorkspace(source: ConnectionSource, organizationId: string): Promise<void> {
+  if (!(await withOrgClient(source, organizationId, (client) => isActiveWorkspace(client, organizationId)))) {
+    throw new WorkspaceNotActiveError(organizationId);
+  }
+}
+
 async function creditRead(deps: DailyJobDeps, organizationId: string, account: AwsAccountRow, awsAccountId: string): Promise<'ok' | 'failed'> {
   const startedAt = deps.now();
   const period = creditReadPeriodUtc(startedAt);
@@ -111,13 +121,16 @@ async function creditRead(deps: DailyJobDeps, organizationId: string, account: A
   try {
     rows = await deps.fetchCredits(organizationId, account, period);
   } catch {
-    await withOrgTransaction(deps.source, organizationId, (client) =>
-      repo.insertRun(client, organizationId, { ...run, finishedAt: deps.now(), outcome: 'failed', errorCode: 'credit_read_failed' }));
+    await withOrgTransaction(deps.source, organizationId, async (client) => {
+      await assertActiveWorkspaceForWrite(client, organizationId);
+      await repo.insertRun(client, organizationId, { ...run, finishedAt: deps.now(), outcome: 'failed', errorCode: 'credit_read_failed' });
+    });
     deps.log(`${PREFIX} org ${organizationId}: credit read failed (evidence stays unknown)`);
     return 'failed';
   }
   const evidence = creditEvidenceFrom(rows);
   await withOrgTransaction(deps.source, organizationId, async (client) => {
+    await assertActiveWorkspaceForWrite(client, organizationId);
     await repo.lockAccount(client, organizationId, awsAccountId);
     const runId = await repo.insertRun(client, organizationId, {
       ...run, finishedAt: deps.now(), outcome: 'ok', errorCode: null,
@@ -145,6 +158,7 @@ async function visit(deps: DailyJobDeps, organizationId: string, summary: DailyS
   if (detectionDone) {
     summary.detectionSkipped += 1;
   } else {
+    await requireActiveWorkspace(deps.source, organizationId);
     let result: DetectionResult;
     try {
       const fetched = await deps.fetchTrend(organizationId);
@@ -156,12 +170,16 @@ async function visit(deps: DailyJobDeps, organizationId: string, summary: DailyS
       result = await runDetection(deps, { organizationId, account, series: fetched.series, fetchedAt: fetched.fetchedAt, trigger: 'daily' });
     } catch {
       const startedAt = deps.now();
-      await withOrgTransaction(deps.source, organizationId, (client) => repo.insertRun(client, organizationId, {
-        awsAccountId, kind: 'detection', trigger: 'daily', utcDay: today, startedAt, finishedAt: deps.now(),
-        outcome: 'failed', errorCode: 'trend_read_failed', ruleVersion: COST_ANOMALY_RULE_VERSION,
-      }));
+      await withOrgTransaction(deps.source, organizationId, async (client) => {
+        await assertActiveWorkspaceForWrite(client, organizationId);
+        await repo.insertRun(client, organizationId, {
+          awsAccountId, kind: 'detection', trigger: 'daily', utcDay: today, startedAt, finishedAt: deps.now(),
+          outcome: 'failed', errorCode: 'trend_read_failed', ruleVersion: COST_ANOMALY_RULE_VERSION,
+        });
+      });
       result = { outcome: 'failed', errorCode: 'trend_read_failed' };
     }
+    if (result.outcome === 'skipped' && result.reason === 'workspace_not_active') throw new WorkspaceNotActiveError(organizationId);
     summary.detectionRuns += 1;
     if (result.outcome !== 'ok') summary.errors += 1;
   }
@@ -169,6 +187,7 @@ async function visit(deps: DailyJobDeps, organizationId: string, summary: DailyS
   if (creditDone) {
     summary.creditSkipped += 1;
   } else {
+    await requireActiveWorkspace(deps.source, organizationId);
     summary.creditReads += 1;
     if ((await creditRead(deps, organizationId, account, awsAccountId)) === 'failed') summary.errors += 1;
   }
@@ -193,7 +212,11 @@ export async function runCostAnomalyDaily(overrides: Partial<DailyJobDeps> = {})
     for (const organizationId of organizations) {
       try {
         await visit(deps, organizationId, summary);
-      } catch {
+      } catch (error) {
+        if (isWorkspaceNotActive(error)) {
+          deps.log(`${PREFIX} org ${organizationId}: workspace no longer active; stopped`);
+          continue;
+        }
         summary.errors += 1;
         deps.log(`${PREFIX} org ${organizationId}: visit failed`);
       }
