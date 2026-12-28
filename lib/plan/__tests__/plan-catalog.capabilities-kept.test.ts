@@ -12,13 +12,10 @@
  */
 import { describe, it, expect } from 'vitest'
 import { FEATURES, RETIRED, VALUE_ROWS, PLANS, feature } from '../plan-catalog'
-import { pricingFaqs } from '@/components/billing/pricing-faq'
 
 type Target = string | readonly string[]
 const R = (id: string) => `RETIRED:${id}`
 const D = (decision: string) => `DROPPED:${decision}`
-/** A capability the FAQ itself keeps saying (not a plan line): the FAQ must still contain this text. */
-const FAQ = (text: string) => `FAQ:${text}`
 
 const LEGACY: Record<string, ReadonlyArray<readonly [string, Target]>> = {
   M: [
@@ -241,7 +238,7 @@ const LEGACY: Record<string, ReadonlyArray<readonly [string, Target]>> = {
     ['export all your data anytime in CSV or JSON format', 'inventory-export'],
     ['Starter plans and above include export functionality', 'inventory-export'],
     ['You can also access your data via API on Enterprise plans', 'api-keys'],
-    ["We'll send you email notifications as you approach your limit", FAQ('Email warnings as you approach the limit are coming soon.')],
+    ["We'll send you email notifications as you approach your limit", D('L7 F1 (founder, 2026-12-27): the FAQ answer without the "coming soon" email-warning sentence')],
     ['Free tier gets community support', 'support-free'],
     ['Starter includes email support (24hr response)', 'support-starter'],
     ['Pro gets priority support (4hr response) plus Slack integration', ['support-pro', 'notifications']],
@@ -271,8 +268,6 @@ const onACard = new Set(PLANS.flatMap((p) => p.card))
 const retiredIds = new Set(RETIRED.map((r) => r.id))
 
 const targets = (t: Target) => (typeof t === 'string' ? [t] : [...t])
-const faqText = [false, true].flatMap((on) => pricingFaqs({ on, days: 14, plansOr: 'Cost Control or Optimization Engine' }))
-  .map((q) => `${q.question} ${q.answer}`).join('\n')
 const allTargets = Object.values(LEGACY).flatMap((lines) => lines.flatMap(([, t]) => targets(t)))
 
 describe('no listed capability disappears', () => {
@@ -281,10 +276,6 @@ describe('no listed capability disappears', () => {
     (_surface, _old, target) => {
       for (const id of targets(target)) {
         if (id.startsWith('DROPPED:')) continue
-        if (id.startsWith('FAQ:')) {
-          expect(faqText, 'the FAQ dropped a capability it listed').toContain(id.slice('FAQ:'.length))
-          continue
-        }
         if (id.startsWith('RETIRED:')) {
           expect(retiredIds.has(id.slice('RETIRED:'.length)), `${id} is not a recorded retirement`).toBe(true)
           continue
@@ -318,8 +309,8 @@ describe('no listed capability disappears', () => {
     )
   })
 
-  it('the only other drops are the two the founder approved by name', () => {
-    expect(allTargets.filter((t) => t.startsWith('DROPPED:')).length).toBe(2)
+  it('the only other drops are the three the founder approved by name', () => {
+    expect(allTargets.filter((t) => t.startsWith('DROPPED:')).length).toBe(3)
   })
 })
 
