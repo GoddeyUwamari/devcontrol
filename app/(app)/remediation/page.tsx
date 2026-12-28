@@ -501,7 +501,7 @@ export default function RemediationPage() {
   // ── No AWS account, below the plan (PR4c): title, subtitle and the card in place of the plan lock ──
   if ((!isEnterprise || tierRequired) && notConnected) {
     return (
-      <div style={{ maxWidth: 1320, margin: '0 auto', padding: '40px 56px 64px', background: '#F9FAFB', minHeight: '100vh' }}>
+      <div style={{ maxWidth: 1320, margin: '0 auto', padding: '40px 56px 64px', background: 'var(--app-page-bg)', minHeight: '100vh' }}>
         <div style={{ marginBottom: 32 }}>{titleBlock}</div>
         <NotConnectedCard />
       </div>
@@ -511,7 +511,7 @@ export default function RemediationPage() {
   // ── Non-enterprise locked state ──────────────────────────────────────────
   if (!isEnterprise || tierRequired) {
     return (
-      <div style={{ maxWidth: 1320, margin: '0 auto', padding: '40px 56px 64px', background: '#F9FAFB', minHeight: '100vh' }}>
+      <div style={{ maxWidth: 1320, margin: '0 auto', padding: '40px 56px 64px', background: 'var(--app-page-bg)', minHeight: '100vh' }}>
         <div style={{ marginBottom: 32 }}>
           <h1 style={{ fontSize: '1.5rem', fontWeight: 700, color: '#111827', margin: 0 }}>Auto-Remediation Workflows</h1>
         </div>
@@ -546,7 +546,7 @@ export default function RemediationPage() {
   }
 
   return (
-    <div style={{ maxWidth: 1320, margin: '0 auto', padding: '40px 56px 64px', background: '#F9FAFB', minHeight: '100vh', fontFamily: 'Inter, system-ui, sans-serif' }}>
+    <div style={{ maxWidth: 1320, margin: '0 auto', padding: '40px 56px 64px', background: 'var(--app-page-bg)', minHeight: '100vh', fontFamily: 'Inter, system-ui, sans-serif' }}>
 
       {/* Header */}
       <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: 32 }}>

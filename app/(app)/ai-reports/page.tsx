@@ -225,7 +225,7 @@ export default function AIReportsPage() {
   // ── No AWS account, below the plan (PR4c): title, subtitle and the card in place of the plan lock ──
   if ((!isPro || tierRequired) && notConnected) {
     return (
-      <div className="min-h-screen bg-slate-50 px-4 py-6 sm:px-6 sm:py-8 lg:px-14 lg:py-10 max-w-[1320px] mx-auto">
+      <div className="min-h-screen bg-[var(--app-page-bg)] px-4 py-6 sm:px-6 sm:py-8 lg:px-14 lg:py-10 max-w-[1320px] mx-auto">
         <div className="mb-8">{titleBlock}</div>
         <NotConnectedCard />
       </div>
@@ -234,7 +234,7 @@ export default function AIReportsPage() {
 
   if (!isPro || tierRequired) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center px-4 py-10">
+      <div className="min-h-screen bg-[var(--app-page-bg)] flex items-center justify-center px-4 py-10">
         <div className="text-center max-w-sm">
           <div className="w-14 h-14 rounded-2xl bg-violet-50 flex items-center justify-center mx-auto mb-5">
             <Lock size={24} className="text-violet-600" />
@@ -262,7 +262,7 @@ export default function AIReportsPage() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 px-4 py-6 sm:px-6 sm:py-8 lg:px-14 lg:py-10 max-w-[1320px] mx-auto">
+    <div className="min-h-screen bg-[var(--app-page-bg)] px-4 py-6 sm:px-6 sm:py-8 lg:px-14 lg:py-10 max-w-[1320px] mx-auto">
       <style>{`@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }`}</style>
 
       {/* Page header */}

@@ -70,7 +70,7 @@ export default function Soc2ReadinessDetailPage() {
   const selected = criteria?.find((c) => c.criterionId === (activeCriterionId ?? criteria?.[0]?.criterionId));
 
   return (
-    <div className="min-h-screen bg-slate-50 px-4 py-6 sm:px-6 sm:py-8 lg:px-14 lg:py-10 max-w-[1320px] mx-auto">
+    <div className="min-h-screen bg-[var(--app-page-bg)] px-4 py-6 sm:px-6 sm:py-8 lg:px-14 lg:py-10 max-w-[1320px] mx-auto">
       <button
         type="button"
         onClick={() => router.push('/compliance/frameworks')}

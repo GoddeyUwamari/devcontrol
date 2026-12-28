@@ -5,6 +5,7 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { organizationController } from '../controllers/organization.controller';
 import { authenticate } from '../middleware/auth.middleware';
+import { workspaceCreationRateLimiter } from '../middleware/rateLimiter';
 import {
   requireOwner,
   requireAdmin,
@@ -13,6 +14,7 @@ import {
 } from '../middleware/rbac.middleware';
 import { checkResourceLimit } from '../middleware/subscription.middleware';
 import { validateParams } from '../middleware/validation';
+import { refuseWorkspaceClosure } from '../middleware/workspace-closure.middleware';
 import { organizationMemberParamsSchema } from '../validators/schemas';
 import { DEMO_EXCLUSION_SQL } from '../demo/demo-workspace';
 import { ACTIVE_WORKSPACE_SQL } from '../organizations/active-workspace';
@@ -58,7 +60,12 @@ router.get('/founding-count', async (req, res) => {
 router.use(authenticate);
 
 // Organization CRUD
-router.post('/', organizationController.createOrganization.bind(organizationController));
+// Per-user creation limit, on this route only; the owned-workspace cap is in the service.
+router.post(
+  '/',
+  workspaceCreationRateLimiter,
+  organizationController.createOrganization.bind(organizationController)
+);
 router.get('/', organizationController.getOrganizations.bind(organizationController));
 router.get('/:id', requireOwnOrg, organizationController.getOrganization.bind(organizationController));
 // Slug isn't the org id, so requireOwnOrg can't gate this one up front — the
@@ -73,11 +80,13 @@ router.patch(
   organizationController.updateOrganization.bind(organizationController)
 );
 
-// Organization deletion (requires owner only)
+// Organization deletion (requires owner only). Temporarily refused for owners
+// too (FD-18): refuseWorkspaceClosure answers before the controller runs.
 router.delete(
   '/:id',
   requireOwnOrg,
   requireOwner,
+  refuseWorkspaceClosure,
   organizationController.deleteOrganization.bind(organizationController)
 );
 

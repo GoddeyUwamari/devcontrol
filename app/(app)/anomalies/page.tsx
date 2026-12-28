@@ -35,7 +35,7 @@ function Header() {
   )
 }
 
-const FRAME = 'mx-auto box-border min-h-screen max-w-[1320px] bg-[#F8FAFC] px-4 pb-8 pt-6 md:px-14 md:pb-14 md:pt-9'
+const FRAME = 'mx-auto box-border min-h-screen max-w-[1320px] bg-[var(--app-page-bg)] px-4 pb-8 pt-6 md:px-14 md:pb-14 md:pt-9'
 
 export default function AnomaliesPage() {
   const plan = usePlan()

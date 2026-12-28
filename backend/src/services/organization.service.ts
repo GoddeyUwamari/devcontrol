@@ -5,6 +5,11 @@
 
 import { Pool, PoolClient } from 'pg';
 import { pool } from '../config/database';
+import {
+  MAX_OWNED_WORKSPACES,
+  WORKSPACE_LIMIT_REACHED_CODE,
+  WORKSPACE_LIMIT_REACHED_MESSAGE,
+} from '../config/workspace-limits';
 import { encryptionService } from './encryption.service';
 import { emailService } from './email.service';
 import { TIER_LIMITS, assertOrganizationHasSeat, entitlementFields } from '../middleware/subscription.middleware';
@@ -54,7 +59,9 @@ export class OrganizationHasServicesError extends Error {
 
 export class OrganizationService {
   /**
-   * Create a new organization
+   * Create a new organization, owned by `createdBy`. Refused with
+   * OrganizationAccessError (409, WORKSPACE_LIMIT_REACHED) when they already
+   * own MAX_OWNED_WORKSPACES; nothing is written then.
    */
   async createOrganization(data: CreateOrganizationData): Promise<any> {
     const { name, slug, displayName, description, createdBy } = data;
@@ -79,6 +86,7 @@ export class OrganizationService {
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+      await this.assertCanOwnAnotherWorkspace(client, createdBy);
 
       // Create organization
       // Initial limits come from TIER_LIMITS.free (the single authoritative
@@ -145,6 +153,42 @@ export class OrganizationService {
       throw error;
     } finally {
       client.release();
+    }
+  }
+
+  /**
+   * Refuses when `userId` already owns the maximum number of workspaces (L8).
+   * Only for createOrganization: signup and invitations never call it.
+   *
+   * Takes a per-user lock first, held to the end of the caller's transaction,
+   * so parallel creations cannot all count before any of them inserts. The
+   * lock and the count are separate statements on purpose: the count must
+   * take its snapshot after the lock is granted, to see what the previous
+   * holder committed. The lock has its own namespace, never 'services_quota:'
+   * or 'organization_memberships:'.
+   *
+   * "Owns" is an active, accepted owner membership (as
+   * getActiveMembershipRole) on a workspace that is not deleted. A suspended
+   * workspace (is_active = false) still counts.
+   */
+  private async assertCanOwnAnotherWorkspace(client: PoolClient, userId: string): Promise<void> {
+    await client.query(
+      "SELECT pg_advisory_xact_lock(hashtextextended('owned_workspaces:' || $1::text, 0))",
+      [userId]
+    );
+    const { rows } = await client.query(
+      `SELECT COUNT(*)::int AS owned
+         FROM organization_memberships om
+         JOIN organizations o ON o.id = om.organization_id
+        WHERE om.user_id = $1
+          AND om.role = 'owner'
+          AND om.is_active = true
+          AND om.invitation_token IS NULL
+          AND o.deleted_at IS NULL`,
+      [userId]
+    );
+    if (rows[0].owned >= MAX_OWNED_WORKSPACES) {
+      throw new OrganizationAccessError(WORKSPACE_LIMIT_REACHED_MESSAGE, 409, WORKSPACE_LIMIT_REACHED_CODE);
     }
   }
 

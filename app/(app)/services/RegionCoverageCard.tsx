@@ -1,13 +1,13 @@
 'use client'
 
 import { useEffect, useId, useRef, useState } from 'react'
-import { AlertTriangle, Info, OctagonAlert } from 'lucide-react'
+import { AlertTriangle, ChevronDown, Info, OctagonAlert } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import type { CardNote, CoverageCardView, GlobalRow, PanelRow, RowStatus } from './redesignModel'
 import { REDESIGN_COPY } from './redesignModel'
 import { formatExact, formatWhen } from './regionCoverage'
 import { RichText, ScanTime } from './ScanTime'
-import { DOT, STATUS_INK, SURFACE, TONE } from './redesignTone'
+import { DOT, LAYOUT, STATUS_INK, SURFACE, TAP, TONE } from './redesignTone'
 
 export const REGION_COVERAGE_CARD_ID = 'region-coverage'
 
@@ -17,11 +17,15 @@ const NOTE: Record<CardNote['tone'], { surface: string; ink: string; Icon: typeo
   danger: { surface: SURFACE.danger, ink: TONE.danger, Icon: OctagonAlert, role: 'note' },
 }
 
+/** Cells of the desktop table (locked mock): 12x16, the outer columns on the card header's 20 px. */
+const CELL = cn('px-4 py-3', LAYOUT.cell)
+const HEAD = cn('px-4 py-2.5', LAYOUT.cell)
+
 function Status({ status }: { status: RowStatus | null }) {
   if (!status) return <span className={TONE.muted}>—</span>
   return (
-    <span className={cn('inline-flex items-center gap-1.5', STATUS_INK[status.key])} data-status={status.key}>
-      <span aria-hidden="true" className={cn('inline-block h-2 w-2 shrink-0 rounded-full', DOT[status.key])} />
+    <span className={cn('inline-flex items-baseline gap-1.5', STATUS_INK[status.key])} data-status={status.key}>
+      <span aria-hidden="true" className={cn('relative -top-px inline-block h-2 w-2 shrink-0 rounded-full', DOT[status.key], status.key === 'not_enabled' && '-top-1')} />
       {status.label}
     </span>
   )
@@ -55,7 +59,7 @@ function TapScanTime({ iso, now }: { iso: string; now: number }) {
         onBlur={() => setOpen(false)}
         onClick={() => setOpen(true)}
         onKeyDown={(e) => { if (e.key === 'Escape') setOpen(false) }}
-        className={cn('rounded-sm text-left underline decoration-dotted underline-offset-2', TONE.body, TONE.focus)}
+        className={cn('rounded-sm text-left underline decoration-dotted underline-offset-2', TAP, TONE.body, TONE.focus)}
       >
         <time dateTime={iso}>{formatWhen(iso, now)}</time>
       </button>
@@ -85,8 +89,11 @@ function LastFull({ value, now, phone = false }: { value: PanelRow['lastFull']; 
 /** The group's regions behind "Show regions" / "Hide regions" (a native disclosure). */
 function Regions({ row, open, onToggle }: { row: PanelRow; open: boolean; onToggle: (open: boolean) => void }) {
   return (
-    <details className="mt-1" open={open} onToggle={(e) => onToggle((e.currentTarget as HTMLDetailsElement).open)}>
-      <summary className={cn('cursor-pointer text-meta font-normal', TONE.link, TONE.focus)}>{open ? 'Hide regions' : 'Show regions'}</summary>
+    <details className="mt-0.5" open={open} onToggle={(e) => onToggle((e.currentTarget as HTMLDetailsElement).open)}>
+      <summary className={cn('-ml-2 inline-flex min-h-11 cursor-pointer list-none items-center gap-1.5 rounded-lg px-2 text-ui font-medium sm:min-h-9 [&::-webkit-details-marker]:hidden', TONE.link, TONE.focus)}>
+        <ChevronDown size={16} aria-hidden="true" className={cn('shrink-0', open && 'rotate-180')} />
+        {open ? 'Hide regions' : 'Show regions'}
+      </summary>
       <ul aria-label={row.regionsLabel} className={cn('m-0 mt-1 flex list-none flex-wrap gap-x-2 gap-y-0.5 p-0 font-mono text-meta font-normal', TONE.muted)}>
         {/* PR-4 (R2-N1): an opt-in member keeps its label inside a Resource Explorer group. */}
         {row.regions!.map((r) => <li key={r}>{row.regionOptIn?.includes(r) ? `${r} (${REDESIGN_COPY.optIn})` : r}</li>)}
@@ -99,7 +106,7 @@ function Name({ row }: { row: PanelRow }) {
   if (row.kind === 'group') return <span className={TONE.ink}>{row.label}</span>
   return (
     <>
-      <span className={cn('whitespace-nowrap font-mono', TONE.ink)}>{row.label}</span>
+      <span className={cn('whitespace-nowrap font-mono text-meta', TONE.ink)}>{row.label}</span>
       {row.home && <span className={TONE.homeBadge}>Home</span>}
       {row.formerHome && <span data-chip="former-home" className={cn('ml-1.5 whitespace-nowrap rounded border border-dashed border-border px-1.5 py-0.5 text-label', TONE.muted)}>{REDESIGN_COPY.formerHomeChip}</span>}
       {row.sublabel && <span className={cn('text-meta font-normal', TONE.muted)}> · {row.sublabel}</span>}
@@ -120,15 +127,15 @@ function Details({ row, open }: { row: PanelRow; open: boolean }) {
 function TableRow({ row, now }: { row: PanelRow; now: number }) {
   const [open, setOpen] = useState(false)
   return (
-    <tr data-row={row.key} className={cn('border-t align-top', TONE.divider, row.muted && 'bg-muted/40')}>
-      <th scope="row" className="px-4 py-2.5 text-left font-medium">
+    <tr data-row={row.key} className={cn('border-t align-top', TONE.divider, row.muted && TONE.subtle)}>
+      <th scope="row" className={cn(CELL, 'text-left font-medium')}>
         <Name row={row} />
         {row.regions && <Regions row={row} open={open} onToggle={setOpen} />}
       </th>
-      <td className="px-4 py-2.5 text-right"><Resources value={row.resources} note={row.resourcesNote} /></td>
-      <td className="px-4 py-2.5 whitespace-nowrap"><Status status={row.status} /></td>
-      <td className={cn('px-4 py-2.5 whitespace-nowrap', TONE.body)}><LastFull value={row.lastFull} now={now} /></td>
-      <td className={cn('px-4 py-2.5', TONE.body)}><Details row={row} open={open} /></td>
+      <td className={cn(CELL, 'text-right')}><Resources value={row.resources} note={row.resourcesNote} /></td>
+      <td className={cn(CELL, 'whitespace-nowrap')}><Status status={row.status} /></td>
+      <td className={cn(CELL, 'whitespace-nowrap', TONE.body)}><LastFull value={row.lastFull} now={now} /></td>
+      <td className={cn(CELL, TONE.body)}><Details row={row} open={open} /></td>
     </tr>
   )
 }
@@ -136,12 +143,12 @@ function TableRow({ row, now }: { row: PanelRow; now: number }) {
 function StackedRow({ row, now }: { row: PanelRow; now: number }) {
   const [open, setOpen] = useState(false)
   return (
-    <li data-row={row.key} className={cn('border-t px-4 py-3 first:border-t-0', TONE.divider, row.muted && 'bg-muted/40')}>
+    <li data-row={row.key} className={cn('border-t px-4 py-3.5', TONE.divider, row.muted && TONE.subtle)}>
       <div className="font-medium">
         <Name row={row} />
         {row.regions && <Regions row={row} open={open} onToggle={setOpen} />}
       </div>
-      <dl className="m-0 mt-1.5 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
+      <dl className="m-0 mt-1.5 grid grid-cols-[7.5rem_minmax(0,1fr)] items-baseline gap-x-3 gap-y-1">
         <dt className={TONE.muted}>Resources</dt><dd className="m-0 [&>span]:items-start [&>span]:text-left"><Resources value={row.resources} note={row.resourcesNote} /></dd>
         <dt className={TONE.muted}>Status</dt><dd className="m-0"><Status status={row.status} /></dd>
         {row.lastFull !== null && <><dt className={TONE.muted}>Last full scan</dt><dd className={cn('m-0', TONE.body)}><LastFull value={row.lastFull} now={now} phone /></dd></>}
@@ -177,15 +184,15 @@ export function RegionCoverageCard({ view, now, onChangeHomeRegion }: {
     if (window.location.hash === `#${REGION_COVERAGE_CARD_ID}`) section.current?.scrollIntoView?.()
   }, [])
   return (
-    <section ref={section} id={REGION_COVERAGE_CARD_ID} aria-labelledby="region-coverage-heading" className={cn(TONE.card, 'mb-6 scroll-mt-4')}>
-      <div className={cn('flex flex-wrap items-center gap-x-4 gap-y-1 border-b px-4 py-3', TONE.divider)}>
-        <h2 id="region-coverage-heading" className={cn('m-0 text-section', TONE.ink, TONE.accentHeading)}>{REDESIGN_COPY.coverageHeading}</h2>
+    <section ref={section} id={REGION_COVERAGE_CARD_ID} aria-labelledby="region-coverage-heading" className={cn(TONE.card, LAYOUT.section, 'scroll-mt-4')}>
+      <div className={cn('flex flex-wrap items-center gap-x-4 gap-y-1', LAYOUT.cardHeader, TONE.divider)}>
+        <h2 id="region-coverage-heading" className={cn('m-0 text-section', TONE.ink)}>{REDESIGN_COPY.coverageHeading}</h2>
         <span className={cn('inline-flex items-center gap-1.5 text-meta', TONE.muted)}>
           <span aria-hidden="true" className={cn('inline-block h-2 w-2 rounded-full', DOT.complete)} />{REDESIGN_COPY.connected}
         </span>
       </div>
 
-      <div className="flex flex-col gap-1 px-4 pt-3">
+      <div className="flex flex-col gap-1 px-4 pt-3.5 sm:px-5 sm:pt-4">
         <p data-testid="organising-line" data-failed={view.line.failed ? 'true' : undefined} className={cn('m-0 flex items-center gap-2 text-body font-semibold', TONE.ink)}>
           {view.line.failed && <span aria-hidden="true" className={cn('inline-block h-2 w-2 shrink-0 rounded-full', DOT.couldnt)} />}
           {view.line.text}
@@ -197,7 +204,7 @@ export function RegionCoverageCard({ view, now, onChangeHomeRegion }: {
               <>
                 {' '}
                 <button type="button" data-testid="change-home-region" aria-label="Change home region" onClick={onChangeHomeRegion}
-                  className={cn('rounded-sm font-medium', TONE.link, TONE.focus)}>Change</button>
+                  className={cn('rounded-sm font-semibold', TAP, TONE.link, TONE.focus)}>Change</button>
               </>
             )}
           </p>
@@ -205,7 +212,7 @@ export function RegionCoverageCard({ view, now, onChangeHomeRegion }: {
       </div>
 
       {view.notes.length > 0 && (
-        <div className="flex flex-col gap-2 px-4 pt-3">
+        <div className="flex flex-col gap-2 px-4 pt-3 sm:px-5">
           {view.notes.map((note) => {
             const n = NOTE[note.tone]
             return (
@@ -218,16 +225,16 @@ export function RegionCoverageCard({ view, now, onChangeHomeRegion }: {
         </div>
       )}
 
-      <div className="mt-3 hidden sm:block" data-layout="table">
+      <div className="mt-4 hidden sm:block" data-layout="table">
         <table className="w-full border-collapse text-ui">
           <caption className="sr-only">Scan status of each enabled region</caption>
           <thead>
             <tr className={cn('text-left text-label uppercase tracking-[0.04em]', TONE.subtle, TONE.muted)}>
-              <th scope="col" className="px-4 py-2">Region</th>
-              <th scope="col" className="px-4 py-2 text-right">Resources</th>
-              <th scope="col" className="px-4 py-2">Status</th>
-              <th scope="col" className="px-4 py-2">Last full scan</th>
-              <th scope="col" className="px-4 py-2">Details</th>
+              <th scope="col" className={HEAD}>Region</th>
+              <th scope="col" className={cn(HEAD, 'text-right')}>Resources</th>
+              <th scope="col" className={HEAD}>Status</th>
+              <th scope="col" className={HEAD}>Last full scan</th>
+              <th scope="col" className={HEAD}>Details</th>
             </tr>
           </thead>
           <tbody>
@@ -235,7 +242,7 @@ export function RegionCoverageCard({ view, now, onChangeHomeRegion }: {
             {global && (
               <>
                 <tr data-row="global-heading" className={cn('border-t', TONE.divider, TONE.subtle)}>
-                  <th scope="colgroup" colSpan={5} className={cn('px-4 py-1.5 text-left text-label', TONE.muted)}>{REDESIGN_COPY.globalHeading}</th>
+                  <th scope="colgroup" colSpan={5} className={cn('px-5 py-1.5 text-left text-label', TONE.muted)}>{REDESIGN_COPY.globalHeading}</th>
                 </tr>
                 <TableRow row={global} now={now} />
               </>
@@ -244,7 +251,7 @@ export function RegionCoverageCard({ view, now, onChangeHomeRegion }: {
         </table>
       </div>
 
-      <ul className="m-0 mt-3 list-none p-0 text-ui sm:hidden" data-layout="stacked" aria-label="Scan status of each enabled region">
+      <ul className="m-0 mt-3.5 list-none p-0 text-ui sm:hidden" data-layout="stacked" aria-label="Scan status of each enabled region">
         {view.rows.map((row) => <StackedRow key={row.key} row={row} now={now} />)}
         {global && (
           <>
@@ -255,10 +262,10 @@ export function RegionCoverageCard({ view, now, onChangeHomeRegion }: {
       </ul>
 
       {view.legend.length > 0 && (
-        <ul aria-label="Status legend" className={cn('m-0 flex list-none flex-col gap-1 border-t px-4 py-3 text-meta', TONE.divider, TONE.muted)}>
+        <ul aria-label="Status legend" className={cn('m-0 flex list-none flex-col gap-x-6 gap-y-1.5 border-t px-4 py-3.5 text-meta sm:flex-row sm:flex-wrap sm:px-5', TONE.divider, TONE.muted)}>
           {view.legend.map((entry) => (
             <li key={entry.key} className="flex items-start gap-1.5">
-              <span aria-hidden="true" className={cn('mt-1 inline-block h-2 w-2 shrink-0 rounded-full', DOT[entry.key])} />
+              <span aria-hidden="true" className={cn('mt-[5px] inline-block h-2 w-2 shrink-0 rounded-full', DOT[entry.key], entry.key === 'not_enabled' && 'mt-2')} />
               <span><strong className={cn('font-semibold', STATUS_INK[entry.key])}>{entry.label}:</strong> {entry.text}</span>
             </li>
           ))}
@@ -266,7 +273,7 @@ export function RegionCoverageCard({ view, now, onChangeHomeRegion }: {
       )}
 
       {view.footer.length > 0 && (
-        <div className={cn('flex flex-col gap-1 border-t px-4 py-3 text-ui', TONE.divider, TONE.body)}>
+        <div className={cn('flex flex-col gap-1 border-t px-4 py-3 text-ui sm:px-5', TONE.divider, TONE.body)}>
           {view.footer.map((parts, i) => <p key={i} className="m-0" data-line={`footer-${i}`}><RichText parts={parts} now={now} /></p>)}
         </div>
       )}

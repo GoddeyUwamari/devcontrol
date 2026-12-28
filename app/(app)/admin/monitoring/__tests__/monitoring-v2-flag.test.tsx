@@ -181,12 +181,16 @@ describe('MonitoringContent is the page at a93daef', () => {
     ],
   ]
 
-  it('the file is a93daef plus exactly the two imports, the rename, the wrapper, the failed-request fix, the ECS counts and the PR-5b scope', () => {
+  it('the file is a93daef plus exactly the two imports, the rename, the wrapper, the failed-request fix, the ECS counts, the PR-5b scope and the white page', () => {
+    // Services polish (founder-approved app-wide white page): the two wrappers' background is the shared page token.
+    const WHITE_WRAPPER = 'min-h-screen bg-[var(--app-page-bg)] px-4'
+    expect(source.split(WHITE_WRAPPER)).toHaveLength(3)
     expect(source.split(ADDED_IMPORTS)).toHaveLength(2)
     expect(source.split('function MonitoringContent() {\n')).toHaveLength(2)
     expect(WRAPPER.test(source)).toBe(true)
     for (const [now] of [...FAILED_REQUEST_FIX, ...ECS_COUNTS, ...PR5B_SCOPE]) expect(source.split(now)).toHaveLength(2)
     const restored = [...FAILED_REQUEST_FIX, ...ECS_COUNTS, ...PR5B_SCOPE].reduce((text, [now, then]) => text.replace(now, then), source)
+      .replaceAll(WHITE_WRAPPER, 'min-h-screen bg-slate-50 px-4')
       .replace(ADDED_IMPORTS, '')
       .replace('function MonitoringContent() {\n', 'export default function MonitoringPage() {\n')
       .replace(WRAPPER, '')

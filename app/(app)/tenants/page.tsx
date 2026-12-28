@@ -204,7 +204,7 @@ export default function TenantsPage() {
       maxWidth: '1320px',
       margin: '0 auto',
       minHeight: '100vh',
-      background: '#F9FAFB',
+      background: 'var(--app-page-bg)',
       fontFamily: 'Inter, system-ui, sans-serif',
     }}>
       <style>{`@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }`}</style>

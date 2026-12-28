@@ -912,4 +912,33 @@ body { overflow-x: hidden; }
   --app-chart-placeholder-fill: #1E293B;
   --app-chart-placeholder-hatch: #475569;
 }
+/*
+ * The page and its cards (Services polish + app-wide white): every app page sits on --app-page-bg, white in light mode
+ * and the app shell's own background in dark mode (--background holds both). Cards stand out by a line and a soft
+ * two-layer shadow (components/ui/app-card.ts); in dark mode the theme's border does it and there is no shadow.
+ */
+[data-surface="app"] {
+  --app-page-bg: var(--background);
+  --app-card-line: #E5E7EB;
+  --app-card-shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 1px 3px rgba(16, 24, 40, 0.06);
+}
+:root[data-surface="app"].dark,
+[data-surface="app"]:is(.dark *) {
+  --app-card-line: var(--border);
+  --app-card-shadow: 0 0 #0000;
+}
+/* The Services redesign's title (the title role at 700) and tile values: 28/36 and 30/36, 24/32 and 26/32 on a phone. */
+[data-surface="app"] .app-title-strong {
+  --app-text-title--font-weight: 700;
+}
+@media (max-width: 39.99rem) {
+  [data-surface="app"] .app-title-strong {
+    --app-text-title: 1.5rem;
+    --app-text-title--line-height: 2rem;
+  }
+  [data-surface="app"] .app-kpi-tile {
+    --app-text-kpi: 1.625rem;
+    --app-text-kpi--line-height: 2rem;
+  }
+}
 /* === END APP SURFACE === */

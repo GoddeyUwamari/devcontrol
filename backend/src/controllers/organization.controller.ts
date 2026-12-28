@@ -102,6 +102,11 @@ export class OrganizationController {
         data: organization,
       });
     } catch (error: any) {
+      // The owned-workspace cap: 409 WORKSPACE_LIMIT_REACHED. Every other error stays a 400.
+      if (error instanceof OrganizationAccessError) {
+        membershipErrorResponse(res, error, 'Failed to create organization');
+        return;
+      }
       res.status(400).json({
         success: false,
         error: error.message || 'Failed to create organization',

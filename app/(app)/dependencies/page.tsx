@@ -311,7 +311,7 @@ function DependenciesContent({ organizationId }: { organizationId: string | null
   }
 
   return (
-    <div className="mx-auto flex min-h-screen max-w-[1320px] flex-col gap-6 overflow-x-hidden bg-[#F9FAFB] px-4 py-6 sm:px-6 sm:py-10 lg:px-14">
+    <div className="mx-auto flex min-h-screen max-w-[1320px] flex-col gap-6 overflow-x-hidden bg-[var(--app-page-bg)] px-4 py-6 sm:px-6 sm:py-10 lg:px-14">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
         <div>
           <h1 className={`${PAGE_TITLE_CLASS} mb-1`}>Service Dependency Mapping</h1>
