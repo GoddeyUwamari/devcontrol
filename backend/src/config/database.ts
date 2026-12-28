@@ -30,6 +30,13 @@ const TENANT_TAG_RESET_SQL =
 const TENANT_TAG_NAME = 'app.current_organization_id';
 
 /**
+ * Longest a release waits for the tenant tag reset. Normally one round trip of
+ * about a millisecond; without a limit, a stalled database or network would
+ * keep the connection's pool slot until the connection itself failed.
+ */
+const TENANT_TAG_RESET_TIMEOUT_MS = 2_000;
+
+/**
  * Connections that may carry a tenant tag, keyed by the underlying pg Client
  * (pg-pool reuses the same object across checkouts). Every tag in this
  * codebase is set by client-issued SQL naming the GUC -- no database function
@@ -70,7 +77,9 @@ function trackTenantTagging(client: PoolClient) {
  * reset), and a connection that never saw tag SQL is released untouched. If
  * the reset itself fails -- e.g. the connection was released inside an
  * aborted transaction, or is broken -- the connection is destroyed via
- * release(err) rather than returned still carrying another org's tag. The
+ * release(err) rather than returned still carrying another org's tag. So is
+ * one whose reset has not completed within TENANT_TAG_RESET_TIMEOUT_MS: its
+ * tag is unknown, and whatever the reset does later is ignored. The
  * actual return to the pool happens once the reset completes, so no other
  * checkout can receive the connection in between.
  */
@@ -88,12 +97,31 @@ function resetTenantTagOnRelease(client: PoolClient): void {
       releaseToPool(err);
       return;
     }
+    let settled = false;
+    const destroyUnlessReset = () => {
+      if (settled) return;
+      settled = true;
+      const message = `Tenant tag reset on release did not complete within ${TENANT_TAG_RESET_TIMEOUT_MS} ms`;
+      console.error(`[DB] ${message}; destroying connection`);
+      releaseToPool(new Error(message));
+    };
+    // setImmediate: after a blocked event loop, expired timers run before the
+    // sockets are read. Read them once first, so that a reset whose reply is
+    // already here counts as completed and its connection is kept.
+    const timer = setTimeout(() => setImmediate(destroyUnlessReset), TENANT_TAG_RESET_TIMEOUT_MS);
     (state.query.call(client, TENANT_TAG_RESET_SQL) as Promise<unknown>).then(
       () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
         state.tagged = false;
         releaseToPool();
       },
       (resetError: Error) => {
+        // Destroying the connection rejects the reset still in flight on it.
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
         console.error('[DB] Failed to clear tenant tag on release; destroying connection:', resetError.message);
         releaseToPool(resetError);
       }
