@@ -131,6 +131,23 @@ describe('CostRecommendationsController.analyze -> cost_analysis_runs tracking',
     expect(runs[0].error_message).toBeNull();
   });
 
+  it('1a. C4b-on ON-6: reconciles as the AWS account the analysis read, and answers without it', async () => {
+    const orgId = await insertOrg();
+    await pool.query(
+      `INSERT INTO cost_recommendations (organization_id, resource_id, resource_type, issue, potential_savings, severity, aws_region, metadata, status)
+       VALUES ($1, 'i-placeholder', 'EC2', 'EC2 Rightsizing', 0, 'LOW', 'eu-west-1', '{"c4b_server_identity":{"aws_account_id":"111122223333"}}', 'ACTIVE')`,
+      [orgId]
+    );
+    jest.spyOn(costOptimizationService, 'analyzeAllResources').mockResolvedValue({
+      observations: [{ issue: 'Oversized Instance', success: true, recommendations: [] }], riRecommendations: [], riSucceeded: true, homeRegion: 'us-east-1', awsAccountId: '444455556666',
+    });
+    const { req, res } = mockReqRes(orgId);
+    await new CostRecommendationsController().analyze(req, res);
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
+    expect(JSON.stringify((res.json as jest.Mock).mock.calls)).not.toMatch(/444455556666|awsAccountId/);
+    expect((await pool.query('SELECT id FROM cost_recommendations WHERE organization_id = $1', [orgId])).rows).toEqual([]);
+  });
+
   it('1b. S3 and DynamoDB ceilings stay out of the run total; each is reported on its own as an upper bound', async () => {
     const orgId = await insertOrg();
     const controller = new CostRecommendationsController();

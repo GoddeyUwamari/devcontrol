@@ -18,6 +18,7 @@ const ALLOWED: Array<[string, string, string]> = [
   ['metrics/index.ts', 'COALESCE(SUM(potential_savings) FILTER (', 'Prometheus: internal, all organizations (plan §5, S14)'],
   ['repositories/cost-recommendations.repository.ts', "issue = $2 AND status = 'ACTIVE'`", 'reconciliation: what this scan is about to replace'],
   ['repositories/cost-recommendations.repository.ts', 'SELECT resource_id, aws_region, status', 'reconciliation: the decisions that suppress a finding'],
+  ['repositories/cost-recommendations.repository.ts', 'SELECT id, resource_id, issue, aws_region, status, created_at, metadata', "reconciliation: this account's rows of the EC2 instances a scan found (ON-6)"],
   ['repositories/cost-recommendations.repository.ts', 'SELECT 1 FROM cost_recommendations', 'reconciliation: suppression inside the insert'],
   ['repositories/cost-recommendations.repository.ts', 'DELETE FROM cost_recommendations', 'writers: reconcile, RI replace, and delete() after its own guarded SELECT'],
   ['repositories/cost-recommendations.repository.ts', 'SELECT id, status, updated_at, resource_type', 'reopen(): after its guarded target SELECT'],

@@ -539,7 +539,7 @@ export class CostRecommendationsController {
 
       // Run the analysis against this org's connected AWS account
       const heldSession = session;
-      const { observations, riRecommendations, riSucceeded, riFailureReason, homeRegion } = await costOptimizationService.analyzeAllResources(
+      const { observations, riRecommendations, riSucceeded, riFailureReason, homeRegion, awsAccountId } = await costOptimizationService.analyzeAllResources(
         organizationId,
         undefined,
         // PR-2 fix round (L-2): the held lease is checked before each Compute Optimizer compare/readiness save.
@@ -549,7 +549,7 @@ export class CostRecommendationsController {
       if (!session) throw new CostResultsNotSavedError();
       // The home-listed detectors' rows are reconciled in the region they listed
       // (no region when AWS is not connected: there is then nothing to reconcile).
-      const costScope = homeRegion && session ? { homeRegion } : undefined;
+      const costScope = homeRegion && session ? { homeRegion, awsAccountId } : undefined;
       const lease = session;
 
       // Occurrence-lifecycle reconciliation for the 3 resource-level detectors

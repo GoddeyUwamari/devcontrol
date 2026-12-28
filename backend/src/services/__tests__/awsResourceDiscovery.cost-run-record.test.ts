@@ -100,6 +100,19 @@ describe('discovery run record', () => {
     expect(await fetchRun(orgId)).toMatchObject({ status: 'completed', detected_count: 2, suppressed_resolved_count: 2, persisted_count: 0, recommendations_found: 0 });
   });
 
+  it('C4b-on ON-6: reconciles as the AWS account the analysis read, so an EC2 finding of the account before it ends', async () => {
+    const orgId = await insertOrg();
+    mockClients();
+    await pool.query(
+      `INSERT INTO cost_recommendations (organization_id, resource_id, resource_type, issue, potential_savings, severity, aws_region, metadata, status)
+       VALUES ($1, 'i-placeholder', 'EC2', 'EC2 Rightsizing', 0, 'LOW', 'eu-west-1', '{"c4b_server_identity":{"aws_account_id":"111122223333"}}', 'ACTIVE')`,
+      [orgId]
+    );
+    jest.spyOn(costOptimizationService, 'analyzeAllResources').mockResolvedValue({ observations: [retiredRds], riRecommendations: [], riSucceeded: true, homeRegion: 'us-east-1', awsAccountId: '444455556666' });
+    await scan(orgId);
+    expect((await pool.query('SELECT id FROM cost_recommendations WHERE organization_id = $1', [orgId])).rows).toEqual([]);
+  });
+
   it('partial: the cost step still counts as completed, and the job is untouched', async () => {
     const orgId = await insertOrg();
     mockClients();
