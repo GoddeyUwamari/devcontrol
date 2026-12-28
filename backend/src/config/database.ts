@@ -1,4 +1,4 @@
-import { Pool, PoolClient } from 'pg';
+import { Pool, PoolClient, Query } from 'pg';
 import { AsyncLocalStorage } from 'async_hooks';
 import { loadEnv } from './load-env';
 
@@ -30,11 +30,32 @@ const TENANT_TAG_RESET_SQL =
 const TENANT_TAG_NAME = 'app.current_organization_id';
 
 /**
- * Longest a release waits for the tenant tag reset. Normally one round trip of
- * about a millisecond; without a limit, a stalled database or network would
- * keep the connection's pool slot until the connection itself failed.
+ * Longest the tenant tag reset itself may take, from when the database is sent
+ * it. Normally one round trip of about a millisecond; without a limit, a
+ * stalled database or network would keep the connection's pool slot until the
+ * connection itself failed. Queries ahead of the reset do not count: they have
+ * their own limit (releasedQueriesTimeout).
  */
 const TENANT_TAG_RESET_TIMEOUT_MS = 2_000;
+
+/**
+ * Longest a released connection waits for the queries already on it, all
+ * together, before it is destroyed. A client can disconnect while its request's
+ * own writes are running or queued, and those must complete, so this only stops
+ * a stuck query from holding a pool slot for good: no pool-wide
+ * statement_timeout or query_timeout is set. 120 s is twice the longest
+ * statement_timeout this codebase sets (60 s), so a statement with its own limit
+ * reaches that first.
+ */
+const DEFAULT_RELEASED_QUERIES_TIMEOUT_MS = 120_000;
+/** The longest delay setTimeout accepts; above it, a timer fires at once. */
+const MAX_TIMER_MS = 2_147_483_647;
+
+/** The limit above in ms, from DB_RELEASED_QUERIES_TIMEOUT_MS; anything but a whole number of ms from 1 up gives the default. */
+export function releasedQueriesTimeout(configured = process.env.DB_RELEASED_QUERIES_TIMEOUT_MS): number {
+  const ms = /^\d+$/.test(configured ?? '') ? Number(configured) : 0;
+  return ms >= 1 && ms <= MAX_TIMER_MS ? ms : DEFAULT_RELEASED_QUERIES_TIMEOUT_MS;
+}
 
 /**
  * Connections that may carry a tenant tag, keyed by the underlying pg Client
@@ -78,12 +99,14 @@ function trackTenantTagging(client: PoolClient) {
  * the reset itself fails -- e.g. the connection was released inside an
  * aborted transaction, or is broken -- the connection is destroyed via
  * release(err) rather than returned still carrying another org's tag. So is
- * one whose reset has not completed within TENANT_TAG_RESET_TIMEOUT_MS: its
- * tag is unknown, and whatever the reset does later is ignored. The
+ * one whose reset, once begun, has not completed within
+ * TENANT_TAG_RESET_TIMEOUT_MS: its tag is unknown, and whatever the reset does
+ * later is ignored. Queries the caller left running or queued finish first, and
+ * are cut off only after `releasedQueriesTimeoutMs`. The
  * actual return to the pool happens once the reset completes, so no other
  * checkout can receive the connection in between.
  */
-function resetTenantTagOnRelease(client: PoolClient): void {
+function resetTenantTagOnRelease(client: PoolClient, releasedQueriesTimeoutMs: number): void {
   const state = trackTenantTagging(client);
   const releaseToPool = client.release;
   let released = false;
@@ -97,30 +120,49 @@ function resetTenantTagOnRelease(client: PoolClient): void {
       releaseToPool(err);
       return;
     }
-    let settled = false;
-    const destroyUnlessReset = () => {
-      if (settled) return;
-      settled = true;
-      const message = `Tenant tag reset on release did not complete within ${TENANT_TAG_RESET_TIMEOUT_MS} ms`;
-      console.error(`[DB] ${message}; destroying connection`);
-      releaseToPool(new Error(message));
+    // Two limits, one at a time: `waiting` for the connection's own earlier
+    // queries, then `resetting`. pg submits a query only when every earlier one
+    // on the connection has finished, so submit() is where the reset begins.
+    let phase: 'waiting' | 'resetting' | 'settled' = 'waiting';
+    let timer: NodeJS.Timeout | undefined;
+    const destroyAfter = (ms: number, during: 'waiting' | 'resetting', message: string) => {
+      clearTimeout(timer);
+      // setImmediate: after a blocked event loop, expired timers run before the
+      // sockets are read. Read them once first, so that a reply already here
+      // counts and its connection is kept.
+      timer = setTimeout(() => setImmediate(() => {
+        if (phase !== during) return;
+        phase = 'settled';
+        console.error(`[DB] ${message}; destroying connection`);
+        releaseToPool(new Error(message));
+      }), ms);
     };
-    // setImmediate: after a blocked event loop, expired timers run before the
-    // sockets are read. Read them once first, so that a reset whose reply is
-    // already here counts as completed and its connection is kept.
-    const timer = setTimeout(() => setImmediate(destroyUnlessReset), TENANT_TAG_RESET_TIMEOUT_MS);
-    (state.query.call(client, TENANT_TAG_RESET_SQL) as Promise<unknown>).then(
+    const reset = new Query(TENANT_TAG_RESET_SQL);
+    const submit = reset.submit;
+    reset.submit = (connection) => {
+      phase = 'resetting';
+      destroyAfter(TENANT_TAG_RESET_TIMEOUT_MS, 'resetting',
+        `Tenant tag reset on release did not complete within ${TENANT_TAG_RESET_TIMEOUT_MS} ms`);
+      return submit.call(reset, connection);
+    };
+    destroyAfter(releasedQueriesTimeoutMs, 'waiting',
+      `Queries still on a released connection did not finish within ${releasedQueriesTimeoutMs} ms`);
+    new Promise<void>((resolve, reject) => {
+      reset.on('end', () => resolve());
+      reset.on('error', reject);
+      state.query.call(client, reset);
+    }).then(
       () => {
-        if (settled) return;
-        settled = true;
+        if (phase === 'settled') return;
+        phase = 'settled';
         clearTimeout(timer);
         state.tagged = false;
         releaseToPool();
       },
       (resetError: Error) => {
-        // Destroying the connection rejects the reset still in flight on it.
-        if (settled) return;
-        settled = true;
+        // Destroying the connection rejects the reset still on it.
+        if (phase === 'settled') return;
+        phase = 'settled';
         clearTimeout(timer);
         console.error('[DB] Failed to clear tenant tag on release; destroying connection:', resetError.message);
         releaseToPool(resetError);
@@ -136,7 +178,7 @@ function resetTenantTagOnRelease(client: PoolClient): void {
  * this.connect(cb) and then client.release(err)). Exported so tests can
  * apply the same lifecycle to a pool connecting as a non-superuser role.
  */
-export function installTenantTagReset(target: Pool): Pool {
+export function installTenantTagReset(target: Pool, releasedQueriesTimeoutMs = releasedQueriesTimeout()): Pool {
   const connectWithoutReset = target.connect.bind(target) as (
     cb?: (err: Error | undefined, client: PoolClient | undefined, done: (release?: Error | boolean) => void) => void
   ) => Promise<PoolClient> | void;
@@ -148,12 +190,12 @@ export function installTenantTagReset(target: Pool): Pool {
           callback(err, client, done);
           return;
         }
-        resetTenantTagOnRelease(client);
+        resetTenantTagOnRelease(client, releasedQueriesTimeoutMs);
         callback(undefined, client, client.release);
       });
     }
     return (connectWithoutReset() as Promise<PoolClient>).then((client) => {
-      resetTenantTagOnRelease(client);
+      resetTenantTagOnRelease(client, releasedQueriesTimeoutMs);
       return client;
     });
   }) as Pool['connect'];
