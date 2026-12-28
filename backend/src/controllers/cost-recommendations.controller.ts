@@ -1115,7 +1115,7 @@ export class CostRecommendationsController {
         // page's audit trail.
         // The same code and reference as the failure's line in the execution log.
         const { code, reference } = reportError('remediation.execute', execErr, { context: { org: organizationId, workflow: workflow.id } });
-        res.status(500).json({ success: false, error: EXECUTE_REMEDIATION_FAILED, code, reference, data: { workflowId: workflow.id } });
+        res.status(500).json({ success: false, error: `${EXECUTE_REMEDIATION_FAILED}. Reference: ${reference}.`, code, reference, data: { workflowId: workflow.id } });
         return;
       }
 

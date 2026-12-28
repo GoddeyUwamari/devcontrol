@@ -66,7 +66,7 @@ describe('an AWS error in an old log', () => {
 
   it('the reference is in the log line that names the workflow, and the same on every read', () => {
     const reference = HIDDEN.exec(read(at(1, multiline)).at(-1)!)![1];
-    expect(lines).toEqual([`[ErrorReference] reference=${reference} surface=remediation.execution_log code=unspecified row=wf-1 lines=4 detail=stored lines withheld`]);
+    expect(lines).toEqual([expect.stringMatching(new RegExp(`^\\[ErrorReference\\] reference=${reference} surface=remediation\\.execution_log code=unspecified time=\\S+ route=none row=wf-1 lines=4 detail=stored lines withheld$`))]);
     expect(HIDDEN.exec(read(at(1, multiline)).at(-1)!)![1]).toBe(reference);
   });
 });

@@ -9,6 +9,7 @@ import { AwsAccountNotConnectedError } from '../repositories/aws-accounts.reposi
 import { AWS_NOT_CONNECTED_CODE, AWS_NOT_CONNECTED_MESSAGE } from '../services/aws-connection-messages';
 import { infrastructureStatusFor } from '../utils/infrastructureRow';
 import { inventoryCostOfResourceRow } from '../services/inventory-cost';
+import { classifyCostExplorerError } from '../services/cost-explorer-errors';
 import { errorResponse, reportError } from '../services/error-reference';
 
 const repository = new InfrastructureRepository();
@@ -254,8 +255,8 @@ export class InfrastructureController {
           return;
         }
 
-        // Check if it's a Cost Explorer not enabled error
-        if (error.message && error.message.includes('not enabled')) {
+        // Cost Explorer was never turned on: AWS's own phrase for it, nothing looser.
+        if (classifyCostExplorerError(error, 'cost_range') === 'not_enabled') {
           res.status(503).json(errorResponse(reportError('infrastructure.sync_aws', error, { code: 'cost_explorer_not_enabled', context: { org: organizationId } })));
           return;
         }
@@ -330,7 +331,7 @@ export class InfrastructureController {
 
       res.json(response);
     } catch (error) {
-      res.status(500).json(errorResponse(reportError('infrastructure.sync_aws', error)));
+      res.status(500).json(errorResponse(reportError('infrastructure.sync_aws', error, { context: { org: req.organizationId } })));
     }
   }
 }

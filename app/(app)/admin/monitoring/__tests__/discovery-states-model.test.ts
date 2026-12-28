@@ -57,8 +57,8 @@ const rows = (r: Source<ResourcesData>, e: ExplorerEvidence, plan: PlanInfo = PR
   monitorView(r, ALARMS, SLO, plan, SEE, e, role).groups.flatMap((g) => g.rows)
 const row = (r: Source<ResourcesData>, e: ExplorerEvidence, type: string, plan: PlanInfo = PRO, role?: CheckAgainRole) =>
   rows(r, e, plan, role).find((x) => x.key === `type:${type}`)!
-const OWNER_FIX = 'Use Check again on the Connect AWS page to see which permission checks fail.'
-const MEMBER_FIX = 'Ask your workspace owner to use Check again on the Connect AWS page to see which permission checks fail.'
+const OWNER_FIX = 'Use Check again under Integrations to see which permission checks fail.'
+const MEMBER_FIX = 'Ask your workspace owner to use Check again under Integrations to see which permission checks fail.'
 
 const TYPES = [
   // ECS UI follow-up D4 (Dec 4): the fix sentence says "task counts and deployments".

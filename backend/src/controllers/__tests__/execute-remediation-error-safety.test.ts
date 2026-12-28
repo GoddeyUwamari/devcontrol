@@ -161,7 +161,8 @@ describe('execute-remediation failure responses are fixed text', () => {
     const res = await run();
     expect(res.statusCode).toBe(500);
     expect(res.body).toEqual({
-      success: false, error: EXECUTE_REMEDIATION_FAILED, data: { workflowId: WORKFLOW_ID },
+      // L10: the reference is in the text a customer reads.
+      success: false, error: `${EXECUTE_REMEDIATION_FAILED}. Reference: ${(res.body as { reference: string }).reference}.`, data: { workflowId: WORKFLOW_ID },
       code: expect.stringMatching(/^(internal|access_denied)$/), reference: expect.stringMatching(/^DC-[A-Z]{12}$/),
     });
     expectSafe(res.body);

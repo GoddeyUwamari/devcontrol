@@ -3,10 +3,14 @@
  * safeguard 1).
  *
  * A failure is answered with a stable code, its fixed text, and a reference ID.
- * The ID is made here, and the same call writes it to the server log beside the
- * safe detail (awsErrorForLog: error name, code, HTTP status, AWS request ID):
+ * The ID is made here, and the same call writes it to the server log with the time,
+ * the route, the workspace and the safe detail (awsErrorForLog: error name, code, HTTP
+ * status, AWS request ID), and for an AWS error its code and its message, redacted
+ * (redactAwsMessage; founder ruling on review item 3):
  *
- *   [ErrorReference] reference=DC-… surface=… code=… detail=…
+ *   [ErrorReference] reference=DC-… surface=… code=… time=… route=… org=… detail=… awsCode=… message="…"
+ *
+ * That message is for this line only: no function here returns it.
  *
  * so searching the server log for the ID finds the line. Nothing outside this
  * module makes one, which is why none can lead nowhere. An ID is letters only:
@@ -19,6 +23,8 @@ import { createHash, randomInt } from 'crypto';
 import { PUBLIC_ERROR_CODES, publicErrorMessage, type PublicErrorCode } from '../config/public-error-messages';
 import { AwsCallTimeoutError } from '../utils/awsCallPolicy';
 import { awsErrorForLog, awsErrorLogFields, errorStackFrames } from '../utils/aws-error-log';
+import { redactAwsMessage } from '../utils/aws-message-redaction';
+import { requestLogFields } from '../utils/request-log-context';
 import { auditErrorCode } from './audit-privacy';
 
 export interface PublicError {
@@ -42,29 +48,68 @@ function rowReference(surface: string, rowKey: string): string {
   return `DC-${Array.from(digest.subarray(0, REFERENCE_LENGTH), (byte) => LETTERS[byte % LETTERS.length]).join('')}`;
 }
 
+/** What AWS answered, beside an error that must not carry it (AwsAssumeRoleFailedError; H-1). Read for its code and the log line only. */
+const causes = new WeakMap<object, unknown>();
+export function rememberCause<T extends object>(error: T, cause: unknown): T {
+  causes.set(error, cause);
+  return error;
+}
+const causeOf = (error: unknown): unknown => (typeof error === 'object' && error !== null ? causes.get(error) : undefined) ?? error;
+
+/** Whether an AWS SDK call threw `error`: the SDK puts $metadata on everything it throws, a refused connection or an abort included. */
+function fromAwsCall(error: unknown): error is { message?: unknown; name?: unknown; Code?: unknown } {
+  return typeof error === 'object' && error !== null && ('$metadata' in error || '$fault' in error);
+}
+
+const messageOf = (error: unknown): string => {
+  const message = (error as { message?: unknown } | null | undefined)?.message;
+  return typeof message === 'string' ? message : '';
+};
+
+/** The names AWS gives a refused permission. Its other 403s (a clock that is off, an unknown key, a service not opted into) are not one. */
+const DENIAL_NAME = /^(AccessDenied(Exception)?|UnauthorizedOperation|NotAuthorized|AuthorizationError(Exception)?)$/;
+/** The sentence every IAM refusal has, whatever the service names it. */
+const DENIAL_TEXT = /\bnot authorized to perform\b/i;
+
+/** A role that could not be assumed (AwsAssumeRoleFailedError), by its kind: only a broken connection says to check the connection. */
+function assumeRoleCode(kind: string, cause: unknown): PublicErrorCode {
+  if (kind === 'trust_denied' || kind === 'not_found') return 'connection_failed';
+  const code = publicErrorCode(cause);
+  if (kind === 'transient') return code === 'throttled' ? 'throttled' : 'aws_unavailable';
+  // The role or External ID on the connection is not one AWS accepts.
+  return awsErrorLogFields(cause).name === 'ValidationError' ? 'connection_failed' : code;
+}
+
 /** The customer-facing code for `error`. Its message is only tested, never kept. */
 export function publicErrorCode(error: unknown): PublicErrorCode {
-  const message = (error as { message?: unknown } | null | undefined)?.message;
-  const text = typeof message === 'string' ? message : '';
-  // DevControl's own tag: the connection itself is missing or incomplete.
-  if (text.startsWith('AWS_NOT_CONNECTED:')) return 'connection_failed';
+  const text = messageOf(error);
+  // DevControl's own tag: a role that could not be assumed, or a connection that is missing or incomplete.
+  if (text.startsWith('AWS_NOT_CONNECTED:')) {
+    const { kind } = error as { kind?: unknown };
+    const cause = causeOf(error);
+    return typeof kind === 'string' && cause !== error ? assumeRoleCode(kind, cause) : kind === 'transient' ? 'aws_unavailable' : 'connection_failed';
+  }
   // DevControl's own limits: one AWS call, or a Region's calls, ran past the time allowed.
   if (error instanceof AwsCallTimeoutError || text.startsWith('REGION_DEADLINE:')) return 'aws_unavailable';
-  const { httpStatus, fault } = awsErrorLogFields(error);
+  // Refused on taking the role: the connection, not a permission of the role.
+  const denied = /\bsts:AssumeRole\b/.test(text) ? 'connection_failed' : 'access_denied';
+  const { name, code, httpStatus, fault } = awsErrorLogFields(error);
+  if (DENIAL_NAME.test(name) || DENIAL_NAME.test(code ?? '')) return denied;
   switch (auditErrorCode(error)) {
-    case 'access_denied':
-      // Refused on taking the role: the connection, not a permission of the role.
-      return /\bsts:AssumeRole\b/.test(text) ? 'connection_failed' : 'access_denied';
     case 'throttled':
       return 'throttled';
     case 'timeout':
     case 'network':
-      return 'aws_unavailable';
+      // The same codes come from DevControl's own database and mail connections.
+      return fromAwsCall(error) ? 'aws_unavailable' : 'internal';
     case 'credentials':
       return 'aws_error';
+    // Any other 403.
+    case 'access_denied':
     case 'aws_service':
       // A 5xx is AWS's own failure, which passes; a 4xx may not.
-      return fault === 'server' || (httpStatus ?? 0) >= 500 ? 'aws_unavailable' : 'aws_error';
+      if (fault === 'server' || (httpStatus ?? 0) >= 500) return 'aws_unavailable';
+      return DENIAL_TEXT.test(text) ? denied : 'aws_error';
     default:
       return 'internal';
   }
@@ -75,9 +120,20 @@ interface ReportContext {
   [field: string]: string | number | undefined;
 }
 
+const withoutUndefined = (context: ReportContext): ReportContext => Object.fromEntries(Object.entries(context).filter(([, value]) => value !== undefined));
+
 function writeLine(surface: string, { code, reference }: PublicError, detail: string, context: ReportContext = {}): void {
-  const fields = Object.entries(context).flatMap(([name, value]) => (value === undefined ? [] : [`${name}=${value}`]));
+  const { route = 'none', org } = requestLogFields();
+  const fields = Object.entries({ time: new Date().toISOString(), route, org, ...withoutUndefined(context) }).flatMap(([name, value]) => (value === undefined ? [] : [`${name}=${value}`]));
   console.error(['[ErrorReference]', `reference=${reference}`, `surface=${surface}`, `code=${code}`, ...fields, `detail=${detail}`].join(' '));
+}
+
+/** The log line's detail: for an AWS error, also its code and its redacted message. Goes to writeLine only. */
+function logDetail(error: unknown): string {
+  const detail = awsErrorForLog(error);
+  if (!fromAwsCall(error)) return detail;
+  const { name, code } = awsErrorLogFields(error);
+  return `${detail} awsCode=${code ?? name} message=${JSON.stringify(redactAwsMessage(messageOf(error)))}`;
 }
 
 /** An error reported once keeps its code and reference, however many layers answer with it. */
@@ -92,7 +148,8 @@ export function reportError(surface: string, error: unknown, options: { code?: P
   if (key) reported.set(key, result);
   // An internal error has no AWS request ID to look up, so the place it came from is logged.
   const frame = result.code === 'internal' ? errorStackFrames(error).split('\n')[0].trim() : '';
-  writeLine(surface, result, frame ? `${awsErrorForLog(error)} ${frame}` : awsErrorForLog(error), options.context);
+  const detail = logDetail(causeOf(error));
+  writeLine(surface, result, frame ? `${detail} ${frame}` : detail, options.context);
   return result;
 }
 

@@ -46,15 +46,15 @@ function classifyError(err: unknown): { status: SecurityHubCapabilityStatus; cod
   const name = (err as { name?: string })?.name ?? '';
   const message = err instanceof Error ? err.message : String(err);
 
-  if (name === 'AccessDeniedException' || /AccessDenied|not authorized|UnauthorizedException/i.test(message)) {
-    return { status: 'NOT_GRANTED', code: 'access_denied' };
-  }
-  // Security Hub returns InvalidAccessException when Security Hub itself isn't enabled
-  // for the account/region.
-  if (name === 'InvalidAccessException' || /Security Hub.*not (enabled|subscribed)/i.test(message)) {
+  const code = publicErrorCode(err);
+  if (code === 'access_denied') return { status: 'NOT_GRANTED', code };
+  // Security Hub returns InvalidAccessException when it isn't turned on for the account and
+  // Region ("Account … is not subscribed to AWS Security Hub"), and also for an account
+  // without permission, so its text decides.
+  if (/Security Hub\b.*\bnot (enabled|subscribed)|\bnot (enabled|subscribed)\b.*\bSecurity Hub/i.test(message)) {
     return { status: 'NOT_AVAILABLE', code: 'security_hub_not_enabled' };
   }
-  return { status: 'ERROR', code: publicErrorCode(err) };
+  return name === 'InvalidAccessException' ? { status: 'NOT_GRANTED', code: 'access_denied' } : { status: 'ERROR', code };
 }
 
 /**
@@ -96,13 +96,13 @@ export class SecurityHubClientService {
    * Cheap capability probe -- one GetEnabledStandards call. Run this before any
    * findings pagination so NOT_GRANTED/NOT_AVAILABLE/ERROR short-circuit early.
    */
-  static async checkCapability(client: SecurityHubClient): Promise<SecurityHubCapabilityResult> {
+  static async checkCapability(client: SecurityHubClient, organizationId?: string): Promise<SecurityHubCapabilityResult> {
     try {
       await client.send(new GetEnabledStandardsCommand({ MaxResults: 1 }));
       return { status: 'ENABLED', checkedAt: new Date().toISOString(), error: null };
     } catch (err: unknown) {
       const { status, code } = classifyError(err);
-      return { status, checkedAt: new Date().toISOString(), error: storedError(reportError('security_hub.capability', err, { code })) };
+      return { status, checkedAt: new Date().toISOString(), error: storedError(reportError('security_hub.capability', err, { code, context: { org: organizationId } })) };
     }
   }
 

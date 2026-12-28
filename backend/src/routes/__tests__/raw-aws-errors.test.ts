@@ -14,12 +14,16 @@ import scheduledReportsRoutes from '../scheduled-reports.routes';
 import awsResourcesRoutes from '../awsResources.routes';
 import { createRemediationRoutes } from '../remediation.routes';
 import { createSloRoutes } from '../slo.routes';
+import * as accountsRepository from '../../repositories/aws-accounts.repository';
+import * as platformSts from '../../services/platform-sts';
 import { AWSClientFactory } from '../../services/aws-client-factory.service';
 import { AWSResourceDiscoveryService } from '../../services/awsResourceDiscovery';
 import { AWSResourcesRepository } from '../../repositories/awsResources.repository';
 import { RemediationService, stampWorkflowGeneration } from '../../services/remediation.service';
 import { SloService } from '../../services/slo.service';
 import awsCostService from '../../services/aws-cost.service';
+import { DISCOVERY_FAILED_MESSAGE } from '../../services/discovery-job-messages';
+import { publicErrorMessage } from '../../config/public-error-messages';
 import * as fence from '../../services/aws-connection-fence';
 
 const ACCOUNT = '111122223333';
@@ -71,9 +75,14 @@ async function call(role: Role, method: string, route: string, body?: unknown) {
   return { status: res.status, text, body: JSON.parse(text) as Record<string, any> };
 }
 
-/** Neither the answer nor the log has the planted text or ID, and every reference in the answer is in the log. */
+/**
+ * The answer has none of AWS's text. The log has it redacted, and only on the reference
+ * lines, which never hold the account ID or the role; every reference in the answer is in the log.
+ */
 function expectClean(text: string, references: 'some' | 'none' = 'some') {
-  for (const where of [text, logged.join('\n')]) expect(where).not.toMatch(new RegExp(`${ACCOUNT}|${SECRET}|not authorized|assumed-role`));
+  const others = logged.filter((line) => !line.startsWith('[ErrorReference] '));
+  for (const where of [text, others.join('\n')]) expect(where).not.toMatch(new RegExp(`${ACCOUNT}|${SECRET}|not authorized|assumed-role`));
+  expect(logged.join('\n')).not.toMatch(new RegExp(`${ACCOUNT}|DevControlRole`));
   const found = [...new Set(text.match(REFERENCE) ?? [])];
   if (references === 'some') expect(found.length).toBeGreaterThan(0);
   for (const reference of found) expect(logged.filter((line) => line.startsWith(`[ErrorReference] reference=${reference} `)).length).toBeGreaterThan(0);
@@ -152,6 +161,22 @@ describe('POST /security-hub/sync (item 4), then what it stored', () => {
     });
   });
 
+  // M1: the error the real factory throws, made by it from what STS answered.
+  it.each([
+    ['throttled', { name: 'Throttling', $fault: 'client', $metadata: { httpStatusCode: 400 } }],
+    ['aws_unavailable', { name: 'ServiceUnavailable', $fault: 'server', $metadata: { httpStatusCode: 503 } }],
+    ['aws_unavailable', { code: 'ECONNRESET', $metadata: { attempts: 3 } }],
+    ['connection_failed', { name: 'AccessDenied', $fault: 'client', $metadata: { httpStatusCode: 403 } }],
+  ])('AssumeRole fails: %s', async (code, fields) => {
+    connect();
+    jest.spyOn(accountsRepository, 'requireEligibleAwsAccount').mockResolvedValue({ id: 'row', org_id: org.orgId, role_arn: `arn:aws:iam::${ACCOUNT}:role/DevControlRole`, external_id: 'placeholder', region: 'us-east-1' } as never);
+    jest.spyOn(platformSts, 'assumeRoleAsPlatform').mockRejectedValue(Object.assign(new Error(DENIED), fields));
+    const { text, body } = await call('owner', 'POST', '/security-hub/sync');
+    expect(body.outcome.errorCode).toBe(code);
+    expect(/reconnect/.test(text)).toBe(code === 'connection_failed');
+    expectClean(text);
+  });
+
   it.each(allowed('admin'))('%s: a connection that can not be read', async (role, mayCall) => {
     jest.spyOn(fence, 'currentConnectionIdentity').mockRejectedValue(new Error(DENIED));
     const { status, text, body } = await call(role, 'POST', '/security-hub/sync');
@@ -196,7 +221,16 @@ describe('POST /services/discover (item 1)', () => {
     const { status, text, body } = await answer(role);
     expect(status).toBe(mayCall ? 500 : 403);
     if (mayCall) expect(body).toMatchObject({ code: 'access_denied', reference: expect.stringMatching(REFERENCE) });
+    if (mayCall) expect(body.error).toBe(`${publicErrorMessage('access_denied')} Reference: ${body.reference}.`); // L8, L10
     expectClean(text, mayCall ? 'some' : 'none');
+  });
+
+  it('L8: errorCode is there only for the text it belongs to', async () => {
+    const jobId = await jobRow(DISCOVERY_FAILED_MESSAGE);
+    jest.spyOn(AWSResourceDiscoveryService.prototype, 'discoverOrJoin').mockResolvedValue({ job_id: jobId, resources_discovered: 0, resources_updated: 0, resources_deleted: 0, errors: [DISCOVERY_FAILED_MESSAGE], warnings: [] });
+    const { body } = await answer('owner');
+    expect(body).toMatchObject({ errors: [`${DISCOVERY_FAILED_MESSAGE} Reference: ${body.errorReference}.`] });
+    expect(body).not.toHaveProperty('errorCode');
   });
 
   it('the jobs list and the latest job stay mapped (test 7, item 17)', async () => {
@@ -222,11 +256,32 @@ describe('POST /infrastructure/sync-aws (item 5)', () => {
   });
 
   it('Cost Explorer that is not enabled has its own text, with a code and a reference', async () => {
-    jest.spyOn(awsCostService, 'fetchMonthlyCostsWithConnection').mockRejectedValue(new Error(`Cost Explorer is not enabled for ${ACCOUNT}`));
+    jest.spyOn(awsCostService, 'fetchMonthlyCostsWithConnection').mockRejectedValue(Object.assign(denied(), { message: `User not enabled for cost explorer access (${ACCOUNT})` }));
     const { status, text, body } = await call('owner', 'POST', '/infrastructure/sync-aws');
     expect(status).toBe(503);
     expect(body).toMatchObject({ code: 'cost_explorer_not_enabled', error: `AWS Cost Explorer isn't turned on for this account. Turn it on in the AWS Billing console. AWS can take up to 24 hours to show cost data after that. Reference: ${body.reference}.` });
     expectClean(text);
+  });
+});
+
+describe('POST /infrastructure/sync-aws, other causes (M2, L5)', () => {
+  it.each([
+    ['a refusal that only mentions "not enabled"', 'access_denied', Object.assign(denied(), { message: 'The Region is not enabled' })],
+    ["DevControl's own database being down", 'internal', Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:5432'), { code: 'ECONNREFUSED' })],
+  ])('%s is %s', async (_label, code, error) => {
+    jest.spyOn(awsCostService, 'fetchMonthlyCostsWithConnection').mockRejectedValue(error);
+    const { status, text, body } = await call('owner', 'POST', '/infrastructure/sync-aws');
+    expect([status, body.code]).toEqual([502, code]);
+    expectClean(text);
+  });
+
+  it("the redacted AWS message is in the server log and in no answer", async () => {
+    jest.spyOn(awsCostService, 'fetchMonthlyCostsWithConnection').mockRejectedValue(denied());
+    const { text, body } = await call('owner', 'POST', '/infrastructure/sync-aws');
+    const line = logged.find((entry) => entry.startsWith(`[ErrorReference] reference=${body.reference} `));
+    expect(line).toContain(`message="User: [arn:sts:assumed-role] is not authorized to perform: x:${SECRET}"`);
+    expect(line).toContain(` org=${org.orgId} `);
+    expect(text).not.toMatch(new RegExp(`${SECRET}|not authorized|\\[arn|AccessDenied`));
   });
 });
 

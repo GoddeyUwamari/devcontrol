@@ -1,5 +1,6 @@
 /**
- * PR-P2 (founder decision D1): no route answers with a caught error's own text. An AWS
+ * PR-P2 (founder decision D1): a tripwire for routes that answer with a caught error's own
+ * text. It catches the common forms below and misses others, so a pass is not proof. An AWS
  * error's message names the role ARN and the account ID, and nobody may read it, owners
  * included. A failed request is answered with services/error-reference.ts's code, fixed
  * text and reference.
@@ -16,7 +17,12 @@
  *
  * BASELINE lists the files that still do it: PR-P2's inventory items 7, 8 and 9, none
  * an AWS path as traced there. A count may only go down, and no file may be added.
- * Every other file, so every AWS path, must have none.
+ * Every other file must have none of the forms it catches.
+ *
+ * What it does not see (PR-P2 review, L1; for PR-P3), among others: text passed through a
+ * helper or next(e), set on a body, header or redirect, taken from a destructured catch
+ * parameter or `.then`'s second argument, sent after the handler, or carried in a service's
+ * result; `res.jsonp`; `e.response.data`; and any file outside the two folders.
  */
 import fs from 'fs';
 import path from 'path';

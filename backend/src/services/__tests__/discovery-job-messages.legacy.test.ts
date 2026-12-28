@@ -1,7 +1,7 @@
 /**
  * B2/B3 (AWS connect PR D1a, CP-D12 note): the failed-discovery text now names
- * the Connect AWS page; rows stored by earlier releases with the old "in
- * Settings" text are shown as the new text when read, with no data migration.
+ * Integrations (founder ruling, 2026-12-28); rows stored by earlier releases with
+ * an older text are shown as the new text when read, with no data migration.
  * The readiness gate reads both as unrecognized (neither starts with a
  * discovery error prefix).
  */
@@ -16,18 +16,20 @@ import { DISCOVERY_ERROR_PREFIXES, evaluateDiscoveryGate } from '../observabilit
 import { PLATFORM_AWS_UNAVAILABLE_MESSAGE } from '../platform-sts';
 
 const OLD = 'Discovery could not complete. Check the AWS connection in Settings, then try again.';
-const NEW = 'Discovery could not complete. Check the AWS connection on the Connect AWS page, then try again.';
+const PAGE = 'Discovery could not complete. Check the AWS connection on the Connect AWS page, then try again.';
+const NEW = 'Discovery could not complete. Check the AWS connection under Integrations, then try again.';
 
 describe('the failed-discovery message (B2) and the old one on read (B3)', () => {
   it('is the approved B2 text, and the old text is mapped to it', () => {
     expect(DISCOVERY_FAILED_MESSAGE).toBe(NEW);
-    expect(LEGACY_DISCOVERY_MESSAGES).toEqual({ [OLD]: NEW });
+    expect(LEGACY_DISCOVERY_MESSAGES).toEqual({ [OLD]: NEW, [PAGE]: NEW });
     expect(approvedDiscoveryMessages()).toContain(NEW);
     expect(approvedDiscoveryMessages()).not.toContain(OLD);
   });
 
   it('old -> new; new passes; both appear once', () => {
     expect(publicDiscoveryErrorMessage(OLD)).toBe(NEW);
+    expect(publicDiscoveryErrorMessage(PAGE)).toBe(NEW);
     expect(publicDiscoveryErrorMessage(NEW)).toBe(NEW);
     expect(publicDiscoveryErrorMessage(`${OLD}; ${NEW}`)).toBe(NEW);
   });
@@ -40,7 +42,7 @@ describe('the failed-discovery message (B2) and the old one on read (B3)', () =>
   });
 
   it('neither text starts with a readiness prefix; the gate reads both as unrecognized', () => {
-    for (const text of [OLD, NEW]) {
+    for (const text of [OLD, PAGE, NEW]) {
       expect(DISCOVERY_ERROR_PREFIXES.some((p) => text.startsWith(p))).toBe(false);
       const gate = evaluateDiscoveryGate({
         id: 'job', status: 'failed', startedAt: new Date(), completedAt: new Date(), resourceTypes: ['ec2'], errorMessage: text,

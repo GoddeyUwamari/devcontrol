@@ -282,7 +282,7 @@ describe('a 500 carries a fixed message, never the AWS error', () => {
 
     expect(res.status).toBe(500);
     const body = await res.json();
-    expect(body).toEqual({ success: false, error: 'Discovery failed. Please try again later.', code: 'throttled', reference: expect.stringMatching(/^DC-[A-Z]{12}$/) });
+    expect(body).toEqual({ success: false, error: `AWS is limiting requests right now. This is temporary. Wait a few minutes, then try again. Reference: ${body.reference}.`, code: 'throttled', reference: expect.stringMatching(/^DC-[A-Z]{12}$/) });
     expectNothingInternal(body);
     const { rows } = await pool.query('SELECT error_message FROM resource_discovery_jobs WHERE organization_id = $1', [caller.orgId]);
     expect(rows).toEqual([{ error_message: DISCOVERY_FAILED_MESSAGE }]);

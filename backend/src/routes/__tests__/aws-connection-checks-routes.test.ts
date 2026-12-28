@@ -757,7 +757,7 @@ describe('Compute Optimizer PR-2: the computeOptimizer data (D1) and what Connec
 
 describe('copy', () => {
   it('B2 is the failed-discovery text', () => {
-    expect(DISCOVERY_FAILED_MESSAGE).toBe('Discovery could not complete. Check the AWS connection on the Connect AWS page, then try again.');
+    expect(DISCOVERY_FAILED_MESSAGE).toBe('Discovery could not complete. Check the AWS connection under Integrations, then try again.');
     expect(ALREADY_CONNECTED_MESSAGE).toBe('This organization already has a connected AWS account. To disconnect or change accounts, contact us.');
   });
 });

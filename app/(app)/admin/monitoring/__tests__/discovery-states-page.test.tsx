@@ -184,8 +184,8 @@ describe('flagged: another region\'s Resource Explorer gap', () => {
 
 describe('refused access: the fix sentence follows the Connect AWS page\'s Check again rule (owner only)', () => {
   const CHECKS = { health: { state: 'not_checked_yet', lastResult: null, checkedAt: null, failingSince: null }, roleReplacedAt: null, permissionCheck: null, policyCheck: null, refusedSources: null }
-  const OWNER_FIX = 'Use Check again on the Connect AWS page to see which permission checks fail.'
-  const MEMBER_FIX = 'Ask your workspace owner to use Check again on the Connect AWS page to see which permission checks fail.'
+  const OWNER_FIX = 'Use Check again under Integrations to see which permission checks fail.'
+  const MEMBER_FIX = 'Ask your workspace owner to use Check again under Integrations to see which permission checks fail.'
   const denied = () => homeOnlyCoverage({ warnings: ['resource_explorer_denied'] })
   const checksCalls = () => m.calls.filter((c) => c.path === '/api/aws/accounts/checks')
 

@@ -102,6 +102,18 @@ describe('other errors', () => {
     expect(loggedText()).not.toContain(SENTINEL);
   });
 
+  it.each([['a string', `boom ${SENTINEL}`], ['a number', 42], ['null', null], ['undefined', undefined], ['a bare object', { message: SENTINEL }], ['a symbol', Symbol(SENTINEL)], ['no prototype', Object.create(null)]])(
+    'L12: %s thrown instead of an error: the fixed internal text with a reference, and no throw', (_label, value) => {
+      const res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
+      expect(() => errorHandler(value as never, { method: 'GET', path: '/x' } as never, res as never, jest.fn())).not.toThrow();
+      expect(res.status).toHaveBeenCalledWith(500);
+      const [body] = res.json.mock.calls[0];
+      expect(body).toEqual({ success: false, code: 'internal', reference: expect.stringMatching(/^DC-[A-Z]{12}$/),
+        error: `Something went wrong while DevControl was handling this. Try again. If it keeps happening, contact support with the reference. Reference: ${body.reference}.` });
+      expect(loggedText()).toContain(`[ErrorReference] reference=${body.reference} `);
+      expect(loggedText() + JSON.stringify(body)).not.toContain(SENTINEL);
+    });
+
   it('AppError: status from statusCode, response unchanged', async () => {
     thrown = new BadRequestError('Missing field');
 

@@ -3,6 +3,8 @@ import { ApiResponse } from '../types';
 import { AppError } from '../utils/errors';
 import { awsErrorForLog, errorStackFrames } from '../utils/aws-error-log';
 import { safeErrorFields } from '../utils/safe-error-log';
+import { types } from 'util';
+import { errorResponse, reportError } from '../services/error-reference';
 
 /** Body-parser's error for a request body that is not valid JSON. */
 function isJsonParseError(err: unknown): boolean {
@@ -47,11 +49,17 @@ function loggableError(err: Error | AppError) {
 }
 
 export const errorHandler = (
-  err: Error | AppError,
+  err: unknown,
   req: Request,
   res: Response,
   next: NextFunction
 ): void => {
+  // Code can throw anything. What isn't an error is logged as its type only.
+  if (!(err instanceof Error) && !types.isNativeError(err)) {
+    res.status(500).json(errorResponse(reportError('http.unhandled', err)));
+    return;
+  }
+
   // Log error with timestamp
   const timestamp = new Date().toISOString();
   console.error(`[${timestamp}] Error on ${req.method} ${req.path}:`, loggableError(err));

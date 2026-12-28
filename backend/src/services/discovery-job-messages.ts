@@ -13,8 +13,8 @@ import { DISCOVERY_INTERRUPTED_MESSAGE, DISCOVERY_LEASE_LOST_MESSAGE } from './s
  * still raw text.
  */
 
-/** What a fatally failed discovery job stores in error_message, for the organization to read (B2, approved copy, AWS connect PR D1). */
-export const DISCOVERY_FAILED_MESSAGE = 'Discovery could not complete. Check the AWS connection on the Connect AWS page, then try again.';
+/** What a fatally failed discovery job stores in error_message, for the organization to read (B2; navigation wording by founder ruling, 2026-12-28). */
+export const DISCOVERY_FAILED_MESSAGE = 'Discovery could not complete. Check the AWS connection under Integrations, then try again.';
 
 /**
  * Texts earlier releases stored, shown as today's text when read (CP-D12 note):
@@ -23,6 +23,7 @@ export const DISCOVERY_FAILED_MESSAGE = 'Discovery could not complete. Check the
  */
 export const LEGACY_DISCOVERY_MESSAGES: Readonly<Record<string, string>> = {
   'Discovery could not complete. Check the AWS connection in Settings, then try again.': DISCOVERY_FAILED_MESSAGE,
+  'Discovery could not complete. Check the AWS connection on the Connect AWS page, then try again.': DISCOVERY_FAILED_MESSAGE,
 };
 
 /** The job's error text when no cost detector completed (approved, PR 1 #5). */

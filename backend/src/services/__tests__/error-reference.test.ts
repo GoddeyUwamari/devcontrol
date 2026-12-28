@@ -1,6 +1,15 @@
 /** Error codes, their texts and their reference IDs (PR-P2; founder decisions D1 and D2, safeguards 1 and 2). */
 import { PUBLIC_ERROR_CODES, publicErrorMessage } from '../../config/public-error-messages';
+import { execFileSync } from 'child_process';
+import http from 'http';
+import { AddressInfo } from 'net';
+import { SecurityHubClient, GetEnabledStandardsCommand } from '@aws-sdk/client-securityhub';
+
+jest.mock('../../config/database', () => ({ pool: { query: jest.fn(), connect: jest.fn() } }));
+
 import { AwsCallTimeoutError } from '../../utils/awsCallPolicy';
+import * as platformSts from '../platform-sts';
+import { AWSClientFactory } from '../aws-client-factory.service';
 import { ERROR_REFERENCE_PATTERN, errorFields, errorResponse, parseStoredError, publicErrorCode, readStoredError, reportError, storedError } from '../error-reference';
 
 const ACCOUNT = '111122223333';
@@ -22,17 +31,102 @@ describe('the code for an error', () => {
     ['connection_failed', awsError('AccessDenied', 403, `User: arn:aws:iam::${ACCOUNT}:user/x is not authorized to perform: sts:AssumeRole on resource: arn:aws:iam::${ACCOUNT}:role/r`)],
     ['connection_failed', new Error('AWS_NOT_CONNECTED: org x aws_accounts row is missing external_id')],
     ['throttled', awsError('ThrottlingException', 400)],
-    ['aws_unavailable', Object.assign(new Error('x'), { name: 'TimeoutError' })],
-    ['aws_unavailable', Object.assign(new Error('x'), { code: 'ECONNRESET' })],
+    ['aws_unavailable', Object.assign(new Error('x'), { name: 'TimeoutError', $metadata: { attempts: 3 } })],
+    ['aws_unavailable', Object.assign(new Error('x'), { code: 'ECONNRESET', $metadata: { attempts: 3 } })],
     ['aws_unavailable', awsError('ServiceUnavailableException', 503)],
     ['aws_unavailable', new AwsCallTimeoutError(15000)],
     ['aws_unavailable', new Error('REGION_DEADLINE: region us-east-1 ran past its deadline')],
     ['aws_error', awsError('ExpiredToken', 403)],
-    ['aws_error', awsError('ValidationException', 400)],
+    ['aws_error', awsError('ValidationException', 400, 'x')],
     ['internal', new Error('relation does not exist')],
     ['internal', 'text'],
     ['internal', undefined],
   ])('%s', (code, error) => expect(publicErrorCode(error)).toBe(code));
+
+  it.each(['RequestThrottled', 'RequestThrottledException', 'EC2ThrottledException', 'ProvisionedThroughputExceededException', 'LimitExceededException'])(
+    'L2: %s at HTTP 400 is throttled', (name) => expect(publicErrorCode(awsError(name, 400, 'Rate exceeded'))).toBe('throttled'));
+
+  it.each(['OptInRequired', 'InvalidAccessKeyId', 'RequestTimeTooSkewed', 'RequestExpired', 'SomethingElse'])(
+    'L3: a 403 that is not a permission denial is not access_denied: %s', (name) => expect(publicErrorCode(awsError(name, 403, 'placeholder'))).toBe('aws_error'));
+  it('L3: a 401 that only says unauthorized is not one either (Resource Explorer answers it for a missing view)', () => {
+    expect(publicErrorCode(awsError('UnauthorizedException', 401, 'placeholder'))).toBe('aws_error');
+  });
+  it('L3: a denial AWS words as one is access_denied whatever its name', () => {
+    expect(publicErrorCode(awsError('ForbiddenException', 403))).toBe('access_denied');
+  });
+});
+
+describe('M2, L6: aws_unavailable needs an error from an AWS call', () => {
+  it.each(['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'ENOTFOUND', 'EPIPE', 'ENETUNREACH'])('%s from a database or another service is internal', (code) => {
+    expect(publicErrorCode(Object.assign(new Error(`connect ${code} 127.0.0.1:5432`), { code, syscall: 'connect', port: 5432 }))).toBe('internal');
+  });
+  it.each(['TimeoutError', 'AbortError', 'ScanDeadlineError'])("%s that isn't AWS's is internal", (name) => {
+    expect(publicErrorCode(Object.assign(new Error('x'), { name }))).toBe('internal');
+  });
+  it.each([['AbortError', { name: 'AbortError' }], ['ENETUNREACH', { code: 'ENETUNREACH' }], ['EHOSTUNREACH', { code: 'EHOSTUNREACH' }]])('%s from an AWS call is aws_unavailable', (_name, fields) => {
+    expect(publicErrorCode(Object.assign(new Error('x'), fields, { $metadata: { attempts: 1 } }))).toBe('aws_unavailable');
+  });
+
+  // The rule rests on the SDK marking what it throws, so the real SDK is asked, against this machine only.
+  describe('what the real SDK throws', () => {
+    it('a refused connection', () => {
+      // In plain Node: under jest the SDK takes Node's own errors for non-errors and replaces them.
+      const script = `const { SecurityHubClient: C, GetEnabledStandardsCommand: G } = require('@aws-sdk/client-securityhub');
+        new C({ region: 'us-east-1', endpoint: 'http://127.0.0.1:9', maxAttempts: 1, credentials: { accessKeyId: 'x', secretAccessKey: 'y' } })
+          .send(new G({})).catch((e) => console.log(JSON.stringify({ code: e.code, $metadata: e.$metadata })));`;
+      const thrown = JSON.parse(execFileSync(process.execPath, ['-e', script], { cwd: __dirname, stdio: ['ignore', 'pipe', 'ignore'] }).toString());
+      expect(thrown).toEqual({ code: 'ECONNREFUSED', $metadata: expect.any(Object) });
+      expect(publicErrorCode(Object.assign(new Error('x'), thrown))).toBe('aws_unavailable');
+    });
+
+    it('an aborted call', async () => {
+      const server = http.createServer(() => { /* never answers */ });
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const { port } = server.address() as AddressInfo;
+      const abort = new AbortController();
+      const client = new SecurityHubClient({ region: 'us-east-1', endpoint: `http://127.0.0.1:${port}`, maxAttempts: 1, credentials: { accessKeyId: 'x', secretAccessKey: 'y' } });
+      const pending = client.send(new GetEnabledStandardsCommand({}), { abortSignal: abort.signal }).catch((e) => e);
+      setTimeout(() => abort.abort(), 50);
+      const aborted = await pending;
+      expect(aborted.name).toBe('AbortError');
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+      expect(publicErrorCode(aborted)).toBe('aws_unavailable');
+    });
+  });
+});
+
+describe('M1: an AssumeRole failure as the real factory throws it', () => {
+  const account = { id: 'row', org_id: 'org-1', role_arn: `arn:aws:iam::${ACCOUNT}:role/r`, external_id: 'placeholder' };
+  const wrapped = (cause: unknown) => {
+    jest.spyOn(platformSts, 'assumeRoleAsPlatform').mockRejectedValue(cause);
+    return AWSClientFactory.assumeAccountRole('org-1', account).then(() => { throw new Error('assumed'); }, (error: Error) => error);
+  };
+  it.each([
+    ['throttled', awsError('Throttling', 400, 'Rate exceeded')],
+    ['aws_unavailable', awsError('ServiceUnavailable', 503, 'x')],
+    ['aws_unavailable', Object.assign(new Error('x'), { code: 'ECONNRESET', $metadata: {} })],
+    ['aws_unavailable', Object.assign(new Error('x'), { name: 'TimeoutError' })],
+    ['connection_failed', awsError('AccessDenied', 403)],
+    ['connection_failed', awsError('NoSuchEntity', 404, 'x')],
+    ['connection_failed', awsError('ValidationError', 400, 'x')],
+    ['aws_error', awsError('RequestTimeTooSkewed', 403, 'x')],
+    ['internal', new TypeError('x')],
+  ])('%s', async (code, cause) => {
+    const error = await wrapped(cause);
+    expect(error.message).toMatch(/^AWS_NOT_CONNECTED:/);
+    expect(publicErrorCode(error)).toBe(code);
+  });
+
+  it('its log line has what AWS said, redacted; the error itself still carries none of it', async () => {
+    const error = await wrapped(awsError('AccessDenied', 403));
+    lines = [];
+    reportError('s', error);
+    expect(lines[0]).toContain('AccessDenied (http=403');
+    expect(lines[0]).toContain('is not authorized to perform: securityhub:GetFindings');
+    expect(lines[0]).not.toContain(ACCOUNT);
+    expect(JSON.stringify(error) + error.stack).not.toMatch(/not authorized|securityhub/);
+  });
 });
 
 describe('the texts (D2)', () => {
@@ -51,6 +145,7 @@ describe('the texts (D2)', () => {
 
   it.each([
     ['access_denied', "AWS refused this request because DevControl's role doesn't have permission for it. Update the DevControl role in your AWS account, then try again. If your organization's AWS policies block this permission, ask your AWS administrator."],
+    ['connection_failed', "DevControl couldn't use its role in your AWS account. Check the connection under Integrations, and reconnect if the role was changed or removed."],
     ['unspecified', "This failed earlier. Details of failures from before this update aren't shown. Run it again to get a current result."],
     ['discovery_incomplete', "Some discovery steps didn't complete, so these results may be incomplete. Run discovery again. If it keeps happening, contact support with the reference."],
     ['cost_explorer_not_enabled', "AWS Cost Explorer isn't turned on for this account. Turn it on in the AWS Billing console. AWS can take up to 24 hours to show cost data after that."],
@@ -74,9 +169,9 @@ describe('the reference', () => {
   it('is in the log line that holds the safe detail, and in the answer', () => {
     const failure = reportError('test.surface', awsError('AccessDeniedException', 403), { context: { org: 'org-1' } });
     expect(failure.reference).toMatch(REFERENCE);
-    expect(lines).toEqual([
-      `[ErrorReference] reference=${failure.reference} surface=test.surface code=access_denied org=org-1 detail=AccessDeniedException (http=403, fault=client, requestId=req-abc)`,
-    ]);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(new RegExp(`^\\[ErrorReference\\] reference=${failure.reference} surface=test\\.surface code=access_denied time=\\d{4}-\\d\\d-\\d\\dT[\\d:.]+Z route=none org=org-1 detail=`));
+    expect(lines[0]).toMatch(/ detail=AccessDeniedException \(http=403, fault=client, requestId=req-abc\) awsCode=AccessDeniedException message="User: \[arn:sts:assumed-role\] is not authorized to perform: securityhub:GetFindings"$/);
     expect(errorResponse(failure)).toEqual({
       success: false, error: `${publicErrorMessage('access_denied')} Reference: ${failure.reference}.`, code: 'access_denied', reference: failure.reference,
     });
@@ -94,10 +189,12 @@ describe('the reference', () => {
     expect(lines).toHaveLength(1);
   });
 
-  it('neither the line nor the answer has the message or the account ID, whatever is thrown', () => {
+  it('the answer never has the message, the line has only an AWS error\'s, and neither has the account ID', () => {
     for (const error of [awsError('AccessDenied', 403), new Error(DENIED), DENIED, { message: DENIED }, Object.assign(new Error(DENIED), { name: DENIED, code: ACCOUNT })]) {
       const failure = reportError('s', error);
-      expect(JSON.stringify([lines, failure, errorResponse(failure)])).not.toMatch(new RegExp(`${ACCOUNT}|not authorized|assumed-role`));
+      expect(JSON.stringify([failure, errorResponse(failure)])).not.toMatch(new RegExp(`${ACCOUNT}|not authorized|assumed-role`));
+      expect(lines.join('\n')).not.toMatch(new RegExp(`${ACCOUNT}|DevControlRole`));
+      expect(lines.filter((line) => line.includes('not authorized')).length).toBeLessThanOrEqual(1);
     }
   });
 });
@@ -116,7 +213,7 @@ describe('stored errors', () => {
     expect(first).toEqual({ code: 'unspecified', reference: expect.stringMatching(REFERENCE) });
     expect(readStoredError(DENIED, 'surface', 'row-1')).toEqual(first);
     expect(readStoredError(DENIED, 'surface', 'row-2')!.reference).not.toBe(first.reference);
-    expect(lines.slice(0, 2)).toEqual(Array(2).fill(`[ErrorReference] reference=${first.reference} surface=surface code=unspecified row=row-1 detail=stored text withheld`));
+    expect(lines.slice(0, 2)).toEqual(Array(2).fill(expect.stringMatching(new RegExp(`^\\[ErrorReference\\] reference=${first.reference} surface=surface code=unspecified time=\\S+ route=none row=row-1 detail=stored text withheld$`))));
   });
 
   it.each([null, undefined, ''])('%p is no error', (stored) => {

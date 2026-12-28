@@ -21,6 +21,19 @@ import { getOrganizationEntitlement, tierRequiredReasonOf } from '../middleware/
 /** A mail or Slack failure for the server log: its name, code and redacted message, quoted on one line. */
 const deliveryFailureForLog = (error: unknown): string => JSON.stringify(safeErrorFields(error));
 
+/**
+ * Whether the mail server refused the recipients (nodemailer: EENVELOPE at RCPT TO, or no
+ * usable address to send to). Anything else (mail not set up, the server down, our login or
+ * sender refused, a "try later") is DevControl's mail service: checking the recipients
+ * would not help.
+ */
+function recipientsRefused(error: unknown): boolean {
+  const { code, command, responseCode, message } = (error ?? {}) as { code?: unknown; command?: unknown; responseCode?: unknown; message?: unknown };
+  if (code !== 'EENVELOPE') return false;
+  if (command === 'RCPT TO') return typeof responseCode !== 'number' || responseCode >= 500;
+  return command === 'API' && /recipient/i.test(String(message));
+}
+
 export class ScheduledReportsService {
   private repository: ScheduledReportsRepository;
   private reportGenerator: ReportGeneratorService;
@@ -251,6 +264,7 @@ export class ScheduledReportsService {
     const results = { emailSuccess: false, slackSuccess: false, error: undefined as string | undefined };
     // Why each method failed: for the server log only.
     const failed: { email?: string; slack?: string } = {};
+    let mailServiceFailed = false;
 
     // Email delivery
     if (report.delivery_email && report.email_recipients.length > 0) {
@@ -259,6 +273,7 @@ export class ScheduledReportsService {
         results.emailSuccess = true;
       } catch (error: any) {
         failed.email = deliveryFailureForLog(error);
+        mailServiceFailed = !recipientsRefused(error);
       }
     }
 
@@ -278,7 +293,8 @@ export class ScheduledReportsService {
 
     if (failed.email !== undefined || failed.slack !== undefined) {
       results.error = storedError(reportError('scheduled_report.delivery', undefined, {
-        code: failed.slack === undefined ? 'delivery_failed_email' : failed.email === undefined ? 'delivery_failed_slack' : 'delivery_failed',
+        // No approved text says that DevControl's own mail service failed, so that one is `internal`.
+        code: mailServiceFailed ? 'internal' : failed.slack === undefined ? 'delivery_failed_email' : failed.email === undefined ? 'delivery_failed_slack' : 'delivery_failed',
         context: { org: report.organization_id, report: report.id, ...failed },
       }));
     }

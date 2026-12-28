@@ -174,7 +174,7 @@ export class SecurityHubSyncService {
       return connectionChangedOutcome(0, 0);
     }
 
-    const capability = await SecurityHubClientService.checkCapability(clients.securityHub);
+    const capability = await SecurityHubClientService.checkCapability(clients.securityHub, organizationId);
     console.log(`[SecurityHubSync] capability.checked org=${organizationId} status=${capability.status}`);
 
     if (capability.status !== 'ENABLED') {

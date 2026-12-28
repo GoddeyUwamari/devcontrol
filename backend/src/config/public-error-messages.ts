@@ -36,7 +36,7 @@ export function publicErrorMessage(code: PublicErrorCode): string {
     case 'access_denied':
       return "AWS refused this request because DevControl's role doesn't have permission for it. Update the DevControl role in your AWS account, then try again. If your organization's AWS policies block this permission, ask your AWS administrator.";
     case 'connection_failed':
-      return "DevControl couldn't use its role in your AWS account. Check the connection on the Connect AWS page, and reconnect if the role was changed or removed.";
+      return "DevControl couldn't use its role in your AWS account. Check the connection under Integrations, and reconnect if the role was changed or removed.";
     case 'throttled':
       return 'AWS is limiting requests right now. This is temporary. Wait a few minutes, then try again.';
     case 'aws_unavailable':

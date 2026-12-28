@@ -113,7 +113,7 @@ describe('S-1 call sites on the Cost Explorer path', () => {
     expect(res.status).toHaveBeenCalledWith(502);
     const lines = (console.error as unknown as jest.Mock).mock.calls.filter((args) => String(args[0]).startsWith('[ErrorReference]'));
     expect(lines).toEqual([[expect.stringMatching(/^\[ErrorReference\] reference=DC-[A-Z]{12} surface=infrastructure\.sync_aws code=access_denied /)]]);
-    expect(lines[0][0].endsWith(` detail=${LOGGED}`)).toBe(true);
+    expect(lines[0][0]).toContain(` detail=${LOGGED} awsCode=`);
     expect(allLogText()).not.toContain(AWS_MESSAGE);
   });
 });

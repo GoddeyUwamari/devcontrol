@@ -45,7 +45,7 @@ const PLATFORM_WEBHOOK = 'https://hooks.example.test/platform-sentinel';
 const STORED = expect.stringMatching(/^delivery_failed_slack DC-[A-Z]{12}$/);
 const READ = expect.stringMatching(/^The report was created, but it couldn't be delivered to Slack\. .* Reference: DC-[A-Z]{12}\.$/);
 const referenceLine = (report: { id: string; organization_id: string }, reason: string) => expect.stringMatching(new RegExp(
-  `^\\[ErrorReference\\] reference=DC-[A-Z]{12} surface=scheduled_report\\.delivery code=delivery_failed_slack org=${report.organization_id} report=${report.id} slack=.*${reason}`));
+  `^\\[ErrorReference\\] reference=DC-[A-Z]{12} surface=scheduled_report\\.delivery code=delivery_failed_slack time=\\S+ route=\\S.* org=${report.organization_id} report=${report.id} slack=.*${reason}`));
 const NO_WEBHOOK = 'no Slack webhook configured';
 const savedEnv = process.env.SLACK_WEBHOOK_URL;
 const savedOtherEnv = process.env.REPORTS_SLACK_WEBHOOK;
@@ -291,11 +291,30 @@ describe('scheduled reports -- Slack delivery uses only the organization webhook
   ])('a run that fails by %s stores which method failed', async (_label, slackWorks, code) => {
     const orgId = await insertOrg(slackWorks ? { slack_webhook_url: 'https://hooks.slack.com/services/org-own' } : null);
     const report = await insertSchedule(orgId, { email: true });
-    jest.spyOn(service as any, 'deliverViaEmail').mockRejectedValue(new Error('mail refused'));
+    // As nodemailer reports it when the mail server refuses the addresses.
+    jest.spyOn(service as any, 'deliverViaEmail').mockRejectedValue(Object.assign(new Error('all recipients were rejected'), { code: 'EENVELOPE', command: 'RCPT TO', responseCode: 550 }));
 
     const result = await deliver(report);
 
     expect(result).toEqual({ emailSuccess: false, slackSuccess: slackWorks, error: expect.stringMatching(new RegExp(`^${code} DC-[A-Z]{12}$`)) });
+  });
+
+  it.each([
+    ['not set up', new Error('SMTP credentials not configured. Set SMTP_USER and SMTP_PASS environment variables.')],
+    ['down', Object.assign(new Error('connect ECONNREFUSED'), { code: 'ESOCKET', command: 'CONN' })],
+    ['refusing our login', Object.assign(new Error('Invalid login'), { code: 'EAUTH', command: 'AUTH PLAIN', responseCode: 535 })],
+    ['refusing our sender', Object.assign(new Error('Mail command failed'), { code: 'EENVELOPE', command: 'MAIL FROM', responseCode: 550 })],
+    ['putting the recipient off for now', Object.assign(new Error('try later'), { code: 'EENVELOPE', command: 'RCPT TO', responseCode: 451 })],
+  ])('L7: a mail service that is %s never blames the recipients, with or without a Slack failure', async (_label, cause) => {
+    for (const slackWorks of [true, false]) {
+      const orgId = await insertOrg(slackWorks ? { slack_webhook_url: 'https://hooks.slack.com/services/org-own' } : null);
+      const report = await insertSchedule(orgId, { email: true });
+      jest.spyOn(service as any, 'deliverViaEmail').mockRejectedValue(cause);
+      await service.test(report.id, orgId);
+      const [execution] = await service.getExecutions(report.id, 1);
+      expect(execution.error_message).not.toMatch(/recipients/i);
+      expect(execution).toMatchObject({ error_code: 'internal' });
+    }
   });
 
   it('running a report again sends it by every method, including the one that worked', async () => {

@@ -970,16 +970,18 @@ const CODED_STEP = /^[A-Za-z0-9 ]{2,40}: [a-z_]{1,40}$/;
 /**
  * The discover answer's errors: fixed text, never a step's own (PR-P2), with one
  * reference for the job. Failed steps read as the discovery_incomplete text, which,
- * unlike the jobs list's, can point to that reference. A joined scan answers from its stored
+ * unlike the jobs list's, can point to that reference; errorCode comes with that text only,
+ * as the other approved messages have no code. A joined scan answers from its stored
  * job, which an older release may have written, so both paths go through here.
  */
 function discoverErrors(result: { job_id: string; errors: string[] }): { errors: string[]; errorCode?: string; errorReference?: string } {
   const text = publicDiscoveryErrorMessage(result.errors.join('; '));
   if (text === null) return { errors: [] };
   const steps = result.errors.filter((step) => CODED_STEP.test(step)).join('; ');
-  const { code, reference } = reportStoredRow('discovery.job', result.job_id, 'discovery_incomplete', steps || 'stored text withheld', { failed: result.errors.length });
+  const incomplete = text.includes(DISCOVERY_STEPS_INCOMPLETE_MESSAGE);
+  const { code, reference } = reportStoredRow('discovery.job', result.job_id, incomplete ? 'discovery_incomplete' : 'unspecified', steps || 'stored text withheld', { failed: result.errors.length });
   const shown = text.replace(DISCOVERY_STEPS_INCOMPLETE_MESSAGE, publicErrorMessage('discovery_incomplete'));
-  return { errors: [`${shown} Reference: ${reference}.`], errorCode: code, errorReference: reference };
+  return { errors: [`${shown} Reference: ${reference}.`], ...(incomplete ? { errorCode: code } : {}), errorReference: reference };
 }
 
 router.post('/discover', authenticateToken, requireMember, checkDiscoveryLimit, discoveryRateLimiter, async (req: Request, res: Response): Promise<void> => {
@@ -1030,9 +1032,8 @@ router.post('/discover', authenticateToken, requireMember, checkDiscoveryLimit, 
       return;
     }
     // The real error is logged above; AWS messages can name ARNs and account
-    // IDs, so the response carries only a fixed message.
-    const { code, reference } = reportError('discovery.run', err, { context: { org: req.organizationId } });
-    res.status(500).json({ success: false, error: 'Discovery failed. Please try again later.', code, reference });
+    // IDs, so the response carries only the code's fixed text, with the reference.
+    res.status(500).json(errorResponse(reportError('discovery.run', err, { context: { org: req.organizationId } })));
   }
 });
 

@@ -24,9 +24,9 @@ export type AuditErrorCode = (typeof AUDIT_ERROR_CODES)[number];
 const CODE_BY_NAME: ReadonlyArray<readonly [AuditErrorCode, RegExp]> = [
   ['credentials', /^(AWS_NOT_CONNECTED|ExpiredToken(Exception)?|InvalidClientTokenId|UnrecognizedClientException|AuthFailure|SignatureDoesNotMatch|CredentialsProviderError)$/],
   ['access_denied', /^(AccessDenied(Exception)?|UnauthorizedOperation|AuthorizationError(Exception)?)$/],
-  ['throttled', /^(Throttl(ing|ed)(Exception)?|TooManyRequests(Exception)?|RequestLimitExceeded|SlowDown)$/],
-  ['timeout', /^(TimeoutError|RequestTimeout(Exception)?|ETIMEDOUT|ScanDeadlineError)$/],
-  ['network', /^(NetworkingError|ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|EPIPE)$/],
+  ['throttled', /^((EC2|Request)?Throttl(ing|ed)(Exception)?|TooManyRequests(Exception)?|RequestLimitExceeded|LimitExceededException|ProvisionedThroughputExceededException|SlowDown)$/],
+  ['timeout', /^(TimeoutError|AbortError|RequestTimeout(Exception)?|ETIMEDOUT|ScanDeadlineError)$/],
+  ['network', /^(NetworkingError|ECONNREFUSED|ECONNRESET|ENETUNREACH|EHOSTUNREACH|ENOTFOUND|EAI_AGAIN|EPIPE)$/],
 ];
 
 /** The code an audit event stores for `error`. */

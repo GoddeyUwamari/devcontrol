@@ -40,6 +40,15 @@ describe('SecurityHubClientService.checkCapability', () => {
     expect(result.error).toMatch(/^security_hub_not_enabled DC-[A-Z]{12}$/);
   });
 
+  it.each([
+    ['Account 111122223333 is not subscribed to AWS Security Hub', 'NOT_AVAILABLE', 'security_hub_not_enabled'],
+    ["The account doesn't have permission to perform this action.", 'NOT_GRANTED', 'access_denied'],
+  ])('L4: InvalidAccessException is "not turned on" only when AWS says so: %s', async (message, status, code) => {
+    const err = Object.assign(new Error(message), { name: 'InvalidAccessException', $fault: 'client', $metadata: { httpStatusCode: 401 } });
+    const result = await SecurityHubClientService.checkCapability(withMockedSend(jest.fn().mockRejectedValue(err)));
+    expect(result).toMatchObject({ status, error: expect.stringMatching(new RegExp(`^${code} DC-`)) });
+  });
+
   it('returns ERROR — never FAIL, never ENABLED — on an unrecognized/throttling failure', async () => {
     const err = Object.assign(new Error('Rate exceeded'), { name: 'ThrottlingException' });
     const client = withMockedSend(jest.fn().mockRejectedValue(err));
