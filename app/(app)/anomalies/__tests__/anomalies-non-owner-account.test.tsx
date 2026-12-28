@@ -25,9 +25,11 @@ vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn(), replace: 
 import AnomaliesPage from '../page'
 
 const MASKED = `…${ACCOUNT_A.slice(-4)}`
+/** A former account whose last four digits are ACCOUNT_B's. */
+const TWIN = '333333333333'
 const flagged = () => [coverage({ connected: true }), coverage({ awsAccountId: ACCOUNT_B, connected: false })]
 /** The anomalies answer as a non-owner reads it: every account ID shortened, with the server's opaque key beside it. */
-const KEYS: Record<string, string> = { [ACCOUNT_A]: 'key-one', [ACCOUNT_B]: 'key-two', '999999999012': 'key-twin' }
+const KEYS: Record<string, string> = { [ACCOUNT_A]: 'key-one', [ACCOUNT_B]: 'key-two', [TWIN]: 'key-twin' }
 const shortened = <T,>(value: T): T => JSON.parse(JSON.stringify(value), (_, v) =>
   (v && typeof v === 'object' && typeof v.awsAccountId === 'string' ? { ...v, awsAccountId: `…${v.awsAccountId.slice(-4)}`, accountKey: KEYS[v.awsAccountId] } : v))
 const trend = Array.from({ length: 8 }, (_, i) => ({ date: `2026-11-${20 + i}`, reportState: 'final', byService: [{ service: 'AWS Lambda', amount: 4 }] }))
@@ -79,18 +81,19 @@ describe('a non-owner sees the same connected account', () => {
 })
 
 describe('a former account with the same last four digits (review L-2)', () => {
-  const TWIN = '999999999012'
   const MINE = '00000000-0000-4000-8000-00000000aa01'
   const THEIRS = '00000000-0000-4000-8000-00000000aa02'
+  // Here the connected account is ACCOUNT_B: it and TWIN are placeholders with the same last four digits.
+  const MASKED_B = `…${ACCOUNT_B.slice(-4)}`
   // Adjacent open days of one service: grouped by the last four digits they would be one row.
   const twins = () => [
-    day({ id: MINE, service: EC2, usageDay: '2026-11-25', spend: 1410, baseline: 310, severity: 'high' }),
+    day({ id: MINE, awsAccountId: ACCOUNT_B, service: EC2, usageDay: '2026-11-25', spend: 1410, baseline: 310, severity: 'high' }),
     day({ id: THEIRS, awsAccountId: TWIN, service: EC2, usageDay: '2026-11-26', spend: 200, baseline: 80, severity: 'medium' }),
   ]
-  const answer = () => shortened(list(twins(), [coverage({ connected: true }), coverage({ awsAccountId: TWIN, connected: false })]))
+  const answer = () => shortened(list(twins(), [coverage({ awsAccountId: ACCOUNT_B, connected: true }), coverage({ awsAccountId: TWIN, connected: false })]))
 
   async function renderTwins() {
-    listed.id = MASKED
+    listed.id = MASKED_B
     http.post.mockReset().mockResolvedValue({ data: { success: true, data: {} } })
     http.get.mockImplementation(async (url: string) => {
       const found = twins().find((d) => url === `/api/cost-anomalies/${d.id}`)
@@ -107,9 +110,9 @@ describe('a former account with the same last four digits (review L-2)', () => {
     const rows = table.getAllByTestId('anomaly-group-row').map((r) => r.textContent)
     expect(rows).toHaveLength(2)
     expect(rows[0]).toContain('Production')
-    expect(rows[1]).toContain('Account ending 9012')
+    expect(rows[1]).toContain('Account ending 3333')
     const filter = screen.getByTestId('account-filter') as HTMLSelectElement
-    expect([...filter.options].map((o) => o.textContent)).toEqual(['All accounts (2)', 'Account ending 9012', 'Production'])
+    expect([...filter.options].map((o) => o.textContent)).toEqual(['All accounts (2)', 'Account ending 3333', 'Production'])
     fireEvent.change(filter, { target: { value: 'key-twin' } })
     expect(table.getAllByTestId('anomaly-group-row').map((r) => r.textContent)).toEqual([rows[1]])
   })
@@ -125,9 +128,9 @@ describe('a former account with the same last four digits (review L-2)', () => {
   })
 
   it("the dashboard counts only the connected account's open rows, as for an owner", () => {
-    const row = (l: ReturnType<typeof list>) => anomalyCoverage({ isDemoActive: false, plan: 'included', list: l, error: null, connectedAccountId: connectedAccountKeyOf(l.coverage, MASKED), now: Date.now() }).row
+    const row = (l: ReturnType<typeof list>) => anomalyCoverage({ isDemoActive: false, plan: 'included', list: l, error: null, connectedAccountId: connectedAccountKeyOf(l.coverage, MASKED_B), now: Date.now() }).row
     expect(row(answer())?.lines[0]).toContain('1 open')
-    expect(row(answer())).toEqual(row(list(twins(), [coverage({ connected: true }), coverage({ awsAccountId: TWIN, connected: false })])))
+    expect(row(answer())).toEqual(row(list(twins(), [coverage({ awsAccountId: ACCOUNT_B, connected: true }), coverage({ awsAccountId: TWIN, connected: false })])))
   })
 
   it('without keys (an owner, or an older server) full IDs keep them apart', () => {
