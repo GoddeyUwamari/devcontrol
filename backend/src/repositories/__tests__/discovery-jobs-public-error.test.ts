@@ -79,7 +79,7 @@ describe('publicDiscoveryErrorMessage (pure)', () => {
       'Cost analysis: none of the checks completed.',
     ].sort());
     expect(COST_NO_CHECK_COMPLETED_MESSAGE).toBe('Cost analysis: none of the checks completed.');
-    expect(DISCOVERY_STEPS_INCOMPLETE_MESSAGE).toBe("Some discovery steps didn't complete.");
+    expect(DISCOVERY_STEPS_INCOMPLETE_MESSAGE).toBe("Some discovery steps didn't complete, so these results may be incomplete. Run discovery again.");
     // The service still exports the same constant its writers use.
     expect(DISCOVERY_FAILED_FROM_SERVICE).toBe(DISCOVERY_FAILED_MESSAGE);
   });

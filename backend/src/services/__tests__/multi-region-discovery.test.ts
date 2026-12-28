@@ -2322,7 +2322,7 @@ describe('region-access PR (b): Resource Explorer is an optional source of a reg
     await service().discoverAllResources(orgId);
     expect((await job(orgId)).error_message).toBe('Resource Explorer: access_denied');
     const [listed] = await new AWSResourcesRepository(pool).getDiscoveryJobs(orgId, 5);
-    expect(listed).toMatchObject({ status: 'completed', error_message: "Some discovery steps didn't complete.", warnings: ['resource_explorer_denied'] });
+    expect(listed).toMatchObject({ status: 'completed', error_message: "Some discovery steps didn't complete, so these results may be incomplete. Run discovery again.", warnings: ['resource_explorer_denied'] });
     for (const fragment of ['arn:aws', ACCOUNT, 'not authorized', 'Resource Explorer:']) expect(JSON.stringify(listed.error_message)).not.toContain(fragment);
   }, 30_000);
 

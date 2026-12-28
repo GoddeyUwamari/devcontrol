@@ -29,8 +29,9 @@ export const LEGACY_DISCOVERY_MESSAGES: Readonly<Record<string, string>> = {
 export const COST_NO_CHECK_COMPLETED = 'none of the checks completed.';
 export const COST_NO_CHECK_COMPLETED_MESSAGE = `Cost analysis: ${COST_NO_CHECK_COMPLETED}`;
 
-/** What every other error segment reads as (founder-approved, PR 2). */
-export const DISCOVERY_STEPS_INCOMPLETE_MESSAGE = "Some discovery steps didn't complete.";
+/** What every other error segment reads as (founder ruling A4b, 2026-12-28): no word of support, as the jobs list shows no reference. */
+export const DISCOVERY_STEPS_INCOMPLETE_MESSAGE =
+  "Some discovery steps didn't complete, so these results may be incomplete. Run discovery again.";
 
 const SEPARATOR = '; ';
 

@@ -2,8 +2,7 @@
  * What a customer reads when something failed (PR-P2; founder decision D2): one
  * fixed text per stable code. Never AWS's own text, for any role (D1).
  *
- * Founder-approved wording (rulings of 2026-12-28), except the three delivery_failed
- * texts, written under ruling A3 and awaiting approval. Change a text only with a new
+ * Founder-approved wording (rulings of 2026-12-28): change a text only with a new
  * approval. Every text a code can show is in this file.
  *
  * Rules (safeguard 2): each text says what happened and what to do. "Update the
@@ -61,7 +60,7 @@ export function publicErrorMessage(code: PublicErrorCode): string {
     // Both failed.
     case 'delivery_failed':
       return `The report was created, but it couldn't be delivered by email or to Slack. Check the email recipients and the Slack connection. ${REPORT_RERUN}`;
-    // The discover answer only: the jobs list shows no reference, so it keeps DISCOVERY_STEPS_INCOMPLETE_MESSAGE.
+    // The discover answer only: the jobs list shows no reference, so its text (DISCOVERY_STEPS_INCOMPLETE_MESSAGE) doesn't mention support.
     case 'discovery_incomplete':
       return "Some discovery steps didn't complete, so these results may be incomplete. Run discovery again. If it keeps happening, contact support with the reference.";
   }

@@ -204,11 +204,11 @@ describe('POST /services/discover (item 1)', () => {
     for (const role of ROLES) {
       const { status, text } = await call(role, 'GET', '/aws-resources/discovery/jobs');
       expect(status).toBe(200);
-      expect(text).toContain("Some discovery steps didn't complete.");
+      expect(text).toContain("Some discovery steps didn't complete, so these results may be incomplete. Run discovery again.\"");
       expectClean(text, 'none');
     }
     const latest = await new AWSResourcesRepository(pool).getLatestDiscoveryJob(org.orgId);
-    expect(latest).toMatchObject({ status: 'failed', error_message: "Some discovery steps didn't complete." });
+    expect(latest).toMatchObject({ status: 'failed', error_message: "Some discovery steps didn't complete, so these results may be incomplete. Run discovery again." });
   });
 });
 
