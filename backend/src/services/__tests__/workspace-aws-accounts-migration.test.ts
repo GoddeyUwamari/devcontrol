@@ -1,6 +1,6 @@
 /**
  * Admin migration 202701041200_create_workspace_aws_accounts (multi-account S2-1),
- * its rollback, and the two founder-run files in database/maintenance/: the
+ * its rollback, and the two founder-run files in scripts/sql/: the
  * reconciliation (the migration's own block) and the consistency query.
  *
  * Static: the shape of the files, and that the block is the same, byte for byte.
@@ -22,8 +22,8 @@ const NAME = '202701041200_create_workspace_aws_accounts';
 const read = (...file: string[]) => fs.readFileSync(path.join(DATABASE_DIR, ...file), 'utf8');
 const MIGRATION_SQL = read('migrations-admin', `${NAME}.sql`);
 const ROLLBACK_SQL = read('migrations-admin', `${NAME}_rollback.sql`);
-const RECONCILE_FILE = read('maintenance', 'reconcile_workspace_aws_accounts.sql');
-const CONSISTENCY_FILE = read('maintenance', 'workspace_aws_accounts_consistency.sql');
+const RECONCILE_FILE = read('../scripts/sql', 'reconcile_workspace_aws_accounts.sql');
+const CONSISTENCY_FILE = read('../scripts/sql', 'workspace_aws_accounts_consistency.sql');
 
 const withoutComments = (sql: string) => sql.replace(/--[^\n]*/g, '');
 function blockOf(sql: string): string {

@@ -1776,8 +1776,10 @@ merge; confirm every backend process runs the new release; run the query again.
 
 ### Consistency and reconciliation
 
-Both live in `database/maintenance/`, outside this directory, because the runner
-and CI apply every `.sql` file here that is not a rollback. As `postgres`:
+Both live in `scripts/sql/`: the runner and CI apply every `.sql` file in this
+directory that is not a rollback, and `database/` is packed into the migration
+artifact, which holds only `migrate.js` and `migrations/`. No deploy ships them:
+copy them to the host. As `postgres`:
 
 ```bash
 # read-only: sees_all_rows must be true and the seven "must all be 0" counts 0

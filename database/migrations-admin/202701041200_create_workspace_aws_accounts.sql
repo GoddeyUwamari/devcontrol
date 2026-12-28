@@ -95,7 +95,7 @@ COMMENT ON TABLE public.workspace_aws_accounts IS
 
 -- ---------------------------------------------------------------------------
 -- Copy the current connections. The same block, byte for byte, is
--- database/maintenance/reconcile_workspace_aws_accounts.sql, for a rerun after
+-- scripts/sql/reconcile_workspace_aws_accounts.sql, for a rerun after
 -- code without the two writers ran while this table existed.
 -- ---------------------------------------------------------------------------
 -- >>> reconciliation block
