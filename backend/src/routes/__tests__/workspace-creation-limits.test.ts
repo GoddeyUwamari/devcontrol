@@ -278,7 +278,7 @@ describe('the creation rate limit: 5 per user per day', () => {
     await createAndDelete(user, 5);
     const sixth = await create(user);
     expect(sixth.status).toBe(429);
-    expect(sixth.body).toEqual({ success: false, error: 'Rate limit exceeded. Please slow down your requests.', retry_after: 86400 });
+    expect(sixth.body).toEqual({ success: false, error: "You've reached today's limit for creating workspaces. Please try again later.", retry_after: 86400 });
     expect(await holdings(user.userId)).toHaveLength(6); // signup + the 5 deleted ones
     expect((await create(other)).status).toBe(201);
 

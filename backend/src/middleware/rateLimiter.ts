@@ -281,9 +281,10 @@ const workspaceCreationStore = new MemoryStore();
 const workspaceCreationKey = (req: Request): string => `workspace-create:${req.user?.userId ?? 'unauthenticated'}`;
 
 /**
- * Gives an attempt back when it is answered with an error, so only workspaces
- * actually created use up the day's allowance: a taken slug or the
- * owned-workspace cap does not. Not the library's skipFailedRequests, which
+ * Gives a failed attempt back once its error response finishes, so a taken
+ * slug or the owned-workspace cap does not use up the day's allowance. The
+ * exception: an attempt whose client disconnects before the response finishes
+ * stays counted, even if it failed. Not the library's skipFailedRequests, which
  * also gives an attempt back when the client disconnects early -- and the
  * workspace is still created then.
  */
@@ -320,8 +321,8 @@ export const workspaceCreationRateLimiter: RequestHandler[] = [
     handler: (req: Request, res: Response) => {
       res.status(429).json({
         success: false,
-        // standardRateLimiter's existing text: no new customer-facing copy was approved for this.
-        error: 'Rate limit exceeded. Please slow down your requests.',
+        // Founder-approved text (L8, ruling P1, 2026-12-28).
+        error: "You've reached today's limit for creating workspaces. Please try again later.",
         retry_after: 86400,
       });
     },
