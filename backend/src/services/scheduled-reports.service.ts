@@ -278,7 +278,7 @@ export class ScheduledReportsService {
 
     if (failed.email !== undefined || failed.slack !== undefined) {
       results.error = storedError(reportError('scheduled_report.delivery', undefined, {
-        code: 'delivery_failed',
+        code: failed.slack === undefined ? 'delivery_failed_email' : failed.email === undefined ? 'delivery_failed_slack' : 'delivery_failed',
         context: { org: report.organization_id, report: report.id, ...failed },
       }));
     }

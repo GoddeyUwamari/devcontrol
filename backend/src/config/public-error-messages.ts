@@ -2,15 +2,14 @@
  * What a customer reads when something failed (PR-P2; founder decision D2): one
  * fixed text per stable code. Never AWS's own text, for any role (D1).
  *
- * DRAFT TEXTS: the founder approves the exact wording before merge. Every text a
- * code can show is in this file, or imported here when it was approved before.
+ * Founder-approved wording (rulings of 2026-12-28), except the three delivery_failed
+ * texts, written under ruling A3 and awaiting approval. Change a text only with a new
+ * approval. Every text a code can show is in this file.
  *
  * Rules (safeguard 2): each text says what happened and what to do. "Update the
- * stack" and "reconnect" appear only where the error itself supports them, and a
+ * role" and "reconnect" appear only where the error itself supports them, and a
  * refused permission never reads like a temporary AWS failure, or the reverse.
  */
-import { DISCOVERY_STEPS_INCOMPLETE_MESSAGE } from '../services/discovery-job-messages';
-
 export const PUBLIC_ERROR_CODES = [
   'access_denied',
   'connection_failed',
@@ -22,17 +21,21 @@ export const PUBLIC_ERROR_CODES = [
   'security_hub_not_enabled',
   'cost_explorer_not_enabled',
   'connection_changed',
+  'delivery_failed_email',
+  'delivery_failed_slack',
   'delivery_failed',
   'discovery_incomplete',
 ] as const;
 
 export type PublicErrorCode = (typeof PUBLIC_ERROR_CODES)[number];
 
-/** A switch, not an object, so an imported text is read at call time and an import cycle can't leave one undefined. */
+/** What running a scheduled report again does: executeReport generates it anew and tries every method, whatever worked before. */
+const REPORT_RERUN = 'Running it again sends a new report by every delivery method on the schedule, including any that worked this time.';
+
 export function publicErrorMessage(code: PublicErrorCode): string {
   switch (code) {
     case 'access_denied':
-      return "AWS refused this request because DevControl's role doesn't have permission for it. Update the DevControl stack in your AWS account, then try again.";
+      return "AWS refused this request because DevControl's role doesn't have permission for it. Update the DevControl role in your AWS account, then try again. If your organization's AWS policies block this permission, ask your AWS administrator.";
     case 'connection_failed':
       return "DevControl couldn't use its role in your AWS account. Check the connection on the Connect AWS page, and reconnect if the role was changed or removed.";
     case 'throttled':
@@ -44,19 +47,23 @@ export function publicErrorMessage(code: PublicErrorCode): string {
     case 'internal':
       return 'Something went wrong while DevControl was handling this. Try again. If it keeps happening, contact support with the reference.';
     case 'unspecified':
-      return 'This failed earlier, and the stored details are hidden for security. Try again to get a current result.';
+      return "This failed earlier. Details of failures from before this update aren't shown. Run it again to get a current result.";
     case 'security_hub_not_enabled':
       return "Security Hub isn't turned on for this AWS account and Region. Turn it on in AWS, then sync again.";
-    // In use before PR-P2, unchanged.
     case 'cost_explorer_not_enabled':
-      return 'AWS Cost Explorer is not enabled. Please enable it in your AWS account.';
+      return "AWS Cost Explorer isn't turned on for this account. Turn it on in the AWS Billing console. AWS can take up to 24 hours to show cost data after that.";
     case 'connection_changed':
       return 'The AWS connection changed while this was running, so it stopped. Run it again for the current connection.';
+    case 'delivery_failed_email':
+      return `The report was created, but it couldn't be delivered by email. Check the email recipients. ${REPORT_RERUN}`;
+    case 'delivery_failed_slack':
+      return `The report was created, but it couldn't be delivered to Slack. Check the Slack connection. ${REPORT_RERUN}`;
+    // Both failed.
     case 'delivery_failed':
-      return "The report was created, but it couldn't be delivered by every method you chose. Check the email recipients and the Slack connection, then run it again.";
-    // Approved earlier (discovery-job-messages.ts), unchanged.
+      return `The report was created, but it couldn't be delivered by email or to Slack. Check the email recipients and the Slack connection. ${REPORT_RERUN}`;
+    // The discover answer only: the jobs list shows no reference, so it keeps DISCOVERY_STEPS_INCOMPLETE_MESSAGE.
     case 'discovery_incomplete':
-      return DISCOVERY_STEPS_INCOMPLETE_MESSAGE;
+      return "Some discovery steps didn't complete, so these results may be incomplete. Run discovery again. If it keeps happening, contact support with the reference.";
   }
 }
 

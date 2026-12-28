@@ -38,15 +38,31 @@ describe('the code for an error', () => {
 describe('the texts (D2)', () => {
   const text = (code: (typeof PUBLIC_ERROR_CODES)[number]) => publicErrorMessage(code);
 
-  it('one text per code, all different, none holding digits or an ARN', () => {
+  it('one text per code, all different, none holding an ID or an ARN', () => {
     const texts = PUBLIC_ERROR_CODES.map(text);
     expect(new Set(texts).size).toBe(PUBLIC_ERROR_CODES.length);
-    for (const value of texts) expect(value).not.toMatch(/\d|arn:/);
+    for (const value of texts) expect(value).not.toMatch(/\d{3}|arn:/);
   });
 
-  it('only a refused permission says to update the stack; only a failed connection says to reconnect', () => {
-    expect(PUBLIC_ERROR_CODES.filter((code) => /update the .*stack/i.test(text(code)))).toEqual(['access_denied']);
+  it('only a refused permission says to update the role; only a failed connection says to reconnect', () => {
+    expect(PUBLIC_ERROR_CODES.filter((code) => /update the DevControl role/i.test(text(code)))).toEqual(['access_denied']);
     expect(PUBLIC_ERROR_CODES.filter((code) => /reconnect/i.test(text(code)))).toEqual(['connection_failed']);
+  });
+
+  it.each([
+    ['access_denied', "AWS refused this request because DevControl's role doesn't have permission for it. Update the DevControl role in your AWS account, then try again. If your organization's AWS policies block this permission, ask your AWS administrator."],
+    ['unspecified', "This failed earlier. Details of failures from before this update aren't shown. Run it again to get a current result."],
+    ['discovery_incomplete', "Some discovery steps didn't complete, so these results may be incomplete. Run discovery again. If it keeps happening, contact support with the reference."],
+    ['cost_explorer_not_enabled', "AWS Cost Explorer isn't turned on for this account. Turn it on in the AWS Billing console. AWS can take up to 24 hours to show cost data after that."],
+  ] as const)('%s is the founder-ruled text (2026-12-28)', (code, ruled) => expect(text(code)).toBe(ruled));
+
+  it('a failed delivery names the method that failed, and says a new run uses every method', () => {
+    expect(text('delivery_failed_email')).toMatch(/delivered by email\. (?!.*Slack)/);
+    expect(text('delivery_failed_slack')).toMatch(/delivered to Slack\. (?!.*email)/);
+    expect(text('delivery_failed')).toContain('by email or to Slack.');
+    for (const code of ['delivery_failed_email', 'delivery_failed_slack', 'delivery_failed'] as const) {
+      expect(text(code)).toMatch(/Running it again sends a new report by every delivery method on the schedule, including any that worked this time\.$/);
+    }
   });
 
   it('only the temporary AWS failures say they are temporary', () => {

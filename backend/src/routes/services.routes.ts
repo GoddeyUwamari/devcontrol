@@ -27,7 +27,8 @@ import { rightsizingVisibleFor, visibleCostFindingSql } from '../services/cost-f
 import { inventoryCost, inventoryCostColumns } from '../services/inventory-cost';
 import { awsErrorForLog } from '../utils/aws-error-log';
 import { errorResponse, reportError, reportStoredRow } from '../services/error-reference';
-import { publicDiscoveryErrorMessage } from '../services/discovery-job-messages';
+import { publicErrorMessage } from '../config/public-error-messages';
+import { DISCOVERY_STEPS_INCOMPLETE_MESSAGE, publicDiscoveryErrorMessage } from '../services/discovery-job-messages';
 
 const router = Router();
 const controller = new ServicesController();
@@ -967,8 +968,9 @@ async function discoverRegionsChecked(orgId: string, jobId: string, multiRegionA
 const CODED_STEP = /^[A-Za-z0-9 ]{2,40}: [a-z_]{1,40}$/;
 
 /**
- * The discover answer's errors: the discovery jobs list's fixed text, never a step's
- * own (PR-P2), with one reference for the job. A joined scan answers from its stored
+ * The discover answer's errors: fixed text, never a step's own (PR-P2), with one
+ * reference for the job. Failed steps read as the discovery_incomplete text, which,
+ * unlike the jobs list's, can point to that reference. A joined scan answers from its stored
  * job, which an older release may have written, so both paths go through here.
  */
 function discoverErrors(result: { job_id: string; errors: string[] }): { errors: string[]; errorCode?: string; errorReference?: string } {
@@ -976,7 +978,8 @@ function discoverErrors(result: { job_id: string; errors: string[] }): { errors:
   if (text === null) return { errors: [] };
   const steps = result.errors.filter((step) => CODED_STEP.test(step)).join('; ');
   const { code, reference } = reportStoredRow('discovery.job', result.job_id, 'discovery_incomplete', steps || 'stored text withheld', { failed: result.errors.length });
-  return { errors: [`${text} Reference: ${reference}.`], errorCode: code, errorReference: reference };
+  const shown = text.replace(DISCOVERY_STEPS_INCOMPLETE_MESSAGE, publicErrorMessage('discovery_incomplete'));
+  return { errors: [`${shown} Reference: ${reference}.`], errorCode: code, errorReference: reference };
 }
 
 router.post('/discover', authenticateToken, requireMember, checkDiscoveryLimit, discoveryRateLimiter, async (req: Request, res: Response): Promise<void> => {

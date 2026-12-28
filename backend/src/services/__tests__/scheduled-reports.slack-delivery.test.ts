@@ -42,10 +42,10 @@ const createdOrgIds: string[] = [];
 
 const PLATFORM_WEBHOOK = 'https://hooks.example.test/platform-sentinel';
 /** What a failed delivery stores, and what everyone reads for it (PR-P2): the reason is in the server log, under the reference. */
-const STORED = expect.stringMatching(/^delivery_failed DC-[A-Z]{12}$/);
-const READ = expect.stringMatching(/^The report was created, but it couldn't be delivered .* Reference: DC-[A-Z]{12}\.$/);
+const STORED = expect.stringMatching(/^delivery_failed_slack DC-[A-Z]{12}$/);
+const READ = expect.stringMatching(/^The report was created, but it couldn't be delivered to Slack\. .* Reference: DC-[A-Z]{12}\.$/);
 const referenceLine = (report: { id: string; organization_id: string }, reason: string) => expect.stringMatching(new RegExp(
-  `^\\[ErrorReference\\] reference=DC-[A-Z]{12} surface=scheduled_report\\.delivery code=delivery_failed org=${report.organization_id} report=${report.id} slack=.*${reason}`));
+  `^\\[ErrorReference\\] reference=DC-[A-Z]{12} surface=scheduled_report\\.delivery code=delivery_failed_slack org=${report.organization_id} report=${report.id} slack=.*${reason}`));
 const NO_WEBHOOK = 'no Slack webhook configured';
 const savedEnv = process.env.SLACK_WEBHOOK_URL;
 const savedOtherEnv = process.env.REPORTS_SLACK_WEBHOOK;
@@ -285,6 +285,31 @@ describe('scheduled reports -- Slack delivery uses only the organization webhook
     expect((service as any).determineExecutionStatus(result)).toBe('partial');
   });
 
+  it.each([
+    ['email only', true, 'delivery_failed_email'],
+    ['email and Slack', false, 'delivery_failed'],
+  ])('a run that fails by %s stores which method failed', async (_label, slackWorks, code) => {
+    const orgId = await insertOrg(slackWorks ? { slack_webhook_url: 'https://hooks.slack.com/services/org-own' } : null);
+    const report = await insertSchedule(orgId, { email: true });
+    jest.spyOn(service as any, 'deliverViaEmail').mockRejectedValue(new Error('mail refused'));
+
+    const result = await deliver(report);
+
+    expect(result).toEqual({ emailSuccess: false, slackSuccess: slackWorks, error: expect.stringMatching(new RegExp(`^${code} DC-[A-Z]{12}$`)) });
+  });
+
+  it('running a report again sends it by every method, including the one that worked', async () => {
+    const orgId = await insertOrg({ slack_webhook_url: 'https://hooks.slack.com/services/org-own' });
+    const report = await insertSchedule(orgId, { email: true });
+    const email = jest.spyOn(service as any, 'deliverViaEmail').mockRejectedValue(new Error('mail refused'));
+
+    await service.test(report.id, orgId);
+    await service.test(report.id, orgId);
+
+    expect(email).toHaveBeenCalledTimes(2);
+    expect(postSpy).toHaveBeenCalledTimes(2);
+  });
+
   it('a manual test run records the run as failed with the reason, and posts nothing', async () => {
     const { marker, settings } = decoySettings();
     const orgId = await insertOrg(settings);
@@ -307,7 +332,7 @@ describe('scheduled reports -- Slack delivery uses only the organization webhook
     );
     expectNothingSensitive(lines, report, marker);
     const [execution] = await service.getExecutions(report.id, 1);
-    expect(execution).toMatchObject({ status: 'failed', slack_sent: false, error_message: READ, error_code: 'delivery_failed' });
+    expect(execution).toMatchObject({ status: 'failed', slack_sent: false, error_message: READ, error_code: 'delivery_failed_slack' });
   });
 
   it('a manual test run with email delivered records the run as partial', async () => {
@@ -332,7 +357,7 @@ describe('scheduled reports -- Slack delivery uses only the organization webhook
     expectNothingSensitive(lines, report, marker);
 
     const [execution] = await service.getExecutions(report.id, 1);
-    expect(execution).toMatchObject({ status: 'partial', email_sent: true, slack_sent: false, error_message: READ, error_code: 'delivery_failed' });
+    expect(execution).toMatchObject({ status: 'partial', email_sent: true, slack_sent: false, error_message: READ, error_code: 'delivery_failed_slack' });
     expect(postSpy).not.toHaveBeenCalled();
   });
 });
@@ -405,7 +430,7 @@ describe('scheduled reports -- a failed Slack delivery records only the status',
     const viewer = await viewerOf(orgId);
     const executions = await getAs(orgId, viewer, `${report.id}/executions`);
     expect(executions.status).toBe(200);
-    expect(executions.text).toContain('"error_code":"delivery_failed"');
+    expect(executions.text).toContain('"error_code":"delivery_failed_slack"');
     expect(executions.text).not.toContain(body);
     const schedule = await getAs(orgId, viewer, report.id);
     expect(schedule.status).toBe(200);

@@ -174,7 +174,7 @@ describe('POST /services/discover (item 1)', () => {
     const { status, text, body } = await answer(role);
     expect(status).toBe(mayCall ? 200 : 403);
     if (!mayCall) return;
-    expect(body).toMatchObject({ errorCode: 'discovery_incomplete', errors: [`Some discovery steps didn't complete. Reference: ${body.errorReference}.`] });
+    expect(body).toMatchObject({ errorCode: 'discovery_incomplete', errors: [`Some discovery steps didn't complete, so these results may be incomplete. Run discovery again. If it keeps happening, contact support with the reference. Reference: ${body.errorReference}.`] });
     expect(logged.join('\n')).toContain('detail=EC2: access_denied; S3: throttled');
     expectClean(text);
   });
@@ -221,11 +221,11 @@ describe('POST /infrastructure/sync-aws (item 5)', () => {
     expectClean(text, mayCall ? 'some' : 'none');
   });
 
-  it('Cost Explorer that is not enabled keeps its text, with a code and a reference', async () => {
+  it('Cost Explorer that is not enabled has its own text, with a code and a reference', async () => {
     jest.spyOn(awsCostService, 'fetchMonthlyCostsWithConnection').mockRejectedValue(new Error(`Cost Explorer is not enabled for ${ACCOUNT}`));
     const { status, text, body } = await call('owner', 'POST', '/infrastructure/sync-aws');
     expect(status).toBe(503);
-    expect(body).toMatchObject({ code: 'cost_explorer_not_enabled', error: `AWS Cost Explorer is not enabled. Please enable it in your AWS account. Reference: ${body.reference}.` });
+    expect(body).toMatchObject({ code: 'cost_explorer_not_enabled', error: `AWS Cost Explorer isn't turned on for this account. Turn it on in the AWS Billing console. AWS can take up to 24 hours to show cost data after that. Reference: ${body.reference}.` });
     expectClean(text);
   });
 });
