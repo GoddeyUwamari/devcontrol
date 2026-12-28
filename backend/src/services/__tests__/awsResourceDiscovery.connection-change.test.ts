@@ -17,6 +17,7 @@ import * as scanLease from '../scan-lease';
 import { DISCOVERY_INTERRUPTED_MESSAGE } from '../scan-session';
 import { DISCOVERY_WARNING_CONNECTION_CHANGED } from '../discovery-warnings';
 import { withConnectionChange } from '../aws-connection-fence';
+import { organizationService } from '../organization.service';
 import { CostAnalysisRunsRepository } from '../../repositories/cost-analysis-runs.repository';
 
 const pool = new Pool({
@@ -101,6 +102,21 @@ describe('discovery: the connection changes mid-scan', () => {
     expect(runs.map((r) => r.status)).toEqual(['interrupted']);
     // The new connection's job row: exactly as B wrote it.
     expect(await newJobBefore()).toMatchObject({ status: 'completed', error_message: null });
+  });
+
+  it('the workspace is deleted mid-scan (soft-delete PR 1): nothing more is written, and only the scan\'s own rows are closed', async () => {
+    const orgId = await insertOrg();
+    mockClients();
+    jest.spyOn(costOptimizationService, 'analyzeAllResources').mockImplementation(async () => {
+      await organizationService.deleteOrganization(orgId, '00000000-0000-4000-8000-0000000000b1');
+      return { observations: [{ issue: 'Idle Instance', success: true, recommendations: [finding] }], riRecommendations: [], riSucceeded: true, homeRegion: 'us-east-1' };
+    });
+    await expect(new AWSResourceDiscoveryService(pool).discoverAllResources(orgId)).rejects.toMatchObject({ reason: 'account_changed' });
+    expect((await pool.query(`SELECT status FROM aws_accounts WHERE org_id = $1`, [orgId])).rows).toEqual([{ status: 'disconnected' }]);
+    expect((await pool.query(`SELECT count(*)::int AS n FROM cost_recommendations WHERE organization_id = $1`, [orgId])).rows[0].n).toBe(0);
+    expect((await pool.query(`SELECT status, error_message FROM resource_discovery_jobs WHERE organization_id = $1`, [orgId])).rows)
+      .toEqual([{ status: 'failed', error_message: DISCOVERY_INTERRUPTED_MESSAGE }]);
+    expect((await pool.query(`SELECT status FROM cost_analysis_runs WHERE organization_id = $1`, [orgId])).rows).toEqual([{ status: 'interrupted' }]);
   });
 
   it('the change lands after the last fenced write: the job\'s final status is fenced too, so it is never marked completed', async () => {

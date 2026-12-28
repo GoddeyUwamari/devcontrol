@@ -41,6 +41,7 @@ import { ComputeOptimizerClient } from '@aws-sdk/client-compute-optimizer';
 import { isEc2RightsizingEnabled } from '../config/ec2-rightsizing-rule';
 import { pool } from '../config/database';
 import { organizationHasEntitlement } from '../middleware/subscription.middleware';
+import { activeWorkspaceGuard, isWorkspaceGuardRefusal } from '../organizations/active-workspace';
 import { assumeRoleAsPlatform, isPlatformAwsCredentialsUnavailable } from './platform-sts';
 import { classifyAssumeRoleError, type AssumeRoleErrorKind } from './connect-role-check';
 import { roleUniqueIdOf } from './connection-health';
@@ -425,7 +426,7 @@ export class AWSClientFactory {
         RoleSessionName: `devcontrol-${organizationId.slice(0, 8)}`,
         ExternalId: account.external_id ?? undefined,
         DurationSeconds: 3600,
-      }, `AWSClientFactory org ${organizationId}`);
+      }, `AWSClientFactory org ${organizationId}`, { assertWorkspaceActive: activeWorkspaceGuard(pool, organizationId) });
 
       const creds = assumed.Credentials!;
       return {
@@ -442,6 +443,8 @@ export class AWSClientFactory {
       // The platform's own identity is unavailable: not the organization's
       // connection, so never reported as AWS_NOT_CONNECTED.
       if (isPlatformAwsCredentialsUnavailable(err)) throw err;
+      // Deleted workspace (or its check failed): AWS was not asked, so not a role failure either.
+      if (isWorkspaceGuardRefusal(err)) throw err;
       // The error's name only, never AWS's message: it names the role ARN and the account ID (S-1).
       console.error(`[AWSClientFactory] AssumeRole failed for org ${organizationId}:`, awsErrorForLog(err));
       throw new AwsAssumeRoleFailedError(organizationId, classifyAssumeRoleError(err), attemptedAt, account);

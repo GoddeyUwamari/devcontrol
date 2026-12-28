@@ -553,7 +553,8 @@ class CostOptimizationService {
        * Compute Optimizer PR-2 fix round (L-2): the caller's scan lease check
        * (LeaseSession.checkpoint; throws LeaseLostError once the lease is lost). The rightsizing
        * read calls it before each save, so a scan that lost its lease saves no compare and no
-       * readiness. Both production callers pass theirs (the discovery scan, the analyze route);
+       * readiness. Soft-delete PR 1: it also runs before every detector call, so once the lease
+       * is known lost no further AWS call of this pass is made. Both production callers pass theirs (the discovery scan, the analyze route);
        * absent only where there is no lease to check.
        */
       checkpoint?: () => void;
@@ -602,9 +603,10 @@ class CostOptimizationService {
     if (expectedConnection !== undefined && connection !== expectedConnection) {
       throw new ConnectionChangedError(organizationId);
     }
+    const onEachCall = checkpoint ? (command: unknown) => { checkpoint(); onCall?.(command); } : onCall;
     const clients = withCallPolicyOnClients(
       connectedClients,
-      signal || onCall ? { ...this.callPolicy, ...(signal ? { signal } : {}), ...(onCall ? { onCall } : {}) } : this.callPolicy
+      signal || onEachCall ? { ...this.callPolicy, ...(signal ? { signal } : {}), ...(onEachCall ? { onCall: onEachCall } : {}) } : this.callPolicy
     );
 
     if (!clients.enabled) {
@@ -684,6 +686,9 @@ class CostOptimizationService {
         this.detectEksExtendedSupport(clients, clients.region, scanAccountId),
         rightsizingReadPromise,
       ]);
+      // A detector records a call refused by a lost lease as its own failure: the pass still stops
+      // with the lease's error, never as "every check failed".
+      checkpoint?.();
       // C3b (Rule A): judged inside the unused check from its own listing (one card per log group, Rule B wins).
       // A failed listing fails both checks with the same class; no result at all (never expected) fails it 'error'.
       const logRetention: DetectorResult = unusedLogGroups.logGroupRetention

@@ -2,6 +2,7 @@ import cron from 'node-cron';
 import { GitHubAppConfigResult, readGitHubAppConfig } from '../config/github-app';
 import { readGitHubAppRetentionMode, RetentionModeResult } from '../config/github-app-retention';
 import { DEMO_EXCLUSION_SQL } from '../demo/demo-workspace';
+import { ACTIVE_WORKSPACE_SQL } from '../organizations/active-workspace';
 import { ConnectionSource, defaultSource } from '../services/github-app/db';
 import { EventProcessor, failureReason } from '../services/github-app/process';
 import { emptyRetryCounts, expireOrganization, ExpiryCounts, retryOrganization, RetryCounts } from '../services/github-app/retry';
@@ -72,11 +73,13 @@ export const RUN_BUDGET_MS = 10 * 60_000;
 
 const PREFIX = '[github-app-events]';
 
+export type EventsRunKind = 'retry' | 'cleanup';
+
 export interface EventsJobDeps {
   source: ConnectionSource;
   readConfig: () => GitHubAppConfigResult;
-  /** The organizations to visit, in a stable order. */
-  listOrganizations: (source: ConnectionSource) => Promise<string[]>;
+  /** The organizations a run of this kind visits, in a stable order. */
+  listOrganizations: (source: ConnectionSource, run: EventsRunKind) => Promise<string[]>;
   log: (line: string) => void;
   perOrg: number;
   perRun: number;
@@ -89,11 +92,18 @@ export interface EventsJobDeps {
   retentionBatch: number;
 }
 
-/** Every organization but the demo workspace, read untagged (ids only; organizations is not tenant-gated). */
-export async function listOrganizationIds(source: ConnectionSource): Promise<string[]> {
+/**
+ * The organizations one run visits, never the demo workspace; read untagged (ids
+ * only; organizations is not tenant-gated).
+ *   retry    active workspaces only (organizations/active-workspace.ts).
+ *   cleanup  deleted workspaces too: retention is a promise about stored data, and
+ *            a deleted workspace's events are still stored (reviewed exception).
+ */
+export async function listOrganizationIds(source: ConnectionSource, run: EventsRunKind): Promise<string[]> {
+  const eligible = run === 'retry' ? `${ACTIVE_WORKSPACE_SQL} AND ${DEMO_EXCLUSION_SQL}` : DEMO_EXCLUSION_SQL;
   const client = await source.connect();
   try {
-    const { rows } = await client.query<{ id: string }>(`SELECT o.id::text AS id FROM organizations o WHERE ${DEMO_EXCLUSION_SQL} ORDER BY o.id`);
+    const { rows } = await client.query<{ id: string }>(`SELECT o.id::text AS id FROM organizations o WHERE ${eligible} ORDER BY o.id`);
     return rows.map((r) => r.id);
   } finally {
     client.release();
@@ -206,7 +216,7 @@ export class GitHubAppEventsJob {
       const started = this.deps.now();
       const summary: RetryRunSummary = { ...emptyRetryCounts(), organizations: 0, errors: 0, stoppedEarly: false };
       const keepGoing = () => lockHeld() && summary.considered < this.deps.perRun && this.deps.now() - started < this.deps.budgetMs;
-      for (const organizationId of rotateAfter(await this.deps.listOrganizations(this.deps.source), this.retryCursor)) {
+      for (const organizationId of rotateAfter(await this.deps.listOrganizations(this.deps.source, 'retry'), this.retryCursor)) {
         if (!keepGoing()) {
           summary.stoppedEarly = true;
           break;
@@ -260,7 +270,7 @@ export class GitHubAppEventsJob {
       if (retentionMode.warning) this.deps.log(`${PREFIX} retention warning: ${retentionMode.warning}`);
       const summary: CleanupRunSummary = { claimHolds: 0, unprocessed: 0, organizations: 0, errors: 0, stoppedEarly: false, retention };
       const keepGoing = () => lockHeld() && this.deps.now() - started < this.deps.budgetMs;
-      for (const organizationId of await this.deps.listOrganizations(this.deps.source)) {
+      for (const organizationId of await this.deps.listOrganizations(this.deps.source, 'cleanup')) {
         if (!keepGoing()) {
           summary.stoppedEarly = true;
           retention.stoppedEarly = true;

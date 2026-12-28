@@ -105,6 +105,7 @@ export function withMultiRegionAtStart(result: DiscoveryResult, on: boolean): Di
   MULTI_REGION_AT_START.set(result, on);
   return result;
 }
+import { isActiveWorkspace, isWorkspaceNotActive, WorkspaceNotActiveError } from '../organizations/active-workspace';
 import { errorNameOf, inRegionLogContext, regionSafe, sourceDiagnostic } from './region-log-context';
 import {
   HOME_REGION_SOURCES,
@@ -1681,6 +1682,23 @@ export class AWSResourceDiscoveryService {
         [organizationId]
       );
 
+      // The active-workspace guard (soft-delete PR 1), first: a deleted or inactive
+      // workspace is never scanned, whoever started the scan and however long ago it was
+      // queued. Refused before any AWS call and before anything is written, like the
+      // no-account guard below. A workspace deleted later than this, while the scan runs,
+      // has its AWS connection retired by the delete. From then on (D3, the bound):
+      //   - every fenced write is refused, and the role is never assumed again, also not to
+      //     refresh credentials (platform-sts.ts); an AssumeRole already sent can finish;
+      //   - no region and no phase of AWS calls starts: each region's fence probe and
+      //     scan.recheck() before each phase read the connection first (a read that fails
+      //     leaves it to the heartbeat below);
+      //   - inside a phase, calls stop when the lease heartbeat notices (stopWhen below):
+      //     normally within about a minute, LEASE_HEARTBEAT_INTERVAL_MS plus one renewal, and
+      //     one more interval at most if a renewal fails. A call already sent can finish.
+      if (!(await isActiveWorkspace(client, organizationId))) {
+        throw new WorkspaceNotActiveError(organizationId);
+      }
+
       // The no-account guard (PR1): with no eligible (status 'active') AWS account
       // the scan is refused here, before any AWS call and before anything is
       // written (no job row, no lease). Every scan path comes through here: Scan now,
@@ -1732,6 +1750,7 @@ export class AWSResourceDiscoveryService {
       onLeaseOutcome?.('started');
       console.log(`🔒 [Discovery] Scan lease acquired (token ${session.lease.fencingToken})`);
       const scan = session;
+      scanContext.stopWhen(() => scan.checkpoint());
       const fenced: Fenced = (fn) => scan.fenced(client, () => fn(client));
       await this.recoverInterruptedJobs(client, scan, organizationId);
       await this.recoverInterruptedCostRuns(scan, organizationId);
@@ -1774,7 +1793,7 @@ export class AWSResourceDiscoveryService {
       // The account's region list (multi-region M5a): recorded only, nothing more is
       // scanned because of it. When it cannot be read the scan goes on exactly as
       // before and the last stored list is kept; the server log is the only trace.
-      scan.checkpoint();
+      await scan.recheck();
       await this.recordAccountRegions(client, scan, awsClients.ec2!, awsClients.region, organizationId);
 
       // Security Truthfulness #41: one shared per-run AWS Backup evidence cache, so an
@@ -1850,6 +1869,7 @@ export class AWSResourceDiscoveryService {
       };
 
       if (!multiRegion) {
+        await scan.recheck();
         await this.listRegionTypes(home, ['ec2', 'ebs', 'rds'], skippedTypes);
       } else {
         for (const type of REGIONAL_TYPES) {
@@ -1869,7 +1889,7 @@ export class AWSResourceDiscoveryService {
       if (this.isResourceTypeAllowed('s3', allowedTypes)) {
         console.log(`🔎 [Discovery] Discovering S3 buckets...`);
         try {
-          scan.checkpoint();
+          await scan.recheck();
           s3Outcome.status = 'complete';
           const unlocatedBucketArns = new Set<string>();
           const s3Resources = await this.discoverS3Buckets(
@@ -1902,7 +1922,10 @@ export class AWSResourceDiscoveryService {
         skippedTypes.push('s3');
       }
 
-      if (!multiRegion) await this.listRegionTypes(home, ['lambda', 'load-balancer'], skippedTypes);
+      if (!multiRegion) {
+        await scan.recheck();
+        await this.listRegionTypes(home, ['lambda', 'load-balancer'], skippedTypes);
+      }
 
       // Discover CloudFront distributions. Kept as its own dedicated discovery, pinned to
       // us-east-1 regardless of the org's configured region — CloudFront is a global service
@@ -1915,7 +1938,7 @@ export class AWSResourceDiscoveryService {
       if (this.isResourceTypeAllowed('cloudfront', allowedTypes)) {
         console.log(`🔎 [Discovery] Discovering CloudFront distributions...`);
         try {
-          scan.checkpoint();
+          await scan.recheck();
           cloudFrontOutcome.status = 'complete';
           const cfResources = await this.discoverCloudFrontDistributions(organizationId, awsClients.cloudFront, this.observeListing(cloudFrontOutcome));
           for (const resource of cfResources) cloudFrontArnsFound.add(resource.resource_arn);
@@ -1967,6 +1990,7 @@ export class AWSResourceDiscoveryService {
         | { regions: string[]; records: RegionScanRecord[]; notStarted: string[]; homeReadinessErrors: string[]; security: RegionalSecurity }
         | undefined;
       if (!multiRegion) {
+        await scan.recheck();
         const explored = await this.inventoryResourceExplorer(home, allowedGenericTypes);
         resourceExplorerOutcome = explored.outcome;
         resourcesTerminated += explored.terminated;
@@ -2096,6 +2120,7 @@ export class AWSResourceDiscoveryService {
         type S3Outcome = { result: Awaited<ReturnType<ComplianceScannerService['evaluateS3Security']>> } | { error: any };
         const s3Resources = (allResources as AWSResource[]).filter((resource) => resource.resource_type === 's3');
         const s3Outcomes = new Map<string, S3Outcome>();
+        await scan.recheck();
         await mapWithConcurrency(s3Resources, this.callPolicy.concurrency, async (resource) => {
           try {
             // Read in the bucket's own region (its stored region, normalized for rows
@@ -2207,7 +2232,7 @@ export class AWSResourceDiscoveryService {
 
       try {
         console.log(`🔎 [Discovery] Running account-level security scan (security groups + IAM)...`);
-        scan.checkpoint();
+        await scan.recheck();
         let networkingComplete: boolean;
         let iamComplete: boolean;
         let active: number;
@@ -2241,6 +2266,7 @@ export class AWSResourceDiscoveryService {
           // earlier in that same call — see complianceScanner.ts). `.complete`
           // is the honest completeness signal now; "didn't throw" is no longer
           // how success is defined here.
+          await scan.recheck();
           const iamObservation = await scanner
             .checkIAMSecurity(awsClients.iam!)
             .catch((error: any) => {
@@ -2340,7 +2366,7 @@ export class AWSResourceDiscoveryService {
       try {
         if (!costMayStart) throw new ScanDeadlineError('cost');
         console.log(`🔎 [Discovery] Running cost optimization analysis...`);
-        scan.checkpoint();
+        await scan.recheck();
         // PR 1b: a multi-region scan counts the cost pass's CloudWatch calls (home region's log line).
         if (scanDeadline) costPassCalls = new CloudWatchCallCounter();
         // Multi-region PR-3: the cost pass's AWS attempts in a sink of their own (both modes).
@@ -2647,6 +2673,11 @@ export class AWSResourceDiscoveryService {
       if (isAwsAccountNotConnected(error)) {
         // Refused (PR1): nothing was written. The caller answers 409 NOT_CONNECTED.
         console.log(`⏭️  [Discovery] Org ${organizationId} has no connected AWS account; the scan was not started, nothing written`);
+        throw error;
+      }
+      if (isWorkspaceNotActive(error)) {
+        // Refused (soft-delete PR 1): nothing was written.
+        console.log(`⏭️  [Discovery] Org ${organizationId} is not an active workspace; the scan was not started, nothing written`);
         throw error;
       }
       if (isLeaseLost(error)) {
@@ -3290,7 +3321,7 @@ export class AWSResourceDiscoveryService {
     allowedTypes: ResourceType[],
     error: unknown
   ): Promise<void> {
-    if (isAwsAccountNotConnected(error)) return;
+    if (isAwsAccountNotConnected(error) || isWorkspaceNotActive(error)) return;
     const message = fatalDiscoveryErrorMessage(error);
     const target = await leaseTargetFor(client, organizationId);
     if (!target) {

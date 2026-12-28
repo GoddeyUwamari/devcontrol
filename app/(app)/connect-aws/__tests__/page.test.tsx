@@ -192,6 +192,30 @@ describe('Connect AWS page: Cost Explorer billing note (CE1-D8, replaces DB-D16)
   })
 })
 
+describe('Connect AWS page: the plan limit counts every scanned Region (L7, founder rulings F1, F2)', () => {
+  const SENTENCE = "Your plan's resource limit counts resources in every AWS Region DevControl scans, not only your home Region."
+
+  it.each([['manual setup', CONNECT_INIT_DATA], ['CloudFormation card', WITH_LAUNCH_STACK]] as const)('%s: shown once, directly above Connect account, before anything is submitted', async (_name, init) => {
+    mockConnectInit.mockResolvedValue(init)
+    renderPage()
+    const button = await fillValidRoleArnAndGetButton()
+    const note = screen.getByTestId('regions-counted-note')
+    expect(note.textContent).toBe(SENTENCE)
+    expect(screen.getAllByText(SENTENCE)).toHaveLength(1)
+    expect(note.nextElementSibling).toBe(button)
+    // Not inside a folded panel (the manual setup is folded when the CloudFormation card shows).
+    expect(note.closest('details')).toBeNull()
+    expect(mockConnect).not.toHaveBeenCalled()
+  })
+
+  it('already connected: not shown (Billing carries it)', async () => {
+    mockGetAccountsAndConnection.mockResolvedValue(CONNECTED)
+    renderPage()
+    await screen.findByTestId('connected-view')
+    expect(screen.queryByText(SENTENCE)).toBeNull()
+  })
+})
+
 describe('Connect AWS page: which view opens', () => {
   it('T1 connected on mount: board 4, no setup form, connect-init and connect never called', async () => {
     mockGetAccountsAndConnection.mockResolvedValue(CONNECTED)

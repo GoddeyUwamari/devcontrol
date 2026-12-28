@@ -45,7 +45,7 @@ const okOutput = {
 };
 
 function run(assume: jest.Mock, policy = fakePolicy(), signal?: AbortSignal) {
-  return checkConnectRole({ region: 'us-east-1', roleArn: ROLE_ARN, externalId: EXTERNAL_ID, context: 'Connect AWS org test', assume, policy, signal });
+  return checkConnectRole({ region: 'us-east-1', roleArn: ROLE_ARN, externalId: EXTERNAL_ID, context: 'Connect AWS org test', assertWorkspaceActive: async () => undefined, assume, policy, signal });
 }
 
 let errorSpy: jest.SpyInstance;
