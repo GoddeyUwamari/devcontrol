@@ -10,7 +10,7 @@
  */
 import express from 'express';
 import http from 'http';
-import { Pool } from 'pg';
+import { Pool, PoolClient } from 'pg';
 import awsRoutes, { connectTestHooks, resetConnectTestHooks, CONNECT_SLOT_RESPONSES } from '../aws.routes';
 import { authService } from '../../services/auth.service';
 import { AWSResourceDiscoveryService } from '../../services/awsResourceDiscovery';
@@ -153,6 +153,13 @@ async function until(cond: () => boolean, ms = 5_000) {
 }
 /** Connections the application pool currently has checked out. */
 const checkedOut = () => appPool.totalCount - appPool.idleCount;
+/**
+ * Waits up to 2 s for the pool to have nothing checked out, and never throws:
+ * the assertion after it decides. A released connection is back in the pool only
+ * once its tenant tag reset has finished (config/database.ts), which can be after
+ * the response was sent. A connection still held after this is not such a release.
+ */
+const poolSettled = () => until(() => checkedOut() === 0, 2_000).catch(() => undefined);
 
 describe('H1 layer 1: no pooled connection is held while AWS is called', () => {
   it('while 5 checks wait inside STS, the application pool has no connection checked out', async () => {
@@ -162,8 +169,8 @@ describe('H1 layer 1: no pooled connection is held while AWS is called', () => {
     const requests = owners.map((o) => connect(o.token));
     try {
       await until(() => gate.pending === 5);
-      // Let any in-flight release settle.
-      await new Promise((r) => setTimeout(r, 50));
+      // STS stays blocked until after the check, so a connection held during the AWS call is still out.
+      await poolSettled();
       expect(checkedOut()).toBe(0);
     } finally {
       gate.openAll();
@@ -206,7 +213,54 @@ describe('H1 layer 1: no pooled connection is held while AWS is called', () => {
 
     const results = await Promise.all(checks);
     expect(results.every((r) => r.status === 422)).toBe(true);
+    await poolSettled();
     expect(checkedOut()).toBe(0);
+  });
+
+  // The two tests above wait for the pool to settle. These prove the wait hides neither kind of held connection.
+  it('the check still fails for a connection held only while the AWS call is pending', async () => {
+    connectTestHooks.roleCheckPolicy = longAttempt;
+    const gate = gateSts();
+    const gatedSend = mockStsSend.getMockImplementation()!;
+    // An STS call that holds a pooled connection until it returns.
+    mockStsSend.mockImplementation(async (...args: unknown[]) => {
+      const held = await appPool.connect();
+      try {
+        return await gatedSend(...args);
+      } finally {
+        held.release();
+      }
+    });
+    const request = connect((await member('owner')).token);
+    try {
+      await until(() => gate.pending === 1);
+      await poolSettled();
+      expect(() => expect(checkedOut()).toBe(0)).toThrow();
+      expect(checkedOut()).toBe(1);
+    } finally {
+      gate.openAll();
+      expect((await request).status).toBe(201);
+    }
+    // Held only during the call: it went back once the call returned.
+    await poolSettled();
+    expect(checkedOut()).toBe(0);
+  });
+
+  it('the check still fails for a connection that is never released', async () => {
+    connectTestHooks.roleCheckPolicy = longAttempt;
+    let leaked: PoolClient | undefined;
+    mockStsSend.mockImplementation(async () => {
+      leaked = await appPool.connect();
+      return {};
+    });
+    try {
+      expect((await connect((await member('owner')).token)).status).toBe(201);
+      await poolSettled();
+      expect(() => expect(checkedOut()).toBe(0)).toThrow();
+      expect(checkedOut()).toBe(1);
+    } finally {
+      leaked?.release();
+    }
   });
 });
 
