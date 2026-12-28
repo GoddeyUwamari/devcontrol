@@ -165,7 +165,7 @@ describe('a failed cost step is recorded', () => {
 
     const job = await fetchJob(orgId);
     expect(job.cost_analysis_completed).toBe(false);
-    expect(job.error_message).toContain('Cost analysis: detector failed');
+    expect(job.error_message).toContain('Cost analysis: internal');
     expect(await fetchRun(orgId)).toMatchObject({ status: 'failed', detected_count: null });
   });
 });

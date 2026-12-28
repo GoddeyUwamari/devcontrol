@@ -41,7 +41,7 @@ import {
   s3FindingsFromEvaluation,
   carryForwardUnverifiedS3Findings,
 } from './s3-security-evaluation';
-import { awsErrorForLog } from '../utils/aws-error-log';
+import { arnForLog, awsErrorForLog } from '../utils/aws-error-log';
 
 /**
  * The resource types whose is_encrypted discovery reads from AWS. For every other
@@ -236,7 +236,7 @@ export class ComplianceScannerService {
       } catch (error: any) {
         // An exception is not a result: record it as an error, never as a pass. Only
         // a category is kept; the message goes to the log and nowhere else.
-        console.error(`[ComplianceScanner] ${check.key} failed for ${resource.resource_arn}:`, error?.message);
+        console.error(`[ComplianceScanner] ${check.key} failed for ${arnForLog(resource.resource_arn)}:`, awsErrorForLog(error));
         evaluations.push({
           ...base,
           check: check.key,

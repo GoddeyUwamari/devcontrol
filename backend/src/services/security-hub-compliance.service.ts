@@ -32,6 +32,7 @@ import { SecurityHubFindingsRepository } from '../repositories/security-hub-find
 import { CIS_V5_CONTROL_MAPPINGS, CIS_AWS_FOUNDATIONS_VERSION } from '../config/securityHubCisMapping';
 import { PCI_V4_CONTROL_MAPPINGS, PCI_DSS_VERSION } from '../config/securityHubPciMapping';
 import { NIST_800_53_CONTROL_MAPPINGS, NIST_800_53_VERSION } from '../config/securityHubNistMapping';
+import { publicErrorText } from './error-reference';
 import { FoundationControlStatus, FrameworkControlResult, FrameworkReadinessResult } from '../types/security-hub-foundation.types';
 
 /**
@@ -182,7 +183,9 @@ export class SecurityHubComplianceService {
           ? 'Required Security Hub permissions are not available.'
           : state.capabilityStatus === 'NOT_AVAILABLE'
             ? 'Security Hub is not enabled for this AWS environment.'
-            : `Security Hub API error: ${state.capabilityError ?? 'unknown error'}`;
+            : state.capabilityError
+              ? publicErrorText(state.capabilityError)
+              : 'Security Hub API error: unknown error';
       const status: FoundationControlStatus = state.capabilityStatus === 'ERROR' ? 'ERROR' : 'NOT_EVALUATED';
 
       const coverage =
@@ -197,6 +200,7 @@ export class SecurityHubComplianceService {
         capabilityStatus: state.capabilityStatus,
         standardEnabled: null,
         evaluatedAt: state.lastSyncCompletedAt,
+        ...(state.capabilityError ? { errorCode: state.capabilityError.code, errorReference: state.capabilityError.reference } : {}),
         coverage,
         controls: [
           ...config.controlMappings.map((m) => ({

@@ -26,7 +26,7 @@ const source = readFileSync(join(__dirname, '..', 'awsResourceDiscovery.ts'), 'u
  * from REGIONAL_LISTINGS (one shared helper for every region), read here from the
  * table itself.
  */
-const REGIONAL_PUSH = 'ctx.errors.push(`${prefix}: ${error.message}`)';
+const REGIONAL_PUSH = 'ctx.errors.push(`${prefix}: ${publicErrorCode(error)}`)';
 const regionalPrefixes = [...source.matchAll(/^\s+(?:\w+|'[\w-]+'): \{ label: '[^']+', prefix: '([^']+)' \},$/gm)].map((m) => `${m[1]}: `);
 
 describe('readiness discovery gate -- pinned to runDiscovery() error format', () => {

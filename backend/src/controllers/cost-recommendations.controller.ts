@@ -8,6 +8,8 @@ import { AWS_NOT_CONNECTED_CODE, COST_ANALYSIS_NOT_CONNECTED_MESSAGE } from '../
 import costOptimizationService from '../services/cost-optimization.service';
 import { RemediationService, REGION_MISMATCH_PREFIX, SELF_PROTECTION_PUBLIC_MESSAGE } from '../services/remediation.service';
 import { STOP_NOT_ELIGIBLE_PUBLIC_MESSAGE, isStopRefusal } from '../services/stop-instance-eligibility';
+import { publicWorkflow } from '../services/remediation-log';
+import { reportError } from '../services/error-reference';
 import { logRemediationError, publicRemediationMessage } from '../services/remediation-public-message';
 import { isPlatformAwsCredentialsUnavailable, PLATFORM_AWS_CREDENTIALS_UNAVAILABLE, PLATFORM_AWS_UNAVAILABLE_MESSAGE } from '../services/platform-sts';
 import { pool } from '../config/database';
@@ -1111,7 +1113,9 @@ export class CostRecommendationsController {
         // Execution failed (or its bookkeeping did) — leave the recommendation
         // ACTIVE so it can be retried or investigated via the Remediation
         // page's audit trail.
-        res.status(500).json({ success: false, error: EXECUTE_REMEDIATION_FAILED, data: { workflowId: workflow.id } });
+        // The same code and reference as the failure's line in the execution log.
+        const { code, reference } = reportError('remediation.execute', execErr, { context: { org: organizationId, workflow: workflow.id } });
+        res.status(500).json({ success: false, error: EXECUTE_REMEDIATION_FAILED, code, reference, data: { workflowId: workflow.id } });
         return;
       }
 
@@ -1132,7 +1136,7 @@ export class CostRecommendationsController {
 
       res.json({
         success: true,
-        data: { recommendation: await toPublicCostFinding(organizationId, resolved), workflow: executed },
+        data: { recommendation: await toPublicCostFinding(organizationId, resolved), workflow: publicWorkflow(executed) },
         message: `Instance ${recommendation.resource_id} stopped successfully.`,
       });
     } catch (error: unknown) {

@@ -100,7 +100,7 @@ describe('SecurityHubSyncService.sync', () => {
     expect(outcome.syncStatus).toBe('PARTIAL');
     expect(outcome.pagesProcessed).toBe(1);
     expect(upsertFindings).toHaveBeenCalledTimes(1); // page 1's findings were persisted before the failure
-    expect(outcome.error).toContain('Rate exceeded');
+    expect(outcome.error).toMatch(/^[a-z_]+ DC-[A-Z]{12}$/);
     // A partial sync must never be silently reported as COMPLETED.
     expect(recordSyncResult).toHaveBeenCalledWith('org-1', 'conn-A', expect.objectContaining({ syncStatus: 'PARTIAL' }));
   });

@@ -45,6 +45,7 @@ import { hostname } from 'os';
 import { ClientBase, PoolClient } from 'pg';
 import { awsConnectionIdentity, findEligibleAwsAccount, isAwsAccountAmbiguous } from '../repositories/aws-accounts.repository';
 import { parseAccountIdFromArn } from './aws-client-factory.service';
+import { awsAccountLast4 } from '../utils/awsAccountId';
 import { lockConnectionShared } from './aws-connection-fence';
 
 /**
@@ -161,7 +162,7 @@ export function isLeaseLost(err: unknown): err is LeaseLostError {
 
 function describeKey(key: LeaseKey): string {
   return key.table === 'aws_scan_leases'
-    ? `scan lease (org ${key.organizationId}, account ${key.awsAccountId}, ${key.scanKind})`
+    ? `scan lease (org ${key.organizationId}, account …${awsAccountLast4(key.awsAccountId) ?? 'unknown'}, ${key.scanKind})`
     : `job lease (org ${key.organizationId}, ${key.jobName})`;
 }
 

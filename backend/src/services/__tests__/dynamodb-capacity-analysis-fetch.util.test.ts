@@ -134,6 +134,6 @@ describe('fetchDynamoDBCapacityMetrics', () => {
 
     const result = await fetchDynamoDBCapacityMetrics(client, 'my-table');
 
-    expect(result).toEqual({ status: 'unavailable', reason: 'Throttled' });
+    expect(result).toEqual({ status: 'unavailable', reason: 'Error' }) // the name and codes, never the text;
   });
 });

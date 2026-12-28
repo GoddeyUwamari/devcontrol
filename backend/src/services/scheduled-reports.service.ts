@@ -10,10 +10,16 @@ import {
   ScheduledReportsFilters,
 } from '../repositories/scheduled-reports.repository';
 import { ReportGeneratorService } from './report-generator.service';
+import { awsErrorForLog } from '../utils/aws-error-log';
+import { safeErrorFields } from '../utils/safe-error-log';
+import { reportError, storedError } from './error-reference';
 import { ResourceFilters } from '../types/aws-resources.types';
 import { OutboundRefused, safeHttpsPost } from '../utils/safe-outbound';
 import { isActiveWorkspace } from '../organizations/active-workspace';
 import { getOrganizationEntitlement, tierRequiredReasonOf } from '../middleware/subscription.middleware';
+
+/** A mail or Slack failure for the server log: its name, code and redacted message, quoted on one line. */
+const deliveryFailureForLog = (error: unknown): string => JSON.stringify(safeErrorFields(error));
 
 export class ScheduledReportsService {
   private repository: ScheduledReportsRepository;
@@ -43,7 +49,7 @@ export class ScheduledReportsService {
       try {
         await this.executeReport(report);
       } catch (error: any) {
-        console.error(`[ScheduledReports] Error executing report ${report.id}:`, error.message);
+        console.error(`[ScheduledReports] Error executing report ${report.id}:`, awsErrorForLog(error));
         // Continue with other reports even if one fails
       }
     }
@@ -146,7 +152,8 @@ export class ScheduledReportsService {
           `[ScheduledReports] Report ${report.id} completed with status: ${status} (${executionTime}ms). Next run: ${nextRunAt?.toISOString()}`
         );
       } catch (error: any) {
-        console.error(`[ScheduledReports] Report ${report.id} failed:`, error);
+        // The run's row and the schedule store the code and reference; the detail is in the log line this writes.
+        const failure = storedError(reportError('scheduled_report.run', error, { context: { org: report.organization_id, report: report.id } }));
 
         // Deleted while it ran: no failed run is recorded either.
         if (!(await isActiveWorkspace(client, report.organization_id))) return;
@@ -155,13 +162,12 @@ export class ScheduledReportsService {
         await this.repository.logExecution({
           scheduled_report_id: report.id,
           status: 'failed',
-          error_message: error.message,
-          error_stack: error.stack,
+          error_message: failure,
         }, client);
 
         // Update schedule with error
         const nextRunAt = this.calculateNextRun(report);
-        await this.repository.updateRunStatus(report.id, 'failed', nextRunAt, error.message, client);
+        await this.repository.updateRunStatus(report.id, 'failed', nextRunAt, failure, client);
       }
     } finally {
       client.release();
@@ -243,6 +249,8 @@ export class ScheduledReportsService {
     executor?: PoolClient
   ): Promise<{ emailSuccess: boolean; slackSuccess: boolean; error?: string }> {
     const results = { emailSuccess: false, slackSuccess: false, error: undefined as string | undefined };
+    // Why each method failed: for the server log only.
+    const failed: { email?: string; slack?: string } = {};
 
     // Email delivery
     if (report.delivery_email && report.email_recipients.length > 0) {
@@ -250,8 +258,7 @@ export class ScheduledReportsService {
         await this.deliverViaEmail(report, reportData);
         results.emailSuccess = true;
       } catch (error: any) {
-        console.error('[ScheduledReports] Email delivery failed:', error.message);
-        results.error = results.error ? `${results.error}; Email: ${error.message}` : `Email: ${error.message}`;
+        failed.email = deliveryFailureForLog(error);
       }
     }
 
@@ -262,13 +269,18 @@ export class ScheduledReportsService {
         if (outcome === 'sent') {
           results.slackSuccess = true;
         } else {
-          const message = 'Slack: no Slack webhook configured for this organization';
-          results.error = results.error ? `${results.error}; ${message}` : message;
+          failed.slack = '"no Slack webhook configured"';
         }
       } catch (error: any) {
-        console.error('[ScheduledReports] Slack delivery failed:', error.message);
-        results.error = results.error ? `${results.error}; Slack: ${error.message}` : `Slack: ${error.message}`;
+        failed.slack = deliveryFailureForLog(error);
       }
+    }
+
+    if (failed.email !== undefined || failed.slack !== undefined) {
+      results.error = storedError(reportError('scheduled_report.delivery', undefined, {
+        code: 'delivery_failed',
+        context: { org: report.organization_id, report: report.id, ...failed },
+      }));
     }
 
     return results;

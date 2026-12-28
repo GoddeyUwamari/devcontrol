@@ -1,6 +1,8 @@
 import { Request, Response, NextFunction } from 'express';
 import { ApiResponse } from '../types';
 import { AppError } from '../utils/errors';
+import { awsErrorForLog, errorStackFrames } from '../utils/aws-error-log';
+import { safeErrorFields } from '../utils/safe-error-log';
 
 /** Body-parser's error for a request body that is not valid JSON. */
 function isJsonParseError(err: unknown): boolean {
@@ -20,6 +22,11 @@ function rejectedBodyStatus(err: unknown): number | undefined {
     : undefined;
 }
 
+/** An AWS SDK error's message is AWS's text (it names roles and accounts), so only its codes are logged; any other message is redacted. */
+function loggableMessage(err: Error): string | undefined {
+  return '$metadata' in err || '$fault' in err ? awsErrorForLog(err) : safeErrorFields(err).message;
+}
+
 /**
  * The fields of an error that are logged -- never the error object itself.
  * An AppError's code is a fixed identifier, so it is logged too.
@@ -36,7 +43,7 @@ function loggableError(err: Error | AppError) {
   };
   return isJsonParseError(err)
     ? { ...fields, message: 'Invalid JSON body' }
-    : { ...fields, message: err.message, stack: err.stack };
+    : { ...fields, message: loggableMessage(err), stack: errorStackFrames(err) };
 }
 
 export const errorHandler = (

@@ -417,7 +417,10 @@ export class AWSResourcesRepository {
       [organizationId]
     );
 
-    return result.rows[0] ? toPublicDiscoveryJob(result.rows[0]) : null;
+    const row = result.rows[0];
+    if (!row) return null;
+    // As in the list below: the stored text can be AWS's own, so only its fixed text leaves here.
+    return toPublicDiscoveryJob({ ...row, error_message: publicDiscoveryErrorMessage(splitDiscoveryMessage(row.error_message).errorMessage) });
   }
 
   /**

@@ -227,7 +227,9 @@ beforeEach(() => {
     .mockResolvedValue({ insertedCount: 0 } as never);
   replaceRiSpy = jest.spyOn(CostRecommendationsRepository.prototype, 'replaceReservedInstanceRecommendations').mockResolvedValue({ deletedCount: 0, insertedCount: 0 } as never);
   createBulkSpy = jest.spyOn(CostRecommendationsRepository.prototype, 'createBulk').mockResolvedValue(0 as never);
-  syncSpy = jest.spyOn(SecurityHubSyncService.prototype, 'sync').mockResolvedValue({ status: 'stubbed' } as never);
+  syncSpy = jest.spyOn(SecurityHubSyncService.prototype, 'sync').mockResolvedValue({
+      capability: { status: 'ENABLED', region: 'us-east-1', checkedAt: new Date(), error: null }, syncStatus: 'SUCCESS', pagesProcessed: 0, findingsCount: 0, error: null,
+    } as never);
   // One finding, so an allowed scan goes on to the AI explainer and the write.
   const finding = [{ id: 'role-gate-anomaly' }];
   anomalyScanSpy = jest.spyOn(AnomalyDetectionService.prototype, 'scanForAnomalies').mockResolvedValue(finding as never);

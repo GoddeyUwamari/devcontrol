@@ -24,7 +24,8 @@ import {
   type StandardsSubscription,
   type AwsSecurityFinding,
 } from '@aws-sdk/client-securityhub';
-import { AWSClientFactory } from './aws-client-factory.service';
+import type { PublicErrorCode } from '../config/public-error-messages';
+import { publicErrorCode, reportError, storedError } from './error-reference';
 import {
   SecurityHubCapabilityResult,
   SecurityHubCapabilityStatus,
@@ -40,20 +41,20 @@ const SEVERITY_MAP: Record<string, SecurityHubFindingEvidence['severity']> = {
   INFORMATIONAL: 'informational',
 };
 
-/** Classifies a thrown AWS SDK error into the capability taxonomy, never fabricating ENABLED. */
-function classifyError(err: unknown): { status: SecurityHubCapabilityStatus; message: string } {
+/** Classifies a thrown AWS SDK error into the capability taxonomy, never fabricating ENABLED. Its text is only tested, never returned. */
+function classifyError(err: unknown): { status: SecurityHubCapabilityStatus; code: PublicErrorCode } {
   const name = (err as { name?: string })?.name ?? '';
   const message = err instanceof Error ? err.message : String(err);
 
   if (name === 'AccessDeniedException' || /AccessDenied|not authorized|UnauthorizedException/i.test(message)) {
-    return { status: 'NOT_GRANTED', message };
+    return { status: 'NOT_GRANTED', code: 'access_denied' };
   }
   // Security Hub returns InvalidAccessException when Security Hub itself isn't enabled
   // for the account/region.
   if (name === 'InvalidAccessException' || /Security Hub.*not (enabled|subscribed)/i.test(message)) {
-    return { status: 'NOT_AVAILABLE', message };
+    return { status: 'NOT_AVAILABLE', code: 'security_hub_not_enabled' };
   }
-  return { status: 'ERROR', message };
+  return { status: 'ERROR', code: publicErrorCode(err) };
 }
 
 /**
@@ -100,8 +101,8 @@ export class SecurityHubClientService {
       await client.send(new GetEnabledStandardsCommand({ MaxResults: 1 }));
       return { status: 'ENABLED', checkedAt: new Date().toISOString(), error: null };
     } catch (err: unknown) {
-      const { status, message } = classifyError(err);
-      return { status, checkedAt: new Date().toISOString(), error: message };
+      const { status, code } = classifyError(err);
+      return { status, checkedAt: new Date().toISOString(), error: storedError(reportError('security_hub.capability', err, { code })) };
     }
   }
 
@@ -131,12 +132,9 @@ export class SecurityHubClientService {
     const nameByArn = new Map(allStandards.map((s) => [s.StandardsArn, s.Name ?? s.StandardsArn ?? '']));
 
     return subscriptions
-      .filter((s): s is StandardsSubscription & { StandardsArn: string; StandardsSubscriptionArn: string } =>
-        !!s.StandardsArn && !!s.StandardsSubscriptionArn
-      )
+      .filter((s): s is StandardsSubscription & { StandardsArn: string } => !!s.StandardsArn)
       .map((s) => ({
         standardsArn: s.StandardsArn,
-        standardsSubscriptionArn: s.StandardsSubscriptionArn,
         name: nameByArn.get(s.StandardsArn) ?? s.StandardsArn,
         enabled: true, // GetEnabledStandards only ever returns subscriptions that exist/are enabled
       }));

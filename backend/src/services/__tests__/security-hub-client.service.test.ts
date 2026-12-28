@@ -27,6 +27,7 @@ describe('SecurityHubClientService.checkCapability', () => {
     const client = withMockedSend(jest.fn().mockRejectedValue(err));
     const result = await SecurityHubClientService.checkCapability(client);
     expect(result.status).toBe('NOT_GRANTED');
+    expect(result.error).toMatch(/^access_denied DC-[A-Z]{12}$/);
   });
 
   it('returns NOT_AVAILABLE when Security Hub is not enabled for the account', async () => {
@@ -36,6 +37,7 @@ describe('SecurityHubClientService.checkCapability', () => {
     const client = withMockedSend(jest.fn().mockRejectedValue(err));
     const result = await SecurityHubClientService.checkCapability(client);
     expect(result.status).toBe('NOT_AVAILABLE');
+    expect(result.error).toMatch(/^security_hub_not_enabled DC-[A-Z]{12}$/);
   });
 
   it('returns ERROR — never FAIL, never ENABLED — on an unrecognized/throttling failure', async () => {
@@ -43,7 +45,7 @@ describe('SecurityHubClientService.checkCapability', () => {
     const client = withMockedSend(jest.fn().mockRejectedValue(err));
     const result = await SecurityHubClientService.checkCapability(client);
     expect(result.status).toBe('ERROR');
-    expect(result.error).toContain('Rate exceeded');
+    expect(result.error).toMatch(/^throttled DC-[A-Z]{12}$/);
   });
 });
 
@@ -66,7 +68,6 @@ describe('SecurityHubClientService.getEnabledStandards', () => {
     expect(standards).toEqual([
       {
         standardsArn: 'arn:aws:securityhub:us-east-1::standards/cis-aws-foundations-benchmark/v/5.0.0',
-        standardsSubscriptionArn: 'sub-arn-1',
         name: 'CIS AWS Foundations Benchmark v5.0.0',
         enabled: true,
       },

@@ -57,7 +57,10 @@ function expectSafe(body: unknown) {
   for (const fragment of FORBIDDEN) expect(text).not.toContain(fragment);
   // Nothing from the error object rides along in a nested field.
   const record = body as Record<string, unknown>;
-  expect(Object.keys(record).sort()).toEqual(['data', 'error', 'success'].filter((k) => k in record).sort());
+  expect(Object.keys(record).sort()).toEqual(['code', 'data', 'error', 'reference', 'success'].filter((k) => k in record).sort());
+  // A fixed code and an opaque reference: neither can hold anything of the error's.
+  if (record.code !== undefined) expect(record.code).toMatch(/^(internal|access_denied)$/);
+  if (record.reference !== undefined) expect(record.reference).toMatch(/^DC-[A-Z]{12}$/);
   if (record.data !== undefined) expect(record.data).toEqual({ workflowId: WORKFLOW_ID });
 }
 
@@ -157,7 +160,10 @@ describe('execute-remediation failure responses are fixed text', () => {
     execute.mockRejectedValueOnce(err);
     const res = await run();
     expect(res.statusCode).toBe(500);
-    expect(res.body).toEqual({ success: false, error: EXECUTE_REMEDIATION_FAILED, data: { workflowId: WORKFLOW_ID } });
+    expect(res.body).toEqual({
+      success: false, error: EXECUTE_REMEDIATION_FAILED, data: { workflowId: WORKFLOW_ID },
+      code: expect.stringMatching(/^(internal|access_denied)$/), reference: expect.stringMatching(/^DC-[A-Z]{12}$/),
+    });
     expectSafe(res.body);
     expectSafeLogs();
     expect(updateStatus).not.toHaveBeenCalled();

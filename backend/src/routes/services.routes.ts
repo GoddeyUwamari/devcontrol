@@ -26,6 +26,8 @@ import { displayIssue } from '../services/finding-display';
 import { rightsizingVisibleFor, visibleCostFindingSql } from '../services/cost-finding-visibility';
 import { inventoryCost, inventoryCostColumns } from '../services/inventory-cost';
 import { awsErrorForLog } from '../utils/aws-error-log';
+import { errorResponse, reportError, reportStoredRow } from '../services/error-reference';
+import { publicDiscoveryErrorMessage } from '../services/discovery-job-messages';
 
 const router = Router();
 const controller = new ServicesController();
@@ -934,8 +936,7 @@ router.get('/stats', authenticateToken, async (req: Request, res: Response): Pro
       },
     });
   } catch (err: any) {
-    console.error('[Services/stats]', err);
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json(errorResponse(reportError('services.stats', err, { context: { org: req.organizationId } })));
   }
 });
 
@@ -962,6 +963,22 @@ async function discoverRegionsChecked(orgId: string, jobId: string, multiRegionA
   }
 }
 
+/** A stored step error that holds a code and nothing else ("EC2: access_denied"): safe to log. */
+const CODED_STEP = /^[A-Za-z0-9 ]{2,40}: [a-z_]{1,40}$/;
+
+/**
+ * The discover answer's errors: the discovery jobs list's fixed text, never a step's
+ * own (PR-P2), with one reference for the job. A joined scan answers from its stored
+ * job, which an older release may have written, so both paths go through here.
+ */
+function discoverErrors(result: { job_id: string; errors: string[] }): { errors: string[]; errorCode?: string; errorReference?: string } {
+  const text = publicDiscoveryErrorMessage(result.errors.join('; '));
+  if (text === null) return { errors: [] };
+  const steps = result.errors.filter((step) => CODED_STEP.test(step)).join('; ');
+  const { code, reference } = reportStoredRow('discovery.job', result.job_id, 'discovery_incomplete', steps || 'stored text withheld', { failed: result.errors.length });
+  return { errors: [`${text} Reference: ${reference}.`], errorCode: code, errorReference: reference };
+}
+
 router.post('/discover', authenticateToken, requireMember, checkDiscoveryLimit, discoveryRateLimiter, async (req: Request, res: Response): Promise<void> => {
   try {
     const orgId = req.organizationId;
@@ -977,7 +994,7 @@ router.post('/discover', authenticateToken, requireMember, checkDiscoveryLimit, 
       message:    `Discovery complete — ${result.resources_discovered} new, ${result.resources_updated} updated`,
       discovered: result.resources_discovered,
       updated:    result.resources_updated,
-      errors:     result.errors,
+      ...discoverErrors(result),
       warnings:   result.warnings ?? [],
       jobId:      result.job_id,
       // Multi-region PR 2: how this scan's regions came out, for a flagged organization
@@ -1011,7 +1028,8 @@ router.post('/discover', authenticateToken, requireMember, checkDiscoveryLimit, 
     }
     // The real error is logged above; AWS messages can name ARNs and account
     // IDs, so the response carries only a fixed message.
-    res.status(500).json({ success: false, error: 'Discovery failed. Please try again later.' });
+    const { code, reference } = reportError('discovery.run', err, { context: { org: req.organizationId } });
+    res.status(500).json({ success: false, error: 'Discovery failed. Please try again later.', code, reference });
   }
 });
 

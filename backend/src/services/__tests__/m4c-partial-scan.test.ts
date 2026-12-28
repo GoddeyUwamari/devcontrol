@@ -530,7 +530,7 @@ describe('AC-3 G2/G3/G5/G8: discovery never reconciles a source that did not ans
     const result = await service.discoverAllResources(orgId);
 
     expect(await resourceRow(orgId, EBS_ARN)).toMatchObject({ status: 'active', missing_scan_count: 1 });
-    expect(result.errors).toEqual(expect.arrayContaining([expect.stringMatching(/^EBS: AWS call exceeded/), expect.stringMatching(/^Resource Explorer: /)]));
+    expect(result.errors).toEqual(expect.arrayContaining([expect.stringMatching(/^EBS: aws_unavailable$/), expect.stringMatching(/^Resource Explorer: /)]));
   });
 
   it('G2: an S3 listing cut off at its page limit reconciles no bucket', async () => {
