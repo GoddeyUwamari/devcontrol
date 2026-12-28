@@ -1,7 +1,8 @@
 /**
- * Deleting a workspace (soft-delete PR 1), over the real routes (real
- * authenticate middleware, real database), with STS, the permission probes and
- * the discovery kickoff stubbed:
+ * Deleting a workspace (soft-delete PR 1), over HTTP (real authenticate
+ * middleware, real database), with STS, the permission probes and the discovery
+ * kickoff stubbed. The real delete route is refused by FD-18, which the first
+ * test pins; the deletes below go to the real controller on a test-only app:
  *   - the delete and the retirement of its AWS connection are one transaction;
  *   - connect against delete, in both orders;
  *   - lock timeout, deadlock, two deletes at once, a service insert in flight;
@@ -15,7 +16,11 @@ import { Pool, PoolClient } from 'pg';
 import awsRoutes, { connectTestHooks, resetConnectTestHooks } from '../aws.routes';
 import organizationRoutes from '../organizations.routes';
 import { pool as appPool } from '../../config/database';
+import { organizationController } from '../../controllers/organization.controller';
+import { authenticate } from '../../middleware/auth.middleware';
+import { requireOwner } from '../../middleware/rbac.middleware';
 import { authService } from '../../services/auth.service';
+import { organizationService } from '../../services/organization.service';
 import { AWSResourceDiscoveryService } from '../../services/awsResourceDiscovery';
 import { AWS_CONNECTION_LOCK_KEY_SQL, lockConnectionShared } from '../../services/aws-connection-fence';
 import * as fence from '../../services/aws-connection-fence';
@@ -66,19 +71,41 @@ const UNCHANGED = { deleted_at: null, status: 'active', disconnected_at: null, d
 
 let server: http.Server;
 let baseUrl: string;
+let closureServer: http.Server;
+let closureBaseUrl: string;
 let discover: jest.SpyInstance;
 const savedPlatformAccountId = process.env.AWS_ACCOUNT_ID;
 
 /** One request as the workspace's owner. The token names the workspace, so concurrent requests can differ. */
-async function request(ws: Workspace, method: string, path: string, body?: unknown) {
-  const res = await fetch(`${baseUrl}${path}`, {
+async function request(ws: Workspace, method: string, path: string, body?: unknown, base = baseUrl) {
+  const res = await fetch(`${base}${path}`, {
     method, headers: { Authorization: `Bearer ${ws.orgId}|${ws.userId}`, 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   return { status: res.status, body: (await res.json()) as any };
 }
-const del = (ws: Workspace) => request(ws, 'DELETE', `/organizations/${ws.orgId}`);
+/** The real route, where FD-18 refuses. */
+const delOnRealRoute = (ws: Workspace) => request(ws, 'DELETE', `/organizations/${ws.orgId}`);
+/** The real controller, on the test-only app. */
+const del = (ws: Workspace) => request(ws, 'DELETE', `/organizations/${ws.orgId}`, undefined, closureBaseUrl);
 const connect = (ws: Workspace, accountId = accountIdFor()) => request(ws, 'POST', '/aws/accounts', { roleArn: roleArn(accountId) });
+
+async function listen(app: express.Express): Promise<{ server: http.Server; baseUrl: string }> {
+  const listening = http.createServer(app);
+  await new Promise<void>((resolve) => listening.listen(0, '127.0.0.1', resolve));
+  const address = listening.address();
+  return { server: listening, baseUrl: `http://127.0.0.1:${typeof address === 'object' && address ? address.port : 0}/api` };
+}
+
+/**
+ * Test-only: closure is refused in production by FD-18; this exercises #457's controller paths for when closure is re-enabled.
+ */
+function closureTestApp(): express.Express {
+  const app = express();
+  app.use(express.json());
+  app.delete('/api/organizations/:id', authenticate, requireOwner, organizationController.deleteOrganization.bind(organizationController));
+  return app;
+}
 
 beforeAll(async () => {
   process.env.AWS_ACCOUNT_ID = '123456789012';
@@ -88,16 +115,14 @@ beforeAll(async () => {
   app.use(express.json());
   app.use('/api/aws', awsRoutes);
   app.use('/api/organizations', organizationRoutes);
-  server = http.createServer(app);
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const address = server.address();
-  baseUrl = `http://127.0.0.1:${typeof address === 'object' && address ? address.port : 0}/api`;
+  ({ server, baseUrl } = await listen(app));
+  ({ server: closureServer, baseUrl: closureBaseUrl } = await listen(closureTestApp()));
 });
 
 afterAll(async () => {
   if (savedPlatformAccountId === undefined) delete process.env.AWS_ACCOUNT_ID;
   else process.env.AWS_ACCOUNT_ID = savedPlatformAccountId;
-  await new Promise<void>((resolve) => server.close(() => resolve()));
+  for (const s of [server, closureServer]) await new Promise<void>((resolve) => s.close(() => resolve()));
   for (const table of ['aws_accounts', 'aws_connect_sessions']) await pool.query(`DELETE FROM ${table} WHERE org_id = ANY($1)`, [orgIds]);
   await pool.query('DELETE FROM services WHERE organization_id = ANY($1)', [orgIds]);
   await pool.query('DELETE FROM organization_memberships WHERE organization_id = ANY($1)', [orgIds]);
@@ -168,6 +193,19 @@ function interceptSql(intercept: (sql: string, client: PoolClient) => unknown): 
     return client;
   }) as never);
 }
+
+describe('DELETE /api/organizations/:id on the real route', () => {
+  it('is refused by FD-18: the exact 409, the delete service is never called, nothing changed', async () => {
+    const ws = await workspace();
+    await seedConnection(ws.orgId);
+    const deleteService = jest.spyOn(organizationService, 'deleteOrganization');
+    expect(await delOnRealRoute(ws)).toEqual({ status: 409, body: {
+      success: false, code: 'WORKSPACE_CLOSURE_UNAVAILABLE',
+      error: 'Closing a workspace in the app is temporarily unavailable. Nothing was changed. To close your workspace, contact support at support@getdevcontrol.com.' } });
+    expect(deleteService).not.toHaveBeenCalled();
+    expect(await state(ws.orgId)).toEqual(UNCHANGED);
+  });
+});
 
 describe('DELETE /api/organizations/:id: one transaction', () => {
   it('deletes the workspace and retires its connection at the same instant, naming who asked', async () => {
@@ -246,7 +284,6 @@ describe('delete under concurrency', () => {
   it('deleting again changes no timestamp', async () => {
     const ws = await workspace();
     await seedConnection(ws.orgId);
-    const { organizationService } = await import('../../services/organization.service');
     await organizationService.deleteOrganization(ws.orgId, ws.userId);
     const first = await state(ws.orgId);
     await organizationService.deleteOrganization(ws.orgId, ws.userId);
