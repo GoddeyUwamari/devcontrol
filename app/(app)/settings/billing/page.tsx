@@ -316,6 +316,12 @@ export default function BillingPage() {
                     {awsResources !== null && resourceLimit !== null && (
                       <Progress value={resourceUsagePercent} className="h-2" />
                     )}
+                    {/* L7 (F1, F2): directly under the bar, before the PR-6 lines, whose locked order is unchanged. */}
+                    {awsResources !== null && resourceLimit !== null && (
+                      <p className="text-xs text-muted-foreground" data-testid="billing-regions-line">
+                        {PLAN_COUNT_COPY.regionsCounted}
+                      </p>
+                    )}
                     {awsResources !== null && (awsResources.notCountedFromEarlierScans ?? 0) > 0 && (
                       <p className="text-xs text-muted-foreground" data-testid="billing-earlier-scan-line">
                         {EARLIER_SCAN_COPY.billingLine}
