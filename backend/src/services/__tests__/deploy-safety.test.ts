@@ -175,7 +175,14 @@ mkdir -p node_modules && echo fresh > node_modules/.fresh-install
   );
   writeExecutable(path.join(bin, 'pm2'), `echo "pm2 $*" >> "${sb.log}"\n`);
   writeExecutable(path.join(bin, 'chgrp'), `echo "chgrp $*" >> "${sb.log}"\n`);
-  writeExecutable(path.join(bin, 'node'), `echo "node $*" >> "${sb.log}"\nexit 1\n`);
+  // node: only the production-mode check may run; it passes unless FAIL_MODE_CHECK is set.
+  writeExecutable(
+    path.join(bin, 'node'),
+    `echo "node $*" >> "${sb.log}"
+case "$1" in */dist/deploy/verify-production-mode.js) [ -z "$FAIL_MODE_CHECK" ]; exit ;; esac
+exit 1
+`
+  );
   // df -Pk <path>: POSIX format, available KiB from FAKE_DF_AVAIL_KIB.
   writeExecutable(
     path.join(bin, 'df'),
@@ -452,6 +459,30 @@ describe('deploy-backend SSM command (executes the real jq-built command list fr
     expectPersistentIntact(sb, before);
   });
 
+  it('checks the mode of the restarted process for this SHA after the restart and before pm2 save', () => {
+    const sb = makeSandbox();
+    seedBackend(sb);
+    const { log } = runOnSandbox(sb, params.commands, { FAKE_DF_AVAIL_KIB: ENOUGH_KIB });
+    const check = log.indexOf(`node ${sb.app}/backend/dist/deploy/verify-production-mode.js ${SHA}`);
+    expect(check).toBeGreaterThan(log.indexOf('pm2 restart devcontrol-api --update-env'));
+    expect(check).toBeLessThan(log.indexOf('pm2 save'));
+  });
+
+  it('a running API that is not in production mode fails the deploy, with no "untouched" marker, so rollback runs', () => {
+    const sb = makeSandbox();
+    seedBackend(sb);
+    const { status, stdout, log } = runOnSandbox(sb, params.commands, { FAKE_DF_AVAIL_KIB: ENOUGH_KIB, FAIL_MODE_CHECK: '1' });
+    expect(status).not.toBe(0);
+    expect(stdout).not.toContain('DEPLOY_ABORTED_BEFORE_LIVE_CHANGES');
+    expect(stdout).not.toContain('Backend deployed');
+    expect(log).not.toContain('pm2 save');
+  });
+
+  it('only the deploy job builds a production-mode release', () => {
+    expect(extractStep(BACKEND.job, 'Build backend')).toMatch(/\n {10}RELEASE_NODE_ENV: production\n?/);
+    expect(ciYml.match(/^\s*RELEASE_NODE_ENV:/gm)).toHaveLength(1);
+  });
+
   it.each([
     ['the dist tarball download', 'dist.tar.gz'],
     ['a manifest download after extraction', 'package-lock.json'],
@@ -662,6 +693,29 @@ if [ "$1" = restart ]; then nohup sleep 60 >/dev/null 2>&1 </dev/null & echo $! 
       expect(fs.readFileSync(path.join(sb.app, 'backend/dist/index.js'), 'utf8')).toBe('PREVIOUS RELEASE');
       expect(log).toContain('sudo pm2 restart devcontrol-api --update-env');
       expect(isLocked(sb)).toBe(false);
+    });
+
+    it.each(['true', 'false'] as const)('rollback to a release older than the production-mode build succeeds and says so (workspace artifacts: %s)', (ws) => {
+      const sb = makeSandbox();
+      seedBackend(sb);
+      seedPrevious(sb);
+      const { status, stdout, log } = runOnSandbox(sb, rollbackParams(ws).commands, {});
+      expect(status).toBe(0);
+      expect(stdout).toContain('WARNING: this release predates the production-mode build.');
+      expect(log.some((l) => l.startsWith('node '))).toBe(false);
+    });
+
+    it('rollback to a production-mode release checks the mode for that SHA, and fails when it is wrong', () => {
+      for (const FAIL_MODE_CHECK of ['', '1']) {
+        const sb = makeSandbox();
+        seedBackend(sb);
+        seedPrevious(sb);
+        tarFromFiles(path.join(sb.fixtures, `backend/${PREV}/dist.tar.gz`), { 'deploy/verify-production-mode.js': '// check' });
+        const { status, stdout, log } = runOnSandbox(sb, rollbackParams('true').commands, { FAIL_MODE_CHECK });
+        expect(log).toContain(`node ${sb.app}/backend/dist/deploy/verify-production-mode.js ${PREV}`);
+        expect(status === 0).toBe(FAIL_MODE_CHECK === '');
+        expect(stdout).not.toContain('WARNING');
+      }
     });
 
     it('rollback times out on the lock: ROLLBACK_NOT_STARTED, nothing run, live release untouched', () => {

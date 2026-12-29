@@ -30,6 +30,14 @@ function loggableMessage(err: Error): string | undefined {
 }
 
 /**
+ * Whether a customer-facing answer may carry an unexpected error's own text:
+ * only where NODE_ENV says development or test. Unset or anything else hides it.
+ */
+function showsRawErrors(): boolean {
+  return process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test';
+}
+
+/**
  * The fields of an error that are logged -- never the error object itself.
  * An AppError's code is a fixed identifier, so it is logged too.
  * A JSON parse error's message and stack quote the request body, so a fixed
@@ -91,10 +99,11 @@ export const errorHandler = (
       errorCode = 'BAD_REQUEST';
       errorMessage = 'Invalid request body';
     }
+  } else if (showsRawErrors()) {
+    errorMessage = err.message;
   } else {
-    errorMessage = process.env.NODE_ENV === 'production'
-      ? 'Internal server error'
-      : err.message;
+    res.status(500).json(errorResponse(reportError('http.unhandled', err)));
+    return;
   }
 
   const response: ApiResponse = {
