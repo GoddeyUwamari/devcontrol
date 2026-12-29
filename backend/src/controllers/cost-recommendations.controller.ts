@@ -9,7 +9,8 @@ import costOptimizationService from '../services/cost-optimization.service';
 import { RemediationService, REGION_MISMATCH_PREFIX, SELF_PROTECTION_PUBLIC_MESSAGE } from '../services/remediation.service';
 import { STOP_NOT_ELIGIBLE_PUBLIC_MESSAGE, isStopRefusal } from '../services/stop-instance-eligibility';
 import { publicWorkflow } from '../services/remediation-log';
-import { reportError } from '../services/error-reference';
+import { errorResponse, reportError } from '../services/error-reference';
+import { connectionFailure, isStoredConnectionFailure, storedConnectionFailureText, storedRunFailure } from '../services/cost-run-failure';
 import { logRemediationError, publicRemediationMessage } from '../services/remediation-public-message';
 import { isPlatformAwsCredentialsUnavailable, PLATFORM_AWS_CREDENTIALS_UNAVAILABLE, PLATFORM_AWS_UNAVAILABLE_MESSAGE } from '../services/platform-sts';
 import { pool } from '../config/database';
@@ -81,7 +82,7 @@ function decisionActor(req: Request, source: CostDecisionActor['source']): CostD
  * see cost_analysis_runs.error_message's column comment in
  * 202609060900_create_cost_analysis_runs.sql.
  */
-function classifyRunFailureMessage(rawMessage: string | null): string | null {
+function classifyRunFailureMessage(rawMessage: string | null, runId: string): string | null {
   if (!rawMessage) return null;
   if (rawMessage.includes('COST_RESULTS_NOT_SAVED')) return COST_RESULTS_NOT_SAVED_MESSAGE;
   if (rawMessage.includes('COST_CHECKS_FAILED')) return COST_CHECKS_FAILED_MESSAGE;
@@ -89,9 +90,7 @@ function classifyRunFailureMessage(rawMessage: string | null): string | null {
   if (rawMessage.includes(PLATFORM_AWS_CREDENTIALS_UNAVAILABLE)) {
     return PLATFORM_AWS_UNAVAILABLE_MESSAGE;
   }
-  if (rawMessage.includes('AWS_NOT_CONNECTED')) {
-    return 'No AWS account connected for this organization.';
-  }
+  if (isStoredConnectionFailure(rawMessage)) return storedConnectionFailureText(rawMessage, runId);
   if (rawMessage.includes('not enabled')) {
     return 'AWS Cost Explorer or CloudWatch is not enabled for this account.';
   }
@@ -109,8 +108,8 @@ function classifyRunFailureMessage(rawMessage: string | null): string | null {
  */
 export function failedBeforeAnyWrite(rawMessage: string | null): boolean {
   if (!rawMessage) return false;
-  return ['COST_RESULTS_NOT_SAVED', 'COST_CHECKS_FAILED', 'SCAN_BUSY', PLATFORM_AWS_CREDENTIALS_UNAVAILABLE, 'AWS_NOT_CONNECTED']
-    .some((code) => rawMessage.includes(code));
+  return isStoredConnectionFailure(rawMessage) ||
+    ['COST_RESULTS_NOT_SAVED', 'COST_CHECKS_FAILED', 'SCAN_BUSY', PLATFORM_AWS_CREDENTIALS_UNAVAILABLE].some((code) => rawMessage.includes(code));
 }
 
 /** The scan result banner's facts for one run row (cost-run-result.ts). */
@@ -142,7 +141,7 @@ function legacyRunStatus(run: CostAnalysisRun): 'running' | 'completed' | 'faile
 function runMessage(run: CostAnalysisRun): string | null {
   if (run.run_state === 'partial') return PARTIAL_RUN_MESSAGE;
   if (run.run_state === 'interrupted') return INTERRUPTED_RUN_MESSAGE;
-  return run.run_state === 'failed' ? classifyRunFailureMessage(run.error_message) : null;
+  return run.run_state === 'failed' ? classifyRunFailureMessage(run.error_message, run.id) : null;
 }
 
 export class CostRecommendationsController {
@@ -689,7 +688,7 @@ export class CostRecommendationsController {
           if (isLeaseLost(error) || isConnectionChanged(error)) {
             await analysisRunsRepository.markInterrupted(runId, organizationIdForRun);
           } else {
-            await analysisRunsRepository.markFailed(runId, organizationIdForRun, error?.message || 'Unknown error', failureDetail);
+            await analysisRunsRepository.markFailed(runId, organizationIdForRun, storedRunFailure(error, organizationIdForRun), failureDetail);
           }
         } catch (trackingErr) {
           console.error('Failed to mark cost_analysis_runs failed (non-fatal):', trackingErr);
@@ -735,6 +734,15 @@ export class CostRecommendationsController {
         return;
       }
 
+      // An account is connected, but its role couldn't be used: broken, or AWS couldn't take
+      // it just now. The code's own text says which, with the reference the run stores.
+      const connection = connectionFailure(error, organizationIdForRun);
+      if (connection) {
+        res.status(connection.code === 'connection_failed' ? 400 : 500).json(errorResponse(connection));
+        return;
+      }
+
+      // No account at all: removed after the guard above read it.
       if (error.message && error.message.includes('AWS_NOT_CONNECTED')) {
         const response: ApiResponse = {
           success: false,

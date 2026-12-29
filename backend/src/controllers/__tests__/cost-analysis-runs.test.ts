@@ -168,7 +168,6 @@ describe('CostRecommendationsController.analyze -> cost_analysis_runs tracking',
     const { req, res } = mockReqRes(orgId);
     await controller.analyze(req, res);
 
-    // Existing HTTP error-response behavior is unchanged by this change.
     expect(res.status).toHaveBeenCalledWith(400);
 
     const runs = await fetchRuns(orgId);
@@ -177,8 +176,8 @@ describe('CostRecommendationsController.analyze -> cost_analysis_runs tracking',
     expect(runs[0].completed_at).not.toBeNull();
     expect(runs[0].recommendations_found).toBeNull();
     expect(runs[0].total_potential_savings).toBeNull();
-    // Full raw error preserved server-side for diagnostics.
-    expect(runs[0].error_message).toContain('AWS_NOT_CONNECTED');
+    // The failure's code and reference; the safe detail is in the server log (PR-P2 re-check R1).
+    expect(runs[0].error_message).toMatch(/^connection_failed DC-[A-Z]{12}$/);
   });
 
   it('2b. the platform identity unavailable: 503 and "try again", not "no AWS account connected", in the response and the run history', async () => {

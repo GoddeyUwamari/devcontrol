@@ -26,7 +26,7 @@ const source = readFileSync(join(__dirname, '..', 'awsResourceDiscovery.ts'), 'u
  * from REGIONAL_LISTINGS (one shared helper for every region), read here from the
  * table itself.
  */
-const REGIONAL_PUSH = 'ctx.errors.push(`${prefix}: ${publicErrorCode(error)}`)';
+const REGIONAL_PUSH = 'ctx.errors.push(`${prefix}: ${inventoryStepCode(ctx, prefix, error)}`)';
 const regionalPrefixes = [...source.matchAll(/^\s+(?:\w+|'[\w-]+'): \{ label: '[^']+', prefix: '([^']+)' \},$/gm)].map((m) => `${m[1]}: `);
 
 describe('readiness discovery gate -- pinned to runDiscovery() error format', () => {
@@ -76,7 +76,7 @@ describe('readiness discovery gate -- pinned to runDiscovery() error format', ()
   });
 
   it('a fatal error is written as a fixed unprefixed message, which the gate treats as unrecognized', () => {
-    expect(source).toMatch(/SET status = \$1, completed_at = NOW\(\), error_message = \$2[\s\S]{0,80}\['failed', fatalDiscoveryErrorMessage\(error\), jobId\]/);
+    expect(source).toMatch(/SET status = \$1, completed_at = NOW\(\), error_message = \$2[\s\S]{0,80}\['failed', fatalDiscoveryErrorMessage\(error, organizationId\), jobId\]/);
     for (const errorMessage of [DISCOVERY_FAILED_MESSAGE, PLATFORM_AWS_UNAVAILABLE_MESSAGE]) {
       const run = { id: 'run', status: 'failed' as const, startedAt: new Date(), completedAt: new Date(), resourceTypes: ['ec2', 'rds'], errorMessage };
       for (const type of ['ec2', 'rds'] as const) {

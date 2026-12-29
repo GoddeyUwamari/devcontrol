@@ -48,7 +48,7 @@ import {
 import { AWSClients, isComputeOptimizerEligible } from './aws-client-factory.service';
 import { ScanContext } from './scan-context';
 import { isPlatformAwsCredentialsUnavailable, PLATFORM_AWS_UNAVAILABLE_MESSAGE } from './platform-sts';
-import { COST_NO_CHECK_COMPLETED, DISCOVERY_FAILED_MESSAGE, TEMPORARY_AWS_CODES } from './discovery-job-messages';
+import { COST_NO_CHECK_COMPLETED, DISCOVERY_FAILED_MESSAGE, DISCOVERY_JOB_SURFACE, TEMPORARY_AWS_CODES } from './discovery-job-messages';
 import { createAwsBackupEvidenceCache, checkEBSBackupCoverage, BackupEvidenceResult } from './aws-backup-evidence.util';
 import {
   AWSResource,
@@ -248,8 +248,9 @@ import {
   addToS3EvaluationTally,
   formatS3EvaluationTally,
 } from './s3-security-evaluation';
-import { publicErrorCode } from './error-reference';
-import { publicErrorMessage } from '../config/public-error-messages';
+import { storedRunFailure } from './cost-run-failure';
+import { publicErrorCode, publicErrorText, reportError, reportStoredStep } from './error-reference';
+import { publicErrorMessage, type PublicErrorCode } from '../config/public-error-messages';
 import { awsErrorForLog, awsErrorLogFields, errorStackFrames } from '../utils/aws-error-log';
 import { TIER_RESOURCE_TYPES } from '../config/plan-resource-types';
 
@@ -266,11 +267,24 @@ export { DISCOVERY_FAILED_MESSAGE };
  * finishing. Unprefixed, so the readiness discovery gate still treats it as
  * an unrecognized failure (observability-readiness.service.ts).
  */
-export function fatalDiscoveryErrorMessage(error: unknown): string {
+export function fatalDiscoveryErrorMessage(error: unknown, organizationId?: string): string {
   if (isPlatformAwsCredentialsUnavailable(error)) return PLATFORM_AWS_UNAVAILABLE_MESSAGE;
   const code = publicErrorCode(error);
+  // The clock, not the connection: the live answer's own text and reference (reportError
+  // gives one error one reference), as that text asks for the reference.
+  if (code === 'request_expired') return publicErrorText(reportError('discovery.run', error, { context: { org: organizationId } }));
   const temporary = TEMPORARY_AWS_CODES.find((known) => known === code);
   return temporary ? publicErrorMessage(temporary) : DISCOVERY_FAILED_MESSAGE;
+}
+
+/** A failed step's code, for the job's error text; what AWS answered goes to the server log only, redacted, under the job's reference. */
+const stepCode = (jobId: string, organizationId: string, step: string, error: unknown): PublicErrorCode =>
+  reportStoredStep(DISCOVERY_JOB_SURFACE, jobId, step, error, { org: organizationId });
+
+/** stepCode for a region's inventory: only the steps whose errors reach the job's error text are logged under its reference. */
+function inventoryStepCode(ctx: RegionInventory, step: string, error: unknown): PublicErrorCode {
+  const reachesJob = !ctx.run || HOME_READINESS_PREFIXES.includes(`${step}: `);
+  return ctx.jobId !== undefined && reachesJob ? stepCode(ctx.jobId, ctx.organizationId, step, error) : publicErrorCode(error);
 }
 
 /**
@@ -370,6 +384,8 @@ interface RegionInventory {
   checkBackupEvidence: (resourceArn: string) => Promise<BackupEvidenceResult>;
   /** Set in a multi-region scan only. */
   run?: RegionRun;
+  /** The scan's job, for the home region only: the one region whose errors reach the job's error text. */
+  jobId?: string;
 }
 
 /** How one region of a multi-region scan ended. */
@@ -575,7 +591,7 @@ export class AWSResourceDiscoveryService {
         outcome.status = failedSourceStatus(error);
         console.error(`❌ [Discovery] ${prefix} discovery failed:`, awsErrorForLog(error));
       }
-      ctx.errors.push(`${prefix}: ${publicErrorCode(error)}`);
+      ctx.errors.push(`${prefix}: ${inventoryStepCode(ctx, prefix, error)}`);
     }
   }
 
@@ -732,7 +748,7 @@ export class AWSResourceDiscoveryService {
         outcome.status = 'failed';
         if (ctx.run) outcome.reason = classifyRegionFailure(error).reason;
         console.error(`❌ [Discovery] Resource Explorer generic upsert failed:`, ctx.run ? error?.name : awsErrorForLog(error));
-        ctx.errors.push(`Resource Explorer inventory: ${publicErrorCode(error)}`);
+        ctx.errors.push(`Resource Explorer inventory: ${inventoryStepCode(ctx, 'Resource Explorer inventory', error)}`);
       }
 
       try {
@@ -744,7 +760,7 @@ export class AWSResourceDiscoveryService {
       } catch (error: any) {
         abortIfLeaseLost(error);
         console.error(`❌ [Discovery] DynamoDB enrichment failed:`, awsErrorForLog(error));
-        ctx.errors.push(`DynamoDB enrichment: ${publicErrorCode(error)}`);
+        ctx.errors.push(`DynamoDB enrichment: ${inventoryStepCode(ctx, 'DynamoDB enrichment', error)}`);
       }
 
       try {
@@ -756,7 +772,7 @@ export class AWSResourceDiscoveryService {
       } catch (error: any) {
         abortIfLeaseLost(error);
         console.error(`❌ [Discovery] Aurora cluster enrichment failed:`, awsErrorForLog(error));
-        ctx.errors.push(`Aurora cluster enrichment: ${publicErrorCode(error)}`);
+        ctx.errors.push(`Aurora cluster enrichment: ${inventoryStepCode(ctx, 'Aurora cluster enrichment', error)}`);
       }
 
       if (!searchResult.complete) {
@@ -786,7 +802,7 @@ export class AWSResourceDiscoveryService {
         } catch (error: any) {
           abortIfLeaseLost(error);
           console.error(`❌ [Discovery] Reconciliation failed:`, ctx.run ? error?.name : awsErrorForLog(error));
-          ctx.errors.push(`Reconciliation: ${publicErrorCode(error)}`);
+          ctx.errors.push(`Reconciliation: ${inventoryStepCode(ctx, 'Reconciliation', error)}`);
         }
       }
     } else {
@@ -809,7 +825,7 @@ export class AWSResourceDiscoveryService {
       // Without the flag this is the job's error text (internal: the jobs API returns only
       // a fixed sentence for it, discovery-job-messages.ts). Region-access PR (b): it no
       // longer fails the job (runDiscovery's discoveryFailed); the job's warning says it.
-      ctx.errors.push(`Resource Explorer: ${publicErrorCode(searchResult.cause)}`);
+      ctx.errors.push(`Resource Explorer: ${inventoryStepCode(ctx, 'Resource Explorer', searchResult.cause)}`);
     }
     return { outcome, terminated };
   }
@@ -846,7 +862,7 @@ export class AWSResourceDiscoveryService {
     } catch (error: any) {
       abortIfLeaseLost(error);
       console.error(`❌ [Discovery] EBS reconciliation failed:`, ctx.run ? error?.name : awsErrorForLog(error));
-      ctx.errors.push(`EBS reconciliation: ${publicErrorCode(error)}`);
+      ctx.errors.push(`EBS reconciliation: ${inventoryStepCode(ctx, 'EBS reconciliation', error)}`);
       return 0;
     }
   }
@@ -973,6 +989,7 @@ export class AWSResourceDiscoveryService {
           ebsArnsFound: new Set<string>(),
           checkBackupEvidence: createAwsBackupEvidenceCache(clients.backup!),
           run,
+          jobId: region === scanContext.region ? jobId : undefined,
         };
         await this.listRegionTypes(ctx, REGIONAL_TYPES, null);
         if (region === scanContext.region) {
@@ -1191,6 +1208,7 @@ export class AWSResourceDiscoveryService {
    * (its status, region_incomplete), never the job's.
    */
   private async multiRegionSecurityScan(args: {
+    jobId: string;
     organizationId: string;
     scan: LeaseSession;
     scanContext: ScanContext;
@@ -1214,7 +1232,7 @@ export class AWSResourceDiscoveryService {
     const iamObservation = await scanner.checkIAMSecurity(homeClients.iam!).catch((error: any) => {
       if (isScanDeadline(error)) return { category: 'iam' as const, complete: false, issues: [] };
       console.error(`❌ [Discovery] IAM security scan failed:`, awsErrorForLog(error));
-      args.errors.push(`IAM security scan: ${publicErrorCode(error)}`);
+      args.errors.push(`IAM security scan: ${stepCode(args.jobId, organizationId, 'IAM security scan', error)}`);
       return { category: 'iam' as const, complete: false, issues: [] };
     });
     if (scanDeadline.stoppedDuring('iam')) {
@@ -1871,6 +1889,7 @@ export class AWSResourceDiscoveryService {
         ownListedArns: new Set<string>(),
         ebsArnsFound: new Set<string>(),
         checkBackupEvidence,
+        jobId,
       };
 
       if (!multiRegion) {
@@ -1920,7 +1939,7 @@ export class AWSResourceDiscoveryService {
           abortIfLeaseLost(error);
           s3Outcome.status = failedSourceStatus(error);
           console.error(`❌ [Discovery] S3 discovery failed:`, awsErrorForLog(error));
-          errors.push(`S3: ${publicErrorCode(error)}`);
+          errors.push(`S3: ${stepCode(jobId, organizationId, 'S3', error)}`);
         }
       } else {
         console.log(`⏭️  [Discovery] Skipping S3 buckets (not available in ${tier} tier)`);
@@ -1953,7 +1972,7 @@ export class AWSResourceDiscoveryService {
           abortIfLeaseLost(error);
           cloudFrontOutcome.status = failedSourceStatus(error);
           console.error(`❌ [Discovery] CloudFront discovery failed:`, awsErrorForLog(error));
-          errors.push(`CloudFront: ${publicErrorCode(error)}`);
+          errors.push(`CloudFront: ${stepCode(jobId, organizationId, 'CloudFront', error)}`);
         }
       } else {
         console.log(`⏭️  [Discovery] Skipping CloudFront distributions (not available in ${tier} tier)`);
@@ -2055,7 +2074,7 @@ export class AWSResourceDiscoveryService {
         } catch (error: any) {
           abortIfLeaseLost(error);
           console.error(`❌ [Discovery] S3 reconciliation failed:`, awsErrorForLog(error));
-          errors.push(`S3 reconciliation: ${publicErrorCode(error)}`);
+          errors.push(`S3 reconciliation: ${stepCode(jobId, organizationId, 'S3 reconciliation', error)}`);
         }
       }
 
@@ -2071,7 +2090,7 @@ export class AWSResourceDiscoveryService {
         } catch (error: any) {
           abortIfLeaseLost(error);
           console.error(`❌ [Discovery] CloudFront reconciliation failed:`, awsErrorForLog(error));
-          errors.push(`CloudFront reconciliation: ${publicErrorCode(error)}`);
+          errors.push(`CloudFront reconciliation: ${stepCode(jobId, organizationId, 'CloudFront reconciliation', error)}`);
         }
       }
 
@@ -2216,7 +2235,7 @@ export class AWSResourceDiscoveryService {
           console.warn(`⚠️  [Discovery] scan_deadline: compliance scan ${scanDeadline?.timeouts.at(-1)?.phase ?? 'not finished'}`);
         } else {
           console.error(`❌ [Discovery] Compliance scan failed:`, awsErrorForLog(error));
-          errors.push(`Compliance scan: ${publicErrorCode(error)}`);
+          errors.push(`Compliance scan: ${stepCode(jobId, organizationId, 'Compliance scan', error)}`);
         }
       }
 
@@ -2245,6 +2264,7 @@ export class AWSResourceDiscoveryService {
         if (multi) {
           // Security groups in every region the scan started; IAM once (multi-region PR 1).
           ({ networkingComplete, iamComplete, active, resolved } = await this.multiRegionSecurityScan({
+            jobId,
             organizationId,
             scan,
             scanContext,
@@ -2261,7 +2281,7 @@ export class AWSResourceDiscoveryService {
             .checkSecurityGroups(awsClients.ec2!, awsClients.region, awsClients.accountId)
             .catch((error: any) => {
               console.error(`❌ [Discovery] Security group scan failed:`, awsErrorForLog(error));
-              errors.push(`Security group scan: ${publicErrorCode(error)}`);
+              errors.push(`Security group scan: ${stepCode(jobId, organizationId, 'Security group scan', error)}`);
               return { category: 'networking' as const, complete: false, issues: [] };
             });
 
@@ -2276,7 +2296,7 @@ export class AWSResourceDiscoveryService {
             .checkIAMSecurity(awsClients.iam!)
             .catch((error: any) => {
               console.error(`❌ [Discovery] IAM security scan failed:`, awsErrorForLog(error));
-              errors.push(`IAM security scan: ${publicErrorCode(error)}`);
+              errors.push(`IAM security scan: ${stepCode(jobId, organizationId, 'IAM security scan', error)}`);
               return { category: 'iam' as const, complete: false, issues: [] };
             });
 
@@ -2318,7 +2338,7 @@ export class AWSResourceDiscoveryService {
       } catch (error: any) {
         abortIfLeaseLost(error);
         console.error(`❌ [Discovery] Account-level security scan failed:`, awsErrorForLog(error));
-        errors.push(`Account-level security scan: ${publicErrorCode(error)}`);
+        errors.push(`Account-level security scan: ${stepCode(jobId, organizationId, 'Account-level security scan', error)}`);
         complianceScanCompleted = false;
         securityAuditService
           .record({ organizationId, action: 'security.scan.failed', metadata: { error_code: auditErrorCode(error) } })
@@ -2347,7 +2367,7 @@ export class AWSResourceDiscoveryService {
           console.warn(`⚠️  [Discovery] scan_deadline: orphaned-resource detection not started`);
         } else {
           console.error(`❌ [Discovery] Orphaned-resource detection failed:`, awsErrorForLog(error));
-          errors.push(`Orphaned detection: ${publicErrorCode(error)}`);
+          errors.push(`Orphaned detection: ${stepCode(jobId, organizationId, 'Orphaned detection', error)}`);
         }
         complianceScanCompleted = false;
       }
@@ -2476,7 +2496,7 @@ export class AWSResourceDiscoveryService {
         if (costRunId) {
           const closed = isLeaseLost(error) || isScanDeadline(error)
             ? costRuns.markInterrupted(costRunId, organizationId)
-            : costRuns.markFailed(costRunId, organizationId, error.message);
+            : costRuns.markFailed(costRunId, organizationId, storedRunFailure(error, organizationId));
           await closed.catch((trackingError: any) => {
             console.error(`[Discovery] Could not record the failed cost analysis run (non-fatal):`, awsErrorForLog(trackingError));
           });
@@ -2487,7 +2507,7 @@ export class AWSResourceDiscoveryService {
           console.warn(`⚠️  [Discovery] scan_deadline: cost optimization analysis ${costMayStart ? 'stopped; nothing it found was stored' : 'not started'}`);
         } else {
           console.error(`❌ [Discovery] Cost optimization analysis failed:`, awsErrorForLog(error));
-          errors.push(`Cost analysis: ${publicErrorCode(error)}`);
+          errors.push(`Cost analysis: ${stepCode(jobId, organizationId, 'Cost analysis', error)}`);
         }
       }
 
@@ -2717,7 +2737,7 @@ export class AWSResourceDiscoveryService {
           `UPDATE resource_discovery_jobs
            SET status = $1, completed_at = NOW(), error_message = $2
            WHERE id = $3 AND status = 'running'`,
-          ['failed', fatalDiscoveryErrorMessage(error), jobId]
+          ['failed', fatalDiscoveryErrorMessage(error, organizationId), jobId]
         );
         // Multi-region PR-3: the regions as they ended, the others stopped; only on a 'failed' row.
         if (observer) {
@@ -3327,7 +3347,7 @@ export class AWSResourceDiscoveryService {
     error: unknown
   ): Promise<void> {
     if (isAwsAccountNotConnected(error) || isWorkspaceNotActive(error)) return;
-    const message = fatalDiscoveryErrorMessage(error);
+    const message = fatalDiscoveryErrorMessage(error, organizationId);
     const target = await leaseTargetFor(client, organizationId);
     if (!target) {
       await this.insertFailedJob(client, organizationId, allowedTypes, message);

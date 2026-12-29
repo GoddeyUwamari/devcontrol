@@ -83,6 +83,15 @@ async function insertSchedule(orgId: string, opts: { email: boolean }): Promise<
   });
 }
 
+/** nodemailer's error when the server refuses every recipient (smtp-connection _processRecipients): the last answer, and one error each. */
+function refusedAtRcpt(refusals: ReadonlyArray<readonly [number, string]>): Error {
+  const refused = ([responseCode, response]: readonly [number, string], text: string) =>
+    Object.assign(new Error(`${text}: ${response}`), { code: 'EENVELOPE', command: 'RCPT TO', responseCode, response });
+  return Object.assign(refused(refusals[refusals.length - 1], "Can't send mail - all recipients were rejected"), {
+    rejectedErrors: refusals.map((one) => refused(one, 'Recipient command failed')),
+  });
+}
+
 let postSpy: jest.SpyInstance;
 let outbound: ReturnType<typeof fakeHttpsRequest>;
 let guard: NetworkGuard;
@@ -305,6 +314,15 @@ describe('scheduled reports -- Slack delivery uses only the organization webhook
     ['refusing our login', Object.assign(new Error('Invalid login'), { code: 'EAUTH', command: 'AUTH PLAIN', responseCode: 535 })],
     ['refusing our sender', Object.assign(new Error('Mail command failed'), { code: 'EENVELOPE', command: 'MAIL FROM', responseCode: 550 })],
     ['putting the recipient off for now', Object.assign(new Error('try later'), { code: 'EENVELOPE', command: 'RCPT TO', responseCode: 451 })],
+    // Re-check R3: as nodemailer 7 reports a server that won't relay for DevControl.
+    ...([
+      [554, '554 5.7.1 <ops@example.com>: Relay access denied'],
+      [550, '550 5.7.1 Relaying denied'],
+      [550, '550 5.7.54 SMTP; Unable to relay recipient in non-accepted domain'],
+      [553, "553 sorry, that domain isn't in my list of allowed rcpthosts (#5.7.1)"],
+      [530, '530 5.7.0 Must issue a STARTTLS command first'],
+      [550, '550 5.7.1 Authentication required'],
+    ] as const).map(([responseCode, response]): [string, Error] => [`refusing to relay (${response})`, refusedAtRcpt([[responseCode, response]])]),
   ])('L7: a mail service that is %s never blames the recipients, with or without a Slack failure', async (_label, cause) => {
     for (const slackWorks of [true, false]) {
       const orgId = await insertOrg(slackWorks ? { slack_webhook_url: 'https://hooks.slack.com/services/org-own' } : null);
@@ -315,6 +333,18 @@ describe('scheduled reports -- Slack delivery uses only the organization webhook
       expect(execution.error_message).not.toMatch(/check the email recipients/i);
       expect(execution).toMatchObject({ error_code: slackWorks ? 'mail_service_failed' : 'mail_service_and_slack_failed' });
     }
+  });
+
+  it.each([
+    ['no such user', [[550, '550 5.1.1 <ops@example.com>: Recipient address rejected: User unknown']]],
+    ['an address that holds the word relay', [[550, '550 <relay@example.com>: no such user here']]],
+    ['a host whose name holds the word relay', [[550, '550 relay.example.com says: mailbox unavailable']]],
+    ['one address refused, one relay refused', [[550, '550 5.1.1 <a@example.com>: User unknown'], [554, '554 5.7.1 <b@example.com>: Relay access denied']]],
+  ] as Array<[string, Array<[number, string]>]>)('re-check R3, control: %s is still the recipients', async (_label, refusals) => {
+    const orgId = await insertOrg({ slack_webhook_url: 'https://hooks.slack.com/services/org-own' });
+    const report = await insertSchedule(orgId, { email: true });
+    jest.spyOn(service as any, 'deliverViaEmail').mockRejectedValue(refusedAtRcpt(refusals));
+    expect((await deliver(report)).error).toMatch(/^delivery_failed_email DC-/);
   });
 
   it('running a report again sends it by every method, including the one that worked', async () => {

@@ -15,6 +15,7 @@ import {
 } from '../../services/discovery-job-messages';
 import { DISCOVERY_FAILED_MESSAGE as DISCOVERY_FAILED_FROM_SERVICE } from '../../services/awsResourceDiscovery';
 import { DISCOVERY_INTERRUPTED_MESSAGE, DISCOVERY_LEASE_LOST_MESSAGE } from '../../services/scan-session';
+import { publicErrorMessage } from '../../config/public-error-messages';
 import { PLATFORM_AWS_UNAVAILABLE_MESSAGE } from '../../services/platform-sts';
 import { DISCOVERY_WARNING_TRUNCATED_INDEX } from '../../services/discovery-warnings';
 
@@ -106,6 +107,15 @@ describe('publicDiscoveryErrorMessage (pure)', () => {
     expect(publicDiscoveryErrorMessage(stored)).toBe(`${DISCOVERY_STEPS_INCOMPLETE_MESSAGE}; ${PLATFORM_AWS_UNAVAILABLE_MESSAGE}`);
     // Half of it is not the message.
     expect(publicDiscoveryErrorMessage('DevControl cannot reach AWS right now. This is not a problem with your AWS account or role')).toBe(DISCOVERY_STEPS_INCOMPLETE_MESSAGE);
+  });
+
+  it("the clock error's text passes only whole, with a reference and nothing after it (PR-P2 re-check R4)", () => {
+    const text = `${publicErrorMessage('request_expired')} Reference: DC-BCDFGHJKLMNP.`;
+    expect(publicDiscoveryErrorMessage(text)).toBe(text);
+    expect(publicDiscoveryErrorMessage(`${RAW_ARN}; ${text}; ${RAW_SQL}`)).toBe(`${DISCOVERY_STEPS_INCOMPLETE_MESSAGE}; ${text}`);
+    for (const raw of [`${text} ${RAW_ARN}`, publicErrorMessage('request_expired'), text.replace('BCDF', '1234')]) {
+      expect(publicDiscoveryErrorMessage(raw)).toBe(DISCOVERY_STEPS_INCOMPLETE_MESSAGE);
+    }
   });
 
   it('null and empty stay empty', () => {

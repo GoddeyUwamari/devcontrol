@@ -28,7 +28,7 @@ import { inventoryCost, inventoryCostColumns } from '../services/inventory-cost'
 import { awsErrorForLog } from '../utils/aws-error-log';
 import { errorResponse, publicErrorCode, reportError, reportStoredRow } from '../services/error-reference';
 import { publicErrorMessage } from '../config/public-error-messages';
-import { DISCOVERY_STEPS_INCOMPLETE_MESSAGE, TEMPORARY_AWS_CODES, publicDiscoveryErrorMessage } from '../services/discovery-job-messages';
+import { DISCOVERY_JOB_SURFACE, DISCOVERY_STEPS_INCOMPLETE_MESSAGE, TEMPORARY_AWS_CODES, expiredRequestText, publicDiscoveryErrorMessage } from '../services/discovery-job-messages';
 
 const router = Router();
 const controller = new ServicesController();
@@ -972,16 +972,21 @@ const CODED_STEP = /^[A-Za-z0-9 ]{2,40}: [a-z_]{1,40}$/;
  * reference for the job. Failed steps read as the discovery_incomplete text, which,
  * unlike the jobs list's, can point to that reference; errorCode comes only with
  * a text that has a code; the other approved messages have none. A joined scan answers from its stored
- * job, which an older release may have written, so both paths go through here.
+ * job, which an older release may have written, so both paths go through here. What AWS
+ * answered each failed step is logged under the same reference as the step fails
+ * (awsResourceDiscovery.ts stepCode).
  */
 function discoverErrors(result: { job_id: string; errors: string[] }): { errors: string[]; errorCode?: string; errorReference?: string } {
   const text = publicDiscoveryErrorMessage(result.errors.join('; '));
   if (text === null) return { errors: [] };
+  // The one stored text that already ends with its reference, which its log line has.
+  const expired = expiredRequestText(text);
+  if (expired?.text === text) return { errors: [text], errorCode: 'request_expired', errorReference: expired.reference };
   const steps = result.errors.filter((step) => CODED_STEP.test(step)).join('; ');
   const shownCode = text.includes(DISCOVERY_STEPS_INCOMPLETE_MESSAGE)
     ? 'discovery_incomplete'
     : TEMPORARY_AWS_CODES.find((known) => text === publicErrorMessage(known));
-  const { code, reference } = reportStoredRow('discovery.job', result.job_id, shownCode ?? 'unspecified', steps || 'stored text withheld', { failed: result.errors.length });
+  const { code, reference } = reportStoredRow(DISCOVERY_JOB_SURFACE, result.job_id, shownCode ?? 'unspecified', steps || 'stored text withheld', { failed: result.errors.length });
   const shown = text.replace(DISCOVERY_STEPS_INCOMPLETE_MESSAGE, publicErrorMessage('discovery_incomplete'));
   return { errors: [`${shown} Reference: ${reference}.`], ...(shownCode ? { errorCode: code } : {}), errorReference: reference };
 }

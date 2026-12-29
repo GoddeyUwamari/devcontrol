@@ -21,17 +21,39 @@ import { getOrganizationEntitlement, tierRequiredReasonOf } from '../middleware/
 /** A mail or Slack failure for the server log: its name, code and redacted message, quoted on one line. */
 const deliveryFailureForLog = (error: unknown): string => JSON.stringify(safeErrorFields(error));
 
+interface MailError {
+  code?: unknown;
+  command?: unknown;
+  responseCode?: unknown;
+  response?: unknown;
+  message?: unknown;
+  /** nodemailer: one error per recipient, when the server refused them all. */
+  rejectedErrors?: unknown;
+}
+
+/**
+ * Whether a refusal at RCPT TO is of DevControl, not of the address: the server won't relay
+ * for us, or wants a login first. The address it quotes, and any host name, can hold
+ * the word, so they are left out; "no such user" (5.1.1) is always the address.
+ */
+function relayRefused({ responseCode, response, message }: MailError): boolean {
+  if (responseCode === 530) return true;
+  const text = String(response ?? message ?? '').replace(/<[^>]*>|\S+@\S+|[\w-]+(?:\.[\w-]+)*\.[a-z][\w-]+/gi, ' ');
+  return !/\b5\.1\.1\b/.test(text) && /\brelay(?:ing|ed)?\b|\brcpthosts\b|\bauthentication (?:is )?required\b/i.test(text);
+}
+
 /**
  * Whether the mail server refused the recipients (nodemailer: EENVELOPE at RCPT TO, or no
  * usable address to send to). Anything else (mail not set up, the server down, our login or
- * sender refused, a "try later") is DevControl's mail service: checking the recipients
- * would not help.
+ * sender refused, a server that won't relay for us, a "try later") is DevControl's mail
+ * service: checking the recipients would not help.
  */
 function recipientsRefused(error: unknown): boolean {
-  const { code, command, responseCode, message } = (error ?? {}) as { code?: unknown; command?: unknown; responseCode?: unknown; message?: unknown };
-  if (code !== 'EENVELOPE') return false;
-  if (command === 'RCPT TO') return typeof responseCode !== 'number' || responseCode >= 500;
-  return command === 'API' && /recipient/i.test(String(message));
+  const mail = (error ?? {}) as MailError;
+  if (mail.code !== 'EENVELOPE') return false;
+  if (mail.command !== 'RCPT TO') return mail.command === 'API' && /recipient/i.test(String(mail.message));
+  const refusals: MailError[] = Array.isArray(mail.rejectedErrors) && mail.rejectedErrors.length > 0 ? mail.rejectedErrors : [mail];
+  return refusals.some((one) => (typeof one.responseCode !== 'number' || one.responseCode >= 500) && !relayRefused(one));
 }
 
 export class ScheduledReportsService {

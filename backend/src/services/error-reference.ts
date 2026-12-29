@@ -177,6 +177,17 @@ export function reportStoredRow(surface: string, rowKey: string, code: PublicErr
   return result;
 }
 
+/**
+ * A failed step of a stored row, whose text will hold only the code returned here: writes
+ * the step's own line, with AWS's code and redacted message, under the row's reference
+ * (the one reportStoredRow gives), so searching the log for it finds what each step met.
+ */
+export function reportStoredStep(surface: string, rowKey: string, step: string, error: unknown, context?: ReportContext): PublicErrorCode {
+  const code = publicErrorCode(error);
+  writeLine(surface, { code, reference: rowReference(surface, rowKey) }, logDetail(causeOf(error)), { row: rowKey, step: step.replace(/ /g, '_'), ...context });
+  return code;
+}
+
 /** A stored error as anyone may read it: what storedError() wrote, or `unspecified` for older free text. Null when there is none. */
 export function readStoredError(stored: string | null | undefined, surface: string, rowKey: string): PublicError | null {
   if (!stored) return null;

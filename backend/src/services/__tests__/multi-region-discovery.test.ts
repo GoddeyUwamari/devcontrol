@@ -958,6 +958,9 @@ describe('R1: the home region\'s EC2 and RDS failures still reach the Operationa
     expect(onJob.status).toBe('completed');
     expect(onJob.warnings).toEqual(['region_incomplete']);
     expect(segments(onJob.error_message)).toEqual([expect.stringMatching(new RegExp(`^${type}: `))]);
+    // PR-P2 re-check R5: that step, and only it, has its line under the job's reference.
+    const references = (console.error as jest.Mock).mock.calls.map((args) => String(args[0])).filter((line) => line.startsWith('[ErrorReference] '));
+    expect(references).toEqual([expect.stringMatching(new RegExp(` surface=discovery\\.job code=access_denied .* step=${type} detail=`))]);
 
     jest.restoreAllMocks();
     quietConsole();
@@ -1804,11 +1807,15 @@ describe('PR 1b L-3: a region run\'s logs carry no AWS message, account ID or re
     await service().discoverAllResources(orgId);
     const searchLine = (console.error as jest.Mock).mock.calls.find((args) => String(args[0]).startsWith('[ResourceExplorer] Search failed for region us-east-1'));
     expect(searchLine).toEqual([`[ResourceExplorer] Search failed for region us-east-1:`, 'AccessDeniedException']);
-    // S-1: without the flag, no line of the scan carries the account ID or AWS's refusal text either.
-    const logs = [console.error, console.warn, console.log]
+    // S-1: without the flag, no line of the scan carries the account ID or AWS's refusal text either,
+    // but for the job's reference lines, which hold it redacted (PR-P2 re-check R5).
+    const lines = [console.error, console.warn, console.log]
       .flatMap((fn) => (fn as jest.Mock).mock.calls)
-      .map((args) => args.map((a: unknown) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' '))
-      .join('\n');
+      .map((args) => args.map((a: unknown) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' '));
+    const references = lines.filter((line) => line.startsWith('[ErrorReference] '));
+    expect(references).toEqual([expect.stringContaining(' step=Resource_Explorer ')]);
+    expect(references[0]).not.toMatch(/\d{12}|arn:aws/);
+    const logs = lines.filter((line) => !references.includes(line)).join('\n');
     expect(logs).not.toContain(scpDenied().message);
     expect(logs).not.toContain('assumed-role');
   }, 30_000);
