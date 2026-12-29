@@ -22,8 +22,16 @@
  *     and home region, and AWS's current type is the listed type;
  *   - it is not a Spot instance, not stopped, not an Auto Scaling group member
  *     (J-2; members are counted until the ASG runbook decides), and not idle:
- *     ec2_idle takes precedence (J-4), decided before anything is persisted;
+ *     idle wins (`precedence`), decided before anything is persisted;
  *   - exactly one rank-1 option with a valid instance type and risk.
+ *
+ * Idle (C4b-on ON-5; founder decision B3): one finding per instance. DevControl's own
+ * low-activity finding (ec2_idle) comes first and carries AWS's signal beside it; then an
+ * instance only AWS reports idle, a finding of its own (ISSUE_EC2_AWS_IDLE) even when AWS
+ * calls its size OPTIMIZED, when it is in an Auto Scaling group, or when DevControl's check
+ * disagrees or couldn't run; then over-provisioned. An instance AWS lists under the idle
+ * read's errors is couldn't check (FD-D: provisional, until G17 shows what AWS lists there).
+ * The figures of an instance's signals are never added together.
  *
  * Pricing (J-1, P4): DevControl's estimate would be the exact regional
  * list-price difference between the current and the recommended type, and only
@@ -66,10 +74,10 @@ export const COMPUTE_OPTIMIZER_UNAVAILABLE_REGIONS: readonly string[] = Object.f
 
 export const EC2_RIGHTSIZING_RULE = deepFreeze({
   id: 'ec2_rightsizing',
-  version: 1,
+  version: 3,
   source: {
     provider: 'aws_compute_optimizer',
-    calls: ['compute-optimizer:GetEnrollmentStatus', 'compute-optimizer:GetEC2InstanceRecommendations'],
+    calls: ['compute-optimizer:GetEnrollmentStatus', 'compute-optimizer:GetEC2InstanceRecommendations', 'compute-optimizer:GetIdleRecommendations'],
     never_called: ['compute-optimizer:UpdateEnrollmentStatus', 'compute-optimizer:PutRecommendationPreferences'],
     fallback: 'none',
     scope: 'home_region',
@@ -81,13 +89,21 @@ export const EC2_RIGHTSIZING_RULE = deepFreeze({
     on_unrecognised_value: 'skip_finding_count_couldnt_check',
     option: 'rank_1_only',
   },
-  exclusions: ['spot', 'stopped', 'auto_scaling_group_member', 'ec2_idle_precedence', 'aws_idle'],
+  exclusions: ['spot', 'stopped', 'auto_scaling_group_member'],
+  precedence: ['ec2_idle', 'aws_idle', 'over_provisioned'],
+  idle: {
+    actionable: 'Idle',
+    auto_scaling_group_member: 'included',
+    on_unrecognised_value: 'couldnt_check',
+    on_resource_error: 'couldnt_check',
+  },
   pricing: {
     devcontrol_estimate: 'exact_regional_list_price_difference',
     required_dimensions: ['region', 'operating_system', 'tenancy', 'running'],
     price_source: null,
     missing: 'no_devcontrol_estimate',
     aws_figures: 'separate_labelled_evidence',
+    aws_figure_order: ['after_discounts', 'on_demand'],
   },
   disclosure: 'reserved_instances_and_savings_plans_may_change_actual_savings',
 } as const);

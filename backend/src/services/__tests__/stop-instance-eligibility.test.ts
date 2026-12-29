@@ -1,7 +1,8 @@
 /**
  * FP PR 2a: "stop instance" is refused unless the workflow is backed by its
  * organization's ACTIVE EC2 Idle Instance finding for the same instance,
- * carrying the allow-listed marker metadata.rule_version === 2. Missing,
+ * carrying the allow-listed marker metadata.rule_version === 2 and the
+ * low-activity rule's identity (another rule's version 2 is refused). Missing,
  * unknown or older markers, missing findings and workflows with no finding
  * are refused. Checked at create, approve, execute (before the kill-switch)
  * and again in the dispatcher immediately before the AWS call, each time from
@@ -26,6 +27,8 @@ import { publicRemediationMessage } from '../remediation-public-message';
 import costOptimizationService from '../cost-optimization.service';
 import { eligibleStopFindingRow, isStopFindingRead } from '../../routes/__tests__/eligible-stop-finding';
 import { configureSelfProtectionPlaceholders, currentWorkflowParams, standInForExecutionRole } from '../../routes/__tests__/remediation-test-env';
+import { EC2_RIGHTSIZING_RULE } from '../../config/ec2-rightsizing-rule';
+import { LOW_ACTIVITY_RULE } from '../../config/low-activity-rule';
 import { lowActivityMetadata } from './helpers/low-activity-fixture';
 import { fakeAutoScaling, fakeClassicElb, fakeCloudWatch, fakeEc2, fakeElb } from './helpers/low-activity-aws';
 
@@ -95,6 +98,23 @@ describe('the rule', () => {
     expect(judgeStopMarker(metadata)).toEqual({ eligible: false, reason });
   });
 
+  // ON-4 review L-1 (FD-A): the EC2 rightsizing rule is at version 2 as well. Each row below is otherwise
+  // fully eligible (Idle Instance, ACTIVE, fresh low_activity evidence): only the rule's identity refuses it.
+  it.each([
+    ['the EC2 rightsizing rule', { ...EC2_RIGHTSIZING_RULE }],
+    ['the EC2 rightsizing rule, whatever its version', { ...EC2_RIGHTSIZING_RULE, version: LOW_ACTIVITY_RULE.version }],
+    ['another rule id', { ...LOW_ACTIVITY_RULE, id: 'ec2_idle' }],
+    ['no rule id', { version: 2 }],
+    ['no rule object', undefined],
+    ['the rule id as a bare string', 'ec2_low_activity'],
+  ])('refuses rule_version 2 with fresh evidence written by %s', (_label, rule) => {
+    const metadata = { ...lowActivityMetadata(), rule };
+    expect(judgeStopMarker(metadata)).toEqual({ eligible: false, reason: 'marker_not_allowed' });
+    expect(judge(finding({ metadata }))).toEqual({ eligible: false, reason: 'marker_not_allowed' });
+    // The same row with the low-activity rule is eligible.
+    expect(judge(finding({ metadata: { ...metadata, rule: { ...LOW_ACTIVITY_RULE } } }))).toEqual({ eligible: true });
+  });
+
   it('refuses the 37 historical RESOLVED Idle rows whatever their metadata', () => {
     for (const metadata of [{}, { average_cpu: 3.4 }, { rule_version: 2 }]) {
       expect(judge(finding({ status: 'RESOLVED', metadata })).eligible).toBe(false);
@@ -146,11 +166,11 @@ describe('FP PR 2b condition 7: the low-activity evidence must be recent (FP2b-Q
   });
 
   it.each([
-    ['no evidence at all (marker only)', { rule_version: 2 }],
-    ['no evaluation time', { rule_version: 2, low_activity: {} }],
-    ['an unparseable evaluation time', { rule_version: 2, low_activity: { evaluated_at: 'yesterday' } }],
-    ['a numeric evaluation time', { rule_version: 2, low_activity: { evaluated_at: Date.now() } }],
-    ['evidence as an array', { rule_version: 2, low_activity: [{ evaluated_at: NOW.toISOString() }] }],
+    ['no evidence at all (marker and rule only)', { rule_version: 2, rule: LOW_ACTIVITY_RULE }],
+    ['no evaluation time', { rule_version: 2, rule: LOW_ACTIVITY_RULE, low_activity: {} }],
+    ['an unparseable evaluation time', { rule_version: 2, rule: LOW_ACTIVITY_RULE, low_activity: { evaluated_at: 'yesterday' } }],
+    ['a numeric evaluation time', { rule_version: 2, rule: LOW_ACTIVITY_RULE, low_activity: { evaluated_at: Date.now() } }],
+    ['evidence as an array', { rule_version: 2, rule: LOW_ACTIVITY_RULE, low_activity: [{ evaluated_at: NOW.toISOString() }] }],
   ])('%s: refused as stale', (_label, metadata) => {
     expect(judgeStopEligibility({ resourceId: INSTANCE, recommendationId: REC, finding: finding({ metadata }), now: NOW })).toEqual({ eligible: false, reason: 'evidence_stale' });
   });
@@ -276,6 +296,7 @@ describe('each stage refuses an ineligible stop before writing or calling AWS', 
         recommendation_id: REC,
         instance_id: INSTANCE,
         rule_version_seen: 'missing',
+        rule_id_seen: 'missing',
       },
       request: { ipAddress: '203.0.113.7', userAgent: 'test-agent' },
     });
@@ -296,7 +317,7 @@ describe('each stage refuses an ineligible stop before writing or calling AWS', 
     expect(audit.record.mock.calls[0][0]).toMatchObject({
       resourceType: 'remediation_workflow',
       resourceId: null,
-      metadata: { stage: 'create', reason: 'no_finding', recommendation_id: null, rule_version_seen: 'no_finding' },
+      metadata: { stage: 'create', reason: 'no_finding', recommendation_id: null, rule_version_seen: 'no_finding', rule_id_seen: 'no_finding' },
     });
   });
 
@@ -313,7 +334,7 @@ describe('each stage refuses an ineligible stop before writing or calling AWS', 
       actorId: USER,
       resourceType: 'remediation_workflow',
       resourceId: WF,
-      metadata: { stage: 'approve', reason: 'finding_not_active', workflow_id: WF, rule_version_seen: 'number:2' },
+      metadata: { stage: 'approve', reason: 'finding_not_active', workflow_id: WF, rule_version_seen: 'number:2', rule_id_seen: 'ec2_low_activity' },
       request: { ipAddress: '203.0.113.7', userAgent: null },
     });
   });
@@ -333,6 +354,22 @@ describe('each stage refuses an ineligible stop before writing or calling AWS', 
     expect(getCreds).not.toHaveBeenCalled();
     expect(ec2Send).not.toHaveBeenCalled();
     expect(audit.record.mock.calls[0][0].metadata).toMatchObject({ stage: 'execute', reason: 'marker_not_allowed', rule_version_seen: 'number:1' });
+  });
+
+  it.each([
+    ['another rule at the allowed version', { id: 'ec2_rightsizing', version: 2 }, 'ec2_rightsizing'],
+    ['a rule with no id', { version: 2 }, 'missing'],
+    ['an id that is not a string', { id: { nested: 'placeholder' } }, 'unrecognized'],
+    ['an id that does not read like one', { id: 'arn:aws:ec2:us-east-1:111122223333:instance/i-1' }, 'unrecognized'],
+    ['an id longer than any rule has', { id: 'a'.repeat(65) }, 'unrecognized'],
+    ['no rule object', null, 'missing'],
+  ])('the audit record names the rule that wrote a refused finding, by its id only (ON-4 N-3): %s', async (_name, rule, seen) => {
+    const pool = fakePool(APPROVED_STOP, [finding({ metadata: { rule_version: 2, rule, note: 'placeholder-other-metadata' } })]);
+    const audit = { record: jest.fn(async (_event: any) => undefined) };
+    await expect(new RemediationService(pool, audit).execute(WF, ORG, USER)).rejects.toThrow(`${STOP_NOT_ELIGIBLE_PREFIX} marker_not_allowed`);
+    const { metadata } = audit.record.mock.calls[0][0];
+    expect(metadata).toMatchObject({ reason: 'marker_not_allowed', rule_version_seen: 'number:2', rule_id_seen: seen });
+    expect(JSON.stringify(metadata)).not.toMatch(/111122223333|placeholder/);
   });
 
   it('execute: a workflow with no finding attached is refused (stored before PR 2a)', async () => {

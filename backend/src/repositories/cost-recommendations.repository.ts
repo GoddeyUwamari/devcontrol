@@ -36,6 +36,7 @@ import {
   ISSUE_CLOUDWATCH_LOG_GROUP_UNUSED,
   ISSUE_CLOUDWATCH_LOG_GROUP_NO_RETENTION,
   ISSUE_EC2_RIGHTSIZING,
+  ISSUE_EC2_AWS_IDLE,
   ISSUE_EKS_EXTENDED_SUPPORT,
 } from '../config/optimization-rules';
 
@@ -119,6 +120,8 @@ const HOME_REGION_SCOPED_ISSUES: ReadonlySet<string> = new Set([
   ISSUE_CLOUDWATCH_LOG_GROUP_NO_RETENTION,
   // C4b: home region only (the idle check's DescribeInstances listing + Compute Optimizer there).
   ISSUE_EC2_RIGHTSIZING,
+  // C4b-on ON-5: the same listing and read, so a home region change ends these rows too.
+  ISSUE_EC2_AWS_IDLE,
   // EKS extended support: lists the home region only (ListClusters with clients.eks).
   ISSUE_EKS_EXTENDED_SUPPORT,
 ]);

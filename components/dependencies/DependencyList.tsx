@@ -21,6 +21,7 @@ import {
 } from '@/components/ui/select'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { FilterSummary } from '@/components/dependencies/FilterSummary'
+import { decodeSanitizedText } from '@/lib/utils/sanitized-text'
 import type { ServiceDependency, CircularDependency, DependencyType } from '@/lib/types'
 
 export const DEPENDENCY_TYPE_LABELS: Record<DependencyType, string> = {
@@ -38,6 +39,16 @@ export interface DependencyListFilters {
 }
 
 export const NO_DEPENDENCY_FILTERS: DependencyListFilters = { query: '', type: 'all', priority: 'all' }
+
+/**
+ * A cycle as "A → B → A", with each service name as it was typed. Decoded name
+ * by name, not from the joined path: one name stored unencoded would leave the
+ * whole path as it is. Plain text; render it as text only.
+ */
+export function cycleText({ cycle }: CircularDependency): string {
+  const names = cycle.map(service => decodeSanitizedText(service.serviceName))
+  return [...names, names[0]].join(' → ')
+}
 
 interface DependencyListProps {
   dependencies: ServiceDependency[]
@@ -92,7 +103,7 @@ export function DependencyList({ dependencies, cycles, filters, onFiltersChange 
             <Alert key={idx} variant="destructive">
               <AlertTriangle className="h-4 w-4" />
               <AlertDescription>
-                <strong>Circular Dependency:</strong> {cycle.path}
+                <strong>Circular Dependency:</strong> {cycleText(cycle)}
               </AlertDescription>
             </Alert>
           ))}

@@ -23,6 +23,8 @@ import { authService } from '@/lib/services/auth.service'
 import { organizationsService } from '@/lib/services/organizations.service'
 import { exportDependenciesToCSV } from '@/lib/export/csv-export'
 import { exportDependencyReport } from '@/lib/export/pdf-export'
+import { exportGraphToPNG } from '@/lib/export/graph-export'
+import { toast } from 'sonner'
 
 const push = vi.fn()
 vi.mock('next/navigation', () => {
@@ -278,6 +280,7 @@ beforeEach(() => {
   push.mockReset()
   vi.mocked(exportDependenciesToCSV).mockClear()
   vi.mocked(exportDependencyReport).mockClear()
+  vi.mocked(exportGraphToPNG).mockClear()
   for (const m of ['log', 'info', 'warn', 'error'] as const) vi.spyOn(console, m).mockImplementation(() => {})
   vi.spyOn(authService, 'getCurrentUser').mockResolvedValue({ ...USER, organizations: [ORG.a, ORG.b] } as never)
   vi.spyOn(authService, 'logout').mockResolvedValue(undefined as never)
@@ -306,7 +309,7 @@ describe('real data', () => {
     expect(stat('Total dependencies')).toBe('3')
     expect(stat('Critical')).toBe('2')
     expect(stat('Runtime')).toBe('1')
-    await waitFor(() => expect(stat('Circular cycles')).toBe('0'))
+    await waitFor(() => expect(stat('Circular cycles')).toBe('None found'))
     expect(screen.getByText('Map dependencies, detect cycles, and analyze impact')).toBeInTheDocument()
     expect(screen.queryByText(/detect bottlenecks/)).not.toBeInTheDocument()
     expect(calls('/api/dependencies')).toBeGreaterThan(0)
@@ -340,17 +343,74 @@ describe('real data', () => {
     expect(calls('/api/dependencies/graph')).toBeGreaterThan(0)
   })
 
-  it('cycles from /api/dependencies/cycles raise the alert with its original sentence, the count and the list warning', async () => {
+  it('cycles from /api/dependencies/cycles raise the alert naming the services of a real cycle, with no total, and the list warning', async () => {
     signInAs(ORG.a)
     server.cycles = () => [CYCLE]
     await mountPage()
 
-    const alert = await screen.findByText(/1 circular dependency cycle detected/)
+    const alert = (await screen.findByText('Circular dependency found:')).parentElement!
+    expect(alert).toHaveTextContent('Circular dependency found: Checkout API → Mail Queue → Checkout API.')
     expect(alert).toHaveTextContent('This can cause deployment issues and runtime failures.')
-    expect(stat('Circular cycles')).toBe('1')
+    expect(stat('Circular cycles')).toBe('Found')
 
     await click('View details')
     expect(await screen.findByText(CYCLE.path)).toBeInTheDocument()
+  })
+
+  /** A cycle of two services stored with these names, as the backend joins them. */
+  const cycleNamed = (first: string, second: string) => ({
+    ...CYCLE,
+    cycle: [{ service_id: 'svc-api', service_name: first }, { service_id: 'svc-queue', service_name: second }],
+    path: `${first} → ${second} → ${first}`,
+  })
+
+  /** The list view's cycle warning, reached from the alert. */
+  const listWarning = async () => {
+    await click('View details')
+    return (await screen.findByText('Circular Dependency:')).parentElement!
+  }
+
+  it.each([
+    ['encoded by the input sanitizer', 'Auth&#x2F;API', 'Mail Queue', 'Auth/API → Mail Queue → Auth/API'],
+    ['one encoded, one stored before the sanitizer', 'Auth&#x2F;API', 'Web/Mail', 'Auth/API → Web/Mail → Auth/API'],
+    ['typed entities stay', 'R&amp;D', 'Mail Queue', 'R&amp;D → Mail Queue → R&amp;D'],
+  ])('the cycle alert and the list warning show service names as typed: %s', async (_label, first, second, expected) => {
+    signInAs(ORG.a)
+    server.cycles = () => [cycleNamed(first, second)]
+    await mountPage()
+    const alert = (await screen.findByText('Circular dependency found:')).parentElement!
+    expect(alert.textContent).toContain(`Circular dependency found: ${expected}.`)
+    expect((await listWarning()).textContent).toBe(`Circular Dependency: ${expected}`)
+  })
+
+  it('a script payload in a service name is inert text in the cycle alert and the list warning', async () => {
+    signInAs(ORG.a)
+    server.cycles = () => [cycleNamed(
+      '&lt;script&gt;window.__pwned = 1&lt;&#x2F;script&gt;',
+      '&lt;img src=x onerror=&quot;window.__pwned = 1&quot;&gt;',
+    )]
+    await mountPage()
+    const alert = (await screen.findByText('Circular dependency found:')).parentElement!
+    for (const element of [alert, await listWarning()]) {
+      expect(element.textContent).toContain('<script>window.__pwned = 1</script> → <img src=x onerror="window.__pwned = 1"> → <script>')
+      expect(element.querySelector('script, img')).toBeNull()
+    }
+    expect((window as { __pwned?: unknown }).__pwned).toBeUndefined()
+  })
+
+  it('several detected cycles show no total anywhere on the page', async () => {
+    signInAs(ORG.a)
+    const other = { ...CYCLE, cycle: [CYCLE.cycle[0], { service_id: 'svc-db', service_name: 'Orders DB' }], path: 'Checkout API → Orders DB → Checkout API' }
+    server.cycles = () => [CYCLE, other]
+    await mountPage()
+
+    await screen.findByText('Circular dependency found:')
+    expect(stat('Circular cycles')).toBe('Found')
+    expect(document.body.textContent).not.toMatch(/\d+ circular/i)
+
+    await click('View details')
+    expect(await screen.findByText(CYCLE.path)).toBeInTheDocument()
+    expect(screen.getByText(other.path)).toBeInTheDocument()
   })
 
   it('a failed cycles request reads "Unavailable", not zero', async () => {
@@ -381,6 +441,27 @@ describe('real data', () => {
     expect(calls('/api/services')).toBe(0)
   })
 
+  it('impact: a service linked by several types is one service in the counts, with one row per dependency and no repeated React key', async () => {
+    signInAs(ORG.a)
+    const linked = [
+      { id: 'svc-queue', name: 'Mail Queue', dependency_type: 'runtime', is_critical: false },
+      { id: 'svc-queue', name: 'Mail Queue', dependency_type: 'data', is_critical: true },
+    ]
+    server.impact = () => ({
+      ...IMPACT, upstream_dependencies: linked, downstream_dependencies: linked,
+      total_upstream: 1, total_downstream: 1, total_affected_if_fails: 1,
+    })
+    await mountPage()
+    await click((await screen.findByText('node: Checkout API')).textContent!)
+    await click('Analyze impact')
+
+    expect(await screen.findByText('Downstream Dependents (1)')).toBeInTheDocument()
+    expect(screen.getByText('Upstream Dependencies (1)')).toBeInTheDocument()
+    expect(screen.getByText('1 service(s)')).toBeInTheDocument()
+    expect(screen.getAllByText('Mail Queue')).toHaveLength(4)
+    expect(vi.mocked(console.error).mock.calls.filter(([message]) => /same key/.test(String(message)))).toEqual([])
+  })
+
   it('no registered services: the impact selector says so instead of an empty dropdown', async () => {
     signInAs(ORG.a)
     server.registered = () => []
@@ -397,7 +478,7 @@ describe('header actions', () => {
     signInAs(ORG.a)
     await mountPage()
     await screen.findByText('node: Checkout API')
-    await waitFor(() => expect(stat('Circular cycles')).toBe('0'))
+    await waitFor(() => expect(stat('Circular cycles')).toBe('None found'))
     const before = { list: calls('/api/dependencies'), graph: calls('/api/dependencies/graph'), cycles: calls('/api/dependencies/cycles') }
 
     server.list = () => [...DEP_ROWS, depRow('d4', 'svc-db', 'svc-queue', 'runtime', false)]
@@ -413,7 +494,7 @@ describe('header actions', () => {
     signInAs(ORG.a)
     server.cycles = () => [CYCLE]
     await mountPage()
-    await screen.findByText(/1 circular dependency cycle detected/)
+    await screen.findByText('Circular dependency found:')
 
     await openMenu(screen.getByRole('button', { name: /Export/ }))
     await act(async () => { fireEvent.click(await screen.findByRole('menuitem', { name: /Export as CSV/ })) })
@@ -425,7 +506,7 @@ describe('header actions', () => {
       { serviceName: 'Checkout API', dependsOn: 'Mail Queue', dependencyType: 'runtime', isCritical: false, description: '' },
       { serviceName: 'Mail Queue', dependsOn: 'Orders DB', dependencyType: 'deployment', isCritical: true, description: '' },
     ])
-    expect(stats).toEqual(expect.objectContaining({ totalServices: 3, totalDependencies: 3, criticalDependencies: 2, circularDependencies: 1 }))
+    expect(stats).toEqual(expect.objectContaining({ totalServices: 3, totalDependencies: 3, criticalDependencies: 2, circularDependencyFound: true }))
   })
 
   it('Export exports only the rows the list view\'s search and filters leave, from any tab', async () => {
@@ -473,7 +554,7 @@ describe('header actions', () => {
 
     await waitFor(() => expect(exportDependencyReport).toHaveBeenCalledTimes(1))
     const [, stats, , cyclePaths] = vi.mocked(exportDependencyReport).mock.calls[0]
-    expect(stats.circularDependencies).toBeNull()
+    expect(stats.circularDependencyFound).toBeNull()
     expect(cyclePaths).toEqual([])
   })
 
@@ -683,7 +764,7 @@ describe('organization isolation', () => {
     signInAs(ORG.a)
     const client = await mountPage()
     await screen.findByText('node: Checkout API')
-    await waitFor(() => expect(stat('Circular cycles')).toBe('0'))
+    await waitFor(() => expect(stat('Circular cycles')).toBe('None found'))
 
     const pageQueries = client.getQueryCache().getAll().filter(q => q.queryKey[0] === 'dependencies')
     // Before the token is read the keys carry null and stay disabled:
@@ -836,6 +917,45 @@ describe('Add Dependency is for owners and admins only', () => {
       metadata: undefined,
     }))
     await waitFor(() => expect(calls('/api/dependencies')).toBeGreaterThan(listCallsBefore))
+  })
+})
+
+describe('Add Dependency: a duplicate', () => {
+  it('shows the API\'s 409 message and keeps the dialog open', async () => {
+    signInAs(ORG.a, 'admin')
+    const error = vi.spyOn(toast, 'error')
+    vi.spyOn(api, 'post').mockRejectedValue(httpError(409, 'This dependency already exists.'))
+    await mountPage()
+    await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'Add new dependency' })) })
+    const dialog = await screen.findByRole('dialog', { name: 'Add Service Dependency' })
+    const [source, target] = within(dialog).getAllByRole('combobox')
+    await chooseOption(source, 'Checkout API')
+    await chooseOption(target, 'Orders DB')
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Create Dependency' })) })
+
+    await waitFor(() => expect(error).toHaveBeenCalledWith('This dependency already exists.'))
+    expect(screen.getByRole('dialog', { name: 'Add Service Dependency' })).toBeInTheDocument()
+  })
+})
+
+describe('descriptions read as typed', () => {
+  it('side panel: decoded, as text; the exported graph draws no description', async () => {
+    signInAs(ORG.a)
+    const rows = [depRow('d1', 'svc-api', 'svc-db', 'data', true, '&lt;b&gt;Auth&#x2F;JWT&lt;&#x2F;b&gt; &amp; more')]
+    server.list = () => rows
+    server.graph = () => graphFor(rows)
+    await mountPage()
+
+    await click((await screen.findByText('edge: d1')).textContent!)
+    const panel = await screen.findByRole('dialog', { name: 'Details: Checkout API → Orders DB' })
+    expect(within(panel).getByText('Description').nextElementSibling!.textContent).toBe('<b>Auth/JWT</b> &amp; more')
+    expect(panel.querySelector('b')).toBeNull()
+
+    // PNG, and the PDF's picture, are this element.
+    await openMenu(screen.getByRole('button', { name: /Export/ }))
+    await act(async () => { fireEvent.click(await screen.findByRole('menuitem', { name: /Export Graph as PNG/ })) })
+    await waitFor(() => expect(exportGraphToPNG).toHaveBeenCalledTimes(1))
+    expect(vi.mocked(exportGraphToPNG).mock.calls[0][0].textContent).not.toMatch(/JWT|&/)
   })
 })
 
