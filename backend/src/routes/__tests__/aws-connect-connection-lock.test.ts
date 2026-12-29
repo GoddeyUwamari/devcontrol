@@ -247,7 +247,7 @@ describe('POST /api/aws/accounts takes the connection lock exclusive', () => {
       expect(result.status).toBe(500);
       expect(result.body).toEqual({
         success: false, code: 'SAVE_FAILED', reference: expect.stringMatching(/^DC-[B-Z]{12}$/),
-        message: `Account validated but could not be saved. Please try again. Reference: ${result.body.reference}.`,
+        message: `Your AWS account was validated, but DevControl couldn't save the connection. Try again. If it keeps happening, contact support with the reference. Reference: ${result.body.reference}.`,
       });
     } finally {
       await holder.query('ROLLBACK');

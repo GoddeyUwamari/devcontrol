@@ -270,7 +270,7 @@ describe.each([
     const { reference } = result.body;
     expect(result).toEqual({ status: 500, body: {
       success: false, code: 'SAVE_FAILED', reference,
-      message: `Account validated but could not be saved. Please try again. Reference: ${reference}.` } });
+      message: `Your AWS account was validated, but DevControl couldn't save the connection. Try again. If it keeps happening, contact support with the reference. Reference: ${reference}.` } });
     expectLogged(ws, reference, 'aws_connect_save', 'SAVE_FAILED', 'POST /api/aws/accounts', [accountId, 'Secret nickname']);
     expect([await copies(ws), await written(ws)]).toEqual([[], NOTHING]);
     expect(discover).not.toHaveBeenCalled();
@@ -285,7 +285,7 @@ describe.each([
     const before = [await copies(ws), await written(ws)];
     const result = await whileBroken(() => close(ws));
     const { reference } = result.body;
-    expect(result).toEqual({ status: 500, body: { success: false, reference, error: `Failed to delete organization. Reference: ${reference}.` } });
+    expect(result).toEqual({ status: 500, body: { success: false, reference, error: `DevControl couldn't close this workspace. Try again. If it keeps happening, contact support with the reference. Reference: ${reference}.` } });
     expectLogged(ws, reference, 'workspace_closure', 'DELETE_FAILED', 'DELETE /api/organizations/:id', [accountId, 'Secret nickname']);
     expect([await copies(ws), await written(ws)]).toEqual(before);
     expect(before[1]).toMatchObject({ deletedAt: null, connections: [{ status: 'active' }] });

@@ -240,7 +240,7 @@ describe('DELETE /api/organizations/:id: one transaction', () => {
     expect(hit).toBeGreaterThan(0);
     expect(result).toEqual({
       status: 500,
-      body: { success: false, error: `Failed to delete organization. Reference: ${result.body.reference}.`, reference: expect.stringMatching(/^DC-[B-Z]{12}$/) },
+      body: { success: false, error: `DevControl couldn't close this workspace. Try again. If it keeps happening, contact support with the reference. Reference: ${result.body.reference}.`, reference: expect.stringMatching(/^DC-[B-Z]{12}$/) },
     });
     expect(await state(ws.orgId)).toEqual(UNCHANGED);
     expect(logged.join('\n')).not.toContain('planted secret');

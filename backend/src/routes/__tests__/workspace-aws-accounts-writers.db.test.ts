@@ -132,7 +132,7 @@ beforeEach(() => {
 afterEach(() => { resetConnectTestHooks(); jest.restoreAllMocks(); });
 
 const SAVE_FAILED = { status: 500, body: { success: false, code: 'SAVE_FAILED', reference: expect.stringMatching(/^DC-[B-Z]{12}$/),
-  message: expect.stringMatching(/^Account validated but could not be saved\. Please try again\. Reference: DC-[B-Z]{12}\.$/) } };
+  message: expect.stringMatching(/^Your AWS account was validated, but DevControl couldn't save the connection\. Try again\. If it keeps happening, contact support with the reference\. Reference: DC-[B-Z]{12}\.$/) } };
 const funnelAndAudit = async (ws: Workspace) => (await pool.query(
   `SELECT (SELECT count(*)::int FROM analytics_events WHERE organization_id = $1 AND event_name = 'aws_connection_completed') AS funnel,
           (SELECT count(*)::int FROM audit_logs WHERE organization_id = $1 AND action = 'aws_account.connected') AS audit`, [ws.orgId])).rows[0];

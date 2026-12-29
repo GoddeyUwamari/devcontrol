@@ -277,7 +277,7 @@ export class OrganizationController {
         organizationId: req.params.id,
         detail: awsErrorForLog(error),
       });
-      res.status(500).json({ success: false, error: `Failed to delete organization. Reference: ${reference}.`, reference });
+      res.status(500).json({ success: false, error: `DevControl couldn't close this workspace. Try again. If it keeps happening, contact support with the reference. Reference: ${reference}.`, reference });
     }
   }
 

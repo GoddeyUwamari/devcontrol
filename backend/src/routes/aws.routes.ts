@@ -751,7 +751,7 @@ async function connectAdmitted(req: Request, res: Response, orgId: string, decod
     return res.status(500).json({
       success: false,
       code: 'SAVE_FAILED',
-      message: `Account validated but could not be saved. Please try again. Reference: ${reference}.`,
+      message: `Your AWS account was validated, but DevControl couldn't save the connection. Try again. If it keeps happening, contact support with the reference. Reference: ${reference}.`,
       reference,
     })
   }
