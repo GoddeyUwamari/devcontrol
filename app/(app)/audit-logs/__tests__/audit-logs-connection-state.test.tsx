@@ -52,20 +52,20 @@ describe('/audit-logs: connected comes from the server connection state only', (
     expect(screen.queryByText(CONNECTED_COPY)).not.toBeInTheDocument()
   })
 
-  it('error: never the connected wording', async () => {
+  it('PR-P2b F8: the check failed: says so, neither connected nor "Once connected"', async () => {
     getConnection.mockResolvedValue('FAIL')
     renderPage()
-    await waitFor(() => expect(getConnection).toHaveBeenCalled())
-    expect(await screen.findByText(NOT_CONNECTED_COPY)).toBeInTheDocument()
+    expect(await screen.findByText("Couldn't check your AWS connection. Refresh to try again.")).toBeInTheDocument()
+    expect(screen.queryByText(NOT_CONNECTED_COPY)).not.toBeInTheDocument()
     expect(screen.queryByText(CONNECTED_COPY)).not.toBeInTheDocument()
   })
 
-  it('loading: never the connected wording', async () => {
+  it('PR-P2b F8: loading: nothing is said about the connection', async () => {
     getConnection.mockResolvedValue('PENDING')
-    renderPage()
+    const { container } = renderPage()
     await waitFor(() => expect(getConnection).toHaveBeenCalled())
-    expect(await screen.findByText(NOT_CONNECTED_COPY)).toBeInTheDocument()
-    expect(screen.queryByText(CONNECTED_COPY)).not.toBeInTheDocument()
+    await waitFor(() => expect(container.querySelector('.animate-spin, .animate-pulse')).toBeNull())
+    for (const text of [NOT_CONNECTED_COPY, CONNECTED_COPY, /Couldn't check/]) expect(screen.queryByText(text)).not.toBeInTheDocument()
   })
 
   it('connected: the server reports one active connection', async () => {
