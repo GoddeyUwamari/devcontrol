@@ -189,7 +189,7 @@ it('a normal release leaves no timer running, neither the stuck-query limit\'s n
   await cycle();
   const before = timers(); // the pool's idle timeout and jest's own
   for (let i = 0; i < 20; i += 1) await cycle();
-  expect(timers()).toBeLessThanOrEqual(before);
+  expect(timers()).toBeLessThan(before + 10); // a leak adds 20; jest's progress timer comes and goes
   expect(errorLog).not.toHaveBeenCalled();
 });
 
