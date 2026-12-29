@@ -15,7 +15,8 @@ const DETECTORS = 'cost-optimization.service.ts';
 const parse = (file: string) => ts.createSourceFile(file, readFileSync(join(SERVICES, file), 'utf8'), ts.ScriptTarget.Latest, true);
 /** Every service module's top-level functions and constants, by name, for resolving what a literal spreads. */
 const declarations = new Map<string, ts.FunctionDeclaration | ts.VariableDeclaration>();
-for (const file of readdirSync(SERVICES).filter((f) => f.endsWith('.ts'))) {
+// The C4b-on key names are constants of the contract itself (join() resolves the path from SERVICES).
+for (const file of [...readdirSync(SERVICES).filter((f) => f.endsWith('.ts')), join('..', 'config', 'cost-finding-metadata.ts')]) {
   for (const statement of parse(file).statements) {
     if (ts.isFunctionDeclaration(statement) && statement.name) declarations.set(statement.name.text, statement);
     if (ts.isVariableStatement(statement)) for (const d of statement.declarationList.declarations) if (ts.isIdentifier(d.name)) declarations.set(d.name.text, d);
@@ -74,7 +75,10 @@ describe('the metadata allow-list', () => {
     const literals = detectorLiterals();
     expect(literals.length).toBeGreaterThanOrEqual(16);
     const written = [...new Set(literals.flatMap(keysOf))].sort();
-    expect([...contract.DETECTOR_METADATA_KEYS].sort()).toEqual(written);
+    const c4bOn: readonly string[] = [...contract.SERVER_ONLY_METADATA_KEYS, ...contract.AWS_ENRICHED_METADATA_KEYS, ...contract.C4B_DISPLAY_METADATA_KEYS];
+    expect([...contract.DETECTOR_METADATA_KEYS].sort()).toEqual(written.filter((key) => !c4bOn.includes(key)));
+    // C4b-on ON-5: the keys its own findings write; the ones on a low-activity finding are added by withAwsSignal (c4b-on-5-evaluation.test.ts).
+    expect(written.filter((key) => c4bOn.includes(key))).toEqual(['aws_idle_estimate', 'c4b_server_identity', 'devcontrol_low_activity']);
   });
 
   it('keeps the keys earlier detector versions wrote, and lists nothing twice', () => {

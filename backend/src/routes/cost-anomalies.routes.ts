@@ -27,6 +27,9 @@
  * Another organization's id, or an id that is not a UUID, answers 404,
  * exactly like an id that does not exist. 'withdrawn' is set by detection
  * only: no route sets it, and a withdrawn finding refuses every action (409).
+ * An owner reads full AWS account IDs, everyone else the last four digits
+ * plus an opaque `accountKey`, because two accounts can end in the same four
+ * (PR-P); coverage's `connected` flag says which account is connected.
  * Errors answer a generic body; no database or AWS message is returned.
  * No Cost Explorer request is made by any route.
  */
@@ -35,7 +38,9 @@ import { COST_ANOMALY_THRESHOLDS, COST_ANOMALY_RULE_VERSION, costAnomalyDetectio
 import { authenticateToken } from '../middleware/auth.middleware';
 import { requireMember } from '../middleware/rbac.middleware';
 import { requireTier } from '../middleware/subscription.middleware';
+import { findEligibleAwsAccount, isAwsAccountAmbiguous, type AwsAccountsQueryable } from '../repositories/aws-accounts.repository';
 import * as repo from '../repositories/cost-anomalies.repository';
+import { anomaliesFor } from '../services/account-privacy';
 import { CreditEvidenceState, creditNoteFor } from '../services/cost-anomalies/credit-evidence';
 import { addDays, Severity } from '../services/cost-anomalies/rule';
 import { ConnectionSource, defaultSource, withOrgClient, withOrgTransaction } from '../services/github-app/db';
@@ -172,7 +177,21 @@ function failed(res: Response, where: string): void {
   res.status(500).json({ success: false, error: 'Something went wrong' });
 }
 
-function coverageOf(runs: { latest: repo.RunView[]; latestOk: repo.RunView[] }) {
+/**
+ * The connected account's ID, for coverage's `connected` flag; null when none
+ * (or more than one) is eligible. The pages match on the flag, because a
+ * non-owner's accounts list holds only an ID's last four digits (PR-P).
+ */
+async function connectedAccountIdOf(client: AwsAccountsQueryable, organizationId: string): Promise<string | null> {
+  try {
+    return (await findEligibleAwsAccount(client, organizationId))?.account_id ?? null;
+  } catch (error: unknown) {
+    if (isAwsAccountAmbiguous(error)) return null;
+    throw error;
+  }
+}
+
+function coverageOf(runs: { latest: repo.RunView[]; latestOk: repo.RunView[] }, connectedAccountId: string | null) {
   const accounts = [...new Set([...runs.latest, ...runs.latestOk].map((r) => r.awsAccountId))].sort();
   return accounts.map((awsAccountId) => {
     const pick = (list: repo.RunView[], kind: repo.RunView['kind']) => list.find((r) => r.awsAccountId === awsAccountId && r.kind === kind) ?? null;
@@ -180,6 +199,7 @@ function coverageOf(runs: { latest: repo.RunView[]; latestOk: repo.RunView[] }) 
     const history = lastOk?.accountHistoryDays ?? null;
     return {
       awsAccountId,
+      connected: awsAccountId === connectedAccountId,
       lastDetection: pick(runs.latest, 'detection'),
       lastSuccessfulDetection: lastOk,
       lastCreditRead: pick(runs.latest, 'credit_evidence'),
@@ -248,10 +268,10 @@ export function createCostAnomaliesRoutes(overrides: Partial<CostAnomaliesRouteD
           days: shown.map(dayView),
           groups: groupDays(shown),
           truncated,
-          coverage: coverageOf(runs),
+          coverage: coverageOf(runs, await connectedAccountIdOf(client, organizationId)),
         };
       });
-      res.json({ success: true, data });
+      res.json({ success: true, data: anomaliesFor(req.user?.role, organizationId, data) });
     } catch {
       failed(res, 'list');
     }
@@ -284,7 +304,7 @@ export function createCostAnomaliesRoutes(overrides: Partial<CostAnomaliesRouteD
         };
       });
       if (!data) return notFound(res);
-      res.json({ success: true, data });
+      res.json({ success: true, data: anomaliesFor(req.user?.role, organizationId, data) });
     } catch {
       failed(res, 'detail');
     }
@@ -306,7 +326,7 @@ export function createCostAnomaliesRoutes(overrides: Partial<CostAnomaliesRouteD
           res.status(409).json({ success: false, code: 'INVALID_TRANSITION', error: 'This finding cannot change to that status.', status: result.conflict });
           return;
         }
-        res.json({ success: true, data: { day: dayView(result.changed) } });
+        res.json({ success: true, data: anomaliesFor(req.user?.role, organizationId, { day: dayView(result.changed) }) });
       } catch {
         failed(res, path);
       }

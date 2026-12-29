@@ -12,6 +12,7 @@ import { activeWorkspaceGuard } from '../organizations/active-workspace';
 import { findEligibleAwsAccount, type AwsAccountRow } from '../repositories/aws-accounts.repository';
 import { regionFromLocationConstraint } from './s3-bucket-tags.util';
 import { createAuditEventWriter, type AuditEvent, type AuditRequestContext } from './auditEvents.service';
+import { auditErrorCode, executionFailedNote } from './audit-privacy';
 import {
   STOP_NOT_ELIGIBLE_PREFIX,
   STOP_NOT_ELIGIBLE_PUBLIC_MESSAGE,
@@ -380,6 +381,14 @@ function describeMarker(finding: StopFindingRow | null): string {
   return typeof version;
 }
 
+/** The id of the rule that wrote the finding, for the audit record: the id only, and only when it reads like one. */
+function describeRuleId(finding: StopFindingRow | null): string {
+  if (!finding) return 'no_finding';
+  const id = (finding.metadata as { rule?: { id?: unknown } | null } | null)?.rule?.id;
+  if (id === undefined || id === null) return 'missing';
+  return typeof id === 'string' && /^[a-z0-9_]{1,64}$/.test(id) ? id : 'unrecognized';
+}
+
 export class RemediationService {
   private audit: Pick<ReturnType<typeof createAuditEventWriter>, 'record'>;
 
@@ -427,6 +436,7 @@ export class RemediationService {
         recommendation_id: hasReference ? recommendationId : null,
         instance_id: resourceId,
         rule_version_seen: describeMarker(finding),
+        rule_id_seen: describeRuleId(finding),
       },
       request: input.context?.request ?? { ipAddress: input.ipAddress ?? null, userAgent: null },
     };
@@ -1217,7 +1227,8 @@ export class RemediationService {
         organizationId,
         'failed',
         { execution_log: log },
-        isStopRefusal(err?.message) ? line : `Execution failed: ${err.message}`,
+        // The audit trail takes a code, never the error's text (PR-P).
+        isStopRefusal(err?.message) ? line : executionFailedNote(auditErrorCode(err)),
         executedBy,
         ipAddress
       );

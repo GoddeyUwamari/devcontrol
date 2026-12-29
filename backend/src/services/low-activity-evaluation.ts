@@ -70,6 +70,12 @@ export interface WorstDays {
 export type NotLowActivityReason = 'cpu_peak' | 'network' | 'load_balancer' | 'auto_scaling';
 export type CouldntCheckReason = 'too_new_or_restarted' | 'cloudwatch_failed' | 'cloudwatch_incomplete' | 'topology_unreadable';
 
+/** The rule's outcome for one instance, as EC2 rightsizing reads it and stores it (C4b-on ON-5). */
+export type LowActivityOutcome =
+  | { kind: 'low_activity'; reason: null }
+  | { kind: 'not_low_activity'; reason: NotLowActivityReason }
+  | { kind: 'couldnt_check'; reason: CouldntCheckReason };
+
 export type MetricVerdict =
   | { kind: 'not_low_activity'; reason: 'cpu_peak' | 'network' }
   | { kind: 'couldnt_check'; reason: Exclude<CouldntCheckReason, 'topology_unreadable'> }

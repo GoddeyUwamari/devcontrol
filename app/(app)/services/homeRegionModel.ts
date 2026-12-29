@@ -191,11 +191,11 @@ export function spendBars(p: HomeRegionProposalView): SpendBar[] {
   return bars
 }
 
-/** The connection's 12-digit AWS account (the one active row), as the Connect page shows it; null otherwise. */
+/** The connection's AWS account (the one active row) as the server sent it: 12 digits for an owner, "…3333" for anyone else; null otherwise. */
 export function connectionAccountId(accounts: ReadonlyArray<{ account_id?: string | null; status?: string }>): string | null {
   const active = accounts.filter((a) => a.status === 'active')
   const id = active.length === 1 ? active[0].account_id ?? null : null
-  return id && /^\d{12}$/.test(id) ? id : null
+  return id && /^(?:\d{12}|…\d{4})$/.test(id) ? id : null
 }
 
 /**

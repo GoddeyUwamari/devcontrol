@@ -525,6 +525,7 @@ describe('remediation eligibility', () => {
     ['the marker as a string', { metadata: { rule_version: '2' } }],
     ['an older marker', { metadata: { rule_version: 1 } }],
     ['an unknown newer marker', { metadata: { rule_version: 3 } }],
+    ['another rule\'s version 2 (ON-4 review L-1)', { metadata: { ...ELIGIBLE_STOP_METADATA, rule: { id: 'ec2_rightsizing', version: 2 } } }],
     ['a status other than ACTIVE', { status: 'RESOLVED' }],
     ['no status', { status: undefined }],
   ])('is null for an Idle Instance finding with %s', (_label, change) => {

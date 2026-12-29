@@ -14,6 +14,7 @@ import { monthOverMonthSection, spendSection } from '../services/cost-context-se
 import { awsErrorForLog } from '../utils/aws-error-log';
 import { FARGATE_SPEND_NOT_ENABLED, fargateSpendBreakdownEnabled } from '../config/fargate-spend';
 import type { ChatCostSection } from '../services/ai-chat.service';
+import { scopesFor } from '../services/account-privacy';
 
 /**
  * Review N-3 follow-up: whether the cost summary carries billingScopePending. Only when the month
@@ -269,7 +270,8 @@ export class StatsController {
 
     try {
       const { costs } = await this.costContext.gatherCostContext(organizationId);
-      const [spend, monthOverMonth] = await Promise.all([spendSection(costs, { previousMonth: true }), monthOverMonthSection(costs)]);
+      // The sections' scopes name the connected account: last four digits for a non-owner.
+      const [spend, monthOverMonth] = scopesFor(req.user?.role, await Promise.all([spendSection(costs, { previousMonth: true }), monthOverMonthSection(costs)]));
       // The month state's reason as a code and words, in every state. A section
       // without data (e.g. DAY1-D17 cost_metric_missing) keeps only its words.
       const monthStateReason = costs.monthState?.reason ?? null;

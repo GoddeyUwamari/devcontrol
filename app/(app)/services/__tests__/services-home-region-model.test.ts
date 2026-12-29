@@ -103,6 +103,9 @@ describe('numbers', () => {
     expect(connectionAccountId([{ account_id: ACCOUNT_ID, status: 'active' }, { account_id: '123456789012', status: 'disconnected' }])).toBe(ACCOUNT_ID)
     expect(connectionAccountId([{ account_id: ACCOUNT_ID, status: 'active' }, { account_id: '123456789012', status: 'active' }])).toBeNull()
     expect(connectionAccountId([{ account_id: 'acct-1', status: 'active' }])).toBeNull()
+    // PR-P: a non-owner's list holds the last four digits, and the note shows just those.
+    expect(connectionAccountId([{ account_id: '…3333', status: 'active' }])).toBe('…3333')
+    expect(connectionAccountId([{ account_id: '3333', status: 'active' }])).toBeNull()
   })
 })
 
