@@ -19,6 +19,7 @@ import { Pool } from 'pg';
 import { Request, Response } from 'express';
 import { StatsController } from '../stats.controller';
 import awsCostService, { CostTrendPoint } from '../../services/aws-cost.service';
+import { NOT_BROKEN, assumeRoleFailure, brokenConnectionError, codedText, noAccountError } from '../../__tests__/helpers/aws-connection-errors';
 
 const ORG_ID = '00000000-0000-0000-0000-0000000000c5';
 const FETCHED_AT = '2026-09-27T09:00:00.000Z';
@@ -186,7 +187,7 @@ describe('GET /api/platform/costs/summary -- spend keeps its provenance', () => 
   });
 
   it('no connected account and no inventory is unavailable -- not $0', async () => {
-    jest.spyOn(awsCostService, 'fetchMonthlyCosts').mockRejectedValue(new Error(`AWS_NOT_CONNECTED: org ${ORG_ID}`));
+    jest.spyOn(awsCostService, 'fetchMonthlyCosts').mockRejectedValue(noAccountError());
 
     const { spend, monthOverMonth } = await summary();
 
@@ -364,7 +365,7 @@ describe('GET /api/platform/costs/summary -- the comparison uses finished days o
   });
 
   it('an inventory estimate has no finishedThrough', async () => {
-    jest.spyOn(awsCostService, 'fetchMonthlyCosts').mockRejectedValue(new Error('AWS_NOT_CONNECTED'));
+    jest.spyOn(awsCostService, 'fetchMonthlyCosts').mockRejectedValue(noAccountError());
     const { spend } = await summary(fixturePool({ total: '25.00', estimated: '3', resources: '3' }));
 
     expect(spend.provenance).toBe('estimated');
@@ -419,8 +420,24 @@ describe('GET /api/platform/costs/trend -- a failure is not an empty success', (
     expect(json.mock.calls[0][0]).toEqual({ success: false, error: 'The AWS Cost Explorer trend could not be retrieved' });
   });
 
+  it('PR-P2b: a broken connection is a 502 with its code and reference, never an empty series', async () => {
+    jest.spyOn(awsCostService, 'fetchCostTrend').mockRejectedValue(brokenConnectionError(ORG_ID));
+    const { req, res, json, status } = mockReqRes(ORG_ID, { range: '30d' });
+    await new StatsController(fixturePool()).getCostTrend(req, res);
+    expect(status).toHaveBeenCalledWith(502);
+    expect(json.mock.calls[0][0]).toEqual({ success: false, code: 'connection_failed', error: expect.stringMatching(codedText('connection_failed')), reference: expect.any(String) });
+  });
+
+  it.each(NOT_BROKEN)('PR-P2b: %s is a failed read, never the empty series of "not connected"', async (_label, _code, fields) => {
+    jest.spyOn(awsCostService, 'fetchCostTrend').mockRejectedValue(assumeRoleFailure(fields, ORG_ID));
+    const { req, res, json, status } = mockReqRes(ORG_ID, { range: '30d' });
+    await new StatsController(fixturePool()).getCostTrend(req, res);
+    expect(status).toHaveBeenCalledWith(502);
+    expect(json.mock.calls[0][0]).toEqual({ success: false, error: 'The AWS Cost Explorer trend could not be retrieved' });
+  });
+
   it('no connected account is still an honest empty series', async () => {
-    jest.spyOn(awsCostService, 'fetchCostTrend').mockRejectedValue(new Error(`AWS_NOT_CONNECTED: org ${ORG_ID}`));
+    jest.spyOn(awsCostService, 'fetchCostTrend').mockRejectedValue(noAccountError());
     const { req, res, json, status } = mockReqRes(ORG_ID, { range: '30d' });
 
     await new StatsController(fixturePool()).getCostTrend(req, res);

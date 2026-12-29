@@ -12,7 +12,7 @@
  */
 import { DISCOVERY_ERROR_SEPARATOR, evaluateDiscoveryGate } from '../observability-readiness.service';
 import { DISCOVERY_WARNING_TRUNCATED_INDEX, joinDiscoveryMessage, splitDiscoveryMessage } from '../discovery-warnings';
-import { DISCOVERY_FAILED_MESSAGE } from '../discovery-job-messages';
+import { publicErrorText } from '../error-reference';
 
 type Status = 'completed' | 'failed';
 const run = (status: Status, errorMessage: string | null) => ({
@@ -74,7 +74,7 @@ describe('a failed run: judged exactly as before R1', () => {
     ['RDS failure', 'RDS: denied', { kind: 'usable' }, rdsFailed],
     ['another known prefix only', 'S3: denied', { kind: 'usable' }, { kind: 'usable' }],
     ['an unknown segment', 'boom', { kind: 'error', reason: 'the latest discovery run failed with an unrecognized error' }, { kind: 'error', reason: 'the latest discovery run failed with an unrecognized error' }],
-    ['the fixed fatal message', DISCOVERY_FAILED_MESSAGE, { kind: 'error', reason: 'the latest discovery run failed with an unrecognized error' }, { kind: 'error', reason: 'the latest discovery run failed with an unrecognized error' }],
+    ['the text of a scan that failed as a whole', publicErrorText({ code: 'throttled', reference: 'DC-BCDFGHJKLMNP' }), { kind: 'error', reason: 'the latest discovery run failed with an unrecognized error' }, { kind: 'error', reason: 'the latest discovery run failed with an unrecognized error' }],
     ['no recorded reason', '', { kind: 'error', reason: 'the latest discovery run failed without a recorded reason' }, { kind: 'error', reason: 'the latest discovery run failed without a recorded reason' }],
   ])('%s', (_label, errorMessage, ec2, rds) => {
     const r = run('failed', errorMessage);

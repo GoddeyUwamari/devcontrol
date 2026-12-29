@@ -184,12 +184,26 @@ export const ROLE_CHECK_RESPONSES: Record<RoleCheckFailure, { status: number; co
     code: 'ROLE_CHECK_FAILED',
     message: 'Could not assume this role. Check the trust policy and Role ARN, then try again.',
   },
+  // The next two say nothing about the role (PR-P2b). withReference() adds the reference.
+  devcontrol_side: {
+    status: 503,
+    code: 'ROLE_CHECK_NOT_COMPLETED',
+    message: "DevControl couldn't check this role because of a problem on DevControl's side, not a problem with your role. Nothing was saved. Try again. If it keeps happening, contact support with the reference.",
+  },
+  unconfirmed: {
+    status: 503,
+    code: 'ROLE_CHECK_UNCONFIRMED',
+    message: "AWS returned an error DevControl didn't recognize, so this role couldn't be checked. Nothing was saved. Try again. If it keeps happening, contact support with the reference.",
+  },
   cancelled: {
     status: 503,
     code: 'CONNECT_CANCELLED',
     message: 'The connection check was cancelled. Nothing was saved.',
   },
 }
+
+/** A role check's text, ending with its reference when it has one. */
+const withReference = (message: string, reference: string | undefined): string => (reference ? `${message} Reference: ${reference}.` : message)
 
 /**
  * Admission for connect checks: one per organization, and a cap per PROCESS
@@ -277,6 +291,9 @@ export const CHECK_AGAIN_MESSAGES = {
   connectionChanged: 'Your AWS connection changed while DevControl was checking it. Nothing was saved. Refresh the page.',
   roleRefused: "DevControl couldn't assume your role. Its health on this page now shows the failure.",
   awsUnavailable: "AWS didn't respond while we checked your role. Nothing was changed. Please try again in a minute.",
+  devcontrolSide: "DevControl couldn't check your role because of a problem on DevControl's side, not a problem with your role. Your connection's health wasn't changed. Try again. If it keeps happening, contact support with the reference.",
+  unconfirmed: "AWS returned an error DevControl didn't recognize, so your role couldn't be checked. Your connection's health wasn't changed. Try again. If it keeps happening, contact support with the reference.",
+  externalIdMissing: "This connection is missing its External ID, so DevControl can't use its role. Contact us to set it up again.",
 } as const
 
 /** The IAM client the policy compare uses on a check's temporary credentials (IAM is global). */
@@ -533,7 +550,12 @@ async function connectAdmitted(req: Request, res: Response, orgId: string, decod
   }
   if (!roleCheck.ok) {
     const response = ROLE_CHECK_RESPONSES[roleCheck.failure]
-    return res.status(response.status).json({ success: false, code: response.code, message: response.message })
+    return res.status(response.status).json({
+      success: false,
+      code: response.code,
+      message: withReference(response.message, roleCheck.reference),
+      ...(roleCheck.reference ? { reference: roleCheck.reference } : {}),
+    })
   }
 
   // Persist with org_id.
@@ -829,13 +851,15 @@ router.get('/accounts/checks', async (req: Request, res: Response) => {
   }
 })
 
-/** The recorded result of a Check again AssumeRole that failed; null when nothing is recorded (platform, cancelled). */
+/** The recorded result of a Check again AssumeRole that failed, as classifyAwsFailure decided; null when nothing is recorded. */
 const CHECK_AGAIN_RESULT: Record<RoleCheckFailure, AssumeResult | null> = {
   role_not_assumable: 'role_refused',
   role_not_found: 'role_not_found',
   role_check_failed: 'role_error',
   aws_unavailable: 'aws_unavailable',
   platform_unavailable: null,
+  devcontrol_side: null,
+  unconfirmed: null,
   cancelled: null,
 }
 
@@ -889,7 +913,7 @@ async function checkAgainAdmitted(req: Request, res: Response, orgId: string) {
   // last known value stays. No request here.
   awsCostService.clearBillingScope(orgId, identity)
   if (!account.external_id) {
-    return res.status(409).json({ success: false, code: AWS_NOT_CONNECTED_CODE, message: AWS_NOT_CONNECTED_MESSAGE })
+    return res.status(409).json({ success: false, code: 'EXTERNAL_ID_MISSING', message: CHECK_AGAIN_MESSAGES.externalIdMissing })
   }
 
   // No pooled connection is held while AWS is called.
@@ -937,9 +961,11 @@ async function checkAgainAdmitted(req: Request, res: Response, orgId: string) {
     const base = ROLE_CHECK_RESPONSES[roleCheck.failure]
     const message =
       roleCheck.failure === 'aws_unavailable' ? CHECK_AGAIN_MESSAGES.awsUnavailable
-        : result && result !== 'aws_unavailable' ? CHECK_AGAIN_MESSAGES.roleRefused
-          : base.message
-    return res.status(base.status).json({ success: false, code: base.code, message })
+        : roleCheck.failure === 'devcontrol_side' ? withReference(CHECK_AGAIN_MESSAGES.devcontrolSide, roleCheck.reference)
+          : roleCheck.failure === 'unconfirmed' ? withReference(CHECK_AGAIN_MESSAGES.unconfirmed, roleCheck.reference)
+            : result ? CHECK_AGAIN_MESSAGES.roleRefused
+              : base.message
+    return res.status(base.status).json({ success: false, code: base.code, message, ...(roleCheck.reference ? { reference: roleCheck.reference } : {}) })
   }
 
   const checkedAt = new Date()

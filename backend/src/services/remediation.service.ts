@@ -8,6 +8,7 @@
 
 import { Pool } from 'pg';
 import { assumeRoleAsPlatform } from './platform-sts';
+import { AwsConnectionIncompleteError } from './aws-connection-failure';
 import { activeWorkspaceGuard } from '../organizations/active-workspace';
 import { findEligibleAwsAccount, type AwsAccountRow } from '../repositories/aws-accounts.repository';
 import { regionFromLocationConstraint } from './s3-bucket-tags.util';
@@ -725,7 +726,7 @@ export class RemediationService {
     const { role_arn: roleArn, external_id: externalId } = account;
 
     if (!externalId) {
-      throw new Error(`AWS_NOT_CONNECTED: org ${organizationId} aws_accounts row is missing external_id`);
+      throw new AwsConnectionIncompleteError(organizationId);
     }
 
     // The platform's own identity, from the SDK's default credential chain. The

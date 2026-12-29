@@ -5,7 +5,6 @@
  * overrides every state). Placeholders only.
  */
 import {
-  ASSUME_RESULT_FOR_KIND,
   EMPTY_HEALTH,
   LOST_MIN_FAILURES,
   LOST_MIN_MS,
@@ -41,16 +40,6 @@ describe('thresholds (D1-D1)', () => {
 });
 
 describe('what counts (D1-D2)', () => {
-  it('maps every classified AssumeRole failure kind', () => {
-    expect(ASSUME_RESULT_FOR_KIND).toEqual({
-      platform: 'platform_unavailable',
-      trust_denied: 'role_refused',
-      transient: 'aws_unavailable',
-      not_found: 'role_not_found',
-      permanent: 'role_error',
-    });
-  });
-
   it.each([
     ['ok', false, true],
     ['role_refused', true, true],

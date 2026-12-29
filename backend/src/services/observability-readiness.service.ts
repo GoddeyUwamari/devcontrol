@@ -6,6 +6,8 @@ import { projectMetricAlarm, type MetricAlarmFields } from './aws-response-proje
 import { pool } from '../config/database'
 import { AWSClientFactory } from './aws-client-factory.service'
 import { isPlatformAwsCredentialsUnavailable } from './platform-sts'
+import { classifyAwsFailure } from './aws-connection-failure'
+import { connectionUseReason } from './aws-connection-messages'
 import { splitDiscoveryMessage } from './discovery-warnings'
 import { findEligibleAwsAccount } from '../repositories/aws-accounts.repository'
 import { resourceTypeRegistry } from './cloudwatch.service'
@@ -474,7 +476,10 @@ export class ObservabilityReadinessService {
       if (isPlatformAwsCredentialsUnavailable(err)) {
         return this.failedResult(true, null, 'DevControl could not reach AWS (not a problem with the connected role)')
       }
-      return this.failedResult(true, null, 'the connected AWS role could not be assumed')
+      const { class: failure } = classifyAwsFailure(err)
+      // The account went between the read above and this one: not connected, as above.
+      if (failure === 'never_connected') return null
+      return this.failedResult(true, null, connectionUseReason(failure))
     }
 
     const scope: InventoryScope = {

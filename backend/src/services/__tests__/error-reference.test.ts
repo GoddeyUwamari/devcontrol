@@ -10,6 +10,7 @@ jest.mock('../../config/database', () => ({ pool: { query: jest.fn(), connect: j
 import { AwsCallTimeoutError } from '../../utils/awsCallPolicy';
 import * as platformSts from '../platform-sts';
 import { AWSClientFactory } from '../aws-client-factory.service';
+import { AwsConnectionIncompleteError } from '../aws-connection-failure';
 import { ERROR_REFERENCE_PATTERN, errorFields, errorResponse, parseStoredError, publicErrorCode, readStoredError, reportError, storedError } from '../error-reference';
 
 const ACCOUNT = '111122223333';
@@ -28,8 +29,10 @@ describe('the code for an error', () => {
   it.each([
     ['access_denied', awsError('AccessDeniedException', 403)],
     ['access_denied', awsError('UnauthorizedOperation', 403)],
-    ['connection_failed', awsError('AccessDenied', 403, `User: arn:aws:iam::${ACCOUNT}:user/x is not authorized to perform: sts:AssumeRole on resource: arn:aws:iam::${ACCOUNT}:role/r`)],
-    ['connection_failed', new Error('AWS_NOT_CONNECTED: org x aws_accounts row is missing external_id')],
+    // PR-P2b: a call made with the role, whatever its text names: only an error of assuming the role is connection_failed.
+    ['access_denied', awsError('AccessDenied', 403, `User: arn:aws:iam::${ACCOUNT}:user/x is not authorized to perform: sts:AssumeRole on resource: arn:aws:iam::${ACCOUNT}:role/r`)],
+    ['connection_failed', new AwsConnectionIncompleteError('x')],
+    ['aws_error', new Error('AWS_NOT_CONNECTED: org x aws_accounts row is missing external_id')], // by class, never by text
     ['throttled', awsError('ThrottlingException', 400)],
     ['aws_unavailable', Object.assign(new Error('x'), { name: 'TimeoutError', $metadata: { attempts: 3 } })],
     ['aws_unavailable', Object.assign(new Error('x'), { code: 'ECONNRESET', $metadata: { attempts: 3 } })],
@@ -119,7 +122,8 @@ describe('M1: an AssumeRole failure as the real factory throws it', () => {
     ['aws_unavailable', Object.assign(new Error('x'), { name: 'TimeoutError' })],
     ['connection_failed', awsError('AccessDenied', 403)],
     ['connection_failed', awsError('NoSuchEntity', 404, 'x')],
-    ['connection_failed', awsError('ValidationError', 400, 'x')],
+    ['connection_failed', awsError('ValidationError', 400, "Value at 'roleArn' failed to satisfy constraint")],
+    ['aws_error', awsError('ValidationError', 400, 'x')], // names neither the role nor the External ID: unconfirmed
     ['request_expired', awsError('RequestTimeTooSkewed', 403, 'x')],
     ['aws_error', awsError('PackedPolicyTooLarge', 400, 'x')],
     ['internal', new TypeError('x')],
@@ -149,14 +153,14 @@ describe('the texts (D2)', () => {
     for (const value of texts) expect(value).not.toMatch(/\d{3}|arn:/);
   });
 
-  it('only a refused permission says to update the role; only a failed connection says to reconnect', () => {
+  it('only a refused permission says to update the role; none says to reconnect (D6: there is no self-serve reconnect)', () => {
     expect(PUBLIC_ERROR_CODES.filter((code) => /update the DevControl role/i.test(text(code)))).toEqual(['access_denied']);
-    expect(PUBLIC_ERROR_CODES.filter((code) => /reconnect/i.test(text(code)))).toEqual(['connection_failed']);
+    expect(PUBLIC_ERROR_CODES.filter((code) => /reconnect/i.test(text(code)))).toEqual([]);
   });
 
   it.each([
     ['access_denied', "AWS refused this request because DevControl's role doesn't have permission for it. Update the DevControl role in your AWS account, then try again. If your organization's AWS policies block this permission, ask your AWS administrator."],
-    ['connection_failed', "DevControl couldn't use its role in your AWS account. Check the connection under Integrations, and reconnect if the role was changed or removed."],
+    ['connection_failed', "DevControl couldn't use its role in your AWS account. Check that the DevControl role still exists and hasn't been changed. If it was removed, or you need to set the connection up again, contact support with the reference."],
     ['request_expired', "AWS refused this request because of a timing problem on DevControl's side. Your AWS account doesn't need any change. Try again. If it keeps happening, contact support with the reference."],
     ['service_not_turned_on', "AWS refused this request because this AWS account hasn't turned on this service or this Region. Turn it on in the AWS console, then try again."],
     ['mail_service_failed', "The report was created, but DevControl's email service couldn't send it. Your recipient list doesn't need any change. Running it again sends a new report by every delivery method on the schedule, including any that worked this time."],

@@ -5,7 +5,6 @@
 import { Pool } from 'pg';
 import { AWSResourceDiscoveryService } from '../awsResourceDiscovery';
 import { AWSClientFactory, AwsAssumeRoleFailedError } from '../aws-client-factory.service';
-import { rememberCause } from '../error-reference';
 import { connectPlaceholderAccount, removePlaceholderAccounts, stubScanSource } from './helpers/scan-source';
 import costOptimizationService from '../cost-optimization.service';
 import { CostAnalysisRunsRepository } from '../../repositories/cost-analysis-runs.repository';
@@ -173,9 +172,8 @@ describe('a failed cost step is recorded', () => {
   it('the cost step could not take the role: the run stores the code and reference the history shows (PR-P2 re-check R1)', async () => {
     const orgId = await insertOrg();
     mockClients();
-    const failure = rememberCause(
-      new AwsAssumeRoleFailedError(orgId, 'transient', new Date(), {}),
-      Object.assign(new Error('Rate exceeded'), { name: 'Throttling', $fault: 'client', $metadata: { httpStatusCode: 400 } }));
+    const failure = new AwsAssumeRoleFailedError(
+      orgId, Object.assign(new Error('Rate exceeded'), { name: 'Throttling', $fault: 'client', $metadata: { httpStatusCode: 400 } }), new Date(), {});
     jest.spyOn(costOptimizationService, 'analyzeAllResources').mockRejectedValue(failure);
     await scan(orgId);
     expect((await fetchRun(orgId)).error_message).toMatch(/^throttled DC-[A-Z]{12}$/);

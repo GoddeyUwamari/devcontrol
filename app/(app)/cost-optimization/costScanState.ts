@@ -93,7 +93,7 @@ export const SAFE_RUN_MESSAGES: readonly string[] = [
  */
 export const SAFE_RUN_MESSAGES_WITH_REFERENCE: readonly string[] = [
   "AWS refused this request because DevControl's role doesn't have permission for it. Update the DevControl role in your AWS account, then try again. If your organization's AWS policies block this permission, ask your AWS administrator.",
-  "DevControl couldn't use its role in your AWS account. Check the connection under Integrations, and reconnect if the role was changed or removed.",
+  "DevControl couldn't use its role in your AWS account. Check that the DevControl role still exists and hasn't been changed. If it was removed, or you need to set the connection up again, contact support with the reference.",
   'AWS is limiting requests right now. This is temporary. Wait a few minutes, then try again.',
   "AWS was unavailable or didn't answer in time. This is usually temporary. Wait a few minutes, then try again.",
   'AWS returned an error for this request. Try again. If it keeps happening, contact support with the reference.',

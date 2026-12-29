@@ -10,14 +10,18 @@
  * clock.
  *
  * Contract:
- *   - Only a role-side refusal counts (role_refused: AccessDenied;
- *     role_not_found: NoSuchEntity; role_error: any other permanent refusal).
- *     A transient AWS failure or a failure on DevControl's own side is
- *     recorded as the last attempt and changes nothing else (D1-D2).
+ *   - Only a proven broken connection counts (role_refused: AccessDenied;
+ *     role_not_found: NoSuchEntity; role_error: AWS rejected the role ARN or External
+ *     ID itself), as classifyAwsFailure decides (aws-connection-failure.ts, PR-P2b).
+ *     A temporary AWS failure is recorded as the last attempt and changes nothing
+ *     else (D1-D2). A failure on DevControl's side, a refusal by one service and an
+ *     unconfirmed failure are not recorded at all.
  *   - ok -> failing at the first role failure after a success (failing_since =
  *     that attempt); failing -> lost when, at a written failure, there have been
  *     at least LOST_MIN_FAILURES in a row AND failing_since is at least
- *     LOST_MIN_MS old (D1-D1). Any success -> ok, counters cleared. Lost never
+ *     LOST_MIN_MS old (D1-D1). So lost always needs later, independent checks: a scan
+ *     or a Check again records at most one failure, whatever it retried, and one
+ *     failure alone is never lost (founder decision D3, 2026-12-29). Any success -> ok, counters cleared. Lost never
  *     comes from a timer, only from evidence. Nothing here ever disconnects.
  *   - An attempt older than the last recorded one, or as old, changes nothing
  *     (monotonic: a slow writer never overwrites a newer result).
@@ -35,15 +39,6 @@ export const LOST_MIN_MS = 24 * 60 * 60 * 1000;
 export type AssumeResult = 'ok' | 'role_refused' | 'role_not_found' | 'role_error' | 'aws_unavailable' | 'platform_unavailable';
 
 export const ASSUME_RESULTS: readonly AssumeResult[] = ['ok', 'role_refused', 'role_not_found', 'role_error', 'aws_unavailable', 'platform_unavailable'];
-
-/** The recorded result of an AssumeRole failure, by classifyAssumeRoleError's kind (connect-role-check.ts). */
-export const ASSUME_RESULT_FOR_KIND: Record<'platform' | 'trust_denied' | 'transient' | 'not_found' | 'permanent', AssumeResult> = {
-  platform: 'platform_unavailable',
-  trust_denied: 'role_refused',
-  transient: 'aws_unavailable',
-  not_found: 'role_not_found',
-  permanent: 'role_error',
-};
 
 /** Results that count toward failing and lost. */
 const ROLE_FAILURES: ReadonlySet<AssumeResult> = new Set(['role_refused', 'role_not_found', 'role_error']);

@@ -21,11 +21,10 @@
  */
 import { createHash, randomInt } from 'crypto';
 import { PUBLIC_ERROR_CODES, publicErrorMessage, type PublicErrorCode } from '../config/public-error-messages';
-import { AwsCallTimeoutError } from '../utils/awsCallPolicy';
 import { awsErrorForLog, awsErrorLogFields, errorStackFrames } from '../utils/aws-error-log';
 import { redactAwsMessage } from '../utils/aws-message-redaction';
 import { requestLogFields } from '../utils/request-log-context';
-import { auditErrorCode } from './audit-privacy';
+import { causeOf, classifyAwsFailure, fromAwsCall, messageOf, rememberCause } from './aws-connection-failure';
 
 export interface PublicError {
   code: PublicErrorCode;
@@ -48,79 +47,9 @@ function rowReference(surface: string, rowKey: string): string {
   return `DC-${Array.from(digest.subarray(0, REFERENCE_LENGTH), (byte) => LETTERS[byte % LETTERS.length]).join('')}`;
 }
 
-/** What AWS answered, beside an error that must not carry it (AwsAssumeRoleFailedError; H-1). Read for its code and the log line only. */
-const causes = new WeakMap<object, unknown>();
-export function rememberCause<T extends object>(error: T, cause: unknown): T {
-  causes.set(error, cause);
-  return error;
-}
-const causeOf = (error: unknown): unknown => (typeof error === 'object' && error !== null ? causes.get(error) : undefined) ?? error;
-
-/** Whether an AWS SDK call threw `error`: the SDK puts $metadata on everything it throws, a refused connection or an abort included. */
-function fromAwsCall(error: unknown): error is { message?: unknown; name?: unknown; Code?: unknown } {
-  return typeof error === 'object' && error !== null && ('$metadata' in error || '$fault' in error);
-}
-
-const messageOf = (error: unknown): string => {
-  const message = (error as { message?: unknown } | null | undefined)?.message;
-  return typeof message === 'string' ? message : '';
-};
-
-/** AWS refusing a request for its time. A bad signature is one only when AWS says the time is why. */
-const EXPIRED_NAME = /^(RequestTimeTooSkewed|RequestExpired)$/;
-const EXPIRED_TEXT = /^Signature (expired|not yet current)\b/i;
-
-/** The names AWS gives a refused permission. Its other 403s (a clock that is off, an unknown key, a service not opted into) are not one. */
-const DENIAL_NAME = /^(AccessDenied(Exception)?|UnauthorizedOperation|NotAuthorized|AuthorizationError(Exception)?)$/;
-/** The sentence every IAM refusal has, whatever the service names it. */
-const DENIAL_TEXT = /\bnot authorized to perform\b/i;
-
-/** A role that could not be assumed (AwsAssumeRoleFailedError), by its kind: only a broken connection says to check the connection. */
-function assumeRoleCode(kind: string, cause: unknown): PublicErrorCode {
-  if (kind === 'trust_denied' || kind === 'not_found') return 'connection_failed';
-  const code = publicErrorCode(cause);
-  if (kind === 'transient') return code === 'throttled' ? 'throttled' : 'aws_unavailable';
-  // The role or External ID on the connection is not one AWS accepts.
-  return awsErrorLogFields(cause).name === 'ValidationError' ? 'connection_failed' : code;
-}
-
-/** The customer-facing code for `error`. Its message is only tested, never kept. */
-export function publicErrorCode(error: unknown): PublicErrorCode {
-  const text = messageOf(error);
-  // DevControl's own tag: a role that could not be assumed, or a connection that is missing or incomplete.
-  if (text.startsWith('AWS_NOT_CONNECTED:')) {
-    const { kind } = error as { kind?: unknown };
-    const cause = causeOf(error);
-    return typeof kind === 'string' && cause !== error ? assumeRoleCode(kind, cause) : kind === 'transient' ? 'aws_unavailable' : 'connection_failed';
-  }
-  // DevControl's own limits: one AWS call, or a Region's calls, ran past the time allowed.
-  if (error instanceof AwsCallTimeoutError || text.startsWith('REGION_DEADLINE:')) return 'aws_unavailable';
-  // Refused on taking the role: the connection, not a permission of the role.
-  const denied = /\bsts:AssumeRole\b/.test(text) ? 'connection_failed' : 'access_denied';
-  const { name, code, httpStatus, fault } = awsErrorLogFields(error);
-  const named = (pattern: RegExp) => pattern.test(name) || pattern.test(code ?? '');
-  if (named(DENIAL_NAME)) return denied;
-  if (named(EXPIRED_NAME) || (fromAwsCall(error) && EXPIRED_TEXT.test(text))) return 'request_expired';
-  if (named(/^OptInRequired$/)) return 'service_not_turned_on';
-  switch (auditErrorCode(error)) {
-    case 'throttled':
-      return 'throttled';
-    case 'timeout':
-    case 'network':
-      // The same codes come from DevControl's own database and mail connections.
-      return fromAwsCall(error) ? 'aws_unavailable' : 'internal';
-    case 'credentials':
-      return 'aws_error';
-    // Any other 403.
-    case 'access_denied':
-    case 'aws_service':
-      // A 5xx is AWS's own failure, which passes; a 4xx may not.
-      if (fault === 'server' || (httpStatus ?? 0) >= 500) return 'aws_unavailable';
-      return DENIAL_TEXT.test(text) ? denied : 'aws_error';
-    default:
-      return 'internal';
-  }
-}
+/** The customer-facing code for `error`: classifyAwsFailure's, the one rule (aws-connection-failure.ts). */
+export const publicErrorCode = (error: unknown): PublicErrorCode => classifyAwsFailure(error).code;
+export { rememberCause };
 
 interface ReportContext {
   /** Row and organization IDs, codes and counts only: written to the log as given. */

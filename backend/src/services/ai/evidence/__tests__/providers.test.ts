@@ -413,6 +413,14 @@ describe('security.security_hub sync status (review M1)', () => {
     expect(s.reason).not.toMatch(/status: ERROR/);
   });
 
+  it('PR-P2b B12: Security Hub permission missing, or never synced -> unavailable, never "not connected"', async () => {
+    const refused = await run({ capabilityStatus: 'NOT_GRANTED' });
+    expect(refused).toMatchObject({ state: 'unavailable', data: null, reason: "DevControl's role doesn't have permission to read Security Hub" });
+    jest.spyOn(SecurityHubStateRepository.prototype, 'get').mockResolvedValue(null as never);
+    const never = await collectProvider(securityHubProvider, ctx(), async () => true);
+    expect(never).toMatchObject({ state: 'unavailable', data: null, reason: 'Security Hub has not been synced for this organization yet' });
+  });
+
   it('re-review L5: a sync RUNNING after a completed one -> not available, "sync in progress"', async () => {
     const s = await run({ lastSyncStatus: 'RUNNING' });
     expect(s).toMatchObject({ state: 'unavailable', data: null, reason: SECURITY_HUB_SYNC_RUNNING_REASON });

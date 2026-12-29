@@ -322,6 +322,12 @@ describe('scheduled reports -- Slack delivery uses only the organization webhook
       [553, "553 sorry, that domain isn't in my list of allowed rcpthosts (#5.7.1)"],
       [530, '530 5.7.0 Must issue a STARTTLS command first'],
       [550, '550 5.7.1 Authentication required'],
+      // PR-P2b B13: the recipient's server refusing DevControl's server or mail.
+      [550, '550 5.7.1 Service unavailable, Client host [192.0.2.1] blocked using a blocklist'],
+      [554, '554 5.7.1 Client host rejected: Access denied'],
+      [550, '550 5.7.26 Unauthenticated email is not accepted due to domain DMARC policy'],
+      [550, '550 5.7.23 The message was rejected because of Sender Policy Framework (SPF) violation'],
+      [550, '550 5.7.1 Our system has detected that this message is likely unsolicited mail'],
     ] as const).map(([responseCode, response]): [string, Error] => [`refusing to relay (${response})`, refusedAtRcpt([[responseCode, response]])]),
   ])('L7: a mail service that is %s never blames the recipients, with or without a Slack failure', async (_label, cause) => {
     for (const slackWorks of [true, false]) {

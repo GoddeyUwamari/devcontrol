@@ -264,7 +264,7 @@ describe('POST /accounts: role check retry and error codes', () => {
     ['AccessDenied on every attempt', 'AccessDenied', 403, 'role_not_assumable', 5],
     ['throttling on every attempt', 'Throttling', 400, 'aws_unavailable', 5],
     ['NoSuchEntity (never retried)', 'NoSuchEntity', 404, 'role_not_found', 1],
-    ['a validation error (never retried)', 'ValidationError', 400, 'role_check_failed', 1],
+    ['a validation error naming neither the role nor the External ID (never retried)', 'ValidationError', 400, 'unconfirmed', 1],
   ] as const)('%s: fixed status, code and message, nothing saved, nothing leaked', async (_label, name, status, failure, calls) => {
     const { orgId } = await insertOwner();
     const externalId = (await connectInit()).body.data.externalId;
@@ -272,7 +272,10 @@ describe('POST /accounts: role check retry and error codes', () => {
     const res = await connect(roleArnFor(uniqueAccountId()));
     const expected = ROLE_CHECK_RESPONSES[failure];
     expect(res.status).toBe(expected.status);
-    expect(res.body).toEqual({ success: false, code: expected.code, message: expected.message });
+    // PR-P2b: a failure that says nothing about the role carries a reference; the others are unchanged.
+    expect(res.body).toEqual(failure === 'unconfirmed'
+      ? { success: false, code: expected.code, message: `${expected.message} Reference: ${res.body.reference}.`, reference: expect.stringMatching(/^DC-[A-Z]{12}$/) }
+      : { success: false, code: expected.code, message: expected.message });
     expect(mockStsSend).toHaveBeenCalledTimes(calls);
     const body = JSON.stringify(res.body);
     expect(body).not.toContain(externalId);

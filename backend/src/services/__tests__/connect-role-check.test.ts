@@ -5,7 +5,6 @@
  */
 import {
   checkConnectRole,
-  classifyAssumeRoleError,
   roleCheckBackoffMs,
   type RoleCheckPolicy,
 } from '../connect-role-check';
@@ -54,38 +53,6 @@ beforeEach(() => {
 });
 afterEach(() => {
   jest.restoreAllMocks();
-});
-
-describe('classifyAssumeRoleError', () => {
-  it.each([
-    ['AccessDenied', 'trust_denied'],
-    ['AccessDeniedException', 'trust_denied'],
-    ['NoSuchEntity', 'not_found'],
-    ['Throttling', 'transient'],
-    ['ThrottlingException', 'transient'],
-    ['TimeoutError', 'transient'],
-    ['AbortError', 'transient'],
-    ['NetworkingError', 'transient'],
-    ['ValidationError', 'permanent'],
-    ['RegionDisabledException', 'permanent'],
-    ['MalformedPolicyDocument', 'permanent'],
-    ['InvalidParameterValue', 'permanent'],
-  ])('%s is %s', (name, kind) => {
-    expect(classifyAssumeRoleError(awsError(name))).toBe(kind);
-  });
-
-  it('an AWS 5xx is transient; a 4xx with an unknown name is permanent', () => {
-    expect(classifyAssumeRoleError(awsError('InternalFailure', { $metadata: { httpStatusCode: 500 } }))).toBe('transient');
-    expect(classifyAssumeRoleError(awsError('SomethingElse', { $metadata: { httpStatusCode: 400 } }))).toBe('permanent');
-  });
-
-  it('socket error codes are transient', () => {
-    expect(classifyAssumeRoleError(Object.assign(new Error('x'), { code: 'ECONNRESET' }))).toBe('transient');
-  });
-
-  it("the platform's own identity failure is platform, never trust_denied", () => {
-    expect(classifyAssumeRoleError(new PlatformAwsCredentialsUnavailableError(awsError('AccessDenied')))).toBe('platform');
-  });
 });
 
 describe('roleCheckBackoffMs', () => {
@@ -149,14 +116,19 @@ describe('checkConnectRole', () => {
   });
 
   it.each([
-    ['NoSuchEntity', 'role_not_found'],
-    ['ValidationError', 'role_check_failed'],
-    ['RegionDisabledException', 'role_check_failed'],
-  ])('%s is never retried (%s)', async (name, failure) => {
+    ['NoSuchEntity', 'role_not_found', AWS_MESSAGE],
+    ['ValidationError', 'role_check_failed', "Value at 'roleArn' failed to satisfy constraint"],
+    // PR-P2b: these say nothing about the role, so the check says neither that it failed nor passed.
+    ['ValidationError', 'unconfirmed', AWS_MESSAGE],
+    ['RegionDisabledException', 'unconfirmed', AWS_MESSAGE],
+    ['RequestTimeTooSkewed', 'devcontrol_side', AWS_MESSAGE],
+    ['TypeError', 'devcontrol_side', AWS_MESSAGE],
+  ])('%s is never retried (%s)', async (name, failure, message) => {
     const policy = fakePolicy();
-    const assume = jest.fn().mockRejectedValue(awsError(name));
+    const assume = jest.fn().mockRejectedValue(awsError(name, { message }));
     const result = await run(assume, policy);
-    expect(result).toEqual({ ok: false, failure, attempts: 1 });
+    const referenced = ['unconfirmed', 'devcontrol_side'].includes(failure);
+    expect(result).toEqual({ ok: false, failure, attempts: 1, ...(referenced ? { reference: expect.stringMatching(/^DC-[A-Z]{12}$/) } : {}) });
     expect(assume).toHaveBeenCalledTimes(1);
     expect(policy.sleeps).toEqual([]);
   });

@@ -41,6 +41,8 @@ import * as permissionCheck from '../connect-permission-check';
 import * as policyCompare from '../connect-policy-compare';
 import { ensureSharedFixtureTable } from '../../routes/__tests__/shared-fixture-tables';
 import { pool as appPool } from '../../config/database';
+import { NOT_BROKEN } from '../../__tests__/helpers/aws-connection-errors';
+import { recordScanAssumeFailure } from '../connection-health-recorder';
 
 function dbConfig() {
   return {
@@ -262,6 +264,73 @@ describe('ScanContext records the scan AssumeRole as health', () => {
     stsAnswer(new PlatformAwsCredentialsUnavailableError(denied()));
     await expect(ScanContext.forOrg(a.org_id)).rejects.toBeInstanceOf(PlatformAwsCredentialsUnavailableError);
     expect(await row(a)).toBeNull();
+  });
+
+  // PR-P2b persistent-state invariant: none of these may move a connection's stored health.
+  const stored = async (a: Account) => {
+    const { health_state, failing_since, lost_at, consecutive_role_failures, last_conclusive_at, last_ok_at } = (await row(a))!;
+    return { health_state, failing_since, lost_at, consecutive_role_failures, last_conclusive_at, last_ok_at };
+  };
+  it.each(NOT_BROKEN)('%s: neither a scan nor its refresh changes the stored health, from ok or from failing', async (_label, _code, fields) => {
+    const failure = () => Object.assign(new Error('synthetic'), { $metadata: { httpStatusCode: 400 } }, fields);
+    const a = await orgWithConnection();
+    stsAnswer('ok', 60e3); // inside the refresh window: the next request refreshes
+    const ctx = await ScanContext.forOrg(a.org_id);
+    const ok = await stored(a);
+    expect(ok).toMatchObject({ health_state: 'ok', consecutive_role_failures: 0 });
+    stsAnswer(failure());
+    await expect(ctx.ensureFreshCredentials()).rejects.toThrow();
+    for (let i = 0; i < 4; i++) await expect(ScanContext.forOrg(a.org_id)).rejects.toThrow();
+    expect(await stored(a)).toEqual(ok);
+
+    stsAnswer(denied());
+    await expect(ScanContext.forOrg(a.org_id)).rejects.toThrow();
+    const failing = await stored(a);
+    expect(failing).toMatchObject({ health_state: 'failing', consecutive_role_failures: 1 });
+    stsAnswer(failure());
+    for (let i = 0; i < 4; i++) await expect(ScanContext.forOrg(a.org_id)).rejects.toThrow();
+    expect(await stored(a)).toEqual(failing);
+  });
+
+  it('one refused scan is one failure however often its steps ask again; never lost by itself', async () => {
+    const a = await orgWithConnection();
+    stsAnswer('ok', 60e3);
+    const ctx = await ScanContext.forOrg(a.org_id);
+    const sts = stsAnswer(denied());
+    sts.mockClear();
+    for (let i = 0; i < 5; i++) await expect(ctx.ensureFreshCredentials()).rejects.toThrow();
+    expect(sts).toHaveBeenCalledTimes(1);
+    expect(await stored(a)).toMatchObject({ health_state: 'failing', consecutive_role_failures: 1, lost_at: null });
+  });
+
+  it('lost only when a later, independent scan confirms it: 3 refused scans in a day are failing; one more after 24 h is lost', async () => {
+    const a = await orgWithConnection();
+    stsAnswer(denied());
+    for (let i = 0; i < 3; i++) await expect(ScanContext.forOrg(a.org_id)).rejects.toThrow();
+    expect(await stored(a)).toMatchObject({ health_state: 'failing', consecutive_role_failures: 3, lost_at: null });
+    // The failure began more than a day ago; time alone still changes nothing.
+    await pool.query(`UPDATE aws_connection_checks SET failing_since = failing_since - INTERVAL '25 hours' WHERE aws_account_id = $1`, [a.id]);
+    expect(await stored(a)).toMatchObject({ health_state: 'failing', lost_at: null });
+    // A temporary failure doesn't confirm it either.
+    stsAnswer(Object.assign(new Error('Rate exceeded'), { name: 'Throttling', $metadata: { httpStatusCode: 400 } }));
+    await expect(ScanContext.forOrg(a.org_id)).rejects.toThrow();
+    expect(await stored(a)).toMatchObject({ health_state: 'failing', lost_at: null });
+    stsAnswer(denied());
+    await expect(ScanContext.forOrg(a.org_id)).rejects.toThrow();
+    expect(await stored(a)).toMatchObject({ health_state: 'lost', consecutive_role_failures: 4 });
+    // And the first success clears it.
+    stsAnswer('ok');
+    await ScanContext.forOrg(a.org_id);
+    expect(await stored(a)).toMatchObject({ health_state: 'ok', consecutive_role_failures: 0, failing_since: null });
+  });
+
+  it('a service refusing the working role is not a role failure: nothing is recorded', async () => {
+    const a = await orgWithConnection();
+    stsAnswer('ok');
+    await ScanContext.forOrg(a.org_id);
+    const ok = await stored(a);
+    await recordScanAssumeFailure(a.org_id, denied());
+    expect(await stored(a)).toEqual(ok);
   });
 
   it('a success: ok, with the role ID baseline labelled scan', async () => {

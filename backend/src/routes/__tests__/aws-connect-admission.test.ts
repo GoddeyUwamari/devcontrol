@@ -325,7 +325,7 @@ describe('H1 layer 2: single-flight per authenticated organization', () => {
     const owner = await member('owner');
     connectTestHooks.roleCheckPolicy = { ...longAttempt, attemptTimeoutMs: 5_000 };
     // refusal from AWS
-    mockStsSend.mockRejectedValueOnce(Object.assign(new Error('x'), { name: 'ValidationError' }));
+    mockStsSend.mockRejectedValueOnce(Object.assign(new Error('x'), { name: 'NoSuchEntity' }));
     expect((await connect(owner.token)).status).toBe(422);
     // client disconnect mid-check
     const gate = gateSts();

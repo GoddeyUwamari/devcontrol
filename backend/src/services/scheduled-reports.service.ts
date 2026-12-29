@@ -33,13 +33,14 @@ interface MailError {
 
 /**
  * Whether a refusal at RCPT TO is of DevControl, not of the address: the server won't relay
- * for us, or wants a login first. The address it quotes, and any host name, can hold
+ * for us, wants a login first, or refuses our server or our mail (a blocked client host, a
+ * DMARC, SPF or DKIM policy, "likely unsolicited mail"; PR-P2b B13). The address it quotes, and any host name, can hold
  * the word, so they are left out; "no such user" (5.1.1) is always the address.
  */
 function relayRefused({ responseCode, response, message }: MailError): boolean {
   if (responseCode === 530) return true;
   const text = String(response ?? message ?? '').replace(/<[^>]*>|\S+@\S+|[\w-]+(?:\.[\w-]+)*\.[a-z][\w-]+/gi, ' ');
-  return !/\b5\.1\.1\b/.test(text) && /\brelay(?:ing|ed)?\b|\brcpthosts\b|\bauthentication (?:is )?required\b/i.test(text);
+  return !/\b5\.1\.1\b/.test(text) && /\brelay(?:ing|ed)?\b|\brcpthosts\b|\bauthentication (?:is )?required\b|\bclient host\b|\bD(?:MARC|KIM)\b|\bSPF\b|\bunsolicited\b/i.test(text);
 }
 
 /**
