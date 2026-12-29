@@ -95,7 +95,7 @@ export class AIChatController {
       res.setHeader('X-Accel-Buffering', 'no'); // Disable nginx buffering
 
       // Stream response chunks
-      for await (const chunk of this.chatService.chat(history.messages, context)) {
+      for await (const chunk of this.chatService.chat(history.messages, context, organizationId)) {
         // Send chunk as SSE data
         res.write(`data: ${JSON.stringify({ chunk })}\n\n`);
       }
@@ -154,7 +154,7 @@ export class AIChatController {
       const context = await this.contextRepo.gatherContext(organizationId, history.messages);
       // The model call needs no database: no pooled connection is held while it runs.
       releaseRequestConnection(res);
-      const response = await this.chatService.chatSync(history.messages, context);
+      const response = await this.chatService.chatSync(history.messages, context, organizationId);
 
       const alarms = context.evidence.results.find((r) => r.id === 'ops.cloudwatch_alarms')?.section;
       res.json({

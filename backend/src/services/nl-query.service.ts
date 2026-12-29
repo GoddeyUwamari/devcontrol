@@ -209,7 +209,7 @@ export class NLQueryService {
 
     // Only a complete text answer is parsed: a truncated, refused, empty or
     // tool answer, or a failed call, is "Ask AI unavailable" (model-response.ts).
-    const result = await runModel<string>('nl_parse', 'nl_query', { messages: [{ role: 'user', content: this.buildPrompt(query) }] },
+    const result = await runModel<string>('nl_parse', 'nl_query', { organizationId, messages: [{ role: 'user', content: this.buildPrompt(query) }] },
       (outcome) => (outcome.kind === 'text' ? { ok: true, value: outcome.text } : { ok: false, reason: 'unexpected_tool' }));
     if (!result.ok) {
       throw new NLParserUnavailableError(`the model answer was not usable (${result.reason})`);

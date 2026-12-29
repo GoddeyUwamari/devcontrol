@@ -29,9 +29,14 @@
  * long. When the deadline passes, the request is aborted (its HTTP stream is
  * closed and the SDK stops reading) and the call ends as a 'timeout' error,
  * which each call site already handles as a fallback.
+ *
+ * Every request passes the account-ID guard (account-id-guard.ts) before it is
+ * sent: the send calls below accept only a GuardedRequest. When the guard can't
+ * run, nothing is sent and the call ends as a 'privacy_guard' error.
  */
 
 import Anthropic from '@anthropic-ai/sdk';
+import { AccountIdGuardError, guardModelRequest } from './account-id-guard';
 import {
   classifyModelError,
   fallbackReasonFor,
@@ -79,6 +84,8 @@ export const ROUTE_CONFIG: Readonly<Record<AIRoute, Readonly<RouteConfig>>> = Ob
 export const MODEL_MAX_RETRIES = 0;
 
 export interface ModelRequestInput {
+  /** The workspace the request is for: whose AWS account IDs the guard hides. Never sent. */
+  organizationId: string;
   system?: string;
   messages: Anthropic.MessageParam[];
   /** Tools are always offered with tool_choice 'auto'. */
@@ -176,6 +183,12 @@ export function logModelCall(entry: ModelCallLogEntry): void {
 const NOT_CONFIGURED: ModelOutcome = { kind: 'error', code: 'not_configured', httpStatus: null, meta: null };
 const DEADLINE_PASSED_OUTCOME: ModelOutcome = { kind: 'error', code: 'timeout', httpStatus: null, meta: null };
 
+/** Nothing was sent: the account-ID guard refused the request. Logs the reason's code, once. */
+function guardRefusal(route: AIRoute, error: AccountIdGuardError): ModelOutcome {
+  console.warn('[AI Guard] request not sent', JSON.stringify({ route, reason: error.reason }));
+  return { kind: 'error', code: 'privacy_guard', httpStatus: null, meta: null };
+}
+
 type ModelStream = ReturnType<ModelClient['messages']['stream']>;
 
 interface CallDeadline {
@@ -219,7 +232,7 @@ async function requestMessage(route: AIRoute, input: ModelRequestInput): Promise
   const deadline = startDeadline(config.deadlineMs);
   let stream: ModelStream | null = null;
   try {
-    const body = buildModelRequest(route, input);
+    const body = await Promise.race([guardModelRequest(input.organizationId, buildModelRequest(route, input)), deadline.passed]);
     let pending: PromiseLike<Anthropic.Message>;
     if (config.transport === 'stream') {
       stream = api.messages.stream(body, requestOptions(config, deadline));
@@ -233,6 +246,7 @@ async function requestMessage(route: AIRoute, input: ModelRequestInput): Promise
       stream?.abort();
       return DEADLINE_PASSED_OUTCOME;
     }
+    if (error instanceof AccountIdGuardError) return guardRefusal(route, error);
     return classifyModelError(error);
   } finally {
     deadline.clear();
@@ -299,7 +313,8 @@ export async function* streamModelText(
       outcome = NOT_CONFIGURED;
     } else {
       try {
-        stream = api.messages.stream(buildModelRequest(route, input), requestOptions(config, deadline));
+        const body = await Promise.race([guardModelRequest(input.organizationId, buildModelRequest(route, input)), deadline.passed]);
+        stream = api.messages.stream(body, requestOptions(config, deadline));
         // Asked for up front so an abort never surfaces as an unhandled rejection.
         const final = stream.finalMessage();
         final.catch(() => undefined);
@@ -317,6 +332,8 @@ export async function* streamModelText(
         if (deadline.hit()) {
           stream?.abort();
           outcome = DEADLINE_PASSED_OUTCOME;
+        } else if (error instanceof AccountIdGuardError) {
+          outcome = guardRefusal(route, error);
         } else {
           outcome = classifyModelError(error);
         }

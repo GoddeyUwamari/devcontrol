@@ -36,6 +36,7 @@ import {
 import {
   displayResource,
   formatDate,
+  formatDateWithYear,
   formatDays,
   formatMoney,
   formatOpenSavings,
@@ -306,13 +307,24 @@ function deliverySentence(d: AvailableDelivery): string {
   return `${plural(d.finished, 'deployment')} finished, ${failed} failed; ${open} more ${wasWere(open)} recorded without a result.`;
 }
 
+/**
+ * " on your whole AWS bill (3 accounts as of Dec 7, 2026)" for a
+ * consolidated bill, else "". The count includes the connected account. The date
+ * is when the scope was read, never the report's date or the week's (founder
+ * ruling, 2026-12-25). Any other scope says nothing about whose bill it is.
+ */
+function billWords(c: Extract<CostFacts, { state: 'available' }>): string {
+  const bill = c.consolidatedBill;
+  return bill ? ` on your whole AWS bill (${bill.accountCount} accounts as of ${formatDateWithYear(bill.asOf)})` : '';
+}
+
 function spendSentence(c: CostFacts): string | null {
   if (c.state === 'unavailable') return 'AWS Cost Explorer returned no data for this week.';
   if (c.state !== 'available') return null;
   const n = c.finished.days.length;
   const unfinished = unfinishedSummary(c);
   if (n === 0) return `${noFinishedDays(c)}.`;
-  let sentence = `Spend for the ${n} finished ${n === 1 ? 'day' : 'days'} was ${formatMoney(c.finished.total)}`;
+  let sentence = `Spend${billWords(c)} for the ${n} finished ${n === 1 ? 'day' : 'days'} was ${formatMoney(c.finished.total)}`;
   if (c.comparison.kind === 'percent') {
     sentence += `, ${changeWords(c.comparison.changePercent).toLowerCase()} on the same ${days(n)} last week`;
   }

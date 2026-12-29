@@ -99,6 +99,31 @@ describe('WeeklySummaryRepository.getCostTrendSection', () => {
   });
 });
 
+describe('getCostTrendSection: the consolidated bill (founder rulings 3 and 4, 2026-12-25)', () => {
+  const service = awsCostService as unknown as Record<string, unknown>;
+  const DAY = { date: '2026-09-26', total: 5, compute: 5, storage: 0, database: 0, network: 0, other: 0, reportState: 'final' };
+  beforeEach(() => { fetchCostTrend.mockResolvedValue([DAY]); });
+  afterEach(() => { delete service.currentConsolidatedBill; });
+
+  it('passes on the cached count and its date', async () => {
+    const bill = { accountCount: 3, asOf: '2026-09-28T08:00:00.000Z' };
+    service.currentConsolidatedBill = jest.fn(async () => bill);
+    expect((await repository.getCostTrendSection(ORG)).data!.consolidatedBill).toEqual(bill);
+    expect(service.currentConsolidatedBill).toHaveBeenCalledWith(ORG);
+  });
+
+  it.each<[string, () => Promise<unknown>]>([
+    ['not known or out of date', async () => null],
+    ['the lookup fails', async () => { throw new Error('x'); }],
+  ])('%s: the spend is kept and no scope is stated', async (_name, lookup) => {
+    service.currentConsolidatedBill = jest.fn(lookup);
+    const s = await repository.getCostTrendSection(ORG);
+    expect(s.state).toBe('available');
+    expect(s.data!.days).toHaveLength(1);
+    expect('consolidatedBill' in s.data!).toBe(false);
+  });
+});
+
 describe('WeeklySummaryRepository.getStillDetectedSection', () => {
   const item = (over: Partial<HiddenFinding> & { state: 'still_detected' | 'not_confirmed'; savings: number | null }): HiddenFinding => ({
     id: 'x', decision: 'RESOLVED', decidedAt: '2026-09-20T00:00:00.000Z', decidedBy: null, decisionCount: 1,
