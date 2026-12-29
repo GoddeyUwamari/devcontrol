@@ -478,9 +478,9 @@ describe('deploy-backend SSM command (executes the real jq-built command list fr
     expect(log).not.toContain('pm2 save');
   });
 
-  it('only the deploy job builds a production-mode release', () => {
-    expect(extractStep(BACKEND.job, 'Build backend')).toMatch(/\n {10}RELEASE_NODE_ENV: production\n?/);
-    expect(ciYml.match(/^\s*RELEASE_NODE_ENV:/gm)).toHaveLength(1);
+  it('the workflow never sets NODE_ENV for the build or the release: backend/.env stays the source', () => {
+    expect(extractStep(BACKEND.job, 'Build backend')).not.toContain('NODE_ENV');
+    expect(params.commands.join('\n')).not.toMatch(/NODE_ENV=/);
   });
 
   it.each([
@@ -695,17 +695,17 @@ if [ "$1" = restart ]; then nohup sleep 60 >/dev/null 2>&1 </dev/null & echo $! 
       expect(isLocked(sb)).toBe(false);
     });
 
-    it.each(['true', 'false'] as const)('rollback to a release older than the production-mode build succeeds and says so (workspace artifacts: %s)', (ws) => {
+    it.each(['true', 'false'] as const)('rollback to a release older than the production-mode check succeeds and says so (workspace artifacts: %s)', (ws) => {
       const sb = makeSandbox();
       seedBackend(sb);
       seedPrevious(sb);
       const { status, stdout, log } = runOnSandbox(sb, rollbackParams(ws).commands, {});
       expect(status).toBe(0);
-      expect(stdout).toContain('WARNING: this release predates the production-mode build.');
+      expect(stdout).toContain('WARNING: this release predates the production-mode check');
       expect(log.some((l) => l.startsWith('node '))).toBe(false);
     });
 
-    it('rollback to a production-mode release checks the mode for that SHA, and fails when it is wrong', () => {
+    it('rollback to a release with the check runs it for that SHA, and fails when it is wrong', () => {
       for (const FAIL_MODE_CHECK of ['', '1']) {
         const sb = makeSandbox();
         seedBackend(sb);

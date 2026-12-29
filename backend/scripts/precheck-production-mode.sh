@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# READ-ONLY. Run on the server BEFORE merging the production-mode release.
-# Production mode turns on three startup checks (src/config/validateEnv.ts); if
-# one fails, the API refuses to start. This tests the same three against what
-# the next start will see: backend/.env, with the running process's own
-# variables winning, as dotenv does it.
+# READ-ONLY. Run on the server BEFORE merging the production-mode check: from
+# then on a deploy fails, and rolls back, unless the API runs in production mode.
+# This tests that NODE_ENV is production, and the three settings the API refuses
+# to start without in that mode (src/config/validateEnv.ts), against what the
+# next start will see: backend/.env, with the running process's own variables
+# winning, as dotenv does it.
 #
 # Prints PASS or FAIL and a fixed name per check, never a value, a length or an
 # error's text. Writes nothing, restarts nothing. Exit 0 only if all pass.
@@ -32,6 +33,7 @@ try {
       .map((entry) => [entry.slice(0, entry.indexOf('=')), entry.slice(entry.indexOf('=') + 1)]),
   );
   const env = { ...fromFile, ...fromProcess };
+  show(env.NODE_ENV === 'production', 'NODE_ENV is production');
   show((env.FRONTEND_URL || '').startsWith('https://'), 'FRONTEND_URL is set and uses https');
   show(!!env.JWT_SECRET && env.JWT_SECRET !== 'dev-jwt-secret-key-please-change-in-production-min-32-chars-long', 'JWT_SECRET is set and is not the public default');
   show(/^\d{12}$/.test((env.AWS_ACCOUNT_ID || '').trim()), 'AWS_ACCOUNT_ID is a valid account ID');

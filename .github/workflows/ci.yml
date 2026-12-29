@@ -325,14 +325,8 @@ jobs:
       - name: Install backend dependencies
         run: npm ci --workspace=backend --include-workspace-root=false --legacy-peer-deps
 
-      # RELEASE_NODE_ENV is compiled into the release, which then always runs
-      # in production mode and wins over PM2's saved environment and
-      # backend/.env (backend/src/config/release-mode.ts). It is not NODE_ENV:
-      # that would change what this build itself does.
       - name: Build backend
         run: cd backend && npm run build
-        env:
-          RELEASE_NODE_ENV: production
 
       - name: Copy static assets to dist
         run: cp -r backend/src/templates backend/dist/
@@ -434,9 +428,9 @@ jobs:
           #      the manifests, reinstall node_modules, restart PM2;
           #   4. verify that the process PM2 now runs is this release in
           #      production mode (backend/src/deploy/verify-production-mode.ts).
-          #      A failure fails this step, so rollback runs. The previous
-          #      release's files bring back its own mode: nothing about the
-          #      mode is stored in PM2 or backend/.env.
+          #      A failure fails this step, so rollback runs. The mode comes
+          #      from backend/.env (or PM2's saved environment, which wins);
+          #      neither a deploy nor a rollback changes either.
           # Any failure in 1-2 prints DEPLOY_ABORTED_BEFORE_LIVE_CHANGES
           # (from the EXIT trap, never otherwise) so rollback can be skipped
           # for a release that was never modified. The trap also removes the
@@ -795,7 +789,7 @@ jobs:
                 + $install_steps
                 + ["sudo -H -u ubuntu --preserve-env=PATH pm2 restart devcontrol-api --update-env 9>&-",
                    "sudo -H -u ubuntu --preserve-env=PATH pm2 save 9>&-",
-                   ("if [ -f /home/ubuntu/devcontrol/backend/dist/deploy/verify-production-mode.js ]; then sudo -H -u ubuntu --preserve-env=PATH node /home/ubuntu/devcontrol/backend/dist/deploy/verify-production-mode.js " + $sha + " 9>&-; else echo \"WARNING: this release predates the production-mode build. NODE_ENV is whatever PM2 or backend/.env sets.\"; fi"),
+                   ("if [ -f /home/ubuntu/devcontrol/backend/dist/deploy/verify-production-mode.js ]; then sudo -H -u ubuntu --preserve-env=PATH node /home/ubuntu/devcontrol/backend/dist/deploy/verify-production-mode.js " + $sha + " 9>&-; else echo \"WARNING: this release predates the production-mode check, so its mode was not checked.\"; fi"),
                    ("echo Rolled back to " + $sha)]
               ), "executionTimeout": ["780"]}')
           COMMAND_ID=$(aws ssm send-command \

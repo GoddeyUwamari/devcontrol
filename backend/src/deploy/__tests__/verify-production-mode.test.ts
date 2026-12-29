@@ -57,6 +57,12 @@ it.each<[string, number | null, string | null, string]>([
   expect(judge(pid, state, SHA)).toBe(verdict);
 });
 
+it('server.ts reports the mode of every compiled build, once it is listening', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../../server.ts'), 'utf8');
+  const listening = source.slice(source.indexOf('const onListening = () => {'));
+  expect(listening).toContain("if (__filename.endsWith('.js')) writeRuntimeState(__dirname, runtimeState(RELEASE_SHA));");
+});
+
 describe('verify', () => {
   const probe = (pids: Array<number | null>, state: () => string | null) => {
     const last = pids[pids.length - 1];
@@ -120,6 +126,11 @@ describe('the command the deploy runs (compiled, with a stand-in pm2)', () => {
   it('not production mode: exit 1, and only fixed text', () => {
     const result = run(report({ node_env: 's3cret-value', extra: 's3cret-value' }));
     expect([result.status, result.stdout, result.stderr]).toEqual([1, '', 'PRODUCTION_MODE_CHECK_FAILED: the running process is NOT in production mode\n']);
+  });
+
+  it.each([['development'], ['test'], ['staging'], ['']])('a process running with NODE_ENV=%p: its own report fails the check', (NODE_ENV) => {
+    const result = run(JSON.stringify({ ...runtimeState(SHA, { NODE_ENV }), pid: 41 }));
+    expect([result.status, result.stderr]).toEqual([1, 'PRODUCTION_MODE_CHECK_FAILED: the running process is NOT in production mode\n']);
   });
 
   it('no release SHA given: exit 1', () => {

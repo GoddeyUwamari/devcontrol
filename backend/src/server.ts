@@ -1,8 +1,6 @@
 // Must stay first: local-stack mode loads and checks its environment before
 // any other module reads it (a no-op unless DEVCONTROL_LOCAL_STACK is set).
 import './config/local-stack-preload';
-// Then the release's own mode, before anything reads NODE_ENV or .env.
-import './config/release-mode';
 import express from 'express';
 import { createServer } from 'http';
 import https from 'https';
@@ -50,7 +48,6 @@ import {
 } from './config/local-stack-guard';
 import {
   RELEASE_SHA,
-  RELEASE_NODE_ENV,
   BUILT_AT,
   MINIMUM_REQUIRED_MIGRATION,
   BASELINE_REPOSITORY_REF,
@@ -284,8 +281,9 @@ const startServer = async () => {
     app.set('wsServer', wsServer);
 
     const onListening = () => {
-      // For the deploy check (deploy/verify-production-mode.ts); deployed releases only.
-      if (RELEASE_NODE_ENV) writeRuntimeState(__dirname, runtimeState(RELEASE_SHA));
+      // For the deploy check (deploy/verify-production-mode.ts); compiled builds only,
+      // whatever their mode, so a wrong one is reported and not just missing.
+      if (__filename.endsWith('.js')) writeRuntimeState(__dirname, runtimeState(RELEASE_SHA));
       console.log('='.repeat(50));
       console.log(`🚀 Platform Portal API Server`);
       console.log('='.repeat(50));

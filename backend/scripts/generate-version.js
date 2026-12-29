@@ -54,24 +54,13 @@ function resolveDeclaration() {
   };
 }
 
-// The mode the release runs in (src/config/release-mode.ts). Only the deploy
-// job's build sets RELEASE_NODE_ENV; every other build leaves NODE_ENV alone.
-function resolveReleaseNodeEnv() {
-  const value = process.env.RELEASE_NODE_ENV;
-  if (!value) return null;
-  if (value !== 'production') throw new Error('RELEASE_NODE_ENV must be "production" or unset');
-  return value;
-}
-
 const releaseSha = resolveSha();
-const releaseNodeEnv = resolveReleaseNodeEnv();
 const builtAt = new Date().toISOString();
 const declaration = resolveDeclaration();
 
 const content = `// Auto-generated at build time by backend/scripts/generate-version.js.
 // Do not edit by hand -- regenerated on every "npm run build" / "npm run dev".
 export const RELEASE_SHA = ${JSON.stringify(releaseSha)};
-export const RELEASE_NODE_ENV: 'production' | null = ${JSON.stringify(releaseNodeEnv)};
 export const BUILT_AT = ${JSON.stringify(builtAt)};
 export const MINIMUM_REQUIRED_MIGRATION = ${JSON.stringify(declaration.minimum_required_migration)};
 export const BASELINE_REPOSITORY_REF = ${JSON.stringify(declaration.baseline_repository_ref)};
