@@ -330,6 +330,22 @@ describe('T6: what is logged, and that the pool is wired', () => {
     walk(srcRoot);
     expect(offenders).toEqual(['config/database.ts']);
   });
+
+  it('nothing gets around the release rule: it is installed on the one pool, which is not exported, and no code reaches into pg-pool or opens a transaction on a connection it does not hold', () => {
+    const srcRoot = path.join(__dirname, '..', '..');
+    const withoutComments = (file: string) => fs.readFileSync(file, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)\/\/.*$/gm, '$1');
+    const database = withoutComments(path.join(__dirname, '..', 'database.ts'));
+    expect(database).toMatch(/^installTenantTagReset\(rawPool\);$/m);
+    expect(database).not.toMatch(/export\s*\{[^}]*\brawPool\b|export\s+(const|default)\s+rawPool\b/);
+
+    const bypass = /\._(idle|clients|release|releaseOnce|acquireClient|remove)\b|\b(pool|handle)\s*\.\s*query\s*(<[^(]*>)?\(\s*['"`]\s*(BEGIN|START\s+TRANSACTION)\b/i;
+    // The patterns still find what they are for.
+    for (const bad of ['pool._idle', "pool.query('BEGIN')", 'handle.query<Row>(`start transaction`)']) expect(bad).toMatch(bypass);
+    const offenders = (fs.readdirSync(srcRoot, { recursive: true }) as string[])
+      .filter((file) => file.endsWith('.ts') && !/(^|\/)(__tests__|test-utils)\//.test(file))
+      .filter((file) => bypass.test(withoutComments(path.join(srcRoot, file))));
+    expect(offenders).toEqual([]);
+  });
 });
 
 /**

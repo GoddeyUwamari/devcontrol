@@ -265,8 +265,7 @@ describe('installTenantTagReset -- tag cleared before a connection returns to th
       next.release();
     }
     expect(errorLog).toHaveBeenCalledWith(
-      expect.stringContaining('Failed to clear tenant tag on release'),
-      expect.stringMatching(/current transaction is aborted/)
+      '[DB] Connection released inside a transaction (status E); destroying connection'
     );
   });
 
