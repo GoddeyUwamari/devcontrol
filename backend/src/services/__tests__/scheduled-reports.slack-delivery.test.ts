@@ -312,8 +312,8 @@ describe('scheduled reports -- Slack delivery uses only the organization webhook
       jest.spyOn(service as any, 'deliverViaEmail').mockRejectedValue(cause);
       await service.test(report.id, orgId);
       const [execution] = await service.getExecutions(report.id, 1);
-      expect(execution.error_message).not.toMatch(/recipients/i);
-      expect(execution).toMatchObject({ error_code: 'internal' });
+      expect(execution.error_message).not.toMatch(/check the email recipients/i);
+      expect(execution).toMatchObject({ error_code: slackWorks ? 'mail_service_failed' : 'mail_service_and_slack_failed' });
     }
   });
 

@@ -264,8 +264,8 @@ export const DISCOVERY_COPY = {
    * unknown role, is told to ask the owner (useCheckAgainRole.ts).
    */
   deniedFix: {
-    owner: 'Use Check again under Integrations to see which permission checks fail.',
-    other: 'Ask your workspace owner to use Check again under Integrations to see which permission checks fail.',
+    owner: 'Use Check again under Integrations > Manage AWS connection to see which permission checks fail.',
+    other: 'Ask your workspace owner to use Check again under Integrations > Manage AWS connection to see which permission checks fail.',
   },
   /** Not confirmed (no gap known, nothing proves the search complete): the existing D12 sentence, or why it's unknown. */
   notFinished: "Discovery didn't finish, so we can't say none exist.",

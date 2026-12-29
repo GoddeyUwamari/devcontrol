@@ -66,6 +66,10 @@ const messageOf = (error: unknown): string => {
   return typeof message === 'string' ? message : '';
 };
 
+/** AWS refusing a request for its time. A bad signature is one only when AWS says the time is why. */
+const EXPIRED_NAME = /^(RequestTimeTooSkewed|RequestExpired)$/;
+const EXPIRED_TEXT = /^Signature (expired|not yet current)\b/i;
+
 /** The names AWS gives a refused permission. Its other 403s (a clock that is off, an unknown key, a service not opted into) are not one. */
 const DENIAL_NAME = /^(AccessDenied(Exception)?|UnauthorizedOperation|NotAuthorized|AuthorizationError(Exception)?)$/;
 /** The sentence every IAM refusal has, whatever the service names it. */
@@ -94,7 +98,10 @@ export function publicErrorCode(error: unknown): PublicErrorCode {
   // Refused on taking the role: the connection, not a permission of the role.
   const denied = /\bsts:AssumeRole\b/.test(text) ? 'connection_failed' : 'access_denied';
   const { name, code, httpStatus, fault } = awsErrorLogFields(error);
-  if (DENIAL_NAME.test(name) || DENIAL_NAME.test(code ?? '')) return denied;
+  const named = (pattern: RegExp) => pattern.test(name) || pattern.test(code ?? '');
+  if (named(DENIAL_NAME)) return denied;
+  if (named(EXPIRED_NAME) || (fromAwsCall(error) && EXPIRED_TEXT.test(text))) return 'request_expired';
+  if (named(/^OptInRequired$/)) return 'service_not_turned_on';
   switch (auditErrorCode(error)) {
     case 'throttled':
       return 'throttled';

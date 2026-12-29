@@ -1,3 +1,4 @@
+import { publicErrorMessage, type PublicErrorCode } from '../config/public-error-messages';
 import { PLATFORM_AWS_UNAVAILABLE_MESSAGE } from './platform-sts';
 import { DISCOVERY_INTERRUPTED_MESSAGE, DISCOVERY_LEASE_LOST_MESSAGE } from './scan-session';
 
@@ -26,6 +27,9 @@ export const LEGACY_DISCOVERY_MESSAGES: Readonly<Record<string, string>> = {
   'Discovery could not complete. Check the AWS connection on the Connect AWS page, then try again.': DISCOVERY_FAILED_MESSAGE,
 };
 
+/** AWS was only temporarily unavailable: the code's own text, as the connection has nothing to check (founder ruling, round 3). */
+export const TEMPORARY_AWS_CODES = ['throttled', 'aws_unavailable'] as const satisfies readonly PublicErrorCode[];
+
 /** The job's error text when no cost detector completed (approved, PR 1 #5). */
 export const COST_NO_CHECK_COMPLETED = 'none of the checks completed.';
 export const COST_NO_CHECK_COMPLETED_MESSAGE = `Cost analysis: ${COST_NO_CHECK_COMPLETED}`;
@@ -44,6 +48,7 @@ export function approvedDiscoveryMessages(): readonly string[] {
     DISCOVERY_LEASE_LOST_MESSAGE,
     DISCOVERY_INTERRUPTED_MESSAGE,
     COST_NO_CHECK_COMPLETED_MESSAGE,
+    ...TEMPORARY_AWS_CODES.map(publicErrorMessage),
   ];
 }
 

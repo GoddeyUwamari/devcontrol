@@ -26,9 +26,9 @@ import { displayIssue } from '../services/finding-display';
 import { rightsizingVisibleFor, visibleCostFindingSql } from '../services/cost-finding-visibility';
 import { inventoryCost, inventoryCostColumns } from '../services/inventory-cost';
 import { awsErrorForLog } from '../utils/aws-error-log';
-import { errorResponse, reportError, reportStoredRow } from '../services/error-reference';
+import { errorResponse, publicErrorCode, reportError, reportStoredRow } from '../services/error-reference';
 import { publicErrorMessage } from '../config/public-error-messages';
-import { DISCOVERY_STEPS_INCOMPLETE_MESSAGE, publicDiscoveryErrorMessage } from '../services/discovery-job-messages';
+import { DISCOVERY_STEPS_INCOMPLETE_MESSAGE, TEMPORARY_AWS_CODES, publicDiscoveryErrorMessage } from '../services/discovery-job-messages';
 
 const router = Router();
 const controller = new ServicesController();
@@ -970,18 +970,20 @@ const CODED_STEP = /^[A-Za-z0-9 ]{2,40}: [a-z_]{1,40}$/;
 /**
  * The discover answer's errors: fixed text, never a step's own (PR-P2), with one
  * reference for the job. Failed steps read as the discovery_incomplete text, which,
- * unlike the jobs list's, can point to that reference; errorCode comes with that text only,
- * as the other approved messages have no code. A joined scan answers from its stored
+ * unlike the jobs list's, can point to that reference; errorCode comes only with
+ * a text that has a code; the other approved messages have none. A joined scan answers from its stored
  * job, which an older release may have written, so both paths go through here.
  */
 function discoverErrors(result: { job_id: string; errors: string[] }): { errors: string[]; errorCode?: string; errorReference?: string } {
   const text = publicDiscoveryErrorMessage(result.errors.join('; '));
   if (text === null) return { errors: [] };
   const steps = result.errors.filter((step) => CODED_STEP.test(step)).join('; ');
-  const incomplete = text.includes(DISCOVERY_STEPS_INCOMPLETE_MESSAGE);
-  const { code, reference } = reportStoredRow('discovery.job', result.job_id, incomplete ? 'discovery_incomplete' : 'unspecified', steps || 'stored text withheld', { failed: result.errors.length });
+  const shownCode = text.includes(DISCOVERY_STEPS_INCOMPLETE_MESSAGE)
+    ? 'discovery_incomplete'
+    : TEMPORARY_AWS_CODES.find((known) => text === publicErrorMessage(known));
+  const { code, reference } = reportStoredRow('discovery.job', result.job_id, shownCode ?? 'unspecified', steps || 'stored text withheld', { failed: result.errors.length });
   const shown = text.replace(DISCOVERY_STEPS_INCOMPLETE_MESSAGE, publicErrorMessage('discovery_incomplete'));
-  return { errors: [`${shown} Reference: ${reference}.`], ...(incomplete ? { errorCode: code } : {}), errorReference: reference };
+  return { errors: [`${shown} Reference: ${reference}.`], ...(shownCode ? { errorCode: code } : {}), errorReference: reference };
 }
 
 router.post('/discover', authenticateToken, requireMember, checkDiscoveryLimit, discoveryRateLimiter, async (req: Request, res: Response): Promise<void> => {
@@ -1023,7 +1025,8 @@ router.post('/discover', authenticateToken, requireMember, checkDiscoveryLimit, 
       res.status(409).json({ success: false, error: AWS_ACCOUNT_AMBIGUOUS_MESSAGE });
       return;
     }
-    if (err.message?.startsWith('AWS_NOT_CONNECTED:')) {
+    // Only a connection that is really broken: a role AWS could not take just now is answered below.
+    if (err.message?.startsWith('AWS_NOT_CONNECTED:') && publicErrorCode(err) === 'connection_failed') {
       res.status(409).json({ error: 'aws_not_connected', message: 'Please connect your AWS account in Settings to run audits.' });
       return;
     }

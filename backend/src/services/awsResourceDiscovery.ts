@@ -48,7 +48,7 @@ import {
 import { AWSClients, isComputeOptimizerEligible } from './aws-client-factory.service';
 import { ScanContext } from './scan-context';
 import { isPlatformAwsCredentialsUnavailable, PLATFORM_AWS_UNAVAILABLE_MESSAGE } from './platform-sts';
-import { COST_NO_CHECK_COMPLETED, DISCOVERY_FAILED_MESSAGE } from './discovery-job-messages';
+import { COST_NO_CHECK_COMPLETED, DISCOVERY_FAILED_MESSAGE, TEMPORARY_AWS_CODES } from './discovery-job-messages';
 import { createAwsBackupEvidenceCache, checkEBSBackupCoverage, BackupEvidenceResult } from './aws-backup-evidence.util';
 import {
   AWSResource,
@@ -249,6 +249,7 @@ import {
   formatS3EvaluationTally,
 } from './s3-security-evaluation';
 import { publicErrorCode } from './error-reference';
+import { publicErrorMessage } from '../config/public-error-messages';
 import { awsErrorForLog, awsErrorLogFields, errorStackFrames } from '../utils/aws-error-log';
 import { TIER_RESOURCE_TYPES } from '../config/plan-resource-types';
 
@@ -266,7 +267,10 @@ export { DISCOVERY_FAILED_MESSAGE };
  * an unrecognized failure (observability-readiness.service.ts).
  */
 export function fatalDiscoveryErrorMessage(error: unknown): string {
-  return isPlatformAwsCredentialsUnavailable(error) ? PLATFORM_AWS_UNAVAILABLE_MESSAGE : DISCOVERY_FAILED_MESSAGE;
+  if (isPlatformAwsCredentialsUnavailable(error)) return PLATFORM_AWS_UNAVAILABLE_MESSAGE;
+  const code = publicErrorCode(error);
+  const temporary = TEMPORARY_AWS_CODES.find((known) => known === code);
+  return temporary ? publicErrorMessage(temporary) : DISCOVERY_FAILED_MESSAGE;
 }
 
 /**

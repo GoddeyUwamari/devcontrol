@@ -24,6 +24,10 @@ export const PUBLIC_ERROR_CODES = [
   'delivery_failed_slack',
   'delivery_failed',
   'discovery_incomplete',
+  'request_expired',
+  'service_not_turned_on',
+  'mail_service_failed',
+  'mail_service_and_slack_failed',
 ] as const;
 
 export type PublicErrorCode = (typeof PUBLIC_ERROR_CODES)[number];
@@ -60,6 +64,16 @@ export function publicErrorMessage(code: PublicErrorCode): string {
     // Both failed.
     case 'delivery_failed':
       return `The report was created, but it couldn't be delivered by email or to Slack. Check the email recipients and the Slack connection. ${REPORT_RERUN}`;
+    // DevControl's own mail service: checking the recipients would not help.
+    case 'mail_service_failed':
+      return `The report was created, but DevControl's email service couldn't send it. Your recipient list doesn't need any change. ${REPORT_RERUN}`;
+    case 'mail_service_and_slack_failed':
+      return `The report was created, but DevControl's email service couldn't send it, and it couldn't be delivered to Slack. Check the Slack connection. ${REPORT_RERUN}`;
+    // AWS judged the request's time: DevControl's clock, or a request that took too long.
+    case 'request_expired':
+      return "AWS refused this request because of a timing problem on DevControl's side. Your AWS account doesn't need any change. Try again. If it keeps happening, contact support with the reference.";
+    case 'service_not_turned_on':
+      return "AWS refused this request because this AWS account hasn't turned on this service or this Region. Turn it on in the AWS console, then try again.";
     // The discover answer only: the jobs list shows no reference, so its text (DISCOVERY_STEPS_INCOMPLETE_MESSAGE) doesn't mention support.
     case 'discovery_incomplete':
       return "Some discovery steps didn't complete, so these results may be incomplete. Run discovery again. If it keeps happening, contact support with the reference.";

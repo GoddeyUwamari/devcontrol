@@ -70,13 +70,16 @@ afterAll(async () => {
 });
 
 describe('publicDiscoveryErrorMessage (pure)', () => {
-  it('the allowlist is exactly the five approved messages', () => {
+  it('the allowlist is exactly the seven approved messages', () => {
     expect([...approvedDiscoveryMessages()].sort()).toEqual([
       DISCOVERY_FAILED_MESSAGE,
       PLATFORM_AWS_UNAVAILABLE_MESSAGE,
       DISCOVERY_LEASE_LOST_MESSAGE,
       DISCOVERY_INTERRUPTED_MESSAGE,
       'Cost analysis: none of the checks completed.',
+      // AWS only temporarily unavailable (founder ruling, round 3).
+      'AWS is limiting requests right now. This is temporary. Wait a few minutes, then try again.',
+      "AWS was unavailable or didn't answer in time. This is usually temporary. Wait a few minutes, then try again.",
     ].sort());
     expect(COST_NO_CHECK_COMPLETED_MESSAGE).toBe('Cost analysis: none of the checks completed.');
     expect(DISCOVERY_STEPS_INCOMPLETE_MESSAGE).toBe("Some discovery steps didn't complete, so these results may be incomplete. Run discovery again.");
@@ -127,8 +130,9 @@ describe('GET /discovery/jobs (repository, real Postgres)', () => {
     const messages = jobs.map((job: any) => job.error_message);
     expect(messages[0]).toBeNull();
     expect(jobs[1]).toMatchObject({ error_message: DISCOVERY_STEPS_INCOMPLETE_MESSAGE, warnings: [DISCOVERY_WARNING_TRUNCATED_INDEX] });
-    expect(messages.slice(2, 7).sort()).toEqual([...approvedDiscoveryMessages()].sort());
-    expect(messages.slice(7)).toEqual(RAW_EXAMPLES.map(() => DISCOVERY_STEPS_INCOMPLETE_MESSAGE));
+    const approved = approvedDiscoveryMessages().length;
+    expect(messages.slice(2, 2 + approved).sort()).toEqual([...approvedDiscoveryMessages()].sort());
+    expect(messages.slice(2 + approved)).toEqual(RAW_EXAMPLES.map(() => DISCOVERY_STEPS_INCOMPLETE_MESSAGE));
 
     // Diagnostics keep the full text.
     const { rows } = await pool.query(`SELECT error_message FROM resource_discovery_jobs WHERE organization_id = $1 AND error_message = $2`, [orgId, RAW_PROVIDER]);

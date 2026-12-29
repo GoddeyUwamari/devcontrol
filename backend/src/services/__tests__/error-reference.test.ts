@@ -46,7 +46,17 @@ describe('the code for an error', () => {
   it.each(['RequestThrottled', 'RequestThrottledException', 'EC2ThrottledException', 'ProvisionedThroughputExceededException', 'LimitExceededException'])(
     'L2: %s at HTTP 400 is throttled', (name) => expect(publicErrorCode(awsError(name, 400, 'Rate exceeded'))).toBe('throttled'));
 
-  it.each(['OptInRequired', 'InvalidAccessKeyId', 'RequestTimeTooSkewed', 'RequestExpired', 'SomethingElse'])(
+  it.each([
+    ['service_not_turned_on', awsError('OptInRequired', 403, 'x')],
+    ['service_not_turned_on', awsError('OptInRequired', 401, 'You are not authorized to use the requested service')],
+    ['request_expired', awsError('RequestTimeTooSkewed', 403, 'x')],
+    ['request_expired', awsError('RequestExpired', 400, 'x')],
+    ['request_expired', awsError('SignatureDoesNotMatch', 403, 'Signature expired: 20261228T000000Z is now earlier than 20261228T001500Z')],
+    ['request_expired', awsError('InvalidSignatureException', 400, 'Signature not yet current: 20261228T001500Z is still later than 20261228T000000Z')],
+    ['aws_error', awsError('SignatureDoesNotMatch', 403, 'The request signature we calculated does not match')],
+  ])('round 3: %s', (code, error) => expect(publicErrorCode(error)).toBe(code));
+
+  it.each(['InvalidAccessKeyId', 'SomethingElse'])(
     'L3: a 403 that is not a permission denial is not access_denied: %s', (name) => expect(publicErrorCode(awsError(name, 403, 'placeholder'))).toBe('aws_error'));
   it('L3: a 401 that only says unauthorized is not one either (Resource Explorer answers it for a missing view)', () => {
     expect(publicErrorCode(awsError('UnauthorizedException', 401, 'placeholder'))).toBe('aws_error');
@@ -110,7 +120,8 @@ describe('M1: an AssumeRole failure as the real factory throws it', () => {
     ['connection_failed', awsError('AccessDenied', 403)],
     ['connection_failed', awsError('NoSuchEntity', 404, 'x')],
     ['connection_failed', awsError('ValidationError', 400, 'x')],
-    ['aws_error', awsError('RequestTimeTooSkewed', 403, 'x')],
+    ['request_expired', awsError('RequestTimeTooSkewed', 403, 'x')],
+    ['aws_error', awsError('PackedPolicyTooLarge', 400, 'x')],
     ['internal', new TypeError('x')],
   ])('%s', async (code, cause) => {
     const error = await wrapped(cause);
@@ -146,6 +157,10 @@ describe('the texts (D2)', () => {
   it.each([
     ['access_denied', "AWS refused this request because DevControl's role doesn't have permission for it. Update the DevControl role in your AWS account, then try again. If your organization's AWS policies block this permission, ask your AWS administrator."],
     ['connection_failed', "DevControl couldn't use its role in your AWS account. Check the connection under Integrations, and reconnect if the role was changed or removed."],
+    ['request_expired', "AWS refused this request because of a timing problem on DevControl's side. Your AWS account doesn't need any change. Try again. If it keeps happening, contact support with the reference."],
+    ['service_not_turned_on', "AWS refused this request because this AWS account hasn't turned on this service or this Region. Turn it on in the AWS console, then try again."],
+    ['mail_service_failed', "The report was created, but DevControl's email service couldn't send it. Your recipient list doesn't need any change. Running it again sends a new report by every delivery method on the schedule, including any that worked this time."],
+    ['mail_service_and_slack_failed', "The report was created, but DevControl's email service couldn't send it, and it couldn't be delivered to Slack. Check the Slack connection. Running it again sends a new report by every delivery method on the schedule, including any that worked this time."],
     ['unspecified', "This failed earlier. Details of failures from before this update aren't shown. Run it again to get a current result."],
     ['discovery_incomplete', "Some discovery steps didn't complete, so these results may be incomplete. Run discovery again. If it keeps happening, contact support with the reference."],
     ['cost_explorer_not_enabled', "AWS Cost Explorer isn't turned on for this account. Turn it on in the AWS Billing console. AWS can take up to 24 hours to show cost data after that."],
