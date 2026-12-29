@@ -140,6 +140,11 @@ function resetTenantTagOnRelease(client: PoolClient, releasedQueriesTimeoutMs: n
     const reset = new Query(TENANT_TAG_RESET_SQL);
     const submit = reset.submit;
     reset.submit = (connection) => {
+      // The wait's limit can expire between a query's error and the database's
+      // ready message, on which pg still submits the reset. The connection is
+      // being destroyed: send nothing, and leave `phase` settled, or the reset's
+      // failure would release the connection a second time.
+      if (phase === 'settled') return null;
       phase = 'resetting';
       destroyAfter(TENANT_TAG_RESET_TIMEOUT_MS, 'resetting',
         `Tenant tag reset on release did not complete within ${TENANT_TAG_RESET_TIMEOUT_MS} ms`);

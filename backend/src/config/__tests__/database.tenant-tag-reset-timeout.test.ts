@@ -47,16 +47,61 @@ function stallAnswers(ms: number): void {
     setTimeout(() => { if (!client.destroyed) database.pipe(client); }, ms);
   }
 }
+/** How every answer ends: 'Z', a 4-byte length, then one byte of transaction status. */
+const READY_FOR_QUERY = Buffer.from([0x5a, 0, 0, 0, 5]);
+/**
+ * Delivers the database's next answer without the ReadyForQuery message that
+ * ends it, and that message `ms` later. Until then nothing passes the other way
+ * either, so that pg closing its side does not end the connection first.
+ */
+function delayNextReadyForQuery(ms: number): void {
+  for (const { client, database } of proxied.splice(0)) {
+    database.unpipe(client);
+    const forward = (data: Buffer) => {
+      const ready = data.length - 6;
+      if (ready < 0 || !data.subarray(ready, -1).equals(READY_FOR_QUERY)) {
+        client.write(data);
+        return;
+      }
+      database.off('data', forward);
+      database.pause();
+      client.unpipe(database);
+      if (ready > 0) client.write(data.subarray(0, ready));
+      setTimeout(() => {
+        if (client.destroyed) return;
+        client.write(data.subarray(ready));
+        client.pipe(database).pipe(client);
+      }, ms);
+    };
+    database.on('data', forward);
+    database.resume();
+  }
+}
 
-function newPool({ direct = false, releasedQueriesTimeoutMs }: { direct?: boolean; releasedQueriesTimeoutMs?: number } = {}): Pool {
-  return installTenantTagReset(new Pool({
+/** Records in `releases` every release or destroy that reaches pg-pool itself, below the tag reset. */
+function recordReleases(target: Pool, releases: unknown[]): Pool {
+  const connect = target.connect.bind(target) as () => Promise<PoolClient>;
+  target.connect = (async () => {
+    const client = await connect();
+    const release = client.release;
+    client.release = (err) => {
+      releases.push(err);
+      release(err);
+    };
+    return client;
+  }) as Pool['connect'];
+  return target;
+}
+
+function newPool({ direct = false, releasedQueriesTimeoutMs, releases = [] }: { direct?: boolean; releasedQueriesTimeoutMs?: number; releases?: unknown[] } = {}): Pool {
+  return installTenantTagReset(recordReleases(new Pool({
     host: direct ? process.env.DB_HOST || 'localhost' : '127.0.0.1',
     port: direct ? parseInt(process.env.DB_PORT || '5432') : (proxy.address() as net.AddressInfo).port,
     database: process.env.DB_NAME || 'platform_portal',
     user: process.env.DB_USER || 'postgres',
     password: process.env.DB_PASSWORD || 'postgres',
     max: 1,
-  }), releasedQueriesTimeoutMs);
+  }), releases), releasedQueriesTimeoutMs);
 }
 
 beforeAll(() => new Promise<void>((resolve) => proxy.listen(0, '127.0.0.1', resolve)));
@@ -134,6 +179,20 @@ async function expectDestroyed({ orgId, pid, releasedAt }: { orgId: string; pid:
   expect(unhandled).toEqual([]);
 }
 
+it('a normal release leaves no timer running, neither the stuck-query limit\'s nor the reset\'s', async () => {
+  const timers = () => process.getActiveResourcesInfo().filter((resource) => resource === 'Timeout').length;
+  const cycle = async () => {
+    const { client } = await taggedClient();
+    client.release();
+    while (pool.idleCount === 0) await new Promise((resolve) => setImmediate(resolve));
+  };
+  await cycle();
+  const before = timers(); // the pool's idle timeout and jest's own
+  for (let i = 0; i < 20; i += 1) await cycle();
+  expect(timers()).toBeLessThanOrEqual(before);
+  expect(errorLog).not.toHaveBeenCalled();
+});
+
 it('a reset that completes within the limit returns the same connection, cleared', async () => {
   const { pid, running } = await releaseWithQueryRunning(0.5);
   const next = await pool.connect();
@@ -177,6 +236,49 @@ it('a query stuck on a released connection is cut off at its own limit, and the 
   const released = await releaseWithQueryRunning(8);
   await expectDestroyed(released, 3_000, '[DB] Queries still on a released connection did not finish within 3000 ms; destroying connection');
   expect(await released.running).toBe('ended');
+});
+
+it('the stuck-query limit expiring between a query\'s error and its ReadyForQuery destroys the connection exactly once', async () => {
+  await pool.end();
+  const releases: unknown[] = [];
+  pool = newPool({ releasedQueriesTimeoutMs: 500, releases });
+  const { client, orgId, pid } = await taggedClient();
+  delayNextReadyForQuery(1_000);
+  const failing = client.query('SELECT 1/0').then(() => 'completed', (e: Error) => e.message);
+  client.release();
+  const releasedAt = Date.now();
+  expect(await failing).toBe('division by zero');
+  expect(Date.now() - releasedAt).toBeLessThan(500); // the error came before the limit, ReadyForQuery comes after it
+  expect(releases).toEqual([]);
+
+  const line = 'Queries still on a released connection did not finish within 500 ms';
+  // The late ReadyForQuery makes pg submit the queued reset on the connection being closed.
+  await expectDestroyed({ orgId, pid, releasedAt }, 500, `[DB] ${line}; destroying connection`);
+  // One destroy for that connection, then the two plain releases of its replacement.
+  expect(releases).toEqual([new Error(line), undefined, undefined]);
+});
+
+it('the stuck-query limit counts from the release: time spent checked out never cuts a connection off', async () => {
+  await pool.end();
+  const releases: unknown[] = [];
+  pool = newPool({ releasedQueriesTimeoutMs: 600, releases });
+  const { client, pid } = await taggedClient();
+  // Held for longer than the limit, with a statement running throughout.
+  await client.query('SELECT pg_sleep(0.9)');
+  expect((await stateOf(client)).pid).toBe(pid);
+  expect(releases).toEqual([]);
+  // Still the whole limit for what is left on it at release.
+  const running = client.query('SELECT pg_sleep(0.3)').then(() => 'completed', () => 'ended');
+  client.release();
+  expect(await running).toBe('completed');
+
+  const next = await pool.connect();
+  try {
+    expect(await stateOf(next)).toEqual({ pid, tag: '' });
+  } finally {
+    next.release();
+  }
+  expect(errorLog).not.toHaveBeenCalled();
 });
 
 it('DB_RELEASED_QUERIES_TIMEOUT_MS sets the stuck-query limit; unset or unusable, it is 120 s', () => {
