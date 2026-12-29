@@ -718,7 +718,7 @@ describe('Resource Explorer (A4, A5)', () => {
     const result = await service().discoverAllResources(orgId);
     const latest = await job(orgId);
     expect(latest.status).toBe('completed');
-    expect(latest.error_message).toBe('Resource Explorer: placeholder unauthorized');
+    expect(latest.error_message).toBe('Resource Explorer: aws_error');
     expect(latest.warnings).toEqual(['resource_explorer_failed']);
     expect(result.warnings).not.toContain('resource_explorer_no_view');
     // No Search after a failed GetIndex, nothing reconciled.
@@ -958,6 +958,9 @@ describe('R1: the home region\'s EC2 and RDS failures still reach the Operationa
     expect(onJob.status).toBe('completed');
     expect(onJob.warnings).toEqual(['region_incomplete']);
     expect(segments(onJob.error_message)).toEqual([expect.stringMatching(new RegExp(`^${type}: `))]);
+    // PR-P2 re-check R5: that step, and only it, has its line under the job's reference.
+    const references = (console.error as jest.Mock).mock.calls.map((args) => String(args[0])).filter((line) => line.startsWith('[ErrorReference] '));
+    expect(references).toEqual([expect.stringMatching(new RegExp(` surface=discovery\\.job code=access_denied .* step=${type} detail=`))]);
 
     jest.restoreAllMocks();
     quietConsole();
@@ -1011,7 +1014,7 @@ describe('R1: the home region\'s EC2 and RDS failures still reach the Operationa
     for (const j of jobs.filter((row) => row.status === 'completed')) {
       expect(segments(j.error_message).filter((segment) => /^(EC2|RDS): /.test(segment))).toEqual([]);
     }
-    expect(segments(jobs[1].error_message)).toEqual(['Cost analysis: cost boom']);
+    expect(segments(jobs[1].error_message)).toEqual(['Cost analysis: internal']);
   }, 120_000);
 });
 
@@ -1457,7 +1460,7 @@ describe('M-2 (PR 1b): the whole-scan deadline bounds the steps after the region
     // timeout is the job's warning: none is a job failure, and no lease was lost.
     // (R1, PR 1: the home region's RDS listing, not reached before its deadline, is in the
     // error text for the readiness gate; the job is still completed.)
-    const homeRds = 'RDS: REGION_DEADLINE: region us-east-1 ran past its deadline';
+    const homeRds = 'RDS: aws_unavailable';
     expect(await jobRow(orgId)).toEqual({
       status: 'completed', error_message: homeRds, compliance_scan_completed: false, cost_analysis_completed: false,
       warnings: ['scan_budget', 'region_incomplete', 'scan_deadline'], regions: [HOME, 'ap-south-1', EU],
@@ -1804,11 +1807,15 @@ describe('PR 1b L-3: a region run\'s logs carry no AWS message, account ID or re
     await service().discoverAllResources(orgId);
     const searchLine = (console.error as jest.Mock).mock.calls.find((args) => String(args[0]).startsWith('[ResourceExplorer] Search failed for region us-east-1'));
     expect(searchLine).toEqual([`[ResourceExplorer] Search failed for region us-east-1:`, 'AccessDeniedException']);
-    // S-1: without the flag, no line of the scan carries the account ID or AWS's refusal text either.
-    const logs = [console.error, console.warn, console.log]
+    // S-1: without the flag, no line of the scan carries the account ID or AWS's refusal text either,
+    // but for the job's reference lines, which hold it redacted (PR-P2 re-check R5).
+    const lines = [console.error, console.warn, console.log]
       .flatMap((fn) => (fn as jest.Mock).mock.calls)
-      .map((args) => args.map((a: unknown) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' '))
-      .join('\n');
+      .map((args) => args.map((a: unknown) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' '));
+    const references = lines.filter((line) => line.startsWith('[ErrorReference] '));
+    expect(references).toEqual([expect.stringContaining(' step=Resource_Explorer ')]);
+    expect(references[0]).not.toMatch(/\d{12}|arn:aws/);
+    const logs = lines.filter((line) => !references.includes(line)).join('\n');
     expect(logs).not.toContain(scpDenied().message);
     expect(logs).not.toContain('assumed-role');
   }, 30_000);
@@ -1861,7 +1868,7 @@ describe('PR 1b L-4: a home region whose listings never ran still blocks EC2 and
     await service().discoverAllResources(orgId);
     const row = await job(orgId);
     expect(row.error_message).not.toContain('not listed');
-    expect(row.error_message).toBe('RDS: REGION_DEADLINE: region us-east-1 ran past its deadline');
+    expect(row.error_message).toBe('RDS: aws_unavailable');
   }, 60_000);
 });
 
@@ -2320,9 +2327,9 @@ describe('region-access PR (b): Resource Explorer is an optional source of a reg
     const orgId = await insertOrg({ flag: false });
     mockAws({ [HOME]: { explorer: searchRefused } });
     await service().discoverAllResources(orgId);
-    expect((await job(orgId)).error_message).toMatch(/^Resource Explorer: User: arn:aws:sts::/);
+    expect((await job(orgId)).error_message).toBe('Resource Explorer: access_denied');
     const [listed] = await new AWSResourcesRepository(pool).getDiscoveryJobs(orgId, 5);
-    expect(listed).toMatchObject({ status: 'completed', error_message: "Some discovery steps didn't complete.", warnings: ['resource_explorer_denied'] });
+    expect(listed).toMatchObject({ status: 'completed', error_message: "Some discovery steps didn't complete, so these results may be incomplete. Run discovery again.", warnings: ['resource_explorer_denied'] });
     for (const fragment of ['arn:aws', ACCOUNT, 'not authorized', 'Resource Explorer:']) expect(JSON.stringify(listed.error_message)).not.toContain(fragment);
   }, 30_000);
 

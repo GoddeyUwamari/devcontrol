@@ -296,7 +296,7 @@ export class StatsController {
       res.json({ success: true, data: { spend, monthOverMonth, monthStateReason, ...notReady, ...fargate, ...pending, ...(billingScopeAsOf ? { billingScopeAsOf } : {}) } });
     } catch (error: any) {
       // The raw failure can carry SQL or AWS detail: server log only.
-      console.error('[Stats Controller] Cost summary error:', error?.message ?? error);
+      console.error('[Stats Controller] Cost summary error:', awsErrorForLog(error));
       res.status(500).json({ success: false, error: 'Failed to load cost summary' });
     }
   }

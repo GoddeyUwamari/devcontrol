@@ -15,6 +15,7 @@ import {
 } from '../../services/discovery-job-messages';
 import { DISCOVERY_FAILED_MESSAGE as DISCOVERY_FAILED_FROM_SERVICE } from '../../services/awsResourceDiscovery';
 import { DISCOVERY_INTERRUPTED_MESSAGE, DISCOVERY_LEASE_LOST_MESSAGE } from '../../services/scan-session';
+import { publicErrorMessage } from '../../config/public-error-messages';
 import { PLATFORM_AWS_UNAVAILABLE_MESSAGE } from '../../services/platform-sts';
 import { DISCOVERY_WARNING_TRUNCATED_INDEX } from '../../services/discovery-warnings';
 
@@ -70,16 +71,19 @@ afterAll(async () => {
 });
 
 describe('publicDiscoveryErrorMessage (pure)', () => {
-  it('the allowlist is exactly the five approved messages', () => {
+  it('the allowlist is exactly the seven approved messages', () => {
     expect([...approvedDiscoveryMessages()].sort()).toEqual([
       DISCOVERY_FAILED_MESSAGE,
       PLATFORM_AWS_UNAVAILABLE_MESSAGE,
       DISCOVERY_LEASE_LOST_MESSAGE,
       DISCOVERY_INTERRUPTED_MESSAGE,
       'Cost analysis: none of the checks completed.',
+      // AWS only temporarily unavailable (founder ruling, round 3).
+      'AWS is limiting requests right now. This is temporary. Wait a few minutes, then try again.',
+      "AWS was unavailable or didn't answer in time. This is usually temporary. Wait a few minutes, then try again.",
     ].sort());
     expect(COST_NO_CHECK_COMPLETED_MESSAGE).toBe('Cost analysis: none of the checks completed.');
-    expect(DISCOVERY_STEPS_INCOMPLETE_MESSAGE).toBe("Some discovery steps didn't complete.");
+    expect(DISCOVERY_STEPS_INCOMPLETE_MESSAGE).toBe("Some discovery steps didn't complete, so these results may be incomplete. Run discovery again.");
     // The service still exports the same constant its writers use.
     expect(DISCOVERY_FAILED_FROM_SERVICE).toBe(DISCOVERY_FAILED_MESSAGE);
   });
@@ -105,6 +109,15 @@ describe('publicDiscoveryErrorMessage (pure)', () => {
     expect(publicDiscoveryErrorMessage('DevControl cannot reach AWS right now. This is not a problem with your AWS account or role')).toBe(DISCOVERY_STEPS_INCOMPLETE_MESSAGE);
   });
 
+  it("the clock error's text passes only whole, with a reference and nothing after it (PR-P2 re-check R4)", () => {
+    const text = `${publicErrorMessage('request_expired')} Reference: DC-BCDFGHJKLMNP.`;
+    expect(publicDiscoveryErrorMessage(text)).toBe(text);
+    expect(publicDiscoveryErrorMessage(`${RAW_ARN}; ${text}; ${RAW_SQL}`)).toBe(`${DISCOVERY_STEPS_INCOMPLETE_MESSAGE}; ${text}`);
+    for (const raw of [`${text} ${RAW_ARN}`, publicErrorMessage('request_expired'), text.replace('BCDF', '1234')]) {
+      expect(publicDiscoveryErrorMessage(raw)).toBe(DISCOVERY_STEPS_INCOMPLETE_MESSAGE);
+    }
+  });
+
   it('null and empty stay empty', () => {
     expect(publicDiscoveryErrorMessage(null)).toBeNull();
     expect(publicDiscoveryErrorMessage(undefined)).toBeNull();
@@ -127,8 +140,9 @@ describe('GET /discovery/jobs (repository, real Postgres)', () => {
     const messages = jobs.map((job: any) => job.error_message);
     expect(messages[0]).toBeNull();
     expect(jobs[1]).toMatchObject({ error_message: DISCOVERY_STEPS_INCOMPLETE_MESSAGE, warnings: [DISCOVERY_WARNING_TRUNCATED_INDEX] });
-    expect(messages.slice(2, 7).sort()).toEqual([...approvedDiscoveryMessages()].sort());
-    expect(messages.slice(7)).toEqual(RAW_EXAMPLES.map(() => DISCOVERY_STEPS_INCOMPLETE_MESSAGE));
+    const approved = approvedDiscoveryMessages().length;
+    expect(messages.slice(2, 2 + approved).sort()).toEqual([...approvedDiscoveryMessages()].sort());
+    expect(messages.slice(2 + approved)).toEqual(RAW_EXAMPLES.map(() => DISCOVERY_STEPS_INCOMPLETE_MESSAGE));
 
     // Diagnostics keep the full text.
     const { rows } = await pool.query(`SELECT error_message FROM resource_discovery_jobs WHERE organization_id = $1 AND error_message = $2`, [orgId, RAW_PROVIDER]);

@@ -356,7 +356,7 @@ describe('ECS control (review RN-3): ECS\'s What we monitor row keeps its own ru
       .groups.flatMap((g) => g.rows).find((x) => x.key === 'type:ecs')!
     return [r.state, r.stateText, r.reason]
   }
-  const LISTED_GAP = 'AWS refused DevControl\'s access to Resource Explorer in us-east-1, so the ECS services listed may be incomplete or out of date. Use Check again on the Connect AWS page to see which permission checks fail.'
+  const LISTED_GAP = 'AWS refused DevControl\'s access to Resource Explorer in us-east-1, so the ECS services listed may be incomplete or out of date. Use Check again under Integrations > Manage AWS connection to see which permission checks fail.'
 
   it('no check result: "Monitored · No check result yet." (EKS reads "Couldn\'t check" here)', () => {
     expect(ecsRow(bd({ check_unknown: 2 }))).toEqual(['monitored', 'Monitored', 'No check result yet.'])
@@ -385,7 +385,7 @@ describe('founder ruling Dec 9 (review RL-1): a known search gap runs before "no
   /** The gap's own state and reason, as at 9e3474f7: the list may be incomplete, and the owner's fix. */
   const GAP_ROW = {
     state: 'partly_checked', stateText: 'Partly checked',
-    reason: `AWS refused DevControl's access to Resource Explorer in us-east-1, so the EKS clusters listed may be incomplete or out of date. Use Check again on the Connect AWS page to see which permission checks fail. ${NOT_CHECKED}`,
+    reason: `AWS refused DevControl's access to Resource Explorer in us-east-1, so the EKS clusters listed may be incomplete or out of date. Use Check again under Integrations > Manage AWS connection to see which permission checks fail. ${NOT_CHECKED}`,
   }
   const withGap = (eks: TypeBreakdown, explorer: ExplorerEvidence = GAP) =>
     monitorView(okResources({ ec2: bd({ passing: 2 }), eks }), ALARMS, { state: 'none' }, PLAN, SEE, explorer, 'owner', FRESH, NOW).groups.flatMap((g) => g.rows).find((r) => r.key === 'type:eks')!

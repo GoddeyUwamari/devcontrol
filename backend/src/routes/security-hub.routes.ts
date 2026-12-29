@@ -12,11 +12,12 @@ import { requireAdmin } from '../middleware/rbac.middleware';
 import { requireEntitlement } from '../middleware/subscription.middleware';
 import type { PlanEntitlement } from '../config/plan-entitlements';
 import { standardRateLimiter } from '../middleware/rateLimiter';
-import { SecurityHubSyncService } from '../services/security-hub-sync.service';
+import { SecurityHubSyncService, type SecurityHubSyncOutcome } from '../services/security-hub-sync.service';
 import { SecurityHubComplianceService } from '../services/security-hub-compliance.service';
 import { SecurityHubStateRepository } from '../repositories/security-hub-state.repository';
 import { AWS_NOT_CONNECTED_CODE, AWS_NOT_CONNECTED_MESSAGE } from '../services/aws-connection-messages';
-import { awsErrorForLog } from '../utils/aws-error-log';
+import { errorFields, errorResponse, readStoredError, reportError } from '../services/error-reference';
+import type { SecurityHubStandardSummary } from '../types/security-hub-foundation.types';
 
 const router = Router();
 const syncService = new SecurityHubSyncService();
@@ -24,6 +25,30 @@ const complianceService = new SecurityHubComplianceService();
 const stateRepo = new SecurityHubStateRepository();
 
 router.use(authenticateToken);
+
+/**
+ * A standard by its key and name (founder decision D5): never an ARN. The key is the
+ * catalog's own path, e.g. "cis-aws-foundations-benchmark/v/5.0.0".
+ */
+function publicStandard(standard: SecurityHubStandardSummary): { key: string | null; name: string | null; enabled: boolean } {
+  const key = /:(?:standards|ruleset)\/([a-z0-9./-]+)$/i.exec(standard.standardsArn)?.[1] ?? null;
+  // The stored name falls back to the ARN when AWS gave none.
+  return { key, name: standard.name.startsWith('arn:') ? key : standard.name, enabled: standard.enabled };
+}
+
+/** A sync's outcome with each failure as its fixed text, code and reference. */
+function publicOutcome(outcome: SecurityHubSyncOutcome, organizationId: string) {
+  const worded = (stored: string | null | undefined) => (outcome.connectionChanged ? changed : readStoredError(stored, 'security_hub.sync', organizationId));
+  const changed = outcome.connectionChanged
+    ? reportError('security_hub.sync', undefined, { code: 'connection_changed', context: { org: organizationId } })
+    : null;
+  const { capability } = outcome;
+  return {
+    ...outcome,
+    ...errorFields(worded(outcome.error)),
+    capability: capability.error ? { ...capability, ...errorFields(worded(capability.error)) } : capability,
+  };
+}
 
 /** GET /api/security-hub/capability — last-known capability + sync bookkeeping, no AWS call. */
 router.get('/capability', requireEntitlement('securityHubStatus'), async (req: Request, res: Response): Promise<void> => {
@@ -52,12 +77,11 @@ router.get('/capability', requireEntitlement('securityHubStatus'), async (req: R
       capabilityStatus: state.capabilityStatus,
       syncStatus: state.lastSyncStatus,
       checkedAt: state.capabilityCheckedAt,
-      error: state.capabilityError,
-      enabledStandards: state.enabledStandards,
+      ...errorFields(state.capabilityError),
+      enabledStandards: state.enabledStandards.map(publicStandard),
     });
   } catch (error: unknown) {
-    console.error('[SecurityHub] Error fetching capability:', error);
-    res.status(500).json({ success: false, error: error instanceof Error ? error.message : 'Unknown error' });
+    res.status(500).json(errorResponse(reportError('security_hub.capability', error, { context: { org: req.organizationId } })));
   }
 });
 
@@ -78,10 +102,9 @@ router.post('/sync', requireEntitlement('securityHubSync'), requireAdmin, standa
       res.status(409).json({ success: false, code: AWS_NOT_CONNECTED_CODE, error: AWS_NOT_CONNECTED_MESSAGE });
       return;
     }
-    res.json({ success: true, message: 'Security Hub sync completed', outcome });
+    res.json({ success: true, message: 'Security Hub sync completed', outcome: publicOutcome(outcome, organizationId) });
   } catch (error: unknown) {
-    console.error('[SecurityHub] Error running sync:', awsErrorForLog(error));
-    res.status(500).json({ success: false, error: error instanceof Error ? error.message : 'Unknown error' });
+    res.status(500).json(errorResponse(reportError('security_hub.sync', error, { context: { org: req.organizationId } })));
   }
 });
 
@@ -139,8 +162,7 @@ router.get('/frameworks/:framework', requireFrameworkEntitlement, async (req: Re
     const result = await evaluate(organizationId);
     res.json({ success: true, result });
   } catch (error: unknown) {
-    console.error(`[SecurityHub] Error evaluating framework "${req.params.framework}":`, error);
-    res.status(500).json({ success: false, error: error instanceof Error ? error.message : 'Unknown error' });
+    res.status(500).json(errorResponse(reportError('security_hub.framework', error, { context: { org: req.organizationId } })));
   }
 });
 

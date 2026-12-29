@@ -19,6 +19,7 @@ import { Pool } from 'pg';
 import organizationsRoutes from '../organizations.routes';
 import { authService } from '../../services/auth.service';
 import { requestLogger } from '../../middleware/request-logger';
+import { requestLogContext } from '../../utils/request-log-context';
 import { metricsMiddleware } from '../../middleware/metrics';
 import { errorHandler, notFoundHandler } from '../../middleware/error-handler';
 import { applyInputSanitizer, GITHUB_APP_WEBHOOK_BODY_LIMIT, GITHUB_APP_WEBHOOK_PATH } from '../../middleware/body-parsing';
@@ -138,6 +139,7 @@ function fullStackApp(): express.Express {
   applyInputSanitizer(app);
   app.use(morgan('dev'));
   app.use(requestLogger);
+  app.use(requestLogContext);
   app.use(metricsMiddleware);
   app.use('/api/organizations', organizationsRoutes);
   app.use(notFoundHandler);
@@ -481,6 +483,7 @@ describe('the log-capture app mirrors the server middleware', () => {
       'sanitizerMiddleware',
       'morgan',
       'requestLogger',
+      'requestLogContext',
       'metricsMiddleware',
       'standardRateLimiter',
       'metricsRoutes',
@@ -516,6 +519,7 @@ describe('the log-capture app mirrors the server middleware', () => {
       'sanitizerMiddleware',
       'morgan',
       'requestLogger',
+      'requestLogContext',
       'metricsMiddleware',
       'standardRateLimiter',
       'metricsRoutes',

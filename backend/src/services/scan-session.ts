@@ -11,9 +11,11 @@
  *
  * The approved user-visible texts for the lease (§4.2, §4.6) live here.
  */
+import { awsErrorForLog } from '../utils/aws-error-log';
 import { Pool, PoolClient } from 'pg';
 import { awsConnectionIdentity, findEligibleAwsAccount } from '../repositories/aws-accounts.repository';
 import { parseAccountIdFromArn } from './aws-client-factory.service';
+import { awsAccountLast4 } from '../utils/awsAccountId';
 import {
   HeartbeatOptions,
   HeldLease,
@@ -64,7 +66,7 @@ export class ScanAlreadyRunningError extends Error {
   readonly code = 'SCAN_ALREADY_RUNNING';
 
   constructor(readonly organizationId: string, readonly awsAccountId: string) {
-    super(`SCAN_ALREADY_RUNNING: a scan for org ${organizationId}, account ${awsAccountId} is already running`);
+    super(`SCAN_ALREADY_RUNNING: a scan for org ${organizationId}, account …${awsAccountLast4(awsAccountId) ?? 'unknown'} is already running`);
     this.name = 'ScanAlreadyRunningError';
   }
 }
@@ -190,7 +192,7 @@ export class LeaseSession {
     try {
       return await onTaggedConnection(this.pool, this.lease.key.organizationId, (client) => completeJobLease(client, this.lease));
     } catch (error: unknown) {
-      console.error('[ScanLease] Job completion failed; the lease expires on its own:', error instanceof Error ? error.message : String(error));
+      console.error('[ScanLease] Job completion failed; the lease expires on its own:', awsErrorForLog(error));
       return false;
     }
   }

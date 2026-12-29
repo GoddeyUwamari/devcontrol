@@ -25,6 +25,7 @@ import { ASSUME_RESULT_FOR_KIND, type AssumeResult } from './connection-health';
 import { compareRolePolicies, type IamSender } from './connect-policy-compare';
 import { parseAccountIdFromArn } from '../utils/awsAccountId';
 import { assumeFailureTargetOf, isAwsAssumeRoleFailed } from './aws-client-factory.service';
+import { publicErrorCode } from './error-reference';
 
 type AccountRef = Partial<AwsAccountRow>;
 
@@ -88,6 +89,9 @@ export async function recordScanAssumeFailure(organizationId: string, error: unk
   if (!isAwsAssumeRoleFailed(error)) return;
   const target = assumeFailureTargetOf(error);
   if (!target || target.organizationId !== organizationId || !(error.attemptedAt instanceof Date)) return;
+  // Refused for the request's time: DevControl's own side too, so the page never tells the
+  // customer to fix the role for it (re-check R4).
+  if (publicErrorCode(error) === 'request_expired') return;
   const result: AssumeResult = ASSUME_RESULT_FOR_KIND[error.kind];
   await recordAssumeOutcomeSoft(organizationId, target.identity, target.rowId, { attempt: { at: error.attemptedAt, result }, source: 'scan' });
 }

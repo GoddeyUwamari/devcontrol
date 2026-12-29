@@ -33,6 +33,7 @@ import { classifyAssumeRoleError, checkConnectRole } from '../connect-role-check
 import { ASSUME_RESULT_FOR_KIND } from '../connection-health';
 import * as checksRepository from '../../repositories/aws-connection-checks.repository';
 import { recordScanAssumeFailure, recordScanAssumeSuccess } from '../connection-health-recorder';
+import { rememberCause } from '../error-reference';
 
 const ORG = '00000000-0000-4000-8000-0000000000a1';
 const ACCOUNT = {
@@ -179,6 +180,8 @@ describe('connection-health-recorder', () => {
     ['a platform failure (platform IAM denied)', new PlatformAwsCredentialsUnavailableError(awsError('AccessDenied'))],
     ['a plain AWS_NOT_CONNECTED (no eligible account)', new Error(OLD_MESSAGE(ORG))],
     ['another organization\'s account', new AwsAssumeRoleFailedError(ORG, 'trust_denied', new Date(), { ...ACCOUNT, org_id: '00000000-0000-4000-8000-0000000000a2' })],
+    // Re-check R4: the clock is DevControl's side, so the page never says to fix the role.
+    ['a request AWS refused for its time', rememberCause(new AwsAssumeRoleFailedError(ORG, 'permanent', new Date(), ACCOUNT), awsError('RequestTimeTooSkewed', { $metadata: { httpStatusCode: 403 } }))],
   ])('%s is not recorded', async (_label, error) => {
     const spy = soft();
     await recordScanAssumeFailure(ORG, error);

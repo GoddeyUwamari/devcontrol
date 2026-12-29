@@ -16,6 +16,7 @@ import githubAppWebhookRouter from './routes/github-app-webhook.routes'
 import githubAppConnectionRouter from './routes/github-app-connection.routes'
 import { errorHandler, notFoundHandler } from './middleware/error-handler';
 import { requestLogger } from './middleware/request-logger';
+import { requestLogContext } from './utils/request-log-context';
 import { corsMiddleware } from './middleware/cors';
 import { pool, testConnection } from './config/database';
 import { metricsMiddleware } from './middleware/metrics';
@@ -128,6 +129,7 @@ if (NODE_ENV === 'development') {
   app.use(morgan('dev'));
 }
 app.use(requestLogger);
+app.use(requestLogContext);
 
 // Metrics middleware
 app.use(metricsMiddleware);

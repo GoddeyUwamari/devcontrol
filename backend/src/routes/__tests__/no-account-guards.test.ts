@@ -42,6 +42,7 @@ import costOptimizationService from '../../services/cost-optimization.service';
 import { AwsAccountNotConnectedError } from '../../repositories/aws-accounts.repository';
 import { AWS_NOT_CONNECTED_CODE } from '../../services/aws-connection-messages';
 import { DISCOVERY_FAILED_MESSAGE } from '../../services/discovery-job-messages';
+import { publicErrorMessage } from '../../config/public-error-messages';
 import { connectPlaceholderAccount, isGetIndex, ACTIVE_INDEX, removePlaceholderAccounts, stubScanSource } from '../../services/__tests__/helpers/scan-source';
 
 const harness = createRoleGateHarness('pr1-no-account');
@@ -334,19 +335,57 @@ describe('a connected account: unchanged', () => {
     expect(await discoveryJobs(org.orgId)).toEqual([{ status: 'failed', error_message: DISCOVERY_FAILED_MESSAGE }]);
   });
 
-  it('its role refused: Analyze still records its failed run, with today\'s 400 answer', async () => {
+  // PR-P2 re-check R1: the account IS connected, so neither the answer, the run history nor
+  // the result banner may say there is none, whatever stopped the AssumeRole.
+  it.each([
+    ['throttled', 500, { name: 'Throttling', $fault: 'client', $metadata: { httpStatusCode: 400 } }],
+    ['aws_unavailable', 500, { name: 'ServiceUnavailable', $fault: 'server', $metadata: { httpStatusCode: 503 } }],
+    ['aws_unavailable', 500, { code: 'ECONNRESET', $metadata: { attempts: 3 } }],
+    ['request_expired', 500, { name: 'RequestTimeTooSkewed', $fault: 'client', $metadata: { httpStatusCode: 403 } }],
+    ['connection_failed', 400, { name: 'AccessDenied', $fault: 'client', $metadata: { httpStatusCode: 403 } }],
+    ['connection_failed', 400, { name: 'NoSuchEntity', $fault: 'client', $metadata: { httpStatusCode: 404 } }],
+  ] as const)('Analyze whose AssumeRole fails (%s, %s): the true text with one reference, in the answer, the history and the banner', async (code, expectedStatus, fields) => {
     const org = await orgIn('connected');
-    const assume = refuseAssumeRole();
+    const assume = jest.spyOn(platformSts, 'assumeRoleAsPlatform').mockRejectedValue(Object.assign(new Error('placeholder arn:aws:iam::123456789012:role/x'), fields));
 
     const { status, body } = await post(org, '/cost-recommendations/analyze');
 
     expect(assume).toHaveBeenCalled();
+    expect(status).toBe(expectedStatus);
+    const text = `${publicErrorMessage(code)} Reference: ${body.reference}.`;
+    expect(body).toEqual({ success: false, code, error: text, reference: expect.stringMatching(/^DC-[A-Z]{12}$/) });
+    const { rows: runs } = await pool.query(`SELECT status, error_message FROM cost_analysis_runs WHERE organization_id = $1`, [org.orgId]);
+    expect(runs).toEqual([{ status: 'failed', error_message: `${code} ${body.reference}` }]);
+    const history = await (await harness.sendAs(org.orgId, org.owner, 'GET', '/cost-recommendations/analysis-runs')).json();
+    expect(history.data.map((run: { error_message: string }) => run.error_message)).toEqual([text]);
+    const banner = await (await harness.sendAs(org.orgId, org.owner, 'GET', '/cost-recommendations/analysis-runs/my-result')).json();
+    expect(banner.data).toMatchObject({ message: text, findingsUnchanged: true });
+    expect(JSON.stringify([body, history, banner])).not.toMatch(/No AWS account|Connect one|arn:|123456789012/i);
+  });
+
+  it('runs stored before this release: "no account" only for the row that says so; the rows are unchanged', async () => {
+    const org = await orgIn('connected');
+    const stored = [`AWS_NOT_CONNECTED: org ${org.orgId} has not connected an AWS account`, new AwsAccountNotConnectedError(org.orgId).message];
+    for (const [index, message] of stored.entries()) {
+      await pool.query(
+        `INSERT INTO cost_analysis_runs (organization_id, status, started_at, completed_at, created_at, error_message) VALUES ($1, 'failed', NOW(), NOW(), NOW() - make_interval(mins => $2), $3)`,
+        [org.orgId, index, message]);
+    }
+    const history = await (await harness.sendAs(org.orgId, org.owner, 'GET', '/cost-recommendations/analysis-runs')).json();
+    expect(history.data.map((run: { error_message: string }) => run.error_message)).toEqual([
+      expect.stringMatching(new RegExp(`^${publicErrorMessage('unspecified')} Reference: DC-[A-Z]{12}\\.$`)),
+      'No AWS account connected for this organization.',
+    ]);
+    const { rows } = await pool.query(`SELECT error_message FROM cost_analysis_runs WHERE organization_id = $1 ORDER BY created_at DESC`, [org.orgId]);
+    expect(rows.map((row) => row.error_message)).toEqual(stored);
+  });
+
+  it('the account removed after the guard read it: Analyze still says there is none', async () => {
+    const org = await orgIn('connected');
+    jest.spyOn(costOptimizationService, 'analyzeAllResources').mockRejectedValue(new AwsAccountNotConnectedError(org.orgId));
+    const { status, body } = await post(org, '/cost-recommendations/analyze');
     expect(status).toBe(400);
     expect(body).toEqual({ success: false, error: 'No AWS account connected for this organization. Connect one to run cost analysis.' });
-    const { rows: runs } = await pool.query(`SELECT status, error_message FROM cost_analysis_runs WHERE organization_id = $1`, [org.orgId]);
-    expect(runs).toHaveLength(1);
-    expect(runs[0].status).toBe('failed');
-    expect(runs[0].error_message).toContain('AWS_NOT_CONNECTED');
   });
 
   it('Scan now runs and records its completed job, as before', async () => {

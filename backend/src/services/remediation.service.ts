@@ -13,6 +13,7 @@ import { findEligibleAwsAccount, type AwsAccountRow } from '../repositories/aws-
 import { regionFromLocationConstraint } from './s3-bucket-tags.util';
 import { createAuditEventWriter, type AuditEvent, type AuditRequestContext } from './auditEvents.service';
 import { auditErrorCode, executionFailedNote } from './audit-privacy';
+import { reportError, storedError } from './error-reference';
 import {
   STOP_NOT_ELIGIBLE_PREFIX,
   STOP_NOT_ELIGIBLE_PUBLIC_MESSAGE,
@@ -358,6 +359,22 @@ export const VOLUME_SNAPSHOT_FAILED_MESSAGE =
 export const WRITE_NOT_ALLOWED_MESSAGE =
   "REMEDIATION_BLOCKED: This AWS change isn't allowed for this workflow. No AWS action was taken.";
 
+/** The kill-switch refusal. */
+const DRY_RUN_MESSAGE = 'DRY_RUN_MODE: Automated remediation is disabled. No AWS action was taken.';
+
+/**
+ * This service's own fixed refusals, the only error texts an execution log keeps as
+ * written: each says what DevControl did, and none carries AWS text or an ID.
+ */
+export const FIXED_LOG_REFUSALS: ReadonlySet<string> = new Set([
+  DRY_RUN_MESSAGE,
+  LEGACY_WORKFLOW_MESSAGE,
+  EXECUTION_ROLE_MISSING_MESSAGE,
+  PROTECTED_RESOURCE_MESSAGE,
+  VOLUME_SNAPSHOT_FAILED_MESSAGE,
+  WRITE_NOT_ALLOWED_MESSAGE,
+]);
+
 /** What dispatchAction needs to judge a stop again immediately before the AWS call. */
 interface StopGuard {
   organizationId: string;
@@ -557,7 +574,7 @@ export class RemediationService {
         `(${operation} ${workflow.action_type} on ${workflow.resource_id}) not executed. ` +
         `Set ENABLE_AUTOMATED_REMEDIATION=true to enable real AWS execution.`
       );
-      throw new Error('DRY_RUN_MODE: Automated remediation is disabled. No AWS action was taken.');
+      throw new Error(DRY_RUN_MESSAGE);
     }
   }
 
@@ -659,6 +676,18 @@ export class RemediationService {
   private appendLog(existing: string | null, line: string): string {
     const ts = new Date().toISOString();
     return `${existing ? existing + '\n' : ''}[${ts}] ${line}`;
+  }
+
+  /**
+   * The log's line for a failure: a code and a reference, never the error's text
+   * (PR-P2). DevControl's own fixed refusals are kept as written. The shapes are
+   * read back by remediation-log.ts.
+   */
+  private failureLine(what: string, error: unknown, workflow: Pick<WorkflowRow, 'id' | 'organization_id'>): string {
+    const message = error instanceof Error ? error.message : '';
+    if (what === 'ERROR' && FIXED_LOG_REFUSALS.has(message)) return `ERROR: ${message}`;
+    const failure = reportError('remediation.execution', error, { context: { org: workflow.organization_id, workflow: workflow.id } });
+    return `${what} [${storedError(failure)}]`;
   }
 
   /**
@@ -1220,7 +1249,7 @@ export class RemediationService {
       // AWS. The record says so in the public wording, not the internal reason.
       const line = isStopRefusal(err?.message)
         ? `Not executed: ${STOP_NOT_ELIGIBLE_PUBLIC_MESSAGE}`
-        : `ERROR: ${err.message}`;
+        : this.failureLine('ERROR', err, workflow);
       log = this.appendLog(log, line);
       await this.updateStatus(
         workflowId,
@@ -1352,7 +1381,7 @@ export class RemediationService {
         ipAddress
       );
     } catch (err: any) {
-      log = this.appendLog(log, `Rollback ERROR: ${err.message}`);
+      log = this.appendLog(log, this.failureLine('Rollback ERROR', err, workflow));
       await this.pool.query(
         'UPDATE remediation_workflows SET execution_log = $1, updated_at = NOW() WHERE id = $2 AND organization_id = $3',
         [log, workflowId, organizationId]
@@ -1406,7 +1435,7 @@ export class RemediationService {
         log = this.appendLog(log, `Snapshot created: ${rollbackSnapshotId} (rollback available)`);
       }
     } catch (snapErr: any) {
-      log = this.appendLog(log, `Warning: could not create rollback snapshot: ${snapErr.message}`);
+      log = this.appendLog(log, this.failureLine('Warning: could not create rollback snapshot', snapErr, guard.workflow));
     }
 
     // Stop the instance
@@ -1506,7 +1535,7 @@ export class RemediationService {
       log = this.appendLog(log, `Rollback snapshot created: ${rollbackSnapshotId}`);
     } catch (snapErr: any) {
       // No safety copy, no deletion (stage-a.md R2): the volume is kept.
-      log = this.appendLog(log, `Snapshot creation failed: ${snapErr.message}`);
+      log = this.appendLog(log, this.failureLine('Snapshot creation failed', snapErr, guard.workflow));
       throw new Error(VOLUME_SNAPSHOT_FAILED_MESSAGE);
     }
     if (!rollbackSnapshotId) {

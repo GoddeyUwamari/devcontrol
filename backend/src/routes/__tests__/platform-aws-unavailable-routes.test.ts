@@ -33,7 +33,11 @@ import { AWSClientFactory } from '../../services/aws-client-factory.service';
 import awsCostService from '../../services/aws-cost.service';
 import { SloService, SloDefinition } from '../../services/slo.service';
 import { PlatformAwsCredentialsUnavailableError, PLATFORM_AWS_UNAVAILABLE_MESSAGE } from '../../services/platform-sts';
-import { DISCOVERY_FAILED_MESSAGE } from '../../services/awsResourceDiscovery';
+import * as platformSts from '../../services/platform-sts';
+import { AWSResourceDiscoveryService, DISCOVERY_FAILED_MESSAGE } from '../../services/awsResourceDiscovery';
+import { AWSResourcesRepository } from '../../repositories/awsResources.repository';
+import { connectPlaceholderAccount, stubScanSource } from '../../services/__tests__/helpers/scan-source';
+import { publicErrorMessage } from '../../config/public-error-messages';
 import { pool as appPool } from '../../config/database';
 import { AWS_NOT_CONNECTED_CODE, SCAN_NOT_CONNECTED_MESSAGE } from '../../services/aws-connection-messages';
 import { ensureSharedFixtureTable } from './shared-fixture-tables';
@@ -270,6 +274,106 @@ describe('POST /api/services/discover for an organization that is not connected'
     const { rows } = await pool.query('SELECT status, error_message FROM resource_discovery_jobs WHERE organization_id = $1', [caller.orgId]);
     expect(rows).toEqual([{ status: 'failed', error_message: DISCOVERY_FAILED_MESSAGE }]);
   });
+
+  /** The error the real factory throws for what STS answered. */
+  async function assumeRoleFails(fields: object) {
+    jest.spyOn(platformSts, 'assumeRoleAsPlatform').mockRejectedValue(Object.assign(new Error(RAW_AWS_MESSAGE), fields));
+    const failure = await AWSClientFactory.assumeAccountRole('org', { role_arn: 'arn:aws:iam::111122223333:role/x', external_id: 'placeholder' }).catch((error) => error);
+    expect(failure.message).toMatch(/^AWS_NOT_CONNECTED:/);
+    createClients.mockRejectedValue(failure);
+  }
+
+  it.each([
+    ['throttled', { name: 'Throttling', $fault: 'client', $metadata: { httpStatusCode: 400 } }],
+    ['aws_unavailable', { name: 'ServiceUnavailable', $fault: 'server', $metadata: { httpStatusCode: 503 } }],
+    ['aws_unavailable', { code: 'ECONNRESET', $metadata: { attempts: 3 } }],
+  ] as const)('round 3: AWS only temporarily unavailable (%s): never told to connect or check the connection, in the answer, the job or a joined scan', async (code, fields) => {
+    const caller = await buildOrg();
+    await connect(caller.orgId);
+    await assumeRoleFails(fields);
+
+    const res = await send(caller, 'POST', '/services/discover');
+
+    expect(res.status).toBe(500);
+    const body = await res.json();
+    expect(body).toEqual({ success: false, code, error: `${publicErrorMessage(code)} Reference: ${body.reference}.`, reference: expect.stringMatching(/^DC-[A-Z]{12}$/) });
+    const { rows } = await pool.query('SELECT id, status, error_message FROM resource_discovery_jobs WHERE organization_id = $1', [caller.orgId]);
+    expect(rows).toEqual([{ id: rows[0].id, status: 'failed', error_message: publicErrorMessage(code) }]);
+
+    // Someone who joined that scan is answered from its stored job.
+    const joined = await (new AWSResourceDiscoveryService(pool) as any).finishedJobResult(caller.orgId, rows[0].id);
+    jest.spyOn(AWSResourceDiscoveryService.prototype, 'discoverOrJoin').mockResolvedValue(joined);
+    const answer = await (await send(caller, 'POST', '/services/discover')).json();
+    expect(answer).toMatchObject({ errorCode: code, errors: [`${publicErrorMessage(code)} Reference: ${answer.errorReference}.`] });
+    expect(JSON.stringify([body, answer])).not.toMatch(/connect/i);
+  });
+
+  it.each([
+    { name: 'RequestTimeTooSkewed', $fault: 'client', $metadata: { httpStatusCode: 403 } },
+    { name: 'RequestExpired', $fault: 'client', $metadata: { httpStatusCode: 400 } },
+  ])('re-check R4: a clock error ($name): the job, the jobs list and a joined scan say exactly what the live answer says', async (fields) => {
+    const caller = await buildOrg();
+    await connect(caller.orgId);
+    await assumeRoleFails(fields);
+
+    const body = await (await send(caller, 'POST', '/services/discover')).json();
+    const text = `${publicErrorMessage('request_expired')} Reference: ${body.reference}.`;
+    expect(body).toMatchObject({ code: 'request_expired', error: text, reference: expect.stringMatching(/^DC-[A-Z]{12}$/) });
+
+    const { rows } = await pool.query('SELECT id, error_message FROM resource_discovery_jobs WHERE organization_id = $1', [caller.orgId]);
+    expect(rows).toEqual([{ id: rows[0].id, error_message: text }]);
+    const [listed] = await new AWSResourcesRepository(pool).getDiscoveryJobs(caller.orgId, 5);
+    expect(listed.error_message).toBe(text);
+    const joined = await (new AWSResourceDiscoveryService(pool) as any).finishedJobResult(caller.orgId, rows[0].id);
+    jest.spyOn(AWSResourceDiscoveryService.prototype, 'discoverOrJoin').mockResolvedValue(joined);
+    const answer = await (await send(caller, 'POST', '/services/discover')).json();
+    expect(answer).toMatchObject({ errors: [text], errorCode: 'request_expired', errorReference: body.reference });
+  });
+
+  it('re-check R5: each failed step is in the log under the reference the customer gets, with AWS\'s redacted message; no answer or row has it', async () => {
+    const caller = await buildOrg();
+    await connectPlaceholderAccount(pool, caller.orgId);
+    stubScanSource();
+    const refusal = () => Object.assign(new Error(`User: ${CALLER} is not authorized to perform: ec2:DescribeInstances on resource: ${ROLE}`), { name: 'AccessDeniedException', $fault: 'client', $metadata: { httpStatusCode: 403 } });
+    const refuses = { send: jest.fn(async () => { throw refusal(); }) };
+    const services = ['costExplorer', 'ec2', 'rds', 's3', 's3Control', 'cloudWatch', 'lambda', 'ecs', 'elb', 'eks', 'dynamodb', 'cloudFront', 'apiGateway', 'elastiCache', 'sqs', 'sns', 'iam', 'backup', 'resourceExplorer'];
+    createClients.mockResolvedValue({
+      enabled: true, region: 'us-east-1', accountId: '123456789012', ...Object.fromEntries(services.map((name) => [name, refuses])),
+      getDynamoDBClientForRegion: () => refuses, getApplicationAutoScalingClientForRegion: () => refuses, getCloudWatchClientForRegion: () => refuses,
+    });
+    const logged: string[] = [];
+    jest.spyOn(console, 'error').mockImplementation((...args) => { logged.push(args.map((arg) => (typeof arg === 'string' ? arg : JSON.stringify(arg))).join(' ')); });
+
+    const res = await send(caller, 'POST', '/services/discover');
+
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.errorCode).toBe('discovery_incomplete');
+    const lines = logged.filter((line) => line.startsWith(`[ErrorReference] reference=${body.errorReference} surface=discovery.job `));
+    const { rows } = await pool.query('SELECT error_message FROM resource_discovery_jobs WHERE organization_id = $1', [caller.orgId]);
+    const steps = (rows[0].error_message as string).split('; ').filter((step) => /: [a-z_]+$/.test(step));
+    expect(steps).toEqual(expect.arrayContaining(['EC2: access_denied', 'RDS: access_denied', 'S3: access_denied']));
+    for (const step of steps) {
+      const [name, code] = step.split(': ');
+      expect(lines.filter((line) => line.includes(` step=${name.replace(/ /g, '_')} `) && line.includes(` code=${code} `))).not.toHaveLength(0);
+    }
+    expect(lines.find((line) => line.includes(' step=EC2 '))).toMatch(new RegExp(
+      ` code=access_denied .* org=${caller.orgId} .* awsCode=AccessDeniedException message="User: \\[arn:sts:assumed-role\\] is not authorized to perform: ec2:DescribeInstances on resource: \\[arn:iam:role\\]"$`));
+    expect(lines.join('\n')).not.toMatch(/arn:aws:|\b\d{12}\b|DevControlRole/);
+    expectNothingInternal([body, rows]);
+  });
+
+  it.each([
+    { name: 'AccessDenied', $fault: 'client', $metadata: { httpStatusCode: 403 } },
+    { name: 'NoSuchEntity', $fault: 'client', $metadata: { httpStatusCode: 404 } },
+  ])('round 3: a connection that is really broken ($name) still answers 409 aws_not_connected', async (fields) => {
+    const caller = await buildOrg();
+    await connect(caller.orgId);
+    await assumeRoleFails(fields);
+    const res = await send(caller, 'POST', '/services/discover');
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ error: 'aws_not_connected' });
+  });
 });
 
 describe('a 500 carries a fixed message, never the AWS error', () => {
@@ -282,10 +386,10 @@ describe('a 500 carries a fixed message, never the AWS error', () => {
 
     expect(res.status).toBe(500);
     const body = await res.json();
-    expect(body).toEqual({ success: false, error: 'Discovery failed. Please try again later.' });
+    expect(body).toEqual({ success: false, error: `AWS is limiting requests right now. This is temporary. Wait a few minutes, then try again. Reference: ${body.reference}.`, code: 'throttled', reference: expect.stringMatching(/^DC-[A-Z]{12}$/) });
     expectNothingInternal(body);
     const { rows } = await pool.query('SELECT error_message FROM resource_discovery_jobs WHERE organization_id = $1', [caller.orgId]);
-    expect(rows).toEqual([{ error_message: DISCOVERY_FAILED_MESSAGE }]);
+    expect(rows).toEqual([{ error_message: 'AWS is limiting requests right now. This is temporary. Wait a few minutes, then try again.' }]);
     expectNothingInternal(rows[0].error_message);
   });
 

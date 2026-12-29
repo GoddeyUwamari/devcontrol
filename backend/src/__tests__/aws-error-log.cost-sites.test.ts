@@ -99,7 +99,7 @@ describe('S-1 call sites on the Cost Explorer path', () => {
     expectLoggedByNameOnly('Error fetching cost trend:');
   });
 
-  it('infrastructure.controller syncAWS: "AWS API error:" names the error', async () => {
+  it('infrastructure.controller syncAWS: the reference line names the error', async () => {
     jest.spyOn(awsCostService, 'fetchMonthlyCostsWithConnection').mockRejectedValue(accessDenied());
     const region = process.env.AWS_REGION;
     process.env.AWS_REGION = 'us-east-1';
@@ -111,6 +111,9 @@ describe('S-1 call sites on the Cost Explorer path', () => {
     }
 
     expect(res.status).toHaveBeenCalledWith(502);
-    expectLoggedByNameOnly('AWS API error:');
+    const lines = (console.error as unknown as jest.Mock).mock.calls.filter((args) => String(args[0]).startsWith('[ErrorReference]'));
+    expect(lines).toEqual([[expect.stringMatching(/^\[ErrorReference\] reference=DC-[A-Z]{12} surface=infrastructure\.sync_aws code=access_denied /)]]);
+    expect(lines[0][0]).toContain(` detail=${LOGGED} awsCode=`);
+    expect(allLogText()).not.toContain(AWS_MESSAGE);
   });
 });

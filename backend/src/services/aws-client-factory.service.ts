@@ -48,6 +48,7 @@ import { roleUniqueIdOf } from './connection-health';
 import { inspect } from 'util';
 import { awsConnectionIdentity, homeRegionOf, requireEligibleAwsAccount, type AwsAccountRow } from '../repositories/aws-accounts.repository';
 import { parseAccountIdFromArn } from '../utils/awsAccountId';
+import { rememberCause } from './error-reference';
 import { awsErrorForLog } from '../utils/aws-error-log';
 import { installAttemptCounter } from '../utils/aws-attempt-counter';
 
@@ -447,7 +448,8 @@ export class AWSClientFactory {
       if (isWorkspaceGuardRefusal(err)) throw err;
       // The error's name only, never AWS's message: it names the role ARN and the account ID (S-1).
       console.error(`[AWSClientFactory] AssumeRole failed for org ${organizationId}:`, awsErrorForLog(err));
-      throw new AwsAssumeRoleFailedError(organizationId, classifyAssumeRoleError(err), attemptedAt, account);
+      // What AWS answered stays beside the error, as assumeFailureTargets does: for its customer code and reference line only.
+      throw rememberCause(new AwsAssumeRoleFailedError(organizationId, classifyAssumeRoleError(err), attemptedAt, account), err);
     }
   }
 

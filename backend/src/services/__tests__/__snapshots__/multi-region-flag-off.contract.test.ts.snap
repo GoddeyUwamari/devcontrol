@@ -407,7 +407,7 @@ exports[`flag OFF: the discovery contract before multi-region scanning a full sc
         {
           "compliance_scan_completed": true,
           "cost_analysis_completed": true,
-          "error_message": "RDS: User: arn:aws:sts::123456789012:assumed-role/devcontrol-readonly/s is not authorized; CloudFront: AWS call exceeded 15000 ms",
+          "error_message": "RDS: access_denied; CloudFront: aws_unavailable",
           "regions": [
             "us-east-1",
           ],
@@ -1235,8 +1235,8 @@ exports[`flag OFF: the discovery contract before multi-region scanning a full sc
     ],
     "result": {
       "errors": [
-        "RDS: User: arn:aws:sts::123456789012:assumed-role/devcontrol-readonly/s is not authorized",
-        "CloudFront: AWS call exceeded 15000 ms",
+        "RDS: access_denied",
+        "CloudFront: aws_unavailable",
       ],
       "job_id": "<job>",
       "resources_deleted": 0,
