@@ -238,7 +238,10 @@ describe('DELETE /api/organizations/:id: one transaction', () => {
     interceptSql((sql) => { if (pattern.test(sql)) { hit += 1; throw new Error('planted secret failure text'); } });
     const result = await del(ws);
     expect(hit).toBeGreaterThan(0);
-    expect(result).toEqual({ status: 500, body: { success: false, error: 'Failed to delete organization' } });
+    expect(result).toEqual({
+      status: 500,
+      body: { success: false, error: `Failed to delete organization. Reference: ${result.body.reference}.`, reference: expect.stringMatching(/^DC-[B-Z]{12}$/) },
+    });
     expect(await state(ws.orgId)).toEqual(UNCHANGED);
     expect(logged.join('\n')).not.toContain('planted secret');
   });

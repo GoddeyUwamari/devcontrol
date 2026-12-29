@@ -44,6 +44,7 @@ import { notifyAwsConnectedAlert } from '../services/founder-alerts.service'
 import { OrganizationAccessError, requireCurrentRole } from '../services/organization-authorization'
 import { auditEvents, auditRequestContext } from '../services/auditEvents.service'
 import { checkNewConnectionRoleArn, DEVCONTROL_ROLE_NAME_PREFIX } from '../utils/devcontrolRoleArn'
+import { logFailedSave } from '../utils/failure-reference'
 import { awsAccountLast4, parseAccountIdFromArn, parseAwsAccountId } from '../utils/awsAccountId'
 import { PLATFORM_AWS_UNAVAILABLE_MESSAGE } from '../services/platform-sts'
 import { checkConnectRole, type RoleCheckFailure, type RoleCheckPolicy } from '../services/connect-role-check'
@@ -740,11 +741,18 @@ async function connectAdmitted(req: Request, res: Response, orgId: string, decod
       console.log(`[Connect AWS] Org ${orgId}: the AWS account is already connected to a workspace; nothing saved`)
       return res.status(409).json({ success: false, code: 'AWS_ACCOUNT_IN_USE', message: AWS_ACCOUNT_IN_USE_MESSAGE })
     }
-    console.error('[aws/accounts POST]', awsErrorForLog(dbError))
+    const reference = logFailedSave({
+      surface: 'aws_connect_save',
+      code: 'SAVE_FAILED',
+      route: 'POST /api/aws/accounts',
+      organizationId: orgId,
+      detail: awsErrorForLog(dbError),
+    })
     return res.status(500).json({
       success: false,
       code: 'SAVE_FAILED',
-      message: 'Account validated but could not be saved. Please try again.',
+      message: `Account validated but could not be saved. Please try again. Reference: ${reference}.`,
+      reference,
     })
   }
 }

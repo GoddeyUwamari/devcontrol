@@ -1765,8 +1765,27 @@ new local database) it copies nothing.
 
 One transaction, as `postgres`, 3 s lock timeout. Locks until COMMIT: `SHARE ROW
 EXCLUSIVE` on `organizations` (the foreign key), then `SHARE` on `aws_accounts`.
-Connects, workspace deletions and home-region changes wait meanwhile. If a lock
-is not free in 3 s, or on a deadlock, everything rolls back: run it again.
+If a lock is not free in 3 s, or on a deadlock, everything rolls back: run it
+again.
+
+**While it runs, EVERY write to `organizations` waits briefly**, in every
+workspace: sign-ups, billing updates (Stripe webhooks, checkout, the hourly
+grace-period job), workspace settings, connects, workspace closures and
+home-region changes. Writes to `aws_accounts` wait too. Reads don't wait, and a
+waiting write goes through once the migration commits or rolls back. The
+migration file's own header names only connects, closures and home-region
+changes; this paragraph is the complete list.
+
+- **Measured on PostgreSQL 16:** the whole runner call took 90 ms on a nearly
+  empty database, and 1.6 s with 10,002 workspaces and 8,101 connections. The
+  locks are held for less than that.
+- **If a lock is busy,** writes also queue behind the migration while it waits:
+  up to 3 s for each of the two locks, so about 6 s more at worst (from the
+  timeouts, not measured).
+- **Recommended time: 11:20 to 11:40 UTC, at a weekend.** No scheduled job that
+  is hourly or rarer starts then (hourly jobs run at :00, discovery at 00, 06, 12
+  and 18 UTC). Check first that no sign-up, checkout, connect or scan is under
+  way. This comes from the job schedules, not from production traffic figures.
 
 **Apply it, separately authorized, BEFORE merging the release that ships it.**
 Merging deploys, and that release refuses every new connection and every

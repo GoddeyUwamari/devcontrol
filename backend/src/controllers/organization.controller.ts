@@ -10,6 +10,7 @@ import { OrganizationAccessError, OrganizationRole } from '../services/organizat
 import type { WebSocketServer } from '../websocket/server';
 import { assertDestination, slackWebhookUrlError } from '../utils/safe-outbound';
 import { awsErrorForLog } from '../utils/aws-error-log';
+import { logFailedSave } from '../utils/failure-reference';
 
 /** A delete that could not get its locks in time (55P03), or lost a deadlock (40P01): it changed nothing. */
 const WORKSPACE_BUSY_SQLSTATES: ReadonlySet<unknown> = new Set(['55P03', '40P01']);
@@ -269,8 +270,14 @@ export class OrganizationController {
         return;
       }
       // The error's name and SQLSTATE only: never its message, to the log or the client.
-      console.error('[Organizations] Delete failed:', awsErrorForLog(error));
-      res.status(500).json({ success: false, error: 'Failed to delete organization' });
+      const reference = logFailedSave({
+        surface: 'workspace_closure',
+        code: 'DELETE_FAILED',
+        route: 'DELETE /api/organizations/:id',
+        organizationId: req.params.id,
+        detail: awsErrorForLog(error),
+      });
+      res.status(500).json({ success: false, error: `Failed to delete organization. Reference: ${reference}.`, reference });
     }
   }
 

@@ -44,6 +44,7 @@ const SERIAL_TEST_FILES = [
   'src/repositories/__tests__/weekly-summary-we2-reads.db.test.ts',
   'src/routes/__tests__/aws-account-in-use.production-constraints.test.ts',
   'src/routes/__tests__/services-coverage.test.ts',
+  'src/routes/__tests__/workspace-aws-accounts-app-role.db.test.ts',
   'src/services/__tests__/anomaly-rules-rls-migration.test.ts',
   'src/services/__tests__/aws-connection-checks-home-region-proposal-migration.test.ts',
   'src/services/__tests__/compute-optimizer-readiness-migration.test.ts',

@@ -214,6 +214,17 @@ describe('the table', () => {
     await db.q(MIGRATION_SQL);
     expect(await failure(db, MIGRATION_SQL)).toMatch(/workspace_aws_accounts already exists/);
   }));
+
+  it('review L-2: it holds the lock that makes every write to organizations wait, as its README section says', () => rehearse(async (db) => {
+    const held = async () => (await db.q(
+      `SELECT count(*)::int AS n FROM pg_locks WHERE pid = pg_backend_pid() AND granted
+          AND relation = 'public.organizations'::regclass AND mode = 'ShareRowExclusiveLock'`))[0].n;
+    expect(await held()).toBe(0);
+    await db.q(MIGRATION_SQL);
+    expect(await held()).toBe(1);
+    const section = read('migrations-admin', 'README.md').split(`## Classification -- \`${NAME}.sql\``)[1].split('\n## ')[0];
+    expect(section).toContain('EVERY write to `organizations` waits');
+  }));
 });
 
 describe('the backfill', () => {

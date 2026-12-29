@@ -234,7 +234,7 @@ describe('POST /api/aws/accounts takes the connection lock exclusive', () => {
     expect(Date.now() - started).toBeLessThan(5_000);
   });
 
-  it('a lock wait past its limit saves nothing and answers the existing SAVE_FAILED text', async () => {
+  it('a lock wait past its limit saves nothing and answers SAVE_FAILED with a reference', async () => {
     const orgId = await insertOwner();
     const fence = await import('../../services/aws-connection-fence');
     const real = fence.withConnectionChange;
@@ -245,7 +245,10 @@ describe('POST /api/aws/accounts takes the connection lock exclusive', () => {
     try {
       const result = await connect(roleArnFor(uniqueAccountId()));
       expect(result.status).toBe(500);
-      expect(result.body).toEqual({ success: false, code: 'SAVE_FAILED', message: 'Account validated but could not be saved. Please try again.' });
+      expect(result.body).toEqual({
+        success: false, code: 'SAVE_FAILED', reference: expect.stringMatching(/^DC-[B-Z]{12}$/),
+        message: `Account validated but could not be saved. Please try again. Reference: ${result.body.reference}.`,
+      });
     } finally {
       await holder.query('ROLLBACK');
       holder.release();
