@@ -34,6 +34,8 @@ function dbConfig() {
 const db = new Pool({ ...dbConfig(), max: 3 });
 const ACCOUNT = '123456789012';
 const OTHER_ACCOUNT = '111122223333';
+/** An account ID as a member who is not an owner reads it (PR-P). */
+const asViewer = (id: string) => `…${id.slice(-4)}`;
 const END = '2026-11-27';
 const FETCHED_AT = '2026-12-01T20:00:00.000Z';
 const orgIds: string[] = [];
@@ -214,19 +216,19 @@ describe('GET / (list)', () => {
     const mine = new Set((await dayIds(pro.id)).map((d) => d.id));
     expect(data.days.length).toBeGreaterThan(0);
     expect(data.days.every((d: { id: string }) => mine.has(d.id))).toBe(true);
-    const spiky = data.groups.filter((g: any) => g.service === 'Spiky' && g.awsAccountId === ACCOUNT);
+    const spiky = data.groups.filter((g: any) => g.service === 'Spiky' && g.awsAccountId === asViewer(ACCOUNT));
     expect(spiky.map((g: any) => [g.firstDay, g.lastDay, g.dayIds.length, g.severity, g.status])).toEqual([
       [addDays(END, -2), END, 3, 'low', 'open'],
       [addDays(END, -8), addDays(END, -8), 1, 'high', 'open'],
     ]);
     expect(data.period).toEqual({ days: 30, fromDay: addDays(END, -29), throughDay: END });
-    expect(data.coverage.map((c: any) => c.awsAccountId).sort()).toEqual([OTHER_ACCOUNT, ACCOUNT].sort());
-    expect(data.coverage.find((c: any) => c.awsAccountId === ACCOUNT).lastSuccessfulDetection).toMatchObject({ outcome: 'ok', finishedThrough: END });
+    expect(data.coverage.map((c: any) => c.awsAccountId).sort()).toEqual([OTHER_ACCOUNT, ACCOUNT].map(asViewer).sort());
+    expect(data.coverage.find((c: any) => c.awsAccountId === asViewer(ACCOUNT)).lastSuccessfulDetection).toMatchObject({ outcome: 'ok', finishedThrough: END });
   });
 
   it('filters: account, service, severity, period, status (withdrawn only when asked); bad input 400', async () => {
     const get = async (q: string) => (await (await send(pro, pro.viewer, 'GET', `/?${q}`)).json()).data;
-    expect((await get(`account=${OTHER_ACCOUNT}`)).days.map((d: any) => [d.awsAccountId, d.service, d.usageDay])).toEqual([[OTHER_ACCOUNT, 'Spiky', addDays(END, -3)]]);
+    expect((await get(`account=${OTHER_ACCOUNT}`)).days.map((d: any) => [d.awsAccountId, d.service, d.usageDay])).toEqual([[asViewer(OTHER_ACCOUNT), 'Spiky', addDays(END, -3)]]);
     expect((await get('service=Credited')).days.map((d: any) => d.service)).toEqual(['Credited']);
     expect((await get('severity=high')).days.map((d: any) => d.usageDay)).toEqual([addDays(END, -8)]);
     expect((await get('period=7')).days.every((d: any) => d.usageDay >= addDays(END, -6))).toBe(true);

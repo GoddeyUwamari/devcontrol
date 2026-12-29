@@ -117,7 +117,7 @@ function useCase(c: Case): void {
 
 async function costSummary(): Promise<unknown> {
   const json = jest.fn();
-  await new StatsController({ query: ambientPool.query } as unknown as Pool).getCostSummary({ user: { organizationId: ORG } } as never, { json, status: jest.fn(() => ({ json })) } as never);
+  await new StatsController({ query: ambientPool.query } as unknown as Pool).getCostSummary({ user: { organizationId: ORG, role: 'owner' } } as never, { json, status: jest.fn(() => ({ json })) } as never);
   return json.mock.calls[0][0];
 }
 

@@ -205,6 +205,7 @@ import { CostAnalysisRunsRepository } from '../repositories/cost-analysis-runs.r
 import { addReconcileCounts, summarizeDetectors } from './cost-analysis-outcome';
 import { AccountSecurityFindingsRepository, AccountFindingCategory } from '../repositories/account-security-findings.repository';
 import { securityAuditService } from './securityAudit.service';
+import { auditErrorCode } from './audit-privacy';
 import { PoolClient } from 'pg';
 import {
   ResourceExplorerService,
@@ -2315,7 +2316,7 @@ export class AWSResourceDiscoveryService {
         errors.push(`Account-level security scan: ${error.message}`);
         complianceScanCompleted = false;
         securityAuditService
-          .record({ organizationId, action: 'security.scan.failed', metadata: { error: error.message } })
+          .record({ organizationId, action: 'security.scan.failed', metadata: { error_code: auditErrorCode(error) } })
           .catch(() => {});
       }
 

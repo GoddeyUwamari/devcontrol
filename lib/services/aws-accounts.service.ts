@@ -3,7 +3,9 @@ import api, { handleApiResponse } from '@/lib/api'
 export interface AwsAccount {
   id: number
   org_id: string
+  /** Full for the organization owner; the last four digits ("…3333") for every other role. */
   account_id: string
+  /** Full for the owner; for every other role its account segment is the last four digits. */
   role_arn: string
   nickname: string | null
   /** Present for the organization owner only; absent for every other role. */

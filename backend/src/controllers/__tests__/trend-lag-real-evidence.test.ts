@@ -140,7 +140,7 @@ async function trendEndpoint(range: CostTrendRange): Promise<{ success: boolean;
 
 async function costSummary(): Promise<any> {
   const json = jest.fn();
-  await controller().getCostSummary({ user: { organizationId: ORG } } as never, { json, status: jest.fn(() => ({ json })) } as never);
+  await controller().getCostSummary({ user: { organizationId: ORG, role: 'owner' } } as never, { json, status: jest.fn(() => ({ json })) } as never);
   return json.mock.calls[0][0];
 }
 

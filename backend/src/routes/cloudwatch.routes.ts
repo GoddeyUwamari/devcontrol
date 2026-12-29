@@ -4,6 +4,7 @@ import { cloudWatchService } from '../services/cloudwatch.service'
 import { isPlatformAwsCredentialsUnavailable, PLATFORM_AWS_UNAVAILABLE_MESSAGE } from '../services/platform-sts'
 import { clampPageSize, decodeCursor, paginateServices, InvalidCursorError } from '../services/cloudwatch-pagination.util'
 import { partialPageCheckResults } from '../services/check-results-by-type'
+import { accountIdFor } from '../services/account-privacy'
 import { awsErrorForLog } from '../utils/aws-error-log'
 import { countEligibleAwsAccounts } from '../repositories/aws-accounts.repository'
 import { pool } from '../config/database'
@@ -78,7 +79,10 @@ router.get('/metrics', authenticateToken, async (req, res) => {
 
     const checkResults = partialPageCheckResults(metrics.services, services.length)
 
-    res.json({ success: true, data: { ...legacy, services, pagination, ...(checkResults ? { checkResults } : {}) }, connected: true })
+    // The cached sweep is shared by every role: the account is shortened here, on a copy, for a non-owner.
+    const accountId = accountIdFor(req.user?.role, legacy.accountId)
+
+    res.json({ success: true, data: { ...legacy, accountId, services, pagination, ...(checkResults ? { checkResults } : {}) }, connected: true })
   } catch (err) {
     if (isPlatformAwsCredentialsUnavailable(err)) {
       return res.status(503).json({ success: false, error: PLATFORM_AWS_UNAVAILABLE_MESSAGE })
