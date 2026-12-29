@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import awsServicesService, { type AWSServicesPage, type AWSServicesStats, type ServicesCoverage } from '@/lib/services/aws-services.service'
+import { scanFailureText } from '@/lib/scan-failure'
 import { accountSecurityFindingsService, type AccountSecurityFinding } from '@/lib/services/account-security-findings.service'
 import { costRecommendationsService } from '@/lib/services/cost-recommendations.service'
 import { infrastructureService } from '@/lib/services/infrastructure.service'
@@ -167,14 +168,14 @@ function OverviewBody({ orgId }: { orgId: string | null }) {
         return
       }
       if (is402(error)) setSyncLimit(true)
-      // D11 FD-8: only a 402 that carries a billing-hold reason gets the server's sentence; every other
-      // failure, any other 402 included, keeps today's toast.
+      // D11 FD-8: a 402 that carries a billing-hold reason gets the hold's sentence; every other
+      // failure, any other 402 included, says what the server said (lib/scan-failure.ts).
       const heldMessage = holdReasonOf402(error) !== null ? heldMessageOfBody((error as { response?: { data?: unknown } }).response?.data) : null
       if (heldMessage !== null) {
         setSyncLimitHeld(true)
         toast.error(heldMessage)
       } else {
-        toast.error(OVERVIEW_COPY.scanFailedToast)
+        toast.error(scanFailureText(error))
       }
       setSync('idle')
     }

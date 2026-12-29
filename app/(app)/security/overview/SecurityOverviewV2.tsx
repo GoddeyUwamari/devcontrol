@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import awsServicesService, { type ServicesCoverage } from '@/lib/services/aws-services.service'
+import { scanFailureText } from '@/lib/scan-failure'
 import { accountSecurityFindingsService, type AccountSecurityFinding } from '@/lib/services/account-security-findings.service'
 import { awsResourcesService } from '@/lib/services/aws-resources.service'
 import { anomalyService } from '@/lib/services/anomaly.service'
@@ -119,7 +120,7 @@ export default function SecurityOverviewV2() {
       toast.error(status === 403 ? PAGE_COPY.syncForbidden
         : status === 402 ? PAGE_COPY.syncLimit
         : status === 429 ? PAGE_COPY.syncRateLimited
-        : PAGE_COPY.syncFailed)
+        : scanFailureText(error))
     } finally {
       setSyncing(false)
     }

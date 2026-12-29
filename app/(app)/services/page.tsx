@@ -8,6 +8,7 @@ import { Rocket, ArrowRight, Layers, RefreshCw, Check, Scan, SearchX, Search, Ch
 import { useDemoMode } from '@/components/demo/demo-mode-toggle'
 import { useSalesDemo } from '@/lib/demo/sales-demo-data'
 import awsServicesService, { AWSService, AWSServicesPage, AWSServicesStats } from '@/lib/services/aws-services.service'
+import { scanFailureText } from '@/lib/scan-failure'
 import awsAccountsService from '@/lib/services/aws-accounts.service'
 import { usePlan } from '@/lib/hooks/use-plan'
 import { useAuth } from '@/lib/contexts/auth-context'
@@ -313,7 +314,7 @@ export default function ServicesPage() {
         setLimitHeldBy402(holdReasonOf402(err) !== null)
         setShowUpgradePrompt(true)
       }
-      else setDiscoveryError(err.message || 'Discovery failed — check your AWS connection')
+      else setDiscoveryError(scanFailureText(err))
     } finally { setIsDiscovering(false) }
   }
 
