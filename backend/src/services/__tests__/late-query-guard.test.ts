@@ -95,6 +95,8 @@ const scenarios = {
   wrapped: () => { void lateWork().catch((error) => { throw new Error('unrelated failure', { cause: error }); }); },
   notAnError: () => { void Promise.reject('unrelated text'); },
   thrown: () => { setTimeout(() => { throw new Error('unrelated failure'); }); },
+  databaseError: () => { void (async () => { const c = await pool.connect(); try { await c.query('SELECT 1/0'); } finally { c.release(); } })(); },
+  sameCode: () => { void Promise.reject(Object.assign(new Error('unrelated failure'), { code: 'CONNECTION_RELEASED' })); },
 };
 const server = http.createServer(async (req, res) => {
   res.end(String((await pool.query('SELECT 41 + 1 AS answer')).rows[0].answer));
@@ -176,11 +178,15 @@ describe('a late release(), destroy, listener or any other call but query, where
 });
 
 describe('every other unhandled error ends the process exactly as without the guard', () => {
-  it.each(['other', 'otherAfterLate', 'wrapped', 'notAnError', 'thrown'])('%s', (scenario) => {
+  it.each([
+    ['other', 'unrelated'], ['otherAfterLate', 'unrelated'], ['wrapped', 'unrelated'], ['notAnError', 'unrelated'], ['thrown', 'unrelated'],
+    // Review M2: a query PostgreSQL itself refused, and the late error's code on an error of another class.
+    ['databaseError', 'division by zero'], ['sameCode', 'unrelated'],
+  ])('%s', (scenario, text) => {
     const [guarded, unguarded] = (['guarded', 'unguarded'] as const).map((guard) => run(guard, scenario));
     expect(guarded.status).toBe(1);
     expect(guarded.stdout).not.toContain('still serving');
-    expect(guarded.stderr).toContain('unrelated');
+    expect(guarded.stderr).toContain(text);
     // Same exit and the same report from Node (otherAfterLate: without the guard, the late query ends it first).
     const report = ({ stderr }: { stderr: string }) => stderr.replace(/^\[ErrorReference\].*$/gm, '').replace(/^\s+at .*$/gm, '').trim();
     if (scenario !== 'otherAfterLate') expect(report(guarded)).toBe(report(unguarded));
