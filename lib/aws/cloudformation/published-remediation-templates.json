@@ -1,0 +1,8 @@
+{
+  "1": {
+    "file": "devcontrol-remediation.v1.template.json",
+    "sourceSha256": "6a8d350dd9f0c7d67f4ec0683c052a3184c578e919f5554676bd9961b47ce4f7",
+    "contractVersion": 1,
+    "hosted": false
+  }
+}

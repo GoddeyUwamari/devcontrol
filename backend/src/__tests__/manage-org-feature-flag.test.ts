@@ -97,6 +97,14 @@ describe('manage-org-feature-flag.js', () => {
     expect(status.out[1]).toMatch(/^ {2}before: enabled=false, set_by=staff-2/);
   });
 
+  it('the remediation allowlist (Auto-Remediation PR-2, D-6) is its own flag: on for one workspace, the other flag untouched', async () => {
+    const orgId = await insertOrg();
+    const { code, out } = await run([orgId, 'on', '--flag', 'remediation_execution', '--by', 'staff-1', '--apply']);
+    expect(code).toBe(0);
+    expect(out[0]).toBe(`Organization ${orgId}, flag remediation_execution`);
+    expect((await pool.query('SELECT flag, enabled FROM organization_feature_flags WHERE organization_id = $1', [orgId])).rows).toEqual([{ flag: 'remediation_execution', enabled: true }]);
+  });
+
   it('off with no row: no change (no row is OFF)', async () => {
     const orgId = await insertOrg();
     const { out } = await run([orgId, 'off', '--apply']);
