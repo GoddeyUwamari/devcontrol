@@ -34,7 +34,11 @@ const ADDED = [
 ];
 const ALREADY_KEYED = ['cost_anomaly_credit_evidence', 'cost_anomaly_days', 'cost_anomaly_runs', 'observability_collection_scopes', 'resource_telemetry_observations'];
 const STAMPED = [...ADDED, 'resource_discovery_jobs'].sort();
-const POLICED = [...STAMPED.filter((t) => t !== 'risk_score_history'), ...ALREADY_KEYED].sort();
+const POLICED = [...STAMPED, ...ALREADY_KEYED].sort();
+/** No account of their own: a row is its resource's. */
+const FOLLOWERS = ['compliance_check_evaluations', 'framework_evaluation_reconciliations'];
+/** The column that says whose a row is. */
+const accountColumn = (table: string) => (ADDED.includes(table) ? 'aws_account_ref' : 'aws_account_id');
 
 const connect = async (): Promise<Client> => {
   const client = new Client({
@@ -59,7 +63,7 @@ describe(`${NAME}: static shape`, () => {
     expect(text.slice(0, reset)).not.toMatch(/ALTER TABLE|CREATE |DROP |UPDATE |DELETE /);
     // One fixed order, aws_accounts first.
     const locked = [...text.slice(text.indexOf('LOCK TABLE'), reset).matchAll(/public\.(\w+)(?=,|\s|\s*IN)/g)].map((m) => m[1]).filter((t) => t !== 'aws_accounts');
-    expect([...new Set(locked)]).toEqual([...new Set([...STAMPED, ...ALREADY_KEYED])].sort());
+    expect([...new Set(locked)]).toEqual([...POLICED, ...FOLLOWERS].sort());
   });
 
   it('never CASCADE; administrative; listed in the README; the rollback is never selected', () => {
@@ -76,8 +80,22 @@ describe(`${NAME}: static shape`, () => {
     expect(sql).toMatch(/BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;/);
     expect(sql.trim()).toMatch(/ROLLBACK;$/);
     expect(sql).not.toMatch(/\b(INSERT|UPDATE|DELETE|CREATE|ALTER|DROP|TRUNCATE|GRANT|COMMIT)\b/);
-    const printed = sql.slice(sql.lastIndexOf("SELECT 'W'"), sql.lastIndexOf('FROM (SELECT org_id FROM conn'));
-    for (const line of printed.split(/,\n/)) expect(line).toMatch(/AS (workspace|connections|active|trace_\w+|rows_\w+|backfill)\b/);
+    // The outermost SELECT of each report is what is printed.
+    const printed = [...sql.matchAll(/^SELECT ([\s\S]*?)\n  FROM |^SELECT (.*?) FROM /gm)].map((m) => m[1] ?? m[2]);
+    expect(printed).toHaveLength(4);
+    for (const columns of printed) {
+      for (const column of columns.split(/,\s*(?![^()]*\))/)) expect(column).toMatch(/AS (\w+_disagree|active_without_12_digits|workspaces_with_2_connections|connections|active|trace_\w+|rows_\w+|backfill|table_read)$|^w\.workspace$/);
+    }
+  });
+
+  it('the check and the migration look for an account in the same tables, with the same pattern', () => {
+    const pattern = /'(arn:\[\^:[^\n]*?)'[;)]/g;
+    const [inMigration] = [...code(MIGRATION_SQL).matchAll(pattern)].map((m) => m[1]);
+    const inCheck = [...code(CHECK_SQL).matchAll(pattern)].map((m) => m[1]);
+    expect(inMigration.length).toBeGreaterThan(100);
+    expect(inCheck).toEqual([inMigration, inMigration]);
+    const tables = (sql: string) => [...code(sql).matchAll(/SELECT c\.relname::text[\s\S]*?UNION ALL SELECT x\.r, x\.w FROM \([\s\S]*?x\(r, w\)/g)].map((m) => m[0].replace(/ AS (name|workspace)\b/g, '').replace(/\s+/g, ' '));
+    expect(new Set([...tables(MIGRATION_SQL), ...tables(CHECK_SQL)]).size).toBe(1);
   });
 });
 
@@ -135,13 +153,16 @@ describe(`${NAME}: applied to existing data, used, rolled back`, () => {
   };
   const count = async (table: string): Promise<number> => (await q(`SELECT count(*)::int AS n FROM ${table}`)).rows[0].n;
   const rowsOf = async (table: string) =>
-    (await q(`SELECT (to_jsonb(t) - 'aws_account_id')::text AS r FROM ${table} t WHERE organization_id = ANY($1) ORDER BY 1`, [Object.values(org)])).rows.map((r) => r.r);
+    (await q(`SELECT (to_jsonb(t) - 'aws_account_id' - 'aws_account_ref')::text AS r FROM ${table} t WHERE organization_id = ANY($1) ORDER BY 1`, [Object.values(org)])).rows.map((r) => r.r);
   const accountsOf = async (table: string, organization: string) =>
-    (await q(`SELECT DISTINCT aws_account_id AS a FROM ${table} WHERE organization_id = $1 ORDER BY 1`, [organization])).rows.map((r) => r.a);
+    (await q(`SELECT DISTINCT ${accountColumn(table)} AS a FROM ${table} WHERE organization_id = $1 ORDER BY 1`, [organization])).rows.map((r) => r.a);
+  /** What the thirteen new columns hold for an account. */
+  const ref = async (account: string): Promise<string> => (await q('SELECT aws_account_ref($1) AS r', [account])).rows[0].r;
   const catalog = async () => (await q(`
     SELECT string_agg(x, E'\\n' ORDER BY x) AS c FROM (
       SELECT 'column ' || table_name || '.' || column_name || ' ' || data_type || ' ' || is_nullable || ' ' || coalesce(column_default, '') AS x FROM information_schema.columns WHERE table_schema = 'public'
       UNION ALL SELECT 'policy ' || tablename || '.' || policyname || ' ' || permissive || ' ' || cmd || ' ' || coalesce(qual, '') || ' ' || coalesce(with_check, '') FROM pg_policies WHERE schemaname = 'public'
+      UNION ALL SELECT 'rls ' || relname || relrowsecurity || relforcerowsecurity FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r'
       UNION ALL SELECT 'index ' || indexdef FROM pg_indexes WHERE schemaname = 'public'
       UNION ALL SELECT 'constraint ' || conrelid::regclass || ' ' || conname || ' ' || pg_get_constraintdef(oid) FROM pg_constraint WHERE connamespace = 'public'::regnamespace AND contype <> 't'
       UNION ALL SELECT 'function ' || oid::regprocedure FROM pg_proc WHERE pronamespace = 'public'::regnamespace) s`)).rows[0].c;
@@ -157,6 +178,20 @@ describe(`${NAME}: applied to existing data, used, rolled back`, () => {
   const SEEDED = ['aws_resources', 'cost_recommendations', 'account_security_findings', 'cost_analysis_runs', 'risk_score_history', 'organization_security_hub_state'];
   const connection = (organization: string, account: string, status = 'active') =>
     q(`INSERT INTO aws_accounts (org_id, role_arn, account_id, status, connected_at) VALUES ($1, $2, $3, $4, '2026-01-01')`, [organization, role(account), account, status]);
+
+  /** One workspace each, switched in the past; the earlier account is named in ONE row of ONE table. */
+  const TRACES: Record<string, (o: string) => Promise<unknown>> = {
+    'Security Hub, finding ARN': (o) => hubFinding(o, `arn:aws:securityhub:us-east-1:${C}:subscription/cis/v/1/finding/x`, null),
+    'Security Hub, account as the resource': (o) => hubFinding(o, 'x', `AWS::::Account:${C}`),
+    'account finding, the ID alone': (o) => q(`INSERT INTO account_security_findings (organization_id, finding_key, category, severity, title, recommendation, resource_identifier) VALUES ($1, 't', 'iam', 'high', 't', 'r', $2)`, [o, C]),
+    'cost finding, metadata': (o) => q(`UPDATE cost_recommendations SET metadata = $2 WHERE organization_id = $1`, [o, JSON.stringify({ identity: { aws_account_id: C } })]),
+    'resource, account in a bucket name': (o) => q(`UPDATE aws_resources SET resource_arn = $2 WHERE organization_id = $1`, [o, `arn:aws:s3:::logs-${C}-us-east-1`]),
+    'risk score, a table not on any list': (o) => q(`UPDATE risk_score_history SET compliance_issues = $2 WHERE organization_id = $1`, [o, JSON.stringify({ note: `account ${C}` })]),
+    'audit log': (o) => q(`INSERT INTO audit_logs (organization_id, action, resource_type, metadata) VALUES ($1, 'x', 'x', $2)`, [o, JSON.stringify({ awsAccountId: C })]),
+    'the workspace itself': (o) => q(`UPDATE organizations SET settings = $2 WHERE id = $1`, [o, JSON.stringify({ role: role(C) })]),
+  };
+  const hubFinding = (o: string, id: string, resource: string | null) =>
+    q(`INSERT INTO security_hub_findings (organization_id, finding_id, product_arn, title, severity, resource_id, security_hub_created_at, security_hub_updated_at) VALUES ($1, $2, 'arn:aws:securityhub:us-east-1::product/aws/securityhub', 't', 'high', $3, now(), now())`, [o, id, resource]);
 
   let before: Record<string, string[]>;
   let catalogBefore: string;
@@ -176,7 +211,16 @@ describe(`${NAME}: applied to existing data, used, rolled back`, () => {
     }
     await connection(org.single, A);
     await connection(org.switched, B);
-    await connection(org.other, '777788889999');
+    await connection(org.other, '222222222222');
+    // Its own account, a masked ARN, a date and time and a UUID are no trace.
+    await hubFinding(org.other, 'arn:aws:securityhub:us-east-1:222222222222:subscription/cis/v/1/finding/11111111-2222-4333-8444-555555555555', 'AWS::::Account:222222222222');
+    await q(`UPDATE aws_resources SET resource_id = 'backup-20261230' || '1200', resource_arn = 'arn:aws:sqs:us-east-1:*:q', metadata = '{"size_bytes": 444455556666}' WHERE organization_id = $1`, [org.other]);
+    for (const [i, [name, leave]] of Object.entries(TRACES).entries()) {
+      org[name] = (await q(`INSERT INTO organizations (name, slug, display_name) VALUES ($1, $1, $1) RETURNING id::text AS id`, [`v1a-t${i}-${process.pid}-${Date.now()}`])).rows[0].id;
+      await seed(org[name], `t${i}`);
+      await connection(org[name], `000000000${100 + i}`);
+      await leave(org[name]);
+    }
     // The one trace of the earlier account: an old scan job that names it.
     await q(`INSERT INTO resource_discovery_jobs (organization_id, status, aws_account_id) VALUES ($1, 'completed', $2)`, [org.switched, C]);
     await q(`INSERT INTO resource_discovery_jobs (organization_id, status) VALUES ($1, 'completed'), ($1, 'failed')`, [org.single]);
@@ -190,15 +234,16 @@ describe(`${NAME}: applied to existing data, used, rolled back`, () => {
   });
 
   it('backfill: the workspace with one connection gets its account; a switched or never connected one stays unattributed; the production check says the same', async () => {
-    const report = CHECK_SQL.slice(CHECK_SQL.lastIndexOf('\nWITH conn AS')).replace(/ROLLBACK;\s*$/, '')
-      .replace(/'W' \|\| row_number\(\) OVER \([^)]*\) AS workspace/, 'w.org_id::text AS workspace');
+    const report = CHECK_SQL.slice(CHECK_SQL.indexOf('\nWITH conn AS'), CHECK_SQL.indexOf("\\echo 'Report 3")).replace(/^SELECT w\.workspace,/m, 'SELECT w.org_id::text AS workspace,');
     const said = new Map((await q(report)).rows.map((r) => [r.workspace, r.backfill]));
     expect(Object.fromEntries(Object.entries(org).map(([n, id]) => [n, said.get(id)])))
-      .toEqual({ single: 'assign', switched: 'leave unattributed', never: 'leave unattributed', other: 'assign' });
+      .toEqual({ single: 'assign', switched: 'leave unattributed', never: 'leave unattributed', other: 'assign', ...Object.fromEntries(Object.keys(TRACES).map((n) => [n, 'leave unattributed'])) });
 
     await q(MIGRATION_SQL);
     for (const table of SEEDED) {
-      expect([table, await accountsOf(table, org.single)]).toEqual([table, [A]]);
+      expect([table, await accountsOf(table, org.single)]).toEqual([table, [await ref(A)]]);
+      expect([table, await accountsOf(table, org.other)]).toEqual([table, [await ref('222222222222')]]);
+      for (const name of Object.keys(TRACES)) expect([name, table, await accountsOf(table, org[name])]).toEqual([name, table, [null]]);
       expect([table, await accountsOf(table, org.switched)]).toEqual([table, [null]]);
       expect([table, await accountsOf(table, org.never)]).toEqual([table, [null]]);
     }
@@ -208,6 +253,36 @@ describe(`${NAME}: applied to existing data, used, rolled back`, () => {
     for (const table of SEEDED) expect(await rowsOf(table)).toEqual(before[table]);
   });
 
+  it('reads every table that belongs to a workspace, and says which', async () => {
+    const read = (await q(CHECK_SQL.slice(CHECK_SQL.lastIndexOf('\nWITH checked AS')).replace(/ROLLBACK;\s*$/, ''))).rows.map((r) => r.table_read).sort();
+    const all = (await q(`SELECT DISTINCT table_name::text AS t FROM information_schema.columns JOIN information_schema.tables USING (table_schema, table_name)
+      WHERE table_schema = 'public' AND table_type = 'BASE TABLE' AND column_name IN ('organization_id', 'org_id') AND table_name <> 'aws_accounts'`)).rows.map((r) => r.t);
+    // The application creates remediation_audit_log at run time, so it may not be there.
+    const audit = (await q(`SELECT to_regclass('public.remediation_audit_log') IS NOT NULL AS there`)).rows[0].there ? ['remediation_audit_log'] : [];
+    expect(read).toEqual([...all, 'organizations', ...audit, 'scheduled_report_executions'].sort());
+    expect(read).toEqual(expect.arrayContaining(['security_hub_findings', 'aws_connection_checks', 'compliance_scan_findings', 'audit_logs']));
+  });
+
+  it('puts the account ID in no row an earlier release can read whole: a reference, no digit in it', async () => {
+    // What members get from a release that returns whole rows is what the row holds. Only the scan jobs
+    // hold the ID (they did before, and are served field by field).
+    const holding: string[] = [];
+    for (const { t } of (await q(`SELECT DISTINCT table_name::text AS t FROM information_schema.columns JOIN information_schema.tables USING (table_schema, table_name)
+      WHERE table_schema = 'public' AND table_type = 'BASE TABLE' AND column_name = 'organization_id'`)).rows) {
+      const { rows } = await q(`SELECT 1 FROM ${t} t WHERE organization_id = $1 AND to_jsonb(t)::text LIKE '%' || $2 || '%' LIMIT 1`, [org.single, A]);
+      if (rows.length > 0) holding.push(t);
+    }
+    expect(holding).toEqual(['resource_discovery_jobs']);
+    expect(await ref(A)).toMatch(/^[a-p]{32}$/);
+    expect(await ref(A)).not.toBe(await ref(C));
+    for (const table of ADDED) expect([table, await outcome(`UPDATE ${table} SET aws_account_ref = $2 WHERE organization_id = $1`, [org.single, A])]).toEqual([table, SEEDED.includes(table) ? '23514' : 'allowed 0']);
+    // The application's role can neither read the key nor try account IDs.
+    await as(org.single);
+    expect(await outcome('SELECT * FROM aws_account_ref_key')).toBe('42501');
+    expect(await outcome('SELECT aws_account_ref($1)', [A])).toBe('42501');
+    await asOwner();
+  });
+
   it('safe to run again', async () => {
     const once = await catalog();
     await q(MIGRATION_SQL);
@@ -215,24 +290,24 @@ describe(`${NAME}: applied to existing data, used, rolled back`, () => {
     for (const table of SEEDED) expect(await rowsOf(table)).toEqual(before[table]);
   });
 
-  it('every listed table has the default, and two restrictive policies where it has row level security', async () => {
-    const defaults = (await q(`SELECT table_name::text AS t FROM information_schema.columns WHERE table_schema = 'public' AND column_name = 'aws_account_id' AND column_default LIKE '%current_aws_account_scope()%' ORDER BY 1`)).rows.map((r) => r.t);
+  it('every listed table has the default, and two restrictive policies; results of a resource follow it', async () => {
+    const defaults = (await q(`SELECT table_name::text AS t FROM information_schema.columns WHERE table_schema = 'public' AND (column_name, column_default) IN (('aws_account_ref', 'current_aws_account_ref()'), ('aws_account_id', 'current_aws_account_scope()')) ORDER BY 1`)).rows.map((r) => r.t);
     expect(defaults).toEqual(STAMPED);
     const policies = (await q(`SELECT tablename::text AS t, count(*)::int AS n FROM pg_policies WHERE permissive = 'RESTRICTIVE' AND policyname LIKE '%\\_aws\\_account\\_scope%' GROUP BY 1 ORDER BY 1`)).rows;
-    expect(policies).toEqual(POLICED.map((t) => ({ t, n: 2 })));
+    expect(policies).toEqual([...POLICED, ...FOLLOWERS].sort().map((t) => ({ t, n: FOLLOWERS.includes(t) ? 1 : 2 })));
   });
 
   it('single-account workspaces, no account chosen: every row is read as before', async () => {
     for (const name of ['single', 'switched', 'never']) {
       await as(org[name]);
-      for (const table of SEEDED.filter((t) => t !== 'risk_score_history')) expect([name, table, await count(table)]).toEqual([name, table, 1]);
+      for (const table of SEEDED) expect([name, table, await count(table)]).toEqual([name, table, 1]);
       await asOwner();
     }
   });
 
   describe('two accounts in one workspace', () => {
     const insert = `INSERT INTO aws_resources (organization_id, resource_arn, resource_id, resource_type, region) VALUES ($1, $2, 'x', 's3', 'us-east-1')`;
-    const insertInto = `INSERT INTO aws_resources (organization_id, resource_arn, resource_id, resource_type, region, aws_account_id) VALUES ($1, 'arn:aws:s3:::y', 'y', 's3', 'us-east-1', $2)`;
+    const insertInto = `INSERT INTO aws_resources (organization_id, resource_arn, resource_id, resource_type, region, aws_account_ref) VALUES ($1, 'arn:aws:s3:::y', 'y', 's3', 'us-east-1', $2)`;
 
     beforeAll(async () => {
       // What V1-D does: the one-connection constraint and today's key without the account go.
@@ -249,9 +324,10 @@ describe(`${NAME}: applied to existing data, used, rolled back`, () => {
         await q(insert, [org.single, 'arn:aws:s3:::shared']);
         await asOwner();
       }
-      expect((await q(`SELECT aws_account_id AS a FROM aws_resources WHERE organization_id = $1 AND resource_arn = 'arn:aws:s3:::shared' ORDER BY 1`, [org.single])).rows.map((r) => r.a)).toEqual([A, C]);
+      expect((await q(`SELECT aws_account_ref AS a FROM aws_resources WHERE organization_id = $1 AND resource_arn = 'arn:aws:s3:::shared' ORDER BY 1`, [org.single])).rows.map((r) => r.a)).toEqual([await ref(A), await ref(C)].sort());
+      const refC = await ref(C);
       await as(org.single, A);
-      expect(await outcome(insertInto, [org.single, C])).toBe('42501');
+      expect(await outcome(insertInto, [org.single, refC])).toBe('42501');
       expect(await outcome(insertInto, [org.single, null])).toBe('42501');
       await as(org.single);
       expect(await outcome(insert, [org.single, 'arn:aws:s3:::z'])).toBe('DC409');
@@ -261,9 +337,10 @@ describe(`${NAME}: applied to existing data, used, rolled back`, () => {
     it('reads: each account sees and counts only its own rows; no choice is an error, never both', async () => {
       const seen: Record<string, number> = {};
       for (const account of [A, C]) {
+        const own = await ref(account);
         await as(org.single, account);
         seen[account] = await count('aws_resources');
-        expect((await q('SELECT DISTINCT aws_account_id AS a FROM aws_resources')).rows).toEqual([{ a: account }]);
+        expect((await q('SELECT DISTINCT aws_account_ref AS a FROM aws_resources')).rows).toEqual([{ a: own }]);
         await asOwner();
       }
       expect(seen).toEqual({ [A]: 2, [C]: 1 });
@@ -273,18 +350,19 @@ describe(`${NAME}: applied to existing data, used, rolled back`, () => {
     });
 
     it('unattributed rows are hidden once there is a second connection', async () => {
-      await q(`UPDATE aws_resources SET aws_account_id = NULL WHERE organization_id = $1 AND resource_arn = 'arn:aws:s3:::single'`, [org.single]);
+      await q(`UPDATE aws_resources SET aws_account_ref = NULL WHERE organization_id = $1 AND resource_arn = 'arn:aws:s3:::single'`, [org.single]);
       await as(org.single, A);
       expect(await count('aws_resources')).toBe(1);
       await asOwner();
-      await q(`UPDATE aws_resources SET aws_account_id = $2 WHERE organization_id = $1 AND resource_arn = 'arn:aws:s3:::single'`, [org.single, A]);
+      await q(`UPDATE aws_resources SET aws_account_ref = $2 WHERE organization_id = $1 AND resource_arn = 'arn:aws:s3:::single'`, [org.single, await ref(A)]);
     });
 
     it('updates and deletes: a statement for the whole workspace touches one account; no row moves to another', async () => {
+      const refA = await ref(A);
       await as(org.single, C);
       expect(await outcome(`UPDATE aws_resources SET status = 'terminated' WHERE organization_id = $1`, [org.single])).toBe('allowed 1');
       expect(await outcome(`DELETE FROM aws_resources WHERE organization_id = $1`, [org.single])).toBe('allowed 1');
-      expect(await outcome(`UPDATE aws_resources SET aws_account_id = $2 WHERE organization_id = $1`, [org.single, A])).toBe('42501');
+      expect(await outcome(`UPDATE aws_resources SET aws_account_ref = $2 WHERE organization_id = $1`, [org.single, refA])).toBe('42501');
       await asOwner();
     });
 
@@ -315,7 +393,8 @@ describe(`${NAME}: applied to existing data, used, rolled back`, () => {
     await q('BEGIN');
     await q('DELETE FROM aws_accounts');
     await q('GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO devcontrol');
-    const ids = Object.keys(org);
+    const ids = ['single', 'switched', 'never', 'other'];
+    for (const name of Object.keys(TRACES)) delete org[name];
     await q(ROLLBACK_SQL);
     for (const name of ids) {
       org[name] = (await q(`INSERT INTO organizations (name, slug, display_name) VALUES ($1, $1, $1) RETURNING id::text AS id`, [`v1a2-${name}-${process.pid}-${Date.now()}`])).rows[0].id;
