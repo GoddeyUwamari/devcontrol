@@ -302,6 +302,15 @@ const UPSERT_CHECK_SQL = `
    WHERE c.run_generation <= EXCLUDED.run_generation`;
 
 /**
+ * These two tables hold no AWS account of their own: a row is its resource's. The
+ * resource is visible only in its account (the database rule on aws_resources), so
+ * a read of the whole workspace asks for it. Every row has its resource (foreign
+ * key, ON DELETE CASCADE), so with one account this leaves nothing out.
+ */
+const resourceInScopeSql = (alias: string): string =>
+  `EXISTS (SELECT 1 FROM aws_resources scoped WHERE scoped.id = ${alias}.resource_id AND scoped.organization_id = ${alias}.organization_id)`;
+
+/**
  * Rows of this framework that this run did not produce an outcome for: the
  * check no longer applies to the resource, or is no longer part of the
  * framework. They move to 'not_applicable' (the row is kept, with its last
@@ -588,14 +597,16 @@ export async function readFrameworkEvaluations(executor: Executor, organizationI
        FROM compliance_check_evaluations c
        LEFT JOIN latest ON latest.framework = c.source_key
       WHERE c.organization_id = $1 AND c.source_kind = '${SOURCE_KIND}'
+        AND ${resourceInScopeSql('c')}
       ORDER BY c.resource_id ASC, c.source_key ASC, c.check_key ASC`,
     [organizationId]
   );
 
   const reconciliations = await executor.query<ReconciliationRow>(
     `SELECT resource_id, first_failed_at, last_failed_at, failure_count, failure_code
-       FROM framework_evaluation_reconciliations
+       FROM framework_evaluation_reconciliations f
       WHERE organization_id = $1
+        AND ${resourceInScopeSql('f')}
       ORDER BY resource_id ASC`,
     [organizationId]
   );

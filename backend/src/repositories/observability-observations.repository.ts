@@ -19,6 +19,7 @@ import type { Pool, PoolClient } from 'pg'
 import { DISCOVERY_WARNING_LISTING_TRUNCATED, DISCOVERY_WARNING_TRUNCATED_INDEX, jobWarnings } from '../services/discovery-warnings'
 import type { StoredObservation } from '../services/observability-states'
 import { CONNECTION_CHANGED, isConnectionChanged, withConnectionFenceOn } from '../services/aws-connection-fence'
+import { workspaceTagSql } from '../config/aws-account-scope'
 
 export interface ObservationWrite {
   resourceDbId: string
@@ -53,7 +54,7 @@ let missingTablesLogged = false
 async function inTenantTransaction<T>(client: PoolClient, organizationId: string, work: () => Promise<T>): Promise<T> {
   await client.query('BEGIN')
   try {
-    await client.query("SELECT set_config('app.current_organization_id', $1, true)", [organizationId])
+    await client.query(workspaceTagSql({ local: true }), [organizationId])
     const result = await work()
     await client.query('COMMIT')
     return result

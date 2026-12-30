@@ -5,6 +5,7 @@ import {
   OrphanedResource,
   OrphanedResourceType,
 } from '../types/aws-resources.types';
+import { withoutAwsAccount } from '../repositories/aws-account-claim';
 
 /**
  * Orphaned Resource Detector Service
@@ -56,7 +57,7 @@ export class OrphanedResourceDetectorService {
     );
 
     return result.rows.map((resource: AWSResource) => ({
-      resource,
+      resource: withoutAwsAccount(resource),
       orphaned_type: 'empty_s3_bucket' as OrphanedResourceType,
       age_days: this.calculateAgeDays(resource.first_discovered_at),
       // An empty bucket stores nothing, so deleting it saves no storage cost;

@@ -1,4 +1,5 @@
 import { Pool, PoolClient } from 'pg';
+import { ACCOUNT_IN_SCOPE_SQL, ACCOUNT_KEY, claimUnattributed, withoutAwsAccount } from './aws-account-claim';
 
 export interface RiskScoreSnapshot {
   id?: string;
@@ -25,6 +26,11 @@ export interface RiskScoreSnapshot {
   createdAt?: Date;
 }
 
+/**
+ * risk_score_history has no row level security, so its statements apply the
+ * AWS account themselves (ACCOUNT_IN_SCOPE_SQL). They need a connection tagged
+ * with the workspace: untagged, they find nothing.
+ */
 export class RiskScoreHistoryRepository {
   constructor(private pool: Pool) {}
 
@@ -32,7 +38,7 @@ export class RiskScoreHistoryRepository {
    * Create a daily snapshot (upsert)
    * Uses ON CONFLICT to ensure only one snapshot per org per day
    */
-  async createSnapshot(snapshot: RiskScoreSnapshot, executor?: PoolClient): Promise<void> {
+  async createSnapshot(snapshot: RiskScoreSnapshot, client: PoolClient): Promise<void> {
     const query = `
       INSERT INTO risk_score_history (
         organization_id, snapshot_date, overall_score, grade,
@@ -42,7 +48,7 @@ export class RiskScoreHistoryRepository {
         missing_backup_count, compliance_issues, orphaned_count
       )
       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
-      ON CONFLICT (organization_id, snapshot_date)
+      ON CONFLICT (organization_id, ${ACCOUNT_KEY}, snapshot_date)
       DO UPDATE SET
         overall_score = EXCLUDED.overall_score,
         grade = EXCLUDED.grade,
@@ -77,7 +83,8 @@ export class RiskScoreHistoryRepository {
       snapshot.orphanedCount,
     ];
 
-    await (executor ?? this.pool).query(query, values);
+    await claimUnattributed(client, 'risk_score_history', snapshot.organizationId, 'snapshot_date = $2::date', [snapshot.snapshotDate]);
+    await client.query(query, values);
   }
 
   /**
@@ -85,33 +92,35 @@ export class RiskScoreHistoryRepository {
    * @param organizationId - Organization UUID
    * @param days - Number of days to retrieve (7, 30, or 90)
    */
-  async getHistory(organizationId: string, days: number, executor?: PoolClient): Promise<any[]> {
+  async getHistory(organizationId: string, days: number, client: PoolClient): Promise<any[]> {
     const query = `
       SELECT *
       FROM risk_score_history
       WHERE organization_id = $1
+        AND ${ACCOUNT_IN_SCOPE_SQL}
         AND snapshot_date >= CURRENT_DATE - INTERVAL '${days} days'
       ORDER BY snapshot_date DESC
     `;
 
-    const result = await (executor ?? this.pool).query(query, [organizationId]);
-    return result.rows;
+    const result = await client.query(query, [organizationId]);
+    return result.rows.map(withoutAwsAccount);
   }
 
   /**
    * Get latest snapshot for an organization
    */
-  async getLatest(organizationId: string): Promise<any | null> {
+  async getLatest(organizationId: string, client: PoolClient): Promise<any | null> {
     const query = `
       SELECT *
       FROM risk_score_history
       WHERE organization_id = $1
+        AND ${ACCOUNT_IN_SCOPE_SQL}
       ORDER BY snapshot_date DESC
       LIMIT 1
     `;
 
-    const result = await this.pool.query(query, [organizationId]);
-    return result.rows[0] || null;
+    const result = await client.query(query, [organizationId]);
+    return result.rows[0] ? withoutAwsAccount(result.rows[0]) : null;
   }
 
   /**

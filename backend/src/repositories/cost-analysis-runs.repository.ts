@@ -4,6 +4,8 @@ import type { CostAnalysisCheck, DetectorSummary, ReconcileCounts } from '../ser
 import { SCAN_KIND_DISCOVERY, SCAN_WAIT_CAP_MS } from '../services/scan-session';
 import { HeldLease, withFencedTransaction } from '../services/scan-lease';
 import { withConnectionFenceOn } from '../services/aws-connection-fence';
+import { workspaceTagSql } from '../config/aws-account-scope';
+import { withoutAwsAccount } from './aws-account-claim';
 
 /**
  * What a run row's creation is fenced with (AWS connect PR C): the scan lease of
@@ -93,7 +95,7 @@ export class CostAnalysisRunsRepository {
     const client = await pool.connect();
     try {
       await client.query(
-        "SELECT set_config('app.current_organization_id', $1, false)",
+        workspaceTagSql(),
         [organizationId]
       );
       return await fn(client);
@@ -118,7 +120,7 @@ export class CostAnalysisRunsRepository {
          RETURNING *`,
         [organizationId, options.source ?? 'manual', options.discoveryJobId ?? null, options.leaseAcquiredAt ?? null, options.initiatedByUserId ?? null]
       );
-      return result.rows[0];
+      return withoutAwsAccount(result.rows[0]);
     });
   }
 
@@ -142,7 +144,7 @@ export class CostAnalysisRunsRepository {
            RETURNING *`,
           [organizationId, options.source ?? 'manual', options.discoveryJobId ?? null, options.leaseAcquiredAt ?? null, options.initiatedByUserId ?? null]
         );
-        return result.rows[0];
+        return withoutAwsAccount(result.rows[0]);
       };
       return 'lease' in fence
         ? withFencedTransaction(client, fence.lease, insert)
@@ -284,7 +286,7 @@ export class CostAnalysisRunsRepository {
          ORDER BY r.created_at DESC LIMIT $2`,
         [organizationId, limit, source, QUEUED_RUN_TIMEOUT_SECONDS, SCAN_KIND_DISCOVERY]
       );
-      return result.rows;
+      return result.rows.map(withoutAwsAccount);
     });
   }
 }
@@ -317,7 +319,7 @@ function runStateSql(timeoutParam: string, kindParam: string): string {
 export async function getRunResultForUser(organizationId: string, userId: string): Promise<CostAnalysisRun | null> {
   const client = await pool.connect();
   try {
-    await client.query("SELECT set_config('app.current_organization_id', $1, false)", [organizationId]);
+    await client.query(workspaceTagSql(), [organizationId]);
     const result = await client.query<CostAnalysisRun>(
       `SELECT r.*, ${runStateSql('$3', '$4')} AS run_state
        FROM cost_analysis_runs r
@@ -327,7 +329,7 @@ export async function getRunResultForUser(organizationId: string, userId: string
       [organizationId, userId, QUEUED_RUN_TIMEOUT_SECONDS, SCAN_KIND_DISCOVERY]
     );
     const run = result.rows[0];
-    return run && run.result_acknowledged_at === null ? run : null;
+    return run && run.result_acknowledged_at === null ? withoutAwsAccount(run) : null;
   } finally {
     client.release();
   }
@@ -342,7 +344,7 @@ export async function getRunResultForUser(organizationId: string, userId: string
 export async function acknowledgeRunResult(organizationId: string, userId: string, runId: string): Promise<boolean> {
   const client = await pool.connect();
   try {
-    await client.query("SELECT set_config('app.current_organization_id', $1, false)", [organizationId]);
+    await client.query(workspaceTagSql(), [organizationId]);
     const result = await client.query(
       `UPDATE cost_analysis_runs r
        SET result_acknowledged_at = COALESCE(r.result_acknowledged_at, NOW())

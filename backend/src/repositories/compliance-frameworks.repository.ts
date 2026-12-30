@@ -1,4 +1,5 @@
 import { Pool, PoolClient } from 'pg';
+import { withoutAwsAccount } from './aws-account-claim';
 
 // A scan-path caller (CustomComplianceService.executeScan) passes its own
 // dedicated, scan-owned PoolClient here instead of relying on the default
@@ -421,7 +422,7 @@ export class ComplianceFrameworksRepository {
     ];
 
     const result = await client.query(query, values);
-    return result.rows[0];
+    return withoutAwsAccount(result.rows[0]);
   }
 
   async updateScan(
@@ -474,7 +475,7 @@ export class ComplianceFrameworksRepository {
     values.push(id);
     if (onlyFromStatuses) values.push(onlyFromStatuses);
     const result = await client.query(query, values);
-    return result.rows[0] || null;
+    return result.rows[0] ? withoutAwsAccount(result.rows[0]) : null;
   }
 
   /**
@@ -502,7 +503,7 @@ export class ComplianceFrameworksRepository {
   async findScanById(id: string, client: Queryable = this.pool): Promise<ComplianceScan | null> {
     const query = `SELECT * FROM compliance_scans WHERE id = $1`;
     const result = await client.query(query, [id]);
-    return result.rows[0] || null;
+    return result.rows[0] ? withoutAwsAccount(result.rows[0]) : null;
   }
 
   async findScansByOrganization(organizationId: string, limit: number = 50): Promise<ComplianceScan[]> {
@@ -513,7 +514,7 @@ export class ComplianceFrameworksRepository {
       LIMIT $2
     `;
     const result = await this.pool.query(query, [organizationId, limit]);
-    return result.rows;
+    return result.rows.map(withoutAwsAccount);
   }
 
   // ==================== Findings ====================

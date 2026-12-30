@@ -2,11 +2,13 @@ import { PoolClient } from 'pg';
 import { pool } from '../config/database';
 import { withConnectionFence } from '../services/aws-connection-fence';
 import { SecurityHubFindingEvidence } from '../types/security-hub-foundation.types';
+import { workspaceTagSql } from '../config/aws-account-scope';
+import { ACCOUNT_KEY, claimUnattributed } from './aws-account-claim';
 
 async function withOrgClient<T>(organizationId: string, fn: (client: PoolClient) => Promise<T>): Promise<T> {
   const client = await pool.connect();
   try {
-    await client.query("SELECT set_config('app.current_organization_id', $1, false)", [organizationId]);
+    await client.query(workspaceTagSql(), [organizationId]);
     return await fn(client);
   } finally {
     client.release();
@@ -52,6 +54,9 @@ export class SecurityHubFindingsRepository {
     // the page commits only while `connection` is still the organization's active
     // connection; otherwise ConnectionChangedError and nothing of it is written.
     return withConnectionFence(pool, organizationId, connection, async (client) => {
+      await claimUnattributed(client, 'security_hub_findings', organizationId, 'finding_id = ANY($2::text[])', [
+        findings.map((f) => f.findingId),
+      ]);
       for (const f of findings) {
         await client.query(
           `INSERT INTO security_hub_findings
@@ -60,7 +65,7 @@ export class SecurityHubFindingsRepository {
              related_requirements, region, resource_type, resource_id, security_hub_created_at,
              security_hub_updated_at, last_seen_at)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, NOW())
-           ON CONFLICT (organization_id, finding_id) DO UPDATE SET
+           ON CONFLICT (organization_id, ${ACCOUNT_KEY}, finding_id) DO UPDATE SET
              title = EXCLUDED.title,
              severity = EXCLUDED.severity,
              compliance_status = EXCLUDED.compliance_status,

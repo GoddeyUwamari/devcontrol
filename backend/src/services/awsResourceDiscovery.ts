@@ -254,6 +254,8 @@ import { publicErrorCode, publicErrorText, reportError, reportStoredStep } from 
 import { type PublicErrorCode } from '../config/public-error-messages';
 import { awsErrorForLog, awsErrorLogFields, errorStackFrames } from '../utils/aws-error-log';
 import { TIER_RESOURCE_TYPES } from '../config/plan-resource-types';
+import { workspaceTagSql } from '../config/aws-account-scope';
+import { ACCOUNT_KEY, claimUnattributed } from '../repositories/aws-account-claim';
 
 // The resource types each plan includes: defined in config/plan-resource-types.ts (PR-6a: the
 // plan count reads them there too, without importing this service), exported here as before.
@@ -592,7 +594,7 @@ export class AWSResourceDiscoveryService {
       ctx.run?.checkDeadline();
       const listed = type === 'ebs' ? ctx.ebsArnsFound : ctx.ownListedArns;
       for (const resource of resources) listed.add(resource.resource_arn);
-      await this.upsertFenced(fenced, resources, (resource, client) => this.upsertResource(client, resource), ctx.totals, ctx.run);
+      await this.upsertFenced(fenced, ctx.organizationId, resources, (r) => r.resource_arn, (resource, client) => this.upsertResource(client, resource), ctx.totals, ctx.run);
       console.log(`✅ [Discovery] Found ${resources.length} ${label}`);
     } catch (error: any) {
       abortIfLeaseLost(error);
@@ -754,7 +756,7 @@ export class AWSResourceDiscoveryService {
       const defaultVpcs = allowedEntries.some((e) => e.resourceType === 'vpc') ? await this.defaultVpcProof(ctx) : null;
 
       try {
-        await this.upsertFenced(fenced, allowedEntries, (entry, client) => this.upsertGenericResource(client, organizationId, entry, defaultVpcs), ctx.totals, ctx.run);
+        await this.upsertFenced(fenced, organizationId, allowedEntries, (e) => e.arn, (entry, client) => this.upsertGenericResource(client, organizationId, entry, defaultVpcs), ctx.totals, ctx.run);
         console.log(`✅ [Discovery] Found ${allowedEntries.length} generic resources via Resource Explorer (${searchResult.resources.length} total indexed)`);
       } catch (error: any) {
         abortIfLeaseLost(error);
@@ -1728,7 +1730,7 @@ export class AWSResourceDiscoveryService {
       // leaving every later statement (including the resource_discovery_jobs INSERT)
       // without the org context RLS requires.
       await client.query(
-        "SELECT set_config('app.current_organization_id', $1, false)",
+        workspaceTagSql(),
         [organizationId]
       );
 
@@ -1950,7 +1952,9 @@ export class AWSResourceDiscoveryService {
           for (const resource of s3Resources) s3ArnsFound.add(resource.resource_arn);
           await this.upsertFenced(
             fenced,
+            organizationId,
             s3Resources,
+            (r) => r.resource_arn,
             async (resource) => {
               // Its region is unknown, though. A stored row keeps its stored region (the
               // upsert never changes it); no new row is written with a guessed region.
@@ -1993,7 +1997,7 @@ export class AWSResourceDiscoveryService {
           cloudFrontOutcome.status = 'complete';
           const cfResources = await this.discoverCloudFrontDistributions(organizationId, awsClients.cloudFront, this.observeListing(cloudFrontOutcome));
           for (const resource of cfResources) cloudFrontArnsFound.add(resource.resource_arn);
-          await this.upsertFenced(fenced, cfResources, (resource) => this.upsertResource(client, resource), totals);
+          await this.upsertFenced(fenced, organizationId, cfResources, (r) => r.resource_arn, (resource) => this.upsertResource(client, resource), totals);
           console.log(`✅ [Discovery] Found ${cfResources.length} CloudFront distributions`);
         } catch (error: any) {
           abortIfLeaseLost(error);
@@ -2977,7 +2981,9 @@ export class AWSResourceDiscoveryService {
    */
   private async upsertFenced<T>(
     fenced: Fenced,
+    organizationId: string,
     items: readonly T[],
+    arnOf: (item: T) => string,
     upsert: (item: T, client: PoolClient) => Promise<'created' | 'updated' | 'skipped'>,
     totals: { created: number; updated: number },
     run?: { resourcesAdded: number; resourcesUpdated: number }
@@ -2986,6 +2992,8 @@ export class AWSResourceDiscoveryService {
       const batch = items.slice(start, start + UPSERT_BATCH_SIZE);
       const batchCounts = await fenced(async (client) => {
         const c = { created: 0, updated: 0 };
+        // Rows stored before the account was recorded become this account's: it just listed them.
+        await claimUnattributed(client, 'aws_resources', organizationId, 'resource_arn = ANY($2::text[])', [batch.map(arnOf)]);
         for (const item of batch) {
           const result = await upsert(item, client);
           if (result === 'created') c.created++;
@@ -3543,7 +3551,7 @@ export class AWSResourceDiscoveryService {
         tags, metadata, status, estimated_monthly_cost, actual_monthly_cost,
         is_encrypted, is_public, has_backup, compliance_issues, last_synced_at
       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, NOW())
-      ON CONFLICT (organization_id, resource_arn)
+      ON CONFLICT (organization_id, ${ACCOUNT_KEY}, resource_arn)
       DO UPDATE SET
         resource_name = EXCLUDED.resource_name,
         -- The region is otherwise kept as first stored. The one correction: S3 buckets
@@ -3706,7 +3714,7 @@ export class AWSResourceDiscoveryService {
         tags, metadata, status, estimated_monthly_cost, actual_monthly_cost,
         is_encrypted, is_public, has_backup, compliance_issues, missing_scan_count, last_synced_at
       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $10, $9, 0, NULL, NULL, NULL, '[]', 0, NOW())
-      ON CONFLICT (organization_id, resource_arn)
+      ON CONFLICT (organization_id, ${ACCOUNT_KEY}, resource_arn)
       DO UPDATE SET
         resource_name = EXCLUDED.resource_name,
         tags = EXCLUDED.tags,

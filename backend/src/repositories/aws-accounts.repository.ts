@@ -2,6 +2,12 @@
  * The one way to find an organization's AWS account (multi-region plan M2,
  * S3a-1's repository part).
  *
+ * WHICH ACCOUNT (M8 V1-A). A caller working for one chosen account names it: the
+ * fences pass the account the work started with, and everything inside
+ * runWithAwsAccount() (config/aws-account-scope.ts) gets that one. Only that
+ * account's row is then a candidate. With no choice the rule below applies,
+ * which is the whole rule for a workspace with one connection.
+ *
  * Selection rule: collect the organization's ELIGIBLE accounts. Exactly one
  * is used. None fails closed as AWS_NOT_CONNECTED; more than one fails closed
  * as AWS_ACCOUNT_AMBIGUOUS. No caller picks by row order, LIMIT 1 or newest
@@ -19,6 +25,8 @@
  * aws_accounts has no RLS (S3a audit §1.1): every query here filters org_id
  * explicitly.
  */
+
+import { chosenAwsAccountId } from '../config/aws-account-scope';
 
 /** The only aws_accounts.status an account is used with. */
 export const ELIGIBLE_AWS_ACCOUNT_STATUS = 'active';
@@ -104,6 +112,16 @@ export function awsConnectionIdentity(account: Pick<AwsAccountRow, 'id' | 'accou
   return JSON.stringify([account.id, account.account_id, account.role_arn, homeRegionOf(account)]);
 }
 
+/** The AWS account inside an awsConnectionIdentity(); undefined when it holds none. */
+export function awsAccountIdOfIdentity(identity: string): string | undefined {
+  try {
+    const parts: unknown = JSON.parse(identity);
+    return Array.isArray(parts) && typeof parts[1] === 'string' ? parts[1] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** The eligibility predicate, in SQL. A NULL status is not eligible. */
 const ELIGIBLE = `status = '${ELIGIBLE_AWS_ACCOUNT_STATUS}'`;
 
@@ -113,16 +131,21 @@ const ACCOUNT_COLUMNS = 'id, org_id, account_id, role_arn, external_id, region, 
  * The organization's one eligible account, or null when it has none. Throws
  * AwsAccountAmbiguousError when it has more than one.
  */
-export async function findEligibleAwsAccount(db: AwsAccountsQueryable, organizationId: string): Promise<AwsAccountRow | null> {
+export async function findEligibleAwsAccount(
+  db: AwsAccountsQueryable,
+  organizationId: string,
+  awsAccountId: string | undefined = chosenAwsAccountId()
+): Promise<AwsAccountRow | null> {
   const { rows } = await db.query(
     `SELECT ${ACCOUNT_COLUMNS} FROM aws_accounts WHERE org_id = $1 AND ${ELIGIBLE}`,
     [organizationId]
   );
-  return selectOne(organizationId, rows);
+  return selectOne(organizationId, rows, awsAccountId);
 }
 
-/** The selection rule itself: exactly one eligible account, none, or a refusal. */
-function selectOne(organizationId: string, eligible: AwsAccountRow[]): AwsAccountRow | null {
+/** The selection rule itself: the chosen account, or exactly one eligible account; none; or a refusal. */
+function selectOne(organizationId: string, rows: AwsAccountRow[], awsAccountId: string | undefined): AwsAccountRow | null {
+  const eligible = awsAccountId === undefined ? rows : rows.filter((row) => row.account_id === awsAccountId);
   if (eligible.length > 1) throw new AwsAccountAmbiguousError(organizationId, eligible.length);
   return eligible[0] ?? null;
 }
@@ -226,5 +249,5 @@ export async function readAwsAccountConnection(
     .filter((row: AwsAccountRow) => row.status !== ELIGIBLE_AWS_ACCOUNT_STATUS)
     .map((row: AwsAccountRow) => row.status ?? null)
     .sort((a: string | null, b: string | null) => (a === b ? 0 : a === null ? -1 : b === null ? 1 : a < b ? -1 : 1));
-  return { account: selectOne(organizationId, eligible), ineligibleStatuses };
+  return { account: selectOne(organizationId, eligible, chosenAwsAccountId()), ineligibleStatuses };
 }

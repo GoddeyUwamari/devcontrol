@@ -20,6 +20,8 @@ import { costFindingAudience, publicCostMetadata, type CostFindingAudience } fro
 import { awsEstimatePhrase, awsMonthlyFigure } from './aws-estimate-figure';
 import { ANOMALY_DETECTION_ACTIVE } from './anomaly-detection.service';
 import { awsErrorForLog } from '../utils/aws-error-log';
+import { workspaceTagSql } from '../config/aws-account-scope';
+import { ACCOUNT_IN_SCOPE_SQL } from '../repositories/aws-account-claim';
 
 export type ActivityEventType = 'sync' | 'optimization' | 'security' | 'score' | 'anomaly';
 
@@ -46,7 +48,7 @@ export class ActivityFeedService {
     const client = await pool.connect();
     try {
       await client.query(
-        "SELECT set_config('app.current_organization_id', $1, false)",
+        workspaceTagSql(),
         [organizationId]
       );
       return await fn(client);
@@ -271,6 +273,7 @@ export class ActivityFeedService {
       `SELECT created_at, overall_score
        FROM risk_score_history
        WHERE organization_id = $1
+         AND ${ACCOUNT_IN_SCOPE_SQL}
          AND NOT (
            COALESCE(total_resources, 0) = 0
            AND COALESCE((compliance_issues->>'critical')::int, 0)
