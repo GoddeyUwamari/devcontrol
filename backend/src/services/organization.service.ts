@@ -5,6 +5,11 @@
 
 import { Pool, PoolClient } from 'pg';
 import { pool } from '../config/database';
+import {
+  MAX_OWNED_WORKSPACES,
+  WORKSPACE_LIMIT_REACHED_CODE,
+  WORKSPACE_LIMIT_REACHED_MESSAGE,
+} from '../config/workspace-limits';
 import { encryptionService } from './encryption.service';
 import { emailService } from './email.service';
 import { TIER_LIMITS, assertOrganizationHasSeat, entitlementFields } from '../middleware/subscription.middleware';
@@ -18,6 +23,8 @@ import {
 } from './organization-authorization';
 import { auditEvents, AuditRequestContext } from './auditEvents.service';
 import { seedNewWorkspaceDefaults } from '../repositories/new-workspace-defaults.repository';
+import { retireConnection } from '../repositories/aws-accounts.repository';
+import { withConnectionChange } from './aws-connection-fence';
 
 interface CreateOrganizationData {
   name: string;
@@ -42,9 +49,19 @@ interface InviteUserData {
   invitedBy: string;
 }
 
+/** Refused: the workspace still has services. The message is shown to the owner. */
+export class OrganizationHasServicesError extends Error {
+  constructor(serviceCount: number) {
+    super(`Cannot delete organization with ${serviceCount} active services. Please delete all services first.`);
+    this.name = 'OrganizationHasServicesError';
+  }
+}
+
 export class OrganizationService {
   /**
-   * Create a new organization
+   * Create a new organization, owned by `createdBy`. Refused with
+   * OrganizationAccessError (409, WORKSPACE_LIMIT_REACHED) when they already
+   * own MAX_OWNED_WORKSPACES; nothing is written then.
    */
   async createOrganization(data: CreateOrganizationData): Promise<any> {
     const { name, slug, displayName, description, createdBy } = data;
@@ -69,6 +86,7 @@ export class OrganizationService {
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+      await this.assertCanOwnAnotherWorkspace(client, createdBy);
 
       // Create organization
       // Initial limits come from TIER_LIMITS.free (the single authoritative
@@ -135,6 +153,42 @@ export class OrganizationService {
       throw error;
     } finally {
       client.release();
+    }
+  }
+
+  /**
+   * Refuses when `userId` already owns the maximum number of workspaces (L8).
+   * Only for createOrganization: signup and invitations never call it.
+   *
+   * Takes a per-user lock first, held to the end of the caller's transaction,
+   * so parallel creations cannot all count before any of them inserts. The
+   * lock and the count are separate statements on purpose: the count must
+   * take its snapshot after the lock is granted, to see what the previous
+   * holder committed. The lock has its own namespace, never 'services_quota:'
+   * or 'organization_memberships:'.
+   *
+   * "Owns" is an active, accepted owner membership (as
+   * getActiveMembershipRole) on a workspace that is not deleted. A suspended
+   * workspace (is_active = false) still counts.
+   */
+  private async assertCanOwnAnotherWorkspace(client: PoolClient, userId: string): Promise<void> {
+    await client.query(
+      "SELECT pg_advisory_xact_lock(hashtextextended('owned_workspaces:' || $1::text, 0))",
+      [userId]
+    );
+    const { rows } = await client.query(
+      `SELECT COUNT(*)::int AS owned
+         FROM organization_memberships om
+         JOIN organizations o ON o.id = om.organization_id
+        WHERE om.user_id = $1
+          AND om.role = 'owner'
+          AND om.is_active = true
+          AND om.invitation_token IS NULL
+          AND o.deleted_at IS NULL`,
+      [userId]
+    );
+    if (rows[0].owned >= MAX_OWNED_WORKSPACES) {
+      throw new OrganizationAccessError(WORKSPACE_LIMIT_REACHED_MESSAGE, 409, WORKSPACE_LIMIT_REACHED_CODE);
     }
   }
 
@@ -269,27 +323,36 @@ export class OrganizationService {
   }
 
   /**
-   * Delete organization (soft delete)
+   * Delete a workspace (soft delete) and retire its AWS connection, in ONE
+   * transaction: either both happen or neither does. Its data is not erased and
+   * its subscription is not cancelled.
+   *
+   * The transaction holds the organization's connection lock EXCLUSIVE
+   * (aws-connection-fence.ts), so it waits for fenced writes already running, and
+   * a connect or a write that starts later sees the deleted workspace. Then the
+   * organization row is locked FOR UPDATE, which waits for guarded writes
+   * (organizations/active-workspace.ts) and uncommitted service inserts. Lock
+   * order: connection lock, then organization row.
+   *
+   * Throws OrganizationHasServicesError, or the database's own error (55P03 when a
+   * lock was not free in time, 40P01 on a deadlock): nothing was changed. Deleting
+   * a workspace that is already deleted succeeds and changes nothing.
+   *
+   * A scan already running stops writing at once, but may go on calling AWS until
+   * its lease heartbeat notices, normally within about a minute (accepted, D3).
    */
-  async deleteOrganization(organizationId: string): Promise<void> {
-    // Check if organization has any services
-    const servicesResult = await pool.query(
-      'SELECT COUNT(*) FROM services WHERE organization_id = $1',
-      [organizationId]
-    );
+  async deleteOrganization(organizationId: string, deletedByUserId: string): Promise<void> {
+    await withConnectionChange(pool, organizationId, async (client) => {
+      const { rows } = await client.query('SELECT deleted_at FROM organizations WHERE id = $1 FOR UPDATE', [organizationId]);
+      if (rows.length === 0 || rows[0].deleted_at !== null) return;
 
-    const serviceCount = parseInt(servicesResult.rows[0].count);
+      const services = await client.query('SELECT COUNT(*) FROM services WHERE organization_id = $1', [organizationId]);
+      const serviceCount = parseInt(services.rows[0].count);
+      if (serviceCount > 0) throw new OrganizationHasServicesError(serviceCount);
 
-    if (serviceCount > 0) {
-      throw new Error(
-        `Cannot delete organization with ${serviceCount} active services. Please delete all services first.`
-      );
-    }
-
-    await pool.query(
-      'UPDATE organizations SET deleted_at = NOW() WHERE id = $1',
-      [organizationId]
-    );
+      await retireConnection(client, organizationId, deletedByUserId);
+      await client.query('UPDATE organizations SET deleted_at = NOW() WHERE id = $1 AND deleted_at IS NULL', [organizationId]);
+    });
   }
 
   /**

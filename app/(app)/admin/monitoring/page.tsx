@@ -128,6 +128,10 @@ function MonitoringContent() {
   const [isDiagnosing, setIsDiagnosing] = useState(false)
   const [diagnosticResult, setDiagnosticResult] = useState<any>(null)
   const [awsConnected, setAwsConnected] = useState<boolean | null>(null)
+  // PR-P2b (F6, F7): the connection check itself failed (never "not connected"), and whether the
+  // server said the connection is really broken (the only case with a "Check AWS Connection" button).
+  const [connectionCheckFailed, setConnectionCheckFailed] = useState(false)
+  const [connectionBroken, setConnectionBroken] = useState(false)
   const [cloudWatchMetrics, setCloudWatchMetrics] = useState<any>(null)
   const [requestsAvailable, setRequestsAvailable] = useState(false)
   const [trendAvailable, setTrendAvailable] = useState(false)
@@ -198,17 +202,20 @@ function MonitoringContent() {
   // after calling this without awaiting a returned value was the root cause of the
   // AWS-connection race that could let the Prometheus fallback run before connection
   // state was actually known. See fetchAll() below.
-  const checkAwsConnection = useCallback(async (): Promise<boolean> => {
+  // Null: the check failed, so nothing is known about the connection (PR-P2b F6).
+  const checkAwsConnection = useCallback(async (): Promise<boolean | null> => {
     try {
       const token = document.cookie.split(';').find(c => c.trim().startsWith('auth-token='))?.split('=')[1] || localStorage.getItem('accessToken')
       const res = await fetch(`${API_URL}/api/cloudwatch/status`, { headers: { 'Authorization': `Bearer ${token}` } })
       const data = await res.json()
-      const connected = data.success ? data.data.connected : false
+      const connected = data.success && typeof data.data?.connected === 'boolean' ? (data.data.connected as boolean) : null
       setAwsConnected(connected)
+      setConnectionCheckFailed(connected === null)
       return connected
     } catch {
-      setAwsConnected(false)
-      return false
+      setAwsConnected(null)
+      setConnectionCheckFailed(true)
+      return null
     }
   }, [])
 
@@ -218,6 +225,7 @@ function MonitoringContent() {
   // from the automatic 60s poll, which should keep benefiting from the response cache.
   const fetchCloudWatchMetrics = useCallback(async (range?: string, forceRefresh?: boolean) => {
     const result = await requestCloudWatchMetrics({ range, forceRefresh })
+    setConnectionBroken(result.kind === 'connection_failed')
     if (result.kind === 'ok') { setCloudWatchMetrics(result.data); return result.data }
     // The held answer must go too: it gates the connected pill, "Last checked" and the
     // error card below, so keeping it after a failure shows a blank or stale page.
@@ -310,7 +318,7 @@ function MonitoringContent() {
 
   // `cwData` is this refresh's own result. A null means it failed, so there is no fallback
   // to `cloudWatchMetrics`: that would be an earlier answer, possibly for another range.
-  const fetchMetrics = useCallback(async (cwData?: any, connectedOverride?: boolean) => {
+  const fetchMetrics = useCallback(async (cwData?: any, connectedOverride?: boolean | null) => {
     if (cwData && !demoMode) {
       const data = cwData
       const hasUptime = data.uptime !== null && data.uptime !== undefined
@@ -354,7 +362,7 @@ function MonitoringContent() {
     // Monitoring Truthfulness Phase 1: prefer the caller-provided, just-resolved connection
     // result over the `awsConnected` state closure, which may not yet reflect a check that
     // just completed (see refreshAwsHealth()).
-    const isConnected = connectedOverride ?? awsConnected
+    const isConnected = connectedOverride === undefined ? awsConnected : connectedOverride
     if (isConnected === true) {
       // AWS is connected but this fetch couldn't get CloudWatch data — don't fall
       // through to the Prometheus path below. Prometheus isn't how this account's
@@ -371,6 +379,15 @@ function MonitoringContent() {
       })
       return
     }
+    // The check failed: the same error card, never the "connect AWS" page (PR-P2b F6).
+    if (connectedOverride === null) {
+      setLoading(false); setMetricsAvailable(false); setCloudWatchMetrics(null)
+      setCoverage(null); setServices([]); setHealthSummary(null); setPagination(null)
+      setError({ type: 'connection', message: "Couldn't check your AWS connection. Refresh to try again." })
+      return
+    }
+    // The connection is known again: an earlier failed check's card goes.
+    setError(null)
     // Monitoring Truthfulness Phase 1: awsConnected is confirmed false here (the `=== true`
     // branch above already returned). This function must never substitute DevControl's own
     // Prometheus data for AWS Service Health -- the dedicated "AWS not connected" CTA
@@ -399,7 +416,7 @@ function MonitoringContent() {
       const cw = await fetchCloudWatchMetrics(timeRange, forceRefresh)
       fetchMetrics(cw, true)
     } else {
-      fetchMetrics(undefined, false)
+      fetchMetrics(undefined, connected)
     }
   }, [demoMode, checkAwsConnection, fetchCloudWatchMetrics, fetchMetrics, timeRange])
 
@@ -547,21 +564,23 @@ function MonitoringContent() {
 
       {/* Non-AWS orgs whose Prometheus source is unreachable — the diagnose/snapshot
           tooling here is Prometheus-specific and only meaningful in that path. */}
-      {!isDemoActive && awsConnected !== true && error && (
+      {!isDemoActive && awsConnected !== true && !connectionCheckFailed && error && (
         <MonitoringErrorState type={error.type} message={error.message} action={error.action} onRetry={handleRefresh} onSettings={() => router.push('/settings/monitoring')} onDiagnose={runDiagnostic} isDiagnosing={isDiagnosing} diagnosticResult={diagnosticResult} lastSnapshot={lastSnapshot} />
       )}
 
       {/* AWS-connected orgs whose CloudWatch fetch failed — a distinct, source-correct
           card instead of reusing the Prometheus-flavored one above (wrong docs link,
           wrong troubleshooting steps like "port 9090" for an IAM-role-based source). */}
-      {!isDemoActive && awsConnected === true && error && !cloudWatchMetrics && (
+      {!isDemoActive && (awsConnected === true || connectionCheckFailed) && error && !cloudWatchMetrics && (
         <div className="bg-red-50 border border-red-200 rounded-2xl p-8 sm:p-10 text-center mb-7">
           <div className="w-14 h-14 rounded-2xl bg-red-100 flex items-center justify-center mx-auto mb-4 text-2xl">⚠️</div>
           <h2 className="text-lg font-bold text-slate-900 mb-2">{error.message}</h2>
-          <p className="text-sm text-slate-500 leading-relaxed max-w-md mx-auto mb-6">{error.action}</p>
+          {error.action && <p className="text-sm text-slate-500 leading-relaxed max-w-md mx-auto mb-6">{error.action}</p>}
           <div className="flex gap-3 justify-center">
             <button onClick={handleRefresh} className="bg-red-600 hover:bg-red-700 text-white px-5 py-2.5 rounded-lg text-sm font-semibold border-none cursor-pointer transition-colors">Retry</button>
-            <a href="/settings/monitoring" className="bg-white text-slate-600 border border-slate-200 px-5 py-2.5 rounded-lg text-sm font-semibold no-underline hover:bg-slate-50 transition-colors">Check AWS Connection</a>
+            {connectionBroken && !connectionCheckFailed && (
+              <a href="/settings/monitoring" className="bg-white text-slate-600 border border-slate-200 px-5 py-2.5 rounded-lg text-sm font-semibold no-underline hover:bg-slate-50 transition-colors">Check AWS Connection</a>
+            )}
           </div>
         </div>
       )}

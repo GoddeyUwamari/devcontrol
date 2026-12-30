@@ -204,6 +204,41 @@ describe('the read: when it is made, and how often', () => {
     expect(await service.cachedBillingScope(ORG)).toEqual({ scope: 'consolidated', accountCount: 2, linkedAccountCount: 1 });
   });
 
+  describe("currentConsolidatedBill: the count and its date, only while today's read stands (MA-D13 copy)", () => {
+    it('consolidated: the count and when it was read, with no request of its own', async () => {
+      answer([CONNECTED, member(1), member(2)]);
+      const before = Date.now();
+      await fill(service);
+      const sent = mockCostExplorerSend.mock.calls.length;
+      const bill = await service.currentConsolidatedBill(ORG);
+      expect(bill).toEqual({ accountCount: 3, asOf: expect.any(String) });
+      expect(Date.parse(bill!.asOf)).toBeGreaterThanOrEqual(before);
+      expect(mockCostExplorerSend).toHaveBeenCalledTimes(sent);
+    });
+
+    it('null before any read, for one account, and once Check again marked the read stale', async () => {
+      expect(await service.currentConsolidatedBill(ORG)).toBeNull();
+      expect(mockCostExplorerSend).not.toHaveBeenCalled();
+      answer([CONNECTED]);
+      await fill(service);
+      expect(await service.currentConsolidatedBill(ORG)).toBeNull();
+
+      const payer = new AWSCostService({ query: jest.fn(async () => ({ rows: [ACCOUNT_ROW] })) } as unknown as Pool);
+      answer([CONNECTED, member(1)]);
+      await fill(payer);
+      expect(await payer.currentConsolidatedBill(ORG)).toMatchObject({ accountCount: 2 });
+      payer.clearBillingScope(ORG, awsConnectionIdentity(ACCOUNT_ROW as never));
+      // The page's last known value still answers cachedBillingScope; copy with a date does not use it.
+      expect(await payer.cachedBillingScope(ORG)).toMatchObject({ scope: 'consolidated' });
+      expect(await payer.currentConsolidatedBill(ORG)).toBeNull();
+    });
+
+    it('null when the connection cannot be read', async () => {
+      const broken = new AWSCostService({ query: jest.fn(async () => { throw new Error('down'); }) } as unknown as Pool);
+      expect(await broken.currentConsolidatedBill(ORG)).toBeNull();
+    });
+  });
+
   it('readers never send: cachedBillingScope before any fill is unknown, with no request', async () => {
     answer([CONNECTED, member(1)]);
     for (let i = 0; i < 20; i++) expect(await service.cachedBillingScope(ORG)).toEqual(UNKNOWN_BILLING_SCOPE);

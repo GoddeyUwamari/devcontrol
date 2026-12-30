@@ -1,6 +1,8 @@
-import { Pool, PoolClient } from 'pg';
+import { Pool, PoolClient, Query } from 'pg';
 import { AsyncLocalStorage } from 'async_hooks';
 import { loadEnv } from './load-env';
+import { reportError } from '../services/error-reference';
+import { requestLogFields } from '../utils/request-log-context';
 
 loadEnv();
 
@@ -30,6 +32,34 @@ const TENANT_TAG_RESET_SQL =
 const TENANT_TAG_NAME = 'app.current_organization_id';
 
 /**
+ * Longest the tenant tag reset itself may take, from when the database is sent
+ * it. Normally one round trip of about a millisecond; without a limit, a
+ * stalled database or network would keep the connection's pool slot until the
+ * connection itself failed. Queries ahead of the reset do not count: they have
+ * their own limit (releasedQueriesTimeout).
+ */
+const TENANT_TAG_RESET_TIMEOUT_MS = 2_000;
+
+/**
+ * Longest a released connection waits for the queries already on it, all
+ * together, before it is destroyed. A client can disconnect while its request's
+ * own writes are running or queued, and those must complete, so this only stops
+ * a stuck query from holding a pool slot for good: no pool-wide
+ * statement_timeout or query_timeout is set. 120 s is twice the longest
+ * statement_timeout this codebase sets (60 s), so a statement with its own limit
+ * reaches that first.
+ */
+const DEFAULT_RELEASED_QUERIES_TIMEOUT_MS = 120_000;
+/** The longest delay setTimeout accepts; above it, a timer fires at once. */
+const MAX_TIMER_MS = 2_147_483_647;
+
+/** The limit above in ms, from DB_RELEASED_QUERIES_TIMEOUT_MS; anything but a whole number of ms from 1 up gives the default. */
+export function releasedQueriesTimeout(configured = process.env.DB_RELEASED_QUERIES_TIMEOUT_MS): number {
+  const ms = /^\d+$/.test(configured ?? '') ? Number(configured) : 0;
+  return ms >= 1 && ms <= MAX_TIMER_MS ? ms : DEFAULT_RELEASED_QUERIES_TIMEOUT_MS;
+}
+
+/**
  * Connections that may carry a tenant tag, keyed by the underlying pg Client
  * (pg-pool reuses the same object across checkouts). Every tag in this
  * codebase is set by client-issued SQL naming the GUC -- no database function
@@ -38,7 +68,31 @@ const TENANT_TAG_NAME = 'app.current_organization_id';
  * the pool exactly as pg-pool alone would return them, with no added latency.
  */
 type RawQuery = (...args: unknown[]) => unknown;
-const mayCarryTenantTag = new WeakMap<PoolClient, { tagged: boolean; query: RawQuery }>();
+interface ConnectionState {
+  tagged: boolean;
+  query: RawQuery;
+  /**
+   * Transaction status in the last ReadyForQuery message PostgreSQL sent:
+   * 'I' idle, 'T' in a transaction, 'E' in a failed one. Undefined until the
+   * first message seen, and for good if the driver stops reporting it. Only
+   * 'I' ever counts as idle.
+   */
+  transactionStatus: unknown;
+}
+const connectionStates = new WeakMap<PoolClient, ConnectionState>();
+
+/** The parts of pg 8.16's Client read here that its types leave out. All optional: one that is missing never makes a connection look idle. */
+interface ClientInternals {
+  connection?: { prependListener?(event: 'readyForQuery', listener: (message?: { status?: unknown }) => void): unknown };
+  readyForQuery?: boolean;
+  queryQueue?: unknown[];
+}
+
+/** Nothing is running or queued on the connection, so its last reported transaction status is the current one. */
+function isQuiet(client: PoolClient): boolean {
+  const { readyForQuery, queryQueue } = client as unknown as ClientInternals;
+  return readyForQuery === true && queryQueue?.length === 0;
+}
 
 function queryText(arg: unknown): string {
   if (typeof arg === 'string') return arg;
@@ -46,18 +100,23 @@ function queryText(arg: unknown): string {
   return typeof text === 'string' ? text : '';
 }
 
-function trackTenantTagging(client: PoolClient) {
-  let state = mayCarryTenantTag.get(client);
+function trackConnection(client: PoolClient): ConnectionState {
+  let state = connectionStates.get(client);
   if (!state) {
     const query = client.query as unknown as RawQuery;
-    const tracked = { tagged: false, query };
+    const tracked: ConnectionState = { tagged: false, query, transactionStatus: undefined };
+    // Prepended: pg's own listener completes the query and submits the next
+    // one, and both must already see the new status.
+    (client as unknown as ClientInternals).connection?.prependListener?.('readyForQuery', (message) => {
+      tracked.transactionStatus = message?.status;
+    });
     client.query = function (this: PoolClient, ...args: unknown[]) {
       // Conservative: any statement naming the GUC -- set_config, SET, even a
       // read -- marks the connection for reset; a needless reset is harmless.
       if (queryText(args[0]).includes(TENANT_TAG_NAME)) tracked.tagged = true;
       return query.apply(this, args);
     } as unknown as PoolClient['query'];
-    mayCarryTenantTag.set(client, tracked);
+    connectionStates.set(client, tracked);
     state = tracked;
   }
   return state;
@@ -68,14 +127,28 @@ function trackTenantTagging(client: PoolClient) {
  * before the connection goes back to the pool: acquire -> (tag) -> use ->
  * reset -> release. release(err) keeps pg-pool's meaning (destroy, no
  * reset), and a connection that never saw tag SQL is released untouched. If
- * the reset itself fails -- e.g. the connection was released inside an
- * aborted transaction, or is broken -- the connection is destroyed via
- * release(err) rather than returned still carrying another org's tag. The
+ * the reset itself fails -- e.g. the connection is broken -- the connection is
+ * destroyed via release(err) rather than returned still carrying another org's
+ * tag. So is
+ * one whose reset, once begun, has not completed within
+ * TENANT_TAG_RESET_TIMEOUT_MS: its tag is unknown, and whatever the reset does
+ * later is ignored. Queries the caller left running or queued finish first, and
+ * are cut off only after `releasedQueriesTimeoutMs`. The
  * actual return to the pool happens once the reset completes, so no other
  * checkout can receive the connection in between.
+ *
+ * A connection released inside a transaction, open or failed, is destroyed as
+ * well. Reset there, its tag would come back with the next user's ROLLBACK, and
+ * that user's writes would belong to the abandoned transaction. No ROLLBACK is
+ * sent: closing the session ends the transaction and frees its locks. The status
+ * is PostgreSQL's own, and is current only once nothing is left running, so a
+ * connection still busy at release is checked when the reset's turn comes. The
+ * same goes for a status not reported yet (a new connection nobody queried): the
+ * reset's own answer must report it. A connection goes back to the pool only
+ * with status 'I'.
  */
-function resetTenantTagOnRelease(client: PoolClient): void {
-  const state = trackTenantTagging(client);
+function resetTenantTagOnRelease(client: PoolClient, releasedQueriesTimeoutMs: number): void {
+  const state = trackConnection(client);
   const releaseToPool = client.release;
   let released = false;
   client.release = ((err?: Error | boolean) => {
@@ -84,16 +157,90 @@ function resetTenantTagOnRelease(client: PoolClient): void {
       throw new Error('Release called on client which has already been released to the pool.');
     }
     released = true;
-    if (err || !state.tagged) {
+    if (err) {
       releaseToPool(err);
       return;
     }
-    (state.query.call(client, TENANT_TAG_RESET_SQL) as Promise<unknown>).then(
+    const notIdle = () => state.transactionStatus !== undefined && state.transactionStatus !== 'I';
+    const destroyNotIdle = () => {
+      const status = state.transactionStatus;
+      const message = status === 'T' || status === 'E'
+        ? `Connection released inside a transaction (status ${status})`
+        : 'Connection released with an unknown transaction status';
+      console.error(`[DB] ${message}; destroying connection`);
+      releaseToPool(new Error(message));
+    };
+    if (isQuiet(client)) {
+      if (notIdle()) {
+        destroyNotIdle();
+        return;
+      }
+      if (!state.tagged && state.transactionStatus === 'I') {
+        releaseToPool();
+        return;
+      }
+    }
+    // Two limits, one at a time: `waiting` for the connection's own earlier
+    // queries, then `resetting`. pg submits a query only when every earlier one
+    // on the connection has finished, so submit() is where the reset begins.
+    let phase: 'waiting' | 'resetting' | 'settled' = 'waiting';
+    let timer: NodeJS.Timeout | undefined;
+    const destroyAfter = (ms: number, during: 'waiting' | 'resetting', message: string) => {
+      clearTimeout(timer);
+      // setImmediate: after a blocked event loop, expired timers run before the
+      // sockets are read. Read them once first, so that a reply already here
+      // counts and its connection is kept.
+      timer = setTimeout(() => setImmediate(() => {
+        if (phase !== during) return;
+        phase = 'settled';
+        console.error(`[DB] ${message}; destroying connection`);
+        releaseToPool(new Error(message));
+      }), ms);
+    };
+    const reset = new Query(TENANT_TAG_RESET_SQL);
+    const submit = reset.submit;
+    reset.submit = (connection) => {
+      // The wait's limit can expire between a query's error and the database's
+      // ready message, on which pg still submits the reset. The connection is
+      // being destroyed: send nothing, and leave `phase` settled, or the reset's
+      // failure would release the connection a second time.
+      if (phase === 'settled') return null;
+      // The earlier queries are done, so the status is current. Send nothing on
+      // a connection they left inside a transaction.
+      if (notIdle()) {
+        phase = 'settled';
+        clearTimeout(timer);
+        destroyNotIdle();
+        return null;
+      }
+      phase = 'resetting';
+      destroyAfter(TENANT_TAG_RESET_TIMEOUT_MS, 'resetting',
+        `Tenant tag reset on release did not complete within ${TENANT_TAG_RESET_TIMEOUT_MS} ms`);
+      return submit.call(reset, connection);
+    };
+    destroyAfter(releasedQueriesTimeoutMs, 'waiting',
+      `Queries still on a released connection did not finish within ${releasedQueriesTimeoutMs} ms`);
+    new Promise<void>((resolve, reject) => {
+      reset.on('end', () => resolve());
+      reset.on('error', reject);
+      state.query.call(client, reset);
+    }).then(
       () => {
+        if (phase === 'settled') return;
+        phase = 'settled';
+        clearTimeout(timer);
+        if (state.transactionStatus !== 'I') {
+          destroyNotIdle();
+          return;
+        }
         state.tagged = false;
         releaseToPool();
       },
       (resetError: Error) => {
+        // Destroying the connection rejects the reset still on it.
+        if (phase === 'settled') return;
+        phase = 'settled';
+        clearTimeout(timer);
         console.error('[DB] Failed to clear tenant tag on release; destroying connection:', resetError.message);
         releaseToPool(resetError);
       }
@@ -102,13 +249,212 @@ function resetTenantTagOnRelease(client: PoolClient): void {
 }
 
 /**
- * Installs resetTenantTagOnRelease on every checkout from `target`, for both
+ * A connection used after it was released: by then it may be serving another
+ * workspace, so nothing was sent. The text is fixed; it names no workspace, SQL
+ * or host. Unhandled, it does not end the process (services/late-query-guard.ts).
+ */
+export class ConnectionReleasedError extends Error {
+  readonly code = 'CONNECTION_RELEASED';
+
+  constructor() {
+    super('Database connection used after it was released; nothing was sent');
+    this.name = 'ConnectionReleasedError';
+  }
+}
+
+/** A refusal, reported once in the server log: its reference and the place of the late call (`below` is left out of its stack), no workspace. */
+function refusal(below: (...args: never[]) => unknown): ConnectionReleasedError {
+  const error = new ConnectionReleasedError();
+  Error.captureStackTrace(error, below);
+  reportError('database.released_connection', error, { code: 'internal', context: { route: requestLogFields().route, org: 'withheld' } });
+  return error;
+}
+
+/** The parts of pg's Client, besides its public API, that code holding a connection reads. */
+interface HeldInternals {
+  _ended?: boolean;
+  processID?: number | null;
+  connection?: { stream?: { destroy(): void } };
+}
+
+/**
+ * The rest of pg's public client methods, which code holding a pooled connection has
+ * no use for, with what each returns once the connection is released: something its
+ * caller can go on with. Until then they throw, as a method that is not there does.
+ */
+const NOT_ON_A_HANDLE: Record<string, () => unknown> = {
+  connect: () => Promise.resolve(),
+  end: () => Promise.resolve(),
+  emit: () => false,
+  listeners: () => [],
+  rawListeners: () => [],
+  eventNames: () => [],
+  getMaxListeners: () => 0,
+  ...Object.fromEntries(['removeAllListeners', 'setMaxListeners', 'cancel', 'copyFrom', 'copyTo', 'pauseDrain', 'resumeDrain', 'escapeIdentifier',
+    'escapeLiteral', 'setTypeParser', 'getTypeParser', 'getStartupConf', 'ref', 'unref'].map((method) => [method, () => undefined])),
+};
+
+/**
+ * What a checkout gets in place of pg's client, which pg-pool hands to every
+ * later checkout too. One handle per checkout, switched off for good by its own
+ * release(): the code that held it cannot reach the connection again, whichever
+ * workspace has it next.
+ *
+ * Until release() it works as the client does. release() switches it off before
+ * anything else, on every path (returned, destroyed, reset failed or timed out).
+ * Queries already sent or queued still finish, and the connection is not lent
+ * until they have (resetTenantTagOnRelease). After it:
+ *   query      rejects (or calls back) with ConnectionReleasedError; nothing is sent.
+ *   release    does nothing; `releaseLease` is this checkout's own, called once, so it
+ *              can never return or destroy the connection under a later one.
+ *   destroy    does nothing; the socket is not touched.
+ *   listeners  added through the handle are gone; adding one does nothing.
+ *   the rest   of pg's public methods (NOT_ON_A_HANDLE) do nothing.
+ * Only query reports an error, to its caller. Nothing throws: in a timer or an event
+ * callback that would end the process, and there is nothing left to protect. The
+ * first call that did nothing is logged, once per checkout (founder rulings
+ * 2026-12-30). Taking a listener off, or counting them, is not logged.
+ *
+ * pg's client is held in this closure only, and nothing here returns it: `on`
+ * returns the handle, `connection` can destroy the socket, not send on it, and a
+ * listener is called with the handle, not pg's client, as `this` and as argument.
+ * Query objects that drive the connection themselves (cursors, streams) are
+ * refused, because they would keep it. A plain object, not a proxy: callers
+ * build on it (scan-lease.ts withClientTimeout) or replace its methods.
+ */
+function leaseHandle(client: PoolClient): PoolClient {
+  type Listener = (...args: any[]) => void;
+  const internals = client as unknown as HeldInternals;
+  const releaseLease = client.release;
+  /** What was added through this handle, in the order pg's client has it: `call` is what is on the client. */
+  const listeners: Array<{ event: string; listener: Listener; call: Listener }> = [];
+  let released = false;
+  let refused: ConnectionReleasedError | undefined;
+  let ignored: ConnectionReleasedError | undefined;
+
+  const query = (...args: unknown[]): unknown => {
+    if (released) {
+      // One error, so one log line, however many late queries this checkout sends.
+      refused ??= refusal(query);
+      const configured = (args[0] as { callback?: unknown } | null | undefined)?.callback;
+      const callback = [...args, configured].find((arg) => typeof arg === 'function');
+      if (callback) {
+        process.nextTick(callback as (error: Error) => void, refused);
+        return undefined;
+      }
+      return Promise.reject(refused);
+    }
+    if (typeof (args[0] as { submit?: unknown } | null | undefined)?.submit === 'function') {
+      throw new TypeError('Query objects that hold the connection (cursors, streams) are not supported on a pooled connection');
+    }
+    return (client.query as unknown as RawQuery)(...args);
+  };
+  /** A call other than query after release: logged if it is this checkout's first. */
+  const ignore = (call: (...args: never[]) => unknown): void => {
+    ignored ??= refusal(call);
+  };
+  const release = (err?: Error | boolean): void => {
+    if (released) {
+      ignore(release);
+      return;
+    }
+    released = true;
+    for (const { event, call } of listeners) client.removeListener(event, call);
+    releaseLease(err);
+  };
+  const adding = (method: 'on' | 'once' | 'addListener' | 'prependListener' | 'prependOnceListener') => {
+    const add = (event: string, listener: Listener): unknown => {
+      if (released) {
+        ignore(add);
+        return handle;
+      }
+      if (typeof listener !== 'function') throw new TypeError('The listener must be a function');
+      // An emitter calls its listeners with itself as `this`: pg's client, which
+      // the next workspace gets too. They get the handle in its place.
+      const once = method === 'once' || method === 'prependOnceListener';
+      let fired = false;
+      const added = {
+        event,
+        listener,
+        call: (...args: unknown[]): void => {
+          if (once) {
+            if (fired) return;
+            fired = true;
+            remove(added);
+          }
+          listener.apply(handle, args.map((arg) => (arg === client ? handle : arg)));
+        },
+      };
+      if (method === 'prependListener' || method === 'prependOnceListener') {
+        listeners.unshift(added);
+        client.prependListener(event as 'end', added.call);
+      } else {
+        listeners.push(added);
+        client.on(event as 'end', added.call);
+      }
+      return handle;
+    };
+    return add;
+  };
+  const remove = (added: typeof listeners[number]): void => {
+    const at = listeners.indexOf(added);
+    if (at !== -1) listeners.splice(at, 1);
+    client.removeListener(added.event, added.call);
+  };
+  /** As an emitter does: takes off one, the last in order. */
+  const removeListener = (event: string, listener: Listener): unknown => {
+    const added = listeners.filter((one) => one.event === event && one.listener === listener).pop();
+    if (!released && added) remove(added);
+    return handle;
+  };
+  const unavailable = Object.fromEntries(Object.entries(NOT_ON_A_HANDLE).map(([method, whenReleased]) => {
+    const call = (): unknown => {
+      if (!released) throw new TypeError(`${method}() is not available on a pooled connection`);
+      ignore(call);
+      return whenReleased();
+    };
+    return [method, call];
+  }));
+  const handle = {
+    ...unavailable,
+    query,
+    release,
+    on: adding('on'),
+    once: adding('once'),
+    addListener: adding('addListener'),
+    prependListener: adding('prependListener'),
+    prependOnceListener: adding('prependOnceListener'),
+    off: removeListener,
+    removeListener,
+    listenerCount: (event: string) => (released ? 0 : client.listenerCount(event)),
+    processID: internals.processID,
+    get _ended() {
+      return released || internals._ended === true;
+    },
+    connection: {
+      stream: {
+        destroy: () => {
+          if (released) {
+            ignore(handle.connection.stream.destroy);
+            return;
+          }
+          internals.connection?.stream?.destroy();
+        },
+      },
+    },
+  };
+  return handle as unknown as PoolClient;
+}
+
+/**
+ * Installs resetTenantTagOnRelease on every checkout from `target`, and gives the
+ * caller a handle of its own instead of pg's client (leaseHandle), for both
  * connect() forms: the promise form used by application code and the
  * callback form pg-pool's own Pool.query() uses internally (it calls
  * this.connect(cb) and then client.release(err)). Exported so tests can
  * apply the same lifecycle to a pool connecting as a non-superuser role.
  */
-export function installTenantTagReset(target: Pool): Pool {
+export function installTenantTagReset(target: Pool, releasedQueriesTimeoutMs = releasedQueriesTimeout()): Pool {
   const connectWithoutReset = target.connect.bind(target) as (
     cb?: (err: Error | undefined, client: PoolClient | undefined, done: (release?: Error | boolean) => void) => void
   ) => Promise<PoolClient> | void;
@@ -120,13 +466,14 @@ export function installTenantTagReset(target: Pool): Pool {
           callback(err, client, done);
           return;
         }
-        resetTenantTagOnRelease(client);
-        callback(undefined, client, client.release);
+        resetTenantTagOnRelease(client, releasedQueriesTimeoutMs);
+        const handle = leaseHandle(client);
+        callback(undefined, handle, handle.release);
       });
     }
     return (connectWithoutReset() as Promise<PoolClient>).then((client) => {
-      resetTenantTagOnRelease(client);
-      return client;
+      resetTenantTagOnRelease(client, releasedQueriesTimeoutMs);
+      return leaseHandle(client);
     });
   }) as Pool['connect'];
 

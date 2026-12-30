@@ -1,4 +1,5 @@
 import api, { handleApiResponse } from '../api';
+import { billingRead } from '../billing/access-denied';
 import type {
   Payment,
   PaymentIntent,
@@ -28,19 +29,19 @@ export const paymentsService = {
     const queryString = params.toString();
     const url = `/api/payments${queryString ? `?${queryString}` : ''}`;
 
-    const response = await api.get<ApiResponse<Payment[]>>(url);
+    const response = await billingRead(() => api.get<ApiResponse<Payment[]>>(url));
     return handleApiResponse(response);
   },
 
   // Get payment by ID
   getById: async (id: string): Promise<Payment> => {
-    const response = await api.get<ApiResponse<Payment>>(`/api/payments/${id}`);
+    const response = await billingRead(() => api.get<ApiResponse<Payment>>(`/api/payments/${id}`));
     return handleApiResponse(response);
   },
 
   // Get payment statistics
   getStats: async (): Promise<PaymentStats> => {
-    const response = await api.get<ApiResponse<PaymentStats>>('/api/payments/stats');
+    const response = await billingRead(() => api.get<ApiResponse<PaymentStats>>('/api/payments/stats'));
     return handleApiResponse(response);
   },
 
@@ -90,7 +91,7 @@ export const refundsService = {
     const queryString = params.toString();
     const url = `/api/refunds${queryString ? `?${queryString}` : ''}`;
 
-    const response = await api.get<ApiResponse<Refund[]>>(url);
+    const response = await billingRead(() => api.get<ApiResponse<Refund[]>>(url));
     return handleApiResponse(response);
   },
 
@@ -112,7 +113,7 @@ export const refundsService = {
 
   // Get refund statistics
   getStats: async (): Promise<RefundStats> => {
-    const response = await api.get<ApiResponse<RefundStats>>('/api/refunds/stats');
+    const response = await billingRead(() => api.get<ApiResponse<RefundStats>>('/api/refunds/stats'));
     return handleApiResponse(response);
   },
 };

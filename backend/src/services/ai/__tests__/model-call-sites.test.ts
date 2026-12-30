@@ -6,6 +6,7 @@
  */
 import Anthropic from '@anthropic-ai/sdk';
 import { setModelClientForTests, runModel, ROUTE_CONFIG, MODEL_MAX_RETRIES, AI_MODEL, type AIRoute } from '../model-client';
+import { setConnectionReaderForTests } from '../account-id-guard';
 import { fakeModel, msg, textBlock, thinkingBlock, toolBlock, textDelta, thinkingDelta, type Scripted } from './fake-model';
 import { AIReportGeneratorService, REPORT_OUTPUT_SCHEMA, type ReportData } from '../../ai-report-generator.service';
 import { AIChatService, CHAT_ERROR_REPLY, CHAT_REFUSAL_REPLY, CHAT_TRUNCATED_NOTICE, type ChatContext } from '../../ai-chat.service';
@@ -19,6 +20,8 @@ const ORG = '11111111-1111-1111-1111-111111111111';
 let logs: string[];
 
 beforeEach(() => {
+  // No database here: the guard sees a workspace with no AWS connection (account-id-guard.test.ts covers the rest).
+  setConnectionReaderForTests(async () => []);
   logs = [];
   const capture = (...args: unknown[]) => { logs.push(args.map(String).join(' ')); };
   jest.spyOn(console, 'log').mockImplementation(capture);
@@ -27,6 +30,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setConnectionReaderForTests(undefined);
   setModelClientForTests(undefined);
   jest.restoreAllMocks();
 });
@@ -88,7 +92,7 @@ const anomaly: any = {
 
 async function chatOutput(): Promise<string> {
   let out = '';
-  for await (const chunk of new AIChatService(stubPool).chat([{ role: 'user', content: 'What is my spend?' }], chatContext)) out += chunk;
+  for await (const chunk of new AIChatService(stubPool).chat([{ role: 'user', content: 'What is my spend?' }], chatContext, ORG)) out += chunk;
   return out;
 }
 
@@ -143,7 +147,7 @@ describe('request shape per route (sent by the real call site)', () => {
 
   it('dashboard_summary: thinking disabled, no effort, 1024 tokens, one strict tool with tool_choice auto (never forced)', async () => {
     const fake = install([{ message: msg([toolBlock(DASHBOARD_SUMMARY_TOOL_NAME, { overallHealth: { score: 70, context: 'c' }, topRisk: null, cloudSpend: null, systemStatus: null })], 'tool_use') }]);
-    await new AIInsightsService().generateStructuredDashboardSummary('Facts: none');
+    await new AIInsightsService().generateStructuredDashboardSummary('Facts: none', ORG);
     expect(fake.requests[0]).toEqual({
       transport: 'create',
       body: {
@@ -196,7 +200,7 @@ describe('request shape per route (sent by the real call site)', () => {
     await new AIReportGeneratorService(stubPool).generateWeeklyReport(reportData);
     await chatOutput();
     await new NLQueryService(stubPool).parseQuery('what is my aws spend', ORG);
-    await new AIInsightsService().generateStructuredDashboardSummary('Facts: none');
+    await new AIInsightsService().generateStructuredDashboardSummary('Facts: none', ORG);
     await new ForecastAIService().analyzeForecast(forecast);
     await new AnomalyAIService().explainAnomalies([anomaly]);
 
@@ -271,7 +275,7 @@ describe('overall deadline per route (review L1)', () => {
 
   it.each<AIRoute>(['nl_parse', 'dashboard_summary', 'forecast', 'anomaly'])('%s: a request that never answers ends at its deadline as error_timeout', async (route) => {
     const fake = install([{ stall: true, ignoresAbort: true }]);
-    const call = runModel(route, 'deadline_test', { messages: [{ role: 'user', content: 'q' }] }, () => ({ ok: true, value: 'used' }));
+    const call = runModel(route, 'deadline_test', { organizationId: ORG, messages: [{ role: 'user', content: 'q' }] }, () => ({ ok: true, value: 'used' }));
     expect(await after(call, ROUTE_CONFIG[route].deadlineMs - 1)).toBe(PENDING);
     expect(await after(call, 1)).toMatchObject({ ok: false, reason: 'error_timeout' });
     expect(fake.requests[0].options?.signal.aborted).toBe(true);
@@ -418,7 +422,7 @@ describe('AI Chat', () => {
 
   it('a consumer that stops early aborts the model stream and the call is still logged', async () => {
     const fake = install([{ events: [textDelta('one'), textDelta('two'), textDelta('three')], message: msg([textBlock('onetwothree')]) }]);
-    const iterator = new AIChatService(stubPool).chat([{ role: 'user', content: 'q' }], chatContext);
+    const iterator = new AIChatService(stubPool).chat([{ role: 'user', content: 'q' }], chatContext, ORG);
     expect((await iterator.next()).value).toBe('one');
     await iterator.return(undefined);
     expect(fake.aborts).toHaveLength(1);
@@ -452,7 +456,7 @@ describe('Ask AI parser', () => {
 });
 
 describe('Dashboard summary (one strict tool, tool_choice auto)', () => {
-  const summarize = () => new AIInsightsService().generateStructuredDashboardSummary('Facts: none');
+  const summarize = () => new AIInsightsService().generateStructuredDashboardSummary('Facts: none', ORG);
   const input = { overallHealth: { score: 72, context: 'cost is driving it' }, topRisk: 'SSH open', cloudSpend: '', systemStatus: null };
 
   it('a valid tool call, with text alongside it, is used', async () => {
@@ -531,8 +535,8 @@ describe('the model call log', () => {
       ]);
       await new NLQueryService(stubPool).parseQuery(`what is my aws spend ${PROMPT_MARK}`, ORG).catch(() => undefined);
       await new ForecastAIService().analyzeForecast({ ...forecast, trend: PROMPT_MARK });
-      await new AIInsightsService().generateStructuredDashboardSummary(`Facts: ${PROMPT_MARK}`);
-      for await (const _ of new AIChatService(stubPool).chat([{ role: 'user', content: PROMPT_MARK }], chatContext)) { /* drain */ }
+      await new AIInsightsService().generateStructuredDashboardSummary(`Facts: ${PROMPT_MARK}`, ORG);
+      for await (const _ of new AIChatService(stubPool).chat([{ role: 'user', content: PROMPT_MARK }], chatContext, ORG)) { /* drain */ }
 
       const lines = modelLogs();
       expect(lines.map((l) => l.route)).toEqual(['nl_parse', 'forecast', 'dashboard_summary', 'chat']);

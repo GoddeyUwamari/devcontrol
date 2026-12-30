@@ -50,6 +50,7 @@
  */
 import { CloudWatchClient, GetMetricDataCommand, ScanBy } from '@aws-sdk/client-cloudwatch';
 import { listAllPages } from '../utils/awsCallPolicy';
+import { awsErrorForLog } from '../utils/aws-error-log';
 
 export const DYNAMODB_CAPACITY_ANALYSIS_WINDOW_DAYS = 30;
 export const DYNAMODB_CAPACITY_PERIOD_SECONDS = 3600;
@@ -186,7 +187,8 @@ export async function fetchDynamoDBCapacityMetrics(
 
     return { status: 'fetched', series };
   } catch (error: any) {
-    return { status: 'unavailable', reason: error?.message || error?.name || 'Unknown error' };
+    // The reason is only logged: never AWS's own text.
+    return { status: 'unavailable', reason: awsErrorForLog(error) };
   }
 }
 

@@ -10,12 +10,12 @@ import http from 'http'
 import { Pool } from 'pg'
 import cloudwatchRoutes from '../cloudwatch.routes'
 import { authService } from '../../services/auth.service'
-import { AwsAssumeRoleFailedError, AWSClientFactory } from '../../services/aws-client-factory.service'
+import { AWSClientFactory } from '../../services/aws-client-factory.service'
 import awsCostService from '../../services/aws-cost.service'
-import { classifyAssumeRoleError } from '../../services/connect-role-check'
 import { PlatformAwsCredentialsUnavailableError, PLATFORM_AWS_UNAVAILABLE_MESSAGE } from '../../services/platform-sts'
 import * as accountsRepository from '../../repositories/aws-accounts.repository'
 import { deleteFleetOrgs, fakeClients, insertFleetOrg, mixedFleet, mixedMetrics } from './observability-fleet-fixture'
+import { NOT_BROKEN, assumeRoleFailure, brokenConnectionError, codedText } from '../../__tests__/helpers/aws-connection-errors'
 
 const pool = new Pool({
   host: process.env.DB_HOST || 'localhost',
@@ -68,26 +68,26 @@ async function getText(query = ''): Promise<{ status: number; text: string }> {
   return { status: res.status, text: await res.text() }
 }
 
-const named = (name: string, extra: Record<string, unknown> = {}) => Object.assign(new Error('synthetic'), { name, ...extra })
-/** What createClients throws for each AssumeRole failure, by the existing classification. */
-const FAILURES: Array<[string, Error, string]> = [
-  ['access denied', named('AccessDenied'), 'trust_denied'],
-  ['throttled', named('ThrottlingException'), 'transient'],
-  ['timed out', named('TimeoutError'), 'transient'],
-  ['anything else', named('ValidationError'), 'permanent'],
-]
-
 describe('a connected account whose connection cannot be used', () => {
-  it.each(FAILURES)('AssumeRole %s: 200, the same body plus reason, never a more specific cause', async (_label, awsError, kind) => {
+  it('the role refused, a broken connection: 200, the same body plus reason', async () => {
     const { orgId } = await connectedOrg('assume')
-    expect(classifyAssumeRoleError(awsError)).toBe(kind)
-    jest.spyOn(AWSClientFactory, 'createClients').mockRejectedValue(new AwsAssumeRoleFailedError(orgId, classifyAssumeRoleError(awsError), new Date(), {}))
+    jest.spyOn(AWSClientFactory, 'createClients').mockRejectedValue(brokenConnectionError(orgId))
     expect(await getText()).toEqual({ status: 200, text: '{"success":true,"data":null,"connected":false,"reason":"connection_failed"}' })
+  })
+
+  it.each(NOT_BROKEN)('%s: 503 with its own text, never "connected":false and never a word about the connection (PR-P2b)', async (_label, code, fields) => {
+    const { orgId } = await connectedOrg('not-broken')
+    jest.spyOn(AWSClientFactory, 'createClients').mockRejectedValue(assumeRoleFailure(fields, orgId))
+    const { status, text } = await getText()
+    expect(status).toBe(503)
+    const body = JSON.parse(text)
+    expect(body).toEqual({ success: false, code, error: expect.stringMatching(codedText(code as never)), reference: expect.any(String) })
+    expect(text).not.toMatch(/"connected"|connection_failed|couldn't use its role/)
   })
 
   it('served from the 45 s cache: the same answer, with one connection attempt', async () => {
     await connectedOrg('cached')
-    const createClients = jest.spyOn(AWSClientFactory, 'createClients').mockRejectedValue(new Error('AWS_NOT_CONNECTED: synthetic'))
+    const createClients = jest.spyOn(AWSClientFactory, 'createClients').mockRejectedValue(brokenConnectionError())
     const first = await getText()
     expect(first.text).toContain('"reason":"connection_failed"')
     expect(await getText()).toEqual(first)
@@ -141,7 +141,27 @@ describe('every other answer is unchanged, byte for byte', () => {
 
 it('no metrics and the account count unreadable: the existing 500, never "not connected"', async () => {
   await connectedOrg('count')
-  jest.spyOn(AWSClientFactory, 'createClients').mockRejectedValue(new Error('AWS_NOT_CONNECTED: synthetic'))
+  jest.spyOn(AWSClientFactory, 'createClients').mockRejectedValue(brokenConnectionError())
   jest.spyOn(accountsRepository, 'countEligibleAwsAccounts').mockRejectedValue(new Error('synthetic'))
   expect(await getText()).toEqual({ status: 500, text: '{"success":false,"error":"Failed to fetch CloudWatch metrics"}' })
+})
+
+describe('GET /status: whether an account is connected (PR-P2b B5)', () => {
+  const statusOf = async () => {
+    const res = await fetch(`${baseUrl}/status`, { headers: { Authorization: 'Bearer test-token' } })
+    return { status: res.status, body: await res.json() }
+  }
+  it('connected, and not connected once the account is gone', async () => {
+    const { orgId } = await connectedOrg('status')
+    expect(await statusOf()).toEqual({ status: 200, body: { success: true, data: { connected: true } } })
+    await pool.query('DELETE FROM aws_accounts WHERE org_id = $1', [orgId])
+    expect(await statusOf()).toEqual({ status: 200, body: { success: true, data: { connected: false } } })
+  })
+  it('the read fails: 500, never "connected: false"', async () => {
+    await connectedOrg('status-fails')
+    jest.spyOn(accountsRepository, 'hasEligibleAwsAccount').mockRejectedValue(new Error('synthetic'))
+    const { status, body } = await statusOf()
+    expect(status).toBe(500)
+    expect(body).not.toHaveProperty('data')
+  })
 })

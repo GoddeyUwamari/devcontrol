@@ -3,6 +3,14 @@ import type { DependencyExportData, ExportStats } from '@/types/export';
 import { logError } from '@/lib/safe-log';
 
 /**
+ * A cell a spreadsheet would run as a formula when the file is opened. Papa
+ * puts a "'" before it, in the file only: the screen and the PDF show the text
+ * as typed. Papa's own pattern (escapeFormulae: true) misses a cell containing
+ * a line break, which a description can.
+ */
+const FORMULA_START = /^[=+\-@\t\r]/;
+
+/**
  * Exports dependency data to CSV format with metadata headers
  * Downloads the file to the user's browser
  */
@@ -22,7 +30,7 @@ export async function exportDependenciesToCSV(
       ['Services in dependencies', stats.totalServices.toString()],
       ['Total dependencies', stats.totalDependencies.toString()],
       ['Critical dependencies', stats.criticalDependencies.toString()],
-      ['Circular dependencies', stats.circularDependencies === null ? 'Unavailable' : stats.circularDependencies.toString()],
+      ['Circular dependencies', stats.circularDependencyFound === null ? 'Unavailable' : stats.circularDependencyFound ? 'Found' : 'None found'],
       [], // Blank row separator
     ];
 
@@ -49,6 +57,7 @@ export async function exportDependenciesToCSV(
       delimiter: ',',
       header: false,
       newline: '\r\n',
+      escapeFormulae: FORMULA_START,
     });
 
     // Create blob and download

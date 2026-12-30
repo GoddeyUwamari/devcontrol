@@ -242,6 +242,9 @@ export class RegionRun {
   resourcesAdded = 0;
   resourcesUpdated = 0;
 
+  /** What each of the region's failed steps met, for the job's one text when every region failed (PR-P2b B7). In memory only. */
+  readonly failures: unknown[] = [];
+
   private pool: number;
   private readonly controller = new AbortController();
   private readonly timer: NodeJS.Timeout;

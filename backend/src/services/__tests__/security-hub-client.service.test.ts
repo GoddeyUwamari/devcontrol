@@ -27,6 +27,7 @@ describe('SecurityHubClientService.checkCapability', () => {
     const client = withMockedSend(jest.fn().mockRejectedValue(err));
     const result = await SecurityHubClientService.checkCapability(client);
     expect(result.status).toBe('NOT_GRANTED');
+    expect(result.error).toMatch(/^access_denied DC-[A-Z]{12}$/);
   });
 
   it('returns NOT_AVAILABLE when Security Hub is not enabled for the account', async () => {
@@ -36,6 +37,16 @@ describe('SecurityHubClientService.checkCapability', () => {
     const client = withMockedSend(jest.fn().mockRejectedValue(err));
     const result = await SecurityHubClientService.checkCapability(client);
     expect(result.status).toBe('NOT_AVAILABLE');
+    expect(result.error).toMatch(/^security_hub_not_enabled DC-[A-Z]{12}$/);
+  });
+
+  it.each([
+    ['Account 111122223333 is not subscribed to AWS Security Hub', 'NOT_AVAILABLE', 'security_hub_not_enabled'],
+    ["The account doesn't have permission to perform this action.", 'NOT_GRANTED', 'access_denied'],
+  ])('L4: InvalidAccessException is "not turned on" only when AWS says so: %s', async (message, status, code) => {
+    const err = Object.assign(new Error(message), { name: 'InvalidAccessException', $fault: 'client', $metadata: { httpStatusCode: 401 } });
+    const result = await SecurityHubClientService.checkCapability(withMockedSend(jest.fn().mockRejectedValue(err)));
+    expect(result).toMatchObject({ status, error: expect.stringMatching(new RegExp(`^${code} DC-`)) });
   });
 
   it('returns ERROR — never FAIL, never ENABLED — on an unrecognized/throttling failure', async () => {
@@ -43,7 +54,7 @@ describe('SecurityHubClientService.checkCapability', () => {
     const client = withMockedSend(jest.fn().mockRejectedValue(err));
     const result = await SecurityHubClientService.checkCapability(client);
     expect(result.status).toBe('ERROR');
-    expect(result.error).toContain('Rate exceeded');
+    expect(result.error).toMatch(/^throttled DC-[A-Z]{12}$/);
   });
 });
 
@@ -66,7 +77,6 @@ describe('SecurityHubClientService.getEnabledStandards', () => {
     expect(standards).toEqual([
       {
         standardsArn: 'arn:aws:securityhub:us-east-1::standards/cis-aws-foundations-benchmark/v/5.0.0',
-        standardsSubscriptionArn: 'sub-arn-1',
         name: 'CIS AWS Foundations Benchmark v5.0.0',
         enabled: true,
       },

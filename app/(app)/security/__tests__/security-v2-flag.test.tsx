@@ -215,8 +215,24 @@ describe('SecurityContent is the page at af3262e', () => {
       '<div className="bg-white rounded-xl p-5 sm:p-6 border border-slate-100 flex items-center gap-4 cursor-pointer hover:border-slate-300 hover:shadow-sm transition-all">',
     ],
   ]
+  // PR-P2b (F1, founder-approved): a failed scan shows the server's own text, never "check your AWS connection". Undone the same way.
+  const SCAN_FAILURE_EDITS: Array<[after: string, before: string]> = [
+    [
+      'import { incompleteScanText, scanFailureText } from \'@/lib/scan-failure\'\n',
+      '',
+    ],
+    [
+      '    } catch (error) {\n      toast.error(scanFailureText(error))\n',
+      '    } catch {\n      toast.error(\'Scan failed — check your AWS connection\')\n',
+    ],
+    // M1: a scan that finished without every step shows the server's note instead of "Scan complete".
+    [
+      '      const incomplete = incompleteScanText(result)\n      if (incomplete) toast.warning(incomplete)\n      else toast.success(`Scan complete',
+      '      toast.success(`Scan complete',
+    ],
+  ]
   const current = readFileSync(join(process.cwd(), 'app/(app)/security/page.tsx'), 'utf8')
-  const source = [...D10_EDITS, ...RC_M1_EDITS, ...WHITE_PAGE_EDITS, ...CARD_FRAME_EDITS].reduce((text, [after, before]) => (text.split(after).length === 2 ? text.replace(after, () => before) : text), current)
+  const source = [...D10_EDITS, ...RC_M1_EDITS, ...WHITE_PAGE_EDITS, ...CARD_FRAME_EDITS, ...SCAN_FAILURE_EDITS].reduce((text, [after, before]) => (text.split(after).length === 2 ? text.replace(after, () => before) : text), current)
 
   it('D10: each region edit occurs exactly once, and no "us-east-1" literal is left in the page', () => {
     for (const [after] of D10_EDITS) expect(current.split(after)).toHaveLength(2)
@@ -227,6 +243,9 @@ describe('SecurityContent is the page at af3262e', () => {
   })
   it('card frame: each edit occurs exactly once', () => {
     for (const [after] of CARD_FRAME_EDITS) expect(current.split(after)).toHaveLength(2)
+  })
+  it('PR-P2b: each scan-failure edit occurs exactly once', () => {
+    for (const [after] of SCAN_FAILURE_EDITS) expect(current.split(after)).toHaveLength(2)
   })
   it('RC-M1: each earlier-scan edit occurs exactly once', () => {
     for (const [after] of RC_M1_EDITS) expect(current.split(after)).toHaveLength(2)

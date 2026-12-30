@@ -33,6 +33,7 @@
 import type { InventoryRegionScan } from './ai-region-scope';
 import { createHash } from 'crypto';
 import { isAccessDeniedError, isThrottlingError } from '../utils/awsCallPolicy';
+import { awsErrorForLog } from '../utils/aws-error-log';
 
 /**
  * Version of the serialized evidence shape (toModelEvidence() /
@@ -525,12 +526,11 @@ function v2Fields(meta: SectionMeta, hasData: boolean, retrievedAt: string = new
 
 /**
  * A section whose collection failed. The raw failure can carry SQL, database,
- * or AWS detail: it goes to the server log only (its error name and message,
- * never into the section); the section gets a safe failure code.
+ * or AWS detail: only its name and codes go to the server log, and nothing of it
+ * into the section; the section gets a safe failure code.
  */
 export function errorSection<T>(meta: SectionMeta, error: unknown): ContextSection<T> {
-  const message = error instanceof Error ? error.message : String(error);
-  console.error(`[AI Context] ${meta.source} could not be retrieved:`, message);
+  console.error(`[AI Context] ${meta.source} could not be retrieved:`, awsErrorForLog(error));
   return {
     state: 'error',
     source: meta.source,

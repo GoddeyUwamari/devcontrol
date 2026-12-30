@@ -34,10 +34,14 @@ export default function AuditLogsPage() {
 
   const demoMode = demoModeService.isEnabled();
   // The server's connection state (GET /api/aws/accounts `connection`), never the
-  // row count: a row that is no longer active is not a connection. Loading or a
-  // failed check shows the not-connected wording, as before.
-  const { data: awsConnection } = useQuery({ queryKey: ['aws-accounts'], queryFn: awsAccountsService.getAccountsAndConnection, enabled: !demoMode });
-  const isAwsConnected = demoMode || awsConnection?.connection === 'connected';
+  // row count: a row that is no longer active is not a connection. Only that answer
+  // shows the not-connected wording: while the check loads nothing is said about the
+  // connection, and a failed check says that it failed (PR-P2b F8).
+  const { data: awsConnection, isError: connectionCheckFailed } = useQuery({ queryKey: ['aws-accounts'], queryFn: awsAccountsService.getAccountsAndConnection, enabled: !demoMode });
+  const emptyText = demoMode || awsConnection?.connection === 'connected'
+    ? 'No audit activity recorded yet. DevControl captures infrastructure actions, API calls, and user activity as they happen. Activity will appear here automatically.'
+    : awsConnection ? 'Once connected, DevControl will track all infrastructure actions, API calls, and user activity across your AWS environment.'
+      : connectionCheckFailed ? "Couldn't check your AWS connection. Refresh to try again." : null;
 
   const logs = data?.data || [], total = data?.total || 0;
   const actions = actionsData || [], resourceTypesList = resourceTypesData || [];
@@ -168,11 +172,7 @@ export default function AuditLogsPage() {
         ) : displayLogs.length === 0 ? (
           <div className="p-8 sm:p-12 text-center">
             <p className="text-ui font-semibold text-slate-900 mb-2.5">No audit activity detected yet</p>
-            <p className="text-ui text-ink-muted leading-relaxed mb-6 max-w-lg mx-auto">
-              {isAwsConnected
-                ? 'No audit activity recorded yet. DevControl captures infrastructure actions, API calls, and user activity as they happen. Activity will appear here automatically.'
-                : 'Once connected, DevControl will track all infrastructure actions, API calls, and user activity across your AWS environment.'}
-            </p>
+            {emptyText && <p className="text-ui text-ink-muted leading-relaxed mb-6 max-w-lg mx-auto">{emptyText}</p>}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-w-sm mx-auto text-left">
               {['Trace who made changes', 'Detect unusual access patterns', 'Investigate incidents in seconds', 'Track IAM and policy changes'].map(item => (
                 <div key={item} className="flex items-center gap-2 text-meta text-ink-muted">

@@ -157,6 +157,8 @@ const COMMAND_TO_IAM: Record<string, CommandEntry> = {
   // C4b, EC2 rightsizing and the post-connect optional capability: role contract v2 only.
   'client-compute-optimizer:GetEnrollmentStatusCommand': readV2('compute-optimizer:GetEnrollmentStatus'),
   'client-compute-optimizer:GetEC2InstanceRecommendationsCommand': readV2('compute-optimizer:GetEC2InstanceRecommendations'),
+  // C4b-on ON-4: the idle read, EC2 instances only.
+  'client-compute-optimizer:GetIdleRecommendationsCommand': readV2('compute-optimizer:GetIdleRecommendations'),
 
   // Remediation (services/remediation.service.ts). It is disabled, and none of
   // these may ever be allowed by the onboarding role.
@@ -555,12 +557,13 @@ describe('customer role contract v2 (Compute Optimizer PR-1): DevControlComputeO
   const coDeny = () => coStatements().filter((s) => s.Effect === 'Deny');
   const readExtrasDenyPatterns = () => inlineStatements().filter((s) => s.Effect === 'Deny').flatMap((s) => s.Action);
 
-  it('the v2-only commands the code constructs are exactly the two EC2 rightsizing reads', () => {
-    expect(entriesOfKind('read-v2').map((e) => e.action).sort()).toEqual(['compute-optimizer:GetEC2InstanceRecommendations', 'compute-optimizer:GetEnrollmentStatus']);
+  it('the v2-only commands the code constructs are exactly the three EC2 rightsizing reads', () => {
+    expect(entriesOfKind('read-v2').map((e) => e.action).sort()).toEqual(['compute-optimizer:GetEC2InstanceRecommendations', 'compute-optimizer:GetEnrollmentStatus', 'compute-optimizer:GetIdleRecommendations']);
     // No other Compute Optimizer command (no write, export, preference or organization call) is constructed anywhere.
     expect([...usedKeys].filter((k) => k.startsWith('client-compute-optimizer:')).sort()).toEqual([
       'client-compute-optimizer:GetEC2InstanceRecommendationsCommand',
       'client-compute-optimizer:GetEnrollmentStatusCommand',
+      'client-compute-optimizer:GetIdleRecommendationsCommand',
     ]);
   });
 

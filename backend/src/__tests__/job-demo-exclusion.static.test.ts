@@ -14,6 +14,13 @@
  *     selection code, or that code no longer applies the helper;
  *   - a "deferred" entry whose file now uses the helper (move it to
  *     "excluded" with its evidence).
+ * Soft-delete PR 1: every entry also states what it does with a DELETED
+ * workspace (`deleted`). Either its selection code applies the one shared rule
+ * (organizations/active-workspace.ts), with evidence, or it is a reviewed
+ * exception with a written reason. A new job without a deleted-workspace
+ * status fails (it does not compile, and the test below checks it too), and an
+ * exception whose selection starts to use the rule must move to "excluded".
+ *
  * The platform aggregates PR-1a covers (they are not scheduled, but select
  * across organizations) are checked the same way.
  *
@@ -49,6 +56,8 @@ const code = (file: string) => withoutComments(fs.readFileSync(path.join(SRC, fi
 const SCHEDULER = /\bcron\.schedule\(|\bsetInterval\(/;
 const START = /\.start\(\)/;
 const HELPER_IMPORT = /from '(\.\.?\/)+demo\/demo-workspace'|from '\.\/demo-workspace'/;
+const ACTIVE_IMPORT = /from '(\.\.?\/)+organizations\/active-workspace'/;
+const ACTIVE_USE = /\bACTIVE_WORKSPACE_SQL\b|\bexcludeInactiveOrganizationSql\(/;
 const HELPER_USE = /\bDEMO_EXCLUSION_SQL\b|\bexcludeDemoOrganizationSql\(|\bisDemoOrganization\(/;
 
 /**
@@ -71,10 +80,15 @@ const NOT_ORG_SELECTING_REASONS = {
 type NotOrgSelectingReason = keyof typeof NOT_ORG_SELECTING_REASONS;
 interface Proof { reason: NotOrgSelectingReason; chain: Evidence[]; file: string; fn: string }
 
-type Entry =
+/** What a job does with a deleted (or inactive) workspace. */
+type DeletedWorkspaces =
+  | { status: 'excluded'; evidence: Evidence[] }
+  | { status: 'exception'; reason: string };
+
+type Entry = { deleted: DeletedWorkspaces } & (
   | { status: 'excluded'; jobClass?: string; selection: string[]; evidence: Evidence[]; reason: string }
   | { status: 'deferred'; jobClass?: string; reason: string }
-  | { status: 'not-org-selecting'; jobClass?: string; proof: Proof };
+  | { status: 'not-org-selecting'; jobClass?: string; proof: Proof });
 
 /** Organization tables and columns: neither reviewed reason can be met by code that names them. */
 const ORGANIZATION_DATA = /\borganizations\b|\borganization_id\b|\borg_id\b|\bis_demo\b/;
@@ -139,7 +153,7 @@ function proofProblems(key: string, proof: Proof | undefined): string[] {
  * template. A count is not enough: the helper moved from one query to another
  * keeps the count and must still fail here.
  */
-function metricsPlacementProblems(src: string): string[] {
+function metricsPlacementProblems(src: string, helper = 'excludeDemoOrganizationSql', excluded = 'the demo'): string[] {
   const queries = [...src.matchAll(/dbPool\.query\(\s*`([^`]*)`/g)].map((m) => m[1]);
   const problems = queries.length >= 9 ? [] : [`expected at least 9 aggregate queries in updateBusinessMetrics, found ${queries.length}`];
   for (const sql of queries) {
@@ -147,8 +161,8 @@ function metricsPlacementProblems(src: string): string[] {
     const tables = new Set([...sql.matchAll(/\bFROM\s+([a-z_]+)/g)].map((m) => m[1]).filter((t) => !ctes.has(t)));
     if (tables.size === 0) problems.push(`a metrics query reads no table: ${sql.trim().slice(0, 60)}`);
     for (const table of tables) {
-      if (!sql.includes(`\${excludeDemoOrganizationSql('${table}.organization_id')}`)) {
-        problems.push(`the metrics query on ${table} does not exclude the demo for ${table}: ${sql.replace(/\s+/g, ' ').trim().slice(0, 70)}`);
+      if (!sql.includes(`\${${helper}('${table}.organization_id')}`)) {
+        problems.push(`the metrics query on ${table} does not exclude ${excluded} for ${table}: ${sql.replace(/\s+/g, ' ').trim().slice(0, 70)}`);
       }
     }
   }
@@ -161,6 +175,10 @@ function metricsPlacementProblems(src: string): string[] {
  */
 const INVENTORY: Record<string, Entry> = {
   'jobs/risk-score-snapshot.job.ts': {
+    deleted: { status: 'excluded', evidence: [
+      { file: 'services/risk-tracking.service.ts', pattern: /function listRiskSnapshotOrganizations[\s\S]{0,300}\$\{ACTIVE_WORKSPACE_SQL\}/, why: 'the selection applies the rule' },
+      { file: 'services/risk-tracking.service.ts', pattern: /storeDailySnapshotFenced\(organizationId: string[\s\S]{0,600}lockActiveWorkspace\(client, organizationId\)/, why: 'the write is guarded' },
+    ] },
     status: 'excluded', jobClass: 'RiskScoreSnapshotJob', selection: ['services/risk-tracking.service.ts'],
     reason: 'Daily risk snapshot per organization.',
     evidence: [
@@ -170,6 +188,12 @@ const INVENTORY: Record<string, Entry> = {
     ],
   },
   'jobs/cost-anomaly-daily.job.ts': {
+    deleted: { status: 'excluded', evidence: [
+      { file: 'jobs/cost-anomaly-daily.job.ts', pattern: /function listCostAnomalyDailyOrganizations[\s\S]{0,500}\$\{ACTIVE_WORKSPACE_SQL\}/, why: 'the selection applies the rule' },
+      { file: 'jobs/cost-anomaly-daily.job.ts', pattern: /requireActiveWorkspace\(deps\.source, organizationId\);[\s\S]{0,200}fetchTrend\(/, why: 'checked before the trend read' },
+      { file: 'jobs/cost-anomaly-daily.job.ts', pattern: /requireActiveWorkspace\(deps\.source, organizationId\);[\s\S]{0,120}creditRead\(/, why: 'checked before the credit read' },
+      { file: 'services/cost-anomalies/detector.ts', pattern: /assertActiveWorkspaceForWrite\(client, input\.organizationId\)/g, count: 2, why: 'both detector transactions are guarded' },
+    ] },
     status: 'excluded', jobClass: 'CostAnomalyDailyJob', selection: ['jobs/cost-anomaly-daily.job.ts'],
     reason: 'Spend-anomaly daily fallback per Pro organization (Anomalies PR-1).',
     evidence: [
@@ -178,6 +202,10 @@ const INVENTORY: Record<string, Entry> = {
     ],
   },
   'jobs/scheduled-reports.job.ts': {
+    deleted: { status: 'excluded', evidence: [
+      { file: 'repositories/scheduled-reports.repository.ts', pattern: /findDueReports\(\)[\s\S]{0,500}\$\{excludeInactiveOrganizationSql\('scheduled_reports\.organization_id'\)\}/, why: 'findDueReports applies the rule' },
+      { file: 'services/scheduled-reports.service.ts', pattern: /executeReport\(report: ScheduledReport\)[\s\S]{0,1400}isActiveWorkspace\(client, report\.organization_id\)/, why: 'checked again before the report runs' },
+    ] },
     status: 'excluded', jobClass: 'ScheduledReportsJob', selection: ['repositories/scheduled-reports.repository.ts'],
     reason: 'Due scheduled reports (email/Slack).',
     evidence: [
@@ -187,6 +215,9 @@ const INVENTORY: Record<string, Entry> = {
     ],
   },
   'jobs/weekly-ai-summary.job.ts': {
+    deleted: { status: 'excluded', evidence: [
+      { file: 'repositories/weekly-summary.repository.ts', pattern: /const WEEKLY_SUMMARY_RECIPIENT_PREDICATES = `[^`]*\$\{ACTIVE_WORKSPACE_SQL\}/, why: 'the shared recipient predicates apply the rule' },
+    ] },
     status: 'excluded', jobClass: 'WeeklyAISummaryJob', selection: ['repositories/weekly-summary.repository.ts'],
     reason: 'Weekly summary email per organization owner.',
     evidence: [
@@ -198,6 +229,7 @@ const INVENTORY: Record<string, Entry> = {
     ],
   },
   'jobs/grace-period-enforcement.job.ts': {
+    deleted: { status: 'exception', reason: 'Billing must stay accurate: a deleted workspace can still have a live subscription. Database only.' },
     status: 'excluded', jobClass: 'GracePeriodEnforcementJob', selection: ['jobs/grace-period-enforcement.job.ts'],
     reason: 'Restricts organizations whose payment grace period has ended.',
     evidence: [
@@ -205,6 +237,11 @@ const INVENTORY: Record<string, Entry> = {
     ],
   },
   'jobs/github-app-events.job.ts': {
+    deleted: { status: 'excluded', evidence: [
+      { file: 'jobs/github-app-events.job.ts', pattern: /run === 'retry' \? `\$\{ACTIVE_WORKSPACE_SQL\} AND \$\{DEMO_EXCLUSION_SQL\}` : DEMO_EXCLUSION_SQL/, why: 'the retry selection applies the rule; the cleanup is a reviewed exception (retention is a promise about stored data)' },
+      { file: 'jobs/github-app-events.job.ts', pattern: /listOrganizations\(this\.deps\.source, 'retry'\)/, why: 'the retry run asks for the retry selection' },
+      { file: 'services/github-app/retry.ts', pattern: /lockActiveWorkspace\(client, organizationId\)/, why: 'each retried event is guarded' },
+    ] },
     status: 'excluded', jobClass: 'GitHubAppEventsJob', selection: ['jobs/github-app-events.job.ts'],
     reason: 'D8a-3: retries and expires stored GitHub App events one organization at a time; the organizations come from listOrganizationIds.',
     evidence: [
@@ -213,6 +250,10 @@ const INVENTORY: Record<string, Entry> = {
     ],
   },
   'server.ts#setInterval': {
+    deleted: { status: 'excluded', evidence: [
+      { file: 'metrics/index.ts', pattern: /\$\{excludeInactiveOrganizationSql\('[a-z_]+\.organization_id'\)\}/g, count: 9, why: 'nine uses of the rule' },
+      { file: 'metrics/index.ts', pattern: /updateBusinessMetrics/, check: (src) => metricsPlacementProblems(src, 'excludeInactiveOrganizationSql', 'deleted workspaces'), why: 'every aggregate query applies the rule for each table it reads' },
+    ] },
     status: 'excluded', selection: ['metrics/index.ts'],
     reason: 'Prometheus business gauges every 30 s, aggregated over all organizations.',
     evidence: [
@@ -222,14 +263,23 @@ const INVENTORY: Record<string, Entry> = {
     ],
   },
   'jobs/resourceDiscovery.job.ts': {
-    status: 'deferred', jobClass: 'ResourceDiscoveryJob',
-    reason: 'DEFERRED: discovery is T1\'s file (multi-region PR 1). Add the helper to its organization query after that PR lands. Until then the demo must hold no eligible aws_accounts row in any environment where this job runs.',
+    deleted: { status: 'excluded', evidence: [
+      { file: 'jobs/resourceDiscovery.job.ts', pattern: /runDiscoveryForAllOrganizations\(\): Promise<void> \{[\s\S]{0,300}\$\{ACTIVE_WORKSPACE_SQL\}/, why: 'the selection applies the rule' },
+      { file: 'services/awsResourceDiscovery.ts', pattern: /isActiveWorkspace\(client, organizationId\)[\s\S]{0,900}hasEligibleAwsAccount\(client, organizationId\)/, why: 'every scan is refused before the account is read' },
+    ] },
+    status: 'excluded', jobClass: 'ResourceDiscoveryJob', selection: ['jobs/resourceDiscovery.job.ts'],
+    reason: 'AWS discovery and SOC 2 evidence per organization, every six hours.',
+    evidence: [
+      { file: 'jobs/resourceDiscovery.job.ts', pattern: /FROM organizations o WHERE \$\{ACTIVE_WORKSPACE_SQL\} AND \$\{DEMO_EXCLUSION_SQL\}/, why: 'the selection applies the helper' },
+    ],
   },
   'jobs/alert-sync.job.ts': {
+    deleted: { status: 'exception', reason: 'Never starts (no Prometheus URL is configured) and selects no workspaces; see the deferral below.' },
     status: 'deferred', jobClass: 'AlertSyncJob',
     reason: 'DEFERRED: tied to the separate alert-sync fix (alert-history.service.ts:84-99 resolves firing alerts of every organization, unscoped). Production check CHECKED (2026-11-14, read-only): latent, 0 rows in alert_history. Behaviour unchanged here.',
   },
   'services/nl-query.service.ts#setInterval': {
+    deleted: { status: 'exception', reason: 'In memory only: it reads no workspace (see the proof).' },
     status: 'not-org-selecting',
     proof: {
       reason: 'IN_MEMORY_ONLY', file: 'services/nl-query.service.ts', fn: 'cleanCache',
@@ -237,6 +287,7 @@ const INVENTORY: Record<string, Entry> = {
     },
   },
   'services/scan-session.ts#start': {
+    deleted: { status: 'exception', reason: 'Renews only its own lease row. Deleting the workspace retires the AWS connection, which stops the scan.' },
     status: 'not-org-selecting',
     proof: {
       reason: 'OWN_LEASE_ROW_ONLY', file: 'services/scan-lease.ts', fn: 'renewReportingAge',
@@ -272,6 +323,7 @@ const AGGREGATES: Record<string, { evidence: Evidence[] }> = {
   'founding-member count (GET /api/organizations/founding-count)': {
     evidence: [
       { file: 'routes/organizations.routes.ts', pattern: /'\/founding-count'[\s\S]{0,500}\$\{DEMO_EXCLUSION_SQL\}/, why: 'the count applies the helper' },
+      { file: 'routes/organizations.routes.ts', pattern: /'\/founding-count'[\s\S]{0,600}\$\{ACTIVE_WORKSPACE_SQL\}/, why: 'the count leaves deleted workspaces out' },
     ],
   },
 };
@@ -364,6 +416,27 @@ describe('job demo exclusion inventory (real source)', () => {
       problems.push(...failingEvidence(entry.evidence).map((p) => `${key}: ${p}`));
     }
     expect(problems).toEqual([]);
+  });
+
+  it('every entry states what it does with a deleted workspace, and an exclusion\'s evidence holds', () => {
+    const problems: string[] = [];
+    for (const [key, { deleted }] of Object.entries(INVENTORY)) {
+      if (deleted?.status === 'excluded') {
+        for (const file of new Set(deleted.evidence.map((e) => e.file))) {
+          if (!ACTIVE_IMPORT.test(code(file))) problems.push(`${key}: ${file} does not import organizations/active-workspace`);
+        }
+        problems.push(...failingEvidence(deleted.evidence).map((p) => `${key}: ${p}`));
+      } else if (deleted?.status !== 'exception' || deleted.reason.trim().length <= 20) {
+        problems.push(`${key}: no deleted-workspace status with evidence or a written reason`);
+      }
+    }
+    expect(problems).toEqual([]);
+  });
+
+  it('a deleted-workspace "exception" is still one: once its file uses the rule, move it to "excluded" with evidence', () => {
+    expect(Object.entries(INVENTORY)
+      .filter(([key, { deleted }]) => deleted.status === 'exception' && ACTIVE_USE.test(code(key.split('#')[0])))
+      .map(([key]) => key)).toEqual([]);
   });
 
   it('every covered aggregate applies the shared helper', () => {

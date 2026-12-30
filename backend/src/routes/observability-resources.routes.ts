@@ -44,6 +44,8 @@ import { isPlatformAwsCredentialsUnavailable, PLATFORM_AWS_UNAVAILABLE_MESSAGE }
 import { clampPageSize, InvalidCursorError } from '../services/cloudwatch-pagination.util'
 import { InvalidTableQueryError, parseTableQuery, tableOf, TableQuery } from '../services/observability-table'
 import { awsErrorForLog } from '../utils/aws-error-log'
+import { isConnectionUseFailure } from '../services/aws-connection-failure'
+import { errorResponse, reportError } from '../services/error-reference'
 import { resolveMultiRegionDiscovery } from '../repositories/multi-region-switch.repository'
 
 const router = Router()
@@ -151,8 +153,8 @@ router.get('/resources', authenticateToken, async (req, res) => {
     const metrics = await cloudWatchService.getMetrics(organizationId, range, req.query.refresh === 'true')
     const snapshot = metrics?.observability
     if (!metrics || !snapshot) {
-      // One eligible account, yet no evaluation: its connection could not be used
-      // (for example the role could not be assumed). Not "not connected".
+      // One eligible account, yet no evaluation: its connection is broken (AWS refused
+      // the role, or it has no External ID). Not "not connected".
       return res.json({ success: true, data: { status: 'failed', reason: 'connection_failed', account_count: 1, multiple_accounts: false, ...empty, ...(await noSweepScope(organizationId)) } })
     }
     const { resources, pagination } = page(snapshot.rows, cursor, clampPageSize(req.query.pageSize))
@@ -185,6 +187,10 @@ router.get('/resources', authenticateToken, async (req, res) => {
   } catch (err) {
     if (isPlatformAwsCredentialsUnavailable(err)) {
       return res.status(503).json({ success: false, error: PLATFORM_AWS_UNAVAILABLE_MESSAGE })
+    }
+    // The role couldn't be used, but the connection isn't proven broken (PR-P2b).
+    if (isConnectionUseFailure(err)) {
+      return res.status(503).json(errorResponse(reportError('observability.resources', err, { context: { org: organizationId } })))
     }
     if (err instanceof AwsAccountAmbiguousError) {
       return res.json({ success: true, data: { ...multipleAccounts, account_count: null, ...(await noSweepScope(organizationId)) } })

@@ -104,6 +104,11 @@ export function awsErrorForLog(error: unknown): string {
   return details.length > 0 ? `${name} (${details.join(', ')})` : name;
 }
 
+/** A resource ARN for a log line: every 12-digit run (its account field, and an ID inside a name) keeps its last four digits only. */
+export function arnForLog(arn: string): string {
+  return arn.replace(/\d{12}/g, (id) => `…${id.slice(-4)}`);
+}
+
 /**
  * The `at …` frames of `error`'s stack, without its first line: that line repeats the
  * message. Nothing else of the stack is kept (no message, no `cause`, no `Caused by`).

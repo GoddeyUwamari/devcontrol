@@ -7,6 +7,7 @@ import { requireEnterprise } from '../middleware/subscription.middleware'
 import { SUPPORTED_SLIS, SUPPORTED_WINDOWS } from '../services/slo-evaluation'
 import { isPlatformAwsCredentialsUnavailable, PLATFORM_AWS_UNAVAILABLE_MESSAGE } from '../services/platform-sts'
 import { awsErrorForLog } from '../utils/aws-error-log'
+import { publicErrorText, reportError } from '../services/error-reference'
 
 /**
  * SLO 3A API. Every route enforces authenticateToken + requireEnterprise server-side —
@@ -109,9 +110,10 @@ export const createSloRoutes = (pool: Pool): Router => {
       if (isPlatformAwsCredentialsUnavailable(err)) {
         return res.status(503).json({ success: false, message: PLATFORM_AWS_UNAVAILABLE_MESSAGE })
       }
-      console.error('[SLO EVALUATE]', awsErrorForLog(err))
-      const status = err instanceof SloNotFoundError ? 404 : 500
-      return res.status(status).json({ success: false, message: err.message ?? 'Failed to evaluate SLO' })
+      if (err instanceof SloNotFoundError) return res.status(404).json({ success: false, message: 'SLO not found' })
+      // The evaluation reads CloudWatch: never the error's own text (PR-P2).
+      const failure = reportError('slo.evaluate', err, { context: { org: (req as any).user?.organizationId } })
+      return res.status(500).json({ success: false, message: publicErrorText(failure), code: failure.code, reference: failure.reference })
     }
   })
 

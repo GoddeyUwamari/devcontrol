@@ -10,7 +10,7 @@
  */
 import express from 'express';
 import http from 'http';
-import { Pool } from 'pg';
+import { Pool, PoolClient } from 'pg';
 import awsRoutes, { connectTestHooks, resetConnectTestHooks, CONNECT_SLOT_RESPONSES } from '../aws.routes';
 import { authService } from '../../services/auth.service';
 import { AWSResourceDiscoveryService } from '../../services/awsResourceDiscovery';
@@ -153,6 +153,26 @@ async function until(cond: () => boolean, ms = 5_000) {
 }
 /** Connections the application pool currently has checked out. */
 const checkedOut = () => appPool.totalCount - appPool.idleCount;
+/**
+ * Waits up to 2 s for the pool to have nothing checked out, and never throws:
+ * the assertion after it decides. A released connection is back in the pool only
+ * once its tenant tag reset has finished (config/database.ts), which can be after
+ * the response was sent. A connection still held after this is not such a release.
+ */
+const poolSettled = () => until(() => checkedOut() === 0, 2_000).catch(() => undefined);
+
+/**
+ * Time limit per attempt for the ~50 concurrent checks. It covers the workspace
+ * guard's database query as well as the STS call, so on a busy machine a short
+ * limit runs out before STS answers and the check gets a 503 instead of a 422.
+ */
+const CONCURRENT_CHECK_ATTEMPT_TIMEOUT_MS = 5_000;
+/** Responses per status code, e.g. {"422":49,"503":1}. */
+function statusCounts(responses: Response[]): string {
+  const counts: Record<string, number> = {};
+  for (const { status } of responses) counts[status] = (counts[status] ?? 0) + 1;
+  return JSON.stringify(counts);
+}
 
 describe('H1 layer 1: no pooled connection is held while AWS is called', () => {
   it('while 5 checks wait inside STS, the application pool has no connection checked out', async () => {
@@ -162,8 +182,8 @@ describe('H1 layer 1: no pooled connection is held while AWS is called', () => {
     const requests = owners.map((o) => connect(o.token));
     try {
       await until(() => gate.pending === 5);
-      // Let any in-flight release settle.
-      await new Promise((r) => setTimeout(r, 50));
+      // STS stays blocked until after the check, so a connection held during the AWS call is still out.
+      await poolSettled();
       expect(checkedOut()).toBe(0);
     } finally {
       gate.openAll();
@@ -176,7 +196,7 @@ describe('H1 layer 1: no pooled connection is held while AWS is called', () => {
     // Raise the per-process cap so ~50 checks really run together (layer 1 on its own).
     connectTestHooks.slots = new ConnectCheckSlots(50);
     connectTestHooks.roleCheckPolicy = {
-      maxElapsedMs: 3_000, attemptTimeoutMs: 1_000, baseDelayMs: 100, maxDelayMs: 200,
+      maxElapsedMs: 3_000, attemptTimeoutMs: CONCURRENT_CHECK_ATTEMPT_TIMEOUT_MS, baseDelayMs: 100, maxDelayMs: 200,
       random: () => 0.999999, now: Date.now,
       sleep: (ms, signal) => new Promise((resolve) => {
         const t = setTimeout(resolve, ms);
@@ -205,8 +225,57 @@ describe('H1 layer 1: no pooled connection is held while AWS is called', () => {
     expect(unrelated.every((s) => s === 200)).toBe(true);
 
     const results = await Promise.all(checks);
+    // Only when the next assertion is about to fail (console.error and console.warn are silenced here).
+    if (results.some((r) => r.status !== 422)) console.log(`H1 check responses by status: ${statusCounts(results)}`);
     expect(results.every((r) => r.status === 422)).toBe(true);
+    await poolSettled();
     expect(checkedOut()).toBe(0);
+  });
+
+  // The two tests above wait for the pool to settle. These prove the wait hides neither kind of held connection.
+  it('the check still fails for a connection held only while the AWS call is pending', async () => {
+    connectTestHooks.roleCheckPolicy = longAttempt;
+    const gate = gateSts();
+    const gatedSend = mockStsSend.getMockImplementation()!;
+    // An STS call that holds a pooled connection until it returns.
+    mockStsSend.mockImplementation(async (...args: unknown[]) => {
+      const held = await appPool.connect();
+      try {
+        return await gatedSend(...args);
+      } finally {
+        held.release();
+      }
+    });
+    const request = connect((await member('owner')).token);
+    try {
+      await until(() => gate.pending === 1);
+      await poolSettled();
+      expect(() => expect(checkedOut()).toBe(0)).toThrow();
+      expect(checkedOut()).toBe(1);
+    } finally {
+      gate.openAll();
+      expect((await request).status).toBe(201);
+    }
+    // Held only during the call: it went back once the call returned.
+    await poolSettled();
+    expect(checkedOut()).toBe(0);
+  });
+
+  it('the check still fails for a connection that is never released', async () => {
+    connectTestHooks.roleCheckPolicy = longAttempt;
+    let leaked: PoolClient | undefined;
+    mockStsSend.mockImplementation(async () => {
+      leaked = await appPool.connect();
+      return {};
+    });
+    try {
+      expect((await connect((await member('owner')).token)).status).toBe(201);
+      await poolSettled();
+      expect(() => expect(checkedOut()).toBe(0)).toThrow();
+      expect(checkedOut()).toBe(1);
+    } finally {
+      leaked?.release();
+    }
   });
 });
 
@@ -256,7 +325,7 @@ describe('H1 layer 2: single-flight per authenticated organization', () => {
     const owner = await member('owner');
     connectTestHooks.roleCheckPolicy = { ...longAttempt, attemptTimeoutMs: 5_000 };
     // refusal from AWS
-    mockStsSend.mockRejectedValueOnce(Object.assign(new Error('x'), { name: 'ValidationError' }));
+    mockStsSend.mockRejectedValueOnce(Object.assign(new Error('x'), { name: 'NoSuchEntity' }));
     expect((await connect(owner.token)).status).toBe(422);
     // client disconnect mid-check
     const gate = gateSts();

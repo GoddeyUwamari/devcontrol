@@ -166,7 +166,7 @@ describe('C4b: EC2 rightsizing rows', () => {
     expect(brief(rows)).toEqual([`${BUSY}:${ISSUE_EC2_RIGHTSIZING}:ACTIVE`, `${QUIET}:${ISSUE_EC2_IDLE_INSTANCE}:ACTIVE`]);
     const rightsizing = rows.find((r) => r.issue === ISSUE_EC2_RIGHTSIZING)!;
     expect(rightsizing.potential_savings).toBe('0.00');
-    expect(rightsizing.metadata).not.toHaveProperty('savings_basis');
+    expect(rightsizing.metadata.savings_basis).toBe('aws_estimate');
     expect(rightsizing.metadata.ec2_rightsizing.aws_compute_optimizer_estimate).toMatchObject({ on_demand_monthly: { currency: 'USD', value: 70.08 }, counted_in_totals: false });
     expect(savingsFigure(rightsizing)).toEqual({ kind: 'none' });
     const breakdown = await repository.getActiveSavingsBreakdown(orgId);

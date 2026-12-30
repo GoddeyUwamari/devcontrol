@@ -51,6 +51,7 @@ import { withReadRegion } from '../slo-evaluation'
 import { MULTI_REGION_SWITCH_STATEMENT } from '../../repositories/multi-region-switch.repository'
 import { ensureSharedFixtureTable } from '../../routes/__tests__/shared-fixture-tables'
 import { deleteFleetOrgs, fakeClients, insertFleetOrg, OTHER_ACCOUNT_ID, type FleetResource } from '../../routes/__tests__/observability-fleet-fixture'
+import { noAccountError } from '../../__tests__/helpers/aws-connection-errors'
 
 const pool = new Pool({
   host: process.env.DB_HOST || 'localhost',
@@ -219,7 +220,7 @@ beforeEach(() => {
   }) as any)
   jest.spyOn(AWSClientFactory, 'createClients').mockImplementation(async (organizationId: string) => {
     const ws = [...wsByOrg.values()].find((w) => w.orgId === organizationId)
-    if (!ws) throw new Error('AWS_NOT_CONNECTED: placeholder')
+    if (!ws) throw noAccountError()
     return ws.clients
   })
   jest.spyOn(awsCostService, 'fetchMonthlyCosts').mockResolvedValue({ total: 0 } as any)

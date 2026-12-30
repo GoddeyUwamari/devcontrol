@@ -43,6 +43,8 @@ export default function BillingPage() {
   const canManageBilling = useIsBillingAdmin();
   const [subscription, setSubscription] = useState<Subscription | null>(null);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
+  // The server's text when this person may not see invoices (owners and admins only).
+  const [invoicesDenied, setInvoicesDenied] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [usageLoading, setUsageLoading] = useState(true);
   const [portalLoading, setPortalLoading] = useState(false);
@@ -65,6 +67,7 @@ export default function BillingPage() {
         setSubscription(subResult.data);
       }
 
+      setInvoicesDenied(invResult.accessDenied ?? null);
       if (invResult.success && invResult.data) {
         setInvoices(invResult.data);
       }
@@ -316,6 +319,12 @@ export default function BillingPage() {
                     {awsResources !== null && resourceLimit !== null && (
                       <Progress value={resourceUsagePercent} className="h-2" />
                     )}
+                    {/* L7 (F1, F2): directly under the bar, before the PR-6 lines, whose locked order is unchanged. */}
+                    {awsResources !== null && resourceLimit !== null && (
+                      <p className="text-xs text-muted-foreground" data-testid="billing-regions-line">
+                        {PLAN_COUNT_COPY.regionsCounted}
+                      </p>
+                    )}
                     {awsResources !== null && (awsResources.notCountedFromEarlierScans ?? 0) > 0 && (
                       <p className="text-xs text-muted-foreground" data-testid="billing-earlier-scan-line">
                         {EARLIER_SCAN_COPY.billingLine}
@@ -426,7 +435,7 @@ export default function BillingPage() {
           </Card>
 
           {/* Invoices */}
-          <InvoiceList invoices={invoices} managed={managed} />
+          <InvoiceList invoices={invoices} managed={managed} accessDenied={invoicesDenied} />
         </div>
       </div>
 

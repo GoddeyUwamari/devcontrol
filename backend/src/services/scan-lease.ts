@@ -45,6 +45,7 @@ import { hostname } from 'os';
 import { ClientBase, PoolClient } from 'pg';
 import { awsConnectionIdentity, findEligibleAwsAccount, isAwsAccountAmbiguous } from '../repositories/aws-accounts.repository';
 import { parseAccountIdFromArn } from './aws-client-factory.service';
+import { awsAccountLast4 } from '../utils/awsAccountId';
 import { lockConnectionShared } from './aws-connection-fence';
 
 /**
@@ -161,7 +162,7 @@ export function isLeaseLost(err: unknown): err is LeaseLostError {
 
 function describeKey(key: LeaseKey): string {
   return key.table === 'aws_scan_leases'
-    ? `scan lease (org ${key.organizationId}, account ${key.awsAccountId}, ${key.scanKind})`
+    ? `scan lease (org ${key.organizationId}, account …${awsAccountLast4(key.awsAccountId) ?? 'unknown'}, ${key.scanKind})`
     : `job lease (org ${key.organizationId}, ${key.jobName})`;
 }
 
@@ -563,6 +564,23 @@ export class LeaseHeartbeat {
   /** Throws LeaseLostError once the lease is known lost; the worker stops at that point. */
   checkpoint(): void {
     if (this.lossReason) throw new LeaseLostError(this.lossReason, this.lease.key);
+  }
+
+  /**
+   * checkpoint(), after reading the work's connection now instead of waiting for the
+   * next renewal: throws at once when it is no longer the active one (deleting the
+   * workspace retires it). For the start of a phase of AWS calls. A read that fails
+   * is logged and leaves the answer to the heartbeat, which counts its own failures.
+   */
+  async recheck(): Promise<void> {
+    this.checkpoint();
+    try {
+      const active = await this.onOwnConnection((client) => this.bounded(client, () => this.connectionActive(client)));
+      if (!active) this.markLost('account_changed');
+    } catch (error: unknown) {
+      console.error(`[ScanLease] Connection check of ${describeKey(this.lease.key)} failed; the heartbeat decides:`, errorMessage(error));
+    }
+    this.checkpoint();
   }
 
   /** Stops renewing; an in-flight renewal is awaited (it is bounded, so this returns). Does not release. */

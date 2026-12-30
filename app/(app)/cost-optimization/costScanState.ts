@@ -86,8 +86,28 @@ export const SAFE_RUN_MESSAGES: readonly string[] = [
   'AWS Cost Explorer or CloudWatch is not enabled for this account.',
 ]
 
+/**
+ * The texts of a run that couldn't use the AWS connection, which the backend sends with a
+ * reference after them (config/public-error-messages.ts there: the same words, pinned by
+ * costScanState.test.ts). Matched exactly, with a reference and nothing else.
+ */
+export const SAFE_RUN_MESSAGES_WITH_REFERENCE: readonly string[] = [
+  "AWS refused this request because DevControl's role doesn't have permission for it. Update the DevControl role in your AWS account, then try again. If your organization's AWS policies block this permission, ask your AWS administrator.",
+  "DevControl couldn't use its role in your AWS account. Check that the DevControl role still exists and hasn't been changed. If it was removed, or you need to set the connection up again, contact support with the reference.",
+  'AWS is limiting requests right now. This is temporary. Wait a few minutes, then try again.',
+  "AWS was unavailable or didn't answer in time. This is usually temporary. Wait a few minutes, then try again.",
+  'AWS returned an error for this request. Try again. If it keeps happening, contact support with the reference.',
+  'Something went wrong while DevControl was handling this. Try again. If it keeps happening, contact support with the reference.',
+  "This failed earlier. Details of failures from before this update aren't shown. Run it again to get a current result.",
+  "AWS refused this request because of a timing problem on DevControl's side. Your AWS account doesn't need any change. Try again. If it keeps happening, contact support with the reference.",
+  "AWS refused this request because this AWS account hasn't turned on this service or this Region. Turn it on in the AWS console, then try again.",
+]
+const REFERENCE_SUFFIX = / Reference: DC-[BCDFGHJKLMNPQRSTVWXZ]{12}\.$/
+
 export function safeRunMessage(message: string | null | undefined): string | null {
-  return typeof message === 'string' && SAFE_RUN_MESSAGES.includes(message) ? message : null
+  if (typeof message !== 'string') return null
+  if (SAFE_RUN_MESSAGES.includes(message)) return message
+  return REFERENCE_SUFFIX.test(message) && SAFE_RUN_MESSAGES_WITH_REFERENCE.includes(message.replace(REFERENCE_SUFFIX, '')) ? message : null
 }
 
 function state(key: CostScanStateKey, extra: Partial<CostScanState> = {}): CostScanState {

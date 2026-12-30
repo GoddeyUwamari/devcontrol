@@ -145,8 +145,8 @@ describe('outcomes', () => {
     expect(outcomeOfEnrollment(enrollment)).toMatchObject({ call: 'succeeded', enrollment, readiness });
   });
   it('the scan\'s reads map to the same readiness', () => {
-    expect(outcomeOfRead({ state: 'available', records: [], resourceErrorIdentifiers: [] }).readiness).toBe('available');
-    expect(outcomeOfRead({ state: 'available', enrollment: 'active_not_ready', records: [], resourceErrorIdentifiers: [] }).readiness).toBe('active_not_ready');
+    expect(outcomeOfRead({ state: 'available', records: [], idleRecords: [], resourceErrorIdentifiers: [], idleResourceErrorIdentifiers: [] }).readiness).toBe('available');
+    expect(outcomeOfRead({ state: 'available', enrollment: 'active_not_ready', records: [], idleRecords: [], resourceErrorIdentifiers: [], idleResourceErrorIdentifiers: [] }).readiness).toBe('active_not_ready');
     expect(outcomeOfRead({ state: 'not_enrolled' })).toEqual(NOT_ENROLLED);
     expect(outcomeOfRead({ state: 'enrollment_pending' }).readiness).toBe('enrollment_pending');
     expect(outcomeOfRead({ state: 'enrollment_failed' }).readiness).toBe('enrollment_failed');

@@ -10,7 +10,7 @@ import { getModelClient, streamModelText } from './ai/model-client';
 import type { EvidenceBundle } from './ai/evidence/types';
 import { collectedSectionOf } from './ai/evidence/budget';
 import type { CpuTelemetryEvidence } from './ai/evidence/providers/operations';
-import { INVENTORY_ESTIMATE_RULE, LOW_ACTIVITY_FINDING_RULE, renderEvidence, statusPhrase, UNTRUSTED_TEXT_RULE } from './ai/evidence/render';
+import { ACCOUNT_ID_RULE, INVENTORY_ESTIMATE_RULE, LOW_ACTIVITY_FINDING_RULE, renderEvidence, statusPhrase, UNTRUSTED_TEXT_RULE } from './ai/evidence/render';
 import { EXCLUDED_GROUP_TEXT, INVENTORY_PRICE_BASIS, inventoryRunRateCoverageText, inventoryTotalBasis } from './inventory-cost';
 import {
   CONTEXT_STATE_LABELS,
@@ -394,6 +394,7 @@ If context is empty, state clearly what's missing.
 - When context directly states a fact, state it with full confidence — don't
   add hedging to facts that are actually in the context.
 - ${UNTRUSTED_TEXT_RULE}
+- ${ACCOUNT_ID_RULE}
 - ${LOW_ACTIVITY_FINDING_RULE}
 - ${INVENTORY_ESTIMATE_RULE}
 
@@ -736,7 +737,8 @@ ${renderEvidence(context.evidence, { except: CHAT_FORMATTED_PROVIDERS, style: 'p
    */
   async *chat(
     messages: ChatMessage[],
-    context: ChatContext
+    context: ChatContext,
+    organizationId: string
   ): AsyncGenerator<string> {
     // If no API key, return fallback response
     if (!getModelClient()) {
@@ -744,8 +746,8 @@ ${renderEvidence(context.evidence, { except: CHAT_FORMATTED_PROVIDERS, style: 'p
       return;
     }
 
-    // MA-D13: the model is told "ending 1234", never a full AWS account ID, in
-    // the context and in the conversation itself.
+    // MA-D13: the model gets an account's last four digits, never a full AWS
+    // account ID, in the context and in the conversation itself.
     const visible = hideAwsAccountIds({ context, messages });
     const contextString = this.formatContext(visible.context);
 
@@ -755,7 +757,7 @@ ${renderEvidence(context.evidence, { except: CHAT_FORMATTED_PROVIDERS, style: 'p
       content: index === 0 && m.role === 'user' ? `${contextString}\n\nUser question: ${m.content}` : m.content,
     }));
 
-    const stream = streamModelText('chat', 'ai_chat', { system: this.getSystemPrompt(), messages: messagesWithContext });
+    const stream = streamModelText('chat', 'ai_chat', { organizationId, system: this.getSystemPrompt(), messages: messagesWithContext });
     let streamedText = false;
     let step = await stream.next();
     try {
@@ -910,10 +912,11 @@ Please ask a more specific question about costs, resources, or optimization oppo
    */
   async chatSync(
     messages: ChatMessage[],
-    context: ChatContext
+    context: ChatContext,
+    organizationId: string
   ): Promise<string> {
     const chunks: string[] = [];
-    for await (const chunk of this.chat(messages, context)) {
+    for await (const chunk of this.chat(messages, context, organizationId)) {
       chunks.push(chunk);
     }
     return chunks.join('');

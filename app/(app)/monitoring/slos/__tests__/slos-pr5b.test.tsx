@@ -54,6 +54,17 @@ function renderPage() {
 /** A tile, by its uppercase label (a card badge may carry the same word). */
 const tile = (label: string) => screen.getAllByText(label).find((el) => el.tagName === 'P' && el.className.includes('uppercase'))!.parentElement as HTMLElement
 
+describe('PR-P2b: a status this page does not know', () => {
+  it.each(['connection_failed', 'something_new', '', 'constructor', undefined])('%s: a neutral "Couldn\'t check", no crash, no value, counted as unresolved', async (status) => {
+    m.items = [item('u', 'lambda', 'checkout-handler', { status }), item('ok', 'ec2', 'i-0aaaaaaaaaaaaaaaa', { status: 'healthy', observedValue: 100, errorBudget: OK_BUDGET })]
+    renderPage()
+    expect(await screen.findByText("Couldn't check")).toHaveClass('bg-slate-100', 'text-slate-600')
+    // The page is whole: the other SLO is still shown.
+    expect(screen.getByText('SLO ok')).toBeInTheDocument()
+    expect(tile('Unresolved')).toHaveTextContent('1')
+  })
+})
+
 describe('PR-5b: SLO cards', () => {
   it('check_failed: amber "Couldn\'t check" and the locked sentence; never a value', async () => {
     m.items = [item('f', 'lambda', 'checkout-handler', { status: 'check_failed', resourceRegion: HOME, homeRegion: HOME })]

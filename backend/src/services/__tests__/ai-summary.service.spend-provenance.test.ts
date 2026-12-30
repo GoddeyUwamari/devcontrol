@@ -399,7 +399,7 @@ describe('Dashboard AI summary -- tenant and caching', () => {
     const fingerprint = jest.spyOn(contextContract, 'evidenceFingerprint');
     await new AISummaryService().getSummary(ORG);
     expect(fingerprint).toHaveBeenCalledTimes(1);
-    expect(fingerprint.mock.calls[0][0].promptVersion).toBe('dashboard-summary-v8');
+    expect(fingerprint.mock.calls[0][0].promptVersion).toBe('dashboard-summary-v9');
   });
 
   it('caches per organization on the evidence fingerprint', async () => {

@@ -263,10 +263,10 @@ describe('4. the entry points are the two HTTP routers', () => {
 
   // Review N-1: any form of reference to the module -- `from` (named, namespace, default,
   // re-export), side-effect import, require() and dynamic import() -- not only named imports.
-  it('only the two routers and two helpers reference remediation.service, and the helpers only by named import without RemediationService', () => {
+  it('only the two routers and three helpers reference remediation.service, and the helpers only by named import without RemediationService', () => {
     const MODULE_REFERENCE = /(?:\bfrom|\bimport|\brequire)\s*\(?\s*['"`][^'"`]*\/remediation\.service(?:\.[cm]?[jt]s)?['"`]/g;
     const NAMED_IMPORT = /\bimport\s+(?:type\s+)?\{([^}]*)\}\s*from\s*['"][^'"]*\/remediation\.service(?:\.[cm]?[jt]s)?['"]/g;
-    const HELPERS = ['services/remediation-public-message.ts', 'services/services-intelligence.service.ts'];
+    const HELPERS = ['services/remediation-log.ts', 'services/remediation-public-message.ts', 'services/services-intelligence.service.ts'];
     const referencing = files.filter((file) => file !== SERVICE_FILE && Array.from(fs.readFileSync(file, 'utf8').matchAll(MODULE_REFERENCE)).length > 0).map(rel).sort();
     expect(referencing).toEqual(['controllers/cost-recommendations.controller.ts', 'routes/remediation.routes.ts', ...HELPERS].sort());
     for (const helper of HELPERS) {

@@ -12,6 +12,7 @@
 import { EventEmitter } from 'events';
 import { leaseRequestClient } from '../../middleware/request-lifecycle';
 import { setModelClientForTests } from '../../services/ai/model-client';
+import { setConnectionReaderForTests } from '../../services/ai/account-id-guard';
 import { fakeModel } from '../../services/ai/__tests__/fake-model';
 import { AIReportsController } from '../ai-reports.controller';
 import { AIReportGeneratorService } from '../../services/ai-report-generator.service';
@@ -49,12 +50,14 @@ const chatContext = {
 } as never;
 
 beforeEach(() => {
+  setConnectionReaderForTests(async () => []);
   jest.spyOn(console, 'log').mockImplementation(() => undefined);
   jest.spyOn(console, 'warn').mockImplementation(() => undefined);
   jest.spyOn(console, 'error').mockImplementation(() => undefined);
 });
 
 afterEach(() => {
+  setConnectionReaderForTests(undefined);
   setModelClientForTests(undefined);
   jest.useRealTimers();
   jest.restoreAllMocks();

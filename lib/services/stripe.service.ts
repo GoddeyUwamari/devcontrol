@@ -16,6 +16,7 @@ import {
   BillingInterval,
 } from '@/types/billing';
 import { logError } from '@/lib/safe-log';
+import { billingAccessDeniedText } from '@/lib/billing/access-denied';
 
 /**
  * Create a Stripe Checkout session and redirect to checkout
@@ -70,6 +71,8 @@ export async function getInvoices(): Promise<InvoicesResponse> {
     const response = await api.get<InvoicesResponse>('/api/stripe/invoices');
     return response.data;
   } catch (error: any) {
+    const accessDenied = billingAccessDeniedText(error);
+    if (accessDenied !== null) return { success: false, error: accessDenied, accessDenied };
     logError('Error getting invoices', error);
     return {
       success: false,

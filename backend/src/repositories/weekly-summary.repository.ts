@@ -11,6 +11,8 @@
 
 import { Pool, PoolClient } from 'pg';
 import awsCostService from '../services/aws-cost.service';
+import { classifyAwsFailure } from '../services/aws-connection-failure';
+import { CONNECTION_BROKEN_REASON } from '../services/aws-connection-messages';
 import {
   collectSection,
   notConnected,
@@ -28,6 +30,7 @@ import { connectionChecksView, readConnectionChecksOrNull } from './aws-connecti
 import { latestAnalysisRuns } from './cost-analysis-runs.repository';
 import { rightsizingVisibleFor, visibleRunChecks } from '../services/cost-finding-visibility';
 import { DEMO_EXCLUSION_SQL } from '../demo/demo-workspace';
+import { ACTIVE_WORKSPACE_SQL } from '../organizations/active-workspace';
 import type { HealthDisplay } from '../services/connection-health';
 import { getOrganizationEntitlement, organizationHasEntitlement } from '../middleware/subscription.middleware';
 import { PLAN_NAME } from '../config/plan-names';
@@ -86,6 +89,12 @@ export interface WeeklyTrendDay {
 /** The 30-day daily trend, in date order: it covers this week's 7 days and the same weekdays of the week before. */
 export interface WeeklyCostTrendEvidence {
   days: WeeklyTrendDay[];
+  /**
+   * Only when today's cached billing scope says the bill is consolidated: how
+   * many AWS accounts it covers now, and when that was read. Absent when it is
+   * one account, not known or out of date.
+   */
+  consolidatedBill?: { accountCount: number; asOf: string };
 }
 
 export interface WeeklySecurityEvidence {
@@ -249,6 +258,15 @@ const COST_EXPLORER_SCOPE: CostExplorerScope = {
   regions: 'all',
 };
 
+/** The cached consolidated bill (no AWS request), or null: a failed lookup never costs the email its spend. */
+async function cachedConsolidatedBill(organizationId: string): Promise<{ accountCount: number; asOf: string } | null> {
+  try {
+    return (await awsCostService.currentConsolidatedBill(organizationId)) ?? null;
+  } catch {
+    return null;
+  }
+}
+
 function isoDay(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
 }
@@ -305,7 +323,7 @@ export function weeklySummaryPeriod(now: Date): WeeklySummaryPeriod {
 const WEEKLY_SUMMARY_RECIPIENT_PREDICATES = `om.role = 'owner'
          AND om.is_active = true
          AND om.joined_at IS NOT NULL
-         AND o.deleted_at IS NULL
+         AND ${ACTIVE_WORKSPACE_SQL}
          AND u.deleted_at IS NULL
          AND u.email IS NOT NULL
          AND u.email_weekly_summary = true
@@ -545,21 +563,25 @@ export class WeeklySummaryRepository {
    * Dashboard's source and cache, so the email sees the same points and the
    * same per-day reportState (trend-lag rule, costReportStates()). Nothing is
    * reclassified, filled or summed here. A failed read is an error section,
-   * never $0; AWS_NOT_CONNECTED (no eligible account) is not_connected.
+   * never $0; only an organization with no eligible account is not_connected.
    */
-  getCostTrendSection(organizationId: string): Promise<ContextSection<WeeklyCostTrendEvidence>> {
-    return collectSection<WeeklyCostTrendEvidence>(
+  async getCostTrendSection(organizationId: string): Promise<ContextSection<WeeklyCostTrendEvidence>> {
+    let broken = false;
+    const collected = await collectSection<WeeklyCostTrendEvidence>(
       { source: TREND_SOURCE, provenance: 'actual', scope: COST_EXPLORER_SCOPE },
       async () => {
         let trend;
         try {
           trend = await awsCostService.fetchCostTrend(organizationId, '30d');
         } catch (error: any) {
-          if (String(error?.message ?? '').startsWith('AWS_NOT_CONNECTED')) return { state: 'not_connected', reason: NOT_CONNECTED_REASON };
+          const { class: failure } = classifyAwsFailure(error);
+          if (failure === 'never_connected') return { state: 'not_connected', reason: NOT_CONNECTED_REASON };
+          broken = failure === 'connection_broken';
           throw error;
         }
         if (trend.length === 0) return { state: 'unavailable', reason: 'AWS Cost Explorer returned no daily data' };
         const asOf = await awsCostService.getCostTrendFetchedAt(organizationId, '30d');
+        const consolidatedBill = await cachedConsolidatedBill(organizationId);
         return {
           state: 'available',
           asOf,
@@ -570,10 +592,12 @@ export class WeeklySummaryRepository {
               reportState: point.reportState ?? null,
               byService: Array.isArray(point.byService) ? point.byService : null,
             })),
+            ...(consolidatedBill ? { consolidatedBill } : {}),
           },
         };
       }
     );
+    return broken ? { ...collected, reason: CONNECTION_BROKEN_REASON } : collected;
   }
 
   /**

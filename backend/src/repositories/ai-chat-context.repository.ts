@@ -46,6 +46,8 @@ import { defaultEvidenceRegistry } from '../services/ai/evidence/providers';
 import { topicsForConversation } from '../services/ai/evidence/select';
 import { aggregateInventoryRows, inventoryCostColumns, inventoryRunRateCoverageText, PRICED_RESOURCES_UNIT } from '../services/inventory-cost';
 import { awsErrorForLog } from '../utils/aws-error-log';
+import { classifyAwsFailure } from '../services/aws-connection-failure';
+import { CONNECTION_BROKEN_REASON } from '../services/aws-connection-messages';
 
 /** The cached billing scope, or unknown when the lookup isn't there or fails: a scope is never claimed on an error. */
 async function cachedBillingScopeOrUnknown(organizationId: string): Promise<BillingScope> {
@@ -502,16 +504,19 @@ export class AIChatContextRepository {
         : { state: 'error', reason: 'Cost Explorer returned no usable total', code: 'cost_explorer_failed' };
     } catch (error: any) {
       console.error('[AI Chat Context] Error getting live cost data:', awsErrorForLog(error));
-      // AWSCostService.createForOrg() throws AWS_NOT_CONNECTED when the org has
-      // no active aws_accounts row -- nothing to query, not a failed query. A
+      // never_connected: the org has no active aws_accounts row -- nothing to
+      // query, not a failed query. A broken connection says so (PR-P2b). A
       // response without the requested cost metric is unavailable, never $0
       // (DAY1-D17).
       // Cost Explorer not enabled, or its data not ready yet (F2/F3, classifyCostExplorerError on
       // the month to date): unavailable with its own code, never "the request failed". Every other
       // failure, throttling included, keeps today's code and text (F6).
       const ceKind = classifyCostExplorerError(error, 'month_to_date');
-      costExplorer = String(error?.message ?? '').startsWith('AWS_NOT_CONNECTED')
+      const { class: failure } = classifyAwsFailure(error);
+      costExplorer = failure === 'never_connected'
         ? { state: 'unavailable', reason: 'no connected AWS account', code: 'not_connected' }
+        : failure === 'connection_broken'
+        ? { state: 'error', reason: CONNECTION_BROKEN_REASON, code: 'cost_explorer_failed' }
         : isCostMetricMissingError(error)
           ? { state: 'unavailable', reason: 'the Cost Explorer response did not include the expected cost metric', code: 'cost_metric_missing' }
           : isCostExplorerNotReady(ceKind)

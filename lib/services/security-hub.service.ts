@@ -25,7 +25,10 @@ export interface SecurityHubCapability {
   syncStatus: SecurityHubSyncStatus;
   checkedAt: string | null;
   error: string | null;
-  enabledStandards: Array<{ standardsArn: string; standardsSubscriptionArn: string; name: string; enabled: boolean }>;
+  /** The failure's stable code, and the reference support can look up. */
+  errorCode?: string;
+  errorReference?: string;
+  enabledStandards: Array<{ key: string | null; name: string | null; enabled: boolean }>;
 }
 
 export interface FrameworkCoverage {
@@ -124,6 +127,7 @@ class SecurityHubService {
         syncStatus: data.syncStatus,
         checkedAt: data.checkedAt,
         error: data.error,
+        ...(data.errorCode ? { errorCode: data.errorCode, errorReference: data.errorReference } : {}),
         enabledStandards: data.enabledStandards ?? [],
       };
     } catch (error) {

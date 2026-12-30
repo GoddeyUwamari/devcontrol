@@ -9,7 +9,8 @@ import { AwsAccountNotConnectedError } from '../repositories/aws-accounts.reposi
 import { AWS_NOT_CONNECTED_CODE, AWS_NOT_CONNECTED_MESSAGE } from '../services/aws-connection-messages';
 import { infrastructureStatusFor } from '../utils/infrastructureRow';
 import { inventoryCostOfResourceRow } from '../services/inventory-cost';
-import { awsErrorForLog } from '../utils/aws-error-log';
+import { classifyCostExplorerError } from '../services/cost-explorer-errors';
+import { errorResponse, reportError } from '../services/error-reference';
 
 const repository = new InfrastructureRepository();
 const awsRepository = new AWSResourcesRepository(pool);
@@ -254,23 +255,15 @@ export class InfrastructureController {
           return;
         }
 
-        // Check if it's a Cost Explorer not enabled error
-        if (error.message && error.message.includes('not enabled')) {
-          const response: ApiResponse = {
-            success: false,
-            error: 'AWS Cost Explorer is not enabled. Please enable it in your AWS account.',
-          };
-          res.status(503).json(response);
+        // Cost Explorer was never turned on: AWS's own phrase for it, nothing looser.
+        if (classifyCostExplorerError(error, 'cost_range') === 'not_enabled') {
+          res.status(503).json(errorResponse(reportError('infrastructure.sync_aws', error, { code: 'cost_explorer_not_enabled', context: { org: organizationId } })));
           return;
         }
 
-        // Generic AWS API error
-        console.error('AWS API error:', awsErrorForLog(error));
-        const response: ApiResponse = {
-          success: false,
-          error: `AWS API error: ${error.message || 'Unknown error'}`,
-        };
-        res.status(502).json(response);
+        // Any other failure: a code, its fixed text and a reference. AWS's own text
+        // (which can name the role ARN and account) goes nowhere; the safe detail is logged.
+        res.status(502).json(errorResponse(reportError('infrastructure.sync_aws', error, { context: { org: organizationId } })));
         return;
       }
 
@@ -318,7 +311,7 @@ export class InfrastructureController {
         // The connection changed (or went away) after the costs were fetched: they
         // belong to no current connection, so nothing was stored.
         if (isConnectionChanged(error)) {
-          res.status(409).json({ success: false, code: AWS_NOT_CONNECTED_CODE, error: AWS_NOT_CONNECTED_MESSAGE });
+          res.status(409).json(errorResponse(reportError('infrastructure.sync_aws', error, { code: 'connection_changed', context: { org: organizationId } })));
           return;
         }
         throw error;
@@ -338,12 +331,7 @@ export class InfrastructureController {
 
       res.json(response);
     } catch (error) {
-      console.error('Error syncing AWS resources:', awsErrorForLog(error));
-      const response: ApiResponse = {
-        success: false,
-        error: 'Failed to sync AWS resources',
-      };
-      res.status(500).json(response);
+      res.status(500).json(errorResponse(reportError('infrastructure.sync_aws', error, { context: { org: req.organizationId } })));
     }
   }
 }

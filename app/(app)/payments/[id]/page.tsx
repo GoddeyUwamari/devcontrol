@@ -13,6 +13,7 @@ import { useState } from 'react';
 import { Breadcrumb } from '@/components/navigation/breadcrumb';
 import { BackButton } from '@/components/navigation/back-button';
 import { useIsBillingAdmin } from '@/lib/hooks/use-current-role';
+import { BillingAccessDeniedError } from '@/lib/billing/access-denied';
 
 export default function PaymentDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
@@ -102,7 +103,8 @@ export default function PaymentDetailPage({ params }: { params: Promise<{ id: st
         <BackButton href="/payments" label="Back to Payments" />
         <Card>
           <CardContent className="p-12 text-center">
-            <p className="text-red-500">Failed to load payment</p>
+            {/* Refused, not failed: the server's text alone. */}
+            {!(error instanceof BillingAccessDeniedError) && <p className="text-red-500">Failed to load payment</p>}
             <p className="text-sm text-muted-foreground mt-2">
               {error instanceof Error ? error.message : 'Unknown error'}
             </p>

@@ -14,6 +14,7 @@ import { Pool } from 'pg';
 import { AIChatContextRepository } from '../ai-chat-context.repository';
 import awsCostService from '../../services/aws-cost.service';
 import { AIChatService, ChatContext } from '../../services/ai-chat.service';
+import { noAccountError } from '../../__tests__/helpers/aws-connection-errors';
 
 function dbConfig() {
   return {
@@ -87,7 +88,7 @@ describe('AIChatContextRepository -- discovery freshness', () => {
     const orgId = await insertOrg();
     const completedAt = new Date('2026-09-06T05:00:00.000Z');
     await insertDiscoveryJob(orgId, 'completed', completedAt);
-    jest.spyOn(awsCostService, 'fetchMonthlyCosts').mockRejectedValue(new Error('AWS_NOT_CONNECTED'));
+    jest.spyOn(awsCostService, 'fetchMonthlyCosts').mockRejectedValue(noAccountError());
     jest.spyOn(awsCostService, 'fetchCostTrend').mockResolvedValue([]);
 
     const context = await contextRepo.gatherContext(orgId);
@@ -100,7 +101,7 @@ describe('AIChatContextRepository -- discovery freshness', () => {
   it('a still-running (not yet completed) job is "unavailable" with no timestamp', async () => {
     const orgId = await insertOrg();
     await insertDiscoveryJob(orgId, 'running', null);
-    jest.spyOn(awsCostService, 'fetchMonthlyCosts').mockRejectedValue(new Error('AWS_NOT_CONNECTED'));
+    jest.spyOn(awsCostService, 'fetchMonthlyCosts').mockRejectedValue(noAccountError());
     jest.spyOn(awsCostService, 'fetchCostTrend').mockResolvedValue([]);
 
     const context = await contextRepo.gatherContext(orgId);
@@ -113,7 +114,7 @@ describe('AIChatContextRepository -- discovery freshness', () => {
   it('a failed job is "unavailable" with no timestamp', async () => {
     const orgId = await insertOrg();
     await insertDiscoveryJob(orgId, 'failed', null);
-    jest.spyOn(awsCostService, 'fetchMonthlyCosts').mockRejectedValue(new Error('AWS_NOT_CONNECTED'));
+    jest.spyOn(awsCostService, 'fetchMonthlyCosts').mockRejectedValue(noAccountError());
     jest.spyOn(awsCostService, 'fetchCostTrend').mockResolvedValue([]);
 
     const context = await contextRepo.gatherContext(orgId);
@@ -125,7 +126,7 @@ describe('AIChatContextRepository -- discovery freshness', () => {
 
   it('no discovery job at all is "unavailable", never a fabricated timestamp', async () => {
     const orgId = await insertOrg();
-    jest.spyOn(awsCostService, 'fetchMonthlyCosts').mockRejectedValue(new Error('AWS_NOT_CONNECTED'));
+    jest.spyOn(awsCostService, 'fetchMonthlyCosts').mockRejectedValue(noAccountError());
     jest.spyOn(awsCostService, 'fetchCostTrend').mockResolvedValue([]);
 
     const context = await contextRepo.gatherContext(orgId);
@@ -161,7 +162,7 @@ describe('AIChatContextRepository -- cost provenance (actual / estimated / unava
     const completedAt = new Date('2026-09-06T04:00:00.000Z');
     await insertDiscoveryJob(orgId, 'completed', completedAt);
     await insertAwsResourceWithEstimate(orgId, 42);
-    jest.spyOn(awsCostService, 'fetchMonthlyCosts').mockRejectedValue(new Error('AWS_NOT_CONNECTED: no account'));
+    jest.spyOn(awsCostService, 'fetchMonthlyCosts').mockRejectedValue(noAccountError());
     jest.spyOn(awsCostService, 'fetchCostTrend').mockResolvedValue([]);
 
     const context = await contextRepo.gatherContext(orgId);
@@ -174,7 +175,7 @@ describe('AIChatContextRepository -- cost provenance (actual / estimated / unava
 
   it('Cost Explorer failing AND no usable estimate produces source "unavailable" with a null figure -- never a bare $0 masquerading as confirmed spend', async () => {
     const orgId = await insertOrg();
-    jest.spyOn(awsCostService, 'fetchMonthlyCosts').mockRejectedValue(new Error('AWS_NOT_CONNECTED: no account'));
+    jest.spyOn(awsCostService, 'fetchMonthlyCosts').mockRejectedValue(noAccountError());
     jest.spyOn(awsCostService, 'fetchCostTrend').mockResolvedValue([]);
 
     const context = await contextRepo.gatherContext(orgId);
@@ -244,7 +245,7 @@ const pricedRds = (instanceClass: string) => ({ status: 'available', metadata: {
 
 /** gatherContext() with Cost Explorer not connected -- these tests are about the other sections. */
 async function contextFor(orgId: string) {
-  jest.spyOn(awsCostService, 'fetchMonthlyCosts').mockRejectedValue(new Error('AWS_NOT_CONNECTED'));
+  jest.spyOn(awsCostService, 'fetchMonthlyCosts').mockRejectedValue(noAccountError());
   jest.spyOn(awsCostService, 'fetchCostTrend').mockResolvedValue([]);
   return contextRepo.gatherContext(orgId);
 }

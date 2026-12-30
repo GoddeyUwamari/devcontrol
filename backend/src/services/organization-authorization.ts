@@ -20,6 +20,7 @@
  */
 
 import { Pool, PoolClient } from 'pg';
+import { isActiveWorkspace } from '../organizations/active-workspace';
 
 export const ORGANIZATION_ROLES = ['owner', 'admin', 'member', 'viewer'] as const;
 export type OrganizationRole = (typeof ORGANIZATION_ROLES)[number];
@@ -101,7 +102,7 @@ export async function getActiveMembershipRole(
  * The caller's current membership in `organizationId`, or null unless they
  * hold an active, accepted membership with a valid role, on an active,
  * non-deleted user account, in an active, non-deleted organization -- the
- * same rules as getActiveMembershipRole plus isActiveOrganization, in one
+ * same rules as getActiveMembershipRole plus isActiveWorkspace, in one
  * query. Keyed on both ids: it can only ever match the row for this exact
  * user in this exact organization. None of these tables is tenant-scoped by
  * RLS, so the result does not depend on the connection's tenant tag.
@@ -149,18 +150,6 @@ export async function lockOrganizationMemberships(
   );
 }
 
-/** Whether `organizationId` is active and not soft-deleted. */
-async function isActiveOrganization(
-  executor: Pool | PoolClient,
-  organizationId: string
-): Promise<boolean> {
-  const result = await executor.query(
-    `SELECT 1 FROM organizations WHERE id = $1 AND is_active = true AND deleted_at IS NULL`,
-    [organizationId]
-  );
-  return result.rows.length > 0;
-}
-
 /**
  * Throws 403 unless `userId` currently holds one of `allowedRoles` in
  * `organizationId`, and that organization is active and not soft-deleted
@@ -173,7 +162,7 @@ export async function requireCurrentRole(
   allowedRoles: readonly OrganizationRole[]
 ): Promise<OrganizationRole> {
   const role = await getActiveMembershipRole(executor, organizationId, userId);
-  if (!role || !allowedRoles.includes(role) || !(await isActiveOrganization(executor, organizationId))) {
+  if (!role || !allowedRoles.includes(role) || !(await isActiveWorkspace(executor, organizationId))) {
     throw new OrganizationAccessError('Insufficient permissions', 403);
   }
   return role;

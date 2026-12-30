@@ -3,9 +3,10 @@
  * Implements tiered rate limiting based on subscription level
  */
 
-import rateLimit from 'express-rate-limit';
-import { Request, Response } from 'express';
+import rateLimit, { MemoryStore } from 'express-rate-limit';
+import { NextFunction, Request, RequestHandler, Response } from 'express';
 import { pool } from '../config/database';
+import { WORKSPACE_CREATIONS_PER_DAY } from '../config/workspace-limits';
 import { SubscriptionTier, getOrganizationTier as getEffectiveTier } from './subscription.middleware';
 import { presentedUnsubscribeToken, verifyUnsubscribeToken } from '../services/unsubscribe-token';
 import { GITHUB_APP_WEBHOOK_PATH } from './body-parsing';
@@ -294,6 +295,58 @@ export const weeklySummaryTriggerRateLimiter = rateLimit({
     });
   },
 });
+
+const workspaceCreationStore = new MemoryStore();
+const workspaceCreationKey = (req: Request): string => `workspace-create:${req.user?.userId ?? 'unauthenticated'}`;
+
+/**
+ * Gives a failed attempt back once its error response finishes, so a taken
+ * slug or the owned-workspace cap does not use up the day's allowance. The
+ * exception: an attempt whose client disconnects before the response finishes
+ * stays counted, even if it failed. Not the library's skipFailedRequests, which
+ * also gives an attempt back when the client disconnects early -- and the
+ * workspace is still created then.
+ */
+function refundRefusedWorkspaceCreation(req: Request, res: Response, next: NextFunction): void {
+  res.once('finish', () => {
+    if (res.statusCode >= 400) void workspaceCreationStore.decrement(workspaceCreationKey(req));
+  });
+  next();
+}
+
+/**
+ * Limiter for creating workspaces (L8, ruling F9): WORKSPACE_CREATIONS_PER_DAY
+ * per user, in the 24 hours from their first one. For POST /api/organizations
+ * only, after authenticate. It bounds create-and-delete cycling, which the
+ * owned-workspace cap (organization.service.ts) does not see.
+ *
+ * In-memory: per backend process. This is weaker than the cap, which counts
+ * database rows: every restart or deploy resets it, and processes do not share
+ * it, so with N processes a user can get up to N times the allowance. Do not
+ * treat it as a durable limit.
+ */
+export const workspaceCreationRateLimiter: RequestHandler[] = [
+  refundRefusedWorkspaceCreation,
+  rateLimit({
+    windowMs: 24 * 60 * 60 * 1000, // 24 hours
+    max: WORKSPACE_CREATIONS_PER_DAY,
+    store: workspaceCreationStore,
+
+    standardHeaders: true,
+    legacyHeaders: false,
+
+    keyGenerator: workspaceCreationKey,
+
+    handler: (req: Request, res: Response) => {
+      res.status(429).json({
+        success: false,
+        // Founder-approved text (L8, ruling P1, 2026-12-28).
+        error: "You've reached today's limit for creating workspaces. Please try again later.",
+        retry_after: 86400,
+      });
+    },
+  }),
+];
 
 const UNSUBSCRIBE_PATH = '/api/user/preferences/unsubscribe';
 

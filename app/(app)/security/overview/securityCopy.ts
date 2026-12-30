@@ -14,7 +14,6 @@ export const PAGE_COPY = {
   syncNow: 'Scan now',
   syncing: 'Scanning…',
   syncComplete: (discovered: number, updated: number) => `Scan finished — ${discovered.toLocaleString('en-US')} new · ${updated.toLocaleString('en-US')} updated`,
-  syncFailed: 'Scan failed — check your AWS connection',
   syncForbidden: "You don't have permission to start a scan.",
   syncLimit: "Your plan's AWS resource limit is reached.",
   syncRateLimited: 'Too many scans. Try again in a few minutes.',

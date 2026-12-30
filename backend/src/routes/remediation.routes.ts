@@ -13,6 +13,7 @@ import { z } from 'zod';
 import { authenticateToken } from '../middleware/auth.middleware';
 import { requireEnterprise } from '../middleware/subscription.middleware';
 import { requireMember } from '../middleware/rbac.middleware';
+import { remediationTrailWithoutErrorText } from '../services/audit-privacy';
 import { remediationExecuteRateLimiter } from '../middleware/rateLimiter';
 import {
   RemediationService,
@@ -25,6 +26,7 @@ import {
   isRegionBlocked,
   isSelfProtectionRefusal,
 } from '../services/remediation.service';
+import { publicWorkflow } from '../services/remediation-log';
 import { logRemediationError, publicRemediationMessage as publicMessage } from '../services/remediation-public-message';
 import { isStopRefusal } from '../services/stop-instance-eligibility';
 import { auditRequestContext } from '../services/auditEvents.service';
@@ -76,7 +78,7 @@ export function createRemediationRoutes(pool: Pool): Router {
     try {
       const status = req.query.status as string | undefined;
       const workflows = await service.listWorkflows(orgId(req), status);
-      res.json({ success: true, data: workflows });
+      res.json({ success: true, data: workflows.map(publicWorkflow) });
     } catch (err: any) {
       logRemediationError('list', undefined, err);
       res.status(500).json({ success: false, error: 'Failed to list workflows' });
@@ -153,7 +155,7 @@ export function createRemediationRoutes(pool: Pool): Router {
         requestContext(req)
       );
 
-      res.status(201).json({ success: true, data: workflow });
+      res.status(201).json({ success: true, data: publicWorkflow(workflow) });
     } catch (err: any) {
       logRemediationError('create', undefined, err);
       if (isStopRefusal(err?.message)) {
@@ -180,7 +182,7 @@ export function createRemediationRoutes(pool: Pool): Router {
         res.status(404).json({ success: false, error: 'Workflow not found' });
         return;
       }
-      res.json({ success: true, data: workflow });
+      res.json({ success: true, data: { ...publicWorkflow(workflow), auditLog: remediationTrailWithoutErrorText(workflow.auditLog ?? []) } });
     } catch (err: any) {
       logRemediationError('get', req.params.id, err);
       res.status(500).json({ success: false, error: 'Failed to fetch workflow' });
@@ -199,7 +201,7 @@ export function createRemediationRoutes(pool: Pool): Router {
         req.ip,
         requestContext(req)
       );
-      res.json({ success: true, data: workflow });
+      res.json({ success: true, data: publicWorkflow(workflow) });
     } catch (err: any) {
       logRemediationError('approve', req.params.id, err);
       const status =
@@ -223,7 +225,7 @@ export function createRemediationRoutes(pool: Pool): Router {
         reason || 'No reason provided',
         req.ip
       );
-      res.json({ success: true, data: workflow });
+      res.json({ success: true, data: publicWorkflow(workflow) });
     } catch (err: any) {
       logRemediationError('reject', req.params.id, err);
       const status = err?.message?.includes('not found') ? 404 : 400;
@@ -246,7 +248,7 @@ export function createRemediationRoutes(pool: Pool): Router {
           req.ip,
           requestContext(req)
         );
-        res.json({ success: true, data: workflow });
+        res.json({ success: true, data: publicWorkflow(workflow) });
       } catch (err: any) {
         logRemediationError('execute', req.params.id, err);
         if (isAwsAccountAmbiguous(err)) {
@@ -283,7 +285,7 @@ export function createRemediationRoutes(pool: Pool): Router {
         userId(req),
         req.ip
       );
-      res.json({ success: true, data: workflow });
+      res.json({ success: true, data: publicWorkflow(workflow) });
     } catch (err: any) {
       logRemediationError('rollback', req.params.id, err);
       if (isAwsAccountAmbiguous(err)) {

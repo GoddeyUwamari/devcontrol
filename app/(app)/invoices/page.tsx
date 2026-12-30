@@ -12,31 +12,6 @@ import type { Invoice } from '@/lib/types'
 import { useDemoMode } from '@/components/demo/demo-mode-toggle'
 import { useSalesDemo } from '@/lib/demo/sales-demo-data'
 
-function WhatYoullSee() {
-  const features = [
-    { icon: '📈', text: 'Track monthly spend trends' },
-    { icon: '🔔', text: 'Detect unusual billing spikes' },
-    { icon: '🔍', text: 'Analyze service-level costs' },
-    { icon: '📄', text: 'Export detailed invoices' },
-  ]
-  return (
-    <div className="mt-6 p-6 bg-slate-50 rounded-xl border border-slate-200">
-      <p className="text-label text-slate-700 mb-4">Once connected, you&apos;ll be able to:</p>
-      <div className="grid grid-cols-2 gap-2.5 mb-5">
-        {features.map(item => (
-          <div key={item.text} className="flex items-center gap-2 text-meta text-slate-600">
-            <span>{item.icon}</span>
-            <span>{item.text}</span>
-          </div>
-        ))}
-      </div>
-      <button className="bg-violet-600 hover:bg-violet-700 text-white border-none rounded-lg px-4 py-2.5 text-label cursor-pointer transition-colors">
-        Connect AWS Account →
-      </button>
-    </div>
-  )
-}
-
 const DEMO_INVOICES = [
   { id: 'inv-2026-03', period: 'March 2026', issueDate: new Date('2026-03-01'), dueDate: new Date('2026-03-31'), amount: 6847.20, status: 'paid', services: ['EC2', 'RDS', 'S3', 'Lambda'], downloadUrl: '#' },
   { id: 'inv-2026-02', period: 'February 2026', issueDate: new Date('2026-02-01'), dueDate: new Date('2026-02-28'), amount: 5983.50, status: 'paid', services: ['EC2', 'RDS', 'S3', 'Lambda', 'CloudFront'], downloadUrl: '#' },
@@ -71,7 +46,9 @@ export default function InvoicesPage() {
   const isDemoActive = demoMode || salesDemoMode
 
   const httpStatus: number | undefined = (error as any)?.response?.status
-  const isConnected: boolean = isDemoActive ? true : httpStatus !== 401 && httpStatus !== 403
+  // A refused request is about this person's access, never about AWS (PR-P2b F9). Every other
+  // failure, a 401 included, shows the page's own "not shown yet" card.
+  const forbidden = !isDemoActive && httpStatus === 403
 
   const displayInvoices = isDemoActive ? DEMO_INVOICES : (invoices || [])
   const displayError = isDemoActive ? null : error
@@ -82,7 +59,7 @@ export default function InvoicesPage() {
     : displayInvoices.filter((inv: any) => inv.status === 'paid').reduce((sum: number, inv: any) => sum + inv.amount, 0)
   const outstanding = isDemoActive ? 0 : displayInvoices.filter((inv: any) => inv.status === 'outstanding').reduce((sum: number, inv: any) => sum + inv.amount, 0)
 
-  const hasData = isDemoActive || (isConnected && displayInvoices.length > 0)
+  const hasData = isDemoActive || (!forbidden && displayInvoices.length > 0)
   const lastMonthAmt = displayInvoices[1]?.amount ?? 0
   const momPct = !isDemoActive && lastMonthAmt > 0 && displayInvoices.length >= 2
     ? ((totalThisMonth - lastMonthAmt) / lastMonthAmt * 100) : null
@@ -94,7 +71,7 @@ export default function InvoicesPage() {
       <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between mb-8">
         <div>
           <h1 className={cn(PAGE_TITLE_CLASS, 'mb-1')}>
-            {isConnected || isDemoActive ? 'Billing Intelligence' : 'Connect AWS to Unlock Billing Intelligence'}
+            Billing Intelligence
           </h1>
           <p className={PAGE_SUBTITLE_CLASS}>
             {hasData
@@ -158,7 +135,7 @@ export default function InvoicesPage() {
       </div>
 
       {/* ── SYNC STATUS ── */}
-      {(isConnected || isDemoActive) && (
+      {!forbidden && (
         <div className="flex items-center gap-2 text-meta text-ink-muted py-2.5 border-b border-slate-100 mb-5">
           <span className={`w-2 h-2 rounded-full shrink-0 ${displayError ? 'bg-amber-400' : 'bg-green-500'}`} />
           {displayError
@@ -169,9 +146,9 @@ export default function InvoicesPage() {
 
       {/* ── FILTER TABS ── */}
       {(() => {
-        const hideFilters = !isDemoActive && !isConnected
-        const collapseFilters = !isDemoActive && isConnected && !displayError && displayInvoices.length === 0
-        const showCount = isDemoActive || (isConnected && displayInvoices.length > 0)
+        const hideFilters = forbidden
+        const collapseFilters = !isDemoActive && !displayError && displayInvoices.length === 0
+        const showCount = displayInvoices.length > 0
         if (hideFilters) return null
         return (
           <div className="flex items-center justify-between mb-5 gap-3 flex-wrap">
@@ -197,32 +174,17 @@ export default function InvoicesPage() {
           <p className="text-ui text-ink-muted">Loading invoices...</p>
         </div>
 
-      ) : !isConnected ? (
-        <>
-          <div className="bg-white border border-slate-100 rounded-2xl p-8 sm:p-16 text-center">
-            <div className="w-12 h-12 rounded-xl bg-slate-50 flex items-center justify-center mx-auto mb-5">
-              <FileText size={22} className="text-slate-400" />
-            </div>
-            <p className="text-ui font-semibold text-slate-900 mb-2.5">No billing data yet</p>
-            <p className="text-ui text-ink-muted max-w-sm mx-auto leading-relaxed mb-6">
-              Connect your AWS account to automatically import invoices, track spend trends, and detect billing anomalies.
-            </p>
-            <div className="max-w-xs mx-auto text-left mb-7">
-              {['Detect unused resources and hidden costs', 'Identify billing spikes before they compound', 'Monthly spend trend analysis and forecasting'].map(bullet => (
-                <div key={bullet} className="flex items-center gap-2 mb-2">
-                  <span className="w-1 h-1 rounded-full bg-violet-600 shrink-0" />
-                  <span className="text-meta text-ink-muted">{bullet}</span>
-                </div>
-              ))}
-            </div>
-            <button className="bg-violet-700 hover:bg-violet-800 text-white border-none rounded-lg px-5 py-2.5 text-ui font-semibold cursor-pointer transition-colors">
-              Connect AWS &amp; import invoices
-            </button>
+      ) : forbidden ? (
+        <div className="bg-white border border-slate-100 rounded-2xl p-8 sm:p-16 text-center">
+          <div className="w-12 h-12 rounded-xl bg-slate-50 flex items-center justify-center mx-auto mb-5">
+            <FileText size={22} className="text-slate-400" />
           </div>
-          <WhatYoullSee />
-        </>
+          <p className="text-ui text-ink-muted max-w-sm mx-auto leading-relaxed">
+            You don&apos;t have access to this workspace&apos;s invoices. Ask a workspace owner or admin.
+          </p>
+        </div>
 
-      ) : isConnected && displayError && displayInvoices.length === 0 ? (
+      ) : displayError && displayInvoices.length === 0 ? (
         <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 sm:p-5 flex items-start gap-3">
           <span className="text-base shrink-0 mt-0.5">⚠️</span>
           <div className="flex-1">
@@ -237,7 +199,7 @@ export default function InvoicesPage() {
           </div>
         </div>
 
-      ) : isConnected && !displayError && displayInvoices.length === 0 ? (
+      ) : !displayError && displayInvoices.length === 0 ? (
         <div className="bg-white border border-slate-100 rounded-2xl p-8 sm:p-16 text-center">
           <div className="w-12 h-12 rounded-xl bg-slate-50 flex items-center justify-center mx-auto mb-5">
             <FileText size={22} className="text-slate-400" />

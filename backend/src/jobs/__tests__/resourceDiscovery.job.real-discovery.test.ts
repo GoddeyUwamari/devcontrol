@@ -28,7 +28,7 @@ jest.mock('../../services/soc2-evidence.service', () => ({
 }));
 
 import { ResourceDiscoveryJob } from '../resourceDiscovery.job';
-import { DISCOVERY_FAILED_MESSAGE } from '../../services/awsResourceDiscovery';
+import { codedText } from '../../__tests__/helpers/aws-connection-errors';
 import { PLATFORM_AWS_UNAVAILABLE_MESSAGE } from '../../services/platform-sts';
 import { ensureSharedFixtureTable } from '../../routes/__tests__/shared-fixture-tables';
 import { pool as appPool } from '../../config/database';
@@ -156,7 +156,7 @@ describe('no AWS work for an organization without an active connection', () => {
 });
 
 describe('a connected organization whose discovery fails: an error, and a user-safe error_message', () => {
-  it("the organization's role refuses AssumeRole: failed, the job row stores the fixed message", async () => {
+  it("the organization's role refuses AssumeRole: failed, the job row stores the text the live answer has, with its reference", async () => {
     const org = await insertOrg('active');
     const raw = `User: arn:aws:sts::111122223333:assumed-role/DevControlInstanceRole/i-0123456789abcdef0 is not authorized to perform: sts:AssumeRole on resource: ${org.roleArn}`;
     stsRejects(Object.assign(new Error(raw), { name: 'AccessDenied' }));
@@ -166,7 +166,7 @@ describe('a connected organization whose discovery fails: an error, and a user-s
     expect(summary).toMatchObject({ failed: 1, platformFailed: 0, scanned: 0 });
     expect(STSClient).toHaveBeenCalledTimes(1);
     const rows = await jobRows(org.id);
-    expect(rows).toEqual([{ status: 'failed', error_message: DISCOVERY_FAILED_MESSAGE }]);
+    expect(rows).toEqual([{ status: 'failed', error_message: expect.stringMatching(codedText('connection_failed')) }]);
     expectUserSafe(rows[0].error_message);
     // Still an error in the server log, with the error class; never AWS's text, the ARN or the account ID (S-1).
     expect(errorLines(error)).toContain(`[Resource Discovery Job] Failed for org ${org.id} (Error (tag=AWS_NOT_CONNECTED))`);

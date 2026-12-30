@@ -166,17 +166,17 @@ const userSync = (path: string) => (stripComments(src(path)).match(SYNC_STRING) 
 const stripComments = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
 
 describe('D2: the discovery scan says "scan"; a different synchronisation keeps "Sync"', () => {
-  it('Security: the eight discovery-scan strings', () => {
-    expect([SECURITY_COPY.syncNow, SECURITY_COPY.syncing, SECURITY_COPY.syncComplete(12, 3), SECURITY_COPY.syncFailed,
+  it('Security: the discovery-scan strings (a failed scan: lib/scan-failure.ts)', () => {
+    expect([SECURITY_COPY.syncNow, SECURITY_COPY.syncing, SECURITY_COPY.syncComplete(12, 3),
       SECURITY_COPY.syncForbidden, SECURITY_COPY.syncLimit, SECURITY_COPY.syncRateLimited, SECURITY_COPY.viewerCantSync]).toEqual([
-      'Scan now', 'Scanning…', 'Scan finished — 12 new · 3 updated', 'Scan failed — check your AWS connection',
+      'Scan now', 'Scanning…', 'Scan finished — 12 new · 3 updated',
       "You don't have permission to start a scan.", "Your plan's AWS resource limit is reached.",
       'Too many scans. Try again in a few minutes.', "Viewers can't start a scan",
     ])
   })
   it('Infrastructure: button, green state and toasts', () => {
-    expect([OVERVIEW_COPY.scanNow, OVERVIEW_COPY.scanning, OVERVIEW_COPY.scanFinished, OVERVIEW_COPY.scanFinishedToast(1234, 5), OVERVIEW_COPY.scanFailedToast]).toEqual([
-      'Scan now', 'Scanning…', 'Scan finished', 'Scan finished — 1,234 new · 5 updated', 'Scan failed — check your AWS connection',
+    expect([OVERVIEW_COPY.scanNow, OVERVIEW_COPY.scanning, OVERVIEW_COPY.scanFinished, OVERVIEW_COPY.scanFinishedToast(1234, 5)]).toEqual([
+      'Scan now', 'Scanning…', 'Scan finished', 'Scan finished — 1,234 new · 5 updated',
     ])
   })
   it('the same words Services uses for its own Scan now', () => {
@@ -202,7 +202,7 @@ describe('D2: the discovery scan says "scan"; a different synchronisation keeps 
     expect(src('app/(app)/compliance/frameworks/complianceModel.ts')).toContain("onlyAdminsSyncSecurityHub: 'Only admins can sync Security Hub.'")
     expect(src('app/(app)/dashboard/page.tsx')).toContain('Billing sync in progress (24–48h)')
     const legacy = src('app/(app)/infrastructure/page.tsx')
-    for (const s of ['Sync AWS', 'Syncing AWS...', 'Sync Complete', "toast.error('Sync failed — check your AWS connection')", 'Run a sync to generate your Infrastructure Posture score.']) expect(legacy).toContain(s)
+    for (const s of ['Sync AWS', 'Syncing AWS...', 'Sync Complete', 'toast.error(scanFailureText(', 'Run a sync to generate your Infrastructure Posture score.']) expect(legacy).toContain(s)
   })
   it('negative control for the check above: it does find "sync" strings where they are kept (legacy Infrastructure)', () => {
     expect('x = "Sync now"'.match(SYNC_STRING)).toEqual(['"Sync now"'])

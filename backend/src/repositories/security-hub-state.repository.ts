@@ -1,6 +1,7 @@
 import { PoolClient } from 'pg';
 import { pool } from '../config/database';
 import { withConnectionFence } from '../services/aws-connection-fence';
+import { readStoredError, type PublicError } from '../services/error-reference';
 import {
   SecurityHubCapabilityResult,
   SecurityHubStandardSummary,
@@ -11,12 +12,12 @@ export interface OrganizationSecurityHubState {
   organizationId: string;
   capabilityStatus: SecurityHubCapabilityResult['status'];
   capabilityCheckedAt: string;
-  capabilityError: string | null;
+  capabilityError: PublicError | null;
   enabledStandards: SecurityHubStandardSummary[];
   lastSyncStatus: SecurityHubSyncStatus;
   lastSyncStartedAt: string | null;
   lastSyncCompletedAt: string | null;
-  lastSyncError: string | null;
+  lastSyncError: PublicError | null;
   lastSyncPagesProcessed: number | null;
   lastSyncFindingsCount: number | null;
 }
@@ -32,17 +33,20 @@ async function withOrgClient<T>(organizationId: string, fn: (client: PoolClient)
   }
 }
 
+/** Stored error text is mapped here, so no reader of this state can ever return it (rows from before PR-P2 hold AWS's own text). */
 function mapRow(row: any): OrganizationSecurityHubState {
+  const capabilityError = readStoredError(row.capability_error, 'security_hub.state', row.organization_id);
   return {
     organizationId: row.organization_id,
     capabilityStatus: row.capability_status,
     capabilityCheckedAt: row.capability_checked_at,
-    capabilityError: row.capability_error,
+    capabilityError,
     enabledStandards: row.enabled_standards ?? [],
     lastSyncStatus: row.last_sync_status,
     lastSyncStartedAt: row.last_sync_started_at,
     lastSyncCompletedAt: row.last_sync_completed_at,
-    lastSyncError: row.last_sync_error,
+    // Usually the same failure as the capability's: read (and logged) once.
+    lastSyncError: row.last_sync_error === row.capability_error ? capabilityError : readStoredError(row.last_sync_error, 'security_hub.last_sync', row.organization_id),
     lastSyncPagesProcessed: row.last_sync_pages_processed,
     lastSyncFindingsCount: row.last_sync_findings_count,
   };

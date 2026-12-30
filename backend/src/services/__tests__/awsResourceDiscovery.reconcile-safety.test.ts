@@ -371,8 +371,8 @@ describe('discovery: a failed Lambda or load balancer listing is a recorded fail
 
     const job = await latestJob(orgId);
     expect(job.status).toBe('failed');
-    expect(job.error_message).toContain('Lambda: ServiceUnavailableException');
-    expect(job.error_message).toContain('Load Balancer: AccessDenied');
+    expect(job.error_message).toContain('Lambda: internal');
+    expect(job.error_message).toContain('Load Balancer: access_denied');
   });
 });
 
