@@ -275,34 +275,5 @@ export function createRemediationRoutes(pool: Pool): Router {
   );
 
   // ─── Rollback ─────────────────────────────────────────────────────────────
-  router.post('/:id/rollback', async (req: Request, res: Response) => {
-    if (!requireAdminOrOwner(req, res)) return;
-
-    try {
-      const workflow = await service.rollback(
-        req.params.id,
-        orgId(req),
-        userId(req),
-        req.ip
-      );
-      res.json({ success: true, data: publicWorkflow(workflow) });
-    } catch (err: any) {
-      logRemediationError('rollback', req.params.id, err);
-      if (isAwsAccountAmbiguous(err)) {
-        res.status(409).json({ success: false, error: AWS_ACCOUNT_AMBIGUOUS_MESSAGE });
-        return;
-      }
-      const message: string = typeof err?.message === 'string' ? err.message : '';
-      const status =
-        isSelfProtectionRefusal(message) ? 403 :
-        message === EXECUTION_ROLE_MISSING_MESSAGE ? 403 :
-        message.includes('not found') ? 404 :
-        message === PROTECTED_RESOURCE_MESSAGE ? 403 :
-        message === LEGACY_WORKFLOW_MESSAGE ? 409 :
-        isRegionBlocked(message) ? 409 : 400;
-      res.status(status).json({ success: false, error: publicMessage(err, 'Failed to roll back workflow') });
-    }
-  });
-
   return router;
 }

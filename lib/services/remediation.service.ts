@@ -104,9 +104,4 @@ export const remediationService = {
     const res = await api.post<{ success: boolean; data: RemediationWorkflow }>(`${BASE}/${id}/execute`, {});
     return res.data.data;
   },
-
-  async rollback(id: string): Promise<RemediationWorkflow> {
-    const res = await api.post<{ success: boolean; data: RemediationWorkflow }>(`${BASE}/${id}/rollback`, {});
-    return res.data.data;
-  },
 };

@@ -121,18 +121,6 @@ describe('downgrade_rds_instance is unavailable in RemediationService', () => {
     expect(rdsSend).not.toHaveBeenCalled();
   });
 
-  it('rollback: rejects a completed workflow -- no credential fetch and no RDS call', async () => {
-    const pool = makeFakePool({ ...RDS_WORKFLOW, status: 'completed' });
-    const service = new RemediationService(pool);
-    const getCreds = jest.spyOn(service as any, 'getAWSCredentials');
-
-    await expect(service.rollback('wf-rds', 'org-normal', 'user-1')).rejects.toThrow(UNAVAILABLE);
-
-    expect(getCreds).not.toHaveBeenCalled();
-    expect(rdsSend).not.toHaveBeenCalled();
-    expect(pool.query).toHaveBeenCalledTimes(1);
-  });
-
   it('a foreign organization still gets "not found"', async () => {
     const service = new RemediationService(makeFakePool(RDS_WORKFLOW));
 
@@ -202,14 +190,6 @@ describe('remediation routes reject downgrade_rds_instance server-side with { su
     const rdsSend = jest.spyOn(RDSClient.prototype, 'send');
 
     expectUnavailable(await post('/api/remediation/wf-rds/execute'));
-    expect(rdsSend).not.toHaveBeenCalled();
-  });
-
-  it('POST /api/remediation/:id/rollback -> 400, no RDS command sent', async () => {
-    await serve({ ...RDS_WORKFLOW, status: 'completed' });
-    const rdsSend = jest.spyOn(RDSClient.prototype, 'send');
-
-    expectUnavailable(await post('/api/remediation/wf-rds/rollback'));
     expect(rdsSend).not.toHaveBeenCalled();
   });
 });

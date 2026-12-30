@@ -311,7 +311,7 @@ describe('remediation (item 6)', () => {
     expect(await storedLog(id)).toBe(OLD_LOG);
   });
 
-  it.each(allowed('admin'))('%s: the workflow in approve, reject, execute and rollback answers', async (role, mayCall) => {
+  it.each(allowed('admin'))('%s: the workflow in approve, reject and execute answers', async (role, mayCall) => {
     jest.spyOn(RemediationService.prototype as any, 'assertStopEligible').mockResolvedValue(undefined);
     for (const action of ['approve', 'reject'] as const) {
       const { status, text, body } = await call(role, 'POST', `/remediation/${await insert('pending_approval')}/${action}`, { reason: 'no' });
@@ -319,7 +319,7 @@ describe('remediation (item 6)', () => {
       if (mayCall) expect(body.data.execution_log).toMatch(HIDDEN);
       expectClean(text, mayCall ? 'some' : 'none');
     }
-    for (const action of ['execute', 'rollback'] as const) {
+    for (const action of ['execute'] as const) {
       jest.spyOn(RemediationService.prototype, action).mockResolvedValue({ id: 'wf', execution_log: OLD_LOG } as never);
       const { status, text } = await call(role, 'POST', `/remediation/wf/${action}`);
       expect(status).toBe(mayCall ? 200 : 403);
@@ -340,10 +340,8 @@ describe('remediation (item 6)', () => {
 
     const executed = await insert('approved', { log: null });
     await expect(service.execute(executed, org.orgId, org.owner)).rejects.toThrow(DENIED);
-    const rolledBack = await insert('completed', { log: null, rollback: true });
-    await expect(service.rollback(rolledBack, org.orgId, org.owner)).rejects.toThrow(DENIED);
 
-    for (const [id, what] of [[executed, 'ERROR'], [rolledBack, 'Rollback ERROR']]) {
+    for (const [id, what] of [[executed, 'ERROR']]) {
       const log = await storedLog(id);
       expect(log).toMatch(new RegExp(`\\] ${what} \\[access_denied DC-[B-Z]{12}\\]$`));
       expect(log).not.toMatch(new RegExp(`${ACCOUNT}|${SECRET}`));
