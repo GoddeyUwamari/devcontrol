@@ -22,6 +22,7 @@ import { authenticate } from '../../middleware/auth.middleware';
 import { requireOwner } from '../../middleware/rbac.middleware';
 import { authService } from '../../services/auth.service';
 import { AWSResourceDiscoveryService } from '../../services/awsResourceDiscovery';
+import { requestLogContext } from '../../utils/request-log-context';
 import { ensureSharedFixtureTable } from './shared-fixture-tables';
 
 const mockStsSend = jest.fn();
@@ -130,6 +131,7 @@ beforeAll(async () => {
   }
 
   const app = express();
+  app.use(requestLogContext); // as server.ts does: the log line's route comes from it
   app.use(express.json());
   app.use('/api/aws', awsRoutes);
   app.delete('/api/organizations/:id', authenticate, requireOwner, organizationController.deleteOrganization.bind(organizationController));
@@ -252,12 +254,15 @@ describe.each([
     try { return await fn(); } finally { await admin.query(restoreIt); }
   }
   /** The one log line, with the reference the customer was given; and nothing else of the error or the request, anywhere. */
-  function expectLogged(ws: Workspace, reference: string, surface: string, code: string, route: string, secrets: string[]) {
+  function expectLogged(ws: Workspace, reference: string, surface: string, route: string, secrets: string[]) {
     expect(reference).toMatch(/^DC-[BCDFGHJKLMNPQRSTVWXZ]{12}$/);
     const lines = logged.filter((line) => line.includes(reference));
     expect(lines).toHaveLength(1);
-    expect(lines[0].replace(/ time=\S+Z /, ' time=T ')).toBe(
-      `[ErrorReference] reference=${reference} surface=${surface} code=${code} time=T route=${route} org=${ws.orgId} detail=error (code=${sqlstate})`);
+    // An internal error's line ends with the stack frame it came from, and nothing else.
+    const [line, frame] = lines[0].replace(/ time=\S+Z /, ' time=T ').split(/(?<=\)) (?=at )/);
+    expect(line).toBe(
+      `[ErrorReference] reference=${reference} surface=${surface} code=internal time=T route=${route} org=${ws.orgId} detail=error (code=${sqlstate})`);
+    expect(frame).toMatch(/^at [^\n]+:\d+:\d+\)?$/);
     for (const text of [...secrets, 'workspace_aws_accounts', 'does not exist', 'permission denied', 'secret-example', 'token-example', 'ASIAEXAMPLE']) {
       expect(logged.join('\n')).not.toContain(text);
     }
@@ -271,7 +276,7 @@ describe.each([
     expect(result).toEqual({ status: 500, body: {
       success: false, code: 'SAVE_FAILED', reference,
       message: `Your AWS account was validated, but DevControl couldn't save the connection. Try again. If it keeps happening, contact support with the reference. Reference: ${reference}.` } });
-    expectLogged(ws, reference, 'aws_connect_save', 'SAVE_FAILED', 'POST /api/aws/accounts', [accountId, 'Secret nickname']);
+    expectLogged(ws, reference, 'aws_connect_save', 'POST /api/aws/accounts', [accountId, 'Secret nickname']);
     expect([await copies(ws), await written(ws)]).toEqual([[], NOTHING]);
     expect(discover).not.toHaveBeenCalled();
     // With the table back, the same connect works.
@@ -286,7 +291,7 @@ describe.each([
     const result = await whileBroken(() => close(ws));
     const { reference } = result.body;
     expect(result).toEqual({ status: 500, body: { success: false, reference, error: `DevControl couldn't close this workspace. Try again. If it keeps happening, contact support with the reference. Reference: ${reference}.` } });
-    expectLogged(ws, reference, 'workspace_closure', 'DELETE_FAILED', 'DELETE /api/organizations/:id', [accountId, 'Secret nickname']);
+    expectLogged(ws, reference, 'workspace_closure', 'DELETE /api/organizations/:id', [accountId, 'Secret nickname']);
     expect([await copies(ws), await written(ws)]).toEqual(before);
     expect(before[1]).toMatchObject({ deletedAt: null, connections: [{ status: 'active' }] });
   });

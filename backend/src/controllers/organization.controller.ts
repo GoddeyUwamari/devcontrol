@@ -9,8 +9,7 @@ import { auditRequestContext } from '../services/auditEvents.service';
 import { OrganizationAccessError, OrganizationRole } from '../services/organization-authorization';
 import type { WebSocketServer } from '../websocket/server';
 import { assertDestination, slackWebhookUrlError } from '../utils/safe-outbound';
-import { awsErrorForLog } from '../utils/aws-error-log';
-import { logFailedSave } from '../utils/failure-reference';
+import { reportError } from '../services/error-reference';
 
 /** A delete that could not get its locks in time (55P03), or lost a deadlock (40P01): it changed nothing. */
 const WORKSPACE_BUSY_SQLSTATES: ReadonlySet<unknown> = new Set(['55P03', '40P01']);
@@ -269,14 +268,8 @@ export class OrganizationController {
         res.status(503).json({ success: false, code: 'WORKSPACE_BUSY', error: WORKSPACE_BUSY_MESSAGE });
         return;
       }
-      // The error's name and SQLSTATE only: never its message, to the log or the client.
-      const reference = logFailedSave({
-        surface: 'workspace_closure',
-        code: 'DELETE_FAILED',
-        route: 'DELETE /api/organizations/:id',
-        organizationId: req.params.id,
-        detail: awsErrorForLog(error),
-      });
+      // The log gets the error's name, SQLSTATE and stack frame, never its message; the client only the reference.
+      const { reference } = reportError('workspace_closure', error, { code: 'internal', context: { org: req.params.id } });
       res.status(500).json({ success: false, error: `DevControl couldn't close this workspace. Try again. If it keeps happening, contact support with the reference. Reference: ${reference}.`, reference });
     }
   }
