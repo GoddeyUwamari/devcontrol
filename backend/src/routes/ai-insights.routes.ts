@@ -92,14 +92,17 @@ router.get('/preview-weekly-summary', requireOwner, async (req, res) => {
       return res.status(400).json({ success: false, error: 'Organization context required' });
     }
 
-    const [recipients, facts, organizationName, planName] = await repository.withOrganizationClient(
+    // One read after another: started together, a failed one would release the
+    // connection while the others still had queries to send on it. They share one
+    // connection, so they never ran at the same time anyway.
+    const { recipients, facts, organizationName, planName } = await repository.withOrganizationClient(
       organizationId,
-      (client) => Promise.all([
-        repository.getRecipients(organizationId, client),
-        repository.buildWeeklyFacts(organizationId, new Date(), client),
-        repository.getOrganizationName(organizationId, client),
-        repository.getPlanName(organizationId, client),
-      ])
+      async (client) => ({
+        recipients: await repository.getRecipients(organizationId, client),
+        facts: await repository.buildWeeklyFacts(organizationId, new Date(), client),
+        organizationName: await repository.getOrganizationName(organizationId, client),
+        planName: await repository.getPlanName(organizationId, client),
+      })
     );
 
     res.json({

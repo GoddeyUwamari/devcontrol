@@ -37,6 +37,7 @@ import { CustomComplianceService } from './services/custom-compliance.service';
 import { WebSocketServer } from './websocket/server';
 import { validateEnv } from './config/validateEnv';
 import { launchStackStateLine } from './services/launch-stack';
+import { keepRunningAfterLateQueries } from './services/late-query-guard';
 import { loadEnv } from './config/load-env';
 import { runtimeState, writeRuntimeState } from './config/runtime-state';
 import {
@@ -70,6 +71,9 @@ import observabilityAlarmsRoutes from './routes/observability-alarms.routes';
 import observabilityResourcesRoutes from './routes/observability-resources.routes';
 
 loadEnv();
+
+// A query on a released connection, refused and logged, does not stop the server. Every other unhandled error still does.
+keepRunningAfterLateQueries();
 
 // Validate environment variables before starting
 validateEnv();
