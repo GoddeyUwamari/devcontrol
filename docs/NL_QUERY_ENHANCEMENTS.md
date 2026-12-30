@@ -179,6 +179,8 @@ Response includes:
 
 Every query is logged to track usage patterns, success rates, and performance metrics.
 
+AWS account IDs in a question are shortened to their last four digits before it is stored, and again when statistics are returned (which covers questions stored earlier).
+
 ### Database Schema
 
 ```sql
