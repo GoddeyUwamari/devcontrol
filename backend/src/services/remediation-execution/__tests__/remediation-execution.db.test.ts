@@ -637,6 +637,9 @@ describe('workers', () => {
     await service.claimStep(w.deps, w.ws.id, w.executionId, 'stop_instances', lease);
     await expire(w);
     await w.visit();
+    expect(await w.view()).toMatchObject({ status: 'in_progress', phase: 'stop' }); // its answer may still be on the way
+    await w.age('remediation_step_claims', 'claimed_at', '61 seconds');
+    await w.visit();
     expect(w.stops()).toBe(0);
     expect(await w.view()).toMatchObject({ status: 'in_progress', phase: 'verification' });
     w.state('stopped');
@@ -655,11 +658,36 @@ describe('workers', () => {
     expect(await w.view()).toMatchObject({ status: 'failed', code: 'snapshot_refused_kms_refused', message: expect.stringMatching(/AWS didn't make the snapshot.*No change was made in AWS\.$/) });
   });
 
-  it('a slow worker coming back after its lease ended: its late answer changes nothing', async () => {
+  /** AWS's answers to the stop, and how each is reported when the lease did not end. */
+  const ANSWERS: Array<[string, (w: World) => () => unknown, string, string]> = [
+    ['accepted', (w) => w.onStop, 'accepted', 'stopped_by_devcontrol'],
+    ['refused', () => () => { throw awsError('OperationNotPermitted', 400); }, 'stop_protected', 'stop_refused_stop_protected'],
+    ['already stopped', (w) => () => ({ StoppingInstances: [{ InstanceId: w.ws.instanceId, PreviousState: { Name: 'stopped' } }] }), 'already_stopped', 'already_stopped'],
+  ];
+  it.each(ANSWERS)('the lease ends during the stop call, with or without another worker looking meanwhile; AWS answered "%s": kept and reported as that (review L-1)', async (_label, answering, saved, want) => {
+    for (const another of [false, true]) {
+      const w = await (await World.create()).waiting();
+      w.snapshot('completed');
+      const answer = answering(w);
+      w.onStop = async () => { await expire(w); if (another) await w.visit(); return answer(); };
+      await w.visit();
+      expect((await admin.query(`SELECT outcome_code FROM remediation_step_claims WHERE execution_id = $1 AND step = 'stop_instances'`, [w.executionId])).rows).toEqual([{ outcome_code: saved }]);
+      await w.visit();
+      if ((await w.view()).status === 'stop_accepted') w.state('stopped');
+      await w.visit();
+      expect(w.stops()).toBe(1);
+      const view = await w.view();
+      expect(view.code).toBe(want);
+      expect(view.message).not.toMatch(/didn't receive/);
+      expect(w.alerts.map((a) => a.outcome)).not.toContain('stop_outcome_unknown');
+    }
+  });
+
+  it('an answer later than any request can take: another worker has recorded it as unknown, and that stands', async () => {
     const w = await (await World.create()).waiting();
     w.snapshot('completed');
     const answer = w.onStop;
-    w.onStop = async () => { await expire(w); await w.visit(); return answer(); };
+    w.onStop = async () => { await expire(w); await w.age('remediation_step_claims', 'claimed_at', '61 seconds'); await w.visit(); return answer(); };
     await w.visit();
     expect(w.stops()).toBe(1);
     w.state('stopped');

@@ -48,6 +48,8 @@ export const LEASE_MS = 5 * MINUTE_MS;
 export const READ_TIMEOUT_MS = 15_000;
 /** One AWS write request, from send to answer. No answer by then is an unknown outcome. */
 export const WRITE_TIMEOUT_MS = 30_000;
+/** A stop claimed longer ago than this without a saved answer has none: the request ends at WRITE_TIMEOUT_MS, and the rest is time to save it. */
+export const STOP_ANSWER_MS = 2 * WRITE_TIMEOUT_MS;
 export const SNAPSHOT_POLL_MS = MINUTE_MS;
 export const LOOKUP_POLL_MS = 20_000;
 export const VERIFY_POLL_MS = 15_000;

@@ -8,14 +8,15 @@
  *     is sent; one claim per step per run, ever, so it is sent at most once;
  *   - a claim found without an outcome is an UNKNOWN outcome (a crash, a deploy,
  *     a lost reply). A snapshot is then looked for by its tags; a stop is only
- *     watched. Neither is sent again;
+ *     watched, once its answer can no longer arrive. Neither is sent again;
+ *   - an answer AWS gave is saved before anything else, whoever holds the run by then;
  *   - every flag, the plan, the allowlist, the role, the finding and the instance
  *     are read again before each of the two writes, never carried over;
  *   - AWS is never called inside a database transaction.
  */
 import { DescribeInstancesCommand, DescribeSnapshotsCommand } from '@aws-sdk/client-ec2';
 import {
-  CHECKS_MAX_MS, ERROR_RETRY_MS, LOOKUP_POLL_MS, LOST_SNAPSHOT_SEARCH_MS, SNAPSHOT_MAX_WAIT_MS, SNAPSHOT_POLL_MS, STOP_CONFIRM_MS, VERIFY_POLL_MS,
+  CHECKS_MAX_MS, ERROR_RETRY_MS, LOOKUP_POLL_MS, LOST_SNAPSHOT_SEARCH_MS, SNAPSHOT_MAX_WAIT_MS, SNAPSHOT_POLL_MS, STOP_ANSWER_MS, STOP_CONFIRM_MS, VERIFY_POLL_MS,
 } from '../../config/remediation-execution';
 import type { AwsAccountRow } from '../../repositories/aws-accounts.repository';
 import * as repo from '../../repositories/remediation-approvals.repository';
@@ -95,7 +96,12 @@ async function step(c: Context): Promise<Next> {
   if (run.state !== 'running') return accountForSnapshot(c, now);
   // D-9: nothing more is written, and closing the workspace never waited for this.
   if (!now.connected) return endDisconnected(c, now);
-  if (run.stopClaim) return run.stopClaim.state === 'claimed' ? stopReplyLost(c, run.stopClaim) : verify(c, now);
+  if (run.stopClaim?.state === 'claimed') {
+    // The worker that sent it may still be waiting for AWS's answer, though its lease has ended: it is given the time to save it.
+    const left = STOP_ANSWER_MS - run.stopClaim.claimedAgeMs;
+    return left > 0 ? left : stopReplyLost(c, run.stopClaim);
+  }
+  if (run.stopClaim) return run.verification ? verify(c, now) : afterStopAnswer(c, run.approvalId, run.stopClaim);
   if (run.snapshotClaim === null) return firstChecksAndSnapshot(c, now);
   if (run.snapshotClaim.state !== 'succeeded') return accountForSnapshot(c, now);
   return run.snapshots.some((s) => s.state === 'completed') ? repeatChecksAndStop(c, now) : waitForSnapshot(c, now);
@@ -331,33 +337,32 @@ async function repeatChecksAndStop(c: Context, { run, approval }: Loaded): Promi
   if (!token) return 'again';
 
   const result = await stopInstance(c.deps.writeClient(got.session, region), { region, approvalId: approval.id, instanceId });
-  const link = { approvalId: approval.id, executionId: c.executionId };
-  if (result.kind === 'rejected') {
-    const outcome = `stop_refused_${result.code}`;
-    await tx(c, async (db) => {
-      if (!(await runs.recordOutcome(db, c.organizationId, token, 'claimed', 'failed', result.code, result.requestId))) throw new runs.LeaseLostError();
-      await repo.insertEvent(db, c.organizationId, { event: 'step.failed', ...link, reason: result.code });
-      await endIn(db, c, approval.id, 'failed', outcome, { alert: true });
-    });
-    alert(c, outcome);
-    return 'ended';
-  }
-  const previous = result.kind === 'accepted' ? result.value.previous : null;
-  if (result.kind === 'accepted' && (previous === 'stopped' || previous === 'stopping')) {
-    // AWS accepted it, but someone else had stopped it: never credited to DevControl (D-7).
-    await tx(c, async (db) => {
-      if (!(await runs.recordOutcome(db, c.organizationId, token, 'claimed', 'succeeded', 'already_stopped', result.requestId))) throw new runs.LeaseLostError();
-      await repo.insertEvent(db, c.organizationId, { event: 'step.succeeded', ...link, reason: 'already_stopped' });
-      await endIn(db, c, approval.id, 'completed', 'already_stopped');
-    });
-    return 'ended';
-  }
-  if (result.kind !== 'accepted' || previous !== 'running') return stopReplyLost(c, { fencingToken: token });
+  if (result.kind !== 'accepted' && result.kind !== 'rejected') return stopReplyLost(c, { fencingToken: token });
+  if (result.kind === 'accepted' && !['running', 'stopped', 'stopping'].includes(result.value.previous)) return stopReplyLost(c, { fencingToken: token });
+  // AWS accepted it, but someone else had stopped it: never credited to DevControl (D-7).
+  const answer: StopAnswer = result.kind === 'rejected' ? { state: 'failed', outcomeCode: result.code }
+    : { state: 'succeeded', outcomeCode: result.value.previous === 'running' ? 'accepted' : 'already_stopped' };
+  // Saved on its own, before anything about the run: the lease may have ended during the call, and AWS's answer is known all the same.
   await tx(c, async (db) => {
-    if (!(await runs.recordOutcome(db, c.organizationId, token, 'claimed', 'succeeded', 'accepted', result.requestId))) throw new runs.LeaseLostError();
+    if (!(await runs.recordOutcome(db, c.organizationId, token, 'claimed', answer.state, answer.outcomeCode, result.requestId))) throw new runs.LeaseLostError();
+    await repo.insertEvent(db, c.organizationId, {
+      event: answer.state === 'failed' ? 'step.failed' : 'step.succeeded', approvalId: approval.id, executionId: c.executionId,
+      reason: answer.outcomeCode === 'accepted' ? 'stop_instances' : answer.outcomeCode,
+    });
+  });
+  return afterStopAnswer(c, approval.id, answer);
+}
+
+interface StopAnswer { state: 'succeeded' | 'failed'; outcomeCode: string }
+
+/** Moves the run on from AWS's saved answer to the stop: right after the call or, when the lease ended during it, by the next worker. */
+async function afterStopAnswer(c: Context, approvalId: string, answer: Pick<runs.ClaimRow, 'state' | 'outcomeCode'>): Promise<Next> {
+  if (answer.state === 'failed') return end(c, approvalId, 'failed', `stop_refused_${answer.outcomeCode ?? 'rejected'}`, { alert: true });
+  if (answer.outcomeCode === 'already_stopped') return end(c, approvalId, 'completed', 'already_stopped');
+  await tx(c, async (db) => {
+    await runs.lockHeldRun(db, c.organizationId, c.executionId, c.lease);
     await runs.startVerification(db, c.organizationId, c.executionId);
     await runs.updateRun(db, c.organizationId, c.executionId, c.lease, { phase: 'verification' });
-    await repo.insertEvent(db, c.organizationId, { event: 'step.succeeded', ...link, reason: 'stop_instances' });
   });
   return VERIFY_POLL_MS;
 }
