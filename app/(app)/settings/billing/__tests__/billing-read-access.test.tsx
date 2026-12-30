@@ -117,3 +117,20 @@ it('Billing page, a member of a workspace our team bills: the same text, not whe
   await screen.findByText(DENIED)
   expect(container.textContent).not.toContain('invoices come by email')
 })
+
+it('Billing page, member of a paid plan whose payment failed: the plan and price, no status badge and no payment banner', async () => {
+  h.isAdmin = false
+  const { status: _status, billingLifecycleState: _state, isRestricted: _restricted, ...plan } = subscription('none')
+  const dates = { currentPeriodEnd: 1798761600, cancelAtPeriodEnd: false, cancelAt: null }
+  serve(refused)
+  const answer = h.get.getMockImplementation()!
+  h.get.mockImplementation(async (url: string) => (url !== '/api/stripe/subscription' ? answer(url) : { data: { success: true, data: {
+    ...plan, ...dates, tier: 'pro', plan: { ...plan.plan, storedTier: 'pro', effectiveTier: 'pro', source: 'subscription' },
+    subscription: { ...dates, price: { amount: 4900, currency: 'usd', interval: 'month' } },
+  } } }))
+  const container = await show(<BillingPage />)
+  await screen.findByText(DENIED)
+  expect(container.textContent).toContain('$49/month')
+  expect(container.textContent).not.toMatch(/Past Due|process your last payment|Access restricted|undefined|Invalid Date/)
+  expect(screen.getByText('Current Plan').parentElement!.children).toHaveLength(1)
+})

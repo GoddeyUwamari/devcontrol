@@ -14,6 +14,7 @@ import { Connection, Pool } from 'pg';
 import { authService } from '../../services/auth.service';
 import { ERROR_REFERENCE_PATTERN } from '../../services/error-reference';
 import stripeService from '../../services/stripe.service';
+import * as subscriptionSnapshots from '../../services/subscription-snapshot.service';
 import { requestLogContext } from '../../utils/request-log-context';
 import paymentsRoutes from '../payments.routes';
 import refundsRoutes from '../refunds.routes';
@@ -245,6 +246,48 @@ it("one payment: workspace A's owner asking for B's invoice gets 404", async () 
   expect(res.body).toEqual({ success: false, error: 'Payment not found' });
 });
 
-it('the plan itself (GET /api/stripe/subscription) is still open to a member', async () => {
-  expect((await get('/api/stripe/subscription', { userId: a.users.member, orgId: a.id })).status).toBe(200);
+describe('the plan (GET /api/stripe/subscription) while a payment has failed', () => {
+  const FAILED = Date.UTC(2026, 11, 20) / 1000;
+  const GRACE_ENDS = Date.UTC(2099, 0, 1) / 1000;
+  const PERIOD_END = Date.UTC(2099, 1, 1) / 1000;
+  const price = { amount: 4900, currency: 'usd', interval: 'month' };
+  const plan = { storedTier: 'pro', effectiveTier: 'pro', entitlementHold: null, source: 'subscription', isTopPlan: false };
+  const trial = { used: false, active: false, endsAt: null, eligible: false };
+  const actions = { selfServe: 'change_plan', showUpgrade: true, manageSubscription: true };
+  const dates = { currentPeriodEnd: PERIOD_END, cancelAtPeriodEnd: false, cancelAt: null };
+  let usage: unknown;
+
+  beforeAll(async () => {
+    await db.query(
+      `UPDATE organizations SET stripe_subscription_id = $2, subscription_status = 'past_due', billing_lifecycle_state = 'grace_period',
+         payment_failed_at = to_timestamp($3), grace_period_ends_at = to_timestamp($4) WHERE id = $1`,
+      [a.id, `sub_test_${a.id}`, FAILED, GRACE_ENDS]
+    );
+  });
+
+  beforeEach(() => {
+    jest.spyOn(subscriptionSnapshots, 'cachedSubscription').mockReturnValue({ ...dates, trialEnd: null, price } as any);
+    usage = { awsResources: { used: 0, limit: expect.anything() }, services: { used: 0, limit: expect.anything() } };
+  });
+
+  const read = (role: Role) => get('/api/stripe/subscription', { userId: a.users[role], orgId: a.id }, { 'X-User-Role': 'owner' });
+
+  it.each(['owner', 'admin'] as const)('%s: every field, in the order it was sent before', async (role) => {
+    const res = await read(role);
+    expect(res.status).toBe(200);
+    const expected = {
+      tier: 'pro', status: 'past_due', ...dates,
+      billingLifecycleState: 'grace_period', paymentFailedAt: FAILED, graceEndsAt: GRACE_ENDS, isRestricted: false,
+      plan, subscription: { status: 'past_due', ...dates, price }, trial, usage: res.body.data.usage, actions,
+    };
+    expect(res.body.data.usage).toEqual(usage);
+    expect(res.text).toBe(JSON.stringify({ success: true, data: expected }));
+  });
+
+  it.each(['member', 'viewer'] as const)('%s: the plan, price and limits, and nothing about the payment', async (role) => {
+    const res = await read(role);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ success: true, data: { tier: 'pro', ...dates, plan, subscription: { ...dates, price }, trial, usage, actions } });
+    expect(res.text).not.toMatch(new RegExp(`${FAILED}|${GRACE_ENDS}|past_due|grace|paymentFailed|"status"|isRestricted`));
+  });
 });

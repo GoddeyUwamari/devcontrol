@@ -41,7 +41,8 @@ export interface BillingPlan {
 }
 
 export interface BillingSubscriptionState {
-  status: SubscriptionStatus | null;
+  /** Owners and admins only, like Subscription.status. */
+  status?: SubscriptionStatus | null;
   currentPeriodEnd: number | null;
   cancelAtPeriodEnd: boolean;
   cancelAt: number | null;
@@ -76,8 +77,8 @@ export interface BillingActions {
 export interface Subscription {
   /** The stored plan (also for a plan our team manages). */
   tier: SubscriptionTier;
-  /** The recorded subscription's status; null without one. */
-  status: SubscriptionStatus | null;
+  /** The recorded subscription's status; null without one. Owners and admins only, like the payment-failure fields below: absent for anyone else. */
+  status?: SubscriptionStatus | null;
   currentPeriodStart?: number | null;
   currentPeriodEnd?: number | null;
   cancelAtPeriodEnd: boolean;

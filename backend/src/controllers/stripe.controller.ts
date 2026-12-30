@@ -40,7 +40,7 @@ import { OrganizationAccessError } from '../services/organization-authorization'
 import { claimWebhookEvent, resolveWebhookEvent } from '../services/stripe-webhook-ledger.service';
 import { trackFunnelEvent, trackFunnelEventOnce } from '../services/analyticsEvents';
 import { isTrialEnabled } from '../config/trial';
-import { billingSummaryOf } from '../services/billing-summary.service';
+import { billingSummaryOf, type BillingSummary } from '../services/billing-summary.service';
 import {
   forgetSubscription,
   hasTrial,
@@ -110,6 +110,20 @@ const REFUND_ISSUED_NOT_RECORDED_MESSAGE =
 
 /** Owner or admin of the caller's current workspace, by the role authenticate() read from their membership. */
 const isBillingAdmin = (req: Request): boolean => req.user?.role === 'owner' || req.user?.role === 'admin';
+
+/**
+ * The plan answer (GET /api/stripe/subscription) without what it says about
+ * payments: when one failed, the grace period that follows from it, and the
+ * subscription's status, which can be 'past_due' or 'unpaid'. The fields are
+ * left out for every member and viewer, whatever they hold, so a missing one
+ * says nothing (founder ruling 2026-12-30). The plan, price, dates and limits stay.
+ */
+function withoutPaymentState<T extends BillingSummary['lifecycle'] & { status: unknown; subscription: BillingSummary['subscription'] }>(data: T) {
+  const { status, billingLifecycleState, paymentFailedAt, graceEndsAt, isRestricted, subscription, ...plan } = data;
+  if (!subscription) return { ...plan, subscription };
+  const { status: subscriptionStatus, ...rest } = subscription;
+  return { ...plan, subscription: rest };
+}
 
 export class StripeController {
   /**
@@ -536,22 +550,20 @@ export class StripeController {
         return;
       }
 
-      res.status(200).json({
-        success: true,
-        data: {
-          tier: summary.plan.storedTier,
-          status: summary.subscription?.status ?? null,
-          currentPeriodEnd: summary.subscription?.currentPeriodEnd ?? null,
-          cancelAtPeriodEnd: summary.subscription?.cancelAtPeriodEnd ?? false,
-          cancelAt: summary.subscription?.cancelAt ?? null,
-          ...summary.lifecycle,
-          plan: summary.plan,
-          subscription: summary.subscription,
-          trial: summary.trial,
-          usage: summary.usage,
-          actions: summary.actions,
-        },
-      });
+      const data = {
+        tier: summary.plan.storedTier,
+        status: summary.subscription?.status ?? null,
+        currentPeriodEnd: summary.subscription?.currentPeriodEnd ?? null,
+        cancelAtPeriodEnd: summary.subscription?.cancelAtPeriodEnd ?? false,
+        cancelAt: summary.subscription?.cancelAt ?? null,
+        ...summary.lifecycle,
+        plan: summary.plan,
+        subscription: summary.subscription,
+        trial: summary.trial,
+        usage: summary.usage,
+        actions: summary.actions,
+      };
+      res.status(200).json({ success: true, data: isBillingAdmin(req) ? data : withoutPaymentState(data) });
     } catch (error: any) {
       console.error('Error getting subscription:', error instanceof Error ? error.name : 'error');
       res.status(500).json({
