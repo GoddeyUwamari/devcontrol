@@ -6,7 +6,7 @@
  */
 import Anthropic from '@anthropic-ai/sdk';
 import { setModelClientForTests, runModel, ROUTE_CONFIG, MODEL_MAX_RETRIES, AI_MODEL, type AIRoute } from '../model-client';
-import { setConnectionReaderForTests } from '../account-id-guard';
+import { setAccountReaderForTests } from '../account-id-guard';
 import { fakeModel, msg, textBlock, thinkingBlock, toolBlock, textDelta, thinkingDelta, type Scripted } from './fake-model';
 import { AIReportGeneratorService, REPORT_OUTPUT_SCHEMA, type ReportData } from '../../ai-report-generator.service';
 import { AIChatService, CHAT_ERROR_REPLY, CHAT_REFUSAL_REPLY, CHAT_TRUNCATED_NOTICE, type ChatContext } from '../../ai-chat.service';
@@ -21,7 +21,7 @@ let logs: string[];
 
 beforeEach(() => {
   // No database here: the guard sees a workspace with no AWS connection (account-id-guard.test.ts covers the rest).
-  setConnectionReaderForTests(async () => []);
+  setAccountReaderForTests(async () => ({ demo: false, connections: [], recorded: [] }));
   logs = [];
   const capture = (...args: unknown[]) => { logs.push(args.map(String).join(' ')); };
   jest.spyOn(console, 'log').mockImplementation(capture);
@@ -30,7 +30,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  setConnectionReaderForTests(undefined);
+  setAccountReaderForTests(undefined);
   setModelClientForTests(undefined);
   jest.restoreAllMocks();
 });

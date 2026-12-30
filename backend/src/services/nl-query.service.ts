@@ -4,6 +4,7 @@
  */
 
 import { Pool } from 'pg';
+import { publicErrorText } from './error-reference';
 import { getModelClient, runModel } from './ai/model-client';
 import { NLQueryAnalyticsService } from './nl-query-analytics.service';
 import { detectPeriod, fullyRecognized, type NLPeriod } from './nl-query-guard';
@@ -38,7 +39,8 @@ export interface NLQueryIntent {
  * logs only.
  */
 export class NLParserUnavailableError extends Error {
-  constructor(message: string) {
+  /** `customerText`: approved text with a reference, for a failure that has one. */
+  constructor(message: string, readonly customerText?: string) {
     super(message);
     this.name = 'NLParserUnavailableError';
   }
@@ -212,7 +214,8 @@ export class NLQueryService {
     const result = await runModel<string>('nl_parse', 'nl_query', { organizationId, messages: [{ role: 'user', content: this.buildPrompt(query) }] },
       (outcome) => (outcome.kind === 'text' ? { ok: true, value: outcome.text } : { ok: false, reason: 'unexpected_tool' }));
     if (!result.ok) {
-      throw new NLParserUnavailableError(`the model answer was not usable (${result.reason})`);
+      const publicError = result.outcome.kind === 'error' ? result.outcome.publicError : undefined;
+      throw new NLParserUnavailableError(`the model answer was not usable (${result.reason})`, publicError && publicErrorText(publicError));
     }
 
     try {

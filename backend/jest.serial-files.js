@@ -74,11 +74,14 @@ const SERIAL_TEST_FILES = [
   'src/services/__tests__/resource-health-evaluations-migration.test.ts',
   'src/services/__tests__/resource-telemetry-observations-migration.test.ts',
   'src/services/__tests__/scan-lease.test.ts',
+  'src/services/__tests__/save-old-aws-account-ids-migration.test.ts',
   'src/services/__tests__/slo.service.test.ts',
   'src/services/__tests__/transfer-tenant-table-ownership-migration.test.ts',
   'src/services/__tests__/trial-migration.test.ts',
   'src/services/__tests__/users-previous-login-at-migration.test.ts',
   'src/services/__tests__/workspace-aws-accounts-migration.test.ts',
+  // It attaches the trigger to aws_accounts and commits it for the test's duration.
+  'src/services/ai/__tests__/account-id-guard.db.test.ts',
   // Not schema changes: they call the global held-delivery purge (see above).
   'src/services/github-app/__tests__/github-app-claim.db.test.ts',
   'src/services/github-app/__tests__/github-app-installer-retention.db.test.ts',

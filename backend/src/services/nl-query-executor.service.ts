@@ -170,8 +170,7 @@ export class NLQueryExecutorService {
   }
 
   /** Ask AI itself couldn't run (no model, or the model call failed): unavailable, nothing queried. */
-  unavailableResult(): NLQueryResult {
-    const message = 'Ask AI is temporarily unavailable.';
+  unavailableResult(message = 'Ask AI is temporarily unavailable.'): NLQueryResult {
     return {
       intent: { target: 'none', filters: {}, explanation: 'Ask AI is temporarily unavailable' },
       data: {

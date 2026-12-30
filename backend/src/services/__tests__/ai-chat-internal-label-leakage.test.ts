@@ -11,7 +11,7 @@
  * text shown to users directly.
  */
 import { setModelClientForTests } from '../ai/model-client';
-import { setConnectionReaderForTests } from '../ai/account-id-guard';
+import { setAccountReaderForTests } from '../ai/account-id-guard';
 import { Pool } from 'pg';
 import { AIChatService, ChatContext, COMPARISON_BASIS, ContextSection } from '../ai-chat.service';
 import { AIChatContextRepository } from '../../repositories/ai-chat-context.repository';
@@ -143,12 +143,12 @@ async function finalModelInput(context: ChatContext, question = 'What is my AWS 
     abort: () => undefined,
   });
   setModelClientForTests({ messages: { stream, create: jest.fn() } } as never);
-  setConnectionReaderForTests(async () => []);
+  setAccountReaderForTests(async () => ({ demo: false, connections: [], recorded: [] }));
   try {
     for await (const _chunk of service.chat([{ role: 'user', content: question }], context, 'org-fixture')) { /* drain */ }
   } finally {
     setModelClientForTests(undefined);
-    setConnectionReaderForTests(undefined);
+    setAccountReaderForTests(undefined);
   }
 
   expect(stream).toHaveBeenCalledTimes(1);

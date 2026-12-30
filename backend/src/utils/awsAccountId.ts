@@ -40,8 +40,15 @@ export function awsAccountEnding(value: unknown): string | null {
 /** The fields that hold the connected account's own ID in what the AI features read. */
 const ACCOUNT_ID_FIELDS: ReadonlySet<string> = new Set(['connectedAccountId', 'accountId']);
 
-/** The account field of any ARN, in every partition: arn:aws:iam::123456789012:user/x. */
-const ARN_ACCOUNT = /(arn:[a-z0-9-]+:[a-z0-9-]*:[a-z0-9-]*:)(\d{12})(?!\d)/gi;
+/** An ARN up to its account field, in every partition; a colon may be URL-encoded (once or more), as in a console link. */
+const ARN_COLON = '(?::|%(?:25)*3A)';
+/** Partition, service and region: whatever stands there, a policy's * included. */
+const ARN_FIELD = '[^\\s:%"]*';
+const ARN_BEFORE_ACCOUNT = `arn${ARN_COLON}${ARN_FIELD}${ARN_COLON}${ARN_FIELD}${ARN_COLON}${ARN_FIELD}${ARN_COLON}`;
+/** The account field of any ARN: arn:aws:iam::123456789012:user/x. */
+const ARN_ACCOUNT = new RegExp(`(${ARN_BEFORE_ACCOUNT})(\\d{12})(?!\\d)`, 'gi');
+/** The same field cut short by a length limit: arn:aws:sqs:us-east-1:12345678… */
+const ARN_ACCOUNT_CUT = new RegExp(`(${ARN_BEFORE_ACCOUNT})\\d{1,11}(?=…)`, 'gi');
 
 /** "…1234": how an account ID reads inside an ARN or a resource name (founder ruling 1, 2026-12-25). */
 function maskInsideName(id: string): string {
@@ -95,6 +102,49 @@ export function mentionsAccountId(text: string, ids: Iterable<string>): boolean 
   return accountMentions(ids)?.test(text) ?? false;
 }
 
+/**
+ * `text` with the account field of every ARN shortened to "…1234", whichever
+ * account it is: that field is always an account ID. One cut short right before
+ * the "…" of a length limit loses its digits.
+ */
+export function maskArnAccounts(text: string): string {
+  return text
+    .replace(ARN_ACCOUNT, (_match, prefix: string, id: string) => `${prefix}${maskInsideName(id)}`)
+    .replace(ARN_ACCOUNT_CUT, '$1');
+}
+
+/** Whether `text` holds an ARN whose account field maskArnAccounts() would shorten. */
+export function mentionsArnAccount(text: string): boolean {
+  return maskArnAccounts(text) !== text;
+}
+
+/**
+ * The first 5 to 11 digits of one of `ids`, bare or in groups, right before the
+ * "…" that marks text cut to a length limit (evidence/render.ts cuts at 200
+ * characters; the cut may also fall inside an encoded separator). Four digits
+ * or fewer are not told apart from any other number. Null when there are no IDs.
+ */
+function cutAccountMentions(ids: Iterable<string>): RegExp | null {
+  const forms = [...new Set(ids)].map((id) => {
+    // From the last digit back: each one is optional, and only after the one before it.
+    let rest = '';
+    for (let i = 10; i >= 5; i -= 1) rest = `(?:${i === 8 ? GROUP_SEPARATOR : ''}${id[i]}${rest})?`;
+    return `${id.slice(0, 4)}${GROUP_SEPARATOR}${id[4]}${rest}`;
+  });
+  return forms.length > 0 ? new RegExp(`${NO_DIGIT_BEFORE}(?:${forms.join('|')})(?=${GROUP_SEPARATOR}(?:%[0-9a-f]?|\\\\+)?…)`, 'gi') : null;
+}
+
+/** `text` without what a length limit left of `ids`: "logs-12345678…" becomes "logs-…". */
+export function maskCutAccountIds(text: string, ids: Iterable<string>): string {
+  const mentions = cutAccountMentions(ids);
+  return mentions ? text.replace(mentions, '') : text;
+}
+
+/** Whether `text` still holds a cut-off ID that maskCutAccountIds() removes. */
+export function mentionsCutAccountId(text: string, ids: Iterable<string>): boolean {
+  return cutAccountMentions(ids)?.test(text) ?? false;
+}
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (value === null || typeof value !== 'object') return false;
   const prototype = Object.getPrototypeOf(value);
@@ -133,8 +183,7 @@ export function hideAwsAccountIds<T>(input: T): T {
   const ids = new Set<string>();
   collectAccountIds(input, ids);
 
-  const hideText = (text: string): string =>
-    maskAccountIds(text.replace(ARN_ACCOUNT, (_match, prefix: string, id: string) => `${prefix}${maskInsideName(id)}`), ids);
+  const hideText = (text: string): string => maskAccountIds(maskArnAccounts(text), ids);
   const hide = (value: unknown): unknown => {
     if (typeof value === 'string') return hideText(value);
     if (Array.isArray(value)) return value.map(hide);

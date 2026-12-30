@@ -88,7 +88,7 @@ router.post('/execute', async (req: any, res) => {
       // No model or a failed model call: Ask AI is unavailable. The question
       // is never answered by keyword matching instead.
       if (error instanceof NLParserUnavailableError) {
-        return res.json({ success: true, data: executor.unavailableResult() });
+        return res.json({ success: true, data: executor.unavailableResult(error.customerText) });
       }
       throw error;
     }
