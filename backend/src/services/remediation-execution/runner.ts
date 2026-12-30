@@ -99,8 +99,14 @@ async function step(c: Context): Promise<Next> {
 
 const tx = <T>(c: Context, fn: (db: repo.Queryable) => Promise<T>) => withOrgTransaction(c.deps.source, c.organizationId, fn);
 
-/** D-13: a run that was started and ends in anything but a confirmed stop needs a person to look at it. Decided here, for every ending. */
-const needsAlert = (outcomeCode: string) => outcomeCode !== 'stopped_by_devcontrol';
+/**
+ * D-13 (founder ruling 2026-12-30): a started run alerts when it was refused by a
+ * check, failed, or ended not confirmed or unknown. Not when the instance is
+ * stopped, nor when the customer paused applying, or closed the workspace or the
+ * connection. Anything not listed alerts. Decided here, for every ending.
+ */
+const NO_ALERT = new Set(['stopped_by_devcontrol', 'already_stopped', 'paused', 'disconnected_before_stop', 'disconnected_after_stop']);
+const needsAlert = (outcomeCode: string) => !NO_ALERT.has(outcomeCode);
 const alert = (c: Context, outcome: string) => c.deps.alert({ organizationId: c.organizationId, executionId: c.executionId, outcome });
 
 /** Ends the run and closes its approval; `also` is saved with it, in the same transaction. */

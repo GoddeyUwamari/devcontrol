@@ -48,7 +48,7 @@ export interface RemediationApprovalDeps {
   /** The workspace's read connection. `abortSignal` cancels the sign-in with its role. */
   clients: (organizationId: string, abortSignal?: AbortSignal) => Promise<ReadClients & Pick<AWSClients, 'accountId' | 'region' | 'iam'>>;
   now: () => Date;
-  /** A run that was started and did not end in a confirmed stop (D-13). Never a refusal to start one. */
+  /** A started run that was refused, failed, or ended not confirmed or unknown (D-13). Never a refusal to start one, a pause or a closure. */
   alert: (alert: RemediationAlert) => void;
 }
 
@@ -118,9 +118,8 @@ export interface PauseResult {
 }
 
 /** Owner or admin, whatever the plan or the flags. One transaction. Pausing twice changes nothing. */
-export async function pause(deps: RemediationApprovalDeps, organizationId: string, userId: string): Promise<PauseResult> {
-  const cancelledRuns: string[] = [];
-  const result = await withOrgTransaction(deps.source, organizationId, async (db) => {
+export function pause(deps: RemediationApprovalDeps, organizationId: string, userId: string): Promise<PauseResult> {
+  return withOrgTransaction(deps.source, organizationId, async (db) => {
     const actor = await requireLiveRole(db, organizationId, userId, CAN_APPROVE, 'Only an owner or admin can pause applying.');
     const before = await repo.lockPause(db, organizationId, 'UPDATE');
     if (before.paused) return { state: before, approvalsVoided: 0, runsCancelled: 0, stopsAlreadySent: await repo.countStopsClaimed(db, organizationId) };
@@ -132,12 +131,9 @@ export async function pause(deps: RemediationApprovalDeps, organizationId: strin
       event: 'pause.paused', actor, details: { approvals_voided: voided.length, runs_cancelled: cancelled.length, stops_already_sent: stopsAlreadySent },
     });
     for (const approvalId of voided) await repo.insertEvent(db, organizationId, { event: 'approval.voided', approvalId, actor, reason: 'paused' });
-    for (const run of cancelled) await repo.insertEvent(db, organizationId, { event: 'execution.cancelled', approvalId: run.approvalId, executionId: run.id, actor, reason: 'paused', details: { alert: true } });
-    cancelledRuns.push(...cancelled.map((run) => run.id));
+    for (const run of cancelled) await repo.insertEvent(db, organizationId, { event: 'execution.cancelled', approvalId: run.approvalId, executionId: run.id, actor, reason: 'paused' });
     return { state, approvalsVoided: voided.length, runsCancelled: cancelled.length, stopsAlreadySent };
   });
-  for (const executionId of cancelledRuns) deps.alert({ organizationId, executionId, outcome: 'paused' });
-  return result;
 }
 
 /** Owner only. What the pause voided stays void: each approval is given again. */

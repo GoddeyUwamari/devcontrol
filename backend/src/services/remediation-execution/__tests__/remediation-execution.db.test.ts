@@ -641,7 +641,7 @@ describe('pause, disconnect and closure during a run', () => {
     w.state('stopped');
     await w.visit();
     expect(await w.view()).toMatchObject({ status: 'stopped_by_disconnect', message: expect.stringMatching(/can't confirm the result/) });
-    expect(w.alerts).toHaveLength(1);
+    expect(w.alerts).toEqual([]);
   });
 
   it.each(CLOSURES)('%s while the first or the second checks are being made: ended for that reason, no write, never a word about the plan (review L-2)', async (_label, close) => {
@@ -899,7 +899,7 @@ describe('an AWS call that never answers (review M-1)', () => {
   });
 });
 
-describe('alerts: every run that was started and did not end in a confirmed stop (D-13, review L-3)', () => {
+describe('alerts: a started run that was refused, failed, or ended not confirmed or unknown (D-13, review L-3)', () => {
   /** The events marked for an alert, and the run's ending. Nothing is delivered: G-7 sets the target. */
   const marked = async (w: World) => (await admin.query(`SELECT reason_code AS r FROM remediation_events WHERE organization_id = $1 AND details->>'alert' = 'true' ORDER BY seq`, [w.ws.id])).rows.map((e) => e.r);
   const ENDINGS: Array<[string, string, (w: World) => Promise<unknown>]> = [
@@ -911,9 +911,8 @@ describe('alerts: every run that was started and did not end in a confirmed stop
     ['the second checks refuse', 'execution_disabled', async (w) => { await w.visit(); w.executionEnabled = false; w.snapshot('completed'); await w.visit(); }],
     ['the claim refuses', 'execution_disabled', async (w) => { w.onAssume = (r) => { if (r.sourceIdentity === w.approvalId) w.executionEnabled = false; }; await w.visit(); }],
     ['the checks are never completed', 'checks_not_completed', async (w) => { await w.age('remediation_executions', 'started_at', '31 minutes'); await w.visit(); }],
-    ['someone else had stopped it', 'already_stopped', async (w) => { await w.visit(); w.onStop = () => ({ StoppingInstances: [{ InstanceId: w.ws.instanceId, PreviousState: { Name: 'stopped' } }] }); w.snapshot('completed'); await w.visit(); }],
-    ['the workspace is closed before the stop', 'disconnected_before_stop', async (w) => { await admin.query(`UPDATE organizations SET is_active = false, deleted_at = now() WHERE id = $1`, [w.ws.id]); await w.visit(); }],
-    ['applying is paused before the stop', 'paused', async (w) => { await service.pause(w.deps, w.ws.id, w.ws.owner); await w.visit(); }],
+    ['AWS refuses the stop', 'stop_refused_stop_protected', async (w) => { await w.visit(); w.onStop = () => { throw awsError('OperationNotPermitted', 400); }; w.snapshot('completed'); await w.visit(); }],
+    ['the stop cannot be confirmed', 'could_not_confirm', async (w) => { await w.visit(); w.snapshot('completed'); await w.visit(); await w.age('remediation_step_claims', 'claimed_at', '31 minutes'); await w.visit(); }],
   ];
   it.each(ENDINGS)('%s: one alert, marked in the history', async (_label, want, happen) => {
     const w = await (await World.create()).applied();
@@ -921,6 +920,22 @@ describe('alerts: every run that was started and did not end in a confirmed stop
     expect((await w.view()).code).toBe(want);
     expect(w.alerts).toEqual([{ organizationId: w.ws.id, executionId: w.executionId, outcome: want }]);
     expect(await marked(w)).toEqual([want]);
+  });
+
+  const QUIET: Array<[string, string, (w: World) => Promise<unknown>]> = [
+    ['someone else had stopped it', 'already_stopped', async (w) => { await w.visit(); w.onStop = () => ({ StoppingInstances: [{ InstanceId: w.ws.instanceId, PreviousState: { Name: 'stopped' } }] }); w.snapshot('completed'); await w.visit(); }],
+    ['the workspace is closed before the stop', 'disconnected_before_stop', async (w) => { await admin.query(`UPDATE organizations SET is_active = false, deleted_at = now() WHERE id = $1`, [w.ws.id]); await w.visit(); }],
+    ['the workspace is closed after the stop was sent', 'disconnected_after_stop', async (w) => { await w.visit(); w.snapshot('completed'); await w.visit(); expect(w.stops()).toBe(1); await admin.query(`UPDATE organizations SET is_active = false, deleted_at = now() WHERE id = $1`, [w.ws.id]); await w.visit(); }],
+    ['the connection is retired', 'disconnected_before_stop', async (w) => { await admin.query(`UPDATE aws_accounts SET status = 'inactive' WHERE org_id = $1`, [w.ws.id]); await w.visit(); }],
+    ['the checks find it already stopped', 'already_stopped', async (w) => { w.state('stopped'); await w.visit(); }],
+    ['applying is paused before the stop', 'paused', async (w) => { await service.pause(w.deps, w.ws.id, w.ws.owner); await w.visit(); }],
+  ];
+  it.each(QUIET)('%s: no alert, and none marked or logged', async (_label, want, happen) => {
+    const w = await (await World.create()).applied();
+    await happen(w);
+    expect((await w.view()).code).toBe(want);
+    expect([w.alerts, await marked(w)]).toEqual([[], []]);
+    expect(JSON.stringify(logged.mock.calls)).not.toContain('ALERT');
   });
 
   it('a refusal before Apply took the approval is not a run: no alert, nothing marked, nothing logged as one', async () => {
