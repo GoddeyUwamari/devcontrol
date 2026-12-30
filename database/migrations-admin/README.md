@@ -1837,7 +1837,7 @@ those rows privately first. `aws_accounts` is not touched.
 ## Classification -- `202701051200_save_old_aws_account_ids.sql`
 
 AI guard, older account IDs (D-2). One trigger,
-`aws_accounts_save_old_account_id` (`BEFORE DELETE OR UPDATE OF org_id,
+`aws_accounts_save_old_account_id` (`BEFORE INSERT OR DELETE OR UPDATE OF org_id,
 account_id, role_arn`, for each row), and its function
 `save_old_aws_account_id()` (`postgres`-owned, `SECURITY DEFINER`, pinned
 `search_path`, no `EXECUTE` for `PUBLIC`). Before a connection row is deleted or
@@ -1848,6 +1848,12 @@ row for it, which is then left as it is. The outbound AI guard
 
 - Same transaction: if the ID can't be saved, the change is refused (`23000`,
   with an error code and no account ID).
+- A new or changed row whose new account ID is missing or malformed is refused
+  (`23000`, no account ID in the error), in every workspace.
+- A row that already holds a missing or malformed ID can be corrected (the valid
+  new ID is saved) or deleted. Each logs one `WARNING`, reason only. After a
+  correction, run the reconciliation script and the consistency query: the saved
+  row says `disconnected` until then.
 - Only the ID is saved: no nickname, no end time, no change of primary. An
   account switch records those itself, before it changes the connection.
 - Skipped: the demo workspace, closed workspaces, rows without a workspace.

@@ -200,6 +200,45 @@ describe('an earlier account stays hidden', () => {
   });
 });
 
+describe('a connection whose account ID is malformed (founder ruling M1)', () => {
+  /** A row from before the trigger: only with the trigger off can one be written now. */
+  const stuck = async (id: string) => {
+    const db = await admin.connect();
+    try {
+      await db.query('BEGIN');
+      await db.query('ALTER TABLE aws_accounts DISABLE TRIGGER aws_accounts_save_old_account_id');
+      await db.query("UPDATE aws_accounts SET account_id = $2, role_arn = 'placeholder-role' WHERE org_id = $1", [id, B.slice(0, 11)]);
+      await db.query('ALTER TABLE aws_accounts ENABLE TRIGGER aws_accounts_save_old_account_id');
+      await db.query('COMMIT');
+    } finally {
+      await db.query('ROLLBACK').catch(() => undefined);
+      db.release();
+    }
+  };
+  const recorded = async (id: string) => (await admin.query('SELECT aws_account_id FROM workspace_aws_accounts WHERE organization_id = $1 ORDER BY 1', [id])).rows.map((r) => r.aws_account_id);
+
+  it.each(['corrected', 'deleted'])('stops AI; once %s, AI works and hides every account the workspace had; another workspace is not touched', async (how) => {
+    await connect(org, A);
+    await connect(other, C);
+    await stuck(org);
+    const none = model();
+    expect(await send('chat', org, evidence(A))).toMatchObject(REFUSED);
+    expect(none.requests).toHaveLength(0);
+
+    if (how === 'corrected') await handEdit(admin, org, B);
+    else await admin.query('DELETE FROM aws_accounts WHERE org_id = $1', [org]);
+    const own = how === 'corrected' ? [A, B] : [A];
+    expect(await recorded(org)).toEqual(own);
+    expect(await recorded(other)).toEqual([C]);
+    const fake = model(2);
+    expect((await send('chat', org, own.map(evidence).join('\n'))).kind).toBe('text');
+    expect(leaks(JSON.stringify(fake.requests[0].body))).toEqual([]);
+    // The other workspace: its own account hidden, this one's neither read nor hidden.
+    expect((await send('anomaly', other, `logs-${C} logs-${B}`)).kind).toBe('text');
+    expect(fake.requests[1].body.messages[0].content).toBe(`logs-…9012 logs-${B}`);
+  });
+});
+
 describe('an AI request and a switch at the same moment', () => {
   const HANDS: Array<[string, (db: Queryable, to: string) => Promise<unknown>]> = [
     ['runbook switch', (db, to) => runbookSwitch(db, org, to)],
