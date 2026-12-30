@@ -218,12 +218,17 @@ describe('SecurityContent is the page at af3262e', () => {
   // PR-P2b (F1, founder-approved): a failed scan shows the server's own text, never "check your AWS connection". Undone the same way.
   const SCAN_FAILURE_EDITS: Array<[after: string, before: string]> = [
     [
-      'import { scanFailureText } from \'@/lib/scan-failure\'\n',
+      'import { incompleteScanText, scanFailureText } from \'@/lib/scan-failure\'\n',
       '',
     ],
     [
       '    } catch (error) {\n      toast.error(scanFailureText(error))\n',
       '    } catch {\n      toast.error(\'Scan failed — check your AWS connection\')\n',
+    ],
+    // M1: a scan that finished without every step shows the server's note instead of "Scan complete".
+    [
+      '      const incomplete = incompleteScanText(result)\n      if (incomplete) toast.warning(incomplete)\n      else toast.success(`Scan complete',
+      '      toast.success(`Scan complete',
     ],
   ]
   const current = readFileSync(join(process.cwd(), 'app/(app)/security/page.tsx'), 'utf8')
