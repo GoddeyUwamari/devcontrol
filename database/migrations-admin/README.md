@@ -1811,7 +1811,8 @@ No new table and no backfill. On that migration's tables it:
   whose checks did not pass or are over 60 seconds old, a stop without a completed
   snapshot, a second outcome for a step, any change to how a run ended, a
   verification without a stop, and `stopped_by_devcontrol` without an accepted
-  and verified stop;
+  and verified stop. A run is inserted without a result and a step claim without
+  an answer, so neither can be written ready-made;
 - adds `remediation_due_runs(limit)`, `SECURITY DEFINER`: ids of the runs due for
   the worker, across workspaces (each one's first before any one's second), and
   nothing else. EXECUTE for `devcontrol` only.

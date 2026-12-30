@@ -17,7 +17,9 @@
 --         after this run's snapshot completed and the repeated checks passed;
 --         each on evidence at most 60 seconds old (D-13);
 --       - 'verified' needs a stop that was sent (N-12), and the result
---         'stopped_by_devcontrol' a stop AWS accepted plus that verification (D-7).
+--         'stopped_by_devcontrol' a stop AWS accepted plus that verification (D-7);
+--       - a run starts without a result and a step claim without an answer, so
+--         neither can be written ready-made, around the rules above (review L-4).
 --   * remediation_due_runs(limit): which runs a worker should look at. The
 --     tables force row level security per workspace, so without it the worker
 --     would query every workspace every few seconds. It answers ids only, and
@@ -79,6 +81,9 @@ BEGIN
     IF NEW.state IS DISTINCT FROM 'running' THEN
       RAISE EXCEPTION 'a run starts as running' USING ERRCODE = 'RM004';
     END IF;
+    IF NEW.outcome_code IS NOT NULL OR NEW.finished_at IS NOT NULL THEN
+      RAISE EXCEPTION 'a run starts without a result' USING ERRCODE = 'RM004';
+    END IF;
     NEW.started_at := clock_timestamp();
     RETURN NEW;
   END IF;
@@ -92,7 +97,8 @@ BEGIN
     RAISE EXCEPTION 'how a run ended cannot be changed' USING ERRCODE = 'RM003';
   END IF;
   -- D-7: credit only for a stop AWS accepted, of an instance that was running, and that AWS then reported as stopped.
-  IF NEW.outcome_code = 'stopped_by_devcontrol' AND OLD.outcome_code IS DISTINCT FROM NEW.outcome_code
+  -- Asked at every change of a row that says so, not only at the one that first writes it.
+  IF NEW.outcome_code = 'stopped_by_devcontrol'
      AND NOT (EXISTS (SELECT 1 FROM public.remediation_step_claims c
                        WHERE c.execution_id = NEW.id AND c.step = 'stop_instances' AND c.state = 'succeeded' AND c.outcome_code = 'accepted')
           AND EXISTS (SELECT 1 FROM public.remediation_verifications v WHERE v.execution_id = NEW.id AND v.outcome = 'verified')) THEN
@@ -123,6 +129,10 @@ BEGIN
       RAISE EXCEPTION 'the recorded outcome of a step cannot be changed' USING ERRCODE = 'RM003';
     END IF;
     RETURN NEW;
+  END IF;
+  -- The claim comes before the call, so it can hold no answer yet: an answer is only ever recorded on a claim that passed the checks below.
+  IF NEW.state IS DISTINCT FROM 'claimed' OR NEW.outcome_code IS NOT NULL OR NEW.outcome_at IS NOT NULL OR NEW.aws_request_id IS NOT NULL THEN
+    RAISE EXCEPTION 'a step is claimed before it has an answer' USING ERRCODE = 'RM004';
   END IF;
   SELECT paused, pause_epoch INTO state FROM public.remediation_pause_states WHERE organization_id = NEW.organization_id FOR SHARE;
   SELECT e.state AS run_state, a.status, a.pause_epoch, e.precheck, e.repeat_precheck INTO run

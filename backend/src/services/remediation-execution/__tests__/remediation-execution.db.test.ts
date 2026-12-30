@@ -935,6 +935,39 @@ describe('the record cannot say more than happened, as devcontrol by direct SQL'
     expect(await direct(lost, VERIFIED, CREDIT)).toBe('RM004');
   });
 
+  it('nor can it be written ready-made: a run starts without a result, a step claim without an answer (review L-4)', async () => {
+    // An approval in use without a run, as at the moment Apply inserts it.
+    const inUse = async () => {
+      const w = await (await World.create()).approve();
+      await fx.withoutTriggers(`UPDATE remediation_approvals SET status = 'executing' WHERE id = $1`, [w.approvalId]);
+      return w;
+    };
+    const insertRun = (w: World, columns: string, values: string) => withOrgClient(app, w.ws.id, async (c) => {
+      await c.query('BEGIN');
+      try {
+        return await code(c.query(`INSERT INTO remediation_executions (organization_id, workflow_id, approval_id, kind, aws_connection_id${columns}) VALUES ($1, $2, $2, 'execute', $3${values})`, [w.ws.id, w.approvalId, w.ws.accountRowId]));
+      } finally { await c.query('ROLLBACK'); }
+    });
+    const fresh = await inUse();
+    expect(await insertRun(fresh, ', outcome_code', `, 'stopped_by_devcontrol'`)).toBe('RM004');
+    expect(await insertRun(fresh, ', finished_at', ', now()')).toBe('RM004');
+    expect(await insertRun(fresh, '', '')).toBe('allowed');
+
+    // A row that says so already, however it came to: it cannot be ended as completed either.
+    const w = await (await World.create()).applied();
+    await fx.withoutTriggers(`UPDATE remediation_executions SET outcome_code = 'stopped_by_devcontrol' WHERE id = $1`, [w.executionId]);
+    expect(await direct(w, `UPDATE remediation_executions SET state = 'completed', finished_at = now() WHERE id = $1`)).toBe('RM004');
+
+    // Everything the stop's claim needs is there; only the ready-made answer is refused.
+    const ready = await (await World.create()).waiting();
+    await fx.readyFor('stop_instances', ready.executionId);
+    const claim = (columns: string, values: string) => `INSERT INTO remediation_step_claims (organization_id, execution_id, step${columns}) SELECT organization_id, id, 'stop_instances'${values} FROM remediation_executions WHERE id = $1`;
+    expect(await direct(ready, claim(', state, outcome_code, outcome_at', `, 'succeeded', 'accepted', now()`))).toBe('RM004');
+    expect(await direct(ready, claim(', state', `, 'succeeded'`))).toBe('RM004');
+    expect(await direct(ready, claim(', outcome_code', `, 'accepted'`))).toBe('RM004');
+    expect(await direct(ready, claim('', ''))).toBe('allowed');
+  });
+
   it("a stop's outcome and an ended run's ending are final; nothing is verified without a stop", async () => {
     const w = await (await World.create()).waiting();
     expect(await direct(w, `INSERT INTO remediation_verifications (organization_id, execution_id, outcome, observed_state, verified_at) SELECT organization_id, id, 'verified', 'stopped', now() FROM remediation_executions WHERE id = $1`)).toBe('RM004');
