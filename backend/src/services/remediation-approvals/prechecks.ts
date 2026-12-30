@@ -127,9 +127,10 @@ export function judgeWorkspace(f: WorkspaceFacts, phase: PrecheckPhase): Refusal
   const out: RefusalCode[] = [];
   if (!f.approvalsEnabled) out.push('approvals_disabled');
   if (!f.executionEnabled) out.push('execution_disabled');
-  if (!f.planEligible) out.push('plan_not_eligible');
-  if (!f.allowlisted) out.push('not_allowlisted');
   if (!f.workspaceOpen) out.push('workspace_closed');
+  // A closed workspace has no plan in force: that is not a plan that is too small.
+  else if (!f.planEligible) out.push('plan_not_eligible');
+  if (!f.allowlisted) out.push('not_allowlisted');
   if (f.paused !== false || !f.epochMatches) out.push('paused');
   // Applying uses the approval up, so inside its run it reads 'executing'.
   const used = f.inRun === true || phase === 'before_stop';

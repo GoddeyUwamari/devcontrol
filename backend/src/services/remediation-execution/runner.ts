@@ -161,8 +161,16 @@ async function check(c: Context, approval: repo.ApprovalRow, phase: PrecheckPhas
   return { codes, target: role?.target ?? null };
 }
 
-const endRefused = (c: Context, approval: repo.ApprovalRow, code: RefusalCode) =>
-  end(c, approval.id, 'failed', code, { alert: code === 'platform_unavailable' });
+/**
+ * Ends the run with the reason a check or the claim gave. Read again first: when the
+ * workspace was closed or its connection retired meanwhile, that is the real reason
+ * (D-9), whatever a check of a closed workspace found wrong.
+ */
+async function endRefused(c: Context, approval: repo.ApprovalRow, code: string): Promise<Next> {
+  const now = await load(c);
+  if (!now.connected) return endDisconnected(c, now);
+  return end(c, approval.id, 'failed', code, { alert: code === 'platform_unavailable' });
+}
 
 /** A session for one call, with the approval's ID as SourceIdentity (Q4), or the refusal to end with. */
 async function sessionFor(c: Context, approval: repo.ApprovalRow, target: RoleTarget, sessionPolicy: string): Promise<{ session: RemediationSession } | { refusal: RefusalCode }> {
@@ -187,7 +195,7 @@ async function claimOrEnd(c: Context, approval: repo.ApprovalRow, stepName: runs
     if (!(error instanceof RemediationRefusal)) throw error;
     const code = error.code.toLowerCase();
     // A closed workspace or a changed connection ends as stopped_by_disconnect on the next pass.
-    if (code !== 'workspace_closed' && code !== 'connection_changed') await end(c, approval.id, 'failed', code);
+    if (code !== 'workspace_closed' && code !== 'connection_changed') await endRefused(c, approval, code);
     return null;
   }
 }

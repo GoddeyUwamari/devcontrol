@@ -609,6 +609,30 @@ describe('pause, disconnect and closure during a run', () => {
     expect(w.alerts).toHaveLength(1);
   });
 
+  it.each(CLOSURES)('%s while the first or the second checks are being made: ended for that reason, no write, never a word about the plan (review L-2)', async (_label, close) => {
+    for (const second of [false, true]) {
+      // The closure lands on the checks' first use of the connection (the role), or on their second (the instance).
+      for (const use of [1, 2]) {
+        const w = second ? await (await World.create()).waiting() : await (await World.create()).applied();
+        const before = w.writes.length;
+        // The visit that finds the snapshot completed uses the connection once more, before the checks.
+        const at = use + (second ? 1 : 0);
+        w.snapshot('completed');
+        const { clients } = w.deps;
+        let used = 0;
+        w.deps.clients = async (id) => { used += 1; if (used === at) await close(w); return clients(id); };
+        await w.visit();
+        await w.visit();
+        expect(used).toBeGreaterThanOrEqual(at);
+        expect(w.writes).toHaveLength(before);
+        const view = await w.view();
+        expect(view).toMatchObject({ status: 'stopped_by_disconnect', code: 'disconnected_before_stop', message: expect.stringMatching(/^The AWS connection or the workspace was closed before the instance was stopped\./) });
+        expect(view.message).toMatch(second ? KEPT : /No change was made in AWS\.$/);
+        expect((await w.events()).join()).not.toMatch(/plan_not_eligible/);
+      }
+    }
+  });
+
   it.each(CLOSURES)('%s between the second checks and the stop: the claim refuses', async (_label, close) => {
     const w = await (await World.create()).waiting();
     const { assume } = w.deps;
