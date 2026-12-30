@@ -18,6 +18,7 @@ import { OutboundRefused, safeHttpsPost } from '../utils/safe-outbound';
 import { isActiveWorkspace } from '../organizations/active-workspace';
 import { getOrganizationEntitlement, tierRequiredReasonOf } from '../middleware/subscription.middleware';
 import { workspaceTagSql } from '../config/aws-account-scope';
+import { runInPrimaryAwsAccount } from './aws-account-selection';
 
 /** A mail or Slack failure for the server log: its name, code and redacted message, quoted on one line. */
 const deliveryFailureForLog = (error: unknown): string => JSON.stringify(safeErrorFields(error));
@@ -95,9 +96,14 @@ export class ScheduledReportsService {
   }
 
   /**
-   * Execute a single report (generate and deliver)
+   * Execute a single report (generate and deliver), all of it about the
+   * workspace's primary AWS account, worked out for this run (M8 V1-B, V-1 and V-3).
    */
   private async executeReport(report: ScheduledReport): Promise<void> {
+    return runInPrimaryAwsAccount(this.pool, report.organization_id, () => this.executeReportForAccount(report));
+  }
+
+  private async executeReportForAccount(report: ScheduledReport): Promise<void> {
     const startTime = Date.now();
     console.log(`[ScheduledReports] Executing report: ${report.name} (${report.id})`);
 
