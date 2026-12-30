@@ -23,6 +23,7 @@ import {
   isConnectionChanged,
 } from './aws-connection-fence';
 import { SecurityHubClientService } from './security-hub-client.service';
+import { awsAccountIdOfIdentity } from '../repositories/aws-accounts.repository';
 import { SecurityHubStateRepository } from '../repositories/security-hub-state.repository';
 import { SecurityHubFindingsRepository } from '../repositories/security-hub-findings.repository';
 import { SecurityHubCapabilityResult, SecurityHubSyncStatus } from '../types/security-hub-foundation.types';
@@ -220,14 +221,20 @@ export class SecurityHubSyncService {
     // comments for why upsert-only ingestion makes this safe.
     let pagesProcessed = 0;
     let findingsCount = 0;
+    // Findings AWS returned for another account, or for none: never stored or counted (D3).
+    let otherAccountFindings = 0;
     let syncStatus: SecurityHubSyncStatus = 'COMPLETED';
     let syncError: string | null = null;
 
     try {
-      for await (const page of SecurityHubClientService.getActiveFindingsPaged(clients.securityHub)) {
+      // The account of the connection row this sync is fenced on.
+      const awsAccountId = awsAccountIdOfIdentity(identity);
+      if (awsAccountId === undefined) throw new Error('the AWS connection has no account ID');
+      for await (const page of SecurityHubClientService.getActiveFindingsPaged(clients.securityHub, awsAccountId)) {
         await this.findingsRepo.upsertFindings(organizationId, page.findings, identity);
         pagesProcessed += 1;
         findingsCount += page.findings.length;
+        otherAccountFindings += page.otherAccount;
         console.log(
           `[SecurityHubSync] page.processed org=${organizationId} page=${page.pageIndex} findings=${page.findings.length}`
         );
@@ -262,7 +269,7 @@ export class SecurityHubSyncService {
     });
 
     console.log(
-      `[SecurityHubSync] sync.end org=${organizationId} status=${syncStatus} pages=${pagesProcessed} findings=${findingsCount} durationMs=${Date.now() - startedAt}`
+      `[SecurityHubSync] sync.end org=${organizationId} status=${syncStatus} pages=${pagesProcessed} returned=${findingsCount + otherAccountFindings} findings=${findingsCount} other_account=${otherAccountFindings} durationMs=${Date.now() - startedAt}`
     );
 
     return { capability, syncStatus, pagesProcessed, findingsCount, error: syncError };

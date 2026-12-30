@@ -57,19 +57,23 @@ function classifyError(err: unknown): { status: SecurityHubCapabilityStatus; cod
   return name === 'InvalidAccessException' ? { status: 'NOT_GRANTED', code: 'access_denied' } : { status: 'ERROR', code };
 }
 
+/** A finding and the account AWS says it belongs to, which is checked and then dropped: it is never stored or returned. */
+export type NormalizedFinding = SecurityHubFindingEvidence & { awsAccountId: string | null };
+
 /**
  * The finding fields DevControl keeps, copied one by one; everything else on the
  * finding (resource details, product fields, descriptions) is never read. Applied
  * to each GetFindings page right after the call (see
  * __tests__/aws-response-classification.static.test.ts).
  */
-export function normalizeFinding(finding: AwsSecurityFinding): SecurityHubFindingEvidence | null {
+export function normalizeFinding(finding: AwsSecurityFinding): NormalizedFinding | null {
   if (!finding.Id || !finding.ProductArn || !finding.CreatedAt || !finding.UpdatedAt) {
     // Malformed response from AWS -- skip rather than store a partially-identified row.
     return null;
   }
   const resource = finding.Resources?.[0];
   return {
+    awsAccountId: finding.AwsAccountId ?? null,
     findingId: finding.Id,
     productArn: finding.ProductArn,
     region: finding.Region ?? null,
@@ -148,12 +152,18 @@ export class SecurityHubClientService {
    * itself and are of no evaluation value in v1; see security-hub-sync.service.ts for
    * why this avoids ever needing to auto-resolve findings locally.
    *
+   * Only `awsAccountId`'s findings (M8 V1-B, D3): a delegated administrator account, or
+   * one with members, returns its whole organization's. Security Hub is asked for that
+   * account alone, and a finding that names another account, or none, is dropped and
+   * counted all the same.
+   *
    * Bounded by MAX_PAGES as an internal runaway-loop safety valve only (not a product
    * limit on finding volume) -- 100 pages * 100 results/page = 10,000 findings.
    */
   static async *getActiveFindingsPaged(
-    client: SecurityHubClient
-  ): AsyncGenerator<{ pageIndex: number; findings: SecurityHubFindingEvidence[] }> {
+    client: SecurityHubClient,
+    awsAccountId: string
+  ): AsyncGenerator<{ pageIndex: number; findings: SecurityHubFindingEvidence[]; otherAccount: number }> {
     const MAX_PAGES = 100;
     let nextToken: string | undefined;
     let pageIndex = 0;
@@ -163,17 +173,21 @@ export class SecurityHubClientService {
         new GetFindingsCommand({
           Filters: {
             RecordState: [{ Value: 'ACTIVE', Comparison: 'EQUALS' }],
+            AwsAccountId: [{ Value: awsAccountId, Comparison: 'EQUALS' }],
           },
           MaxResults: 100,
           NextToken: nextToken,
         })
       );
 
-      const findings = (resp.Findings ?? [])
+      const normalized = (resp.Findings ?? [])
         .map(normalizeFinding)
-        .filter((f): f is SecurityHubFindingEvidence => f !== null);
+        .filter((f): f is NormalizedFinding => f !== null);
+      const findings = normalized
+        .filter((f) => f.awsAccountId === awsAccountId)
+        .map(({ awsAccountId: _checked, ...finding }): SecurityHubFindingEvidence => finding);
 
-      yield { pageIndex, findings };
+      yield { pageIndex, findings, otherAccount: normalized.length - findings.length };
 
       nextToken = resp.NextToken;
       pageIndex += 1;
