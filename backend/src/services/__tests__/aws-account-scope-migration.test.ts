@@ -320,6 +320,30 @@ describe(`${NAME}: applied to existing data, used, rolled back`, () => {
     await asOwner();
   });
 
+  it('the application\'s role gets a reference only for an account the workspace is connected to, not for any twelve digits', async () => {
+    const current = async (organization: string, account: string): Promise<string | null> => {
+      await as(organization, account);
+      const { rows } = await q('SELECT current_aws_account_ref() AS r');
+      await asOwner();
+      return rows[0].r;
+    };
+    const refA = await ref(A);
+    expect(await current(org.single, A)).toBe(refA);
+    expect(await current(org.single, '')).toBe(refA);
+    // Held by no workspace, by another workspace, or with no workspace: no reference.
+    expect(await current(org.single, C)).toBeNull();
+    expect(await current(org.other, A)).toBeNull();
+    expect(await current(org.never, A)).toBeNull();
+    expect(await current('', A)).toBeNull();
+    // Nor through the column default: the row is refused.
+    await as(org.single, C);
+    expect(await outcome(`INSERT INTO cost_analysis_runs (organization_id, status, started_at, source) VALUES ($1, 'completed', now(), 'manual') RETURNING aws_account_ref`, [org.single])).toBe('42501');
+    await asOwner();
+    // Of the functions it may call, only that one can reach the key.
+    const reaching = (await q(`SELECT proname::text AS f FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND has_function_privilege('devcontrol', oid, 'EXECUTE') AND prosrc ~ '\\maws_account_ref(_key)?\\M' ORDER BY 1`)).rows.map((r) => r.f);
+    expect(reaching).toEqual(['current_aws_account_ref']);
+  });
+
   it('safe to run again', async () => {
     const once = await catalog();
     await q(MIGRATION_SQL);

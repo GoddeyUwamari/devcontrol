@@ -1768,6 +1768,13 @@ after, and through a rollback of one or both, and no order shows an account ID
    twice. In the backfill: don't retry, see "How long".
 4. Deploy the release.
 
+**Who can turn an account ID into its reference.** `aws_account_ref()` and the
+key are `postgres` only. The application role gets a reference only for an
+account that the workspace it is tagged with has a connection row for. That is
+no barrier against someone who runs SQL as that role: it can add a connection
+row, as connecting an account must, and ask. The reference protects what the
+application returns to people.
+
 **How long.** After the locks, every page and job that reads one of the 21
 changed tables or `aws_accounts` waits until the commit. The other tables with a
 workspace column are only read: pages and jobs go on using them. No statement may

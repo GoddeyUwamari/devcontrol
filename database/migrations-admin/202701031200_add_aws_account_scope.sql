@@ -16,7 +16,8 @@
 --   current_aws_account_ref()      the same account as a REFERENCE: 32 letters, no digit, made
 --                                  from the account ID and a random key (aws_account_ref_key,
 --                                  one row, readable by postgres only). Not the account ID, and
---                                  not reversible without the key.
+--                                  not reversible without the key. NULL for an account the
+--                                  workspace has no connection to. See WHO CAN MAKE ONE.
 --   + aws_account_ref VARCHAR(32)  on thirteen tables, nullable, DEFAULT current_aws_account_ref().
 --                                  NULL means "not attributed", never "current".
 --     resource_discovery_jobs      has aws_account_id already: DEFAULT current_aws_account_scope().
@@ -36,6 +37,14 @@
 -- RETURNING *) and return the rows to members and viewers, who may see only the last four digits
 -- of an account ID. Whatever is stored here can be read by such a release: right after this
 -- file is applied, and again if the code is rolled back. So the account ID is not stored here.
+--
+-- WHO CAN MAKE ONE. The application role can't read the key or call aws_account_ref(). From
+-- current_aws_account_ref(), and so from the column default, it gets the reference of an account
+-- only when the workspace it is tagged with has a connection row (of any status) for that account:
+-- choosing any twelve digits gives NULL. It is NOT a barrier against someone who runs SQL as that
+-- role: the role chooses the workspace, reads aws_accounts, and writes connection rows, as
+-- connecting an account must, so it can add a connection for an account and ask for its reference.
+-- What the reference protects is what the application returns to people.
 --
 -- With one connection nothing changes: no code sets the setting for it, the scope is that
 -- account, and its rows and any unattributed rows are read, counted and changed as before. The
@@ -198,7 +207,7 @@ COMMENT ON TABLE public.aws_account_ref_key IS
   '[202701031200_add_aws_account_scope] The secret key of aws_account_ref(). postgres only; never read by the application.';
 
 -- Letters only (a-p for 0-f), so that no reference can hold twelve digits. The application role may
--- not call this one: it could try account IDs.
+-- not call this one: it would answer for any account ID.
 CREATE OR REPLACE FUNCTION public.aws_account_ref(account text) RETURNS varchar
 LANGUAGE plpgsql STABLE STRICT SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE secret text;
@@ -207,10 +216,23 @@ BEGIN
   RETURN left(translate(encode(sha256(convert_to(secret || ':' || account, 'UTF8')), 'hex'), '0123456789abcdef', 'abcdefghijklmnop'), 32);
 END $$;
 
+-- Only for a connection of the tagged workspace, whatever its status: the setting is any twelve
+-- digits, and this must not turn them into a reference (WHO CAN MAKE ONE, above). NULL otherwise:
+-- the policies then show no row and accept none, since the setting is not the workspace's account.
 CREATE OR REPLACE FUNCTION public.current_aws_account_ref() RETURNS varchar
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-  SELECT public.aws_account_ref(public.current_aws_account_scope())
-$$;
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  account text := public.current_aws_account_scope();
+  org     text := NULLIF(current_setting('app.current_organization_id', true), '');
+BEGIN
+  IF account IS NULL OR org IS NULL OR org !~* '^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$' OR to_regclass('public.aws_accounts') IS NULL THEN
+    RETURN NULL;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.aws_accounts a WHERE a.org_id = org::uuid AND a.account_id = account) THEN
+    RETURN NULL;
+  END IF;
+  RETURN public.aws_account_ref(account);
+END $$;
 
 REVOKE ALL ON FUNCTION public.current_aws_account_scope(), public.current_aws_account_ref(), public.aws_account_scope_is_sole(),
   public.aws_account_ref(text) FROM PUBLIC, devcontrol;
@@ -218,7 +240,7 @@ GRANT EXECUTE ON FUNCTION public.current_aws_account_scope(), public.current_aws
 COMMENT ON FUNCTION public.aws_account_ref(text) IS
   '[202701031200_add_aws_account_scope] The reference stored for an AWS account ID. postgres only.';
 COMMENT ON FUNCTION public.current_aws_account_ref() IS
-  '[202701031200_add_aws_account_scope] current_aws_account_scope() as a reference, never the account ID.';
+  '[202701031200_add_aws_account_scope] current_aws_account_scope() as a reference, never the account ID; NULL unless the workspace has a connection to that account.';
 COMMENT ON FUNCTION public.current_aws_account_scope() IS
   '[202701031200_add_aws_account_scope] The AWS account this session works in: app.current_aws_account_id, else the workspace''s only active account, else an error (DC409); NULL with none.';
 COMMENT ON FUNCTION public.aws_account_scope_is_sole() IS
