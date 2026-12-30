@@ -284,6 +284,15 @@ describe('rule 3: assuming the role, its mark and the stored health', () => {
   it('the account row\'s own status is written by Connect and by the workspace deletion only: no failure ever sets it', () => {
     expect(backend.flatMap(({ file, text }) => statusWrites(file, text)).sort()).toEqual(['repositories/aws-accounts.repository.ts retireConnection', 'routes/aws.routes.ts connectAdmitted']);
   });
+  it('workspace_aws_accounts has three writers: Connect, the workspace deletion, and the bill read, which never changes a row that exists', () => {
+    const found = backend.flatMap(({ file, text }) => !/workspace_aws_accounts/.test(text) ? [] : statements(file, text).filter(({ sql }) => writesTo('workspace_aws_accounts').test(sql) && /workspace_aws_accounts/.test(sql)).map((w) => ({ ...w, file })));
+    expect(found.map((w) => `${w.file} ${w.in}`).sort()).toEqual(['recordBilledAccounts', 'recordConnectedAccount', 'retireConnection'].map((name) => `repositories/aws-accounts.repository.ts ${name}`));
+    const billed = found.find((w) => w.in === 'recordBilledAccounts')!.sql;
+    expect(billed).toMatch(/ON CONFLICT \(organization_id, aws_account_id\) DO NOTHING/);
+    expect(billed).not.toMatch(/\bUPDATE\b/i);
+    expect(filesWhere((file, text) => file !== 'repositories/aws-accounts.repository.ts' && names(file, text, 'recordBilledAccounts'))).toEqual(['services/linked-account-recorder.ts']);
+    expect(filesWhere((file, text) => file !== 'services/linked-account-recorder.ts' && names(file, text, 'recordLinkedAccounts'))).toEqual(['services/aws-cost.service.ts']);
+  });
   it('no trigger, function or rule written in the app or its migrations sets either', () => {
     const sql = ['database', 'backend/migrations'].map((dir) => path.join(REPO, dir)).filter((dir) => fs.existsSync(dir)).flatMap((dir) =>
       (fs.readdirSync(dir, { recursive: true }) as string[]).filter((file) => file.endsWith('.sql')).map((file) => ({ file, text: fs.readFileSync(path.join(dir, file), 'utf8').replace(/--.*$/gm, '') })));

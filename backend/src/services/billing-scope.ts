@@ -8,9 +8,11 @@
  * request for the UTC month to date, grouped by the LINKED_ACCOUNT dimension, with no
  * filter. No Organizations call, no IAM change.
  *
- * Only a COUNT leaves this module. The group keys (linked account IDs) are compared
- * with the connected account's ID in memory and dropped; the response's
- * DimensionValueAttributes (AWS account names) are never read. Nothing here logs.
+ * Two things leave this module. The scope is a COUNT, never an ID: what every page,
+ * answer and cache uses. The linked accounts' IDs (linkedAccountIdsFromResults) go only
+ * to the recorder (linked-account-recorder.ts), so the AI guard can hide them. The
+ * response's DimensionValueAttributes (AWS account names) are never read. Nothing here
+ * logs.
  *
  * - consolidated: the bill shows at least one account other than the connected one.
  *   linkedAccountCount = those other accounts; accountCount = linkedAccountCount + 1
@@ -22,6 +24,7 @@
  */
 import type { GetCostAndUsageCommandInput, ResultByTime } from '@aws-sdk/client-cost-explorer'
 import { Granularity, Metric } from '@aws-sdk/client-cost-explorer'
+import { parseAccountIdFromArn, parseAwsAccountId } from '../utils/awsAccountId'
 
 export type BillingScope =
   | { scope: 'consolidated'; accountCount: number; linkedAccountCount: number }
@@ -46,6 +49,32 @@ export function billingScopeRequest(monthToDate: { start: string; end: string })
   }
 }
 
+/** The group keys of the month to date. */
+function accountsOnBill(results: readonly ResultByTime[], monthToDate: { start: string }): Set<string> {
+  const current = results.find((r) => r.TimePeriod?.Start === monthToDate.start)
+  const accounts = new Set<string>()
+  for (const group of current?.Groups ?? []) {
+    const key = group.Keys?.[0]
+    if (typeof key === 'string' && key.trim() !== '') accounts.add(key.trim())
+  }
+  return accounts
+}
+
+/**
+ * The IDs of the OTHER accounts on the bill, sorted, from the same results; a key that
+ * isn't 12 digits is no account ID and is left out. Never the connection's own account
+ * (its account_id, and the one its role names): recording that is connect's job, and a
+ * row from here would hide that connect's is missing, which must stop AI (ruling D-4).
+ */
+export function linkedAccountIdsFromResults(
+  results: readonly ResultByTime[],
+  monthToDate: { start: string },
+  connection: { account_id: string | null; role_arn: string },
+): string[] {
+  const own = new Set([connection.account_id?.trim(), parseAccountIdFromArn(connection.role_arn)])
+  return [...accountsOnBill(results, monthToDate)].filter((id) => parseAwsAccountId(id) === id && !own.has(id)).sort()
+}
+
 /**
  * The scope from the request's results (every page, merged). Only the result for
  * the month to date is read. `connectedAccountId` is the connection's own 12-digit
@@ -58,12 +87,7 @@ export function billingScopeFromResults(
   monthToDate: { start: string },
   connectedAccountId: string | null,
 ): BillingScope {
-  const current = results.find((r) => r.TimePeriod?.Start === monthToDate.start)
-  const accounts = new Set<string>()
-  for (const group of current?.Groups ?? []) {
-    const key = group.Keys?.[0]
-    if (typeof key === 'string' && key.trim() !== '') accounts.add(key.trim())
-  }
+  const accounts = accountsOnBill(results, monthToDate)
   if (accounts.size === 0) return UNKNOWN_BILLING_SCOPE
 
   if (connectedAccountId === null) {

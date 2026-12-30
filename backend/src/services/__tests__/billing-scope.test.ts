@@ -13,8 +13,9 @@
  *     (review L-3);
  *   - a failed read is held 30 minutes (the 20-page refusal 4 h), never fails the month to date,
  *     and is logged by error name only;
- *   - only counts leave the read: no linked account ID or name reaches the cache, the cost
- *     summary, the AI context or a log;
+ *   - only counts leave the read for a page, an answer or a log: no linked account ID or name
+ *     reaches the cache, the cost summary, the AI context or a log. The IDs go to the recorder
+ *     alone (S2-2a; its database half is in linked-account-recorder.db.test.ts);
  *   - the AI context: consolidatedBilling true / false / 'unknown' with the linked-account count.
  * Cost Explorer, STS and the database are stubs (no AWS or database call). Account IDs are the
  * documented placeholders; linked accounts are built at run time (no 12-digit literal).
@@ -44,8 +45,10 @@ import {
   billingScopeFromResults,
   billingScopeRequest,
   costExplorerScopeBillingFields,
+  linkedAccountIdsFromResults,
   UNKNOWN_BILLING_SCOPE,
 } from '../billing-scope';
+import * as recorder from '../linked-account-recorder';
 import { consolidatedBillingLine } from '../ai-chat.service';
 import { renderProviderProse } from '../ai/evidence/render';
 import { collectSection, type CostExplorerScope } from '../ai-context-contract';
@@ -188,7 +191,53 @@ describe('the rule (billingScopeFromResults)', () => {
   });
 });
 
+describe('the linked accounts to record (linkedAccountIdsFromResults)', () => {
+  const connection = { account_id: CONNECTED, role_arn: ACCOUNT_ROW.role_arn };
+  it('the other accounts of the month to date, once each, sorted', () => {
+    expect(linkedAccountIdsFromResults(result([member(2), CONNECTED, member(1), member(2)]), MTD, connection)).toEqual([member(1), member(2)]);
+    expect(linkedAccountIdsFromResults(result([member(1)], '2026-11-01'), MTD, connection)).toEqual([]);
+    expect(linkedAccountIdsFromResults([], MTD, connection)).toEqual([]);
+  });
+  it("never the connection's own account, by its ID or by its role: a missing row must keep stopping AI (D-4)", () => {
+    expect(linkedAccountIdsFromResults(result([CONNECTED]), MTD, connection)).toEqual([]);
+    expect(linkedAccountIdsFromResults(result([member(1), member(2)]), MTD, { account_id: null, role_arn: `arn:aws:iam::${member(1)}:role/x` })).toEqual([member(2)]);
+  });
+  it('a key that is not 12 digits is no account', () => {
+    expect(linkedAccountIdsFromResults(result(['NoLinkedAccount', '', member(1).slice(1), `${member(1)}0`, member(3)]), MTD, connection)).toEqual([member(3)]);
+  });
+});
+
 describe('the read: when it is made, and how often', () => {
+  it("a read hands its linked accounts to the recorder, with no further request; a cached or failed one hands over nothing", async () => {
+    const record = jest.spyOn(recorder, 'recordLinkedAccounts').mockResolvedValue(undefined);
+    const db = { query: jest.fn(async () => ({ rows: [ACCOUNT_ROW] })) } as unknown as Pool;
+    const service = new AWSCostService(db);
+    answer([member(2), CONNECTED, member(1)]);
+    await fill(service);
+    await fill(service);
+    expect(record.mock.calls).toEqual([[db, ORG, awsConnectionIdentity(ACCOUNT_ROW), [member(1), member(2)]]]);
+    expect(mockCostExplorerSend).toHaveBeenCalledTimes(2); // the month to date and the scope, as before
+    record.mockClear();
+    answer(throttled());
+    await fill(new AWSCostService(db));
+    expect(record).not.toHaveBeenCalled();
+  });
+
+  it('the scope is readable and the cost returned while the recording still waits; settle waits for it', async () => {
+    const held = deferred<void>();
+    jest.spyOn(recorder, 'recordLinkedAccounts').mockReturnValue(held.promise);
+    const service = new AWSCostService({ query: jest.fn(async () => ({ rows: [ACCOUNT_ROW] })) } as unknown as Pool);
+    answer([CONNECTED, member(1)]);
+    await service.fetchMonthlyCosts(ORG);
+    let settled = false;
+    const settle = service.settleBillingScopeReads().then(() => { settled = true; });
+    for (let i = 0; i < 20; i += 1) await new Promise((r) => setImmediate(r));
+    expect(await service.cachedBillingScope(ORG)).toMatchObject({ scope: 'consolidated' });
+    expect(settled).toBe(false);
+    held.resolve();
+    await settle;
+  });
+
   let service: AWSCostService;
   beforeEach(() => {
     service = new AWSCostService({ query: jest.fn(async () => ({ rows: [ACCOUNT_ROW] })) } as unknown as Pool);

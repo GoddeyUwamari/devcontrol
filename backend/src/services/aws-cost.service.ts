@@ -37,8 +37,10 @@ import {
   UNKNOWN_BILLING_SCOPE,
   billingScopeFromResults,
   billingScopeRequest,
+  linkedAccountIdsFromResults,
   type BillingScope,
 } from './billing-scope'
+import { recordLinkedAccounts } from './linked-account-recorder'
 
 
 
@@ -782,6 +784,8 @@ class AWSCostService {
   // Review N-3: the read runs after the month-to-date result is returned, not awaited by the
   // request. One read in flight per key at most: a fill that finds one starts no other.
   private billingScopeInFlight: Map<string, BillingScopeRead> = new Map()
+  /** Writes of the linked accounts a scope read found (linked-account-recorder.ts), not awaited either. */
+  private linkedAccountRecordings: Set<Promise<void>> = new Set()
 
   // Builds no AWS client: there is no cost data without an organization, and
   // an organization's clients come only from createForOrg().
@@ -1019,13 +1023,13 @@ class AWSCostService {
     if (failed && Date.now() - failed.timestamp < failed.holdMs) return
 
     const read: BillingScopeRead = { promise: Promise.resolve(), superseded: false }
-    read.promise = this.readBillingScope(orgService, account, key, now, read)
+    read.promise = this.readBillingScope(orgService, organizationId, account, connection, key, now, read)
       .catch(() => { /* readBillingScope handles its own errors; never an unhandled rejection */ })
       .finally(() => { if (this.billingScopeInFlight.get(key) === read) this.billingScopeInFlight.delete(key) })
     this.billingScopeInFlight.set(key, read)
   }
 
-  private async readBillingScope(orgService: AWSCostService, account: AwsAccountRow, key: string, fillStartedAt: Date, read: BillingScopeRead): Promise<void> {
+  private async readBillingScope(orgService: AWSCostService, organizationId: string, account: AwsAccountRow, connection: string, key: string, fillStartedAt: Date, read: BillingScopeRead): Promise<void> {
     const monthToDate = monthToDatePeriodUtc(fillStartedAt)
     try {
       const results = await getCostAndUsageAllPages(orgService.customerCostExplorer(), billingScopeRequest(monthToDate))
@@ -1038,6 +1042,10 @@ class AWSCostService {
         ? { data, timestamp: fillStartedAt.getTime(), holdMs: AWSCostService.MONTHLY_COST_CACHE_TTL, stale: read.superseded }
         : { data, timestamp: at, holdMs: DAY_MS, stale: read.superseded })
       this.billingScopeFailures.delete(key)
+      // The same answer's linked accounts, for the AI guard. Not awaited: the scope is already readable. It never rejects.
+      const recording = recordLinkedAccounts(this.dbPool || pool, organizationId, connection, linkedAccountIdsFromResults(results, monthToDate, account))
+        .finally(() => { this.linkedAccountRecordings.delete(recording) })
+      this.linkedAccountRecordings.add(recording)
     } catch (error) {
       console.error('[billing-scope] Cost Explorer read failed:', awsErrorForLog(error))
       const failedAt = Date.now()
@@ -1050,12 +1058,13 @@ class AWSCostService {
   }
 
   /**
-   * Resolves when every billing-scope read in flight has finished (they never reject). The request
-   * path never waits for one (review N-3); tests use this to observe a read's result.
+   * Resolves when every billing-scope read in flight, and the recording of its linked accounts,
+   * has finished (they never reject). The request path never waits for one (review N-3); tests
+   * use this to observe a read's result.
    */
   async settleBillingScopeReads(): Promise<void> {
-    while (this.billingScopeInFlight.size > 0) {
-      await Promise.all([...this.billingScopeInFlight.values()].map((r) => r.promise))
+    while (this.billingScopeInFlight.size > 0 || this.linkedAccountRecordings.size > 0) {
+      await Promise.all([...[...this.billingScopeInFlight.values()].map((r) => r.promise), ...this.linkedAccountRecordings])
     }
   }
 

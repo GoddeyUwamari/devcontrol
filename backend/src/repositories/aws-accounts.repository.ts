@@ -171,6 +171,30 @@ export async function recordConnectedAccount(
 }
 
 /**
+ * Records accounts seen on the workspace's bill in workspace_aws_accounts, inside
+ * the caller's fenced transaction (services/linked-account-recorder.ts, its only
+ * caller). An account that already has a row, in any state, is left exactly as it
+ * is: a bill never changes a connection. So 'billing_visible' means "was on the
+ * bill at some time", not "is on it now". The demo workspace may hold no row and
+ * gets none. Returns how many were new.
+ */
+export async function recordBilledAccounts(
+  client: { query(text: string, values?: unknown[]): Promise<{ rowCount: number | null }> },
+  organizationId: string,
+  accountIds: readonly string[]
+): Promise<number> {
+  const { rowCount } = await client.query(
+    `INSERT INTO workspace_aws_accounts (organization_id, aws_account_id, state, first_seen_source)
+     SELECT $1, id, 'billing_visible', 'billing' FROM unnest($2::text[]) AS id
+      WHERE NOT EXISTS (SELECT 1 FROM organizations o WHERE o.id = $1 AND o.is_demo)
+      ORDER BY id
+     ON CONFLICT (organization_id, aws_account_id) DO NOTHING`,
+    [organizationId, accountIds]
+  );
+  return rowCount ?? 0;
+}
+
+/**
  * Retires the organization's AWS connection when its workspace is deleted, inside
  * the caller's transaction, which must hold the organization's connection lock
  * EXCLUSIVE (withConnectionChange, services/aws-connection-fence.ts). The row is
