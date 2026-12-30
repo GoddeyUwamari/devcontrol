@@ -47,8 +47,11 @@ export const DATA_SOURCES: readonly DataSource[] = [
   { id: 'S21', name: 'Alert history (Prometheus sync, no organization)', tables: ['alert_history'] },
   {
     id: 'S22',
-    name: 'Remediation workflows and executions',
-    tables: ['remediation_executions', 'remediation_step_claims'],
+    name: 'Remediation approvals, executions and history',
+    tables: [
+      'remediation_executions', 'remediation_step_claims', 'remediation_approvals', 'remediation_verifications', 'remediation_snapshots',
+      'remediation_events', 'remediation_pause_states', 'remediation_access_roles',
+    ],
     excluded: 'actions, not evidence: what DevControl can do is the capability registry (AI truth PR 3)',
   },
   {
@@ -120,6 +123,7 @@ export const EXCLUDED_TABLES: Readonly<Record<string, string>> = {
   cost_optimizations: 'legacy table, superseded by cost_recommendations',
   services_backup_20251228: 'one-off migration backup',
   aws_org_external_ids: 'connection setup material, never evidence',
+  aws_org_remediation_external_ids: 'connection setup material, never evidence',
   aws_connection_checks: 'connection health and the saved connect checks, shown on the Connect AWS page; not AI evidence (AWS connect PR D1a)',
   // Spend anomalies (Anomalies PR-1): deterministic detection, deliberately kept away from every AI path.
   cost_anomaly_runs: 'spend-anomaly run records; not AI evidence (Anomalies PR-1: no AI in detection, severity, withdrawal or resolution)',
