@@ -34,6 +34,17 @@ async function lateWork() {
   client.release();
   await client.query("SELECT 'late statement'");
 }
+// Every public method of pg's client but query, which reports to its caller.
+const methods = ['copyFrom', 'copyTo', 'pauseDrain', 'resumeDrain', 'release'];
+for (let at = require('pg').Client.prototype; at !== Object.prototype; at = Object.getPrototypeOf(at)) {
+  methods.push(...Object.getOwnPropertyNames(at).filter((name) => !/^(_.*|constructor|query)$/.test(name) && typeof at[name] === 'function'));
+}
+const lateCalls = {
+  release: (a, i) => a.release(i ? new Error(ORG) : undefined),
+  destroy: (a) => a.connection.stream.destroy(),
+  listen: (a) => ['on', 'once', 'addListener', 'prependListener', 'prependOnceListener'].forEach((name) => a[name]('notice', () => console.log('heard B'))),
+  every: (a) => methods.forEach((name) => a[name]('notice', () => console.log('heard B'))),
+};
 // A releases, B gets the same connection and holds it; then A releases or destroys late,
 // twice, where a throw would be an uncaught exception. Afterwards B and the pool are as they were.
 async function lateCall(late, from) {
@@ -47,7 +58,7 @@ async function lateCall(late, from) {
   const counts = () => [pool.totalCount, pool.idleCount, pool.waitingCount];
   const before = counts();
   const callback = () => {
-    for (let i = 0; i < 2; i++) late === 'release' ? a.release(i ? new Error(ORG) : undefined) : a.connection.stream.destroy();
+    for (let i = 0; i < 2; i++) lateCalls[late](a, i);
   };
   if (from === 'timer') setTimeout(callback, 10);
   else {
@@ -57,6 +68,7 @@ async function lateCall(late, from) {
   }
   await new Promise((resolve) => setTimeout(resolve, 150));
   const after = counts();
+  await b.query("DO $$ BEGIN RAISE NOTICE 'for B only'; END $$");
   const held = (await pid(b)) === first && (await b.query("SELECT current_setting('app.current_organization_id') AS tag")).rows[0].tag === ORG;
   b.release();
   await new Promise((resolve) => setTimeout(resolve, 100));
@@ -70,6 +82,10 @@ const scenarios = {
   releaseInEvent: () => { void lateCall('release', 'event'); },
   destroyInTimer: () => { void lateCall('destroy', 'timer'); },
   destroyInEvent: () => { void lateCall('destroy', 'event'); },
+  listenInTimer: () => { void lateCall('listen', 'timer'); },
+  listenInEvent: () => { void lateCall('listen', 'event'); },
+  everyInTimer: () => { void lateCall('every', 'timer'); },
+  everyInEvent: () => { void lateCall('every', 'event'); },
   late: () => { void lateWork(); },
   lateTwice: () => { void lateWork(); void lateWork(); },
   handled: () => { lateWork().catch((error) => console.log('caller got ' + error.code)); },
@@ -144,13 +160,14 @@ describe('a late query nobody handles', () => {
   });
 });
 
-describe('a late release() or destroy, where a throw would end the process (founder ruling 2026-12-30)', () => {
-  it.each(['releaseInTimer', 'releaseInEvent', 'destroyInTimer', 'destroyInEvent'])(
+describe('a late release(), destroy, listener or any other call but query, where a throw would end the process (founder rulings 2026-12-30)', () => {
+  it.each(['releaseInTimer', 'releaseInEvent', 'destroyInTimer', 'destroyInEvent', 'listenInTimer', 'listenInEvent', 'everyInTimer', 'everyInEvent'])(
     '%s: logged once, the server keeps answering, and the pool and the connection\'s next user are untouched', (scenario) => {
       const { status, stdout, stderr, lines } = run('guarded', scenario);
       expect(stdout).toContain('still serving: 42');
       expect(status).toBe(0);
       expect(stdout).toContain('pool: {"same":true,"before":[1,0,0],"after":[1,0,0],"held":true,"returned":true}');
+      expect(stdout).not.toContain('heard B');
       expect(lines).toEqual([expect.stringMatching(/^\[ErrorReference\] reference=DC-[A-Z]{12} surface=database\.released_connection code=internal time=\S+ route=none org=withheld detail=ConnectionReleasedError \(code=CONNECTION_RELEASED\) at /)]);
       // The one line is all there is: no raw text, no workspace.
       expect(stderr.trim()).toBe(lines[0]);

@@ -278,6 +278,23 @@ interface HeldInternals {
 }
 
 /**
+ * The rest of pg's public client methods, which code holding a pooled connection has
+ * no use for, with what each returns once the connection is released: something its
+ * caller can go on with. Until then they throw, as a method that is not there does.
+ */
+const NOT_ON_A_HANDLE: Record<string, () => unknown> = {
+  connect: () => Promise.resolve(),
+  end: () => Promise.resolve(),
+  emit: () => false,
+  listeners: () => [],
+  rawListeners: () => [],
+  eventNames: () => [],
+  getMaxListeners: () => 0,
+  ...Object.fromEntries(['removeAllListeners', 'setMaxListeners', 'cancel', 'copyFrom', 'copyTo', 'pauseDrain', 'resumeDrain', 'escapeIdentifier',
+    'escapeLiteral', 'setTypeParser', 'getTypeParser', 'getStartupConf', 'ref', 'unref'].map((method) => [method, () => undefined])),
+};
+
+/**
  * What a checkout gets in place of pg's client, which pg-pool hands to every
  * later checkout too. One handle per checkout, switched off for good by its own
  * release(): the code that held it cannot reach the connection again, whichever
@@ -291,10 +308,12 @@ interface HeldInternals {
  *   release    does nothing; `releaseLease` is this checkout's own, called once, so it
  *              can never return or destroy the connection under a later one.
  *   destroy    does nothing; the socket is not touched.
- *              Neither throws: in a timer or an event callback that would end the
- *              process, and there is nothing left to protect. The first of them is
- *              logged, once per checkout (founder ruling 2026-12-30).
- *   listeners  added through the handle are gone, and none can be added.
+ *   listeners  added through the handle are gone; adding one does nothing.
+ *   the rest   of pg's public methods (NOT_ON_A_HANDLE) do nothing.
+ * Only query reports an error, to its caller. Nothing throws: in a timer or an event
+ * callback that would end the process, and there is nothing left to protect. The
+ * first call that did nothing is logged, once per checkout (founder rulings
+ * 2026-12-30). Taking a listener off, or counting them, is not logged.
  *
  * pg's client is held in this closure only, and nothing here returns it: `on`
  * returns the handle, and `connection` can destroy the socket, not send on it.
@@ -328,18 +347,25 @@ function leaseHandle(client: PoolClient): PoolClient {
     }
     return (client.query as unknown as RawQuery)(...args);
   };
+  /** A call other than query after release: logged if it is this checkout's first. */
+  const ignore = (call: (...args: never[]) => unknown): void => {
+    ignored ??= refusal(call);
+  };
   const release = (err?: Error | boolean): void => {
     if (released) {
-      ignored ??= refusal(release);
+      ignore(release);
       return;
     }
     released = true;
     for (const [event, listener] of listeners) client.removeListener(event, listener);
     releaseLease(err);
   };
-  const adding = (method: 'on' | 'once') => {
+  const adding = (method: 'on' | 'once' | 'addListener' | 'prependListener' | 'prependOnceListener') => {
     const add = (event: string, listener: Listener): unknown => {
-      if (released) throw refusal(add);
+      if (released) {
+        ignore(add);
+        return handle;
+      }
       listeners.push([event, listener]);
       (client[method] as (event: string, listener: Listener) => unknown)(event, listener);
       return handle;
@@ -350,11 +376,23 @@ function leaseHandle(client: PoolClient): PoolClient {
     if (!released) client.removeListener(event, listener);
     return handle;
   };
+  const unavailable = Object.fromEntries(Object.entries(NOT_ON_A_HANDLE).map(([method, whenReleased]) => {
+    const call = (): unknown => {
+      if (!released) throw new TypeError(`${method}() is not available on a pooled connection`);
+      ignore(call);
+      return whenReleased();
+    };
+    return [method, call];
+  }));
   const handle = {
+    ...unavailable,
     query,
     release,
     on: adding('on'),
     once: adding('once'),
+    addListener: adding('addListener'),
+    prependListener: adding('prependListener'),
+    prependOnceListener: adding('prependOnceListener'),
     off: removeListener,
     removeListener,
     listenerCount: (event: string) => (released ? 0 : client.listenerCount(event)),
@@ -366,7 +404,7 @@ function leaseHandle(client: PoolClient): PoolClient {
       stream: {
         destroy: () => {
           if (released) {
-            ignored ??= refusal(handle.connection.stream.destroy);
+            ignore(handle.connection.stream.destroy);
             return;
           }
           internals.connection?.stream?.destroy();

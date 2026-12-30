@@ -13,7 +13,7 @@
 import { randomUUID } from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import { Pool, PoolClient, Query } from 'pg';
+import { Client, Pool, PoolClient, Query } from 'pg';
 import ts from 'typescript';
 import { ConnectionReleasedError, installTenantTagReset, requestContext, pool as appPool } from '../database';
 import { WeeklySummaryRepository } from '../../repositories/weekly-summary.repository';
@@ -158,6 +158,23 @@ afterEach(async () => {
   expect(unhandled).toEqual([]);
 });
 
+/** Every way to add a listener. */
+const ADDING = ['on', 'once', 'addListener', 'prependListener', 'prependOnceListener'] as const;
+const addBy = (client: PoolClient, method: typeof ADDING[number], listener: (notice: unknown) => void): unknown =>
+  (client as unknown as Record<string, (event: string, listener: (notice: unknown) => void) => unknown>)[method]('notice', listener);
+
+/** Every public method pg's client has, by its own prototype chain, and the ones only its types name. */
+const PG_METHODS = (() => {
+  const names = new Set(['release', 'copyFrom', 'copyTo', 'pauseDrain', 'resumeDrain']);
+  // Up to, and without, Object.prototype (jest's own differs from the one Node's EventEmitter has).
+  for (let at = Client.prototype as object; Object.getPrototypeOf(at) !== null; at = Object.getPrototypeOf(at)) {
+    for (const name of Object.getOwnPropertyNames(at)) {
+      if (name !== 'constructor' && !name.startsWith('_') && typeof (at as Record<string, unknown>)[name] === 'function') names.add(name);
+    }
+  }
+  return [...names].sort();
+})();
+
 /** What the late code runs. The first four are the plan's reproductions. */
 const LATE_QUERIES: Array<[string, () => [string, unknown[]?]]> = [
   ['reads with no filter', () => ['SELECT organization_id FROM cost_analysis_runs']],
@@ -225,7 +242,7 @@ describe('(b) used again after the connection was lent to workspace B', () => {
     b.release();
   });
 
-  it('a listener A left on hears nothing of B\'s session, and none can be added', async () => {
+  it('a listener A left on hears nothing of B\'s session, and adding one does nothing', async () => {
     const { client } = await checkout(orgA);
     const heard: unknown[] = [];
     const listener = (notice: unknown) => heard.push(notice);
@@ -237,8 +254,13 @@ describe('(b) used again after the connection was lent to workspace B', () => {
     client.release();
     const b = (await checkout(orgB)).client;
     expect(raw(b).listenerCount('notice')).toBe(0);
-    expect(() => client.on('notice', listener)).toThrow(REFUSED.message);
-    expect(() => client.once('notice', listener)).toThrow(REFUSED.message);
+    for (const method of ADDING) {
+      const before = sent.length;
+      expect(addBy(client, method, listener)).toBe(client); // chains, as EventEmitter's does
+      expect(sent.slice(before)).toEqual([]);
+    }
+    expect(raw(b).listenerCount('notice')).toBe(0);
+    expect(errorLog.mock.calls).toEqual([[expect.stringMatching(REFUSAL_LINE)]]);
     await b.query("DO $$ BEGIN RAISE NOTICE 'two'; END $$");
     expect(heard).toHaveLength(2);
     b.release();
@@ -512,6 +534,44 @@ it('late releases and destroys of one checkout are logged once between them, wit
   for (const late of [() => client.release(), () => client.release(new Error(orgA)), () => stream.destroy(), () => client.release(true)]) expectIgnored(late);
   expect(errorLog.mock.calls).toEqual([[expect.stringMatching(REFUSAL_LINE)]]);
   for (const secret of [orgA, orgB, 'nothing was sent', DB.host]) expect(errorLog.mock.calls[0][0]).not.toContain(secret);
+});
+
+describe('every public method of pg\'s client, on a released handle', () => {
+  it('the list is pg\'s own', () => {
+    expect(PG_METHODS).toEqual(expect.arrayContaining([...ADDING, 'query', 'release', 'end', 'connect', 'escapeLiteral', 'removeAllListeners']));
+  });
+
+  it.each(PG_METHODS.filter((method) => method !== 'query'))('%s(): no throw, nothing sent, the pool and B as they were', async (method) => {
+    const { client, pid } = await checkout(orgA);
+    client.release();
+    const b = (await checkout(orgB)).client;
+    const listeners = () => raw(b).eventNames().map((event) => [event, raw(b).listenerCount(event)]);
+    const state = () => [sent.length, pool.totalCount, pool.idleCount, pool.waitingCount, listeners()];
+    const before = state();
+    const call = (client as unknown as Record<string, (...args: unknown[]) => unknown>)[method];
+    for (const args of [[], ['notice', () => {}]]) await call.apply(client, args);
+    expect(state()).toEqual(before);
+    // Taking listeners off or counting them after a release is ordinary clean-up.
+    const lines = ['off', 'removeListener', 'listenerCount'].includes(method) ? [] : [[expect.stringMatching(REFUSAL_LINE)]];
+    expect(errorLog.mock.calls).toEqual(lines);
+    await expectIsolatedAndWriting(b, pid);
+    b.release();
+  });
+
+  it('until the release, each way to add a listener works, and the ones a handle lacks say so', async () => {
+    const { client } = await checkout(orgA);
+    let heard = 0;
+    for (const method of ADDING) addBy(client, method, () => { heard += 1; });
+    await client.query("DO $$ BEGIN RAISE NOTICE 'one'; END $$");
+    expect(heard).toBe(ADDING.length);
+    await client.query("DO $$ BEGIN RAISE NOTICE 'two'; END $$");
+    expect(heard).toBe(ADDING.length + 3); // two of them listen once
+    expect(() => (client as unknown as Client).end()).toThrow('end() is not available on a pooled connection');
+    client.release();
+    const b = (await checkout(orgB)).client;
+    expect(raw(b).listenerCount('notice')).toBe(0);
+    b.release();
+  });
 });
 
 describe('static: no code outside config/database.ts can hold pg\'s own client', () => {
