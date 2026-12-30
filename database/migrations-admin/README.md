@@ -1840,7 +1840,10 @@ it. It needs nothing from `202701031200`.
 
 **Locks.** `aws_accounts`, then `risk_score_history`, both at the start and held
 until commit; `lock_timeout` and `statement_timeout` are 5 s for every statement.
-A timeout applies nothing.
+A timeout applies nothing. Measured on an idle laptop, PostgreSQL 16 and 14, with
+200 workspaces: 0.1 to 0.2 s for 2,000 snapshots, 0.4 s for 10,000, 1.3 s for
+30,000 and 3.8 s for 100,000. On the same machine overloaded, 30,000 timed out.
+Count the snapshots first, and apply it at a quiet time.
 
 **From then on** an `aws_accounts` row that a snapshot names cannot be deleted
 by hand (`23503`). The application never deletes one: it retires it.

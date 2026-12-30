@@ -122,7 +122,6 @@ describe('applied to existing data, used, rolled back', () => {
     const [own, foreign] = [await connection(mine, A, 'active', '2026-01-01'), await connection(other, B, 'active', '2026-01-01')];
     expect((await outcome(INSERT, values(mine, foreign))).code).toBe('allowed'); // before the migration
     await q(MIGRATION_SQL);
-    expect(await keys()).toEqual(['FOREIGN KEY (aws_connection_id, organization_id) REFERENCES aws_accounts(id, org_id)']);
     expect((await outcome(INSERT, values(mine, foreign))).code).toBe('23503');
     expect((await outcome(INSERT, values(mine, '00000000-0000-4000-8000-000000000000'))).code).toBe('23503');
     await q(INSERT, values(mine, own));
@@ -132,6 +131,7 @@ describe('applied to existing data, used, rolled back', () => {
     expect((await outcome('DELETE FROM aws_accounts WHERE id = $1', [foreign])).code).toBe('allowed');
     // Retiring a connection, which is what the application does, still works.
     expect((await outcome(`UPDATE aws_accounts SET status = 'disconnected' WHERE id = $1`, [own])).code).toBe('allowed');
+    expect(await keys()).toEqual(['FOREIGN KEY (aws_connection_id, organization_id) REFERENCES aws_accounts(id, org_id)']);
   });
 
   it('backfills only where the workspace has had one connection, active, and only from when it was connected', async () => {
