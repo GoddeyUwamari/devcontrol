@@ -60,6 +60,21 @@ export function approvalView(a: ApprovalRow, viewer: { userId: string; role: str
   };
 }
 
+/**
+ * What a failed request answers. Only a RemediationRefusal speaks for itself:
+ * its code, text and details are fixed by the service. Any other error answers
+ * fixed text, and nothing of the error.
+ */
+export function errorAnswer(error: unknown): { status: number; body: Record<string, unknown> } {
+  if (error instanceof service.RemediationRefusal) {
+    return { status: error.statusCode, body: { success: false, code: error.code, error: error.message, ...(error.details ? { details: error.details } : {}) } };
+  }
+  if ((error as { code?: unknown } | null)?.code === '42P01') {
+    return { status: 503, body: { success: false, code: 'REMEDIATION_NOT_AVAILABLE', error: "Remediation approvals aren't available right now." } };
+  }
+  return { status: 500, body: { success: false, error: 'Something went wrong. Try again.' } };
+}
+
 /** An id that is not a UUID answers as an unknown one does, before any query. */
 function requireUuid(req: Request, res: Response, next: NextFunction): void {
   if (!UUID.test(req.params.id)) {
@@ -79,17 +94,12 @@ export function createRemediationApprovalsRoutes(overrides: Partial<service.Reme
     try {
       await fn(req, res);
     } catch (error) {
-      if (error instanceof service.RemediationRefusal) {
-        res.status(error.statusCode).json({ success: false, code: error.code, error: error.message, ...(error.details ? { details: error.details } : {}) });
-        return;
+      if (!(error instanceof service.RemediationRefusal)) {
+        const state = (error as { code?: unknown } | null)?.code;
+        console.error(`[Remediation approvals] ${name} failed${typeof state === 'string' ? ` (${state})` : ''}`);
       }
-      const state = (error as { code?: unknown } | null)?.code;
-      console.error(`[Remediation approvals] ${name} failed${typeof state === 'string' ? ` (${state})` : ''}`);
-      if (state === '42P01') {
-        res.status(503).json({ success: false, code: 'REMEDIATION_NOT_AVAILABLE', error: "Remediation approvals aren't available right now." });
-        return;
-      }
-      res.status(500).json({ success: false, error: 'Something went wrong. Try again.' });
+      const { status, body } = errorAnswer(error);
+      res.status(status).json(body);
     }
   };
 
