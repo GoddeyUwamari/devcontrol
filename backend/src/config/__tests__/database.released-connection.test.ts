@@ -774,6 +774,35 @@ describe('static: no code outside config/database.ts can hold pg\'s own client',
     ]);
   });
 
+  /** pg's type parsers are shared: changed through one result or client, they change how every workspace's rows are read (review L3). */
+  function typeParserUses(source: string): string[] {
+    const file = ts.createSourceFile('scan.ts', source, ts.ScriptTarget.Latest, true);
+    const found: string[] = [];
+    const visit = (node: ts.Node): void => {
+      if ((ts.isIdentifier(node) || ts.isStringLiteralLike(node)) && /^(_types|setTypeParser)$/.test(node.text)) {
+        found.push(`${file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1}: ${node.text}`);
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(file);
+    return found;
+  }
+
+  it('no file in backend/src, tests included, uses `_types` or `setTypeParser`, but config/database.ts', () => {
+    expect(typeParserUses([
+      'result._types.getTypeParser(25);', "result['_types'];", 'const { _types } = result;', "types.setTypeParser(25, 'text', parse);",
+      'job.resource_types; // _types, setTypeParser',
+    ].join('\n'))).toEqual(['1: _types', '2: _types', '3: _types', '4: setTypeParser']);
+    const files = (fs.readdirSync(SRC, { recursive: true }) as string[])
+      .filter((file) => /\.[jt]s$/.test(file) && file !== path.join('config', 'database.ts'));
+    expect(files).toEqual(expect.arrayContaining(['server.ts', path.join('config', '__tests__', path.basename(__filename))]));
+    expect(files.flatMap((file) => {
+      const source = fs.readFileSync(path.join(SRC, file), 'utf8');
+      // Parsing every file takes seconds; one without the text has no use of it.
+      return /_types|setTypeParser/.test(source) ? typeParserUses(source).map((hit) => `${file}:${hit}`) : [];
+    })).toEqual([]);
+  });
+
   it('both forms of connect() hand out the handle, on the one pool', () => {
     const code = fs.readFileSync(path.join(SRC, 'config', 'database.ts'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
     expect(code.match(/\bleaseHandle\(client\)/g)).toHaveLength(2);
