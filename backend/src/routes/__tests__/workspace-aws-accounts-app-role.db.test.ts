@@ -48,6 +48,8 @@ const PRODUCTION_PRIVILEGES: Record<string, string[]> = {
   aws_accounts: ['SELECT', 'INSERT', 'UPDATE'],
   aws_connect_sessions: ['SELECT', 'DELETE'],
   audit_logs: ['SELECT', 'INSERT'],
+  analytics_events: ['SELECT', 'INSERT'],
+  services: ['SELECT'],
 };
 const lent: string[] = [];
 
