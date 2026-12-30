@@ -185,26 +185,80 @@ describe('deterministic and idempotent', () => {
   });
 });
 
-describe('speed: 5,000 known IDs on 4,000 characters in under 50 ms', () => {
+describe('a chain of known IDs, each ending in the digits the next starts with', () => {
+  // One group inside a longer run, so each ID is found only once the one before it is hidden.
+  const LOOP = ['1111', '2222', '1111'].join('');
+  const m = accountIdMasker([LOOP, ID, OTHER, ['3333', '4444', '5555'].join('')]);
+
+  it.each([
+    [`${LOOP} 22221111 22221111 x`, 'ending ending ending 1111 x'],
+    [`${LOOP}-22221111-22221111-x`, '………1111-x'],
+    [`logs-${LOOP}.22221111/22221111`, 'logs-……1111/22221111'],
+    [`${ID} 44445555 and ${ID}-4444-5555-6666`, 'ending ending 5555 and …3333-…6666'],
+    // The one in the middle of a UUID breaks it: what is left of it is no exception any more.
+    [`aaaaaaaa-1111-2222-3333-${OTHER}`, 'aaaaaaaa-…3333-…6666'],
+    [`${LOOP} 22223333 4444`, 'ending ending 3333 4444'],
+  ])('%s', (text, expected) => {
+    expect(m(text)).toBe(expected);
+    expect(m(expected)).toBe(expected);
+  });
+
+  it('gives every link of a long chain, and only the chain', () => {
+    const tail = ' and 1111 2222 or 22221111 stay';
+    expect(m(`${LOOP}${' 22221111'.repeat(400)}${tail}`)).toBe(`${'ending '.repeat(401)}1111${tail}`);
+  });
+});
+
+describe('speed: 5,000 known IDs on 4,000 characters in under 50 ms, the slowest of 20 runs', () => {
+  const LIMIT_MS = 50;
+  const RUNS = 20;
   // 7000 0000 0000 + n: 5,000 different IDs, made here.
   const known = Array.from({ length: 5_000 }, (_, i) => String(700_000_000_000 + i * 7_919));
   const fill = (unit: string) => unit.repeat(Math.ceil(4_000 / unit.length)).slice(0, 4_000);
-  const median = (run: () => void) => {
-    const times = Array.from({ length: 5 }, () => { const start = performance.now(); run(); return performance.now() - start; });
-    return times.sort((a, b) => a - b)[2];
-  };
 
-  it.each([
-    ['ordinary text with known and unknown IDs', fill(`Why did logs-${known[4_999]} and ${ID} cost more than ${known[0].replace(/(\d{4})(?=\d)/g, '$1 ')}? `)],
-    ['only digit groups', fill('7000 0000 1111 ')],
-    ['backslashes', fill('1111\\\\\\\\\\\\')],
-    ['separators', `1111${fill(' -.')}`],
-    ['ARN starts', fill('arn:aws:')],
-    ['digits', fill('1')],
-    ['almost a UUID', fill('11111111-2222-4333-8444-')],
-  ])('%s, building the list included', (_name, text) => {
-    expect(text.length).toBeGreaterThanOrEqual(4_000);
-    expect(median(() => accountIdMasker(known)(text))).toBeLessThan(50);
+  const group = (i: number) => String(1_000 + ((i * 7) % 9_000));
+  const idFrom = (i: number) => group(i) + group(i + 1) + group(i + 2);
+  /** Each ends in the group the next starts with; and one at every group. */
+  const linked = Array.from({ length: 5_000 }, (_, i) => (i < 4_500 ? idFrom(2 * i) : known[i]));
+  const overlapping = Array.from({ length: 5_000 }, (_, i) => idFrom(i));
+  const pair = [ID, ['3333', '4444', '1111'].join(''), ...known.slice(2)];
+  const loop = [['1111', '2222', '1111'].join(''), ...known.slice(1)];
+  /** An ID, then the rest of the chain two groups at a time: each link is blocked until the one before it is hidden. */
+  const chain = (separator: string) =>
+    (idFrom(0) + Array.from({ length: 500 }, (_, i) => separator + group(2 * i + 3) + group(2 * i + 4)).join('')).slice(0, 4_000);
+
+  /**
+   * The CPU time of the slowest run, in ms: the matcher's own work, all of which
+   * blocks the process. Not the clock: a busy machine stops any run for 50 ms or
+   * more at random, one that does nothing but add numbers included.
+   */
+  const slowest = (run: () => void) => Math.max(...Array.from({ length: RUNS }, () => {
+    const start = process.cpuUsage();
+    run();
+    const { user, system } = process.cpuUsage(start);
+    return (user + system) / 1_000;
+  }));
+
+  it.each<[string, string[], string]>([
+    ['ordinary text with known and unknown IDs', known, fill(`Why did logs-${known[4_999]} and ${ID} cost more than ${known[0].replace(/(\d{4})(?=\d)/g, '$1 ')}? `)],
+    ['only digit groups', known, fill('7000 0000 1111 ')],
+    ['backslashes', known, fill('1111\\\\\\\\\\\\')],
+    ['separators', known, `1111${fill(' -.')}`],
+    ['ARN starts', known, fill('arn:aws:')],
+    ['digits', known, fill('1')],
+    ['almost a UUID', known, fill('11111111-2222-4333-8444-')],
+    ['a chain, spaces', linked, chain(' ')],
+    ['a chain, dashes', linked, chain('-')],
+    ['a chain, escaped separators', linked, chain('%20')],
+    ['a chain, the known IDs in reverse', [...linked].reverse(), chain(' ')],
+    ['a chain, a known ID at every group', overlapping, chain(' ')],
+    ['two known IDs that chain', pair, ID + fill(' 44441111 22223333')],
+    ['one known ID that chains into itself', loop, loop[0] + fill(' 22221111')],
+    ['a chain after a long dashed name', loop, (fill('5555-').slice(0, 2_000) + loop[0] + fill('-22221111')).slice(0, 4_000)],
+  ])('%s, building the list included', (_name, ids, text) => {
+    expect(new Set(ids).size).toBe(5_000);
+    expect(text.length).toBeGreaterThanOrEqual(3_900);
+    expect(slowest(() => accountIdMasker(ids)(text))).toBeLessThan(LIMIT_MS);
   });
 
   it('and the known IDs are hidden', () => {

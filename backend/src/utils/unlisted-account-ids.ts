@@ -22,7 +22,9 @@
  * A known ID is hidden in every form maskAccountIds() (awsAccountId.ts) finds:
  * its groups may be apart by spaces, dashes or dots, plain or encoded, and the
  * UUID and resource ID exceptions don't protect it. Finding one is a set
- * lookup, so thousands of known IDs cost no more than one.
+ * lookup, and after the first pass only what just changed is looked at again
+ * (maskText()), so thousands of known IDs cost no more than one, also when each
+ * ends in the digits the next one starts with.
  *
  * It takes one text value at a time and returns anything that isn't a string
  * as it came. Numbers are never touched, so don't pass it serialized JSON:
@@ -58,10 +60,10 @@ const ID_SHAPED = new RegExp(
 /** What may stand between a known ID's groups of four: the forms maskAccountIds() accepts. */
 const GROUP_SEPARATOR = '(?:[\\s\\u2010-\\u2015\\u2212.-]|%20|%2D|%2E|\\\\+[nrt])*';
 /** Any 12 digits in groups of four. Which of them are known is a set lookup, never part of the pattern. */
-const GROUPED = new RegExp(
-  `${NO_DIGIT_BEFORE}(\\d{4})${GROUP_SEPARATOR}(\\d{4})${GROUP_SEPARATOR}(\\d{4})(?!\\d)`,
-  'gi'
-);
+const GROUPED_PATTERN = `${NO_DIGIT_BEFORE}(\\d{4})${GROUP_SEPARATOR}(\\d{4})${GROUP_SEPARATOR}(\\d{4})(?!\\d)`;
+const GROUPED = new RegExp(GROUPED_PATTERN, 'gi');
+/** The same, only where its lastIndex points. */
+const GROUPED_HERE = new RegExp(GROUPED_PATTERN, 'iy');
 
 /** Text right before an ID that makes it part of a name, path or ARN (an escaped \n, \r or \t is white space, not a letter). */
 const NAME_BEFORE = /(?:[a-z_/@%-]|%[0-9a-f]{2})$/i;
@@ -80,31 +82,138 @@ function shortened(text: string, start: number, end: number): string {
   return inName ? `…${last4}` : `ending ${last4}`;
 }
 
-function maskKnown(text: string, known: ReadonlySet<string>): string {
-  if (known.size === 0) return text;
-  let masked = '';
-  let copied = 0;
-  GROUPED.lastIndex = 0;
-  for (let match = GROUPED.exec(text); match; match = GROUPED.exec(text)) {
-    const end = match.index + match[0].length;
-    if (known.has(match[1] + match[2] + match[3])) {
-      masked += text.slice(copied, match.index) + shortened(text, match.index, end);
-      copied = end;
-    } else {
+/** A stretch of the text: from `start` up to, not including, `end`. */
+interface Span { start: number; end: number }
+
+const DIGIT_GROUP = 4;
+/** Longer than any exception (a UUID, 36), and than any match plus what its pattern looks at beside it. */
+const SHAPE_REACH = 48;
+/** More than the patterns look back: an escape, \u0020. */
+const LOOK_BACK = 8;
+const TOKEN_CHAR = /[0-9a-z-]/i;
+
+/**
+ * Known IDs in `text`. `changed` is null to look everywhere, or the stretches
+ * shortened since the last look: a new match can only start at the four digits
+ * that end one of them. What stands before those is no digit and no separator,
+ * so nothing reaches across it from the left; every other start was tried.
+ */
+function findKnown(text: string, known: ReadonlySet<string>, changed: readonly Span[] | null): Span[] {
+  const found: Span[] = [];
+  if (known.size === 0) return found;
+  const test = (match: RegExpExecArray | null): boolean => {
+    if (!match || !known.has(match[1] + match[2] + match[3])) return false;
+    found.push({ start: match.index, end: match.index + match[0].length });
+    return true;
+  };
+  if (changed === null) {
+    GROUPED.lastIndex = 0;
+    for (let match = GROUPED.exec(text); match; match = GROUPED.exec(text)) {
       // In 1111 2222 3333 4444 the ID may start at the second group.
-      GROUPED.lastIndex = match.index + 1;
+      if (!test(match)) GROUPED.lastIndex = match.index + 1;
     }
+    return found;
   }
-  return masked + text.slice(copied);
+  for (const { end } of changed) {
+    const start = end - DIGIT_GROUP;
+    if (found.length > 0 && start < found[found.length - 1].end) continue;
+    GROUPED_HERE.lastIndex = start;
+    test(GROUPED_HERE.exec(text));
+  }
+  return found;
 }
 
-function maskIdShaped(text: string): string {
-  return text.replace(ID_SHAPED, (match: string, ...rest: unknown[]) => {
-    const { keep } = rest[rest.length - 1] as { keep?: string };
-    if (keep !== undefined) return match;
-    const start = rest[rest.length - 3] as number;
-    return shortened(text, start, start + match.length);
-  });
+/**
+ * ID-shaped digits in `text`, the exceptions left out. `changed` as above. A
+ * match and an exception hold only TOKEN_CHARs, so looking from the start of the
+ * token a change touches sees the same exceptions as looking from the start of
+ * the text; past the change, only an exception it broke can hold a new match.
+ */
+function findIdShaped(text: string, changed: readonly Span[] | null): Span[] {
+  const found: Span[] = [];
+  const windows: Span[] = [];
+  if (changed === null) windows.push({ start: 0, end: text.length });
+  else {
+    for (const change of changed) {
+      const last = windows[windows.length - 1];
+      const end = change.end + SHAPE_REACH;
+      let start = change.start;
+      while (start > (last?.end ?? 0) && TOKEN_CHAR.test(text[start - 1])) start -= 1;
+      if (last && start <= last.end) last.end = end;
+      else windows.push({ start, end });
+    }
+  }
+  for (const { start, end } of windows) {
+    const from = Math.max(0, start - LOOK_BACK);
+    const part = text.slice(from, end + SHAPE_REACH);
+    ID_SHAPED.lastIndex = start - from;
+    for (let match = ID_SHAPED.exec(part); match && from + match.index < end; match = ID_SHAPED.exec(part)) {
+      if (match.groups?.keep === undefined) found.push({ start: from + match.index, end: from + match.index + match[0].length });
+    }
+  }
+  return found;
+}
+
+/**
+ * `text` with each of `found` shortened. `fresh` is where those now stand;
+ * `changed` is that and where `pending` (stretches a search has yet to look at)
+ * now stands, one that a new match overlaps being part of it.
+ */
+function shorten(text: string, found: readonly Span[], pending: readonly Span[]): { text: string; fresh: Span[]; changed: Span[] } {
+  const parts: string[] = [];
+  const fresh: Span[] = [];
+  const changed: Span[] = [];
+  let copied = 0;
+  let length = 0;
+  let next = 0;
+  /** Moves the pending stretches that end by `limit`: all of them lie in the text copied since the last match. */
+  const movePending = (limit: number) => {
+    for (; next < pending.length && pending[next].end <= limit; next += 1) {
+      const shift = length - copied;
+      changed.push({ start: pending[next].start + shift, end: pending[next].end + shift });
+    }
+  };
+  for (const { start, end } of found) {
+    movePending(start);
+    const from = next < pending.length ? Math.min(pending[next].start, start) : start;
+    const shift = length - copied;
+    while (next < pending.length && pending[next].start < end) next += 1;
+    const short = shortened(text, start, end);
+    parts.push(text.slice(copied, start), short);
+    length += start - copied + short.length;
+    copied = end;
+    fresh.push({ start: start + shift, end: length });
+    changed.push({ start: from + shift, end: length });
+  }
+  movePending(Infinity);
+  parts.push(text.slice(copied));
+  return { text: parts.join(''), fresh, changed };
+}
+
+/**
+ * Shortens until nothing is left to: in 111122223333-4444-5555 the four digits
+ * left form a new dashed ID. Each round looks for known IDs, then for the shape.
+ * Only the first looks at the whole text. After that a match can only appear
+ * where the text just changed, so a long chain of IDs, each ending in the digits
+ * the next one starts with, costs one short look per ID and not one whole pass.
+ * Every round that changes the text removes digits, so it ends.
+ */
+function maskText(text: string, known: ReadonlySet<string>): string {
+  let current = text;
+  // What each search has yet to look at again; null is everything. Never more: a
+  // stretch both have seen would grow with every ID of a chain.
+  let forKnown: Span[] | null = null;
+  let forShape: Span[] | null = null;
+  for (;;) {
+    const knownFound = findKnown(current, known, forKnown);
+    const afterKnown = shorten(current, knownFound, forShape ?? []);
+    const shapeFound = findIdShaped(afterKnown.text, forShape === null ? null : afterKnown.changed);
+    if (knownFound.length === 0 && shapeFound.length === 0) return current;
+    const afterShape = shorten(afterKnown.text, shapeFound, afterKnown.fresh);
+    current = afterShape.text;
+    forKnown = afterShape.changed;
+    forShape = afterShape.fresh;
+  }
 }
 
 /**
@@ -119,14 +228,5 @@ export function accountIdMasker(knownIds: Iterable<string> = []): AccountIdMaske
     if (typeof id !== 'string' || !/^\d{12}$/.test(id)) throw new Error('A known AWS account ID is not 12 digits');
     known.add(id);
   }
-  const maskText = (text: string): string => {
-    // Again until nothing changes: in 111122223333-4444-5555 the four digits left form a new dashed ID.
-    // Every round that changes the text removes digits, so it ends.
-    for (let current = text; ; ) {
-      const next = maskIdShaped(maskKnown(current, known));
-      if (next === current) return current;
-      current = next;
-    }
-  };
-  return <T>(value: T): T => (typeof value === 'string' ? (maskText(value) as T) : value);
+  return <T>(value: T): T => (typeof value === 'string' ? (maskText(value, known) as T) : value);
 }
