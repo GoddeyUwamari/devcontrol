@@ -363,7 +363,8 @@ describe('the two account tables disagree (D-4): nothing is sent, and the custom
     expect(lines[0]).toContain(`org=${ORG}`);
     expect(lines[0]).toContain('surface=ai_account_tables_disagree');
     expect(logs.join('\n')).toContain('"reason":"accounts_disagree"');
-    expect(logs.join('\n')).not.toMatch(/\d{12}(?!\d)(?<!1{12})/);
+    // The IDs themselves, not any 12 digits: the line has a stack frame, whose path can hold some.
+    expect(logs.join('\n')).not.toMatch(new RegExp(`${LIVE}|${RETIRED}|arn:`));
     return /reference=(\S+)/.exec(lines[0])![1];
   };
 

@@ -117,15 +117,15 @@ function fakePool(deployments: Deployment[] = [], recommendations: unknown[] = [
   return {
     query: jest.fn(async (sql: string) => {
       if (/FROM deployments/.test(sql)) return { rows: deployments };
-      // The outbound guard's read of the workspace's account IDs (account-id-guard.ts).
-      if (/^SELECT account_id, role_arn FROM aws_accounts/.test(sql)) return { rows: [] };
       if (/estimated_monthly_cost > 0/.test(sql)) return { rows: [{ resource_id: 'i-1', resource_type: 'ec2', estimated_monthly_cost: '42.50', resource_name: 'web' }] };
       if (/FROM organizations WHERE id/.test(sql)) return { rows: [{ subscription_tier: tier, billing_lifecycle_state: null, grace_period_ends_at: null }] };
       return unexpected(sql);
     }),
     connect: jest.fn(async () => ({
       query: jest.fn(async (sql: string) => {
-        if (/set_config/.test(sql)) return { rows: [] };
+        if (/set_config|^(?:BEGIN READ ONLY|COMMIT|ROLLBACK)$/.test(sql)) return { rows: [] };
+        // The outbound guard's read of the workspace's account IDs (account-id-guard.ts): none.
+        if (/AS recorded$/.test(sql)) return { rows: [{ workspace_set: true, demo: false, connections: [], recorded: [] }] };
         if (/GROUP BY status/.test(sql)) return { rows: [{ status: 'ACTIVE', n: String(recommendations.length) }] };
         return unexpected(sql);
       }),

@@ -35,11 +35,12 @@ import { EvidenceDb, type OrgSeed } from '../evidence/__tests__/db-fixture';
 import { operationsSources } from '../evidence/providers/operations';
 import systemIntelligenceService from '../../system-intelligence.service';
 import { AIChatContextRepository } from '../../../repositories/ai-chat-context.repository';
-import { AIChatService } from '../../ai-chat.service';
+import { AIChatService, CHAT_ERROR_REPLY } from '../../ai-chat.service';
 import { AIReportGeneratorService } from '../../ai-report-generator.service';
 import { AISummaryService } from '../../ai-summary.service';
 import { AnomalyAIService } from '../../anomaly-ai.service';
 import { NLQueryService } from '../../nl-query.service';
+import { setAccountReaderForTests } from '../account-id-guard';
 import { setModelClientForTests } from '../model-client';
 import { fakeModel, type RecordedRequest } from './fake-model';
 
@@ -105,10 +106,11 @@ const range = () => ({
 });
 const QUESTION = 'What security risks and alarms need attention, which idle resources cost the most, and which regions of my account are scanned?';
 
+let reply: string;
 async function askChat(messages: Array<{ role: 'user' | 'assistant'; content: string }>) {
   const context = await asOrg(() => new AIChatContextRepository(db.roleApp).gatherContext(org.id, messages));
   const before = JSON.stringify(context);
-  await new AIChatService(db.roleApp).chatSync(messages, context, org.id);
+  reply = await new AIChatService(db.roleApp).chatSync(messages, context, org.id);
   // What DevControl itself works from keeps the full ID.
   expect(JSON.stringify(context)).toBe(before);
   return context;
@@ -197,16 +199,23 @@ describe('anomaly explanation', () => {
 });
 
 describe('a malformed or missing account ID gives no suffix', () => {
-  afterEach(() => setAccountId(org.accountId));
+  afterEach(async () => { setAccountReaderForTests(undefined); await setAccountId(org.accountId); });
 
   it.each([['malformed', '88888888888'], ['missing', '']])('%s', async (_label, stored) => {
     await setAccountId(stored);
+    // The guard can't trust a set with a connection whose account ID can't be told: nothing is sent.
+    await askChat([{ role: 'user', content: QUESTION }]);
+    expect(requests).toHaveLength(0);
+    expect(reply).toBe(CHAT_ERROR_REPLY);
+
+    // What the call site itself built, had the guard known the account.
+    setAccountReaderForTests(async () => ({ demo: false, connections: [], recorded: [org.accountId] }));
     await askChat([{ role: 'user', content: QUESTION }]);
     const content: string = requests[0].body.messages[0].content;
     expect(content).toContain('- Connected AWS account: unknown');
     expect(content).not.toMatch(/[Aa]ccount:? ending/);
     expect(content).not.toContain('account 88888888888');
-    // The context names no ID to hide, so only the outbound guard can (the connection's role names it).
+    // The context names no ID to hide, so only the outbound guard can.
     expectNoFullId(outbound());
     expect(content).toContain('fixture-cdk-assets-…8888-us-east-1');
   });
