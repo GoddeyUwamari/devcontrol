@@ -351,8 +351,8 @@ describe('every feature is guarded, and falls back when the guard refuses', () =
 });
 
 describe('the two account tables disagree (D-4): nothing is sent, and the customer gets a reference that is in the log', () => {
-  // The approved text for a failure of DevControl's own (config/public-error-messages.ts, 'internal').
-  const TEXT_WITH_REFERENCE = new RegExp(`^Something went wrong while DevControl was handling this\\. Try again\\. If it keeps happening, contact support with the reference\\. Reference: (${ERROR_REFERENCE_PATTERN})\\.$`);
+  // The founder's text (config/public-error-messages.ts), written out here so a changed word fails.
+  const TEXT_WITH_REFERENCE = new RegExp(`^AI answers are paused for this workspace because of a problem in DevControl's records of your connected AWS accounts\\. Contact support with the reference\\. Reference: (${ERROR_REFERENCE_PATTERN})\\.$`);
   const DISAGREE: Array<[string, () => void]> = [
     ["a connection's account is not recorded", () => connections([row(LIVE)], { recorded: [RETIRED] })],
     ["the account of a connection's role is not recorded", () => connections([row(LIVE, `arn:aws:iam::${RETIRED}:role/x`)], { recorded: [LIVE] })],
@@ -402,10 +402,28 @@ describe('the two account tables disagree (D-4): nothing is sent, and the custom
     }
   });
 
-  it('any other refusal keeps the usual reply and logs no reference', async () => {
-    connections([row(null)]);
-    model();
+  const OTHER_STOPS: Array<[string, string, () => void]> = [
+    ['the read timed out', 'read_timeout', () => {
+      let now = 0;
+      jest.spyOn(performance, 'now').mockImplementation(() => now);
+      setAccountReaderForTests(async () => { now = ACCOUNT_READ_TIMEOUT_MS + 1; return { demo: false, connections: [], recorded: [] }; });
+    }],
+    ['the read failed', 'read_failed', () => setAccountReaderForTests(async () => { throw new Error('connect failed'); })],
+    ['a malformed account ID', 'account_unknown', () => connections([row('not-an-id')])],
+  ];
+  it.each(OTHER_STOPS)('any other stop keeps its usual reply, not the paused text, and logs no reference: %s', async (_name, reason, arrange) => {
+    arrange();
+    const chat = model();
     expect(await askChat('q')).toBe(CHAT_ERROR_REPLY);
+    expect(chat.requests).toHaveLength(0);
+    arrange();
+    const askAi = model();
+    const error = await new NLQueryService(stubPool).parseQuery('buckets', ORG).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(NLParserUnavailableError);
+    // No text of its own: the route answers "Ask AI is temporarily unavailable." (nl-query-execute-route.test.ts).
+    expect((error as NLParserUnavailableError).customerText).toBeUndefined();
+    expect(askAi.requests).toHaveLength(0);
+    expect(logs.filter((l) => l.includes(`"reason":"${reason}"`))).toHaveLength(2);
     expect(logs.join('\n')).not.toContain('[ErrorReference]');
   });
 });

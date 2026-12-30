@@ -22,6 +22,7 @@ const mockTierByOrg: Record<string, string> = {};
 const mockCalls: Array<{ sql: string; params: unknown[] }> = [];
 let mockFailResources = false;
 let mockConnections: unknown[] = [];
+let mockGuardRead: (() => Promise<never>) | null = null;
 
 jest.mock('../../config/database', () => {
   const actual = jest.requireActual('../../config/database');
@@ -41,7 +42,7 @@ jest.mock('../../config/database', () => {
   // The outbound guard reads the workspace's account IDs on a connection of its own, before the question goes to the
   // model (account-id-guard.ts): none here.
   const guardClient = {
-    query: jest.fn(async (sql: string) => (/AS recorded$/.test(sql) ? { rows: [{ workspace_set: true, demo: false, connections: mockConnections, recorded: [] }] } : { rows: [] })),
+    query: jest.fn(async (sql: string) => (/AS recorded$/.test(sql) ? mockGuardRead ? mockGuardRead() : { rows: [{ workspace_set: true, demo: false, connections: mockConnections, recorded: [] }] } : { rows: [] })),
     release: jest.fn(),
   };
   return { ...actual, pool: { query, connect: jest.fn(async () => guardClient) } };
@@ -174,12 +175,35 @@ describe('the keyword fallback is retired (re-review item 1)', () => {
   it('the workspace\'s account tables disagree (D-4): not sent to the model, and the answer gives a reference', async () => {
     mockConnections = [{ account_id: '111122223333', role_arn: null }];
     mockModelCreate.mockClear();
+    (console.error as unknown as jest.Mock).mockClear();
     try {
       const { body } = await ask('show my ec2 instances');
       expectRefusedWithoutQuery(body, 'unavailable');
-      expect(body.data.data.summary).toMatch(/^Something went wrong while DevControl was handling this\. .* Reference: DC-[A-Z]{12}\.$/);
+      const shown = /^AI answers are paused for this workspace because of a problem in DevControl's records of your connected AWS accounts\. Contact support with the reference\. Reference: (DC-[A-Z]{12})\.$/.exec(body.data.data.summary);
+      const logged = (console.error as unknown as jest.Mock).mock.calls.map(([line]) => String(line)).filter((line) => line.startsWith('[ErrorReference]'));
+      expect(logged).toHaveLength(1);
+      expect(shown?.[1]).toBe(/ reference=(\S+) /.exec(logged[0])![1]);
       expect(mockModelCreate).not.toHaveBeenCalled();
     } finally {
+      mockConnections = [];
+    }
+  });
+
+  it.each<[string, () => void]>([
+    ['the read times out', () => { mockGuardRead = () => new Promise<never>(() => undefined); }],
+    ['the read fails', () => { mockGuardRead = async () => { throw new Error('connect failed'); }; }],
+    ['a malformed account ID', () => { mockConnections = [{ account_id: 'not-an-id', role_arn: null }]; }],
+  ])('any other guard stop keeps the usual answer, and nothing is sent: %s', async (_name, arrange) => {
+    mockModelCreate.mockClear();
+    arrange();
+    try {
+      const { status, body } = await ask('show my ec2 instances');
+      expect(status).toBe(200);
+      expectRefusedWithoutQuery(body, 'unavailable');
+      expect(body.data.data.summary).toBe('Ask AI is temporarily unavailable.');
+      expect(mockModelCreate).not.toHaveBeenCalled();
+    } finally {
+      mockGuardRead = null;
       mockConnections = [];
     }
   });

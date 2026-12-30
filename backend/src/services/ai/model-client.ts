@@ -36,6 +36,7 @@
  */
 
 import Anthropic from '@anthropic-ai/sdk';
+import { aiAccountTablesDisagreeLine } from '../../config/public-error-messages';
 import { reportError } from '../error-reference';
 import { AccountIdGuardError, guardModelRequest } from './account-id-guard';
 import {
@@ -194,7 +195,8 @@ function guardRefusal(route: AIRoute, organizationId: string, error: AccountIdGu
   console.warn('[AI Guard] request not sent', JSON.stringify({ route, reason: error.reason }));
   const refused = { kind: 'error', code: 'privacy_guard', httpStatus: null, meta: null } as const;
   if (error.reason !== 'accounts_disagree') return refused;
-  return { ...refused, publicError: reportError('ai_account_tables_disagree', error, { code: 'internal', context: { org: organizationId, aiRoute: route } }) };
+  const reported = reportError('ai_account_tables_disagree', error, { code: 'internal', context: { org: organizationId, aiRoute: route } });
+  return { ...refused, publicError: { ...reported, text: aiAccountTablesDisagreeLine(reported.reference) } };
 }
 
 type ModelStream = ReturnType<ModelClient['messages']['stream']>;

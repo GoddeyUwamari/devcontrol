@@ -6,7 +6,6 @@
 
 import { Pool } from 'pg';
 import { regionScopeText } from './ai-region-scope';
-import { publicErrorText } from './error-reference';
 import { getModelClient, streamModelText } from './ai/model-client';
 import type { EvidenceBundle } from './ai/evidence/types';
 import { collectedSectionOf } from './ai/evidence/budget';
@@ -777,7 +776,7 @@ ${renderEvidence(context.evidence, { except: CHAT_FORMATTED_PROVIDERS, style: 'p
     if (outcome.kind === 'text') return;
     const separator = streamedText ? '\n\n' : '';
     const reply = outcome.kind === 'truncated' ? CHAT_TRUNCATED_NOTICE : outcome.kind === 'refused' ? CHAT_REFUSAL_REPLY
-      : outcome.kind === 'error' && outcome.publicError ? publicErrorText(outcome.publicError) : CHAT_ERROR_REPLY;
+      : outcome.kind === 'error' && outcome.publicError ? outcome.publicError.text : CHAT_ERROR_REPLY;
     yield `${separator}${reply}`;
   }
 

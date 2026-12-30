@@ -4,7 +4,6 @@
  */
 
 import { Pool } from 'pg';
-import { publicErrorText } from './error-reference';
 import { getModelClient, runModel } from './ai/model-client';
 import { NLQueryAnalyticsService } from './nl-query-analytics.service';
 import { detectPeriod, fullyRecognized, type NLPeriod } from './nl-query-guard';
@@ -215,7 +214,7 @@ export class NLQueryService {
       (outcome) => (outcome.kind === 'text' ? { ok: true, value: outcome.text } : { ok: false, reason: 'unexpected_tool' }));
     if (!result.ok) {
       const publicError = result.outcome.kind === 'error' ? result.outcome.publicError : undefined;
-      throw new NLParserUnavailableError(`the model answer was not usable (${result.reason})`, publicError && publicErrorText(publicError));
+      throw new NLParserUnavailableError(`the model answer was not usable (${result.reason})`, publicError?.text);
     }
 
     try {
