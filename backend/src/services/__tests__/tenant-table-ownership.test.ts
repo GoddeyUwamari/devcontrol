@@ -172,7 +172,8 @@ beforeAll(async () => {
             pg_has_role('devcontrol', c.relowner, 'MEMBER') AS devcontrol_owns,
             c.relrowsecurity AS rls, c.relforcerowsecurity AS force,
             (SELECT count(*)::int FROM pg_policy p WHERE p.polrelid = c.oid) AS policies,
-            NOT EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = c.oid
+            -- Permissive policies only: a restrictive one can only narrow what they allow (see the test below).
+            NOT EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = c.oid AND p.polpermissive
                          AND NOT (coalesce(pg_get_expr(p.polqual, p.polrelid), '') || coalesce(pg_get_expr(p.polwithcheck, p.polrelid), '')
                                   ~ '(organization_id|org_id).*current_setting\\(''app\\.current_organization_id''')) AS policies_keyed,
             ARRAY(SELECT x FROM unnest(ARRAY['TRUNCATE', 'REFERENCES', 'TRIGGER']) x
@@ -217,6 +218,17 @@ describe('T-OWN invariant: every tenant table is correct or on the reviewed allo
     const notCorrect = EXPECTED_CORRECT.filter((t) => facts.has(t) && !isCorrect(facts.get(t) as TableFacts));
     expect(notCorrect).toEqual([]);
     expect(EXPECTED_CORRECT.filter((t) => t in ALLOWLIST)).toEqual([]);
+  });
+
+  it('the only restrictive policies are the AWS account rule (202701031200), two on each of its tables, beside a tenant policy', async () => {
+    const { rows } = await admin.query(
+      `SELECT c.relname AS t, array_agg(p.polname::text ORDER BY p.polname::text) AS names,
+              EXISTS (SELECT 1 FROM pg_policy q WHERE q.polrelid = c.oid AND q.polpermissive) AS tenant
+         FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid
+        WHERE NOT p.polpermissive AND c.relnamespace = 'public'::regnamespace GROUP BY c.oid, c.relname ORDER BY 1`
+    );
+    expect(rows).toHaveLength(18);
+    for (const r of rows) expect(r).toEqual({ t: r.t, names: [`${r.t}_aws_account_scope`, `${r.t}_aws_account_scope_insert`], tenant: true });
   });
 
   it('allowlisted superuser-owned tables still have row level security and tenant-keyed policies', () => {
