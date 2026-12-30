@@ -103,8 +103,9 @@ Currently: **`202608221231_enable_rls_on_anomaly_rules.sql`**,
 **`202612011200_create_cost_anomalies.sql`**,
 **`202612091200_create_platform_feature_switches.sql`**,
 **`202612091400_add_discovery_job_region_history.sql`**,
-**`202612141200_add_aws_connection_checks_compute_optimizer_readiness.sql`**, and
-**`202612251200_create_remediation_approvals.sql`**.
+**`202612141200_add_aws_connection_checks_compute_optimizer_readiness.sql`**,
+**`202612251200_create_remediation_approvals.sql`**, and
+**`202612301200_remediation_execution.sql`**.
 
 `202611111200_create_aws_connection_checks.sql` (AWS connect PR D1a) creates
 the tenant table `aws_connection_checks`, one row per AWS connection: health
@@ -1795,3 +1796,37 @@ It refuses, with nothing changed, while any of the seven tables holds a row
 no marker. It restores the two extended tables exactly, never uses `CASCADE`,
 and deletes the `schema_migrations` row. The role stays, with no privilege left
 in this database, because roles belong to the whole server.
+
+## Classification -- `202612301200_remediation_execution.sql`
+
+Auto-Remediation PR-2. **Requires `202612251200_create_remediation_approvals`.**
+No new table and no backfill. On that migration's tables it:
+
+- adds `lease_token`, `lease_expires_at` and `next_run_at` to
+  `remediation_executions`, for the background worker that carries a run;
+- lets `devcontrol` UPDATE what PR-1 withheld because nothing wrote it: the two
+  check results and the three columns above, a step claim's `aws_request_id`, and
+  a verification's progress and result. Still no DELETE anywhere;
+- replaces the three guards, so the database itself refuses a snapshot or a stop
+  whose checks did not pass or are over 60 seconds old, a stop without a completed
+  snapshot, a second outcome for a step, any change to how a run ended, a
+  verification without a stop, and `stopped_by_devcontrol` without an accepted
+  and verified stop;
+- adds `remediation_due_runs(limit)`, `SECURITY DEFINER`: ids of the runs due for
+  the worker, across workspaces, and nothing else. EXECUTE for `devcontrol` only.
+
+It refuses, with nothing applied, as a non-superuser, when the guards are missing
+or not marked by `202612251200`, or when its function already exists. One
+transaction, as `postgres`, 3 s lock timeout; ACCESS EXCLUSIVE on
+`remediation_executions` and `remediation_verifications`, briefly.
+
+**Apply it before the release that carries the worker is switched on.** Either
+order is safe while `ENABLE_AUTOMATED_REMEDIATION` is off: until it is applied the
+worker logs that it is idle.
+
+### Rollback
+
+`202612301200_remediation_execution_rollback.sql`, manual only, as `postgres`, in
+one transaction, **before** `202612251200`'s rollback. It refuses while any run
+exists, restores the three guards, the trigger and the grants exactly, never uses
+`CASCADE`, and deletes the `schema_migrations` row.

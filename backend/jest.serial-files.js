@@ -71,6 +71,7 @@ const SERIAL_TEST_FILES = [
   'src/services/__tests__/optimization-rule-config.service.test.ts',
   'src/services/__tests__/platform-feature-switches-migration.test.ts',
   'src/services/__tests__/remediation-approvals-migration.test.ts',
+  'src/services/__tests__/remediation-execution-migration.test.ts',
   'src/services/__tests__/resource-health-evaluations-migration.test.ts',
   'src/services/__tests__/resource-telemetry-observations-migration.test.ts',
   'src/services/__tests__/scan-lease.test.ts',
