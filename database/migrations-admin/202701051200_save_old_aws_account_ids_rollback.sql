@@ -12,8 +12,8 @@
 -- every account change and every deletion of a connection row is refused.
 --
 -- From here on a changed or deleted connection row's account ID is no longer
--- saved, and a malformed new one is no longer refused: NO ACCOUNT SWITCH after this. Rows the trigger saved stay, and so does
--- aws_accounts. Drops only objects carrying the migration's marker, never with
+-- saved, and a malformed new one is no longer refused: NO ACCOUNT SWITCH after
+-- this. Rows the trigger saved stay, and so does aws_accounts. Drops only objects carrying the migration's marker, never with
 -- CASCADE, and its schema_migrations row. Refuses with nothing changed otherwise.
 
 SET LOCAL lock_timeout = '3s';

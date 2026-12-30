@@ -40,7 +40,8 @@ let other: string;
 let logs: string[];
 
 const clear = async () => {
-  await admin.query('DELETE FROM aws_accounts WHERE account_id = ANY($1)', [ALL]);
+  // By workspace too: a failed test can leave a row whose account ID is malformed.
+  await admin.query("DELETE FROM aws_accounts WHERE account_id = ANY($1) OR org_id IN (SELECT id FROM organizations WHERE slug LIKE 'guard-db-%')", [ALL]);
   await admin.query("DELETE FROM organizations WHERE slug LIKE 'guard-db-%'"); // their account rows go with them
 };
 async function workspace({ demo = false } = {}): Promise<string> {
