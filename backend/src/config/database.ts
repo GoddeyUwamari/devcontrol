@@ -66,7 +66,31 @@ export function releasedQueriesTimeout(configured = process.env.DB_RELEASED_QUER
  * the pool exactly as pg-pool alone would return them, with no added latency.
  */
 type RawQuery = (...args: unknown[]) => unknown;
-const mayCarryTenantTag = new WeakMap<PoolClient, { tagged: boolean; query: RawQuery }>();
+interface ConnectionState {
+  tagged: boolean;
+  query: RawQuery;
+  /**
+   * Transaction status in the last ReadyForQuery message PostgreSQL sent:
+   * 'I' idle, 'T' in a transaction, 'E' in a failed one. Undefined until the
+   * first message seen, and for good if the driver stops reporting it. Only
+   * 'I' ever counts as idle.
+   */
+  transactionStatus: unknown;
+}
+const connectionStates = new WeakMap<PoolClient, ConnectionState>();
+
+/** The parts of pg 8.16's Client read here that its types leave out. All optional: one that is missing never makes a connection look idle. */
+interface ClientInternals {
+  connection?: { prependListener?(event: 'readyForQuery', listener: (message?: { status?: unknown }) => void): unknown };
+  readyForQuery?: boolean;
+  queryQueue?: unknown[];
+}
+
+/** Nothing is running or queued on the connection, so its last reported transaction status is the current one. */
+function isQuiet(client: PoolClient): boolean {
+  const { readyForQuery, queryQueue } = client as unknown as ClientInternals;
+  return readyForQuery === true && queryQueue?.length === 0;
+}
 
 function queryText(arg: unknown): string {
   if (typeof arg === 'string') return arg;
@@ -74,18 +98,23 @@ function queryText(arg: unknown): string {
   return typeof text === 'string' ? text : '';
 }
 
-function trackTenantTagging(client: PoolClient) {
-  let state = mayCarryTenantTag.get(client);
+function trackConnection(client: PoolClient): ConnectionState {
+  let state = connectionStates.get(client);
   if (!state) {
     const query = client.query as unknown as RawQuery;
-    const tracked = { tagged: false, query };
+    const tracked: ConnectionState = { tagged: false, query, transactionStatus: undefined };
+    // Prepended: pg's own listener completes the query and submits the next
+    // one, and both must already see the new status.
+    (client as unknown as ClientInternals).connection?.prependListener?.('readyForQuery', (message) => {
+      tracked.transactionStatus = message?.status;
+    });
     client.query = function (this: PoolClient, ...args: unknown[]) {
       // Conservative: any statement naming the GUC -- set_config, SET, even a
       // read -- marks the connection for reset; a needless reset is harmless.
       if (queryText(args[0]).includes(TENANT_TAG_NAME)) tracked.tagged = true;
       return query.apply(this, args);
     } as unknown as PoolClient['query'];
-    mayCarryTenantTag.set(client, tracked);
+    connectionStates.set(client, tracked);
     state = tracked;
   }
   return state;
@@ -96,18 +125,28 @@ function trackTenantTagging(client: PoolClient) {
  * before the connection goes back to the pool: acquire -> (tag) -> use ->
  * reset -> release. release(err) keeps pg-pool's meaning (destroy, no
  * reset), and a connection that never saw tag SQL is released untouched. If
- * the reset itself fails -- e.g. the connection was released inside an
- * aborted transaction, or is broken -- the connection is destroyed via
- * release(err) rather than returned still carrying another org's tag. So is
+ * the reset itself fails -- e.g. the connection is broken -- the connection is
+ * destroyed via release(err) rather than returned still carrying another org's
+ * tag. So is
  * one whose reset, once begun, has not completed within
  * TENANT_TAG_RESET_TIMEOUT_MS: its tag is unknown, and whatever the reset does
  * later is ignored. Queries the caller left running or queued finish first, and
  * are cut off only after `releasedQueriesTimeoutMs`. The
  * actual return to the pool happens once the reset completes, so no other
  * checkout can receive the connection in between.
+ *
+ * A connection released inside a transaction, open or failed, is destroyed as
+ * well. Reset there, its tag would come back with the next user's ROLLBACK, and
+ * that user's writes would belong to the abandoned transaction. No ROLLBACK is
+ * sent: closing the session ends the transaction and frees its locks. The status
+ * is PostgreSQL's own, and is current only once nothing is left running, so a
+ * connection still busy at release is checked when the reset's turn comes. The
+ * same goes for a status not reported yet (a new connection nobody queried): the
+ * reset's own answer must report it. A connection goes back to the pool only
+ * with status 'I'.
  */
 function resetTenantTagOnRelease(client: PoolClient, releasedQueriesTimeoutMs: number): void {
-  const state = trackTenantTagging(client);
+  const state = trackConnection(client);
   const releaseToPool = client.release;
   let released = false;
   client.release = ((err?: Error | boolean) => {
@@ -116,9 +155,28 @@ function resetTenantTagOnRelease(client: PoolClient, releasedQueriesTimeoutMs: n
       throw new Error('Release called on client which has already been released to the pool.');
     }
     released = true;
-    if (err || !state.tagged) {
+    if (err) {
       releaseToPool(err);
       return;
+    }
+    const notIdle = () => state.transactionStatus !== undefined && state.transactionStatus !== 'I';
+    const destroyNotIdle = () => {
+      const status = state.transactionStatus;
+      const message = status === 'T' || status === 'E'
+        ? `Connection released inside a transaction (status ${status})`
+        : 'Connection released with an unknown transaction status';
+      console.error(`[DB] ${message}; destroying connection`);
+      releaseToPool(new Error(message));
+    };
+    if (isQuiet(client)) {
+      if (notIdle()) {
+        destroyNotIdle();
+        return;
+      }
+      if (!state.tagged && state.transactionStatus === 'I') {
+        releaseToPool();
+        return;
+      }
     }
     // Two limits, one at a time: `waiting` for the connection's own earlier
     // queries, then `resetting`. pg submits a query only when every earlier one
@@ -145,6 +203,14 @@ function resetTenantTagOnRelease(client: PoolClient, releasedQueriesTimeoutMs: n
       // being destroyed: send nothing, and leave `phase` settled, or the reset's
       // failure would release the connection a second time.
       if (phase === 'settled') return null;
+      // The earlier queries are done, so the status is current. Send nothing on
+      // a connection they left inside a transaction.
+      if (notIdle()) {
+        phase = 'settled';
+        clearTimeout(timer);
+        destroyNotIdle();
+        return null;
+      }
       phase = 'resetting';
       destroyAfter(TENANT_TAG_RESET_TIMEOUT_MS, 'resetting',
         `Tenant tag reset on release did not complete within ${TENANT_TAG_RESET_TIMEOUT_MS} ms`);
@@ -161,6 +227,10 @@ function resetTenantTagOnRelease(client: PoolClient, releasedQueriesTimeoutMs: n
         if (phase === 'settled') return;
         phase = 'settled';
         clearTimeout(timer);
+        if (state.transactionStatus !== 'I') {
+          destroyNotIdle();
+          return;
+        }
         state.tagged = false;
         releaseToPool();
       },
