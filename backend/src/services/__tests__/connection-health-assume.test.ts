@@ -30,7 +30,7 @@ import { PlatformAwsCredentialsUnavailableError } from '../platform-sts';
 import { AWSClientFactory, AwsAssumeRoleFailedError, assumeFailureTargetOf, isAwsAssumeRoleFailed } from '../aws-client-factory.service';
 import * as accountsRepository from '../../repositories/aws-accounts.repository';
 import { checkConnectRole } from '../connect-role-check';
-import { classifyAwsFailure } from '../aws-connection-failure';
+import { classifyAwsFailure, isClassifiedFailure } from '../aws-connection-failure';
 import * as checksRepository from '../../repositories/aws-connection-checks.repository';
 import { recordScanAssumeFailure, recordScanAssumeSuccess } from '../connection-health-recorder';
 
@@ -173,7 +173,9 @@ describe('connection-health-recorder', () => {
     const [org, identity, rowId, outcome] = spy.mock.calls[0];
     expect([org, rowId]).toEqual([ORG, ACCOUNT.id]);
     expect(identity).toBe(JSON.stringify([ACCOUNT.id, ACCOUNT.account_id, ACCOUNT.role_arn, 'us-east-1']));
-    expect(outcome).toEqual({ attempt: { at, result }, source: 'scan' });
+    expect(outcome).toEqual({ at, failure: classifyAwsFailure(new AwsAssumeRoleFailedError(ORG, cause, at, ACCOUNT)), source: 'scan' });
+    expect(outcome.failure!.health).toBe(result);
+    expect(isClassifiedFailure(outcome.failure)).toBe(true);
   });
 
   it.each([
@@ -195,7 +197,7 @@ describe('connection-health-recorder', () => {
     const spy = soft();
     const at = new Date('2026-11-11T06:00:00Z');
     await recordScanAssumeSuccess({ organizationId: ORG, account: ACCOUNT, attemptedAt: at, roleUniqueId: ROLE_ID });
-    expect(spy.mock.calls[0][3]).toEqual({ attempt: { at, result: 'ok' }, roleUniqueId: ROLE_ID, source: 'scan' });
+    expect(spy.mock.calls[0][3]).toEqual({ at, succeeded: true, roleUniqueId: ROLE_ID, source: 'scan' });
   });
 
   it('a replaced role triggers one policy compare (D1-D7) on the scan IAM client, saved as role_replaced', async () => {

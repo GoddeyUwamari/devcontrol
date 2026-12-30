@@ -56,7 +56,8 @@ export async function recordScanAssumeSuccess(params: {
   const ref = identityOf(params.account);
   if (!ref || ref.organizationId !== params.organizationId || !(params.attemptedAt instanceof Date)) return { roleReplacedNow: false };
   const written = await recordAssumeOutcomeSoft(params.organizationId, ref.identity, ref.rowId, {
-    attempt: { at: params.attemptedAt, result: 'ok' },
+    at: params.attemptedAt,
+    succeeded: true,
     roleUniqueId: params.roleUniqueId,
     source: 'scan',
   });
@@ -89,7 +90,7 @@ export async function recordScanAssumeFailure(organizationId: string, error: unk
   if (!isAwsAssumeRoleFailed(error)) return;
   const target = assumeFailureTargetOf(error);
   if (!target || target.organizationId !== organizationId || !(error.attemptedAt instanceof Date)) return;
-  const { health: result } = classifyAwsFailure(error);
-  if (!result) return;
-  await recordAssumeOutcomeSoft(organizationId, target.identity, target.rowId, { attempt: { at: error.attemptedAt, result }, source: 'scan' });
+  const failure = classifyAwsFailure(error);
+  if (failure.health === null) return;
+  await recordAssumeOutcomeSoft(organizationId, target.identity, target.rowId, { at: error.attemptedAt, failure, source: 'scan' });
 }

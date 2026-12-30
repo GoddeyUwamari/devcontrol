@@ -31,7 +31,6 @@ import {
 } from '../repositories/aws-connection-checks.repository'
 import { isConnectionChanged } from '../services/aws-connection-fence'
 import { AWS_NOT_CONNECTED_CODE, AWS_NOT_CONNECTED_MESSAGE } from '../services/aws-connection-messages'
-import type { AssumeResult } from '../services/connection-health'
 import { compareRolePolicies, type IamSender, type PolicyCompareResult } from '../services/connect-policy-compare'
 import { OFFERED_ROLE_CONTRACT } from '../services/customer-role-template'
 import { IAMClient } from '@aws-sdk/client-iam'
@@ -584,7 +583,8 @@ async function connectAdmitted(req: Request, res: Response, orgId: string, decod
         await client.query('SAVEPOINT connection_checks')
         try {
           await applyAssumeOutcome(client, orgId, inserted.rows[0].id, {
-            attempt: { at: roleCheckStartedAt, result: 'ok' },
+            at: roleCheckStartedAt,
+            succeeded: true,
             roleUniqueId: roleCheck.ok ? roleCheck.roleUniqueId : null,
             source: 'connect',
           })
@@ -851,18 +851,6 @@ router.get('/accounts/checks', async (req: Request, res: Response) => {
   }
 })
 
-/** The recorded result of a Check again AssumeRole that failed, as classifyAwsFailure decided; null when nothing is recorded. */
-const CHECK_AGAIN_RESULT: Record<RoleCheckFailure, AssumeResult | null> = {
-  role_not_assumable: 'role_refused',
-  role_not_found: 'role_not_found',
-  role_check_failed: 'role_error',
-  aws_unavailable: 'aws_unavailable',
-  platform_unavailable: null,
-  devcontrol_side: null,
-  unconfirmed: null,
-  cancelled: null,
-}
-
 // POST /api/aws/accounts/check-again (AWS connect PR D1)
 // Owner only. Re-runs, for the stored connection, the AssumeRole (recorded as
 // health), the six probes (one is a Cost Explorer call AWS bills to the
@@ -950,10 +938,10 @@ async function checkAgainAdmitted(req: Request, res: Response, orgId: string) {
   }
 
   if (!roleCheck.ok) {
-    const result = CHECK_AGAIN_RESULT[roleCheck.failure]
-    if (result) {
+    const { classified } = roleCheck
+    if (classified && classified.health !== null) {
       try {
-        await saveCheckResults(orgId, identity, account.id, { outcome: { attempt: { at: startedAt, result }, source: 'check_again' } })
+        await saveCheckResults(orgId, identity, account.id, { outcome: { at: startedAt, failure: classified, source: 'check_again' } })
       } catch (err: unknown) {
         return fenceFailure(err)
       }
@@ -963,7 +951,7 @@ async function checkAgainAdmitted(req: Request, res: Response, orgId: string) {
       roleCheck.failure === 'aws_unavailable' ? CHECK_AGAIN_MESSAGES.awsUnavailable
         : roleCheck.failure === 'devcontrol_side' ? withReference(CHECK_AGAIN_MESSAGES.devcontrolSide, roleCheck.reference)
           : roleCheck.failure === 'unconfirmed' ? withReference(CHECK_AGAIN_MESSAGES.unconfirmed, roleCheck.reference)
-            : result ? CHECK_AGAIN_MESSAGES.roleRefused
+            : classified?.class === 'connection_broken' ? CHECK_AGAIN_MESSAGES.roleRefused
               : base.message
     return res.status(base.status).json({ success: false, code: base.code, message, ...(roleCheck.reference ? { reference: roleCheck.reference } : {}) })
   }
@@ -988,7 +976,7 @@ async function checkAgainAdmitted(req: Request, res: Response, orgId: string) {
   ])
   try {
     await saveCheckResults(orgId, identity, account.id, {
-      outcome: { attempt: { at: startedAt, result: 'ok' }, roleUniqueId: roleCheck.roleUniqueId, source: 'check_again' },
+      outcome: { at: startedAt, succeeded: true, roleUniqueId: roleCheck.roleUniqueId, source: 'check_again' },
       permission: { checks: permissionCheck.checks, at: checkedAt, trigger: 'check_again' },
       policy: { result: policyResult, at: checkedAt, trigger: 'check_again' },
     })

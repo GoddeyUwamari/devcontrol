@@ -5,10 +5,15 @@
  *
  *   1. No string or regular expression with the AWS_NOT_CONNECTED text, which is how the old
  *      code told a failed role from a missing account.
- *   2. A try that uses the connection (createClients, createForOrg, assumeAccountRole) has a
- *      catch that rethrows or asks the shared rule.
- *   3. sts:AssumeRole into a customer's role, the mark on its errors and the stored health
- *      are each used only where they are today.
+ *   2. A try, a .catch() or a .then(ok, failed) that uses the connection (createClients,
+ *      createForOrg, assumeAccountRole) rethrows, or asks the shared rule and uses its answer.
+ *      Whatever a handler caught, and through whatever helper, it says "not connected" only
+ *      under a condition the shared rule (or the missing-account class) decided, and no route
+ *      or controller looks for AWS's AccessDenied itself.
+ *   3. sts:AssumeRole into a customer's role and the mark on its errors are used only where
+ *      they are today. ONE function writes a connection's stored health (applyAssumeOutcome),
+ *      only from an answer classifyAwsFailure gave; the account row's own status has its two
+ *      lifecycle writes (Connect, workspace deletion) and no other.
  *   4. No page says "check your AWS connection" by itself.
  *
  * Each allowed file has its reason beside it. An entry nothing needs any more fails too.
@@ -60,24 +65,123 @@ function matchesTheText(file: string, text: string): boolean {
 const USES_CONNECTION = new Set(['createClients', 'createForOrg', 'assumeAccountRole']);
 /** The shared rule, or a function that asks it. */
 const ASKS = new Set(['classifyAwsFailure', 'isConnectionBroken', 'isConnectionUseFailure', 'publicErrorCode', 'reportError', 'connectionFailure', 'storedFailure', 'fatalDiscoveryErrorMessage']);
-/** Rule 2: the lines of a try that uses the connection and whose catch does neither. */
+/** A place that handles a failure: a catch block, or the function a promise's .catch or .then gets. */
+interface Handler { tried: ts.Node; body: ts.Node | null; at: ts.Node }
+function handlers(source: ts.SourceFile): Handler[] {
+  const out: Handler[] = [];
+  visit(source, (node) => {
+    if (ts.isTryStatement(node) && node.catchClause) out.push({ tried: node.tryBlock, body: node.catchClause.block, at: node.catchClause });
+    if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression)) return;
+    const name = node.expression.name.text;
+    const handler = name === 'catch' ? node.arguments[0] : name === 'then' ? node.arguments[1] : undefined;
+    if (handler) out.push({ tried: node.expression.expression, body: ts.isArrowFunction(handler) || ts.isFunctionExpression(handler) ? handler.body : handler, at: handler });
+  });
+  return out;
+}
+const inLog = (node: ts.Node, within: ts.Node): boolean => {
+  for (let up = node.parent; up && up !== within.parent; up = up.parent) if (ts.isCallExpression(up) && /^(console|log|logger)\b/.test(up.expression.getText())) return true;
+  return false;
+};
+/** Whether `body` calls one of `asked` and does something with the answer other than logging it. */
+function asks(body: ts.Node, asked: ReadonlySet<string>): boolean {
+  let ok = false;
+  visit(body, (node) => {
+    if (!asked.has(calledName(node) ?? '') || inLog(node, body)) return;
+    let up = node.parent;
+    while (ts.isParenthesizedExpression(up) || ts.isPropertyAccessExpression(up) || ts.isAwaitExpression(up) || ts.isVoidExpression(up)) up = up.parent;
+    if (ts.isExpressionStatement(up)) return;
+    if (!ts.isVariableDeclaration(up)) { ok = true; return; }
+    const declared = new Set<string>();
+    visit(up.name, (name) => { if (ts.isIdentifier(name)) declared.add(name.text); });
+    visit(body, (use) => { if (ts.isIdentifier(use) && declared.has(use.text) && !(use.pos >= up.pos && use.end <= up.end) && !inLog(use, body)) ok = true; });
+  });
+  return ok;
+}
+/** Rule 2: the lines of a handler of a failed use of the connection that neither rethrows nor asks. */
 function silentCatches(file: string, text: string): number[] {
   const source = parse(file, text);
-  const lines: number[] = [];
-  visit(source, (node) => {
-    if (!ts.isTryStatement(node) || !node.catchClause) return;
+  return handlers(source).flatMap(({ tried, body, at }) => {
     let uses = false;
-    visit(node.tryBlock, (inner) => { if (USES_CONNECTION.has(calledName(inner) ?? '')) uses = true; });
-    if (!uses) return;
-    let ok = false;
-    visit(node.catchClause.block, (inner) => { if (ASKS.has(calledName(inner) ?? '')) ok = true; });
+    visit(tried, (inner) => { if (USES_CONNECTION.has(calledName(inner) ?? '')) uses = true; });
+    if (!uses) return [];
+    if (body && ts.isIdentifier(body) && ASKS.has(body.text)) return [];
+    if (body && asks(body, ASKS)) return [];
     // Its last statement rethrows whatever was not handled before it.
-    const last = node.catchClause.block.statements.at(-1);
-    if (last && ts.isThrowStatement(last)) ok = true;
-    if (!ok) lines.push(source.getLineAndCharacterOfPosition(node.catchClause.getStart()).line + 1);
+    const last = body && ts.isBlock(body) ? body.statements.at(-1) : undefined;
+    return last && ts.isThrowStatement(last) ? [] : [source.getLineAndCharacterOfPosition(at.getStart()).line + 1];
   });
-  return lines;
 }
+
+/** What may decide that a caught failure is about the connection: the shared rule, or the class of an account that isn't there. */
+const DECIDES = new Set([...ASKS, 'isAwsAccountNotConnected', 'isStoredConnectionFailure']);
+const CLAIM_TEXT = /\bnot connected\b|\bnot_connected\b|\breconnect\b|\bconnection_failed\b/i;
+const isClaim = (node: ts.Node): boolean =>
+  (ts.isPropertyAssignment(node) && node.name.getText() === 'connected' && node.initializer.kind === ts.SyntaxKind.FalseKeyword)
+  || (ts.isIdentifier(node) && /NOT_CONNECTED/.test(node.text))
+  || (isText(node) && CLAIM_TEXT.test(node.text));
+/** Rule 2: the lines of a handler that says "not connected" without a condition the shared rule decided. */
+function ownVerdicts(file: string, text: string): number[] {
+  const source = parse(file, text);
+  const lines = new Set<number>();
+  for (const { body } of handlers(source)) {
+    if (!body) continue;
+    // Names that hold the shared rule's answer: const failure = classifyAwsFailure(e), const { code } = ...
+    const answers = new Set<string>();
+    visit(body, (node) => {
+      if (!ts.isVariableDeclaration(node) || !node.initializer) return;
+      let decided = false;
+      visit(node.initializer, (inner) => { if (DECIDES.has(calledName(inner) ?? '')) decided = true; });
+      if (decided) visit(node.name, (name) => { if (ts.isIdentifier(name)) answers.add(name.text); });
+    });
+    const decides = (condition: ts.Node) => {
+      let found = false;
+      visit(condition, (node) => { if (DECIDES.has(calledName(node) ?? '') || (ts.isIdentifier(node) && (answers.has(node.text) || node.text === 'AwsAccountNotConnectedError'))) found = true; });
+      return found;
+    };
+    visit(body, (node) => {
+      if (!isClaim(node) || inLog(node, body)) return;
+      for (let up: ts.Node = node; up !== body.parent; up = up.parent) {
+        const condition = ts.isIfStatement(up) ? up.expression : ts.isConditionalExpression(up) ? up.condition
+          : ts.isBinaryExpression(up) && up.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken ? up.left : ts.isSwitchStatement(up) ? up.expression : null;
+        if (condition && decides(condition)) return;
+      }
+      lines.add(source.getLineAndCharacterOfPosition(node.getStart()).line + 1);
+    });
+  }
+  return [...lines];
+}
+
+/** The SQL a file holds: each string, template (`${}` for a value) or concatenation, whole, with the function it is in. */
+function statements(file: string, text: string): Array<{ sql: string; in: string }> {
+  const flat = (node: ts.Node): string => {
+    if (ts.isParenthesizedExpression(node)) return flat(node.expression);
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) return flat(node.left) + flat(node.right);
+    if (ts.isTemplateExpression(node)) return node.head.text + node.templateSpans.map((span) => `${flat(span.expression)}${span.literal.text}`).join('');
+    return ts.isStringLiteralLike(node) ? node.text : '${}';
+  };
+  const out: Array<{ sql: string; in: string }> = [];
+  const walk = (node: ts.Node, inside: string) => {
+    const name = (ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node)) && node.name ? node.name.getText() : inside;
+    if (ts.isStringLiteralLike(node) || ts.isTemplateExpression(node) || (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken)) out.push({ sql: flat(node), in: name });
+    else ts.forEachChild(node, (child) => walk(child, name));
+  };
+  walk(parse(file, text), '');
+  return out;
+}
+const HEALTH_COLUMN = /\b(health_state|failing_since|lost_at|consecutive_role_failures|last_attempt_result|last_conclusive_at|last_ok_at|classified_role_failures)\b/i;
+/** A write aimed at `table`, or at a table named only when it runs. */
+const writesTo = (table: string) => new RegExp(String.raw`\b(UPDATE|INSERT\s+INTO|MERGE\s+INTO|COPY)\s+(ONLY\s+)?("?public"?\.)?("?${table}\b|"?\$\{\})`, 'i');
+/** Rule 3: every place that writes a health column of aws_connection_checks. */
+const healthWrites = (file: string, text: string): string[] =>
+  !HEALTH_COLUMN.test(text) ? [] : statements(file, text).filter(({ sql }) => writesTo('aws_connection_checks').test(sql) && HEALTH_COLUMN.test(sql)).map((found) => `${file} ${found.in}`);
+/** Rule 3: every place that writes aws_accounts.status. */
+const statusWrites = (file: string, text: string): string[] =>
+  !/status/i.test(text) ? [] : statements(file, text).filter(({ sql }) => {
+    if (!writesTo('aws_accounts').test(sql)) return false;
+    const set = /\bSET\b([\s\S]*?)(\bWHERE\b|\bRETURNING\b|$)/i.exec(sql)?.[1] ?? '';
+    const columns = /\bINSERT\s+INTO[^(]*\(([^)]*)\)/i.exec(sql)?.[1] ?? '';
+    return /(^|[\s,("])status"?\s*[=,)]/i.test(set) || /(^|[\s,"])status\b/i.test(columns);
+  }).map((found) => `${file} ${found.in}`);
 
 /** Rule 3: files that call or name `name` in code. */
 const names = (file: string, text: string, name: string): boolean => {
@@ -120,6 +224,39 @@ describe('rule 2: a failure to use the connection is rethrown or classed by the 
     expect(silent.filter((at) => !Object.keys(ALLOWED).some((file) => at.startsWith(`${file}:`)))).toEqual([]);
     for (const file of Object.keys(ALLOWED)) expect(silent.some((at) => at.startsWith(`${file}:`))).toBe(true);
   });
+  it('no handler decides "not connected" by itself, whatever it caught', () => {
+    expect(backend.flatMap(({ file, text }) => ownVerdicts(file, text).map((line) => `${file}:${line}`))).toEqual([]);
+  });
+  it("no route or controller looks for AWS's AccessDenied", () => {
+    expect(filesWhere((file, text) => /^(routes|controllers)\//.test(file) && text.includes('AccessDenied') && ((source) => {
+      let found = false;
+      visit(source, (node) => { if (isText(node) && /AccessDenied/.test(node.text)) found = true; });
+      return found;
+    })(parse(file, text)))).toEqual([]);
+  });
+  describe("the review's ways around it (M2)", () => {
+    const route = (body: string) => `router.get('/x', async (req, res) => { ${body} });`;
+    it('1: .catch() instead of a try', () => {
+      expect(silentCatches('a.ts', route("const c = await AWSClientFactory.createClients(org).catch(() => null); if (!c) res.json({ connected: false });"))).toHaveLength(1);
+      expect(silentCatches('a.ts', route('const c = await createClients(org).then((x) => x, () => null);'))).toHaveLength(1);
+      expect(silentCatches('a.ts', route('const c = await createClients(org).catch((e) => { throw e; });'))).toEqual([]);
+      expect(silentCatches('a.ts', route('const f = await createClients(org).catch((e) => classifyAwsFailure(e));'))).toEqual([]);
+    });
+    it('2: asking the shared rule and ignoring the answer', () => {
+      for (const ignored of ['publicErrorCode(e);', 'void publicErrorCode(e);', 'const code = publicErrorCode(e);', "console.error('x', publicErrorCode(e));", 'const { code } = classifyAwsFailure(e); console.log(code);']) {
+        const text = route(`try { await createClients(org); } catch (e) { ${ignored} res.json({ connected: false }); }`);
+        expect(silentCatches('a.ts', text)).toHaveLength(1);
+        expect(ownVerdicts('a.ts', text)).toHaveLength(1);
+      }
+    });
+    it('3: through a helper, with its own rule', () => {
+      const helper = (inCatch: string) => route(`try { await fetchCostTrend(org); } catch (e) { ${inCatch} }`);
+      expect(ownVerdicts('a.ts', helper("if (e.name === 'AccessDenied') { res.json({ error: 'AWS is not connected' }); return; } throw e;"))).toHaveLength(1);
+      expect(ownVerdicts('a.ts', helper("if (isAwsAccountNotConnected(e)) { x(); } res.status(409).json({ code: AWS_NOT_CONNECTED_CODE });"))).toHaveLength(1);
+      expect(ownVerdicts('a.ts', helper('if (isAwsAccountNotConnected(e)) { res.status(409).json({ code: AWS_NOT_CONNECTED_CODE }); return; } throw e;'))).toEqual([]);
+      expect(ownVerdicts('a.ts', helper("const failure = classifyAwsFailure(e); res.json({ reason: failure.class === 'connection_broken' ? 'connection_failed' : 'x' });"))).toEqual([]);
+    });
+  });
   it('validateCredentials() still has no caller', () => {
     expect(filesWhere((file, text) => names(file, text, 'validateCredentials'))).toEqual(['services/aws-client-factory.service.ts']);
   });
@@ -140,13 +277,50 @@ describe('rule 3: assuming the role, its mark and the stored health', () => {
   it('only the shared rule reads the mark', () => {
     expect(filesWhere((file, text) => names(file, text, 'isAssumeRoleError'))).toEqual(['services/aws-connection-failure.ts', 'services/platform-sts.ts']);
   });
-  it('only the health repository writes the health columns', () => {
-    const writes = /\b(health_state|consecutive_role_failures|failing_since|lost_at)\s*=\s*(\$|NULL|EXCLUDED)/i;
-    expect(filesWhere((_file, text) => writes.test(text))).toEqual(['repositories/aws-connection-checks.repository.ts']);
+  const REPOSITORY = 'repositories/aws-connection-checks.repository.ts';
+  it('one function writes the stored health', () => {
+    expect(backend.flatMap(({ file, text }) => healthWrites(file, text))).toEqual([`${REPOSITORY} applyAssumeOutcome`]);
   });
-  it('what is recorded for a failure is classifyAwsFailure\'s answer', () => {
-    const recorder = backend.find(({ file }) => file === 'services/connection-health-recorder.ts')!.text;
-    expect(recorder).toContain('const { health: result } = classifyAwsFailure(error);\n  if (!result) return;');
+  it('the account row\'s own status is written by Connect and by the workspace deletion only: no failure ever sets it', () => {
+    expect(backend.flatMap(({ file, text }) => statusWrites(file, text)).sort()).toEqual(['repositories/aws-accounts.repository.ts retireConnection', 'routes/aws.routes.ts connectAdmitted']);
+  });
+  it('no trigger, function or rule written in the app or its migrations sets either', () => {
+    const sql = ['database', 'backend/migrations'].map((dir) => path.join(REPO, dir)).filter((dir) => fs.existsSync(dir)).flatMap((dir) =>
+      (fs.readdirSync(dir, { recursive: true }) as string[]).filter((file) => file.endsWith('.sql')).map((file) => ({ file, text: fs.readFileSync(path.join(dir, file), 'utf8').replace(/--.*$/gm, '') })));
+    expect(sql.length).toBeGreaterThan(0);
+    const sets = (text: string) => (writesTo('aws_connection_checks').test(text) && HEALTH_COLUMN.test(text)) || /\bUPDATE\s+(ONLY\s+)?("?public"?\.)?"?aws_accounts\b[^;]*\bSET\b[^;]*\bstatus\s*=/i.test(text)
+      || (/\bCREATE\s+(OR\s+REPLACE\s+)?(TRIGGER|FUNCTION|RULE)\b/i.test(text) && (/\bNEW\.(health_state|failing_since|lost_at|consecutive_role_failures)\s*:?=/i.test(text)));
+    expect(sql.filter(({ text }) => sets(text)).map(({ file }) => file)).toEqual([]);
+    expect(filesWhere((file, text) => /TRIGGER/.test(text) && statements(file, text).some((found) => /\bCREATE\s+(OR\s+REPLACE\s+)?(CONSTRAINT\s+)?TRIGGER\b/i.test(found.sql)))).toEqual([]);
+  });
+  it("only these files call the writer or what wraps it (M2, the review's way 4)", () => {
+    const callers = (name: string) => filesWhere((file, text) => file !== REPOSITORY && names(file, text, name));
+    expect(callers('applyAssumeOutcome')).toEqual(['routes/aws.routes.ts']); // Connect, in the INSERT's own transaction
+    expect(callers('saveCheckResults')).toEqual(['routes/aws.routes.ts']); // Connect, Check again
+    expect(callers('recordAssumeOutcomeSoft')).toEqual(['services/connection-health-recorder.ts']); // a scan
+    expect(callers('recordAssumeOutcome')).toEqual([]);
+    expect(callers('nextHealth')).toEqual(['services/connection-health.ts']);
+  });
+  it('the writer takes only what classifyAwsFailure gave: checked when it runs, and nothing else can make one', () => {
+    const repository = backend.find(({ file }) => file === REPOSITORY)!.text;
+    expect(repository).toContain("if (!isClassifiedFailure(outcome.failure)) throw new Error(");
+    const makes = (text: string) => /\bas\s+(unknown\s+as\s+)?AwsFailure\b|<AwsFailure>/.test(text);
+    expect(filesWhere((_file, text) => makes(text))).toEqual(['services/aws-connection-failure.ts']);
+    expect(filesWhere((file, text) => names(file, text, 'issued'))).toContain('services/aws-connection-failure.ts');
+  });
+  it('sees a direct write of either status, however it is spelled', () => {
+    const query = (sql: string) => `export async function f(db) { await db.query(${sql}); }`;
+    for (const sql of [
+      "`UPDATE aws_connection_checks SET health_state = 'lost' WHERE organization_id = $1`", "'update public.aws_connection_checks set updated_at = now(), lost_at = now()'",
+      "'UPDATE aws_connection_checks ' + `SET health_state = $1`", '`UPDATE ${TABLE} SET health_state = $1`', "`INSERT INTO aws_connection_checks (aws_account_id, health_state) VALUES ($1, 'lost')`",
+      "`UPDATE aws_connection_checks SET scan_sources = jsonb_set(scan_sources, '{classified_role_failures}', $1)`",
+    ]) expect(healthWrites('a.ts', query(sql))).toEqual(['a.ts f']);
+    for (const sql of [
+      "`UPDATE aws_accounts SET status = 'disconnected' WHERE org_id = $1`", '"UPDATE ONLY public.aws_accounts a SET region = $1, status = $2"', '`UPDATE ${table} SET status = $1`',
+      "`INSERT INTO aws_accounts (org_id, status) VALUES ($1, 'active')`", "`UPDATE aws_accounts SET (region, status) = ($1, $2)`",
+    ]) expect(statusWrites('a.ts', query(sql))).toEqual(['a.ts f']);
+    expect(statusWrites('a.ts', query("`UPDATE aws_accounts SET region = $1 WHERE status = 'active'`"))).toEqual([]);
+    expect(healthWrites('a.ts', query('`UPDATE aws_resources SET health_state = $1`'))).toEqual([]);
   });
 });
 

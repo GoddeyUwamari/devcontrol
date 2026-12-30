@@ -41,7 +41,8 @@ import * as permissionCheck from '../connect-permission-check';
 import * as policyCompare from '../connect-policy-compare';
 import { ensureSharedFixtureTable } from '../../routes/__tests__/shared-fixture-tables';
 import { pool as appPool } from '../../config/database';
-import { NOT_BROKEN } from '../../__tests__/helpers/aws-connection-errors';
+import { NOT_BROKEN, brokenConnectionError } from '../../__tests__/helpers/aws-connection-errors';
+import { classifyAwsFailure } from '../aws-connection-failure';
 import { recordScanAssumeFailure } from '../connection-health-recorder';
 
 function dbConfig() {
@@ -59,6 +60,8 @@ const createdOrgIds: string[] = [];
 const ROLE_ID = 'AROAEXAMPLEROLEID0001';
 const OTHER_ROLE_ID = 'AROAEXAMPLEROLEID0002';
 const HOUR = 3600e3;
+/** AWS refused the role, as the shared rule classes it. */
+const REFUSED = classifyAwsFailure(brokenConnectionError());
 
 type Account = { id: string; org_id: string; account_id: string; role_arn: string; region: string; external_id: string };
 
@@ -106,12 +109,12 @@ describe('repository: fenced, monotonic health writes', () => {
     const a = await orgWithConnection();
     const id = await storedIdentity(a);
     const t = Date.parse('2026-11-11T06:00:00Z');
-    expect(await recordAssumeOutcome(a.org_id, id, a.id, { attempt: { at: new Date(t), result: 'role_refused' }, source: 'scan' })).toEqual({ written: true, roleReplacedNow: false });
+    expect(await recordAssumeOutcome(a.org_id, id, a.id, { at: new Date(t), failure: REFUSED, source: 'scan' })).toEqual({ written: true, roleReplacedNow: false });
     expect(await row(a)).toMatchObject({ health_state: 'failing', consecutive_role_failures: 1, last_attempt_result: 'role_refused' });
-    expect((await recordAssumeOutcome(a.org_id, id, a.id, { attempt: { at: new Date(t - 1000), result: 'ok' }, source: 'scan' })).written).toBe(false);
-    expect((await recordAssumeOutcome(a.org_id, id, a.id, { attempt: { at: new Date(t), result: 'ok' }, source: 'scan' })).written).toBe(false);
+    expect((await recordAssumeOutcome(a.org_id, id, a.id, { at: new Date(t - 1000), succeeded: true, source: 'scan' })).written).toBe(false);
+    expect((await recordAssumeOutcome(a.org_id, id, a.id, { at: new Date(t), succeeded: true, source: 'scan' })).written).toBe(false);
     expect(await row(a)).toMatchObject({ health_state: 'failing', consecutive_role_failures: 1 });
-    await recordAssumeOutcome(a.org_id, id, a.id, { attempt: { at: new Date(t + 1000), result: 'ok' }, source: 'scan' });
+    await recordAssumeOutcome(a.org_id, id, a.id, { at: new Date(t + 1000), succeeded: true, source: 'scan' });
     expect(await row(a)).toMatchObject({ health_state: 'ok', consecutive_role_failures: 0, failing_since: null });
   });
 
@@ -124,9 +127,9 @@ describe('repository: fenced, monotonic health writes', () => {
       await c.query(`INSERT INTO aws_accounts (org_id, role_arn, account_id, external_id, region, status) VALUES ($1, $2, $3, 'placeholder-external-id', 'us-east-1', 'active')`,
         [a.org_id, a.role_arn, `ph-new-${a.id.slice(0, 8)}`]);
     });
-    await expect(recordAssumeOutcome(a.org_id, oldIdentity, a.id, { attempt: { at: new Date(), result: 'role_refused' }, source: 'scan' }))
+    await expect(recordAssumeOutcome(a.org_id, oldIdentity, a.id, { at: new Date(), failure: REFUSED, source: 'scan' }))
       .rejects.toBeInstanceOf(ConnectionChangedError);
-    expect(await recordAssumeOutcomeSoft(a.org_id, oldIdentity, a.id, { attempt: { at: new Date(), result: 'role_refused' }, source: 'scan' }))
+    expect(await recordAssumeOutcomeSoft(a.org_id, oldIdentity, a.id, { at: new Date(), failure: REFUSED, source: 'scan' }))
       .toEqual({ written: false, roleReplacedNow: false });
     expect((await pool.query(`SELECT count(*)::int AS n FROM aws_connection_checks WHERE organization_id = $1`, [a.org_id])).rows[0].n).toBe(0);
   });
@@ -135,7 +138,7 @@ describe('repository: fenced, monotonic health writes', () => {
     const a = await orgWithConnection();
     const id = await storedIdentity(a);
     const t = Date.parse('2026-11-11T06:00:00Z');
-    await recordAssumeOutcome(a.org_id, id, a.id, { attempt: { at: new Date(t), result: 'ok' }, source: 'scan' });
+    await recordAssumeOutcome(a.org_id, id, a.id, { at: new Date(t), succeeded: true, source: 'scan' });
     const holder = await pool.connect();
     try {
       await holder.query('BEGIN');
@@ -148,9 +151,9 @@ describe('repository: fenced, monotonic health writes', () => {
         }
         throw new Error('the writes did not queue');
       };
-      const first = recordAssumeOutcome(a.org_id, id, a.id, { attempt: { at: new Date(t + HOUR), result: 'role_refused' }, source: 'scan' });
+      const first = recordAssumeOutcome(a.org_id, id, a.id, { at: new Date(t + HOUR), failure: REFUSED, source: 'scan' });
       await waiting(1);
-      const second = recordAssumeOutcome(a.org_id, id, a.id, { attempt: { at: new Date(t + 2 * HOUR), result: 'role_refused' }, source: 'check_again' });
+      const second = recordAssumeOutcome(a.org_id, id, a.id, { at: new Date(t + 2 * HOUR), failure: REFUSED, source: 'check_again' });
       await waiting(2);
       await holder.query('COMMIT');
       await Promise.all([first, second]);
@@ -164,8 +167,8 @@ describe('repository: fenced, monotonic health writes', () => {
     const a = await orgWithConnection();
     const id = await storedIdentity(a);
     const t = Date.parse('2026-11-11T06:00:00Z');
-    await recordAssumeOutcome(a.org_id, id, a.id, { attempt: { at: new Date(t + 10_000), result: 'ok' }, roleUniqueId: ROLE_ID, source: 'check_again' });
-    expect((await recordAssumeOutcome(a.org_id, id, a.id, { attempt: { at: new Date(t), result: 'role_refused' }, source: 'scan' })).written).toBe(false);
+    await recordAssumeOutcome(a.org_id, id, a.id, { at: new Date(t + 10_000), succeeded: true, roleUniqueId: ROLE_ID, source: 'check_again' });
+    expect((await recordAssumeOutcome(a.org_id, id, a.id, { at: new Date(t), failure: REFUSED, source: 'scan' })).written).toBe(false);
     expect(await row(a)).toMatchObject({ health_state: 'ok', consecutive_role_failures: 0, last_attempt_result: 'ok' });
   });
 
@@ -174,16 +177,16 @@ describe('repository: fenced, monotonic health writes', () => {
     const id = await storedIdentity(a);
     const t = Date.parse('2026-11-11T06:00:00Z');
     const at = (h: number) => new Date(t + h * HOUR);
-    await recordAssumeOutcome(a.org_id, id, a.id, { attempt: { at: at(0), result: 'ok' }, roleUniqueId: ROLE_ID, source: 'connect' });
+    await recordAssumeOutcome(a.org_id, id, a.id, { at: at(0), succeeded: true, roleUniqueId: ROLE_ID, source: 'connect' });
     expect(await row(a)).toMatchObject({ role_unique_id: ROLE_ID, role_unique_id_source: 'connect', role_replaced_at: null });
-    expect((await recordAssumeOutcome(a.org_id, id, a.id, { attempt: { at: at(1), result: 'ok' }, roleUniqueId: ROLE_ID, source: 'scan' })).roleReplacedNow).toBe(false);
-    expect((await recordAssumeOutcome(a.org_id, id, a.id, { attempt: { at: at(2), result: 'ok' }, roleUniqueId: OTHER_ROLE_ID, source: 'scan' })).roleReplacedNow).toBe(true);
-    expect((await recordAssumeOutcome(a.org_id, id, a.id, { attempt: { at: at(3), result: 'ok' }, roleUniqueId: OTHER_ROLE_ID, source: 'scan' })).roleReplacedNow).toBe(false);
+    expect((await recordAssumeOutcome(a.org_id, id, a.id, { at: at(1), succeeded: true, roleUniqueId: ROLE_ID, source: 'scan' })).roleReplacedNow).toBe(false);
+    expect((await recordAssumeOutcome(a.org_id, id, a.id, { at: at(2), succeeded: true, roleUniqueId: OTHER_ROLE_ID, source: 'scan' })).roleReplacedNow).toBe(true);
+    expect((await recordAssumeOutcome(a.org_id, id, a.id, { at: at(3), succeeded: true, roleUniqueId: OTHER_ROLE_ID, source: 'scan' })).roleReplacedNow).toBe(false);
     expect(await row(a)).toMatchObject({ role_unique_id: ROLE_ID, role_replaced_at: at(2) });
     // A null (malformed) ID never changes or marks anything.
-    await recordAssumeOutcome(a.org_id, id, a.id, { attempt: { at: at(4), result: 'ok' }, roleUniqueId: null, source: 'scan' });
+    await recordAssumeOutcome(a.org_id, id, a.id, { at: at(4), succeeded: true, roleUniqueId: null, source: 'scan' });
     expect(await row(a)).toMatchObject({ role_unique_id: ROLE_ID, role_replaced_at: at(2) });
-    await recordAssumeOutcome(a.org_id, id, a.id, { attempt: { at: at(5), result: 'ok' }, roleUniqueId: OTHER_ROLE_ID, source: 'check_again' });
+    await recordAssumeOutcome(a.org_id, id, a.id, { at: at(5), succeeded: true, roleUniqueId: OTHER_ROLE_ID, source: 'check_again' });
     expect(await row(a)).toMatchObject({ role_unique_id: OTHER_ROLE_ID, role_unique_id_source: 'check_again', role_replaced_at: null });
     // The view names only when; never the ID.
     const view = connectionChecksView(await row(a), at(5));
@@ -192,7 +195,7 @@ describe('repository: fenced, monotonic health writes', () => {
 
   it('a scan records a baseline only when none exists (pre-D1 connections), labelled scan', async () => {
     const a = await orgWithConnection();
-    await recordAssumeOutcome(a.org_id, await storedIdentity(a), a.id, { attempt: { at: new Date(), result: 'ok' }, roleUniqueId: ROLE_ID, source: 'scan' });
+    await recordAssumeOutcome(a.org_id, await storedIdentity(a), a.id, { at: new Date(), succeeded: true, roleUniqueId: ROLE_ID, source: 'scan' });
     expect(await row(a)).toMatchObject({ role_unique_id: ROLE_ID, role_unique_id_source: 'scan', role_replaced_at: null });
   });
 
@@ -309,7 +312,10 @@ describe('ScanContext records the scan AssumeRole as health', () => {
     for (let i = 0; i < 3; i++) await expect(ScanContext.forOrg(a.org_id)).rejects.toThrow();
     expect(await stored(a)).toMatchObject({ health_state: 'failing', consecutive_role_failures: 3, lost_at: null });
     // The failure began more than a day ago; time alone still changes nothing.
-    await pool.query(`UPDATE aws_connection_checks SET failing_since = failing_since - INTERVAL '25 hours' WHERE aws_account_id = $1`, [a.id]);
+    await pool.query(
+      `UPDATE aws_connection_checks SET failing_since = failing_since - INTERVAL '25 hours',
+              scan_sources = jsonb_set(scan_sources, '{classified_role_failures,0,at}', to_jsonb(to_char((failing_since - INTERVAL '25 hours') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')))
+        WHERE aws_account_id = $1`, [a.id]);
     expect(await stored(a)).toMatchObject({ health_state: 'failing', lost_at: null });
     // A temporary failure doesn't confirm it either.
     stsAnswer(Object.assign(new Error('Rate exceeded'), { name: 'Throttling', $metadata: { httpStatusCode: 400 } }));
@@ -322,6 +328,80 @@ describe('ScanContext records the scan AssumeRole as health', () => {
     stsAnswer('ok');
     await ScanContext.forOrg(a.org_id);
     expect(await stored(a)).toMatchObject({ health_state: 'ok', consecutive_role_failures: 0, failing_since: null });
+  });
+
+  describe('M4: a failure an earlier release stored has no classification of its own and never counts toward lost', () => {
+    /** A row as an earlier release left it: `failures` role failures over `hours`, their causes unknown. */
+    async function legacy(state: 'failing' | 'lost', failures = 5, hours = 30): Promise<Account> {
+      const a = await orgWithConnection();
+      await pool.query(
+        `INSERT INTO aws_connection_checks (aws_account_id, organization_id, last_attempt_at, last_attempt_result, last_conclusive_at, last_ok_at, health_state, failing_since, lost_at, consecutive_role_failures)
+         VALUES ($1, $2, now() - INTERVAL '1 hour', 'role_error', now() - INTERVAL '1 hour', now() - INTERVAL '90 hours', $3::text, now() - make_interval(hours => $5), CASE WHEN $3::text = 'lost' THEN now() - INTERVAL '1 hour' END, $4)`,
+        [a.id, a.org_id, state, failures, hours]);
+      return a;
+    }
+    const records = async (a: Account) => ((await row(a))!.scan_sources?.classified_role_failures ?? []) as Array<{ at: string; result: string; class: string }>;
+
+    it.each(['failing', 'lost'] as const)('%s for 30 h with 5 of them: one real failure is the first that counts, never lost', async (state) => {
+      const a = await legacy(state);
+      stsAnswer(denied());
+      const before = Date.now();
+      await expect(ScanContext.forOrg(a.org_id)).rejects.toThrow();
+      const after = await stored(a);
+      expect(after).toMatchObject({ health_state: 'failing', consecutive_role_failures: 1, lost_at: null });
+      expect(after.failing_since!.getTime()).toBeGreaterThanOrEqual(before);
+      expect(await records(a)).toEqual([{ at: after.failing_since!.toISOString(), result: 'role_refused', class: 'connection_broken' }]);
+    });
+
+    it('lost needs 3 classified failures over 24 h of its own, however many legacy ones came first', async () => {
+      const a = await legacy('failing');
+      const id = await storedIdentity(a);
+      const t = Date.now();
+      const states: unknown[] = [];
+      for (const hours of [0, 1, 23, 24]) {
+        await recordAssumeOutcome(a.org_id, id, a.id, { at: new Date(t + hours * HOUR), failure: REFUSED, source: 'scan' });
+        states.push((await stored(a)).health_state);
+      }
+      expect(states).toEqual(['failing', 'failing', 'failing', 'lost']);
+    });
+
+    it('a stored record without the class, or one from before the last success, is not a classification', async () => {
+      const a = await legacy('failing');
+      const at = (hoursAgo: number) => new Date(Date.now() - hoursAgo * HOUR).toISOString();
+      await pool.query('UPDATE aws_connection_checks SET scan_sources = $2::jsonb WHERE aws_account_id = $1', [a.id, JSON.stringify({ classified_role_failures: [
+        { at: at(30), result: 'role_error' }, { at: at(29), result: 'role_refused', class: 'unconfirmed' }, { at: 'x', result: 'role_refused', class: 'connection_broken' },
+        { at: at(28), result: 'aws_unavailable', class: 'connection_broken' }, null, { at: at(100), result: 'role_refused', class: 'connection_broken' },
+      ] })]);
+      stsAnswer(denied());
+      await expect(ScanContext.forOrg(a.org_id)).rejects.toThrow();
+      expect(await stored(a)).toMatchObject({ health_state: 'failing', consecutive_role_failures: 1 });
+      expect(await records(a)).toHaveLength(1);
+    });
+
+    it("a scan's saved sources keep the records, a success clears them, and the API never shows them", async () => {
+      const a = await orgWithConnection();
+      stsAnswer(denied());
+      await expect(ScanContext.forOrg(a.org_id)).rejects.toThrow();
+      const kept = await records(a);
+      expect(kept).toHaveLength(1);
+      await recordScanSources(a, ALL_COMPLETE, fakeIam());
+      expect(await records(a)).toEqual(kept);
+      expect(JSON.stringify(connectionChecksView(await row(a), new Date()))).not.toContain('classified');
+      stsAnswer('ok');
+      await ScanContext.forOrg(a.org_id);
+      expect((await row(a))!.scan_sources).toEqual(Object.fromEntries(ALL_COMPLETE.map((o) => [o.source, 'complete'])));
+    });
+  });
+
+  it('M2: only an answer classifyAwsFailure itself gave is written; a copy, a literal or a cast is refused', async () => {
+    const a = await orgWithConnection();
+    const id = await storedIdentity(a);
+    for (const forged of [{ ...REFUSED }, { class: 'connection_broken', code: 'connection_failed', health: 'role_refused' }, undefined] as any[]) {
+      await expect(recordAssumeOutcome(a.org_id, id, a.id, { at: new Date(), failure: forged, source: 'scan' })).rejects.toThrow('not classified by classifyAwsFailure');
+    }
+    // The old way in: naming the stored result.
+    await expect(recordAssumeOutcome(a.org_id, id, a.id, { attempt: { at: new Date(), result: 'role_refused' }, source: 'scan' } as any)).rejects.toThrow('not classified');
+    expect(await row(a)).toBeNull();
   });
 
   it('a service refusing the working role is not a role failure: nothing is recorded', async () => {

@@ -38,7 +38,11 @@ export type AwsFailureClass =
   | 'devcontrol_side'
   | 'unconfirmed';
 
+/** Type-only: nothing outside this file can write an AwsFailure down (PR-P2b M2). */
+declare const classified: unique symbol;
+
 export interface AwsFailure {
+  readonly [classified]: true;
   class: AwsFailureClass;
   /** Its fixed text is what a customer may read. */
   code: PublicErrorCode;
@@ -99,7 +103,16 @@ const OWN_REQUEST_NAME = /^(IncompleteSignature|InvalidSignatureException|Unreco
 /** Errors the language throws: DevControl's own code. */
 const CODE_ERROR_NAME = /^(TypeError|RangeError|ReferenceError|SyntaxError)$/;
 
-const failure = (failureClass: AwsFailureClass, code: PublicErrorCode, health: AwsFailure['health'] = null): AwsFailure => ({ class: failureClass, code, health });
+/** The results this file made: a copy, a literal or a cast is not one. */
+const issued = new WeakSet<object>();
+function failure(failureClass: AwsFailureClass, code: PublicErrorCode, health: AwsFailure['health'] = null): AwsFailure {
+  const result = Object.freeze({ class: failureClass, code, health }) as AwsFailure;
+  issued.add(result);
+  return result;
+}
+
+/** Whether classifyAwsFailure itself returned `value`. The one writer of connection health asks this (aws-connection-checks.repository.ts). */
+export const isClassifiedFailure = (value: unknown): value is AwsFailure => typeof value === 'object' && value !== null && issued.has(value);
 
 /** How an error from sts:AssumeRole into the organization's role is classed. */
 function assumeRoleFailure(error: unknown): AwsFailure {

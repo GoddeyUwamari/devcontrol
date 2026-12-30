@@ -79,6 +79,8 @@ export type RoleCheckResult =
   | {
       ok: false;
       failure: RoleCheckFailure;
+      /** What classifyAwsFailure said of the last attempt; null when the caller cancelled. Health records this and nothing else. */
+      classified: AwsFailure | null;
       attempts: number;
       /** The logged error's reference: only for 'devcontrol_side' and 'unconfirmed'. */
       reference?: string;
@@ -217,7 +219,7 @@ export async function checkConnectRole(params: {
   const startedAt = policy.now();
 
   for (let attempt = 1; ; attempt++) {
-    if (params.signal?.aborted) return { ok: false, failure: 'cancelled', attempts: attempt - 1 };
+    if (params.signal?.aborted) return { ok: false, failure: 'cancelled', classified: null, attempts: attempt - 1 };
     try {
       const output = await attemptWithTimeout(assume, input, policy.attemptTimeoutMs, params.signal);
       const c = output?.Credentials;
@@ -227,7 +229,7 @@ export async function checkConnectRole(params: {
       return { ok: true, attempts: attempt, credentials, roleUniqueId: roleUniqueIdOf(output?.AssumedRoleUser?.AssumedRoleId) };
     } catch (error: unknown) {
       if (isWorkspaceGuardRefusal(error)) throw error;
-      if (params.signal?.aborted) return { ok: false, failure: 'cancelled', attempts: attempt };
+      if (params.signal?.aborted) return { ok: false, failure: 'cancelled', classified: null, attempts: attempt };
       // The time limit above fires outside platform-sts.ts, so the phase is said here.
       const classified = classifyAwsFailure(error, { phase: 'assume_role' });
       const kind = roleCheckFailure(error, classified);
@@ -238,6 +240,7 @@ export async function checkConnectRole(params: {
         return {
           ok: false,
           failure: kind,
+          classified,
           attempts: attempt,
           ...(REFERENCED.has(kind) ? { reference: reportError('connect.role_check', error, { code: classified.code, context: { caller: params.context.replace(/ /g, '_') } }).reference } : {}),
         };
