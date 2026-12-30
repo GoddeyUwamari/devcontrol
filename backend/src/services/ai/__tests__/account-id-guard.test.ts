@@ -26,7 +26,7 @@ const TEXT_WITH_REFERENCE = new RegExp(`^AI answers are paused for this workspac
 const ORG = '11111111-1111-1111-1111-111111111111';
 const LIVE = '111122223333';
 const RETIRED = '444455556666';
-/** An account of someone the workspace has no record of: hidden inside ARNs only. */
+/** An account the workspace has no record of: this guard, on its own, hides it inside ARNs only. */
 const UNKNOWN = '123456789012';
 /** A 12-digit YYYYMMDDHHMM stamp. Joined here: the literals guard allows no such run in source. */
 const STAMP = ['20261225', '1200'].join('');
@@ -215,8 +215,22 @@ describe('guardModelRequest', () => {
     expect((await guardModelRequest(ORG, request({ system: `see ${text}` }))).system).toBe(`see ${expected}`);
   });
 
-  it('D-5, accepted until S2-2: the same unknown account in a plain name is NOT hidden', async () => {
+  it('the same unknown account in a plain name passes this guard, where amounts are text too: hideAwsAccountIds() hid it before (ai-account-ids-by-route.test.ts)', async () => {
     expect((await guardModelRequest(ORG, request({ system: `logs-${UNKNOWN}` }))).system).toBe(`logs-${UNKNOWN}`);
+  });
+
+  it('5,000 recorded accounts on a 200 KB prompt: every one hidden, in under 250 ms of work', async () => {
+    const recorded = Array.from({ length: 5_000 }, (_, i) => String(700_000_000_000 + i * 7_919));
+    connections([], { recorded });
+    const lines = recorded.map((id) => `logs-${id} costs $1,234.56 `);
+    const text = lines.join('').padEnd(200_000, 'x ');
+    // The lower of clock and CPU time: see the speed tests in unlisted-account-ids.test.ts.
+    const [clock, cpu] = [performance.now(), process.cpuUsage()];
+    const sent = (await guardModelRequest(ORG, request({ system: text }))).system as string;
+    const { user, system } = process.cpuUsage(cpu);
+    const spent = Math.min(performance.now() - clock, (user + system) / 1_000);
+    expect(sent).toBe(recorded.map((id) => `logs-…${id.slice(8)} costs $1,234.56 `).join('') + text.slice(lines.join('').length));
+    expect(spent).toBeLessThan(250);
   });
 
   it('an ARN with an account in a place that cannot be changed (an object key) is refused', async () => {
@@ -478,6 +492,16 @@ describe('nothing can go around the guard', () => {
     const client = code(path.join(SRC, 'services', 'ai', 'model-client.ts'));
     expect(client.match(/const body = await Promise\.race\(\[guardModelRequest\(input\.organizationId, buildModelRequest\(route, input\)\), deadline\.passed\]\);/g)).toHaveLength(2);
     expect(client.match(/const body\b/g)).toHaveLength(2);
+  });
+
+  it('every file that calls the model passes its text through hideAwsAccountIds() first, before numbers become text (Q5)', () => {
+    const callers = files(SRC).filter((f) => /\b(?:runModel|streamModelText)\s*(?:<[^(]*>)?\(/.test(code(f))).map((f) => path.relative(SRC, f)).sort();
+    const service = (name: string) => path.join('services', `${name}.service.ts`);
+    expect(callers).toEqual([
+      service('ai-chat'), service('ai-insights'), service('ai-report-generator'), service('anomaly-ai'), service('forecast-ai'), service('nl-query'), path.join('services', 'ai', 'model-client.ts')].sort());
+    for (const name of ['ai-chat', 'ai-report-generator', 'anomaly-ai', 'forecast-ai', 'nl-query', 'ai-summary']) expect(code(path.join(SRC, service(name)))).toMatch(/\bhideAwsAccountIds\(/);
+    // ai-insights sends a prompt it is given; the only one that gives it one is ai-summary.
+    expect(files(SRC).filter((f) => /\.(?:summarizeDashboard|generateStructuredDashboardSummary)\(/.test(code(f).replace('(await this.summarizeDashboard(', ''))).map((f) => path.relative(SRC, f))).toEqual([service('ai-summary')]);
   });
 
   it('only model-client.ts builds an SDK client, and no code names the provider\'s address', () => {

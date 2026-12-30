@@ -2,8 +2,7 @@
  * The shared account-ID rule (unlisted-account-ids.ts): founder rulings Q1 to
  * Q4 of 2026-12-30, each exception, known IDs, and the 50 ms limit.
  */
-import { AWS_RESOURCE_PREFIXES, accountIdMasker } from '../unlisted-account-ids';
-import { hideAwsAccountIds, maskAccountIds, mentionsAccountId } from '../awsAccountId';
+import { AWS_RESOURCE_PREFIXES, accountIdMasker, knownAccountIdMasker } from '../unlisted-account-ids';
 
 const ID = '111122223333';
 const OTHER = '444455556666';
@@ -55,7 +54,8 @@ const KEPT: Array<[string, string]> = [
   ['a whole UUID whose last group is all digits', '11111111-2222-4333-8444-555555555555'],
   ['a UUID in a name and in upper case', 'org-AAAAAAAA-1111-4222-8333-444444444444/x'],
   ['a UUID with dashed 4-4-4 digits inside', 'aaaaaaaa-1111-2222-3333-bbbbbbbbbbbb'],
-  ['dashed on to a fourth group', '1111-2222-3333-4444'],
+  ['a 16-digit dashed number (L1)', '1111-2222-3333-4444'],
+  ['an ID with a year dashed on (L1, a written limit)', 'logs-1111-2222-3333-2026'],
   ['dashed groups of the wrong size', '111-2222-3333 1111-222-3333 1111-2222-333'],
   ['dashed with a digit touching', '91111-2222-3333 1111-2222-33334'],
   ['spaces and dots, ID unknown', '1111 2222 3333 and 1111.2222.3333'],
@@ -136,16 +136,15 @@ describe('known IDs', () => {
     expect(accountIdMasker([ID])(`logs-${OTHER}`)).toBe('logs-…6666');
   });
 
-  it('reads as the existing guard writes it, and leaves nothing the guard would still find', () => {
+  it('the known IDs alone, then the shape alone, reads the same, and leaves nothing the outbound guard would still find', () => {
+    const guard = knownAccountIdMasker([ID, OTHER]);
     const texts = [
       ...HIDDEN.map(([, text]) => text), ...KEPT.map(([, text]) => text),
       'bucket-1111--2222--3333-logs', '1111 -2222- 3333.', JSON.stringify({ note: `line\n${ID}` }),
     ];
     for (const text of texts) {
-      expect(mentionsAccountId(maskKnown(text), [ID, OTHER])).toBe(false);
-      // The same text, wherever these two IDs are all there is to hide.
-      const guard = maskAccountIds(hideAwsAccountIds(text), [ID, OTHER]);
-      expect(maskKnown(text)).toBe(mask(guard));
+      expect(guard(maskKnown(text))).toBe(maskKnown(text));
+      expect(maskKnown(text)).toBe(mask(guard(text)));
     }
   });
 
@@ -156,6 +155,19 @@ describe('known IDs', () => {
       expect(message).toContain('A known AWS account ID is not 12 digits');
       expect(message).not.toMatch(/1111|2222|3333/);
     }
+  });
+});
+
+describe('knownAccountIdMasker: a finished prompt, where amounts are already text', () => {
+  const guard = knownAccountIdMasker([ID]);
+  it('hides the known ID in every form, and no other 12 digits', () => {
+    expect(guard(`logs-${ID}, 1111.2222.3333, i-${ID}abcde`)).toBe('logs-…3333, ending 3333, i-…3333abcde');
+    const finished = JSON.stringify({ cost: 123456789012, rate: 0.123456789012, name: `logs-${OTHER}`, dashed: '4444-5555-6666' });
+    expect(guard(finished)).toBe(finished);
+    expect(guard(111122223333)).toBe(111122223333);
+  });
+  it('a malformed known ID is refused', () => {
+    expect(() => knownAccountIdMasker(['11112222333'])).toThrow('A known AWS account ID is not 12 digits');
   });
 });
 
@@ -228,15 +240,17 @@ describe('speed: 5,000 known IDs on 4,000 characters in under 50 ms, the slowest
     (idFrom(0) + Array.from({ length: 500 }, (_, i) => separator + group(2 * i + 3) + group(2 * i + 4)).join('')).slice(0, 4_000);
 
   /**
-   * The CPU time of the slowest run, in ms: the matcher's own work, all of which
-   * blocks the process. Not the clock: a busy machine stops any run for 50 ms or
-   * more at random, one that does nothing but add numbers included.
+   * The slowest run, in ms of work that blocks the process. That can't be more
+   * than the time on the clock, nor than the CPU time of the whole process, so
+   * the lower of the two is a safe upper limit. Not the clock alone: a busy
+   * machine stops any run for 50 ms or more at random, one that only adds numbers
+   * included. Not CPU time alone: it counts the engine's other threads too.
    */
   const slowest = (run: () => void) => Math.max(...Array.from({ length: RUNS }, () => {
-    const start = process.cpuUsage();
+    const [clock, cpu] = [performance.now(), process.cpuUsage()];
     run();
-    const { user, system } = process.cpuUsage(start);
-    return (user + system) / 1_000;
+    const { user, system } = process.cpuUsage(cpu);
+    return Math.min(performance.now() - clock, (user + system) / 1_000);
   }));
 
   it.each<[string, string[], string]>([

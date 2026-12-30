@@ -8,7 +8,8 @@
  * The fixture plants the ID everywhere AWS or the customer can put it: the
  * connection, an IAM finding's ARN, a finding title, a resource name (a CDK
  * bucket), an alarm's name and resource, and the conversation. One ARN names
- * another account, which DevControl doesn't hold.
+ * another account, which DevControl doesn't hold. An account in no list, in a
+ * plain name, is in ai-account-ids-by-route.test.ts.
  */
 import type { Pool } from 'pg';
 
@@ -243,10 +244,12 @@ describe('the outbound guard, on the real connection rows', () => {
     expect(body).not.toContain(org.id);
   });
 
-  it("another workspace's request: this workspace's ID is not looked up, so it is left as typed", async () => {
+  it("another workspace's request: this workspace's ID is not looked up, so only its shape hides it (RD-2)", async () => {
     const other = await db.seedOrg('acct-min-other', 1, '7');
-    await asOrg(() => new NLQueryService(db.roleApp).parseQuery(`is ${org.accountId} or ${other.accountId} mine`, other.id)).catch(() => undefined);
+    // In groups with spaces only a known ID is hidden: that tells the two apart.
+    const spaced = (id: string) => id.replace(/(\d{4})(?=\d)/g, '$1 ');
+    await asOrg(() => new NLQueryService(db.roleApp).parseQuery(`is ${org.accountId} or ${spaced(org.accountId)} or ${spaced(other.accountId)} mine`, other.id)).catch(() => undefined);
     const body = outbound();
-    expect(body).toContain(`is ${org.accountId} or ending 7777 mine`);
+    expect(body).toContain(`is ending 8888 or ${spaced(org.accountId)} or ending 7777 mine`);
   });
 });

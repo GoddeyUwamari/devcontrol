@@ -1,4 +1,5 @@
 import { CostForecast } from '../types/forecast.types';
+import { hideAwsAccountIds } from '../utils/awsAccountId';
 import { runModel } from './ai/model-client';
 import {
   checkEvidenceLines,
@@ -31,7 +32,7 @@ export class ForecastAIService {
     const result = await runModel<ParsedAnswer>(
       'forecast',
       'forecast_ai',
-      { organizationId: forecast.organizationId, messages: [{ role: 'user', content: this.buildAnalysisPrompt(facts) }] },
+      { organizationId: forecast.organizationId, messages: [{ role: 'user', content: this.buildAnalysisPrompt(hideAwsAccountIds(facts)) }] },
       (outcome) => (outcome.kind === 'text' ? { ok: true, value: this.parseAIResponse(outcome.text) } : { ok: false, reason: 'unexpected_tool' })
     );
 

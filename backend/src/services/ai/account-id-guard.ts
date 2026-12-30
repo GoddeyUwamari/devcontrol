@@ -7,15 +7,18 @@
  * It reads the workspace's own AWS account IDs from two tables, in one statement:
  *   - aws_accounts, in every status (a retired connection's ID is still the
  *     customer's);
- *   - workspace_aws_accounts, in every state: also the accounts a connection
- *     named before. An account switch overwrites the connection row; the trigger
+ *   - workspace_aws_accounts, in every state: also the linked accounts the daily
+ *     bill read recorded (services/linked-account-recorder.ts), and the accounts
+ *     a connection named before. An account switch overwrites the connection row; the trigger
  *     aws_accounts_save_old_account_id (admin migration 202701051200) saves the
  *     old ID there in the same transaction, whoever makes the change.
- * It shortens every mention of them in the request (utils/awsAccountId.ts), the
- * account of every ARN, whosever it is, and what a length limit left of an ID.
- * hideAwsAccountIds() already does part of this for the IDs a call site's data
- * names; the guard also covers what that cannot see: an earlier account, a
- * context whose account lookup failed, a question the customer typed.
+ * It shortens every mention of them in the request (the shared rule,
+ * utils/unlisted-account-ids.ts), the account of every ARN, whosever it is, and
+ * what a length limit left of an ID. An account in neither table, or missing
+ * because the bill hasn't been read, can't be seen from here: every call site has
+ * already passed its text through hideAwsAccountIds(), which shortens any
+ * 12-digit number (RD-2). That is not repeated here, because by now amounts are
+ * part of the text.
  *
  * The set only grows and is read after the evidence was gathered, so a switch at
  * the same moment can't uncover an ID. It must never be cached.
@@ -27,14 +30,14 @@
  * in workspace_aws_accounts, so the history can't be trusted (D-4); or an ID is
  * still in the finished request.
  *
- * NOT COVERED (D-5, accepted interim risk): an account the workspace never
- * connected, such as a linked account on a consolidated bill, is hidden inside
- * ARNs only. In a plain name (a bucket, a Security Hub title) its full ID still
- * goes out, because it is stored nowhere. S2-2 OWNS closing this: it records
- * those accounts in workspace_aws_accounts as billing_visible, which this guard
- * reads without a change, and it needs an acceptance test proving that their IDs
- * can't reach the AI provider. Until then, no text may say that account IDs
- * never reach the AI provider.
+ * NOT COVERED: the written limits of D-5 (founder rulings Q1 to Q7 and L1,
+ * 2026-12-30). These stay readable, so no text may say that account IDs never
+ * reach the AI provider:
+ *   - an ID another digit touches: a run of 13 digits or more (Q2);
+ *   - four more digits dashed on: 1111-2222-3333-4444, or a year (L1);
+ *   - digits inside a whole UUID or a listed AWS resource ID (Q1);
+ *   - an ID no table holds, written with spaces, dots or typographic dashes, or
+ *     split anywhere else; non-ASCII digits, and hidden characters in between.
  *
  * Only the caller's workspace is read: organization filters are explicit
  * (aws_accounts has no RLS), and workspace_aws_accounts' row security is given
@@ -45,15 +48,12 @@ import type Anthropic from '@anthropic-ai/sdk';
 import type { PoolClient } from 'pg';
 import { pool } from '../../config/database';
 import {
-  maskAccountIds,
+  cutAccountIdRemover,
   maskArnAccounts,
-  maskCutAccountIds,
-  mentionsAccountId,
-  mentionsArnAccount,
-  mentionsCutAccountId,
   parseAccountIdFromArn,
   parseAwsAccountId,
 } from '../../utils/awsAccountId';
+import { knownAccountIdMasker } from '../../utils/unlisted-account-ids';
 
 /** How long reading and checking the workspace's accounts may take, connection wait included, before the request is refused. */
 export const ACCOUNT_READ_TIMEOUT_MS = 2_000;
@@ -193,15 +193,18 @@ async function workspaceAccountIds(organizationId: string): Promise<Set<string>>
   }
 }
 
-function maskText(text: string, ids: ReadonlySet<string>): string {
-  return maskCutAccountIds(maskAccountIds(maskArnAccounts(text), ids), ids);
+/** The three rules for a finished text, built once per request. */
+function textMasker(ids: ReadonlySet<string>): (text: string) => string {
+  const maskKnown = knownAccountIdMasker(ids);
+  const removeCut = cutAccountIdRemover(ids);
+  return (text) => removeCut(maskKnown(maskArnAccounts(text)));
 }
 
-function maskStrings(value: unknown, ids: ReadonlySet<string>): unknown {
-  if (typeof value === 'string') return maskText(value, ids);
-  if (Array.isArray(value)) return value.map((item) => maskStrings(item, ids));
+function maskStrings(value: unknown, mask: (text: string) => string): unknown {
+  if (typeof value === 'string') return mask(value);
+  if (Array.isArray(value)) return value.map((item) => maskStrings(item, mask));
   if (value === null || typeof value !== 'object') return value;
-  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, maskStrings(item, ids)]));
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, maskStrings(item, mask)]));
 }
 
 /**
@@ -215,10 +218,10 @@ export async function guardModelRequest(
   request: Anthropic.MessageCreateParamsNonStreaming
 ): Promise<GuardedRequest> {
   if (typeof organizationId !== 'string' || organizationId === '') throw new AccountIdGuardError('no_organization');
-  const ids = await workspaceAccountIds(organizationId);
-  const masked = maskStrings(request, ids);
+  const mask = textMasker(await workspaceAccountIds(organizationId));
+  const masked = maskStrings(request, mask);
   // The whole request once more, keys and numbers included.
   const text = JSON.stringify(masked);
-  if (mentionsAccountId(text, ids) || mentionsArnAccount(text) || mentionsCutAccountId(text, ids)) throw new AccountIdGuardError('id_left');
+  if (mask(text) !== text) throw new AccountIdGuardError('id_left');
   return masked as GuardedRequest;
 }

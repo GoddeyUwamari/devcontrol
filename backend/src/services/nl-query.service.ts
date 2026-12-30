@@ -7,6 +7,7 @@ import { Pool } from 'pg';
 import { getModelClient, runModel } from './ai/model-client';
 import { NLQueryAnalyticsService } from './nl-query-analytics.service';
 import { detectPeriod, fullyRecognized, type NLPeriod } from './nl-query-guard';
+import { hideAwsAccountIds } from '../utils/awsAccountId';
 
 export interface NLQueryIntent {
   action: 'navigate' | 'filter' | 'search';
@@ -208,9 +209,10 @@ export class NLQueryService {
       throw new NLParserUnavailableError('ANTHROPIC_API_KEY is not configured');
     }
 
+    // RD-2: the model gets no 12-digit number the customer typed; the answer is still checked against the question itself.
     // Only a complete text answer is parsed: a truncated, refused, empty or
     // tool answer, or a failed call, is "Ask AI unavailable" (model-response.ts).
-    const result = await runModel<string>('nl_parse', 'nl_query', { organizationId, messages: [{ role: 'user', content: this.buildPrompt(query) }] },
+    const result = await runModel<string>('nl_parse', 'nl_query', { organizationId, messages: [{ role: 'user', content: this.buildPrompt(hideAwsAccountIds(query)) }] },
       (outcome) => (outcome.kind === 'text' ? { ok: true, value: outcome.text } : { ok: false, reason: 'unexpected_tool' }));
     if (!result.ok) {
       const publicError = result.outcome.kind === 'error' ? result.outcome.publicError : undefined;

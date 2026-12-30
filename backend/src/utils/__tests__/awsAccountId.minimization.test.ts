@@ -5,12 +5,17 @@
  */
 import fs from 'fs';
 import path from 'path';
-import { awsAccountEnding, awsAccountLast4, hideAwsAccountIds, maskAccountIds, mentionsAccountId } from '../awsAccountId';
+import { awsAccountEnding, awsAccountLast4, cutAccountIdRemover, hideAwsAccountIds } from '../awsAccountId';
+import { knownAccountIdMasker } from '../unlisted-account-ids';
 
 const ID = '111122223333';
 const OTHER = '444455556666';
 /** A 12-digit YYYYMMDDHHMM stamp, as backups are often named. Joined here: the literals guard allows no such run in source. */
 const STAMP = ['20261219', '1200'].join('');
+
+/** What the outbound guard does with the IDs it read, and its check that none is left. */
+const maskAccountIds = (text: string, ids: string[]) => knownAccountIdMasker(ids)(text);
+const mentionsAccountId = (text: string, ids: string[]) => maskAccountIds(text, ids) !== text;
 
 describe('awsAccountLast4 / awsAccountEnding', () => {
   it('a 12-digit account ID gives its last four digits', () => {
@@ -53,8 +58,17 @@ describe('hideAwsAccountIds', () => {
       .toEqual({ text: 'cdk-assets-…3333-us-east-1, …3333.dkr.ecr and ending 3333', scope: { connectedAccountId: 'ending 3333' } });
   });
 
-  it('other digit runs are left alone: timestamps, longer numbers, numbers', () => {
-    const input = { connectedAccountId: null, name: `backup-${STAMP}`, longer: `9${ID}`, bytes: 111122223333, flag: true };
+  it('RD-2: any 12 digits in a text value are hidden, known or not, a date and time too (Q4)', () => {
+    expect(hideAwsAccountIds({ name: `logs-${OTHER}`, asked: 'is 4444-5555-6666 mine', backup: `backup-${STAMP}`, list: [`prod${OTHER}`] }))
+      .toEqual({ name: 'logs-…6666', asked: 'is ending 6666 mine', backup: 'backup-…1200', list: ['prod…6666'] });
+    expect(hideAwsAccountIds(`logs-${OTHER}`)).toBe('logs-…6666');
+  });
+
+  it('longer digit runs, whole resource IDs and UUIDs, a year dashed on (L1), and every number are left alone', () => {
+    const input = {
+      connectedAccountId: null, longer: `9${ID}`, instance: `i-${ID}abcde`, uuid: `11111111-2222-4333-8444-${ID}`, dated: 'logs-1111-2222-3333-2026',
+      bytes: 111122223333, cost: 0.111122223333, flag: true, costs: [123456789012, { amount: 111122223333 }],
+    };
     expect(hideAwsAccountIds(input)).toEqual(input);
     expect(hideAwsAccountIds({ connectedAccountId: ID, longer: `${ID}4` })).toEqual({ connectedAccountId: 'ending 3333', longer: `${ID}4` });
   });
@@ -121,6 +135,18 @@ describe('maskAccountIds: "…3333" inside an ARN or a name, "ending 3333" on it
   ])('left byte for byte: %s', (text) => {
     expect(maskAccountIds(text, [ID])).toBe(text);
   });
+});
+
+describe('cutAccountIdRemover: what a length limit left of a known ID', () => {
+  const remove = cutAccountIdRemover([ID, OTHER]);
+  it.each([
+    ['logs-11112…', 'logs-…'], ['logs-11112222333…', 'logs-…'], ['is 1111-2222-33…', 'is …'], ['1111 2222 3…', '…'], ['9999 1111 2222 3…', '9999 …'],
+    [`a-${ID.slice(0, 8)}… b-${OTHER.slice(0, 6)}…`, 'a-… b-…'],
+  ])('%s', (text, expected) => { expect(remove(text)).toBe(expected); });
+  it.each(['logs-1111…', 'logs-11113…', 'logs-911112222…', 'logs-11112222', `${ID}…`, '…'])('left alone: %s', (text) => {
+    expect(remove(text)).toBe(text);
+  });
+  it('no IDs: nothing changes', () => { expect(cutAccountIdRemover([])('logs-11112222…')).toBe('logs-11112222…'); });
 });
 
 describe('long text is masked in linear time', () => {

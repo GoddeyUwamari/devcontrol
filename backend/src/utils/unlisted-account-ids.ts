@@ -6,6 +6,7 @@
  *
  *   const mask = accountIdMasker();            // the shape alone
  *   const mask = accountIdMasker(knownIds);    // also these, in more forms
+ *   const mask = knownAccountIdMasker(knownIds); // these only: for finished text, see there
  *   mask('logs-111122223333')                  // 'logs-…3333'
  *
  * Hidden, down to the last four digits:
@@ -19,8 +20,7 @@
  *   - 1234-5678-9012-3456: four digits, dashed on, make it a longer number;
  *   - 1234 5678 9012 and 1234.5678.9012, unless the ID is a known one.
  *
- * A known ID is hidden in every form maskAccountIds() (awsAccountId.ts) finds:
- * its groups may be apart by spaces, dashes or dots, plain or encoded, and the
+ * A known ID is hidden in more forms: its groups may be apart by spaces, dashes or dots, plain or encoded, and the
  * UUID and resource ID exceptions don't protect it. Finding one is a set
  * lookup, and after the first pass only what just changed is looked at again
  * (maskText()), so thousands of known IDs cost no more than one, also when each
@@ -30,7 +30,7 @@
  * as it came. Numbers are never touched, so don't pass it serialized JSON:
  * there an amount is text and would be shortened.
  *
- * The display is maskAccountIds()'s: "…1234" inside a name, path or ARN,
+ * The display is "…1234" inside a name, path or ARN,
  * "ending 1234" on its own. Masking masked text changes nothing. No imports,
  * no logging, and no error carries the text or an ID.
  */
@@ -45,7 +45,7 @@ export const AWS_RESOURCE_PREFIXES = [
 export type AccountIdMasker = <T>(value: T) => T;
 
 /** Not in the middle of a longer number. The digits that end an escape (%20, \u0020) belong to the escape. */
-const NO_DIGIT_BEFORE = '(?:(?<!\\d)|(?<=%[0-9a-f]{2})|(?<=\\\\u[0-9a-f]{4}))';
+export const NO_DIGIT_BEFORE = '(?:(?<!\\d)|(?<=%[0-9a-f]{2})|(?<=\\\\u[0-9a-f]{4}))';
 const WHOLE_UUID = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
 const WHOLE_RESOURCE_ID = `(?:${AWS_RESOURCE_PREFIXES.join('|')})-[0-9a-f]{17}`;
 
@@ -57,8 +57,12 @@ const ID_SHAPED = new RegExp(
   'gi'
 );
 
-/** What may stand between a known ID's groups of four: the forms maskAccountIds() accepts. */
-const GROUP_SEPARATOR = '(?:[\\s\\u2010-\\u2015\\u2212.-]|%20|%2D|%2E|\\\\+[nrt])*';
+/**
+ * What may stand between a known ID's groups of four: nothing, or any run of
+ * white space, dashes and dots (1234 - 5678 - 9012, 1234.5678.9012), in their
+ * typographic, URL-encoded and JSON-escaped (once or more) forms too.
+ */
+export const GROUP_SEPARATOR = '(?:[\\s\\u2010-\\u2015\\u2212.-]|%20|%2D|%2E|\\\\+[nrt])*';
 /** Any 12 digits in groups of four. Which of them are known is a set lookup, never part of the pattern. */
 const GROUPED_PATTERN = `${NO_DIGIT_BEFORE}(\\d{4})${GROUP_SEPARATOR}(\\d{4})${GROUP_SEPARATOR}(\\d{4})(?!\\d)`;
 const GROUPED = new RegExp(GROUPED_PATTERN, 'gi');
@@ -198,7 +202,7 @@ function shorten(text: string, found: readonly Span[], pending: readonly Span[])
  * the next one starts with, costs one short look per ID and not one whole pass.
  * Every round that changes the text removes digits, so it ends.
  */
-function maskText(text: string, known: ReadonlySet<string>): string {
+function maskText(text: string, known: ReadonlySet<string>, shape: boolean): string {
   let current = text;
   // What each search has yet to look at again; null is everything. Never more: a
   // stretch both have seen would grow with every ID of a chain.
@@ -207,13 +211,22 @@ function maskText(text: string, known: ReadonlySet<string>): string {
   for (;;) {
     const knownFound = findKnown(current, known, forKnown);
     const afterKnown = shorten(current, knownFound, forShape ?? []);
-    const shapeFound = findIdShaped(afterKnown.text, forShape === null ? null : afterKnown.changed);
+    const shapeFound = !shape ? [] : findIdShaped(afterKnown.text, forShape === null ? null : afterKnown.changed);
     if (knownFound.length === 0 && shapeFound.length === 0) return current;
     const afterShape = shorten(afterKnown.text, shapeFound, afterKnown.fresh);
     current = afterShape.text;
     forKnown = afterShape.changed;
     forShape = afterShape.fresh;
   }
+}
+
+function checked(knownIds: Iterable<string>): Set<string> {
+  const known = new Set<string>();
+  for (const id of knownIds) {
+    if (typeof id !== 'string' || !/^\d{12}$/.test(id)) throw new Error('A known AWS account ID is not 12 digits');
+    known.add(id);
+  }
+  return known;
 }
 
 /**
@@ -223,10 +236,17 @@ function maskText(text: string, known: ReadonlySet<string>): string {
  * silently hide less than the caller asked for.
  */
 export function accountIdMasker(knownIds: Iterable<string> = []): AccountIdMasker {
-  const known = new Set<string>();
-  for (const id of knownIds) {
-    if (typeof id !== 'string' || !/^\d{12}$/.test(id)) throw new Error('A known AWS account ID is not 12 digits');
-    known.add(id);
-  }
-  return <T>(value: T): T => (typeof value === 'string' ? (maskText(value, known) as T) : value);
+  const known = checked(knownIds);
+  return <T>(value: T): T => (typeof value === 'string' ? (maskText(value, known, true) as T) : value);
+}
+
+/**
+ * The same for the known IDs alone: any other 12 digits stay. For a finished
+ * prompt or serialized JSON, where an amount is already text and only a number
+ * that is certainly an account ID may be shortened. accountIdMasker() must have
+ * seen the text values it was built from.
+ */
+export function knownAccountIdMasker(knownIds: Iterable<string>): AccountIdMasker {
+  const known = checked(knownIds);
+  return <T>(value: T): T => (typeof value === 'string' ? (maskText(value, known, false) as T) : value);
 }

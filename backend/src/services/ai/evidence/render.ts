@@ -31,7 +31,7 @@ export const UNTRUSTED_TEXT_RULE =
 
 /** For every prompt that names AWS accounts or resources: how a shortened account ID reads (MA-D13). */
 export const ACCOUNT_ID_RULE =
-  'AWS account IDs are shortened to their last four digits: "ending 1234" is an account, and "…1234" inside an ARN or a resource name stands for the full account ID, so the real name is longer. ' +
+  'AWS account IDs are shortened to their last four digits: "ending 1234" is an account, and "…1234" inside an ARN or a resource name stands for the full account ID, so the real name is longer. Any other 12-digit number in a name or a sentence is shortened the same way. ' +
   'Never guess the missing digits, and never say a shortened name can be copied into AWS as it is.';
 
 /**
