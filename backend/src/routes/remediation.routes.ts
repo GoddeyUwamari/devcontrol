@@ -25,6 +25,9 @@ import {
   EXECUTION_ROLE_MISSING_MESSAGE,
   isRegionBlocked,
   isSelfProtectionRefusal,
+  REMEDIATION_ACCOUNT_MISMATCH_CODE,
+  REMEDIATION_ACCOUNT_MISMATCH_MESSAGE,
+  RemediationAccountMismatchError,
 } from '../services/remediation.service';
 import { publicWorkflow } from '../services/remediation-log';
 import { logRemediationError, publicRemediationMessage as publicMessage } from '../services/remediation-public-message';
@@ -255,6 +258,10 @@ export function createRemediationRoutes(pool: Pool): Router {
           res.status(409).json({ success: false, error: AWS_ACCOUNT_AMBIGUOUS_MESSAGE });
           return;
         }
+        if (err instanceof RemediationAccountMismatchError) {
+          res.status(409).json({ success: false, code: REMEDIATION_ACCOUNT_MISMATCH_CODE, error: REMEDIATION_ACCOUNT_MISMATCH_MESSAGE });
+          return;
+        }
         const message: string = typeof err?.message === 'string' ? err.message : '';
         // 403: refused for what the target or the organization is; 409: the
         // stored row cannot be acted on in its current state.
@@ -290,6 +297,10 @@ export function createRemediationRoutes(pool: Pool): Router {
       logRemediationError('rollback', req.params.id, err);
       if (isAwsAccountAmbiguous(err)) {
         res.status(409).json({ success: false, error: AWS_ACCOUNT_AMBIGUOUS_MESSAGE });
+        return;
+      }
+      if (err instanceof RemediationAccountMismatchError) {
+        res.status(409).json({ success: false, code: REMEDIATION_ACCOUNT_MISMATCH_CODE, error: REMEDIATION_ACCOUNT_MISMATCH_MESSAGE });
         return;
       }
       const message: string = typeof err?.message === 'string' ? err.message : '';

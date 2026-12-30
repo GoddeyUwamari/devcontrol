@@ -6,7 +6,7 @@ import { buildCostRunResult } from '../services/cost-run-result';
 import { AWS_ACCOUNT_AMBIGUOUS_MESSAGE, hasEligibleAwsAccount, isAwsAccountAmbiguous } from '../repositories/aws-accounts.repository';
 import { AWS_NOT_CONNECTED_CODE, COST_ANALYSIS_NOT_CONNECTED_MESSAGE } from '../services/aws-connection-messages';
 import costOptimizationService from '../services/cost-optimization.service';
-import { RemediationService, REGION_MISMATCH_PREFIX, SELF_PROTECTION_PUBLIC_MESSAGE } from '../services/remediation.service';
+import { REMEDIATION_ACCOUNT_MISMATCH_CODE, REMEDIATION_ACCOUNT_MISMATCH_MESSAGE, RemediationAccountMismatchError, RemediationService, REGION_MISMATCH_PREFIX, SELF_PROTECTION_PUBLIC_MESSAGE } from '../services/remediation.service';
 import { STOP_NOT_ELIGIBLE_PUBLIC_MESSAGE, isStopRefusal } from '../services/stop-instance-eligibility';
 import { publicWorkflow } from '../services/remediation-log';
 import { errorResponse, reportError } from '../services/error-reference';
@@ -1101,6 +1101,12 @@ export class CostRecommendationsController {
           // neither reported as done nor left behind as executable.
           await remediationService.closeUnexecuted(workflow.id, organizationId, userId, message, req.ip);
           res.status(400).json({ success: false, error: publicRemediationMessage(execErr, EXECUTE_REMEDIATION_FAILED), data: { workflowId: workflow.id } });
+          return;
+        }
+
+        if (execErr instanceof RemediationAccountMismatchError) {
+          // Refused before any status change or AWS call: the workflow stays approved.
+          res.status(409).json({ success: false, code: REMEDIATION_ACCOUNT_MISMATCH_CODE, error: REMEDIATION_ACCOUNT_MISMATCH_MESSAGE });
           return;
         }
 

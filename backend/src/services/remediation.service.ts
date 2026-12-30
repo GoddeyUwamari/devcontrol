@@ -10,7 +10,9 @@ import { Pool } from 'pg';
 import { assumeRoleAsPlatform } from './platform-sts';
 import { AwsConnectionIncompleteError } from './aws-connection-failure';
 import { activeWorkspaceGuard } from '../organizations/active-workspace';
-import { findEligibleAwsAccount, type AwsAccountRow } from '../repositories/aws-accounts.repository';
+import { countEligibleAwsAccounts, findEligibleAwsAccount, type AwsAccountRow } from '../repositories/aws-accounts.repository';
+import { stampAwsAccount } from '../config/aws-account-scope';
+import { withOrgTransaction } from './github-app/db';
 import { regionFromLocationConstraint } from './s3-bucket-tags.util';
 import { createAuditEventWriter, type AuditEvent, type AuditRequestContext } from './auditEvents.service';
 import { auditErrorCode, executionFailedNote } from './audit-privacy';
@@ -183,6 +185,23 @@ export function isCurrentGenerationWorkflow(workflow: { action_params?: unknown 
 
 function assertCurrentGeneration(workflow: { action_params?: unknown }): void {
   if (!isCurrentGenerationWorkflow(workflow)) throw new Error(LEGACY_WORKFLOW_MESSAGE);
+}
+
+/**
+ * D4 (M8 V1-B): the workflow's finding, its resource and the AWS account in use do not
+ * agree. Refused before any status change or AWS call. Its message is the answer's text.
+ */
+export const REMEDIATION_ACCOUNT_MISMATCH_CODE = 'REMEDIATION_ACCOUNT_MISMATCH';
+export const REMEDIATION_ACCOUNT_MISMATCH_MESSAGE =
+  "This finding isn't in the AWS account DevControl would act in. No change was made in AWS.";
+
+export class RemediationAccountMismatchError extends Error {
+  readonly code = REMEDIATION_ACCOUNT_MISMATCH_CODE;
+
+  constructor() {
+    super(REMEDIATION_ACCOUNT_MISMATCH_MESSAGE);
+    this.name = 'RemediationAccountMismatchError';
+  }
 }
 
 // DevControl never changes a customer's AWS resources with the read/connection
@@ -706,6 +725,39 @@ export class RemediationService {
   }
 
   /**
+   * D4 (M8 V1-B): the workflow's finding, its resource and the account DevControl would
+   * act in must agree. Read on a connection of its own, scoped to that account, so the
+   * database shows only that account's rows. Runs before anything is written or sent.
+   *
+   *   - the finding must be visible there, and be for the workflow's resource;
+   *   - with two or more accounts the resource must be in that account's inventory too,
+   *     and a workflow with no finding is refused: nothing says which account it means.
+   *     With one account both stay as they were.
+   */
+  private async assertFindingInAccount(workflow: WorkflowRow, account: AwsAccountRow): Promise<void> {
+    const agrees = await withOrgTransaction(this.pool, workflow.organization_id, async (client) => {
+      const several = (await countEligibleAwsAccounts(client, workflow.organization_id)) > 1;
+      await stampAwsAccount(client, account.account_id);
+      if (workflow.recommendation_id) {
+        const finding = await client.query(
+          'SELECT 1 FROM cost_recommendations WHERE id = $1 AND organization_id = $2 AND resource_id = $3',
+          [workflow.recommendation_id, workflow.organization_id, workflow.resource_id]
+        );
+        if (finding.rows.length === 0) return false;
+      } else if (several) {
+        return false;
+      }
+      if (!several) return true;
+      const resource = await client.query(
+        `SELECT 1 FROM aws_resources WHERE organization_id = $1 AND resource_id = $2 AND status != 'terminated' LIMIT 1`,
+        [workflow.organization_id, workflow.resource_id]
+      );
+      return resource.rows.length > 0;
+    });
+    if (!agrees) throw new RemediationAccountMismatchError();
+  }
+
+  /**
    * Assume the account's AWS role (the org's one eligible account unless
    * given) and return temporary credentials for one workflow's operation.
    * The execution gate runs first, so with the kill-switch off (or any other
@@ -1176,12 +1228,14 @@ export class RemediationService {
     // credential fetch or any AWS call.
     this.assertExecutionGate(workflow, 'execute');
 
+    // The account to act in, resolved before anything is written: a missing or
+    // ambiguous account, or one the finding isn't in, refuses with the workflow
+    // left as it was.
+    const account = await this.resolveAccount(organizationId);
+    await this.assertFindingInAccount(workflow, account);
+
     // ...and act in that resource's region, which must be established.
     const region = await this.resolveTargetRegion(workflow, organizationId);
-
-    // The account to act in, resolved before the status changes: a missing or
-    // ambiguous account refuses with the workflow left as it was.
-    const account = await this.resolveAccount(organizationId);
 
     // Mark as executing
     await this.updateStatus(
@@ -1349,9 +1403,10 @@ export class RemediationService {
     this.assertNotDevControlInfrastructureByIdentifiers(workflow.organization_id, workflow.resource_id);
     assertTargetBound(workflow);
     this.assertExecutionGate(workflow, 'rollback');
+    const account = await this.resolveAccount(organizationId);
+    await this.assertFindingInAccount(workflow, account);
     const region = await this.resolveTargetRegion(workflow, organizationId);
 
-    const account = await this.resolveAccount(organizationId);
     const creds = await this.getAWSCredentials(workflow, 'rollback', account);
     let log = this.appendLog(workflow.execution_log, `Rollback initiated by ${executedBy}`);
 
