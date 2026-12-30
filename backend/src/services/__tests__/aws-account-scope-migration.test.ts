@@ -211,8 +211,17 @@ describe(`${NAME}: applied to existing data, used, rolled back`, () => {
     await q(`INSERT INTO cost_analysis_runs (organization_id, status, started_at, source) VALUES ($1, 'completed', now(), 'manual')`, [organization]);
     await q(`INSERT INTO risk_score_history (organization_id, snapshot_date, overall_score, grade, encryption_score, public_access_score, backup_score, compliance_score, resource_management_score, total_resources) VALUES ($1, '2026-01-01', 80, 'B', 1, 1, 1, 1, 1, 1)`, [organization]);
     await q(`INSERT INTO organization_security_hub_state (organization_id, capability_status, last_sync_status) VALUES ($1, 'ERROR', 'RUNNING')`, [organization]);
+    await q(`WITH f AS (INSERT INTO compliance_frameworks (organization_id, name, framework_type) VALUES ($1, 'v1a', 'custom') RETURNING id)
+      INSERT INTO compliance_scans (organization_id, framework_id, scan_type, status) SELECT $1, id, 'manual', 'completed' FROM f`, [organization]);
+    await q(`INSERT INTO cost_finding_detections (organization_id, resource_id, issue, outcome) VALUES ($1, $2, 'idle', 'unknown')`, [organization, n]);
+    await q(`INSERT INTO framework_evaluation_runs (organization_id, framework, applicability, applicability_reason_code, evaluator_version, status) VALUES ($1, 'cis', 'enabled', 'x', '1', 'running')`, [organization]);
+    await q(`INSERT INTO resource_health_evaluation_runs (organization_id, status, source, evaluator_version, evaluation_range) VALUES ($1, 'running', 'x', '1', '1h')`, [organization]);
+    await hubFinding(organization, `hub-${n}`, null);
+    await q(`INSERT INTO soc2_control_evaluations (organization_id, criterion_id, disposition_class, evidence_summary, computed_at) VALUES ($1, 'CC6.1', 'A_OBSERVABLE', '{}', now())`, [organization]);
+    await q(`INSERT INTO soc2_evidence_observations (organization_id, criterion_id, resource_type, provenance, result, collected_at, source, explanation) VALUES ($1, 'CC6.1', 's3', 'OBSERVED', 'SUPPORTS', now(), '{}', 'e')`, [organization]);
   };
-  const SEEDED = ['aws_resources', 'cost_recommendations', 'account_security_findings', 'cost_analysis_runs', 'risk_score_history', 'organization_security_hub_state'];
+  /** A row in every one of the thirteen tables with the new column. */
+  const SEEDED = ADDED;
   const connection = (organization: string, account: string, status = 'active') =>
     q(`INSERT INTO aws_accounts (org_id, role_arn, account_id, status, connected_at) VALUES ($1, $2, $3, $4, '2026-01-01')`, [organization, role(account), account, status]);
 
@@ -310,9 +319,14 @@ describe(`${NAME}: applied to existing data, used, rolled back`, () => {
       if (rows.length > 0) holding.push(t);
     }
     expect(holding).toEqual(['resource_discovery_jobs']);
+    // Each of the thirteen new columns is filled here, and holds no twelve digits: anyone's, for any workspace.
+    for (const table of ADDED) {
+      const { rows } = await q(`SELECT count(*) FILTER (WHERE organization_id = $1 AND aws_account_ref IS NOT NULL)::int AS filled, count(*) FILTER (WHERE aws_account_ref ~ '[0-9]{12}')::int AS ids FROM ${table}`, [org.single]);
+      expect([table, rows[0]]).toEqual([table, { filled: 1, ids: 0 }]);
+    }
     expect(await ref(A)).toMatch(/^[a-p]{32}$/);
     expect(await ref(A)).not.toBe(await ref(C));
-    for (const table of ADDED) expect([table, await outcome(`UPDATE ${table} SET aws_account_ref = $2 WHERE organization_id = $1`, [org.single, A])]).toEqual([table, SEEDED.includes(table) ? '23514' : 'allowed 0']);
+    for (const table of ADDED) expect([table, await outcome(`UPDATE ${table} SET aws_account_ref = $2 WHERE organization_id = $1`, [org.single, A])]).toEqual([table, '23514']);
     // The application's role can neither read the key nor try account IDs.
     await as(org.single);
     expect(await outcome('SELECT * FROM aws_account_ref_key')).toBe('42501');
