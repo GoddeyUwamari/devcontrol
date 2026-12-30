@@ -662,7 +662,8 @@ describe('static: no code outside config/database.ts can hold pg\'s own client',
 
   /**
    * Reported, as "line: rule". What it catches: a pool event listener (its argument is
-   * pg's client), a cursor, stream or COPY library, a Query object, and work started
+   * pg's client), whatever the pool is called there, or an event name the scan cannot
+   * read on something it knows to be a pool; a cursor, stream or COPY library, a Query object, and work started
    * side by side directly inside a function that was handed a client. What it cannot
    * see: a client passed on through a variable or another function, or a promise
    * nobody awaits. Those are refused at run time.
@@ -672,6 +673,32 @@ describe('static: no code outside config/database.ts can hold pg\'s own client',
     const found: string[] = [];
     const report = (node: ts.Node, rule: string) =>
       found.push(`${file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1}: ${rule}`);
+    /** Without parentheses, casts and `!`. */
+    const bare = (node: ts.Expression): ts.Expression =>
+      ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isNonNullExpression(node) ? bare(node.expression) : node;
+    /** Names in this file that hold a pool: typed as one, or set from one (added below until nothing changes). */
+    const poolNames = new Set<string>();
+    const isPool = (value: ts.Expression): boolean => {
+      const node = bare(value);
+      if (ts.isNewExpression(node)) return /^(pg\.)?Pool$/.test(node.expression.getText(file));
+      const name = ts.isPropertyAccessExpression(node) ? node.name.text : ts.isIdentifier(node) ? node.text : '';
+      return /pool$/i.test(name) || poolNames.has(name);
+    };
+    const findPools = (node: ts.Node): void => {
+      if ((ts.isVariableDeclaration(node) || ts.isParameter(node) || ts.isPropertyDeclaration(node) || ts.isPropertySignature(node))
+        && ((node.type && /\bPool\b/.test(node.type.getText(file))) || (!ts.isPropertySignature(node) && node.initializer && isPool(node.initializer)))) {
+        poolNames.add(node.name.getText(file));
+      }
+      if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken && isPool(node.right)) {
+        const target = bare(node.left);
+        poolNames.add(ts.isPropertyAccessExpression(target) ? target.name.text : target.getText(file));
+      }
+      ts.forEachChild(node, findPools);
+    };
+    for (let known = -1; known !== poolNames.size;) {
+      known = poolNames.size;
+      findPools(file);
+    }
     const visit = (node: ts.Node, holdsClient: boolean): void => {
       if (ts.isImportDeclaration(node) || (ts.isCallExpression(node) && node.expression.getText(file) === 'require')) {
         const from = ts.isImportDeclaration(node) ? node.moduleSpecifier : node.arguments[0];
@@ -680,9 +707,12 @@ describe('static: no code outside config/database.ts can hold pg\'s own client',
       if (ts.isNewExpression(node) && /^(pg\.)?Query$/.test(node.expression.getText(file))) report(node, 'Query object');
       if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
         const { name, expression } = node.expression;
-        const event = node.arguments[0];
-        if (/^(on|once|addListener|prependListener|prependOnceListener)$/.test(name.text) && event && ts.isStringLiteralLike(event)
-          && /^(connect|acquire|release|remove)$/.test(event.text) && /pool$/i.test(expression.getText(file))) report(node, 'pool event');
+        if (/^(on|once|addListener|prependListener|prependOnceListener)$/.test(name.text) && node.arguments[0]) {
+          const event = bare(node.arguments[0]);
+          if (!ts.isStringLiteralLike(event)) {
+            if (isPool(expression)) report(node, 'pool event name not a literal');
+          } else if (/^(connect|acquire|release|remove)$/.test(event.text)) report(node, 'pool event');
+        }
         if (holdsClient && expression.getText(file) === 'Promise' && /^(all|allSettled|race|any)$/.test(name.text)) report(node, 'side by side on one client');
       }
       const takesClient = (ts.isArrowFunction(node) || ts.isFunctionExpression(node))
@@ -706,8 +736,23 @@ describe('static: no code outside config/database.ts can hold pg\'s own client',
       '1: pool event', '2: pool event', '3: library that keeps the client', '4: library that keeps the client',
       '5: Query object', '6: side by side on one client', '7: side by side on one client',
     ]);
+    // Any receiver: an alias, a property, a parameter (review L1).
     expect(violations([
-      "socket.on('connect', () => join());",
+      "const source = pool; source.on('acquire', keep);",
+      "this.deps.source.once('connect', keep);",
+      "(anything as any).addListener('remove', keep);",
+      "anything!.prependListener(('acquire' as any), keep);",
+      "const EVENT = 'acquire'; pool.on(EVENT, keep);",
+      'const again = source; again.once(`${x}`, keep);',
+      'function watch(from: Pool) { from.addListener(EVENT, keep); }',
+      'const mine = new Pool(config); mine.prependListener(EVENT, keep);',
+      'let later; later = pool; later.on(EVENT, keep);',
+    ].join('\n'))).toEqual([
+      '1: pool event', '2: pool event', '3: pool event', '4: pool event', ...[5, 6, 7, 8, 9].map((line) => `${line}: pool event name not a literal`),
+    ]);
+    expect(violations([
+      "socket.on('disconnect', () => leave());",
+      'socket.on(EVENT, () => leave());',
       "pool.on('error', log);",
       "import { Pool } from 'pg';",
       'await Promise.all([a(), b()]);',
