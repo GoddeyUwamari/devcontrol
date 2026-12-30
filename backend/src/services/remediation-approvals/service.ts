@@ -11,7 +11,7 @@
 import {
   HIGH_RISK_CONFIRM_CHARACTERS, RISK_RULES_PROVISIONAL, RISK_RULES_VERSION, remediationApprovalsEnabled, selfProtection,
 } from '../../config/remediation-approvals';
-import { isAutomatedRemediationEnabled, REMEDIATION_EXECUTION_FLAG } from '../../config/remediation-execution';
+import { isAutomatedRemediationEnabled, READ_TIMEOUT_MS, REMEDIATION_EXECUTION_FLAG } from '../../config/remediation-execution';
 import { getOrganizationTier } from '../../middleware/subscription.middleware';
 import { lockActiveWorkspace } from '../../organizations/active-workspace';
 import { AwsAccountRow, findEligibleAwsAccount, homeRegionOf, isAwsAccountAmbiguous } from '../../repositories/aws-accounts.repository';
@@ -19,6 +19,7 @@ import { isOrganizationFeatureEnabled } from '../../repositories/multi-region-fo
 import * as repo from '../../repositories/remediation-approvals.repository';
 import * as runs from '../../repositories/remediation-execution.repository';
 import { awsErrorForLog } from '../../utils/aws-error-log';
+import { callWithPolicy, DEFAULT_AWS_CALL_POLICY, withCallPolicyOnClients, type AwsCallPolicy } from '../../utils/awsCallPolicy';
 import { AWSClientFactory, type AWSClients } from '../aws-client-factory.service';
 import { lockConnectionShared } from '../aws-connection-fence';
 import { ConnectionSource, defaultSource, withOrgClient, withOrgTransaction } from '../github-app/db';
@@ -34,8 +35,8 @@ export interface RemediationApprovalDeps {
   enabled: () => boolean;
   /** ENABLE_AUTOMATED_REMEDIATION, read at each use. */
   executionEnabled: () => boolean;
-  /** The workspace's read connection. */
-  clients: (organizationId: string) => Promise<ReadClients & Pick<AWSClients, 'accountId' | 'region' | 'iam'>>;
+  /** The workspace's read connection. `abortSignal` cancels the sign-in with its role. */
+  clients: (organizationId: string, abortSignal?: AbortSignal) => Promise<ReadClients & Pick<AWSClients, 'accountId' | 'region' | 'iam'>>;
   now: () => Date;
 }
 
@@ -43,7 +44,7 @@ export const defaultDeps: RemediationApprovalDeps = {
   source: defaultSource,
   enabled: () => remediationApprovalsEnabled(),
   executionEnabled: () => isAutomatedRemediationEnabled(),
-  clients: (organizationId) => AWSClientFactory.createClients(organizationId),
+  clients: (organizationId, abortSignal) => AWSClientFactory.createClients(organizationId, { abortSignal }),
   now: () => new Date(),
 };
 
@@ -161,11 +162,18 @@ export async function eligibleAccount(db: repo.Queryable, organizationId: string
   }
 }
 
-/** The read clients of the connection `account` names, or null: a failure, or another account's or region's clients. */
+/** Every read here, and the sign-in before it, ends within READ_TIMEOUT_MS. Not sent again: a run looks again at its next visit. */
+const READS: AwsCallPolicy = { ...DEFAULT_AWS_CALL_POLICY, timeoutMs: READ_TIMEOUT_MS, maxAttempts: 1 };
+
+/**
+ * The read clients of the connection `account` names, or null: a failure, no answer
+ * in time, or another account's or region's clients. The one way a run gets them, so
+ * none of its reads is without a time limit.
+ */
 export async function readClientsOf(deps: Pick<RemediationApprovalDeps, 'clients'>, organizationId: string, account: AwsAccountRow) {
   try {
-    const clients = await deps.clients(organizationId);
-    return clients.accountId === account.account_id && clients.region === homeRegionOf(account) ? clients : null;
+    const clients = await callWithPolicy((abortSignal) => deps.clients(organizationId, abortSignal), READS);
+    return clients.accountId === account.account_id && clients.region === homeRegionOf(account) ? withCallPolicyOnClients(clients, READS) : null;
   } catch (error) {
     console.error(`[Remediation] connection failed: ${awsErrorForLog(error)}`);
     return null;

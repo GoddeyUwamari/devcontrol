@@ -20,7 +20,9 @@
 --         'stopped_by_devcontrol' a stop AWS accepted plus that verification (D-7).
 --   * remediation_due_runs(limit): which runs a worker should look at. The
 --     tables force row level security per workspace, so without it the worker
---     would query every workspace every few seconds. It answers ids only.
+--     would query every workspace every few seconds. It answers ids only, and
+--     each workspace's first run before any workspace's second, so one with many
+--     runs never keeps another's out.
 --
 -- ADMINISTRATIVE (database/migrations-admin/README.md), one transaction, as
 -- postgres, PostgreSQL 14 and later. Refuses to run unless 202612251200's
@@ -187,7 +189,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
           OR (e.finished_at > clock_timestamp() - interval '15 minutes'
               AND EXISTS (SELECT 1 FROM public.remediation_step_claims c
                            WHERE c.execution_id = e.id AND c.step = 'create_snapshot' AND c.state IN ('claimed', 'outcome_unknown'))))
-   ORDER BY e.next_run_at, e.id
+   ORDER BY row_number() OVER (PARTITION BY e.organization_id ORDER BY e.next_run_at, e.id), e.next_run_at, e.id
    LIMIT LEAST(GREATEST(p_limit, 0), 500)
 $$;
 REVOKE ALL ON FUNCTION public.remediation_due_runs(INTEGER) FROM PUBLIC;

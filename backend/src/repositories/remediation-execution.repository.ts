@@ -71,7 +71,11 @@ export async function readRunOfApproval(db: Queryable, organizationId: string, a
   return runOf((await db.query(`${RUN_SELECT} AND e.approval_id = $2`, [organizationId, approvalId])).rows[0]);
 }
 
-/** Ids of the runs a worker should look at. The one statement here that is not of one workspace: a function that answers ids only. */
+/**
+ * Ids of the runs a worker should look at, each workspace's first run before any
+ * workspace's second. The one statement here that is not of one workspace: a
+ * function that answers ids only.
+ */
 export async function listDueRuns(db: Queryable, limit: number): Promise<Array<{ organizationId: string; executionId: string }>> {
   return (await db.query(
     `SELECT r.organization_id AS "organizationId", r.execution_id AS "executionId"

@@ -1813,7 +1813,8 @@ No new table and no backfill. On that migration's tables it:
   verification without a stop, and `stopped_by_devcontrol` without an accepted
   and verified stop;
 - adds `remediation_due_runs(limit)`, `SECURITY DEFINER`: ids of the runs due for
-  the worker, across workspaces, and nothing else. EXECUTE for `devcontrol` only.
+  the worker, across workspaces (each one's first before any one's second), and
+  nothing else. EXECUTE for `devcontrol` only.
 
 It refuses, with nothing applied, as a non-superuser, when the guards are missing
 or not marked by `202612251200`, or when its function already exists. One

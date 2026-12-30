@@ -14,6 +14,9 @@ import * as service from '../../remediation-approvals/service';
 import { runView } from '../outcomes';
 import { advance, type ExecutionDeps, type RemediationAlert } from '../runner';
 
+/** The time limit on a read, shortened so that a hanging one can be waited for. Its real value is pinned below. */
+jest.mock('../../../config/remediation-execution', () => ({ ...jest.requireActual('../../../config/remediation-execution'), READ_TIMEOUT_MS: 1_500 }));
+
 const admin = adminPool();
 const app = devcontrolPool();
 const fx = new Fixtures(admin);
@@ -711,6 +714,101 @@ describe('workers', () => {
     await job.stop(20_000);
     expect(await w.view()).toMatchObject({ phase: 'waiting_for_snapshot', snapshot: { id: SNAPSHOT } });
     expect(await job.tick()).toBe(0);
+  });
+});
+
+describe('an AWS call that never answers (review M-1)', () => {
+  const later = (...ids: string[]) => admin.query(`UPDATE remediation_executions SET next_run_at = now() + interval '1 hour' WHERE id <> ALL($1::uuid[])`, [ids]);
+  const due = (...worlds: World[]) => admin.query('UPDATE remediation_executions SET next_run_at = now() WHERE id = ANY($1::uuid[])', [worlds.map((w) => w.executionId)]);
+  const jobFor = (...worlds: World[]) => {
+    const of = (id: string) => (worlds.find((w) => w.ws.id === id) as World).deps;
+    return new RemediationExecutionJob({ ...worlds[0].deps, clients: (id) => of(id).clients(id), assume: (r, id) => of(id).assume(r, id), alert: (a) => of(a.organizationId).alert(a), keepGoing: () => true });
+  };
+  /** Every use of the connection hangs from the moment it is called: the sign-in, or the calls made with it. */
+  const hang = (w: World, what: 'sign-in' | 'reads') => {
+    const { clients } = w.deps;
+    const never = () => new Promise<never>(() => undefined);
+    w.deps.clients = what === 'sign-in' ? never : async (id) => {
+      const real = await clients(id);
+      return { ...real, ...Object.fromEntries(['ec2', 'cloudWatch', 'elb', 'elbClassic', 'autoScaling', 'iam'].map((name) => [name, { send: never }])) } as never;
+    };
+    return () => { w.deps.clients = clients; };
+  };
+
+  it('the limits: 15 seconds for a read, 30 for a write', () => {
+    expect(jest.requireActual('../../../config/remediation-execution')).toMatchObject({ READ_TIMEOUT_MS: 15_000, WRITE_TIMEOUT_MS: 30_000 });
+  });
+
+  it.each(['sign-in', 'reads'] as const)("workspace A's %s hangs: B's finished stop is confirmed meanwhile, and A's run ends as refused, with nothing sent", async (what) => {
+    const [a, b] = [await (await World.create()).applied(), await (await World.create()).stopping()];
+    b.state('stopped');
+    hang(a, what);
+    await later(a.executionId);
+    const job = jobFor(a, b);
+    let aEnded = false;
+    const first = job.tick().then((held) => { aEnded = true; return held; });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    await due(b);
+    expect(await job.tick()).toBe(1);
+    expect((await b.view()).status).toBe('stopped_by_devcontrol');
+    expect(aEnded).toBe(false);
+    expect(await first).toBe(1);
+    expect(await a.view()).toMatchObject({ status: 'refused', message: expect.stringMatching(/No change was made in AWS\.$/) });
+    expect(a.writes).toEqual([]);
+  }, 30_000);
+
+  it('more workspaces hanging than any one workspace may run at once: the others still have their turn', async () => {
+    const hung = await Promise.all(Array.from({ length: 6 }, async () => (await World.create()).applied()));
+    const b = await (await World.create()).stopping();
+    b.state('stopped');
+    hung.forEach((w) => hang(w, 'sign-in'));
+    await later(...hung.map((w) => w.executionId));
+    const job = jobFor(...hung, b);
+    let ended = false;
+    const first = job.tick().then((held) => { ended = true; return held; });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    await due(b);
+    await job.tick();
+    expect((await b.view()).status).toBe('stopped_by_devcontrol');
+    expect(ended).toBe(false);
+    expect(await first).toBe(6);
+  }, 30_000);
+
+  it('while waiting for the snapshot, and after the stop: read again at the next visit, never taken as completed or stopped', async () => {
+    const w = await (await World.create()).waiting();
+    w.snapshot('completed');
+    let answer = hang(w, 'reads');
+    await w.visit();
+    expect(await w.view()).toMatchObject({ status: 'in_progress', phase: 'waiting_for_snapshot' });
+    answer();
+    await w.visit();
+    expect(w.stops()).toBe(1);
+    w.state('stopped');
+    answer = hang(w, 'reads');
+    await w.visit();
+    expect((await w.view()).status).toBe('stop_accepted');
+    await w.age('remediation_step_claims', 'claimed_at', '31 minutes');
+    await w.visit();
+    expect(await w.view()).toMatchObject({ status: 'not_confirmed', code: 'not_confirmed' });
+  }, 30_000);
+
+  it("one workspace with more due runs than a pass takes does not keep another's out", async () => {
+    const [a, b] = [await (await World.create()).applied(), await (await World.create()).applied()];
+    const c = await admin.connect();
+    try {
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
+      await c.query(`UPDATE remediation_executions SET next_run_at = now() + interval '1 hour'`);
+      await c.query(`INSERT INTO remediation_executions (organization_id, workflow_id, approval_id, aws_connection_id, next_run_at)
+                     SELECT $1, n.id, n.id, $2, now() - interval '1 day' FROM (SELECT gen_random_uuid() AS id FROM generate_series(1, 30)) n`, [a.ws.id, a.ws.accountRowId]);
+      await c.query('UPDATE remediation_executions SET next_run_at = now() WHERE id = $1', [b.executionId]);
+      const { rows } = await c.query('SELECT organization_id AS id FROM remediation_due_runs(5)');
+      expect(rows).toHaveLength(5);
+      expect(rows[1].id).toBe(b.ws.id);
+    } finally {
+      await c.query('ROLLBACK');
+      c.release();
+    }
   });
 });
 

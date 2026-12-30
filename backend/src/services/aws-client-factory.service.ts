@@ -296,6 +296,8 @@ export interface CreateClientsOptions {
    * Hub sync, and validateCredentials below) never passes it and never reads the client.
    */
   computeOptimizer?: boolean;
+  /** Cancels the AssumeRole (Auto-Remediation PR-2, whose reads all have a time limit). Not given: unchanged. */
+  abortSignal?: AbortSignal;
 }
 
 /**
@@ -339,7 +341,7 @@ export class AWSClientFactory {
     }
 
     const awsRegion = homeRegionOf(account);
-    const { credentials: tempCredentials, expiration, attemptedAt, roleUniqueId } = await this.assumeAccountRole(organizationId, account);
+    const { credentials: tempCredentials, expiration, attemptedAt, roleUniqueId } = await this.assumeAccountRole(organizationId, account, options?.abortSignal);
 
     const config = {
       region: awsRegion,
@@ -420,7 +422,8 @@ export class AWSClientFactory {
    */
   static async assumeAccountRole(
     organizationId: string,
-    account: Pick<AwsAccountRow, 'role_arn' | 'external_id'> & Partial<AwsAccountRow>
+    account: Pick<AwsAccountRow, 'role_arn' | 'external_id'> & Partial<AwsAccountRow>,
+    abortSignal?: AbortSignal
   ): Promise<{ credentials: TemporaryCredentials; expiration: Date | undefined; attemptedAt: Date; roleUniqueId: string | null }> {
     const attemptedAt = new Date();
     try {
@@ -429,7 +432,7 @@ export class AWSClientFactory {
         RoleSessionName: `devcontrol-${organizationId.slice(0, 8)}`,
         ExternalId: account.external_id ?? undefined,
         DurationSeconds: 3600,
-      }, `AWSClientFactory org ${organizationId}`, { assertWorkspaceActive: activeWorkspaceGuard(pool, organizationId) });
+      }, `AWSClientFactory org ${organizationId}`, { assertWorkspaceActive: activeWorkspaceGuard(pool, organizationId), ...(abortSignal ? { abortSignal } : {}) });
 
       const creds = assumed.Credentials;
       // An answer without credentials: not a refusal, so never the role's fault.

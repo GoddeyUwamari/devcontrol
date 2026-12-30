@@ -39,6 +39,13 @@ export const CHECKS_MAX_MS = 30 * MINUTE_MS;
 
 /** One worker holds a run for at most this long; every write it makes names its lease. */
 export const LEASE_MS = 5 * MINUTE_MS;
+/**
+ * One AWS read of a run, the SDK's own retries included, and the sign-in with the
+ * read role before it: the same 15 seconds as a scan's calls (utils/awsCallPolicy.ts)
+ * and as each step of the remediation session (platform-sts.ts). No answer by then
+ * is "couldn't be read", never "no".
+ */
+export const READ_TIMEOUT_MS = 15_000;
 /** One AWS write request, from send to answer. No answer by then is an unknown outcome. */
 export const WRITE_TIMEOUT_MS = 30_000;
 export const SNAPSHOT_POLL_MS = MINUTE_MS;
