@@ -40,7 +40,7 @@ export interface RunRow {
   snapshotClaim: ClaimRow | null;
   stopClaim: ClaimRow | null;
   snapshots: SnapshotRow[];
-  verification: { outcome: string; observedState: string | null; verifiedAt: Date | null } | null;
+  verification: { outcome: string; observedState: string | null; polledAgeMs: number | null; verifiedAt: Date | null } | null;
 }
 
 const age = (column: string) => `(EXTRACT(EPOCH FROM clock_timestamp() - ${column}) * 1000)::float8`;
@@ -52,15 +52,15 @@ const RUN_SELECT = `
          ${age('e.started_at')} AS "startedAgeMs", ${claim('create_snapshot')} AS "snapshotClaim", ${claim('stop_instances')} AS "stopClaim",
          COALESCE((SELECT json_agg(json_build_object('snapshotId', s.snapshot_id, 'volumeSizeGb', s.volume_size_gb, 'state', s.state, 'checkedAgeMs', ${age('s.state_checked_at')}) ORDER BY s.created_at)
                      FROM remediation_snapshots s WHERE s.execution_id = e.id AND s.organization_id = e.organization_id), '[]'::json) AS snapshots,
-         v.outcome AS v_outcome, v.observed_state AS v_observed, v.verified_at AS v_verified
+         v.outcome AS v_outcome, v.observed_state AS v_observed, ${age('v.last_polled_at')} AS v_polled_age, v.verified_at AS v_verified
     FROM remediation_executions e
     LEFT JOIN remediation_verifications v ON v.execution_id = e.id AND v.organization_id = e.organization_id
    WHERE e.organization_id = $1`;
 
 function runOf(row: any): RunRow | null {
   if (!row) return null;
-  const { v_outcome, v_observed, v_verified, ...run } = row;
-  return { ...run, verification: v_outcome === null ? null : { outcome: v_outcome, observedState: v_observed, verifiedAt: v_verified } };
+  const { v_outcome, v_observed, v_polled_age, v_verified, ...run } = row;
+  return { ...run, verification: v_outcome === null ? null : { outcome: v_outcome, observedState: v_observed, polledAgeMs: v_polled_age, verifiedAt: v_verified } };
 }
 
 export async function readRun(db: Queryable, organizationId: string, executionId: string): Promise<RunRow | null> {

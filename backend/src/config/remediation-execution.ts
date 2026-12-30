@@ -34,6 +34,8 @@ export const SNAPSHOT_MAX_WAIT_MS = 6 * 60 * MINUTE_MS;
 export const LOST_SNAPSHOT_SEARCH_MS = 10 * MINUTE_MS;
 /** D-5: how long AWS may take to report `stopped`. */
 export const STOP_CONFIRM_MS = 30 * MINUTE_MS;
+/** The instance is read every VERIFY_POLL_MS. An answer older than this means nobody was asking (the worker was down, or AWS could not be read). */
+export const STOP_WATCH_GAP_MS = 2 * MINUTE_MS;
 /** A run whose checks never finish (crashes, an unreachable database) ends instead of retrying for ever. */
 export const CHECKS_MAX_MS = 30 * MINUTE_MS;
 

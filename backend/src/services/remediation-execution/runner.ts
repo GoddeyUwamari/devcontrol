@@ -16,7 +16,7 @@
  */
 import { DescribeInstancesCommand, DescribeSnapshotsCommand } from '@aws-sdk/client-ec2';
 import {
-  CHECKS_MAX_MS, ERROR_RETRY_MS, LOOKUP_POLL_MS, LOST_SNAPSHOT_SEARCH_MS, SNAPSHOT_MAX_WAIT_MS, SNAPSHOT_POLL_MS, STOP_ANSWER_MS, STOP_CONFIRM_MS, VERIFY_POLL_MS,
+  CHECKS_MAX_MS, ERROR_RETRY_MS, LOOKUP_POLL_MS, LOST_SNAPSHOT_SEARCH_MS, SNAPSHOT_MAX_WAIT_MS, SNAPSHOT_POLL_MS, STOP_ANSWER_MS, STOP_CONFIRM_MS, STOP_WATCH_GAP_MS, VERIFY_POLL_MS,
 } from '../../config/remediation-execution';
 import type { AwsAccountRow } from '../../repositories/aws-accounts.repository';
 import * as repo from '../../repositories/remediation-approvals.repository';
@@ -379,18 +379,21 @@ async function stopReplyLost(c: Context, claim: { fencingToken: string }): Promi
 
 const OBSERVABLE = ['pending', 'running', 'stopping', 'stopped', 'shutting-down', 'terminated'];
 
-async function observe(c: Context, { approval, account }: Loaded): Promise<string> {
+/** The instance's state, and whether it was started again since the approval. */
+async function observe(c: Context, { approval, account }: Loaded): Promise<{ state: string; restarted: boolean }> {
+  const answered = (state: string, restarted = false) => ({ state, restarted });
   const clients = account && await readClientsOf(c.deps, c.organizationId, account);
-  if (!clients) return 'unreadable';
+  if (!clients) return answered('unreadable');
   try {
     const answer = await clients.ec2.send(new DescribeInstancesCommand({ InstanceIds: [approval.resourceId] }));
     const instance = answer.Reservations?.flatMap((r) => r.Instances ?? []).find((i) => i.InstanceId === approval.resourceId);
-    if (!instance) return 'not_found';
-    return OBSERVABLE.includes(instance.State?.Name ?? '') ? instance.State?.Name as string : 'unreadable';
+    if (!instance) return answered('not_found');
+    const state = instance.State?.Name ?? '';
+    return answered(OBSERVABLE.includes(state) ? state : 'unreadable', instance.LaunchTime?.toISOString() !== approval.evidence.instance.launch_time);
   } catch (error) {
-    if ((error as { name?: unknown } | null)?.name === 'InvalidInstanceID.NotFound') return 'not_found';
+    if ((error as { name?: unknown } | null)?.name === 'InvalidInstanceID.NotFound') return answered('not_found');
     console.error(`[Remediation] confirmation read failed: ${awsErrorForLog(error)}`);
-    return 'unreadable';
+    return answered('unreadable');
   }
 }
 
@@ -399,7 +402,7 @@ async function verify(c: Context, now: Loaded): Promise<Next> {
   const { run, approval } = now;
   const claim = run.stopClaim as runs.ClaimRow;
   const accepted = claim.state === 'succeeded' && claim.outcomeCode === 'accepted';
-  const observed = await observe(c, now);
+  const { state: observed, restarted } = await observe(c, now);
   const finish = (outcome: 'verified' | 'not_confirmed' | 'failed', state: Ending, code: string): Promise<Next> => end(c, approval.id, state, code, {
     event: `verification.${outcome}`,
     also: async (db) => {
@@ -407,8 +410,15 @@ async function verify(c: Context, now: Loaded): Promise<Next> {
       await runs.recordPoll(db, c.organizationId, c.executionId, observed, outcome);
     },
   });
-  // D-5: AWS has 30 minutes from the claim to report it. Later than that is "not confirmed", for good.
-  if (claim.claimedAgeMs > STOP_CONFIRM_MS) return finish('not_confirmed', 'outcome_unknown', accepted ? 'not_confirmed' : 'reply_lost_not_confirmed');
+  if (claim.claimedAgeMs > STOP_CONFIRM_MS) {
+    const last = run.verification;
+    const watched = last?.observedState != null && last.observedState !== 'unreadable' && last.polledAgeMs !== null && last.polledAgeMs <= STOP_WATCH_GAP_MS;
+    // D-5: AWS was asked to the end of its 30 minutes and did not report it. That is "not confirmed", for good.
+    if (watched) return finish('not_confirmed', 'outcome_unknown', accepted ? 'not_confirmed' : 'reply_lost_not_confirmed');
+    // Nobody was asking (review L-5). What AWS says now decides, when it can be put down to this stop; otherwise only that it couldn't be confirmed.
+    const conclusive = ['terminated', 'shutting-down', 'not_found'].includes(observed) || (observed === 'stopped' && !restarted);
+    if (!conclusive) return finish('not_confirmed', 'outcome_unknown', accepted ? 'could_not_confirm' : 'reply_lost_could_not_confirm');
+  }
   if (observed === 'stopped') {
     return accepted
       ? finish('verified', 'completed', 'stopped_by_devcontrol')

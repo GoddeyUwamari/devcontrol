@@ -495,7 +495,9 @@ describe('the stop', () => {
     w.onStop = () => { throw awsError('TimeoutError'); };
     w.snapshot('completed');
     await w.visit();
-    await w.age('remediation_step_claims', 'claimed_at', '31 minutes');
+    await w.age('remediation_step_claims', 'claimed_at', '29 minutes');
+    await w.visit();
+    await w.age('remediation_step_claims', 'claimed_at', '2 minutes');
     await w.visit();
     expect(w.stops()).toBe(1);
     expect(await w.view()).toMatchObject({ status: 'unknown', code: 'reply_lost_not_confirmed' });
@@ -520,6 +522,39 @@ describe('the stop', () => {
     expect(await w.view()).toMatchObject({ status: 'not_confirmed', message: expect.stringMatching(/^Not confirmed\./) });
     expect(w.alerts).toHaveLength(1);
     expect(await w.events()).toContain('verification.not_confirmed:not_confirmed');
+  });
+
+  /** The worker is down past the 30 minutes: never asked at all, or asked once early on. */
+  const down = async (w: World, asked: boolean) => {
+    if (asked) { await w.visit(); await w.age('remediation_verifications', 'last_polled_at', '31 minutes'); }
+    await w.age('remediation_step_claims', 'claimed_at', '31 minutes');
+  };
+  const NOBODY_ASKED = /didn't report/;
+  it.each<[string, (w: World) => unknown, string, string, string]>([
+    ['stopped', (w) => w.state('stopped'), 'stopped_by_devcontrol', 'reply_lost_stopped', ''],
+    ['terminated', (w) => w.state('terminated'), 'instance_gone', 'instance_gone', ''],
+    ['still running', (w) => w.state('running'), 'could_not_confirm', 'reply_lost_could_not_confirm', "couldn't confirm"],
+    ['stopped, but started again in between', (w) => w.instance({ State: { Name: 'stopped' }, LaunchTime: new Date('2026-12-30T00:00:00Z') }), 'could_not_confirm', 'reply_lost_could_not_confirm', "couldn't confirm"],
+    ['unreadable', (w) => { w.aws.fail = { DescribeInstancesCommand: 'RequestLimitExceeded' }; }, 'could_not_confirm', 'reply_lost_could_not_confirm', "couldn't confirm"],
+  ])('the worker was down for over 30 minutes, and AWS now says %s: AWS is asked first, and never said to have reported nothing (review L-5)', async (_label, becomes, whenAccepted, whenLost, says) => {
+    for (const lost of [false, true]) {
+      for (const asked of [false, true]) {
+        const w = await (await World.create()).waiting();
+        if (lost) w.onStop = () => { throw awsError('TimeoutError'); };
+        w.snapshot('completed');
+        await w.visit();
+        await down(w, asked);
+        await becomes(w);
+        const reads = w.reads.length;
+        await w.visit();
+        expect(w.reads.length).toBeGreaterThan(reads);
+        const view = await w.view();
+        expect(view.code).toBe(lost ? whenLost : whenAccepted);
+        expect(view.message).toContain(says);
+        expect(view.message).not.toMatch(NOBODY_ASKED);
+        expect(w.stops()).toBe(1);
+      }
+    }
   });
 
   it.each(['terminated', 'shutting-down', null])('the instance is %s afterwards: failed, alert', async (state) => {
@@ -841,7 +876,7 @@ describe('an AWS call that never answers (review M-1)', () => {
     expect((await w.view()).status).toBe('stop_accepted');
     await w.age('remediation_step_claims', 'claimed_at', '31 minutes');
     await w.visit();
-    expect(await w.view()).toMatchObject({ status: 'not_confirmed', code: 'not_confirmed' });
+    expect(await w.view()).toMatchObject({ status: 'not_confirmed', code: 'could_not_confirm' }); // AWS never answered
   }, 30_000);
 
   it("one workspace with more due runs than a pass takes does not keep another's out", async () => {

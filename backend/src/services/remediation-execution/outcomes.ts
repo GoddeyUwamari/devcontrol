@@ -87,6 +87,10 @@ export function outcomeOf(run: RunRow): RunOutcome {
       };
     case 'not_confirmed':
       return { status: 'not_confirmed', message: "Not confirmed. DevControl sent a stop request, but AWS didn't report the instance as stopped within 30 minutes. Check it in AWS." };
+    case 'could_not_confirm':
+      return { status: 'not_confirmed', message: "DevControl sent a stop request and AWS accepted it, but DevControl couldn't confirm that the instance stopped. Check it in AWS." };
+    case 'reply_lost_could_not_confirm':
+      return { status: 'unknown', message: "DevControl sent a stop request but didn't receive AWS's answer, and it couldn't confirm whether the instance stopped. Check it in AWS." };
     case 'instance_gone':
       return { status: 'failed', message: `After the stop request, AWS reported the instance as terminated or no longer there. DevControl never terminates instances. Check it in AWS. ${SNAPSHOT_KEPT}` };
     case 'snapshot_timeout':
