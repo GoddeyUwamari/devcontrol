@@ -1,9 +1,32 @@
 /**
  * NL Query Analytics Service
  * Tracks query patterns, success rates, and usage statistics
+ *
+ * A question can name any AWS account, and the model's own words (target,
+ * action, confidence) can repeat it. So no text of nl_query_analytics is
+ * stored, or returned, with a full account ID in it (RD-5). This is the only
+ * code that reads or writes the table, and it masks both ways: on the way out
+ * too because rows stored before this rule hold the text as typed, and those
+ * rows are not rewritten.
  */
 
 import { Pool } from 'pg';
+import { accountIdMasker } from '../utils/unlisted-account-ids';
+
+const maskAccountIds = accountIdMasker();
+
+/**
+ * GROUP BY rows as [label, count], labels masked. Rows that then read the same
+ * are added together, highest count first.
+ */
+function maskedCounts(rows: Array<Record<string, string>>, column: string): Array<[string, number]> {
+  const counts = new Map<string, number>();
+  for (const row of rows) {
+    const label = maskAccountIds(row[column]);
+    counts.set(label, (counts.get(label) ?? 0) + parseInt(row.count));
+  }
+  return [...counts].sort((a, b) => b[1] - a[1]);
+}
 
 export interface QueryAnalytics {
   id: string;
@@ -41,11 +64,11 @@ export class NLQueryAnalyticsService {
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
         [
           data.organizationId,
-          data.query,
-          data.target,
-          data.action,
+          maskAccountIds(data.query),
+          maskAccountIds(data.target),
+          maskAccountIds(data.action),
           data.filterCount,
-          data.confidence,
+          maskAccountIds(data.confidence),
           data.wasCached,
           data.responseTime,
         ]
@@ -124,10 +147,7 @@ export class NLQueryAnalyticsService {
         [organizationId, startDate]
       );
 
-      const topTargets = targetsResult.rows.map((row) => ({
-        target: row.target,
-        count: parseInt(row.count),
-      }));
+      const topTargets = maskedCounts(targetsResult.rows, 'target').map(([target, count]) => ({ target, count }));
 
       // Confidence distribution
       const confResult = await this.pool.query(
@@ -143,10 +163,9 @@ export class NLQueryAnalyticsService {
         low: 0,
       };
 
-      confResult.rows.forEach((row) => {
-        const conf = row.confidence as 'high' | 'medium' | 'low';
-        confidenceDistribution[conf] = parseInt(row.count);
-      });
+      for (const [label, count] of maskedCounts(confResult.rows, 'confidence')) {
+        confidenceDistribution[label as 'high' | 'medium' | 'low'] = count;
+      }
 
       // Top queries
       const queriesResult = await this.pool.query(
@@ -158,10 +177,7 @@ export class NLQueryAnalyticsService {
         [organizationId, startDate]
       );
 
-      const topQueries = queriesResult.rows.map((row) => ({
-        query: row.query,
-        count: parseInt(row.count),
-      }));
+      const topQueries = maskedCounts(queriesResult.rows, 'query').map(([query, count]) => ({ query, count }));
 
       return {
         totalQueries,
