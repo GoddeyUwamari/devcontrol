@@ -316,7 +316,8 @@ const NOT_ON_A_HANDLE: Record<string, () => unknown> = {
  * 2026-12-30). Taking a listener off, or counting them, is not logged.
  *
  * pg's client is held in this closure only, and nothing here returns it: `on`
- * returns the handle, and `connection` can destroy the socket, not send on it.
+ * returns the handle, `connection` can destroy the socket, not send on it, and a
+ * listener is called with the handle, not pg's client, as `this` and as argument.
  * Query objects that drive the connection themselves (cursors, streams) are
  * refused, because they would keep it. A plain object, not a proxy: callers
  * build on it (scan-lease.ts withClientTimeout) or replace its methods.
@@ -325,7 +326,8 @@ function leaseHandle(client: PoolClient): PoolClient {
   type Listener = (...args: any[]) => void;
   const internals = client as unknown as HeldInternals;
   const releaseLease = client.release;
-  const listeners: Array<[event: string, listener: Listener]> = [];
+  /** What was added through this handle, in the order pg's client has it: `call` is what is on the client. */
+  const listeners: Array<{ event: string; listener: Listener; call: Listener }> = [];
   let released = false;
   let refused: ConnectionReleasedError | undefined;
   let ignored: ConnectionReleasedError | undefined;
@@ -357,7 +359,7 @@ function leaseHandle(client: PoolClient): PoolClient {
       return;
     }
     released = true;
-    for (const [event, listener] of listeners) client.removeListener(event, listener);
+    for (const { event, call } of listeners) client.removeListener(event, call);
     releaseLease(err);
   };
   const adding = (method: 'on' | 'once' | 'addListener' | 'prependListener' | 'prependOnceListener') => {
@@ -366,14 +368,43 @@ function leaseHandle(client: PoolClient): PoolClient {
         ignore(add);
         return handle;
       }
-      listeners.push([event, listener]);
-      (client[method] as (event: string, listener: Listener) => unknown)(event, listener);
+      if (typeof listener !== 'function') throw new TypeError('The listener must be a function');
+      // An emitter calls its listeners with itself as `this`: pg's client, which
+      // the next workspace gets too. They get the handle in its place.
+      const once = method === 'once' || method === 'prependOnceListener';
+      let fired = false;
+      const added = {
+        event,
+        listener,
+        call: (...args: unknown[]): void => {
+          if (once) {
+            if (fired) return;
+            fired = true;
+            remove(added);
+          }
+          listener.apply(handle, args.map((arg) => (arg === client ? handle : arg)));
+        },
+      };
+      if (method === 'prependListener' || method === 'prependOnceListener') {
+        listeners.unshift(added);
+        client.prependListener(event as 'end', added.call);
+      } else {
+        listeners.push(added);
+        client.on(event as 'end', added.call);
+      }
       return handle;
     };
     return add;
   };
+  const remove = (added: typeof listeners[number]): void => {
+    const at = listeners.indexOf(added);
+    if (at !== -1) listeners.splice(at, 1);
+    client.removeListener(added.event, added.call);
+  };
+  /** As an emitter does: takes off one, the last in order. */
   const removeListener = (event: string, listener: Listener): unknown => {
-    if (!released) client.removeListener(event, listener);
+    const added = listeners.filter((one) => one.event === event && one.listener === listener).pop();
+    if (!released && added) remove(added);
     return handle;
   };
   const unavailable = Object.fromEntries(Object.entries(NOT_ON_A_HANDLE).map(([method, whenReleased]) => {

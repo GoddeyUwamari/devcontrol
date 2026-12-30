@@ -11,6 +11,7 @@
  * one was destroyed. "Nothing was sent" is checked on the socket.
  */
 import { randomUUID } from 'crypto';
+import { EventEmitter } from 'events';
 import fs from 'fs';
 import path from 'path';
 import { Client, Pool, PoolClient, Query } from 'pg';
@@ -276,6 +277,88 @@ describe('(b) used again after the connection was lent to workspace B', () => {
     client.off('notice', listener);
     expect(b.listenerCount('notice')).toBe(1);
     b.release();
+  });
+});
+
+describe('a listener written with `function` (review M1)', () => {
+  /** What `method` gives such a listener on A's checkout: its `this` and its arguments, for an event that carries pg's own client. */
+  async function given(client: PoolClient, method: typeof ADDING[number]): Promise<{ self: PoolClient; args: unknown[] }> {
+    let got: { self: PoolClient; args: unknown[] } | undefined;
+    addBy(client, method, function (this: PoolClient, ...args: unknown[]) { got ??= { self: this, args }; });
+    const own = raw(client);
+    (own as unknown as { emit(event: string, ...args: unknown[]): boolean }).emit('notice', own, 'text');
+    return got!;
+  }
+
+  it.each(ADDING)('%s: gets the handle as `this` and in place of pg\'s client; both are useless after the release', async (method) => {
+    const { client, pid } = await checkout(orgA);
+    const { self, args } = await given(client, method);
+    // toBe on a mismatch would print the client, its password included.
+    expect([self === client, args[0] === client, args[1]]).toEqual([true, true, 'text']);
+    client.release();
+    const b = (await checkout(orgB)).client;
+    for (const kept of [self, args[0] as PoolClient]) {
+      for (const [, late] of LATE_QUERIES) await expectRefused(() => kept.query(...late()));
+      expectIgnored(() => kept.release());
+      expectIgnored(() => kept.release(new Error('late')));
+      await expectIsolatedAndWriting(b, pid);
+    }
+    b.release();
+  });
+
+  it.each(ADDING)('%s: a real notice, and a saved `this` used while the tag reset is still running', async (method) => {
+    const { client, pid } = await checkout(orgA);
+    const saved: PoolClient[] = [];
+    addBy(client, method, function (this: PoolClient) { saved.push(this); });
+    await client.query("DO $$ BEGIN RAISE NOTICE 'one'; END $$");
+    client.release();
+    expect(pool.idleCount).toBe(0); // the reset is running
+    await expectRefused(() => saved[0].query(SET_TAG, [orgA]));
+    const b = await pool.connect();
+    expect(await stateOf(b)).toEqual({ pid, tag: '' });
+    expect(await visibleOrgs(b)).toEqual([]);
+    await b.query(SET_TAG, [orgB]);
+    await expectIsolatedAndWriting(b, pid);
+    b.release();
+  });
+
+  it.each(ADDING)('%s: is taken off by the function it was added with', async (method) => {
+    const { client } = await checkout(orgA);
+    const listener = jest.fn();
+    for (const off of ['off', 'removeListener'] as const) {
+      addBy(client, method, listener);
+      expect(client.listenerCount('notice')).toBe(1);
+      client[off]('notice', listener);
+      expect(client.listenerCount('notice')).toBe(0);
+    }
+    await client.query("DO $$ BEGIN RAISE NOTICE 'one'; END $$");
+    expect(listener).not.toHaveBeenCalled();
+    client.release();
+  });
+
+  it('order, listening once and removal are as on pg\'s own client', async () => {
+    const { client } = await checkout(orgA);
+    const emitter = new EventEmitter();
+    const run = (target: EventEmitter, emit: () => void): string[] => {
+      const calls: string[] = [];
+      const [a, b, c] = ['a', 'b', 'c'].map((name) => () => { calls.push(name); });
+      const nested = () => { calls.push('nested'); emit(); };
+      target.on('notice', a).once('notice', b).prependListener('notice', b).prependOnceListener('notice', c).once('notice', nested).on('notice', c);
+      emit();
+      calls.push('|');
+      emit();
+      target.on('notice', b).removeListener('notice', b);
+      calls.push('|');
+      emit();
+      target.removeListener('notice', b).removeListener('notice', b).removeListener('notice', a);
+      calls.push('|');
+      emit();
+      return calls;
+    };
+    const own = raw(client) as unknown as EventEmitter;
+    expect(run(client as unknown as EventEmitter, () => own.emit('notice'))).toEqual(run(emitter, () => emitter.emit('notice')));
+    expect(() => client.on('notice', undefined as never)).toThrow(TypeError);
+    client.release();
   });
 });
 
