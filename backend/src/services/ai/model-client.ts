@@ -189,13 +189,15 @@ const DEADLINE_PASSED_OUTCOME: ModelOutcome = { kind: 'error', code: 'timeout', 
  * Nothing was sent: the account-ID guard refused the request. Logs the reason's
  * code, once. When the workspace's two account tables disagree (D-4), every AI
  * request stops until someone repairs them, so that also gets a reference: one
- * log line that support can find by the reference the customer reads.
+ * log line that support can find by the reference the customer reads. So does a
+ * malformed account ID, but only on the routes that show it (chat and Ask AI).
  */
 function guardRefusal(route: AIRoute, organizationId: string, error: AccountIdGuardError): ModelOutcome {
   console.warn('[AI Guard] request not sent', JSON.stringify({ route, reason: error.reason }));
   const refused = { kind: 'error', code: 'privacy_guard', httpStatus: null, meta: null } as const;
-  if (error.reason !== 'accounts_disagree') return refused;
-  const reported = reportError('ai_account_tables_disagree', error, { code: 'internal', context: { org: organizationId, aiRoute: route } });
+  const malformedId = error.reason === 'account_unknown' && (route === 'chat' || route === 'nl_parse');
+  if (error.reason !== 'accounts_disagree' && !malformedId) return refused;
+  const reported = reportError(malformedId ? 'ai_account_id_malformed' : 'ai_account_tables_disagree', error, { code: 'internal', context: { org: organizationId, aiRoute: route } });
   return { ...refused, publicError: { ...reported, text: aiAccountTablesDisagreeLine(reported.reference) } };
 }
 

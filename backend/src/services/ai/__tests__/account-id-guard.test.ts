@@ -20,6 +20,9 @@ import { ERROR_REFERENCE_PATTERN } from '../../error-reference';
 import { encodeUntrusted, UNTRUSTED_TEXT_MAX_CHARS } from '../evidence/render';
 import { chatCosts, evidenceBundle } from '../../__tests__/chat-context-fixtures';
 
+// The founder's text (config/public-error-messages.ts), written out here so a changed word fails.
+const TEXT_WITH_REFERENCE = new RegExp(`^AI answers are paused for this workspace because of a problem in DevControl's records of your connected AWS accounts\\. Contact support with the reference\\. Reference: (${ERROR_REFERENCE_PATTERN})\\.$`);
+
 const ORG = '11111111-1111-1111-1111-111111111111';
 const LIVE = '111122223333';
 const RETIRED = '444455556666';
@@ -76,7 +79,7 @@ const SEND_POINTS: Array<[string, (content: string) => Promise<ModelOutcome>]> =
   ['runModel, create (Ask AI, summary, forecast, anomaly)', ran('anomaly')],
 ];
 
-describe.each(SEND_POINTS)('send point: %s', (_name, send) => {
+describe.each(SEND_POINTS)('send point: %s', (name, send) => {
   it('hides live and retired IDs; the call site did not (fails without the guard)', async () => {
     const fake = model();
     expect((await send(TEXT)).kind).toBe('text');
@@ -95,7 +98,10 @@ describe.each(SEND_POINTS)('send point: %s', (_name, send) => {
   it.each(failures)('%s: nothing is sent', async (_case, arrange, reason) => {
     arrange();
     const fake = model();
-    expect(await send(TEXT)).toEqual({ kind: 'error', code: 'privacy_guard', httpStatus: null, meta: null });
+    // A malformed ID gets a reference where the customer can read it: here, only on chat.
+    const publicError = { code: 'internal', reference: expect.any(String), text: expect.stringMatching(TEXT_WITH_REFERENCE) };
+    const referenced = reason === 'account_unknown' && name === 'streamModelText (chat)';
+    expect(await send(TEXT)).toEqual({ kind: 'error', code: 'privacy_guard', httpStatus: null, meta: null, ...(referenced ? { publicError } : {}) });
     expect(fake.requests).toHaveLength(0);
     // Codes only: no ID, no prompt text, no database message.
     const out = logs.join('\n');
@@ -289,13 +295,13 @@ const reportData: any = { organizationId: ORG, reportType: 'weekly_summary', dat
 const askChat = (content: string) => new AIChatService(stubPool).chatSync([{ role: 'user', content }], chatContext, ORG);
 
 describe('every feature is guarded, and falls back when the guard refuses', () => {
-  it('assistant: a retired account typed with dashes is hidden; refused: the error reply', async () => {
+  it('assistant: a retired account typed with dashes is hidden; refused: the reply says why', async () => {
     const fake = model();
     await askChat('Is 4444-5555-6666 still billed?');
     expect(fake.requests[0].body.messages[0].content).toContain('User question: Is ending 6666 still billed?');
     connections([row(null)]);
     const refused = model();
-    expect(await askChat('q')).toBe(CHAT_ERROR_REPLY);
+    expect(await askChat('q')).toMatch(TEXT_WITH_REFERENCE);
     expect(refused.requests).toHaveLength(0);
   });
 
@@ -351,18 +357,16 @@ describe('every feature is guarded, and falls back when the guard refuses', () =
 });
 
 describe('the two account tables disagree (D-4): nothing is sent, and the customer gets a reference that is in the log', () => {
-  // The founder's text (config/public-error-messages.ts), written out here so a changed word fails.
-  const TEXT_WITH_REFERENCE = new RegExp(`^AI answers are paused for this workspace because of a problem in DevControl's records of your connected AWS accounts\\. Contact support with the reference\\. Reference: (${ERROR_REFERENCE_PATTERN})\\.$`);
   const DISAGREE: Array<[string, () => void]> = [
     ["a connection's account is not recorded", () => connections([row(LIVE)], { recorded: [RETIRED] })],
     ["the account of a connection's role is not recorded", () => connections([row(LIVE, `arn:aws:iam::${RETIRED}:role/x`)], { recorded: [LIVE] })],
   ];
-  const loggedReference = () => {
+  const loggedReference = (surface = 'ai_account_tables_disagree', reason = 'accounts_disagree') => {
     const lines = logs.filter((l) => l.startsWith('[ErrorReference]'));
     expect(lines).toHaveLength(1);
     expect(lines[0]).toContain(`org=${ORG}`);
-    expect(lines[0]).toContain('surface=ai_account_tables_disagree');
-    expect(logs.join('\n')).toContain('"reason":"accounts_disagree"');
+    expect(lines[0]).toContain(`surface=${surface} code=internal `);
+    expect(logs.join('\n')).toContain(`"reason":"${reason}"`);
     // The IDs themselves, not any 12 digits: the line has a stack frame, whose path can hold some.
     expect(logs.join('\n')).not.toMatch(new RegExp(`${LIVE}|${RETIRED}|arn:`));
     return /reference=(\S+)/.exec(lines[0])![1];
@@ -402,6 +406,37 @@ describe('the two account tables disagree (D-4): nothing is sent, and the custom
     }
   });
 
+  // One digit short: still nearly a whole ID, so it must not reach the log either.
+  const SHORT = LIVE.slice(0, 11);
+  const MALFORMED: Array<[string, () => void]> = [
+    ["a connection's ID is malformed", () => connections([row(SHORT)])],
+    ["a connection's ID is missing", () => connections([row(null)])],
+    ['a recorded ID is malformed', () => connections([row(LIVE)], { recorded: [LIVE, SHORT] })],
+  ];
+  it.each(MALFORMED)('assistant and Ask AI, malformed account ID: the same text, with the logged reference, and nothing is sent: %s', async (_name, arrange) => {
+    arrange();
+    const chat = model();
+    const reply = await askChat('q');
+    expect(TEXT_WITH_REFERENCE.exec(reply)?.[1]).toBe(loggedReference('ai_account_id_malformed', 'account_unknown'));
+    expect(logs.join('\n')).not.toContain(SHORT);
+    expect(chat.requests).toHaveLength(0);
+    logs = [];
+    const askAi = model();
+    const error = await new NLQueryService(stubPool).parseQuery('buckets', ORG).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(NLParserUnavailableError);
+    expect(TEXT_WITH_REFERENCE.exec((error as NLParserUnavailableError).customerText ?? '')?.[1]).toBe(loggedReference('ai_account_id_malformed', 'account_unknown'));
+    expect(logs.join('\n')).not.toContain(SHORT);
+    expect(askAi.requests).toHaveLength(0);
+  });
+
+  it.each((Object.keys(ROUTE_CONFIG) as AIRoute[]).filter((route) => route !== 'chat' && route !== 'nl_parse'))('route %s, malformed account ID: no reference, as before', async (route) => {
+    connections([row(null)]);
+    const fake = model();
+    expect(await ran(route)('q')).toEqual({ kind: 'error', code: 'privacy_guard', httpStatus: null, meta: null });
+    expect(fake.requests).toHaveLength(0);
+    expect(logs.join('\n')).not.toContain('[ErrorReference]');
+  });
+
   const OTHER_STOPS: Array<[string, string, () => void]> = [
     ['the read timed out', 'read_timeout', () => {
       let now = 0;
@@ -409,7 +444,6 @@ describe('the two account tables disagree (D-4): nothing is sent, and the custom
       setAccountReaderForTests(async () => { now = ACCOUNT_READ_TIMEOUT_MS + 1; return { demo: false, connections: [], recorded: [] }; });
     }],
     ['the read failed', 'read_failed', () => setAccountReaderForTests(async () => { throw new Error('connect failed'); })],
-    ['a malformed account ID', 'account_unknown', () => connections([row('not-an-id')])],
   ];
   it.each(OTHER_STOPS)('any other stop keeps its usual reply, not the paused text, and logs no reference: %s', async (_name, reason, arrange) => {
     arrange();

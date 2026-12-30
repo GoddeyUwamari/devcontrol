@@ -35,7 +35,7 @@ import { EvidenceDb, type OrgSeed } from '../evidence/__tests__/db-fixture';
 import { operationsSources } from '../evidence/providers/operations';
 import systemIntelligenceService from '../../system-intelligence.service';
 import { AIChatContextRepository } from '../../../repositories/ai-chat-context.repository';
-import { AIChatService, CHAT_ERROR_REPLY } from '../../ai-chat.service';
+import { AIChatService } from '../../ai-chat.service';
 import { AIReportGeneratorService } from '../../ai-report-generator.service';
 import { AISummaryService } from '../../ai-summary.service';
 import { AnomalyAIService } from '../../anomaly-ai.service';
@@ -206,7 +206,7 @@ describe('a malformed or missing account ID gives no suffix', () => {
     // The guard can't trust a set with a connection whose account ID can't be told: nothing is sent.
     await askChat([{ role: 'user', content: QUESTION }]);
     expect(requests).toHaveLength(0);
-    expect(reply).toBe(CHAT_ERROR_REPLY);
+    expect(reply).toMatch(/^AI answers are paused for this workspace because of a problem in DevControl's records of your connected AWS accounts\. Contact support with the reference\. Reference: DC-[A-Z]{12}\.$/);
 
     // What the call site itself built, had the guard known the account.
     setAccountReaderForTests(async () => ({ demo: false, connections: [], recorded: [org.accountId] }));

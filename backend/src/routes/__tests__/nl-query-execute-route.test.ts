@@ -172,16 +172,22 @@ describe('plan enforcement (real requirePro)', () => {
 });
 
 describe('the keyword fallback is retired (re-review item 1)', () => {
-  it('the workspace\'s account tables disagree (D-4): not sent to the model, and the answer gives a reference', async () => {
-    mockConnections = [{ account_id: '111122223333', role_arn: null }];
+  it.each([
+    ['the workspace\'s account tables disagree (D-4)', '111122223333', 'ai_account_tables_disagree'],
+    ['a malformed account ID', '11112222333', 'ai_account_id_malformed'],
+  ])('%s: not sent to the model, and the answer gives the logged reference', async (_name, accountId, surface) => {
+    mockConnections = [{ account_id: accountId, role_arn: null }];
     mockModelCreate.mockClear();
     (console.error as unknown as jest.Mock).mockClear();
     try {
-      const { body } = await ask('show my ec2 instances');
+      const { status, body } = await ask('show my ec2 instances');
+      expect(status).toBe(200);
       expectRefusedWithoutQuery(body, 'unavailable');
       const shown = /^AI answers are paused for this workspace because of a problem in DevControl's records of your connected AWS accounts\. Contact support with the reference\. Reference: (DC-[A-Z]{12})\.$/.exec(body.data.data.summary);
       const logged = (console.error as unknown as jest.Mock).mock.calls.map(([line]) => String(line)).filter((line) => line.startsWith('[ErrorReference]'));
       expect(logged).toHaveLength(1);
+      expect(logged[0]).toContain(` surface=${surface} code=internal `);
+      expect(logged[0]).not.toContain(accountId);
       expect(shown?.[1]).toBe(/ reference=(\S+) /.exec(logged[0])![1]);
       expect(mockModelCreate).not.toHaveBeenCalled();
     } finally {
@@ -192,7 +198,6 @@ describe('the keyword fallback is retired (re-review item 1)', () => {
   it.each<[string, () => void]>([
     ['the read times out', () => { mockGuardRead = () => new Promise<never>(() => undefined); }],
     ['the read fails', () => { mockGuardRead = async () => { throw new Error('connect failed'); }; }],
-    ['a malformed account ID', () => { mockConnections = [{ account_id: 'not-an-id', role_arn: null }]; }],
   ])('any other guard stop keeps the usual answer, and nothing is sent: %s', async (_name, arrange) => {
     mockModelCreate.mockClear();
     arrange();
