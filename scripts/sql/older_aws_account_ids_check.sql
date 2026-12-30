@@ -10,10 +10,15 @@
 --   ids           distinct (workspace, account) pairs found there
 --   not_recorded  of those, the pairs with no row in workspace_aws_accounts
 --   workspaces    workspaces with at least one such pair
---   malformed     rows whose value isn't a 12-digit ID (not checked further)
+--   malformed     rows whose value is missing or isn't a 12-digit ID (not checked further)
+--   verdict       PASS or FAIL for the whole result, the same on every line
 --
--- PASS: sees_all_rows is true, every source is listed as found, and not_recorded is 0
--- on every line but the last. If not: find the accounts and add them before the merge.
+-- PASS, all of: sees_all_rows is true; all 13 lines are there; not_recorded is 0 on
+-- lines 1 to 12; and malformed is 0 on lines 1 and 2 (the connections themselves).
+-- The verdict column applies this rule. On FAIL, don't merge: not_recorded above 0,
+-- find the accounts and add them; malformed above 0 on line 1 or 2, correct the
+-- connection's account ID or role ARN. Then run this again. A malformed count on
+-- lines 3 to 12 doesn't fail the check, but look into it.
 -- The last line (accounts named in resource ARNs) is for information: another
 -- owner's account can appear there. The guard hides an ARN's account whoever owns
 -- it, but the same ID in a plain name stays, so find the cause of any count.
@@ -62,7 +67,11 @@ SELECT s.n, s.source,
        count(DISTINCT (j.org, j.account)) FILTER (WHERE j.well_formed) AS ids,
        count(DISTINCT (j.org, j.account)) FILTER (WHERE j.well_formed AND NOT j.recorded) AS not_recorded,
        count(DISTINCT j.org) FILTER (WHERE j.well_formed AND NOT j.recorded) AS workspaces,
-       count(*) FILTER (WHERE NOT j.well_formed) AS malformed
+       count(*) FILTER (WHERE NOT j.well_formed) AS malformed,
+       CASE WHEN current_setting('is_superuser') = 'on'
+             AND bool_and((s.n > 12 OR count(*) FILTER (WHERE j.well_formed AND NOT j.recorded) = 0)
+                      AND (s.n > 2 OR count(*) FILTER (WHERE NOT j.well_formed) = 0)) OVER ()
+            THEN 'PASS' ELSE 'FAIL' END AS verdict
   FROM sources s LEFT JOIN judged j ON j.n = s.n
  GROUP BY s.n, s.source ORDER BY s.n;
 ROLLBACK;
