@@ -2,8 +2,8 @@
  * Refunds Routes
  * Issuing a refund (POST) is restricted to organization owner/admin inside
  * StripeController.issueRefund (requireBillingAdmin) -- members/viewers get
- * 403 and Stripe is never called. Listing/stats are read-only and open to
- * any authenticated org member, same access level as invoices/subscription.
+ * 403 and Stripe is never called. Listing/stats are owner/admin only too
+ * (requireBillingReader), like invoices and payments.
  */
 import { Router } from 'express';
 import { stripeController } from '../controllers/stripe.controller';
