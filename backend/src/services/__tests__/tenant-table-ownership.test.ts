@@ -80,7 +80,7 @@ const ALLOWLIST: Record<string, Category> = Object.fromEntries([
   ),
   ...[
     'anomaly_detections', 'api_usage', 'aws_accounts', 'compliance_scan_results', 'cost_optimizations', 'custom_dora_benchmarks',
-    'generated_reports', 'organization_memberships', 'remediation_workflows', 'risk_score_history', 'scheduled_reports',
+    'generated_reports', 'organization_memberships', 'remediation_workflows', 'scheduled_reports',
     'services_backup_20251228', 'sessions', 'sso_configurations', 'tenants', 'weekly_summaries',
   ].map((t) => [t, 'rls-coverage-backlog']),
   ...['api_keys'].map((t) => [t, 'test-fixture-not-in-production']),
@@ -220,15 +220,19 @@ describe('T-OWN invariant: every tenant table is correct or on the reviewed allo
     expect(EXPECTED_CORRECT.filter((t) => t in ALLOWLIST)).toEqual([]);
   });
 
-  it('the only restrictive policies are the AWS account rule (202701031200), two on each of its tables, beside a tenant policy', async () => {
+  it('the only restrictive policies are the AWS account rule (202701031200), beside a tenant policy: two on each table that holds the account, one on each that follows its resource', async () => {
     const { rows } = await admin.query(
       `SELECT c.relname AS t, array_agg(p.polname::text ORDER BY p.polname::text) AS names,
               EXISTS (SELECT 1 FROM pg_policy q WHERE q.polrelid = c.oid AND q.polpermissive) AS tenant
          FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid
         WHERE NOT p.polpermissive AND c.relnamespace = 'public'::regnamespace GROUP BY c.oid, c.relname ORDER BY 1`
     );
-    expect(rows).toHaveLength(18);
-    for (const r of rows) expect(r).toEqual({ t: r.t, names: [`${r.t}_aws_account_scope`, `${r.t}_aws_account_scope_insert`], tenant: true });
+    const followers = ['compliance_check_evaluations', 'framework_evaluation_reconciliations'];
+    expect(rows).toHaveLength(21);
+    for (const r of rows) {
+      const names = [`${r.t}_aws_account_scope`, ...(followers.includes(r.t) ? [] : [`${r.t}_aws_account_scope_insert`])];
+      expect(r).toEqual({ t: r.t, names, tenant: true });
+    }
   });
 
   it('allowlisted superuser-owned tables still have row level security and tenant-keyed policies', () => {

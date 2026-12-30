@@ -41,6 +41,7 @@ const { startFrameworkRun, readFrameworkEvaluations } = require('../../repositor
 const { insertRun } = require('../../repositories/cost-anomalies.repository') as typeof import('../../repositories/cost-anomalies.repository');
 const { RiskTrackingService } = require('../risk-tracking.service') as typeof import('../risk-tracking.service');
 const { AWSResourceDiscoveryService } = require('../awsResourceDiscovery') as typeof import('../awsResourceDiscovery');
+const { ActivityFeedService } = require('../activity-feed.service');
 const { fetchServiceById } = require('../../routes/services.routes') as typeof import('../../routes/services.routes');
 /* eslint-enable @typescript-eslint/no-require-imports */
 
@@ -82,12 +83,23 @@ async function tagged<T>(org: string, fn: (client: PoolClient) => Promise<T>): P
   }
 }
 
+/** The column that says whose a row is: the older tables hold the ID, V1-A's a reference. */
+const accountColumn = (table: string) => (['cost_anomaly_runs', 'resource_discovery_jobs'].includes(table) ? 'aws_account_id' : 'aws_account_ref');
+/** What that column holds for an account. */
+const held = async (table: string, account: string): Promise<string> =>
+  accountColumn(table) === 'aws_account_id' ? account : (await admin.query('SELECT aws_account_ref($1) AS r', [account])).rows[0].r;
+/** The workspace's rows as before the migration's backfill, or as it leaves a workspace alone. */
+const unattribute = async (org: string, tables: string[]): Promise<void> => {
+  for (const table of tables) await admin.query(`UPDATE ${table} SET ${accountColumn(table)} = NULL WHERE organization_id = $1`, [org]);
+};
+
 /** Per table, how many rows each account has in the workspace, read past the rule by the owner. */
 async function stamped(org: string, tables: string[] = TABLES): Promise<Record<string, Record<string, number>>> {
   const out: Record<string, Record<string, number>> = {};
   for (const table of tables) {
-    const { rows } = await admin.query(`SELECT COALESCE(aws_account_id, 'none') AS a, count(*)::int AS n FROM ${table} WHERE organization_id = $1 GROUP BY 1 ORDER BY 1`, [org]);
-    out[table] = Object.fromEntries(rows.map((r) => [r.a, r.n]));
+    const { rows } = await admin.query(`SELECT COALESCE(${accountColumn(table)}, 'none') AS a, count(*)::int AS n FROM ${table} WHERE organization_id = $1 GROUP BY 1`, [org]);
+    const accountOf = new Map(await Promise.all([A, B, C].map(async (a) => [await held(table, a), a] as const)));
+    out[table] = Object.fromEntries(rows.map((r) => [r.a === 'none' ? 'none' : accountOf.get(r.a) ?? 'unknown', r.n]));
   }
   return out;
 }
@@ -125,9 +137,9 @@ async function writeEverything(org: string, account: string): Promise<void> {
         organization_id: org, resource_arn: 'arn:aws:s3:::shared', resource_id: 'shared', resource_name: 'shared', resource_type: 's3', region: 'us-east-1',
         status: 'active', metadata: { object_count: 0 }, compliance_issues: [], estimated_monthly_cost: 1,
       };
-      await discovery.upsertFenced(fenced, org, [resource], (r: any) => r.resource_arn, (r: any, c: PoolClient) => discovery.upsertResource(c, r), totals);
+      await discovery.upsertFenced(fenced, org, [resource], (r: any) => r.resource_arn, (r: any, c: PoolClient, key: string) => discovery.upsertResource(c, r, key), totals);
       const entry = { arn: 'arn:aws:sqs:us-east-1:*:q', resourceType: 'sqs', region: 'us-east-1', tags: {}, tagsState: 'read', service: 'sqs' };
-      await discovery.upsertFenced(fenced, org, [entry], (e: any) => e.arn, (e: any, c: PoolClient) => discovery.upsertGenericResource(c, org, e), totals);
+      await discovery.upsertFenced(fenced, org, [entry], (e: any) => e.arn, (e: any, c: PoolClient, key: string) => discovery.upsertGenericResource(c, org, e, null, key), totals);
       await fenced((c) => discovery.insertFailedJob(c, org, ['s3'], 'x'));
       await fenced((c) => startFrameworkRun(c, { organizationId: org, framework: 'cis', applicability: 'enabled', reasonCode: 'x', discoveryJobId: null, evaluatorVersion: '1' } as any));
       await fenced((c) => insertRun(c, org, {
@@ -169,6 +181,7 @@ async function readEverything(org: string): Promise<Record<string, any>> {
   const resources = new AWSResourcesRepository(pool);
   const costs = new CostRecommendationsRepository();
   const findings = new AccountSecurityFindingsRepository();
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { requestContext } = require('../../config/database');
   return tagged(org, (client) => requestContext.run(client, async () => {
     const list = await resources.findAll(org, {});
@@ -205,7 +218,7 @@ beforeAll(async () => {
   await admin.query(`GRANT USAGE ON SCHEMA public TO ${ROLE}`);
   await admin.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${ROLE}`);
   await admin.query(`GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ${ROLE}`);
-  await admin.query(`GRANT EXECUTE ON FUNCTION current_aws_account_scope(), aws_account_scope_is_sole() TO ${ROLE}`);
+  await admin.query(`GRANT EXECUTE ON FUNCTION current_aws_account_scope(), current_aws_account_ref(), aws_account_scope_is_sole() TO ${ROLE}`);
   await admin.query('DELETE FROM aws_accounts WHERE account_id = ANY($1)', [[A, B, C]]);
 });
 
@@ -234,7 +247,7 @@ describe('one connection, today\'s keys', () => {
     expect(await stamped(org)).toEqual(ONE_EACH(A));
 
     // As before the migration's backfill, or for a workspace it left alone.
-    for (const table of TABLES.filter((t) => t !== 'cost_anomaly_runs')) await admin.query(`UPDATE ${table} SET aws_account_id = NULL WHERE organization_id = $1`, [org]);
+    await unattribute(org, TABLES.filter((t) => t !== 'cost_anomaly_runs'));
     await dismissHidden(org);
     await writeEverything(org, A);
     const after = await stamped(org);
@@ -245,7 +258,7 @@ describe('one connection, today\'s keys', () => {
     expect(after.cost_recommendations).toEqual({ [A]: 1, none: 1 });
     expect(after.cost_finding_detections).toEqual({ [A]: 1 });
     // An unattributed detection is claimed too.
-    await admin.query('UPDATE cost_finding_detections SET aws_account_id = NULL WHERE organization_id = $1', [org]);
+    await unattribute(org, ['cost_finding_detections']);
     await writeEverything(org, A);
     expect((await stamped(org, ['cost_finding_detections'])).cost_finding_detections).toEqual({ [A]: 1 });
   });
@@ -258,10 +271,10 @@ describe('one connection, today\'s keys', () => {
     const attributed = await readEverything(org);
     expect(attributed.resources.total).toBe(2);
     expect(attributed.trend.history).toHaveLength(1);
-    expect(JSON.stringify(attributed)).not.toMatch(new RegExp(`aws_account_id|awsAccountId|${B}`));
+    expect(JSON.stringify(attributed)).not.toMatch(new RegExp(`aws_account_(id|ref)|awsAccountId|${B}|${await held('aws_resources', B)}`));
 
     // The same workspace as the database held it before V1-A: the output is the same.
-    for (const table of TABLES.filter((t) => t !== 'cost_anomaly_runs')) await admin.query(`UPDATE ${table} SET aws_account_id = NULL WHERE organization_id = $1`, [org]);
+    await unattribute(org, TABLES.filter((t) => t !== 'cost_anomaly_runs'));
     const unattributed = await readEverything(org);
     const steady = (value: any) => JSON.stringify(value).replace(/"(updated_at|calculatedAt|generatedAt|timestamp)":"[^"]*"/g, '');
     expect(steady(unattributed)).toBe(steady(attributed));
@@ -280,7 +293,7 @@ describe('two accounts in one workspace', () => {
       SELECT i.indrelid::regclass::text AS t, i.indexrelid::regclass::text AS name, c.oid IS NOT NULL AS constraint,
              COALESCE(pg_get_constraintdef(c.oid), pg_get_indexdef(i.indexrelid)) AS def
         FROM pg_index i LEFT JOIN pg_constraint c ON c.conindid = i.indexrelid AND c.contype IN ('p', 'u') AND c.conrelid = i.indrelid
-       WHERE i.indisunique AND pg_get_indexdef(i.indexrelid) !~ '\\((id|id, organization_id)\\)' AND pg_get_indexdef(i.indexrelid) !~ 'aws_account_id'
+       WHERE i.indisunique AND pg_get_indexdef(i.indexrelid) !~ '\\((id|id, organization_id)\\)' AND pg_get_indexdef(i.indexrelid) !~ 'aws_account_ref'
          AND i.indrelid::regclass::text = ANY($1)`,
       [['aws_resources', 'cost_recommendations', 'cost_finding_detections', 'account_security_findings', 'security_hub_findings', 'organization_security_hub_state', 'soc2_evidence_observations', 'soc2_control_evaluations', 'risk_score_history']])).rows;
     expect(old.map((k) => k.t).sort()).toHaveLength(9);
@@ -308,7 +321,7 @@ describe('two accounts in one workspace', () => {
 
   it('every read returns and counts the chosen account\'s rows only', async () => {
     const ids = async (account: string, table: string) =>
-      (await admin.query(`SELECT id::text AS id FROM ${table} WHERE organization_id = $1 AND aws_account_id = $2 ORDER BY 1`, [org, account])).rows.map((r) => r.id);
+      (await admin.query(`SELECT id::text AS id FROM ${table} WHERE organization_id = $1 AND ${accountColumn(table)} = $2 ORDER BY 1`, [org, await held(table, account)])).rows.map((r) => r.id);
     for (const account of [A, B]) {
       const seen = await runWithAwsAccount(account, () => readEverything(org));
       const sorted = (rows: { id: string }[]) => rows.map((r) => r.id).sort();
@@ -320,24 +333,59 @@ describe('two accounts in one workspace', () => {
       expect(sorted(seen.runs)).toEqual(await ids(account, 'cost_analysis_runs'));
       expect(sorted(seen.jobs)).toEqual(await ids(account, 'resource_discovery_jobs'));
       expect([seen.hub.length, seen.observations.length, seen.evaluations.length, seen.trend.history.length]).toEqual([1, 1, 1, 1]);
-      expect(JSON.stringify(seen)).not.toMatch(/aws_account_id|111122223333|123456789012/);
+      expect(JSON.stringify(seen)).not.toMatch(/aws_account_(id|ref)|111122223333|123456789012/);
     }
   });
 
   it('another account\'s resource is not found by its id', async () => {
-    const other = (await admin.query('SELECT id::text AS id FROM aws_resources WHERE organization_id = $1 AND aws_account_id = $2 LIMIT 1', [org, B])).rows[0].id;
+    const other = (await admin.query('SELECT id::text AS id FROM aws_resources WHERE organization_id = $1 AND aws_account_ref = $2 LIMIT 1', [org, await held('aws_resources', B)])).rows[0].id;
     const find = () => tagged(org, async (client) => (await client.query('SELECT 1 FROM aws_resources WHERE id = $1', [other])).rowCount);
     expect(await runWithAwsAccount(A, find)).toBe(0);
     expect(await runWithAwsAccount(B, find)).toBe(1);
   });
 
-  it('framework results of another account\'s resources are not read', async () => {
-    const { rows } = await admin.query('SELECT id::text AS id, aws_account_id AS a FROM aws_resources WHERE organization_id = $1', [org]);
+  it('framework results follow their resource: checks and reconciliations of another account\'s are not read, changed or written', async () => {
+    const { rows } = await admin.query('SELECT id::text AS id, aws_account_ref AS a FROM aws_resources WHERE organization_id = $1', [org]);
+    const refA = await held('aws_resources', A);
     for (const r of rows) {
       await admin.query(`INSERT INTO framework_evaluation_reconciliations (organization_id, resource_id, first_failed_at, last_failed_at, failure_count, failure_code, last_run_generation) VALUES ($1, $2, now(), now(), 1, 'persist_failed', 1)`, [org, r.id]);
+      await admin.query(`INSERT INTO compliance_check_evaluations (organization_id, resource_id, source_kind, source_key, check_key, evaluation_state, evidence_basis, reason_code, run_generation, evaluator_version)
+        VALUES ($1, $2, 'framework', 'cis', 'c1', 'not_evaluated', 'none', 'x', 1, '1')`, [org, r.id]);
     }
-    const read = () => tagged(org, async (client) => (await readFrameworkEvaluations(client, org)).reconciliations.map((r: any) => r.resource_id).sort());
-    expect(await runWithAwsAccount(A, read)).toEqual(rows.filter((r) => r.a === A).map((r) => r.id).sort());
+    const own = rows.filter((r) => r.a === refA).map((r) => r.id).sort();
+    expect([own.length, rows.length]).toEqual([2, 4]);
+    const read = () => tagged(org, async (client) => {
+      const { checks, reconciliations } = await readFrameworkEvaluations(client, org);
+      return { checks: checks.map((r: any) => r.resource_id).sort(), reconciliations: reconciliations.map((r: any) => r.resource_id).sort() };
+    });
+    expect(await runWithAwsAccount(A, read)).toEqual({ checks: own, reconciliations: own });
+    const other = rows.find((r) => r.a !== refA)!.id;
+    for (const table of ['compliance_check_evaluations', 'framework_evaluation_reconciliations']) {
+      const changed = () => tagged(org, async (c) => (await c.query(`UPDATE ${table} SET organization_id = organization_id WHERE organization_id = $1`, [org])).rowCount);
+      expect([table, await runWithAwsAccount(A, changed)]).toEqual([table, 2]);
+      const copy = () => tagged(org, (c) => c.query(table === 'compliance_check_evaluations'
+        ? `INSERT INTO compliance_check_evaluations (organization_id, resource_id, source_kind, source_key, check_key, evaluation_state, evidence_basis, reason_code, run_generation, evaluator_version) VALUES ($1, $2, 'framework', 'cis', 'c2', 'not_evaluated', 'none', 'x', 1, '1')`
+        : `INSERT INTO framework_evaluation_reconciliations (organization_id, resource_id, first_failed_at, last_failed_at, failure_count, failure_code, last_run_generation) VALUES ($1, $2, now(), now(), 1, 'x', 1)`, [org, other]));
+      await expect(runWithAwsAccount(A, copy)).rejects.toMatchObject({ code: '42501' });
+    }
+  });
+
+  it('the activity feed shows the security score of the chosen account only', async () => {
+    for (const [account, score] of [[A, 11], [B, 22]] as const) {
+      await admin.query('UPDATE risk_score_history SET overall_score = $3 WHERE organization_id = $1 AND aws_account_ref = $2', [org, await held('risk_score_history', account), score]);
+    }
+    const scores = async () => (await new ActivityFeedService(pool).getActivityFeed(org)).filter((e: any) => e.type === 'score').map((e: any) => e.message);
+    expect(await runWithAwsAccount(A, scores)).toEqual(['Security score updated · 11/100']);
+    expect(await runWithAwsAccount(B, scores)).toEqual(['Security score updated · 22/100']);
+  });
+
+  it('a risk snapshot is its connection\'s account\'s, also on a connection tagged with the workspace only', async () => {
+    const ref = await held('risk_score_history', B);
+    await admin.query('DELETE FROM risk_score_history WHERE organization_id = $1 AND aws_account_ref = $2', [org, ref]);
+    // As the daily job: the caller's own connection, tagged before any account was chosen.
+    const stored = await tagged(org, (client) => runWithAwsAccount(B, () => new RiskTrackingService(pool).storeDailySnapshot(org, client)));
+    expect(stored).toBe(true);
+    expect((await stamped(org, ['risk_score_history'])).risk_score_history).toEqual({ [A]: 1, [B]: 1 });
   });
 
   it('a scan of one account that finds nothing ends only that account\'s findings', async () => {
@@ -346,13 +394,16 @@ describe('two accounts in one workspace', () => {
       await new AccountSecurityFindingsRepository().reconcileScan(org, new Date(Date.now() + 1000), [], ['iam'], 'us-east-1', lease);
     });
     expect((await stamped(org, ['cost_recommendations'])).cost_recommendations).toEqual({ [A]: 2 });
-    const { rows } = await admin.query('SELECT aws_account_id AS a, status FROM account_security_findings WHERE organization_id = $1 ORDER BY 1', [org]);
-    expect(rows).toEqual([{ a: A, status: 'active' }, { a: B, status: 'resolved' }]);
+    const { rows } = await admin.query('SELECT aws_account_ref AS a, status FROM account_security_findings WHERE organization_id = $1 ORDER BY status', [org]);
+    expect(rows).toEqual([{ a: await held('account_security_findings', A), status: 'active' }, { a: await held('account_security_findings', B), status: 'resolved' }]);
   });
 
-  it('no account chosen: refused, never both; the risk history too, which has no row level security', async () => {
+  it('no account chosen: refused, never both; the risk history and framework results too', async () => {
     await expect(tagged(org, (c) => c.query('SELECT count(*) FROM aws_resources'))).rejects.toMatchObject({ code: 'DC409' });
     await expect(new RiskTrackingService(pool).getRiskScoreTrend(org)).rejects.toMatchObject({ code: 'DC409' });
+    for (const table of ['risk_score_history', 'compliance_check_evaluations', 'framework_evaluation_reconciliations']) {
+      await expect(tagged(org, (c) => c.query(`SELECT count(*) FROM ${table}`))).rejects.toMatchObject({ code: 'DC409' });
+    }
   });
 
   it('another workspace\'s account shows nothing of this one, and the choice does not outlive its connection', async () => {
