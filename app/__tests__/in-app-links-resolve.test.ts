@@ -18,10 +18,10 @@ const SCANNED = ['app/(app)', 'app/(auth)', 'components', 'lib']
 
 /** file:line → link, with the owner that fixes it. */
 const KNOWN_DEAD: Record<string, { link: string; owner: string }> = {
-  'app/(app)/admin/monitoring/page.tsx:464': { link: '/settings/monitoring', owner: 'legacy /admin/monitoring, flag off (C3-D12)' },
-  'app/(app)/admin/monitoring/page.tsx:551': { link: '/settings/monitoring', owner: 'legacy /admin/monitoring, flag off (C3-D12)' },
-  'app/(app)/admin/monitoring/page.tsx:564': { link: '/settings/monitoring', owner: 'legacy /admin/monitoring, flag off (C3-D12)' },
-  'app/(app)/admin/monitoring/page.tsx:746': { link: '/settings/monitoring', owner: 'legacy /admin/monitoring, flag off (C3-D12)' },
+  'app/(app)/admin/monitoring/page.tsx:481': { link: '/settings/monitoring', owner: 'legacy /admin/monitoring, flag off (C3-D12)' },
+  'app/(app)/admin/monitoring/page.tsx:568': { link: '/settings/monitoring', owner: 'legacy /admin/monitoring, flag off (C3-D12)' },
+  'app/(app)/admin/monitoring/page.tsx:582': { link: '/settings/monitoring', owner: 'legacy /admin/monitoring, flag off (C3-D12)' },
+  'app/(app)/admin/monitoring/page.tsx:765': { link: '/settings/monitoring', owner: 'legacy /admin/monitoring, flag off (C3-D12)' },
 }
 
 function walk(dir: string, keep: (f: string) => boolean, out: string[] = []): string[] {

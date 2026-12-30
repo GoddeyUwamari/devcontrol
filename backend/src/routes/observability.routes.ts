@@ -4,6 +4,8 @@ import { authenticateToken }
 import {
   ObservabilityReadinessService,
 } from '../services/observability-readiness.service'
+import { scopesFor }
+  from '../services/account-privacy'
 import intelligenceService
   from '../services/system-intelligence.service'
 
@@ -43,7 +45,8 @@ router.get(
 
       res.json({
         success: true,
-        data: result,
+        // The scopes name the connected account: last four digits for a non-owner.
+        data: scopesFor(req.user?.role, result),
         connected: result.connected,
       })
     } catch (err) {

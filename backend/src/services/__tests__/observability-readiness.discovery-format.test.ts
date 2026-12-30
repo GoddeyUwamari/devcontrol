@@ -15,7 +15,7 @@ import {
   DISCOVERY_ERROR_SEPARATOR,
   evaluateDiscoveryGate,
 } from '../observability-readiness.service';
-import { DISCOVERY_FAILED_MESSAGE } from '../awsResourceDiscovery';
+import { publicErrorText } from '../error-reference';
 import { PLATFORM_AWS_UNAVAILABLE_MESSAGE } from '../platform-sts';
 import { DISCOVERY_WARNING_TRUNCATED_INDEX, joinDiscoveryMessage, splitDiscoveryMessage } from '../discovery-warnings';
 
@@ -26,7 +26,7 @@ const source = readFileSync(join(__dirname, '..', 'awsResourceDiscovery.ts'), 'u
  * from REGIONAL_LISTINGS (one shared helper for every region), read here from the
  * table itself.
  */
-const REGIONAL_PUSH = 'ctx.errors.push(`${prefix}: ${error.message}`)';
+const REGIONAL_PUSH = 'ctx.errors.push(`${prefix}: ${inventoryStepCode(ctx, prefix, error)}`)';
 const regionalPrefixes = [...source.matchAll(/^\s+(?:\w+|'[\w-]+'): \{ label: '[^']+', prefix: '([^']+)' \},$/gm)].map((m) => `${m[1]}: `);
 
 describe('readiness discovery gate -- pinned to runDiscovery() error format', () => {
@@ -35,8 +35,8 @@ describe('readiness discovery gate -- pinned to runDiscovery() error format', ()
     const prefixed = [...source.matchAll(/errors\.push\(`([^`$]+?: )\$\{/g)].map(m => m[1]);
     const regional = source.split(REGIONAL_PUSH).length - 1;
     // The one bare push: a multi-region scan in which no region could be checked, with
-    // the fixed approved message, which the gate fails closed on (see the fatal test below).
-    const bare = source.split('errors.push(DISCOVERY_FAILED_MESSAGE)').length - 1;
+    // a code's fixed text and reference, which the gate fails closed on (see the fatal test below).
+    const bare = source.split('errors.push(allRegionsFailedMessage(').length - 1;
 
     // Every push is a recognized template shape, or that one fixed message.
     expect(pushes.length).toBeGreaterThan(0);
@@ -76,8 +76,8 @@ describe('readiness discovery gate -- pinned to runDiscovery() error format', ()
   });
 
   it('a fatal error is written as a fixed unprefixed message, which the gate treats as unrecognized', () => {
-    expect(source).toMatch(/SET status = \$1, completed_at = NOW\(\), error_message = \$2[\s\S]{0,80}\['failed', fatalDiscoveryErrorMessage\(error\), jobId\]/);
-    for (const errorMessage of [DISCOVERY_FAILED_MESSAGE, PLATFORM_AWS_UNAVAILABLE_MESSAGE]) {
+    expect(source).toMatch(/SET status = \$1, completed_at = NOW\(\), error_message = \$2[\s\S]{0,80}\['failed', fatalDiscoveryErrorMessage\(error, organizationId\), jobId\]/);
+    for (const errorMessage of [publicErrorText({ code: 'connection_failed', reference: 'DC-BCDFGHJKLMNP' }), PLATFORM_AWS_UNAVAILABLE_MESSAGE]) {
       const run = { id: 'run', status: 'failed' as const, startedAt: new Date(), completedAt: new Date(), resourceTypes: ['ec2', 'rds'], errorMessage };
       for (const type of ['ec2', 'rds'] as const) {
         expect(evaluateDiscoveryGate(run, type)).toEqual({ kind: 'error', reason: 'the latest discovery run failed with an unrecognized error' });

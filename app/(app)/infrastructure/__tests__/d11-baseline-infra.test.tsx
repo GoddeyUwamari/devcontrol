@@ -142,29 +142,31 @@ describe('D11 baseline: Infrastructure limit prompt and Starter banner, not held
 })
 
 describe('D11 baseline: scan / sync failure toasts, not held (FD-8 keeps every one of these)', () => {
+  const SERVER_TEXT = 'AWS is limiting requests right now. This is temporary. Wait a few minutes, then try again. Reference: DC-BCDFGHJKLMNP.'
   const FAILURES = [
     ['a bare 402', reject(402)],
     ['a 402 with a resource-limit body, no hold reason', reject(402, NOT_HELD_402)],
     ['a 402 with some other body', reject(402, { success: false, code: 'TIER_REQUIRED', details: { requiredTier: 'pro', message: 'This feature is on the Optimization Engine plan.' }, upgrade: { url: '/settings/billing?upgrade=pro' } })],
-    ['a 500', reject(500, { success: false, error: 'boom' })],
+    ['a 500', reject(500, { success: false, error: SERVER_TEXT })],
   ] as const
 
   for (const [label, failure] of FAILURES) {
-    it(`V2 Scan now, ${label}: "Scan failed — check your AWS connection"${label.includes('402') ? '; the limit prompt appears' : ''}`, async () => {
+    const text = label === 'a 500' ? SERVER_TEXT : label.includes('resource-limit') ? 'Resource limit reached' : "The scan didn't finish. Try again in a few minutes."
+    it(`V2 Scan now, ${label}: the server's text, else T11 (PR-P2b)${label.includes('402') ? '; the limit prompt appears' : ''}`, async () => {
       m.responses['POST /api/services/discover'] = failure
       await show(true)
       fireEvent.click(screen.getAllByRole('button', { name: /Scan now/ })[0])
-      await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Scan failed — check your AWS connection'))
+      await waitFor(() => expect(toast.error).toHaveBeenCalledWith(text))
       expect(toast.error).toHaveBeenCalledTimes(1)
       if (label.includes('402')) expect(box(P.infraOverLimit).text).toBe(`⚠️${P.infraOverLimit}Upgrade plan`)
       else expect(screen.queryByText(P.infraOverLimit)).toBeNull()
     })
 
-    it(`legacy Sync AWS, ${label}: "Sync failed — check your AWS connection"`, async () => {
+    it(`legacy Sync AWS, ${label}: the server's text, else T11 (PR-P2b)`, async () => {
       m.responses['POST /api/services/discover'] = failure
       await show(false)
       fireEvent.click(screen.getAllByRole('button', { name: /Sync AWS|Scan My AWS/ })[0])
-      await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Sync failed — check your AWS connection'))
+      await waitFor(() => expect(toast.error).toHaveBeenCalledWith(text))
       expect(toast.error).toHaveBeenCalledTimes(1)
     })
   }

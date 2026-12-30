@@ -17,6 +17,7 @@ import { useComplianceFrameworks, useComplianceScans } from '@/lib/hooks/useComp
 import { useAccountSecurityFindings } from '@/lib/hooks/useAccountSecurityFindings'
 import { anomalyService } from '@/lib/services/anomaly.service'
 import awsServicesService from '@/lib/services/aws-services.service'
+import { incompleteScanText, scanFailureText } from '@/lib/scan-failure'
 import { demoModeService } from '@/lib/services/demo-mode.service'
 import { accountSecurityFindingsService, DerivedFindingStatus, FrameworkMapping } from '@/lib/services/account-security-findings.service'
 import type { AnomalyDetection } from '@/types/anomaly.types'
@@ -394,9 +395,11 @@ function SecurityContent() {
         queryClient.invalidateQueries({ queryKey: ['risk-score-current'] }),
         queryClient.invalidateQueries({ queryKey: ['risk-score-trend'] }),
       ])
-      toast.success(`Scan complete — ${result.discovered} resources discovered`)
-    } catch {
-      toast.error('Scan failed — check your AWS connection')
+      const incomplete = incompleteScanText(result)
+      if (incomplete) toast.warning(incomplete)
+      else toast.success(`Scan complete — ${result.discovered} resources discovered`)
+    } catch (error) {
+      toast.error(scanFailureText(error))
     } finally {
       setIsScanning(false)
     }

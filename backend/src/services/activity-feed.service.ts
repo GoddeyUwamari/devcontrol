@@ -19,6 +19,7 @@ import { PLAN_GATED_COST_ISSUES, visibleCostFindingSql } from './cost-finding-vi
 import { costFindingAudience, publicCostMetadata, type CostFindingAudience } from './public-cost-finding';
 import { awsEstimatePhrase, awsMonthlyFigure } from './aws-estimate-figure';
 import { ANOMALY_DETECTION_ACTIVE } from './anomaly-detection.service';
+import { awsErrorForLog } from '../utils/aws-error-log';
 
 export type ActivityEventType = 'sync' | 'optimization' | 'security' | 'score' | 'anomaly';
 
@@ -66,7 +67,7 @@ export class ActivityFeedService {
     try {
       return await fn();
     } catch (error: any) {
-      console.warn(`[Activity Feed] Skipping source "${label}":`, error.message);
+      console.warn(`[Activity Feed] Skipping source "${label}":`, awsErrorForLog(error));
       return [];
     }
   }

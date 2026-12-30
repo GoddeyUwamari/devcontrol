@@ -2,11 +2,13 @@
  * Multi-region PR-6 (plan counts, default VPCs, rows kept after a downgrade or a billing hold):
  * every new string, copied verbatim from the locked mock (pr6-mock-locked/render.tsx, `P`, round 2.2,
  * locked 2026-12-14). Same keys as the mock. No rewording: change a string only with a new lock.
+ * regionsCounted is not from the mock: L7, founder ruling F1 (2026-12-27).
  *
  * Where each one is shown:
  *   rowDefaultVpc / rowNotOnPlan / rowHold   All resources row note (Issue cell) and the row details panel
  *   listNotOnPlan / holdLine                 All resources line under the header (unfiltered)
  *   filteredNotOnPlan / filteredHold         All resources header suffix (filtered)
+ *   regionsCounted                           Billing usage (plans with a limit) and Connect AWS, before connecting (L7, F2)
  *   billingDefaultVpc / billingNotOnPlan / holdLine / billingOverLimit / billingOverLimitHold   Billing usage
  *   updateBilling                            action after the hold lines (Customer Portal; owners/admins, billable)
  *   upgradeKeepCurrent                       link after the not-on-plan lines (actions.showUpgrade, not held)
@@ -34,6 +36,7 @@ export const PLAN_COUNT_COPY = {
   infraOverLimit: 'You\'ve reached your plan\'s resource limit. Scheduled scans continue; upgrade your plan to scan on demand again.',
   infraOverLimitHold: 'You\'ve reached your plan\'s resource limit. Scheduled scans continue; on-demand scans are paused while your payment needs attention.',
   billingOverLimit: 'You\'re over your plan\'s resource limit, so Scan now is paused. Upgrade your plan to scan on demand again.',
+  regionsCounted: 'Your plan\'s resource limit counts resources in every AWS Region DevControl scans, not only your home Region.',
 } as const
 
 export type NotCountedReason = 'default_vpc' | 'not_on_plan' | 'billing_hold'

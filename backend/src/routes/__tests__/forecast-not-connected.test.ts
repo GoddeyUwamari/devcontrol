@@ -187,11 +187,11 @@ describe('a connected account: unchanged', () => {
     expect(controllerErrors()).toHaveLength(1);
   });
 
-  it('a plain Error with the same AWS_NOT_CONNECTED prefix (a client without credentials) stays a 500: matched by class, not text', async () => {
+  it('a plain Error (a client without credentials: DevControl\'s own code) stays a 500: matched by class, not text', async () => {
     const org = await orgIn('pro', 'connected');
     const aws = watchAws();
     // An instance with no Cost Explorer client: customerCostExplorer() throws the
-    // real Error('AWS_NOT_CONNECTED: no organization AWS credentials ...').
+    // real Error('COST_CLIENT_MISSING: no organization AWS credentials ...').
     aws.createForOrg.mockResolvedValue(new AWSCostService(appPool));
 
     const res = await getForecast(org);
@@ -203,7 +203,7 @@ describe('a connected account: unchanged', () => {
       // A plain Error, by name and its leading code only (S-1: never the rest of the message):
       // not AwsAccountNotConnectedError, which would log as
       // 'AwsAccountNotConnectedError (tag=AWS_NOT_CONNECTED, code=AWS_NOT_CONNECTED)'.
-      ['[Forecast Controller] Error:', 'Error (tag=AWS_NOT_CONNECTED)'],
+      ['[Forecast Controller] Error:', 'Error (tag=COST_CLIENT_MISSING)'],
     ]);
   });
 

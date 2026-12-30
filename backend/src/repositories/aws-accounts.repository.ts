@@ -138,6 +138,55 @@ export async function requireEligibleAwsAccount(db: AwsAccountsQueryable, organi
 }
 
 /**
+ * Retires the organization's AWS connection when its workspace is deleted, inside
+ * the caller's transaction, which must hold the organization's connection lock
+ * EXCLUSIVE (withConnectionChange, services/aws-connection-fence.ts). The row is
+ * kept with status 'disconnected', so it is no longer eligible: every fence, scan
+ * and reader then treats the organization as not connected. Returns how many rows
+ * were retired; zero (nothing connected) is normal.
+ *
+ * The row still holds UNIQUE(org_id) and UNIQUE(account_id), so no workspace can
+ * connect this AWS account until that row is released (a later change).
+ */
+export async function retireConnection(
+  client: { query(text: string, values?: unknown[]): Promise<{ rowCount: number | null }> },
+  organizationId: string,
+  requestedByUserId: string
+): Promise<number> {
+  const { rowCount } = await client.query(
+    `UPDATE aws_accounts
+        SET status = 'disconnected', disconnected_at = NOW(),
+            disconnect_requested_at = NOW(), disconnect_requested_by = $2
+      WHERE org_id = $1 AND status IN ('active', 'disconnecting')`,
+    [organizationId, requestedByUserId]
+  );
+  return rowCount ?? 0;
+}
+
+/**
+ * The unique constraints that mean "this AWS account is already connected
+ * somewhere", each with the database that reports it:
+ *   aws_accounts_account_id_unique  production (the full constraint, checked first)
+ *   aws_accounts_live_account_uidx  production (live rows only, 202611051200)
+ *   aws_accounts_account_id_key     the local stack and the test fixture
+ */
+const AWS_ACCOUNT_IN_USE_CONSTRAINTS: ReadonlySet<string> = new Set([
+  'aws_accounts_account_id_unique',
+  'aws_accounts_live_account_uidx',
+  'aws_accounts_account_id_key',
+]);
+
+/**
+ * Whether `err` is Postgres refusing an AWS account that another row already
+ * holds. By SQLSTATE and constraint name only: the error's `detail` holds the
+ * account ID and must not be read, logged or returned.
+ */
+export function isAwsAccountInUseViolation(err: unknown): boolean {
+  const { code, constraint } = (err ?? {}) as { code?: unknown; constraint?: unknown };
+  return code === '23505' && typeof constraint === 'string' && AWS_ACCOUNT_IN_USE_CONSTRAINTS.has(constraint);
+}
+
+/**
  * How many eligible accounts the organization has. Selects none of them, so
  * it does not fail on more than one.
  */

@@ -180,7 +180,8 @@ export const CONNECTION_CHANGE_LOCK_TIMEOUT_MS = 15 * 1000;
  * organization's connection lock EXCLUSIVE: for the statement(s) that change
  * which aws_accounts row is the active connection (the connect INSERT; PR C's
  * disconnect). It waits for every in-flight fenced write (at most
- * `lockTimeoutMs`, after which it fails with lock_not_available, 55P03, and
+ * `lockTimeoutMs`, a limit on each lock wait, `fn`'s own included, not on the
+ * whole transaction; it then fails with lock_not_available, 55P03, and
  * changes nothing); every fence that starts after it commits sees the new row.
  */
 export async function withConnectionChange<T>(

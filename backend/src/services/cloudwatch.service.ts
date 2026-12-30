@@ -1,6 +1,6 @@
 import { CloudWatchClient, GetMetricStatisticsCommand } from '@aws-sdk/client-cloudwatch'
 import { ECSClient, DescribeServicesCommand } from '@aws-sdk/client-ecs'
-import { ecsCouldntCheck, evaluateEcsServiceState, isEcsNeutralState, legacyEcsReasonOf, legacyEcsStatusOf, type EcsServiceHealthDetail, type EcsServiceState } from './ecs-service-health'
+import { ecsCouldntCheck, evaluateEcsServiceState, isEcsNeutralState, legacyEcsReasonOf, legacyEcsStatusOf, type EcsServiceHealthDetail, type EcsNeutralState } from './ecs-service-health'
 import { EKSClient, DescribeClusterCommand } from '@aws-sdk/client-eks'
 import { EKS_NEUTRAL_LIFECYCLES, eksClusterStillExists, eksCountOf, eksLifecycleSplitOf, eksDetailForError, evaluateEksClusterState, isEksCountedOnDashboard, legacyEksReasonOf, legacyEksStatusOf, type EksClusterHealthDetail, type EksNeutralLifecycle } from './eks-cluster-health'
 import { isCouldntCheckRow } from './couldnt-check-row'
@@ -8,6 +8,7 @@ import { EC2Client, paginateDescribeVolumeStatus, VolumeStatusItem } from '@aws-
 import { RDSClient } from '@aws-sdk/client-rds'
 import { AWSClientFactory, type CreateClientsOptions } from './aws-client-factory.service'
 import { isPlatformAwsCredentialsUnavailable } from './platform-sts'
+import { classifyAwsFailure } from './aws-connection-failure'
 import { pool } from '../config/database'
 import awsCostService from './aws-cost.service'
 import { awsConnectionIdentity, findEligibleAwsAccount, hasEligibleAwsAccount } from '../repositories/aws-accounts.repository'
@@ -374,8 +375,19 @@ export const EKS_DESCRIBE_CONCURRENCY = 5
 // evaluated fleet's monitored resources -- see computeMetrics().
 export type CloudWatchSystemStatus = 'healthy' | 'degraded' | 'critical' | 'down'
 
-const isEcsStateRow = (row: Pick<CloudWatchServiceHealth, 'resourceType' | 'ecs'>, state: EcsServiceState) =>
-  row.resourceType === 'ecs' && row.ecs?.state === state
+// healthSummary.ecs's count for each neutral state. Typed on the one list (ECS_NEUTRAL_STATES), so a
+// state added there doesn't compile until it has a count here.
+const ECS_SUMMARY_KEY: Record<EcsNeutralState, keyof CloudWatchHealthSummary['ecs']> = { scaled_to_zero: 'scaledToZero', deleting: 'deleting', inactive: 'inactive' }
+
+/** healthSummary.ecs: the ECS rows in each neutral state, by the shared rule (isEcsNeutralState). */
+function ecsNeutralCountsOf(rows: Pick<CloudWatchServiceHealth, 'resourceType' | 'ecs'>[]): CloudWatchHealthSummary['ecs'] {
+  const counts: CloudWatchHealthSummary['ecs'] = { scaledToZero: 0, deleting: 0, inactive: 0 }
+  for (const row of rows) {
+    const state = row.ecs?.state
+    if (row.resourceType === 'ecs' && isEcsNeutralState(state)) counts[ECS_SUMMARY_KEY[state]] += 1
+  }
+  return counts
+}
 
 /**
  * The complete-fleet healthSummary / systemStatus (see computeMetrics()). Only monitored
@@ -414,11 +426,7 @@ export function fleetHealthOf(
     critical: monitoredServices.filter((s) => s.status === 'critical').length,
     down: monitoredServices.filter((s) => s.status === 'down').length,
     monitored: monitoredServices.length,
-    ecs: {
-      scaledToZero: monitoredServices.filter((s) => isEcsStateRow(s, 'scaled_to_zero')).length,
-      deleting: monitoredServices.filter((s) => isEcsStateRow(s, 'deleting')).length,
-      inactive: monitoredServices.filter((s) => isEcsStateRow(s, 'inactive')).length,
-    },
+    ecs: ecsNeutralCountsOf(monitoredServices),
     ...(eksNeutral ? { eks: eksNeutral } : {}),
   }
   const systemStatus: CloudWatchSystemStatus = monitoredServices.some((s) => s.status === 'down')
@@ -1027,6 +1035,8 @@ export interface SloResourceObservation {
   // PR-5b (M-5): how each CloudWatch query of the SLO read ended, by metric key (getMetricStat:
   // complete, empty, or the failure). Present only when the reads were made.
   queryOutcomes?: Record<string, QueryOutcome>
+  // PR-P2b: the org has a connection, but its role couldn't be used: nothing was looked up or read.
+  connectionNotUsed?: true
   // PR-5b (FD-B, H-2): more than one non-terminated resource has this SLO's resource id and type. No
   // CloudWatch read was made (fail closed, whatever the multi-region setting): the regions they were
   // recorded in, de-duplicated, the home region first, then the others in order (none recorded: []).
@@ -2429,9 +2439,11 @@ export class CloudWatchService {
       // PR-5b (D14): the sweep's own clients, whose CloudWatch makes one attempt per request.
       clients = await AWSClientFactory.createClients(organizationId, MONITORING_CLIENT_OPTIONS)
     } catch (err) {
-      // null reads as "not connected"; the platform's own identity being
-      // unavailable is not that, so it propagates as an error instead.
-      if (isPlatformAwsCredentialsUnavailable(err)) throw err
+      // null says the connection can't be used, so only a connection that is proven
+      // broken (or gone) gives it. Anything else (AWS throttling, DevControl's own
+      // side) propagates, is never cached, and is answered as "couldn't check" (PR-P2b).
+      const { class: failure } = classifyAwsFailure(err)
+      if (failure !== 'connection_broken' && failure !== 'never_connected') throw err
       console.error('[CloudWatch] Failed to create AWS clients:', awsErrorForLog(err))
       return null
     }
@@ -3161,7 +3173,8 @@ export class CloudWatchService {
    *
    * Returns null when the org has no active/enabled AWS connection at all — the caller
    * (slo.service.ts) must not interpret that as "0% availability" or any other
-   * fabricated value.
+   * fabricated value. An org that has a connection whose role couldn't be used, for any
+   * reason, gets `connectionNotUsed` (check_failed), never null (PR-P2b).
    */
   async evaluateResourceForSlo(
     organizationId: string,
@@ -3174,10 +3187,11 @@ export class CloudWatchService {
       // PR-5b (D14): this SLO check's own clients, whose CloudWatch makes one attempt per request.
       clients = await AWSClientFactory.createClients(organizationId, MONITORING_CLIENT_OPTIONS)
     } catch (err) {
-      // null evaluates as aws_not_connected; see computeMetrics().
+      // null evaluates as aws_not_connected, which only an org with no account is.
       if (isPlatformAwsCredentialsUnavailable(err)) throw err
       console.error('[CloudWatch] SLO: failed to create AWS clients:', awsErrorForLog(err))
-      return null
+      if (classifyAwsFailure(err).class === 'never_connected') return null
+      return { resourceExists: true, monitored: false, uptime: null, avgLatencyMs: null, errorRatePercent: null, connectionNotUsed: true }
     }
     if (!clients.enabled) return null
 
@@ -3245,11 +3259,8 @@ export class CloudWatchService {
   }
 
   async hasConnectedAccount(organizationId: string): Promise<boolean> {
-    try {
-      return await hasEligibleAwsAccount(pool, organizationId)
-    } catch {
-      return false
-    }
+    // A read that fails is not "not connected": it propagates (PR-P2b B5).
+    return hasEligibleAwsAccount(pool, organizationId)
   }
 }
 

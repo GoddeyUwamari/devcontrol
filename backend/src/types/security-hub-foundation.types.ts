@@ -93,12 +93,16 @@ export interface SecurityHubFindingEvidence {
 export interface SecurityHubCapabilityResult {
   status: SecurityHubCapabilityStatus;
   checkedAt: string;
+  /** What services/error-reference.ts stores ("<code> <reference>"), never AWS's text. */
   error: string | null;
 }
 
+/**
+ * A standard as stored. Its catalog ARN names no account; the subscription ARN does,
+ * so it is no longer kept (rows stored before PR-P2 may still hold it).
+ */
 export interface SecurityHubStandardSummary {
   standardsArn: string;
-  standardsSubscriptionArn: string;
   name: string;
   enabled: boolean;
 }
@@ -148,6 +152,9 @@ export interface FrameworkReadinessResult {
   capabilityStatus: SecurityHubCapabilityStatus | null;
   standardEnabled: boolean | null;
   evaluatedAt: string | null;
+  /** Set when Security Hub could not be read: the stable code and the reference support can look up. */
+  errorCode?: string;
+  errorReference?: string;
   coverage: FrameworkCoverage;
   controls: FrameworkControlResult[];
 }

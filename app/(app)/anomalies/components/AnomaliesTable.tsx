@@ -10,7 +10,7 @@
  */
 import { Fragment } from 'react'
 import { cn } from '@/lib/utils'
-import type { AnomalyDay } from '@/lib/services/cost-anomalies.service'
+import { type AnomalyDay, accountKeyOf } from '@/lib/services/cost-anomalies.service'
 import {
   type AnomalyGroup, dayLabel, formatMoney, formatPct, formatSignedMoney, groupDaysLabel, serviceLabel, statusesBeforeWithdrawal, withdrawnPanelNote,
   withdrawnSentence,
@@ -32,7 +32,7 @@ function Chevron({ open }: { open: boolean }) {
 
 export function AnomaliesTable({ groups, accountName, expanded, onToggle, onOpen, emptyText }: {
   groups: AnomalyGroup[]
-  accountName: (awsAccountId: string) => string
+  accountName: (accountKey: string) => string
   expanded: ReadonlySet<string>
   onToggle: (key: string) => void
   onOpen: (group: AnomalyGroup) => void
@@ -88,7 +88,7 @@ export function AnomaliesTable({ groups, accountName, expanded, onToggle, onOpen
                     ) : <span className="mr-1.5 inline-block w-4 align-middle" />}
                     <span className="align-middle">{label}</span>
                   </td>
-                  <td className={cn(TD, 'py-3.5', withdrawn ? 'text-ink-muted' : 'text-slate-700')}>{accountName(g.awsAccountId)}</td>
+                  <td className={cn(TD, 'py-3.5', withdrawn ? 'text-ink-muted' : 'text-slate-700')}>{accountName(accountKeyOf(g))}</td>
                   <td className={cn(TD, 'whitespace-nowrap py-3.5', withdrawn ? 'text-ink-muted' : 'text-slate-700')}>{groupDaysLabel(g)}</td>
                   {withdrawn ? (
                     <td colSpan={4} className={cn(TD, 'py-3.5 text-ink-muted')} data-testid="withdrawn-sentence">
@@ -149,7 +149,7 @@ function DayRow({ d, withdrawn }: { d: AnomalyDay; withdrawn: boolean }) {
 /** The phone list (mock Phone): one tappable card per group. */
 export function AnomaliesList({ groups, accountName, onOpen, emptyText }: {
   groups: AnomalyGroup[]
-  accountName: (awsAccountId: string) => string
+  accountName: (accountKey: string) => string
   onOpen: (group: AnomalyGroup) => void
   emptyText: string
 }) {
@@ -172,7 +172,7 @@ export function AnomaliesList({ groups, accountName, onOpen, emptyText }: {
               <span className="mb-1.5 flex items-center gap-2">
                 <SeverityPill severity={g.severity} size="phone" struck={withdrawn} />
                 <span className="text-card-title font-semibold text-ink">{serviceLabel(g.service)}</span>
-                <span className="text-meta text-ink-muted">· {accountName(g.awsAccountId)}</span>
+                <span className="text-meta text-ink-muted">· {accountName(accountKeyOf(g))}</span>
               </span>
               <span className="mb-0.5 block text-meta text-ink-muted">{groupDaysLabel(g)}</span>
               {withdrawn ? (

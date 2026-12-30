@@ -33,6 +33,11 @@ export function formatTime(iso: string): string {
   return `${monthDay(d.toISOString().slice(0, 10))}, ${hh}:${mm} UTC`;
 }
 
+/** "Nov 15, 2026" (the UTC day of an instant). */
+export function formatDateWithYear(iso: string): string {
+  return monthDay(new Date(iso).toISOString().slice(0, 10), true);
+}
+
 /** "Nov 15" (the UTC day of an instant). */
 export function formatDate(iso: string): string {
   return monthDay(new Date(iso).toISOString().slice(0, 10));

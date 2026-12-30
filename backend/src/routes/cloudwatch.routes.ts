@@ -4,7 +4,10 @@ import { cloudWatchService } from '../services/cloudwatch.service'
 import { isPlatformAwsCredentialsUnavailable, PLATFORM_AWS_UNAVAILABLE_MESSAGE } from '../services/platform-sts'
 import { clampPageSize, decodeCursor, paginateServices, InvalidCursorError } from '../services/cloudwatch-pagination.util'
 import { partialPageCheckResults } from '../services/check-results-by-type'
+import { accountIdFor } from '../services/account-privacy'
 import { awsErrorForLog } from '../utils/aws-error-log'
+import { isConnectionUseFailure } from '../services/aws-connection-failure'
+import { errorResponse, reportError } from '../services/error-reference'
 import { countEligibleAwsAccounts } from '../repositories/aws-accounts.repository'
 import { pool } from '../config/database'
 
@@ -21,7 +24,7 @@ router.get('/status', authenticateToken, async (req, res) => {
     const connected = await cloudWatchService.hasConnectedAccount(organizationId)
     res.json({ success: true, data: { connected } })
   } catch (err) {
-    console.error('[CloudWatch] Status error:', err)
+    console.error('[CloudWatch] Status error:', awsErrorForLog(err))
     res.status(500).json({ success: false, error: 'Failed to check connection status' })
   }
 })
@@ -42,8 +45,10 @@ router.get('/status', authenticateToken, async (req, res) => {
 // requested.
 //
 // With no metrics, `reason: 'connection_failed'` says the organization HAS an account but its
-// connection could not be used (e.g. AWS refused the role), as GET /api/observability/resources
-// does. Without it, no account is connected. Never on a successful response (frozen, D4).
+// connection is broken (e.g. AWS refused the role), as GET /api/observability/resources
+// does. Without it, no account is connected. A role that couldn't be used for any other
+// reason (AWS throttling, DevControl's own side) answers 503, never `connected: false` (PR-P2b).
+// Never on a successful response (frozen, D4).
 //
 // `checkResults` (additive): only when a counted resource couldn't be checked AND the page holds part
 // of the fleet, the whole fleet's results by type. Otherwise the response is exactly what it was.
@@ -78,10 +83,16 @@ router.get('/metrics', authenticateToken, async (req, res) => {
 
     const checkResults = partialPageCheckResults(metrics.services, services.length)
 
-    res.json({ success: true, data: { ...legacy, services, pagination, ...(checkResults ? { checkResults } : {}) }, connected: true })
+    // The cached sweep is shared by every role: the account is shortened here, on a copy, for a non-owner.
+    const accountId = accountIdFor(req.user?.role, legacy.accountId)
+
+    res.json({ success: true, data: { ...legacy, accountId, services, pagination, ...(checkResults ? { checkResults } : {}) }, connected: true })
   } catch (err) {
     if (isPlatformAwsCredentialsUnavailable(err)) {
       return res.status(503).json({ success: false, error: PLATFORM_AWS_UNAVAILABLE_MESSAGE })
+    }
+    if (isConnectionUseFailure(err)) {
+      return res.status(503).json(errorResponse(reportError('cloudwatch.metrics', err, { context: { org: req.user?.organizationId } })))
     }
     console.error('[CloudWatch] Metrics error:', awsErrorForLog(err))
     res.status(500).json({ success: false, error: 'Failed to fetch CloudWatch metrics' })

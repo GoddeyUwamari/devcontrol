@@ -185,7 +185,7 @@ export function ScheduleCard({ schedule, onEdit, onDelete, onToggle, onTest, onV
             </div>
             {getStatusBadge()}
             {schedule.last_run_error && (
-              <p className="text-xs text-red-600 mt-1 line-clamp-2">{schedule.last_run_error}</p>
+              <p className="text-xs text-red-600 mt-1">{schedule.last_run_error}</p>
             )}
           </div>
         )}

@@ -7,7 +7,7 @@
  * successful, empty observation so reconciliation retires its old rows, and
  * counting it would make "every detector failed" impossible to see.
  */
-import { getOptimizationRules, ISSUE_EC2_RESERVED_INSTANCE_OPPORTUNITY, ISSUE_RDS_OVERSIZED_INSTANCE } from '../config/optimization-rules';
+import { checkIssueFor, getOptimizationRules, ISSUE_EC2_RESERVED_INSTANCE_OPPORTUNITY, ISSUE_RDS_OVERSIZED_INSTANCE } from '../config/optimization-rules';
 import type { CreateRecommendationRequest } from '../types';
 import type { DetectorObservation } from './cost-optimization.service';
 import type { LowActivityCheckCounts } from './low-activity-evaluation';
@@ -136,7 +136,9 @@ function ruleIdForIssue(issue: string): string | null {
 /**
  * completed: every detector completed. partial: some completed, some failed.
  * failed: none completed, or none reported at all. Unknown resources are
- * counted and do not change the state.
+ * counted and do not change the state. An observation that is part of another
+ * issue's check (checkIssueFor) is no check of its own: its findings are added to
+ * that check's `detected`, and its unknown resources are that check's already.
  */
 export function summarizeDetectors(
   observations: DetectorObservation[],
@@ -144,13 +146,16 @@ export function summarizeDetectors(
   riRecommendations: CreateRecommendationRequest[],
   riFailureReason?: CheckFailureReason
 ): DetectorSummary {
+  const detectedFor = (issue: string) => observations
+    .filter((observation) => observation.success && checkIssueFor(observation.issue) === issue)
+    .reduce((sum, observation) => sum + observation.recommendations.length, 0);
   const checks: CostAnalysisCheck[] = observations
-    .filter((observation) => observation.issue !== ISSUE_RDS_OVERSIZED_INSTANCE)
+    .filter((observation) => observation.issue !== ISSUE_RDS_OVERSIZED_INSTANCE && checkIssueFor(observation.issue) === observation.issue)
     .map((observation) => ({
       rule_id: ruleIdForIssue(observation.issue),
       issue: observation.issue,
       outcome: observation.success ? 'complete' : 'failed',
-      detected: observation.success ? observation.recommendations.length : 0,
+      detected: observation.success ? detectedFor(observation.issue) : 0,
       // C3b (plan Q2): a check may count fewer than its unknown IDs, when another check of this scan counts the rest.
       unknown: observation.runUnknownCount ?? observation.unknownResourceIds?.length ?? 0,
       ...(observation.success ? {} : { failure_reason: observation.failureReason ?? 'error' }),

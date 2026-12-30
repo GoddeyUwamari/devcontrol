@@ -8,9 +8,11 @@
  * An allow-list: a stop is permitted only for a workflow that points at its
  * organization's ACTIVE EC2 "Idle Instance" finding for the same instance,
  * and only when that finding carries a positive marker,
- * metadata.rule_version, set to a version listed below. Only the multi-signal
- * low-activity rule sets that marker. A missing, unknown or older marker, a
- * missing finding, or a workflow with no finding at all is refused. The
+ * metadata.rule_version, set to a version listed below, together with the
+ * low-activity rule's own identity (metadata.rule names that rule). The version
+ * number alone is not enough: other rules number their versions too (EC2
+ * rightsizing is also at 2). A missing, unknown or older marker, another rule's
+ * marker, a missing finding, or a workflow with no finding at all is refused. The
  * finding's own evaluation must also be recent (FP2b-Q13): its
  * metadata.low_activity.evaluated_at no more than
  * LOW_ACTIVITY_STOP_EVIDENCE_MAX_AGE_HOURS old, so a row that survived a
@@ -20,9 +22,9 @@
  * never carried from one stage to the next.
  */
 import { ISSUE_EC2_IDLE_INSTANCE } from '../config/optimization-rules';
-import { LOW_ACTIVITY_STOP_EVIDENCE_MAX_AGE_HOURS } from '../config/low-activity-rule';
+import { LOW_ACTIVITY_STOP_EVIDENCE_MAX_AGE_HOURS, hasLowActivityRuleIdentity } from '../config/low-activity-rule';
 
-/** metadata.rule_version values whose findings may be acted on. Exact numbers only. */
+/** metadata.rule_version values of the low-activity rule whose findings may be acted on. Exact numbers only. */
 export const STOP_ELIGIBLE_IDLE_RULE_VERSIONS: readonly number[] = [2];
 
 /** Internal refusal text starts with this; callers only ever see the public message. */
@@ -62,7 +64,7 @@ export function isStopRefusal(message: unknown): boolean {
   return typeof message === 'string' && message.startsWith(STOP_NOT_ELIGIBLE_PREFIX);
 }
 
-/** The marker's own verdict: absent, present but not allowed, or allowed. */
+/** The marker's own verdict: absent, present but not allowed (another rule's included), or allowed. */
 export function judgeStopMarker(metadata: unknown): StopEligibility {
   if (metadata === null || typeof metadata !== 'object' || Array.isArray(metadata)) {
     return { eligible: false, reason: 'marker_missing' };
@@ -75,6 +77,8 @@ export function judgeStopMarker(metadata: unknown): StopEligibility {
   if (typeof version !== 'number' || !STOP_ELIGIBLE_IDLE_RULE_VERSIONS.includes(version)) {
     return { eligible: false, reason: 'marker_not_allowed' };
   }
+  // The number must be the low-activity rule's own: another rule's version 2 never permits a stop.
+  if (!hasLowActivityRuleIdentity(metadata)) return { eligible: false, reason: 'marker_not_allowed' };
   return { eligible: true };
 }
 

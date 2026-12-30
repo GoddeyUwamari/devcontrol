@@ -9,13 +9,15 @@
  * permissions), Active and still analysing (PR-2), and the strict parser (both finding spellings; unknown values kept as
  * 'unrecognized', never coerced; no AWS text carried).
  */
-import { GetEC2InstanceRecommendationsCommand, GetEnrollmentStatusCommand } from '@aws-sdk/client-compute-optimizer';
+import { GetEC2InstanceRecommendationsCommand, GetEnrollmentStatusCommand, GetIdleRecommendationsCommand } from '@aws-sdk/client-compute-optimizer';
 import {
   ComputeOptimizerEc2Source,
   classifyComputeOptimizerError,
   computeOptimizerAvailableIn,
   enrollmentValueOf,
   ENROLLMENT_SETTLE_MS,
+  IDLE_RECOMMENDATIONS_PAGE_SIZE,
+  parseIdleRecommendation,
   parseInstanceRecommendation,
 } from '../compute-optimizer-ec2-source';
 import { COMPUTE_OPTIMIZER_UNAVAILABLE_REGIONS } from '../../config/ec2-rightsizing-rule';
@@ -30,13 +32,16 @@ function awsError(name: string, status?: number): Error {
   return error;
 }
 
-/** A fake Compute Optimizer client: enrollment status and recommendation pages, each replaceable. */
-function fakeComputeOptimizer(answers: { enrollment?: () => unknown; pages?: Array<() => unknown> } = {}) {
+/** A fake Compute Optimizer client: enrollment status, recommendation pages and idle pages, each replaceable. The last page repeats. */
+function fakeComputeOptimizer(answers: { enrollment?: () => unknown; pages?: Array<() => unknown>; idlePages?: Array<() => unknown> } = {}) {
+  const idlePages = answers.idlePages ?? [() => ({ idleRecommendations: [] })];
+  let idlePage = 0;
   const pages = answers.pages ?? [() => ({ instanceRecommendations: [] })];
   let page = 0;
   const send = jest.fn(async (command: unknown) => {
     if (command instanceof GetEnrollmentStatusCommand) return (answers.enrollment ?? (() => ({ status: 'Active' })))();
     if (command instanceof GetEC2InstanceRecommendationsCommand) return pages[Math.min(page++, pages.length - 1)]();
+    if (command instanceof GetIdleRecommendationsCommand) return idlePages[Math.min(idlePage++, idlePages.length - 1)]();
     throw new Error('unexpected command');
   });
   const names = () => send.mock.calls.map(([c]) => (c as object).constructor.name);
@@ -103,8 +108,8 @@ describe('enrollment and availability states', () => {
   it('PR-2: Active, updated less than 24 hours ago, is still analysing (active_not_ready); the listing is still read', async () => {
     const now = new Date('2026-12-14T12:00:00.000Z');
     const client = fakeComputeOptimizer({ enrollment: () => ({ status: 'Active', lastUpdatedTimestamp: new Date(now.getTime() - ENROLLMENT_SETTLE_MS + 1) }) });
-    expect(await new ComputeOptimizerEc2Source(client).read({ region: 'us-east-1', now })).toEqual({ state: 'available', enrollment: 'active_not_ready', records: [], resourceErrorIdentifiers: [] });
-    expect(client.names()).toEqual(['GetEnrollmentStatusCommand', 'GetEC2InstanceRecommendationsCommand']);
+    expect(await new ComputeOptimizerEc2Source(client).read({ region: 'us-east-1', now })).toEqual({ state: 'available', enrollment: 'active_not_ready', records: [], idleRecords: [], resourceErrorIdentifiers: [], idleResourceErrorIdentifiers: [] });
+    expect(client.names()).toEqual(['GetEnrollmentStatusCommand', 'GetEC2InstanceRecommendationsCommand', 'GetIdleRecommendationsCommand']);
   });
 
   it('PR-2: Active for exactly 24 hours, or with no update time, is active', async () => {
@@ -177,8 +182,163 @@ describe('the recommendations read', () => {
       pages: [() => ({ instanceRecommendations: [], errors: [{ identifier: ARN('i-0aaaaaaaaaaaaaaaa'), code: 'SomeCode', message: 'free text from AWS' }] })],
     });
     const read = await new ComputeOptimizerEc2Source(client).read({ region: 'us-east-1' });
-    expect(read).toEqual({ state: 'available', enrollment: 'active', records: [], resourceErrorIdentifiers: [ARN('i-0aaaaaaaaaaaaaaaa')] });
+    expect(read).toEqual({ state: 'available', enrollment: 'active', records: [], idleRecords: [], resourceErrorIdentifiers: [ARN('i-0aaaaaaaaaaaaaaaa')], idleResourceErrorIdentifiers: [] });
     expect(JSON.stringify(read)).not.toMatch(/free text|SomeCode/);
+  });
+});
+
+describe('the idle read (C4b-on ON-4)', () => {
+  const E = 'GetEnrollmentStatusCommand';
+  const R = 'GetEC2InstanceRecommendationsCommand';
+  const I = 'GetIdleRecommendationsCommand';
+  const idle = (id: string) => ({ resourceArn: ARN(id), finding: 'Idle' });
+  const inputsOf = (client: ReturnType<typeof fakeComputeOptimizer>) =>
+    client.send.mock.calls.map(([c]) => c).filter((c): c is GetIdleRecommendationsCommand => c instanceof GetIdleRecommendationsCommand).map((c) => c.input);
+  const read = (client: ReturnType<typeof fakeComputeOptimizer>) => new ComputeOptimizerEc2Source(client).read({ region: 'us-east-1' });
+
+  it('AWS\'s documented page maximum for this call is 100, not the EC2 call\'s 1000', () => {
+    expect(IDLE_RECOMMENDATIONS_PAGE_SIZE).toBe(100);
+  });
+
+  it('one enrollment call, then every EC2 page, then every idle page (an empty page included), and nothing else', async () => {
+    const client = fakeComputeOptimizer({
+      pages: [() => ({ instanceRecommendations: [], nextToken: 'r2' }), () => ({ instanceRecommendations: [] })],
+      idlePages: [
+        () => ({ idleRecommendations: [idle('i-0aaaaaaaaaaaaaaaa')], nextToken: 'i2' }),
+        () => ({ idleRecommendations: [], nextToken: 'i3' }),
+        () => ({ idleRecommendations: [idle('i-0bbbbbbbbbbbbbbbb')] }),
+      ],
+    });
+    const result = await read(client);
+    expect(client.names()).toEqual([E, R, R, I, I, I]);
+    expect(result).toMatchObject({ state: 'available', records: [] });
+    expect(result.state === 'available' && result.idleRecords.map((r) => r.instanceArn)).toEqual([ARN('i-0aaaaaaaaaaaaaaaa'), ARN('i-0bbbbbbbbbbbbbbbb')]);
+    // Exact inputs: the EC2 filter on every page, and never accountIds, resourceArns or orderBy.
+    const base = { filters: [{ name: 'ResourceType', values: ['EC2Instance'] }], maxResults: 100 };
+    expect(inputsOf(client)).toEqual([{ ...base, nextToken: undefined }, { ...base, nextToken: 'i2' }, { ...base, nextToken: 'i3' }]);
+    for (const input of inputsOf(client)) expect(Object.keys(input).sort()).toEqual(['filters', 'maxResults', 'nextToken']);
+  });
+
+  it.each([[{}], [undefined]])('an answer with no list (%p) is read in full, with no idle instance', async (answer) => {
+    const client = fakeComputeOptimizer({ idlePages: [() => answer] });
+    expect(await read(client)).toEqual({ state: 'available', enrollment: 'active', records: [], idleRecords: [], resourceErrorIdentifiers: [], idleResourceErrorIdentifiers: [] });
+    expect(client.names()).toEqual([E, R, I]);
+  });
+
+  it('a token AWS keeps repeating stops at the page limit: too many resources, never partial evidence', async () => {
+    const client = fakeComputeOptimizer({
+      pages: [() => ({ instanceRecommendations: [{ instanceArn: ARN('i-0aaaaaaaaaaaaaaaa'), finding: 'OPTIMIZED' }] })],
+      idlePages: [() => ({ idleRecommendations: [idle('i-0aaaaaaaaaaaaaaaa')], nextToken: 'again' })],
+    });
+    expect(await read(client)).toEqual({ state: 'couldnt_check', reason: 'too_many_resources' });
+    expect(client.names().filter((n) => n === I)).toHaveLength(100);
+  });
+
+  it.each([
+    ['AccessDeniedException', 403, { state: 'couldnt_check', reason: 'error', accessDenied: true }],
+    ['ThrottlingException', 429, { state: 'couldnt_check', reason: 'rate_limited' }],
+    ['TimeoutError', undefined, { state: 'couldnt_check', reason: 'timeout' }],
+    ['InternalServerException', 500, { state: 'couldnt_check', reason: 'error' }],
+    ['OptInRequiredException', 403, { state: 'not_enrolled' }],
+  ])('FD-3: %s on the idle call, on the first page or a later one, fails the whole read: the EC2 records are not returned', async (name, status, expected) => {
+    const pages = [() => ({ instanceRecommendations: [{ instanceArn: ARN('i-0aaaaaaaaaaaaaaaa'), finding: 'OVER_PROVISIONED' }] })];
+    const refuse = () => { throw awsError(name, status); };
+    const first = fakeComputeOptimizer({ pages, idlePages: [refuse] });
+    expect(await read(first)).toEqual(expected);
+    expect(first.names()).toEqual([E, R, I]);
+    const later = fakeComputeOptimizer({ pages, idlePages: [() => ({ idleRecommendations: [idle('i-0aaaaaaaaaaaaaaaa')], nextToken: 'i2' }), refuse] });
+    expect(await read(later)).toEqual(expected);
+    expect(later.names()).toEqual([E, R, I, I]);
+    const logged = warn.mock.calls.flat().join(' ');
+    expect(logged).toContain(`GetIdleRecommendations did not succeed (${name})`);
+    expect(logged).not.toMatch(/not authorized|\d{12}/);
+  });
+
+  it('errors[] on every idle page: identifiers only, in their own field, never mixed with the EC2 list (FD-C)', async () => {
+    const failed = (identifier: unknown) => ({ identifier, code: 'SomeCode', message: 'free text from AWS', resourceType: 'EC2Instance' });
+    const client = fakeComputeOptimizer({
+      pages: [() => ({ instanceRecommendations: [], errors: [failed(ARN('i-0cccccccccccccccc'))] })],
+      idlePages: [
+        () => ({ idleRecommendations: [idle('i-0dddddddddddddddd')], errors: [failed(ARN('i-0aaaaaaaaaaaaaaaa'))], nextToken: 'i2' }),
+        () => ({ idleRecommendations: [], errors: [failed(ARN('i-0bbbbbbbbbbbbbbbb')), failed(undefined), failed(''), failed(7), null] }),
+      ],
+    });
+    const result = await read(client);
+    expect(result).toMatchObject({
+      state: 'available',
+      resourceErrorIdentifiers: [ARN('i-0cccccccccccccccc')],
+      idleResourceErrorIdentifiers: [ARN('i-0aaaaaaaaaaaaaaaa'), ARN('i-0bbbbbbbbbbbbbbbb')],
+    });
+    // An entry is not an idle record.
+    expect(result.state === 'available' && result.idleRecords.map((r) => r.instanceArn)).toEqual([ARN('i-0dddddddddddddddd')]);
+    expect(JSON.stringify(result)).not.toMatch(/free text|SomeCode/);
+  });
+
+  it.each([
+    ['the EC2 listing failed', { pages: [() => { throw awsError('ThrottlingException', 400); }] }],
+    ['the EC2 listing stopped at its page limit', { pages: [() => ({ instanceRecommendations: [], nextToken: 'again' })] }],
+    ['enrollment is Inactive', { enrollment: () => ({ status: 'Inactive' }) }],
+    ['enrollment is Pending', { enrollment: () => ({ status: 'Pending' }) }],
+    ['the enrollment call failed', { enrollment: () => { throw awsError('AccessDeniedException', 400); } }],
+  ])('no idle call when %s', async (_label, answers) => {
+    const client = fakeComputeOptimizer(answers);
+    expect((await read(client)).state).not.toBe('available');
+    expect(client.names()).not.toContain(I);
+  });
+
+  describe('parseIdleRecommendation', () => {
+    const money = (currency: unknown, value: unknown) => ({ savingsOpportunityPercentage: 100, estimatedMonthlySavings: { currency, value } });
+    const raw = {
+      resourceArn: ARN('i-0aaaaaaaaaaaaaaaa'), resourceId: 'i-0aaaaaaaaaaaaaaaa', resourceType: 'EC2Instance', accountId: ACCOUNT,
+      finding: 'Idle', findingDescription: 'free text from AWS', lookBackPeriodInDays: 14, lastRefreshTimestamp: new Date('2026-12-20T01:02:03.000Z'),
+      savingsOpportunity: money('USD', 70.08), savingsOpportunityAfterDiscounts: money('USD', 61.5),
+      tags: [{ key: 'Owner', value: 'placeholder' }], utilizationMetrics: [{ name: 'CPU', statistic: 'Maximum', value: 1 }],
+    };
+
+    it('keeps exactly the six fields: no account ID field, tag or AWS text', () => {
+      expect(parseIdleRecommendation(raw)).toEqual({
+        instanceArn: ARN('i-0aaaaaaaaaaaaaaaa'), finding: 'idle', onDemand: { currency: 'USD', value: 70.08 }, afterDiscounts: { currency: 'USD', value: 61.5 },
+        lookBack: 14, lastRefresh: '2026-12-20T01:02:03.000Z',
+      });
+    });
+
+    it.each([
+      ['USD', money('USD', 12.5), { currency: 'USD', value: 12.5 }],
+      ['a real 0', money('USD', 0), { currency: 'USD', value: 0 }],
+      ['non-USD: kept as AWS sent it, never converted', money('CNY', 480.2), { currency: 'CNY', value: 480.2 }],
+      ['an unrecognized currency: no figure', money('EUR', 9), null],
+      ['another spelling: no figure', money('usd', 9), null],
+      ['a missing currency: no figure, never assumed USD', money(undefined, 9), null],
+      ['a missing value: no figure, never 0', money('USD', undefined), null],
+      ['a value that is not a finite number', money('USD', Number.NaN), null],
+      ['a value sent as text', money('USD', '9'), null],
+      ['no estimate', {}, null],
+      ['nothing', undefined, null],
+    ])('money, %s', (_label, amount, expected) => {
+      expect(parseIdleRecommendation({ ...raw, savingsOpportunity: amount }).onDemand).toEqual(expected);
+      expect(parseIdleRecommendation({ ...raw, savingsOpportunityAfterDiscounts: amount }).afterDiscounts).toEqual(expected);
+      // One figure never stands in for the other.
+      expect(parseIdleRecommendation({ ...raw, savingsOpportunity: amount }).afterDiscounts).toEqual({ currency: 'USD', value: 61.5 });
+    });
+
+    it.each([
+      ['Idle', 'idle'], ['Unattached', 'unattached'], ['Unused', 'unused'],
+      // Any letter case (FD-B): the live spelling is not known until G17.
+      ['IDLE', 'idle'], ['idle', 'idle'], ['UNATTACHED', 'unattached'], ['unused', 'unused'],
+      ['NotIdle', 'unrecognized'], ['NOT_IDLE', 'unrecognized'], [' Idle', 'unrecognized'], ['constructor', 'unrecognized'], ['toString', 'unrecognized'], ['', 'unrecognized'], [42, 'unrecognized'],
+      [undefined, null], [null, null],
+    ])('finding %p reads as %p', (finding, expected) => {
+      expect(parseIdleRecommendation({ ...raw, finding }).finding).toBe(expected);
+    });
+
+    it.each([[{}], [null], [undefined]])('an empty record (%p) is all null: nothing invented', (value) => {
+      expect(parseIdleRecommendation(value)).toEqual({ instanceArn: null, finding: null, onDemand: null, afterDiscounts: null, lookBack: null, lastRefresh: null });
+    });
+
+    it('a malformed ARN, look-back or date is null', () => {
+      expect(parseIdleRecommendation({ ...raw, resourceArn: 7, lookBackPeriodInDays: '14', lastRefreshTimestamp: new Date('nope') }))
+        .toMatchObject({ instanceArn: null, lookBack: null, lastRefresh: null });
+    });
   });
 });
 

@@ -139,7 +139,8 @@ async function asUser(organizationId: string, fn: (c: PoolClient) => Promise<unk
 
 beforeAll(async () => {
   // Production's devcontrol reads organizations (plan gates, demo check); the CI-built database grants only what admin migrations grant.
-  await grant('GRANT SELECT ON organizations TO devcontrol');
+  // UPDATE as in production (the app updates this table): the write guard's FOR KEY SHARE needs it.
+  await grant('GRANT SELECT, UPDATE ON organizations TO devcontrol');
 });
 
 afterAll(async () => {
@@ -542,6 +543,69 @@ describe('daily fallback: Cost Explorer requests per organization per day, credi
     expect(f.calls.credits.length).toBe(2);
     expect(await days(free)).toEqual([]);
     expect(await runs(free)).toEqual([]);
+  });
+
+  describe('a workspace deleted during the run (soft-delete PR 1)', () => {
+    const markDeleted = (id: string) => admin.query('UPDATE organizations SET deleted_at = NOW() WHERE id = $1', [id]);
+    const clean = { ran: true, summary: { organizations: 1, errors: 0 } };
+
+    it('before the first read: no Cost Explorer read, no row', async () => {
+      const pro = await org('pro');
+      const f = fakes([pro]);
+      expect(await runCostAnomalyDaily({ ...f.deps, findAccount: async () => { await markDeleted(pro); return f.deps.findAccount(); } }))
+        .toMatchObject({ ...clean, summary: { ...clean.summary, detectionRuns: 0, creditReads: 0 } });
+      expect(f.calls).toEqual({ trend: [], credits: [] });
+      expect(await runs(pro)).toEqual([]);
+    });
+
+    it.each([['succeeds', false], ['fails', true]])('during the trend read, which then %s: no credit read, no row', async (_label, fails) => {
+      const pro = await org('pro');
+      const f = fakes([pro]);
+      expect(await runCostAnomalyDaily({ ...f.deps, fetchTrend: async (o: string) => {
+        const read = await f.deps.fetchTrend(o);
+        await markDeleted(pro);
+        if (fails) throw new Error('AccessDenied');
+        return read;
+      } })).toMatchObject(clean);
+      expect(f.calls).toEqual({ trend: [pro], credits: [] });
+      expect(await days(pro)).toEqual([]);
+      expect(await runs(pro)).toEqual([]);
+    });
+
+    it('between the two reads: the credit read is not made', async () => {
+      const pro = await org('pro');
+      const f = fakes([pro]);
+      // The detection's own log line is the first thing after its transaction commits.
+      const deleting: Promise<unknown>[] = [];
+      let deletedOnce = false;
+      const source = { connect: async () => {
+        if (!deletedOnce && (await runs(pro)).length === 1) { deletedOnce = true; deleting.push(markDeleted(pro)); await Promise.all(deleting); }
+        return app.connect();
+      } } as never;
+      expect(await runCostAnomalyDaily({ ...f.deps, source })).toMatchObject({ ...clean, summary: { ...clean.summary, detectionRuns: 1, creditReads: 0 } });
+      expect(f.calls).toEqual({ trend: [pro], credits: [] });
+      expect((await runs(pro)).map((r) => r.kind)).toEqual(['detection']);
+    });
+
+    it.each([['succeeds', false], ['fails', true]])('during the credit read, which then %s: no credit row', async (_label, fails) => {
+      const pro = await org('pro');
+      const f = fakes([pro]);
+      expect(await runCostAnomalyDaily({ ...f.deps, fetchCredits: async (o: string) => {
+        const read = await f.deps.fetchCredits(o);
+        await markDeleted(pro);
+        if (fails) throw new Error('AccessDenied');
+        return read;
+      } })).toMatchObject(clean);
+      expect((await runs(pro)).map((r) => r.kind)).toEqual(['detection']);
+    });
+
+    it('the detector itself, as the listener after a cost fetch calls it, writes nothing', async () => {
+      const pro = await org('pro');
+      await markDeleted(pro);
+      expect(await detect(pro, trend({ S: spiky({ 0: 45 }) }))).toEqual({ outcome: 'skipped', reason: 'workspace_not_active' });
+      expect(await days(pro)).toEqual([]);
+      expect(await runs(pro)).toEqual([]);
+    });
   });
 
   it('a detection already done today by the piggyback costs the fallback no trend read', async () => {

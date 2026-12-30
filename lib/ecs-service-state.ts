@@ -24,8 +24,8 @@ export interface EcsView {
   capacityKinds: EcsCapacityKind[]
 }
 
-/** Each state's possible reasons, as the backend's rule produces them (EcsStateReason). */
-const REASONS: Record<EcsState, readonly string[]> = {
+/** Each state's possible reasons, as the backend's rule produces them (EcsStateReason); ecs-service-state-parity.test.ts fails if the two differ. */
+export const ECS_STATE_REASONS: Record<EcsState, readonly string[]> = {
   running: ['tasks_meet_desired'],
   scaled_to_zero: ['desired_zero'],
   degraded: ['tasks_below_desired', 'no_tasks_running', 'deployment_tasks_failing'],
@@ -39,10 +39,10 @@ const REASONS: Record<EcsState, readonly string[]> = {
 const LAUNCH_TYPES: readonly EcsLaunchType[] = ['fargate', 'fargate_spot', 'ec2', 'mixed', 'unknown']
 const KINDS: readonly EcsCapacityKind[] = ['fargate', 'fargate_spot', 'custom']
 
-const isState = (v: unknown): v is EcsState => typeof v === 'string' && Object.prototype.hasOwnProperty.call(REASONS, v)
+const isState = (v: unknown): v is EcsState => typeof v === 'string' && Object.prototype.hasOwnProperty.call(ECS_STATE_REASONS, v)
 
 function viewOf(state: unknown, stateReason: unknown, launchType: unknown, capacityKinds: unknown[]): EcsView | undefined {
-  if (!isState(state) || typeof stateReason !== 'string' || !REASONS[state].includes(stateReason)) return undefined
+  if (!isState(state) || typeof stateReason !== 'string' || !ECS_STATE_REASONS[state].includes(stateReason)) return undefined
   if (typeof launchType !== 'string' || !LAUNCH_TYPES.includes(launchType as EcsLaunchType)) return undefined
   const kinds = capacityKinds.filter((k): k is EcsCapacityKind => typeof k === 'string' && KINDS.includes(k as EcsCapacityKind))
   return { state, stateReason, launchType: launchType as EcsLaunchType, capacityKinds: [...new Set(kinds)] }
@@ -54,6 +54,7 @@ export function ecsViewFromMetricsRow(raw: any): EcsView | undefined {
   if (!raw || typeof raw !== 'object') return undefined
   const providers: Array<{ kind?: unknown; weight?: unknown; base?: unknown }> = Array.isArray(raw.capacityProviders) ? raw.capacityProviders.filter((p: unknown) => p && typeof p === 'object') : []
   // A provider with weight 0 and base 0 places no tasks; when none places any, every listed one counts.
+  // The backend's ecsPlacingKinds rule; ecs-service-state-parity.test.ts fails if the two differ.
   const placing = providers.filter((p) => (typeof p.weight === 'number' && p.weight > 0) || (typeof p.base === 'number' && p.base > 0))
   return viewOf(raw.state, raw.stateReason, raw.launchType, (placing.length > 0 ? placing : providers).map((p) => p.kind))
 }

@@ -50,6 +50,7 @@ import { AWSClientFactory } from '../../services/aws-client-factory.service'
 import awsCostService from '../../services/aws-cost.service'
 import { ensureSharedFixtureTable } from './shared-fixture-tables'
 import { deleteFleetOrgs, fakeClients, insertFleetOrg, maskRunDependent, mixedFleet, mixedMetrics } from './observability-fleet-fixture'
+import { brokenConnectionError } from '../../__tests__/helpers/aws-connection-errors'
 
 const EXPECTED_FILE = path.join(__dirname, '__fixtures__', 'observability-resources-payload.json')
 
@@ -173,7 +174,7 @@ it('returns exactly the pre-O2 bodies when table=1 is not sent', async () => {
   jest.restoreAllMocks()
 
   await okOrg('failed')
-  jest.spyOn(AWSClientFactory, 'createClients').mockRejectedValue(new Error('AWS_NOT_CONNECTED: org has not connected an AWS account'))
+  jest.spyOn(AWSClientFactory, 'createClients').mockRejectedValue(brokenConnectionError())
   record('failed', await get('/resources?range=1h&q=web'))
   jest.restoreAllMocks()
 

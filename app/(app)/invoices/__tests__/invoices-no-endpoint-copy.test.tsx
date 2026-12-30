@@ -7,8 +7,9 @@ import { describe, it, expect, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
+const answer = vi.hoisted(() => ({ status: 404 }))
 vi.mock('@/lib/api', () => ({
-  default: { get: vi.fn(async () => { throw Object.assign(new Error('HTTP 404'), { response: { status: 404 } }) }) },
+  default: { get: vi.fn(async () => { throw Object.assign(new Error(`HTTP ${answer.status}`), { response: { status: answer.status } }) }) },
 }))
 vi.mock('@/components/demo/demo-mode-toggle', () => ({ useDemoMode: () => false }))
 vi.mock('@/lib/demo/sales-demo-data', () => ({ useSalesDemo: (select?: (s: { enabled: boolean }) => unknown) => (select ? select({ enabled: false }) : { enabled: false }) }))
@@ -29,5 +30,23 @@ describe('/invoices when the invoices request fails', () => {
     // The status bar says the same, not a sync issue with a retry promise (CAT-3 Q2).
     expect(screen.getAllByText("Invoices aren't shown on this page yet")).toHaveLength(2)
     expect(container.textContent).not.toMatch(/sync issue|Next retry|Last successful sync/)
+  })
+})
+
+describe('PR-P2b F9: a refused request is about access, never about AWS', () => {
+  const show = (status: number) => {
+    answer.status = status
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    return render(<QueryClientProvider client={client}><InvoicesPage /></QueryClientProvider>).container
+  }
+  it('403: the approved sentence (T12), no offer to connect AWS', async () => {
+    const container = show(403)
+    expect(await screen.findByText("You don't have access to this workspace's invoices. Ask a workspace owner or admin.")).toBeTruthy()
+    expect(container.textContent).not.toMatch(/connect aws|unlock|connect your/i)
+  })
+  it('401: the same card as any other failure, no offer to connect AWS', async () => {
+    const container = show(401)
+    await screen.findAllByText("Invoices aren't shown on this page yet")
+    expect(container.textContent).not.toMatch(/connect aws|unlock/i)
   })
 })

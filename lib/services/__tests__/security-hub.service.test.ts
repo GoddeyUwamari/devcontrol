@@ -66,7 +66,7 @@ const capabilityPayload = {
   checkedAt: '2026-09-19T00:00:00.000Z',
   error: null,
   enabledStandards: [
-    { standardsArn: 'arn:std/cis', standardsSubscriptionArn: 'arn:sub/cis', name: 'CIS', enabled: true },
+    { key: 'cis-aws-foundations-benchmark/v/5.0.0', name: 'CIS', enabled: true },
   ],
 };
 

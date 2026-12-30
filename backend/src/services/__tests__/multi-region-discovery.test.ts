@@ -31,6 +31,7 @@ import { AWSResourceDiscoveryService, MultiRegionTiming, multiRegionAtStartOf } 
 import * as switchModule from '../../repositories/multi-region-switch.repository';
 import * as regionRunModule from '../region-run';
 import { AWSClientFactory } from '../aws-client-factory.service';
+import { organizationService } from '../organization.service';
 import costOptimizationService from '../cost-optimization.service';
 import { DISCOVERY_INTERRUPTED_MESSAGE, LeaseSession, LeaseTiming } from '../scan-session';
 import * as scanSessionModule from '../scan-session';
@@ -38,7 +39,9 @@ import { LeaseLostError, isLeaseLost } from '../scan-lease';
 import { AwsCallTimeoutError, DEFAULT_AWS_CALL_POLICY } from '../../utils/awsCallPolicy';
 import { OrphanedResourceDetectorService } from '../orphanedResourceDetector';
 import { ComplianceScannerService } from '../complianceScanner';
-import { DISCOVERY_FAILED_MESSAGE } from '../discovery-job-messages';
+import { publicDiscoveryErrorMessage } from '../discovery-job-messages';
+import { publicErrorMessage } from '../../config/public-error-messages';
+import { codedText } from '../../__tests__/helpers/aws-connection-errors';
 import { CostRecommendationsRepository } from '../../repositories/cost-recommendations.repository';
 import { ObservabilityReadinessService, evaluateDiscoveryGate } from '../observability-readiness.service';
 import * as foundation from '../../repositories/multi-region-foundation.repository';
@@ -511,9 +514,12 @@ describe('failure isolation: one region fails, the scan completes', () => {
     for (const region of SCAN_ORDER) expect(rows[region].last_scan_status).toBe('denied');
     const latest = await job(orgId);
     expect(latest.status).toBe('failed');
-    expect(latest.error_message).toContain(DISCOVERY_FAILED_MESSAGE);
+    // Every region met the same refusal, so that is the text; the job is shown exactly as answered live.
+    const shown = publicDiscoveryErrorMessage(latest.error_message);
+    expect(shown).toMatch(codedText('access_denied'));
     expect(latest.warnings).toContain('region_incomplete');
-    expect(result.errors).toContain(DISCOVERY_FAILED_MESSAGE);
+    expect(result.errors).toContain(shown);
+    expect(result.failed).toBe(true);
   }, 60_000);
 });
 
@@ -717,7 +723,7 @@ describe('Resource Explorer (A4, A5)', () => {
     const result = await service().discoverAllResources(orgId);
     const latest = await job(orgId);
     expect(latest.status).toBe('completed');
-    expect(latest.error_message).toBe('Resource Explorer: placeholder unauthorized');
+    expect(latest.error_message).toBe('Resource Explorer: aws_error');
     expect(latest.warnings).toEqual(['resource_explorer_failed']);
     expect(result.warnings).not.toContain('resource_explorer_no_view');
     // No Search after a failed GetIndex, nothing reconciled.
@@ -957,6 +963,9 @@ describe('R1: the home region\'s EC2 and RDS failures still reach the Operationa
     expect(onJob.status).toBe('completed');
     expect(onJob.warnings).toEqual(['region_incomplete']);
     expect(segments(onJob.error_message)).toEqual([expect.stringMatching(new RegExp(`^${type}: `))]);
+    // PR-P2 re-check R5: that step, and only it, has its line under the job's reference.
+    const references = (console.error as jest.Mock).mock.calls.map((args) => String(args[0])).filter((line) => line.startsWith('[ErrorReference] '));
+    expect(references).toEqual([expect.stringMatching(new RegExp(` surface=discovery\\.job code=access_denied .* step=${type} detail=`))]);
 
     jest.restoreAllMocks();
     quietConsole();
@@ -1010,7 +1019,7 @@ describe('R1: the home region\'s EC2 and RDS failures still reach the Operationa
     for (const j of jobs.filter((row) => row.status === 'completed')) {
       expect(segments(j.error_message).filter((segment) => /^(EC2|RDS): /.test(segment))).toEqual([]);
     }
-    expect(segments(jobs[1].error_message)).toEqual(['Cost analysis: cost boom']);
+    expect(segments(jobs[1].error_message)).toEqual(['Cost analysis: internal']);
   }, 120_000);
 });
 
@@ -1456,7 +1465,7 @@ describe('M-2 (PR 1b): the whole-scan deadline bounds the steps after the region
     // timeout is the job's warning: none is a job failure, and no lease was lost.
     // (R1, PR 1: the home region's RDS listing, not reached before its deadline, is in the
     // error text for the readiness gate; the job is still completed.)
-    const homeRds = 'RDS: REGION_DEADLINE: region us-east-1 ran past its deadline';
+    const homeRds = 'RDS: aws_unavailable';
     expect(await jobRow(orgId)).toEqual({
       status: 'completed', error_message: homeRds, compliance_scan_completed: false, cost_analysis_completed: false,
       warnings: ['scan_budget', 'region_incomplete', 'scan_deadline'], regions: [HOME, 'ap-south-1', EU],
@@ -1466,8 +1475,8 @@ describe('M-2 (PR 1b): the whole-scan deadline bounds the steps after the region
     // The other two outcomes keep their own record (tests above): a lost lease or a
     // changed connection fails the job with DISCOVERY_INTERRUPTED_MESSAGE / the lease-lost
     // text ("the fence probe at a region boundary"), and a scan with no region checked
-    // fails with DISCOVERY_FAILED_MESSAGE ("every region fails").
-    expect(DISCOVERY_FAILED_MESSAGE).not.toEqual(DISCOVERY_INTERRUPTED_MESSAGE);
+    // fails with a code's fixed text and reference ("every region fails").
+    expect(result).not.toHaveProperty('failed');
   }, 60_000);
 });
 
@@ -1803,11 +1812,15 @@ describe('PR 1b L-3: a region run\'s logs carry no AWS message, account ID or re
     await service().discoverAllResources(orgId);
     const searchLine = (console.error as jest.Mock).mock.calls.find((args) => String(args[0]).startsWith('[ResourceExplorer] Search failed for region us-east-1'));
     expect(searchLine).toEqual([`[ResourceExplorer] Search failed for region us-east-1:`, 'AccessDeniedException']);
-    // S-1: without the flag, no line of the scan carries the account ID or AWS's refusal text either.
-    const logs = [console.error, console.warn, console.log]
+    // S-1: without the flag, no line of the scan carries the account ID or AWS's refusal text either,
+    // but for the job's reference lines, which hold it redacted (PR-P2 re-check R5).
+    const lines = [console.error, console.warn, console.log]
       .flatMap((fn) => (fn as jest.Mock).mock.calls)
-      .map((args) => args.map((a: unknown) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' '))
-      .join('\n');
+      .map((args) => args.map((a: unknown) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' '));
+    const references = lines.filter((line) => line.startsWith('[ErrorReference] '));
+    expect(references).toEqual([expect.stringContaining(' step=Resource_Explorer ')]);
+    expect(references[0]).not.toMatch(/\d{12}|arn:aws/);
+    const logs = lines.filter((line) => !references.includes(line)).join('\n');
     expect(logs).not.toContain(scpDenied().message);
     expect(logs).not.toContain('assumed-role');
   }, 30_000);
@@ -1849,7 +1862,9 @@ describe('PR 1b L-4: a home region whose listings never ran still blocks EC2 and
     await service({ scanBudgetMs: 0 }).discoverAllResources(orgId);
     const row = await job(orgId);
     expect(row.status).toBe('failed');
-    expect(row.error_message).toBe(`${DISCOVERY_FAILED_MESSAGE}; ${notListed}`);
+    expect(row.error_message!.endsWith(`; ${notListed}`)).toBe(true);
+    expect(row.error_message!.startsWith(publicErrorMessage('aws_unavailable'))).toBe(true);
+    expect(publicDiscoveryErrorMessage(row.error_message)).toMatch(codedText('aws_unavailable'));
     expect((await regionRows(orgId))[HOME]).toMatchObject({ last_scan_status: 'timed_out', last_error_code: 'scan_budget' });
   }, 60_000);
 
@@ -1860,7 +1875,7 @@ describe('PR 1b L-4: a home region whose listings never ran still blocks EC2 and
     await service().discoverAllResources(orgId);
     const row = await job(orgId);
     expect(row.error_message).not.toContain('not listed');
-    expect(row.error_message).toBe('RDS: REGION_DEADLINE: region us-east-1 ran past its deadline');
+    expect(row.error_message).toBe('RDS: aws_unavailable');
   }, 60_000);
 });
 
@@ -2319,9 +2334,9 @@ describe('region-access PR (b): Resource Explorer is an optional source of a reg
     const orgId = await insertOrg({ flag: false });
     mockAws({ [HOME]: { explorer: searchRefused } });
     await service().discoverAllResources(orgId);
-    expect((await job(orgId)).error_message).toMatch(/^Resource Explorer: User: arn:aws:sts::/);
+    expect((await job(orgId)).error_message).toBe('Resource Explorer: access_denied');
     const [listed] = await new AWSResourcesRepository(pool).getDiscoveryJobs(orgId, 5);
-    expect(listed).toMatchObject({ status: 'completed', error_message: "Some discovery steps didn't complete.", warnings: ['resource_explorer_denied'] });
+    expect(listed).toMatchObject({ status: 'completed', error_message: "Some discovery steps didn't complete, so these results may be incomplete. Run discovery again.", warnings: ['resource_explorer_denied'] });
     for (const fragment of ['arn:aws', ACCOUNT, 'not authorized', 'Resource Explorer:']) expect(JSON.stringify(listed.error_message)).not.toContain(fragment);
   }, 30_000);
 
@@ -2442,3 +2457,51 @@ describe('D3: multi-region switched off while a scan runs', () => {
   }, 60_000);
 });
 
+describe('the workspace is deleted while its scan runs (soft-delete PR 1, D3)', () => {
+  const remove = (orgId: string) => organizationService.deleteOrganization(orgId, '00000000-0000-4000-8000-0000000000b1');
+  /** With the production heartbeat (60 s), so only the checks before each phase can stop these scans. */
+  const slowHeartbeat = (svc: AWSResourceDiscoveryService) => { (svc as any).leaseTiming = {}; return svc; };
+  /** `answer`, deleting the workspace first, the first time it is asked. */
+  const deleting = (orgId: () => string, log: () => Call[], answer: unknown) => {
+    const seen = { callsBefore: -1 };
+    return { seen, answer: async () => {
+      if (seen.callsBefore < 0) { await remove(orgId()); seen.callsBefore = log().length; }
+      return answer;
+    } };
+  };
+
+  it.each([
+    ['the region list', 'ec2', 'DescribeRegionsCommand', REGION_LIST],
+    ['the EC2, EBS and RDS listings (their last call)', 'rds', 'DescribeDBInstancesCommand', { DBInstances: [] }],
+    ['the S3 listing', 's3', 'ListBucketsCommand', { Buckets: [] }],
+    ['the Lambda and load balancer listings (their last call)', 'elb', 'DescribeLoadBalancersCommand', { LoadBalancers: [] }],
+    ['the security group scan', 'ec2', 'DescribeSecurityGroupsCommand', { SecurityGroups: [] }],
+    ['the IAM scan', 'iam', 'ListUsersCommand', { Users: [] }],
+  ])('home region only, deleted during %s: no AWS call follows', async (_label, client, command, reply) => {
+    quietConsole();
+    const orgId = await insertOrg({ flag: false });
+    let log: Call[] = [];
+    const hook = deleting(() => orgId, () => log, reply);
+    const aws = mockAws({ [HOME]: { [client]: { [command]: hook.answer } } as RegionAnswers });
+    log = aws.log;
+    await expect(slowHeartbeat(service()).discoverAllResources(orgId)).rejects.toMatchObject({ reason: 'account_changed' });
+    expect(hook.seen.callsBefore).toBeGreaterThan(0);
+    expect(log.slice(hook.seen.callsBefore)).toEqual([]);
+    expect(aws.cost).not.toHaveBeenCalled();
+    expect(await job(orgId)).toMatchObject({ status: 'failed' });
+  });
+
+  it('every region: deleted while the first is scanned, no other region starts, and no later phase does', async () => {
+    quietConsole();
+    const orgId = await insertOrg();
+    let log: Call[] = [];
+    const hook = deleting(() => orgId, () => log, { LoadBalancers: [] });
+    const aws = mockAws({ [HOME]: { elb: { DescribeLoadBalancersCommand: hook.answer } } });
+    log = aws.log;
+    await expect(slowHeartbeat(service({ regionPool: 1 })).discoverAllResources(orgId)).rejects.toMatchObject({ reason: 'account_changed' });
+    const after = log.slice(hook.seen.callsBefore);
+    expect(after.filter((call) => call.region !== HOME)).toEqual([]);
+    expect(after.filter((call) => call.client === 'iam')).toEqual([]);
+    expect(aws.cost).not.toHaveBeenCalled();
+  });
+});

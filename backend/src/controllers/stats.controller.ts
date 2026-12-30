@@ -12,8 +12,11 @@ import { NO_LIFECYCLE_RESOURCE_TYPES, NOT_APPLICABLE_STATUS, UNKNOWN_STATUS } fr
 import awsCostService, { CostTrendRange, otherServicesFrom } from '../services/aws-cost.service';
 import { monthOverMonthSection, spendSection } from '../services/cost-context-sections';
 import { awsErrorForLog } from '../utils/aws-error-log';
+import { classifyAwsFailure } from '../services/aws-connection-failure';
+import { errorResponse, reportError } from '../services/error-reference';
 import { FARGATE_SPEND_NOT_ENABLED, fargateSpendBreakdownEnabled } from '../config/fargate-spend';
 import type { ChatCostSection } from '../services/ai-chat.service';
+import { scopesFor } from '../services/account-privacy';
 
 /**
  * Review N-3 follow-up: whether the cost summary carries billingScopePending. Only when the month
@@ -29,6 +32,24 @@ async function billingScopePendingFor(organizationId: string, costs: ChatCostSec
     return (await awsCostService.billingScopePending(organizationId, scope.consolidatedBilling)) === true;
   } catch {
     return false;
+  }
+}
+
+/**
+ * When the consolidated scope this summary shows was read (MA-D13 copy, founder
+ * ruling 4, 2026-12-25), for copy that states the account count with its date
+ * (the Costs CSV). From the cost service's cache only: no Cost Explorer
+ * request. Null for any other scope, one that is out of date or being read
+ * again, a count that changed since, or a lookup error.
+ */
+async function billingScopeAsOfFor(organizationId: string, costs: ChatCostSection): Promise<string | null> {
+  const scope = costs.scope;
+  if (scope?.kind !== 'cost_explorer' || scope.consolidatedBilling !== true || typeof scope.linkedAccountCount !== 'number') return null;
+  try {
+    const bill = await awsCostService.currentConsolidatedBill(organizationId);
+    return bill && bill.accountCount === scope.linkedAccountCount + 1 ? bill.asOf : null;
+  } catch {
+    return null;
   }
 }
 
@@ -178,8 +199,13 @@ export class StatsController {
       // No connected account: there is nothing to query, so an empty series
       // is the honest answer. Any other failure is not "no spend" -- it must
       // not reach the client as a successful empty series.
-      if (String(error?.message ?? '').startsWith('AWS_NOT_CONNECTED')) {
+      const { class: failure } = classifyAwsFailure(error);
+      if (failure === 'never_connected') {
         res.json({ success: true, data: [], otherServices: [] });
+        return;
+      }
+      if (failure === 'connection_broken') {
+        res.status(502).json(errorResponse(reportError('costs.trend', error, { context: { org: organizationId } })));
         return;
       }
       res.status(502).json({ success: false, error: 'The AWS Cost Explorer trend could not be retrieved' });
@@ -219,11 +245,16 @@ export class StatsController {
         res.status(409).json({ success: false, error: AWS_ACCOUNT_AMBIGUOUS_MESSAGE });
         return;
       }
-      if (String(error?.message ?? '').startsWith('AWS_NOT_CONNECTED')) {
+      const { class: failure } = classifyAwsFailure(error);
+      if (failure === 'never_connected') {
         res.json({ success: true, data: null, reason: 'not_connected' });
         return;
       }
       console.error('Error fetching Fargate spend:', awsErrorForLog(error));
+      if (failure === 'connection_broken') {
+        res.status(502).json(errorResponse(reportError('costs.fargate', error, { context: { org: organizationId } })));
+        return;
+      }
       res.status(502).json({ success: false, error: 'The Fargate spend breakdown could not be retrieved' });
     }
   }
@@ -251,7 +282,8 @@ export class StatsController {
 
     try {
       const { costs } = await this.costContext.gatherCostContext(organizationId);
-      const [spend, monthOverMonth] = await Promise.all([spendSection(costs, { previousMonth: true }), monthOverMonthSection(costs)]);
+      // The sections' scopes name the connected account: last four digits for a non-owner.
+      const [spend, monthOverMonth] = scopesFor(req.user?.role, await Promise.all([spendSection(costs, { previousMonth: true }), monthOverMonthSection(costs)]));
       // The month state's reason as a code and words, in every state. A section
       // without data (e.g. DAY1-D17 cost_metric_missing) keeps only its words.
       const monthStateReason = costs.monthState?.reason ?? null;
@@ -271,10 +303,12 @@ export class StatsController {
       // otherwise, so every other response is byte-for-byte what it was) tells the page to ask once
       // more; that second answer comes from the backend's caches, with no Cost Explorer request.
       const pending = await billingScopePendingFor(organizationId, costs) ? { billingScopePending: true as const } : {};
-      res.json({ success: true, data: { spend, monthOverMonth, monthStateReason, ...notReady, ...fargate, ...pending } });
+      // Present only while the summary shows a consolidated bill whose scope is current.
+      const billingScopeAsOf = await billingScopeAsOfFor(organizationId, costs);
+      res.json({ success: true, data: { spend, monthOverMonth, monthStateReason, ...notReady, ...fargate, ...pending, ...(billingScopeAsOf ? { billingScopeAsOf } : {}) } });
     } catch (error: any) {
       // The raw failure can carry SQL or AWS detail: server log only.
-      console.error('[Stats Controller] Cost summary error:', error?.message ?? error);
+      console.error('[Stats Controller] Cost summary error:', awsErrorForLog(error));
       res.status(500).json({ success: false, error: 'Failed to load cost summary' });
     }
   }

@@ -201,6 +201,8 @@ export interface SloRawObservation {
   notCheckedOutsideRegion?: true
   /** PR-5b review L-8: no recorded region, no read (ON and OFF). */
   notCheckedRegionNotRecorded?: true
+  /** PR-P2b: the org has a connection, but its role couldn't be used just now or at all: no read. */
+  connectionNotUsed?: true
 }
 
 /**
@@ -219,6 +221,11 @@ export function evaluateSlo(
 
   if (!awsConnected || observation === null) {
     return { status: 'aws_not_connected', observedValue: null, targetValue, unit, errorBudget: NOT_APPLICABLE_BUDGET }
+  }
+
+  // PR-P2b: connected, so never aws_not_connected; nothing was read, so nothing else is known.
+  if (observation.connectionNotUsed) {
+    return { status: 'check_failed', observedValue: null, targetValue, unit, errorBudget: NOT_APPLICABLE_BUDGET }
   }
 
   if (!observation.resourceExists) {

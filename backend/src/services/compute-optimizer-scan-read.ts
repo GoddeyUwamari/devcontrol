@@ -14,7 +14,8 @@
  *   4. not v2-ready: no call. A known v1 role is update_connection ("update required" data),
  *      not_capable says the role lacks something else, unknown is "Couldn't check" (D7);
  *   5. v2-ready: a hold in force (D5) means no call, and the held state is read;
- *   6. otherwise the source is read (GetEnrollmentStatus, then the listing when Active).
+ *   6. otherwise the source is read (GetEnrollmentStatus, then, when Active, the EC2 listing and
+ *      after it the idle listing).
  * Every decided outcome but a hold and a region without an endpoint is saved with its hold,
  * fenced on the scan's connection, fail-soft.
  *

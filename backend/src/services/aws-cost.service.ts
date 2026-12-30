@@ -9,6 +9,8 @@ import {
 import { Pool } from 'pg'
 import { pool } from '../config/database'
 import { assumeRoleAsPlatform } from './platform-sts'
+import { AwsConnectionIncompleteError } from './aws-connection-failure'
+import { activeWorkspaceGuard } from '../organizations/active-workspace'
 import { AwsAccountRow, awsConnectionIdentity, requireEligibleAwsAccount } from '../repositories/aws-accounts.repository'
 import type { SpendProvenance } from './ai-context-contract'
 import {
@@ -796,12 +798,15 @@ class AWSCostService {
     // by): the credentials then come from that same row, never a second read.
     const { role_arn: roleArn, external_id: externalId } = account ?? (await requireEligibleAwsAccount(dbPool, organizationId))
 
+    // As createClients does: without an External ID the role can't be used, and AWS is not asked.
+    if (!externalId) throw new AwsConnectionIncompleteError(organizationId)
+
     const assumed = await assumeRoleAsPlatform('us-east-1', {
       RoleArn: roleArn,
       RoleSessionName: 'DevControlCostSession',
-      ExternalId: externalId ?? undefined,
+      ExternalId: externalId,
       DurationSeconds: 3600,
-    }, `AWSCostService org ${organizationId}`)
+    }, `AWSCostService org ${organizationId}`, { assertWorkspaceActive: activeWorkspaceGuard(dbPool, organizationId) })
 
     const credentials = {
       accessKeyId: assumed.Credentials!.AccessKeyId!,
@@ -838,7 +843,8 @@ class AWSCostService {
   /** The Cost Explorer client of the organization this instance was created for; there is no other. */
   private customerCostExplorer(): CostExplorerClient {
     if (!this.costExplorerClient) {
-      throw new Error('AWS_NOT_CONNECTED: no organization AWS credentials on this cost service instance')
+      // DevControl's own code, not the organization's connection.
+      throw new Error('COST_CLIENT_MISSING: no organization AWS credentials on this cost service instance')
     }
     return this.costExplorerClient
   }
@@ -1122,6 +1128,29 @@ class AWSCostService {
     if (this.billingScopeInFlight.has(key)) return UNKNOWN_BILLING_SCOPE
     const cached = this.billingScopeCache.get(key)
     return cached ? cached.data : UNKNOWN_BILLING_SCOPE
+  }
+
+  /**
+   * How many AWS accounts the CURRENT connection's bill covers, and when Cost
+   * Explorer said so (MA-D13 copy, founder rulings 3 and 4, 2026-12-25): for
+   * copy that states the count with its date. From the cache only: never a
+   * Cost Explorer request, never a fill. Null unless today's (UTC) read decided
+   * the bill is consolidated and still stands: a single account, an unread,
+   * failed or unknown scope, a read in flight, and a value Check again marked
+   * stale are all null, and the copy then says nothing about scope.
+   */
+  async currentConsolidatedBill(organizationId: string): Promise<{ accountCount: number; asOf: string } | null> {
+    let account: AwsAccountRow
+    try {
+      account = await requireEligibleAwsAccount(this.dbPool || pool, organizationId)
+    } catch {
+      return null
+    }
+    const key = AWSCostService.billingScopeKey(organizationId, awsConnectionIdentity(account), new Date())
+    if (this.billingScopeInFlight.has(key)) return null
+    const entry = this.billingScopeCache.get(key)
+    if (!entry || entry.stale || entry.data.scope !== 'consolidated') return null
+    return { accountCount: entry.data.accountCount, asOf: new Date(entry.timestamp).toISOString() }
   }
 
   /**

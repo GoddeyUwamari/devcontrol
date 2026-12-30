@@ -9,7 +9,8 @@
  * titles are AWS or DevControl-composed text that can embed customer names,
  * so they are untrusted text, never `data`.
  */
-import { collectSection, notConnected, type ContextSection } from '../../../ai-context-contract';
+import { collectSection, type ContextSection } from '../../../ai-context-contract';
+import { SECURITY_HUB_PERMISSION_REASON } from '../../../aws-connection-messages';
 import { AccountSecurityFindingsRepository } from '../../../../repositories/account-security-findings.repository';
 import { AWSResourcesRepository } from '../../../../repositories/awsResources.repository';
 import { SecurityHubStateRepository } from '../../../../repositories/security-hub-state.repository';
@@ -402,8 +403,9 @@ export const securityHubProvider = defineProvider<SecurityHubEvidence>({
       scope: { kind: 'account_level' as const, connectedAccountId: account.data?.accountId ?? null },
     };
     const state = await new SecurityHubStateRepository().get(organizationId);
-    if (!state) return notConnected<SecurityHubEvidence>(meta, 'Security Hub has not been synced for this organization yet');
     return collectSection<SecurityHubEvidence>(meta, async () => {
+      // Never "not connected": that is said of the AWS account, which this doesn't read (PR-P2b B12).
+      if (!state) return { state: 'unavailable', reason: 'Security Hub has not been synced for this organization yet' };
       // Error text from AWS (capabilityError, lastSyncError) is never read into evidence.
       // A sync still running: not available until it finishes. The row no longer
       // says how the previous attempt ended (a failed one also sets the completed
@@ -418,7 +420,12 @@ export const securityHubProvider = defineProvider<SecurityHubEvidence>({
         throw new Error('the last Security Hub sync failed');
       }
       if (state.capabilityStatus !== 'ENABLED') {
-        return { state: 'not_connected', reason: `Security Hub is not available to DevControl for this account (status: ${state.capabilityStatus})` };
+        return {
+          state: 'unavailable',
+          reason: state.capabilityStatus === 'NOT_GRANTED'
+            ? SECURITY_HUB_PERMISSION_REASON
+            : `Security Hub is not available to DevControl for this account (status: ${state.capabilityStatus})`,
+        };
       }
       const rows = await withOrgClient(organizationId, (client) => client.query(
         `SELECT severity, compliance_status, security_control_id, title, last_seen_at

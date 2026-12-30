@@ -65,7 +65,7 @@ function clearCostCaches(): void {
 async function summaryAt(iso: string): Promise<unknown> {
   jest.setSystemTime(new Date(iso));
   const json = jest.fn();
-  await new StatsController({ query: jest.fn() } as unknown as Pool).getCostSummary({ user: { organizationId: ORG } } as never, { json, status: jest.fn(() => ({ json })) } as never);
+  await new StatsController({ query: jest.fn() } as unknown as Pool).getCostSummary({ user: { organizationId: ORG, role: 'owner' } } as never, { json, status: jest.fn(() => ({ json })) } as never);
   return json.mock.calls[0][0];
 }
 

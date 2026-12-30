@@ -4,7 +4,8 @@
  * from reading as zero, never or clean.
  */
 import { describe, it, expect } from 'vitest'
-import { deriveCostScanState, runCounts, runsRefetchInterval, safeRunMessage, RUNNING_REFETCH_MS, type CostScanInput } from '../costScanState'
+import { deriveCostScanState, runCounts, runsRefetchInterval, safeRunMessage, RUNNING_REFETCH_MS, SAFE_RUN_MESSAGES_WITH_REFERENCE, type CostScanInput } from '../costScanState'
+import { PUBLIC_ERROR_CODES, publicErrorMessage } from '../../../../backend/src/config/public-error-messages'
 import { LEGACY_RUN, PRODUCTION_HIDDEN, RAW_JOB_TEXT, checks, job, run } from './fixtures'
 
 const ok = <T,>(data: T) => ({ data, isError: false })
@@ -123,6 +124,19 @@ describe('safeRunMessage: exact allowlist', () => {
     '',
     null,
   ])('drops %j', (message) => expect(safeRunMessage(message)).toBeNull())
+  // PR-P2 re-check R1: a run that couldn't use the AWS connection says why, with its reference.
+  it('keeps the backend\'s own texts only with a reference and nothing after it', () => {
+    expect(SAFE_RUN_MESSAGES_WITH_REFERENCE).toHaveLength(9)
+    const backendTexts = PUBLIC_ERROR_CODES.map(publicErrorMessage)
+    for (const text of SAFE_RUN_MESSAGES_WITH_REFERENCE) {
+      expect(backendTexts).toContain(text)
+      const withReference = `${text} Reference: DC-BCDFGHJKLMNP.`
+      expect(safeRunMessage(withReference)).toBe(withReference)
+      expect(safeRunMessage(text)).toBeNull()
+      expect(safeRunMessage(`${withReference} ${RAW_JOB_TEXT}`)).toBeNull()
+    }
+    expect(safeRunMessage(`${RAW_JOB_TEXT} Reference: DC-BCDFGHJKLMNP.`)).toBeNull()
+  })
   it('a failed run with raw text keeps no message', () => {
     expect(deriveCostScanState(input({ runs: ok([run({ run_state: 'failed', status: 'failed', error_message: RAW_JOB_TEXT })]) })).errorMessage).toBeNull()
   })

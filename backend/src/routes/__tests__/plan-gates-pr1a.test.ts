@@ -96,7 +96,9 @@ beforeEach(() => {
   jest.spyOn(console, 'log').mockImplementation(() => {});
   const readiness = (framework: string) => ({ framework }) as never;
   stubs = {
-    sync: jest.spyOn(SecurityHubSyncService.prototype, 'sync').mockResolvedValue({ status: 'stubbed' } as never),
+    sync: jest.spyOn(SecurityHubSyncService.prototype, 'sync').mockResolvedValue({
+      capability: { status: 'ENABLED', region: 'us-east-1', checkedAt: new Date(), error: null }, syncStatus: 'SUCCESS', pagesProcessed: 0, findingsCount: 0, error: null,
+    } as never),
     cis: jest.spyOn(SecurityHubComplianceService.prototype, 'evaluateCis').mockResolvedValue(readiness('cis')),
     pci: jest.spyOn(SecurityHubComplianceService.prototype, 'evaluatePci').mockResolvedValue(readiness('pci')),
     nist: jest.spyOn(SecurityHubComplianceService.prototype, 'evaluateNist').mockResolvedValue(readiness('nist')),

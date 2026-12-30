@@ -2,6 +2,7 @@
  * Payments Routes
  * Read-only payment history, derived from Stripe invoices
  * (see StripeController.listPayments/getPayment/getPaymentStats).
+ * Owner/admin only, checked in the controller (requireBillingReader).
  */
 import { Router } from 'express';
 import { stripeController } from '../controllers/stripe.controller';

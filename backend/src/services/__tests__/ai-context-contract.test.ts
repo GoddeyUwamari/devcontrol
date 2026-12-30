@@ -138,8 +138,8 @@ describe('collectSection', () => {
         throw new Error('relation "aws_accounts" does not exist at character 15');
       });
 
-      // Not swallowed: the raw message reaches the server log...
-      expect(consoleError).toHaveBeenCalledWith('[AI Context] test source could not be retrieved:', 'relation "aws_accounts" does not exist at character 15');
+      // Not swallowed: the error's name and codes reach the server log, never its text (PR-P2)...
+      expect(consoleError).toHaveBeenCalledWith('[AI Context] test source could not be retrieved:', 'Error');
       // ...but never the section, which reaches the model and the /context response.
       expect(section.reason).toBe('test source could not be retrieved.');
       expect(JSON.stringify(section)).not.toMatch(/relation|aws_accounts|character 15/);

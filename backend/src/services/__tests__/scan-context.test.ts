@@ -298,7 +298,7 @@ describe('T17: credentials are refreshed before they expire', () => {
     await send(clients.s3);
 
     expect(assumeRole).toHaveBeenCalledTimes(2);
-    expect(assumeRole.mock.calls[1]).toEqual(assumeRole.mock.calls[0]);
+    expect(assumeRole.mock.calls[1].slice(0, 3)).toEqual(assumeRole.mock.calls[0].slice(0, 3));
     expect(home).toEqual(['ASIAFIRST', 'ASIASECOND', 'ASIASECOND', 'ASIASECOND']);
     expect(regional).toEqual(['ASIASECOND']);
   });
@@ -327,6 +327,22 @@ describe('T17: credentials are refreshed before they expire', () => {
 
     expect(assumeRole).toHaveBeenCalledTimes(2);
     expect(keys).toEqual([]);
+  });
+
+  it('stopWhen: once the lease check throws, no request of any client is sent and the role is not assumed again', async () => {
+    const assumeRole = jest.spyOn(platformSts, 'assumeRoleAsPlatform').mockResolvedValue(credentials('ASIAFIRST', start + HOUR));
+    const context = await ScanContext.forOrg('org-scan');
+    const clients = context.clientsFor('eu-west-1');
+    const regionalClient = clients.getS3ClientForRegion!('us-west-2');
+    const keys = [signedKeys(clients.s3), signedKeys(regionalClient)];
+    let lost = false;
+    context.stopWhen(() => { if (lost) throw new Error('lease lost'); });
+    await send(clients.s3);
+    lost = true;
+    at(HOUR - 60_000); // inside the refresh window
+    for (const client of [clients.s3, regionalClient]) await expect(client.send(new ListBucketsCommand({}))).rejects.toThrow('lease lost');
+    expect(keys).toEqual([['ASIAFIRST'], []]);
+    expect(assumeRole).toHaveBeenCalledTimes(1);
   });
 
   it('clients from createClients() outside a scan never refresh', async () => {

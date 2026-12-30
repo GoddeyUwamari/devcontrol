@@ -15,6 +15,8 @@ import { AWSClientFactory } from '../aws-client-factory.service';
 import { PlatformAwsCredentialsUnavailableError } from '../platform-sts';
 import { pool as appPool } from '../../config/database';
 import * as multiRegionSwitch from '../../repositories/multi-region-switch.repository';
+import { evaluateSlo } from '../slo-evaluation';
+import { NOT_BROKEN, assumeRoleFailure, noAccountError } from '../../__tests__/helpers/aws-connection-errors';
 
 // Multi-region PR-5b: the effective setting, explicit (FD-3 reads it only for a resource outside the home region).
 const MULTI_REGION_ON = { effective: true, platform: 'on', workspace: 'on', account: 'inherit' } as const;
@@ -78,12 +80,25 @@ describe('CloudWatchService.evaluateResourceForSlo', () => {
     await appPool.end();
   }, 15000);
 
-  it('(1b) an organization AssumeRole failure (AWS_NOT_CONNECTED) also returns null', async () => {
+  it('(1b) no AWS account at all also returns null (aws_not_connected)', async () => {
     jest.spyOn(console, 'error').mockImplementation(() => {});
-    jest.spyOn(AWSClientFactory, 'createClients').mockRejectedValue(new Error('AWS_NOT_CONNECTED: org has not connected an AWS account'));
+    jest.spyOn(AWSClientFactory, 'createClients').mockRejectedValue(noAccountError(orgId));
 
     expect(await service.evaluateResourceForSlo(orgId, 'ec2', 'i-anything', '24h')).toBeNull();
   });
+
+  // PR-P2b: the organization has a connection, so "not connected" is false whatever stopped its role.
+  it.each([['a broken connection', 'connection_failed', { name: 'AccessDenied' }] as const, ...NOT_BROKEN])(
+    '(1d) %s: the existing check_failed, never null (aws_not_connected), never a value', async (_label, _code, fields) => {
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+      jest.spyOn(AWSClientFactory, 'createClients').mockRejectedValue(assumeRoleFailure(fields, orgId));
+
+      const observation = await service.evaluateResourceForSlo(orgId, 'ec2', 'i-anything', '24h');
+      expect(observation).toEqual({ resourceExists: true, monitored: false, uptime: null, avgLatencyMs: null, errorRatePercent: null, connectionNotUsed: true });
+      for (const sli of ['ec2_availability', 'alb_error_rate'] as const) {
+        expect(evaluateSlo(sli, 99.9, true, observation)).toMatchObject({ status: 'check_failed', observedValue: null });
+      }
+    });
 
   it('(1c) the platform identity unavailable propagates as an error -- never null, which would read as "AWS not connected"', async () => {
     const unavailable = new PlatformAwsCredentialsUnavailableError(new Error('Could not load credentials from any providers'));

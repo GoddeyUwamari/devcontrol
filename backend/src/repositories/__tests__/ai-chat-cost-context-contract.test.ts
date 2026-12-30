@@ -27,6 +27,7 @@ import { AIChatService, ChatContext } from '../../services/ai-chat.service';
 import systemIntelligenceService from '../../services/system-intelligence.service';
 import { NLQueryExecutorService } from '../../services/nl-query-executor.service';
 import type { NLQueryIntent } from '../../services/nl-query.service';
+import { NOT_BROKEN, assumeRoleFailure, brokenConnectionError, noAccountError } from '../../__tests__/helpers/aws-connection-errors';
 
 function dbConfig() {
   return {
@@ -297,7 +298,7 @@ describe('Cost Explorer failure', () => {
   it('no connected AWS account is "unavailable" (nothing to query), distinct from a failed query', async () => {
     const orgId = await insertOrg();
     stubConnectedAccount(null);
-    jest.spyOn(awsCostService, 'fetchMonthlyCosts').mockRejectedValue(new Error(`AWS_NOT_CONNECTED: org ${orgId} has not connected an AWS account`));
+    jest.spyOn(awsCostService, 'fetchMonthlyCosts').mockRejectedValue(noAccountError());
     jest.spyOn(awsCostService, 'fetchCostTrend').mockResolvedValue([]);
 
     const context = await contextRepo.gatherContext(orgId);
@@ -307,10 +308,29 @@ describe('Cost Explorer failure', () => {
     expect(context.costs.data?.current ?? null).toBeNull();
   });
 
+  it('PR-P2b T14: a broken connection is "error" with that reason, never "no connected AWS account"', async () => {
+    const orgId = await insertOrg();
+    stubConnectedAccount(null);
+    jest.spyOn(awsCostService, 'fetchMonthlyCosts').mockRejectedValue(brokenConnectionError(orgId));
+    jest.spyOn(awsCostService, 'fetchCostTrend').mockResolvedValue([]);
+    const context = await contextRepo.gatherContext(orgId);
+    expect(context.costs.costExplorer).toEqual({ state: 'error', reason: "DevControl couldn't use its role in your AWS account", code: 'cost_explorer_failed' });
+  });
+
+  it.each(NOT_BROKEN)('PR-P2b: %s is a failed read, never about the connection', async (_label, _code, fields) => {
+    const orgId = await insertOrg();
+    stubConnectedAccount(null);
+    jest.spyOn(awsCostService, 'fetchMonthlyCosts').mockRejectedValue(assumeRoleFailure(fields, orgId));
+    jest.spyOn(awsCostService, 'fetchCostTrend').mockResolvedValue([]);
+    const { costExplorer } = (await contextRepo.gatherContext(orgId)).costs;
+    expect(costExplorer).toMatchObject({ state: 'error', code: 'cost_explorer_failed' });
+    expect(costExplorer.reason).not.toMatch(/connected|couldn't use its role/);
+  });
+
   it('a failed estimate query is "error", not an unavailable-looking empty result', async () => {
     const throwingPool = { query: jest.fn().mockRejectedValue(new Error('connection terminated')) } as unknown as Pool;
     const repo = new AIChatContextRepository(throwingPool);
-    jest.spyOn(awsCostService, 'fetchMonthlyCosts').mockRejectedValue(new Error('AWS_NOT_CONNECTED: none'));
+    jest.spyOn(awsCostService, 'fetchMonthlyCosts').mockRejectedValue(noAccountError());
 
     const costs: ChatContext['costs'] = await repo.collectCosts(
       'org-id', null, null, { kind: 'resource_inventory', connectedAccountId: null, discoveryRegion: null }
@@ -361,7 +381,7 @@ describe('Inventory estimate fallback', () => {
     await insertResource(orgId, 40);
     await insertPlaceholder(orgId);
     stubConnectedAccount();
-    jest.spyOn(awsCostService, 'fetchMonthlyCosts').mockRejectedValue(new Error('AWS_NOT_CONNECTED: none'));
+    jest.spyOn(awsCostService, 'fetchMonthlyCosts').mockRejectedValue(noAccountError());
     jest.spyOn(awsCostService, 'fetchCostTrend').mockResolvedValue([]);
 
     const context = await contextRepo.gatherContext(orgId);
@@ -555,7 +575,7 @@ describe('Inventory scope', () => {
   it('a null stored region is the us-east-1 that discovery itself falls back to (AWSClientFactory.createClients)', async () => {
     const orgId = await insertOrg();
     stubConnectedAccount({ accountId: ACCOUNT_ID, region: null });
-    jest.spyOn(awsCostService, 'fetchMonthlyCosts').mockRejectedValue(new Error('AWS_NOT_CONNECTED: none'));
+    jest.spyOn(awsCostService, 'fetchMonthlyCosts').mockRejectedValue(noAccountError());
     jest.spyOn(awsCostService, 'fetchCostTrend').mockResolvedValue([]);
 
     const context = await contextRepo.gatherContext(orgId);
@@ -572,7 +592,7 @@ describe('Inventory scope', () => {
 
     const orgId = await insertOrg();
     stubConnectedAccount(null);
-    jest.spyOn(awsCostService, 'fetchMonthlyCosts').mockRejectedValue(new Error('AWS_NOT_CONNECTED: none'));
+    jest.spyOn(awsCostService, 'fetchMonthlyCosts').mockRejectedValue(noAccountError());
     jest.spyOn(awsCostService, 'fetchCostTrend').mockResolvedValue([]);
     const context = await contextRepo.gatherContext(orgId);
 

@@ -8,6 +8,7 @@ import {
   findEligibleAwsAccount,
   homeRegionOf,
   isAwsAccountAmbiguous,
+  isAwsAccountInUseViolation,
   type AwsAccountRow,
 } from '../repositories/aws-accounts.repository'
 import {
@@ -30,11 +31,11 @@ import {
 } from '../repositories/aws-connection-checks.repository'
 import { isConnectionChanged } from '../services/aws-connection-fence'
 import { AWS_NOT_CONNECTED_CODE, AWS_NOT_CONNECTED_MESSAGE } from '../services/aws-connection-messages'
-import type { AssumeResult } from '../services/connection-health'
 import { compareRolePolicies, type IamSender, type PolicyCompareResult } from '../services/connect-policy-compare'
 import { OFFERED_ROLE_CONTRACT } from '../services/customer-role-template'
 import { IAMClient } from '@aws-sdk/client-iam'
-import { authenticate } from '../middleware/auth.middleware'
+import { MEMBERSHIP_REVOKED_CODE, authenticate } from '../middleware/auth.middleware'
+import { activeWorkspaceGuard, assertActiveWorkspaceForWrite, isWorkspaceNotActive } from '../organizations/active-workspace'
 import { AWSResourceDiscoveryService } from '../services/awsResourceDiscovery'
 import { isScanAlreadyRunning } from '../services/scan-session'
 import { trackFunnelEvent, trackFunnelEventOnce } from '../services/analyticsEvents'
@@ -48,6 +49,7 @@ import { checkConnectRole, type RoleCheckFailure, type RoleCheckPolicy } from '.
 import { rightsizingProbeOutcome, runPermissionCheck, type OptionalProbeClients, type PermissionCheckReport, type ProbeClients } from '../services/connect-permission-check'
 import { isComputeOptimizerEligible } from '../services/aws-client-factory.service'
 import { isEc2RightsizingEnabled } from '../config/ec2-rightsizing-rule'
+import { connectionRowFor } from '../services/account-privacy'
 import { computeOptimizerView, storedReadiness, type ComputeOptimizerView, type ReadinessTrigger, type StoredComputeOptimizerReadiness } from '../services/compute-optimizer-readiness'
 import { resolveOrganizationExternalId } from '../repositories/aws-external-id.repository'
 import { ConnectCheckSlots, type ConnectSlotRefusal } from '../services/connect-check-slots'
@@ -181,12 +183,26 @@ export const ROLE_CHECK_RESPONSES: Record<RoleCheckFailure, { status: number; co
     code: 'ROLE_CHECK_FAILED',
     message: 'Could not assume this role. Check the trust policy and Role ARN, then try again.',
   },
+  // The next two say nothing about the role (PR-P2b). withReference() adds the reference.
+  devcontrol_side: {
+    status: 503,
+    code: 'ROLE_CHECK_NOT_COMPLETED',
+    message: "DevControl couldn't check this role because of a problem on DevControl's side, not a problem with your role. Nothing was saved. Try again. If it keeps happening, contact support with the reference.",
+  },
+  unconfirmed: {
+    status: 503,
+    code: 'ROLE_CHECK_UNCONFIRMED',
+    message: "AWS returned an error DevControl didn't recognize, so this role couldn't be checked. Nothing was saved. Try again. If it keeps happening, contact support with the reference.",
+  },
   cancelled: {
     status: 503,
     code: 'CONNECT_CANCELLED',
     message: 'The connection check was cancelled. Nothing was saved.',
   },
 }
+
+/** A role check's text, ending with its reference when it has one. */
+const withReference = (message: string, reference: string | undefined): string => (reference ? `${message} Reference: ${reference}.` : message)
 
 /**
  * Admission for connect checks: one per organization, and a cap per PROCESS
@@ -261,12 +277,22 @@ async function proposeHomeRegion(
 /** What the owner is told when the organization already has a connection (B1, approved copy). */
 export const ALREADY_CONNECTED_MESSAGE = 'This organization already has a connected AWS account. To disconnect or change accounts, contact us.'
 
+/**
+ * What the owner is told when the AWS account is already connected to a workspace
+ * (FD-6, approved copy). One text for every case, including an account whose old
+ * workspace was deleted, so it reveals nothing about that workspace.
+ */
+export const AWS_ACCOUNT_IN_USE_MESSAGE = 'This AWS account is connected to another DevControl workspace. Disconnect it there first, or contact us.'
+
 /** Check again (AWS connect PR D1), approved copy B5-B8. */
 export const CHECK_AGAIN_MESSAGES = {
   cooldown: (time: string) => `DevControl checked this connection a few minutes ago. Try again after ${time}.`,
   connectionChanged: 'Your AWS connection changed while DevControl was checking it. Nothing was saved. Refresh the page.',
   roleRefused: "DevControl couldn't assume your role. Its health on this page now shows the failure.",
   awsUnavailable: "AWS didn't respond while we checked your role. Nothing was changed. Please try again in a minute.",
+  devcontrolSide: "DevControl couldn't check your role because of a problem on DevControl's side, not a problem with your role. Your connection's health wasn't changed. Try again. If it keeps happening, contact support with the reference.",
+  unconfirmed: "AWS returned an error DevControl didn't recognize, so your role couldn't be checked. Your connection's health wasn't changed. Try again. If it keeps happening, contact support with the reference.",
+  externalIdMissing: "This connection is missing its External ID, so DevControl can't use its role. Contact us to set it up again.",
 } as const
 
 /** The IAM client the policy compare uses on a check's temporary credentials (IAM is global). */
@@ -451,6 +477,19 @@ router.post('/accounts', requireCurrentOwner, async (req: Request, res: Response
 })
 
 /**
+ * The role was not assumed, or nothing was saved, because the workspace is deleted: the
+ * answer authenticate gives this user's next request. Otherwise the workspace could not be read.
+ */
+function workspaceGuardRefused(res: Response, orgId: string, err: unknown) {
+  if (isWorkspaceNotActive(err)) {
+    console.log(`[Connect AWS] Org ${orgId} is no longer an active workspace; nothing saved`)
+    return res.status(401).json({ success: false, error: 'Organization membership is not active', code: MEMBERSHIP_REVOKED_CODE })
+  }
+  console.error(`[Connect AWS] Could not check the workspace for org ${orgId}:`, awsErrorForLog(err))
+  return res.status(500).json({ success: false, code: 'CONNECT_STATE_UNAVAILABLE', message: CONNECT_STATE_UNAVAILABLE_MESSAGE })
+}
+
+/**
  * The connect flow once admitted. The request's pooled connection is given back
  * before the first AWS call and never held while waiting on AWS; each database
  * statement after that borrows a fresh connection tagged for this organization
@@ -499,15 +538,23 @@ async function connectAdmitted(req: Request, res: Response, orgId: string, decod
       roleArn: decodedRoleArn,
       externalId,
       context: `Connect AWS org ${orgId}`,
+      assertWorkspaceActive: activeWorkspaceGuard(pool, orgId),
       signal: cancel.signal,
       policy: connectTestHooks.roleCheckPolicy,
     })
+  } catch (guardError: unknown) {
+    return workspaceGuardRefused(res, orgId, guardError)
   } finally {
     res.off('close', onClose)
   }
   if (!roleCheck.ok) {
     const response = ROLE_CHECK_RESPONSES[roleCheck.failure]
-    return res.status(response.status).json({ success: false, code: response.code, message: response.message })
+    return res.status(response.status).json({
+      success: false,
+      code: response.code,
+      message: withReference(response.message, roleCheck.reference),
+      ...(roleCheck.reference ? { reference: roleCheck.reference } : {}),
+    })
   }
 
   // Persist with org_id.
@@ -516,9 +563,12 @@ async function connectAdmitted(req: Request, res: Response, orgId: string, decod
   // organization's connection lock taken EXCLUSIVE (aws-connection-fence.ts), so it
   // waits for every in-flight fenced write and every write fenced after it sees the
   // new connection. A lock wait past its limit fails like any save error (500,
-  // SAVE_FAILED) and saves nothing.
+  // SAVE_FAILED) and saves nothing. Deleting the workspace takes the same lock, so the
+  // workspace is checked again under it: one deleted during the role check above gets no
+  // connection, and one deleted after this commits has the new connection retired.
   try {
     const result = await withConnectionChange(pool, orgId, async (client) => {
+      await assertActiveWorkspaceForWrite(client, orgId)
       const inserted = await client.query(
         `INSERT INTO aws_accounts (org_id, role_arn, account_id, nickname, external_id, region, connected_at, status)
          VALUES ($1, $2, $3, $4, $5, 'us-east-1', NOW(), 'active')
@@ -533,7 +583,8 @@ async function connectAdmitted(req: Request, res: Response, orgId: string, decod
         await client.query('SAVEPOINT connection_checks')
         try {
           await applyAssumeOutcome(client, orgId, inserted.rows[0].id, {
-            attempt: { at: roleCheckStartedAt, result: 'ok' },
+            at: roleCheckStartedAt,
+            succeeded: true,
             roleUniqueId: roleCheck.ok ? roleCheck.roleUniqueId : null,
             source: 'connect',
           })
@@ -672,6 +723,17 @@ async function connectAdmitted(req: Request, res: Response, orgId: string, decod
       message: 'AWS account connected successfully',
     })
   } catch (dbError: any) {
+    if (isWorkspaceNotActive(dbError)) {
+      // Deleted while the role was being checked. Nothing was saved; the answer is the
+      // one authenticate gives this user's next request.
+      return workspaceGuardRefused(res, orgId, dbError)
+    }
+    if (isAwsAccountInUseViolation(dbError)) {
+      // Only reached once the role check proved the caller controls this AWS account.
+      // Nothing about the other workspace is returned or logged, nor the account ID.
+      console.log(`[Connect AWS] Org ${orgId}: the AWS account is already connected to a workspace; nothing saved`)
+      return res.status(409).json({ success: false, code: 'AWS_ACCOUNT_IN_USE', message: AWS_ACCOUNT_IN_USE_MESSAGE })
+    }
     console.error('[aws/accounts POST]', awsErrorForLog(dbError))
     return res.status(500).json({
       success: false,
@@ -789,16 +851,6 @@ router.get('/accounts/checks', async (req: Request, res: Response) => {
   }
 })
 
-/** The recorded result of a Check again AssumeRole that failed; null when nothing is recorded (platform, cancelled). */
-const CHECK_AGAIN_RESULT: Record<RoleCheckFailure, AssumeResult | null> = {
-  role_not_assumable: 'role_refused',
-  role_not_found: 'role_not_found',
-  role_check_failed: 'role_error',
-  aws_unavailable: 'aws_unavailable',
-  platform_unavailable: null,
-  cancelled: null,
-}
-
 // POST /api/aws/accounts/check-again (AWS connect PR D1)
 // Owner only. Re-runs, for the stored connection, the AssumeRole (recorded as
 // health), the six probes (one is a Cost Explorer call AWS bills to the
@@ -849,7 +901,7 @@ async function checkAgainAdmitted(req: Request, res: Response, orgId: string) {
   // last known value stays. No request here.
   awsCostService.clearBillingScope(orgId, identity)
   if (!account.external_id) {
-    return res.status(409).json({ success: false, code: AWS_NOT_CONNECTED_CODE, message: AWS_NOT_CONNECTED_MESSAGE })
+    return res.status(409).json({ success: false, code: 'EXTERNAL_ID_MISSING', message: CHECK_AGAIN_MESSAGES.externalIdMissing })
   }
 
   // No pooled connection is held while AWS is called.
@@ -866,10 +918,13 @@ async function checkAgainAdmitted(req: Request, res: Response, orgId: string) {
       roleArn: account.role_arn,
       externalId: account.external_id,
       context: `Check again org ${orgId}`,
+      assertWorkspaceActive: activeWorkspaceGuard(pool, orgId),
       signal: cancel.signal,
       policy: connectTestHooks.roleCheckPolicy,
       sessionName: 'devcontrol-check',
     })
+  } catch (guardError: unknown) {
+    return workspaceGuardRefused(res, orgId, guardError)
   } finally {
     res.off('close', onClose)
   }
@@ -883,10 +938,10 @@ async function checkAgainAdmitted(req: Request, res: Response, orgId: string) {
   }
 
   if (!roleCheck.ok) {
-    const result = CHECK_AGAIN_RESULT[roleCheck.failure]
-    if (result) {
+    const { classified } = roleCheck
+    if (classified && classified.health !== null) {
       try {
-        await saveCheckResults(orgId, identity, account.id, { outcome: { attempt: { at: startedAt, result }, source: 'check_again' } })
+        await saveCheckResults(orgId, identity, account.id, { outcome: { at: startedAt, failure: classified, source: 'check_again' } })
       } catch (err: unknown) {
         return fenceFailure(err)
       }
@@ -894,9 +949,11 @@ async function checkAgainAdmitted(req: Request, res: Response, orgId: string) {
     const base = ROLE_CHECK_RESPONSES[roleCheck.failure]
     const message =
       roleCheck.failure === 'aws_unavailable' ? CHECK_AGAIN_MESSAGES.awsUnavailable
-        : result && result !== 'aws_unavailable' ? CHECK_AGAIN_MESSAGES.roleRefused
-          : base.message
-    return res.status(base.status).json({ success: false, code: base.code, message })
+        : roleCheck.failure === 'devcontrol_side' ? withReference(CHECK_AGAIN_MESSAGES.devcontrolSide, roleCheck.reference)
+          : roleCheck.failure === 'unconfirmed' ? withReference(CHECK_AGAIN_MESSAGES.unconfirmed, roleCheck.reference)
+            : classified?.class === 'connection_broken' ? CHECK_AGAIN_MESSAGES.roleRefused
+              : base.message
+    return res.status(base.status).json({ success: false, code: base.code, message, ...(roleCheck.reference ? { reference: roleCheck.reference } : {}) })
   }
 
   const checkedAt = new Date()
@@ -919,7 +976,7 @@ async function checkAgainAdmitted(req: Request, res: Response, orgId: string) {
   ])
   try {
     await saveCheckResults(orgId, identity, account.id, {
-      outcome: { attempt: { at: startedAt, result: 'ok' }, roleUniqueId: roleCheck.roleUniqueId, source: 'check_again' },
+      outcome: { at: startedAt, succeeded: true, roleUniqueId: roleCheck.roleUniqueId, source: 'check_again' },
       permission: { checks: permissionCheck.checks, at: checkedAt, trigger: 'check_again' },
       policy: { result: policyResult, at: checkedAt, trigger: 'check_again' },
     })
@@ -1111,7 +1168,8 @@ async function readProposalView(orgId: string, account: AwsAccountRow | null): P
 
 // GET /api/aws/accounts
 // Returns only the accounts belonging to the calling org. external_id is
-// included for the owner only; for every other role the field is absent.
+// included for the owner only; for every other role the field is absent, and
+// account_id and role_arn's account are their last four digits (FD-11).
 // `connection` (readConnectionState) is the server's own answer to "is AWS
 // connected": consumers use it, never `data.length`.
 // The response depends on the caller, so it is never stored.
@@ -1128,7 +1186,7 @@ router.get('/accounts', async (req: Request, res: Response) => {
     const owner = await isCurrentOwner(req)
     const data = owner
       ? result.rows
-      : result.rows.map(({ external_id: _externalId, ...account }) => account)
+      : result.rows.map(({ external_id: _externalId, ...account }) => connectionRowFor('member', account))
     const { state, account } = await readConnectionState(req.user!.organizationId)
     const health = state === 'connected' && account ? await readHealthSummary(req.user!.organizationId, account) : undefined
     const connection = health ? { state, health } : { state }

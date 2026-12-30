@@ -45,6 +45,9 @@ const SHARED_FIXTURE_TABLES = {
   // external_id/region columns and 020's aws_accounts_org_id_key. The
   // account_id UNIQUE constraint carries the name observed on a real local
   // table. No FK to organizations: none of 019, 020, or the route shows one.
+  // The disconnect columns are admin migration 202611051200's, which skips this
+  // table when it does not exist yet, as in CI's bootstrap. Its two partial
+  // unique indexes are not here: tests that need them build their own table.
   aws_accounts: `
     CREATE TABLE IF NOT EXISTS aws_accounts (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -56,6 +59,13 @@ const SHARED_FIXTURE_TABLES = {
       region VARCHAR(32) DEFAULT 'us-east-1',
       connected_at TIMESTAMPTZ,
       status VARCHAR(32),
+      disconnect_requested_at TIMESTAMPTZ,
+      disconnect_requested_by UUID,
+      disconnecting_at TIMESTAMPTZ,
+      disconnected_at TIMESTAMPTZ,
+      cleanup_attempts INTEGER NOT NULL DEFAULT 0,
+      cleanup_last_error_code VARCHAR(64),
+      cleanup_stalled_at TIMESTAMPTZ,
       CONSTRAINT aws_accounts_org_id_key UNIQUE (org_id),
       CONSTRAINT aws_accounts_account_id_key UNIQUE (account_id)
     )`,
@@ -158,6 +168,28 @@ const SHARED_FIXTURE_TABLES = {
     )`,
 } as const;
 
+/**
+ * Columns added to a table above after databases that already hold it were
+ * created (a developer's long-lived test database). Applied only when a column
+ * is missing: ALTER TABLE takes a lock that blocks every other suite even when
+ * ADD COLUMN IF NOT EXISTS has nothing to do. CI's database is always new, so
+ * there it never runs.
+ */
+const ADDED_COLUMNS: { readonly [table: string]: { sentinel: string; sql: string } | undefined } = {
+  aws_accounts: {
+    sentinel: 'cleanup_stalled_at',
+    sql: `
+    ALTER TABLE aws_accounts
+      ADD COLUMN IF NOT EXISTS disconnect_requested_at TIMESTAMPTZ,
+      ADD COLUMN IF NOT EXISTS disconnect_requested_by UUID,
+      ADD COLUMN IF NOT EXISTS disconnecting_at TIMESTAMPTZ,
+      ADD COLUMN IF NOT EXISTS disconnected_at TIMESTAMPTZ,
+      ADD COLUMN IF NOT EXISTS cleanup_attempts INTEGER NOT NULL DEFAULT 0,
+      ADD COLUMN IF NOT EXISTS cleanup_last_error_code VARCHAR(64),
+      ADD COLUMN IF NOT EXISTS cleanup_stalled_at TIMESTAMPTZ`,
+  },
+};
+
 export type SharedFixtureTable = keyof typeof SHARED_FIXTURE_TABLES;
 
 /** The tables this helper can create (T-OWN checks its test-fixture allowlist entries against it). */
@@ -174,6 +206,12 @@ export async function ensureSharedFixtureTable(pool: Pool, table: SharedFixtureT
     await client.query('BEGIN');
     await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`shared-fixture-table:${table}`]);
     await client.query(SHARED_FIXTURE_TABLES[table]);
+    const added = ADDED_COLUMNS[table];
+    if (added) {
+      const { rows } = await client.query(
+        'SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass($1) AND attname = $2 AND NOT attisdropped', [table, added.sentinel]);
+      if (rows.length === 0) await client.query(added.sql);
+    }
     await client.query('COMMIT');
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});

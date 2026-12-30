@@ -329,6 +329,7 @@ describe('failedBeforeAnyWrite (founder ruling 4)', () => {
     ['SCAN_BUSY: a scan was still running after the wait cap', true],
     ['PLATFORM_AWS_CREDENTIALS_UNAVAILABLE: placeholder', true],
     ['AWS_NOT_CONNECTED: placeholder', true],
+    ['throttled DC-BCDFGHJKLMNP', true],
     ['placeholder failure', false],
     ['AWS Cost Explorer is not enabled', false],
     [null, false],

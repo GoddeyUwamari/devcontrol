@@ -16,6 +16,7 @@ import { costRecommendationsService } from '@/lib/services/cost-recommendations.
 import { useAuth } from '@/lib/contexts/auth-context'
 import { useCostSummary } from '@/lib/hooks/useCostSummary'
 import awsServicesService from '@/lib/services/aws-services.service'
+import { incompleteScanText, scanFailureText } from '@/lib/scan-failure'
 import type { InfrastructureResource, ResourceType } from '@/lib/types'
 import { useDemoMode } from '@/components/demo/demo-mode-toggle'
 import { useSalesDemo } from '@/lib/demo/sales-demo-data'
@@ -400,19 +401,21 @@ function InfrastructureContent() {
         queryClient.invalidateQueries({ queryKey: ['account-security-findings'] }),
         queryClient.invalidateQueries({ queryKey: ['account-security-findings-stats'] }),
       ])
-      toast.success(`Sync complete — ${result.discovered} resources discovered`)
+      const incomplete = incompleteScanText(result)
+      if (incomplete) toast.warning(incomplete)
+      else toast.success(`Sync complete — ${result.discovered} resources discovered`)
       if (hasDeletionDetectionPaused(result.warnings)) toast.warning(DELETION_DETECTION_PAUSED_TEXT)
-      setSyncComplete(true); setTimeout(() => setSyncComplete(false), 3000)
+      if (!incomplete) { setSyncComplete(true); setTimeout(() => setSyncComplete(false), 3000) }
     } catch (error) {
-      // D11 FD-8: only a 402 that carries a billing-hold reason gets the server's sentence; every other
-      // failure, any other 402 included, keeps today's toast.
+      // D11 FD-8: a 402 that carries a billing-hold reason gets the hold's sentence; every other
+      // failure, any other 402 included, says what the server said (lib/scan-failure.ts).
       const heldMessage = holdReasonOf402(error) !== null ? heldMessageOfBody((error as { response?: { data?: unknown } }).response?.data) : null
       if (heldMessage !== null) {
         setSyncLimitHeld(true)
         toast.error(heldMessage)
         return
       }
-      toast.error('Sync failed — check your AWS connection')
+      toast.error(scanFailureText(error))
     } finally {
       setIsSyncing(false)
     }

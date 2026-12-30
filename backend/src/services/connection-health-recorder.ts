@@ -8,8 +8,9 @@
  * Never throws and never delays a scan beyond its own database write: a
  * failure is logged by name only (aws-connection-checks.repository.ts).
  *
- * A failure on DevControl's own side (PlatformAwsCredentialsUnavailableError)
- * carries no account, changes no state and is not recorded.
+ * What a failure may record is classifyAwsFailure's `health` and nothing else
+ * (PR-P2b): a failure on DevControl's own side (its identity, clock, request or code)
+ * or one it can't recognize changes no state and is not recorded.
  *
  * When a successful AssumeRole first returns a role ID different from the one
  * recorded, the role at this ARN was replaced: the role's policies are
@@ -21,10 +22,10 @@ import {
   recordAssumeOutcomeSoft,
   savePolicyResult,
 } from '../repositories/aws-connection-checks.repository';
-import { ASSUME_RESULT_FOR_KIND, type AssumeResult } from './connection-health';
 import { compareRolePolicies, type IamSender } from './connect-policy-compare';
 import { parseAccountIdFromArn } from '../utils/awsAccountId';
 import { assumeFailureTargetOf, isAwsAssumeRoleFailed } from './aws-client-factory.service';
+import { classifyAwsFailure } from './aws-connection-failure';
 
 type AccountRef = Partial<AwsAccountRow>;
 
@@ -55,7 +56,8 @@ export async function recordScanAssumeSuccess(params: {
   const ref = identityOf(params.account);
   if (!ref || ref.organizationId !== params.organizationId || !(params.attemptedAt instanceof Date)) return { roleReplacedNow: false };
   const written = await recordAssumeOutcomeSoft(params.organizationId, ref.identity, ref.rowId, {
-    attempt: { at: params.attemptedAt, result: 'ok' },
+    at: params.attemptedAt,
+    succeeded: true,
     roleUniqueId: params.roleUniqueId,
     source: 'scan',
   });
@@ -83,11 +85,12 @@ export async function compareAfterRoleReplacement(params: { organizationId: stri
   }
 }
 
-/** A failed scan AssumeRole: recorded when it is the role's (AwsAssumeRoleFailedError), ignored otherwise. */
+/** A failed scan AssumeRole: recorded when it says something about the role or AWS (classifyAwsFailure), ignored otherwise. */
 export async function recordScanAssumeFailure(organizationId: string, error: unknown): Promise<void> {
   if (!isAwsAssumeRoleFailed(error)) return;
   const target = assumeFailureTargetOf(error);
   if (!target || target.organizationId !== organizationId || !(error.attemptedAt instanceof Date)) return;
-  const result: AssumeResult = ASSUME_RESULT_FOR_KIND[error.kind];
-  await recordAssumeOutcomeSoft(organizationId, target.identity, target.rowId, { attempt: { at: error.attemptedAt, result }, source: 'scan' });
+  const failure = classifyAwsFailure(error);
+  if (failure.health === null) return;
+  await recordAssumeOutcomeSoft(organizationId, target.identity, target.rowId, { at: error.attemptedAt, failure, source: 'scan' });
 }

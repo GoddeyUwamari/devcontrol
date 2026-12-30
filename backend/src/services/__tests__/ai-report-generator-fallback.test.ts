@@ -117,6 +117,8 @@ function fakePool(deployments: Deployment[] = [], recommendations: unknown[] = [
   return {
     query: jest.fn(async (sql: string) => {
       if (/FROM deployments/.test(sql)) return { rows: deployments };
+      // The outbound guard's read of the workspace's account IDs (account-id-guard.ts).
+      if (/^SELECT account_id, role_arn FROM aws_accounts/.test(sql)) return { rows: [] };
       if (/estimated_monthly_cost > 0/.test(sql)) return { rows: [{ resource_id: 'i-1', resource_type: 'ec2', estimated_monthly_cost: '42.50', resource_name: 'web' }] };
       if (/FROM organizations WHERE id/.test(sql)) return { rows: [{ subscription_tier: tier, billing_lifecycle_state: null, grace_period_ends_at: null }] };
       return unexpected(sql);

@@ -27,6 +27,8 @@ import {
   EMPTY_HEALTH,
   displayHealth,
   nextHealth,
+  parseClassifiedFailures,
+  storedClassifiedFailures,
   type AssumeAttempt,
   type AssumeResult,
   type HealthDisplay,
@@ -52,6 +54,7 @@ import {
 } from '../services/connect-permission-check';
 import type { SourceStatus } from '../services/source-outcome';
 import { parseStoredReadiness, type StoredComputeOptimizerReadiness } from '../services/compute-optimizer-readiness';
+import { isClassifiedFailure, type AwsFailure } from '../services/aws-connection-failure';
 import { insertAuditEventInTransaction, type AuditRequestContext } from '../services/auditEvents.service';
 
 export const AWS_CONNECTION_CHECKS_TABLE = 'aws_connection_checks';
@@ -96,6 +99,15 @@ export type RefusedResourceExplorerOperation = (typeof REFUSED_RESOURCE_EXPLORER
 /** The reserved scan_sources key: `{ "resource-explorer": <operation> }`, written only when that source was refused. */
 export const REFUSED_OPERATIONS_KEY = 'refused_operations';
 
+/**
+ * PR-P2b M4: the other reserved scan_sources key: one record for each failure that counts
+ * toward "lost" (connection-health.ts ClassifiedFailure), since the last success. Written by
+ * applyAssumeOutcome only, in the same UPDATE as the health columns; saveScanSources carries it
+ * over. No migration, as for REFUSED_OPERATIONS_KEY. A release that doesn't know the key never
+ * adds a record, and its scans drop the key, so its failures can only delay "lost".
+ */
+export const CLASSIFIED_FAILURES_KEY = 'classified_role_failures';
+
 /** `value` when it is one of REFUSED_RESOURCE_EXPLORER_OPERATIONS, otherwise undefined. */
 export function knownRefusedOperation(value: unknown): RefusedResourceExplorerOperation | undefined {
   return typeof value === 'string' && (REFUSED_RESOURCE_EXPLORER_OPERATIONS as readonly string[]).includes(value)
@@ -133,7 +145,7 @@ export interface ConnectionChecksRow extends HealthRow {
   policy_checked_at: Date | null;
   policy_trigger: PolicyTrigger | null;
   policy_contract_version: number | null;
-  /** Each saved source's status, plus (region-access PR (b)) REFUSED_OPERATIONS_KEY. */
+  /** Each saved source's status, plus the reserved keys REFUSED_OPERATIONS_KEY and CLASSIFIED_FAILURES_KEY. */
   scan_sources: Record<string, unknown> | null;
   scan_sources_job_id: string | null;
   scan_sources_at: Date | null;
@@ -200,12 +212,25 @@ async function lockRow(db: Db, organizationId: string, awsAccountRowId: string):
   return rows[0] as ConnectionChecksRow;
 }
 
-export interface AssumeOutcome {
-  attempt: AssumeAttempt;
-  /** From the AssumeRole response; only for a successful attempt. */
-  roleUniqueId?: string | null;
+/**
+ * How one AssumeRole ended: it succeeded, or it failed as classifyAwsFailure says. A caller
+ * can't name a stored result itself (PR-P2b M2).
+ */
+export type AssumeOutcome = {
+  /** When the AssumeRole was started. */
+  at: Date;
   /** Who recorded it: connect and Check again set the role ID baseline; a scan compares with it. */
   source: RoleIdSource;
+} & (
+  | { succeeded: true; /** From the AssumeRole response. */ roleUniqueId?: string | null; failure?: undefined }
+  | { failure: AwsFailure; succeeded?: undefined; roleUniqueId?: undefined }
+);
+
+/** The attempt an outcome stands for; null when its failure says nothing health may record. Throws for a failure classifyAwsFailure did not make. */
+function attemptOf(outcome: AssumeOutcome): AssumeAttempt | null {
+  if (outcome.succeeded === true && outcome.failure === undefined) return { at: outcome.at, result: 'ok' };
+  if (!isClassifiedFailure(outcome.failure)) throw new Error('connection health: the failure was not classified by classifyAwsFailure');
+  return outcome.failure.health === null ? null : { at: outcome.at, result: outcome.failure.health };
 }
 
 export interface AssumeOutcomeWritten {
@@ -219,8 +244,13 @@ export interface AssumeOutcomeWritten {
  * Applies one AssumeRole outcome to the row, inside the caller's open
  * transaction on a tagged connection (the connect INSERT's transaction, or a
  * connection fence). Database statements only.
+ *
+ * THE ONLY WRITER of a connection's health (PR-P2b M2). Everything that records health
+ * calls it, and aws-connection-truth.static.test.ts fails on any other write.
  */
 export async function applyAssumeOutcome(db: Db, organizationId: string, awsAccountRowId: string, outcome: AssumeOutcome): Promise<AssumeOutcomeWritten> {
+  const attempt = attemptOf(outcome);
+  if (!attempt) return { written: false, roleReplacedNow: false };
   const row = await lockRow(db, organizationId, awsAccountRowId);
   const prev: HealthRow = {
     last_attempt_at: row.last_attempt_at,
@@ -232,25 +262,27 @@ export async function applyAssumeOutcome(db: Db, organizationId: string, awsAcco
     lost_at: row.lost_at,
     consecutive_role_failures: row.consecutive_role_failures ?? 0,
   };
-  const next = nextHealth(row.health_state || row.last_attempt_at ? prev : EMPTY_HEALTH, outcome.attempt);
-  if (!next) return { written: false, roleReplacedNow: false };
+  const recorded = parseClassifiedFailures(row.scan_sources?.[CLASSIFIED_FAILURES_KEY]);
+  const applied = nextHealth(row.health_state || row.last_attempt_at ? prev : EMPTY_HEALTH, recorded, attempt);
+  if (!applied) return { written: false, roleReplacedNow: false };
+  const { row: next, failures } = applied;
 
   let roleId = row.role_unique_id;
   let roleIdSource = row.role_unique_id_source;
   let roleIdAt = row.role_unique_id_recorded_at;
   let replacedAt = row.role_replaced_at;
   let roleReplacedNow = false;
-  const seen = outcome.attempt.result === 'ok' ? outcome.roleUniqueId ?? null : null;
+  const seen = outcome.roleUniqueId ?? null;
   if (seen) {
     if (outcome.source !== 'scan' || !roleId) {
       // connect and Check again set the baseline (and clear a replacement notice); a
       // scan records one only when none exists (connections from before D1).
       roleId = seen;
       roleIdSource = outcome.source;
-      roleIdAt = outcome.attempt.at;
+      roleIdAt = outcome.at;
       if (outcome.source !== 'scan') replacedAt = null;
     } else if (seen !== roleId && !replacedAt) {
-      replacedAt = outcome.attempt.at;
+      replacedAt = outcome.at;
       roleReplacedNow = true;
     }
   }
@@ -260,6 +292,10 @@ export async function applyAssumeOutcome(db: Db, organizationId: string, awsAcco
         SET last_attempt_at = $3, last_attempt_result = $4, last_conclusive_at = $5, last_ok_at = $6,
             health_state = $7, failing_since = $8, lost_at = $9, consecutive_role_failures = $10,
             role_unique_id = $11, role_unique_id_source = $12, role_unique_id_recorded_at = $13, role_replaced_at = $14,
+            scan_sources = CASE
+              WHEN $15::jsonb IS NOT NULL THEN COALESCE(scan_sources, '{}'::jsonb) || jsonb_build_object($16::text, $15::jsonb)
+              WHEN scan_sources_at IS NULL THEN NULL
+              ELSE scan_sources - $16::text END,
             updated_at = now()
       WHERE organization_id = $1 AND aws_account_id = $2`,
     [
@@ -267,6 +303,7 @@ export async function applyAssumeOutcome(db: Db, organizationId: string, awsAcco
       next.last_attempt_at, next.last_attempt_result, next.last_conclusive_at, next.last_ok_at,
       next.health_state, next.failing_since, next.lost_at, next.consecutive_role_failures,
       roleId, roleIdSource, roleIdAt, replacedAt,
+      failures.length > 0 ? JSON.stringify(storedClassifiedFailures(failures)) : null, CLASSIFIED_FAILURES_KEY,
     ]
   );
   return { written: true, roleReplacedNow };
@@ -369,7 +406,8 @@ export async function savePolicyResult(
  * (the caller runs it through LeaseSession.fenced). Only the saved sources are
  * kept; an older scan never replaces a newer one's. Region-access PR (b), B4: when the
  * Resource Explorer source was refused, the refused call (a known operation only) is saved
- * under REFUSED_OPERATIONS_KEY.
+ * under REFUSED_OPERATIONS_KEY. The connection's failure records are not a scan's to change:
+ * they are carried over (CLASSIFIED_FAILURES_KEY).
  */
 export async function saveScanSources(
   client: Db,
@@ -385,10 +423,12 @@ export async function saveScanSources(
   await ensureRow(client, organizationId, awsAccountRowId);
   const result = await client.query(
     `UPDATE aws_connection_checks
-        SET scan_sources = $3::jsonb, scan_sources_job_id = $4, scan_sources_at = $5, updated_at = now()
+        SET scan_sources = $3::jsonb || CASE WHEN scan_sources ? $6::text
+              THEN jsonb_build_object($6::text, scan_sources -> $6::text) ELSE '{}'::jsonb END,
+            scan_sources_job_id = $4, scan_sources_at = $5, updated_at = now()
       WHERE organization_id = $1 AND aws_account_id = $2
         AND (scan_sources_at IS NULL OR scan_sources_at <= $5)`,
-    [organizationId, awsAccountRowId, JSON.stringify(sources), scan.jobId, scan.at]
+    [organizationId, awsAccountRowId, JSON.stringify(sources), scan.jobId, scan.at, CLASSIFIED_FAILURES_KEY]
   );
   return (result.rowCount ?? 0) > 0;
 }

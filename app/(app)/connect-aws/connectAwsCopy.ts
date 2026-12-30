@@ -4,6 +4,7 @@
  * (connect-step1.md, "PR E Step 1", E.1 as amended by the PR E decisions);
  * change one only with a new approval.
  */
+import { PLAN_COUNT_COPY } from '@/lib/plan/plan-count-copy'
 
 /** Where every "contact us" on the Connect AWS page goes (PE-D2). */
 export const SUPPORT_MAILTO = 'mailto:support@getdevcontrol.com?subject=AWS%20connection'
@@ -91,6 +92,8 @@ export const BLOCKS_EXAMPLES_V2_EXTRA: readonly { actions: readonly string[]; wh
 ]
 export const BLOCKS_FULL_V2 = 'The full lists are in the JSON above.'
 export const STEP_ROLE_ARN = 'Enter your Role ARN'
+/** L7 (founder rulings F1, F2, 2026-12-27): above the Connect button, because the first scan isn't limited. Same string as Billing. */
+export const REGIONS_COUNTED_NOTE = PLAN_COUNT_COPY.regionsCounted
 export const CONNECT_BUTTON = 'Connect account'
 export const CONNECT_NOT_READY = 'Connect session not ready — please wait a moment.'
 export const ROLE_ARN_REQUIRED = 'Role ARN is required'

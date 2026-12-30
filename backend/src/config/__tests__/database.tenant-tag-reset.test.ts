@@ -39,6 +39,7 @@ import { installTenantTagReset } from '../database';
 import { trackFunnelEvent, trackFunnelEventOnce } from '../../services/analyticsEvents';
 import { getActivationFunnelSummary } from '../../services/activationFunnel.service';
 import { onboardingService } from '../../services/onboarding.service';
+import { rawClients } from './helpers/raw-client';
 
 function dbConfig() {
   return {
@@ -55,10 +56,15 @@ const ROLE = `tenant_reset_test_${suffix}`;
 const admin = new Pool(dbConfig());
 const rolePools: Pool[] = [];
 const createdOrgIds: string[] = [];
+const rawOf = new WeakMap<Pool, ReturnType<typeof rawClients>>();
+
+/** Every statement the connection behind `client`, checked out from `p`, sends without parameters, as the tag reset is. */
+const sentOn = (p: Pool, client: PoolClient) => jest.spyOn(rawOf.get(p)!(client).connection, 'query');
 
 function rolePool({ reset }: { reset: boolean }): Pool {
   const p = new Pool({ ...dbConfig(), max: 1, options: `-c role=${ROLE}` });
   rolePools.push(p);
+  rawOf.set(p, rawClients(p));
   return reset ? installTenantTagReset(p) : p;
 }
 
@@ -216,7 +222,7 @@ describe('installTenantTagReset -- tag cleared before a connection returns to th
     const c = await p.connect();
     await tag(c, orgA);
     const { pid } = await stateOf(c);
-    const querySpy = jest.spyOn(c, 'query');
+    const querySpy = sentOn(p, c);
     c.release(new Error('caller-reported failure'));
     expect(querySpy).not.toHaveBeenCalled();
 
@@ -228,6 +234,16 @@ describe('installTenantTagReset -- tag cleared before a connection returns to th
     } finally {
       next.release();
     }
+  });
+
+  it('control: the reset of a tagged connection is seen by the watch the "no reset sent" tests rely on', async () => {
+    const p = rolePool({ reset: true });
+    const c = await p.connect();
+    await tag(c, orgA);
+    const querySpy = sentOn(p, c);
+    c.release();
+    (await p.connect()).release();
+    expect(querySpy.mock.calls).toEqual([[expect.stringMatching(/^SELECT set_config\('app\.current_organization_id', '', false\)/)]]);
   });
 
   it('release(true) is also treated as destroy, as in pg-pool', async () => {
@@ -265,8 +281,7 @@ describe('installTenantTagReset -- tag cleared before a connection returns to th
       next.release();
     }
     expect(errorLog).toHaveBeenCalledWith(
-      expect.stringContaining('Failed to clear tenant tag on release'),
-      expect.stringMatching(/current transaction is aborted/)
+      '[DB] Connection released inside a transaction (status E); destroying connection'
     );
   });
 
@@ -274,7 +289,7 @@ describe('installTenantTagReset -- tag cleared before a connection returns to th
     const p = rolePool({ reset: true });
     const c = await p.connect();
     const { rows } = await c.query('SELECT pg_backend_pid() AS pid');
-    const querySpy = jest.spyOn(c, 'query');
+    const querySpy = sentOn(p, c);
     c.release();
     expect(querySpy).not.toHaveBeenCalled();
 
@@ -293,19 +308,28 @@ describe('installTenantTagReset -- tag cleared before a connection returns to th
 
     const next = await p.connect();
     await next.query('SELECT 1');
-    const querySpy = jest.spyOn(next, 'query');
+    const querySpy = sentOn(p, next);
     next.release();
     expect(querySpy).not.toHaveBeenCalled();
   });
 
-  it('double release still throws pg-pool\'s own error', async () => {
+  it('double release does nothing the second time, and is logged', async () => {
     const p = rolePool({ reset: true });
     const c = await p.connect();
     c.release();
-    expect(() => c.release()).toThrow('Release called on client which has already been released to the pool.');
+    const errorLog = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const before = [p.totalCount, p.idleCount];
+    expect(() => c.release()).not.toThrow();
+    expect([p.totalCount, p.idleCount]).toEqual(before);
+    expect(errorLog.mock.calls).toEqual([[expect.stringContaining('surface=database.released_connection')]]);
+    // Lent and returned as usual afterwards.
+    const next = await p.connect();
+    await next.query('SELECT 1');
+    next.release();
+    expect([p.totalCount, p.idleCount]).toEqual([1, 1]);
   });
 
-  it('double release of a TAGGED connection throws synchronously, causes no unhandled rejection, and returns the connection once', async () => {
+  it('double release of a TAGGED connection does nothing the second time, causes no unhandled rejection, and returns the connection once', async () => {
     const p = rolePool({ reset: true });
     const unhandled: unknown[] = [];
     const onUnhandled = (reason: unknown) => unhandled.push(reason);
@@ -315,7 +339,7 @@ describe('installTenantTagReset -- tag cleared before a connection returns to th
       await tag(c, orgA);
       const { pid } = await stateOf(c);
       c.release(); // reset now in flight
-      expect(() => c.release()).toThrow('Release called on client which has already been released to the pool.');
+      expect(() => c.release()).not.toThrow();
 
       // With max: 1 this resolves only once the in-flight reset has completed
       // and pg-pool's own release has run -- a second releaseToPool() from the
