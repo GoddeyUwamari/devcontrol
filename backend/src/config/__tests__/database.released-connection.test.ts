@@ -657,6 +657,51 @@ describe('every public method of pg\'s client, on a released handle', () => {
   });
 });
 
+describe.each(['listeners', 'rawListeners'] as const)('%s() on a handle gives nothing of what is on pg\'s client (re-check L2)', (method) => {
+  /** The events pg's client has, and an emitter's own two. */
+  const EVENTS = ['notice', 'notification', 'drain', 'error', 'end', 'connect', 'newListener', 'removeListener'];
+  const ask = (client: PoolClient, event: string): unknown => (client as unknown as Record<string, (event: string) => unknown>)[method](event);
+  const own = (client: PoolClient) => raw(client) as unknown as EventEmitter;
+
+  /** A checkout with, for every event, a listener directly on pg's client and one added through the handle. */
+  async function listenedTo(): Promise<PoolClient> {
+    const { client } = await checkout(orgA);
+    for (const event of EVENTS) {
+      own(client).on(event, () => {});
+      client.on(event as 'end', () => {});
+      expect(own(client)[method](event).length).toBeGreaterThanOrEqual(2); // there is something to give away
+    }
+    return client;
+  }
+
+  it('before the release it throws, for every event', async () => {
+    const client = await listenedTo();
+    for (const event of EVENTS) expect(() => ask(client, event)).toThrow(`${method}() is not available on a pooled connection`);
+    client.release();
+  });
+
+  it('after the release it is empty, for every event: during the reset, while B holds the connection, and once it is idle', async () => {
+    const client = await listenedTo();
+    const expectEmpty = () => {
+      for (const event of EVENTS) {
+        expect(own(client)[method](event).length).toBeGreaterThanOrEqual(1);
+        expect(ask(client, event)).toEqual([]);
+      }
+    };
+    client.release();
+    expect(pool.idleCount).toBe(0); // the reset is running
+    expectEmpty();
+    const { client: b } = await checkout(orgB);
+    for (const event of EVENTS) b.on(event as 'end', () => {});
+    expectEmpty();
+    const idle = new Promise((resolve) => pool.once('release', resolve));
+    b.release();
+    await idle;
+    expect(pool.idleCount).toBe(1); // pg-pool's own error listener is on it now
+    expectEmpty();
+  });
+});
+
 describe('static: no code outside config/database.ts can hold pg\'s own client', () => {
   const SRC = path.join(__dirname, '..', '..');
 
