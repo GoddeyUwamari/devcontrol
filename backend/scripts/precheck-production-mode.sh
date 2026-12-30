@@ -8,18 +8,21 @@
 #
 # Prints PASS or FAIL and a fixed name per check, never a value, a length or an
 # error's text. Writes nothing, restarts nothing. Exit 0 only if all pass.
+#
+# Files are only touched as ubuntu: /home/ubuntu may be closed to the login user.
 set -u
 APP_DIR=/home/ubuntu/devcontrol/backend
 PROC_DIR=/proc
 export PATH="$PATH:/snap/bin:/usr/local/bin:/usr/bin"
 
-cd "$APP_DIR" 2>/dev/null || { echo 'FAIL  backend folder found'; exit 1; }
+cd /
+sudo -H -u ubuntu bash -c 'cd "$1"' _ "$APP_DIR" 2>/dev/null || { echo 'FAIL  backend folder found'; exit 1; }
 APP_PID=$(sudo -H -u ubuntu --preserve-env=PATH pm2 pid devcontrol-api 2>/dev/null | grep -E '^[1-9][0-9]*$')
 case "$APP_PID" in
   '' | *[!0-9]*) echo 'FAIL  exactly one running devcontrol-api process'; exit 1 ;;
 esac
 
-sudo -H -u ubuntu env PATH="$PATH" ENVIRON_FILE="$PROC_DIR/$APP_PID/environ" node - <<'NODE'
+sudo -H -u ubuntu env PATH="$PATH" ENVIRON_FILE="$PROC_DIR/$APP_PID/environ" bash -c 'cd "$1" && exec node -' _ "$APP_DIR" <<'NODE'
 let failed = false;
 const show = (ok, name) => {
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}`);

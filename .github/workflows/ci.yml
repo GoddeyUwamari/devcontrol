@@ -789,7 +789,7 @@ jobs:
                 + $install_steps
                 + ["sudo -H -u ubuntu --preserve-env=PATH pm2 restart devcontrol-api --update-env 9>&-",
                    "sudo -H -u ubuntu --preserve-env=PATH pm2 save 9>&-",
-                   ("if [ -f /home/ubuntu/devcontrol/backend/dist/deploy/verify-production-mode.js ]; then sudo -H -u ubuntu --preserve-env=PATH node /home/ubuntu/devcontrol/backend/dist/deploy/verify-production-mode.js " + $sha + " 9>&-; else echo \"WARNING: this release predates the production-mode check, so its mode was not checked.\"; fi"),
+                   ("if [ -f /home/ubuntu/devcontrol/backend/dist/deploy/verify-production-mode.js ]; then sudo -H -u ubuntu --preserve-env=PATH node /home/ubuntu/devcontrol/backend/dist/deploy/verify-production-mode.js " + $sha + " 9>&- || { echo ROLLBACK_MODE_CHECK_FAILED; exit 1; }; else echo \"WARNING: this release predates the production-mode check, so its mode was not checked.\"; fi"),
                    ("echo Rolled back to " + $sha)]
               ), "executionTimeout": ["780"]}')
           COMMAND_ID=$(aws ssm send-command \
@@ -815,6 +815,10 @@ jobs:
           if grep -q 'ROLLBACK_NOT_STARTED' "$ROLLBACK_LOG"; then
             echo "not_started=true" >> "$GITHUB_OUTPUT"
             echo "::error::Rollback SKIPPED: the host deploy lock was not acquired within 300s (another deploy or rollback is still running on i-0c3e55c290844ec59, or flock is missing). Nothing was changed by the rollback. Check SSM command history and production /health now."
+          fi
+          # Printed only once the previous release is back in place and restarted.
+          if grep -q 'ROLLBACK_MODE_CHECK_FAILED' "$ROLLBACK_LOG"; then
+            echo "mode_check_failed=true" >> "$GITHUB_OUTPUT"
           fi
           exit 1
 
@@ -874,6 +878,8 @@ jobs:
             echo "::error::Rollback was SKIPPED: deploy command '${{ steps.deploy.outputs.command_id }}' on instance i-0c3e55c290844ec59 could not be confirmed stopped (see \"Stop the deploy command before rollback\"). Production may be mid-install. Investigate immediately."
           elif [ "${{ steps.rollback.outputs.not_started }}" == "true" ]; then
             echo "::error::Rollback was SKIPPED: the host deploy lock (/var/lock/devcontrol-backend-deploy.lock) was not acquired within 300s — another deploy or rollback is still running on instance i-0c3e55c290844ec59 (or flock is missing). Production may be mid-install. Investigate immediately."
+          elif [ "${{ steps.rollback.outputs.mode_check_failed }}" == "true" ]; then
+            echo "::error::Rollback to the previous deploy (${{ steps.get_prev_sha.outputs.prev_sha }}) was attempted and FAILED the production-mode check. Manual action needed: the previous release was put back and restarted, but it is not confirmed to be running in production mode. The rollback step log gives the reason. A rollback does not change the server's mode setting."
           elif [ "${{ steps.rollback.outcome }}" == "success" ] && [ "${{ steps.rollback_smoke_test.outcome }}" == "success" ]; then
             echo "::error::Automatic rollback to previous deploy (${{ steps.get_prev_sha.outputs.prev_sha }}) succeeded — production is stable again, but ${{ github.sha }} must be fixed before redeploying."
           elif [ "${{ steps.rollback.outcome }}" == "success" ]; then

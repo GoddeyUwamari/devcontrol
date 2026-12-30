@@ -14,20 +14,24 @@ const DEFAULT_SECRET = 'dev-jwt-secret-key-please-change-in-production-min-32-ch
 const GOOD = { NODE_ENV: 'production', FRONTEND_URL: 'https://app.sentinel.test', JWT_SECRET: 'sentinel-secret-long-enough-for-the-check', AWS_ACCOUNT_ID: '123456789012' };
 const NAMES = ['NODE_ENV is production', 'FRONTEND_URL is set and uses https', 'JWT_SECRET is set and is not the public default', 'AWS_ACCOUNT_ID is a valid account ID'];
 
-function run(file: Record<string, string> | null, running: Record<string, string> = {}, pid = '41') {
+function run(file: Record<string, string> | null, running: Record<string, string> = {}, pid = '41', home: 'open' | 'closed' | 'no backend folder' = 'open') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'precheck-'));
-  const app = path.join(root, 'backend');
-  for (const dir of ['backend', 'bin', 'proc/41']) fs.mkdirSync(path.join(root, dir), { recursive: true });
+  const app = path.join(root, 'home/backend');
+  for (const dir of ['home/backend', 'bin', 'proc/41']) fs.mkdirSync(path.join(root, dir), { recursive: true });
   fs.symlinkSync(path.dirname(path.dirname(require.resolve('dotenv/package.json'))), path.join(app, 'node_modules'));
   if (file) fs.writeFileSync(path.join(app, '.env'), Object.entries(file).map(([k, v]) => `${k}=${v}\n`).join(''));
   fs.writeFileSync(path.join(root, 'proc/41/environ'), Object.entries(running).map(([k, v]) => `${k}=${v}\0`).join(''));
-  fs.writeFileSync(path.join(root, 'bin/sudo'), '#!/bin/bash\nwhile [ $# -gt 0 ]; do case "$1" in -H) shift ;; -u) shift 2 ;; --preserve-env=*) shift ;; *) break ;; esac; done\nexec "$@"\n', { mode: 0o755 });
+  // A closed home opens only for what runs through sudo -u ubuntu.
+  const [open, close] = home === 'closed' ? [`[ "$as" = ubuntu ] && chmod 755 ${root}/home`, `chmod 000 ${root}/home`] : [':', ':'];
+  fs.writeFileSync(path.join(root, 'bin/sudo'), `#!/bin/bash\nwhile [ $# -gt 0 ]; do case "$1" in -H) shift ;; -u) as=$2; shift 2 ;; --preserve-env=*) shift ;; *) break ;; esac; done\n${open}\n"$@"\nrc=$?\n${close}\nexit $rc\n`, { mode: 0o755 });
   fs.writeFileSync(path.join(root, 'bin/pm2'), `#!/bin/sh\n[ "$*" = "pid devcontrol-api" ] || exit 9\nprintf '${pid}\\n'\n`, { mode: 0o755 });
-  const script = SCRIPT.replace('APP_DIR=/home/ubuntu/devcontrol/backend', `APP_DIR=${app}`).replace('PROC_DIR=/proc', `PROC_DIR=${root}/proc`);
+  const script = SCRIPT.replace('APP_DIR=/home/ubuntu/devcontrol/backend', `APP_DIR=${home === 'no backend folder' ? `${app}-missing` : app}`).replace('PROC_DIR=/proc', `PROC_DIR=${root}/proc`);
   // find does not follow the node_modules link; a recursive readdir would list every package.
   const list = () => spawnSync('find', [root], { encoding: 'utf8' }).stdout.split('\n').sort();
   const before = list();
+  if (home === 'closed') fs.chmodSync(path.join(root, 'home'), 0);
   const result = spawnSync('bash', { input: script, encoding: 'utf8', env: { PATH: `${root}/bin:${path.dirname(process.execPath)}:/usr/bin:/bin` } });
+  fs.chmodSync(path.join(root, 'home'), 0o755);
   expect(before).toContain(path.join(app, 'node_modules'));
   expect(list()).toEqual(before);
   const output = result.stdout + result.stderr;
@@ -80,6 +84,15 @@ it("the running process's own value wins over .env, as dotenv does it", () => {
 
 it.each(['0', '', '41\\n42'])('no single running process (pm2 prints %j): fails', (pid) => {
   expect(run(GOOD, {}, pid)).toEqual({ status: 1, lines: ['FAIL  exactly one running devcontrol-api process'] });
+});
+
+it('/home/ubuntu closed to the login user: same verdicts, no false FAIL', () => {
+  expect(run(GOOD, {}, '41', 'closed')).toEqual({ status: 0, lines: NAMES.map((name) => `PASS  ${name}`) });
+  expect(run({ ...GOOD, JWT_SECRET: DEFAULT_SECRET }, {}, '41', 'closed')).toEqual({ status: 1, lines: NAMES.map((name, i) => `${i === 2 ? 'FAIL' : 'PASS'}  ${name}`) });
+});
+
+it('no backend folder: fails with fixed text', () => {
+  expect(run(GOOD, {}, '41', 'no backend folder')).toEqual({ status: 1, lines: ['FAIL  backend folder found'] });
 });
 
 it('no .env file: fails with fixed text', () => {

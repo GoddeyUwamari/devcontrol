@@ -478,9 +478,8 @@ describe('deploy-backend SSM command (executes the real jq-built command list fr
     expect(log).not.toContain('pm2 save');
   });
 
-  it('the workflow never sets NODE_ENV for the build or the release: backend/.env stays the source', () => {
-    expect(extractStep(BACKEND.job, 'Build backend')).not.toContain('NODE_ENV');
-    expect(params.commands.join('\n')).not.toMatch(/NODE_ENV=/);
+  it('the workflow never sets NODE_ENV, at any level (workflow, job, step or command): backend/.env stays the source', () => {
+    expect(ciYml.split('\n').filter((line) => line.includes('NODE_ENV'))).toEqual([]);
   });
 
   it.each([
@@ -715,6 +714,8 @@ if [ "$1" = restart ]; then nohup sleep 60 >/dev/null 2>&1 </dev/null & echo $! 
         expect(log).toContain(`node ${sb.app}/backend/dist/deploy/verify-production-mode.js ${PREV}`);
         expect(status === 0).toBe(FAIL_MODE_CHECK === '');
         expect(stdout).not.toContain('WARNING');
+        expect(stdout.includes('ROLLBACK_MODE_CHECK_FAILED')).toBe(FAIL_MODE_CHECK === '1');
+        expect(stdout.includes('Rolled back to')).toBe(FAIL_MODE_CHECK === '');
       }
     });
 
@@ -1282,6 +1283,7 @@ describe('N1. "Fail job on broken deploy" messages (executed from ci.yml)', () =
     'steps.settle_deploy.outcome': 'skipped',
     'steps.rollback.outcome': 'skipped',
     'steps.rollback.outputs.not_started': '',
+    'steps.rollback.outputs.mode_check_failed': '',
     'steps.rollback_smoke_test.outcome': 'skipped',
     'steps.get_prev_sha.outputs.prev_sha': 'previous-sha',
     'steps.get_prev_sha.outputs.prev_artifact_exists': 'true',
@@ -1303,6 +1305,16 @@ describe('N1. "Fail job on broken deploy" messages (executed from ci.yml)', () =
     const r = fail(o);
     expect(r.status).toBe(1);
     expect(r.stdout).toContain(expected);
+  });
+
+  it('rollback failed the mode check → says exactly that, not that the broken deploy may still be running', () => {
+    const rolledBack = { 'steps.settle_deploy.outcome': 'success', 'steps.rollback.outcome': 'failure' };
+    const r = fail({ ...rolledBack, 'steps.rollback.outputs.mode_check_failed': 'true' });
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain('Rollback to the previous deploy (previous-sha) was attempted and FAILED the production-mode check. Manual action needed');
+    expect(r.stdout).not.toContain('still be running the broken deploy');
+    // Any other failed rollback keeps the general message.
+    expect(fail(rolledBack).stdout).toContain('still be running the broken deploy');
   });
 });
 
@@ -1326,6 +1338,12 @@ describe('rollback step (runner side, executed from ci.yml, real poller, stubbed
     expect(r.status).toBe(1);
     expect(r.outputs).toEqual({ not_started: 'true' });
     expect(r.stdout).toContain('::error::Rollback SKIPPED: the host deploy lock was not acquired within 300s');
+  });
+
+  it('rollback failed the mode check: exits 1, mode_check_failed=true', () => {
+    const r = run({ FAKE_STATUSES: 'Failed', FAKE_STDOUT: 'ROLLBACK_MODE_CHECK_FAILED' });
+    expect(r.status).toBe(1);
+    expect(r.outputs).toEqual({ mode_check_failed: 'true' });
   });
 
   it('rollback failed mid-install (no marker): exits 1, not_started unset', () => {
