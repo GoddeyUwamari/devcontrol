@@ -153,6 +153,12 @@ function expectRefusedWithoutQuery(body: any, outcome: 'not_supported' | 'unavai
   expect(mockGatherCostContext).not.toHaveBeenCalled();
 }
 
+/** The screens show intent.explanation above data.summary: with the first empty, `message` is the only text (founder ruling L3). */
+function expectOneMessage(body: any, message: string) {
+  expect([body.data.intent.explanation, body.data.data.summary]).toEqual(['', message]);
+  if (message !== 'Ask AI is temporarily unavailable.') expect(JSON.stringify(body)).not.toMatch(/temporarily unavailable/i);
+}
+
 describe('plan enforcement (real requirePro)', () => {
   it('non-Pro is denied with 402 and nothing is executed', async () => {
     modelReplies(reply('infrastructure', '{"resourceType": "ec2", "status": "running"}'));
@@ -189,6 +195,7 @@ describe('the keyword fallback is retired (re-review item 1)', () => {
       expect(logged[0]).toContain(` surface=${surface} code=internal `);
       expect(logged[0]).not.toContain(accountId);
       expect(shown?.[1]).toBe(/ reference=(\S+) /.exec(logged[0])![1]);
+      expectOneMessage(body, body.data.data.summary);
       expect(mockModelCreate).not.toHaveBeenCalled();
     } finally {
       mockConnections = [];
@@ -205,7 +212,7 @@ describe('the keyword fallback is retired (re-review item 1)', () => {
       const { status, body } = await ask('show my ec2 instances');
       expect(status).toBe(200);
       expectRefusedWithoutQuery(body, 'unavailable');
-      expect(body.data.data.summary).toBe('Ask AI is temporarily unavailable.');
+      expectOneMessage(body, 'Ask AI is temporarily unavailable.');
       expect(mockModelCreate).not.toHaveBeenCalled();
     } finally {
       mockGuardRead = null;
