@@ -1,6 +1,8 @@
 import { Pool, PoolClient, Query } from 'pg';
 import { AsyncLocalStorage } from 'async_hooks';
 import { loadEnv } from './load-env';
+import { reportError } from '../services/error-reference';
+import { requestLogFields } from '../utils/request-log-context';
 
 loadEnv();
 
@@ -152,7 +154,7 @@ function resetTenantTagOnRelease(client: PoolClient, releasedQueriesTimeoutMs: n
   client.release = ((err?: Error | boolean) => {
     if (released) {
       // Same error pg-pool's own _releaseOnce throws.
-      throw new Error('Release called on client which has already been released to the pool.');
+      throw new Error(RELEASED_TWICE);
     }
     released = true;
     if (err) {
@@ -246,8 +248,131 @@ function resetTenantTagOnRelease(client: PoolClient, releasedQueriesTimeoutMs: n
   }) as PoolClient['release'];
 }
 
+/** What pg-pool itself throws on a second release(). */
+const RELEASED_TWICE = 'Release called on client which has already been released to the pool.';
+
 /**
- * Installs resetTenantTagOnRelease on every checkout from `target`, for both
+ * A connection used after it was released: by then it may be serving another
+ * workspace, so nothing was sent. The text is fixed; it names no workspace, SQL
+ * or host. Unhandled, it does not end the process (services/late-query-guard.ts).
+ */
+export class ConnectionReleasedError extends Error {
+  readonly code = 'CONNECTION_RELEASED';
+
+  constructor(message = 'Database connection used after it was released; nothing was sent') {
+    super(message);
+    this.name = 'ConnectionReleasedError';
+  }
+}
+
+/** A refusal, reported once in the server log: its reference and the place of the late call (`below` is left out of its stack), no workspace. */
+function refusal(below: (...args: never[]) => unknown, message?: string): ConnectionReleasedError {
+  const error = new ConnectionReleasedError(message);
+  Error.captureStackTrace(error, below);
+  reportError('database.released_connection', error, { code: 'internal', context: { route: requestLogFields().route, org: 'withheld' } });
+  return error;
+}
+
+/** The parts of pg's Client, besides its public API, that code holding a connection reads. */
+interface HeldInternals {
+  _ended?: boolean;
+  processID?: number | null;
+  connection?: { stream?: { destroy(): void } };
+}
+
+/**
+ * What a checkout gets in place of pg's client, which pg-pool hands to every
+ * later checkout too. One handle per checkout, switched off for good by its own
+ * release(): the code that held it cannot reach the connection again, whichever
+ * workspace has it next.
+ *
+ * Until release() it works as the client does. release() switches it off before
+ * anything else, on every path (returned, destroyed, reset failed or timed out).
+ * Queries already sent or queued still finish, and the connection is not lent
+ * until they have (resetTenantTagOnRelease). After it:
+ *   query      rejects (or calls back) with ConnectionReleasedError; nothing is sent.
+ *   release    throws; `releaseLease` is this checkout's own, called once, so it can
+ *              never return or destroy the connection under a later one.
+ *   destroy    throws; the socket is not touched.
+ *   listeners  added through the handle are gone, and none can be added.
+ *
+ * pg's client is held in this closure only, and nothing here returns it: `on`
+ * returns the handle, and `connection` can destroy the socket, not send on it.
+ * Query objects that drive the connection themselves (cursors, streams) are
+ * refused, because they would keep it. A plain object, not a proxy: callers
+ * build on it (scan-lease.ts withClientTimeout) or replace its methods.
+ */
+function leaseHandle(client: PoolClient): PoolClient {
+  type Listener = (...args: any[]) => void;
+  const internals = client as unknown as HeldInternals;
+  const releaseLease = client.release;
+  const listeners: Array<[event: string, listener: Listener]> = [];
+  let released = false;
+  let refused: ConnectionReleasedError | undefined;
+
+  const query = (...args: unknown[]): unknown => {
+    if (released) {
+      // One error, so one log line, however many late queries this checkout sends.
+      refused ??= refusal(query);
+      const configured = (args[0] as { callback?: unknown } | null | undefined)?.callback;
+      const callback = [...args, configured].find((arg) => typeof arg === 'function');
+      if (callback) {
+        process.nextTick(callback as (error: Error) => void, refused);
+        return undefined;
+      }
+      return Promise.reject(refused);
+    }
+    if (typeof (args[0] as { submit?: unknown } | null | undefined)?.submit === 'function') {
+      throw new TypeError('Query objects that hold the connection (cursors, streams) are not supported on a pooled connection');
+    }
+    return (client.query as unknown as RawQuery)(...args);
+  };
+  const release = (err?: Error | boolean): void => {
+    if (released) throw refusal(release, RELEASED_TWICE);
+    released = true;
+    for (const [event, listener] of listeners) client.removeListener(event, listener);
+    releaseLease(err);
+  };
+  const adding = (method: 'on' | 'once') => {
+    const add = (event: string, listener: Listener): unknown => {
+      if (released) throw refusal(add);
+      listeners.push([event, listener]);
+      (client[method] as (event: string, listener: Listener) => unknown)(event, listener);
+      return handle;
+    };
+    return add;
+  };
+  const removeListener = (event: string, listener: Listener): unknown => {
+    if (!released) client.removeListener(event, listener);
+    return handle;
+  };
+  const handle = {
+    query,
+    release,
+    on: adding('on'),
+    once: adding('once'),
+    off: removeListener,
+    removeListener,
+    listenerCount: (event: string) => (released ? 0 : client.listenerCount(event)),
+    processID: internals.processID,
+    get _ended() {
+      return released || internals._ended === true;
+    },
+    connection: {
+      stream: {
+        destroy: () => {
+          if (released) throw refusal(handle.connection.stream.destroy);
+          internals.connection?.stream?.destroy();
+        },
+      },
+    },
+  };
+  return handle as unknown as PoolClient;
+}
+
+/**
+ * Installs resetTenantTagOnRelease on every checkout from `target`, and gives the
+ * caller a handle of its own instead of pg's client (leaseHandle), for both
  * connect() forms: the promise form used by application code and the
  * callback form pg-pool's own Pool.query() uses internally (it calls
  * this.connect(cb) and then client.release(err)). Exported so tests can
@@ -266,12 +391,13 @@ export function installTenantTagReset(target: Pool, releasedQueriesTimeoutMs = r
           return;
         }
         resetTenantTagOnRelease(client, releasedQueriesTimeoutMs);
-        callback(undefined, client, client.release);
+        const handle = leaseHandle(client);
+        callback(undefined, handle, handle.release);
       });
     }
     return (connectWithoutReset() as Promise<PoolClient>).then((client) => {
       resetTenantTagOnRelease(client, releasedQueriesTimeoutMs);
-      return client;
+      return leaseHandle(client);
     });
   }) as Pool['connect'];
 

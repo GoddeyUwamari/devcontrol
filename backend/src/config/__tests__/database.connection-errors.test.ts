@@ -23,6 +23,7 @@ import { inspect } from 'util';
 import { DatabaseError, Pool, PoolClient } from 'pg';
 import ts from 'typescript';
 import { describeConnectionError, pool } from '../database';
+import { rawClients } from './helpers/raw-client';
 
 jest.setTimeout(60_000);
 
@@ -88,11 +89,15 @@ function ended(client: PoolClient): Promise<void> {
   return new Promise((resolve) => client.once('end', () => resolve()));
 }
 
+/** Whether two checkouts, or a checkout and the pool's own client, are one connection: its backend PID, as each checkout has its own handle. */
+const sameConnection = (a: PoolClient, b: PoolClient) =>
+  (a as unknown as { processID: number }).processID === (b as unknown as { processID: number }).processID;
+
 /** Resolves when the pool has removed `client` (pg-pool emits 'remove' once the client is closed). */
 function removed(client: PoolClient): Promise<void> {
   return new Promise((resolve) => {
     const onRemove = (c: PoolClient) => {
-      if (c !== client) return;
+      if (!sameConnection(c, client)) return;
       pool.removeListener('remove', onRemove);
       resolve();
     };
@@ -225,7 +230,9 @@ describe('T5: the normal paths are unchanged', () => {
       const again = await pool.connect();
       // The same physical connection (pg-pool hands out the most recently released idle one).
       expect(await pidOf(again)).toBe(pid);
-      expect(again).toBe(first);
+      expect(sameConnection(again, first)).toBe(true);
+      // ... behind a handle of its own.
+      expect(again).not.toBe(first);
       expect(again.listenerCount('error')).toBe(checkedOutListeners);
       again.release();
     }
@@ -396,9 +403,10 @@ describe('T7: the database host, user and password themselves are never logged (
     const otherSpies = (['log', 'info', 'warn', 'debug'] as const).map((method) => jest.spyOn(console, method).mockImplementation(record));
 
     const { pool: subject } = isolatedDatabase({ DB_HOST: HOST, DB_USER: USER, DB_PASSWORD: PASSWORD });
+    const rawOf = rawClients(subject);
     const subjectRemoved = (client: PoolClient) => new Promise<void>((resolve) => {
       const onRemove = (c: PoolClient) => {
-        if (c !== client) return;
+        if (!sameConnection(c, client)) return;
         subject.removeListener('remove', onRemove);
         resolve();
       };
@@ -407,7 +415,7 @@ describe('T7: the database host, user and password themselves are never logged (
     try {
       // Idle: the connection's own listener and the pool's.
       const idle = await subject.connect();
-      const peer = idle as unknown as { host: string; user: string; password: string };
+      const peer = rawOf(idle) as unknown as { host: string; user: string; password: string };
       // Guard: the ended connection really carries the values (pg-pool attaches it to the error it passes on).
       expect([peer.host, peer.user, peer.password]).toEqual([HOST, USER, PASSWORD]);
       const idlePid = await pidOf(idle);
@@ -519,7 +527,15 @@ describe('T8: no process-wide uncaught exception handler (founder decision 8; pg
     ].join('\n'))).toEqual([]);
   });
 
-  it('no non-test file under backend/src names one', () => {
+  /**
+   * The one exception (H1d, founder approval 2026-12-29): the guard that keeps the
+   * process up after a late database query. It names the event to answer for that one
+   * error, and adds no listener; late-query-guard.test.ts checks that any other
+   * unhandled error still ends the process.
+   */
+  const LATE_QUERY_GUARD = path.join('services', 'late-query-guard.ts');
+
+  it('no non-test file under backend/src names one, but the late-query guard, once', () => {
     const srcRoot = path.join(__dirname, '..', '..');
     const files: string[] = [];
     const walk = (dir: string) => {
@@ -540,9 +556,9 @@ describe('T8: no process-wide uncaught exception handler (founder decision 8; pg
     const offenders = files.flatMap((file) => {
       const source = fs.readFileSync(file, 'utf8');
       if (![...PROCESS_WIDE].some((name) => source.includes(name))) return [];
-      return processWideHandlers(source).map((hit) => `${path.relative(srcRoot, file)}:${hit}`);
+      return processWideHandlers(source).map((hit) => `${path.relative(srcRoot, file)}:${hit.replace(/^\d+: /, '')}`);
     });
-    expect(offenders).toEqual([]);
+    expect(offenders).toEqual([`${LATE_QUERY_GUARD}:unhandledRejection`]);
   });
 
   it('loading config/database.ts and connecting adds the connection and pool listeners, and no process-wide one', async () => {

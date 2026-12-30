@@ -1,0 +1,581 @@
+/**
+ * A released database connection cannot be used again (leaseHandle in
+ * config/database.ts, H1d). pg-pool hands every borrower the same client object,
+ * so code that kept its connection after release() could read, write and re-tag
+ * the next workspace's connection, or release it from under that workspace.
+ *
+ * Workspace A releases and then uses its connection again; workspace B is next.
+ * Every connection is a real PostgreSQL one running as the application's own
+ * non-superuser role against cost_analysis_runs, whose row security is forced.
+ * Pools have max: 1, so B's connection is A's (same pg_backend_pid()) unless that
+ * one was destroyed. "Nothing was sent" is checked on the socket.
+ */
+import { randomUUID } from 'crypto';
+import fs from 'fs';
+import path from 'path';
+import { Pool, PoolClient, Query } from 'pg';
+import ts from 'typescript';
+import { ConnectionReleasedError, installTenantTagReset, requestContext, pool as appPool } from '../database';
+import { WeeklySummaryRepository } from '../../repositories/weekly-summary.repository';
+import { withOrgTransaction, withUntaggedClient } from '../../services/github-app/db';
+import { rawClients, type Wire } from './helpers/raw-client';
+
+jest.setTimeout(15_000);
+
+const DB = {
+  host: process.env.DB_HOST || 'localhost',
+  port: parseInt(process.env.DB_PORT || '5432'),
+  database: process.env.DB_NAME || 'platform_portal',
+  user: process.env.DB_USER || 'postgres',
+  password: process.env.DB_PASSWORD || 'postgres',
+};
+const ROLE = 'devcontrol';
+const admin = new Pool({ ...DB, max: 2 });
+const suffix = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+const SET_TAG = "SELECT set_config('app.current_organization_id', $1, false)";
+const INSERT_RUN = "INSERT INTO cost_analysis_runs (organization_id, status, error_message) VALUES ($1, 'running', $2)";
+const REFUSED = { name: 'ConnectionReleasedError', code: 'CONNECTION_RELEASED', message: 'Database connection used after it was released; nothing was sent' };
+const RELEASED_TWICE = 'Release called on client which has already been released to the pool.';
+const REFUSAL_LINE = /^\[ErrorReference\] reference=DC-[A-Z]{12} surface=database\.released_connection code=internal time=\S+ route=none org=withheld detail=ConnectionReleasedError \(code=CONNECTION_RELEASED\) at /;
+
+let orgA: string;
+let orgB: string;
+let pool: Pool;
+const pools: Pool[] = [];
+/** pg's own client of every connection opened for the current test. */
+let opened: PoolClient[] = [];
+/** Everything written to any connection of `pool`, in order. */
+let sent: string[];
+let raw: (handle: PoolClient) => ReturnType<ReturnType<typeof rawClients>>;
+let errorLog: jest.SpyInstance;
+const unhandled: unknown[] = [];
+const onUnhandled = (reason: unknown) => unhandled.push(reason);
+
+function newPool({ max = 1, releasedQueriesTimeoutMs }: { max?: number; releasedQueriesTimeoutMs?: number } = {}): Pool {
+  const target = new Pool({ ...DB, max, options: `-c role=${ROLE}` });
+  target.on('connect', (client) => {
+    opened.push(client);
+    const { stream } = (client as unknown as Wire).connection;
+    const write = stream.write;
+    stream.write = function (...args: unknown[]) {
+      sent.push(String(args[0]));
+      return write.apply(this, args);
+    };
+  });
+  raw = rawClients(target);
+  pools.push(target);
+  return installTenantTagReset(target, releasedQueriesTimeoutMs);
+}
+
+async function stateOf(client: Pick<PoolClient, 'query'>): Promise<{ pid: number; tag: string }> {
+  return (await client.query("SELECT pg_backend_pid() AS pid, COALESCE(current_setting('app.current_organization_id', true), '') AS tag")).rows[0];
+}
+
+/** The organizations whose rows `client` can read, with no filter in the query. */
+async function visibleOrgs(client: Pick<PoolClient, 'query'>): Promise<string[]> {
+  return (await client.query('SELECT DISTINCT organization_id AS id FROM cost_analysis_runs')).rows.map((row) => row.id);
+}
+
+async function committed(marker: string): Promise<string[]> {
+  return (await admin.query('SELECT organization_id AS id FROM cost_analysis_runs WHERE error_message = $1', [marker])).rows.map((row) => row.id);
+}
+
+/** Checks out for `org` and tags the connection. */
+async function checkout(org: string, target: Pool = pool): Promise<{ client: PoolClient; pid: number }> {
+  const client = await target.connect();
+  await client.query(SET_TAG, [org]);
+  return { client, pid: (await stateOf(client)).pid };
+}
+
+/** `late` is refused, and the socket carries nothing more for it. */
+async function expectRefused(late: () => unknown): Promise<void> {
+  const before = sent.length;
+  await expect(Promise.resolve().then(late)).rejects.toMatchObject(REFUSED);
+  expect(sent.slice(before)).toEqual([]);
+}
+
+/** B holds a connection: its own tag, its own rows, no way to A's, and what it writes is saved. */
+async function expectIsolatedAndWriting(client: PoolClient, pid: number): Promise<void> {
+  expect(await stateOf(client)).toEqual({ pid, tag: orgB });
+  expect(await visibleOrgs(client)).toEqual([orgB]);
+  await expect(client.query(INSERT_RUN, [orgA, 'B wrote A'])).rejects.toMatchObject({ code: '42501' });
+  const own = `B own ${randomUUID()}`;
+  await client.query(INSERT_RUN, [orgB, own]);
+  expect(await committed(own)).toEqual([orgB]);
+}
+
+beforeAll(async () => {
+  // Row security must bind here, or nothing below means anything.
+  const { rows: [role] } = await admin.query('SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = $1', [ROLE]);
+  expect(role).toEqual({ rolsuper: false, rolbypassrls: false });
+  const { rows: [table] } = await admin.query("SELECT relforcerowsecurity AS forced FROM pg_class WHERE oid = 'cost_analysis_runs'::regclass");
+  expect(table.forced).toBe(true);
+  [orgA, orgB] = await Promise.all(['a', 'b'].map(async (label) => {
+    const { rows } = await admin.query(
+      `INSERT INTO organizations (name, slug, display_name, subscription_tier, subscription_status)
+       VALUES ($1, $1, $1, 'free', 'free') RETURNING id`, [`released-${label}-${suffix}`]);
+    await admin.query(INSERT_RUN, [rows[0].id, 'seed']);
+    return rows[0].id as string;
+  }));
+});
+
+afterAll(async () => {
+  await admin.query('DELETE FROM organizations WHERE id = ANY($1)', [[orgA, orgB]]);
+  await admin.end();
+  await appPool.end();
+});
+
+beforeEach(() => {
+  sent = [];
+  pool = newPool();
+  errorLog = jest.spyOn(console, 'error').mockImplementation(() => {});
+  unhandled.length = 0;
+  process.on('unhandledRejection', onUnhandled);
+});
+
+afterEach(async () => {
+  await new Promise((resolve) => setImmediate(resolve));
+  process.removeListener('unhandledRejection', onUnhandled);
+  jest.restoreAllMocks();
+  // A failed test may still hold connections, which end() would wait for: cut those off,
+  // or their open transactions would hold up every later test and the exit.
+  const ended = Promise.all(pools.splice(0).map((p) => p.end()));
+  const timer = setTimeout(() => opened.forEach((client) => {
+    client.on('error', () => {});
+    (client as unknown as Wire).connection.stream.destroy();
+  }), 500);
+  await Promise.race([ended, new Promise((resolve) => setTimeout(resolve, 1_000).unref())]);
+  clearTimeout(timer);
+  opened = [];
+  expect(unhandled).toEqual([]);
+});
+
+/** What the late code runs. The first four are the plan's reproductions. */
+const LATE_QUERIES: Array<[string, () => [string, unknown[]?]]> = [
+  ['reads with no filter', () => ['SELECT organization_id FROM cost_analysis_runs']],
+  ['changes rows with no filter', () => ["UPDATE cost_analysis_runs SET error_message = 'changed by A'"]],
+  ['sets its own tag', () => [SET_TAG, [orgA]]],
+  ['rolls back', () => ['ROLLBACK']],
+  ['begins a transaction', () => ['BEGIN']],
+];
+
+describe('(a) used again while the tag reset is still running', () => {
+  it.each(LATE_QUERIES)('A %s: refused, and B gets the connection cleared', async (_name, late) => {
+    const { client, pid } = await checkout(orgA);
+    client.release();
+    expect(pool.idleCount).toBe(0); // the reset is running
+    await expectRefused(() => client.query(...late()));
+
+    const b = await pool.connect();
+    expect(await stateOf(b)).toEqual({ pid, tag: '' });
+    expect(await visibleOrgs(b)).toEqual([]);
+    await b.query(SET_TAG, [orgB]);
+    await expectIsolatedAndWriting(b, pid);
+    b.release();
+  });
+});
+
+describe('(b) used again after the connection was lent to workspace B', () => {
+  it.each(LATE_QUERIES)('A %s: refused, and B is untouched', async (_name, late) => {
+    const { client, pid } = await checkout(orgA);
+    client.release();
+    const b = (await checkout(orgB)).client;
+    const marker = `B in a transaction ${randomUUID()}`;
+    await b.query('BEGIN');
+    await b.query(INSERT_RUN, [orgB, marker]);
+    await expectRefused(() => client.query(...late()));
+    await b.query('COMMIT');
+    expect(await committed(marker)).toEqual([orgB]);
+    await expectIsolatedAndWriting(b, pid);
+    b.release();
+    expect(await committed('changed by A')).toEqual([]);
+  });
+
+  it.each([['release()', undefined], ['release(error)', new Error('late')], ['release(true)', true]] as const)(
+    'A calls %s a second time: refused; B keeps its connection, and a third user has to wait', async (_name, argument) => {
+      const { client, pid } = await checkout(orgA);
+      client.release();
+      const b = (await checkout(orgB)).client;
+      const before = sent.length;
+      expect(() => client.release(argument as Error)).toThrow(RELEASED_TWICE);
+      expect(sent.slice(before)).toEqual([]);
+      let third: PoolClient | undefined;
+      const waiting = pool.connect().then((lent) => { third = lent; });
+      await expectIsolatedAndWriting(b, pid);
+      expect(third).toBeUndefined();
+      expect([pool.totalCount, pool.idleCount, pool.waitingCount]).toEqual([1, 0, 1]);
+      b.release(); // B's own release is still its first
+      await waiting;
+      expect(await stateOf(third!)).toEqual({ pid, tag: '' });
+      third!.release();
+    });
+
+  it('A destroys the socket: refused; B keeps its connection', async () => {
+    const { client, pid } = await checkout(orgA);
+    client.release();
+    const b = (await checkout(orgB)).client;
+    await expectRefused(() => (client as unknown as Wire).connection.stream.destroy());
+    await expectIsolatedAndWriting(b, pid);
+    b.release();
+  });
+
+  it('a listener A left on hears nothing of B\'s session, and none can be added', async () => {
+    const { client } = await checkout(orgA);
+    const heard: unknown[] = [];
+    const listener = (notice: unknown) => heard.push(notice);
+    expect(client.on('notice', listener)).toBe(client);
+    expect(client.once('notice', listener)).toBe(client);
+    await client.query("DO $$ BEGIN RAISE NOTICE 'one'; END $$");
+    expect(heard).toHaveLength(2); // both were on
+    client.on('notice', listener);
+    client.release();
+    const b = (await checkout(orgB)).client;
+    expect(raw(b).listenerCount('notice')).toBe(0);
+    expect(() => client.on('notice', listener)).toThrow(REFUSED.message);
+    expect(() => client.once('notice', listener)).toThrow(REFUSED.message);
+    await b.query("DO $$ BEGIN RAISE NOTICE 'two'; END $$");
+    expect(heard).toHaveLength(2);
+    b.release();
+  });
+
+  it('A cannot take off a listener of B\'s', async () => {
+    const { client } = await checkout(orgA);
+    client.release();
+    const b = (await checkout(orgB)).client;
+    const listener = () => {};
+    b.on('notice', listener);
+    client.removeListener('notice', listener);
+    client.off('notice', listener);
+    expect(b.listenerCount('notice')).toBe(1);
+    b.release();
+  });
+});
+
+describe('queries issued before the release', () => {
+  it('finish and are saved, and B gets the connection only then', async () => {
+    const { client, pid } = await checkout(orgA);
+    const markers = [1, 2, 3].map((n) => `before ${n} ${randomUUID()}`);
+    const slow = client.query('SELECT pg_sleep(0.2)');
+    const writes = markers.map((marker) => client.query(INSERT_RUN, [orgA, marker]));
+    client.release();
+    await expectRefused(() => client.query(SET_TAG, [orgA]));
+    const b = (await checkout(orgB)).client;
+    for (const marker of markers) expect(await committed(marker)).toEqual([orgA]);
+    await slow;
+    expect((await Promise.all(writes)).map((result) => result.rowCount)).toEqual([1, 1, 1]);
+    await expectIsolatedAndWriting(b, pid);
+    b.release();
+  });
+
+  it('a step that continues after its query, once released, is refused', async () => {
+    const { client } = await checkout(orgA);
+    const work = client.query('SELECT pg_sleep(0.05)').then(() => client.query(SET_TAG, [orgA]));
+    const outcome = work.then(() => 'ran', (error: unknown) => error);
+    client.release();
+    const b = (await checkout(orgB)).client;
+    expect(await outcome).toMatchObject(REFUSED);
+    expect((await stateOf(b)).tag).toBe(orgB);
+    b.release();
+  });
+});
+
+describe('switched off on every release path', () => {
+  /** After a release that destroys: A is refused with our error (not pg's), and B is on a new connection. */
+  async function expectOffAndReplaced(client: PoolClient, pid: number): Promise<void> {
+    await expectRefused(() => client.query('SELECT 1'));
+    expect(() => client.release()).toThrow(RELEASED_TWICE);
+    const b = await checkout(orgB);
+    expect(b.pid).not.toBe(pid);
+    await expectRefused(() => client.query(SET_TAG, [orgA]));
+    expect(() => client.release(true)).toThrow(RELEASED_TWICE);
+    await expectIsolatedAndWriting(b.client, b.pid);
+    b.client.release();
+  }
+
+  it.each([['an error', new Error('caller failed')], ['true', true]] as const)('release(%s)', async (_name, argument) => {
+    const { client, pid } = await checkout(orgA);
+    client.release(argument as Error);
+    await expectOffAndReplaced(client, pid);
+  });
+
+  it('released inside a transaction (H1c)', async () => {
+    const { client, pid } = await checkout(orgA);
+    await client.query('BEGIN');
+    client.release();
+    await expectOffAndReplaced(client, pid);
+  });
+
+  it('the tag reset fails', async () => {
+    const { client, pid } = await checkout(orgA);
+    const { connection } = raw(client);
+    const send = connection.query;
+    connection.query = function (text) {
+      send.call(this, text.startsWith("SELECT set_config('app.current_organization_id', ''") ? 'SELECT 1/0' : text);
+    };
+    client.release();
+    await expectOffAndReplaced(client, pid);
+  });
+
+  it('the tag reset passes its 2 s limit (H1b)', async () => {
+    const { client, pid } = await checkout(orgA);
+    const { connection } = raw(client);
+    const send = connection.query;
+    connection.query = function (text) {
+      send.call(this, text.startsWith("SELECT set_config('app.current_organization_id', ''") ? 'SELECT pg_sleep(4)' : text);
+    };
+    client.release();
+    await expectOffAndReplaced(client, pid);
+  });
+
+  it('a query left running passes the released-query limit (H1b)', async () => {
+    pool = newPool({ releasedQueriesTimeoutMs: 200 });
+    const { client, pid } = await checkout(orgA);
+    const stuck = client.query('SELECT pg_sleep(1)').then(() => 'completed', () => 'ended');
+    client.release();
+    await expectOffAndReplaced(client, pid);
+    expect(await stuck).toBe('ended');
+  });
+
+  it('the raw release itself throws', async () => {
+    const target = new Pool({ ...DB, max: 1 });
+    target.on('connect', (client) => opened.push(client));
+    pools.push(target);
+    const connect = target.connect.bind(target) as () => Promise<PoolClient>;
+    target.connect = (async () => {
+      const client = await connect();
+      const release = client.release;
+      client.release = () => { release(true); throw new Error('pool failed'); };
+      return client;
+    }) as Pool['connect'];
+    const client = await installTenantTagReset(target).connect();
+    expect(() => client.release(true)).toThrow('pool failed');
+    await expect(client.query('SELECT 1')).rejects.toMatchObject(REFUSED);
+  });
+});
+
+describe('every way to a connection', () => {
+  it('connect(callback): the client and its done() are one checkout, switched off together', async () => {
+    const lent = await new Promise<{ client: PoolClient; done: (release?: any) => void }>((resolve, reject) => {
+      pool.connect((error, client, done) => (error || !client ? reject(error) : resolve({ client, done })));
+    });
+    const { pid } = await stateOf(lent.client);
+    lent.done();
+    const b = (await checkout(orgB)).client;
+    await expectRefused(() => lent.client.query(SET_TAG, [orgA]));
+    expect(() => lent.done()).toThrow(RELEASED_TWICE);
+    expect(() => lent.client.release()).toThrow(RELEASED_TWICE);
+    await expectIsolatedAndWriting(b, pid);
+    b.release();
+  });
+
+  it('pool.query(), promise and callback form, works and releases as before', async () => {
+    expect((await pool.query('SELECT $1::int AS n', [1])).rows).toEqual([{ n: 1 }]);
+    const n = await new Promise((resolve, reject) => {
+      pool.query('SELECT $1::int AS n', [2], (error, result) => (error ? reject(error) : resolve(result.rows[0].n)));
+    });
+    expect(n).toBe(2);
+    await expect(pool.query('SELECT 1/0')).rejects.toMatchObject({ code: '22012' });
+    expect((await pool.query('SELECT 3 AS n')).rows).toEqual([{ n: 3 }]);
+  });
+
+  it('the ambient connection of a scan: a pool.query() left behind is refused', async () => {
+    const { client, pid } = await checkout(orgA);
+    let late: () => Promise<unknown> = () => Promise.resolve();
+    let open: () => void = () => {};
+    const gate = new Promise<void>((resolve) => { open = resolve; });
+    await requestContext.run(client, async () => {
+      expect((await appPool.query('SELECT pg_backend_pid() AS pid')).rows[0].pid).toBe(pid);
+      const detached = gate.then(() => appPool.query(SET_TAG, [orgA]));
+      detached.catch(() => undefined);
+      late = () => detached;
+    });
+    client.release();
+    const b = (await checkout(orgB)).client;
+    await expectRefused(() => { open(); return late(); });
+    await expectIsolatedAndWriting(b, pid);
+    b.release();
+  });
+
+  const helpers: Array<[string, (work: (client: PoolClient) => Promise<unknown>) => Promise<unknown>]> = [
+    ['withOrgTransaction', (work) => withOrgTransaction(pool, orgA, work)],
+    ['withUntaggedClient', (work) => withUntaggedClient(pool, work)],
+    ['WeeklySummaryRepository.withOrganizationClient', (work) => new WeeklySummaryRepository(pool).withOrganizationClient(orgA, work)],
+  ];
+  it.each(helpers)('%s: work its callback left behind is refused, whether the callback finished or failed', async (_name, run) => {
+    for (const fails of [false, true]) {
+      let kept: PoolClient | undefined;
+      await run(async (client) => {
+        kept = client;
+        if (fails) throw new Error('caller failed');
+      }).catch(() => undefined);
+      const { client: b, pid } = await checkout(orgB);
+      await expectRefused(() => kept!.query(SET_TAG, [orgA]));
+      await expectIsolatedAndWriting(b, pid);
+      b.release();
+    }
+  });
+
+  it('an object built on the client (scan-lease.ts withClientTimeout) goes through the handle', async () => {
+    const { client, pid } = await checkout(orgA);
+    const guarded = Object.create(client) as PoolClient;
+    guarded.query = ((...args: Parameters<PoolClient['query']>) => client.query(...args)) as unknown as PoolClient['query'];
+    expect((await stateOf(guarded)).pid).toBe(pid);
+    guarded.release();
+    const b = (await checkout(orgB)).client;
+    await expectRefused(() => guarded.query(SET_TAG, [orgA]));
+    expect(() => guarded.release()).toThrow(RELEASED_TWICE);
+    await expectIsolatedAndWriting(b, pid);
+    b.release();
+  });
+});
+
+describe('the handle', () => {
+  it('leads to pg\'s client, connection or pool by no property, prototype or return value', async () => {
+    const { client } = await checkout(orgA);
+    const secret = raw(client);
+    const forbidden = new Set<unknown>([secret, secret.connection, secret.connection.stream, secret.query, pool]);
+    const seen = new Set<unknown>();
+    const walk = (value: unknown, at: string) => {
+      if (value === null || (typeof value !== 'object' && typeof value !== 'function') || seen.has(value)) return;
+      if (forbidden.has(value)) throw new Error(`the handle leads to pg's own objects at ${at}`);
+      if (value === Object.prototype || value === Function.prototype) return;
+      seen.add(value);
+      for (const key of Reflect.ownKeys(value)) {
+        if (typeof value === 'function' && (key === 'caller' || key === 'arguments')) continue;
+        walk((value as Record<PropertyKey, unknown>)[key], `${at}.${String(key)}`);
+      }
+      walk(Object.getPrototypeOf(value), `${at}.__proto__`);
+    };
+    walk(client, 'client');
+    expect(seen.size).toBeGreaterThan(8); // it did look
+    const listener = () => {};
+    for (const returned of [client.on('notice', listener), client.once('notice', listener), client.off('notice', listener), client.removeListener('notice', listener)]) {
+      expect(returned).toBe(client);
+    }
+    client.release();
+  });
+
+  it('takes no query object that keeps the connection, and sends nothing for one', async () => {
+    const { client, pid } = await checkout(orgA);
+    const before = sent.length;
+    expect(() => client.query(new Query('SELECT 1') as never)).toThrow(TypeError);
+    expect(sent.slice(before)).toEqual([]);
+    expect((await stateOf(client)).pid).toBe(pid);
+    client.release();
+  });
+
+  it('callback forms get the refusal in the callback, not at once', async () => {
+    const { client } = await checkout(orgA);
+    client.release();
+    const before = sent.length;
+    for (const start of [
+      (cb: (error: Error) => void) => client.query('SELECT 1', cb),
+      (cb: (error: Error) => void) => client.query(SET_TAG, [orgA], cb),
+      (cb: (error: Error) => void) => (client.query as (config: unknown) => void)({ text: 'SELECT 1', callback: cb }),
+    ]) {
+      let calledYet = false;
+      const error = await new Promise<Error>((resolve) => {
+        start((failure) => { expect(calledYet).toBe(true); resolve(failure); });
+        calledYet = true;
+      });
+      expect(error).toMatchObject(REFUSED);
+    }
+    (await pool.connect()).release();
+    expect(sent.slice(before).filter((text) => text.includes('SELECT 1') || text.includes(orgA))).toEqual([]);
+  });
+
+  it('the log gets one line per checkout, with a reference and the place of the late call, and no workspace, SQL or host', async () => {
+    const { client } = await checkout(orgA);
+    client.release();
+    async function theLateCaller() {
+      await client.query(SET_TAG, [orgA]);
+    }
+    const errors = await Promise.all([1, 2, 3].map(() => theLateCaller().catch((error: unknown) => error)));
+    expect(errors[0]).toBeInstanceOf(ConnectionReleasedError);
+    expect(errorLog.mock.calls).toEqual([[expect.stringMatching(REFUSAL_LINE)]]);
+    const [[line]] = errorLog.mock.calls;
+    expect(line).toContain('theLateCaller');
+    for (const secret of [orgA, orgB, 'set_config', 'SELECT', DB.host, DB.database]) expect(line).not.toContain(secret);
+  });
+});
+
+describe('static: no code outside config/database.ts can hold pg\'s own client', () => {
+  const SRC = path.join(__dirname, '..', '..');
+
+  /**
+   * Reported, as "line: rule". What it catches: a pool event listener (its argument is
+   * pg's client), a cursor, stream or COPY library, a Query object, and work started
+   * side by side directly inside a function that was handed a client. What it cannot
+   * see: a client passed on through a variable or another function, or a promise
+   * nobody awaits. Those are refused at run time.
+   */
+  function violations(source: string): string[] {
+    const file = ts.createSourceFile('scan.ts', source, ts.ScriptTarget.Latest, true);
+    const found: string[] = [];
+    const report = (node: ts.Node, rule: string) =>
+      found.push(`${file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1}: ${rule}`);
+    const visit = (node: ts.Node, holdsClient: boolean): void => {
+      if (ts.isImportDeclaration(node) || (ts.isCallExpression(node) && node.expression.getText(file) === 'require')) {
+        const from = ts.isImportDeclaration(node) ? node.moduleSpecifier : node.arguments[0];
+        if (from && ts.isStringLiteralLike(from) && /^pg-(cursor|query-stream|copy-streams|pool)$/.test(from.text)) report(node, 'library that keeps the client');
+      }
+      if (ts.isNewExpression(node) && /^(pg\.)?Query$/.test(node.expression.getText(file))) report(node, 'Query object');
+      if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+        const { name, expression } = node.expression;
+        const event = node.arguments[0];
+        if (/^(on|once|addListener|prependListener|prependOnceListener)$/.test(name.text) && event && ts.isStringLiteralLike(event)
+          && /^(connect|acquire|release|remove)$/.test(event.text) && /pool$/i.test(expression.getText(file))) report(node, 'pool event');
+        if (holdsClient && expression.getText(file) === 'Promise' && /^(all|allSettled|race|any)$/.test(name.text)) report(node, 'side by side on one client');
+      }
+      const takesClient = (ts.isArrowFunction(node) || ts.isFunctionExpression(node))
+        && node.parameters.some((parameter) => /^(client|db|conn|connection|tx)$/i.test(parameter.name.getText(file)));
+      ts.forEachChild(node, (child) => visit(child, holdsClient || takesClient));
+    };
+    visit(file, false);
+    return found;
+  }
+
+  it('the scan finds each of them, and nothing in ordinary use', () => {
+    expect(violations([
+      "pool.on('connect', (c) => keep(c));",
+      "rawPool.once('acquire', keep);",
+      "import Cursor from 'pg-cursor';",
+      "const QueryStream = require('pg-query-stream');",
+      "client.query(new Query('SELECT 1'));",
+      'withOrg(id, (client) => Promise.all([a(client), b(client)]));',
+      'withOrg(id, async function (db) { await Promise.allSettled([a(db)]); });',
+    ].join('\n'))).toEqual([
+      '1: pool event', '2: pool event', '3: library that keeps the client', '4: library that keeps the client',
+      '5: Query object', '6: side by side on one client', '7: side by side on one client',
+    ]);
+    expect(violations([
+      "socket.on('connect', () => join());",
+      "pool.on('error', log);",
+      "import { Pool } from 'pg';",
+      'await Promise.all([a(), b()]);',
+      'withOrg(id, async (client) => { await a(client); await b(client); });',
+    ].join('\n'))).toEqual([]);
+  });
+
+  it('backend/src has none, but the places listed here', () => {
+    const files = (fs.readdirSync(SRC, { recursive: true }) as string[])
+      .filter((file) => /\.ts$/.test(file) && !/(^|\/)(__tests__|test-utils)\//.test(file) && file !== path.join('config', 'database.ts'));
+    expect(files).toEqual(expect.arrayContaining(['server.ts', path.join('services', 'scan-lease.ts')]));
+    const found = files.flatMap((file) => violations(fs.readFileSync(path.join(SRC, file), 'utf8'))
+      .map((hit) => `${file}: ${hit.replace(/^\d+: /, '')}`));
+    // Reviewed for H1d: in both, no member can fail while another still has a query to
+    // send (each catches its own errors), so nothing is left running at release.
+    expect(found).toEqual([
+      `${path.join('jobs', 'weekly-ai-summary.job.ts')}: side by side on one client`,
+      `${path.join('services', 'activity-feed.service.ts')}: side by side on one client`,
+    ]);
+  });
+
+  it('both forms of connect() hand out the handle, on the one pool', () => {
+    const code = fs.readFileSync(path.join(SRC, 'config', 'database.ts'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+    expect(code.match(/\bleaseHandle\(client\)/g)).toHaveLength(2);
+    expect(code).toMatch(/^installTenantTagReset\(rawPool\);$/m);
+    expect(code).not.toMatch(/export\s+(const|function)\s+leaseHandle\b/);
+  });
+});

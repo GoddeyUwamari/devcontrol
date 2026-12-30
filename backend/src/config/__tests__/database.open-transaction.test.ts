@@ -31,6 +31,7 @@ jest.mock('../database', () => {
 import { createRequestClientHandle, installTenantTagReset } from '../database';
 import { CostRecommendationsRepository } from '../../repositories/cost-recommendations.repository';
 import { withOrgTransaction } from '../../services/github-app/db';
+import type { Wire } from './helpers/raw-client';
 
 jest.setTimeout(15_000);
 
@@ -61,9 +62,11 @@ let errorLog: jest.SpyInstance;
 const unhandled: unknown[] = [];
 const onUnhandled = (reason: unknown) => unhandled.push(reason);
 
-/** The part of pg's Client these tests observe or tamper with. */
-type Wire = { connection: { stream: { destroy(): void }; query: (text: string) => void; emit: (event: string, message?: unknown) => boolean; on: (event: string, listener: (message: { status: string }) => void) => void } };
-
+/** pg's own client behind a checkout: the handle a checkout gets has no way to it. */
+const rawOf = (handle: PoolClient) => {
+  const pid = (client: PoolClient) => (client as unknown as { processID: number }).processID;
+  return opened.find((client) => pid(client) === pid(handle)) as unknown as PoolClient & Wire;
+};
 interface PoolOptions {
   max?: number;
   /** Every release or destroy that reaches pg-pool itself, below the rule under test. */
@@ -111,7 +114,7 @@ function newPool({ max = 1, releases = [], tamper, releasedQueriesTimeoutMs }: P
  */
 async function stateOf(client: PoolClient): Promise<{ pid: number; tag: string | null }> {
   const query = Client.prototype.query as (this: PoolClient, text: string) => Promise<{ rows: Array<{ pid: number; tag: string | null }> }>;
-  const { rows } = await query.call(client,
+  const { rows } = await query.call(rawOf(client),
     "SELECT pg_backend_pid() AS pid, current_setting('app.current_organization_id', true) AS tag");
   return rows[0];
 }
@@ -246,7 +249,7 @@ describe('the status PostgreSQL reports', () => {
   it('pg passes on I, T and E as the server sees them', async () => {
     const { client, pid } = await checkoutA({ tag: false });
     let status: string | undefined;
-    (client as unknown as Wire).connection.on('readyForQuery', (message) => { status = message.status; });
+    rawOf(client).connection.on('readyForQuery', (message) => { status = message.status; });
     const expectStatus = async (letter: string, state: string) => {
       expect(status).toBe(letter);
       expect(await serverState(pid)).toBe(state);
@@ -359,7 +362,7 @@ describe('the status PostgreSQL reports', () => {
 
 it('a reset the server refuses on an idle connection destroys it: the tag is still on it', async () => {
   const { client, pid } = await checkoutA();
-  const { connection } = client as unknown as Wire;
+  const { connection } = rawOf(client);
   const send = connection.query;
   // The server gets a statement that fails in place of the reset.
   connection.query = function (text) {
