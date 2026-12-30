@@ -19,9 +19,11 @@ interface InvoiceListProps {
   /** The plan is set up and billed by our team (subscription.plan.source === 'managed'):
    *  its invoices are not self-serve Stripe invoices and never appear here. */
   managed?: boolean;
+  /** The server's text when this person may not see invoices; shown in the empty state. */
+  accessDenied?: string | null;
 }
 
-export function InvoiceList({ invoices, managed = false }: InvoiceListProps) {
+export function InvoiceList({ invoices, managed = false, accessDenied = null }: InvoiceListProps) {
   const getStatusBadge = (status: Invoice['status']) => {
     switch (status) {
       case 'paid':
@@ -54,7 +56,7 @@ export function InvoiceList({ invoices, managed = false }: InvoiceListProps) {
     }).format(amount / 100);
   };
 
-  if (invoices.length === 0) {
+  if (accessDenied || invoices.length === 0) {
     return (
       <Card>
         <CardHeader>
@@ -66,7 +68,9 @@ export function InvoiceList({ invoices, managed = false }: InvoiceListProps) {
         <CardContent>
           <div className="text-center py-8">
             <FileText className="h-12 w-12 text-muted-foreground mx-auto mb-4" />
-            {managed ? (
+            {accessDenied ? (
+              <p className="text-muted-foreground">{accessDenied}</p>
+            ) : managed ? (
               <>
                 <p className="text-muted-foreground">No invoices on this page</p>
                 <p className="text-sm text-muted-foreground mt-2">

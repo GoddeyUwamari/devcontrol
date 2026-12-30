@@ -34,10 +34,13 @@ import {
 } from '../services/checkout-reservation.service';
 import { pool } from '../config/database';
 import { runWithOrgClient } from '../middleware/auth.middleware';
+import { publicErrorMessage } from '../config/public-error-messages';
+import { reportError } from '../services/error-reference';
+import { OrganizationAccessError } from '../services/organization-authorization';
 import { claimWebhookEvent, resolveWebhookEvent } from '../services/stripe-webhook-ledger.service';
 import { trackFunnelEvent, trackFunnelEventOnce } from '../services/analyticsEvents';
 import { isTrialEnabled } from '../config/trial';
-import { billingSummaryOf } from '../services/billing-summary.service';
+import { billingSummaryOf, type BillingSummary } from '../services/billing-summary.service';
 import {
   forgetSubscription,
   hasTrial,
@@ -105,11 +108,28 @@ export class RefundOwnershipConflictError extends Error {
 const REFUND_ISSUED_NOT_RECORDED_MESSAGE =
   'The refund was issued but could not be recorded. Do not retry; contact support.';
 
+/** Owner or admin of the caller's current workspace, by the role authenticate() read from their membership. */
+const isBillingAdmin = (req: Request): boolean => req.user?.role === 'owner' || req.user?.role === 'admin';
+
+/**
+ * The plan answer (GET /api/stripe/subscription) without what it says about
+ * payments: when one failed, the grace period that follows from it, and the
+ * subscription's status, which can be 'past_due' or 'unpaid'. The fields are
+ * left out for every member and viewer, whatever they hold, so a missing one
+ * says nothing (founder ruling 2026-12-30). The plan, price, dates and limits stay.
+ */
+function withoutPaymentState<T extends BillingSummary['lifecycle'] & { status: unknown; subscription: BillingSummary['subscription'] }>(data: T) {
+  const { status, billingLifecycleState, paymentFailedAt, graceEndsAt, isRestricted, subscription, ...plan } = data;
+  if (!subscription) return { ...plan, subscription };
+  const { status: subscriptionStatus, ...rest } = subscription;
+  return { ...plan, subscription: rest };
+}
+
 export class StripeController {
   /**
    * Billing mutations (start checkout, cancel, resume, change plan, open
    * the Customer Portal) are restricted to organization owners/admins --
-   * members and viewers can still read billing state (getSubscription/getInvoices)
+   * members and viewers can still read the plan (getSubscription)
    * but must not be able to mutate the whole organization's subscription.
    * Role comes exclusively from req.user.role, set server-side by
    * authenticate() from the caller's current organization membership --
@@ -121,8 +141,7 @@ export class StripeController {
    * method if it's ever called directly.
    */
   private requireBillingAdmin(req: Request, res: Response): boolean {
-    const role = req.user?.role;
-    if (role !== 'owner' && role !== 'admin') {
+    if (!isBillingAdmin(req)) {
       res.status(403).json({
         success: false,
         error: 'Only organization owners and admins can manage billing.',
@@ -130,6 +149,21 @@ export class StripeController {
       return false;
     }
     return true;
+  }
+
+  /**
+   * Reading invoices, payments and refunds: the same owners and admins as
+   * requireBillingAdmin (founder ruling PR-P3 D7), called before anything is
+   * read. The answer is the approved text alone in `error`, with the reference
+   * beside it; the log line names the route as declared, never the URL's ID.
+   */
+  private requireBillingReader(req: Request, res: Response): boolean {
+    if (isBillingAdmin(req)) return true;
+    const { code, reference } = reportError('billing.read', new OrganizationAccessError('Insufficient permissions', 403), {
+      code: 'billing_access_denied',
+    });
+    res.status(403).json({ success: false, error: publicErrorMessage(code), code, reference });
+    return false;
   }
 
   /** Revenue Protection is set up by sales: refused on every self-serve path. */
@@ -516,22 +550,20 @@ export class StripeController {
         return;
       }
 
-      res.status(200).json({
-        success: true,
-        data: {
-          tier: summary.plan.storedTier,
-          status: summary.subscription?.status ?? null,
-          currentPeriodEnd: summary.subscription?.currentPeriodEnd ?? null,
-          cancelAtPeriodEnd: summary.subscription?.cancelAtPeriodEnd ?? false,
-          cancelAt: summary.subscription?.cancelAt ?? null,
-          ...summary.lifecycle,
-          plan: summary.plan,
-          subscription: summary.subscription,
-          trial: summary.trial,
-          usage: summary.usage,
-          actions: summary.actions,
-        },
-      });
+      const data = {
+        tier: summary.plan.storedTier,
+        status: summary.subscription?.status ?? null,
+        currentPeriodEnd: summary.subscription?.currentPeriodEnd ?? null,
+        cancelAtPeriodEnd: summary.subscription?.cancelAtPeriodEnd ?? false,
+        cancelAt: summary.subscription?.cancelAt ?? null,
+        ...summary.lifecycle,
+        plan: summary.plan,
+        subscription: summary.subscription,
+        trial: summary.trial,
+        usage: summary.usage,
+        actions: summary.actions,
+      };
+      res.status(200).json({ success: true, data: isBillingAdmin(req) ? data : withoutPaymentState(data) });
     } catch (error: any) {
       console.error('Error getting subscription:', error instanceof Error ? error.name : 'error');
       res.status(500).json({
@@ -879,6 +911,8 @@ export class StripeController {
         return;
       }
 
+      if (!this.requireBillingReader(req, res)) return;
+
       const organizationId = req.user.organizationId;
 
       // Get organization Stripe customer ID
@@ -1115,9 +1149,8 @@ export class StripeController {
    * GET /api/payments
    * List this organization's payments, derived from its Stripe invoices
    * (reusing stripeService.listInvoices rather than a second, duplicate
-   * Stripe integration). Available to any authenticated org member --
-   * read-only payment history, same access level as GET
-   * /api/stripe/invoices and /api/stripe/subscription.
+   * Stripe integration). Owner/admin only (requireBillingReader), like every
+   * read of invoices, payments and refunds.
    */
   async listPayments(req: Request, res: Response): Promise<void> {
     try {
@@ -1125,6 +1158,8 @@ export class StripeController {
         res.status(401).json({ success: false, error: 'Authentication required' });
         return;
       }
+
+      if (!this.requireBillingReader(req, res)) return;
 
       const organizationId = req.user.organizationId;
       const orgResult = await pool.query(
@@ -1235,6 +1270,8 @@ export class StripeController {
         return;
       }
 
+      if (!this.requireBillingReader(req, res)) return;
+
       const organizationId = req.user.organizationId;
       const orgResult = await pool.query(
         'SELECT stripe_customer_id FROM organizations WHERE id = $1',
@@ -1294,6 +1331,8 @@ export class StripeController {
         return;
       }
 
+      if (!this.requireBillingReader(req, res)) return;
+
       const organizationId = req.user.organizationId;
       const invoiceId = req.params.id;
 
@@ -1352,9 +1391,8 @@ export class StripeController {
 
   /**
    * GET /api/refunds
-   * List this organization's refunds from our own ledger. Read-only, open
-   * to any authenticated org member -- only *issuing* a refund
-   * (POST /api/refunds, below) is owner/admin-gated.
+   * List this organization's refunds from our own ledger. Owner/admin only
+   * (requireBillingReader).
    */
   async listRefunds(req: Request, res: Response): Promise<void> {
     try {
@@ -1362,6 +1400,8 @@ export class StripeController {
         res.status(401).json({ success: false, error: 'Authentication required' });
         return;
       }
+
+      if (!this.requireBillingReader(req, res)) return;
 
       const organizationId = req.user.organizationId;
       const query = req.query as Record<string, string | undefined>;
@@ -1406,6 +1446,8 @@ export class StripeController {
         res.status(401).json({ success: false, error: 'Authentication required' });
         return;
       }
+
+      if (!this.requireBillingReader(req, res)) return;
 
       const organizationId = req.user.organizationId;
       const result = await pool.query(

@@ -167,6 +167,7 @@ describe('the texts (D2)', () => {
     ['mail_service_and_slack_failed', "The report was created, but DevControl's email service couldn't send it, and it couldn't be delivered to Slack. Check the Slack connection. Running it again sends a new report by every delivery method on the schedule, including any that worked this time."],
     ['unspecified', "This failed earlier. Details of failures from before this update aren't shown. Run it again to get a current result."],
     ['discovery_incomplete', "Some discovery steps didn't complete, so these results may be incomplete. Run discovery again. If it keeps happening, contact support with the reference."],
+    ['billing_access_denied', 'Only workspace owners and admins can see invoices, payments and refunds. Ask a workspace owner or admin.'],
     ['cost_explorer_not_enabled', "AWS Cost Explorer isn't turned on for this account. Turn it on in the AWS Billing console. AWS can take up to 24 hours to show cost data after that."],
   ] as const)('%s is the founder-ruled text (2026-12-28)', (code, ruled) => expect(text(code)).toBe(ruled));
 

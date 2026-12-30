@@ -29,6 +29,7 @@ export const PUBLIC_ERROR_CODES = [
   'service_not_turned_on',
   'mail_service_failed',
   'mail_service_and_slack_failed',
+  'billing_access_denied',
 ] as const;
 
 export type PublicErrorCode = (typeof PUBLIC_ERROR_CODES)[number];
@@ -78,6 +79,9 @@ export function publicErrorMessage(code: PublicErrorCode): string {
       return "AWS refused this request because of a timing problem on DevControl's side. Your AWS account doesn't need any change. Try again. If it keeps happening, contact support with the reference.";
     case 'service_not_turned_on':
       return "AWS refused this request because this AWS account hasn't turned on this service or this Region. Turn it on in the AWS console, then try again.";
+    // A billing read by someone who is not a workspace owner or admin (founder ruling PR-P3 D7, text approved 2026-12-30).
+    case 'billing_access_denied':
+      return 'Only workspace owners and admins can see invoices, payments and refunds. Ask a workspace owner or admin.';
     // The discover answer only: the jobs list shows no reference, so its text (DISCOVERY_STEPS_INCOMPLETE_MESSAGE) doesn't mention support.
     case 'discovery_incomplete':
       return "Some discovery steps didn't complete, so these results may be incomplete. Run discovery again. If it keeps happening, contact support with the reference.";

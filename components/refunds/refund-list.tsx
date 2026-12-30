@@ -13,6 +13,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { AlertCircle, DollarSign, ChevronLeft, ChevronRight } from 'lucide-react';
 import { RefundStatusBadge } from './refund-status-badge';
 import type { Refund } from '@/lib/types';
+import { BillingAccessDeniedError } from '@/lib/billing/access-denied';
 
 interface RefundListProps {
   refunds: Refund[];
@@ -98,20 +99,24 @@ export function RefundList({
 
   // Error State
   if (error) {
+    // Refused, not failed: the server's text alone, as trying again can't help.
+    const denied = error instanceof BillingAccessDeniedError;
     return (
       <div className="flex flex-col items-center justify-center p-12 space-y-4 border rounded-lg">
         <div className="h-12 w-12 rounded-full bg-red-100 flex items-center justify-center">
           <AlertCircle className="h-6 w-6 text-red-600" />
         </div>
         <div className="text-center space-y-2">
-          <p className="font-medium text-foreground">Failed to load refunds</p>
+          {!denied && <p className="font-medium text-foreground">Failed to load refunds</p>}
           <p className="text-sm text-muted-foreground">
             {error instanceof Error ? error.message : 'An error occurred'}
           </p>
         </div>
-        <Button onClick={onRefetch} variant="outline">
-          Try Again
-        </Button>
+        {!denied && (
+          <Button onClick={onRefetch} variant="outline">
+            Try Again
+          </Button>
+        )}
       </div>
     );
   }
