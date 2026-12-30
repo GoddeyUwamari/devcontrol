@@ -19,6 +19,7 @@ import ts from 'typescript';
 import { ConnectionReleasedError, installTenantTagReset, requestContext, pool as appPool } from '../database';
 import { WeeklySummaryRepository } from '../../repositories/weekly-summary.repository';
 import { withOrgTransaction, withUntaggedClient } from '../../services/github-app/db';
+import { ensureSharedFixtureTable } from '../../routes/__tests__/shared-fixture-tables';
 import { rawClients, type Wire } from './helpers/raw-client';
 
 jest.setTimeout(15_000);
@@ -114,6 +115,8 @@ async function expectIsolatedAndWriting(client: PoolClient, pid: number): Promis
 }
 
 beforeAll(async () => {
+  await ensureSharedFixtureTable(admin, 'aws_accounts'); // the weekly email reads which account it is about (M8 V1-B)
+  await admin.query(`GRANT SELECT ON aws_accounts TO ${ROLE}`); // as in production; the fixture table is made without it
   // Row security must bind here, or nothing below means anything.
   const { rows: [role] } = await admin.query('SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = $1', [ROLE]);
   expect(role).toEqual({ rolsuper: false, rolbypassrls: false });

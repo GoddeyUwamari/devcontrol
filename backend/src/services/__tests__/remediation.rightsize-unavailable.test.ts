@@ -69,10 +69,13 @@ function makeFakePool(row: Record<string, any>) {
     if (/SELECT \* FROM remediation_workflows/.test(sql)) return { rows: [row] };
     if (isStopFindingRead(sql)) return { rows: [eligibleStopFindingRow(values[0] as string, row.resource_id)] };
     if (/SELECT resource_id, aws_region FROM cost_recommendations/.test(sql)) return { rows: [eligibleStopFindingRow(values[0] as string, row.resource_id)] };
+    // The account check (M8 V1-B): one connected account, and the finding is in it.
+    if (/AS eligible/.test(sql)) return { rows: [{ eligible: 1 }] };
+    if (/SELECT resource_id FROM cost_recommendations/.test(sql)) return { rows: [{ resource_id: row.resource_id }] };
     if (/INSERT INTO remediation_workflows/.test(sql)) return { rows: [{ ...row, id: 'wf-new', status: 'pending_approval' }] };
     return { rows: [], rowCount: 1 };
   });
-  return { query } as any;
+  return { query, connect: async () => ({ query, release: () => undefined }) } as any; // connect: the account check's own connection (M8 V1-B)
 }
 
 const FORBIDDEN_CLAIMS = /no (rightsizing )?opportunit|no instances? need|not supported by AWS|unsupported by AWS|invalid|target instance type is/i;

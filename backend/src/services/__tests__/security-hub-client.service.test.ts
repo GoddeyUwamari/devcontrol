@@ -99,6 +99,7 @@ describe('SecurityHubClientService.getEnabledStandards', () => {
 describe('SecurityHubClientService.getActiveFindingsPaged', () => {
   function findingFixture(overrides: Record<string, unknown> = {}) {
     return {
+      AwsAccountId: '111122223333',
       Id: 'finding-1',
       ProductArn: 'arn:aws:securityhub:us-east-1::product/aws/securityhub',
       CreatedAt: '2026-01-01T00:00:00.000Z',
@@ -119,7 +120,7 @@ describe('SecurityHubClientService.getActiveFindingsPaged', () => {
     const client = withMockedSend(send);
 
     const pages = [];
-    for await (const page of SecurityHubClientService.getActiveFindingsPaged(client)) {
+    for await (const page of SecurityHubClientService.getActiveFindingsPaged(client, '111122223333')) {
       pages.push(page);
     }
 
@@ -137,6 +138,33 @@ describe('SecurityHubClientService.getActiveFindingsPaged', () => {
     expect(send.mock.calls[0][0].input.Filters.RecordState).toEqual([{ Value: 'ACTIVE', Comparison: 'EQUALS' }]);
   });
 
+  it("asks for the connection's own account only, on every page (M8 V1-B, D3)", async () => {
+    const send = jest.fn()
+      .mockResolvedValueOnce({ Findings: [findingFixture()], NextToken: 'page2' })
+      .mockResolvedValueOnce({ Findings: [], NextToken: undefined });
+    for await (const _page of SecurityHubClientService.getActiveFindingsPaged(withMockedSend(send), '111122223333')) { /* read all */ }
+    expect(send.mock.calls.map(([command]) => command.input.Filters.AwsAccountId)).toEqual([
+      [{ Value: '111122223333', Comparison: 'EQUALS' }], [{ Value: '111122223333', Comparison: 'EQUALS' }],
+    ]);
+  });
+
+  it('a finding of another account, or of none, is dropped and counted even when AWS returns it, and no account ID is yielded', async () => {
+    const send = jest.fn().mockResolvedValue({
+      Findings: [
+        findingFixture({ Id: 'own' }),
+        findingFixture({ Id: 'other', AwsAccountId: '444455556666' }),
+        findingFixture({ Id: 'unnamed', AwsAccountId: undefined }),
+        // Named only in its text: that is not AWS saying whose it is.
+        findingFixture({ Id: 'text', AwsAccountId: undefined, Title: 'finding for 111122223333' }),
+      ],
+      NextToken: undefined,
+    });
+    const pages = [];
+    for await (const page of SecurityHubClientService.getActiveFindingsPaged(withMockedSend(send), '111122223333')) pages.push(page);
+    expect(pages.map((p) => [p.findings.map((f) => f.findingId), p.otherAccount])).toEqual([[['own'], 3]]);
+    expect(pages[0].findings[0]).not.toHaveProperty('awsAccountId');
+  });
+
   it('follows NextToken across multiple pages', async () => {
     const send = jest.fn()
       .mockResolvedValueOnce({ Findings: [findingFixture({ Id: 'f1' })], NextToken: 'page2' })
@@ -144,7 +172,7 @@ describe('SecurityHubClientService.getActiveFindingsPaged', () => {
     const client = withMockedSend(send);
 
     const pages = [];
-    for await (const page of SecurityHubClientService.getActiveFindingsPaged(client)) {
+    for await (const page of SecurityHubClientService.getActiveFindingsPaged(client, '111122223333')) {
       pages.push(page);
     }
 
@@ -159,7 +187,7 @@ describe('SecurityHubClientService.getActiveFindingsPaged', () => {
     const client = withMockedSend(send);
 
     const pages = [];
-    for await (const page of SecurityHubClientService.getActiveFindingsPaged(client)) {
+    for await (const page of SecurityHubClientService.getActiveFindingsPaged(client, '111122223333')) {
       pages.push(page);
     }
 
@@ -175,7 +203,7 @@ describe('SecurityHubClientService.getActiveFindingsPaged', () => {
 
     const pages: unknown[] = [];
     await expect(async () => {
-      for await (const page of SecurityHubClientService.getActiveFindingsPaged(client)) {
+      for await (const page of SecurityHubClientService.getActiveFindingsPaged(client, '111122223333')) {
         pages.push(page);
       }
     }).rejects.toThrow('Rate exceeded');
@@ -191,7 +219,7 @@ describe('SecurityHubClientService.getActiveFindingsPaged', () => {
     const client = withMockedSend(send);
 
     const pages = [];
-    for await (const page of SecurityHubClientService.getActiveFindingsPaged(client)) {
+    for await (const page of SecurityHubClientService.getActiveFindingsPaged(client, '111122223333')) {
       pages.push(page);
     }
 

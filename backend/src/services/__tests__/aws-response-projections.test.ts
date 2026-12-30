@@ -294,6 +294,7 @@ const finding = (): AwsSecurityFinding => ({
 describe('normalizeFinding', () => {
   it('keeps exactly the fields Security Hub evaluation uses', () => {
     expect(normalizeFinding(finding())).toEqual({
+      awsAccountId: '111122223333',
       findingId: 'arn:aws:securityhub:us-east-1:111122223333:security-control/Lambda.1/finding/0001',
       productArn: 'arn:aws:securityhub:us-east-1::product/aws/securityhub',
       region: 'us-east-1',
@@ -323,10 +324,10 @@ describe('normalizeFinding', () => {
       jest.fn().mockResolvedValueOnce({ Findings: [finding()], NextToken: undefined })
     );
     const pages = [];
-    for await (const page of SecurityHubClientService.getActiveFindingsPaged(securityHub)) pages.push(page);
+    for await (const page of SecurityHubClientService.getActiveFindingsPaged(securityHub, '111122223333')) pages.push(page);
 
     expect(pages).toHaveLength(1);
-    expect(pages[0].findings).toEqual([normalizeFinding(finding())].map((f) => ({ ...f, lastSeenAt: expect.any(String) })));
+    expect(pages[0].findings).toEqual([normalizeFinding(finding())!].map(({ awsAccountId: _checked, ...f }) => ({ ...f, lastSeenAt: expect.any(String) })));
     expect(everything(pages)).not.toContain(MARKER);
   });
 });

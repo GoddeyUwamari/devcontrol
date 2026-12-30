@@ -32,7 +32,7 @@ import {
   withConnectionFence,
 } from '../aws-connection-fence';
 import { HeldLease, LeaseHeartbeat, LeaseLostError, acquireJobLease, acquireScanLease, fence, releaseLease, withFencedTransaction } from '../scan-lease';
-import { DISCOVERY_JOB_NAME, SCAN_KIND_DISCOVERY, leaseTargetFor, onTaggedConnection } from '../scan-session';
+import { discoveryJobName, SCAN_KIND_DISCOVERY, leaseTargetFor, onTaggedConnection } from '../scan-session';
 import { recordRegionList } from '../../repositories/multi-region-foundation.repository';
 import { CostRecommendationsRepository } from '../../repositories/cost-recommendations.repository';
 import { CostAnalysisRunsRepository } from '../../repositories/cost-analysis-runs.repository';
@@ -91,7 +91,7 @@ async function replaceWithB(org: string): Promise<string> {
 const scanLease = (org: string, connection: string, holder = 'worker') =>
   onTaggedConnection(pool, org, (c) => acquireScanLease(c, { organizationId: org, awsAccountId: ACCOUNT, scanKind: SCAN_KIND_DISCOVERY, connection }, holder));
 const jobLease = (org: string, connection: string | null) =>
-  onTaggedConnection(pool, org, (c) => acquireJobLease(c, { organizationId: org, jobName: DISCOVERY_JOB_NAME, connection }, 'cron'));
+  onTaggedConnection(pool, org, (c) => acquireJobLease(c, { organizationId: org, jobName: discoveryJobName(connection ? JSON.parse(connection)[0] : org), connection }, 'cron'));
 const release = (lease: HeldLease) => onTaggedConnection(pool, lease.key.organizationId, (c) => releaseLease(c, lease));
 
 /** `fn` on a tagged connection of its own. */

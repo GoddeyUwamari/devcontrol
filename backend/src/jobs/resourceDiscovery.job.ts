@@ -209,7 +209,14 @@ export class ResourceDiscoveryJob {
 
       if (outcomes.includes('attempted')) credentialFailureStreak = 0;
       else if (outcomes.includes('credentials_failed')) credentialFailureStreak++;
-      if (credentialFailureStreak >= CREDENTIAL_FAILURE_STOP_STREAK) {
+      const stopping = credentialFailureStreak >= CREDENTIAL_FAILURE_STOP_STREAK;
+      for (const [i, outcome] of outcomes.entries()) {
+        // With one account the stop line below says it.
+        if (outcome !== 'credentials_failed' || (stopping && accounts.length === 1)) continue;
+        const label = accounts.length > 1 ? `org ${org.id}, connection ${accounts[i].id}` : `org ${org.id}`;
+        console.error(`[Resource Discovery Job] Failed for ${label}: PlatformAwsCredentialsUnavailableError: platform AWS credentials unavailable`);
+      }
+      if (stopping) {
         summary.notAttempted = organizations.length - index - 1;
         console.error(
           `[Resource Discovery Job] Platform AWS credentials unavailable for ${credentialFailureStreak} organizations in a row (last org ${org.id}); ` +
@@ -285,8 +292,7 @@ export class ResourceDiscoveryJob {
         }
         if (isPlatformAwsCredentialsUnavailable(error) && isPlatformCredentialFailure(error.cause)) {
           summary.platformFailed++;
-          console.error(`[Resource Discovery Job] Failed for ${label}: ${error.name}: platform AWS credentials unavailable`);
-          return 'credentials_failed';
+          return 'credentials_failed'; // logged by scanOrganizations, which may stop the run instead
         }
         if (isPlatformAwsCredentialsUnavailable(error)) {
           summary.platformFailed++;

@@ -46,7 +46,8 @@ jest.setTimeout(30_000);
 const measurements: Record<string, unknown> = {};
 
 const REGION = 'us-east-1';
-const ACCOUNT_ID = '111122223333';
+/** The scanned account's own (PLACEHOLDER_ACCOUNT_ROW's role): another account's resource is never stored (M8 V1-B). */
+const ACCOUNT_ID = '123456789012';
 const INSTANCE_ID = 'i-1234567890abcdef0';
 const VOL_UNATTACHED = 'vol-1234567890abcdef0';
 const VOL_ATTACHED = 'vol-0123456789abcdef0';

@@ -35,7 +35,7 @@ import {
   ISSUE_LAMBDA_LOW_USAGE,
   ISSUE_S3_LIFECYCLE_OPTIMIZATION,
 } from '../../config/optimization-rules';
-import { SCAN_KIND_DISCOVERY, DISCOVERY_JOB_NAME } from '../../services/scan-session';
+import { SCAN_KIND_DISCOVERY, discoveryJobName } from '../../services/scan-session';
 import { createRoleGateHarness } from './role-gate-harness';
 import { ensureSharedFixtureTable } from './shared-fixture-tables';
 import { HOME_REGION_FIXTURE_TABLES, PROPOSAL, homeRegionRouteFixtures } from './home-region-route-fixtures';
@@ -325,6 +325,10 @@ describe('split spend: the owner chooses through PUT (founder addition to HR-D5)
 });
 
 describe('refusals change nothing (T4)', () => {
+  /** The job lease of the organization's one AWS connection (M8 V1-B). */
+  const jobNameOf = async (orgId: string): Promise<string> =>
+    discoveryJobName((await pool.query('SELECT id::text AS id FROM aws_accounts WHERE org_id = $1', [orgId])).rows[0].id);
+
   async function seeded(options?: Parameters<typeof connectedOrg>[0]) {
     const org = await connectedOrg(options);
     await insertRec(org.orgId, { resource: 'i-hr-a1', issue: ISSUE_EC2_IDLE_INSTANCE, region: 'us-east-1' });
@@ -379,10 +383,10 @@ describe('refusals change nothing (T4)', () => {
     ['a held discovery scan lease', `INSERT INTO aws_scan_leases (organization_id, aws_account_id, scan_kind, holder, acquired_at, heartbeat_at, expires_at)
        VALUES ($1, $2, '${SCAN_KIND_DISCOVERY}', 'test-holder', NOW(), NOW(), NOW() + interval '1 hour')`],
     ['a held discovery job lease', `INSERT INTO job_leases (organization_id, job_name, holder, acquired_at, heartbeat_at, expires_at)
-       VALUES ($1, '${DISCOVERY_JOB_NAME}', 'test-holder', NOW(), NOW(), NOW() + interval '1 hour')`],
+       VALUES ($1, $2, 'test-holder', NOW(), NOW(), NOW() + interval '1 hour')`],
   ])('%s: 409 SCAN_IN_PROGRESS; preview says scan_in_progress', async (_name, sql) => {
     const org = await seeded();
-    await pool.query(sql, sql.includes('aws_scan_leases') ? [org.orgId, org.accountId] : [org.orgId]);
+    await pool.query(sql, [org.orgId, sql.includes('aws_scan_leases') ? org.accountId : await jobNameOf(org.orgId)]);
     const before = await stateOf(org);
     const res = await put(org, { region: 'us-west-2' });
     expect(res.status).toBe(409);
@@ -402,7 +406,7 @@ describe('refusals change nothing (T4)', () => {
     await pool.query(
       `INSERT INTO job_leases (organization_id, job_name, holder, acquired_at, heartbeat_at, expires_at)
        VALUES ($1, $2, 'test-holder', NOW() - interval '2 hours', NOW() - interval '2 hours', NOW() - interval '1 hour')`,
-      [org.orgId, DISCOVERY_JOB_NAME]
+      [org.orgId, await jobNameOf(org.orgId)]
     );
     expect((await put(org, { region: 'us-west-2' })).status).toBe(200);
   });

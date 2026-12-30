@@ -61,7 +61,7 @@ async function insertOrg({ account = true }: { account?: boolean } = {}): Promis
     [`M4b Lease Org ${suffix}`, `m4b-lease-org-${suffix}`, `M4b Lease Org ${suffix}`]
   );
   createdOrgIds.push(rows[0].id);
-  if (account) await connectPlaceholderAccount(pool, rows[0].id);
+  if (account) await connectPlaceholderAccount(pool, rows[0].id, { twelveDigits: true }); // the scheduled job runs here too
   return rows[0].id;
 }
 

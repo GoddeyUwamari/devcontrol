@@ -19,7 +19,7 @@
  * DevControl's own derived comparison -- never a client-supplied number.
  *
  * Cached per org and AWS connection (M8 V1-B; with several accounts and none
- * chosen, not at all), keyed on evidenceFingerprint() of every provider (so any
+ * chosen, or a connection that can't be read, not at all), keyed on evidenceFingerprint() of every provider (so any
  * change in a fact, its state, or its freshness regenerates the prose), with a
  * 4h TTL ceiling as a defensive fallback. The result says who wrote it
  * (summarySource) and when the model last did (aiGeneratedAt): a facts-only
@@ -221,9 +221,13 @@ export class AISummaryService {
     try {
       // Read before the evidence: a connection that changes meanwhile leaves an entry under
       // the old one's key, which the next request does not ask for.
-      const selected = await selectedConnection(pool, organizationId);
-      const connection = selected.kind === 'one' ? selected.identity : null;
-      const cacheKey = selected.kind === 'ambiguous' ? null : JSON.stringify([organizationId, connection]);
+      // Not readable: written as usual, but neither served from the cache nor put in it.
+      const selected = await selectedConnection(pool, organizationId).catch((error: unknown) => {
+        console.warn(`[AI Summary] AWS connection not readable (${error instanceof Error ? error.name : 'unknown error'}); this summary is not cached`);
+        return null;
+      });
+      const connection = selected?.kind === 'one' ? selected.identity : null;
+      const cacheKey = selected === null || selected.kind === 'ambiguous' ? null : JSON.stringify([organizationId, connection]);
       const { sections, evidence } = await this.gatherEvidence(organizationId);
       const fingerprint = evidenceFingerprint({ organizationId, connection, sections: fingerprintSections(evidence), promptVersion: PROMPT_VERSION });
       const systemStatus = systemStatusFor(sections.monitoring);

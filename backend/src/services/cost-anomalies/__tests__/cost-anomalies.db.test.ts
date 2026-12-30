@@ -393,7 +393,8 @@ describe('tenant isolation', () => {
         await runCostAnomalyDaily({
           source: app, enabled: () => true, now: () => NOW, log: () => undefined,
           listOrganizations: async () => [o],
-          findAccount: async () => ({ account_id: ACCOUNT } as AwsAccountRow),
+          listAccounts: async () => [{ account_id: ACCOUNT } as AwsAccountRow],
+          inAccount: async (_source, _org, _connection, fn) => fn({ account_id: ACCOUNT } as AwsAccountRow),
           fetchTrend: async () => ({ series: trend({ S: spiky({ 0: 45 }) }), account: { account_id: ACCOUNT } as AwsAccountRow, fetchedAt: NOW.toISOString() }),
           fetchCredits: async () => [{ month: '2026-10-01', recordType: 'Credit', service: 'S', amount: -50 }],
         });
@@ -507,7 +508,9 @@ describe('daily fallback: Cost Explorer requests per organization per day, credi
         now: () => NOW,
         log: (l: string) => logs.push(l),
         listOrganizations: async (src: any) => (await listCostAnomalyDailyOrganizations(src)).filter((id) => mine.includes(id)),
-        findAccount: async () => account,
+        listAccounts: async () => [account],
+        // The check itself is tested with real connections (aws-account-selection.db.test.ts).
+        inAccount: async <T>(_source: unknown, _org: string, _connection: string, fn: (a: AwsAccountRow) => Promise<T>): Promise<T> => fn(account),
         fetchTrend: async (o: string) => {
           calls.trend.push(o);
           return { series: trend({ A: spiky({ 0: 30 }), B: spiky({ 0: 25 }), C: spiky({}) }), account, fetchedAt: NOW.toISOString() };
@@ -552,7 +555,7 @@ describe('daily fallback: Cost Explorer requests per organization per day, credi
     it('before the first read: no Cost Explorer read, no row', async () => {
       const pro = await org('pro');
       const f = fakes([pro]);
-      expect(await runCostAnomalyDaily({ ...f.deps, findAccount: async () => { await markDeleted(pro); return f.deps.findAccount(); } }))
+      expect(await runCostAnomalyDaily({ ...f.deps, listAccounts: async () => { await markDeleted(pro); return f.deps.listAccounts(); } }))
         .toMatchObject({ ...clean, summary: { ...clean.summary, detectionRuns: 0, creditReads: 0 } });
       expect(f.calls).toEqual({ trend: [], credits: [] });
       expect(await runs(pro)).toEqual([]);
