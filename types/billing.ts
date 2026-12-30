@@ -151,6 +151,8 @@ export interface InvoicesResponse {
   success: boolean;
   data?: Invoice[];
   error?: string;
+  /** The server's text when this person may not see invoices (403). */
+  accessDenied?: string;
 }
 
 export interface CustomerPortalResponse {

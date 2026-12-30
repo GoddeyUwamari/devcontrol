@@ -5,14 +5,15 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { DollarSign, TrendingUp, XCircle, RefreshCcw } from 'lucide-react';
 import { paymentsService, refundsService } from '@/lib/services/payments.service';
+import { BillingAccessDeniedError } from '@/lib/billing/access-denied';
 
 export function PaymentStatsCards() {
-  const { data: paymentStats, isLoading: isLoadingPayments } = useQuery({
+  const { data: paymentStats, isLoading: isLoadingPayments, error: paymentStatsError } = useQuery({
     queryKey: ['payment-stats'],
     queryFn: () => paymentsService.getStats(),
   });
 
-  const { data: refundStats, isLoading: isLoadingRefunds } = useQuery({
+  const { data: refundStats, isLoading: isLoadingRefunds, error: refundStatsError } = useQuery({
     queryKey: ['refund-stats'],
     queryFn: () => refundsService.getStats(),
   });
@@ -47,6 +48,9 @@ export function PaymentStatsCards() {
       </div>
     );
   }
+
+  // Refused: no cards, as $0.00 would be a made-up amount. The payment list below says why.
+  if (paymentStatsError instanceof BillingAccessDeniedError || refundStatsError instanceof BillingAccessDeniedError) return null;
 
   return (
     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
