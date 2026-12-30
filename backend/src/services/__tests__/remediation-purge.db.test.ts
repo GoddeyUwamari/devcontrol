@@ -15,7 +15,7 @@ const app = devcontrolPool();
 const fx = new Fixtures(admin);
 const operator = new Client(dbConfig());
 let restoreEnv: () => void;
-const deps = (ws: Workspace): service.RemediationApprovalDeps => ({ source: app, enabled: () => true, now: () => new Date(), clients: async () => fakeClients(ws) });
+const deps = (ws: Workspace): service.RemediationApprovalDeps => ({ source: app, enabled: () => true, executionEnabled: () => true, now: () => new Date(), clients: async () => fakeClients(ws) });
 
 const FAMILY = ['remediation_approvals', 'remediation_executions', 'remediation_step_claims', 'remediation_verifications', 'remediation_snapshots', 'remediation_events'];
 const WORKSPACE_ROWS = ['remediation_pause_states', 'remediation_access_roles', 'aws_org_remediation_external_ids'];
@@ -32,12 +32,10 @@ async function full(): Promise<{ ws: Workspace; approvalId: string }> {
   const ws = await fx.workspace();
   const approvalId = await service.approve(deps(ws), ws.id, ws.admin, { findingId: ws.findingId });
   const { executionId } = await service.claimApproval(deps(ws), ws.id, ws.admin, approvalId);
-  await service.claimStep(deps(ws), ws.id, executionId, 'create_snapshot');
+  await service.claimStep(deps(ws), ws.id, executionId, 'create_snapshot', await fx.readyFor('create_snapshot', executionId));
   await withOrgTransaction(app, ws.id, async (c) => {
     await c.query(`INSERT INTO remediation_verifications (organization_id, execution_id) VALUES ($1, $2)`, [ws.id, executionId]);
     await c.query(`INSERT INTO remediation_snapshots (organization_id, execution_id, region, snapshot_id, volume_id) VALUES ($1, $2, 'us-east-1', 'snap-0123456789abcdef0', 'vol-0123456789abcdef0')`, [ws.id, executionId]);
-    await c.query(`INSERT INTO remediation_access_roles (organization_id, aws_connection_id, aws_account_id, role_name, template_version) VALUES ($1, $2, $3, 'DevControlRemediationRole', 1)`, [ws.id, ws.accountRowId, ws.accountId]);
-    await c.query(`INSERT INTO aws_org_remediation_external_ids (organization_id, external_id) VALUES ($1, $2)`, [ws.id, ws.id.replace(/-/g, '')]);
   });
   return { ws, approvalId };
 }

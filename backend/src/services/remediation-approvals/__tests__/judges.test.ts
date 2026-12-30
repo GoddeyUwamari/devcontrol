@@ -114,14 +114,14 @@ describe('the instance, as read from AWS', () => {
 
 describe('the workspace', () => {
   const ok: WorkspaceFacts = {
-    approvalsEnabled: true, workspaceOpen: true, paused: false, approvalStatus: 'approved', approvalExpired: false, epochMatches: true, approverRole: 'admin',
+    approvalsEnabled: true, executionEnabled: true, planEligible: true, allowlisted: true, workspaceOpen: true, paused: false, approvalStatus: 'approved', approvalExpired: false, epochMatches: true, approverRole: 'admin',
     connectionMatches: true, roleReady: true, selfProtection: 'clear', findingEligible: true, findingUnchanged: true, regionSupported: true,
   };
   it('passes only when every fact does', () => {
     expect(judgeWorkspace(ok, 'before_snapshot')).toEqual([]);
   });
   it.each<[Partial<WorkspaceFacts>, string]>([
-    [{ approvalsEnabled: false }, 'approvals_disabled'], [{ workspaceOpen: false }, 'workspace_closed'], [{ paused: true }, 'paused'],
+    [{ approvalsEnabled: false }, 'approvals_disabled'], [{ executionEnabled: false }, 'execution_disabled'], [{ planEligible: false }, 'plan_not_eligible'], [{ allowlisted: false }, 'not_allowlisted'], [{ workspaceOpen: false }, 'workspace_closed'], [{ paused: true }, 'paused'],
     [{ paused: null }, 'paused'], [{ epochMatches: false }, 'paused'], [{ approvalStatus: 'executed' }, 'approval_not_usable'],
     [{ approvalExpired: true }, 'approval_expired'], [{ approverRole: 'member' }, 'approver_not_allowed'], [{ approverRole: null }, 'approver_not_allowed'],
     [{ connectionMatches: false }, 'connection_changed'], [{ roleReady: false }, 'role_not_ready'], [{ selfProtection: 'unverified' }, 'not_allowed'],
@@ -189,11 +189,11 @@ describe('source rules', () => {
       expect(text(f)).not.toMatch(/DELETE FROM|audit_logs|potential_savings|estimated_savings/);
     }
   });
-  it('no file outside the service calls the claims PR-2 will use', () => {
+  it('only the apply route and the runner call the claims', () => {
     const callers = (fs.readdirSync(src, { recursive: true }) as string[])
       .filter((f) => f.endsWith('.ts') && !f.includes('__tests__') && f !== path.join('services', 'remediation-approvals', 'service.ts'))
       .filter((f) => /\bclaimApproval\b|\bclaimStep\b/.test(text(f)));
-    expect(callers).toEqual([]);
+    expect(callers.sort()).toEqual(['routes/remediation-approvals.routes.ts', 'services/remediation-execution/runner.ts']);
   });
   it('the confirm length is the approved 4', () => {
     expect(HIGH_RISK_CONFIRM_CHARACTERS).toBe(4);

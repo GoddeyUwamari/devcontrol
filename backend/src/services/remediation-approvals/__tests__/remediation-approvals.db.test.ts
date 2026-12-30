@@ -16,9 +16,12 @@ const fx = new Fixtures(admin);
 let restoreEnv: () => void;
 
 function deps(ws: Workspace, aws: FakeAws = {}, over: Partial<service.RemediationApprovalDeps> = {}): service.RemediationApprovalDeps {
-  return { source: app, enabled: () => true, now: () => new Date(), clients: async () => fakeClients(ws, aws), ...over };
+  return { source: app, enabled: () => true, executionEnabled: () => true, now: () => new Date(), clients: async () => fakeClients(ws, aws), ...over };
 }
 const approve = (ws: Workspace, by = ws.admin, aws: FakeAws = {}, confirm?: string) => service.approve(deps(ws, aws), ws.id, by, { findingId: ws.findingId, confirm });
+/** A step claimed as the worker does: under its lease, once what must come first is recorded. */
+const claim = async (ws: Workspace, executionId: string, step: 'create_snapshot' | 'stop_instances') =>
+  service.claimStep(deps(ws), ws.id, executionId, step, await fx.readyFor(step, executionId));
 const code = (p: Promise<unknown>) => p.then(() => 'allowed', (e) => e.code ?? String(e));
 /** Direct SQL as devcontrol, tagged for `orgId`, always rolled back. */
 const sql = (orgId: string, text: string, values: unknown[] = []) =>
@@ -153,7 +156,7 @@ describe("one run per approval, whatever the application does (review M-1)", () 
     const ws = await fx.workspace();
     const used = await approve(ws);
     const { executionId } = await service.claimApproval(deps(ws), ws.id, ws.admin, used);
-    const { fencingToken } = await service.claimStep(deps(ws), ws.id, executionId, 'stop_instances');
+    const { fencingToken } = await claim(ws, executionId, 'stop_instances');
     await admin.query(`UPDATE remediation_approvals SET status = 'executed', closed_at = now(), closed_reason = 'done' WHERE id = $1`, [used]);
     const other = await approve(ws);
     return { ws, used, other, executionId, fencingToken };
@@ -163,7 +166,7 @@ describe("one run per approval, whatever the application does (review M-1)", () 
     const ws = await fx.workspace();
     const used = await approve(ws);
     const { executionId } = await service.claimApproval(deps(ws), ws.id, ws.admin, used);
-    await service.claimStep(deps(ws), ws.id, executionId, 'stop_instances');
+    await claim(ws, executionId, 'stop_instances');
     // An unused approval of a second instance, to move the used run to.
     const instanceId = 'i-0dddddddddddddddd';
     const second = { ...ws, instanceId, findingId: await fx.finding(ws.id, instanceId) };
@@ -197,10 +200,10 @@ describe("one run per approval, whatever the application does (review M-1)", () 
 
   it('devcontrol may update no link, identity or start time of a run or a claim', async () => {
     const { ws, other, executionId, fencingToken } = await twoRuns();
-    for (const change of [`approval_id = '${other}'`, `workflow_id = '${other}'`, 'organization_id = organization_id', 'id = gen_random_uuid()', 'aws_connection_id = gen_random_uuid()', `kind = 'execute'`, 'started_at = now()', `precheck = '{}'`]) {
+    for (const change of [`approval_id = '${other}'`, `workflow_id = '${other}'`, 'organization_id = organization_id', 'id = gen_random_uuid()', 'aws_connection_id = gen_random_uuid()', `kind = 'execute'`, 'started_at = now()']) {
       expect({ change, code: await code(sql(ws.id, `UPDATE remediation_executions SET ${change} WHERE id = $1`, [executionId])) }).toEqual({ change, code: '42501' });
     }
-    for (const change of ['execution_id = gen_random_uuid()', 'organization_id = organization_id', `step = 'create_snapshot'`, 'attempt = 1', 'claimed_at = now()', `aws_request_id = 'x'`]) {
+    for (const change of ['execution_id = gen_random_uuid()', 'organization_id = organization_id', `step = 'create_snapshot'`, 'attempt = 1', 'claimed_at = now()']) {
       expect({ change, code: await code(sql(ws.id, `UPDATE remediation_step_claims SET ${change} WHERE fencing_token = $1`, [fencingToken])) }).toEqual({ change, code: '42501' });
     }
   });
@@ -227,7 +230,7 @@ describe("one run per approval, whatever the application does (review M-1)", () 
   it('normal status updates work as devcontrol; an ended run or claim does not go back', async () => {
     const ws = await fx.workspace();
     const { executionId } = await service.claimApproval(deps(ws), ws.id, ws.admin, await approve(ws));
-    const { fencingToken } = await service.claimStep(deps(ws), ws.id, executionId, 'create_snapshot');
+    const { fencingToken } = await claim(ws, executionId, 'create_snapshot');
     await withOrgTransaction(app, ws.id, async (c) => {
       expect((await c.query(`UPDATE remediation_step_claims SET state = 'in_flight_at_disconnect', marked_in_flight_at = now() WHERE fencing_token = $1`, [fencingToken])).rowCount).toBe(1);
       expect((await c.query(`UPDATE remediation_step_claims SET state = 'succeeded', outcome_at = now(), outcome_code = 'ok' WHERE fencing_token = $1`, [fencingToken])).rowCount).toBe(1);
@@ -298,6 +301,8 @@ describe('a verification result is recorded once (review L-3)', () => {
     const ws = await fx.workspace();
     const { executionId } = await service.claimApproval(deps(ws), ws.id, ws.admin, await approve(ws));
     const instanceId = 'i-0eeeeeeeeeeeeeeee';
+    if (outcome === 'verified') await claim(ws, executionId, 'stop_instances');
+    if (outcome === 'verified') await admin.query(`UPDATE remediation_step_claims SET state = 'succeeded', outcome_code = 'accepted', outcome_at = now() WHERE execution_id = $1 AND step = 'stop_instances'`, [executionId]);
     const second = { ...ws, instanceId, findingId: await fx.finding(ws.id, instanceId) };
     const { executionId: otherRun } = await service.claimApproval(deps(second), ws.id, ws.admin, await approve(second));
     await withOrgTransaction(app, ws.id, async (c) => {
@@ -308,12 +313,12 @@ describe('a verification result is recorded once (review L-3)', () => {
   }
   const REWRITE = `outcome = 'failed', verified_at = NULL, observed_state = 'running'`;
 
-  it("the review's attack, as devcontrol by direct SQL: neither moved to another run nor rewritten; no column can be updated", async () => {
+  it("the review's attack, as devcontrol by direct SQL: neither moved to another run nor rewritten", async () => {
     const { ws, executionId, otherRun } = await recorded('verified');
-    for (const change of [`execution_id = '${otherRun}'`, REWRITE, 'id = gen_random_uuid()', 'organization_id = organization_id', 'started_at = now()', 'last_polled_at = now()', 'polls = 1',
-      `observed_state = 'stopped'`, `outcome = 'verified'`, 'verified_at = now()']) {
-      expect({ change, code: await code(sql(ws.id, `UPDATE remediation_verifications SET ${change} WHERE execution_id = $1`, [executionId])) }).toEqual({ change, code: '42501' });
-    }
+    const attempt = async (change: string) => ({ change, code: await code(sql(ws.id, `UPDATE remediation_verifications SET ${change} WHERE execution_id = $1`, [executionId])) });
+    for (const change of [`execution_id = '${otherRun}'`, 'id = gen_random_uuid()', 'organization_id = organization_id', 'started_at = now()']) expect(await attempt(change)).toEqual({ change, code: '42501' });
+    // The worker may write these while verifying (PR-2); once recorded, the trigger refuses.
+    for (const change of [REWRITE, 'last_polled_at = now()', 'polls = 1', `outcome = 'not_confirmed', verified_at = NULL`, 'verified_at = now()']) expect(await attempt(change)).toEqual({ change, code: 'RM003' });
     expect((await admin.query('SELECT outcome, observed_state FROM remediation_verifications WHERE execution_id = $1', [executionId])).rows).toEqual([{ outcome: 'verified', observed_state: 'stopped' }]);
   });
 
@@ -428,19 +433,19 @@ describe('pause applying', () => {
     const ws = await fx.workspace();
     const id = await approve(ws);
     const { executionId } = await service.claimApproval(deps(ws), ws.id, ws.admin, id);
-    await service.claimStep(deps(ws), ws.id, executionId, 'create_snapshot');
+    await claim(ws, executionId, 'create_snapshot');
     expect(await service.pause(deps(ws), ws.id, ws.owner)).toMatchObject({ runsCancelled: 1, stopsAlreadySent: 0 });
     expect((await admin.query('SELECT state, outcome_code FROM remediation_executions WHERE id = $1', [executionId])).rows[0]).toEqual({ state: 'cancelled', outcome_code: 'paused' });
     expect((await stored(id)).status).toBe('voided');
-    expect(await code(service.claimStep(deps(ws), ws.id, executionId, 'stop_instances'))).toBe('PAUSED');
+    expect(await code(claim(ws, executionId, 'stop_instances'))).toBe('LEASE_LOST');
     await service.resume(deps(ws), ws.id, ws.owner);
-    expect(await code(service.claimStep(deps(ws), ws.id, executionId, 'stop_instances'))).toBe('PAUSED');
+    expect(await code(claim(ws, executionId, 'stop_instances'))).toBe('LEASE_LOST');
   });
 
   it('a stop already claimed cannot be recalled: the run goes on and the pause says so', async () => {
     const ws = await fx.workspace();
     const { executionId } = await service.claimApproval(deps(ws), ws.id, ws.admin, await approve(ws));
-    await service.claimStep(deps(ws), ws.id, executionId, 'stop_instances');
+    await claim(ws, executionId, 'stop_instances');
     expect(await service.pause(deps(ws), ws.id, ws.owner)).toMatchObject({ runsCancelled: 0, stopsAlreadySent: 1 });
     expect((await admin.query('SELECT state FROM remediation_executions WHERE id = $1', [executionId])).rows[0].state).toBe('running');
   });
@@ -449,8 +454,9 @@ describe('pause applying', () => {
     for (let i = 0; i < 5; i += 1) {
       const ws = await fx.workspace();
       const { executionId } = await service.claimApproval(deps(ws), ws.id, ws.admin, await approve(ws));
-      const [claim, pause] = await Promise.all([code(service.claimStep(deps(ws), ws.id, executionId, 'stop_instances')), service.pause(deps(ws), ws.id, ws.owner)]);
-      expect(claim === 'allowed' ? pause : { ...pause, claim }).toMatchObject(claim === 'allowed' ? { runsCancelled: 0, stopsAlreadySent: 1 } : { runsCancelled: 1, stopsAlreadySent: 0, claim: 'PAUSED' });
+      const lease = await fx.readyFor('stop_instances', executionId);
+      const [claimed, pause] = await Promise.all([code(service.claimStep(deps(ws), ws.id, executionId, 'stop_instances', lease)), service.pause(deps(ws), ws.id, ws.owner)]);
+      expect(claimed === 'allowed' ? pause : { ...pause, claim: claimed }).toMatchObject(claimed === 'allowed' ? { runsCancelled: 0, stopsAlreadySent: 1 } : { runsCancelled: 1, stopsAlreadySent: 0, claim: 'LEASE_LOST' });
     }
   });
 
@@ -466,16 +472,18 @@ describe('steps', () => {
   it('each known step once per run; nothing that starts an instance exists (Q5)', async () => {
     const ws = await fx.workspace();
     const { executionId } = await service.claimApproval(deps(ws), ws.id, ws.admin, await approve(ws));
-    await service.claimStep(deps(ws), ws.id, executionId, 'create_snapshot');
-    expect(await code(service.claimStep(deps(ws), ws.id, executionId, 'create_snapshot'))).toBe('23505');
-    expect(await code(service.claimStep(deps(ws), ws.id, executionId, 'start_instances' as never))).toBe('23514');
+    await claim(ws, executionId, 'create_snapshot');
+    expect(await code(claim(ws, executionId, 'create_snapshot'))).toBe('23505');
+    expect(await code(claim(ws, executionId, 'start_instances' as never))).toBe('23514');
     await admin.query(`UPDATE remediation_executions SET state = 'failed' WHERE id = $1`, [executionId]);
-    expect(await code(service.claimStep(deps(ws), ws.id, executionId, 'stop_instances'))).toBe('RM004');
+    expect(await code(claim(ws, executionId, 'stop_instances'))).toBe('LEASE_LOST');
   });
 
   it('verified means AWS reported the instance as stopped', async () => {
     const ws = await fx.workspace();
     const { executionId } = await service.claimApproval(deps(ws), ws.id, ws.admin, await approve(ws));
+    await claim(ws, executionId, 'stop_instances');
+    await admin.query(`UPDATE remediation_step_claims SET state = 'succeeded', outcome_code = 'accepted', outcome_at = now() WHERE execution_id = $1 AND step = 'stop_instances'`, [executionId]);
     const verify = (state: string | null) => code(sql(ws.id,
       `INSERT INTO remediation_verifications (organization_id, execution_id, observed_state, outcome, verified_at) VALUES ($1, $2, $3, 'verified', now())`, [ws.id, executionId, state]));
     expect([await verify('stopping'), await verify(null), await verify('stopped')]).toEqual(['23514', '23514', 'allowed']);
@@ -529,13 +537,11 @@ describe('tenant isolation, as devcontrol', () => {
     const [a, b] = [await fx.workspace(), await fx.workspace()];
     const id = await approve(a);
     const { executionId } = await service.claimApproval(deps(a), a.id, a.admin, id);
-    await service.claimStep(deps(a), a.id, executionId, 'create_snapshot');
+    await claim(a, executionId, 'create_snapshot');
     await sql(a.id, 'SELECT 1');
     await withOrgTransaction(app, a.id, async (c) => {
       await c.query(`INSERT INTO remediation_verifications (organization_id, execution_id) VALUES ($1, $2)`, [a.id, executionId]);
       await c.query(`INSERT INTO remediation_snapshots (organization_id, execution_id, region, snapshot_id, volume_id) VALUES ($1, $2, 'us-east-1', 'snap-0123456789abcdef0', 'vol-0123456789abcdef0')`, [a.id, executionId]);
-      await c.query(`INSERT INTO remediation_access_roles (organization_id, aws_connection_id, aws_account_id, role_name, template_version) VALUES ($1, $2, $3, 'DevControlRemediationRole', 1)`, [a.id, a.accountRowId, a.accountId]);
-      await c.query(`INSERT INTO aws_org_remediation_external_ids (organization_id, external_id) VALUES ($1, $2)`, [a.id, a.id.replace(/-/g, '')]);
     });
     for (const t of ['remediation_approvals', 'remediation_events', 'remediation_executions', 'remediation_step_claims', 'remediation_verifications',
       'remediation_snapshots', 'remediation_pause_states', 'remediation_access_roles', 'aws_org_remediation_external_ids']) {
@@ -573,8 +579,9 @@ describe('revoking and the pre-check preview', () => {
     expect(await code(service.claimApproval(deps(ws), ws.id, ws.admin, id))).toBe('APPROVAL_NOT_USABLE');
   });
 
-  it('never passes in PR-1 (no role can be ready), reports every refusal, and uses nothing up', async () => {
-    const ws = await fx.workspace();
+  it('reports every refusal and uses nothing up; without the allowlist and a ready role it never passes', async () => {
+    const ws = await fx.workspace('enterprise', { ready: false });
+    await fx.allowlist(ws.id, true);
     const id = await approve(ws);
     const codes = async (aws: FakeAws = {}) => (await service.previewPrecheck(deps(ws, aws), ws.id, id)).refusals.map((r) => r.code);
     expect(await codes()).toEqual(['role_not_ready']);

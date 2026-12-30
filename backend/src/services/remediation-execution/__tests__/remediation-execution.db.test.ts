@@ -1,0 +1,791 @@
+/**
+ * Remediation execution against the real database, AS THE devcontrol ROLE, with
+ * AWS faked: every row of the plan's failure matrix (pr2-plan.md section 4), who
+ * and what may apply, and what each run's record says afterwards.
+ */
+import { RemediationExecutionJob } from '../../../jobs/remediation-execution.job';
+import * as runs from '../../../repositories/remediation-execution.repository';
+import { withOrgClient, withOrgTransaction } from '../../github-app/db';
+import { PlatformAwsCredentialsUnavailableError, type RemediationRoleRequest } from '../../platform-sts';
+import { installedRole, PLATFORM_ROLE_ARN } from '../../remediation-access/__tests__/fake-role';
+import * as access from '../../remediation-access/service';
+import { adminPool, devcontrolPool, FakeAws, fakeClients, Fixtures, instanceOf, prepare, setSelfProtection, Workspace } from '../../remediation-approvals/__tests__/fixtures';
+import * as service from '../../remediation-approvals/service';
+import { runView } from '../outcomes';
+import { advance, type ExecutionDeps, type RemediationAlert } from '../runner';
+
+const admin = adminPool();
+const app = devcontrolPool();
+const fx = new Fixtures(admin);
+let restoreEnv: () => void;
+const SNAPSHOT = 'snap-0123456789abcdef0';
+const awsError = (name: string, httpStatusCode?: number) => Object.assign(new Error('AWS text that must never be shown'), { name, $metadata: { httpStatusCode } });
+
+/** One workspace with a fake AWS that changes as DevControl writes to it. */
+class World {
+  readonly aws: FakeAws;
+  readonly writes: string[] = [];
+  readonly assumed: RemediationRoleRequest[] = [];
+  readonly alerts: RemediationAlert[] = [];
+  readonly reads: string[] = [];
+  onSnapshot: () => unknown = () => { this.aws.snapshots = [{ SnapshotId: SNAPSHOT, State: 'pending' }]; return { SnapshotId: SNAPSHOT, $metadata: { requestId: 'req-snap' } }; };
+  onStop: () => unknown = () => { this.state('stopping'); return { StoppingInstances: [{ InstanceId: this.ws.instanceId, PreviousState: { Name: 'running' } }], $metadata: { requestId: 'req-stop' } }; };
+  onAssume: (request: RemediationRoleRequest) => void = () => undefined;
+  enabled = true;
+  executionEnabled = true;
+  keepGoing = true;
+  approvalId = '';
+  executionId = '';
+
+  private constructor(readonly ws: Workspace) {
+    this.aws = { role: installedRole(ws.accountId, ws.id.replace(/-/g, '')) };
+  }
+
+  static async create(): Promise<World> {
+    return new World(await fx.workspace());
+  }
+
+  readonly deps: ExecutionDeps = {
+    source: app, enabled: () => this.enabled, executionEnabled: () => this.executionEnabled, now: () => new Date(),
+    clients: async () => fakeClients(this.ws, this.aws, this.reads), platformRoleArn: () => PLATFORM_ROLE_ARN,
+    assume: async (request) => { this.assumed.push(request); this.onAssume(request); return { accessKeyId: 'x', secretAccessKey: 'y', sessionToken: 'z' }; },
+    writeClient: () => ({
+      send: (async (command: object) => {
+        const name = command.constructor.name;
+        this.writes.push(name);
+        if (name === 'CreateSnapshotCommand') return this.onSnapshot();
+        if (name === 'StopInstancesCommand') return this.onStop();
+        throw new Error(`unexpected write ${name}`);
+      }) as never,
+    }),
+    alert: (a) => { this.alerts.push(a); }, keepGoing: () => this.keepGoing,
+  };
+
+  instance(change: Record<string, unknown>) { this.aws.instance = { ...(this.aws.instance ?? instanceOf(this.ws.instanceId)), ...change }; }
+  state(name: string) { this.instance({ State: { Name: name } }); }
+  snapshot(State: string) { this.aws.snapshots = [{ SnapshotId: SNAPSHOT, State }]; }
+
+  async approve(by = this.ws.admin) {
+    this.approvalId = await service.approve(this.deps, this.ws.id, by, { findingId: this.ws.findingId });
+    return this;
+  }
+  apply = (by = this.ws.admin) => service.claimApproval(this.deps, this.ws.id, by, this.approvalId);
+  async applied() {
+    await this.approve();
+    this.executionId = (await this.apply()).executionId;
+    return this;
+  }
+  /** One visit of a worker. */
+  visit = () => advance(this.deps, this.ws.id, this.executionId);
+  /** Up to the snapshot being made and waited for. */
+  async waiting() { await this.applied(); await this.visit(); expect(this.writes).toEqual(['CreateSnapshotCommand']); return this; }
+  /** Up to the stop having been answered. */
+  async stopping() { await this.waiting(); this.snapshot('completed'); await this.visit(); return this; }
+
+  async view() {
+    const run = await withOrgClient(app, this.ws.id, (db) => runs.readRun(db, this.ws.id, this.executionId));
+    return runView(run as runs.RunRow);
+  }
+  approval = async () => (await admin.query('SELECT status, closed_reason FROM remediation_approvals WHERE id = $1', [this.approvalId])).rows[0];
+  events = async (): Promise<string[]> => (await admin.query(`SELECT event || COALESCE(':' || reason_code, '') AS e FROM remediation_events WHERE organization_id = $1 ORDER BY seq`, [this.ws.id])).rows.map((r) => r.e);
+  age = (table: string, column: string, interval: string) => fx.withoutTriggers(`UPDATE ${table} SET ${column} = ${column} - $2::interval WHERE ${table === 'remediation_executions' ? 'id' : 'execution_id'} = $1`, [this.executionId, interval]);
+  stops = () => this.writes.filter((w) => w === 'StopInstancesCommand').length;
+}
+const code = (p: Promise<unknown>) => p.then(() => 'allowed', (e) => e.code ?? String(e));
+const KEPT = /snapshot of the root disk was made and is kept/;
+
+beforeAll(async () => {
+  restoreEnv = setSelfProtection();
+  await prepare(admin);
+});
+let logged: jest.SpyInstance;
+beforeEach(() => { logged = jest.spyOn(console, 'error').mockImplementation(() => undefined); });
+afterEach(() => {
+  expect(JSON.stringify(logged.mock.calls)).not.toMatch(/AWS text that must never be shown|\b\d{12}\b|arn:aws/);
+  jest.restoreAllMocks();
+});
+afterAll(async () => {
+  restoreEnv();
+  await fx.cleanup();
+  await app.end();
+  await admin.end();
+});
+
+describe('the whole path', () => {
+  it('checks, snapshot, wait, checks again, one stop, confirmation: "Stopped by DevControl"', async () => {
+    const w = await World.create();
+    await w.applied();
+    expect(w.writes).toEqual([]);
+    expect(await w.view()).toMatchObject({ status: 'in_progress', phase: 'prechecks' });
+    await w.visit();
+    expect(await w.view()).toMatchObject({ status: 'in_progress', phase: 'waiting_for_snapshot', snapshot: { id: SNAPSHOT, state: 'pending' } });
+    await w.visit();
+    expect(w.writes).toEqual(['CreateSnapshotCommand']);
+    w.snapshot('completed');
+    await w.visit();
+    expect(w.writes).toEqual(['CreateSnapshotCommand', 'StopInstancesCommand']);
+    expect(await w.view()).toMatchObject({ status: 'stop_accepted', message: 'Stop request sent. Waiting for AWS to confirm.' });
+    await w.visit();
+    expect(await w.view()).toMatchObject({ status: 'stop_accepted' }); // `stopping` is not stopped
+    w.state('stopped');
+    await w.visit();
+    expect(await w.view()).toMatchObject({ status: 'stopped_by_devcontrol', message: expect.stringMatching(/^Stopped by DevControl\./), confirmedStoppedAt: expect.any(Date) });
+    expect(await w.approval()).toEqual({ status: 'executed', closed_reason: 'stopped_by_devcontrol' });
+    await w.visit();
+    expect(w.writes).toHaveLength(2);
+    expect(w.alerts).toEqual([]);
+    expect(await w.events()).toEqual(['approval.created', 'execution.started', 'precheck.passed', 'step.claimed:create_snapshot', 'step.succeeded:create_snapshot',
+      'snapshot.state_changed:completed', 'precheck.passed', 'step.claimed:stop_instances', 'step.succeeded:stop_instances',
+      'verification.verified:stopped_by_devcontrol', 'execution.closed:stopped_by_devcontrol']);
+  });
+
+  it('each write has its own session: the approval as SourceIdentity (Q4), narrowed to one volume, then one instance (D-10)', async () => {
+    const w = await World.create();
+    await w.stopping();
+    const writing = w.assumed.filter((r) => r.sourceIdentity === w.approvalId);
+    expect(writing).toHaveLength(2);
+    for (const r of w.assumed) expect(r).toMatchObject({ platformRoleArn: PLATFORM_ROLE_ARN, roleArn: `arn:aws:iam::${w.ws.accountId}:role/DevControlRemediation`, externalId: w.ws.id.replace(/-/g, ''), accountId: w.ws.accountId });
+    expect(writing[0].sessionPolicy).toContain('volume/vol-0123456789abcdef0');
+    expect(writing[0].sessionPolicy).not.toContain('StopInstances');
+    expect(JSON.parse(writing[1].sessionPolicy).Statement).toEqual([{ Effect: 'Allow', Action: 'ec2:StopInstances', Resource: expect.stringContaining(`:instance/${w.ws.instanceId}`) }]);
+  });
+
+  it('request IDs are stored on the claims', async () => {
+    const w = await World.create();
+    await w.stopping();
+    expect((await admin.query('SELECT step, aws_request_id FROM remediation_step_claims WHERE execution_id = $1 ORDER BY step', [w.executionId])).rows)
+      .toEqual([{ step: 'create_snapshot', aws_request_id: 'req-snap' }, { step: 'stop_instances', aws_request_id: 'req-stop' }]);
+  });
+});
+
+describe('who and what may apply; a refusal uses nothing up', () => {
+  async function refusedApply(w: World, by: string, want: string) {
+    expect(await code(w.apply(by))).toBe(want);
+    expect((await admin.query('SELECT status FROM remediation_approvals WHERE id = $1', [w.approvalId])).rows[0].status).toBe('approved');
+    expect((await admin.query('SELECT count(*)::int AS n FROM remediation_executions WHERE approval_id = $1', [w.approvalId])).rows[0].n).toBe(0);
+    expect(w.writes).toEqual([]);
+  }
+
+  it('only the approver, still an owner or admin (Q23)', async () => {
+    const w = await (await World.create()).approve();
+    for (const by of [w.ws.owner, w.ws.member, w.ws.viewer, (await fx.workspace()).owner]) await refusedApply(w, by, 'FORBIDDEN');
+    await admin.query(`UPDATE organization_memberships SET role = 'member' WHERE user_id = $1`, [w.ws.admin]);
+    await refusedApply(w, w.ws.admin, 'FORBIDDEN');
+  });
+
+  it.each<[string, string, (w: World) => unknown]>([
+    ['approvals flag off', 'APPROVALS_DISABLED', (w) => { w.enabled = false; }],
+    ['execution flag off (Q22)', 'EXECUTION_DISABLED', (w) => { w.executionEnabled = false; }],
+    ['not Enterprise', 'PLAN_NOT_ELIGIBLE', (w) => admin.query(`UPDATE organizations SET subscription_tier = 'pro' WHERE id = $1`, [w.ws.id])],
+    ['off the allowlist (D-6)', 'NOT_ALLOWLISTED', (w) => fx.allowlist(w.ws.id, false)],
+    ['no allowlist row', 'NOT_ALLOWLISTED', (w) => admin.query('DELETE FROM organization_feature_flags WHERE organization_id = $1', [w.ws.id])],
+    ['role not ready', 'ROLE_NOT_READY', (w) => admin.query(`UPDATE remediation_access_roles SET status = 'policy_differs' WHERE organization_id = $1`, [w.ws.id])],
+    ['finding gone', 'FINDING_NOT_ELIGIBLE', (w) => admin.query('DELETE FROM cost_recommendations WHERE organization_id = $1', [w.ws.id])],
+    ['connection replaced', 'CONNECTION_CHANGED', (w) => admin.query(`UPDATE aws_accounts SET status = 'inactive' WHERE org_id = $1`, [w.ws.id])],
+  ])('%s: %s', async (_label, want, change) => {
+    const w = await (await World.create()).approve();
+    await change(w);
+    await refusedApply(w, w.ws.admin, want);
+  });
+
+  it('applied twice at once: one run, one snapshot', async () => {
+    const w = await (await World.create()).approve();
+    const results = await Promise.allSettled([w.apply(), w.apply(), w.apply()]);
+    const won = results.filter((r): r is PromiseFulfilledResult<{ executionId: string }> => r.status === 'fulfilled');
+    expect(won).toHaveLength(1);
+    w.executionId = won[0].value.executionId;
+    await Promise.all([w.visit(), w.visit(), w.visit()]);
+    expect(w.writes).toEqual(['CreateSnapshotCommand']);
+    expect(await code(w.apply())).toBe('APPROVAL_NOT_USABLE');
+  });
+});
+
+describe('a finding made again by a scan (D-3)', () => {
+  const rescan = async (w: World, metadata: Record<string, unknown> = {}, instanceId = w.ws.instanceId, region = 'us-east-1') => {
+    await admin.query('DELETE FROM cost_recommendations WHERE organization_id = $1', [w.ws.id]);
+    return fx.finding(w.ws.id, instanceId, metadata, region);
+  };
+
+  it('the same instance, region and rule version: goes on, before Apply and during the run', async () => {
+    const w = await (await World.create()).approve();
+    await rescan(w);
+    w.executionId = (await w.apply()).executionId;
+    await w.visit();
+    await rescan(w);
+    w.snapshot('completed');
+    await w.visit();
+    expect(w.stops()).toBe(1);
+  });
+
+  it.each<[string, (w: World) => Promise<unknown>]>([
+    ['another instance', (w) => rescan(w, {}, 'i-0ffffffffffffffff')],
+    ['another region', (w) => rescan(w, {}, w.ws.instanceId, 'eu-west-1')],
+    ['another rule version', (w) => rescan(w, { rule_version: 1 })],
+    ['too old', (w) => rescan(w, { low_activity: { evaluated_at: '2026-01-01T00:00:00.000Z' } })],
+    ['resolved', (w) => admin.query(`UPDATE cost_recommendations SET status = 'RESOLVED' WHERE organization_id = $1`, [w.ws.id])],
+  ])('%s: refused at Apply, and before the stop with the snapshot kept', async (_label, change) => {
+    const early = await (await World.create()).approve();
+    await change(early);
+    expect(await code(early.apply())).toBe('FINDING_NOT_ELIGIBLE');
+    const w = await (await World.create()).waiting();
+    await change(w);
+    w.snapshot('completed');
+    await w.visit();
+    expect(w.stops()).toBe(0);
+    expect(await w.view()).toMatchObject({ status: 'refused', code: 'finding_not_eligible', message: expect.stringMatching(/snapshot/i) });
+  });
+});
+
+/** What the instance or the workspace can become; every one refuses a write. */
+const REFUSALS: Array<[string, string, (w: World) => unknown]> = [
+  ['protected', 'protected', (w) => w.instance({ Tags: [{ Key: ' DevControl:Protect ', Value: '' }, { Key: 'Environment', Value: 'dev' }, { Key: 'Owner', Value: 'platform' }] })],
+  ['restarted (D-11)', 'instance_changed', (w) => w.instance({ LaunchTime: new Date('2026-12-29T00:00:00Z') })],
+  ['resized (D-11)', 'instance_changed', (w) => w.instance({ InstanceType: 't3.large' })],
+  ['new root disk (D-11)', 'instance_changed', (w) => w.instance({ BlockDeviceMappings: [{ DeviceName: '/dev/xvda', Ebs: { VolumeId: 'vol-0aaaaaaaaaaaaaaaa' } }] })],
+  ['higher risk (D-11)', 'risk_changed', (w) => w.instance({ Tags: [{ Key: 'Environment', Value: 'production' }, { Key: 'Owner', Value: 'platform' }] })],
+  ['busier (D-11)', 'became_active', async (w) => {
+    // Whole hours since the finding's window ended are read; one hour of high CPU is activity.
+    await admin.query(`UPDATE cost_recommendations SET metadata = jsonb_set(metadata, '{low_activity,window_end}', to_jsonb(to_char(now() at time zone 'utc' - interval '5 hours', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))) WHERE organization_id = $1`, [w.ws.id]);
+    w.aws.metrics = { cpu: { values: [95] } };
+  }],
+  ['managed by EKS (D-11)', 'managed_instance', (w) => w.instance({ Tags: [{ Key: 'eks:cluster-name', Value: 'x' }, { Key: 'Environment', Value: 'dev' }, { Key: 'Owner', Value: 'platform' }] })],
+  ['in a scaling group (D-11)', 'managed_instance', (w) => { w.aws.asgMembers = [w.ws.instanceId]; }],
+  ['Spot (D-11)', 'not_stoppable', (w) => w.instance({ InstanceLifecycle: 'spot' })],
+  ['behind a load balancer', 'behind_load_balancer', (w) => { w.aws.targets = [w.ws.instanceId]; }],
+  ['unreadable', 'instance_unreadable', (w) => { w.aws.fail = { DescribeInstancesCommand: 'UnauthorizedOperation' }; }],
+  ['read throttled', 'instance_unreadable', (w) => { w.aws.fail = { DescribeInstancesCommand: 'RequestLimitExceeded' }; }],
+  ['already stopped', 'already_stopped', (w) => w.state('stopped')],
+  ['role policy changed', 'role_not_ready', (w) => { w.aws.role = installedRole(w.ws.accountId, w.ws.id.replace(/-/g, ''), { policy: (d) => d.Statement.pop() }); }],
+  ['role deleted', 'role_not_ready', (w) => { w.aws.role = undefined; }],
+  ['role refuses DevControl', 'role_not_ready', (w) => { w.onAssume = () => { throw awsError('AccessDenied', 403); }; }],
+  ['role removed in DevControl', 'role_not_ready', (w) => access.removeAccess(w.deps, w.ws.id, w.ws.owner)],
+  ["DevControl's own identity fails", 'platform_unavailable', (w) => { w.onAssume = () => { throw new PlatformAwsCredentialsUnavailableError(new Error('x')); }; }],
+  ['approver demoted', 'approver_not_allowed', (w) => admin.query(`UPDATE organization_memberships SET role = 'viewer' WHERE user_id = $1`, [w.ws.admin])],
+  ['not Enterprise any more (Q17)', 'plan_not_eligible', (w) => admin.query(`UPDATE organizations SET subscription_tier = 'free' WHERE id = $1`, [w.ws.id])],
+  ['execution flag off', 'execution_disabled', (w) => { w.executionEnabled = false; }],
+  ['approvals flag off', 'approvals_disabled', (w) => { w.enabled = false; }],
+  ['off the allowlist', 'not_allowlisted', (w) => fx.allowlist(w.ws.id, false)],
+];
+
+describe('a refusal found by the first checks: nothing is written', () => {
+  it.each(REFUSALS)('%s', async (_label, want, change) => {
+    const w = await (await World.create()).applied();
+    await change(w);
+    await w.visit();
+    await w.visit();
+    expect(w.writes).toEqual([]);
+    const view = await w.view();
+    expect(view).toMatchObject({ status: want === 'already_stopped' ? 'already_stopped' : 'refused', snapshot: null, message: expect.stringMatching(/No change was made in AWS\.$/) });
+    expect((await admin.query('SELECT precheck FROM remediation_executions WHERE id = $1', [w.executionId])).rows[0].precheck.refusals).toContain(want);
+    expect((await w.approval()).status).toBe('failed');
+    // Used up by the attempt (Q10): it cannot be applied again, whatever is put right.
+    await admin.query(`UPDATE organization_memberships SET role = 'admin' WHERE user_id = $1`, [w.ws.admin]);
+    await admin.query(`UPDATE organizations SET subscription_tier = 'enterprise' WHERE id = $1`, [w.ws.id]);
+    await fx.allowlist(w.ws.id, true);
+    w.enabled = w.executionEnabled = true;
+    expect(await code(w.apply())).toBe('APPROVAL_NOT_USABLE');
+  });
+});
+
+describe('the same found by the second checks: the instance is not stopped, the snapshot is kept', () => {
+  it.each(REFUSALS)('%s', async (_label, want, change) => {
+    const w = await (await World.create()).waiting();
+    await change(w);
+    w.snapshot('completed');
+    await w.visit();
+    await w.visit();
+    expect(w.writes).toEqual(['CreateSnapshotCommand']);
+    const view = await w.view();
+    expect(view).toMatchObject({ snapshot: { id: SNAPSHOT, state: 'completed' } });
+    expect(view.message).toMatch(/snapshot/i);
+    expect(view.message).not.toMatch(/Stopped by DevControl|No change was made/);
+    expect((await admin.query('SELECT repeat_precheck FROM remediation_executions WHERE id = $1', [w.executionId])).rows[0].repeat_precheck.refusals).toContain(want);
+  });
+});
+
+describe('evidence at most 60 seconds old (D-13), by the database itself', () => {
+  const slow = (w: World, column: string, step: string) => {
+    // Time passes between the checks and the claim: the session for the write takes over a minute.
+    w.onAssume = (r) => { if (r.sourceIdentity === w.approvalId) slowly = fx.withoutTriggers(`UPDATE remediation_executions SET ${column} = jsonb_set(${column}, '{evidence_from}', to_jsonb((clock_timestamp() - interval '61 seconds')::text)) WHERE id = $1`, [w.executionId]); };
+    return step;
+  };
+  let slowly: Promise<unknown> = Promise.resolve();
+  const assumeSlowly = (w: World) => { const { assume } = w.deps; w.deps.assume = async (r, o) => { const s = await assume(r, o); await slowly; return s; }; };
+
+  it('too old before the snapshot: nothing sent', async () => {
+    const w = await (await World.create()).applied();
+    slow(w, 'precheck', 'create_snapshot');
+    assumeSlowly(w);
+    await w.visit();
+    expect(w.writes).toEqual([]);
+    expect(await w.view()).toMatchObject({ status: 'refused', code: 'evidence_too_old' });
+  });
+
+  it('too old before the stop: not stopped', async () => {
+    const w = await (await World.create()).waiting();
+    slow(w, 'repeat_precheck', 'stop_instances');
+    assumeSlowly(w);
+    w.snapshot('completed');
+    await w.visit();
+    expect(w.stops()).toBe(0);
+    expect(await w.view()).toMatchObject({ status: 'refused', code: 'evidence_too_old' });
+  });
+
+  it('switches flipped between the checks and the claim are seen by the claim', async () => {
+    for (const flip of [(w: World) => { w.executionEnabled = false; }, (w: World) => { slowly = fx.allowlist(w.ws.id, false); }, (w: World) => { slowly = admin.query(`UPDATE organizations SET subscription_tier = 'pro' WHERE id = $1`, [w.ws.id]); }]) {
+      const w = await (await World.create()).waiting();
+      w.onAssume = (r) => { if (r.sourceIdentity === w.approvalId) flip(w); };
+      assumeSlowly(w);
+      w.snapshot('completed');
+      await w.visit();
+      expect(w.stops()).toBe(0);
+      expect(await w.view()).toMatchObject({ status: 'refused' });
+    }
+  });
+
+  it('as devcontrol by direct SQL: no stop claim without a completed snapshot, passed checks and fresh evidence', async () => {
+    const w = await (await World.create()).waiting();
+    const claimStop = `INSERT INTO remediation_step_claims (organization_id, execution_id, step) VALUES ($1, $2, 'stop_instances')`;
+    const attempt = async (...before: string[]) => withOrgClient(app, w.ws.id, async (c) => {
+      await c.query('BEGIN');
+      try {
+        for (const sql of before) await c.query(sql, [w.executionId]);
+        return await code(c.query(claimStop, [w.ws.id, w.executionId]));
+      } finally { await c.query('ROLLBACK'); }
+    });
+    const completed = `UPDATE remediation_snapshots SET state = 'completed' WHERE execution_id = $1`;
+    const checks = (passed: boolean, from: string) => `UPDATE remediation_executions SET repeat_precheck = jsonb_build_object('passed', ${passed}, 'evidence_from', ${from}) WHERE id = $1`;
+    const at = (interval: string) => `(clock_timestamp() - interval '${interval}')::text`;
+    expect(await attempt(checks(true, at('1 second')))).toBe('RM005');
+    expect(await attempt(completed)).toBe('RM005');
+    expect(await attempt(completed, checks(false, at('1 second')))).toBe('RM005');
+    expect(await attempt(completed, checks(true, 'NULL::text'))).toBe('RM006');
+    expect(await attempt(completed, checks(true, at('61 seconds')))).toBe('RM006');
+    expect(await attempt(completed, checks(true, at('-61 seconds')))).toBe('RM006');
+    expect(await attempt(completed, checks(true, at('1 second')))).toBe('allowed');
+  });
+});
+
+describe('the snapshot', () => {
+  it.each([['KMSKeyNotAccessibleFault', 400, 'kms_refused'], ['SnapshotLimitExceeded', 400, 'limit_reached'], ['RequestLimitExceeded', 503, 'throttled'], ['UnauthorizedOperation', 403, 'access_denied']])('%s: not stopped, nothing sent again', async (name, status, want) => {
+    const w = await (await World.create()).applied();
+    w.onSnapshot = () => { throw awsError(name, status); };
+    await w.visit();
+    await w.visit();
+    expect(w.writes).toEqual(['CreateSnapshotCommand']);
+    expect(await w.view()).toMatchObject({ status: 'failed', code: `snapshot_refused_${want}`, snapshot: null, message: expect.stringMatching(/No change was made in AWS\.$/) });
+    expect(await w.events()).toContain(`step.failed:${want}`);
+  });
+
+  it('answer lost, then found by its tag: adopted, and the run goes on', async () => {
+    const w = await (await World.create()).applied();
+    const make = w.onSnapshot;
+    w.onSnapshot = () => { make(); throw awsError('TimeoutError'); };
+    await w.visit();
+    expect(await w.view()).toMatchObject({ status: 'in_progress', snapshot: null });
+    w.snapshot('completed');
+    await w.visit();
+    expect(w.writes).toEqual(['CreateSnapshotCommand', 'StopInstancesCommand']);
+    expect(await w.events()).toEqual(expect.arrayContaining(['step.outcome_unknown:create_snapshot', 'step.succeeded:found_by_tag']));
+  });
+
+  it('answer lost, none found for 10 minutes: closed as unknown, not stopped, alert', async () => {
+    const w = await (await World.create()).applied();
+    w.onSnapshot = () => { throw awsError('InternalError', 500); };
+    await w.visit();
+    await w.visit();
+    expect((await w.view()).status).toBe('in_progress');
+    await w.age('remediation_step_claims', 'claimed_at', '11 minutes');
+    await w.visit();
+    expect(w.writes).toEqual(['CreateSnapshotCommand']);
+    expect(await w.view()).toMatchObject({ status: 'unknown', code: 'snapshot_not_confirmed', message: expect.stringMatching(/couldn't confirm whether a snapshot was made/) });
+    expect(w.alerts).toHaveLength(1);
+  });
+
+  it('answer lost, two found: not guessed, not stopped', async () => {
+    const w = await (await World.create()).applied();
+    w.onSnapshot = () => { w.aws.snapshots = [{ SnapshotId: SNAPSHOT, State: 'completed' }, { SnapshotId: 'snap-0ffffffffffffffff', State: 'completed' }]; throw awsError('TimeoutError'); };
+    await w.visit();
+    await w.visit();
+    expect(w.stops()).toBe(0);
+    expect(await w.view()).toMatchObject({ code: 'snapshot_not_confirmed' });
+  });
+
+  it('not completed after 6 hours: not stopped, even if it completes at that moment (D-4)', async () => {
+    const w = await (await World.create()).waiting();
+    await w.age('remediation_step_claims', 'claimed_at', '5 hours 59 minutes');
+    await w.visit();
+    expect((await w.view()).status).toBe('in_progress');
+    await w.age('remediation_step_claims', 'claimed_at', '2 minutes');
+    w.snapshot('completed');
+    await w.visit();
+    expect(w.stops()).toBe(0);
+    expect(await w.view()).toMatchObject({ status: 'failed', code: 'snapshot_timeout', message: expect.stringMatching(/may still complete and be billed/) });
+  });
+
+  it('ends in error, or disappears: not stopped', async () => {
+    const w = await (await World.create()).waiting();
+    w.snapshot('error');
+    await w.visit();
+    expect(await w.view()).toMatchObject({ status: 'failed', code: 'snapshot_error' });
+    const gone = await (await World.create()).waiting();
+    gone.aws.fail = { DescribeSnapshotsCommand: 'InvalidSnapshot.NotFound' };
+    await gone.visit();
+    expect((await gone.view()).status).toBe('in_progress'); // just made: AWS may not list it yet
+    await gone.age('remediation_step_claims', 'claimed_at', '11 minutes');
+    await gone.visit();
+    expect(await gone.view()).toMatchObject({ status: 'failed', code: 'snapshot_gone' });
+    expect([w.stops(), gone.stops()]).toEqual([0, 0]);
+  });
+
+  it('a throttled read while waiting is read again', async () => {
+    const w = await (await World.create()).waiting();
+    w.snapshot('completed');
+    w.aws.fail = { DescribeSnapshotsCommand: 'RequestLimitExceeded' };
+    await w.visit();
+    expect((await w.view()).status).toBe('in_progress');
+    w.aws.fail = undefined;
+    await w.visit();
+    expect(w.stops()).toBe(1);
+  });
+
+  it('the approval expiring during the wait does not matter: it was used in time', async () => {
+    const w = await (await World.create()).waiting();
+    await fx.ageApproval(w.approvalId, '25 hours');
+    w.snapshot('completed');
+    await w.visit();
+    expect(w.stops()).toBe(1);
+  });
+});
+
+describe('the stop', () => {
+  it.each([['RequestLimitExceeded', 503, 'throttled'], ['OperationNotPermitted', 400, 'stop_protected'], ['UnauthorizedOperation', 403, 'access_denied'], ['IncorrectInstanceState', 400, 'wrong_state']])('%s: AWS refused; not stopped, never sent again, snapshot kept', async (name, status, want) => {
+    const w = await (await World.create()).waiting();
+    w.onStop = () => { throw awsError(name, status); };
+    w.snapshot('completed');
+    await w.visit();
+    await w.visit();
+    expect(w.stops()).toBe(1);
+    expect(await w.view()).toMatchObject({ status: 'failed', code: `stop_refused_${want}`, message: expect.stringMatching(KEPT) });
+    expect(w.alerts).toEqual([expect.objectContaining({ outcome: `stop_refused_${want}` })]);
+  });
+
+  it.each<[string, () => never]>([['a timeout', () => { throw awsError('TimeoutError'); }], ['a 5xx', () => { throw awsError('InternalError', 500); }], ['a dropped connection', () => { throw new Error('AWS text that must never be shown'); }]])('%s: sent once, never again; later "stopped" is not credited to DevControl (D-7)', async (_label, lost) => {
+    const w = await (await World.create()).waiting();
+    w.onStop = lost;
+    w.snapshot('completed');
+    await w.visit();
+    await w.visit();
+    expect(await w.view()).toMatchObject({ status: 'in_progress', message: expect.stringMatching(/didn't receive AWS's answer.*won't send the request again/) });
+    w.state('stopped');
+    await w.visit();
+    expect(w.stops()).toBe(1);
+    expect(await w.view()).toMatchObject({
+      status: 'unknown', code: 'reply_lost_stopped',
+      message: "AWS reports this instance as stopped. DevControl sent a stop request but didn't receive AWS's answer, so it can't confirm that its request stopped it.",
+    });
+    expect(w.alerts.map((a) => a.outcome)).toEqual(['stop_outcome_unknown', 'reply_lost_stopped']);
+  });
+
+  it('answer lost and still running after 30 minutes: unknown, not sent again', async () => {
+    const w = await (await World.create()).waiting();
+    w.onStop = () => { throw awsError('TimeoutError'); };
+    w.snapshot('completed');
+    await w.visit();
+    await w.age('remediation_step_claims', 'claimed_at', '31 minutes');
+    await w.visit();
+    expect(w.stops()).toBe(1);
+    expect(await w.view()).toMatchObject({ status: 'unknown', code: 'reply_lost_not_confirmed' });
+  });
+
+  it.each(['stopped', 'stopping'])('AWS says it was already %s: not credited to DevControl', async (previous) => {
+    const w = await (await World.create()).waiting();
+    w.onStop = () => ({ StoppingInstances: [{ InstanceId: w.ws.instanceId, PreviousState: { Name: previous } }] });
+    w.snapshot('completed');
+    await w.visit();
+    expect(await w.view()).toMatchObject({ status: 'already_stopped', message: expect.stringMatching(/DevControl didn't stop it/) });
+  });
+
+  it('not `stopped` within 30 minutes: not confirmed, alert, and final (D-5)', async () => {
+    const w = await (await World.create()).stopping();
+    await w.age('remediation_step_claims', 'claimed_at', '29 minutes');
+    await w.visit();
+    expect((await w.view()).status).toBe('stop_accepted');
+    await w.age('remediation_step_claims', 'claimed_at', '2 minutes');
+    w.state('stopped');
+    await w.visit();
+    expect(await w.view()).toMatchObject({ status: 'not_confirmed', message: expect.stringMatching(/^Not confirmed\./) });
+    expect(w.alerts).toHaveLength(1);
+    expect(await w.events()).toContain('verification.not_confirmed:not_confirmed');
+  });
+
+  it.each(['terminated', 'shutting-down', null])('the instance is %s afterwards: failed, alert', async (state) => {
+    const w = await (await World.create()).stopping();
+    if (state) w.state(state); else w.aws.instance = null;
+    await w.visit();
+    expect(await w.view()).toMatchObject({ status: 'failed', code: 'instance_gone', message: expect.stringMatching(/DevControl never terminates instances/) });
+    expect(w.alerts).toHaveLength(1);
+  });
+
+  it('confirmation uses the read role only, and goes on with the role removed and every switch off', async () => {
+    const w = await (await World.create()).stopping();
+    const sessions = w.assumed.length;
+    await access.removeAccess(w.deps, w.ws.id, w.ws.owner);
+    w.enabled = false;
+    w.executionEnabled = false;
+    await fx.allowlist(w.ws.id, false);
+    w.aws.fail = { DescribeInstancesCommand: 'RequestLimitExceeded' };
+    await w.visit();
+    w.aws.fail = undefined;
+    w.state('stopped');
+    await w.visit();
+    expect(w.assumed).toHaveLength(sessions);
+    expect((await w.view()).status).toBe('stopped_by_devcontrol');
+  });
+});
+
+describe('pause, disconnect and closure during a run', () => {
+  it('paused before the snapshot: cancelled, no change in AWS', async () => {
+    const w = await (await World.create()).applied();
+    await service.pause(w.deps, w.ws.id, w.ws.owner);
+    await w.visit();
+    expect(w.writes).toEqual([]);
+    expect(await w.view()).toMatchObject({ status: 'cancelled', message: expect.stringMatching(/No change was made in AWS\.$/) });
+  });
+
+  it('paused while waiting: no stop', async () => {
+    const w = await (await World.create()).waiting();
+    await service.pause(w.deps, w.ws.id, w.ws.owner);
+    w.snapshot('completed');
+    await w.visit();
+    expect(w.stops()).toBe(0);
+    expect(await w.view()).toMatchObject({ status: 'cancelled', message: expect.stringMatching(KEPT) });
+  });
+
+  it('paused DURING the snapshot call: the snapshot is still recorded, also when the answer was lost', async () => {
+    for (const lost of [false, true]) {
+      const w = await (await World.create()).applied();
+      const make = w.onSnapshot;
+      const answers = async () => { const answer = make(); await service.pause(w.deps, w.ws.id, w.ws.owner); if (lost) throw awsError('TimeoutError'); return answer; };
+      w.onSnapshot = answers;
+      await w.visit();
+      await w.visit();
+      expect(await w.view()).toMatchObject({ status: 'cancelled', snapshot: { id: SNAPSHOT }, message: expect.stringMatching(KEPT) });
+      expect(w.stops()).toBe(0);
+    }
+  });
+
+  it('paused after the stop was sent: it cannot be recalled, and is confirmed', async () => {
+    const w = await (await World.create()).stopping();
+    await service.pause(w.deps, w.ws.id, w.ws.owner);
+    w.state('stopped');
+    await w.visit();
+    expect((await w.view()).status).toBe('stopped_by_devcontrol');
+  });
+
+  const CLOSURES: Array<[string, (w: World) => Promise<unknown>]> = [
+    ['connection retired', (w) => admin.query(`UPDATE aws_accounts SET status = 'inactive' WHERE org_id = $1`, [w.ws.id])],
+    ['workspace closed', (w) => admin.query(`UPDATE organizations SET is_active = false, deleted_at = now() WHERE id = $1`, [w.ws.id])],
+  ];
+  it.each(CLOSURES)('%s while waiting: no further AWS call, stopped_by_disconnect (D-9)', async (_label, close) => {
+    const w = await (await World.create()).waiting();
+    await close(w);
+    w.snapshot('completed');
+    const reads = w.reads.length;
+    await w.visit();
+    expect([w.stops(), w.reads.length]).toEqual([0, reads]);
+    expect(await w.view()).toMatchObject({ status: 'stopped_by_disconnect', message: expect.stringMatching(/closed before the instance was stopped/) });
+  });
+
+  it.each(CLOSURES)('%s after the stop was sent: ended, the result left unknown', async (_label, close) => {
+    const w = await (await World.create()).stopping();
+    await close(w);
+    w.state('stopped');
+    await w.visit();
+    expect(await w.view()).toMatchObject({ status: 'stopped_by_disconnect', message: expect.stringMatching(/can't confirm the result/) });
+    expect(w.alerts).toHaveLength(1);
+  });
+
+  it.each(CLOSURES)('%s between the second checks and the stop: the claim refuses', async (_label, close) => {
+    const w = await (await World.create()).waiting();
+    const { assume } = w.deps;
+    w.deps.assume = async (r, o) => { const s = await assume(r, o); if (r.sourceIdentity === w.approvalId) await close(w); return s; };
+    w.snapshot('completed');
+    await w.visit();
+    expect(w.stops()).toBe(0);
+    expect((await w.view()).status).toBe('stopped_by_disconnect');
+  });
+});
+
+describe('workers', () => {
+  const expire = (w: World) => admin.query(`UPDATE remediation_executions SET lease_expires_at = now() - interval '1 second' WHERE id = $1`, [w.executionId]);
+
+  it('many at once: one holds the run', async () => {
+    const w = await (await World.create()).waiting();
+    w.snapshot('completed');
+    const held = await Promise.all(Array.from({ length: 6 }, () => w.visit()));
+    expect(held.filter(Boolean).length).toBeGreaterThanOrEqual(1);
+    expect(w.writes).toEqual(['CreateSnapshotCommand', 'StopInstancesCommand']);
+  });
+
+  it('a crash between the claim and the answer: the next worker treats it as unknown and sends nothing', async () => {
+    const w = await (await World.create()).waiting();
+    const lease = await fx.readyFor('stop_instances', w.executionId);
+    await service.claimStep(w.deps, w.ws.id, w.executionId, 'stop_instances', lease);
+    await expire(w);
+    await w.visit();
+    expect(w.stops()).toBe(0);
+    expect(await w.view()).toMatchObject({ status: 'in_progress', phase: 'verification' });
+    w.state('stopped');
+    await w.visit();
+    expect((await w.view()).code).toBe('reply_lost_stopped');
+  });
+
+  it('a slow worker coming back after its lease ended: its late answer changes nothing', async () => {
+    const w = await (await World.create()).waiting();
+    w.snapshot('completed');
+    const answer = w.onStop;
+    w.onStop = async () => { await expire(w); await w.visit(); return answer(); };
+    await w.visit();
+    expect(w.stops()).toBe(1);
+    w.state('stopped');
+    await w.visit();
+    expect((await w.view()).code).toBe('reply_lost_stopped');
+  });
+
+  it('a worker without the lease can claim, record and end nothing', async () => {
+    const w = await (await World.create()).waiting();
+    await fx.readyFor('stop_instances', w.executionId);
+    const other = '00000000-0000-4000-8000-0000000000ff';
+    expect(await code(service.claimStep(w.deps, w.ws.id, w.executionId, 'stop_instances', other))).toBe('LEASE_LOST');
+    expect(await code(withOrgTransaction(app, w.ws.id, (db) => runs.updateRun(db, w.ws.id, w.executionId, other, { end: { state: 'completed', outcomeCode: 'x' } })))).toBe('LEASE_LOST');
+  });
+
+  it('shutting down: no new step is claimed; the next worker goes on', async () => {
+    const w = await (await World.create()).applied();
+    w.keepGoing = false;
+    await w.visit();
+    expect(w.writes).toEqual([]);
+    w.keepGoing = true;
+    await w.visit();
+    expect(w.writes).toEqual(['CreateSnapshotCommand']);
+  });
+
+  it('the job finds due runs of every workspace, through the devcontrol role', async () => {
+    const [a, b] = [await (await World.create()).applied(), await (await World.create()).applied()];
+    const worlds = new Map([a, b].map((w) => [w.ws.id, w]));
+    const of = (id: string) => worlds.get(id) as World;
+    const job = new RemediationExecutionJob({
+      ...a.deps, clients: (id) => (worlds.has(id) ? of(id).deps.clients(id) : Promise.reject(new Error('another suite'))), assume: (r, id) => of(id).deps.assume(r, id),
+      writeClient: a.deps.writeClient, keepGoing: () => true,
+    });
+    // Only this test's runs: others left by this file are not due.
+    await admin.query(`UPDATE remediation_executions SET next_run_at = now() + interval '1 hour' WHERE id <> ALL($1::uuid[])`, [[a.executionId, b.executionId]]);
+    expect(await job.tick()).toBe(2);
+    expect(await job.tick()).toBe(0);
+    for (const w of [a, b]) expect((await w.view()).phase).toBe('waiting_for_snapshot');
+  });
+
+  it('a server shutting down waits for the AWS call in progress, saves its answer, and takes nothing new', async () => {
+    const w = await (await World.create()).applied();
+    await admin.query(`UPDATE remediation_executions SET next_run_at = now() + interval '1 hour' WHERE id <> $1`, [w.executionId]);
+    const make = w.onSnapshot;
+    let sent = () => undefined as void;
+    const sending = new Promise<void>((resolve) => { sent = resolve; });
+    w.onSnapshot = async () => { sent(); await new Promise((resolve) => setTimeout(resolve, 200)); return make(); };
+    const { keepGoing: _own, ...deps } = w.deps;
+    const job = new RemediationExecutionJob(deps);
+    void job.tick();
+    await sending;
+    await job.stop(20_000);
+    expect(await w.view()).toMatchObject({ phase: 'waiting_for_snapshot', snapshot: { id: SNAPSHOT } });
+    expect(await job.tick()).toBe(0);
+  });
+});
+
+describe('the record cannot say more than happened, as devcontrol by direct SQL', () => {
+  const direct = (w: World, ...sql: string[]) => withOrgClient(app, w.ws.id, async (c) => {
+    await c.query('BEGIN');
+    try {
+      for (const s of sql.slice(0, -1)) await c.query(s, [w.executionId]);
+      return await code(c.query(sql[sql.length - 1], [w.executionId]));
+    } finally { await c.query('ROLLBACK'); }
+  });
+  const CREDIT = `UPDATE remediation_executions SET state = 'completed', finished_at = now(), outcome_code = 'stopped_by_devcontrol' WHERE id = $1`;
+  const VERIFIED = `UPDATE remediation_verifications SET outcome = 'verified', observed_state = 'stopped', verified_at = now() WHERE execution_id = $1`;
+
+  it('"stopped_by_devcontrol" needs an accepted stop and its confirmation (D-7)', async () => {
+    const accepted = await (await World.create()).stopping();
+    expect(await direct(accepted, CREDIT)).toBe('RM004');
+    expect(await direct(accepted, VERIFIED, CREDIT)).toBe('allowed');
+    const lost = await (await World.create()).waiting();
+    lost.onStop = () => { throw awsError('TimeoutError'); };
+    lost.snapshot('completed');
+    await lost.visit();
+    expect(await direct(lost, VERIFIED, CREDIT)).toBe('RM004');
+  });
+
+  it("a stop's outcome and an ended run's ending are final; nothing is verified without a stop", async () => {
+    const w = await (await World.create()).waiting();
+    expect(await direct(w, `INSERT INTO remediation_verifications (organization_id, execution_id, outcome, observed_state, verified_at) SELECT organization_id, id, 'verified', 'stopped', now() FROM remediation_executions WHERE id = $1`)).toBe('RM004');
+    w.onStop = () => { throw awsError('TimeoutError'); };
+    w.snapshot('completed');
+    await w.visit();
+    expect(await direct(w, `UPDATE remediation_step_claims SET state = 'succeeded', outcome_code = 'accepted' WHERE execution_id = $1 AND step = 'stop_instances'`)).toBe('RM003');
+    w.state('stopped');
+    await w.visit();
+    expect(await direct(w, `UPDATE remediation_executions SET outcome_code = 'other' WHERE id = $1`)).toBe('RM003');
+  });
+});
+
+describe('the remediation role in DevControl (D-8, Q2)', () => {
+  it('owners set up and remove, owners and admins check; the External ID never changes and is not for members', async () => {
+    const w = await World.create();
+    const { ws, deps } = w;
+    await access.removeAccess(deps, ws.id, ws.owner);
+    for (const who of [ws.admin, ws.member, ws.viewer]) {
+      expect(await code(access.setUpAccess(deps, ws.id, who))).toBe('FORBIDDEN');
+      expect(await code(access.removeAccess(deps, ws.id, who))).toBe('FORBIDDEN');
+    }
+    const first = await access.setUpAccess(deps, ws.id, ws.owner);
+    expect(first).toMatchObject({ status: 'not_set_up', templateStatus: 'pending_sandbox_checks', externalId: ws.id.replace(/-/g, '') });
+    expect((await access.setUpAccess(deps, ws.id, ws.owner)).externalId).toBe(first.externalId);
+    for (const who of [ws.member, ws.viewer]) expect(await code(access.recheckAccess(deps, ws.id, who))).toBe('FORBIDDEN');
+    expect(await access.recheckAccess(deps, ws.id, ws.admin)).toMatchObject({ status: 'ready' });
+    w.aws.role = undefined;
+    expect(await access.recheckAccess(deps, ws.id, ws.owner)).toMatchObject({ status: 'assume_denied', statusCode: 'role_not_found' });
+    for (const role of ['member', 'viewer']) expect(await access.readAccess(deps, ws.id, role)).not.toHaveProperty('externalId');
+    expect(w.writes).toEqual([]);
+  });
+
+  it('a new workspace gets its own random External ID', async () => {
+    const [a, b] = [await fx.workspace('enterprise', { ready: false }), await fx.workspace('enterprise', { ready: false })];
+    const { deps } = await World.create();
+    const ids = [await access.setUpAccess(deps, a.id, a.owner), await access.setUpAccess(deps, b.id, b.owner)].map((v) => v.externalId);
+    expect(ids[0]).toMatch(/^[A-Za-z0-9_-]{32}$/);
+    expect(ids[0]).not.toBe(ids[1]);
+  });
+
+  it('removing voids unused approvals and calls no AWS', async () => {
+    const w = await (await World.create()).approve();
+    const reads = w.reads.length;
+    expect(await access.removeAccess(w.deps, w.ws.id, w.ws.owner)).toEqual({ approvalsVoided: 1 });
+    expect(await w.approval()).toEqual({ status: 'voided', closed_reason: 'role_removed' });
+    expect([w.reads.length, w.assumed.length]).toEqual([reads, 0]);
+  });
+
+  it("DevControl's own identity unset: 503, and the customer's status is left alone", async () => {
+    const w = await World.create();
+    w.deps.platformRoleArn = () => null;
+    expect(await code(access.recheckAccess(w.deps, w.ws.id, w.ws.owner))).toBe('PLATFORM_UNAVAILABLE');
+    expect(await access.readAccess(w.deps, w.ws.id, 'owner')).toMatchObject({ status: 'ready' });
+  });
+});
+
+it("another workspace's run cannot be read, held or claimed", async () => {
+  const w = await (await World.create()).waiting();
+  const other = await World.create();
+  expect(await advance(other.deps, other.ws.id, w.executionId)).toBe(false);
+  expect(await withOrgClient(app, other.ws.id, (db) => runs.readRun(db, w.ws.id, w.executionId))).toBeNull();
+  expect(await code(service.claimStep(other.deps, other.ws.id, w.executionId, 'stop_instances', await fx.readyFor('stop_instances', w.executionId)))).toBe('LEASE_LOST');
+});

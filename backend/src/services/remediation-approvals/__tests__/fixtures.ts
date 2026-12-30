@@ -29,6 +29,8 @@ export async function prepare(admin: Pool): Promise<void> {
   for (let attempt = 1; ; attempt += 1) {
     try {
       await admin.query('GRANT SELECT ON organizations, users, organization_memberships, cost_recommendations, aws_accounts TO devcontrol');
+      // Production: devcontrol owns organizations. SELECT ... FOR KEY SHARE needs UPDATE on a column.
+      await admin.query('GRANT UPDATE (updated_at) ON organizations TO devcontrol');
       return;
     } catch (error) {
       // Two suites granting on one table at once: "tuple concurrently updated".
@@ -84,7 +86,8 @@ export class Fixtures {
     return rows[0].id;
   }
 
-  async workspace(tier = 'enterprise'): Promise<Workspace> {
+  /** `ready`: on the allowlist, with a remediation role last checked as ready, so an approval can be applied. */
+  async workspace(tier = 'enterprise', { ready = true }: { ready?: boolean } = {}): Promise<Workspace> {
     const id = await this.org(tier);
     const [owner, admin, member, viewer] = await Promise.all(ROLES.map((r) => this.user(id, r)));
     const accountId = String(Math.floor(1e11 + Math.random() * 8.99e11));
@@ -93,7 +96,37 @@ export class Fixtures {
        VALUES ($1, $2, $3, 'Sandbox', 'placeholder-external-id', 'us-east-1', now(), 'active') RETURNING id::text AS id`,
       [id, `arn:aws:iam::${accountId}:role/DevControlRole`, accountId]);
     const instanceId = `i-${hex(17)}`;
+    if (ready) {
+      await this.allowlist(id, true);
+      await this.admin.query(
+        `INSERT INTO remediation_access_roles (organization_id, aws_connection_id, aws_account_id, role_name, template_version, status, last_checked_at, last_ready_at)
+         VALUES ($1, $2, $3, 'DevControlRemediation', 1, 'ready', now(), now())`, [id, rows[0].id, accountId]);
+      await this.admin.query(`INSERT INTO aws_org_remediation_external_ids (organization_id, external_id) VALUES ($1, $2)`, [id, id.replace(/-/g, '')]);
+    }
     return { id, owner, admin, member, viewer, accountRowId: rows[0].id, accountId, instanceId, findingId: await this.finding(id, instanceId) };
+  }
+
+  async allowlist(organizationId: string, enabled: boolean): Promise<void> {
+    await this.admin.query(
+      `INSERT INTO organization_feature_flags (organization_id, flag, enabled, set_by) VALUES ($1, 'remediation_execution', $2, 'test')
+       ON CONFLICT (organization_id, flag) DO UPDATE SET enabled = EXCLUDED.enabled`, [organizationId, enabled]);
+  }
+
+  /** What a worker has done by the time it claims `step`: a lease, passed checks and, for a stop, a completed snapshot. Returns the lease. */
+  async readyFor(step: string, executionId: string): Promise<string> {
+    const passed = `jsonb_build_object('passed', true, 'evidence_from', clock_timestamp()::text)`;
+    const { rows } = await this.admin.query(
+      `UPDATE remediation_executions SET lease_token = COALESCE(lease_token, gen_random_uuid()), lease_expires_at = now() + interval '5 minutes', precheck = ${passed}
+        WHERE id = $1 AND state = 'running' RETURNING lease_token::text AS lease`, [executionId]);
+    if (step === 'stop_instances' && rows[0]) {
+      await this.admin.query(`INSERT INTO remediation_step_claims (organization_id, execution_id, step) SELECT organization_id, id, 'create_snapshot' FROM remediation_executions WHERE id = $1 ON CONFLICT DO NOTHING`, [executionId]);
+      await this.admin.query(`UPDATE remediation_step_claims SET state = 'succeeded', outcome_code = 'accepted', outcome_at = now() WHERE execution_id = $1 AND step = 'create_snapshot' AND state = 'claimed'`, [executionId]);
+      await this.admin.query(`INSERT INTO remediation_snapshots (organization_id, execution_id, region, snapshot_id, volume_id, state, state_checked_at)
+                              SELECT organization_id, id, 'us-east-1', 'snap-0123456789abcdef0', 'vol-0123456789abcdef0', 'completed', now() FROM remediation_executions WHERE id = $1
+                              ON CONFLICT ON CONSTRAINT remediation_snapshots_one DO UPDATE SET state = 'completed', state_checked_at = now()`, [executionId]);
+      await this.admin.query(`UPDATE remediation_executions SET repeat_precheck = ${passed} WHERE id = $1`, [executionId]);
+    }
+    return rows[0]?.lease ?? '00000000-0000-4000-8000-000000000000';
   }
 
   /** Moves an approval, and all its times together, into the past. Triggers are off for this one superuser transaction only. */
@@ -133,6 +166,10 @@ export interface FakeAws {
   metrics?: Record<string, { values: number[]; status?: string }>;
   targets?: string[];
   asgMembers?: string[];
+  /** DescribeSnapshots: what a search by tag, or by ID, finds. */
+  snapshots?: Array<{ SnapshotId: string; State: string }>;
+  /** The remediation role as IAM returns it, by command name; a missing one fails. */
+  role?: Record<string, unknown>;
   fail?: Record<string, string>;
   accountId?: string;
   region?: string;
@@ -157,6 +194,11 @@ export function fakeClients(ws: Pick<Workspace, 'accountId' | 'instanceId'>, aws
     switch (name) {
       case 'DescribeInstancesCommand':
         return { Reservations: aws.instance === null ? [] : [{ Instances: [aws.instance ?? instanceOf(ws.instanceId)] }] };
+      case 'DescribeSnapshotsCommand':
+        return { Snapshots: (aws.snapshots ?? []).filter((s) => !command.input.SnapshotIds || command.input.SnapshotIds.includes(s.SnapshotId)) };
+      case 'GetRoleCommand': case 'ListAttachedRolePoliciesCommand': case 'ListRolePoliciesCommand': case 'GetRolePolicyCommand':
+        if (!aws.role) throw Object.assign(new Error('no such role'), { name: 'NoSuchEntityException' });
+        return aws.role[name];
       case 'DescribeVolumesCommand':
         return { Volumes: aws.volumes ?? [{ VolumeId: command.input.VolumeIds[0], Size: 30, VolumeType: 'gp3', Encrypted: true }] };
       case 'DescribeInstanceTypesCommand':
@@ -183,7 +225,7 @@ export function fakeClients(ws: Pick<Workspace, 'accountId' | 'instanceId'>, aws
   const client = { send };
   return {
     accountId: aws.accountId ?? ws.accountId, region: aws.region ?? 'us-east-1',
-    ec2: client, cloudWatch: client, elb: client, elbClassic: client, autoScaling: client,
+    ec2: client, cloudWatch: client, elb: client, elbClassic: client, autoScaling: client, iam: client,
   } as unknown as Awaited<ReturnType<RemediationApprovalDeps['clients']>>;
 }
 

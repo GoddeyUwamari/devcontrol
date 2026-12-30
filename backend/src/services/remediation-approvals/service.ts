@@ -1,7 +1,8 @@
 /**
- * Remediation approvals (Auto-Remediation PR-1): approve, revoke, pause,
- * resume, check, and the claims PR-2's execution path will make. Nothing here
- * changes anything in AWS, and no route reaches the claims.
+ * Remediation approvals: approve, revoke, pause, resume, check, apply, and the
+ * claim that stands before each AWS write (Auto-Remediation PR-1 and PR-2).
+ * Nothing here changes anything in AWS: a run does
+ * (services/remediation-execution/), and only after claimStep.
  *
  * Every role is read from the database inside the transaction that relies on
  * it. AWS is read outside any transaction; what can change meanwhile (pause,
@@ -10,29 +11,38 @@
 import {
   HIGH_RISK_CONFIRM_CHARACTERS, RISK_RULES_PROVISIONAL, RISK_RULES_VERSION, remediationApprovalsEnabled, selfProtection,
 } from '../../config/remediation-approvals';
+import { isAutomatedRemediationEnabled, REMEDIATION_EXECUTION_FLAG } from '../../config/remediation-execution';
+import { getOrganizationTier } from '../../middleware/subscription.middleware';
+import { lockActiveWorkspace } from '../../organizations/active-workspace';
 import { AwsAccountRow, findEligibleAwsAccount, homeRegionOf, isAwsAccountAmbiguous } from '../../repositories/aws-accounts.repository';
+import { isOrganizationFeatureEnabled } from '../../repositories/multi-region-foundation.repository';
 import * as repo from '../../repositories/remediation-approvals.repository';
+import * as runs from '../../repositories/remediation-execution.repository';
 import { awsErrorForLog } from '../../utils/aws-error-log';
 import { AWSClientFactory, type AWSClients } from '../aws-client-factory.service';
+import { lockConnectionShared } from '../aws-connection-fence';
 import { ConnectionSource, defaultSource, withOrgClient, withOrgTransaction } from '../github-app/db';
 import { getCurrentMembership, type OrganizationRole } from '../organization-authorization';
 import { judgeStopEligibility, STOP_NOT_ELIGIBLE_PUBLIC_MESSAGE } from '../stop-instance-eligibility';
 import { buildEvidence, evidenceHash } from './evidence';
 import { InstanceFacts, readInstance, tagValue, type InstanceRead, type ReadClients } from './instance-read';
-import { judgeAgainstApproval, judgeInstance, judgeWorkspace, refusalSentence, type RefusalCode } from './prechecks';
+import { judgeAgainstApproval, judgeInstance, judgeWorkspace, refusalSentence, type PrecheckPhase, type RefusalCode, type WorkspaceFacts } from './prechecks';
 import { assessRisk, type Risk } from './risk';
 
 export interface RemediationApprovalDeps {
   source: ConnectionSource;
   enabled: () => boolean;
+  /** ENABLE_AUTOMATED_REMEDIATION, read at each use. */
+  executionEnabled: () => boolean;
   /** The workspace's read connection. */
-  clients: (organizationId: string) => Promise<ReadClients & Pick<AWSClients, 'accountId' | 'region'>>;
+  clients: (organizationId: string) => Promise<ReadClients & Pick<AWSClients, 'accountId' | 'region' | 'iam'>>;
   now: () => Date;
 }
 
 export const defaultDeps: RemediationApprovalDeps = {
   source: defaultSource,
   enabled: () => remediationApprovalsEnabled(),
+  executionEnabled: () => isAutomatedRemediationEnabled(),
   clients: (organizationId) => AWSClientFactory.createClients(organizationId),
   now: () => new Date(),
 };
@@ -42,6 +52,11 @@ export class RemediationRefusal extends Error {
   constructor(readonly statusCode: number, readonly code: string, message: string, readonly details?: Record<string, unknown>) {
     super(message);
     this.name = 'RemediationRefusal';
+  }
+
+  /** What the caller is shown: this service's own fixed sentence and code, never another error's text. */
+  answer(): Record<string, unknown> {
+    return { success: false, code: this.code, error: this.message, ...(this.details ? { details: this.details } : {}) };
   }
 }
 
@@ -53,18 +68,22 @@ function sqlState(error: unknown): string | undefined {
   return (error as { code?: string } | null)?.code;
 }
 
-/** The database's own refusals (migration 202612251200), as the refusals callers see. */
+/** An answer code of its own, decided from the account row; never read back from an error. */
+export const notConnected = () => new RemediationRefusal(409, 'AWS_NOT_CONNECTED', 'Connect one AWS account to use this. No change was made in AWS.');
+
+/** The database's own refusals (migrations 202612251200, 202612301200), as the refusals callers see. */
 function asRefusal(error: unknown): unknown {
   switch (sqlState(error)) {
     case 'RM001': return refuse('paused');
     case 'RM002': return refuse('approval_expired');
+    case 'RM006': return refuse('evidence_too_old');
     default: return error;
   }
 }
 
 const CAN_APPROVE: readonly OrganizationRole[] = ['owner', 'admin'];
 
-async function requireLiveRole(db: repo.Queryable, organizationId: string, userId: string, allowed: readonly OrganizationRole[], message: string): Promise<repo.Actor> {
+export async function requireLiveRole(db: repo.Queryable, organizationId: string, userId: string, allowed: readonly OrganizationRole[], message: string): Promise<repo.Actor> {
   const membership = await getCurrentMembership(db as Parameters<typeof getCurrentMembership>[0], organizationId, userId);
   if (!membership || !allowed.includes(membership.role)) throw forbidden(message);
   return { userId, name: await repo.displayName(db, userId) };
@@ -132,7 +151,7 @@ function findingEvidence(finding: repo.FindingRow): FindingEvidence {
   return { ruleVersion: metadata.rule_version, evaluatedAt: low.evaluated_at as string, windowStart: low.window_start, windowEnd: low.window_end, worst: low.worst };
 }
 
-async function eligibleAccount(db: repo.Queryable, organizationId: string): Promise<AwsAccountRow | null> {
+export async function eligibleAccount(db: repo.Queryable, organizationId: string): Promise<AwsAccountRow | null> {
   try {
     const account = await findEligibleAwsAccount(db, organizationId);
     return account && /^\d{12}$/.test(account.account_id ?? '') ? account : null;
@@ -142,16 +161,21 @@ async function eligibleAccount(db: repo.Queryable, organizationId: string): Prom
   }
 }
 
-/** Reads the instance with the connection `account` names; any failure, or another account's clients, is unreadable. */
-async function readWith(deps: RemediationApprovalDeps, organizationId: string, account: AwsAccountRow, instanceId: string, windowEnd: unknown): Promise<InstanceRead> {
+/** The read clients of the connection `account` names, or null: a failure, or another account's or region's clients. */
+export async function readClientsOf(deps: Pick<RemediationApprovalDeps, 'clients'>, organizationId: string, account: AwsAccountRow) {
   try {
     const clients = await deps.clients(organizationId);
-    if (clients.accountId !== account.account_id || clients.region !== homeRegionOf(account)) return { kind: 'unreadable' };
-    return await readInstance(clients, instanceId, new Date(typeof windowEnd === 'string' ? windowEnd : NaN), deps.now());
+    return clients.accountId === account.account_id && clients.region === homeRegionOf(account) ? clients : null;
   } catch (error) {
     console.error(`[Remediation] connection failed: ${awsErrorForLog(error)}`);
-    return { kind: 'unreadable' };
+    return null;
   }
+}
+
+/** Reads the instance with the connection `account` names; any failure is unreadable. */
+async function readWith(deps: RemediationApprovalDeps, organizationId: string, account: AwsAccountRow, instanceId: string, windowEnd: unknown): Promise<InstanceRead> {
+  const clients = await readClientsOf(deps, organizationId, account);
+  return clients ? readInstance(clients, instanceId, new Date(typeof windowEnd === 'string' ? windowEnd : NaN), deps.now()) : { kind: 'unreadable' };
 }
 
 /** "Approve only". The request names a finding; everything stored is read by the server. */
@@ -168,7 +192,7 @@ export async function approve(deps: RemediationApprovalDeps, organizationId: str
     return { finding, account: await eligibleAccount(db, organizationId) };
   });
   const { finding, account } = before;
-  if (!account) throw new RemediationRefusal(409, 'AWS_NOT_CONNECTED', 'Connect one AWS account to use this. No change was made in AWS.');
+  if (!account) throw notConnected();
   if (selfProtection(organizationId, finding.resource_id) !== 'clear') throw refuse('not_allowed');
   if (finding.aws_region !== homeRegionOf(account)) throw refuse('region_not_supported');
 
@@ -233,15 +257,81 @@ export function list(deps: RemediationApprovalDeps, organizationId: string, limi
   return withOrgClient(deps.source, organizationId, (db) => repo.listApprovals(db, organizationId, limit));
 }
 
-export function detail(deps: RemediationApprovalDeps, organizationId: string, id: string): Promise<{ approval: repo.ApprovalRow; events: repo.EventRow[] }> {
+export function detail(deps: Pick<RemediationApprovalDeps, 'source'>, organizationId: string, id: string): Promise<{ approval: repo.ApprovalRow; events: repo.EventRow[]; run: runs.RunRow | null }> {
   return withOrgClient(deps.source, organizationId, async (db) => {
     const approval = await repo.getApproval(db, organizationId, id);
     if (!approval) throw notFound();
-    return { approval, events: await repo.listEvents(db, organizationId, id) };
+    return { approval, events: await repo.listEvents(db, organizationId, id), run: await runs.readRunOfApproval(db, organizationId, id) };
   });
 }
 
-// ---------------------------------------------------------------- pre-check preview
+// ---------------------------------------------------------------- the checks
+
+/** The current open finding an approval still stands on (D-3): the same instance, region and rule, and fresh. */
+function currentFinding(rows: repo.FindingRow[], approval: repo.ApprovalRow, now: Date): { finding: repo.FindingRow | null; unchanged: boolean } {
+  const eligible = rows.filter((finding) => finding.aws_region === approval.region
+    && judgeStopEligibility({ resourceId: approval.resourceId, recommendationId: finding.id, finding, now }).eligible);
+  const same = eligible.find((finding) => findingEvidence(finding).ruleVersion === approval.findingRuleVersion);
+  return { finding: same ?? eligible[0] ?? null, unchanged: same !== undefined };
+}
+
+export interface Judged { codes: RefusalCode[]; finding: repo.FindingRow | null; account: AwsAccountRow | null }
+
+/** Everything that needs no AWS call, read now on `db` and judged. */
+export async function judgeStored(
+  deps: RemediationApprovalDeps, db: repo.Queryable, organizationId: string, approval: repo.ApprovalRow, phase: PrecheckPhase,
+  over: Pick<WorkspaceFacts, 'inRun'> & { roleReady?: boolean } = {},
+): Promise<Judged> {
+  const pauseState = await repo.readPause(db, organizationId);
+  const account = await eligibleAccount(db, organizationId);
+  const { finding, unchanged } = currentFinding(await repo.readOpenFindings(db, organizationId, approval.resourceId, approval.region), approval, deps.now());
+  const codes = judgeWorkspace({
+    approvalsEnabled: deps.enabled(),
+    executionEnabled: deps.executionEnabled(),
+    planEligible: (await getOrganizationTier(organizationId, db as Parameters<typeof getOrganizationTier>[1])) === 'enterprise',
+    allowlisted: await isOrganizationFeatureEnabled(db, organizationId, REMEDIATION_EXECUTION_FLAG),
+    inRun: over.inRun,
+    workspaceOpen: await repo.workspaceIsOpen(db, organizationId),
+    paused: pauseState.paused,
+    epochMatches: pauseState.epoch === approval.pauseEpoch,
+    approvalStatus: approval.status === 'expired' ? 'approved' : approval.status,
+    approvalExpired: approval.expired,
+    approverRole: approval.approvedBy
+      ? (await getCurrentMembership(db as Parameters<typeof getCurrentMembership>[0], organizationId, approval.approvedBy))?.role ?? null : null,
+    connectionMatches: account?.id === approval.connectionId && account.account_id === approval.awsAccountId,
+    roleReady: over.roleReady ?? await repo.roleIsReady(db, organizationId, approval.connectionId),
+    selfProtection: selfProtection(organizationId, approval.resourceId),
+    findingEligible: finding !== null,
+    findingUnchanged: unchanged,
+    regionSupported: account !== null && homeRegionOf(account) === approval.region,
+  }, phase);
+  return { codes, finding, account };
+}
+
+/** Refusals that make reading the instance pointless. */
+const POINTLESS: readonly RefusalCode[] = [
+  'approvals_disabled', 'execution_disabled', 'plan_not_eligible', 'not_allowlisted', 'workspace_closed', 'paused', 'approval_not_usable',
+  'approval_expired', 'connection_changed', 'region_not_supported', 'finding_not_eligible',
+];
+
+/** One full pass of the checks (Q6b): the stored facts, then the instance as AWS reports it now. */
+export async function runChecks(
+  deps: RemediationApprovalDeps, organizationId: string, approval: repo.ApprovalRow, phase: PrecheckPhase, over: Parameters<typeof judgeStored>[5] = {},
+): Promise<{ codes: RefusalCode[]; instanceChecked: boolean }> {
+  const { codes, finding, account } = await withOrgClient(deps.source, organizationId, (db) => judgeStored(deps, db, organizationId, approval, phase, over));
+  const instanceChecked = account !== null && finding !== null && !codes.some((c) => POINTLESS.includes(c));
+  if (instanceChecked) {
+    const read = await readWith(deps, organizationId, account, approval.resourceId, findingEvidence(finding).windowEnd);
+    codes.push(...judgeInstance(read));
+    if (read.kind === 'found') {
+      const approved = approval.evidence.instance;
+      codes.push(...judgeAgainstApproval({
+        instanceType: approved?.type ?? null, launchTime: approved?.launch_time ?? null, rootVolumeId: approved?.root_volume?.id ?? null, riskLevel: approval.riskLevel,
+      }, read.facts, riskOf(read.facts).level));
+    }
+  }
+  return { codes, instanceChecked };
+}
 
 export interface PrecheckResult {
   passed: boolean;
@@ -252,76 +342,33 @@ export interface PrecheckResult {
 
 /** Runs the first pass of the checks and reports it. It stores nothing and uses nothing up. */
 export async function previewPrecheck(deps: RemediationApprovalDeps, organizationId: string, id: string): Promise<PrecheckResult> {
-  const now = deps.now();
-  const { approval, finding, account, codes } = await withOrgClient(deps.source, organizationId, async (db) => {
-    const approval = await repo.getApproval(db, organizationId, id);
-    if (!approval) throw notFound();
-    const pauseState = await repo.readPause(db, organizationId);
-    const finding = await repo.readFinding(db, organizationId, approval.findingId);
-    const account = await eligibleAccount(db, organizationId);
-    const eligible = judgeStopEligibility({ resourceId: approval.resourceId, recommendationId: approval.findingId, finding, now }).eligible;
-    const codes = judgeWorkspace({
-      approvalsEnabled: deps.enabled(),
-      workspaceOpen: await repo.workspaceIsOpen(db, organizationId),
-      paused: pauseState.paused,
-      epochMatches: pauseState.epoch === approval.pauseEpoch,
-      approvalStatus: approval.status === 'expired' ? 'approved' : approval.status,
-      approvalExpired: approval.expired,
-      approverRole: approval.approvedBy
-        ? (await getCurrentMembership(db, organizationId, approval.approvedBy))?.role ?? null : null,
-      connectionMatches: account?.id === approval.connectionId && account.account_id === approval.awsAccountId,
-      roleReady: await repo.roleIsReady(db, organizationId, approval.connectionId),
-      selfProtection: selfProtection(organizationId, approval.resourceId),
-      findingEligible: eligible,
-      findingUnchanged: eligible && findingEvidence(finding as repo.FindingRow).ruleVersion === approval.findingRuleVersion,
-      regionSupported: account !== null && homeRegionOf(account) === approval.region && finding?.aws_region === approval.region,
-    }, 'before_snapshot');
-    return { approval, finding, account, codes };
-  });
-
-  const pointless: RefusalCode[] = ['approvals_disabled', 'workspace_closed', 'paused', 'approval_not_usable', 'approval_expired', 'connection_changed', 'region_not_supported', 'finding_not_eligible'];
-  const instanceChecked = account !== null && !codes.some((c) => pointless.includes(c));
-  if (instanceChecked) {
-    const read = await readWith(deps, organizationId, account, approval.resourceId, findingEvidence(finding as repo.FindingRow).windowEnd);
-    codes.push(...judgeInstance(read));
-    if (read.kind === 'found') {
-      const approved = approval.evidence.instance;
-      codes.push(...judgeAgainstApproval({
-        instanceType: approved?.type ?? null, launchTime: approved?.launch_time ?? null, rootVolumeId: approved?.root_volume?.id ?? null, riskLevel: approval.riskLevel,
-      }, read.facts, riskOf(read.facts).level));
-    }
-  }
+  const { approval } = await detail(deps, organizationId, id);
+  const { codes, instanceChecked } = await runChecks(deps, organizationId, approval, 'before_snapshot');
   return { passed: codes.length === 0, instanceChecked, refusals: codes.map((code) => ({ code, message: refusalSentence(code) })) };
 }
 
 // ---------------------------------------------------------------- apply
 
 /**
- * PR-1 applies nothing. Someone who may not apply this approval is told that;
- * the approver is told it isn't available. Nothing is used up, and no AWS
- * client is built.
- */
-export async function refuseApply(deps: RemediationApprovalDeps, organizationId: string, userId: string, id: string): Promise<never> {
-  const { approval } = await detail(deps, organizationId, id);
-  if (approval.approvedBy !== userId) throw forbidden('Only the person who approved this can apply it.');
-  throw new RemediationRefusal(409, 'REMEDIATION_EXECUTION_NOT_AVAILABLE', "Applying isn't available yet. No change was made in AWS.");
-}
-
-/**
- * For PR-2; no route reaches it. Uses the approval, whatever happens next
- * (Q10), and only for the person who gave it, while still an owner or admin
- * (Q23). Anyone else's attempt uses nothing up.
+ * Apply. Uses the approval, whatever happens next (Q10), and only for the person
+ * who gave it, while still an owner or admin (Q23). A refusal here uses nothing
+ * up: it comes before the approval is taken, and before any AWS call. The run it
+ * starts is carried by the background worker.
+ *
+ * Lock order, as every remediation writer: connection, workspace, pause, approval.
  */
 export async function claimApproval(deps: RemediationApprovalDeps, organizationId: string, userId: string, id: string): Promise<{ executionId: string }> {
   if (!deps.enabled()) throw refuse('approvals_disabled', 503);
+  if (!deps.executionEnabled()) throw refuse('execution_disabled', 503);
   try {
     const result = await withOrgTransaction(deps.source, organizationId, async (db) => {
-      const paused = await repo.lockPause(db, organizationId, 'SHARE');
+      await lockConnectionShared(db, organizationId);
+      if (!(await lockActiveWorkspace(db, organizationId))) throw refuse('workspace_closed');
+      await repo.lockPause(db, organizationId, 'SHARE');
       const approval = await repo.lockApproval(db, organizationId, id);
       if (!approval) throw notFound();
       if (approval.approvedBy !== userId) throw forbidden('Only the person who approved this can apply it.');
       const actor = await requireLiveRole(db, organizationId, userId, CAN_APPROVE, 'Only an owner or admin can apply.');
-      if (paused.paused || paused.epoch !== approval.pauseEpoch) throw refuse('paused');
       if (approval.status === 'expired') {
         // Closed here, so the refusal is returned (and committed), not thrown.
         if (approval.closedAt === null) {
@@ -330,7 +377,12 @@ export async function claimApproval(deps: RemediationApprovalDeps, organizationI
         }
         return refuse('approval_expired');
       }
-      if (approval.status !== 'approved') throw refuse('approval_not_usable');
+      const { codes } = await judgeStored(deps, db, organizationId, approval, 'before_snapshot');
+      if (codes.length > 0) {
+        throw new RemediationRefusal(409, codes[0].toUpperCase(), refusalSentence(codes[0]), {
+          refusals: codes.map((code) => ({ code, message: refusalSentence(code) })),
+        });
+      }
       const executionId = await repo.startExecution(db, organizationId, approval);
       await repo.insertEvent(db, organizationId, { event: 'execution.started', approvalId: id, executionId, actor });
       return { executionId };
@@ -342,12 +394,26 @@ export async function claimApproval(deps: RemediationApprovalDeps, organizationI
   }
 }
 
-/** For PR-2; no route reaches it. One claim per step per run, refused once the workspace is paused. */
-export async function claimStep(deps: RemediationApprovalDeps, organizationId: string, executionId: string, step: 'create_snapshot' | 'stop_instances'): Promise<{ fencingToken: string }> {
-  if (!deps.enabled()) throw refuse('approvals_disabled', 503);
+/**
+ * The claim that must be committed before an AWS write is sent. One per step per
+ * run, ever, so a write is sent at most once. Everything stored is judged again
+ * here, under the locks a pause, a closure and a connection change take: whoever
+ * commits first decides. The database adds its own rules: checks passed on
+ * evidence at most 60 seconds old and, for a stop, a completed snapshot.
+ */
+export async function claimStep(deps: RemediationApprovalDeps, organizationId: string, executionId: string, step: runs.Step, leaseToken: string): Promise<{ fencingToken: string }> {
   try {
     return await withOrgTransaction(deps.source, organizationId, async (db) => {
-      const { fencingToken, approvalId } = await repo.insertStepClaim(db, organizationId, executionId, step);
+      await lockConnectionShared(db, organizationId);
+      if (!(await lockActiveWorkspace(db, organizationId))) throw refuse('workspace_closed');
+      await repo.lockPause(db, organizationId, 'SHARE');
+      const approvalId = await runs.lockHeldRun(db, organizationId, executionId, leaseToken);
+      const approval = await repo.lockApproval(db, organizationId, approvalId);
+      if (!approval) throw notFound();
+      const { codes } = await judgeStored(deps, db, organizationId, approval, step === 'stop_instances' ? 'before_stop' : 'before_snapshot', { inRun: true });
+      if (codes.length > 0) throw refuse(codes[0]);
+      const { fencingToken } = await runs.insertStepClaim(db, organizationId, executionId, step);
+      await runs.updateRun(db, organizationId, executionId, leaseToken, { phase: step === 'stop_instances' ? 'stop' : 'snapshot' });
       await repo.insertEvent(db, organizationId, { event: 'step.claimed', approvalId, executionId, reason: step });
       return { fencingToken };
     });

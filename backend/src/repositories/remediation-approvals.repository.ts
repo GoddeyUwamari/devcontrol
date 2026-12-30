@@ -77,6 +77,20 @@ export interface FindingRow {
   aws_region: string | null;
 }
 
+/**
+ * The open findings of one instance in one region now, newest first (D-3). Each
+ * scan replaces its findings with new rows, so an approval is matched to the
+ * current one by what it is about, never by the row it was given for.
+ */
+export async function readOpenFindings(db: Queryable, organizationId: string, resourceId: string, region: string): Promise<FindingRow[]> {
+  const { rows } = await db.query(
+    `SELECT id, resource_id, resource_type, issue, status, metadata, aws_region
+       FROM cost_recommendations
+      WHERE organization_id = $1 AND resource_id = $2 AND aws_region = $3 AND resource_type = 'EC2' AND status = 'ACTIVE'
+      ORDER BY created_at DESC, id LIMIT 20`, [organizationId, resourceId, region]);
+  return rows;
+}
+
 export async function readFinding(db: Queryable, organizationId: string, findingId: string): Promise<FindingRow | null> {
   const { rows } = await db.query(
     `SELECT id, resource_id, resource_type, issue, status, metadata, aws_region
@@ -84,7 +98,7 @@ export async function readFinding(db: Queryable, organizationId: string, finding
   return rows[0] ?? null;
 }
 
-/** PR-1 records no ready role; PR-2 checks the role live as well as here. */
+/** The last recorded check. Never enough on its own: a run checks the role live before each write. */
 export async function roleIsReady(db: Queryable, organizationId: string, connectionId: string): Promise<boolean> {
   const { rows } = await db.query(
     `SELECT 1 FROM remediation_access_roles
@@ -175,7 +189,7 @@ export async function lockApproval(db: Queryable, organizationId: string, id: st
   return getApproval(db, organizationId, id);
 }
 
-export async function closeApproval(db: Queryable, organizationId: string, id: string, status: 'expired' | 'revoked' | 'voided', reason: string): Promise<void> {
+export async function closeApproval(db: Queryable, organizationId: string, id: string, status: 'expired' | 'revoked' | 'voided' | 'executed' | 'failed', reason: string): Promise<void> {
   await db.query(
     `UPDATE remediation_approvals SET status = $3, closed_at = clock_timestamp(), closed_reason = $4 WHERE organization_id = $1 AND id = $2`,
     [organizationId, id, status, reason]);
@@ -191,10 +205,10 @@ export async function closeExpired(db: Queryable, organizationId: string, connec
 }
 
 /** Every unused approval of the workspace, voided. */
-export async function voidUnused(db: Queryable, organizationId: string): Promise<string[]> {
+export async function voidUnused(db: Queryable, organizationId: string, reason: 'paused' | 'role_removed' = 'paused'): Promise<string[]> {
   const { rows } = await db.query(
-    `UPDATE remediation_approvals SET status = 'voided', closed_at = clock_timestamp(), closed_reason = 'paused'
-      WHERE organization_id = $1 AND status = 'approved' RETURNING id`, [organizationId]);
+    `UPDATE remediation_approvals SET status = 'voided', closed_at = clock_timestamp(), closed_reason = $2
+      WHERE organization_id = $1 AND status = 'approved' RETURNING id`, [organizationId, reason]);
   return rows.map((r) => r.id);
 }
 
@@ -222,14 +236,6 @@ export async function startExecution(db: Queryable, organizationId: string, appr
     `INSERT INTO remediation_executions (organization_id, workflow_id, approval_id, kind, aws_connection_id) VALUES ($1, $2, $2, 'execute', $3) RETURNING id`,
     [organizationId, approval.id, approval.connectionId]);
   return rows[0].id;
-}
-
-export async function insertStepClaim(db: Queryable, organizationId: string, executionId: string, step: 'create_snapshot' | 'stop_instances'): Promise<{ fencingToken: string; approvalId: string }> {
-  const { rows } = await db.query(
-    `INSERT INTO remediation_step_claims (organization_id, execution_id, step) VALUES ($1, $2, $3)
-     RETURNING fencing_token AS "fencingToken", (SELECT approval_id FROM remediation_executions WHERE id = $2 AND organization_id = $1) AS "approvalId"`,
-    [organizationId, executionId, step]);
-  return rows[0];
 }
 
 export interface NewEvent {

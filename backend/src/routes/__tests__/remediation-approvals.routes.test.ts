@@ -16,6 +16,7 @@ const source = devcontrolPool();
 const fx = new Fixtures(admin);
 let restoreEnv: () => void;
 let enabled = true;
+let executionEnabled = true;
 let current: Workspace;
 const clients = jest.fn(async () => fakeClients(current));
 const connect = jest.fn(() => source.connect());
@@ -37,7 +38,7 @@ beforeAll(async () => {
   await prepare(admin);
   const app = express();
   app.use(express.json());
-  app.use('/api/remediation-approvals', createRemediationApprovalsRoutes({ source: { connect } as never, enabled: () => enabled, clients }));
+  app.use('/api/remediation-approvals', createRemediationApprovalsRoutes({ source: { connect } as never, enabled: () => enabled, executionEnabled: () => executionEnabled, clients, platformRoleArn: () => 'arn:aws:iam::111122223333:role/ExamplePlatform', assume: async () => { throw new Error('not reached'); } }));
   app.use(errorHandler);
   server = http.createServer(app);
   await new Promise<void>((resolve) => server.listen(0, resolve));
@@ -45,6 +46,7 @@ beforeAll(async () => {
 });
 beforeEach(() => {
   enabled = true;
+  executionEnabled = true;
   clients.mockClear();
   connect.mockClear();
   jest.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -62,6 +64,7 @@ afterAll(async () => {
 const ID = '00000000-0000-4000-8000-000000000000';
 const GATED: Array<[string, string, unknown?]> = [
   ['GET', '/'], ['GET', `/${ID}`], ['POST', '/', { findingId: ID }], ['POST', `/${ID}/revoke`], ['POST', `/${ID}/precheck`], ['POST', `/${ID}/apply`],
+  ['GET', '/access'], ['POST', '/access/setup'], ['POST', '/access/check'], ['DELETE', '/access'],
 ];
 
 describe('gates', () => {
@@ -128,20 +131,53 @@ describe('approvals', () => {
     expect((await send(ws, ws.owner, 'GET', `/${approval.id}`)).body.data.approval).toMatchObject({ status: 'revoked', approvedByYou: false });
   });
 
-  it('apply always refuses, builds no AWS client and uses nothing up', async () => {
+  it('apply: each switch refuses and uses nothing up; then 202 for the approver only, once, with no AWS call in the request', async () => {
     const ws = await fx.workspace();
     const { id } = (await send(ws, ws.admin, 'POST', '/', { findingId: ws.findingId })).body.data.approval;
     clients.mockClear();
-    process.env.ENABLE_AUTOMATED_REMEDIATION = 'true';
-    try {
-      expect(await send(ws, ws.owner, 'POST', `/${id}/apply`)).toMatchObject({ status: 403, body: { error: 'Only the person who approved this can apply it.' } });
-      expect(await send(ws, ws.admin, 'POST', `/${id}/apply`)).toMatchObject({ status: 409, body: { code: 'REMEDIATION_EXECUTION_NOT_AVAILABLE' } });
-    } finally {
-      delete process.env.ENABLE_AUTOMATED_REMEDIATION;
-    }
+    const row = async () => (await admin.query(`SELECT a.status, (SELECT count(*)::int FROM remediation_executions e WHERE e.approval_id = a.id) AS runs FROM remediation_approvals a WHERE a.id = $1`, [id])).rows[0];
+    executionEnabled = false;
+    expect(await send(ws, ws.admin, 'POST', `/${id}/apply`)).toMatchObject({ status: 503, body: { code: 'EXECUTION_DISABLED' } });
+    executionEnabled = true;
+    await fx.allowlist(ws.id, false);
+    expect(await send(ws, ws.admin, 'POST', `/${id}/apply`)).toMatchObject({ status: 409, body: { code: 'NOT_ALLOWLISTED', error: "Applying isn't turned on for this workspace. No change was made in AWS." } });
+    await fx.allowlist(ws.id, true);
+    for (const who of [ws.member, ws.viewer]) expect((await send(ws, who, 'POST', `/${id}/apply`)).status).toBe(403);
+    expect(await send(ws, ws.owner, 'POST', `/${id}/apply`)).toMatchObject({ status: 403, body: { error: 'Only the person who approved this can apply it.' } });
+    expect(await row()).toEqual({ status: 'approved', runs: 0 });
+    // Nothing in the body counts: the target is the approval's.
+    const applied = await send(ws, ws.admin, 'POST', `/${id}/apply`, { instanceId: 'i-0ffffffffffffffff', region: 'eu-west-1', mode: 'approve_and_apply' });
+    expect(applied).toMatchObject({ status: 202, body: { data: { run: { status: 'in_progress', phase: 'prechecks', snapshot: null, confirmedStoppedAt: null } } } });
+    expect(await row()).toEqual({ status: 'executing', runs: 1 });
+    expect(await send(ws, ws.admin, 'POST', `/${id}/apply`)).toMatchObject({ status: 409, body: { code: 'APPROVAL_NOT_USABLE' } });
+    const seen = await send(ws, ws.viewer, 'GET', `/${id}`);
+    expect(seen.body.data.run).toEqual(applied.body.data.run);
+    expect(applied.text + seen.text).not.toMatch(/lease|fencing|request_id|arn:aws|external/i);
+    expect(applied.text + seen.text).not.toContain(ws.accountId);
     expect(clients).not.toHaveBeenCalled();
-    expect((await admin.query(`SELECT a.status, (SELECT count(*)::int FROM remediation_executions e WHERE e.approval_id = a.id) AS runs FROM remediation_approvals a WHERE a.id = $1`, [id])).rows[0]).toEqual({ status: 'approved', runs: 0 });
-    expect((await send(ws, ws.admin, 'POST', `/${id}/precheck`)).body.data).toMatchObject({ passed: false, refusals: [{ code: 'role_not_ready' }] });
+  });
+
+  it('approving never applies: the two stay separate (D-12)', async () => {
+    const ws = await fx.workspace();
+    const { id } = (await send(ws, ws.admin, 'POST', '/', { findingId: ws.findingId, apply: true, mode: 'approve_and_apply' })).body.data.approval;
+    expect((await send(ws, ws.admin, 'GET', `/${id}`)).body.data).toMatchObject({ approval: { status: 'approved', mode: 'approve_only' }, run: null });
+  });
+
+  it('the remediation role: owners set up and remove, admins check, others only see its status', async () => {
+    const ws = await fx.workspace('enterprise', { ready: false });
+    for (const who of [ws.admin, ws.member, ws.viewer]) {
+      expect((await send(ws, who, 'POST', '/access/setup')).status).toBe(403);
+      expect((await send(ws, who, 'DELETE', '/access')).status).toBe(403);
+    }
+    for (const who of [ws.member, ws.viewer]) expect((await send(ws, who, 'POST', '/access/check')).status).toBe(403);
+    expect(await send(ws, ws.admin, 'POST', '/access/check')).toMatchObject({ status: 409, body: { code: 'ROLE_NOT_SET_UP' } });
+    const made = await send(ws, ws.owner, 'POST', '/access/setup');
+    expect(made.body.data).toMatchObject({ status: 'not_set_up', templateStatus: 'pending_sandbox_checks', externalId: expect.stringMatching(/^[A-Za-z0-9_-]{32}$/) });
+    expect((await send(ws, ws.admin, 'POST', '/access/check')).body.data).toMatchObject({ status: 'assume_denied', statusCode: 'role_not_found' });
+    expect((await send(ws, ws.admin, 'GET', '/access')).body.data.externalId).toBe(made.body.data.externalId);
+    for (const who of [ws.member, ws.viewer]) expect((await send(ws, who, 'GET', '/access')).text).not.toContain(made.body.data.externalId);
+    expect((await send(ws, ws.owner, 'DELETE', '/access')).body).toEqual({ success: true, data: { approvalsVoided: 0 } });
+    expect((await send(ws, ws.viewer, 'GET', '/access')).body.data.status).toBe('not_set_up');
   });
 
   it('paused: approving is refused with a fixed message', async () => {
