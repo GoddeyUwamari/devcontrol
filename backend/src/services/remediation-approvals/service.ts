@@ -30,6 +30,16 @@ import { InstanceFacts, readInstance, tagValue, type InstanceRead, type ReadClie
 import { judgeAgainstApproval, judgeInstance, judgeWorkspace, refusalSentence, type PrecheckPhase, type RefusalCode, type WorkspaceFacts } from './prechecks';
 import { assessRisk, type Risk } from './risk';
 
+export interface RemediationAlert { organizationId: string; executionId: string; outcome: string }
+
+/**
+ * Alert delivery is NOT configured: its target is founder gate G-7. Until then an
+ * alert is this log line, plus `alert: true` on the event in the run's history.
+ */
+export function logAlert(a: RemediationAlert): void {
+  console.error(`[Remediation] ALERT outcome=${a.outcome} org=${a.organizationId} execution=${a.executionId} (delivery not configured)`);
+}
+
 export interface RemediationApprovalDeps {
   source: ConnectionSource;
   enabled: () => boolean;
@@ -38,6 +48,8 @@ export interface RemediationApprovalDeps {
   /** The workspace's read connection. `abortSignal` cancels the sign-in with its role. */
   clients: (organizationId: string, abortSignal?: AbortSignal) => Promise<ReadClients & Pick<AWSClients, 'accountId' | 'region' | 'iam'>>;
   now: () => Date;
+  /** A run that was started and did not end in a confirmed stop (D-13). Never a refusal to start one. */
+  alert: (alert: RemediationAlert) => void;
 }
 
 export const defaultDeps: RemediationApprovalDeps = {
@@ -46,6 +58,7 @@ export const defaultDeps: RemediationApprovalDeps = {
   executionEnabled: () => isAutomatedRemediationEnabled(),
   clients: (organizationId, abortSignal) => AWSClientFactory.createClients(organizationId, { abortSignal }),
   now: () => new Date(),
+  alert: logAlert,
 };
 
 /** A refusal with a fixed, safe message. */
@@ -105,8 +118,9 @@ export interface PauseResult {
 }
 
 /** Owner or admin, whatever the plan or the flags. One transaction. Pausing twice changes nothing. */
-export function pause(deps: RemediationApprovalDeps, organizationId: string, userId: string): Promise<PauseResult> {
-  return withOrgTransaction(deps.source, organizationId, async (db) => {
+export async function pause(deps: RemediationApprovalDeps, organizationId: string, userId: string): Promise<PauseResult> {
+  const cancelledRuns: string[] = [];
+  const result = await withOrgTransaction(deps.source, organizationId, async (db) => {
     const actor = await requireLiveRole(db, organizationId, userId, CAN_APPROVE, 'Only an owner or admin can pause applying.');
     const before = await repo.lockPause(db, organizationId, 'UPDATE');
     if (before.paused) return { state: before, approvalsVoided: 0, runsCancelled: 0, stopsAlreadySent: await repo.countStopsClaimed(db, organizationId) };
@@ -118,9 +132,12 @@ export function pause(deps: RemediationApprovalDeps, organizationId: string, use
       event: 'pause.paused', actor, details: { approvals_voided: voided.length, runs_cancelled: cancelled.length, stops_already_sent: stopsAlreadySent },
     });
     for (const approvalId of voided) await repo.insertEvent(db, organizationId, { event: 'approval.voided', approvalId, actor, reason: 'paused' });
-    for (const run of cancelled) await repo.insertEvent(db, organizationId, { event: 'execution.cancelled', approvalId: run.approvalId, executionId: run.id, actor, reason: 'paused' });
+    for (const run of cancelled) await repo.insertEvent(db, organizationId, { event: 'execution.cancelled', approvalId: run.approvalId, executionId: run.id, actor, reason: 'paused', details: { alert: true } });
+    cancelledRuns.push(...cancelled.map((run) => run.id));
     return { state, approvalsVoided: voided.length, runsCancelled: cancelled.length, stopsAlreadySent };
   });
+  for (const executionId of cancelledRuns) deps.alert({ organizationId, executionId, outcome: 'paused' });
+  return result;
 }
 
 /** Owner only. What the pause voided stays void: each approval is given again. */

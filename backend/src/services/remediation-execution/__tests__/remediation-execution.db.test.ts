@@ -12,7 +12,7 @@ import * as access from '../../remediation-access/service';
 import { adminPool, devcontrolPool, FakeAws, fakeClients, Fixtures, instanceOf, prepare, setSelfProtection, Workspace } from '../../remediation-approvals/__tests__/fixtures';
 import * as service from '../../remediation-approvals/service';
 import { runView } from '../outcomes';
-import { advance, type ExecutionDeps, type RemediationAlert } from '../runner';
+import { advance, type ExecutionDeps } from '../runner';
 
 /** The time limit on a read, shortened so that a hanging one can be waited for. Its real value is pinned below. */
 jest.mock('../../../config/remediation-execution', () => ({ ...jest.requireActual('../../../config/remediation-execution'), READ_TIMEOUT_MS: 1_500 }));
@@ -29,7 +29,7 @@ class World {
   readonly aws: FakeAws;
   readonly writes: string[] = [];
   readonly assumed: RemediationRoleRequest[] = [];
-  readonly alerts: RemediationAlert[] = [];
+  readonly alerts: service.RemediationAlert[] = [];
   readonly reads: string[] = [];
   onSnapshot: () => unknown = () => { this.aws.snapshots = [{ SnapshotId: SNAPSHOT, State: 'pending' }]; return { SnapshotId: SNAPSHOT, $metadata: { requestId: 'req-snap' } }; };
   onStop: () => unknown = () => { this.state('stopping'); return { StoppingInstances: [{ InstanceId: this.ws.instanceId, PreviousState: { Name: 'running' } }], $metadata: { requestId: 'req-stop' } }; };
@@ -861,6 +861,55 @@ describe('an AWS call that never answers (review M-1)', () => {
       await c.query('ROLLBACK');
       c.release();
     }
+  });
+});
+
+describe('alerts: every run that was started and did not end in a confirmed stop (D-13, review L-3)', () => {
+  /** The events marked for an alert, and the run's ending. Nothing is delivered: G-7 sets the target. */
+  const marked = async (w: World) => (await admin.query(`SELECT reason_code AS r FROM remediation_events WHERE organization_id = $1 AND details->>'alert' = 'true' ORDER BY seq`, [w.ws.id])).rows.map((e) => e.r);
+  const ENDINGS: Array<[string, string, (w: World) => Promise<unknown>]> = [
+    ['AWS refuses the snapshot', 'snapshot_refused_limit_reached', async (w) => { w.onSnapshot = () => { throw awsError('SnapshotLimitExceeded', 400); }; await w.visit(); }],
+    ['the snapshot does not finish in 6 hours', 'snapshot_timeout', async (w) => { await w.visit(); await w.age('remediation_step_claims', 'claimed_at', '7 hours'); await w.visit(); }],
+    ['the snapshot ends in error', 'snapshot_error', async (w) => { await w.visit(); w.snapshot('error'); await w.visit(); }],
+    ['the snapshot cannot be confirmed', 'snapshot_not_confirmed', async (w) => { w.onSnapshot = () => { throw awsError('TimeoutError'); }; await w.visit(); await w.age('remediation_step_claims', 'claimed_at', '11 minutes'); await w.visit(); }],
+    ['the first checks refuse', 'protected', async (w) => { w.instance({ Tags: [{ Key: 'devcontrol:protect', Value: '' }] }); await w.visit(); }],
+    ['the second checks refuse', 'execution_disabled', async (w) => { await w.visit(); w.executionEnabled = false; w.snapshot('completed'); await w.visit(); }],
+    ['the claim refuses', 'execution_disabled', async (w) => { w.onAssume = (r) => { if (r.sourceIdentity === w.approvalId) w.executionEnabled = false; }; await w.visit(); }],
+    ['the checks are never completed', 'checks_not_completed', async (w) => { await w.age('remediation_executions', 'started_at', '31 minutes'); await w.visit(); }],
+    ['someone else had stopped it', 'already_stopped', async (w) => { await w.visit(); w.onStop = () => ({ StoppingInstances: [{ InstanceId: w.ws.instanceId, PreviousState: { Name: 'stopped' } }] }); w.snapshot('completed'); await w.visit(); }],
+    ['the workspace is closed before the stop', 'disconnected_before_stop', async (w) => { await admin.query(`UPDATE organizations SET is_active = false, deleted_at = now() WHERE id = $1`, [w.ws.id]); await w.visit(); }],
+    ['applying is paused before the stop', 'paused', async (w) => { await service.pause(w.deps, w.ws.id, w.ws.owner); await w.visit(); }],
+  ];
+  it.each(ENDINGS)('%s: one alert, marked in the history', async (_label, want, happen) => {
+    const w = await (await World.create()).applied();
+    await happen(w);
+    expect((await w.view()).code).toBe(want);
+    expect(w.alerts).toEqual([{ organizationId: w.ws.id, executionId: w.executionId, outcome: want }]);
+    expect(await marked(w)).toEqual([want]);
+  });
+
+  it('a refusal before Apply took the approval is not a run: no alert, nothing marked, nothing logged as one', async () => {
+    const w = await (await World.create()).approve();
+    await fx.allowlist(w.ws.id, false);
+    expect(await code(w.apply())).toBe('NOT_ALLOWLISTED');
+    await fx.allowlist(w.ws.id, true);
+    w.executionEnabled = false;
+    expect(await code(w.apply())).toBe('EXECUTION_DISABLED');
+    w.executionEnabled = true;
+    expect(await code(w.apply(w.ws.owner))).toBe('FORBIDDEN');
+    await service.pause(w.deps, w.ws.id, w.ws.owner);
+    expect(await code(w.apply())).toBe('PAUSED');
+    expect([w.alerts, await marked(w)]).toEqual([[], []]);
+    expect(JSON.stringify(logged.mock.calls)).not.toContain('ALERT');
+  });
+
+  it('a confirmed stop: no alert. What is logged for an alert says that it was not delivered', async () => {
+    const w = await (await World.create()).stopping();
+    w.state('stopped');
+    await w.visit();
+    expect([w.alerts, await marked(w)]).toEqual([[], []]);
+    service.logAlert({ organizationId: 'org', executionId: 'run', outcome: 'x' });
+    expect(logged.mock.calls.at(-1)).toEqual(['[Remediation] ALERT outcome=x org=org execution=run (delivery not configured)']);
   });
 });
 

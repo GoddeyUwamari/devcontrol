@@ -15,7 +15,7 @@ const app = devcontrolPool();
 const fx = new Fixtures(admin);
 const operator = new Client(dbConfig());
 let restoreEnv: () => void;
-const deps = (ws: Workspace): service.RemediationApprovalDeps => ({ source: app, enabled: () => true, executionEnabled: () => true, now: () => new Date(), clients: async () => fakeClients(ws) });
+const deps = (ws: Workspace): service.RemediationApprovalDeps => ({ source: app, enabled: () => true, executionEnabled: () => true, now: () => new Date(), alert: () => undefined, clients: async () => fakeClients(ws) });
 
 const FAMILY = ['remediation_approvals', 'remediation_executions', 'remediation_step_claims', 'remediation_verifications', 'remediation_snapshots', 'remediation_events'];
 const WORKSPACE_ROWS = ['remediation_pause_states', 'remediation_access_roles', 'aws_org_remediation_external_ids'];

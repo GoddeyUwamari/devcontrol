@@ -31,26 +31,14 @@ import type { PrecheckPhase, RefusalCode } from '../remediation-approvals/preche
 import { claimStep, defaultDeps, eligibleAccount, readClientsOf, RemediationRefusal, runChecks, type RemediationApprovalDeps } from '../remediation-approvals/service';
 import { createSnapshot, stopInstance, writeClient, type WriteClientFactory } from './aws-writes';
 
-export interface RemediationAlert { organizationId: string; executionId: string; outcome: string }
-
 export interface ExecutionDeps extends RemediationApprovalDeps, RemediationAccessDeps {
   writeClient: WriteClientFactory;
-  /** Results a person must look at (D-13). */
-  alert: (alert: RemediationAlert) => void;
   /** False while the server is shutting down: no new step is started. */
   keepGoing: () => boolean;
 }
 
-/**
- * Alert delivery is NOT configured: its target is founder gate G-7. Until then an
- * alert is this log line, plus `alert: true` on the event in the run's history.
- */
-export function logAlert(a: RemediationAlert): void {
-  console.error(`[Remediation] ALERT outcome=${a.outcome} org=${a.organizationId} execution=${a.executionId} (delivery not configured)`);
-}
-
 export const defaultExecutionDeps: ExecutionDeps = {
-  ...defaultDeps, ...defaultAccessDeps(defaultDeps.source), writeClient, alert: logAlert, keepGoing: () => true,
+  ...defaultDeps, ...defaultAccessDeps(defaultDeps.source), writeClient, keepGoing: () => true,
 };
 
 type Ending = Exclude<runs.RunState, 'running' | 'cancelled'>;
@@ -111,35 +99,36 @@ async function step(c: Context): Promise<Next> {
 
 const tx = <T>(c: Context, fn: (db: repo.Queryable) => Promise<T>) => withOrgTransaction(c.deps.source, c.organizationId, fn);
 
-/** Ends the run and closes its approval, in the caller's transaction. */
-async function endIn(db: repo.Queryable, c: Context, approvalId: string, state: Ending, outcomeCode: string, options: { event?: string; alert?: boolean } = {}): Promise<void> {
-  await runs.updateRun(db, c.organizationId, c.executionId, c.lease, { end: { state, outcomeCode } });
-  await repo.closeApproval(db, c.organizationId, approvalId, state === 'completed' ? 'executed' : 'failed', outcomeCode);
-  const details = options.alert ? { alert: true } : undefined;
-  if (options.event) await repo.insertEvent(db, c.organizationId, { event: options.event, approvalId, executionId: c.executionId, reason: outcomeCode, details });
-  await repo.insertEvent(db, c.organizationId, { event: 'execution.closed', approvalId, executionId: c.executionId, reason: outcomeCode, details: options.event ? undefined : details });
-}
-
-async function end(c: Context, approvalId: string, state: Ending, outcomeCode: string, options: { event?: string; alert?: boolean } = {}): Promise<Next> {
-  await tx(c, (db) => endIn(db, c, approvalId, state, outcomeCode, options));
-  if (options.alert) alert(c, outcomeCode);
-  return 'ended';
-}
-
+/** D-13: a run that was started and ends in anything but a confirmed stop needs a person to look at it. Decided here, for every ending. */
+const needsAlert = (outcomeCode: string) => outcomeCode !== 'stopped_by_devcontrol';
 const alert = (c: Context, outcome: string) => c.deps.alert({ organizationId: c.organizationId, executionId: c.executionId, outcome });
 
-async function endDisconnected(c: Context, { run }: Loaded): Promise<Next> {
-  const stopMaybeSent = run.stopClaim !== null && run.stopClaim.state !== 'failed';
-  const outcome = stopMaybeSent ? 'disconnected_after_stop' : 'disconnected_before_stop';
+/** Ends the run and closes its approval; `also` is saved with it, in the same transaction. */
+async function end(
+  c: Context, approvalId: string, state: Ending, outcomeCode: string, options: { event?: string; also?: (db: repo.Queryable) => Promise<void> } = {},
+): Promise<Next> {
+  const details = needsAlert(outcomeCode) ? { alert: true } : undefined;
   await tx(c, async (db) => {
-    for (const claim of [run.snapshotClaim, run.stopClaim]) {
-      if (claim?.state === 'claimed') await runs.recordOutcome(db, c.organizationId, claim.fencingToken, 'claimed', 'outcome_unknown', 'disconnected');
-    }
-    if (run.verification?.outcome === 'verifying') await runs.recordPoll(db, c.organizationId, c.executionId, 'unreadable', 'not_confirmed');
-    await endIn(db, c, run.approvalId, 'stopped_by_disconnect', outcome, { alert: stopMaybeSent });
+    await options.also?.(db);
+    await runs.updateRun(db, c.organizationId, c.executionId, c.lease, { end: { state, outcomeCode } });
+    await repo.closeApproval(db, c.organizationId, approvalId, state === 'completed' ? 'executed' : 'failed', outcomeCode);
+    if (options.event) await repo.insertEvent(db, c.organizationId, { event: options.event, approvalId, executionId: c.executionId, reason: outcomeCode, details });
+    await repo.insertEvent(db, c.organizationId, { event: 'execution.closed', approvalId, executionId: c.executionId, reason: outcomeCode, details: options.event ? undefined : details });
   });
-  if (stopMaybeSent) alert(c, outcome);
+  if (needsAlert(outcomeCode)) alert(c, outcomeCode);
   return 'ended';
+}
+
+function endDisconnected(c: Context, { run }: Loaded): Promise<Next> {
+  const stopMaybeSent = run.stopClaim !== null && run.stopClaim.state !== 'failed';
+  return end(c, run.approvalId, 'stopped_by_disconnect', stopMaybeSent ? 'disconnected_after_stop' : 'disconnected_before_stop', {
+    also: async (db) => {
+      for (const claim of [run.snapshotClaim, run.stopClaim]) {
+        if (claim?.state === 'claimed') await runs.recordOutcome(db, c.organizationId, claim.fencingToken, 'claimed', 'outcome_unknown', 'disconnected');
+      }
+      if (run.verification?.outcome === 'verifying') await runs.recordPoll(db, c.organizationId, c.executionId, 'unreadable', 'not_confirmed');
+    },
+  });
 }
 
 // ---------------------------------------------------------------- checks
@@ -169,7 +158,7 @@ async function check(c: Context, approval: repo.ApprovalRow, phase: PrecheckPhas
 async function endRefused(c: Context, approval: repo.ApprovalRow, code: string): Promise<Next> {
   const now = await load(c);
   if (!now.connected) return endDisconnected(c, now);
-  return end(c, approval.id, 'failed', code, { alert: code === 'platform_unavailable' });
+  return end(c, approval.id, 'failed', code);
 }
 
 /** A session for one call, with the approval's ID as SourceIdentity (Q4), or the refusal to end with. */
@@ -294,13 +283,13 @@ async function accountForSnapshot(c: Context, now: Loaded): Promise<Next> {
     return run.state === 'running' ? 'again' : 'ended';
   }
   if (run.state !== 'running') return LOOKUP_POLL_MS;
-  if (found.kind === 'several' || claim.claimedAgeMs > LOST_SNAPSHOT_SEARCH_MS) return end(c, approval.id, 'outcome_unknown', 'snapshot_not_confirmed', { alert: true });
+  if (found.kind === 'several' || claim.claimedAgeMs > LOST_SNAPSHOT_SEARCH_MS) return end(c, approval.id, 'outcome_unknown', 'snapshot_not_confirmed');
   return LOOKUP_POLL_MS;
 }
 
 async function waitForSnapshot(c: Context, { run, approval, account }: Loaded): Promise<Next> {
   const snapshot = run.snapshots[0];
-  if (!snapshot || !run.snapshotClaim) return end(c, approval.id, 'failed', 'snapshot_not_confirmed', { alert: true });
+  if (!snapshot || !run.snapshotClaim) return end(c, approval.id, 'failed', 'snapshot_not_confirmed');
   // D-4: decided before looking, so a snapshot that completes late never leads to a stop.
   if (run.snapshotClaim.claimedAgeMs > SNAPSHOT_MAX_WAIT_MS) return end(c, approval.id, 'failed', 'snapshot_timeout');
   const clients = account && await readClientsOf(c.deps, c.organizationId, account);
@@ -327,7 +316,7 @@ async function waitForSnapshot(c: Context, { run, approval, account }: Loaded): 
   });
   if (state === 'pending') return SNAPSHOT_POLL_MS;
   if (state === 'completed') return 'again';
-  return end(c, approval.id, 'failed', state === 'error' ? 'snapshot_error' : 'snapshot_gone', { alert: true });
+  return end(c, approval.id, 'failed', state === 'error' ? 'snapshot_error' : 'snapshot_gone');
 }
 
 // ---------------------------------------------------------------- stop
@@ -365,7 +354,7 @@ interface StopAnswer { state: 'succeeded' | 'failed'; outcomeCode: string }
 
 /** Moves the run on from AWS's saved answer to the stop: right after the call or, when the lease ended during it, by the next worker. */
 async function afterStopAnswer(c: Context, approvalId: string, answer: Pick<runs.ClaimRow, 'state' | 'outcomeCode'>): Promise<Next> {
-  if (answer.state === 'failed') return end(c, approvalId, 'failed', `stop_refused_${answer.outcomeCode ?? 'rejected'}`, { alert: true });
+  if (answer.state === 'failed') return end(c, approvalId, 'failed', `stop_refused_${answer.outcomeCode ?? 'rejected'}`);
   if (answer.outcomeCode === 'already_stopped') return end(c, approvalId, 'completed', 'already_stopped');
   await tx(c, async (db) => {
     await runs.lockHeldRun(db, c.organizationId, c.executionId, c.lease);
@@ -411,23 +400,21 @@ async function verify(c: Context, now: Loaded): Promise<Next> {
   const claim = run.stopClaim as runs.ClaimRow;
   const accepted = claim.state === 'succeeded' && claim.outcomeCode === 'accepted';
   const observed = await observe(c, now);
-  const finish = async (outcome: 'verified' | 'not_confirmed' | 'failed', state: Ending, code: string, needsAlert: boolean): Promise<Next> => {
-    await tx(c, async (db) => {
+  const finish = (outcome: 'verified' | 'not_confirmed' | 'failed', state: Ending, code: string): Promise<Next> => end(c, approval.id, state, code, {
+    event: `verification.${outcome}`,
+    also: async (db) => {
       await runs.lockHeldRun(db, c.organizationId, c.executionId, c.lease);
       await runs.recordPoll(db, c.organizationId, c.executionId, observed, outcome);
-      await endIn(db, c, approval.id, state, code, { event: `verification.${outcome}`, alert: needsAlert });
-    });
-    if (needsAlert) alert(c, code);
-    return 'ended';
-  };
+    },
+  });
   // D-5: AWS has 30 minutes from the claim to report it. Later than that is "not confirmed", for good.
-  if (claim.claimedAgeMs > STOP_CONFIRM_MS) return finish('not_confirmed', 'outcome_unknown', accepted ? 'not_confirmed' : 'reply_lost_not_confirmed', true);
+  if (claim.claimedAgeMs > STOP_CONFIRM_MS) return finish('not_confirmed', 'outcome_unknown', accepted ? 'not_confirmed' : 'reply_lost_not_confirmed');
   if (observed === 'stopped') {
     return accepted
-      ? finish('verified', 'completed', 'stopped_by_devcontrol', false)
-      : finish('verified', 'outcome_unknown', 'reply_lost_stopped', true);
+      ? finish('verified', 'completed', 'stopped_by_devcontrol')
+      : finish('verified', 'outcome_unknown', 'reply_lost_stopped');
   }
-  if (['terminated', 'shutting-down', 'not_found'].includes(observed)) return finish('failed', 'failed', 'instance_gone', true);
+  if (['terminated', 'shutting-down', 'not_found'].includes(observed)) return finish('failed', 'failed', 'instance_gone');
   await tx(c, (db) => runs.recordPoll(db, c.organizationId, c.executionId, observed, 'verifying'));
   return VERIFY_POLL_MS;
 }

@@ -16,7 +16,7 @@ const fx = new Fixtures(admin);
 let restoreEnv: () => void;
 
 function deps(ws: Workspace, aws: FakeAws = {}, over: Partial<service.RemediationApprovalDeps> = {}): service.RemediationApprovalDeps {
-  return { source: app, enabled: () => true, executionEnabled: () => true, now: () => new Date(), clients: async () => fakeClients(ws, aws), ...over };
+  return { source: app, enabled: () => true, executionEnabled: () => true, now: () => new Date(), alert: () => undefined, clients: async () => fakeClients(ws, aws), ...over };
 }
 const approve = (ws: Workspace, by = ws.admin, aws: FakeAws = {}, confirm?: string) => service.approve(deps(ws, aws), ws.id, by, { findingId: ws.findingId, confirm });
 /** A step claimed as the worker does: under its lease, once what must come first is recorded. */
