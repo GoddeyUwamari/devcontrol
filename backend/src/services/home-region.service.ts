@@ -67,7 +67,7 @@ import { resolveMultiRegionDiscovery } from '../repositories/multi-region-switch
 import { HOME_REGION_SCOPED_ISSUE_LIST } from '../repositories/cost-recommendations.repository';
 import { insertAuditEventInTransaction, type AuditRequestContext } from './auditEvents.service';
 import { withConnectionChange, type FenceConnectionSource } from './aws-connection-fence';
-import { DISCOVERY_JOB_NAME, SCAN_KIND_DISCOVERY } from './scan-session';
+import { SCAN_KIND_DISCOVERY, discoveryJobName } from './scan-session';
 import { parseAccountIdFromArn } from '../utils/awsAccountId';
 import { MAX_REGION_NAME_LENGTH, REGION_NAME_PATTERN } from './region-list';
 import { workspaceTagSql, workspaceUntagSql } from '../config/aws-account-scope';
@@ -165,6 +165,8 @@ export interface HomeRegionChangeResult {
   /** proposal: the proposed region was confirmed; split_choice: the owner chose after a split-spend prompt; manual: neither. */
   source: 'proposal' | 'split_choice' | 'manual';
   cost_findings_removed: CostFindingCounts;
+  /** aws_accounts.id of the account changed: for the follow-up scan, never for a response. */
+  awsConnectionId: string;
 }
 
 /** What a refusal is decided from (refusalFor): the region list and the scan leases. */
@@ -178,9 +180,10 @@ interface ChangeState extends RefusalState {
   multiRegion: boolean;
 }
 
-async function readLeases(db: Db, organizationId: string, awsAccountId: string): Promise<boolean> {
+/** Whether a scan of this account, or the scheduled job around one (its SOC 2 step included), is running. */
+async function readLeases(db: Db, organizationId: string, awsAccountId: string, connectionId: string): Promise<boolean> {
   const scanLease = await getScanLease(db, organizationId, awsAccountId, SCAN_KIND_DISCOVERY);
-  const jobLease = await getJobLease(db, organizationId, DISCOVERY_JOB_NAME);
+  const jobLease = await getJobLease(db, organizationId, discoveryJobName(connectionId));
   return scanLease?.held === true || jobLease?.held === true;
 }
 
@@ -191,13 +194,13 @@ async function readLeases(db: Db, organizationId: string, awsAccountId: string):
 async function readState(db: Db, organizationId: string, awsAccountId: string, awsAccountRowId: string): Promise<ChangeState> {
   const regions = await listAccountRegions(db, organizationId, awsAccountId);
   const multiRegion = (await resolveMultiRegionDiscovery(db, organizationId, { awsAccountRowId }, { logLabel: null })).effective;
-  return { regions, multiRegion, scanInProgress: await readLeases(db, organizationId, awsAccountId) };
+  return { regions, multiRegion, scanInProgress: await readLeases(db, organizationId, awsAccountId, awsAccountRowId) };
 }
 
 /** Inside the change's transaction: the refusal's inputs only (no setting is read there). */
-async function readRefusalState(db: Db, organizationId: string, awsAccountId: string): Promise<RefusalState> {
+async function readRefusalState(db: Db, organizationId: string, awsAccountId: string, awsAccountRowId: string): Promise<RefusalState> {
   const regions = await listAccountRegions(db, organizationId, awsAccountId);
-  return { regions, scanInProgress: await readLeases(db, organizationId, awsAccountId) };
+  return { regions, scanInProgress: await readLeases(db, organizationId, awsAccountId, awsAccountRowId) };
 }
 
 /** Whether `region` may become the home region of an account whose home region is `current`. Null: yes. */
@@ -388,7 +391,7 @@ export async function changeHomeRegion(
         throw new HomeRegionChangeRefusedError('connection_changed');
       }
       // 2. Region list and leases again, under the lock.
-      const refusal = refusalFor(to, from, await readRefusalState(client, organizationId, awsAccountId));
+      const refusal = refusalFor(to, from, await readRefusalState(client, organizationId, awsAccountId, account.id));
       if (refusal) throw new HomeRegionChangeRefusedError(refusal);
 
       // 3. Compare-and-set on the raw stored region (NULL reads as the default home region).
@@ -433,7 +436,7 @@ export async function changeHomeRegion(
       // The answer counts only findings the organization sees (C4b-on ON-2), as the preview did;
       // the audit event above records every one removed.
       const seen = countsOf(removedRows.filter((row) => isVisibleCostIssue(row.issue, rightsizingVisible)).map((row) => ({ issue: row.issue, n: 1 })));
-      return { from, to, source: decidedBy, cost_findings_removed: seen };
+      return { from, to, source: decidedBy, cost_findings_removed: seen, awsConnectionId: account.id };
     }, lockTimeoutMs === undefined ? {} : { lockTimeoutMs });
   } catch (error: unknown) {
     if ((error as { code?: unknown } | null)?.code === LOCK_NOT_AVAILABLE) throw new HomeRegionChangeRefusedError('busy');

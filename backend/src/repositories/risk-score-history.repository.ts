@@ -23,6 +23,11 @@ export interface RiskScoreSnapshot {
     low: number;
   };
   orphanedCount: number;
+  /**
+   * The aws_accounts.id of the connection the figures were read from. Left out, the
+   * database's trigger fills it only when the workspace has exactly one.
+   */
+  awsConnectionId?: string;
   createdAt?: Date;
 }
 
@@ -36,7 +41,8 @@ export class RiskScoreHistoryRepository {
 
   /**
    * Create a daily snapshot (upsert)
-   * Uses ON CONFLICT to ensure only one snapshot per org per day
+   * Uses ON CONFLICT to ensure only one snapshot per org (and AWS account) per day.
+   * The connection is the one today's figures come from, so it is updated with them.
    */
   async createSnapshot(snapshot: RiskScoreSnapshot, client: PoolClient): Promise<void> {
     const accountKey = await claimUnattributed(client, 'risk_score_history', snapshot.organizationId, 'snapshot_date = $2::date', [snapshot.snapshotDate]);
@@ -46,9 +52,10 @@ export class RiskScoreHistoryRepository {
         encryption_score, public_access_score, backup_score,
         compliance_score, resource_management_score,
         total_resources, unencrypted_count, public_count,
-        missing_backup_count, compliance_issues, orphaned_count
+        missing_backup_count, compliance_issues, orphaned_count,
+        aws_connection_id
       )
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
       ON CONFLICT (organization_id, ${accountKey}snapshot_date)
       DO UPDATE SET
         overall_score = EXCLUDED.overall_score,
@@ -63,7 +70,8 @@ export class RiskScoreHistoryRepository {
         public_count = EXCLUDED.public_count,
         missing_backup_count = EXCLUDED.missing_backup_count,
         compliance_issues = EXCLUDED.compliance_issues,
-        orphaned_count = EXCLUDED.orphaned_count
+        orphaned_count = EXCLUDED.orphaned_count,
+        aws_connection_id = COALESCE(EXCLUDED.aws_connection_id, risk_score_history.aws_connection_id)
     `;
 
     const values = [
@@ -82,6 +90,7 @@ export class RiskScoreHistoryRepository {
       snapshot.missingBackupCount,
       JSON.stringify(snapshot.complianceIssues),
       snapshot.orphanedCount,
+      snapshot.awsConnectionId ?? null,
     ];
 
     await client.query(query, values);
