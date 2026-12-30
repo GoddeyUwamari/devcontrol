@@ -33,6 +33,10 @@ const { PlatformAwsCredentialsUnavailableError } = require('../platform-sts') as
 const { WeeklySummaryRepository } = require('../../repositories/weekly-summary.repository') as typeof import('../../repositories/weekly-summary.repository');
 const { ScheduledReportsService } = require('../scheduled-reports.service') as typeof import('../scheduled-reports.service');
 const { CostAnalysisRunsRepository } = require('../../repositories/cost-analysis-runs.repository') as typeof import('../../repositories/cost-analysis-runs.repository');
+const { AWSResourceDiscoveryService } = require('../awsResourceDiscovery') as typeof import('../awsResourceDiscovery');
+const clientFactory = require('../aws-client-factory.service') as typeof import('../aws-client-factory.service');
+const { explorerBeforeSearch } = require('./helpers/scan-source') as typeof import('./helpers/scan-source');
+const costOptimization = require('../cost-optimization.service') as typeof import('../cost-optimization.service');
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 const fixture = new TwoAccountFixture(ROLE);
@@ -190,6 +194,71 @@ describe('the check', () => {
   });
 });
 
+describe('a real scan, with fake AWS clients', () => {
+  const REGION = 'us-east-1';
+  const queue = (account: string, name: string) => ({
+    Arn: `arn:aws:sqs:${REGION}:${account}:${name}`, OwningAccountId: account, Region: REGION, Service: 'sqs', CfnResourceType: 'AWS::SQS::Queue', Properties: [],
+  });
+  /** What each account's Resource Explorer returns. B's index also shows A's queues. */
+  const INDEXED: Record<string, ReturnType<typeof queue>[]> = {
+    [A]: [queue(A, 'shared'), queue(A, 'only-a')],
+    [B]: [queue(B, 'shared'), queue(B, 'only-b'), queue(A, 'shared'), queue(A, 'only-a')],
+  };
+  /** Clients of the account the work is in: the chosen one, else the workspace's only one. */
+  function fakeAws(org: string): void {
+    const account = new Map<object, Record<string, unknown>>();
+    jest.spyOn(clientFactory.AWSClientFactory, 'createClients').mockImplementation(async () => {
+      const chosen = chosenAwsAccountId() ?? null;
+      const { rows } = await admin.query(`SELECT * FROM aws_accounts WHERE org_id = $1 AND status = 'active' AND ($2::text IS NULL OR account_id = $2)`, [org, chosen]);
+      if (rows.length !== 1) throw new Error('placeholder: no single account');
+      const send = async (command: unknown) => explorerBeforeSearch(command) ?? { Resources: INDEXED[rows[0].account_id], Count: { Complete: true } };
+      const clients = { enabled: true, region: REGION, accountId: rows[0].account_id, resourceExplorer: { send } };
+      account.set(clients, rows[0]);
+      return clients as never;
+    });
+    jest.spyOn(clientFactory, 'assumedRoleSourceOf').mockImplementation((clients) => ({
+      organizationId: org, account: account.get(clients) as never, region: REGION,
+      credentials: { accessKeyId: 'ASIAPLACEHOLDER', secretAccessKey: 'placeholder-secret', sessionToken: 'placeholder-token' },
+      expiration: new Date(Date.now() + 3_600_000),
+    }));
+    jest.spyOn(costOptimization.default, 'analyzeAllResources').mockResolvedValue({ observations: [], riRecommendations: [], riSucceeded: true } as never);
+  }
+  const scan = (org: string) => new AWSResourceDiscoveryService(pool).discoverAllResources(org);
+  /** Every stored queue of one account, whole. */
+  const stored = async (org: string, account: string) => (await admin.query(
+    `SELECT * FROM aws_resources WHERE organization_id = $1 AND aws_account_ref = $2 AND resource_type = 'sqs' ORDER BY resource_id`, [org, await fixture.ref(account)])).rows;
+  const names = (rows: { resource_arn: string }[]) => rows.map((row) => row.resource_arn.split(':').pop());
+
+  it("A, then B twice: A's rows are unchanged, the shared name is stored once under each, and A's queues never under B", async () => {
+    const { org, a, b } = await twoAccounts('starter');
+    fakeAws(org);
+    await run(org, a, () => scan(org));
+    const afterA = await stored(org, A);
+    expect(names(afterA).sort()).toEqual(['only-a', 'shared']);
+    await run(org, b, () => scan(org));
+    await run(org, b, () => scan(org));
+    expect(await stored(org, A)).toEqual(afterA);
+    expect(names(await stored(org, B)).sort()).toEqual(['only-b', 'shared']);
+    expect(await fixture.rowsPerAccount(org, 'aws_resources')).toEqual({ [A]: 2, [B]: 2 });
+    expect(await fixture.rowsPerAccount(org, 'resource_discovery_jobs').catch(() => null)).toBeNull(); // no reference there: it has the account itself
+    const { rows: jobs } = await admin.query('SELECT aws_account_id AS account, count(*)::int AS n FROM resource_discovery_jobs WHERE organization_id = $1 GROUP BY 1 ORDER BY 1', [org]);
+    expect(jobs).toEqual([{ account: A, n: 1 }, { account: B, n: 2 }]);
+  });
+
+  it('one account: a scan with it chosen leaves the same rows as one with none chosen, as before V1-B', async () => {
+    const org = await fixture.workspace('starter');
+    const a = await fixture.connect(org, A);
+    fakeAws(org);
+    const same = ({ last_synced_at: _s, updated_at: _u, ...row }: Record<string, unknown>) => row;
+    await scan(org);
+    const implied = (await stored(org, A)).map(same);
+    expect(implied).toHaveLength(2);
+    await run(org, a, () => scan(org));
+    expect((await stored(org, A)).map(same)).toEqual(implied);
+    expect(await fixture.rowsPerAccount(org, 'aws_resources')).toEqual({ [A]: 2 });
+  });
+});
+
 describe('the discovery job', () => {
   type Discover = (org: string) => Promise<unknown>;
   const done = { job_id: 'job', resources_discovered: 0, resources_updated: 0, resources_deleted: 0, errors: [] };
@@ -201,6 +270,13 @@ describe('the discovery job', () => {
     return { job, evidence };
   }
   const names = async (org: string) => (await admin.query('SELECT job_name FROM job_leases WHERE organization_id = $1 AND last_completed_at IS NOT NULL', [org])).rows.map((r) => r.job_name).sort();
+
+  it("a lease's name is the connection's ID, and fits the column and its pattern", () => {
+    const name = discoveryJobName('20000000-0000-4000-8000-00000000000B');
+    expect(name).toBe('resource_discovery_2000000000004000800000000000000b');
+    expect(name).toHaveLength(51);
+    expect(name).toMatch(/^[a-z0-9_]{1,64}$/);
+  });
 
   it('scans every account in order, each with its own lease and SOC 2 evidence', async () => {
     const { org, a, b } = await twoAccounts();
