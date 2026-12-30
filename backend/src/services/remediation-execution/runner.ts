@@ -256,6 +256,8 @@ async function findSnapshot(c: Context, { approval, account }: Loaded): Promise<
 async function accountForSnapshot(c: Context, now: Loaded): Promise<Next> {
   const { run, approval } = now;
   const claim = run.snapshotClaim;
+  // AWS had refused it and the worker stopped before ending the run: say that, not "couldn't confirm".
+  if (run.state === 'running' && claim?.state === 'failed') return end(c, approval.id, 'failed', `snapshot_refused_${claim.outcomeCode ?? 'rejected'}`);
   if (!claim || !['claimed', 'outcome_unknown'].includes(claim.state) || !now.connected) return run.state === 'running' ? end(c, approval.id, 'failed', 'snapshot_not_confirmed') : ERROR_RETRY_MS;
   const link = { approvalId: approval.id, executionId: c.executionId };
   if (claim.state === 'claimed') {

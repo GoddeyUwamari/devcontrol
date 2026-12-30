@@ -641,6 +641,17 @@ describe('workers', () => {
     expect((await w.view()).code).toBe('reply_lost_stopped');
   });
 
+  it('a crash after AWS refused the snapshot was recorded: ends as refused, not as unknown', async () => {
+    const w = await (await World.create()).applied();
+    const lease = await fx.readyFor('create_snapshot', w.executionId);
+    const { fencingToken } = await service.claimStep(w.deps, w.ws.id, w.executionId, 'create_snapshot', lease);
+    await withOrgTransaction(app, w.ws.id, (db) => runs.recordOutcome(db, w.ws.id, fencingToken, 'claimed', 'failed', 'kms_refused', null));
+    await expire(w);
+    await w.visit();
+    expect(w.writes).toEqual([]);
+    expect(await w.view()).toMatchObject({ status: 'failed', code: 'snapshot_refused_kms_refused', message: expect.stringMatching(/AWS didn't make the snapshot.*No change was made in AWS\.$/) });
+  });
+
   it('a slow worker coming back after its lease ended: its late answer changes nothing', async () => {
     const w = await (await World.create()).waiting();
     w.snapshot('completed');
