@@ -102,8 +102,9 @@ Currently: **`202608221231_enable_rls_on_anomaly_rules.sql`**,
 **`202611301200_github_held_delivery_retention.sql`**,
 **`202612011200_create_cost_anomalies.sql`**,
 **`202612091200_create_platform_feature_switches.sql`**,
-**`202612091400_add_discovery_job_region_history.sql`**, and
-**`202612141200_add_aws_connection_checks_compute_optimizer_readiness.sql`**.
+**`202612091400_add_discovery_job_region_history.sql`**,
+**`202612141200_add_aws_connection_checks_compute_optimizer_readiness.sql`**, and
+**`202701031200_add_aws_account_scope.sql`**.
 
 `202611111200_create_aws_connection_checks.sql` (AWS connect PR D1a) creates
 the tenant table `aws_connection_checks`, one row per AWS connection: health
@@ -1733,3 +1734,46 @@ drops the marked column and constraints (never with `CASCADE`) and deletes the
 superuser that owns `aws_connection_checks` (the same preflight as the apply
 file), the column and both constraints carry the marker, and the original CHECK
 name is free.
+
+## Classification -- `202701031200_add_aws_account_scope.sql`
+
+**The AWS account on every AWS-derived row, enforced by the database (M8 V1-A).**
+Adds `aws_account_id` to thirteen tables (`resource_discovery_jobs` has it
+already), stamps it by a column default, and adds two RESTRICTIVE policies to
+eighteen tables, so a session works in one AWS account as it works in one
+workspace. It needs ownership (columns, policies, functions, indexes).
+`risk_score_history` has no row level security; the code filters it.
+
+**Order: the migration first, then the release.** The release before V1-A runs
+unchanged on the migrated schema. V1-A's release needs the new keys and
+functions.
+
+1. Run `scripts/sql/m8_v1a_account_readiness_check.sql` as `postgres` (read
+   only, counts only). Report 1 must be all zeros. Any trace above zero in
+   report 2: stop and ask the founder.
+2. Apply. All locks are taken at the start, 5 s in total; a timeout applies
+   nothing. Retry at most twice. The tables are then locked for the work:
+   about 0.15 s at production's size, 4.5 s at 100 times that (measured).
+3. Deploy the release.
+
+**Changing a workspace's AWS account in place (by hand; the app has no such
+switch), until V1-D drops today's keys:** in the same transaction, set
+`aws_account_id = NULL` on that workspace's rows of the thirteen tables.
+Otherwise the earlier account's rows are hidden from the new account but still
+hold the keys without the account, and the new account's scans fail on them
+(`23505`). Rows with no account are read, claimed and refreshed as before V1-A.
+
+### Rollback
+
+Put the release before V1-A back first, then, manually, as `postgres`:
+
+```bash
+psql -v ON_ERROR_STOP=1 --single-transaction -d <database> \
+  -f 202701031200_add_aws_account_scope_rollback.sql
+```
+
+It loses only which account the rows of the thirteen tables were attributed to;
+applying the migration again fills them again.
+`resource_discovery_jobs.aws_account_id` and its values stay. It refuses, with
+nothing changed, while a workspace has two active connections or rows of two
+accounts, or when an object is missing or unmarked.
