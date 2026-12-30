@@ -34,7 +34,42 @@ async function lateWork() {
   client.release();
   await client.query("SELECT 'late statement'");
 }
+// A releases, B gets the same connection and holds it; then A releases or destroys late,
+// twice, where a throw would be an uncaught exception. Afterwards B and the pool are as they were.
+async function lateCall(late, from) {
+  const pid = async (client) => (await client.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
+  const a = await pool.connect();
+  const first = await pid(a);
+  a.release();
+  const b = await pool.connect();
+  const same = (await pid(b)) === first;
+  await b.query("SELECT set_config('app.current_organization_id', $1, false)", [ORG]);
+  const counts = () => [pool.totalCount, pool.idleCount, pool.waitingCount];
+  const before = counts();
+  const callback = () => {
+    for (let i = 0; i < 2; i++) late === 'release' ? a.release(i ? new Error(ORG) : undefined) : a.connection.stream.destroy();
+  };
+  if (from === 'timer') setTimeout(callback, 10);
+  else {
+    const emitter = new (require('events'))();
+    emitter.on('done', callback);
+    setTimeout(() => emitter.emit('done'), 10);
+  }
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  const after = counts();
+  const held = (await pid(b)) === first && (await b.query("SELECT current_setting('app.current_organization_id') AS tag")).rows[0].tag === ORG;
+  b.release();
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const next = await pool.connect();
+  const returned = (await pid(next)) === first;
+  next.release();
+  console.log('pool: ' + JSON.stringify({ same, before, after, held, returned }));
+}
 const scenarios = {
+  releaseInTimer: () => { void lateCall('release', 'timer'); },
+  releaseInEvent: () => { void lateCall('release', 'event'); },
+  destroyInTimer: () => { void lateCall('destroy', 'timer'); },
+  destroyInEvent: () => { void lateCall('destroy', 'event'); },
   late: () => { void lateWork(); },
   lateTwice: () => { void lateWork(); void lateWork(); },
   handled: () => { lateWork().catch((error) => console.log('caller got ' + error.code)); },
@@ -96,7 +131,7 @@ describe('a late query nobody handles', () => {
     expect(lines).toHaveLength(2);
   });
 
-  it('a second release() in work nobody awaits does not end it either', () => {
+  it('a second release() in work nobody awaits does nothing, and is logged', () => {
     const { status, stdout, lines } = run('guarded', 'secondRelease');
     expect([status, stdout, lines.length]).toEqual([0, expect.stringContaining('still serving: 42'), 1]);
   });
@@ -107,6 +142,20 @@ describe('a late query nobody handles', () => {
     expect(stdout).toContain('caller got CONNECTION_RELEASED');
     expect(lines).toHaveLength(1);
   });
+});
+
+describe('a late release() or destroy, where a throw would end the process (founder ruling 2026-12-30)', () => {
+  it.each(['releaseInTimer', 'releaseInEvent', 'destroyInTimer', 'destroyInEvent'])(
+    '%s: logged once, the server keeps answering, and the pool and the connection\'s next user are untouched', (scenario) => {
+      const { status, stdout, stderr, lines } = run('guarded', scenario);
+      expect(stdout).toContain('still serving: 42');
+      expect(status).toBe(0);
+      expect(stdout).toContain('pool: {"same":true,"before":[1,0,0],"after":[1,0,0],"held":true,"returned":true}');
+      expect(lines).toEqual([expect.stringMatching(/^\[ErrorReference\] reference=DC-[A-Z]{12} surface=database\.released_connection code=internal time=\S+ route=none org=withheld detail=ConnectionReleasedError \(code=CONNECTION_RELEASED\) at /)]);
+      // The one line is all there is: no raw text, no workspace.
+      expect(stderr.trim()).toBe(lines[0]);
+      for (const secret of ['a0000000', 'nothing was sent']) expect(stderr).not.toContain(secret);
+    });
 });
 
 describe('every other unhandled error ends the process exactly as without the guard', () => {

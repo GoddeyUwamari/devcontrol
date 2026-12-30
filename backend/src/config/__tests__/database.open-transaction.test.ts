@@ -623,11 +623,11 @@ describe('what destroying does', () => {
     expect(rows[0].n).toBe(0);
   });
 
-  it('a second release still throws, and destroys nothing twice', async () => {
+  it('a second release does nothing, and destroys nothing twice', async () => {
     const { client } = await checkoutA();
     await client.query('BEGIN');
     client.release();
-    expect(() => client.release()).toThrow('Release called on client which has already been released to the pool.');
+    expect(() => client.release()).not.toThrow();
     expect(releases).toHaveLength(1);
   });
 

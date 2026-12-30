@@ -154,7 +154,7 @@ function resetTenantTagOnRelease(client: PoolClient, releasedQueriesTimeoutMs: n
   client.release = ((err?: Error | boolean) => {
     if (released) {
       // Same error pg-pool's own _releaseOnce throws.
-      throw new Error(RELEASED_TWICE);
+      throw new Error('Release called on client which has already been released to the pool.');
     }
     released = true;
     if (err) {
@@ -248,9 +248,6 @@ function resetTenantTagOnRelease(client: PoolClient, releasedQueriesTimeoutMs: n
   }) as PoolClient['release'];
 }
 
-/** What pg-pool itself throws on a second release(). */
-const RELEASED_TWICE = 'Release called on client which has already been released to the pool.';
-
 /**
  * A connection used after it was released: by then it may be serving another
  * workspace, so nothing was sent. The text is fixed; it names no workspace, SQL
@@ -259,15 +256,15 @@ const RELEASED_TWICE = 'Release called on client which has already been released
 export class ConnectionReleasedError extends Error {
   readonly code = 'CONNECTION_RELEASED';
 
-  constructor(message = 'Database connection used after it was released; nothing was sent') {
-    super(message);
+  constructor() {
+    super('Database connection used after it was released; nothing was sent');
     this.name = 'ConnectionReleasedError';
   }
 }
 
 /** A refusal, reported once in the server log: its reference and the place of the late call (`below` is left out of its stack), no workspace. */
-function refusal(below: (...args: never[]) => unknown, message?: string): ConnectionReleasedError {
-  const error = new ConnectionReleasedError(message);
+function refusal(below: (...args: never[]) => unknown): ConnectionReleasedError {
+  const error = new ConnectionReleasedError();
   Error.captureStackTrace(error, below);
   reportError('database.released_connection', error, { code: 'internal', context: { route: requestLogFields().route, org: 'withheld' } });
   return error;
@@ -291,9 +288,12 @@ interface HeldInternals {
  * Queries already sent or queued still finish, and the connection is not lent
  * until they have (resetTenantTagOnRelease). After it:
  *   query      rejects (or calls back) with ConnectionReleasedError; nothing is sent.
- *   release    throws; `releaseLease` is this checkout's own, called once, so it can
- *              never return or destroy the connection under a later one.
- *   destroy    throws; the socket is not touched.
+ *   release    does nothing; `releaseLease` is this checkout's own, called once, so it
+ *              can never return or destroy the connection under a later one.
+ *   destroy    does nothing; the socket is not touched.
+ *              Neither throws: in a timer or an event callback that would end the
+ *              process, and there is nothing left to protect. The first of them is
+ *              logged, once per checkout (founder ruling 2026-12-30).
  *   listeners  added through the handle are gone, and none can be added.
  *
  * pg's client is held in this closure only, and nothing here returns it: `on`
@@ -309,6 +309,7 @@ function leaseHandle(client: PoolClient): PoolClient {
   const listeners: Array<[event: string, listener: Listener]> = [];
   let released = false;
   let refused: ConnectionReleasedError | undefined;
+  let ignored: ConnectionReleasedError | undefined;
 
   const query = (...args: unknown[]): unknown => {
     if (released) {
@@ -328,7 +329,10 @@ function leaseHandle(client: PoolClient): PoolClient {
     return (client.query as unknown as RawQuery)(...args);
   };
   const release = (err?: Error | boolean): void => {
-    if (released) throw refusal(release, RELEASED_TWICE);
+    if (released) {
+      ignored ??= refusal(release);
+      return;
+    }
     released = true;
     for (const [event, listener] of listeners) client.removeListener(event, listener);
     releaseLease(err);
@@ -361,7 +365,10 @@ function leaseHandle(client: PoolClient): PoolClient {
     connection: {
       stream: {
         destroy: () => {
-          if (released) throw refusal(handle.connection.stream.destroy);
+          if (released) {
+            ignored ??= refusal(handle.connection.stream.destroy);
+            return;
+          }
           internals.connection?.stream?.destroy();
         },
       },

@@ -36,7 +36,6 @@ const suffix = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 const SET_TAG = "SELECT set_config('app.current_organization_id', $1, false)";
 const INSERT_RUN = "INSERT INTO cost_analysis_runs (organization_id, status, error_message) VALUES ($1, 'running', $2)";
 const REFUSED = { name: 'ConnectionReleasedError', code: 'CONNECTION_RELEASED', message: 'Database connection used after it was released; nothing was sent' };
-const RELEASED_TWICE = 'Release called on client which has already been released to the pool.';
 const REFUSAL_LINE = /^\[ErrorReference\] reference=DC-[A-Z]{12} surface=database\.released_connection code=internal time=\S+ route=none org=withheld detail=ConnectionReleasedError \(code=CONNECTION_RELEASED\) at /;
 
 let orgA: string;
@@ -93,6 +92,14 @@ async function expectRefused(late: () => unknown): Promise<void> {
   const before = sent.length;
   await expect(Promise.resolve().then(late)).rejects.toMatchObject(REFUSED);
   expect(sent.slice(before)).toEqual([]);
+}
+
+/** `late` (a release or a destroy) does nothing: no throw, nothing sent, the pool as it was. */
+function expectIgnored(late: () => unknown): void {
+  const state = () => [sent.length, pool.totalCount, pool.idleCount, pool.waitingCount];
+  const before = state();
+  expect(late()).toBeUndefined();
+  expect(state()).toEqual(before);
 }
 
 /** B holds a connection: its own tag, its own rows, no way to A's, and what it writes is saved. */
@@ -193,13 +200,11 @@ describe('(b) used again after the connection was lent to workspace B', () => {
   });
 
   it.each([['release()', undefined], ['release(error)', new Error('late')], ['release(true)', true]] as const)(
-    'A calls %s a second time: refused; B keeps its connection, and a third user has to wait', async (_name, argument) => {
+    'A calls %s a second time: nothing happens; B keeps its connection, and a third user has to wait', async (_name, argument) => {
       const { client, pid } = await checkout(orgA);
       client.release();
       const b = (await checkout(orgB)).client;
-      const before = sent.length;
-      expect(() => client.release(argument as Error)).toThrow(RELEASED_TWICE);
-      expect(sent.slice(before)).toEqual([]);
+      expectIgnored(() => client.release(argument as Error));
       let third: PoolClient | undefined;
       const waiting = pool.connect().then((lent) => { third = lent; });
       await expectIsolatedAndWriting(b, pid);
@@ -211,11 +216,11 @@ describe('(b) used again after the connection was lent to workspace B', () => {
       third!.release();
     });
 
-  it('A destroys the socket: refused; B keeps its connection', async () => {
+  it('A destroys the socket: nothing happens; B keeps its connection', async () => {
     const { client, pid } = await checkout(orgA);
     client.release();
     const b = (await checkout(orgB)).client;
-    await expectRefused(() => (client as unknown as Wire).connection.stream.destroy());
+    expectIgnored(() => (client as unknown as Wire).connection.stream.destroy());
     await expectIsolatedAndWriting(b, pid);
     b.release();
   });
@@ -284,11 +289,11 @@ describe('switched off on every release path', () => {
   /** After a release that destroys: A is refused with our error (not pg's), and B is on a new connection. */
   async function expectOffAndReplaced(client: PoolClient, pid: number): Promise<void> {
     await expectRefused(() => client.query('SELECT 1'));
-    expect(() => client.release()).toThrow(RELEASED_TWICE);
+    expectIgnored(() => client.release());
     const b = await checkout(orgB);
     expect(b.pid).not.toBe(pid);
     await expectRefused(() => client.query(SET_TAG, [orgA]));
-    expect(() => client.release(true)).toThrow(RELEASED_TWICE);
+    expectIgnored(() => client.release(true));
     await expectIsolatedAndWriting(b.client, b.pid);
     b.client.release();
   }
@@ -363,8 +368,8 @@ describe('every way to a connection', () => {
     lent.done();
     const b = (await checkout(orgB)).client;
     await expectRefused(() => lent.client.query(SET_TAG, [orgA]));
-    expect(() => lent.done()).toThrow(RELEASED_TWICE);
-    expect(() => lent.client.release()).toThrow(RELEASED_TWICE);
+    expectIgnored(() => lent.done());
+    expectIgnored(() => lent.client.release());
     await expectIsolatedAndWriting(b, pid);
     b.release();
   });
@@ -424,7 +429,7 @@ describe('every way to a connection', () => {
     guarded.release();
     const b = (await checkout(orgB)).client;
     await expectRefused(() => guarded.query(SET_TAG, [orgA]));
-    expect(() => guarded.release()).toThrow(RELEASED_TWICE);
+    expectIgnored(() => guarded.release());
     await expectIsolatedAndWriting(b, pid);
     b.release();
   });
@@ -498,6 +503,15 @@ describe('the handle', () => {
     expect(line).toContain('theLateCaller');
     for (const secret of [orgA, orgB, 'set_config', 'SELECT', DB.host, DB.database]) expect(line).not.toContain(secret);
   });
+});
+
+it('late releases and destroys of one checkout are logged once between them, with a reference and no workspace', async () => {
+  const { client } = await checkout(orgA);
+  client.release();
+  const { stream } = (client as unknown as Wire).connection;
+  for (const late of [() => client.release(), () => client.release(new Error(orgA)), () => stream.destroy(), () => client.release(true)]) expectIgnored(late);
+  expect(errorLog.mock.calls).toEqual([[expect.stringMatching(REFUSAL_LINE)]]);
+  for (const secret of [orgA, orgB, 'nothing was sent', DB.host]) expect(errorLog.mock.calls[0][0]).not.toContain(secret);
 });
 
 describe('static: no code outside config/database.ts can hold pg\'s own client', () => {

@@ -313,14 +313,23 @@ describe('installTenantTagReset -- tag cleared before a connection returns to th
     expect(querySpy).not.toHaveBeenCalled();
   });
 
-  it('double release still throws pg-pool\'s own error', async () => {
+  it('double release does nothing the second time, and is logged', async () => {
     const p = rolePool({ reset: true });
     const c = await p.connect();
     c.release();
-    expect(() => c.release()).toThrow('Release called on client which has already been released to the pool.');
+    const errorLog = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const before = [p.totalCount, p.idleCount];
+    expect(() => c.release()).not.toThrow();
+    expect([p.totalCount, p.idleCount]).toEqual(before);
+    expect(errorLog.mock.calls).toEqual([[expect.stringContaining('surface=database.released_connection')]]);
+    // Lent and returned as usual afterwards.
+    const next = await p.connect();
+    await next.query('SELECT 1');
+    next.release();
+    expect([p.totalCount, p.idleCount]).toEqual([1, 1]);
   });
 
-  it('double release of a TAGGED connection throws synchronously, causes no unhandled rejection, and returns the connection once', async () => {
+  it('double release of a TAGGED connection does nothing the second time, causes no unhandled rejection, and returns the connection once', async () => {
     const p = rolePool({ reset: true });
     const unhandled: unknown[] = [];
     const onUnhandled = (reason: unknown) => unhandled.push(reason);
@@ -330,7 +339,7 @@ describe('installTenantTagReset -- tag cleared before a connection returns to th
       await tag(c, orgA);
       const { pid } = await stateOf(c);
       c.release(); // reset now in flight
-      expect(() => c.release()).toThrow('Release called on client which has already been released to the pool.');
+      expect(() => c.release()).not.toThrow();
 
       // With max: 1 this resolves only once the in-flight reset has completed
       // and pg-pool's own release has run -- a second releaseToPool() from the
