@@ -15,7 +15,7 @@ import { ensureSharedFixtureTable } from './shared-fixture-tables';
 import nlQueryRoutes from '../nl-query.routes';
 import { NLQueryAnalyticsService } from '../../services/nl-query-analytics.service';
 import { setModelClientForTests } from '../../services/ai/model-client';
-import { setConnectionReaderForTests } from '../../services/ai/account-id-guard';
+import { setAccountReaderForTests } from '../../services/ai/account-id-guard';
 import { fakeModel, msg, textBlock } from '../../services/ai/__tests__/fake-model';
 
 const CONNECTED = '123456789012';
@@ -83,7 +83,7 @@ afterEach(async () => {
   expect(logs.join('\n')).not.toMatch(/111122223333|123456789012|1111-2222-3333/);
   jest.restoreAllMocks();
   setModelClientForTests(undefined);
-  setConnectionReaderForTests(undefined);
+  setAccountReaderForTests(undefined);
   await pool.query('DELETE FROM nl_query_analytics WHERE organization_id = ANY($1)', [[a.orgId, b.orgId]]);
 });
 afterAll(async () => {
@@ -162,7 +162,7 @@ describe('POST /nl-query/execute, end to end', () => {
     expect(payload).not.toMatch(/123456789012|1234 5678 9012/);
     await storedRows(a.orgId, 1);
 
-    setConnectionReaderForTests(async () => { throw new Error('down'); });
+    setAccountReaderForTests(async () => { throw new Error('down'); });
     const refused = modelAnswers(answer());
     const res = await ask(a, `other buckets of ${CONNECTED}`);
     expect(((await res.json()) as any).data.data.outcome).toBe('unavailable');
