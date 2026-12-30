@@ -1,5 +1,6 @@
 /** Shared by the remediation approvals suites: a workspace with an AWS account and an eligible finding, and fake read clients. Placeholders only. */
 import { Pool } from 'pg';
+import { LOW_ACTIVITY_RULE } from '../../../config/low-activity-rule';
 import { ISSUE_EC2_IDLE_INSTANCE } from '../../../config/optimization-rules';
 import { installTenantTagReset } from '../../../config/database';
 import { ensureSharedFixtureTable } from '../../../routes/__tests__/shared-fixture-tables';
@@ -78,7 +79,7 @@ export class Fixtures {
       `INSERT INTO cost_recommendations (organization_id, resource_id, resource_type, issue, severity, status, aws_region, potential_savings, metadata)
        VALUES ($1, $2, 'EC2', $3, 'MEDIUM', 'ACTIVE', $4, 50, $5) RETURNING id::text AS id`,
       [organizationId, instanceId, ISSUE_EC2_IDLE_INSTANCE, region, JSON.stringify({
-        rule_version: 2, low_activity: { evaluated_at: evaluatedAt, window_start: '2026-12-01T00:00:00.000Z', window_end: evaluatedAt, worst: { cpu_peak_percent: 2 } }, ...metadata,
+        rule_version: 2, rule: { id: LOW_ACTIVITY_RULE.id, version: LOW_ACTIVITY_RULE.version }, low_activity: { evaluated_at: evaluatedAt, window_start: '2026-12-01T00:00:00.000Z', window_end: evaluatedAt, worst: { cpu_peak_percent: 2 } }, ...metadata,
       })]);
     return rows[0].id;
   }
