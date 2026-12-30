@@ -7,7 +7,6 @@ import https from 'https';
 import fs from 'fs';
 import path from 'path';
 import helmet from 'helmet';
-import morgan from 'morgan';
 import routes from './routes';
 import apiKeysRouter from './routes/api-keys.routes'
 import webhooksRouter from './routes/webhooks.routes'
@@ -16,6 +15,8 @@ import githubAppWebhookRouter from './routes/github-app-webhook.routes'
 import githubAppConnectionRouter from './routes/github-app-connection.routes'
 import { errorHandler, notFoundHandler } from './middleware/error-handler';
 import { requestLogger } from './middleware/request-logger';
+import { developmentRequestLogger } from './middleware/development-request-logger';
+import { healthHandler } from './routes/health';
 import { requestLogContext } from './utils/request-log-context';
 import { corsMiddleware } from './middleware/cors';
 import { pool, testConnection } from './config/database';
@@ -37,6 +38,7 @@ import { WebSocketServer } from './websocket/server';
 import { validateEnv } from './config/validateEnv';
 import { launchStackStateLine } from './services/launch-stack';
 import { loadEnv } from './config/load-env';
+import { runtimeState, writeRuntimeState } from './config/runtime-state';
 import {
   isLocalStack,
   localDatabaseRoleRefusal,
@@ -77,7 +79,8 @@ console.log(launchStackStateLine());
 const app = express();
 app.set('trust proxy', 1); // Trust Nginx reverse proxy for correct client IP in rate limiting
 const PORT = process.env.PORT || 8080;
-const NODE_ENV = process.env.NODE_ENV || 'development';
+// Unset counts as production: only an explicit value turns a development behaviour on.
+const NODE_ENV = process.env.NODE_ENV || 'production';
 
 // Security middleware - Helmet with comprehensive configuration
 app.use(helmet({
@@ -125,9 +128,8 @@ applyBodyParsing(app);
 applyInputSanitizer(app);
 
 // Logging middleware
-if (NODE_ENV === 'development') {
-  app.use(morgan('dev'));
-}
+const developmentLogger = developmentRequestLogger(process.env.NODE_ENV);
+if (developmentLogger) app.use(developmentLogger);
 app.use(requestLogger);
 app.use(requestLogContext);
 
@@ -141,24 +143,7 @@ app.use('/api', standardRateLimiter);
 app.use(metricsRoutes);
 
 // Health check endpoint
-app.get('/health', async (req, res) => {
-  try {
-    await pool.query('SELECT 1');
-    res.json({
-      status: 'ok',
-      timestamp: new Date().toISOString(),
-      database: 'connected',
-      environment: NODE_ENV,
-    });
-  } catch (error) {
-    res.status(500).json({
-      status: 'error',
-      timestamp: new Date().toISOString(),
-      database: 'disconnected',
-      environment: NODE_ENV,
-    });
-  }
-});
+app.get('/health', healthHandler(pool));
 
 // Runtime release-identity endpoint (release-lifecycle contract, Phase 3A).
 // Deliberately separate from /health: this reports which build is actually
@@ -296,10 +281,13 @@ const startServer = async () => {
     app.set('wsServer', wsServer);
 
     const onListening = () => {
+      // For the deploy check (deploy/verify-production-mode.ts); compiled builds only,
+      // whatever their mode, so a wrong one is reported and not just missing.
+      if (__filename.endsWith('.js')) writeRuntimeState(__dirname, runtimeState(RELEASE_SHA));
       console.log('='.repeat(50));
       console.log(`🚀 Platform Portal API Server`);
       console.log('='.repeat(50));
-      console.log(`Environment: ${NODE_ENV}`);
+      console.log(`Environment: ${process.env.NODE_ENV || 'not set'}`);
       console.log(`Protocol: ${protocol.toUpperCase()}`);
       console.log(`Port: ${PORT}`);
       console.log(`Health check: ${protocol}://localhost:${PORT}/health`);
