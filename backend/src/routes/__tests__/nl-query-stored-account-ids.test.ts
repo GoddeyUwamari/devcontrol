@@ -154,6 +154,8 @@ describe('POST /nl-query/execute, end to end', () => {
     await pool.query(
       `INSERT INTO aws_accounts (org_id, role_arn, account_id, nickname, external_id, region, connected_at, status)
        VALUES ($1, $2, $3, 'main', 'ext', 'us-east-1', NOW(), 'active')`, [a.orgId, `arn:aws:iam::${CONNECTED}:role/x`, CONNECTED]);
+    // As connect does: the guard refuses a connection whose account isn't recorded here too.
+    await pool.query(`INSERT INTO workspace_aws_accounts (organization_id, aws_account_id, state, is_primary, first_seen_source) VALUES ($1, $2, 'connected', true, 'connect')`, [a.orgId, CONNECTED]);
     const fake = modelAnswers(answer());
     await ask(a, `buckets of ${CONNECTED} and 1234 5678 9012`);
     expect(fake.requests).toHaveLength(1);
