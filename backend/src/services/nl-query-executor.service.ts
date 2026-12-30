@@ -169,11 +169,14 @@ export class NLQueryExecutorService {
     };
   }
 
-  /** Ask AI itself couldn't run (no model, or the model call failed): unavailable, nothing queried. */
-  unavailableResult(): NLQueryResult {
-    const message = 'Ask AI is temporarily unavailable.';
+  /**
+   * Ask AI itself couldn't run (no model, or the model call failed): unavailable, nothing queried.
+   * `message` is the only text: the screens show `explanation` above it, so that stays empty
+   * (a second line contradicted the guard's "AI answers are paused" text).
+   */
+  unavailableResult(message = 'Ask AI is temporarily unavailable.'): NLQueryResult {
     return {
-      intent: { target: 'none', filters: {}, explanation: 'Ask AI is temporarily unavailable' },
+      intent: { target: 'none', filters: {}, explanation: '' },
       data: {
         type: 'none',
         outcome: 'unavailable',

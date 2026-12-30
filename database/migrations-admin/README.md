@@ -1833,3 +1833,57 @@ fails while another table refers to it) and deletes the `schema_migrations` row.
 It loses the row UUIDs, the first-seen and disconnect times and, after an account
 switch, **the only record of the former account's nickname and dates**: export
 those rows privately first. `aws_accounts` is not touched.
+
+## Classification -- `202701051200_save_old_aws_account_ids.sql`
+
+AI guard, older account IDs (D-2). One trigger,
+`aws_accounts_save_old_account_id` (`BEFORE INSERT OR DELETE OR UPDATE OF org_id,
+account_id, role_arn`, for each row), and its function
+`save_old_aws_account_id()` (`postgres`-owned, `SECURITY DEFINER`, pinned
+`search_path`, no `EXECUTE` for `PUBLIC`). Before a connection row is deleted or
+names another account, the old AWS account ID is saved in
+`workspace_aws_accounts` as `disconnected`, unless the workspace already has a
+row for it, which is then left as it is. The outbound AI guard
+(`backend/src/services/ai/account-id-guard.ts`) hides every ID in both tables.
+
+- Same transaction: if the ID can't be saved, the change is refused (`23000`,
+  with an error code and no account ID).
+- A new or changed row whose new account ID is missing or malformed is refused
+  (`23000`, no account ID in the error), in every workspace.
+- A row that already holds a missing or malformed ID can be corrected (the valid
+  new ID is saved) or deleted. Each logs one `WARNING`, reason only. After a
+  correction, run the reconciliation script and the consistency query: the saved
+  row says `disconnected` until then.
+- Only the ID is saved: no nickname, no end time, no change of primary. An
+  account switch records those itself, before it changes the connection.
+- Skipped: the demo workspace, closed workspaces, rows without a workspace.
+- Not covered: `TRUNCATE`, a disabled trigger, `session_replication_role =
+  'replica'`. Never use them on `aws_accounts`.
+
+One transaction, as `postgres`, 3 s lock timeout. Lock until COMMIT: `SHARE ROW
+EXCLUSIVE` on `aws_accounts`, so connects, closures and home-region changes wait
+briefly; reads don't. No table, column or row changes. Where `aws_accounts` does
+not exist (CI, a new local database) the function is created and nothing is
+attached.
+
+**Apply it, separately authorized, AFTER S2-1 is migrated and deployed** and
+`scripts/sql/older_aws_account_ids_check.sql` (read-only, counts only) has
+passed, and BEFORE merging the AI-guard release. No account switch before that
+release is deployed.
+
+### Rollback
+
+`202701051200_save_old_aws_account_ids_rollback.sql`, manual only, as
+`postgres`, in one transaction, **after** reverting the AI-guard release (deploy
+confirmed) and **before** `202701041200_create_workspace_aws_accounts_rollback.sql`:
+with the table gone and the trigger still there, every account change and every
+deletion of a connection row is refused.
+
+```bash
+psql -v ON_ERROR_STOP=1 --single-transaction -d <database> \
+  -f 202701051200_save_old_aws_account_ids_rollback.sql
+```
+
+It drops the trigger and the function (both checked for the migration's marker)
+and the `schema_migrations` row. Saved rows stay. Afterwards an old account ID is
+no longer saved: **no account switch** until the migration is applied again.

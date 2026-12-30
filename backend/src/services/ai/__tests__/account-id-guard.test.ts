@@ -1,11 +1,12 @@
 /**
  * The outbound account-ID guard (account-id-guard.ts) at the three places a
  * request is sent (model-client.ts), and through every AI feature. No network,
- * no database: a recording model client and a stubbed connection read.
+ * no database: a recording model client and a stubbed account read. The real read,
+ * with the trigger and concurrent account switches, is in account-id-guard.db.test.ts.
  */
 import fs from 'fs';
 import path from 'path';
-import { ACCOUNT_READ_TIMEOUT_MS, guardModelRequest, setConnectionReaderForTests, type ConnectionIdRow } from '../account-id-guard';
+import { ACCOUNT_READ_TIMEOUT_MS, guardModelRequest, setAccountReaderForTests, type ConnectionIdRow, type WorkspaceAccounts } from '../account-id-guard';
 import { AI_MODEL, runModel, ROUTE_CONFIG, setModelClientForTests, streamModelText, type AIRoute } from '../model-client';
 import type { ModelOutcome } from '../model-response';
 import { fakeModel, msg, textBlock } from './fake-model';
@@ -15,11 +16,18 @@ import { AIInsightsService } from '../../ai-insights.service';
 import { AnomalyAIService } from '../../anomaly-ai.service';
 import { ForecastAIService } from '../../forecast-ai.service';
 import { NLParserUnavailableError, NLQueryService } from '../../nl-query.service';
+import { ERROR_REFERENCE_PATTERN } from '../../error-reference';
+import { encodeUntrusted, UNTRUSTED_TEXT_MAX_CHARS } from '../evidence/render';
 import { chatCosts, evidenceBundle } from '../../__tests__/chat-context-fixtures';
+
+// The founder's text (config/public-error-messages.ts), written out here so a changed word fails.
+const TEXT_WITH_REFERENCE = new RegExp(`^AI answers are paused for this workspace because of a problem in DevControl's records of your connected AWS accounts\\. Contact support with the reference\\. Reference: (${ERROR_REFERENCE_PATTERN})\\.$`);
 
 const ORG = '11111111-1111-1111-1111-111111111111';
 const LIVE = '111122223333';
 const RETIRED = '444455556666';
+/** An account of someone the workspace has no record of: hidden inside ARNs only. */
+const UNKNOWN = '123456789012';
 /** A 12-digit YYYYMMDDHHMM stamp. Joined here: the literals guard allows no such run in source. */
 const STAMP = ['20261225', '1200'].join('');
 const row = (id: string | null, role: string | null = null): ConnectionIdRow => ({ account_id: id, role_arn: role });
@@ -36,13 +44,15 @@ beforeEach(() => {
 });
 afterEach(() => {
   setModelClientForTests(undefined);
-  setConnectionReaderForTests(undefined);
+  setAccountReaderForTests(undefined);
   jest.useRealTimers();
   jest.restoreAllMocks();
 });
 
-function connections(rows: ConnectionIdRow[]) {
-  setConnectionReaderForTests(async (organizationId) => { reads.push(organizationId); return rows; });
+/** The workspace's connections, and what workspace_aws_accounts holds: every connection's account, unless given. */
+function connections(rows: ConnectionIdRow[], over: Partial<WorkspaceAccounts> = {}) {
+  const recorded = rows.map((r) => r.account_id).filter((id) => /^\d{12}$/.test(id ?? ''));
+  setAccountReaderForTests(async (organizationId) => { reads.push(organizationId); return { demo: false, connections: rows, recorded, ...over }; });
 }
 function model(count = 1) {
   const fake = fakeModel(Array.from({ length: count }, () => ({ message: msg([textBlock('ok')]) })));
@@ -69,7 +79,7 @@ const SEND_POINTS: Array<[string, (content: string) => Promise<ModelOutcome>]> =
   ['runModel, create (Ask AI, summary, forecast, anomaly)', ran('anomaly')],
 ];
 
-describe.each(SEND_POINTS)('send point: %s', (_name, send) => {
+describe.each(SEND_POINTS)('send point: %s', (name, send) => {
   it('hides live and retired IDs; the call site did not (fails without the guard)', async () => {
     const fake = model();
     expect((await send(TEXT)).kind).toBe('text');
@@ -79,14 +89,19 @@ describe.each(SEND_POINTS)('send point: %s', (_name, send) => {
   });
 
   const failures: Array<[string, () => void, string]> = [
-    ['the account read fails', () => setConnectionReaderForTests(async () => { throw new Error(`connect failed for ${LIVE} on db.example.com`); }), 'read_failed'],
+    ['the account read fails', () => setAccountReaderForTests(async () => { throw new Error(`connect failed for ${LIVE} on db.example.com`); }), 'read_failed'],
     ['a connection whose account ID cannot be told', () => connections([row(LIVE), row('not-an-id')]), 'account_unknown'],
     ['a connection with no ID at all', () => connections([row(null)]), 'account_unknown'],
+    ['a malformed account ID, though its role names one', () => connections([row('ph-1', `arn:aws:iam::${LIVE}:role/x`)], { recorded: [LIVE] }), 'account_unknown'],
+    ['a malformed recorded ID', () => connections([row(LIVE)], { recorded: [LIVE, null] }), 'account_unknown'],
   ];
   it.each(failures)('%s: nothing is sent', async (_case, arrange, reason) => {
     arrange();
     const fake = model();
-    expect(await send(TEXT)).toEqual({ kind: 'error', code: 'privacy_guard', httpStatus: null, meta: null });
+    // A malformed ID gets a reference where the customer can read it: here, only on chat.
+    const publicError = { code: 'internal', reference: expect.any(String), text: expect.stringMatching(TEXT_WITH_REFERENCE) };
+    const referenced = reason === 'account_unknown' && name === 'streamModelText (chat)';
+    expect(await send(TEXT)).toEqual({ kind: 'error', code: 'privacy_guard', httpStatus: null, meta: null, ...(referenced ? { publicError } : {}) });
     expect(fake.requests).toHaveLength(0);
     // Codes only: no ID, no prompt text, no database message.
     const out = logs.join('\n');
@@ -97,7 +112,7 @@ describe.each(SEND_POINTS)('send point: %s', (_name, send) => {
 
   it('the account read never answers: refused after its limit, nothing is sent, no timer is left', async () => {
     jest.useFakeTimers();
-    setConnectionReaderForTests(() => new Promise(() => undefined));
+    setAccountReaderForTests(() => new Promise(() => undefined));
     const fake = model();
     const outcome = send(TEXT);
     await jest.advanceTimersByTimeAsync(ACCOUNT_READ_TIMEOUT_MS);
@@ -121,6 +136,13 @@ describe.each(SEND_POINTS)('send point: %s', (_name, send) => {
     expect(fake.requests).toHaveLength(1);
     expect(logs.join('\n')).not.toMatch(/\d{12}|echo/);
   });
+});
+
+it.each(Object.keys(ROUTE_CONFIG) as AIRoute[])("route %s: the account of an ARN is hidden though the workspace doesn't know it", async (route) => {
+  const fake = model();
+  const outcome = await (route === 'chat' ? streamed : ran(route))(`arn:aws:iam::${UNKNOWN}:role/x, arn:aws:sqs:us-east-1:${UNKNOWN}:jobs`);
+  expect(outcome.kind).toBe('text');
+  expect(fake.requests[0].body.messages[0].content).toBe('arn:aws:iam::…9012:role/x, arn:aws:sqs:us-east-1:…9012:jobs');
 });
 
 describe('guardModelRequest', () => {
@@ -169,9 +191,71 @@ describe('guardModelRequest', () => {
       .rejects.toMatchObject({ reason: 'id_left' });
   });
 
-  it("a malformed account_id is not fatal when the connection's role names the account", async () => {
-    connections([row('ph-1', `arn:aws:iam::${LIVE}:role/x`)]);
+  it('an account only workspace_aws_accounts knows (the connection was switched) is hidden', async () => {
+    connections([row(LIVE)], { recorded: [LIVE, RETIRED] });
+    expect((await guardModelRequest(ORG, request({ system: TEXT }))).system).toBe(MASKED);
+    connections([], { recorded: [RETIRED] });
+    expect((await guardModelRequest(ORG, request({ system: `logs-${RETIRED}` }))).system).toBe('logs-…6666');
+  });
+
+  it("the demo's placeholder connection, which the table refuses, is no mismatch", async () => {
+    connections([row(LIVE)], { recorded: [], demo: true });
     expect((await guardModelRequest(ORG, request({ system: LIVE }))).system).toBe('ending 3333');
+  });
+
+  it.each([
+    [`arn:aws:iam::${UNKNOWN}:role/x`, 'arn:aws:iam::…9012:role/x'],
+    [`arn:aws-us-gov:sqs:us-gov-west-1:${UNKNOWN}:jobs`, 'arn:aws-us-gov:sqs:us-gov-west-1:…9012:jobs'],
+    [`arn:aws:logs:*:${UNKNOWN}:*`, 'arn:aws:logs:*:…9012:*'],
+    [`arn%3Aaws%3Aiam%3A%3A${UNKNOWN}%3Arole`, 'arn%3Aaws%3Aiam%3A%3A…9012%3Arole'],
+    ['arn:aws:sqs:us-east-1:12345678901…', 'arn:aws:sqs:us-east-1:…'],
+    ['arn:aws:sqs:us-east-1:1…', 'arn:aws:sqs:us-east-1:…'],
+    ['arn:aws:s3:::logs-2026', 'arn:aws:s3:::logs-2026'],
+  ])("the account of an ARN is hidden though the workspace doesn't know it: %s", async (text, expected) => {
+    expect((await guardModelRequest(ORG, request({ system: `see ${text}` }))).system).toBe(`see ${expected}`);
+  });
+
+  it('D-5, accepted until S2-2: the same unknown account in a plain name is NOT hidden', async () => {
+    expect((await guardModelRequest(ORG, request({ system: `logs-${UNKNOWN}` }))).system).toBe(`logs-${UNKNOWN}`);
+  });
+
+  it('an ARN with an account in a place that cannot be changed (an object key) is refused', async () => {
+    await expect(guardModelRequest(ORG, request({ tools: [{ name: 't', input_schema: { type: 'object', properties: { [`arn:aws:iam::${UNKNOWN}:role/x`]: {} } } }] })))
+      .rejects.toMatchObject({ reason: 'id_left' });
+  });
+
+  describe('an ID cut off by the 200-character limit (D-3)', () => {
+    it.each([...Array(12).keys()].map((i) => i + 1))('%i of its digits before the cut', async (digits) => {
+      const name = `${'x'.repeat(UNTRUSTED_TEXT_MAX_CHARS - 1 - digits)}-${RETIRED}-logs`;
+      const evidence = encodeUntrusted([{ field: 'bucket', text: name }]);
+      expect(evidence).toContain(`-${RETIRED.slice(0, digits)}…`);
+      const sent = (await guardModelRequest(ORG, request({ system: evidence }))).system as string;
+      // Four digits or fewer aren't told apart from other numbers; a whole ID is shortened as usual.
+      const left = digits <= 4 ? RETIRED.slice(0, digits) : digits === 12 ? '…6666' : '';
+      expect(sent).toBe(evidence.replace(`${RETIRED.slice(0, digits)}…`, `${left}…`));
+    });
+
+    it.each(['4444-5555-66…', '4444-5555-…', '4444 5555 666…', '4444%2D5555%2…', '4444-5…'])('in groups: %s', async (cut) => {
+      const sent = (await guardModelRequest(ORG, request({ system: `is ${cut}` }))).system as string;
+      expect(sent).toMatch(/^is [-\s%2]*…$/);
+    });
+
+    it('other cut numbers, and digits that are not at a cut, stay', async () => {
+      const text = 'a-20261225…, a-44445666…, a-944445555…, a-44445555, a-44445555-x…';
+      expect((await guardModelRequest(ORG, request({ system: text }))).system).toBe(text);
+    });
+
+    it('left in an object key: refused', async () => {
+      await expect(guardModelRequest(ORG, request({ tools: [{ name: 't', input_schema: { type: 'object', properties: { 'x-44445555666…': {} } } }] })))
+        .rejects.toMatchObject({ reason: 'id_left' });
+    });
+  });
+
+  it('the budget is the clock\'s: a set that arrived too late is refused even if the timer has not run', async () => {
+    let now = 0;
+    jest.spyOn(performance, 'now').mockImplementation(() => now);
+    setAccountReaderForTests(async () => { now = ACCOUNT_READ_TIMEOUT_MS + 1; return { demo: false, connections: [], recorded: [] }; });
+    await expect(guardModelRequest(ORG, request())).rejects.toMatchObject({ reason: 'read_timeout' });
   });
 
   it('no organization: refused before anything is read', async () => {
@@ -211,13 +295,13 @@ const reportData: any = { organizationId: ORG, reportType: 'weekly_summary', dat
 const askChat = (content: string) => new AIChatService(stubPool).chatSync([{ role: 'user', content }], chatContext, ORG);
 
 describe('every feature is guarded, and falls back when the guard refuses', () => {
-  it('assistant: a retired account typed with dashes is hidden; refused: the error reply', async () => {
+  it('assistant: a retired account typed with dashes is hidden; refused: the reply says why', async () => {
     const fake = model();
     await askChat('Is 4444-5555-6666 still billed?');
     expect(fake.requests[0].body.messages[0].content).toContain('User question: Is ending 6666 still billed?');
     connections([row(null)]);
     const refused = model();
-    expect(await askChat('q')).toBe(CHAT_ERROR_REPLY);
+    expect(await askChat('q')).toMatch(TEXT_WITH_REFERENCE);
     expect(refused.requests).toHaveLength(0);
   });
 
@@ -272,6 +356,112 @@ describe('every feature is guarded, and falls back when the guard refuses', () =
   });
 });
 
+describe('the two account tables disagree (D-4): nothing is sent, and the customer gets a reference that is in the log', () => {
+  const DISAGREE: Array<[string, () => void]> = [
+    ["a connection's account is not recorded", () => connections([row(LIVE)], { recorded: [RETIRED] })],
+    ["the account of a connection's role is not recorded", () => connections([row(LIVE, `arn:aws:iam::${RETIRED}:role/x`)], { recorded: [LIVE] })],
+  ];
+  const loggedReference = (surface = 'ai_account_tables_disagree', reason = 'accounts_disagree') => {
+    const lines = logs.filter((l) => l.startsWith('[ErrorReference]'));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain(`org=${ORG}`);
+    expect(lines[0]).toContain(`surface=${surface} code=internal `);
+    expect(logs.join('\n')).toContain(`"reason":"${reason}"`);
+    // The IDs themselves, not any 12 digits: the line has a stack frame, whose path can hold some.
+    expect(logs.join('\n')).not.toMatch(new RegExp(`${LIVE}|${RETIRED}|arn:`));
+    return /reference=(\S+)/.exec(lines[0])![1];
+  };
+
+  it.each(DISAGREE)('assistant: %s', async (_name, arrange) => {
+    arrange();
+    const fake = model();
+    const reply = await askChat('q');
+    expect(TEXT_WITH_REFERENCE.exec(reply)?.[1]).toBe(loggedReference());
+    expect(fake.requests).toHaveLength(0);
+  });
+
+  it.each(DISAGREE)('Ask AI: %s', async (_name, arrange) => {
+    arrange();
+    const fake = model();
+    const error = await new NLQueryService(stubPool).parseQuery('buckets', ORG).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(NLParserUnavailableError);
+    expect(TEXT_WITH_REFERENCE.exec((error as NLParserUnavailableError).customerText ?? '')?.[1]).toBe(loggedReference());
+    expect(fake.requests).toHaveLength(0);
+  });
+
+  it('report, summary, anomaly and forecast: their existing fallback without AI text, and the logged reference', async () => {
+    const features: Array<[() => Promise<unknown>, unknown]> = [
+      [() => new AIReportGeneratorService(stubPool).generateWeeklyReport({ ...reportData, sections: {} }), { wasFallback: true, fallbackReason: 'error_privacy_guard' }],
+      [() => new AIInsightsService().summarizeDashboard('Facts', ORG), { fields: null, source: 'ai_unavailable', notSent: true }],
+      [() => new ForecastAIService().analyzeForecast(forecast), { aiSummarySource: 'template' }],
+      [async () => ({ title: (await new AnomalyAIService().explainAnomalies([anomaly]))[0]?.title ?? anomaly.title }), { title: 'Statistical title' }],
+    ];
+    for (const [run, expected] of features) {
+      logs = [];
+      connections([row(LIVE)], { recorded: [] });
+      const fake = model();
+      expect(await run()).toMatchObject(expected as object);
+      expect(fake.requests).toHaveLength(0);
+      loggedReference();
+    }
+  });
+
+  // One digit short: still nearly a whole ID, so it must not reach the log either.
+  const SHORT = LIVE.slice(0, 11);
+  const MALFORMED: Array<[string, () => void]> = [
+    ["a connection's ID is malformed", () => connections([row(SHORT)])],
+    ["a connection's ID is missing", () => connections([row(null)])],
+    ['a recorded ID is malformed', () => connections([row(LIVE)], { recorded: [LIVE, SHORT] })],
+  ];
+  it.each(MALFORMED)('assistant and Ask AI, malformed account ID: the same text, with the logged reference, and nothing is sent: %s', async (_name, arrange) => {
+    arrange();
+    const chat = model();
+    const reply = await askChat('q');
+    expect(TEXT_WITH_REFERENCE.exec(reply)?.[1]).toBe(loggedReference('ai_account_id_malformed', 'account_unknown'));
+    expect(logs.join('\n')).not.toContain(SHORT);
+    expect(chat.requests).toHaveLength(0);
+    logs = [];
+    const askAi = model();
+    const error = await new NLQueryService(stubPool).parseQuery('buckets', ORG).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(NLParserUnavailableError);
+    expect(TEXT_WITH_REFERENCE.exec((error as NLParserUnavailableError).customerText ?? '')?.[1]).toBe(loggedReference('ai_account_id_malformed', 'account_unknown'));
+    expect(logs.join('\n')).not.toContain(SHORT);
+    expect(askAi.requests).toHaveLength(0);
+  });
+
+  it.each((Object.keys(ROUTE_CONFIG) as AIRoute[]).filter((route) => route !== 'chat' && route !== 'nl_parse'))('route %s, malformed account ID: no reference, as before', async (route) => {
+    connections([row(null)]);
+    const fake = model();
+    expect(await ran(route)('q')).toEqual({ kind: 'error', code: 'privacy_guard', httpStatus: null, meta: null });
+    expect(fake.requests).toHaveLength(0);
+    expect(logs.join('\n')).not.toContain('[ErrorReference]');
+  });
+
+  const OTHER_STOPS: Array<[string, string, () => void]> = [
+    ['the read timed out', 'read_timeout', () => {
+      let now = 0;
+      jest.spyOn(performance, 'now').mockImplementation(() => now);
+      setAccountReaderForTests(async () => { now = ACCOUNT_READ_TIMEOUT_MS + 1; return { demo: false, connections: [], recorded: [] }; });
+    }],
+    ['the read failed', 'read_failed', () => setAccountReaderForTests(async () => { throw new Error('connect failed'); })],
+  ];
+  it.each(OTHER_STOPS)('any other stop keeps its usual reply, not the paused text, and logs no reference: %s', async (_name, reason, arrange) => {
+    arrange();
+    const chat = model();
+    expect(await askChat('q')).toBe(CHAT_ERROR_REPLY);
+    expect(chat.requests).toHaveLength(0);
+    arrange();
+    const askAi = model();
+    const error = await new NLQueryService(stubPool).parseQuery('buckets', ORG).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(NLParserUnavailableError);
+    // No text of its own: the route answers "Ask AI is temporarily unavailable." (nl-query-execute-route.test.ts).
+    expect((error as NLParserUnavailableError).customerText).toBeUndefined();
+    expect(askAi.requests).toHaveLength(0);
+    expect(logs.filter((l) => l.includes(`"reason":"${reason}"`))).toHaveLength(2);
+    expect(logs.join('\n')).not.toContain('[ErrorReference]');
+  });
+});
+
 describe('nothing can go around the guard', () => {
   const SRC = path.join(__dirname, '..', '..', '..');
   const files = (dir: string): string[] => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
@@ -295,9 +485,11 @@ describe('nothing can go around the guard', () => {
     expect(found).toEqual([path.join('services', 'ai', 'model-client.ts')]);
   });
 
-  it('the account read has no status filter and names the organization', () => {
+  it('the account read takes both tables in one statement, without a status or state filter, for the organization only', () => {
     const guard = code(path.join(SRC, 'services', 'ai', 'account-id-guard.ts'));
-    expect(guard).toContain("'SELECT account_id, role_arn FROM aws_accounts WHERE org_id = $1', [organizationId]");
+    expect(guard).toContain('FROM aws_accounts a WHERE a.org_id = $1::uuid) AS connections');
+    expect(guard).toContain('FROM workspace_aws_accounts w WHERE w.organization_id = $1::uuid) AS recorded`');
+    expect(guard.match(/client\.query\(READ_ACCOUNTS_SQL/g)).toHaveLength(1);
     expect(Object.keys(ROUTE_CONFIG)).toHaveLength(6);
   });
 });

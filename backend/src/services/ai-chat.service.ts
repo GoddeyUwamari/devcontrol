@@ -733,7 +733,8 @@ ${renderEvidence(context.evidence, { except: CHAT_FORMATTED_PROVIDERS, style: 'p
    *     answer never reads as complete;
    *   - a refusal: CHAT_REFUSAL_REPLY (after any text already streamed);
    *   - an empty answer, an unexpected response or a failed call:
-   *     CHAT_ERROR_REPLY (after any text already streamed).
+   *     CHAT_ERROR_REPLY (after any text already streamed), or, when the
+   *     failure has a reference, the approved text that gives it.
    */
   async *chat(
     messages: ChatMessage[],
@@ -774,7 +775,8 @@ ${renderEvidence(context.evidence, { except: CHAT_FORMATTED_PROVIDERS, style: 'p
 
     if (outcome.kind === 'text') return;
     const separator = streamedText ? '\n\n' : '';
-    const reply = outcome.kind === 'truncated' ? CHAT_TRUNCATED_NOTICE : outcome.kind === 'refused' ? CHAT_REFUSAL_REPLY : CHAT_ERROR_REPLY;
+    const reply = outcome.kind === 'truncated' ? CHAT_TRUNCATED_NOTICE : outcome.kind === 'refused' ? CHAT_REFUSAL_REPLY
+      : outcome.kind === 'error' && outcome.publicError ? outcome.publicError.text : CHAT_ERROR_REPLY;
     yield `${separator}${reply}`;
   }
 

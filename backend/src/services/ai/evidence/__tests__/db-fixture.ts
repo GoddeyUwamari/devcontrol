@@ -119,6 +119,11 @@ export class EvidenceDb {
        VALUES ($1, $2, $3, 'fixture-external-id', 'us-east-1', NOW(), 'active')`,
       [id, `arn:aws:iam::${accountId}:role/fixture-devcontrol`, accountId]
     );
+    // As connect does: the outbound AI guard refuses a connection whose account isn't recorded here too.
+    await this.admin.query(
+      `INSERT INTO workspace_aws_accounts (organization_id, aws_account_id, state, is_primary, first_seen_source) VALUES ($1, $2, 'connected', true, 'connect')`,
+      [id, accountId]
+    );
     // One statement, so both regions belong to the same (latest) region list.
     await this.admin.query(
       `INSERT INTO aws_account_regions (organization_id, aws_account_id, region, enabled, last_listed_at, last_scan_status, last_scan_finished_at, last_success_at)

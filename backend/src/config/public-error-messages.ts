@@ -84,5 +84,14 @@ export function publicErrorMessage(code: PublicErrorCode): string {
   }
 }
 
+/**
+ * Chat and Ask AI, when the account-ID guard stops AI because the workspace's two AWS
+ * account tables disagree or an account ID in them is malformed (founder rulings of
+ * 2026-12-30, exact text). Trying again doesn't help, so it isn't the 'internal' text.
+ * Not a code: the log line keeps 'internal'.
+ */
+export const aiAccountTablesDisagreeLine = (reference: string): string =>
+  `AI answers are paused for this workspace because of a problem in DevControl's records of your connected AWS accounts. Contact support with the reference. Reference: ${reference}.`;
+
 /** The line an old remediation log ends with when some of it is not shown (founder decision D3, exact text). */
 export const hiddenDetailsLine = (reference: string): string => `Some details were hidden for security. Reference: ${reference}.`;

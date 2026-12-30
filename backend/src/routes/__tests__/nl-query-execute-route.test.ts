@@ -21,6 +21,8 @@ jest.mock('@anthropic-ai/sdk', () => ({
 const mockTierByOrg: Record<string, string> = {};
 const mockCalls: Array<{ sql: string; params: unknown[] }> = [];
 let mockFailResources = false;
+let mockConnections: unknown[] = [];
+let mockGuardRead: (() => Promise<never>) | null = null;
 
 jest.mock('../../config/database', () => {
   const actual = jest.requireActual('../../config/database');
@@ -37,7 +39,13 @@ jest.mock('../../config/database', () => {
     }
     return { rows: [] };
   });
-  return { ...actual, pool: { query, connect: jest.fn() } };
+  // The outbound guard reads the workspace's account IDs on a connection of its own, before the question goes to the
+  // model (account-id-guard.ts): none here.
+  const guardClient = {
+    query: jest.fn(async (sql: string) => (/AS recorded$/.test(sql) ? mockGuardRead ? mockGuardRead() : { rows: [{ workspace_set: true, demo: false, connections: mockConnections, recorded: [] }] } : { rows: [] })),
+    release: jest.fn(),
+  };
+  return { ...actual, pool: { query, connect: jest.fn(async () => guardClient) } };
 });
 
 jest.mock('../../middleware/auth.middleware', () => ({
@@ -113,9 +121,7 @@ const reply = (target: string, filters = 'null', period = 'none', confidence = '
   `TARGET: ${target}\nACTION: filter\nFILTERS: ${filters}\nEXPLANATION: model-written text\nCONFIDENCE: ${confidence}\nPERIOD: ${period}`;
 
 /** Every tenant-data query the request made (not the plan-tier lookup or query-analytics logging). */
-/** The outbound guard's read of the workspace's own account IDs, before the question goes to the model (account-id-guard.ts). */
-const GUARD_READ = 'SELECT account_id, role_arn FROM aws_accounts WHERE org_id = $1';
-const dataQueries = () => mockCalls.filter(c => !c.sql.includes('subscription_tier') && !c.sql.includes('nl_query_analytics') && c.sql !== GUARD_READ);
+const dataQueries = () => mockCalls.filter(c => !c.sql.includes('subscription_tier') && !c.sql.includes('nl_query_analytics'));
 
 async function ask(query: string, org = PRO_ORG, extraBody: object = {}) {
   const res = await fetch(`${baseUrl}/api/nl-query/execute`, {
@@ -147,6 +153,12 @@ function expectRefusedWithoutQuery(body: any, outcome: 'not_supported' | 'unavai
   expect(mockGatherCostContext).not.toHaveBeenCalled();
 }
 
+/** The screens show intent.explanation above data.summary: with the first empty, `message` is the only text (founder ruling L3). */
+function expectOneMessage(body: any, message: string) {
+  expect([body.data.intent.explanation, body.data.data.summary]).toEqual(['', message]);
+  if (message !== 'Ask AI is temporarily unavailable.') expect(JSON.stringify(body)).not.toMatch(/temporarily unavailable/i);
+}
+
 describe('plan enforcement (real requirePro)', () => {
   it('non-Pro is denied with 402 and nothing is executed', async () => {
     modelReplies(reply('infrastructure', '{"resourceType": "ec2", "status": "running"}'));
@@ -166,6 +178,48 @@ describe('plan enforcement (real requirePro)', () => {
 });
 
 describe('the keyword fallback is retired (re-review item 1)', () => {
+  it.each([
+    ['the workspace\'s account tables disagree (D-4)', '111122223333', 'ai_account_tables_disagree'],
+    ['a malformed account ID', '11112222333', 'ai_account_id_malformed'],
+  ])('%s: not sent to the model, and the answer gives the logged reference', async (_name, accountId, surface) => {
+    mockConnections = [{ account_id: accountId, role_arn: null }];
+    mockModelCreate.mockClear();
+    (console.error as unknown as jest.Mock).mockClear();
+    try {
+      const { status, body } = await ask('show my ec2 instances');
+      expect(status).toBe(200);
+      expectRefusedWithoutQuery(body, 'unavailable');
+      const shown = /^AI answers are paused for this workspace because of a problem in DevControl's records of your connected AWS accounts\. Contact support with the reference\. Reference: (DC-[A-Z]{12})\.$/.exec(body.data.data.summary);
+      const logged = (console.error as unknown as jest.Mock).mock.calls.map(([line]) => String(line)).filter((line) => line.startsWith('[ErrorReference]'));
+      expect(logged).toHaveLength(1);
+      expect(logged[0]).toContain(` surface=${surface} code=internal `);
+      expect(logged[0]).not.toContain(accountId);
+      expect(shown?.[1]).toBe(/ reference=(\S+) /.exec(logged[0])![1]);
+      expectOneMessage(body, body.data.data.summary);
+      expect(mockModelCreate).not.toHaveBeenCalled();
+    } finally {
+      mockConnections = [];
+    }
+  });
+
+  it.each<[string, () => void]>([
+    ['the read times out', () => { mockGuardRead = () => new Promise<never>(() => undefined); }],
+    ['the read fails', () => { mockGuardRead = async () => { throw new Error('connect failed'); }; }],
+  ])('any other guard stop keeps the usual answer, and nothing is sent: %s', async (_name, arrange) => {
+    mockModelCreate.mockClear();
+    arrange();
+    try {
+      const { status, body } = await ask('show my ec2 instances');
+      expect(status).toBe(200);
+      expectRefusedWithoutQuery(body, 'unavailable');
+      expectOneMessage(body, 'Ask AI is temporarily unavailable.');
+      expect(mockModelCreate).not.toHaveBeenCalled();
+    } finally {
+      mockGuardRead = null;
+      mockConnections = [];
+    }
+  });
+
   it('a model error is "Ask AI is temporarily unavailable" -- no keyword answer, no query', async () => {
     const { status, body } = await ask('show running ec2 instances');
     expect(status).toBe(200);

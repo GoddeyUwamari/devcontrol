@@ -26,6 +26,7 @@
  */
 
 import Anthropic from '@anthropic-ai/sdk';
+import type { PublicError } from '../error-reference';
 
 export interface ModelResponseMeta {
   /** The response's stop_reason as sent, or null when there was none. */
@@ -67,7 +68,8 @@ export type ModelOutcome =
   | { kind: 'refused'; category: string | null; meta: ModelResponseMeta }
   | { kind: 'empty'; meta: ModelResponseMeta }
   | { kind: 'malformed'; reason: 'no_content_array' | 'tool_use_without_tool_block'; meta: ModelResponseMeta }
-  | { kind: 'error'; code: ModelErrorCode; httpStatus: number | null; meta: null };
+  /** publicError: set when the server log holds a reference the customer should be given (error-reference.ts), with the approved text that gives it. */
+  | { kind: 'error'; code: ModelErrorCode; httpStatus: number | null; meta: null; publicError?: PublicError & { text: string } };
 
 /** Stop reasons that end a finished turn. Anything else that is not a refusal is an incomplete answer. */
 const FINISHED_STOP_REASONS = new Set<string | null>(['end_turn', 'stop_sequence', 'tool_use', null]);

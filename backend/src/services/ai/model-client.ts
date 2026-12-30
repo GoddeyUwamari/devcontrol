@@ -36,6 +36,8 @@
  */
 
 import Anthropic from '@anthropic-ai/sdk';
+import { aiAccountTablesDisagreeLine } from '../../config/public-error-messages';
+import { reportError } from '../error-reference';
 import { AccountIdGuardError, guardModelRequest } from './account-id-guard';
 import {
   classifyModelError,
@@ -183,10 +185,20 @@ export function logModelCall(entry: ModelCallLogEntry): void {
 const NOT_CONFIGURED: ModelOutcome = { kind: 'error', code: 'not_configured', httpStatus: null, meta: null };
 const DEADLINE_PASSED_OUTCOME: ModelOutcome = { kind: 'error', code: 'timeout', httpStatus: null, meta: null };
 
-/** Nothing was sent: the account-ID guard refused the request. Logs the reason's code, once. */
-function guardRefusal(route: AIRoute, error: AccountIdGuardError): ModelOutcome {
+/**
+ * Nothing was sent: the account-ID guard refused the request. Logs the reason's
+ * code, once. When the workspace's two account tables disagree (D-4), every AI
+ * request stops until someone repairs them, so that also gets a reference: one
+ * log line that support can find by the reference the customer reads. So does a
+ * malformed account ID, but only on the routes that show it (chat and Ask AI).
+ */
+function guardRefusal(route: AIRoute, organizationId: string, error: AccountIdGuardError): ModelOutcome {
   console.warn('[AI Guard] request not sent', JSON.stringify({ route, reason: error.reason }));
-  return { kind: 'error', code: 'privacy_guard', httpStatus: null, meta: null };
+  const refused = { kind: 'error', code: 'privacy_guard', httpStatus: null, meta: null } as const;
+  const malformedId = error.reason === 'account_unknown' && (route === 'chat' || route === 'nl_parse');
+  if (error.reason !== 'accounts_disagree' && !malformedId) return refused;
+  const reported = reportError(malformedId ? 'ai_account_id_malformed' : 'ai_account_tables_disagree', error, { code: 'internal', context: { org: organizationId, aiRoute: route } });
+  return { ...refused, publicError: { ...reported, text: aiAccountTablesDisagreeLine(reported.reference) } };
 }
 
 type ModelStream = ReturnType<ModelClient['messages']['stream']>;
@@ -246,7 +258,7 @@ async function requestMessage(route: AIRoute, input: ModelRequestInput): Promise
       stream?.abort();
       return DEADLINE_PASSED_OUTCOME;
     }
-    if (error instanceof AccountIdGuardError) return guardRefusal(route, error);
+    if (error instanceof AccountIdGuardError) return guardRefusal(route, input.organizationId, error);
     return classifyModelError(error);
   } finally {
     deadline.clear();
@@ -333,7 +345,7 @@ export async function* streamModelText(
           stream?.abort();
           outcome = DEADLINE_PASSED_OUTCOME;
         } else if (error instanceof AccountIdGuardError) {
-          outcome = guardRefusal(route, error);
+          outcome = guardRefusal(route, input.organizationId, error);
         } else {
           outcome = classifyModelError(error);
         }

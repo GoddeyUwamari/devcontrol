@@ -8,7 +8,7 @@
 import { collectSection, type ContextSection } from '../../../ai-context-contract';
 import { AISummaryService, type DashboardSections } from '../../../ai-summary.service';
 import { AIInsightsService, DASHBOARD_SUMMARY_TOOL_NAME, type SummarySource } from '../../../ai-insights.service';
-import { ACCOUNT_READ_TIMEOUT_MS, setConnectionReaderForTests } from '../../account-id-guard';
+import { ACCOUNT_READ_TIMEOUT_MS, setAccountReaderForTests } from '../../account-id-guard';
 import { setModelClientForTests } from '../../model-client';
 import { fakeModel, msg, toolBlock } from '../../__tests__/fake-model';
 import type { EvidenceBundle, ProviderResult } from '../types';
@@ -116,7 +116,7 @@ describe('who wrote the summary (L4)', () => {
     });
     afterEach(() => {
       setModelClientForTests(undefined);
-      setConnectionReaderForTests(undefined);
+      setAccountReaderForTests(undefined);
       jest.useRealTimers();
     });
 
@@ -127,14 +127,14 @@ describe('who wrote the summary (L4)', () => {
       jest.useFakeTimers();
       const fake = fakeModel([written]);
       setModelClientForTests(fake.client);
-      setConnectionReaderForTests(lookup);
+      setAccountReaderForTests(lookup);
       const service = new AISummaryService();
       const refused = service.getSummary(ORG);
       await jest.advanceTimersByTimeAsync(ACCOUNT_READ_TIMEOUT_MS);
       expect(await refused).toMatchObject({ summarySource: 'ai_unavailable', aiGeneratedAt: null });
       expect(fake.requests).toHaveLength(0);
 
-      setConnectionReaderForTests(async () => []);
+      setAccountReaderForTests(async () => ({ demo: false, connections: [], recorded: [] }));
       expect(await service.getSummary(ORG)).toMatchObject({ summarySource: 'ai_written', overallHealth: { score: 80, context: 'steady' } });
       expect((await service.getSummary(ORG)).summarySource).toBe('ai_written');
       expect(fake.requests).toHaveLength(1); // the good answer is cached as before
@@ -143,7 +143,7 @@ describe('who wrote the summary (L4)', () => {
     it('a provider error is still cached: one request', async () => {
       const fake = fakeModel([{ error: new Error('provider down') }, written]);
       setModelClientForTests(fake.client);
-      setConnectionReaderForTests(async () => []);
+      setAccountReaderForTests(async () => ({ demo: false, connections: [], recorded: [] }));
       const service = new AISummaryService();
       expect((await service.getSummary(ORG)).summarySource).toBe('ai_unavailable');
       expect((await service.getSummary(ORG)).summarySource).toBe('ai_unavailable');
