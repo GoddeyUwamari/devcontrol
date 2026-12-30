@@ -91,7 +91,8 @@ export function publicDiscoveryErrorMessage(errorMessage: string | null | undefi
       : OLD_DISCOVERY_FAILED_MESSAGES.includes(part.text) ? publicErrorMessage('unspecified') : part.text;
     if (!out.includes(shown)) out.push(shown);
   }
-  return out.join(SEPARATOR);
+  // Each part is whole sentences, so a space joins them; SEPARATOR is only how they are stored.
+  return out.join(' ');
 }
 
 type StoredPart = { kind: 'coded' | 'approved' | 'step'; text: string };

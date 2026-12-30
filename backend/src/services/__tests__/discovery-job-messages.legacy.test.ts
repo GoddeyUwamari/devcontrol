@@ -36,8 +36,8 @@ describe('a failed scan stored by an earlier release (D5)', () => {
 
   it.each(OLD_DISCOVERY_FAILED_MESSAGES.map((m) => [m]))('%s', (old) => {
     expect(publicDiscoveryErrorMessage(old)).toBe(EARLIER);
-    expect(publicDiscoveryErrorMessage(`${old}; ${PLATFORM_AWS_UNAVAILABLE_MESSAGE}`)).toBe(`${EARLIER}; ${PLATFORM_AWS_UNAVAILABLE_MESSAGE}`);
-    expect(publicDiscoveryErrorMessage(`${old}; EC2: AccessDenied arn:aws:iam::123456789012:role/x`)).toBe(`${EARLIER}; ${DISCOVERY_STEPS_INCOMPLETE_MESSAGE}`);
+    expect(publicDiscoveryErrorMessage(`${old}; ${PLATFORM_AWS_UNAVAILABLE_MESSAGE}`)).toBe(`${EARLIER} ${PLATFORM_AWS_UNAVAILABLE_MESSAGE}`);
+    expect(publicDiscoveryErrorMessage(`${old}; EC2: AccessDenied arn:aws:iam::123456789012:role/x`)).toBe(`${EARLIER} ${DISCOVERY_STEPS_INCOMPLETE_MESSAGE}`);
     // The old text with something appended (no separator) is not the old text.
     expect(publicDiscoveryErrorMessage(`${old} arn:aws:iam::123456789012:role/x`)).toBe(DISCOVERY_STEPS_INCOMPLETE_MESSAGE);
   });

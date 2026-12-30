@@ -93,13 +93,13 @@ describe('publicDiscoveryErrorMessage (pure)', () => {
 
   it('keeps approved segments, replaces every raw one, and states the replacement once', () => {
     const stored = [RAW_PROVIDER, COST_NO_CHECK_COMPLETED_MESSAGE, RAW_SQL, RAW_STACK].join('; ');
-    expect(publicDiscoveryErrorMessage(stored)).toBe(`${DISCOVERY_STEPS_INCOMPLETE_MESSAGE}; ${COST_NO_CHECK_COMPLETED_MESSAGE}`);
+    expect(publicDiscoveryErrorMessage(stored)).toBe(`${DISCOVERY_STEPS_INCOMPLETE_MESSAGE} ${COST_NO_CHECK_COMPLETED_MESSAGE}`);
   });
 
   it('an approved message that contains the separator itself survives between raw segments', () => {
     expect(PLATFORM_AWS_UNAVAILABLE_MESSAGE).toContain('; ');
     const stored = [RAW_ARN, PLATFORM_AWS_UNAVAILABLE_MESSAGE, RAW_STACK].join('; ');
-    expect(publicDiscoveryErrorMessage(stored)).toBe(`${DISCOVERY_STEPS_INCOMPLETE_MESSAGE}; ${PLATFORM_AWS_UNAVAILABLE_MESSAGE}`);
+    expect(publicDiscoveryErrorMessage(stored)).toBe(`${DISCOVERY_STEPS_INCOMPLETE_MESSAGE} ${PLATFORM_AWS_UNAVAILABLE_MESSAGE}`);
     // Half of it is not the message.
     expect(publicDiscoveryErrorMessage('DevControl cannot reach AWS right now. This is not a problem with your AWS account or role')).toBe(DISCOVERY_STEPS_INCOMPLETE_MESSAGE);
   });
