@@ -16,7 +16,7 @@ import { costRecommendationsService } from '@/lib/services/cost-recommendations.
 import { useAuth } from '@/lib/contexts/auth-context'
 import { useCostSummary } from '@/lib/hooks/useCostSummary'
 import awsServicesService from '@/lib/services/aws-services.service'
-import { scanFailureText } from '@/lib/scan-failure'
+import { incompleteScanText, scanFailureText } from '@/lib/scan-failure'
 import type { InfrastructureResource, ResourceType } from '@/lib/types'
 import { useDemoMode } from '@/components/demo/demo-mode-toggle'
 import { useSalesDemo } from '@/lib/demo/sales-demo-data'
@@ -401,9 +401,11 @@ function InfrastructureContent() {
         queryClient.invalidateQueries({ queryKey: ['account-security-findings'] }),
         queryClient.invalidateQueries({ queryKey: ['account-security-findings-stats'] }),
       ])
-      toast.success(`Sync complete — ${result.discovered} resources discovered`)
+      const incomplete = incompleteScanText(result)
+      if (incomplete) toast.warning(incomplete)
+      else toast.success(`Sync complete — ${result.discovered} resources discovered`)
       if (hasDeletionDetectionPaused(result.warnings)) toast.warning(DELETION_DETECTION_PAUSED_TEXT)
-      setSyncComplete(true); setTimeout(() => setSyncComplete(false), 3000)
+      if (!incomplete) { setSyncComplete(true); setTimeout(() => setSyncComplete(false), 3000) }
     } catch (error) {
       // D11 FD-8: a 402 that carries a billing-hold reason gets the hold's sentence; every other
       // failure, any other 402 included, says what the server said (lib/scan-failure.ts).

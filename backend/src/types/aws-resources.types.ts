@@ -412,7 +412,8 @@ export interface DiscoveryResult {
   warnings?: string[];
   /**
    * Set when the caller must not say the scan succeeded (PR-P2b): not one region could be
-   * checked, or the scan it joined ended 'failed'.
+   * checked, or the scan it joined failed as a whole. Not set when only some steps failed:
+   * the scan finished and saved the rest, and `errors` says so to everyone alike.
    */
   failed?: true;
 }

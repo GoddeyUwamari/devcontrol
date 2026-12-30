@@ -4,7 +4,7 @@ import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import awsServicesService, { type ServicesCoverage } from '@/lib/services/aws-services.service'
-import { scanFailureText } from '@/lib/scan-failure'
+import { incompleteScanText, scanFailureText } from '@/lib/scan-failure'
 import { accountSecurityFindingsService, type AccountSecurityFinding } from '@/lib/services/account-security-findings.service'
 import { awsResourcesService } from '@/lib/services/aws-resources.service'
 import { anomalyService } from '@/lib/services/anomaly.service'
@@ -109,7 +109,9 @@ export default function SecurityOverviewV2() {
         // Not ['system-intelligence']: a refresh of that key could request /api/observability/intelligence.
         ['services-stats'], ['risk-score-current'], ['risk-score-trend'], ['anomaly-stats'],
       ].map((queryKey) => queryClient.invalidateQueries({ queryKey })))
-      toast.success(PAGE_COPY.syncComplete(result.discovered, result.updated))
+      const incomplete = incompleteScanText(result)
+      if (incomplete) toast.warning(incomplete)
+      else toast.success(PAGE_COPY.syncComplete(result.discovered, result.updated))
     } catch (error) {
       // Flag-on prep (item 4): a busy answer, or a request cut while the scan goes on, is never "Scan failed".
       if (await scanBusyAfter(error, queryClient, orgId)) {

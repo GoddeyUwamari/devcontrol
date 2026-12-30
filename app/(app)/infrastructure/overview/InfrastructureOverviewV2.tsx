@@ -5,7 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import awsServicesService, { type AWSServicesPage, type AWSServicesStats, type ServicesCoverage } from '@/lib/services/aws-services.service'
-import { scanFailureText } from '@/lib/scan-failure'
+import { incompleteScanText, scanFailureText } from '@/lib/scan-failure'
 import { accountSecurityFindingsService, type AccountSecurityFinding } from '@/lib/services/account-security-findings.service'
 import { costRecommendationsService } from '@/lib/services/cost-recommendations.service'
 import { infrastructureService } from '@/lib/services/infrastructure.service'
@@ -157,9 +157,11 @@ function OverviewBody({ orgId }: { orgId: string | null }) {
         ].map((queryKey) => queryClient.invalidateQueries({ queryKey })),
         ...LEGACY_SYNC_KEYS.map((queryKey) => queryClient.invalidateQueries({ queryKey })),
       ])
-      toast.success(OVERVIEW_COPY.scanFinishedToast(result.discovered, result.updated))
+      const incomplete = incompleteScanText(result)
+      if (incomplete) toast.warning(incomplete)
+      else toast.success(OVERVIEW_COPY.scanFinishedToast(result.discovered, result.updated))
       if (hasDeletionDetectionPaused(result.warnings)) toast.warning(DELETION_DETECTION_PAUSED_TEXT)
-      setSync('complete')
+      setSync(incomplete ? 'idle' : 'complete')
     } catch (error) {
       // Flag-on prep (item 4): a busy answer, or a request cut while the scan goes on, is never "Scan failed".
       if (await scanBusyAfter(error, queryClient, orgId)) {

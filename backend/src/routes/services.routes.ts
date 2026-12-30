@@ -996,7 +996,7 @@ function discoverErrors(result: { job_id: string; errors: string[] }): { errors:
 
 /**
  * The answer of a scan that must not read as a success (PR-P2b): the one this request
- * joined ended 'failed', or not one Region could be checked. The same body and status as
+ * joined failed as a whole, or not one Region could be checked. The same body and status as
  * the same failure answered live.
  */
 function failedScanResponse(result: { job_id: string; errors: string[] }): { status: number; body: Record<string, unknown> } {

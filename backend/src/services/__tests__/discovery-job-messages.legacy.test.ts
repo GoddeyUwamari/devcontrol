@@ -11,11 +11,14 @@ import {
   OLD_DISCOVERY_FAILED_MESSAGES,
   approvedDiscoveryMessages,
   codedFailureText,
+  COST_NO_CHECK_COMPLETED_MESSAGE,
+  isWholeScanFailure,
   publicDiscoveryErrorMessage,
 } from '../discovery-job-messages';
 import { publicErrorText } from '../error-reference';
 import { DISCOVERY_ERROR_PREFIXES, evaluateDiscoveryGate } from '../observability-readiness.service';
 import { PLATFORM_AWS_UNAVAILABLE_MESSAGE } from '../platform-sts';
+import { DISCOVERY_INTERRUPTED_MESSAGE, DISCOVERY_LEASE_LOST_MESSAGE } from '../scan-session';
 
 const EARLIER = "This failed earlier. Details of failures from before this update aren't shown. Run it again to get a current result.";
 const REFERENCE = 'DC-BCDFGHJKLMNP';
@@ -64,4 +67,16 @@ it('the readiness gate reads every one of them as unrecognized', () => {
     }, 'ec2');
     expect(gate).toEqual({ kind: 'error', reason: 'the latest discovery run failed with an unrecognized error' });
   }
+});
+
+describe('isWholeScanFailure (M1): whether a joined failed job is a failure for the person who joined it', () => {
+  const coded = publicErrorText({ code: 'throttled', reference: REFERENCE });
+  it.each<[string | null]>([
+    [null], [''], [coded], [`EC2: throttled; ${coded}`], [`${coded}; RDS: throttled`], [PLATFORM_AWS_UNAVAILABLE_MESSAGE],
+    ...OLD_DISCOVERY_FAILED_MESSAGES.map((text): [string] => [text]), [DISCOVERY_LEASE_LOST_MESSAGE], [DISCOVERY_INTERRUPTED_MESSAGE], [publicErrorMessage('aws_unavailable')],
+  ])('the scan stopped or no Region was checked: %s', (text) => expect(isWholeScanFailure(text)).toBe(true));
+  it.each([
+    ['EC2: access_denied'], ['EC2: access_denied; S3: throttled'], [`EC2: access_denied; ${COST_NO_CHECK_COMPLETED_MESSAGE}`],
+    ['EC2: AccessDenied: User is not authorized; and more; S3: x'], [`EC2: ${coded}`],
+  ])('only steps failed: %s', (text) => expect(isWholeScanFailure(text)).toBe(false));
 });

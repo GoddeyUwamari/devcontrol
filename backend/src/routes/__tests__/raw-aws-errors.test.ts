@@ -212,8 +212,9 @@ describe('POST /services/discover (item 1)', () => {
     expect(JSON.stringify(result)).toContain(SECRET);
     jest.spyOn(AWSResourceDiscoveryService.prototype, 'discoverOrJoin').mockResolvedValue(result);
     const { status, text, body } = await answer(role);
-    expect(status).toBe(mayCall ? 500 : 403); // the joined scan failed (PR-P2b): not a success
-    if (mayCall) expect(body).toMatchObject({ success: false, code: 'discovery_incomplete' });
+    // Only steps failed (PR-P2b M1): the scan finished and saved the rest, as its starter was told.
+    expect(status).toBe(mayCall ? 200 : 403);
+    if (mayCall) expect(body).toMatchObject({ success: true, errorCode: 'discovery_incomplete', errors: [expect.stringMatching(/^Some discovery steps didn't complete, so these results may be incomplete\./)] });
     expectClean(text, mayCall ? 'some' : 'none');
     expect((await pool.query('SELECT error_message FROM resource_discovery_jobs WHERE id = $1', [jobId])).rows).toEqual([{ error_message: message }]);
   });

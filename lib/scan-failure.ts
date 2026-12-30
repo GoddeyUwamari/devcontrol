@@ -8,6 +8,15 @@
 export const SCAN_DIDNT_FINISH_TEXT = "The scan didn't finish. Try again in a few minutes."
 
 /**
+ * The note of a scan that finished and saved what it could, but not every step (PR-P2b M1): the
+ * server's own fixed text ("Some discovery steps didn't complete, ..."). Null when all of it
+ * completed. A page shows it instead of its plain "scan complete" message.
+ */
+export function incompleteScanText(result: { errors?: readonly string[] | null }): string | null {
+  return result.errors?.length ? result.errors.join(' ') : null
+}
+
+/**
  * The message for a failed POST /api/services/discover. Only the answer's `error` text is shown:
  * the server sends fixed texts there. An error that never got an answer (network, timeout) has
  * only the HTTP client's own text, which is never shown.

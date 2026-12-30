@@ -369,6 +369,19 @@ describe('POST /api/services/discover for an organization that is not connected'
       ` code=access_denied .* org=${caller.orgId} .* awsCode=AccessDeniedException message="User: \\[arn:sts:assumed-role\\] is not authorized to perform: ec2:DescribeInstances on resource: \\[arn:iam:role\\]"$`));
     expect(lines.join('\n')).not.toMatch(/arn:aws:|\b\d{12}\b|DevControlRole/);
     expectNothingInternal([body, rows]);
+
+    // M1: the job is stored 'failed', and everyone who joined this scan gets the starter's own answer.
+    expect(body.success).toBe(true);
+    expect(body.errors).toEqual([`${publicErrorMessage('discovery_incomplete')} Reference: ${body.errorReference}.`]);
+    const job = (await pool.query('SELECT id, status FROM resource_discovery_jobs WHERE organization_id = $1', [caller.orgId])).rows[0];
+    expect(job.status).toBe('failed');
+    const joined = await (new AWSResourceDiscoveryService(pool) as any).finishedJobResult(caller.orgId, job.id);
+    jest.spyOn(AWSResourceDiscoveryService.prototype, 'discoverOrJoin').mockResolvedValue(joined);
+    for (let joiner = 0; joiner < 2; joiner++) {
+      const second = await send(caller, 'POST', '/services/discover');
+      expect(second.status).toBe(200);
+      expect(await second.json()).toEqual(body);
+    }
   });
 
   it.each([

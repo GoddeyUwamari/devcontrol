@@ -48,7 +48,7 @@ import {
 import { AWSClients, isComputeOptimizerEligible } from './aws-client-factory.service';
 import { ScanContext } from './scan-context';
 import { isPlatformAwsCredentialsUnavailable, PLATFORM_AWS_UNAVAILABLE_MESSAGE } from './platform-sts';
-import { COST_NO_CHECK_COMPLETED, DISCOVERY_JOB_SURFACE } from './discovery-job-messages';
+import { COST_NO_CHECK_COMPLETED, DISCOVERY_JOB_SURFACE, isWholeScanFailure } from './discovery-job-messages';
 import { createAwsBackupEvidenceCache, checkEBSBackupCoverage, BackupEvidenceResult } from './aws-backup-evidence.util';
 import {
   AWSResource,
@@ -1587,7 +1587,10 @@ export class AWSResourceDiscoveryService {
     }
   }
 
-  /** A finished job's totals in DiscoveryResult's shape; null while it is still running. */
+  /**
+   * A finished job's totals in DiscoveryResult's shape; null while it is still running.
+   * `failed` exactly when the scan's own answer was a failure (PR-P2b M1).
+   */
   private async finishedJobResult(organizationId: string, jobId: string): Promise<DiscoveryResult | null> {
     const { rows } = await this.pool.query(
       `SELECT j.*, to_jsonb(j) -> 'warnings' AS warnings_column
@@ -1604,7 +1607,7 @@ export class AWSResourceDiscoveryService {
       resources_deleted: job.resources_deleted ?? 0,
       errors: errorMessage ? errorMessage.split('; ') : [],
       warnings: jobWarnings(job.warnings_column, job.error_message),
-      ...(job.status === 'failed' ? { failed: true } : {}),
+      ...(job.status === 'failed' && isWholeScanFailure(errorMessage) ? { failed: true } : {}),
     };
   }
 

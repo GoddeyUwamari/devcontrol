@@ -84,24 +84,44 @@ export function approvedDiscoveryMessages(): readonly string[] {
  */
 export function publicDiscoveryErrorMessage(errorMessage: string | null | undefined): string | null {
   if (errorMessage === null || errorMessage === undefined || errorMessage === '') return null;
-  const approved = [...approvedDiscoveryMessages(), ...OLD_DISCOVERY_FAILED_MESSAGES];
   const out: string[] = [];
-  const add = (shown: string) => {
+  for (const part of storedParts(errorMessage)) {
+    if (part.kind === 'coded') return part.text;
+    const shown = part.kind === 'step' ? DISCOVERY_STEPS_INCOMPLETE_MESSAGE
+      : OLD_DISCOVERY_FAILED_MESSAGES.includes(part.text) ? publicErrorMessage('unspecified') : part.text;
     if (!out.includes(shown)) out.push(shown);
-  };
+  }
+  return out.join(SEPARATOR);
+}
+
+type StoredPart = { kind: 'coded' | 'approved' | 'step'; text: string };
+
+function* storedParts(errorMessage: string): Generator<StoredPart> {
+  const approved = [...approvedDiscoveryMessages(), ...OLD_DISCOVERY_FAILED_MESSAGES];
   let rest = errorMessage;
   while (rest.length > 0) {
     const coded = codedFailureText(rest);
-    if (coded) return coded.text;
-    const whole = approved.find((message) => rest === message || rest.startsWith(message + SEPARATOR));
-    if (whole) {
-      add(OLD_DISCOVERY_FAILED_MESSAGES.includes(whole) ? publicErrorMessage('unspecified') : whole);
+    const whole = coded?.text ?? approved.find((message) => rest === message || rest.startsWith(message + SEPARATOR));
+    if (whole !== undefined) {
+      yield { kind: coded ? 'coded' : 'approved', text: whole };
       rest = rest.slice(whole.length + SEPARATOR.length);
       continue;
     }
-    add(DISCOVERY_STEPS_INCOMPLETE_MESSAGE);
     const next = rest.indexOf(SEPARATOR);
+    yield { kind: 'step', text: next < 0 ? rest : rest.slice(0, next) };
     rest = next < 0 ? '' : rest.slice(next + SEPARATOR.length);
   }
-  return out.join(SEPARATOR);
+}
+
+/**
+ * Whether the error text of a job that ended 'failed' is that of a scan that failed as a
+ * whole: it stopped before finishing, or not one Region could be checked. A job is stored
+ * 'failed' also when some steps failed and everything else was saved; such a job's text
+ * holds only its failed steps, and whoever started or joined it is told that it finished,
+ * with the incomplete-results note (PR-P2b M1). A failed job with no text says nothing was
+ * saved, so it is a whole failure.
+ */
+export function isWholeScanFailure(errorMessage: string | null | undefined): boolean {
+  if (!errorMessage) return true;
+  return [...storedParts(errorMessage)].some(({ kind, text }) => kind === 'coded' || (kind === 'approved' && text !== COST_NO_CHECK_COMPLETED_MESSAGE));
 }

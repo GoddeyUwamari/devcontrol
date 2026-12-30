@@ -8,7 +8,7 @@ import { Rocket, ArrowRight, Layers, RefreshCw, Check, Scan, SearchX, Search, Ch
 import { useDemoMode } from '@/components/demo/demo-mode-toggle'
 import { useSalesDemo } from '@/lib/demo/sales-demo-data'
 import awsServicesService, { AWSService, AWSServicesPage, AWSServicesStats } from '@/lib/services/aws-services.service'
-import { scanFailureText } from '@/lib/scan-failure'
+import { incompleteScanText, scanFailureText } from '@/lib/scan-failure'
 import awsAccountsService from '@/lib/services/aws-accounts.service'
 import { usePlan } from '@/lib/hooks/use-plan'
 import { useAuth } from '@/lib/contexts/auth-context'
@@ -284,7 +284,9 @@ export default function ServicesPage() {
     setIsDiscovering(true); setDiscoveryComplete(false); setDiscoveryMsg(null); setDiscoveryWarnings([]); setDiscoveryError(null); setDiscoverOutcome(null)
     try {
       const result = await awsServicesService.discoverServices()
-      setDiscoveryMsg(result.message); setDiscoveryComplete(true)
+      const incomplete = incompleteScanText(result)
+      if (incomplete) toast.warning(incomplete)
+      else { setDiscoveryMsg(result.message); setDiscoveryComplete(true) }
       setDiscoveryWarnings(result.warnings)
       setTimeout(() => { setDiscoveryComplete(false); setDiscoveryMsg(null) }, 6000)
       await Promise.all([
