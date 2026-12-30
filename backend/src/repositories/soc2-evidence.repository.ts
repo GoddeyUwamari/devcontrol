@@ -21,7 +21,7 @@ import {
   Soc2ObservationReconciliationScope,
 } from '../types/soc2-evidence.types';
 import { workspaceTagSql } from '../config/aws-account-scope';
-import { ACCOUNT_KEY, claimUnattributed } from './aws-account-claim';
+import { claimUnattributed, type AccountKeySql } from './aws-account-claim';
 
 /**
  * Distinct from cost-recommendations.repository.ts's RECONCILIATION_LOCK_SALT (1) and
@@ -91,13 +91,13 @@ export class Soc2EvidenceRepository {
    * collides with itself on re-run instead of silently duplicating (see the migration's
    * "RESOURCE IDENTITY NOTE"). Caller is responsible for its own transaction boundary.
    */
-  private async upsertObservationRow(client: PoolClient, obs: Soc2EvidenceObservation): Promise<void> {
+  private async upsertObservationRow(client: PoolClient, obs: Soc2EvidenceObservation, accountKey: AccountKeySql): Promise<void> {
     await client.query(
       `INSERT INTO soc2_evidence_observations
         (organization_id, criterion_id, resource_arn, resource_type, provenance,
          result, observed_at, collected_at, source, explanation, schema_version)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-       ON CONFLICT (organization_id, ${ACCOUNT_KEY}, criterion_id, resource_type, COALESCE(resource_arn, ''))
+       ON CONFLICT (organization_id, ${accountKey}criterion_id, resource_type, COALESCE(resource_arn, ''))
        DO UPDATE SET
          provenance = EXCLUDED.provenance,
          result = EXCLUDED.result,
@@ -123,18 +123,18 @@ export class Soc2EvidenceRepository {
   }
 
   /** Rows stored before the account was recorded, about to be recomputed: this account's (aws-account-claim.ts). */
-  private async claimObservations(client: PoolClient, organizationId: string, observations: Soc2EvidenceObservation[]): Promise<void> {
-    if (observations.length === 0) return;
-    await claimUnattributed(
+  private async claimObservations(client: PoolClient, organizationId: string, observations: Soc2EvidenceObservation[]): Promise<AccountKeySql> {
+    if (observations.length === 0) return '';
+    return claimUnattributed(
       client, 'soc2_evidence_observations', organizationId,
       `(criterion_id, resource_type, COALESCE(resource_arn, '')) IN (SELECT * FROM unnest($2::text[], $3::text[], $4::text[]))`,
       [observations.map((o) => o.criterion_id), observations.map((o) => o.resource_type), observations.map((o) => o.resource_arn ?? '')]
     );
   }
 
-  private async claimEvaluations(client: PoolClient, organizationId: string, evaluations: Soc2ControlEvaluation[]): Promise<void> {
-    if (evaluations.length === 0) return;
-    await claimUnattributed(client, 'soc2_control_evaluations', organizationId, 'criterion_id = ANY($2::text[])', [
+  private async claimEvaluations(client: PoolClient, organizationId: string, evaluations: Soc2ControlEvaluation[]): Promise<AccountKeySql> {
+    if (evaluations.length === 0) return '';
+    return claimUnattributed(client, 'soc2_control_evaluations', organizationId, 'criterion_id = ANY($2::text[])', [
       evaluations.map((e) => e.criterion_id),
     ]);
   }
@@ -148,14 +148,15 @@ export class Soc2EvidenceRepository {
   private async upsertEvaluationRow(
     client: PoolClient,
     organizationId: string,
-    evaluation: Soc2ControlEvaluation
+    evaluation: Soc2ControlEvaluation,
+    accountKey: AccountKeySql
   ): Promise<void> {
     await client.query(
       `INSERT INTO soc2_control_evaluations
         (organization_id, criterion_id, disposition_class, evidence_summary,
          customer_evidence_ids, computed_at)
        VALUES ($1, $2, $3, $4, $5, $6)
-       ON CONFLICT (organization_id, ${ACCOUNT_KEY}, criterion_id)
+       ON CONFLICT (organization_id, ${accountKey}criterion_id)
        DO UPDATE SET
          disposition_class = EXCLUDED.disposition_class,
          evidence_summary = EXCLUDED.evidence_summary,
@@ -232,14 +233,14 @@ export class Soc2EvidenceRepository {
     await this.withOrgClient(organizationId, async (client) => {
       try {
         await client.query('BEGIN');
-        await this.claimObservations(client, organizationId, observations);
+        const observationKey = await this.claimObservations(client, organizationId, observations);
         for (const obs of observations) {
           if (obs.organization_id !== organizationId) {
             throw new Error(
               `Soc2EvidenceRepository.upsertObservations: observation.organization_id (${obs.organization_id}) does not match the scoped organizationId (${organizationId})`
             );
           }
-          await this.upsertObservationRow(client, obs);
+          await this.upsertObservationRow(client, obs, observationKey);
         }
         await client.query('COMMIT');
       } catch (error) {
@@ -277,8 +278,8 @@ export class Soc2EvidenceRepository {
       );
     }
     await this.withOrgClient(organizationId, async (client) => {
-      await this.claimEvaluations(client, organizationId, [evaluation]);
-      await this.upsertEvaluationRow(client, organizationId, evaluation);
+      const evaluationKey = await this.claimEvaluations(client, organizationId, [evaluation]);
+      await this.upsertEvaluationRow(client, organizationId, evaluation, evaluationKey);
     });
   }
 
@@ -370,8 +371,8 @@ export class Soc2EvidenceRepository {
         for (const scope of reconciliationScopes) {
           await this.reconcileObservationScope(client, organizationId, scope);
         }
-        await this.claimObservations(client, organizationId, observations);
-        await this.claimEvaluations(client, organizationId, evaluations);
+        const observationKey = await this.claimObservations(client, organizationId, observations);
+        const evaluationKey = await this.claimEvaluations(client, organizationId, evaluations);
 
         for (const obs of observations) {
           if (obs.organization_id !== organizationId) {
@@ -379,7 +380,7 @@ export class Soc2EvidenceRepository {
               `Soc2EvidenceRepository.persistComputation: observation.organization_id (${obs.organization_id}) does not match the scoped organizationId (${organizationId})`
             );
           }
-          await this.upsertObservationRow(client, obs);
+          await this.upsertObservationRow(client, obs, observationKey);
         }
 
         for (const evaluation of evaluations) {
@@ -388,7 +389,7 @@ export class Soc2EvidenceRepository {
               `Soc2EvidenceRepository.persistComputation: evaluation.organization_id (${evaluation.organization_id}) does not match the scoped organizationId (${organizationId})`
             );
           }
-          await this.upsertEvaluationRow(client, organizationId, evaluation);
+          await this.upsertEvaluationRow(client, organizationId, evaluation, evaluationKey);
         }
 
         await client.query('COMMIT');

@@ -7,7 +7,7 @@ import { securityAuditService } from '../services/securityAudit.service';
 import { HeldLease, beginFenced } from '../services/scan-lease';
 import { findingInScope, findingInScopeSql, type DiscoveryScope } from './multi-region-switch.repository';
 import { workspaceTagSql } from '../config/aws-account-scope';
-import { ACCOUNT_KEY, claimUnattributed, withoutAwsAccount } from './aws-account-claim';
+import { claimUnattributed, type AccountKeySql, withoutAwsAccount } from './aws-account-claim';
 
 export type AccountFindingCategory = 'networking' | 'iam';
 export type AccountFindingStatus = 'active' | 'resolved';
@@ -267,8 +267,9 @@ export class AccountSecurityFindingsRepository {
 
         const detectedIds: string[] = [];
 
+        let accountKey: AccountKeySql = '';
         if (findings.length > 0) {
-          await claimUnattributed(client, 'account_security_findings', organizationId, 'finding_key = ANY($2::text[])', [
+          accountKey = await claimUnattributed(client, 'account_security_findings', organizationId, 'finding_key = ANY($2::text[])', [
             findings.map((finding) => finding.findingKey),
           ]);
         }
@@ -277,7 +278,7 @@ export class AccountSecurityFindingsRepository {
             `INSERT INTO account_security_findings
               (organization_id, finding_key, category, severity, title, recommendation, resource_identifier, region, evidence)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-             ON CONFLICT (organization_id, ${ACCOUNT_KEY}, finding_key) DO UPDATE SET
+             ON CONFLICT (organization_id, ${accountKey}finding_key) DO UPDATE SET
                severity = EXCLUDED.severity,
                title = EXCLUDED.title,
                recommendation = EXCLUDED.recommendation,

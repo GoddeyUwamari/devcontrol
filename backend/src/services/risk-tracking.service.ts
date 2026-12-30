@@ -251,7 +251,7 @@ export class RiskTrackingService {
     dateRange: '7d' | '30d' | '90d' = '30d'
   ): Promise<RiskScoreTrendResponse> {
     const days = parseInt(dateRange);
-    // One tagged connection for both: the history has no row level security of its own.
+    // One tagged connection for both: row level security shows the history to a tagged one only.
     const { history, current } = await this.withOrgClient(organizationId, async (client) => ({
       history: await this.repository.getHistory(organizationId, days, client),
       current: await this.calculateCurrentRiskScore(organizationId, client),

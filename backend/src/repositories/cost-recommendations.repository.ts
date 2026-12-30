@@ -40,7 +40,7 @@ import {
   ISSUE_EKS_EXTENDED_SUPPORT,
 } from '../config/optimization-rules';
 import { workspaceTagSql } from '../config/aws-account-scope';
-import { ACCOUNT_KEY, claimUnattributed, withoutAwsAccount } from './aws-account-claim';
+import { claimUnattributed, withoutAwsAccount } from './aws-account-claim';
 
 /** Open findings by what their dollar figure is (getActiveSavingsBreakdown). */
 export interface ActiveSavingsBreakdown {
@@ -274,7 +274,7 @@ async function recordHiddenObservations(
   if (observed.length === 0) return;
   await client.query('SAVEPOINT cost_finding_detections');
   try {
-    await claimUnattributed(
+    const accountKey = await claimUnattributed(
       client, 'cost_finding_detections', organizationId,
       '(resource_id, issue) IN (SELECT * FROM unnest($2::text[], $3::text[]))',
       [
@@ -291,7 +291,7 @@ async function recordHiddenObservations(
              resource_name, resource_type, aws_region, description, potential_savings, severity, metadata
            )
            VALUES ($1, $2, $3, $4, 'detected', NOW(), NOW(), $5, $6, $7, $8, $9, $10, $11)
-           ON CONFLICT (organization_id, ${ACCOUNT_KEY}, resource_id, issue) DO UPDATE
+           ON CONFLICT (organization_id, ${accountKey}resource_id, issue) DO UPDATE
              SET run_id = EXCLUDED.run_id, outcome = 'detected', observed_at = EXCLUDED.observed_at,
                  detected_at = EXCLUDED.detected_at, resource_name = EXCLUDED.resource_name,
                  resource_type = EXCLUDED.resource_type, aws_region = EXCLUDED.aws_region,
@@ -309,7 +309,7 @@ async function recordHiddenObservations(
         await client.query(
           `INSERT INTO cost_finding_detections (organization_id, resource_id, issue, run_id, outcome, observed_at)
            VALUES ($1, $2, $3, $4, 'unknown', NOW())
-           ON CONFLICT (organization_id, ${ACCOUNT_KEY}, resource_id, issue) DO UPDATE
+           ON CONFLICT (organization_id, ${accountKey}resource_id, issue) DO UPDATE
              SET run_id = EXCLUDED.run_id, outcome = 'unknown', observed_at = EXCLUDED.observed_at
              WHERE cost_finding_detections.organization_id = $1`,
           [organizationId, entry.resourceId, entry.issue, runId]

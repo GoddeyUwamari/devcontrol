@@ -620,7 +620,7 @@ describe('organization context and RLS', () => {
       await client.query('BEGIN');
       await client.query(`CREATE ROLE ${role} NOLOGIN NOSUPERUSER NOBYPASSRLS`);
       await client.query(`GRANT pg_read_all_data TO ${role}`);
-      await client.query(`GRANT EXECUTE ON FUNCTION current_aws_account_scope(), aws_account_scope_is_sole() TO ${role}`);
+      await client.query(`GRANT EXECUTE ON FUNCTION current_aws_account_scope(), current_aws_account_ref(), aws_account_scope_is_sole() TO ${role}`);
       await client.query(`SET LOCAL ROLE ${role}`);
       const subject = await client.query(
         'SELECT rolsuper OR rolbypassrls AS bypasses FROM pg_roles WHERE rolname = current_user'
@@ -1595,7 +1595,7 @@ describe('framework evaluations', () => {
       await client.query('BEGIN');
       await client.query(`CREATE ROLE ${role} NOLOGIN NOSUPERUSER NOBYPASSRLS`);
       await client.query(`GRANT pg_read_all_data TO ${role}`);
-      await client.query(`GRANT EXECUTE ON FUNCTION current_aws_account_scope(), aws_account_scope_is_sole() TO ${role}`);
+      await client.query(`GRANT EXECUTE ON FUNCTION current_aws_account_scope(), current_aws_account_ref(), aws_account_scope_is_sole() TO ${role}`);
       await client.query(`SET LOCAL ROLE ${role}`);
       await client.query("SELECT set_config('app.current_organization_id', $1, true)", [a.org.orgId]);
 

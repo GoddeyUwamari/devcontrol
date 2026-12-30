@@ -79,8 +79,8 @@ describe('Soc2EvidenceRepository — schema/contract (live DB)', () => {
       'id', 'organization_id', 'criterion_id', 'resource_arn', 'resource_type',
       'provenance', 'result', 'observed_at', 'collected_at', 'source', 'explanation',
       'schema_version', 'created_at',
-      // The AWS account of the row (202701031200): in the database only, never in an observation.
-      'aws_account_id',
+      // A reference to the row's AWS account (202701031200): in the database only, never in an observation.
+      'aws_account_ref',
     ]);
     expect(cols.find((c) => c.column_name === 'resource_arn')?.is_nullable).toBe('YES');
     expect(cols.find((c) => c.column_name === 'organization_id')?.is_nullable).toBe('NO');

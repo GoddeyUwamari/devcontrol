@@ -1,5 +1,5 @@
 import { Pool, PoolClient } from 'pg';
-import { ACCOUNT_IN_SCOPE_SQL, ACCOUNT_KEY, claimUnattributed, withoutAwsAccount } from './aws-account-claim';
+import { claimUnattributed, withoutAwsAccount } from './aws-account-claim';
 
 export interface RiskScoreSnapshot {
   id?: string;
@@ -27,9 +27,9 @@ export interface RiskScoreSnapshot {
 }
 
 /**
- * risk_score_history has no row level security, so its statements apply the
- * AWS account themselves (ACCOUNT_IN_SCOPE_SQL). They need a connection tagged
- * with the workspace: untagged, they find nothing.
+ * risk_score_history has row level security since admin migration 202701031200:
+ * the statements need a connection tagged with the workspace, and see the AWS
+ * account in scope. Untagged, they find nothing.
  */
 export class RiskScoreHistoryRepository {
   constructor(private pool: Pool) {}
@@ -39,6 +39,7 @@ export class RiskScoreHistoryRepository {
    * Uses ON CONFLICT to ensure only one snapshot per org per day
    */
   async createSnapshot(snapshot: RiskScoreSnapshot, client: PoolClient): Promise<void> {
+    const accountKey = await claimUnattributed(client, 'risk_score_history', snapshot.organizationId, 'snapshot_date = $2::date', [snapshot.snapshotDate]);
     const query = `
       INSERT INTO risk_score_history (
         organization_id, snapshot_date, overall_score, grade,
@@ -48,7 +49,7 @@ export class RiskScoreHistoryRepository {
         missing_backup_count, compliance_issues, orphaned_count
       )
       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
-      ON CONFLICT (organization_id, ${ACCOUNT_KEY}, snapshot_date)
+      ON CONFLICT (organization_id, ${accountKey}snapshot_date)
       DO UPDATE SET
         overall_score = EXCLUDED.overall_score,
         grade = EXCLUDED.grade,
@@ -83,7 +84,6 @@ export class RiskScoreHistoryRepository {
       snapshot.orphanedCount,
     ];
 
-    await claimUnattributed(client, 'risk_score_history', snapshot.organizationId, 'snapshot_date = $2::date', [snapshot.snapshotDate]);
     await client.query(query, values);
   }
 
@@ -97,7 +97,6 @@ export class RiskScoreHistoryRepository {
       SELECT *
       FROM risk_score_history
       WHERE organization_id = $1
-        AND ${ACCOUNT_IN_SCOPE_SQL}
         AND snapshot_date >= CURRENT_DATE - INTERVAL '${days} days'
       ORDER BY snapshot_date DESC
     `;
@@ -114,7 +113,6 @@ export class RiskScoreHistoryRepository {
       SELECT *
       FROM risk_score_history
       WHERE organization_id = $1
-        AND ${ACCOUNT_IN_SCOPE_SQL}
       ORDER BY snapshot_date DESC
       LIMIT 1
     `;
@@ -124,7 +122,8 @@ export class RiskScoreHistoryRepository {
   }
 
   /**
-   * Delete snapshots older than specified days (for cleanup)
+   * Delete snapshots older than specified days (for cleanup). No caller today; like
+   * every statement here it reaches only the tagged workspace and account.
    */
   async deleteOldSnapshots(daysToKeep: number = 365): Promise<number> {
     const query = `
