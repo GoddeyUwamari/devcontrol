@@ -898,6 +898,8 @@ function stableStringify(value: unknown): string {
  */
 export function evidenceFingerprint(input: {
   organizationId: string;
+  /** The AWS connection the evidence was read for (awsConnectionIdentity); hashed, never readable in the key. */
+  connection?: string | null;
   sections: Record<string, ContextSection<unknown>>;
   promptVersion?: string | null;
   contractVersion?: number;
@@ -914,7 +916,7 @@ export function evidenceFingerprint(input: {
     ])
   );
   const digest = createHash('sha256')
-    .update(stableStringify({ contractVersion, organizationId, promptVersion: input.promptVersion ?? null, sections }))
+    .update(stableStringify({ contractVersion, organizationId, connection: input.connection ?? null, promptVersion: input.promptVersion ?? null, sections }))
     .digest('hex');
   return `v${contractVersion}:${digest}`;
 }

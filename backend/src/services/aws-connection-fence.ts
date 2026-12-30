@@ -58,6 +58,7 @@ import {
   awsAccountIdOfIdentity,
   awsConnectionIdentity,
   findEligibleAwsAccount,
+  isAwsAccountAmbiguous,
 } from '../repositories/aws-accounts.repository';
 import { assumedRoleSourceOf, type AWSClients } from './aws-client-factory.service';
 import { stampAwsAccount, workspaceTagSql } from '../config/aws-account-scope';
@@ -117,6 +118,23 @@ export async function currentConnectionIdentity(
 ): Promise<string | null> {
   const account = await findEligibleAwsAccount(db, organizationId, awsAccountId);
   return account ? awsConnectionIdentity(account) : null;
+}
+
+/**
+ * The connection a cached answer may be read for: `ambiguous` when the workspace has
+ * several active accounts and none is chosen, so no cached answer is known to be the
+ * right one and none may be stored.
+ */
+export type SelectedConnection = { kind: 'one'; identity: string } | { kind: 'none' } | { kind: 'ambiguous' };
+
+export async function selectedConnection(db: AwsAccountsQueryable, organizationId: string): Promise<SelectedConnection> {
+  try {
+    const identity = await currentConnectionIdentity(db, organizationId);
+    return identity === null ? { kind: 'none' } : { kind: 'one', identity };
+  } catch (error: unknown) {
+    if (isAwsAccountAmbiguous(error)) return { kind: 'ambiguous' };
+    throw error;
+  }
 }
 
 /** The identity of the row a set of createClients() clients was built from; null for any other object. */

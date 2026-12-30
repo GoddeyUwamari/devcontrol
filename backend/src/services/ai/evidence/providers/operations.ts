@@ -15,6 +15,7 @@ import { homeRegionOf } from '../../../../repositories/aws-accounts.repository';
 import { resolveMultiRegionDiscovery } from '../../../../repositories/multi-region-switch.repository';
 import { isCountedOnDashboard } from '../../../observability-states';
 import { cloudWatchAlarmsService, type AlarmsResult } from '../../../cloudwatch-alarms.service';
+import { selectedConnection } from '../../../aws-connection-fence';
 import { cloudWatchService, type CloudWatchMetrics } from '../../../cloudwatch.service';
 import { RESOURCE_HEALTH_MAX_AGE_MS, resourceHealthFrom, countByState, type ResourceHealthState } from '../../../resource-health';
 import systemIntelligenceService from '../../../system-intelligence.service';
@@ -38,11 +39,14 @@ export const operationsSources: {
   /**
    * Multi-region PR-5a (FD-9, FD-I): the cached evaluation only when it was gated on the
    * effective multi-region setting as it is now (one resolver read; never throws: anything but
-   * a clean ON is OFF). An answer from before a switch is a miss, never served.
+   * a clean ON is OFF). An answer from before a switch is a miss, never served. So is one for
+   * another AWS connection, or with several accounts and none chosen (M8 V1-B).
    */
   peekEvaluation: async (organizationId: string): Promise<PeekedEvaluation> => {
     const setting = await resolveMultiRegionDiscovery(pool, organizationId, 'workspace_default', { logLabel: null });
-    return cloudWatchService.peekCachedMetrics(organizationId, RESOURCE_HEALTH_MAX_AGE_MS, setting.effective === true);
+    const selected = await selectedConnection(pool, organizationId);
+    if (selected.kind !== 'one') return null;
+    return cloudWatchService.peekCachedMetrics(organizationId, RESOURCE_HEALTH_MAX_AGE_MS, setting.effective === true, selected.identity);
   },
 };
 
