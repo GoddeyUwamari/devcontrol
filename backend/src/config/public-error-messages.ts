@@ -6,12 +6,13 @@
  * approval. Every text a code can show is in this file.
  *
  * Rules (safeguard 2): each text says what happened and what to do. "Update the
- * role" and "reconnect" appear only where the error itself supports them, and a
+ * role" and "check the role" appear only where the error itself supports them, and a
  * refused permission never reads like a temporary AWS failure, or the reverse.
  */
 export const PUBLIC_ERROR_CODES = [
   'access_denied',
   'connection_failed',
+  'regions_not_checked',
   'throttled',
   'aws_unavailable',
   'aws_error',
@@ -40,7 +41,10 @@ export function publicErrorMessage(code: PublicErrorCode): string {
     case 'access_denied':
       return "AWS refused this request because DevControl's role doesn't have permission for it. Update the DevControl role in your AWS account, then try again. If your organization's AWS policies block this permission, ask your AWS administrator.";
     case 'connection_failed':
-      return "DevControl couldn't use its role in your AWS account. Check the connection under Integrations, and reconnect if the role was changed or removed.";
+      return "DevControl couldn't use its role in your AWS account. Check that the DevControl role still exists and hasn't been changed. If it was removed, or you need to set the connection up again, contact support with the reference.";
+    // A multi-region scan in which no Region could be checked, for more than one reason (PR-P2b T6).
+    case 'regions_not_checked':
+      return "DevControl couldn't check any AWS Region in this scan. Run it again. If it keeps happening, contact support with the reference.";
     case 'throttled':
       return 'AWS is limiting requests right now. This is temporary. Wait a few minutes, then try again.';
     case 'aws_unavailable':

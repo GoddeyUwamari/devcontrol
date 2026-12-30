@@ -26,9 +26,10 @@ import { displayIssue } from '../services/finding-display';
 import { rightsizingVisibleFor, visibleCostFindingSql } from '../services/cost-finding-visibility';
 import { inventoryCost, inventoryCostColumns } from '../services/inventory-cost';
 import { awsErrorForLog } from '../utils/aws-error-log';
-import { errorResponse, publicErrorCode, reportError, reportStoredRow } from '../services/error-reference';
+import { isConnectionBroken } from '../services/aws-connection-failure';
+import { errorResponse, reportError, reportStoredRow } from '../services/error-reference';
 import { publicErrorMessage } from '../config/public-error-messages';
-import { DISCOVERY_JOB_SURFACE, DISCOVERY_STEPS_INCOMPLETE_MESSAGE, TEMPORARY_AWS_CODES, expiredRequestText, publicDiscoveryErrorMessage } from '../services/discovery-job-messages';
+import { DISCOVERY_JOB_SURFACE, DISCOVERY_STEPS_INCOMPLETE_MESSAGE, TEMPORARY_AWS_CODES, codedFailureText, publicDiscoveryErrorMessage } from '../services/discovery-job-messages';
 
 const router = Router();
 const controller = new ServicesController();
@@ -979,9 +980,11 @@ const CODED_STEP = /^[A-Za-z0-9 ]{2,40}: [a-z_]{1,40}$/;
 function discoverErrors(result: { job_id: string; errors: string[] }): { errors: string[]; errorCode?: string; errorReference?: string } {
   const text = publicDiscoveryErrorMessage(result.errors.join('; '));
   if (text === null) return { errors: [] };
-  // The one stored text that already ends with its reference, which its log line has.
-  const expired = expiredRequestText(text);
-  if (expired?.text === text) return { errors: [text], errorCode: 'request_expired', errorReference: expired.reference };
+  // A scan that failed as a whole stored the live answer's text, with the reference its log line has.
+  const coded = codedFailureText(text);
+  if (coded) return { errors: [coded.text], errorCode: coded.code, errorReference: coded.reference };
+  // Stored, as it is answered live, without a reference.
+  if (text === PLATFORM_AWS_UNAVAILABLE_MESSAGE) return { errors: [text] };
   const steps = result.errors.filter((step) => CODED_STEP.test(step)).join('; ');
   const shownCode = text.includes(DISCOVERY_STEPS_INCOMPLETE_MESSAGE)
     ? 'discovery_incomplete'
@@ -989,6 +992,24 @@ function discoverErrors(result: { job_id: string; errors: string[] }): { errors:
   const { code, reference } = reportStoredRow(DISCOVERY_JOB_SURFACE, result.job_id, shownCode ?? 'unspecified', steps || 'stored text withheld', { failed: result.errors.length });
   const shown = text.replace(DISCOVERY_STEPS_INCOMPLETE_MESSAGE, publicErrorMessage('discovery_incomplete'));
   return { errors: [`${shown} Reference: ${reference}.`], ...(shownCode ? { errorCode: code } : {}), errorReference: reference };
+}
+
+/**
+ * The answer of a scan that must not read as a success (PR-P2b): the one this request
+ * joined failed as a whole, or not one Region could be checked. The same body and status as
+ * the same failure answered live.
+ */
+function failedScanResponse(result: { job_id: string; errors: string[] }): { status: number; body: Record<string, unknown> } {
+  const { errors: [stored], errorCode, errorReference } = discoverErrors(result);
+  if (stored === PLATFORM_AWS_UNAVAILABLE_MESSAGE) return { status: 503, body: { success: false, error: stored, jobId: result.job_id } };
+  if (stored) {
+    return {
+      status: errorCode === 'connection_failed' ? 409 : 500,
+      body: { success: false, error: stored, ...(errorCode ? { code: errorCode } : {}), reference: errorReference, jobId: result.job_id },
+    };
+  }
+  const unspecified = reportStoredRow(DISCOVERY_JOB_SURFACE, result.job_id, 'unspecified', 'no stored text');
+  return { status: 500, body: { ...errorResponse(unspecified), jobId: result.job_id } };
 }
 
 router.post('/discover', authenticateToken, requireMember, checkDiscoveryLimit, discoveryRateLimiter, async (req: Request, res: Response): Promise<void> => {
@@ -1000,6 +1021,12 @@ router.post('/discover', authenticateToken, requireMember, checkDiscoveryLimit, 
     // Joins a scan already running for this account and answers with its totals
     // (multi-region plan M4b, §4.6); 409 below after the wait cap.
     const result = await discoveryService.discoverOrJoin(orgId);
+
+    if (result.failed) {
+      const { status, body } = failedScanResponse(result);
+      res.status(status).json(body);
+      return;
+    }
 
     res.json({
       success:    true,
@@ -1015,8 +1042,7 @@ router.post('/discover', authenticateToken, requireMember, checkDiscoveryLimit, 
     });
   } catch (err: any) {
     // No eligible AWS account (PR1): refused by the discovery guard before anything
-    // was written. By class, before the AWS_NOT_CONNECTED prefix branch below, which
-    // stays for a connected account's AssumeRole failure.
+    // was written. By class: a connected account's AssumeRole failure is answered below.
     if (isAwsAccountNotConnected(err)) {
       res.status(409).json({ success: false, code: AWS_NOT_CONNECTED_CODE, error: SCAN_NOT_CONNECTED_MESSAGE });
       return;
@@ -1030,9 +1056,9 @@ router.post('/discover', authenticateToken, requireMember, checkDiscoveryLimit, 
       res.status(409).json({ success: false, error: AWS_ACCOUNT_AMBIGUOUS_MESSAGE });
       return;
     }
-    // Only a connection that is really broken: a role AWS could not take just now is answered below.
-    if (err.message?.startsWith('AWS_NOT_CONNECTED:') && publicErrorCode(err) === 'connection_failed') {
-      res.status(409).json({ error: 'aws_not_connected', message: 'Please connect your AWS account in Settings to run audits.' });
+    // Only a connection that is proven broken: a role AWS could not take just now is answered below.
+    if (isConnectionBroken(err)) {
+      res.status(409).json(errorResponse(reportError('discovery.run', err, { context: { org: req.organizationId } })));
       return;
     }
     if (isPlatformAwsCredentialsUnavailable(err)) {

@@ -2,24 +2,23 @@
  * The connect flow's role check: sts:AssumeRole into the role an owner pasted,
  * with the organization's External ID, retried only where waiting can help.
  *
- * Every failure is classified (classifyAssumeRoleError) before anything is retried:
+ * Every failure is classified by classifyAwsFailure (aws-connection-failure.ts, the one
+ * rule) before anything is retried:
  *
- *   platform      the platform's own AWS identity is unavailable or its IAM
- *                 policies refused (platform-sts.ts). Never retried, and never
- *                 the customer's problem.
- *   trust_denied  AccessDenied from the role's side. AWS answers this one way for
- *                 four different causes: a role that IAM is still propagating, an
- *                 ExternalId that does not match, a trust policy that does not
- *                 name DevControl's account, and a role that does not exist. The
- *                 error carries nothing that separates them, so it is retried
- *                 for a bounded window (founder decision, 2026-11-03). A real
- *                 mismatch therefore fails after that window, with the same safe
- *                 message.
- *   transient     throttling, an AWS 5xx, a network error or an attempt that hit
- *                 its time limit. Retried in the same window.
- *   not_found     NoSuchEntity. Never retried.
- *   permanent     anything else (validation errors, a disabled region, a
- *                 malformed request). Never retried.
+ *   connection_broken   AccessDenied from the role's side is retried: AWS answers it one
+ *                       way for four different causes: a role that IAM is still
+ *                       propagating, an ExternalId that does not match, a trust policy
+ *                       that does not name DevControl's account, and a role that does
+ *                       not exist. The error carries nothing that separates them, so it
+ *                       is retried for a bounded window (founder decision, 2026-11-03).
+ *                       A real mismatch therefore fails after that window, with the same
+ *                       safe message. NoSuchEntity, and an ARN or External ID AWS rejects
+ *                       as invalid, are never retried.
+ *   temporary           throttling, an AWS 5xx, a network error or an attempt that hit
+ *                       its time limit. Retried in the same window.
+ *   devcontrol_side     DevControl's own identity, clock, request or code. Never
+ *                       retried, and never the customer's problem.
+ *   unconfirmed         anything else. Never retried, and never "the role is broken".
  *
  * An ARN that is malformed or does not name a DevControlRole is refused before
  * this module runs (aws.routes.ts, devcontrolRoleArn.ts), so it is never retried.
@@ -36,15 +35,14 @@
  */
 import { isWorkspaceGuardRefusal } from '../organizations/active-workspace';
 import { assumeRoleAsPlatform, isPlatformAwsCredentialsUnavailable } from './platform-sts';
-import { isThrottlingError } from '../utils/awsCallPolicy';
+import { classifyAwsFailure, type AwsFailure } from './aws-connection-failure';
+import { reportError } from './error-reference';
 import { roleUniqueIdOf } from './connection-health';
 import { awsErrorForLog } from '../utils/aws-error-log';
 
 /** The AssumeRole request and response, as platform-sts.ts (the one STS module) types them. */
 type AssumeRoleCommandInput = Parameters<typeof assumeRoleAsPlatform>[1];
 type AssumeRoleCommandOutput = Awaited<ReturnType<typeof assumeRoleAsPlatform>>;
-
-export type AssumeRoleErrorKind = 'platform' | 'trust_denied' | 'transient' | 'not_found' | 'permanent';
 
 export type RoleCheckFailure =
   /** The platform's own AWS identity is unavailable. */
@@ -55,8 +53,12 @@ export type RoleCheckFailure =
   | 'aws_unavailable'
   /** NoSuchEntity. */
   | 'role_not_found'
-  /** A permanent AWS refusal other than the above. */
+  /** AWS rejected the role ARN or the External ID itself. */
   | 'role_check_failed'
+  /** DevControl's own clock, request or code: says nothing about the role. */
+  | 'devcontrol_side'
+  /** An answer DevControl doesn't recognize: says nothing about the role. */
+  | 'unconfirmed'
   /** The caller cancelled (the HTTP client disconnected). */
   | 'cancelled';
 
@@ -74,7 +76,15 @@ export type RoleCheckResult =
       /** The role's unique ID from AssumedRoleUser.AssumedRoleId, or null (AWS connect PR D1, CP-D15). */
       roleUniqueId: string | null;
     }
-  | { ok: false; failure: RoleCheckFailure; attempts: number };
+  | {
+      ok: false;
+      failure: RoleCheckFailure;
+      /** What classifyAwsFailure said of the last attempt; null when the caller cancelled. Health records this and nothing else. */
+      classified: AwsFailure | null;
+      attempts: number;
+      /** The logged error's reference: only for 'devcontrol_side' and 'unconfirmed'. */
+      reference?: string;
+    };
 
 export interface RoleCheckPolicy {
   /** A retry is started only if it can start within this many ms of the first attempt. */
@@ -119,24 +129,6 @@ export function roleCheckBackoffMs(retry: number, policy: Pick<RoleCheckPolicy, 
   return Math.round(capped * (0.5 + policy.random() * 0.5));
 }
 
-const TRUST_DENIED_NAMES = new Set(['AccessDenied', 'AccessDeniedException']);
-const NETWORK_ERROR_NAMES = new Set(['TimeoutError', 'RequestTimeout', 'RequestTimeoutException', 'NetworkingError', 'AbortError']);
-const NETWORK_ERROR_CODES = new Set(['ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EPIPE', 'EAI_AGAIN', 'ENOTFOUND', 'ENETUNREACH']);
-
-/** Which of the five kinds an AssumeRole failure is. */
-export function classifyAssumeRoleError(error: unknown): AssumeRoleErrorKind {
-  if (isPlatformAwsCredentialsUnavailable(error)) return 'platform';
-  const e = (error ?? {}) as { name?: unknown; Code?: unknown; code?: unknown; $metadata?: { httpStatusCode?: number } };
-  const names = [e.name, e.Code, e.code].filter((n): n is string => typeof n === 'string');
-  if (names.some((n) => TRUST_DENIED_NAMES.has(n))) return 'trust_denied';
-  if (names.includes('NoSuchEntity')) return 'not_found';
-  if (isThrottlingError(error)) return 'transient';
-  const status = e.$metadata?.httpStatusCode;
-  if (typeof status === 'number' && status >= 500) return 'transient';
-  if (names.some((n) => NETWORK_ERROR_NAMES.has(n) || NETWORK_ERROR_CODES.has(n))) return 'transient';
-  return 'permanent';
-}
-
 type AssumeFn = (input: AssumeRoleCommandInput, abortSignal: AbortSignal) => Promise<AssumeRoleCommandOutput>;
 
 /** One AssumeRole attempt, aborted after `timeoutMs` or when `outer` aborts. */
@@ -168,7 +160,7 @@ async function attemptWithTimeout(assume: AssumeFn, input: AssumeRoleCommandInpu
  * fault and request ID, never AWS's message (S-1). That message names the platform
  * principal, the role ARN and the account ID.
  */
-function logAttempt(context: string, attempt: number, kind: AssumeRoleErrorKind, error: unknown, final: boolean): void {
+function logAttempt(context: string, attempt: number, kind: RoleCheckFailure, error: unknown, final: boolean): void {
   if (final) {
     console.error('[Connect AWS] STS validation failed:', { error: awsErrorForLog(error), kind, attempts: attempt, context });
   } else {
@@ -176,15 +168,26 @@ function logAttempt(context: string, attempt: number, kind: AssumeRoleErrorKind,
   }
 }
 
-const FAILURE_FOR_KIND: Record<AssumeRoleErrorKind, RoleCheckFailure> = {
-  platform: 'platform_unavailable',
-  trust_denied: 'role_not_assumable',
-  transient: 'aws_unavailable',
-  not_found: 'role_not_found',
-  permanent: 'role_check_failed',
-};
+/** The check's failure for one classified attempt. */
+function roleCheckFailure(error: unknown, failure: AwsFailure): Exclude<RoleCheckFailure, 'cancelled'> {
+  if (isPlatformAwsCredentialsUnavailable(error)) return 'platform_unavailable';
+  switch (failure.health) {
+    case 'role_refused':
+      return 'role_not_assumable';
+    case 'role_not_found':
+      return 'role_not_found';
+    case 'role_error':
+      return 'role_check_failed';
+    case 'aws_unavailable':
+      return 'aws_unavailable';
+    default:
+      return failure.class === 'unconfirmed' ? 'unconfirmed' : 'devcontrol_side';
+  }
+}
 
-const RETRIED: ReadonlySet<AssumeRoleErrorKind> = new Set(['trust_denied', 'transient']);
+const RETRIED: ReadonlySet<RoleCheckFailure> = new Set(['role_not_assumable', 'aws_unavailable']);
+/** Their fixed texts ask for the reference. */
+const REFERENCED: ReadonlySet<RoleCheckFailure> = new Set(['devcontrol_side', 'unconfirmed']);
 
 /**
  * Checks that DevControl can assume `roleArn` with `externalId`. Never throws for
@@ -216,7 +219,7 @@ export async function checkConnectRole(params: {
   const startedAt = policy.now();
 
   for (let attempt = 1; ; attempt++) {
-    if (params.signal?.aborted) return { ok: false, failure: 'cancelled', attempts: attempt - 1 };
+    if (params.signal?.aborted) return { ok: false, failure: 'cancelled', classified: null, attempts: attempt - 1 };
     try {
       const output = await attemptWithTimeout(assume, input, policy.attemptTimeoutMs, params.signal);
       const c = output?.Credentials;
@@ -226,12 +229,22 @@ export async function checkConnectRole(params: {
       return { ok: true, attempts: attempt, credentials, roleUniqueId: roleUniqueIdOf(output?.AssumedRoleUser?.AssumedRoleId) };
     } catch (error: unknown) {
       if (isWorkspaceGuardRefusal(error)) throw error;
-      if (params.signal?.aborted) return { ok: false, failure: 'cancelled', attempts: attempt };
-      const kind = classifyAssumeRoleError(error);
+      if (params.signal?.aborted) return { ok: false, failure: 'cancelled', classified: null, attempts: attempt };
+      // The time limit above fires outside platform-sts.ts, so the phase is said here.
+      const classified = classifyAwsFailure(error, { phase: 'assume_role' });
+      const kind = roleCheckFailure(error, classified);
       const delay = roleCheckBackoffMs(attempt, policy);
       const canRetry = RETRIED.has(kind) && policy.now() - startedAt + delay <= policy.maxElapsedMs;
-      if (kind !== 'platform') logAttempt(params.context, attempt, kind, error, !canRetry);
-      if (!canRetry) return { ok: false, failure: FAILURE_FOR_KIND[kind], attempts: attempt };
+      if (kind !== 'platform_unavailable') logAttempt(params.context, attempt, kind, error, !canRetry);
+      if (!canRetry) {
+        return {
+          ok: false,
+          failure: kind,
+          classified,
+          attempts: attempt,
+          ...(REFERENCED.has(kind) ? { reference: reportError('connect.role_check', error, { code: classified.code, context: { caller: params.context.replace(/ /g, '_') } }).reference } : {}),
+        };
+      }
       await policy.sleep(delay, params.signal);
     }
   }

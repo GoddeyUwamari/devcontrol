@@ -27,6 +27,7 @@ import {
 import { AWSCostService, type MonthlyCost } from '../aws-cost.service';
 
 import { LAMBDA_PRICED, LAMBDA_ZERO_AS_DISCOVERED, LAMBDA_ZERO_INCOMPLETE, LAMBDA_ZERO_PROVISIONED, LAMBDA_ZERO_USAGE, LEGACY_ROWS, MONEY_ZERO, PLACEHOLDER_AMOUNTS, legacyRow as row } from './inventory-cost-fixtures';
+import { NOT_BROKEN, assumeRoleFailure, brokenConnectionError, noAccountError } from '../../__tests__/helpers/aws-connection-errors';
 
 /** jsPDF text (uncompressed): every string drawn with Tj/TJ, unescaped and joined. */
 function pdfText(buffer: Buffer): string {
@@ -72,7 +73,7 @@ describe('A1/A2: the inventory export "Monthly Cost" column', () => {
   });
 
   it('the scheduled Cost Summary CSV uses the same column', async () => {
-    const service = new ReportGeneratorService(mockClient(LEGACY_ROWS), async () => { throw new Error('AWS_NOT_CONNECTED'); });
+    const service = new ReportGeneratorService(mockClient(LEGACY_ROWS), async () => { throw noAccountError(); });
     const { csv } = await service.generateCostSummaryReport({ organizationId: 'org', format: 'csv' });
     const text = csv!.toString('utf8');
     expect(text).toContain('Monthly Cost');
@@ -124,7 +125,9 @@ describe('A3: Cost Summary report (F-4)', () => {
 
   it.each([
     ['Cost Explorer fails', async () => { throw new Error('ThrottlingException'); }, 'the AWS Cost Explorer request failed'],
-    ['no connected account', async () => { throw new Error('AWS_NOT_CONNECTED: none'); }, 'no connected AWS account'],
+    ['no connected account', async () => { throw noAccountError(); }, 'no connected AWS account'],
+    ['PR-P2b T14: a broken connection', async () => { throw brokenConnectionError(); }, "DevControl couldn't use its role in your AWS account"],
+    ...NOT_BROKEN.map(([label, , fields]): [string, () => Promise<MonthlyCost>, string] => [`PR-P2b: ${label}`, async () => { throw assumeRoleFailure(fields); }, 'the AWS Cost Explorer request failed']),
     ['no billed days yet', async () => billed(0, 'no_billed_days_yet'), 'AWS Cost Explorer has no billed days yet this month'],
   ])('Cost Explorer unusable (%s): the headline says billed spend is unavailable -- never an inventory sum, never $0.00', async (_n, reader, reason) => {
     jest.spyOn(console, 'error').mockImplementation(() => undefined);

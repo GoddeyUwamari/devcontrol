@@ -39,7 +39,9 @@ import { LeaseLostError, isLeaseLost } from '../scan-lease';
 import { AwsCallTimeoutError, DEFAULT_AWS_CALL_POLICY } from '../../utils/awsCallPolicy';
 import { OrphanedResourceDetectorService } from '../orphanedResourceDetector';
 import { ComplianceScannerService } from '../complianceScanner';
-import { DISCOVERY_FAILED_MESSAGE } from '../discovery-job-messages';
+import { publicDiscoveryErrorMessage } from '../discovery-job-messages';
+import { publicErrorMessage } from '../../config/public-error-messages';
+import { codedText } from '../../__tests__/helpers/aws-connection-errors';
 import { CostRecommendationsRepository } from '../../repositories/cost-recommendations.repository';
 import { ObservabilityReadinessService, evaluateDiscoveryGate } from '../observability-readiness.service';
 import * as foundation from '../../repositories/multi-region-foundation.repository';
@@ -512,9 +514,12 @@ describe('failure isolation: one region fails, the scan completes', () => {
     for (const region of SCAN_ORDER) expect(rows[region].last_scan_status).toBe('denied');
     const latest = await job(orgId);
     expect(latest.status).toBe('failed');
-    expect(latest.error_message).toContain(DISCOVERY_FAILED_MESSAGE);
+    // Every region met the same refusal, so that is the text; the job is shown exactly as answered live.
+    const shown = publicDiscoveryErrorMessage(latest.error_message);
+    expect(shown).toMatch(codedText('access_denied'));
     expect(latest.warnings).toContain('region_incomplete');
-    expect(result.errors).toContain(DISCOVERY_FAILED_MESSAGE);
+    expect(result.errors).toContain(shown);
+    expect(result.failed).toBe(true);
   }, 60_000);
 });
 
@@ -1470,8 +1475,8 @@ describe('M-2 (PR 1b): the whole-scan deadline bounds the steps after the region
     // The other two outcomes keep their own record (tests above): a lost lease or a
     // changed connection fails the job with DISCOVERY_INTERRUPTED_MESSAGE / the lease-lost
     // text ("the fence probe at a region boundary"), and a scan with no region checked
-    // fails with DISCOVERY_FAILED_MESSAGE ("every region fails").
-    expect(DISCOVERY_FAILED_MESSAGE).not.toEqual(DISCOVERY_INTERRUPTED_MESSAGE);
+    // fails with a code's fixed text and reference ("every region fails").
+    expect(result).not.toHaveProperty('failed');
   }, 60_000);
 });
 
@@ -1857,7 +1862,9 @@ describe('PR 1b L-4: a home region whose listings never ran still blocks EC2 and
     await service({ scanBudgetMs: 0 }).discoverAllResources(orgId);
     const row = await job(orgId);
     expect(row.status).toBe('failed');
-    expect(row.error_message).toBe(`${DISCOVERY_FAILED_MESSAGE}; ${notListed}`);
+    expect(row.error_message!.endsWith(`; ${notListed}`)).toBe(true);
+    expect(row.error_message!.startsWith(publicErrorMessage('aws_unavailable'))).toBe(true);
+    expect(publicDiscoveryErrorMessage(row.error_message)).toMatch(codedText('aws_unavailable'));
     expect((await regionRows(orgId))[HOME]).toMatchObject({ last_scan_status: 'timed_out', last_error_code: 'scan_budget' });
   }, 60_000);
 

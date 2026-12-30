@@ -219,7 +219,7 @@ describe('header scan line and Sync (answers 5, 6, 12; e2 4, 5; decision 3)', ()
     [403, "You don't have permission to start a scan."],
     [402, "Your plan's AWS resource limit is reached."],
     [429, 'Too many scans. Try again in a few minutes.'],
-    [500, 'Scan failed — check your AWS connection'],
+    [500, "The scan didn't finish. Try again in a few minutes."],
   ])('a failed sync (%i): its own message, never a success', async (status, text) => {
     await show({ 'POST /api/services/discover': fail(status) })
     fireEvent.click(screen.getByRole('button', { name: /Scan now/ }))
@@ -249,11 +249,18 @@ describe('header scan line and Sync (answers 5, 6, 12; e2 4, 5; decision 3)', ()
     await waitFor(() => expect(screen.getByTestId('security-scan-line').getAttribute('data-state')).toBe('running'))
     expect(screen.getByRole('button', { name: /Scan now/ })).toBeDisabled()
   })
+  it("PR-P2b F2: a failed scan shows the server's own text and reference, whatever failed; never one about the connection of its own", async () => {
+    const text = 'AWS is limiting requests right now. This is temporary. Wait a few minutes, then try again. Reference: DC-BCDFGHJKLMNP.'
+    await show({ 'POST /api/services/discover': failWith(500, text) })
+    fireEvent.click(screen.getByRole('button', { name: /Scan now/ }))
+    await waitFor(() => expect(m.toast.error).toHaveBeenCalledWith(text))
+    expect(m.toast.success).not.toHaveBeenCalled()
+  })
   it('a 504 with no scan running after it: the existing failure message (nothing claims a scan is running)', async () => {
     m.toast.warning.mockReset()
     await show({ 'POST /api/services/discover': fail(504) })
     fireEvent.click(screen.getByRole('button', { name: /Scan now/ }))
-    await waitFor(() => expect(m.toast.error).toHaveBeenCalledWith('Scan failed — check your AWS connection'))
+    await waitFor(() => expect(m.toast.error).toHaveBeenCalledWith("The scan didn't finish. Try again in a few minutes."))
     expect(m.toast.warning).not.toHaveBeenCalled()
   })
   it('no response while the scan runs: the busy message, Scan now disabled while it runs', async () => {
@@ -287,7 +294,7 @@ describe('header scan line and Sync (answers 5, 6, 12; e2 4, 5; decision 3)', ()
     h.routes['GET /api/services/coverage'] = noResponse
     const reads = h.log.filter((l) => l === 'GET /api/services/coverage').length
     fireEvent.click(screen.getByRole('button', { name: /Scan now/ }))
-    await waitFor(() => expect(m.toast.error).toHaveBeenCalledWith('Scan failed — check your AWS connection'))
+    await waitFor(() => expect(m.toast.error).toHaveBeenCalledWith("The scan didn't finish. Try again in a few minutes."))
     expect(h.log.filter((l) => l === 'GET /api/services/coverage').length).toBeGreaterThan(reads)
     expect(m.toast.warning).not.toHaveBeenCalled()
   })
@@ -295,7 +302,7 @@ describe('header scan line and Sync (answers 5, 6, 12; e2 4, 5; decision 3)', ()
     m.toast.warning.mockReset()
     await show({ 'POST /api/services/discover': failWith(409, 'aws_not_connected') })
     fireEvent.click(screen.getByRole('button', { name: /Scan now/ }))
-    await waitFor(() => expect(m.toast.error).toHaveBeenCalledWith('Scan failed — check your AWS connection'))
+    await waitFor(() => expect(m.toast.error).toHaveBeenCalledWith("The scan didn't finish. Try again in a few minutes."))
     expect(m.toast.warning).not.toHaveBeenCalled()
   })
 })

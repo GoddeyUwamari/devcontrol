@@ -22,7 +22,7 @@ import { AWSResourcesRepository } from '../../repositories/awsResources.reposito
 import { RemediationService, stampWorkflowGeneration } from '../../services/remediation.service';
 import { SloService } from '../../services/slo.service';
 import awsCostService from '../../services/aws-cost.service';
-import { DISCOVERY_FAILED_MESSAGE } from '../../services/discovery-job-messages';
+import { OLD_DISCOVERY_FAILED_MESSAGES } from '../../services/discovery-job-messages';
 import { publicErrorMessage } from '../../config/public-error-messages';
 import * as fence from '../../services/aws-connection-fence';
 
@@ -173,7 +173,8 @@ describe('POST /security-hub/sync (item 4), then what it stored', () => {
     jest.spyOn(platformSts, 'assumeRoleAsPlatform').mockRejectedValue(Object.assign(new Error(DENIED), fields));
     const { text, body } = await call('owner', 'POST', '/security-hub/sync');
     expect(body.outcome.errorCode).toBe(code);
-    expect(/reconnect/.test(text)).toBe(code === 'connection_failed');
+    expect(/couldn't use its role/.test(text)).toBe(code === 'connection_failed');
+    expect(text).not.toMatch(/reconnect/i);
     expectClean(text);
   });
 
@@ -210,8 +211,10 @@ describe('POST /services/discover (item 1)', () => {
     const result = await joined(jobId);
     expect(JSON.stringify(result)).toContain(SECRET);
     jest.spyOn(AWSResourceDiscoveryService.prototype, 'discoverOrJoin').mockResolvedValue(result);
-    const { status, text } = await answer(role);
+    const { status, text, body } = await answer(role);
+    // Only steps failed (PR-P2b M1): the scan finished and saved the rest, as its starter was told.
     expect(status).toBe(mayCall ? 200 : 403);
+    if (mayCall) expect(body).toMatchObject({ success: true, errorCode: 'discovery_incomplete', errors: [expect.stringMatching(/^Some discovery steps didn't complete, so these results may be incomplete\./)] });
     expectClean(text, mayCall ? 'some' : 'none');
     expect((await pool.query('SELECT error_message FROM resource_discovery_jobs WHERE id = $1', [jobId])).rows).toEqual([{ error_message: message }]);
   });
@@ -225,12 +228,13 @@ describe('POST /services/discover (item 1)', () => {
     expectClean(text, mayCall ? 'some' : 'none');
   });
 
-  it('L8: errorCode is there only for the text it belongs to', async () => {
-    const jobId = await jobRow(DISCOVERY_FAILED_MESSAGE);
-    jest.spyOn(AWSResourceDiscoveryService.prototype, 'discoverOrJoin').mockResolvedValue({ job_id: jobId, resources_discovered: 0, resources_updated: 0, resources_deleted: 0, errors: [DISCOVERY_FAILED_MESSAGE], warnings: [] });
-    const { body } = await answer('owner');
-    expect(body).toMatchObject({ errors: [`${DISCOVERY_FAILED_MESSAGE} Reference: ${body.errorReference}.`] });
-    expect(body).not.toHaveProperty('errorCode');
+  it('D5: joining a scan an earlier release stored as failed: not a success, and the text says its details are not shown', async () => {
+    // Every old text is in discovery-job-messages.legacy.test.ts; one here (the route allows 10 scans an hour).
+    const jobId = await jobRow(OLD_DISCOVERY_FAILED_MESSAGES[0]);
+    jest.spyOn(AWSResourceDiscoveryService.prototype, 'discoverOrJoin').mockResolvedValue(await joined(jobId));
+    const { status, body } = await answer('owner');
+    expect(status).toBe(500);
+    expect(body).toEqual({ success: false, error: `${publicErrorMessage('unspecified')} Reference: ${body.reference}.`, reference: expect.stringMatching(REFERENCE), jobId });
   });
 
   it('the jobs list and the latest job stay mapped (test 7, item 17)', async () => {

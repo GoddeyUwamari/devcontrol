@@ -11,6 +11,8 @@
 
 import { Pool, PoolClient } from 'pg';
 import awsCostService from '../services/aws-cost.service';
+import { classifyAwsFailure } from '../services/aws-connection-failure';
+import { CONNECTION_BROKEN_REASON } from '../services/aws-connection-messages';
 import {
   collectSection,
   notConnected,
@@ -561,17 +563,20 @@ export class WeeklySummaryRepository {
    * Dashboard's source and cache, so the email sees the same points and the
    * same per-day reportState (trend-lag rule, costReportStates()). Nothing is
    * reclassified, filled or summed here. A failed read is an error section,
-   * never $0; AWS_NOT_CONNECTED (no eligible account) is not_connected.
+   * never $0; only an organization with no eligible account is not_connected.
    */
-  getCostTrendSection(organizationId: string): Promise<ContextSection<WeeklyCostTrendEvidence>> {
-    return collectSection<WeeklyCostTrendEvidence>(
+  async getCostTrendSection(organizationId: string): Promise<ContextSection<WeeklyCostTrendEvidence>> {
+    let broken = false;
+    const collected = await collectSection<WeeklyCostTrendEvidence>(
       { source: TREND_SOURCE, provenance: 'actual', scope: COST_EXPLORER_SCOPE },
       async () => {
         let trend;
         try {
           trend = await awsCostService.fetchCostTrend(organizationId, '30d');
         } catch (error: any) {
-          if (String(error?.message ?? '').startsWith('AWS_NOT_CONNECTED')) return { state: 'not_connected', reason: NOT_CONNECTED_REASON };
+          const { class: failure } = classifyAwsFailure(error);
+          if (failure === 'never_connected') return { state: 'not_connected', reason: NOT_CONNECTED_REASON };
+          broken = failure === 'connection_broken';
           throw error;
         }
         if (trend.length === 0) return { state: 'unavailable', reason: 'AWS Cost Explorer returned no daily data' };
@@ -592,6 +597,7 @@ export class WeeklySummaryRepository {
         };
       }
     );
+    return broken ? { ...collected, reason: CONNECTION_BROKEN_REASON } : collected;
   }
 
   /**

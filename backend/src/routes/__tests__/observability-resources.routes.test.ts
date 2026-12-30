@@ -33,6 +33,7 @@ import {
   randomAccountId,
   REGION,
 } from './observability-fleet-fixture'
+import { NOT_BROKEN, assumeRoleFailure, brokenConnectionError, codedText } from '../../__tests__/helpers/aws-connection-errors'
 
 function dbConfig() {
   return {
@@ -231,7 +232,7 @@ describe('GET /api/observability/resources', () => {
 
   it('(R3c, OB2.1) no breakdown on a failed sweep', async () => {
     await mixedOrg('breakdown-failed')
-    jest.spyOn(AWSClientFactory, 'createClients').mockRejectedValue(new Error('AWS_NOT_CONNECTED: org has not connected an AWS account'))
+    jest.spyOn(AWSClientFactory, 'createClients').mockRejectedValue(brokenConnectionError())
     const { body } = await get('/observability/resources')
     expect(body.data.status).toBe('failed')
     expect(body.data).not.toHaveProperty('fleet_summary')
@@ -319,12 +320,23 @@ describe('GET /api/observability/resources', () => {
 
   it('(R9) an account whose connection cannot be used is failed/connection_failed, not not_connected', async () => {
     await mixedOrg('assume-fails')
-    jest.spyOn(AWSClientFactory, 'createClients').mockRejectedValue(new Error('AWS_NOT_CONNECTED: org has not connected an AWS account'))
+    jest.spyOn(AWSClientFactory, 'createClients').mockRejectedValue(brokenConnectionError())
     const { body } = await get('/observability/resources')
     expect(body.data).toMatchObject({ status: 'failed', reason: 'connection_failed', account_count: 1, resources: null, type_summary: null })
     // The old route: data null as before, with the same reason.
     const legacy = await get('/cloudwatch/metrics?refresh=true')
     expect(legacy.body).toEqual({ success: true, data: null, connected: false, reason: 'connection_failed' })
+  })
+
+  it.each(NOT_BROKEN)('(R9b, PR-P2b) %s: 503 with its own text on both routes, never connection_failed or not_connected, and not cached', async (_label, code, fields) => {
+    await mixedOrg('role-not-used')
+    const createClients = jest.spyOn(AWSClientFactory, 'createClients').mockRejectedValue(assumeRoleFailure(fields))
+    for (const route of ['/observability/resources', '/cloudwatch/metrics']) {
+      const { status, body } = await get(route)
+      expect(status).toBe(503)
+      expect(body).toEqual({ success: false, code, error: expect.stringMatching(codedText(code as never)), reference: expect.any(String) })
+    }
+    expect(createClients).toHaveBeenCalledTimes(2)
   })
 
   it('is not served under /api/system', async () => {
@@ -563,7 +575,7 @@ describe('GET /api/observability/resources?table=1 (O2)', () => {
     jest.restoreAllMocks()
 
     await mixedOrg('table-failed')
-    jest.spyOn(AWSClientFactory, 'createClients').mockRejectedValue(new Error('AWS_NOT_CONNECTED: org has not connected an AWS account'))
+    jest.spyOn(AWSClientFactory, 'createClients').mockRejectedValue(brokenConnectionError())
     const failed = await get('/observability/resources?table=1')
     expect(failed.body.data.status).toBe('failed')
     expect(failed.body.data).not.toHaveProperty('table')

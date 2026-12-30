@@ -9,6 +9,7 @@ import {
 import { Pool } from 'pg'
 import { pool } from '../config/database'
 import { assumeRoleAsPlatform } from './platform-sts'
+import { AwsConnectionIncompleteError } from './aws-connection-failure'
 import { activeWorkspaceGuard } from '../organizations/active-workspace'
 import { AwsAccountRow, awsConnectionIdentity, requireEligibleAwsAccount } from '../repositories/aws-accounts.repository'
 import type { SpendProvenance } from './ai-context-contract'
@@ -797,10 +798,13 @@ class AWSCostService {
     // by): the credentials then come from that same row, never a second read.
     const { role_arn: roleArn, external_id: externalId } = account ?? (await requireEligibleAwsAccount(dbPool, organizationId))
 
+    // As createClients does: without an External ID the role can't be used, and AWS is not asked.
+    if (!externalId) throw new AwsConnectionIncompleteError(organizationId)
+
     const assumed = await assumeRoleAsPlatform('us-east-1', {
       RoleArn: roleArn,
       RoleSessionName: 'DevControlCostSession',
-      ExternalId: externalId ?? undefined,
+      ExternalId: externalId,
       DurationSeconds: 3600,
     }, `AWSCostService org ${organizationId}`, { assertWorkspaceActive: activeWorkspaceGuard(dbPool, organizationId) })
 
@@ -839,7 +843,8 @@ class AWSCostService {
   /** The Cost Explorer client of the organization this instance was created for; there is no other. */
   private customerCostExplorer(): CostExplorerClient {
     if (!this.costExplorerClient) {
-      throw new Error('AWS_NOT_CONNECTED: no organization AWS credentials on this cost service instance')
+      // DevControl's own code, not the organization's connection.
+      throw new Error('COST_CLIENT_MISSING: no organization AWS credentials on this cost service instance')
     }
     return this.costExplorerClient
   }

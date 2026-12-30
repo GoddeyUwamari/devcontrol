@@ -48,6 +48,8 @@ function statusMeta(status: SloWithEvaluation['evaluation']['status']) {
     case 'not_checked_region_not_recorded': return { label: 'Not checked', badge: 'bg-slate-100 text-slate-600', bg: 'bg-white', border: 'border-slate-200' }
     case 'check_failed': return { label: "Couldn't check", badge: 'bg-amber-100 text-amber-800', bg: 'bg-white', border: 'border-slate-200' }
     case 'resource_ambiguous': return { label: "Couldn't tell which resource", badge: 'bg-amber-100 text-amber-800', bg: 'bg-white', border: 'border-slate-200' }
+    // A status a newer server sends and this page doesn't know (PR-P2b): neutral, never a crash and never a claim.
+    default: return { label: "Couldn't check", badge: 'bg-slate-100 text-slate-600', bg: 'bg-white', border: 'border-slate-200' }
   }
 }
 

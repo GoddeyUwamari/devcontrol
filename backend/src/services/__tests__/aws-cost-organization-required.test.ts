@@ -170,8 +170,8 @@ describe('an organization id is required', () => {
   it('an instance that was not created for an organization cannot query Cost Explorer at all', async () => {
     const internals = sharedCostService as unknown as { queryMonthlyCosts(): Promise<unknown>; queryCostTrend(range: string): Promise<unknown> };
 
-    await expect(internals.queryMonthlyCosts()).rejects.toThrow('AWS_NOT_CONNECTED');
-    await expect(internals.queryCostTrend('30d')).rejects.toThrow('AWS_NOT_CONNECTED');
+    await expect(internals.queryMonthlyCosts()).rejects.toThrow('COST_CLIENT_MISSING');
+    await expect(internals.queryCostTrend('30d')).rejects.toThrow('COST_CLIENT_MISSING');
     expect(mockConstructed).toEqual([]);
     expect(mockCostExplorerSend).not.toHaveBeenCalled();
   });

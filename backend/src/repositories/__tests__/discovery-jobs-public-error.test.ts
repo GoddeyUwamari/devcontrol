@@ -8,12 +8,10 @@ import { Pool } from 'pg';
 import { AWSResourcesRepository } from '../awsResources.repository';
 import {
   COST_NO_CHECK_COMPLETED_MESSAGE,
-  DISCOVERY_FAILED_MESSAGE,
   DISCOVERY_STEPS_INCOMPLETE_MESSAGE,
   approvedDiscoveryMessages,
   publicDiscoveryErrorMessage,
 } from '../../services/discovery-job-messages';
-import { DISCOVERY_FAILED_MESSAGE as DISCOVERY_FAILED_FROM_SERVICE } from '../../services/awsResourceDiscovery';
 import { DISCOVERY_INTERRUPTED_MESSAGE, DISCOVERY_LEASE_LOST_MESSAGE } from '../../services/scan-session';
 import { publicErrorMessage } from '../../config/public-error-messages';
 import { PLATFORM_AWS_UNAVAILABLE_MESSAGE } from '../../services/platform-sts';
@@ -34,7 +32,7 @@ const RAW_ARN = 'S3: arn:aws:s3:::placeholder-bucket access denied';
 const RAW_STACK = 'Lambda: TypeError: Cannot read properties of undefined (reading \'Functions\')\n    at LambdaScanner.list (/opt/app/backend/dist/services/lambda.js:42:17)';
 const RAW_RESOURCE = 'EBS reconciliation: volume vol-0123456789abcdef0 in i-1234567890abcdef0 not found';
 // An approved message with raw text appended: no prefix match.
-const APPROVED_PREFIX_PLUS_RAW = `${DISCOVERY_FAILED_MESSAGE} arn:aws:iam::123456789012:role/placeholder-role`;
+const APPROVED_PREFIX_PLUS_RAW = `${DISCOVERY_INTERRUPTED_MESSAGE} arn:aws:iam::123456789012:role/placeholder-role`;
 const RAW_EXAMPLES = [RAW_PROVIDER, RAW_SQL, RAW_ARN, RAW_STACK, RAW_RESOURCE, APPROVED_PREFIX_PLUS_RAW];
 const RAW_FRAGMENTS = ['arn:aws', 'AccessDenied', 'duplicate key', 'DETAIL', '123456789012', 'TypeError', '/opt/app', 'vol-0123456789abcdef0', 'i-1234567890abcdef0', 'Cost analysis: duplicate'];
 
@@ -71,9 +69,8 @@ afterAll(async () => {
 });
 
 describe('publicDiscoveryErrorMessage (pure)', () => {
-  it('the allowlist is exactly the seven approved messages', () => {
+  it('the allowlist is exactly the six approved messages', () => {
     expect([...approvedDiscoveryMessages()].sort()).toEqual([
-      DISCOVERY_FAILED_MESSAGE,
       PLATFORM_AWS_UNAVAILABLE_MESSAGE,
       DISCOVERY_LEASE_LOST_MESSAGE,
       DISCOVERY_INTERRUPTED_MESSAGE,
@@ -84,8 +81,6 @@ describe('publicDiscoveryErrorMessage (pure)', () => {
     ].sort());
     expect(COST_NO_CHECK_COMPLETED_MESSAGE).toBe('Cost analysis: none of the checks completed.');
     expect(DISCOVERY_STEPS_INCOMPLETE_MESSAGE).toBe("Some discovery steps didn't complete, so these results may be incomplete. Run discovery again.");
-    // The service still exports the same constant its writers use.
-    expect(DISCOVERY_FAILED_FROM_SERVICE).toBe(DISCOVERY_FAILED_MESSAGE);
   });
 
   it.each(approvedDiscoveryMessages().map((m) => [m]))('passes the approved message through unchanged: %s', (message) => {
@@ -98,13 +93,13 @@ describe('publicDiscoveryErrorMessage (pure)', () => {
 
   it('keeps approved segments, replaces every raw one, and states the replacement once', () => {
     const stored = [RAW_PROVIDER, COST_NO_CHECK_COMPLETED_MESSAGE, RAW_SQL, RAW_STACK].join('; ');
-    expect(publicDiscoveryErrorMessage(stored)).toBe(`${DISCOVERY_STEPS_INCOMPLETE_MESSAGE}; ${COST_NO_CHECK_COMPLETED_MESSAGE}`);
+    expect(publicDiscoveryErrorMessage(stored)).toBe(`${DISCOVERY_STEPS_INCOMPLETE_MESSAGE} ${COST_NO_CHECK_COMPLETED_MESSAGE}`);
   });
 
   it('an approved message that contains the separator itself survives between raw segments', () => {
     expect(PLATFORM_AWS_UNAVAILABLE_MESSAGE).toContain('; ');
     const stored = [RAW_ARN, PLATFORM_AWS_UNAVAILABLE_MESSAGE, RAW_STACK].join('; ');
-    expect(publicDiscoveryErrorMessage(stored)).toBe(`${DISCOVERY_STEPS_INCOMPLETE_MESSAGE}; ${PLATFORM_AWS_UNAVAILABLE_MESSAGE}`);
+    expect(publicDiscoveryErrorMessage(stored)).toBe(`${DISCOVERY_STEPS_INCOMPLETE_MESSAGE} ${PLATFORM_AWS_UNAVAILABLE_MESSAGE}`);
     // Half of it is not the message.
     expect(publicDiscoveryErrorMessage('DevControl cannot reach AWS right now. This is not a problem with your AWS account or role')).toBe(DISCOVERY_STEPS_INCOMPLETE_MESSAGE);
   });
@@ -112,7 +107,8 @@ describe('publicDiscoveryErrorMessage (pure)', () => {
   it("the clock error's text passes only whole, with a reference and nothing after it (PR-P2 re-check R4)", () => {
     const text = `${publicErrorMessage('request_expired')} Reference: DC-BCDFGHJKLMNP.`;
     expect(publicDiscoveryErrorMessage(text)).toBe(text);
-    expect(publicDiscoveryErrorMessage(`${RAW_ARN}; ${text}; ${RAW_SQL}`)).toBe(`${DISCOVERY_STEPS_INCOMPLETE_MESSAGE}; ${text}`);
+    // A scan that failed as a whole shows that failure alone (PR-P2b).
+    expect(publicDiscoveryErrorMessage(`${RAW_ARN}; ${text}; ${RAW_SQL}`)).toBe(text);
     for (const raw of [`${text} ${RAW_ARN}`, publicErrorMessage('request_expired'), text.replace('BCDF', '1234')]) {
       expect(publicDiscoveryErrorMessage(raw)).toBe(DISCOVERY_STEPS_INCOMPLETE_MESSAGE);
     }
@@ -152,7 +148,7 @@ describe('GET /discovery/jobs (repository, real Postgres)', () => {
   it("one organization's list never includes the other's jobs", async () => {
     const orgA = await insertOrg();
     const orgB = await insertOrg();
-    await insertJob(orgA, 5, DISCOVERY_FAILED_MESSAGE, 'failed');
+    await insertJob(orgA, 5, PLATFORM_AWS_UNAVAILABLE_MESSAGE, 'failed');
     await insertJob(orgB, 4, DISCOVERY_INTERRUPTED_MESSAGE, 'failed');
     await insertJob(orgB, 3, null);
 
@@ -160,7 +156,7 @@ describe('GET /discovery/jobs (repository, real Postgres)', () => {
     const b = await listed(orgB);
 
     expect(a.map((job: any) => job.organization_id)).toEqual([orgA]);
-    expect(a.map((job: any) => job.error_message)).toEqual([DISCOVERY_FAILED_MESSAGE]);
+    expect(a.map((job: any) => job.error_message)).toEqual([PLATFORM_AWS_UNAVAILABLE_MESSAGE]);
     expect(b.map((job: any) => job.organization_id)).toEqual([orgB, orgB]);
   });
 

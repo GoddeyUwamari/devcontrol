@@ -393,7 +393,7 @@ function spendTile(f: WeeklyFacts): BriefTile {
   const c = f.cost;
   if (c.state !== 'available') {
     const why = c.state === 'unavailable' ? 'AWS Cost Explorer returned no data for this week'
-      : c.state === 'not_connected' ? 'No AWS account is connected' : COULDNT_RETRIEVE;
+      : c.state === 'not_connected' ? 'No AWS account is connected' : c.reason ?? COULDNT_RETRIEVE;
     return { label: 'AWS SPEND', sublabel: null, value: '—', lines: [why] };
   }
   const n = c.finished.days.length;
@@ -578,7 +578,7 @@ export function costSection(f: WeeklyFacts): BriefCostSection {
   let services: BriefCostSection['services'] = null;
 
   if (c.state === 'error') {
-    lines.push(line(`AWS Cost Explorer spend for ${formatDays(windowDays(f))} couldn't be retrieved.`));
+    lines.push(line(`AWS Cost Explorer spend for ${formatDays(windowDays(f))} couldn't be retrieved${c.reason ? `: ${c.reason}` : ''}.`));
   } else if (c.state === 'unavailable') {
     lines.push(line('AWS Cost Explorer returned no data for this week.'));
   } else if (c.state === 'not_connected') {

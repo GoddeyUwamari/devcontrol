@@ -108,7 +108,69 @@ describe('the new module is loaded only with the flag on, outside demo mode', ()
 })
 
 describe('MonitoringContent is the page at a93daef', () => {
-  const source = readFileSync(join(process.cwd(), 'app/(app)/admin/monitoring/page.tsx'), 'utf8')
+  // The latest approved change (PR-P2b F6, F7): a failed connection check is never "not connected", and "Check AWS
+  // Connection" is offered only for a broken connection (monitoring-connection-truth.test.tsx). Undone first, so
+  // everything below reads the page as it was before it.
+  const PRP2B: Array<[now: string, then: string]> = [
+    [
+      '  // PR-P2b (F6, F7): the connection check itself failed (never "not connected"), and whether the\n  // server said the connection is really broken (the only case with a "Check AWS Connection" button).\n  const [connectionCheckFailed, setConnectionCheckFailed] = useState(false)\n  const [connectionBroken, setConnectionBroken] = useState(false)\n',
+      '',
+    ],
+    [
+      '  // Null: the check failed, so nothing is known about the connection (PR-P2b F6).\n  const checkAwsConnection = useCallback(async (): Promise<boolean | null> => {\n',
+      '  const checkAwsConnection = useCallback(async (): Promise<boolean> => {\n',
+    ],
+    [
+      '      const connected = data.success && typeof data.data?.connected === \'boolean\' ? (data.data.connected as boolean) : null\n',
+      '      const connected = data.success ? data.data.connected : false\n',
+    ],
+    [
+      '      setConnectionCheckFailed(connected === null)\n',
+      '',
+    ],
+    [
+      '      setAwsConnected(null)\n      setConnectionCheckFailed(true)\n      return null\n',
+      '      setAwsConnected(false)\n      return false\n',
+    ],
+    [
+      '    setConnectionBroken(result.kind === \'connection_failed\')\n',
+      '',
+    ],
+    [
+      '  const fetchMetrics = useCallback(async (cwData?: any, connectedOverride?: boolean | null) => {\n',
+      '  const fetchMetrics = useCallback(async (cwData?: any, connectedOverride?: boolean) => {\n',
+    ],
+    [
+      '    const isConnected = connectedOverride === undefined ? awsConnected : connectedOverride\n',
+      '    const isConnected = connectedOverride ?? awsConnected\n',
+    ],
+    [
+      '    // The check failed: the same error card, never the "connect AWS" page (PR-P2b F6).\n    if (connectedOverride === null) {\n      setLoading(false); setMetricsAvailable(false); setCloudWatchMetrics(null)\n      setCoverage(null); setServices([]); setHealthSummary(null); setPagination(null)\n      setError({ type: \'connection\', message: "Couldn\'t check your AWS connection. Refresh to try again." })\n      return\n    }\n    // The connection is known again: an earlier failed check\'s card goes.\n    setError(null)\n',
+      '',
+    ],
+    [
+      '      fetchMetrics(undefined, connected)\n',
+      '      fetchMetrics(undefined, false)\n',
+    ],
+    [
+      '      {!isDemoActive && awsConnected !== true && !connectionCheckFailed && error && (\n',
+      '      {!isDemoActive && awsConnected !== true && error && (\n',
+    ],
+    [
+      '      {!isDemoActive && (awsConnected === true || connectionCheckFailed) && error && !cloudWatchMetrics && (\n',
+      '      {!isDemoActive && awsConnected === true && error && !cloudWatchMetrics && (\n',
+    ],
+    [
+      '          {error.action && <p className="text-sm text-slate-500 leading-relaxed max-w-md mx-auto mb-6">{error.action}</p>}\n',
+      '          <p className="text-sm text-slate-500 leading-relaxed max-w-md mx-auto mb-6">{error.action}</p>\n',
+    ],
+    [
+      '            {connectionBroken && !connectionCheckFailed && (\n              <a href="/settings/monitoring" className="bg-white text-slate-600 border border-slate-200 px-5 py-2.5 rounded-lg text-sm font-semibold no-underline hover:bg-slate-50 transition-colors">Check AWS Connection</a>\n            )}\n',
+      '            <a href="/settings/monitoring" className="bg-white text-slate-600 border border-slate-200 px-5 py-2.5 rounded-lg text-sm font-semibold no-underline hover:bg-slate-50 transition-colors">Check AWS Connection</a>\n',
+    ],
+  ]
+  const current = readFileSync(join(process.cwd(), 'app/(app)/admin/monitoring/page.tsx'), 'utf8')
+  const source = PRP2B.reduce((text, [now, then]) => text.replace(now, () => then), current)
   const sha256 = (text: string) => createHash('sha256').update(text).digest('hex')
   // Computed from `git show a93daef:'app/(app)/admin/monitoring/page.tsx'` (the page before Operational Health).
   const A93DAEF_FILE_SHA256 = '25a96fca8ac8fae90b33aae6920d3c0b9a77d02c9be6b0a2a076597b126fe5f2'
@@ -181,7 +243,10 @@ describe('MonitoringContent is the page at a93daef', () => {
     ],
   ]
 
-  it('the file is a93daef plus exactly the two imports, the rename, the wrapper, the failed-request fix, the ECS counts, the PR-5b scope and the white page', () => {
+  it('PR-P2b: each connection edit occurs exactly once', () => {
+    for (const [now] of PRP2B) expect(current.split(now)).toHaveLength(2)
+  })
+  it('the file is a93daef plus exactly the two imports, the rename, the wrapper, the failed-request fix, the ECS counts, the PR-5b scope, the white page and PR-P2b', () => {
     // Services polish (founder-approved app-wide white page): the two wrappers' background is the shared page token.
     const WHITE_WRAPPER = 'min-h-screen bg-[var(--app-page-bg)] px-4'
     expect(source.split(WHITE_WRAPPER)).toHaveLength(3)

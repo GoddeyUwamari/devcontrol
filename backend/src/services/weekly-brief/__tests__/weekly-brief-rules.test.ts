@@ -609,6 +609,17 @@ describe('R4: spend is finished days only', () => {
     expect(costSection(f).lines.map(l => l.text)).toEqual(["AWS Cost Explorer spend for Nov 9–15 couldn't be retrieved."]);
     expect(tiles(f)[1]).toEqual({ label: 'AWS SPEND', sublabel: null, value: '—', lines: ["Couldn't retrieve this week"] });
   });
+
+  it('PR-P2b T14: a broken connection says so; any other failure says nothing about the connection', () => {
+    const reason = "DevControl couldn't use its role in your AWS account";
+    const broken = fixtureFacts('C');
+    broken.cost = { state: 'error', reason };
+    expect(costSection(broken).lines.map(l => l.text)).toEqual([`AWS Cost Explorer spend for Nov 9–15 couldn't be retrieved: ${reason}.`]);
+    expect(tiles(broken)[1]).toEqual({ label: 'AWS SPEND', sublabel: null, value: '—', lines: [reason] });
+    const section = (why: string) => facts({ costTrend: { ...available(SOURCES.trend, { days: [] }), state: 'error', data: null, reason: why } as never }).cost;
+    expect(section(reason)).toEqual({ state: 'error', reason });
+    expect(section('the read failed')).toEqual({ state: 'error' });
+  });
 });
 
 // ── R5 ───────────────────────────────────────────────────────────────────────

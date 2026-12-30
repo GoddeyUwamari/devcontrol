@@ -48,7 +48,7 @@ import {
 import { AWSClients, isComputeOptimizerEligible } from './aws-client-factory.service';
 import { ScanContext } from './scan-context';
 import { isPlatformAwsCredentialsUnavailable, PLATFORM_AWS_UNAVAILABLE_MESSAGE } from './platform-sts';
-import { COST_NO_CHECK_COMPLETED, DISCOVERY_FAILED_MESSAGE, DISCOVERY_JOB_SURFACE, TEMPORARY_AWS_CODES } from './discovery-job-messages';
+import { COST_NO_CHECK_COMPLETED, DISCOVERY_JOB_SURFACE, isWholeScanFailure } from './discovery-job-messages';
 import { createAwsBackupEvidenceCache, checkEBSBackupCoverage, BackupEvidenceResult } from './aws-backup-evidence.util';
 import {
   AWSResource,
@@ -126,6 +126,7 @@ import {
   CloudWatchCallCounter,
   CostPassCounts,
   ScanDeadline,
+  RegionDeadlineError,
   ScanDeadlineError,
   StepLimiter,
   isScanDeadline,
@@ -250,7 +251,7 @@ import {
 } from './s3-security-evaluation';
 import { storedRunFailure } from './cost-run-failure';
 import { publicErrorCode, publicErrorText, reportError, reportStoredStep } from './error-reference';
-import { publicErrorMessage, type PublicErrorCode } from '../config/public-error-messages';
+import { type PublicErrorCode } from '../config/public-error-messages';
 import { awsErrorForLog, awsErrorLogFields, errorStackFrames } from '../utils/aws-error-log';
 import { TIER_RESOURCE_TYPES } from '../config/plan-resource-types';
 
@@ -258,23 +259,34 @@ import { TIER_RESOURCE_TYPES } from '../config/plan-resource-types';
 // plan count reads them there too, without importing this service), exported here as before.
 export { TIER_RESOURCE_TYPES };
 
-// What a fatally failed discovery job stores in error_message (defined with the
-// other approved job messages, which GET /discovery/jobs passes through).
-export { DISCOVERY_FAILED_MESSAGE };
-
 /**
- * The user-safe error_message for a discovery run that failed before
- * finishing. Unprefixed, so the readiness discovery gate still treats it as
- * an unrecognized failure (observability-readiness.service.ts).
+ * The user-safe error_message for a discovery run that failed before finishing: exactly
+ * what the live answer says (PR-P2b), the code's fixed text and one reference (reportError
+ * gives one error one reference). Unprefixed, so the readiness discovery gate still
+ * treats it as an unrecognized failure (observability-readiness.service.ts).
  */
 export function fatalDiscoveryErrorMessage(error: unknown, organizationId?: string): string {
   if (isPlatformAwsCredentialsUnavailable(error)) return PLATFORM_AWS_UNAVAILABLE_MESSAGE;
-  const code = publicErrorCode(error);
-  // The clock, not the connection: the live answer's own text and reference (reportError
-  // gives one error one reference), as that text asks for the reference.
-  if (code === 'request_expired') return publicErrorText(reportError('discovery.run', error, { context: { org: organizationId } }));
-  const temporary = TEMPORARY_AWS_CODES.find((known) => known === code);
-  return temporary ? publicErrorMessage(temporary) : DISCOVERY_FAILED_MESSAGE;
+  return publicErrorText(reportError('discovery.run', error, { context: { org: organizationId } }));
+}
+
+/**
+ * The job's text when not one region could be checked: the one cause every region shares,
+ * or, for more than one, that no Region was checked (PR-P2b T6). `failures` holds, for each
+ * region, what its steps met; `notStarted` regions ran out of the scan's time.
+ */
+export function allRegionsFailedMessage(failures: readonly (readonly unknown[])[], notStarted: number, organizationId: string): string {
+  const errors = failures.flat();
+  const causeOfFailure = (error: unknown) => (isPlatformAwsCredentialsUnavailable(error) ? 'platform' : publicErrorCode(error));
+  const causes = new Set<string>(errors.map(causeOfFailure));
+  if (failures.some((region) => region.length === 0)) causes.add('unknown');
+  if (notStarted > 0) causes.add('aws_unavailable');
+  if (causes.size === 1 && errors.length > 0) return fatalDiscoveryErrorMessage(errors[0], organizationId);
+  const outOfTime = causes.size === 1 && causes.has('aws_unavailable');
+  return publicErrorText(reportError('discovery.run', new ScanDeadlineError('regions'), {
+    code: outOfTime ? 'aws_unavailable' : 'regions_not_checked',
+    context: { org: organizationId, causes: [...causes].sort().join('+') },
+  }));
 }
 
 /** A failed step's code, for the job's error text; what AWS answered goes to the server log only, redacted, under the job's reference. */
@@ -393,6 +405,8 @@ interface RegionScanRecord {
   region: string;
   result: HomeRegionScanResult | null;
   outcomes: RegionSourceOutcome[];
+  /** What its steps met (RegionRun.failures), for the job's text when every region failed. */
+  failures: readonly unknown[];
 }
 
 /** The security groups the regions of a multi-region scan read, each in its own run (PR 1b, M-4). */
@@ -583,6 +597,7 @@ export class AWSResourceDiscoveryService {
     } catch (error: any) {
       abortIfLeaseLost(error);
       if (ctx.run) {
+        ctx.run.failures.push(error);
         const failure = classifyRegionFailure(error);
         outcome.status = failure.status;
         outcome.reason = failure.reason;
@@ -746,7 +761,10 @@ export class AWSResourceDiscoveryService {
         // What the search read was not stored: the region was not inventoried
         // (m5-plan.md §13, Q-E). The status only; the job and the reconcile are unchanged.
         outcome.status = 'failed';
-        if (ctx.run) outcome.reason = classifyRegionFailure(error).reason;
+        if (ctx.run) {
+          ctx.run.failures.push(error);
+          outcome.reason = classifyRegionFailure(error).reason;
+        }
         console.error(`❌ [Discovery] Resource Explorer generic upsert failed:`, ctx.run ? error?.name : awsErrorForLog(error));
         ctx.errors.push(`Resource Explorer inventory: ${inventoryStepCode(ctx, 'Resource Explorer inventory', error)}`);
       }
@@ -1041,6 +1059,7 @@ export class AWSResourceDiscoveryService {
         abortIfLeaseLost(error);
         // Anything else that escaped the region's own steps is the region's failure only.
         console.error(`❌ [Discovery] Region ${region} could not be scanned (${error instanceof Error ? error.name : 'unknown error'})`);
+        run.failures.push(error);
         result = run.deadlineHit ? regionScanResult([], true) : { status: 'failed', errorCode: classifyRegionFailure(error).reason };
       } finally {
         run.stop();
@@ -1052,7 +1071,8 @@ export class AWSResourceDiscoveryService {
       // The home region's line waits for the cost pass (PR 1b): its counts are the home region's too.
       if (region === scanContext.region) homeLogLine = (costPass) => run.logLine(organizationId, result, costPass, extra);
       else console.log(run.logLine(organizationId, result, NO_COST_PASS_CALLS, extra));
-      records.push({ region, result, outcomes });
+      // A region that ran out of time failed for that, whatever else its steps met.
+      records.push({ region, result, outcomes, failures: run.deadlineHit ? [new RegionDeadlineError(region)] : run.failures });
     };
 
     args.observer?.regionsStarted();
@@ -1121,6 +1141,8 @@ export class AWSResourceDiscoveryService {
     const observation = await new ComplianceScannerService().checkSecurityGroups(ctx.clients.ec2!, ctx.region, ctx.clients.accountId);
     if (ctx.run?.deadlineHit) return pastDeadline();
     if (observation.failure !== undefined) {
+      // The home region's security groups don't count in its status (M-4), so not in its cause either.
+      if (!home) ctx.run?.failures.push(observation.failure);
       const failure = classifyRegionFailure(observation.failure);
       outcome.status = failure.status;
       outcome.reason = failure.reason;
@@ -1146,6 +1168,7 @@ export class AWSResourceDiscoveryService {
     } catch (error: unknown) {
       abortIfLeaseLost(error);
       console.error(`❌ [Discovery] Security group findings could not be stored for ${ctx.region} (${error instanceof Error ? error.name : 'unknown error'})`);
+      if (!home) ctx.run?.failures.push(error);
       outcome.status = 'failed';
       outcome.reason = classifyRegionFailure(error).reason;
       return { outcome, active: 0, resolved: 0 };
@@ -1564,7 +1587,10 @@ export class AWSResourceDiscoveryService {
     }
   }
 
-  /** A finished job's totals in DiscoveryResult's shape; null while it is still running. */
+  /**
+   * A finished job's totals in DiscoveryResult's shape; null while it is still running.
+   * `failed` exactly when the scan's own answer was a failure (PR-P2b M1).
+   */
   private async finishedJobResult(organizationId: string, jobId: string): Promise<DiscoveryResult | null> {
     const { rows } = await this.pool.query(
       `SELECT j.*, to_jsonb(j) -> 'warnings' AS warnings_column
@@ -1581,6 +1607,7 @@ export class AWSResourceDiscoveryService {
       resources_deleted: job.resources_deleted ?? 0,
       errors: errorMessage ? errorMessage.split('; ') : [],
       warnings: jobWarnings(job.warnings_column, job.error_message),
+      ...(job.status === 'failed' && isWholeScanFailure(errorMessage) ? { failed: true } : {}),
     };
   }
 
@@ -2534,7 +2561,7 @@ export class AWSResourceDiscoveryService {
       const allRegionsFailed = !!multi && [...multi.records.map((record) => regionFailed(record.result)), ...multi.notStarted.map(() => true)].every(Boolean);
       if (allRegionsFailed) {
         console.error(`❌ [Discovery] No enabled region could be checked for org ${organizationId}`);
-        errors.push(DISCOVERY_FAILED_MESSAGE);
+        errors.push(allRegionsFailedMessage(multi!.records.map((record) => record.failures), multi!.notStarted.length, organizationId));
       }
       // Default-on PR-1, D3 (founder ruling OD-3): the setting is read once, at the scan's
       // start, so a scan that started with multi-region on finishes the regions it started.
@@ -2686,7 +2713,8 @@ export class AWSResourceDiscoveryService {
         resources_updated: totals.updated,
         resources_deleted: resourcesTerminated,
         errors: jobErrors,
-        warnings: jobWarningCodes
+        warnings: jobWarningCodes,
+        ...(allRegionsFailed ? { failed: true } : {})
       };
       return withMultiRegionAtStart(result, multiRegion);
     } catch (error: any) {

@@ -5,7 +5,6 @@
  */
 import {
   checkConnectRole,
-  classifyAssumeRoleError,
   roleCheckBackoffMs,
   type RoleCheckPolicy,
 } from '../connect-role-check';
@@ -56,38 +55,6 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
-describe('classifyAssumeRoleError', () => {
-  it.each([
-    ['AccessDenied', 'trust_denied'],
-    ['AccessDeniedException', 'trust_denied'],
-    ['NoSuchEntity', 'not_found'],
-    ['Throttling', 'transient'],
-    ['ThrottlingException', 'transient'],
-    ['TimeoutError', 'transient'],
-    ['AbortError', 'transient'],
-    ['NetworkingError', 'transient'],
-    ['ValidationError', 'permanent'],
-    ['RegionDisabledException', 'permanent'],
-    ['MalformedPolicyDocument', 'permanent'],
-    ['InvalidParameterValue', 'permanent'],
-  ])('%s is %s', (name, kind) => {
-    expect(classifyAssumeRoleError(awsError(name))).toBe(kind);
-  });
-
-  it('an AWS 5xx is transient; a 4xx with an unknown name is permanent', () => {
-    expect(classifyAssumeRoleError(awsError('InternalFailure', { $metadata: { httpStatusCode: 500 } }))).toBe('transient');
-    expect(classifyAssumeRoleError(awsError('SomethingElse', { $metadata: { httpStatusCode: 400 } }))).toBe('permanent');
-  });
-
-  it('socket error codes are transient', () => {
-    expect(classifyAssumeRoleError(Object.assign(new Error('x'), { code: 'ECONNRESET' }))).toBe('transient');
-  });
-
-  it("the platform's own identity failure is platform, never trust_denied", () => {
-    expect(classifyAssumeRoleError(new PlatformAwsCredentialsUnavailableError(awsError('AccessDenied')))).toBe('platform');
-  });
-});
-
 describe('roleCheckBackoffMs', () => {
   it('doubles, caps at maxDelayMs, and jitters to 50-100 % of the value', () => {
     const p = { baseDelayMs: 1_000, maxDelayMs: 8_000 };
@@ -98,6 +65,9 @@ describe('roleCheckBackoffMs', () => {
     expect(roleCheckBackoffMs(10, { ...p, random: () => 0 })).toBe(4_000);
   });
 });
+
+/** What health may record for each failure that is never retried. */
+const RECORDS: Record<string, string | null> = { role_not_found: 'role_not_found', role_check_failed: 'role_error', unconfirmed: null, devcontrol_side: null };
 
 describe('checkConnectRole', () => {
   it('succeeds on the first attempt and returns the temporary credentials', async () => {
@@ -136,7 +106,7 @@ describe('checkConnectRole', () => {
     const policy = fakePolicy();
     const assume = jest.fn().mockRejectedValue(awsError('AccessDenied'));
     const result = await run(assume, policy);
-    expect(result).toEqual({ ok: false, failure: 'role_not_assumable', attempts: 5 });
+    expect(result).toEqual({ ok: false, failure: 'role_not_assumable', classified: { class: 'connection_broken', code: 'connection_failed', health: 'role_refused' }, attempts: 5 });
     // 1 + 2 + 4 + 8 = 15 s of waiting; the next 8 s wait would pass 20 s.
     expect(policy.sleeps).toEqual([1_000, 2_000, 4_000, 8_000]);
     expect(policy.sleeps.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(policy.maxElapsedMs);
@@ -145,18 +115,23 @@ describe('checkConnectRole', () => {
   it('throttling on every attempt is aws_unavailable after the same bounded window', async () => {
     const policy = fakePolicy();
     const result = await run(jest.fn().mockRejectedValue(awsError('Throttling')), policy);
-    expect(result).toEqual({ ok: false, failure: 'aws_unavailable', attempts: 5 });
+    expect(result).toEqual({ ok: false, failure: 'aws_unavailable', classified: { class: 'temporary', code: 'throttled', health: 'aws_unavailable' }, attempts: 5 });
   });
 
   it.each([
-    ['NoSuchEntity', 'role_not_found'],
-    ['ValidationError', 'role_check_failed'],
-    ['RegionDisabledException', 'role_check_failed'],
-  ])('%s is never retried (%s)', async (name, failure) => {
+    ['NoSuchEntity', 'role_not_found', AWS_MESSAGE],
+    ['ValidationError', 'role_check_failed', "Value at 'roleArn' failed to satisfy constraint"],
+    // PR-P2b: these say nothing about the role, so the check says neither that it failed nor passed.
+    ['ValidationError', 'unconfirmed', AWS_MESSAGE],
+    ['RegionDisabledException', 'unconfirmed', AWS_MESSAGE],
+    ['RequestTimeTooSkewed', 'devcontrol_side', AWS_MESSAGE],
+    ['TypeError', 'devcontrol_side', AWS_MESSAGE],
+  ])('%s is never retried (%s)', async (name, failure, message) => {
     const policy = fakePolicy();
-    const assume = jest.fn().mockRejectedValue(awsError(name));
+    const assume = jest.fn().mockRejectedValue(awsError(name, { message }));
     const result = await run(assume, policy);
-    expect(result).toEqual({ ok: false, failure, attempts: 1 });
+    const referenced = ['unconfirmed', 'devcontrol_side'].includes(failure);
+    expect(result).toEqual({ ok: false, failure, classified: expect.objectContaining({ health: RECORDS[failure] }), attempts: 1, ...(referenced ? { reference: expect.stringMatching(/^DC-[A-Z]{12}$/) } : {}) });
     expect(assume).toHaveBeenCalledTimes(1);
     expect(policy.sleeps).toEqual([]);
   });
@@ -165,7 +140,7 @@ describe('checkConnectRole', () => {
     const policy = fakePolicy();
     const assume = jest.fn().mockRejectedValue(new PlatformAwsCredentialsUnavailableError(new Error('x')));
     const result = await run(assume, policy);
-    expect(result).toEqual({ ok: false, failure: 'platform_unavailable', attempts: 1 });
+    expect(result).toEqual({ ok: false, failure: 'platform_unavailable', classified: { class: 'devcontrol_side', code: 'internal', health: null }, attempts: 1 });
     expect(assume).toHaveBeenCalledTimes(1);
   });
 
@@ -195,7 +170,7 @@ describe('checkConnectRole', () => {
     });
     const assume = jest.fn().mockRejectedValue(awsError('AccessDenied'));
     const result = await run(assume, policy, controller.signal);
-    expect(result).toEqual({ ok: false, failure: 'cancelled', attempts: 1 });
+    expect(result).toEqual({ ok: false, failure: 'cancelled', classified: null, attempts: 1 });
     expect(assume).toHaveBeenCalledTimes(1);
   });
 
@@ -204,7 +179,7 @@ describe('checkConnectRole', () => {
     controller.abort();
     const assume = jest.fn();
     const result = await run(assume, fakePolicy(), controller.signal);
-    expect(result).toEqual({ ok: false, failure: 'cancelled', attempts: 0 });
+    expect(result).toEqual({ ok: false, failure: 'cancelled', classified: null, attempts: 0 });
     expect(assume).not.toHaveBeenCalled();
   });
 

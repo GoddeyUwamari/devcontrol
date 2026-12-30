@@ -16,6 +16,7 @@ import awsCostService from '../../services/aws-cost.service';
 import { FARGATE_SPEND_BREAKDOWN_ENABLED_ENV } from '../../config/fargate-spend';
 import { AWS_ACCOUNT_AMBIGUOUS_MESSAGE, AwsAccountAmbiguousError } from '../../repositories/aws-accounts.repository';
 import { FARGATE_SPEND_BASIS, FARGATE_SPEND_BUCKETS, type FargateSpend } from '../../services/fargate-spend';
+import { NOT_BROKEN, assumeRoleFailure, brokenConnectionError, codedText, noAccountError } from '../../__tests__/helpers/aws-connection-errors';
 
 const ORG_ID = '00000000-0000-0000-0000-0000000000f1';
 
@@ -72,10 +73,26 @@ describe('flag on', () => {
   });
 
   it('no connected account: data null with reason not_connected', async () => {
-    fetch.mockRejectedValue(new Error('AWS_NOT_CONNECTED: no eligible account'));
+    fetch.mockRejectedValue(noAccountError());
     const { req, res, json } = mockReqRes();
     await new StatsController().getFargateSpend(req, res);
     expect(json).toHaveBeenCalledWith({ success: true, data: null, reason: 'not_connected' });
+  });
+
+  it('PR-P2b: a broken connection says so: 502 with its code and reference, never not_connected', async () => {
+    fetch.mockRejectedValue(brokenConnectionError());
+    const { req, res, status, json } = mockReqRes();
+    await new StatsController().getFargateSpend(req, res);
+    expect(status).toHaveBeenCalledWith(502);
+    expect(json).toHaveBeenCalledWith({ success: false, code: 'connection_failed', error: expect.stringMatching(codedText('connection_failed')), reference: expect.any(String) });
+  });
+
+  it.each(NOT_BROKEN)('PR-P2b: %s is a failed read, never "not connected"', async (_label, _code, fields) => {
+    fetch.mockRejectedValue(assumeRoleFailure(fields));
+    const { req, res, status, json } = mockReqRes();
+    await new StatsController().getFargateSpend(req, res);
+    expect(status).toHaveBeenCalledWith(502);
+    expect(json).toHaveBeenCalledWith({ success: false, error: 'The Fargate spend breakdown could not be retrieved' });
   });
 
   it('more than one eligible account: 409', async () => {

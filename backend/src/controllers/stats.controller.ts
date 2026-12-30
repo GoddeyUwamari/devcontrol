@@ -12,6 +12,8 @@ import { NO_LIFECYCLE_RESOURCE_TYPES, NOT_APPLICABLE_STATUS, UNKNOWN_STATUS } fr
 import awsCostService, { CostTrendRange, otherServicesFrom } from '../services/aws-cost.service';
 import { monthOverMonthSection, spendSection } from '../services/cost-context-sections';
 import { awsErrorForLog } from '../utils/aws-error-log';
+import { classifyAwsFailure } from '../services/aws-connection-failure';
+import { errorResponse, reportError } from '../services/error-reference';
 import { FARGATE_SPEND_NOT_ENABLED, fargateSpendBreakdownEnabled } from '../config/fargate-spend';
 import type { ChatCostSection } from '../services/ai-chat.service';
 import { scopesFor } from '../services/account-privacy';
@@ -197,8 +199,13 @@ export class StatsController {
       // No connected account: there is nothing to query, so an empty series
       // is the honest answer. Any other failure is not "no spend" -- it must
       // not reach the client as a successful empty series.
-      if (String(error?.message ?? '').startsWith('AWS_NOT_CONNECTED')) {
+      const { class: failure } = classifyAwsFailure(error);
+      if (failure === 'never_connected') {
         res.json({ success: true, data: [], otherServices: [] });
+        return;
+      }
+      if (failure === 'connection_broken') {
+        res.status(502).json(errorResponse(reportError('costs.trend', error, { context: { org: organizationId } })));
         return;
       }
       res.status(502).json({ success: false, error: 'The AWS Cost Explorer trend could not be retrieved' });
@@ -238,11 +245,16 @@ export class StatsController {
         res.status(409).json({ success: false, error: AWS_ACCOUNT_AMBIGUOUS_MESSAGE });
         return;
       }
-      if (String(error?.message ?? '').startsWith('AWS_NOT_CONNECTED')) {
+      const { class: failure } = classifyAwsFailure(error);
+      if (failure === 'never_connected') {
         res.json({ success: true, data: null, reason: 'not_connected' });
         return;
       }
       console.error('Error fetching Fargate spend:', awsErrorForLog(error));
+      if (failure === 'connection_broken') {
+        res.status(502).json(errorResponse(reportError('costs.fargate', error, { context: { org: organizationId } })));
+        return;
+      }
       res.status(502).json({ success: false, error: 'The Fargate spend breakdown could not be retrieved' });
     }
   }

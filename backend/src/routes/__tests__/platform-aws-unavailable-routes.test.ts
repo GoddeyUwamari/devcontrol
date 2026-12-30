@@ -34,13 +34,14 @@ import awsCostService from '../../services/aws-cost.service';
 import { SloService, SloDefinition } from '../../services/slo.service';
 import { PlatformAwsCredentialsUnavailableError, PLATFORM_AWS_UNAVAILABLE_MESSAGE } from '../../services/platform-sts';
 import * as platformSts from '../../services/platform-sts';
-import { AWSResourceDiscoveryService, DISCOVERY_FAILED_MESSAGE } from '../../services/awsResourceDiscovery';
+import { AWSResourceDiscoveryService } from '../../services/awsResourceDiscovery';
 import { AWSResourcesRepository } from '../../repositories/awsResources.repository';
 import { connectPlaceholderAccount, stubScanSource } from '../../services/__tests__/helpers/scan-source';
 import { publicErrorMessage } from '../../config/public-error-messages';
 import { pool as appPool } from '../../config/database';
 import { AWS_NOT_CONNECTED_CODE, SCAN_NOT_CONNECTED_MESSAGE } from '../../services/aws-connection-messages';
 import { ensureSharedFixtureTable } from './shared-fixture-tables';
+import { brokenConnectionError, codedText } from '../../__tests__/helpers/aws-connection-errors';
 
 // Listeners issue their own fire-and-forget queries; irrelevant here.
 jest.mock('../../services/onboardingEvents', () => ({ emitOnboardingEvent: jest.fn() }));
@@ -223,7 +224,7 @@ describe('the platform identity unavailable: 503, not "not connected"', () => {
   it('control: an organization AssumeRole failure still evaluates as not connected, not 503', async () => {
     const caller = await buildOrg();
     jest.spyOn(SloService.prototype, 'listSlos').mockResolvedValue([definition(caller.orgId)]);
-    createClients.mockRejectedValue(new Error(`AWS_NOT_CONNECTED: org ${caller.orgId} has not connected an AWS account`));
+    createClients.mockRejectedValue(brokenConnectionError());
 
     const res = await send(caller, 'GET', '/slos/evaluate');
 
@@ -262,17 +263,18 @@ describe('POST /api/services/discover for an organization that is not connected'
     expect(rows).toEqual([]);
   });
 
-  it('a connected organization whose AssumeRole fails (the AWS_NOT_CONNECTED text): unchanged 409 aws_not_connected, and the failed run stores the fixed message', async () => {
+  it('a connected organization whose AssumeRole fails (refused): 409 with the approved text, and the failed run stores that text', async () => {
     const caller = await buildOrg();
     await connect(caller.orgId);
-    createClients.mockRejectedValue(new Error(`AWS_NOT_CONNECTED: org ${caller.orgId} has not connected an AWS account`));
+    createClients.mockRejectedValue(brokenConnectionError());
 
     const res = await send(caller, 'POST', '/services/discover');
 
     expect(res.status).toBe(409);
-    expect(await res.json()).toEqual({ error: 'aws_not_connected', message: 'Please connect your AWS account in Settings to run audits.' });
+    const body = await res.json();
+    expect(body).toEqual({ success: false, code: 'connection_failed', error: expect.stringMatching(codedText('connection_failed')), reference: expect.any(String) });
     const { rows } = await pool.query('SELECT status, error_message FROM resource_discovery_jobs WHERE organization_id = $1', [caller.orgId]);
-    expect(rows).toEqual([{ status: 'failed', error_message: DISCOVERY_FAILED_MESSAGE }]);
+    expect(rows).toEqual([{ status: 'failed', error_message: body.error }]);
   });
 
   /** The error the real factory throws for what STS answered. */
@@ -287,7 +289,9 @@ describe('POST /api/services/discover for an organization that is not connected'
     ['throttled', { name: 'Throttling', $fault: 'client', $metadata: { httpStatusCode: 400 } }],
     ['aws_unavailable', { name: 'ServiceUnavailable', $fault: 'server', $metadata: { httpStatusCode: 503 } }],
     ['aws_unavailable', { code: 'ECONNRESET', $metadata: { attempts: 3 } }],
-  ] as const)('round 3: AWS only temporarily unavailable (%s): never told to connect or check the connection, in the answer, the job or a joined scan', async (code, fields) => {
+    ['internal', { name: 'TypeError' }],
+    ['aws_error', { name: 'SomethingNew', $fault: 'client', $metadata: { httpStatusCode: 400 } }],
+  ] as const)('round 3, PR-P2b: AWS temporarily unavailable, DevControl\'s side or not recognized (%s): never told to connect or check the connection, in the answer, the job or a joined scan', async (code, fields) => {
     const caller = await buildOrg();
     await connect(caller.orgId);
     await assumeRoleFails(fields);
@@ -298,13 +302,16 @@ describe('POST /api/services/discover for an organization that is not connected'
     const body = await res.json();
     expect(body).toEqual({ success: false, code, error: `${publicErrorMessage(code)} Reference: ${body.reference}.`, reference: expect.stringMatching(/^DC-[A-Z]{12}$/) });
     const { rows } = await pool.query('SELECT id, status, error_message FROM resource_discovery_jobs WHERE organization_id = $1', [caller.orgId]);
-    expect(rows).toEqual([{ id: rows[0].id, status: 'failed', error_message: publicErrorMessage(code) }]);
+    expect(rows).toEqual([{ id: rows[0].id, status: 'failed', error_message: body.error }]);
 
     // Someone who joined that scan is answered from its stored job.
     const joined = await (new AWSResourceDiscoveryService(pool) as any).finishedJobResult(caller.orgId, rows[0].id);
     jest.spyOn(AWSResourceDiscoveryService.prototype, 'discoverOrJoin').mockResolvedValue(joined);
-    const answer = await (await send(caller, 'POST', '/services/discover')).json();
-    expect(answer).toMatchObject({ errorCode: code, errors: [`${publicErrorMessage(code)} Reference: ${answer.errorReference}.`] });
+    const second = await send(caller, 'POST', '/services/discover');
+    const answer = await second.json();
+    // The scan it joined failed, so it is no success: the same status, text and reference.
+    expect(second.status).toBe(500);
+    expect(answer).toEqual({ ...body, jobId: rows[0].id });
     expect(JSON.stringify([body, answer])).not.toMatch(/connect/i);
   });
 
@@ -326,8 +333,9 @@ describe('POST /api/services/discover for an organization that is not connected'
     expect(listed.error_message).toBe(text);
     const joined = await (new AWSResourceDiscoveryService(pool) as any).finishedJobResult(caller.orgId, rows[0].id);
     jest.spyOn(AWSResourceDiscoveryService.prototype, 'discoverOrJoin').mockResolvedValue(joined);
-    const answer = await (await send(caller, 'POST', '/services/discover')).json();
-    expect(answer).toMatchObject({ errors: [text], errorCode: 'request_expired', errorReference: body.reference });
+    const second = await send(caller, 'POST', '/services/discover');
+    expect(second.status).toBe(500);
+    expect(await second.json()).toEqual({ ...body, jobId: rows[0].id });
   });
 
   it('re-check R5: each failed step is in the log under the reference the customer gets, with AWS\'s redacted message; no answer or row has it', async () => {
@@ -361,18 +369,31 @@ describe('POST /api/services/discover for an organization that is not connected'
       ` code=access_denied .* org=${caller.orgId} .* awsCode=AccessDeniedException message="User: \\[arn:sts:assumed-role\\] is not authorized to perform: ec2:DescribeInstances on resource: \\[arn:iam:role\\]"$`));
     expect(lines.join('\n')).not.toMatch(/arn:aws:|\b\d{12}\b|DevControlRole/);
     expectNothingInternal([body, rows]);
+
+    // M1: the job is stored 'failed', and everyone who joined this scan gets the starter's own answer.
+    expect(body.success).toBe(true);
+    expect(body.errors).toEqual([`${publicErrorMessage('discovery_incomplete')} Reference: ${body.errorReference}.`]);
+    const job = (await pool.query('SELECT id, status FROM resource_discovery_jobs WHERE organization_id = $1', [caller.orgId])).rows[0];
+    expect(job.status).toBe('failed');
+    const joined = await (new AWSResourceDiscoveryService(pool) as any).finishedJobResult(caller.orgId, job.id);
+    jest.spyOn(AWSResourceDiscoveryService.prototype, 'discoverOrJoin').mockResolvedValue(joined);
+    for (let joiner = 0; joiner < 2; joiner++) {
+      const second = await send(caller, 'POST', '/services/discover');
+      expect(second.status).toBe(200);
+      expect(await second.json()).toEqual(body);
+    }
   });
 
   it.each([
     { name: 'AccessDenied', $fault: 'client', $metadata: { httpStatusCode: 403 } },
     { name: 'NoSuchEntity', $fault: 'client', $metadata: { httpStatusCode: 404 } },
-  ])('round 3: a connection that is really broken ($name) still answers 409 aws_not_connected', async (fields) => {
+  ])('round 3: a connection that is really broken ($name) answers 409 connection_failed', async (fields) => {
     const caller = await buildOrg();
     await connect(caller.orgId);
     await assumeRoleFails(fields);
     const res = await send(caller, 'POST', '/services/discover');
     expect(res.status).toBe(409);
-    expect(await res.json()).toMatchObject({ error: 'aws_not_connected' });
+    expect(await res.json()).toMatchObject({ success: false, code: 'connection_failed', error: expect.stringMatching(codedText('connection_failed')) });
   });
 });
 
@@ -389,7 +410,7 @@ describe('a 500 carries a fixed message, never the AWS error', () => {
     expect(body).toEqual({ success: false, error: `AWS is limiting requests right now. This is temporary. Wait a few minutes, then try again. Reference: ${body.reference}.`, code: 'throttled', reference: expect.stringMatching(/^DC-[A-Z]{12}$/) });
     expectNothingInternal(body);
     const { rows } = await pool.query('SELECT error_message FROM resource_discovery_jobs WHERE organization_id = $1', [caller.orgId]);
-    expect(rows).toEqual([{ error_message: 'AWS is limiting requests right now. This is temporary. Wait a few minutes, then try again.' }]);
+    expect(rows).toEqual([{ error_message: expect.stringMatching(codedText('throttled')) }]);
     expectNothingInternal(rows[0].error_message);
   });
 

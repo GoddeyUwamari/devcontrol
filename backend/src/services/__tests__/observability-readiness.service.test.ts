@@ -14,7 +14,10 @@
 import { DescribeAlarmsCommand, type MetricAlarm } from '@aws-sdk/client-cloudwatch';
 
 jest.mock('../../config/database', () => ({ pool: { query: jest.fn() } }));
-jest.mock('../aws-client-factory.service', () => ({ AWSClientFactory: { createClients: jest.fn() } }));
+jest.mock('../aws-client-factory.service', () => ({
+  ...jest.requireActual('../aws-client-factory.service'), // the real error class
+  AWSClientFactory: { createClients: jest.fn() },
+}));
 
 import { pool } from '../../config/database';
 import { AWSClientFactory } from '../aws-client-factory.service';
@@ -26,6 +29,7 @@ import {
   type GatedDiscoveryRun,
   type ReadinessResult,
 } from '../observability-readiness.service';
+import { NOT_BROKEN, assumeRoleFailure, brokenConnectionError, noAccountError } from '../../__tests__/helpers/aws-connection-errors';
 
 const ORG = '5b3f0c9e-2d4a-4e8b-9f1c-7a6d2e4b8c10';
 const ACCOUNT = '111122223333';
@@ -523,16 +527,26 @@ describe('connection states', () => {
 
   it('an STS AssumeRole failure is error with connected:true -- distinct from "no account connected"', async () => {
     const { result } = await readiness({
-      clients: new Error('AWS_NOT_CONNECTED: org has not connected an AWS account'),
+      clients: brokenConnectionError(),
       inventory: [resourceRow(CURRENT_EC2)],
     });
     expect(result).not.toBeNull();
     expect(result.connected).toBe(true);
     expect(result.state).toBe('error');
-    expect(result.reason).toBe('the connected AWS role could not be assumed');
+    expect(result.reason).toBe("DevControl couldn't use its role in your AWS account");
     expect(result.readiness_score).toBeNull();
     expect(result.components.alert_coverage.ec2.state).toBe('error');
     expect(result.alarms.state).toBe('error');
+  });
+
+  it.each(NOT_BROKEN)('PR-P2b: %s is error with connected:true and never blames the role', async (label, _code, fields) => {
+    const { result } = await readiness({ clients: assumeRoleFailure(fields), inventory: [resourceRow(CURRENT_EC2)] });
+    expect(result).toMatchObject({ connected: true, state: 'error', readiness_score: null });
+    expect(result.reason).toBe(label.startsWith('temporary') ? 'AWS was unavailable or limiting requests' : "DevControl couldn't complete the AWS request");
+  });
+
+  it('PR-P2b: the account removed after it was read: not connected, as without one', async () => {
+    expect((await readiness({ clients: noAccountError() })).result).toBeNull();
   });
 
   it('disabled clients are the same credential error', async () => {

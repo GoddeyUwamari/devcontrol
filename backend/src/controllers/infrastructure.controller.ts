@@ -311,7 +311,7 @@ export class InfrastructureController {
         // The connection changed (or went away) after the costs were fetched: they
         // belong to no current connection, so nothing was stored.
         if (isConnectionChanged(error)) {
-          res.status(409).json({ success: false, code: AWS_NOT_CONNECTED_CODE, error: AWS_NOT_CONNECTED_MESSAGE });
+          res.status(409).json(errorResponse(reportError('infrastructure.sync_aws', error, { code: 'connection_changed', context: { org: organizationId } })));
           return;
         }
         throw error;

@@ -18,6 +18,7 @@
  */
 
 import { hasEvidence, type ContextSection } from '../ai-context-contract';
+import { CONNECTION_BROKEN_REASON } from '../aws-connection-messages';
 import { normalizeServiceName } from '../aws-cost.service';
 import type {
   DayWindow,
@@ -186,7 +187,8 @@ export type CostFacts =
     }
   | { state: 'not_connected' }
   | { state: 'unavailable'; reason: string }
-  | { state: 'error' };
+  /** `reason` only when the AWS connection itself is broken (PR-P2b T14): any other failure says no more than that it failed. */
+  | { state: 'error'; reason?: typeof CONNECTION_BROKEN_REASON };
 
 /** How many service lines a block shows (founder Q8: top 3 in both lists). */
 export const SERVICE_LINE_COUNT = 3;
@@ -235,7 +237,7 @@ function topRows(sums: Map<string, number>): ServiceAmount[] {
 
 export function costFacts(section: WeeklyEvidence['costTrend'], window: DayWindow): CostFacts {
   if (section.state === 'not_connected') return { state: 'not_connected' };
-  if (section.state === 'error') return { state: 'error' };
+  if (section.state === 'error') return section.reason === CONNECTION_BROKEN_REASON ? { state: 'error', reason: CONNECTION_BROKEN_REASON } : { state: 'error' };
   if (!hasEvidence(section)) return { state: 'unavailable', reason: section.reason ?? 'no data' };
 
   const byDay = new Map(section.data.days.map(d => [d.date, d]));

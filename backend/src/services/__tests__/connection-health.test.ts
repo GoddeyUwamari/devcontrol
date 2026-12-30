@@ -5,10 +5,10 @@
  * overrides every state). Placeholders only.
  */
 import {
-  ASSUME_RESULT_FOR_KIND,
   EMPTY_HEALTH,
   LOST_MIN_FAILURES,
   LOST_MIN_MS,
+  MAX_CLASSIFIED_FAILURES,
   STALE_AFTER_MS,
   displayHealth,
   isConclusive,
@@ -16,6 +16,7 @@ import {
   nextHealth,
   roleUniqueIdOf,
   type AssumeResult,
+  type ClassifiedFailure,
   type HealthRow,
 } from '../connection-health';
 
@@ -23,11 +24,15 @@ const HOUR = 60 * 60 * 1000;
 const T0 = Date.parse('2026-11-11T00:00:00Z');
 const at = (hours: number) => new Date(T0 + hours * HOUR);
 
+/** The failure records of each row apply() made, as the database keeps them beside it. */
+const recordsOf = new WeakMap<HealthRow, ClassifiedFailure[]>();
 function apply(steps: Array<[number, AssumeResult]>, from: HealthRow = EMPTY_HEALTH): HealthRow {
   let row = from;
   for (const [hours, result] of steps) {
-    const next = nextHealth(row, { at: at(hours), result });
-    if (next) row = next;
+    const next = nextHealth(row, recordsOf.get(row) ?? [], { at: at(hours), result });
+    if (!next) continue;
+    row = next.row;
+    recordsOf.set(row, next.failures);
   }
   return row;
 }
@@ -41,16 +46,6 @@ describe('thresholds (D1-D1)', () => {
 });
 
 describe('what counts (D1-D2)', () => {
-  it('maps every classified AssumeRole failure kind', () => {
-    expect(ASSUME_RESULT_FOR_KIND).toEqual({
-      platform: 'platform_unavailable',
-      trust_denied: 'role_refused',
-      transient: 'aws_unavailable',
-      not_found: 'role_not_found',
-      permanent: 'role_error',
-    });
-  });
-
   it.each([
     ['ok', false, true],
     ['role_refused', true, true],
@@ -110,14 +105,30 @@ describe('nextHealth', () => {
 
   it.each([['aws_unavailable'], ['platform_unavailable']] as const)('%s changes only the last attempt', (result) => {
     const failing = apply([[0, 'ok'], [1, 'role_refused']]);
-    const after = nextHealth(failing, { at: at(2), result })!;
-    expect(after).toEqual({ ...failing, last_attempt_at: at(2), last_attempt_result: result });
+    const after = nextHealth(failing, recordsOf.get(failing)!, { at: at(2), result })!;
+    expect(after.failures).toEqual(recordsOf.get(failing));
+    expect(after.row).toEqual({ ...failing, last_attempt_at: at(2), last_attempt_result: result });
+  });
+
+  it('M4: a count and dates without records of their own (an earlier release) count for nothing', () => {
+    const legacy: HealthRow = { ...EMPTY_HEALTH, last_attempt_at: at(30), last_attempt_result: 'role_error', last_conclusive_at: at(30), health_state: 'failing', failing_since: at(0), consecutive_role_failures: 5 };
+    expect(apply([[31, 'role_refused']], legacy)).toMatchObject({ health_state: 'failing', failing_since: at(31), consecutive_role_failures: 1, lost_at: null });
+    expect(apply([[31, 'role_refused']], { ...legacy, health_state: 'lost', lost_at: at(30) })).toMatchObject({ health_state: 'failing', lost_at: null });
+    expect(apply([[31, 'aws_unavailable']], legacy)).toMatchObject({ health_state: 'failing', failing_since: at(0), consecutive_role_failures: 5 });
+  });
+
+  it('the records are capped; the first one stays, so failing_since and lost do too', () => {
+    const steps: Array<[number, AssumeResult]> = Array.from({ length: MAX_CLASSIFIED_FAILURES + 20 }, (_, i) => [1 + i, 'role_refused']);
+    const row = apply(steps);
+    expect(row).toMatchObject({ health_state: 'lost', failing_since: at(1), lost_at: at(25), consecutive_role_failures: MAX_CLASSIFIED_FAILURES });
+    expect(recordsOf.get(row)).toHaveLength(MAX_CLASSIFIED_FAILURES);
+    expect(recordsOf.get(row)!.at(-1)!.at).toEqual(at(MAX_CLASSIFIED_FAILURES + 20));
   });
 
   it('an attempt older than, or as old as, the recorded one changes nothing', () => {
     const row = apply([[5, 'ok']]);
-    expect(nextHealth(row, { at: at(4), result: 'role_refused' })).toBeNull();
-    expect(nextHealth(row, { at: at(5), result: 'role_refused' })).toBeNull();
+    expect(nextHealth(row, [], { at: at(4), result: 'role_refused' })).toBeNull();
+    expect(nextHealth(row, [], { at: at(5), result: 'role_refused' })).toBeNull();
   });
 });
 

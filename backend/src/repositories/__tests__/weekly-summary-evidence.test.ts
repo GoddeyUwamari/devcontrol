@@ -28,6 +28,7 @@ import { CostRecommendationsRepository, type HiddenFinding } from '../cost-recom
 import { AccountSecurityFindingsRepository } from '../account-security-findings.repository';
 import { RiskTrackingService } from '../../services/risk-tracking.service';
 import * as subscription from '../../middleware/subscription.middleware';
+import { NOT_BROKEN, assumeRoleFailure, brokenConnectionError, noAccountError } from '../../__tests__/helpers/aws-connection-errors';
 
 const fetchCostTrend = awsCostService.fetchCostTrend as jest.Mock;
 const NOW = new Date('2026-09-28T09:00:00.000Z');
@@ -91,8 +92,20 @@ describe('WeeklySummaryRepository.getCostTrendSection', () => {
     expect(s.data).toBeNull();
   });
 
+  it('PR-P2b T14: a broken connection is an error with that reason', async () => {
+    fetchCostTrend.mockRejectedValue(brokenConnectionError(ORG));
+    expect(await repository.getCostTrendSection(ORG)).toMatchObject({ state: 'error', data: null, reason: "DevControl couldn't use its role in your AWS account" });
+  });
+
+  it.each(NOT_BROKEN)('PR-P2b: %s is an error, never not_connected, and says nothing about the connection', async (_label, _code, fields) => {
+    fetchCostTrend.mockRejectedValue(assumeRoleFailure(fields, ORG));
+    const s = await repository.getCostTrendSection(ORG);
+    expect(s.state).toBe('error');
+    expect(s.reason ?? '').not.toMatch(/connect|couldn't use its role/i);
+  });
+
   it('no AWS connection is not_connected; an empty response is unavailable', async () => {
-    fetchCostTrend.mockRejectedValue(new Error('AWS_NOT_CONNECTED: none'));
+    fetchCostTrend.mockRejectedValue(noAccountError());
     expect((await repository.getCostTrendSection(ORG)).state).toBe('not_connected');
     fetchCostTrend.mockResolvedValue([]);
     expect((await repository.getCostTrendSection(ORG)).state).toBe('unavailable');

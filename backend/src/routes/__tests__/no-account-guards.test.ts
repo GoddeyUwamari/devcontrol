@@ -41,7 +41,7 @@ import { ResourceDiscoveryJob } from '../../jobs/resourceDiscovery.job';
 import costOptimizationService from '../../services/cost-optimization.service';
 import { AwsAccountNotConnectedError } from '../../repositories/aws-accounts.repository';
 import { AWS_NOT_CONNECTED_CODE } from '../../services/aws-connection-messages';
-import { DISCOVERY_FAILED_MESSAGE } from '../../services/discovery-job-messages';
+import { codedText } from '../../__tests__/helpers/aws-connection-errors';
 import { publicErrorMessage } from '../../config/public-error-messages';
 import { connectPlaceholderAccount, isGetIndex, ACTIVE_INDEX, removePlaceholderAccounts, stubScanSource } from '../../services/__tests__/helpers/scan-source';
 
@@ -304,7 +304,7 @@ describe('the account goes between the guard and the scan (decision 4)', () => {
 
 // ---------------------------------------------------------------------------
 describe('a connected account: unchanged', () => {
-  it('its role refused (AssumeRole AccessDenied): Scan now still records ONE failed job under the scan lease and the connection health, with today\'s answer', async () => {
+  it('its role refused (AssumeRole AccessDenied): Scan now still records ONE failed job under the scan lease and the connection health', async () => {
     const org = await orgIn('connected');
     const assume = refuseAssumeRole();
     const before = await counts(org.orgId);
@@ -312,10 +312,10 @@ describe('a connected account: unchanged', () => {
     const { status, body } = await post(org, '/services/discover');
 
     expect(assume).toHaveBeenCalled();
-    // Today's answer for a role failure (ruling 8: unchanged, follow-up), not the PR1 refusal.
+    // The answer for a broken connection (PR-P2b), not the PR1 refusal; the job stores the same text.
     expect(status).toBe(409);
-    expect(body).toEqual({ error: 'aws_not_connected', message: 'Please connect your AWS account in Settings to run audits.' });
-    expect(await discoveryJobs(org.orgId)).toEqual([{ status: 'failed', error_message: DISCOVERY_FAILED_MESSAGE }]);
+    expect(body).toEqual({ success: false, code: 'connection_failed', error: expect.stringMatching(codedText('connection_failed')), reference: expect.any(String) });
+    expect(await discoveryJobs(org.orgId)).toEqual([{ status: 'failed', error_message: body.error }]);
     const { rows: leases } = await pool.query(`SELECT released_at FROM aws_scan_leases WHERE organization_id = $1`, [org.orgId]);
     expect(leases).toHaveLength(1);
     expect(leases[0].released_at).toBeInstanceOf(Date);
@@ -332,7 +332,7 @@ describe('a connected account: unchanged', () => {
 
     expect(failure).toBeInstanceOf(AwsAssumeRoleFailedError);
     expect(failure).not.toBeInstanceOf(AwsAccountNotConnectedError);
-    expect(await discoveryJobs(org.orgId)).toEqual([{ status: 'failed', error_message: DISCOVERY_FAILED_MESSAGE }]);
+    expect(await discoveryJobs(org.orgId)).toEqual([{ status: 'failed', error_message: expect.stringMatching(codedText('connection_failed')) }]);
   });
 
   // PR-P2 re-check R1: the account IS connected, so neither the answer, the run history nor
