@@ -291,3 +291,31 @@ describe('the still-detected read stays in the caller org (brief review L-4)', (
     }
   });
 });
+
+/** H1d: started side by side, the reads went on after a failed one had released their connection. */
+describe('a failed first read', () => {
+  it('ends the preview: no other read starts, nothing is sent on the released connection, and the next owner is served', async () => {
+    const logged: string[] = [];
+    jest.spyOn(console, 'error').mockImplementation((...args: unknown[]) => { logged.push(args.map(String).join(' ')); });
+    // A real failure in the database, on the preview's own connection.
+    jest.spyOn(WeeklySummaryRepository.prototype, 'getRecipients')
+      .mockImplementationOnce(async (_org, client) => (await client!.query('SELECT 1/0')).rows);
+    // The facts' first read, still running when the failure arrives; the others follow it.
+    const connection = jest.spyOn(WeeklySummaryRepository.prototype, 'getAwsConnection').mockImplementation(async (_org, client) => {
+      await client!.query('SELECT pg_sleep(0.05)');
+      return 'connected';
+    });
+    const name = jest.spyOn(WeeklySummaryRepository.prototype, 'getOrganizationName');
+    const plan = jest.spyOn(WeeklySummaryRepository.prototype, 'getPlanName');
+
+    const res = await fetch(`${baseUrl}/api/ai-insights/preview-weekly-summary`, { headers: { 'x-test-org': A, 'x-test-role': 'owner' } });
+    expect(res.status).toBe(500);
+    expect(await res.json()).toEqual({ success: false, error: 'Weekly summary preview could not be generated.' });
+    // Long enough for reads left behind to have come back and been refused.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect([connection, name, plan].map((spy) => spy.mock.calls.length)).toEqual([0, 0, 0]);
+    expect(logged.filter((line) => line.includes('released_connection'))).toEqual([]);
+
+    expect(tenantRead((await preview(B)).facts)).toEqual(B_ROWS);
+  });
+});
