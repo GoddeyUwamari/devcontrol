@@ -132,14 +132,33 @@ function findingEvidence(finding: repo.FindingRow): FindingEvidence {
   return { ruleVersion: metadata.rule_version, evaluatedAt: low.evaluated_at as string, windowStart: low.window_start, windowEnd: low.window_end, worst: low.worst };
 }
 
+const hasAccountId = (account: AwsAccountRow): boolean => /^\d{12}$/.test(account.account_id ?? '');
+
 async function eligibleAccount(db: repo.Queryable, organizationId: string): Promise<AwsAccountRow | null> {
   try {
     const account = await findEligibleAwsAccount(db, organizationId);
-    return account && /^\d{12}$/.test(account.account_id ?? '') ? account : null;
+    return account && hasAccountId(account) ? account : null;
   } catch (error) {
     if (isAwsAccountAmbiguous(error)) return null;
     throw error;
   }
+}
+
+/** The one AWS account an approval can be given for, or the refusal that says why there is none. */
+async function accountToApprove(db: repo.Queryable, organizationId: string): Promise<AwsAccountRow> {
+  let account: AwsAccountRow | null;
+  try {
+    account = await findEligibleAwsAccount(db, organizationId);
+  } catch (error) {
+    if (isAwsAccountAmbiguous(error)) {
+      throw new RemediationRefusal(409, 'MORE_THAN_ONE_ACCOUNT', 'Auto-Remediation works with one AWS account for now. No change was made in AWS.');
+    }
+    throw error;
+  }
+  if (!account) throw new RemediationRefusal(409, 'AWS_NOT_CONNECTED', 'Connect one AWS account to use this. No change was made in AWS.');
+  // Connected, but its stored account ID is unusable: DevControl's fault, not a missing connection.
+  if (!hasAccountId(account)) throw new RemediationRefusal(503, 'REMEDIATION_NOT_AVAILABLE', "Remediation approvals aren't available right now.");
+  return account;
 }
 
 /** Reads the instance with the connection `account` names; any failure, or another account's clients, is unreadable. */
@@ -165,10 +184,9 @@ export async function approve(deps: RemediationApprovalDeps, organizationId: str
     if (!judgeStopEligibility({ resourceId: finding.resource_id, recommendationId: finding.id, finding, now: deps.now() }).eligible) {
       throw new RemediationRefusal(409, 'FINDING_NOT_ELIGIBLE', STOP_NOT_ELIGIBLE_PUBLIC_MESSAGE);
     }
-    return { finding, account: await eligibleAccount(db, organizationId) };
+    return { finding, account: await accountToApprove(db, organizationId) };
   });
   const { finding, account } = before;
-  if (!account) throw new RemediationRefusal(409, 'AWS_NOT_CONNECTED', 'Connect one AWS account to use this. No change was made in AWS.');
   if (selfProtection(organizationId, finding.resource_id) !== 'clear') throw refuse('not_allowed');
   if (finding.aws_region !== homeRegionOf(account)) throw refuse('region_not_supported');
 

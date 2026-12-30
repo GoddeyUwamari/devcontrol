@@ -5,6 +5,7 @@
  * and, where the database is the last defence, by direct SQL too. AWS is faked.
  */
 import type { PoolClient } from 'pg';
+import * as accounts from '../../../repositories/aws-accounts.repository';
 import * as repo from '../../../repositories/remediation-approvals.repository';
 import { withOrgClient, withOrgTransaction } from '../../github-app/db';
 import * as service from '../service';
@@ -112,6 +113,42 @@ describe('approving', () => {
     expect(await by(ws.findingId)).toBe('NOT_ALLOWED');
     process.env.DEVCONTROL_PROD_INSTANCE_ID = own;
     expect((await admin.query('SELECT count(*)::int AS n FROM remediation_approvals WHERE organization_id = $1', [ws.id])).rows[0].n).toBe(0);
+  });
+
+  describe('needs exactly one eligible AWS account with a 12-digit ID; otherwise says which, reads no AWS and stores nothing', () => {
+    /** What approving answers for `ws`, whole. */
+    const refusal = async (ws: Workspace) => {
+      const clients = jest.fn(async () => fakeClients(ws));
+      const error = await service.approve(deps(ws, {}, { clients }), ws.id, ws.admin, { findingId: ws.findingId }).then(() => 'allowed', (e) => e);
+      expect(error).toBeInstanceOf(service.RemediationRefusal);
+      expect(clients).not.toHaveBeenCalled();
+      expect((await admin.query('SELECT count(*)::int AS n FROM remediation_approvals WHERE organization_id = $1', [ws.id])).rows[0].n).toBe(0);
+      return { status: error.statusCode, code: error.code, message: error.message, details: error.details };
+    };
+
+    it('none: AWS_NOT_CONNECTED', async () => {
+      const ws = await fx.workspace();
+      await admin.query(`UPDATE aws_accounts SET status = 'inactive' WHERE org_id = $1`, [ws.id]);
+      expect(await refusal(ws)).toEqual({ status: 409, code: 'AWS_NOT_CONNECTED', message: 'Connect one AWS account to use this. No change was made in AWS.', details: undefined });
+    });
+
+    it('more than one: MORE_THAN_ONE_ACCOUNT', async () => {
+      const ws = await fx.workspace();
+      // aws_accounts allows one row per workspace today, so the real rule is given two.
+      const find = accounts.findEligibleAwsAccount;
+      const spy = jest.spyOn(accounts, 'findEligibleAwsAccount').mockImplementation(async (db, organizationId) => {
+        const row = await find(db, organizationId);
+        return find({ query: async () => ({ rows: [row, row] }) } as unknown as typeof db, organizationId);
+      });
+      expect(await refusal(ws)).toEqual({ status: 409, code: 'MORE_THAN_ONE_ACCOUNT', message: 'Auto-Remediation works with one AWS account for now. No change was made in AWS.', details: undefined });
+      expect(spy).toHaveBeenCalledTimes(1);
+    });
+
+    it('an account ID that is not 12 digits: 503 REMEDIATION_NOT_AVAILABLE', async () => {
+      const ws = await fx.workspace();
+      await admin.query('UPDATE aws_accounts SET account_id = $2 WHERE org_id = $1', [ws.id, `bad-${ws.instanceId.slice(-12)}`]);
+      expect(await refusal(ws)).toEqual({ status: 503, code: 'REMEDIATION_NOT_AVAILABLE', message: "Remediation approvals aren't available right now.", details: undefined });
+    });
   });
 
   it('the connection changing while AWS was being read refuses', async () => {
