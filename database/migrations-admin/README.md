@@ -1762,13 +1762,15 @@ after, and through a rollback of one or both, and no order shows an account ID
    `rows_before_connection`, above zero in report 2: stop and ask the founder.
 2. Confirm that no login role other than `devcontrol` and superusers reads these
    tables: it could not call the scope functions, and its queries would fail.
-3. Apply. The locks are taken at the start, 5 s in total. Every statement after that has the same 5 s limit. A timeout
+3. Apply. Every table it reads or writes is locked at the start, 5 s in total,
+   and none later. Every statement after that has the same 5 s limit. A timeout
    applies nothing. While waiting for a lock (the first statement): retry at most
    twice. In the backfill: don't retry, see "How long".
 4. Deploy the release.
 
 **How long.** After the locks, every page and job that reads one of the 21
-changed tables or `aws_accounts` waits until the commit. No statement may
+changed tables or `aws_accounts` waits until the commit. The other tables with a
+workspace column are only read: pages and jobs go on using them. No statement may
 run for more than 5 s, and the whole backfill is one statement. Longer than that,
 and everything is rolled back.
 

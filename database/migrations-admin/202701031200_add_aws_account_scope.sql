@@ -54,7 +54,14 @@
 -- hides and loses nothing. Every other row stays unattributed. Run
 -- scripts/sql/m8_v1a_account_readiness_check.sql on production first.
 --
--- LOCKS. All of them at the start, in one ordered LOCK TABLE.
+-- LOCKS. Every table this file reads or writes, at the start, in one ordered pass (aws_accounts,
+-- then by name) that is one statement; no table is locked later:
+--   ACCESS EXCLUSIVE  the 21 tables it changes: ALTER TABLE and the policies need it.
+--                     aws_accounts, only read: no connection may change while the backfill decides.
+--                     aws_account_ref_key, when this file runs again.
+--   ACCESS SHARE      every other table that belongs to a workspace: the backfill only reads them.
+--                     Pages and jobs go on reading and writing them; only a schema change waits.
+-- A table created after that pass stops the backfill (nothing applied; run it again).
 --
 -- TIME. lock_timeout and statement_timeout are 5 s from the first statement to the last, never
 -- raised. Every statement gets at most 5 s, a DO block being one: taking all the locks is one, and
@@ -76,21 +83,34 @@
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '5s';
 DO $$
+DECLARE
+  -- The tables this file changes. A missing one fails here, before anything is changed.
+  changed CONSTANT text[] := ARRAY[
+    'account_security_findings', 'aws_resources', 'compliance_check_evaluations', 'compliance_scans', 'cost_analysis_runs',
+    'cost_anomaly_credit_evidence', 'cost_anomaly_days', 'cost_anomaly_runs', 'cost_finding_detections',
+    'cost_recommendations', 'framework_evaluation_reconciliations', 'framework_evaluation_runs',
+    'observability_collection_scopes', 'organization_security_hub_state', 'resource_discovery_jobs',
+    'resource_health_evaluation_runs', 'resource_telemetry_observations', 'risk_score_history', 'security_hub_findings',
+    'soc2_control_evaluations', 'soc2_evidence_observations'];
+  t text;
+  mode text;
 BEGIN
   IF current_setting('is_superuser') <> 'on' THEN
     RAISE EXCEPTION 'run as a superuser (postgres) -- refusing to proceed.';
   END IF;
-  -- A missing table fails here, before anything is changed.
-  EXECUTE 'LOCK TABLE '
-    || CASE WHEN to_regclass('public.aws_accounts') IS NULL THEN '' ELSE 'public.aws_accounts, ' END
-    || 'public.account_security_findings, public.aws_resources, public.compliance_check_evaluations,
-        public.compliance_scans, public.cost_analysis_runs, public.cost_anomaly_credit_evidence, public.cost_anomaly_days,
-        public.cost_anomaly_runs, public.cost_finding_detections, public.cost_recommendations,
-        public.framework_evaluation_reconciliations, public.framework_evaluation_runs, public.observability_collection_scopes,
-        public.organization_security_hub_state, public.resource_discovery_jobs,
-        public.resource_health_evaluation_runs, public.resource_telemetry_observations,
-        public.risk_score_history, public.security_hub_findings, public.soc2_control_evaluations,
-        public.soc2_evidence_observations IN ACCESS EXCLUSIVE MODE';
+  -- The key table is there only when this file runs again.
+  FOR t, mode IN
+    SELECT x.name, CASE WHEN x.name = ANY (changed) OR x.name IN ('aws_accounts', 'aws_account_ref_key') THEN 'ACCESS EXCLUSIVE' ELSE 'ACCESS SHARE' END
+      FROM (SELECT unnest(changed) AS name
+            UNION
+            SELECT k.relname::text FROM pg_class k
+             WHERE k.relnamespace = 'public'::regnamespace AND k.relkind IN ('r', 'p') AND NOT k.relispartition
+               AND (k.relname IN ('aws_accounts', 'aws_account_ref_key', 'organizations', 'remediation_audit_log', 'scheduled_report_executions')
+                    OR EXISTS (SELECT 1 FROM pg_attribute w WHERE w.attrelid = k.oid AND w.attname IN ('organization_id', 'org_id') AND NOT w.attisdropped))) x
+     ORDER BY x.name <> 'aws_accounts', x.name COLLATE "C"
+  LOOP
+    EXECUTE format('LOCK TABLE public.%I IN %s MODE', t, mode);
+  END LOOP;
 END $$;
 
 DO $$
@@ -315,6 +335,7 @@ DECLARE
   t text;
   col text;
   n bigint;
+  locked CONSTANT oid[] := ARRAY(SELECT l.relation FROM pg_locks l WHERE l.pid = pg_backend_pid() AND l.locktype = 'relation');
 BEGIN
   IF to_regclass('public.aws_accounts') IS NULL THEN
     RAISE NOTICE 'aws_accounts does not exist; backfill skipped.';
@@ -337,6 +358,10 @@ BEGIN
      WHERE to_regclass('public.' || x.r) IS NOT NULL
      ORDER BY 1
   LOOP
+    -- Reading it would lock it now, late.
+    IF ('public.' || quote_ident(t))::regclass <> ALL (locked) THEN
+      RAISE EXCEPTION '% was created after the locks were taken -- refusing to proceed; run this again.', t;
+    END IF;
     -- Rows with no 12 digits in a row besides the workspace's own ID can't match: the CASE
     -- skips them before the pattern, which costs about 0.2 ms a row while every page waits.
     EXECUTE format($q$DELETE FROM v1a_sole_accounts s USING v1a_sole_accounts a JOIN public.%I t ON a.org_id = %s

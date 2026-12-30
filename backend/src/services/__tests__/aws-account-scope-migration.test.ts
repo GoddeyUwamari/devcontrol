@@ -69,8 +69,11 @@ describe(`${NAME}: static shape`, () => {
     const reset = text.indexOf('END $$;');
     expect(reset).toBeGreaterThan(text.indexOf('LOCK TABLE'));
     expect(text.slice(0, reset)).not.toMatch(/ALTER TABLE|CREATE |DROP |UPDATE |DELETE /);
-    // One fixed order, aws_accounts first.
-    const locked = [...text.slice(text.indexOf('LOCK TABLE'), reset).matchAll(/public\.(\w+)(?=,|\s|\s*IN)/g)].map((m) => m[1]).filter((t) => t !== 'aws_accounts');
+  });
+
+  it('rollback: locks aws_accounts, then every table it changes, by name', () => {
+    const text = code(ROLLBACK_SQL);
+    const locked = [...text.slice(text.indexOf('LOCK TABLE'), text.indexOf('END $$;')).matchAll(/public\.(\w+)(?=,|\s|\s*IN)/g)].map((m) => m[1]).filter((t) => t !== 'aws_accounts');
     expect([...new Set(locked)]).toEqual([...POLICED, ...FOLLOWERS].sort());
   });
 
@@ -105,6 +108,32 @@ describe(`${NAME}: static shape`, () => {
     const tables = (sql: string) => [...code(sql).matchAll(/SELECT c\.relname::text[\s\S]*?UNION ALL SELECT x\.r, x\.w FROM \([\s\S]*?x\(r, w\)/g)].map((m) => m[0].replace(/ AS (name|workspace)\b/g, '').replace(/\s+/g, ' '));
     expect(new Set([...tables(MIGRATION_SQL), ...tables(CHECK_SQL)]).size).toBe(1);
   });
+});
+
+describe(`${NAME}: the locks`, () => {
+  it('every table it reads or writes is locked by the first statement, those it only reads without stopping anyone; none later', async () => {
+    const runner = await connect();
+    /** Per table of the schema, the modes this transaction holds; ACCESS EXCLUSIVE covers any other. */
+    const held = async (): Promise<Record<string, string>> => Object.fromEntries((await runner.query(`
+      SELECT c.relname::text AS t, CASE WHEN bool_or(l.mode = 'AccessExclusiveLock') THEN 'AccessExclusiveLock' ELSE string_agg(l.mode, ',' ORDER BY l.mode) END AS mode
+        FROM pg_locks l JOIN pg_class c ON c.oid = l.relation
+       WHERE l.pid = pg_backend_pid() AND l.granted AND c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p') GROUP BY 1`)).rows.map((r) => [r.t, r.mode]));
+    try {
+      await runner.query('BEGIN');
+      const end = MIGRATION_SQL.indexOf('END $$;') + 'END $$;'.length;
+      await runner.query(MIGRATION_SQL.slice(0, end));
+      const first = await held();
+      const all = (await runner.query(`SELECT DISTINCT table_name::text AS t FROM information_schema.columns JOIN information_schema.tables USING (table_schema, table_name)
+        WHERE table_schema = 'public' AND table_type = 'BASE TABLE' AND (column_name IN ('organization_id', 'org_id') OR table_name IN ('organizations', 'remediation_audit_log', 'scheduled_report_executions'))`)).rows.map((r) => r.t);
+      const changed = [...POLICED, ...FOLLOWERS, 'aws_accounts', 'aws_account_ref_key'];
+      expect(first).toEqual({ ...Object.fromEntries(all.map((t) => [t, 'AccessShareLock'])), ...Object.fromEntries(changed.map((t) => [t, 'AccessExclusiveLock'])) });
+      await runner.query(MIGRATION_SQL.slice(end));
+      expect(await held()).toEqual(first);
+    } finally {
+      await runner.query('ROLLBACK').catch(() => undefined);
+      await runner.end();
+    }
+  }, 30_000);
 });
 
 describe(`${NAME}: the 5 s cap`, () => {
