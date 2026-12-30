@@ -668,7 +668,9 @@ describe('caller disconnects while membership is being checked', () => {
 
       // The next checkout gets the same connection and tags it for its own org.
       other = await realConnect();
-      expect(other).toBe(releasedClient);
+      // Same backend PID: each checkout has its own handle on the connection.
+      const pidOf = (client: PoolClient | null) => (client as unknown as { processID: number }).processID;
+      expect(pidOf(other)).toBe(pidOf(releasedClient));
       await other.query("SELECT set_config('app.current_organization_id', $1, false)", [otherOrgId]);
 
       openLookup();
