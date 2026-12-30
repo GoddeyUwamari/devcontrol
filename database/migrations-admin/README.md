@@ -1762,28 +1762,28 @@ after, and through a rollback of one or both, and no order shows an account ID
    `rows_before_connection`, above zero in report 2: stop and ask the founder.
 2. Confirm that no login role other than `devcontrol` and superusers reads these
    tables: it could not call the scope functions, and its queries would fail.
-3. Apply. All locks are taken at the start, 5 s in total; a timeout applies
-   nothing. Retry at most twice.
+3. Apply. The locks are taken at the start, 5 s in total. Every statement after that has the same 5 s limit. A timeout
+   applies nothing. While waiting for a lock (the first statement): retry at most
+   twice. In the backfill: don't retry, see "How long".
 4. Deploy the release.
 
-**How long.** After the locks, every page and job that reads these tables waits
-until the commit, and nothing limits that time.
+**How long.** After the locks, every page and job that reads one of the 21
+changed tables or `aws_accounts` waits until the commit. No statement may
+run for more than 5 s, and the whole backfill is one statement. Longer than that,
+and everything is rolled back.
 
-| Rows in the tables it reads | Review, PG 16 / PG 14 | Fix round, PG 16 / PG 14 |
+| Rows in the tables it reads | Total, PG 16 / PG 14 | Backfill, PG 16 / PG 14 |
 |---|---|---|
-| about 6,700 (1x, production-like) | 0.16 s | 0.4 s / 0.5 s |
-| about 67,000 (10x) | not measured | 4 s / 4 s |
-| about 667,000 (100x) | 12.7 s / 18.6 s | 45 s / 44 s |
+| about 6,700 (1x, production-like) | 0.7 s / 0.8 s | 0.5 s / 0.6 s |
+| about 33,000 (5x) | 3.0 s / 2.8 s | 2.6 s / 2.4 s |
+| about 67,000 (10x) | refused at 5 s / 5.3 s | over 5 s / 4.7 s |
 
-Both filled 10 of the 14 stamped tables plus the audit logs (the earlier
-"4.5 s at 100 times" filled only 5). The columns differ because the rows do: on
-the fix round's rows the version the review measured takes 2.9 s at 10x, this
-one 3.9 s. The rest is the wider search for traces of another account.
-
-It grows with the number of rows. At today's size it is not a concern. From
-about 10x (4 s) apply it in a quiet hour; from about 50x (20 s or more)
-requests may start to time out, so move the backfill out of this transaction
-first. Count the rows before applying if this waits for long.
+It grows with the number of rows, and with what they hold: a row with any other
+12-digit number in it, a byte count for example, takes far longer to read. With
+one in every row, about 67,000 rows are refused on both versions. The Q-3 check
+reads the same tables with the same pattern, so if it is slow on production, this
+will be too. When the backfill is refused, or from about 5x, move it out of this
+transaction first.
 
 **Changing a workspace's AWS account in place (by hand; the app has no such
 switch), until V1-D drops today's keys:** in the same transaction, set

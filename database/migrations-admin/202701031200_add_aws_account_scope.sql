@@ -54,10 +54,14 @@
 -- hides and loses nothing. Every other row stays unattributed. Run
 -- scripts/sql/m8_v1a_account_readiness_check.sql on production first.
 --
--- LOCKS. All of them at the start, in one ordered LOCK TABLE, with lock_timeout AND
--- statement_timeout at 5 s: lock_timeout alone is per table. A timeout applies nothing; retry at
--- most twice. Then the work, under ACCESS EXCLUSIVE until commit, with no time limit: see "How
--- long" in database/migrations-admin/README.md.
+-- LOCKS. All of them at the start, in one ordered LOCK TABLE.
+--
+-- TIME. lock_timeout and statement_timeout are 5 s from the first statement to the last, never
+-- raised. Every statement gets at most 5 s, a DO block being one: taking all the locks is one, and
+-- so is the whole backfill. The transaction as a whole has no limit of its own. A timeout
+-- applies nothing. Waiting for a lock: retry at most twice. In the backfill: the data is too
+-- much for one transaction, and a retry won't help; see "How long" in
+-- database/migrations-admin/README.md.
 --
 -- Safe to run again: every statement is IF NOT EXISTS, OR REPLACE or drop-and-create.
 -- REFUSES (nothing applied) when not run as a superuser, when a table is missing, when an active
@@ -88,7 +92,6 @@ BEGIN
         public.risk_score_history, public.security_hub_findings, public.soc2_control_evaluations,
         public.soc2_evidence_observations IN ACCESS EXCLUSIVE MODE';
 END $$;
-SET LOCAL statement_timeout = 0;
 
 DO $$
 DECLARE

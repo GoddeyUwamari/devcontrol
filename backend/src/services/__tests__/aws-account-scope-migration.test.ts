@@ -54,11 +54,19 @@ beforeAll(async () => { await ensureSharedFixtureTable(pool, 'aws_accounts'); })
 afterAll(async () => { await pool.end(); });
 
 describe(`${NAME}: static shape`, () => {
+  it('migration: both limits are 5 s from the first statement and never changed, so every statement is capped', () => {
+    const text = code(MIGRATION_SQL).trim();
+    expect(text).toMatch(/^SET LOCAL lock_timeout = '5s';\s*SET LOCAL statement_timeout = '5s';\s*DO \$\$/);
+    expect(text.match(/lock_timeout|statement_timeout/g)).toHaveLength(2);
+    expect(text).not.toMatch(/\bRESET\b|^\s*COMMIT\b/m);
+  });
+
   it.each([['migration', MIGRATION_SQL], ['rollback', ROLLBACK_SQL]])('%s: both 5 s limits, then one LOCK TABLE, before any other change', (_n, sql) => {
     const text = code(sql).trim();
     expect(text).toMatch(/^SET LOCAL lock_timeout = '5s';\s*SET LOCAL statement_timeout = '5s';\s*DO \$\$/);
     expect(text.match(/LOCK TABLE/g)).toHaveLength(1);
-    const reset = text.indexOf('SET LOCAL statement_timeout = 0;');
+    // Where the locking statement ends.
+    const reset = text.indexOf('END $$;');
     expect(reset).toBeGreaterThan(text.indexOf('LOCK TABLE'));
     expect(text.slice(0, reset)).not.toMatch(/ALTER TABLE|CREATE |DROP |UPDATE |DELETE /);
     // One fixed order, aws_accounts first.
