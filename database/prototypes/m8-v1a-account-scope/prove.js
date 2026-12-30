@@ -1,6 +1,7 @@
 // Prototype proofs for the database-enforced AWS account rule (M8 V1-A). Evidence only: nothing runs it.
 // Needs a disposable local server bootstrapped by .github/scripts/ci-bootstrap-schema.js; it creates
 // and drops its own database, v1a_proto. Usage: node prove.js <port> <scale: 1 = production-like>
+/* eslint-disable @typescript-eslint/no-require-imports */
 const { Client } = require('pg');
 const fs = require('fs'); const path = require('path'); const assert = require('assert');
 const port = +process.argv[2]; const scale = +(process.argv[3] || 1);

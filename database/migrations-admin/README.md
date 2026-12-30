@@ -1738,46 +1738,81 @@ name is free.
 ## Classification -- `202701031200_add_aws_account_scope.sql`
 
 **The AWS account on every AWS-derived row, enforced by the database (M8 V1-A).**
-Adds `aws_account_id` to thirteen tables (`resource_discovery_jobs` has it
-already), stamps it by a column default, and adds two RESTRICTIVE policies to
-eighteen tables, so a session works in one AWS account as it works in one
-workspace. It needs ownership (columns, policies, functions, indexes).
-`risk_score_history` has no row level security; the code filters it.
+Adds `aws_account_ref` to thirteen tables, stamped by a column default
+(`resource_discovery_jobs` already has `aws_account_id`), and RESTRICTIVE
+policies on twenty-one: two on each of the nineteen tables that hold the
+account, one on each of the two whose rows follow their resource
+(`compliance_check_evaluations`, `framework_evaluation_reconciliations`). A
+session then works in one AWS account as it works in one workspace.
+`risk_score_history` gets row level security, forced, with a workspace policy.
+It needs ownership (columns, policies, functions, indexes).
 
-**Order: the migration first, then the release.** The release before V1-A runs
-unchanged on the migrated schema. V1-A's release needs the new keys and
-functions.
+**No full account ID in the new columns.** Earlier releases return these rows
+whole to members and viewers. The columns hold a reference instead: 32 letters
+made from the account ID and a random key (`aws_account_ref_key`, one row,
+readable by `postgres` only). The key is part of the database: a restore
+without it leaves references that match no account.
+
+**Order: either.** The migration and the release run without each other, before,
+after, and through a rollback of one or both, and no order shows an account ID
+(`aws-account-rollout.db.test.ts`). Planned order:
 
 1. Run `scripts/sql/m8_v1a_account_readiness_check.sql` as `postgres` (read
-   only, counts only). Report 1 must be all zeros. Any trace above zero in
-   report 2: stop and ask the founder.
-2. Apply. All locks are taken at the start, 5 s in total; a timeout applies
-   nothing. Retry at most twice. The tables are then locked for the work:
-   about 0.15 s at production's size, 4.5 s at 100 times that (measured).
-3. Deploy the release.
+   only, counts only). Report 1 must be all zeros. Any trace, or any
+   `rows_before_connection`, above zero in report 2: stop and ask the founder.
+2. Confirm that no login role other than `devcontrol` and superusers reads these
+   tables: it could not call the scope functions, and its queries would fail.
+3. Apply. All locks are taken at the start, 5 s in total; a timeout applies
+   nothing. Retry at most twice.
+4. Deploy the release.
+
+**How long.** After the locks, every page and job that reads these tables waits
+until the commit, and nothing limits that time.
+
+| Rows in the tables it reads | Review, PG 16 / PG 14 | Fix round, PG 16 / PG 14 |
+|---|---|---|
+| about 6,700 (1x, production-like) | 0.16 s | 0.4 s / 0.5 s |
+| about 67,000 (10x) | not measured | 4 s / 4 s |
+| about 667,000 (100x) | 12.7 s / 18.6 s | 45 s / 44 s |
+
+Both filled 10 of the 14 stamped tables plus the audit logs (the earlier
+"4.5 s at 100 times" filled only 5). The columns differ because the rows do: on
+the fix round's rows the version the review measured takes 2.9 s at 10x, this
+one 3.9 s. The rest is the wider search for traces of another account.
+
+It grows with the number of rows. At today's size it is not a concern. From
+about 10x (4 s) apply it in a quiet hour; from about 50x (20 s or more)
+requests may start to time out, so move the backfill out of this transaction
+first. Count the rows before applying if this waits for long.
 
 **Changing a workspace's AWS account in place (by hand; the app has no such
 switch), until V1-D drops today's keys:** in the same transaction, set
-`aws_account_id = NULL` on that workspace's rows of the thirteen tables.
+`aws_account_ref = NULL` on that workspace's rows of the thirteen tables.
 Otherwise the earlier account's rows are hidden from the new account but still
-hold the keys without the account, and the new account's scans fail on them
-(`23505`). Rows with no account are read, claimed and refreshed as before V1-A.
+hold the keys without the account: the new account's scans fail on them
+(`23505`), and its cost findings are dropped without an error. Rows with no
+account are read, claimed and refreshed as before V1-A.
 
-If `202612011200_create_cost_anomalies.sql` or another migration of these tables
-is ever rolled back and applied again, apply this one again too: its policies went
-with the tables. It is safe to run twice.
+**Older migrations of these tables.**
+`202611101200_transfer_tenant_table_ownership.sql` can't be run again while this
+one is in place: it accepts only the two tenant policies on each of its tables.
+Roll this one back first, and apply it again after. If
+`202612011200_create_cost_anomalies.sql` or another migration that creates one
+of these tables is ever rolled back and applied again, apply this one again too:
+its policies went with the tables. It is safe to run twice.
 
 ### Rollback
 
-Put the release before V1-A back first, then, manually, as `postgres`:
+Manually, as `postgres`, before or after the release is rolled back:
 
 ```bash
 psql -v ON_ERROR_STOP=1 --single-transaction -d <database> \
   -f 202701031200_add_aws_account_scope_rollback.sql
 ```
 
-It loses only which account the rows of the thirteen tables were attributed to;
-applying the migration again fills them again.
+It loses only which account the rows of the thirteen tables were attributed to
+(and the key); applying the migration again fills them again. It turns row level
+security on `risk_score_history` off again, as it was.
 `resource_discovery_jobs.aws_account_id` and its values stay. It refuses, with
 nothing changed, while a workspace has two active connections or rows of two
 accounts, or when an object is missing or unmarked.

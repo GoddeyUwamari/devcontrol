@@ -3,6 +3,10 @@
 Run before any application code. Evidence only: nothing in the product or CI runs these files, and
 `candidate.sql` is not a migration. The migration built from it is in `database/migrations-admin/`.
 
+**The migration has since changed in three ways:** the thirteen new columns hold a reference, not the account ID; the
+backfill reads every workspace table for traces of another account; and three more tables are under the rule. The times
+below fill 5 of the 14 stamped tables; the migrations README has the times to plan with.
+
 Six proofs were required: inserts, updates, reads, backfill, tenant isolation and rollback. All six pass on
 PostgreSQL 16.16 and 14. Scale 1 is about production's row counts per workspace; scale 100 is 100 times that.
 
