@@ -663,10 +663,30 @@ describe('static: no code outside config/database.ts can hold pg\'s own client',
   /**
    * Reported, as "line: rule". What it catches: a pool event listener (its argument is
    * pg's client), whatever the pool is called there, or an event name the scan cannot
-   * read on something it knows to be a pool; a cursor, stream or COPY library, a Query object, and work started
+   * read on something it knows to be a pool; the same two through `once` and `on` of
+   * Node's events module, under any name this file gives them; a cursor, stream or COPY library, a Query object, and work started
    * side by side directly inside a function that was handed a client. What it cannot
    * see: a client passed on through a variable or another function, or a promise
    * nobody awaits. Those are refused at run time.
+   *
+   * Known limits: pool listeners it does not see, and nothing at run time stops, since
+   * they get pg's own client (H1d re-check, L1). Do not write these:
+   *   - a computed method: pool['on'](...), source['on'](...)
+   *   - `on` taken off the pool or called through something else: pool.on.call / .apply /
+   *     .bind, const { on } = pool, const add = pool.on, EventEmitter.prototype.on.call(pool,
+   *     ...), Reflect.apply; and the same around events.once and events.on
+   *   - on something not recognised as a pool, an event name that is not a plain literal: a
+   *     variable, 'acq' + 'uire', <any>'acquire', 'acquire' satisfies string, ...args
+   *   - all arguments spread into a helper, once(...args), even with a pool in them
+   *   - a helper under another name that comes from another module (a re-export, p-event,
+   *     node:stream, a class that extends EventEmitter), or by a way other than an import,
+   *     a require, a plain variable or an assignment: an object or class property, a default
+   *     parameter, a nested destructuring, a conditional, import x = events.once,
+   *     import('events').then(...), process.getBuiltinModule, a computed module or method name
+   *   - pool.emit replaced, or pool.options.verify set
+   *   - pool.on('error', (error, client) => ...): allowed; pg-pool has already removed
+   *     that client
+   *   - .js files, tests, and config/database.ts itself: not scanned
    */
   function violations(source: string): string[] {
     const file = ts.createSourceFile('scan.ts', source, ts.ScriptTarget.Latest, true);
@@ -699,19 +719,79 @@ describe('static: no code outside config/database.ts can hold pg\'s own client',
       known = poolNames.size;
       findPools(file);
     }
+    /** Names in this file for Node's events module (or EventEmitter, which has the same helpers), and for its `once` and `on`. */
+    const eventsNames = new Set<string>();
+    const helperNames = new Set(['once', 'on']);
+    const isEventsPath = (node?: ts.Node): boolean => !!node && ts.isStringLiteralLike(node) && /^(node:)?events$/.test(node.text);
+    const isEvents = (value: ts.Expression): boolean => {
+      const node = bare(value);
+      if (ts.isAwaitExpression(node)) return isEvents(node.expression);
+      if (ts.isCallExpression(node)) {
+        return (node.expression.kind === ts.SyntaxKind.ImportKeyword || node.expression.getText(file) === 'require') && isEventsPath(node.arguments[0]);
+      }
+      if (ts.isPropertyAccessExpression(node)) return /^(default|EventEmitter)$/.test(node.name.text) && isEvents(node.expression);
+      return ts.isIdentifier(node) && eventsNames.has(node.text);
+    };
+    const isHelper = (value: ts.Expression): boolean => {
+      const node = bare(value);
+      if (ts.isPropertyAccessExpression(node)) return /^(once|on)$/.test(node.name.text) && isEvents(node.expression);
+      if (ts.isElementAccessExpression(node)) {
+        return ts.isStringLiteralLike(node.argumentExpression) && /^(once|on)$/.test(node.argumentExpression.text) && isEvents(node.expression);
+      }
+      return ts.isIdentifier(node) && helperNames.has(node.text);
+    };
+    /** `local` is what this file calls the events module's `exported`. */
+    const nameExport = (exported: string, local: string): void => {
+      if (/^(once|on)$/.test(exported)) helperNames.add(local);
+      if (/^(default|EventEmitter)$/.test(exported)) eventsNames.add(local);
+    };
+    const nameValue = (local: string, value: ts.Expression): void => {
+      if (isEvents(value)) eventsNames.add(local);
+      if (isHelper(value)) helperNames.add(local);
+    };
+    const findHelpers = (node: ts.Node): void => {
+      if (ts.isImportDeclaration(node) && isEventsPath(node.moduleSpecifier)) {
+        const { name, namedBindings } = node.importClause ?? {};
+        if (name) eventsNames.add(name.text);
+        if (namedBindings && ts.isNamespaceImport(namedBindings)) eventsNames.add(namedBindings.name.text);
+        if (namedBindings && ts.isNamedImports(namedBindings)) {
+          namedBindings.elements.forEach((element) => nameExport((element.propertyName ?? element.name).text, element.name.text));
+        }
+      }
+      if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference) && isEventsPath(node.moduleReference.expression)) {
+        eventsNames.add(node.name.text);
+      }
+      if (ts.isVariableDeclaration(node) && node.initializer) {
+        if (ts.isIdentifier(node.name)) nameValue(node.name.text, node.initializer);
+        else if (ts.isObjectBindingPattern(node.name) && isEvents(node.initializer)) {
+          node.name.elements.forEach((element) => nameExport((element.propertyName ?? element.name).getText(file), element.name.getText(file)));
+        }
+      }
+      if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(node.left)) nameValue(node.left.text, node.right);
+      ts.forEachChild(node, findHelpers);
+    };
+    for (let known = -1; known !== eventsNames.size + helperNames.size;) {
+      known = eventsNames.size + helperNames.size;
+      findHelpers(file);
+    }
+    /** A listener for `name` on `target`: any target if the name is one of a pool's events, a known pool if the name cannot be read. */
+    const checkEvent = (node: ts.Node, target: ts.Expression, name: ts.Expression): void => {
+      const event = bare(name);
+      if (!ts.isStringLiteralLike(event)) {
+        if (isPool(target)) report(node, 'pool event name not a literal');
+      } else if (/^(connect|acquire|release|remove)$/.test(event.text)) report(node, 'pool event');
+    };
     const visit = (node: ts.Node, holdsClient: boolean): void => {
       if (ts.isImportDeclaration(node) || (ts.isCallExpression(node) && node.expression.getText(file) === 'require')) {
         const from = ts.isImportDeclaration(node) ? node.moduleSpecifier : node.arguments[0];
         if (from && ts.isStringLiteralLike(from) && /^pg-(cursor|query-stream|copy-streams|pool)$/.test(from.text)) report(node, 'library that keeps the client');
       }
       if (ts.isNewExpression(node) && /^(pg\.)?Query$/.test(node.expression.getText(file))) report(node, 'Query object');
+      if (ts.isCallExpression(node) && node.arguments[1] && isHelper(node.expression)) checkEvent(node, node.arguments[0], node.arguments[1]);
       if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
         const { name, expression } = node.expression;
         if (/^(on|once|addListener|prependListener|prependOnceListener)$/.test(name.text) && node.arguments[0]) {
-          const event = bare(node.arguments[0]);
-          if (!ts.isStringLiteralLike(event)) {
-            if (isPool(expression)) report(node, 'pool event name not a literal');
-          } else if (/^(connect|acquire|release|remove)$/.test(event.text)) report(node, 'pool event');
+          checkEvent(node, expression, node.arguments[0]);
         }
         if (holdsClient && expression.getText(file) === 'Promise' && /^(all|allSettled|race|any)$/.test(name.text)) report(node, 'side by side on one client');
       }
@@ -750,6 +830,35 @@ describe('static: no code outside config/database.ts can hold pg\'s own client',
     ].join('\n'))).toEqual([
       '1: pool event', '2: pool event', '3: pool event', '4: pool event', ...[5, 6, 7, 8, 9].map((line) => `${line}: pool event name not a literal`),
     ]);
+    // Node's events helpers, however the file came by them (re-check L1).
+    const helped: Array<[string, string?]> = [
+      ["import { once } from 'events'; await once(pool, 'acquire');"],
+      ["import { on } from 'node:events'; for await (const [c] of on(pool, 'connect')) keep(c);"],
+      ["import { once as waitFor } from 'node:events'; await waitFor(pool, 'remove');"],
+      ["import { on as each } from 'events'; each(pool, 'acquire');"],
+      ["import events from 'events'; events.once(pool, 'acquire');"],
+      ["import * as events from 'node:events'; events.on(pool, 'connect');"],
+      ["import nodeEvents = require('events'); nodeEvents.once(pool, 'acquire');"],
+      ["import { EventEmitter as Emitter } from 'events'; Emitter.once(pool, 'acquire');"],
+      ["require('events').once(pool, 'acquire');"],
+      ["(await import('node:events')).once(pool, 'acquire');"],
+      ["const { once: first } = require('node:events'); first(pool, 'acquire');"],
+      ["const first = require('events').once; const again = first; again(pool, 'acquire');"],
+      ["let late; late = require('events'); late['once'](pool, 'acquire');"],
+      ["await once(pool, 'acquire');"], // wherever `once` is from
+      ["import { once as w } from 'events'; const source = pool; w(source, 'acquire');"],
+      ["import { once as w } from 'events'; w(this.deps.source, 'acquire');"],
+      ["import { once as w } from 'events'; w(getPool(), ('acquire' as any), { signal });"],
+      ["import { once as w } from 'events'; const source = pool; w(source, EVENT);", 'pool event name not a literal'],
+      ["import { once as w } from 'events'; w(pool, ...rest);", 'pool event name not a literal'],
+    ];
+    expect(helped.map(([source]) => [source, violations(source)])).toEqual(helped.map(([source, rule = 'pool event']) => [source, [`1: ${rule}`]]));
+    expect(violations([
+      "import events, { once as w } from 'events';",
+      "await w(server, 'listening'); await w(server, EVENT);",
+      "await events.once(child, 'exit'); await once(pool, 'error');",
+      "waitFor(pool, 'acquire'); lodash.once(connect);",
+    ].join('\n'))).toEqual([]);
     expect(violations([
       "socket.on('disconnect', () => leave());",
       'socket.on(EVENT, () => leave());',
