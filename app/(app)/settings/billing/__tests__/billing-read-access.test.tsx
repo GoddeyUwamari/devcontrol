@@ -134,3 +134,35 @@ it('Billing page, member of a paid plan whose payment failed: the plan and price
   expect(container.textContent).not.toMatch(/Past Due|process your last payment|Access restricted|undefined|Invalid Date/)
   expect(screen.getByText('Current Plan').parentElement!.children).toHaveLength(1)
 })
+
+describe.each([
+  ['Payments', () => <PaymentsPage />, 'Failed to load payments', true],
+  ['Payment details', PAGES[2][1], 'Failed to load payment', false],
+  ['Refunds', () => <RefundsPage />, 'Failed to load refunds', true],
+] as [string, () => React.ReactElement, string, boolean][])('%s page: refused is not failed', (_name, page, heading, retries) => {
+  /** Everything the state's own box says. */
+  const boxOf = (text: string) => screen.getByText(text).closest('.p-12')!
+
+  it('refused: the approved text and nothing else, no heading and no Try Again', async () => {
+    serve(refused)
+    await show(page())
+    await screen.findByText(DENIED)
+    expect(boxOf(DENIED).textContent).toBe(DENIED)
+    expect(screen.queryByText(/Failed to load/)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Try Again' })).toBeNull()
+  })
+
+  it.each([
+    ['a server error', httpError(500, 'boom'), 'Request failed with status code 500'],
+    ['no network', new Error('Network Error'), 'Network Error'],
+  ])('%s: the heading, the message and Try Again as before', async (_failure, failure, message) => {
+    serve(failure)
+    await show(page())
+    await screen.findByText(heading)
+    expect(boxOf(heading).textContent).toBe(`${heading}${message}${retries ? 'Try Again' : ''}`)
+    if (!retries) return
+    const before = h.get.mock.calls.length
+    await act(async () => { screen.getByRole('button', { name: 'Try Again' }).click() })
+    expect(h.get.mock.calls.length).toBeGreaterThan(before)
+  })
+})
