@@ -103,8 +103,9 @@ Currently: **`202608221231_enable_rls_on_anomaly_rules.sql`**,
 **`202612011200_create_cost_anomalies.sql`**,
 **`202612091200_create_platform_feature_switches.sql`**,
 **`202612091400_add_discovery_job_region_history.sql`**,
-**`202612141200_add_aws_connection_checks_compute_optimizer_readiness.sql`**, and
-**`202701031200_add_aws_account_scope.sql`**.
+**`202612141200_add_aws_connection_checks_compute_optimizer_readiness.sql`**,
+**`202701031200_add_aws_account_scope.sql`**, and
+**`202701061200_add_snapshot_connection_fk.sql`**.
 
 `202611111200_create_aws_connection_checks.sql` (AWS connect PR D1a) creates
 the tenant table `aws_connection_checks`, one row per AWS connection: health
@@ -1816,3 +1817,41 @@ security on `risk_score_history` off again, as it was.
 `resource_discovery_jobs.aws_account_id` and its values stay. It refuses, with
 nothing changed, while a workspace has two active connections or rows of two
 accounts, or when an object is missing or unmarked.
+
+## Classification -- `202701061200_add_snapshot_connection_fk.sql`
+
+**A risk snapshot can only name its own workspace's AWS connection (M8 V1-B, D1).**
+One composite foreign key, `risk_score_history (aws_connection_id,
+organization_id)` to `aws_accounts (id, org_id)`, on the unique index that
+`202611111200` added. It needs ownership of both tables. The key holds the
+connection's ID and the workspace, never the AWS account ID. A snapshot with no
+connection stays allowed.
+
+It also fills the snapshots that have no connection, by `202611051200`'s rule:
+only a workspace whose one `aws_accounts` row is active, and only snapshots
+written since it was connected.
+
+**Refuses, with nothing applied**, when a stored snapshot names a connection
+that is not its workspace's. It prints how many and clears none: they are
+evidence of an earlier connection.
+
+**Order: either.** The release runs without it, and earlier releases run with
+it. It needs nothing from `202701031200`.
+
+**Locks.** `aws_accounts`, then `risk_score_history`, both at the start and held
+until commit; `lock_timeout` and `statement_timeout` are 5 s for every statement.
+A timeout applies nothing.
+
+**From then on** an `aws_accounts` row that a snapshot names cannot be deleted
+by hand (`23503`). The application never deletes one: it retires it.
+
+### Rollback
+
+Manually, as `postgres`, before or after the release is rolled back:
+
+```bash
+psql -v ON_ERROR_STOP=1 --single-transaction -d <database> \
+  -f 202701061200_add_snapshot_connection_fk_rollback.sql
+```
+
+It drops the key and loses no data; the migration can be applied again.

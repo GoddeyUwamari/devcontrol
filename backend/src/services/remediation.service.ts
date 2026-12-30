@@ -632,6 +632,17 @@ export class RemediationService {
     if (this.hasDedicatedExecutionRole(workflow) !== true) throw new Error(EXECUTION_ROLE_MISSING_MESSAGE);
   }
 
+  /** Whether assertExecutionGate would let an execute through; says nothing (the gate itself logs its refusal). */
+  private executionGateOpen(workflow: WriteGateWorkflow): boolean {
+    if (!isAutomatedRemediationEnabled()) return false;
+    try {
+      this.assertExecutionGate(workflow, 'execute');
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   /**
    * The only way this service sends a mutating AWS command. It re-runs the
    * execution gate and then allows only the commands listed for the
@@ -725,36 +736,47 @@ export class RemediationService {
   }
 
   /**
-   * D4 (M8 V1-B): the workflow's finding, its resource and the account DevControl would
-   * act in must agree. Read on a connection of its own, scoped to that account, so the
-   * database shows only that account's rows. Runs before anything is written or sent.
+   * D4 (M8 V1-B): the AWS account in use, once the workflow's finding and resource agree
+   * with it. Refuses when none is connected, as resolveAccount does. Read on a
+   * connection of its own, scoped to that account, so the database shows only that
+   * account's rows. Runs before anything is written, recorded or sent, and before a stop's
+   * own eligibility check, which would take another account's finding for a missing one.
    *
-   *   - the finding must be visible there, and be for the workflow's resource;
-   *   - with two or more accounts the resource must be in that account's inventory too,
-   *     and a workflow with no finding is refused: nothing says which account it means.
-   *     With one account both stay as they were.
+   *   - a finding that is not visible in the account is refused when the workspace has, or
+   *     had, another account. When it never had one the finding was deleted (nothing ties a
+   *     workflow to its row), as a scan does once the instance is stopped: that is not a
+   *     mismatch, and stays as it was;
+   *   - with two or more accounts the finding must also be the workflow's resource's, that
+   *     resource must be in the account's inventory, and a workflow with no finding is
+   *     refused: nothing says which account it means. With one account all three stay as
+   *     they were.
    */
-  private async assertFindingInAccount(workflow: WorkflowRow, account: AwsAccountRow): Promise<void> {
-    const agrees = await withOrgTransaction(this.pool, workflow.organization_id, async (client) => {
-      const several = (await countEligibleAwsAccounts(client, workflow.organization_id)) > 1;
+  private async accountAgreeingWith(workflow: WorkflowRow): Promise<AwsAccountRow> {
+    const { organization_id: organizationId, recommendation_id: recommendationId, resource_id: resourceId } = workflow;
+    const account = await this.resolveAccount(organizationId);
+    const agrees = await withOrgTransaction(this.pool, organizationId, async (client) => {
+      const several = (await countEligibleAwsAccounts(client, organizationId)) > 1;
+      if (!recommendationId) return !several;
+      const { rows: others } = await client.query(
+        'SELECT 1 FROM aws_accounts WHERE org_id = $1 AND account_id IS DISTINCT FROM $2 LIMIT 1',
+        [organizationId, account.account_id]
+      );
       await stampAwsAccount(client, account.account_id);
-      if (workflow.recommendation_id) {
-        const finding = await client.query(
-          'SELECT 1 FROM cost_recommendations WHERE id = $1 AND organization_id = $2 AND resource_id = $3',
-          [workflow.recommendation_id, workflow.organization_id, workflow.resource_id]
-        );
-        if (finding.rows.length === 0) return false;
-      } else if (several) {
-        return false;
-      }
+      const { rows: [finding] } = await client.query<{ resource_id: string }>(
+        'SELECT resource_id FROM cost_recommendations WHERE id = $1 AND organization_id = $2',
+        [recommendationId, organizationId]
+      );
+      if (!finding) return others.length === 0;
       if (!several) return true;
+      if (finding.resource_id !== resourceId) return false;
       const resource = await client.query(
         `SELECT 1 FROM aws_resources WHERE organization_id = $1 AND resource_id = $2 AND status != 'terminated' LIMIT 1`,
-        [workflow.organization_id, workflow.resource_id]
+        [organizationId, resourceId]
       );
       return resource.rows.length > 0;
     });
     if (!agrees) throw new RemediationAccountMismatchError();
+    return account;
   }
 
   /**
@@ -1206,6 +1228,11 @@ export class RemediationService {
     // resource_id. Refuse unless they are the same resource.
     assertTargetBound(workflow);
 
+    // The finding, the resource and the AWS account in use must agree (D4). Read before a
+    // stop's eligibility, which would call another account's finding a missing one. Only when
+    // the execution gate below is open: a closed one refuses before any account is read.
+    const agreed = this.executionGateOpen(workflow) ? await this.accountAgreeingWith(workflow) : null;
+
     // A stop needs an eligible finding, read now -- before the kill-switch, so
     // the refusal holds whatever it says.
     if (workflow.action_type === 'stop_instance') {
@@ -1228,11 +1255,8 @@ export class RemediationService {
     // credential fetch or any AWS call.
     this.assertExecutionGate(workflow, 'execute');
 
-    // The account to act in, resolved before anything is written: a missing or
-    // ambiguous account, or one the finding isn't in, refuses with the workflow
-    // left as it was.
-    const account = await this.resolveAccount(organizationId);
-    await this.assertFindingInAccount(workflow, account);
+    // The account to act in: agreed above, before anything is written.
+    const account = agreed ?? (await this.accountAgreeingWith(workflow));
 
     // ...and act in that resource's region, which must be established.
     const region = await this.resolveTargetRegion(workflow, organizationId);
@@ -1403,8 +1427,8 @@ export class RemediationService {
     this.assertNotDevControlInfrastructureByIdentifiers(workflow.organization_id, workflow.resource_id);
     assertTargetBound(workflow);
     this.assertExecutionGate(workflow, 'rollback');
-    const account = await this.resolveAccount(organizationId);
-    await this.assertFindingInAccount(workflow, account);
+    // The account must agree with the finding and the resource (D4), before the binding writes.
+    const account = await this.accountAgreeingWith(workflow);
     const region = await this.resolveTargetRegion(workflow, organizationId);
 
     const creds = await this.getAWSCredentials(workflow, 'rollback', account);
