@@ -15,6 +15,13 @@
  * So any other error still ends the process exactly as it did, an error that
  * wraps this one included. Should Node stop asking this way, a late query would
  * end the process again: late-query-guard.test.ts runs a real one.
+ *
+ * Deliberately not swallowed: the same error thrown again by a query's callback,
+ * `client.query(sql, (e) => { if (e) throw e; })`. That is an uncaught exception,
+ * not an unhandled rejection: code was interrupted where it threw, and its state
+ * is unknown. It ends the process, as any throw in a callback does. No backend
+ * code passes a callback to a client's query (accepted risk, founder ruling
+ * 2026-12-30 on review finding L2).
  */
 import { ConnectionReleasedError } from '../config/database';
 

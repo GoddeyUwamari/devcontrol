@@ -98,6 +98,11 @@ const scenarios = {
   databaseError: () => { void (async () => { const c = await pool.connect(); try { await c.query('SELECT 1/0'); } finally { c.release(); } })(); },
   sameCode: () => { void Promise.reject(Object.assign(new Error('unrelated failure'), { code: 'CONNECTION_RELEASED' })); },
 };
+scenarios.callbackRethrow = () => { void (async () => {
+  const c = await pool.connect();
+  c.release();
+  c.query("SELECT 'late statement'", (error) => { if (error) throw error; });
+})(); };
 const server = http.createServer(async (req, res) => {
   res.end(String((await pool.query('SELECT 41 + 1 AS answer')).rows[0].answer));
 });
@@ -192,6 +197,14 @@ describe('every other unhandled error ends the process exactly as without the gu
     if (scenario !== 'otherAfterLate') expect(report(guarded)).toBe(report(unguarded));
     expect(unguarded.status).toBe(1);
   });
+});
+
+it('a query callback that throws the late error again ends the process: known and accepted (founder ruling on review L2)', () => {
+  const { status, stdout, stderr, lines } = run('guarded', 'callbackRethrow');
+  expect(status).toBe(1);
+  expect(stdout).not.toContain('still serving');
+  expect(lines).toHaveLength(1); // the late query itself was refused and logged
+  expect(stderr).toContain('ConnectionReleasedError: Database connection used after it was released; nothing was sent');
 });
 
 it('server.ts installs the guard before it does anything else at start-up', () => {
