@@ -1763,6 +1763,10 @@ Otherwise the earlier account's rows are hidden from the new account but still
 hold the keys without the account, and the new account's scans fail on them
 (`23505`). Rows with no account are read, claimed and refreshed as before V1-A.
 
+If `202612011200_create_cost_anomalies.sql` or another migration of these tables
+is ever rolled back and applied again, apply this one again too: its policies went
+with the tables. It is safe to run twice.
+
 ### Rollback
 
 Put the release before V1-A back first, then, manually, as `postgres`:
