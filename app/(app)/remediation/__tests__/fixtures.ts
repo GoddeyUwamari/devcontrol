@@ -10,7 +10,7 @@ export const ago = (ms: number) => new Date(Date.now() - ms).toISOString()
 export const ahead = (ms: number) => ago(-ms)
 export { MINUTE, HOUR, DAY }
 
-export const WORKER = 'i-0a1b2c3d4e5f67f3a'
+export const WORKER = 'i-1234567890abcdef0'
 const SNAPSHOT = 'snap-0a1b2c3d'
 export const BACKEND_SENTENCE = 'A sentence only the backend could have written.'
 
@@ -41,7 +41,7 @@ const INVENTORY: Record<string, Row[]> = {
 
 /** One approval as the list has it; `run` as runSummary. */
 export const approval = (over: Row = {}) => ({
-  id: 'approval-1', status: 'approved', resourceId: WORKER, region: 'us-east-1', account: { nickname: null, lastFour: '4417' }, findingId: 'finding-1',
+  id: 'approval-1', status: 'approved', resourceId: WORKER, region: 'us-east-1', account: { nickname: null, lastFour: '9012' }, findingId: 'finding-1',
   evidence: { instance: { type: 't3.large' }, tags: { owner: 'Data team', team: null, environment: 'staging' }, finding: { evaluated_at: ago(7 * HOUR) } },
   risk: { level: 'low', reasons: [] }, approvedBy: { name: 'Goddey' }, approvedByYou: true, approvedAt: ago(6 * HOUR), expiresAt: ahead(18 * HOUR),
   closedAt: null, closedReason: null, run: null, ...over,
@@ -111,7 +111,7 @@ export function answer(w: World, method: string, url: string): Reply | null {
   if (override) return typeof override === 'function' ? override() : override
   if (method === 'GET') {
     if (path === '/api/aws/accounts') {
-      const data = w.connection === 'not_connected' ? [] : [account(1, '111122224417'), ...(w.connection === 'ambiguous' ? [account(2, '111122225528')] : [])]
+      const data = w.connection === 'not_connected' ? [] : [account(1, '123456789012'), ...(w.connection === 'ambiguous' ? [account(2, '111122223333')] : [])]
       return { status: 200, body: { success: true, data, connection: { state: w.connection } } }
     }
     if (path === '/api/cost-recommendations/analysis-runs') return ok([{ id: 'scan-1', status: 'completed', started_at: ago(HOUR + MINUTE), completed_at: ago(HOUR - MINUTE), created_at: ago(HOUR) }])

@@ -72,7 +72,7 @@ describe('Main', () => {
   it('lists the fix awaiting approval, the fixes to apply yourself, and says no price', async () => {
     await show()
     expect(row()).toHaveTextContent('worker-batch · t3.large · us-east-1 · CPU under 2% for 30 days · evidence from')
-    expect(row()).toHaveTextContent('AWS account …4417 · staging · owner: Data team')
+    expect(row()).toHaveTextContent('AWS account …9012 · staging · owner: Data team')
     expect(row()).toHaveTextContent('No price')
     expect(row()).not.toHaveTextContent(/(Low|Medium|High) risk/)
     expect(screen.getByRole('heading', { name: 'Fixes you apply yourself (2)' })).toBeTruthy()
@@ -84,7 +84,7 @@ describe('Main', () => {
     expect(ip).toHaveTextContent('Not attached to anything · us-east-1')
     expect(ip).not.toHaveTextContent('no owner')
     expect(screen.getByText(/fixes use evidence from that scan/)).toBeTruthy()
-    expect(document.body).not.toHaveTextContent('111122224417')
+    expect(document.body).not.toHaveTextContent('123456789012')
   })
   it('reads nothing live from AWS until a fix is opened', async () => {
     await show()
@@ -264,7 +264,7 @@ describe('results (MV-1): one tab, one title, the right words', () => {
   it('the console link opens that instance in its Region', async () => {
     await show({ approvals: [ended('not_confirmed')] })
     await openTab("Couldn't confirm")
-    expect(screen.getByRole('link', { name: 'Open in AWS console' }).getAttribute('href')).toMatch(/^https:\/\/us-east-1\.console\.aws\.amazon\.com\/ec2\/.*i-0a1b2c3d4e5f67f3a$/)
+    expect(screen.getByRole('link', { name: 'Open in AWS console' }).getAttribute('href')).toMatch(/^https:\/\/us-east-1\.console\.aws\.amazon\.com\/ec2\/.*i-1234567890abcdef0$/)
   })
   it('Review again is not offered without a current finding, or to a member', async () => {
     await show({ approvals: [ended('protected')], findings: [] })
@@ -406,12 +406,12 @@ describe('Detail', () => {
     await tick()
     await click(button(choice))
     expect(made('POST', BASE)).toHaveLength(0)
-    expect(screen.getByText(/type the last 4 characters of its instance ID \(i-…7f3a\)/)).toBeTruthy()
-    fireEvent.change(screen.getByLabelText('Last 4 characters'), { target: { value: '7f3b' } })
+    expect(screen.getByText(/type the last 4 characters of its instance ID \(i-…def0\)/)).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('Last 4 characters'), { target: { value: 'def1' } })
     expect(button(choice)).toBeDisabled()
-    fireEvent.change(screen.getByLabelText('Last 4 characters'), { target: { value: '7f3a' } })
+    fireEvent.change(screen.getByLabelText('Last 4 characters'), { target: { value: 'def0' } })
     await click(button(choice))
-    expect(made('POST', BASE)[0].body).toEqual({ findingId: 'finding-1', confirm: '7f3a' })
+    expect(made('POST', BASE)[0].body).toEqual({ findingId: 'finding-1', confirm: 'def0' })
   })
   it('C1: asked for when the backend asks, though the preview did not', async () => {
     let asked = false
@@ -552,7 +552,7 @@ describe('Phone', () => {
   it('has four tabs, the rest behind More, and the phone rows', async () => {
     await show({ approvals: [ended('protected')] })
     expect(row()).toHaveTextContent('worker-batch · t3.large · us-east-1 · idle 30 days')
-    expect(row()).toHaveTextContent('Account …4417 · staging · Data team')
+    expect(row()).toHaveTextContent('Account …9012 · staging · Data team')
     noButton(/^Not stopped/)
     await click(button('More'))
     await openTab('Not stopped')
