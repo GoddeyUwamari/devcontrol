@@ -340,10 +340,13 @@ export function list(deps: RemediationApprovalDeps, organizationId: string, limi
   return withOrgClient(deps.source, organizationId, (db) => repo.listApprovals(db, organizationId, limit));
 }
 
+/** The workspace's allowlist entry (D-6). The one reader, for the checks and for what the page is told. */
+const isAllowlisted = (db: repo.Queryable, organizationId: string): Promise<boolean> => isOrganizationFeatureEnabled(db, organizationId, REMEDIATION_EXECUTION_FLAG);
+
 /** Whether applying is switched on for this workspace now, everywhere it must be (B-3). Yes or no only: never which switch is off. */
 export async function applyingEnabled(deps: Pick<RemediationApprovalDeps, 'source' | 'enabled' | 'executionEnabled'>, organizationId: string): Promise<boolean> {
   return deps.enabled() && deps.executionEnabled()
-    && withOrgClient(deps.source, organizationId, (db) => isOrganizationFeatureEnabled(db, organizationId, REMEDIATION_EXECUTION_FLAG));
+    && withOrgClient(deps.source, organizationId, (db) => isAllowlisted(db, organizationId));
 }
 
 export function detail(deps: Pick<RemediationApprovalDeps, 'source'>, organizationId: string, id: string): Promise<{ approval: repo.ApprovalRow; events: repo.EventRow[]; run: runs.RunRow | null }> {
@@ -378,7 +381,7 @@ export async function judgeStored(
     approvalsEnabled: deps.enabled(),
     executionEnabled: deps.executionEnabled(),
     planEligible: (await getOrganizationTier(organizationId, db as Parameters<typeof getOrganizationTier>[1])) === 'enterprise',
-    allowlisted: await isOrganizationFeatureEnabled(db, organizationId, REMEDIATION_EXECUTION_FLAG),
+    allowlisted: await isAllowlisted(db, organizationId),
     inRun: over.inRun,
     workspaceOpen: await repo.workspaceIsOpen(db, organizationId),
     paused: pauseState.paused,
