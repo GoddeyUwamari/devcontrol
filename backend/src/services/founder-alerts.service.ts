@@ -31,6 +31,7 @@
 import { pool } from '../config/database';
 import { emailService, type FounderAlertDelivery } from './email.service';
 import { attributionFromEventProperties, type SignupAttribution } from '../utils/signup-attribution';
+import { workspaceTagSql } from '../config/aws-account-scope';
 
 export const FOUNDER_ALERT_TIMEOUT_MS = 5000;
 export const FOUNDER_ALERT_RECIPIENT_ENV = 'SIGNUP_ALERT_EMAIL_TO';
@@ -223,7 +224,7 @@ async function loadConnectFacts(input: AwsConnectedAlertInput): Promise<ConnectF
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    await client.query("SELECT set_config('app.current_organization_id', $1, true)", [input.organizationId]);
+    await client.query(workspaceTagSql({ local: true }), [input.organizationId]);
     const { rows } = await client.query(
       `SELECT o.name, o.subscription_tier, o.created_at, u.email, u.is_email_verified,
               (SELECT count(*)::int FROM analytics_events ae

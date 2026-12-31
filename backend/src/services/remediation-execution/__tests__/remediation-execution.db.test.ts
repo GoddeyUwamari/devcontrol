@@ -6,6 +6,7 @@
 import { STSClient } from '@aws-sdk/client-sts';
 import { RemediationExecutionJob } from '../../../jobs/remediation-execution.job';
 import * as accounts from '../../../repositories/aws-accounts.repository';
+import * as approvals from '../../../repositories/remediation-approvals.repository';
 import * as runs from '../../../repositories/remediation-execution.repository';
 import { withOrgClient, withOrgTransaction } from '../../github-app/db';
 import { PlatformAwsCredentialsUnavailableError, type RemediationRoleRequest } from '../../platform-sts';
@@ -13,6 +14,7 @@ import { installedRole, PLATFORM_ROLE_ARN } from '../../remediation-access/__tes
 import * as access from '../../remediation-access/service';
 import { adminPool, devcontrolPool, FakeAws, fakeClients, Fixtures, instanceOf, prepare, setSelfProtection, Workspace } from '../../remediation-approvals/__tests__/fixtures';
 import * as service from '../../remediation-approvals/service';
+import { refusalSentence, type RefusalCode } from '../../remediation-approvals/prechecks';
 import { runSummary, runView } from '../outcomes';
 import { advance, type ExecutionDeps } from '../runner';
 
@@ -690,12 +692,14 @@ describe('a run works in the account its approval was given for, whatever other 
    * while there are two. `used`: the connections named.
    */
   const secondAccount = (w: World) => {
-    const second = { connected: true, used: new Set<string | undefined>() };
+    const second: { connected: boolean; used: Set<string | undefined>; onAsked?: () => void } = { connected: true, used: new Set() };
     const find = accounts.findEligibleAwsAccount;
     jest.spyOn(accounts, 'findEligibleAwsAccount').mockImplementation(async (db, organizationId) => {
       const own = await find(db, organizationId);
       const other = { ...own, id: '00000000-0000-4000-8000-0000000000b2', account_id: '444455556666' };
-      return find({ query: async () => ({ rows: [...(own ? [own] : []), ...(second.connected ? [other] : [])] }) }, organizationId);
+      const rows = [...(own ? [own] : []), ...(second.connected ? [other] : [])];
+      second.onAsked?.();
+      return find({ query: async () => ({ rows }) }, organizationId);
     });
     const { clients } = w.deps;
     w.deps.clients = async (organizationId, signal, connectionId) => {
@@ -825,7 +829,52 @@ describe('a run works in the account its approval was given for, whatever other 
     // Once used, "No change was made in AWS" may be untrue: it says that it was used.
     await w.apply();
     second.connected = true;
-    expect((await check()).refusals.map((r) => r.code)).toContain('approval_not_usable');
+    expect((await check()).refusals.map((r) => r.code)).toEqual(['approval_not_usable']);
+  });
+
+  it.each<[string, string, (w: World) => Promise<unknown>]>([
+    ['used', 'approval_not_usable', (w) => w.apply()],
+    ['revoked', 'approval_not_usable', (w) => service.revoke(w.deps, w.ws.id, w.ws.owner, w.approvalId)],
+    ['voided by a pause', 'approval_not_usable', (w) => service.pause(w.deps, w.ws.id, w.ws.owner)],
+    ['expired', 'approval_expired', (w) => fx.withoutTriggers(`UPDATE remediation_approvals SET approved_at = approved_at - $2::interval, expires_at = expires_at - $2::interval WHERE id = $1`, [w.approvalId, '25 hours'])],
+  ])('the pre-check of an approval that was %s gives that reason only, with one account or two, and reads no AWS (review L-2)', async (_label, want, happen) => {
+    const w = await (await World.create()).approve();
+    await happen(w);
+    const second = secondAccount(w);
+    w.state('stopped'); // Would be a reason of its own, as would every switch.
+    w.executionEnabled = false;
+    const before = [w.reads.length, await w.approval(), await w.events()];
+    for (const connected of [true, false]) {
+      second.connected = connected;
+      expect(await service.previewPrecheck(w.deps, w.ws.id, w.approvalId)).toEqual({
+        passed: false, instanceChecked: false, refusals: [{ code: want, message: refusalSentence(want as RefusalCode) }],
+      });
+    }
+    expect([w.reads.length, await w.approval(), await w.events()]).toEqual(before);
+  });
+
+  it.each<[string, RefusalCode, (w: World) => Promise<unknown>]>([
+    ['used', 'approval_not_usable', (w) => w.apply()],
+    ['revoked', 'approval_not_usable', (w) => service.revoke(w.deps, w.ws.id, w.ws.owner, w.approvalId)],
+    ['voided with the role', 'approval_not_usable', (w) => access.removeAccess(w.deps, w.ws.id, w.ws.owner)],
+    ['voided by a pause', 'paused', (w) => service.pause(w.deps, w.ws.id, w.ws.owner)],
+    ['expired', 'approval_expired', (w) => fx.withoutTriggers(`UPDATE remediation_approvals SET approved_at = approved_at - $2::interval, expires_at = expires_at - $2::interval WHERE id = $1`, [w.approvalId, '25 hours'])],
+  ])('applying an approval that was %s: refused for that reason only, with one account or two; starts nothing and reads no AWS (L-2b)', async (_label, want, happen) => {
+    const w = await (await World.create()).approve();
+    await happen(w);
+    const second = secondAccount(w);
+    await fx.allowlist(w.ws.id, false); // Would be a reason of its own.
+    const count = async () => [(await admin.query('SELECT count(*)::int AS n FROM remediation_executions WHERE approval_id = $1', [w.approvalId])).rows[0].n, w.reads.length, w.writes.length];
+    const before = await count();
+    for (const connected of [true, false]) {
+      second.connected = connected;
+      const refusal = await w.apply().then(() => 'allowed', (e) => e);
+      expect(refusal).toBeInstanceOf(service.RemediationRefusal);
+      expect({ status: refusal.statusCode, code: refusal.code, message: refusal.message, details: refusal.details }).toEqual({
+        status: 409, code: want.toUpperCase(), message: refusalSentence(want), details: { refusals: [{ code: want, message: refusalSentence(want) }] },
+      });
+    }
+    expect(await count()).toEqual(before);
   });
 
   it('role setup and its check with two accounts: refused in the same words, nothing set up, no AWS call (K-3b)', async () => {
@@ -848,6 +897,41 @@ describe('a run works in the account its approval was given for, whatever other 
     expect(await access.recheckAccess(deps, ws.id, ws.admin)).toMatchObject({ status: 'ready' });
   });
 
+  it("the role's status with two accounts: refused in the same words for every role, never \"not set up\"; the role can still be removed (review L-1)", async () => {
+    const w = await World.create();
+    const second = secondAccount(w);
+    for (const role of ['owner', 'admin', 'member', 'viewer']) {
+      second.connected = true;
+      await expect(access.readAccess(w.deps, w.ws.id, role)).rejects.toMatchObject(MORE_THAN_ONE);
+      second.connected = false;
+      expect(await access.readAccess(w.deps, w.ws.id, role)).toMatchObject({ status: 'ready', lastReadyAt: expect.any(Date) });
+    }
+    second.connected = true;
+    await access.removeAccess(w.deps, w.ws.id, w.ws.owner);
+    second.connected = false;
+    expect(await access.readAccess(w.deps, w.ws.id, 'viewer')).toMatchObject({ status: 'not_set_up' });
+  });
+
+  it('a second account connected while approving reads AWS: refused as that, nothing stored (review N-1)', async () => {
+    const w = await World.create();
+    const second = secondAccount(w);
+    second.connected = false;
+    const { clients } = w.deps;
+    w.deps.clients = async (...args) => { const own = await clients(...args); second.connected = true; return own; };
+    await expect(w.approve()).rejects.toMatchObject(MORE_THAN_ONE);
+    expect((await admin.query('SELECT 1 FROM remediation_approvals WHERE organization_id = $1', [w.ws.id])).rows).toEqual([]);
+    expect(await w.events()).toEqual([]);
+  });
+
+  it('a second account connected between the two looks of "Check setup": refused as that, not as "not set up", no AWS call (review N-2)', async () => {
+    const w = await World.create();
+    const second = secondAccount(w);
+    second.connected = false;
+    second.onAsked = () => { second.connected = true; };
+    await expect(access.recheckAccess(w.deps, w.ws.id, w.ws.admin)).rejects.toMatchObject(MORE_THAN_ONE);
+    expect([w.reads, w.assumed, await w.events()]).toEqual([[], [], []]);
+  });
+
   it("the connection is found by its id, in its own workspace, and only while active", async () => {
     const [ws, other] = [await fx.workspace(), await fx.workspace()];
     const find = (organizationId: string, id: string) => withOrgClient(app, organizationId, (db) => accounts.findEligibleAwsConnection(db, organizationId, id));
@@ -862,9 +946,12 @@ describe('the run in short, on the list (Step 3b)', () => {
   const listed = async (w: World) => {
     const rows = await service.list(w.deps, w.ws.id, 10);
     expect(rows.map((r) => r.approval.id)).toEqual([w.approvalId]);
-    return rows[0].run && runSummary(rows[0].run);
+    const summary = rows[0].run && runSummary(rows[0].run);
+    // The very sentence of the approval's own page.
+    if (summary) expect(summary.message).toBe((await w.view()).message);
+    return summary;
   };
-  const running = { state: 'running', status: 'in_progress', code: null, snapshotId: null, startedAt: expect.any(Date), finishedAt: null, cancelledByPause: false };
+  const running = { state: 'running', status: 'in_progress', message: expect.stringMatching(/\.$/), code: null, snapshotId: null, startedAt: expect.any(Date), finishedAt: null, cancelledByPause: false };
   const ended = { ...running, finishedAt: expect.any(Date) };
 
   it('from approved to stopped: none, checking, snapshot made, stop accepted, stopped by DevControl', async () => {
@@ -879,7 +966,7 @@ describe('the run in short, on the list (Step 3b)', () => {
     expect(await listed(w)).toEqual({ ...running, status: 'stop_accepted', snapshotId: SNAPSHOT });
     w.state('stopped');
     await w.visit();
-    expect(await listed(w)).toEqual({ ...ended, state: 'completed', status: 'stopped_by_devcontrol', code: 'stopped_by_devcontrol', snapshotId: SNAPSHOT });
+    expect(await listed(w)).toEqual({ ...ended, state: 'completed', status: 'stopped_by_devcontrol', message: expect.stringMatching(/^Stopped by DevControl\. AWS reported it as stopped\./), code: 'stopped_by_devcontrol', snapshotId: SNAPSHOT });
     // The same as the approval's own page says.
     const { status, code: outcome, startedAt, finishedAt } = await w.view();
     expect(await listed(w)).toMatchObject({ status, code: outcome, startedAt, finishedAt });
@@ -895,7 +982,7 @@ describe('the run in short, on the list (Step 3b)', () => {
     ['the account disconnected: ended, but not by a pause', async (w) => { await w.waiting(); await admin.query(`UPDATE aws_accounts SET status = 'inactive' WHERE org_id = $1`, [w.ws.id]); await w.visit(); },
       { state: 'stopped_by_disconnect', status: 'stopped_by_disconnect', code: 'disconnected_before_stop', snapshotId: SNAPSHOT, cancelledByPause: false }],
     ["the stop's answer lost: never credited to DevControl", async (w) => { w.onStop = () => { throw awsError('TimeoutError'); }; await w.stopping(); w.state('stopped'); await w.visit(); },
-      { state: 'outcome_unknown', status: 'unknown', code: 'reply_lost_stopped', snapshotId: SNAPSHOT, cancelledByPause: false }],
+      { state: 'outcome_unknown', status: 'unknown', message: expect.stringContaining("it can't confirm that its request stopped it"), code: 'reply_lost_stopped', snapshotId: SNAPSHOT, cancelledByPause: false }],
     ['AWS refused the snapshot', async (w) => { w.onSnapshot = () => { throw awsError('UnauthorizedOperation', 403); }; await w.applied(); await w.visit(); },
       { state: 'failed', status: 'failed', code: 'snapshot_refused_access_denied', snapshotId: null, cancelledByPause: false }],
     ['the snapshot is no longer in AWS: no id to look for', async (w) => { await w.waiting(); w.aws.fail = { DescribeSnapshotsCommand: 'InvalidSnapshot.NotFound' }; await w.age('remediation_step_claims', 'claimed_at', '11 minutes'); await w.visit(); },
@@ -915,6 +1002,17 @@ describe('the run in short, on the list (Step 3b)', () => {
       expect((await withOrgClient(app, w.ws.id, (db) => runs.readRunsOfApprovals(db, other.ws.id, [other.approvalId]))).size).toBe(0);
     }
   });
+});
+
+it("the list's two queries name the workspace themselves: they keep others out even where row security does not apply (review N-4)", async () => {
+  const [a, b] = [await (await World.create()).applied(), await (await World.create()).applied()];
+  const both = [a.approvalId, b.approvalId];
+  // This connection is a superuser's: row security hides nothing from it.
+  expect((await admin.query('SELECT approval_id FROM remediation_executions WHERE approval_id = ANY($1::uuid[])', [both])).rows).toHaveLength(2);
+  for (const w of [a, b]) {
+    expect([...(await runs.readRunsOfApprovals(admin, w.ws.id, both)).keys()]).toEqual([w.approvalId]);
+    expect((await approvals.listApprovals(admin, w.ws.id, 200)).map((r) => r.id)).toEqual([w.approvalId]);
+  }
 });
 
 describe('workers', () => {
@@ -1285,6 +1383,9 @@ describe('the remediation role in DevControl (D-8, Q2)', () => {
     expect(await access.recheckAccess(deps, ws.id, ws.admin)).toMatchObject({ status: 'ready' });
     w.aws.role = undefined;
     expect(await access.recheckAccess(deps, ws.id, ws.owner)).toMatchObject({ status: 'assume_denied', statusCode: 'role_not_found' });
+    // Removed, set up and both checks: each says which connection's role it is about (E1).
+    expect((await admin.query(`SELECT event, reason_code AS reason, aws_connection_id::text AS connection FROM remediation_events WHERE organization_id = $1 ORDER BY seq`, [ws.id])).rows)
+      .toEqual(['removed', 'set_up', 'ready', 'assume_denied'].map((reason) => ({ event: 'role.checked', reason, connection: ws.accountRowId })));
     for (const role of ['member', 'viewer']) expect(await access.readAccess(deps, ws.id, role)).not.toHaveProperty('externalId');
     expect(w.writes).toEqual([]);
   });

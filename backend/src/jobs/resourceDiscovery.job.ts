@@ -8,6 +8,7 @@ import { LeaseSession, LeaseTiming, isScanAlreadyRunning, onTaggedConnection, op
 import { awsErrorForLog } from '../utils/aws-error-log';
 import { DEMO_EXCLUSION_SQL } from '../demo/demo-workspace';
 import { ACTIVE_WORKSPACE_SQL, isWorkspaceNotActive } from '../organizations/active-workspace';
+import { workspaceTagSql } from '../config/aws-account-scope';
 
 /** One scheduled run's outcome per organization. Every organization lands in exactly one count. */
 export interface DiscoveryRunSummary {
@@ -304,7 +305,7 @@ export class ResourceDiscoveryJob {
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
-      await client.query("SELECT set_config('app.current_organization_id', $1, true)", [organizationId]);
+      await client.query(workspaceTagSql({ local: true }), [organizationId]);
       const { account, ineligibleStatuses: ineligible } = await readAwsAccountConnection(client, organizationId);
       await client.query('COMMIT');
       // The identity this cycle's job lease carries (AWS connect PR B): the SOC 2 step

@@ -448,7 +448,7 @@ describe('pause applying', () => {
     for (const who of [ws.admin, ws.member, ws.viewer]) expect(await code(service.resume(deps(ws), ws.id, who))).toBe('FORBIDDEN');
     expect((await service.readPause(deps(ws), ws.id)).paused).toBe(true);
     expect(await service.resume(deps(ws), ws.id, ws.owner)).toMatchObject({ paused: false, epoch: 1, resumedBy: 'Rem owner' });
-    expect(await code(service.claimApproval(deps(ws), ws.id, ws.admin, old))).toBe('PAUSED');
+    expect(await code(service.claimApproval(deps(ws), ws.id, ws.admin, old))).toBe('APPROVAL_NOT_USABLE');
     const fresh = await approve(ws);
     expect((await stored(fresh)).pause_epoch).toBe(1);
     expect(await code(service.claimApproval(deps(ws), ws.id, ws.admin, fresh))).toBe('allowed');
@@ -463,7 +463,58 @@ describe('pause applying', () => {
     expect((await stored(id)).status).toBe('approved');
     expect((await service.detail(deps(ws), ws.id, id)).approval.status).toBe('voided');
     expect(await code(sql(ws.id, `UPDATE remediation_approvals SET status = 'executing' WHERE id = $1`, [id]))).toBe('RM001');
-    expect(await code(service.claimApproval(deps(ws), ws.id, ws.admin, id))).toBe('PAUSED');
+    expect(await code(service.claimApproval(deps(ws), ws.id, ws.admin, id))).toBe('APPROVAL_NOT_USABLE');
+  });
+
+  const PAUSED = { code: 'paused', message: 'Applying is paused for this workspace. After it is resumed, a new approval is needed. No change was made in AWS.' };
+  const NOT_USABLE = { code: 'approval_not_usable', message: 'This approval was already used, or it was revoked or cancelled. Approve again to apply. No change was made in AWS.' };
+  const refusedApply = async (ws: Workspace, id: string) => {
+    const e = await service.claimApproval(deps(ws), ws.id, ws.admin, id).then(() => 'allowed', (error) => error);
+    expect(e).toBeInstanceOf(service.RemediationRefusal);
+    return { status: e.statusCode, code: e.code, message: e.message, details: e.details };
+  };
+  const only = (reason: typeof PAUSED) => ({ status: 409, code: reason.code.toUpperCase(), message: reason.message, details: { refusals: [reason] } });
+
+  it('applying an approval that a pause voided, still paused: says that applying is paused (N-6)', async () => {
+    const ws = await fx.workspace();
+    const id = await approve(ws);
+    await service.pause(deps(ws), ws.id, ws.owner);
+    expect(await refusedApply(ws, id)).toEqual(only(PAUSED));
+  });
+
+  it('applying an approval that a pause voided, since resumed: says that it cannot be used, not that applying is paused (N-6)', async () => {
+    const ws = await fx.workspace();
+    const id = await approve(ws);
+    await service.pause(deps(ws), ws.id, ws.owner);
+    await service.resume(deps(ws), ws.id, ws.owner);
+    expect(await refusedApply(ws, id)).toEqual(only(NOT_USABLE));
+    // Paused again: that is true again.
+    await service.pause(deps(ws), ws.id, ws.owner);
+    expect(await refusedApply(ws, id)).toEqual(only(PAUSED));
+  });
+
+  it.each<[string, boolean, typeof PAUSED]>([
+    ['a pause and its resume both land during one pre-check: says that the approval cannot be used, not that applying is paused (N-7)', true, NOT_USABLE],
+    ['only a pause lands during a pre-check: says that applying is paused', false, PAUSED],
+  ])('%s', async (_name, resumed, reason) => {
+    const ws = await fx.workspace();
+    const id = await approve(ws);
+    const calls: string[] = [];
+    let connections = 0;
+    // The first connection reads the approval, still good. The pause lands before the next one, which goes on to judge it.
+    const source = { connect: async () => {
+      connections += 1;
+      if (connections === 2) {
+        await service.pause(deps(ws), ws.id, ws.owner);
+        if (resumed) await service.resume(deps(ws), ws.id, ws.owner);
+      }
+      return app.connect();
+    } } as service.RemediationApprovalDeps['source'];
+    const result = await service.previewPrecheck(deps(ws, {}, { source, clients: async () => fakeClients(ws, {}, calls) }), ws.id, id);
+    expect(connections).toBeGreaterThan(2); // It did go on after the pause.
+    expect(result).toEqual({ passed: false, instanceChecked: false, refusals: [reason] });
+    expect(calls).toEqual([]);
+    expect(await service.readPause(deps(ws), ws.id)).toMatchObject({ paused: !resumed, epoch: 1 });
   });
 
   it('cancels a run that has not claimed the stop; the run can then claim nothing', async () => {
@@ -633,9 +684,13 @@ describe('revoking and the pre-check preview', () => {
   it('reads no AWS once the workspace itself rules it out', async () => {
     const ws = await fx.workspace();
     const id = await approve(ws);
-    await service.pause(deps(ws), ws.id, ws.owner);
     const clients = jest.fn();
-    expect(await service.previewPrecheck(deps(ws, {}, { clients }), ws.id, id)).toMatchObject({ passed: false, instanceChecked: false });
+    const check = () => service.previewPrecheck(deps(ws, {}, { clients }), ws.id, id);
+    await fx.allowlist(ws.id, false);
+    expect(await check()).toMatchObject({ passed: false, instanceChecked: false, refusals: [{ code: 'not_allowlisted' }] });
+    await fx.allowlist(ws.id, true);
+    await service.pause(deps(ws), ws.id, ws.owner);
+    expect(await check()).toMatchObject({ passed: false, instanceChecked: false });
     expect(clients).not.toHaveBeenCalled();
   });
 });

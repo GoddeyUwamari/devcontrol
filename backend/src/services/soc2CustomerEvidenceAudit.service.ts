@@ -1,4 +1,5 @@
 import { pool } from '../config/database';
+import { workspaceTagSql } from '../config/aws-account-scope';
 
 export type Soc2CustomerEvidenceAuditAction =
   | 'soc2_customer_evidence.created'
@@ -32,7 +33,7 @@ export const soc2CustomerEvidenceAuditService = {
       // audit_logs has an org-isolation RLS insert policy, so this connection needs the
       // same org-context tag every other RLS-gated write in this codebase uses.
       await client.query(
-        "SELECT set_config('app.current_organization_id', $1, false)",
+        workspaceTagSql(),
         [event.organizationId]
       );
       await client.query(

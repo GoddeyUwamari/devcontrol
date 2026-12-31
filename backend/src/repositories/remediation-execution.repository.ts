@@ -228,10 +228,10 @@ export async function saveRoleCheck(db: Queryable, organizationId: string, id: s
       WHERE organization_id = $1 AND id = $2 AND removed_at IS NULL`, [organizationId, id, status, code]);
 }
 
-export async function removeAccessRoles(db: Queryable, organizationId: string): Promise<number> {
+export async function removeAccessRoles(db: Queryable, organizationId: string): Promise<string[]> {
   return (await db.query(
     `UPDATE remediation_access_roles SET status = 'removed', status_code = NULL, removed_at = clock_timestamp()
-      WHERE organization_id = $1 AND removed_at IS NULL`, [organizationId])).rowCount ?? 0;
+      WHERE organization_id = $1 AND removed_at IS NULL RETURNING aws_connection_id::text AS id`, [organizationId])).rows.map((r) => r.id);
 }
 
 export async function readExternalId(db: Queryable, organizationId: string): Promise<string | null> {

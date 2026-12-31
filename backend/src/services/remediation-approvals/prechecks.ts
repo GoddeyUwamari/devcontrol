@@ -131,10 +131,12 @@ export function judgeWorkspace(f: WorkspaceFacts, phase: PrecheckPhase): Refusal
   // A closed workspace has no plan in force: that is not a plan that is too small.
   else if (!f.planEligible) out.push('plan_not_eligible');
   if (!f.allowlisted) out.push('not_allowlisted');
-  if (f.paused !== false || !f.epochMatches) out.push('paused');
+  if (f.paused !== false) out.push('paused');
+  // Paused since this approval, and resumed: applying is not paused now, but the approval stays unusable (N-7).
+  const pausedSince = f.paused === false && !f.epochMatches;
   // Applying uses the approval up, so inside its run it reads 'executing'.
   const used = f.inRun === true || phase === 'before_stop';
-  if (f.approvalStatus !== (used ? 'executing' : 'approved')) out.push('approval_not_usable');
+  if (f.approvalStatus !== (used ? 'executing' : 'approved') || pausedSince) out.push('approval_not_usable');
   // Expiry limits when an approval may be used, not how long AWS may take to finish the snapshot.
   else if (!used && f.approvalExpired) out.push('approval_expired');
   if (f.approverRole !== 'owner' && f.approverRole !== 'admin') out.push('approver_not_allowed');

@@ -241,7 +241,7 @@ describe('approvals', () => {
       const seen = await list(who);
       expect(queries.mock.calls.length).toBe(forOne);
       expect(seen.body.data.approvals.map((a: { run: unknown }) => a.run)).toEqual([null, null, {
-        state: 'running', status: 'in_progress', code: null, snapshotId: null, startedAt: expect.any(String), finishedAt: null, cancelledByPause: false,
+        state: 'running', status: 'in_progress', message: "Started. DevControl is checking the instance. It hasn't been stopped.", code: null, snapshotId: null, startedAt: expect.any(String), finishedAt: null, cancelledByPause: false,
       }]);
       expect(seen.text).not.toMatch(/lease|fencing|request_?id|arn:aws|external/i);
       expect(seen.text).not.toContain(ws.accountId);

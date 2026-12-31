@@ -1,5 +1,6 @@
 import { Pool, PoolClient } from 'pg';
 import { pool } from '../../config/database';
+import { workspaceTagSql } from '../../config/aws-account-scope';
 
 /**
  * Where GitHub App code gets connections. Production: the application pool
@@ -9,7 +10,6 @@ import { pool } from '../../config/database';
 export type ConnectionSource = Pick<Pool, 'connect'>;
 export const defaultSource: ConnectionSource = pool;
 
-const SET_TENANT_TAG_SQL = "SELECT set_config('app.current_organization_id', $1, false)";
 
 /**
  * A dedicated connection tagged for `organizationId` (the RLS-gated
@@ -23,7 +23,7 @@ export async function withOrgClient<T>(
 ): Promise<T> {
   const client = await source.connect();
   try {
-    await client.query(SET_TENANT_TAG_SQL, [organizationId]);
+    await client.query(workspaceTagSql(), [organizationId]);
     return await fn(client);
   } finally {
     client.release();

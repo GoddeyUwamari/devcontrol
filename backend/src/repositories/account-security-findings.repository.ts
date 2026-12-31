@@ -6,6 +6,8 @@ import { getFrameworkMapping, FrameworkMapping } from '../config/securityFramewo
 import { securityAuditService } from '../services/securityAudit.service';
 import { HeldLease, beginFenced } from '../services/scan-lease';
 import { findingInScope, findingInScopeSql, type DiscoveryScope } from './multi-region-switch.repository';
+import { workspaceTagSql } from '../config/aws-account-scope';
+import { claimUnattributed, type AccountKeySql, withoutAwsAccount } from './aws-account-claim';
 
 export type AccountFindingCategory = 'networking' | 'iam';
 export type AccountFindingStatus = 'active' | 'resolved';
@@ -160,7 +162,7 @@ export class AccountSecurityFindingsRepository {
     const client = await pool.connect();
     try {
       await client.query(
-        "SELECT set_config('app.current_organization_id', $1, false)",
+        workspaceTagSql(),
         [organizationId]
       );
       return await fn(client);
@@ -172,7 +174,7 @@ export class AccountSecurityFindingsRepository {
   private mapRow(row: any): AccountSecurityFinding {
     const evidence: FindingEvidence | null = row.evidence ?? null;
     return {
-      ...row,
+      ...withoutAwsAccount(row),
       evidence,
       derived_status: deriveFindingStatus(row.status, row.disposition),
       framework_mapping: getFrameworkMapping(evidence),
@@ -265,12 +267,18 @@ export class AccountSecurityFindingsRepository {
 
         const detectedIds: string[] = [];
 
+        let accountKey: AccountKeySql = '';
+        if (findings.length > 0) {
+          accountKey = await claimUnattributed(client, 'account_security_findings', organizationId, 'finding_key = ANY($2::text[])', [
+            findings.map((finding) => finding.findingKey),
+          ]);
+        }
         for (const finding of findings) {
           const result = await client.query(
             `INSERT INTO account_security_findings
               (organization_id, finding_key, category, severity, title, recommendation, resource_identifier, region, evidence)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-             ON CONFLICT (organization_id, finding_key) DO UPDATE SET
+             ON CONFLICT (organization_id, ${accountKey}finding_key) DO UPDATE SET
                severity = EXCLUDED.severity,
                title = EXCLUDED.title,
                recommendation = EXCLUDED.recommendation,

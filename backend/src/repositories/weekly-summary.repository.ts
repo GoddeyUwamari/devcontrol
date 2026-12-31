@@ -34,6 +34,7 @@ import { ACTIVE_WORKSPACE_SQL } from '../organizations/active-workspace';
 import type { HealthDisplay } from '../services/connection-health';
 import { getOrganizationEntitlement, organizationHasEntitlement } from '../middleware/subscription.middleware';
 import { PLAN_NAME } from '../config/plan-names';
+import { workspaceTagSql } from '../config/aws-account-scope';
 
 export interface WeeklyDataQuery {
   organizationId: string;
@@ -413,7 +414,7 @@ export class WeeklySummaryRepository {
     const own = await this.pool.connect();
     try {
       await own.query('BEGIN READ ONLY');
-      await own.query("SELECT set_config('app.current_organization_id', $1, true)", [organizationId]);
+      await own.query(workspaceTagSql({ local: true }), [organizationId]);
       const result = await read(own);
       await own.query('COMMIT');
       return result;
@@ -755,7 +756,7 @@ export class WeeklySummaryRepository {
     const client = await this.pool.connect();
     try {
       await client.query(
-        "SELECT set_config('app.current_organization_id', $1, false)",
+        workspaceTagSql(),
         [organizationId]
       );
       return await work(client);

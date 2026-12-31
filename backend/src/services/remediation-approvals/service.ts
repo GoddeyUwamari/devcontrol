@@ -12,6 +12,7 @@ import {
   HIGH_RISK_CONFIRM_CHARACTERS, RISK_RULES_PROVISIONAL, RISK_RULES_VERSION, remediationApprovalsEnabled, selfProtection,
 } from '../../config/remediation-approvals';
 import { isAutomatedRemediationEnabled, READ_TIMEOUT_MS, REMEDIATION_EXECUTION_FLAG } from '../../config/remediation-execution';
+import { stampAwsAccount } from '../../config/aws-account-scope';
 import { getOrganizationTier } from '../../middleware/subscription.middleware';
 import { lockActiveWorkspace } from '../../organizations/active-workspace';
 import { AwsAccountRow, findEligibleAwsAccount, findEligibleAwsConnection, homeRegionOf, isAwsAccountAmbiguous } from '../../repositories/aws-accounts.repository';
@@ -72,6 +73,8 @@ export class RemediationRefusal extends Error {
 }
 
 const refuse = (code: RefusalCode, statusCode = 409) => new RemediationRefusal(statusCode, code.toUpperCase(), refusalSentence(code));
+/** A refusal whose details give that one reason, in the shape of a refusal with several. */
+const refuseOnlyFor = (code: RefusalCode) => new RemediationRefusal(409, code.toUpperCase(), refusalSentence(code), { refusals: [{ code, message: refusalSentence(code) }] });
 const notFound = () => new RemediationRefusal(404, 'NOT_FOUND', 'Not found.');
 const forbidden = (message: string) => new RemediationRefusal(403, 'FORBIDDEN', message);
 
@@ -304,6 +307,7 @@ export async function approve(deps: RemediationApprovalDeps, organizationId: str
       // The AWS reads took time: the role and the connection are read again.
       const actor = await requireLiveRole(db, organizationId, userId, CAN_APPROVE, APPROVERS_ONLY);
       if ((await repo.lockPause(db, organizationId, 'SHARE')).paused) throw refuse('paused');
+      await refuseMoreThanOneAccount(db, organizationId);
       const current = await eligibleAccount(db, organizationId);
       if (current?.id !== account.id || current.account_id !== account.account_id) throw refuse('connection_changed');
       for (const approvalId of await repo.closeExpired(db, organizationId, account.id, finding.resource_id)) {
@@ -374,11 +378,17 @@ function currentFinding(rows: repo.FindingRow[], approval: repo.ApprovalRow, now
 
 export interface Judged { codes: RefusalCode[]; finding: repo.FindingRow | null; account: AwsAccountRow | null }
 
-/** Everything that needs no AWS call, read now on `db` and judged. */
+/**
+ * Everything that needs no AWS call, read now on `db` and judged. `db` is in a
+ * transaction: in a run, the rest of it is about the approval's AWS account only.
+ * Without that the database refuses to read findings while the workspace has a
+ * second account (202701031200), and the run would never go on.
+ */
 export async function judgeStored(
   deps: RemediationApprovalDeps, db: repo.Queryable, organizationId: string, approval: repo.ApprovalRow, phase: PrecheckPhase,
   over: Pick<WorkspaceFacts, 'inRun'> & { roleReady?: boolean } = {},
 ): Promise<Judged> {
+  if (over.inRun) await stampAwsAccount(db, approval.awsAccountId);
   const pauseState = await repo.readPause(db, organizationId);
   const account = over.inRun ? await accountOfRun(db, organizationId, approval) : await eligibleAccount(db, organizationId);
   const { finding, unchanged } = currentFinding(await repo.readOpenFindings(db, organizationId, approval.resourceId, approval.region), approval, deps.now());
@@ -415,7 +425,7 @@ const POINTLESS: readonly RefusalCode[] = [
 export async function runChecks(
   deps: RemediationApprovalDeps, organizationId: string, approval: repo.ApprovalRow, phase: PrecheckPhase, over: Parameters<typeof judgeStored>[5] = {},
 ): Promise<{ codes: RefusalCode[]; instanceChecked: boolean }> {
-  const { codes, finding, account } = await withOrgClient(deps.source, organizationId, (db) => judgeStored(deps, db, organizationId, approval, phase, over));
+  const { codes, finding, account } = await withOrgTransaction(deps.source, organizationId, (db) => judgeStored(deps, db, organizationId, approval, phase, over));
   const instanceChecked = account !== null && finding !== null && !codes.some((c) => POINTLESS.includes(c));
   if (instanceChecked) {
     const read = await readWith(deps, organizationId, account, approval.resourceId, findingEvidence(finding).windowEnd, { inRun: over.inRun });
@@ -440,8 +450,13 @@ export interface PrecheckResult {
 /** Runs the first pass of the checks and reports it. It stores nothing and uses nothing up. */
 export async function previewPrecheck(deps: RemediationApprovalDeps, organizationId: string, id: string): Promise<PrecheckResult> {
   const { approval } = await detail(deps, organizationId, id);
+  // Used, revoked, voided or expired: that is the reason, and nothing else about the workspace or the instance matters.
+  if (approval.status !== 'approved') {
+    const code = approval.status === 'expired' ? 'approval_expired' : 'approval_not_usable';
+    return { passed: false, instanceChecked: false, refusals: [{ code, message: refusalSentence(code) }] };
+  }
   // Refused as Apply refuses it.
-  if (approval.status === 'approved') await withOrgClient(deps.source, organizationId, (db) => refuseMoreThanOneAccount(db, organizationId));
+  await withOrgClient(deps.source, organizationId, (db) => refuseMoreThanOneAccount(db, organizationId));
   const { codes, instanceChecked } = await runChecks(deps, organizationId, approval, 'before_snapshot');
   return { passed: codes.length === 0, instanceChecked, refusals: codes.map((code) => ({ code, message: refusalSentence(code) })) };
 }
@@ -463,7 +478,7 @@ export async function claimApproval(deps: RemediationApprovalDeps, organizationI
     const result = await withOrgTransaction(deps.source, organizationId, async (db) => {
       await lockConnectionShared(db, organizationId);
       if (!(await lockActiveWorkspace(db, organizationId))) throw refuse('workspace_closed');
-      await repo.lockPause(db, organizationId, 'SHARE');
+      const { paused } = await repo.lockPause(db, organizationId, 'SHARE');
       const approval = await repo.lockApproval(db, organizationId, id);
       if (!approval) throw notFound();
       if (approval.approvedBy !== userId) throw forbidden('Only the person who approved this can apply it.');
@@ -474,10 +489,14 @@ export async function claimApproval(deps: RemediationApprovalDeps, organizationI
           await repo.closeApproval(db, organizationId, id, 'expired', 'expired');
           await repo.insertEvent(db, organizationId, { event: 'approval.expired', approvalId: id, reason: 'expired' });
         }
-        return refuse('approval_expired');
+        return refuseOnlyFor('approval_expired');
       }
-      // An approval already used is past this: its run has its own account, and may have changed something in AWS.
-      if (approval.status === 'approved') await refuseMoreThanOneAccount(db, organizationId);
+      // Used, revoked or voided: that is the reason, as in the pre-check. One voided by a pause says so while applying is still paused (N-6).
+      if (approval.status !== 'approved') {
+        const byPause = paused && approval.status === 'voided' && (approval.closedReason === null || approval.closedReason === 'paused');
+        throw refuseOnlyFor(byPause ? 'paused' : 'approval_not_usable');
+      }
+      await refuseMoreThanOneAccount(db, organizationId);
       const { codes } = await judgeStored(deps, db, organizationId, approval, 'before_snapshot');
       if (codes.length > 0) {
         throw new RemediationRefusal(409, codes[0].toUpperCase(), refusalSentence(codes[0]), {

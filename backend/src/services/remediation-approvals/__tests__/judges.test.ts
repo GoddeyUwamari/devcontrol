@@ -122,7 +122,7 @@ describe('the workspace', () => {
   });
   it.each<[Partial<WorkspaceFacts>, string]>([
     [{ approvalsEnabled: false }, 'approvals_disabled'], [{ executionEnabled: false }, 'execution_disabled'], [{ planEligible: false }, 'plan_not_eligible'], [{ allowlisted: false }, 'not_allowlisted'], [{ workspaceOpen: false }, 'workspace_closed'], [{ paused: true }, 'paused'],
-    [{ paused: null }, 'paused'], [{ epochMatches: false }, 'paused'], [{ approvalStatus: 'executed' }, 'approval_not_usable'],
+    [{ paused: null }, 'paused'], [{ epochMatches: false }, 'approval_not_usable'], [{ paused: true, epochMatches: false }, 'paused'], [{ paused: null, epochMatches: false }, 'paused'], [{ approvalStatus: 'executed' }, 'approval_not_usable'],
     [{ approvalExpired: true }, 'approval_expired'], [{ approverRole: 'member' }, 'approver_not_allowed'], [{ approverRole: null }, 'approver_not_allowed'],
     [{ connectionMatches: false }, 'connection_changed'], [{ roleReady: false }, 'role_not_ready'], [{ selfProtection: 'unverified' }, 'not_allowed'],
     [{ findingEligible: false }, 'finding_not_eligible'], [{ findingUnchanged: false }, 'finding_changed'], [{ regionSupported: false }, 'region_not_supported'],

@@ -72,8 +72,11 @@ async function view(db: repo.Queryable, organizationId: string, account: AwsAcco
 }
 
 export function readAccess(deps: RemediationAccessDeps, organizationId: string, viewerRole: string): Promise<AccessView> {
-  return withOrgClient(deps.source, organizationId, async (db) =>
-    view(db, organizationId, await eligibleAccount(db, organizationId), viewerRole === 'owner' || viewerRole === 'admin'));
+  return withOrgClient(deps.source, organizationId, async (db) => {
+    // Otherwise a role that is ready would read "not set up".
+    await refuseMoreThanOneAccount(db, organizationId);
+    return view(db, organizationId, await eligibleAccount(db, organizationId), viewerRole === 'owner' || viewerRole === 'admin');
+  });
 }
 
 export function setUpAccess(deps: RemediationAccessDeps, organizationId: string, userId: string): Promise<AccessView> {
@@ -87,7 +90,7 @@ export function setUpAccess(deps: RemediationAccessDeps, organizationId: string,
       await runs.insertAccessRole(db, organizationId, {
         connectionId: account.id, accountId: account.account_id as string, roleName: REMEDIATION_ROLE_NAME, templateVersion: REMEDIATION_TEMPLATE_VERSION,
       });
-      await repo.insertEvent(db, organizationId, { event: 'role.checked', actor, reason: 'set_up' });
+      await repo.insertEvent(db, organizationId, { event: 'role.checked', connectionId: account.id, actor, reason: 'set_up' });
     }
     return view(db, organizationId, account, true);
   });
@@ -98,8 +101,9 @@ export function removeAccess(deps: RemediationAccessDeps, organizationId: string
   return withOrgTransaction(deps.source, organizationId, async (db) => {
     const actor = await requireLiveRole(db, organizationId, userId, ['owner'], 'Only an owner can remove the remediation role.');
     await repo.lockPause(db, organizationId, 'SHARE');
-    if ((await runs.removeAccessRoles(db, organizationId)) === 0) return { approvalsVoided: 0 };
-    await repo.insertEvent(db, organizationId, { event: 'role.checked', actor, reason: 'removed' });
+    const removed = await runs.removeAccessRoles(db, organizationId);
+    if (removed.length === 0) return { approvalsVoided: 0 };
+    for (const connectionId of removed) await repo.insertEvent(db, organizationId, { event: 'role.checked', connectionId, actor, reason: 'removed' });
     const voided = await repo.voidUnused(db, organizationId, 'role_removed');
     for (const approvalId of voided) await repo.insertEvent(db, organizationId, { event: 'approval.voided', approvalId, actor, reason: 'role_removed' });
     return { approvalsVoided: voided.length };
@@ -132,7 +136,7 @@ export async function checkAccess(deps: RemediationAccessDeps, organizationId: s
   if (check.status !== 'platform_unavailable') {
     await withOrgTransaction(deps.source, organizationId, async (db) => {
       await runs.saveRoleCheck(db, organizationId, role.id, check.status, check.code);
-      if (actor || check.status !== 'ready') await repo.insertEvent(db, organizationId, { event: 'role.checked', actor, reason: check.status });
+      if (actor || check.status !== 'ready') await repo.insertEvent(db, organizationId, { event: 'role.checked', connectionId: role.connectionId, actor, reason: check.status });
     });
   }
   return { target, check };
@@ -147,7 +151,11 @@ export async function recheckAccess(deps: RemediationAccessDeps, organizationId:
     return who;
   });
   const result = await checkAccess(deps, organizationId, { actor });
-  if (!result) throw new RemediationRefusal(409, 'ROLE_NOT_SET_UP', "The remediation role isn't set up. An owner can set it up.");
+  if (!result) {
+    // Also the answer when a second account was connected since the look above.
+    await withOrgClient(deps.source, organizationId, (db) => refuseMoreThanOneAccount(db, organizationId));
+    throw new RemediationRefusal(409, 'ROLE_NOT_SET_UP', "The remediation role isn't set up. An owner can set it up.");
+  }
   if (result.check.status === 'platform_unavailable') {
     throw new RemediationRefusal(503, 'PLATFORM_UNAVAILABLE', "DevControl can't check the role right now. This isn't a problem with your AWS account or role.");
   }
