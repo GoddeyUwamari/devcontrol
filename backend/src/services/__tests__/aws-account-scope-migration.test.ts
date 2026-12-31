@@ -111,6 +111,28 @@ describe(`${NAME}: static shape`, () => {
 });
 
 describe(`${NAME}: the locks`, () => {
+  it('the migration takes them in one order: aws_accounts, then every other table by name', async () => {
+    const first = MIGRATION_SQL.slice(0, MIGRATION_SQL.indexOf('END $$;') + 'END $$;'.length);
+    // In the file, so that no run can come out sorted by luck or by the database's own collation.
+    expect(code(first)).toMatch(/\n\s*ORDER BY x\.name <> 'aws_accounts', x\.name COLLATE "C"\s+LOOP\s+EXECUTE format\('LOCK TABLE public\.%I IN %s MODE', t, mode\);\s+END LOOP;/);
+    // And as it runs: the same loop, saying each table just before locking it.
+    const telling = first.replace("EXECUTE format('LOCK TABLE", "RAISE NOTICE 'v1a-lock %', t; EXECUTE format('LOCK TABLE");
+    expect(telling).not.toBe(first);
+    const runner = await connect();
+    const order: string[] = [];
+    runner.on('notice', (n) => { if (n.message?.startsWith('v1a-lock ')) order.push(n.message.slice('v1a-lock '.length)); });
+    try {
+      await runner.query('BEGIN');
+      await runner.query(telling);
+    } finally {
+      await runner.query('ROLLBACK').catch(() => undefined);
+      await runner.end();
+    }
+    expect(order).toEqual(expect.arrayContaining(['aws_accounts', ...POLICED, ...FOLLOWERS]));
+    // sort() compares by code unit, as COLLATE "C" does for these names.
+    expect(order).toEqual(['aws_accounts', ...order.filter((t) => t !== 'aws_accounts').sort()]);
+  }, 30_000);
+
   it('every table it reads or writes is locked by the first statement, those it only reads without stopping anyone; none later', async () => {
     const runner = await connect();
     /** Per table of the schema, the modes this transaction holds; ACCESS EXCLUSIVE covers any other. */
