@@ -493,6 +493,30 @@ describe('pause applying', () => {
     expect(await refusedApply(ws, id)).toEqual(only(PAUSED));
   });
 
+  it.each<[string, boolean, typeof PAUSED]>([
+    ['a pause and its resume both land during one pre-check: says that the approval cannot be used, not that applying is paused (N-7)', true, NOT_USABLE],
+    ['only a pause lands during a pre-check: says that applying is paused', false, PAUSED],
+  ])('%s', async (_name, resumed, reason) => {
+    const ws = await fx.workspace();
+    const id = await approve(ws);
+    const calls: string[] = [];
+    let connections = 0;
+    // The first connection reads the approval, still good. The pause lands before the next one, which goes on to judge it.
+    const source = { connect: async () => {
+      connections += 1;
+      if (connections === 2) {
+        await service.pause(deps(ws), ws.id, ws.owner);
+        if (resumed) await service.resume(deps(ws), ws.id, ws.owner);
+      }
+      return app.connect();
+    } } as service.RemediationApprovalDeps['source'];
+    const result = await service.previewPrecheck(deps(ws, {}, { source, clients: async () => fakeClients(ws, {}, calls) }), ws.id, id);
+    expect(connections).toBeGreaterThan(2); // It did go on after the pause.
+    expect(result).toEqual({ passed: false, instanceChecked: false, refusals: [reason] });
+    expect(calls).toEqual([]);
+    expect(await service.readPause(deps(ws), ws.id)).toMatchObject({ paused: !resumed, epoch: 1 });
+  });
+
   it('cancels a run that has not claimed the stop; the run can then claim nothing', async () => {
     const ws = await fx.workspace();
     const id = await approve(ws);
