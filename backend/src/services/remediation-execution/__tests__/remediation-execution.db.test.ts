@@ -886,6 +886,17 @@ describe('a run works in the account its approval was given for, whatever other 
     expect(await access.readAccess(w.deps, w.ws.id, 'viewer')).toMatchObject({ status: 'not_set_up' });
   });
 
+  it('a second account connected while approving reads AWS: refused as that, nothing stored (review N-1)', async () => {
+    const w = await World.create();
+    const second = secondAccount(w);
+    second.connected = false;
+    const { clients } = w.deps;
+    w.deps.clients = async (...args) => { const own = await clients(...args); second.connected = true; return own; };
+    await expect(w.approve()).rejects.toMatchObject(MORE_THAN_ONE);
+    expect((await admin.query('SELECT 1 FROM remediation_approvals WHERE organization_id = $1', [w.ws.id])).rows).toEqual([]);
+    expect(await w.events()).toEqual([]);
+  });
+
   it("the connection is found by its id, in its own workspace, and only while active", async () => {
     const [ws, other] = [await fx.workspace(), await fx.workspace()];
     const find = (organizationId: string, id: string) => withOrgClient(app, organizationId, (db) => accounts.findEligibleAwsConnection(db, organizationId, id));

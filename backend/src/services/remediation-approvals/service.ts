@@ -304,6 +304,7 @@ export async function approve(deps: RemediationApprovalDeps, organizationId: str
       // The AWS reads took time: the role and the connection are read again.
       const actor = await requireLiveRole(db, organizationId, userId, CAN_APPROVE, APPROVERS_ONLY);
       if ((await repo.lockPause(db, organizationId, 'SHARE')).paused) throw refuse('paused');
+      await refuseMoreThanOneAccount(db, organizationId);
       const current = await eligibleAccount(db, organizationId);
       if (current?.id !== account.id || current.account_id !== account.account_id) throw refuse('connection_changed');
       for (const approvalId of await repo.closeExpired(db, organizationId, account.id, finding.resource_id)) {
