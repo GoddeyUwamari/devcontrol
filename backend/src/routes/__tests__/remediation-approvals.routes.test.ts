@@ -284,7 +284,7 @@ describe('the preview of a finding, before any approval (B-4)', () => {
     expect(seen).toMatchObject({ status: 200 });
     expect(seen.body).toEqual({ success: true, data: { preview: {
       findingId: ws.findingId, resourceId: ws.instanceId, region: 'us-east-1', risk: { level: 'low', reasons: [], rulesVersion: 'provisional-2026-12-19', provisional: true },
-      autoAssignedPublicIp: false, instanceStore: false, rootDisk: { sizeGb: expect.any(Number), type: expect.any(String) }, tags: { environment: 'dev', owner: 'platform' },
+      autoAssignedPublicIp: false, elasticIp: false, instanceStore: false, rootDisk: { sizeGb: expect.any(Number), type: expect.any(String) }, tags: { environment: 'dev', owner: 'platform' },
     } } });
     expect(seen.text).not.toContain(ws.accountId);
     const { preview: p } = seen.body.data;
@@ -300,6 +300,22 @@ describe('the preview of a finding, before any approval (B-4)', () => {
     expect([status, body.data.preview.risk, body.data.preview.autoAssignedPublicIp, body.data.preview.tags]).toEqual([
       200, { level: 'high', reasons: ['production', 'no_owner', 'auto_assigned_public_ip'], rulesVersion: expect.any(String), provisional: true }, true, { environment: 'Production', owner: null },
     ]);
+  });
+
+  it('an Elastic IP is told apart from an auto-assigned address, and is no risk reason; an instance can have both', async () => {
+    const ws = await fx.workspace();
+    const address = (last: number, IpOwnerId: string) => ({ Association: { PublicIp: `203.0.113.${last}`, IpOwnerId } });
+    const [auto, elastic] = [address(9, 'amazon'), address(10, '123456789012')];
+    for (const [NetworkInterfaces, autoAssignedPublicIp, elasticIp] of [[[], false, false], [[auto], true, false], [[elastic], false, true], [[auto, elastic], true, true]] as const) {
+      aws = { instance: instanceOf(ws.instanceId, { NetworkInterfaces: [...NetworkInterfaces] }) };
+      const seen = await preview(ws);
+      expect(seen.body.data.preview).toMatchObject({ autoAssignedPublicIp, elasticIp, risk: { reasons: autoAssignedPublicIp ? ['auto_assigned_public_ip'] : [] } });
+      // Yes or no: neither the address nor its owner's account.
+      expect(seen.text).not.toMatch(/203\.0\.113|123456789012/);
+    }
+    // Approving then records the same.
+    const { approval } = (await send(ws, ws.admin, 'POST', '/', { findingId: ws.findingId })).body.data;
+    expect(approval.evidence.instance).toMatchObject({ auto_assigned_public_ip: true, elastic_ip: true });
   });
 
   it("owners and admins only; another workspace's finding, an unknown and a malformed id: 404, and AWS is not read", async () => {

@@ -277,6 +277,7 @@ export async function previewFinding(deps: RemediationApprovalDeps, organization
     findingId: finding.id, resourceId: finding.resource_id, region: homeRegionOf(account),
     risk: { level: risk.level, reasons: risk.reasons, rulesVersion: RISK_RULES_VERSION, provisional: RISK_RULES_PROVISIONAL },
     autoAssignedPublicIp: facts.autoAssignedPublicIp,
+    elasticIp: facts.elasticIp,
     // An instance that has some, or whose disks can't be read, is refused above, as approving refuses it.
     instanceStore: facts.instanceStore === true,
     rootDisk: root && { sizeGb: root.sizeGb, type: root.type },
