@@ -204,6 +204,15 @@ export async function closeExpired(db: Queryable, organizationId: string, connec
   return rows.map((r) => r.id);
 }
 
+/** Whether an approval of this instance is in use or can still be used: a new one would be refused. Reads only. */
+export async function hasLiveApproval(db: Queryable, organizationId: string, connectionId: string, resourceId: string): Promise<boolean> {
+  const { rows } = await db.query(
+    `SELECT 1 FROM remediation_approvals
+      WHERE organization_id = $1 AND aws_connection_id = $2 AND resource_id = $3
+        AND (status = 'executing' OR (status = 'approved' AND expires_at > clock_timestamp())) LIMIT 1`, [organizationId, connectionId, resourceId]);
+  return rows.length > 0;
+}
+
 /** Every unused approval of the workspace, voided. */
 export async function voidUnused(db: Queryable, organizationId: string, reason: 'paused' | 'role_removed' = 'paused'): Promise<string[]> {
   const { rows } = await db.query(

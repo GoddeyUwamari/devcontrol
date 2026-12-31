@@ -28,7 +28,7 @@ import { CREATED_BY, snapshotSessionPolicy, stopSessionPolicy, TAG_APPROVAL_ID, 
 import { assumeFailure, roleArnOf, type RoleCheck, type RoleTarget } from '../remediation-access/role-check';
 import { checkAccess, defaultAccessDeps, type RemediationAccessDeps } from '../remediation-access/service';
 import type { PrecheckPhase, RefusalCode } from '../remediation-approvals/prechecks';
-import { claimStep, defaultDeps, eligibleAccount, readClientsOf, RemediationRefusal, runChecks, type RemediationApprovalDeps } from '../remediation-approvals/service';
+import { accountOfRun, claimStep, defaultDeps, readClientsOf, RemediationRefusal, runChecks, type RemediationApprovalDeps } from '../remediation-approvals/service';
 import { createSnapshot, stopInstance, writeClient, type WriteClientFactory } from './aws-writes';
 
 export interface ExecutionDeps extends RemediationApprovalDeps, RemediationAccessDeps {
@@ -46,6 +46,7 @@ type Ending = Exclude<runs.RunState, 'running' | 'cancelled'>;
 type Next = 'again' | 'ended' | number;
 
 interface Context { deps: ExecutionDeps; organizationId: string; executionId: string; lease: string }
+/** `account`: the one the approval was given for, or null once that connection is retired. `connected`: it is there and the workspace is open. */
 interface Loaded { run: runs.RunRow; approval: repo.ApprovalRow; account: AwsAccountRow | null; connected: boolean }
 
 /** Takes the run, moves it on as far as it can go now, and gives it back. False when another worker holds it. */
@@ -72,9 +73,8 @@ async function load(c: Context): Promise<Loaded> {
     const run = await runs.readRun(db, c.organizationId, c.executionId);
     const approval = run && await repo.getApproval(db, c.organizationId, run.approvalId);
     if (!run || !approval) throw new runs.LeaseLostError();
-    const account = await eligibleAccount(db, c.organizationId);
-    const connected = await repo.workspaceIsOpen(db, c.organizationId) && account?.id === approval.connectionId && account.account_id === approval.awsAccountId;
-    return { run, approval, account, connected };
+    const account = await accountOfRun(db, c.organizationId, approval);
+    return { run, approval, account, connected: account !== null && await repo.workspaceIsOpen(db, c.organizationId) };
   });
 }
 
@@ -142,7 +142,7 @@ function endDisconnected(c: Context, { run }: Loaded): Promise<Next> {
 /** The live role check and one full pass of the checks, saved with the time they began (D-13). */
 async function check(c: Context, approval: repo.ApprovalRow, phase: PrecheckPhase): Promise<{ codes: RefusalCode[]; target: RoleTarget | null }> {
   const evidenceFrom = await withOrgClient(c.deps.source, c.organizationId, (db) => runs.databaseNow(db));
-  const role = await checkAccess(c.deps, c.organizationId);
+  const role = await checkAccess(c.deps, c.organizationId, { approval });
   const { codes } = await runChecks(c.deps, c.organizationId, approval, phase, { inRun: true, roleReady: role?.check.status === 'ready' });
   if (role?.check.status === 'platform_unavailable') codes[codes.indexOf('role_not_ready')] = 'platform_unavailable';
   const passed = codes.length === 0;
@@ -238,7 +238,7 @@ type Found = { kind: 'found'; snapshotId: string } | { kind: 'none' | 'several' 
 
 /** The snapshot this approval asked for, by the tags DevControl put on it, on its own volume. */
 async function findSnapshot(c: Context, { approval, account }: Loaded): Promise<Found> {
-  const clients = account && await readClientsOf(c.deps, c.organizationId, account);
+  const clients = account && await readClientsOf(c.deps, c.organizationId, account, { inRun: true });
   if (!clients) return { kind: 'unreadable' };
   try {
     const answer = await clients.ec2.send(new DescribeSnapshotsCommand({
@@ -298,7 +298,7 @@ async function waitForSnapshot(c: Context, { run, approval, account }: Loaded): 
   if (!snapshot || !run.snapshotClaim) return end(c, approval.id, 'failed', 'snapshot_not_confirmed');
   // D-4: decided before looking, so a snapshot that completes late never leads to a stop.
   if (run.snapshotClaim.claimedAgeMs > SNAPSHOT_MAX_WAIT_MS) return end(c, approval.id, 'failed', 'snapshot_timeout');
-  const clients = account && await readClientsOf(c.deps, c.organizationId, account);
+  const clients = account && await readClientsOf(c.deps, c.organizationId, account, { inRun: true });
   if (!clients) return SNAPSHOT_POLL_MS;
   let state: runs.SnapshotState = 'pending';
   try {
@@ -388,7 +388,7 @@ const OBSERVABLE = ['pending', 'running', 'stopping', 'stopped', 'shutting-down'
 /** The instance's state, and whether it was started again since the approval. */
 async function observe(c: Context, { approval, account }: Loaded): Promise<{ state: string; restarted: boolean }> {
   const answered = (state: string, restarted = false) => ({ state, restarted });
-  const clients = account && await readClientsOf(c.deps, c.organizationId, account);
+  const clients = account && await readClientsOf(c.deps, c.organizationId, account, { inRun: true });
   if (!clients) return answered('unreadable');
   try {
     const answer = await clients.ec2.send(new DescribeInstancesCommand({ InstanceIds: [approval.resourceId] }));

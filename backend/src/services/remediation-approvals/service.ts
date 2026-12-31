@@ -14,7 +14,7 @@ import {
 import { isAutomatedRemediationEnabled, READ_TIMEOUT_MS, REMEDIATION_EXECUTION_FLAG } from '../../config/remediation-execution';
 import { getOrganizationTier } from '../../middleware/subscription.middleware';
 import { lockActiveWorkspace } from '../../organizations/active-workspace';
-import { AwsAccountRow, findEligibleAwsAccount, homeRegionOf, isAwsAccountAmbiguous } from '../../repositories/aws-accounts.repository';
+import { AwsAccountRow, findEligibleAwsAccount, findEligibleAwsConnection, homeRegionOf, isAwsAccountAmbiguous } from '../../repositories/aws-accounts.repository';
 import { isOrganizationFeatureEnabled } from '../../repositories/multi-region-foundation.repository';
 import * as repo from '../../repositories/remediation-approvals.repository';
 import * as runs from '../../repositories/remediation-execution.repository';
@@ -45,8 +45,8 @@ export interface RemediationApprovalDeps {
   enabled: () => boolean;
   /** ENABLE_AUTOMATED_REMEDIATION, read at each use. */
   executionEnabled: () => boolean;
-  /** The workspace's read connection. `abortSignal` cancels the sign-in with its role. */
-  clients: (organizationId: string, abortSignal?: AbortSignal) => Promise<ReadClients & Pick<AWSClients, 'accountId' | 'region' | 'iam'>>;
+  /** The workspace's one read connection or, for a run, the connection `connectionId` names. `abortSignal` cancels the sign-in with its role. */
+  clients: (organizationId: string, abortSignal?: AbortSignal, connectionId?: string) => Promise<ReadClients & Pick<AWSClients, 'accountId' | 'region' | 'iam'>>;
   now: () => Date;
   /** A started run that was refused, failed, or ended not confirmed or unknown (D-13). Never a refusal to start one, a pause or a closure. */
   alert: (alert: RemediationAlert) => void;
@@ -56,7 +56,9 @@ export const defaultDeps: RemediationApprovalDeps = {
   source: defaultSource,
   enabled: () => remediationApprovalsEnabled(),
   executionEnabled: () => isAutomatedRemediationEnabled(),
-  clients: (organizationId, abortSignal) => AWSClientFactory.createClients(organizationId, { abortSignal }),
+  clients: (organizationId, abortSignal, connectionId) => connectionId === undefined
+    ? AWSClientFactory.createClients(organizationId, { abortSignal })
+    : AWSClientFactory.createClientsForConnection(organizationId, connectionId, { abortSignal }),
   now: () => new Date(),
   alert: logAlert,
 };
@@ -66,11 +68,6 @@ export class RemediationRefusal extends Error {
   constructor(readonly statusCode: number, readonly code: string, message: string, readonly details?: Record<string, unknown>) {
     super(message);
     this.name = 'RemediationRefusal';
-  }
-
-  /** What the caller is shown: this service's own fixed sentence and code, never another error's text. */
-  answer(): Record<string, unknown> {
-    return { success: false, code: this.code, error: this.message, ...(this.details ? { details: this.details } : {}) };
   }
 }
 
@@ -177,6 +174,29 @@ export async function eligibleAccount(db: repo.Queryable, organizationId: string
   }
 }
 
+async function hasMoreThanOneAccount(db: repo.Queryable, organizationId: string): Promise<boolean> {
+  try {
+    await findEligibleAwsAccount(db, organizationId);
+    return false;
+  } catch (error) {
+    if (isAwsAccountAmbiguous(error)) return true;
+    throw error;
+  }
+}
+
+/**
+ * The account a run works in: the connection AND the AWS account its approval was
+ * given for, while that connection is active; null once it is retired or replaced.
+ * Another account of the workspace neither ends a run nor is ever used by it, so
+ * this never asks for "the workspace's one eligible account".
+ */
+export async function accountOfRun(db: repo.Queryable, organizationId: string, approval: Pick<repo.ApprovalRow, 'connectionId' | 'awsAccountId'>): Promise<AwsAccountRow | null> {
+  const account = await findEligibleAwsConnection(db, organizationId, approval.connectionId);
+  return account && hasAccountId(account) && account.account_id === approval.awsAccountId ? account : null;
+}
+
+const moreThanOneAccount = () => new RemediationRefusal(409, 'MORE_THAN_ONE_ACCOUNT', 'Auto-Remediation works with one AWS account for now. No change was made in AWS.');
+
 /** The one AWS account an approval can be given for, or the refusal that says why there is none. */
 async function accountToApprove(db: repo.Queryable, organizationId: string): Promise<AwsAccountRow> {
   let account: AwsAccountRow | null;
@@ -184,11 +204,11 @@ async function accountToApprove(db: repo.Queryable, organizationId: string): Pro
     account = await findEligibleAwsAccount(db, organizationId);
   } catch (error) {
     if (isAwsAccountAmbiguous(error)) {
-      throw new RemediationRefusal(409, 'MORE_THAN_ONE_ACCOUNT', 'Auto-Remediation works with one AWS account for now. No change was made in AWS.');
+      throw moreThanOneAccount();
     }
     throw error;
   }
-  if (!account) throw notConnected();
+  if (!account) throw new RemediationRefusal(409, 'AWS_NOT_CONNECTED', 'Connect one AWS account to use this. No change was made in AWS.');
   // Connected, but its stored account ID is unusable: DevControl's fault, not a missing connection.
   if (!hasAccountId(account)) throw new RemediationRefusal(503, 'REMEDIATION_NOT_AVAILABLE', "Remediation approvals aren't available right now.");
   return account;
@@ -200,11 +220,12 @@ const READS: AwsCallPolicy = { ...DEFAULT_AWS_CALL_POLICY, timeoutMs: READ_TIMEO
 /**
  * The read clients of the connection `account` names, or null: a failure, no answer
  * in time, or another account's or region's clients. The one way a run gets them, so
- * none of its reads is without a time limit.
+ * none of its reads is without a time limit. `inRun`: that very connection, however
+ * many the workspace has; otherwise the workspace must have only one.
  */
-export async function readClientsOf(deps: Pick<RemediationApprovalDeps, 'clients'>, organizationId: string, account: AwsAccountRow) {
+export async function readClientsOf(deps: Pick<RemediationApprovalDeps, 'clients'>, organizationId: string, account: AwsAccountRow, { inRun = false }: { inRun?: boolean } = {}) {
   try {
-    const clients = await callWithPolicy((abortSignal) => deps.clients(organizationId, abortSignal), READS);
+    const clients = await callWithPolicy((abortSignal) => deps.clients(organizationId, abortSignal, inRun ? account.id : undefined), READS);
     return clients.accountId === account.account_id && clients.region === homeRegionOf(account) ? withCallPolicyOnClients(clients, READS) : null;
   } catch (error) {
     console.error(`[Remediation] connection failed: ${awsErrorForLog(error)}`);
@@ -213,18 +234,20 @@ export async function readClientsOf(deps: Pick<RemediationApprovalDeps, 'clients
 }
 
 /** Reads the instance with the connection `account` names; any failure is unreadable. */
-async function readWith(deps: RemediationApprovalDeps, organizationId: string, account: AwsAccountRow, instanceId: string, windowEnd: unknown): Promise<InstanceRead> {
-  const clients = await readClientsOf(deps, organizationId, account);
+async function readWith(deps: RemediationApprovalDeps, organizationId: string, account: AwsAccountRow, instanceId: string, windowEnd: unknown, scope: { inRun?: boolean } = {}): Promise<InstanceRead> {
+  const clients = await readClientsOf(deps, organizationId, account, scope);
   return clients ? readInstance(clients, instanceId, new Date(typeof windowEnd === 'string' ? windowEnd : NaN), deps.now()) : { kind: 'unreadable' };
 }
 
-/** "Approve only". The request names a finding; everything stored is read by the server. */
-export async function approve(deps: RemediationApprovalDeps, organizationId: string, userId: string, input: { findingId: string; confirm?: string }): Promise<string> {
-  const allowed = 'Only an owner or admin can approve.';
+const APPROVERS_ONLY = 'Only an owner or admin can approve.';
+const alreadyApproved = () => new RemediationRefusal(409, 'ALREADY_APPROVED', 'This instance already has an approval that has not been used.');
+
+/** What approving a finding is decided on, read now, or the refusal. The one way for approving and for its preview, so they cannot disagree. Writes nothing. */
+async function readToApprove(deps: RemediationApprovalDeps, organizationId: string, userId: string, findingId: string) {
   const before = await withOrgClient(deps.source, organizationId, async (db) => {
-    await requireLiveRole(db, organizationId, userId, CAN_APPROVE, allowed);
+    await requireLiveRole(db, organizationId, userId, CAN_APPROVE, APPROVERS_ONLY);
     if ((await repo.readPause(db, organizationId)).paused) throw refuse('paused');
-    const finding = await repo.readFinding(db, organizationId, input.findingId);
+    const finding = await repo.readFinding(db, organizationId, findingId);
     if (!finding) throw notFound();
     if (!judgeStopEligibility({ resourceId: finding.resource_id, recommendationId: finding.id, finding, now: deps.now() }).eligible) {
       throw new RemediationRefusal(409, 'FINDING_NOT_ELIGIBLE', STOP_NOT_ELIGIBLE_PUBLIC_MESSAGE);
@@ -243,14 +266,35 @@ export async function approve(deps: RemediationApprovalDeps, organizationId: str
       refusals: refusals.map((code) => ({ code, message: refusalSentence(code) })),
     });
   }
-  const risk = riskOf(read.facts);
+  return { finding, account, evidenceOfFinding, facts: read.facts, risk: riskOf(read.facts) };
+}
+
+/** What a person sees before approving (B-4): read now, with the read connection only. Stores nothing and leaves no history. */
+export async function previewFinding(deps: RemediationApprovalDeps, organizationId: string, userId: string, findingId: string) {
+  const { finding, account, facts, risk } = await readToApprove(deps, organizationId, userId, findingId);
+  if (await withOrgClient(deps.source, organizationId, (db) => repo.hasLiveApproval(db, organizationId, account.id, finding.resource_id))) throw alreadyApproved();
+  const root = facts.rootVolume === 'unreadable' ? null : facts.rootVolume;
+  return {
+    findingId: finding.id, resourceId: finding.resource_id, region: homeRegionOf(account),
+    risk: { level: risk.level, reasons: risk.reasons, rulesVersion: RISK_RULES_VERSION, provisional: RISK_RULES_PROVISIONAL },
+    autoAssignedPublicIp: facts.autoAssignedPublicIp,
+    // An instance that has some, or whose disks can't be read, is refused above, as approving refuses it.
+    instanceStore: facts.instanceStore === true,
+    rootDisk: root && { sizeGb: root.sizeGb, type: root.type },
+    tags: { environment: tagValue(facts.tags, 'environment'), owner: tagValue(facts.tags, 'owner') },
+  };
+}
+
+/** "Approve only". The request names a finding; everything stored is read by the server. */
+export async function approve(deps: RemediationApprovalDeps, organizationId: string, userId: string, input: { findingId: string; confirm?: string }): Promise<string> {
+  const { finding, account, evidenceOfFinding, facts, risk } = await readToApprove(deps, organizationId, userId, input.findingId);
   if (risk.level === 'high' && input.confirm !== finding.resource_id.slice(-HIGH_RISK_CONFIRM_CHARACTERS)) {
     throw new RemediationRefusal(409, 'CONFIRMATION_REQUIRED',
       `This is a production instance. Type the last ${HIGH_RISK_CONFIRM_CHARACTERS} characters of its instance ID to approve.`,
       { risk: { ...risk, provisional: RISK_RULES_PROVISIONAL }, characters: HIGH_RISK_CONFIRM_CHARACTERS });
   }
   const evidence = buildEvidence({
-    region: homeRegionOf(account), instanceId: finding.resource_id, accountNickname: account.nickname, facts: read.facts,
+    region: homeRegionOf(account), instanceId: finding.resource_id, accountNickname: account.nickname, facts,
     finding: { id: finding.id, ...evidenceOfFinding, windowStart: evidenceOfFinding.windowStart, windowEnd: evidenceOfFinding.windowEnd, worst: evidenceOfFinding.worst },
     risk,
   });
@@ -258,7 +302,7 @@ export async function approve(deps: RemediationApprovalDeps, organizationId: str
   try {
     return await withOrgTransaction(deps.source, organizationId, async (db) => {
       // The AWS reads took time: the role and the connection are read again.
-      const actor = await requireLiveRole(db, organizationId, userId, CAN_APPROVE, allowed);
+      const actor = await requireLiveRole(db, organizationId, userId, CAN_APPROVE, APPROVERS_ONLY);
       if ((await repo.lockPause(db, organizationId, 'SHARE')).paused) throw refuse('paused');
       const current = await eligibleAccount(db, organizationId);
       if (current?.id !== account.id || current.account_id !== account.account_id) throw refuse('connection_changed');
@@ -275,7 +319,7 @@ export async function approve(deps: RemediationApprovalDeps, organizationId: str
       return id;
     });
   } catch (error) {
-    if (sqlState(error) === '23505') throw new RemediationRefusal(409, 'ALREADY_APPROVED', 'This instance already has an approval that has not been used.');
+    if (sqlState(error) === '23505') throw alreadyApproved();
     throw asRefusal(error);
   }
 }
@@ -294,6 +338,12 @@ export function revoke(deps: RemediationApprovalDeps, organizationId: string, us
 
 export function list(deps: RemediationApprovalDeps, organizationId: string, limit: number): Promise<repo.ApprovalRow[]> {
   return withOrgClient(deps.source, organizationId, (db) => repo.listApprovals(db, organizationId, limit));
+}
+
+/** Whether applying is switched on for this workspace now, everywhere it must be (B-3). Yes or no only: never which switch is off. */
+export async function applyingEnabled(deps: Pick<RemediationApprovalDeps, 'source' | 'enabled' | 'executionEnabled'>, organizationId: string): Promise<boolean> {
+  return deps.enabled() && deps.executionEnabled()
+    && withOrgClient(deps.source, organizationId, (db) => isOrganizationFeatureEnabled(db, organizationId, REMEDIATION_EXECUTION_FLAG));
 }
 
 export function detail(deps: Pick<RemediationApprovalDeps, 'source'>, organizationId: string, id: string): Promise<{ approval: repo.ApprovalRow; events: repo.EventRow[]; run: runs.RunRow | null }> {
@@ -322,7 +372,7 @@ export async function judgeStored(
   over: Pick<WorkspaceFacts, 'inRun'> & { roleReady?: boolean } = {},
 ): Promise<Judged> {
   const pauseState = await repo.readPause(db, organizationId);
-  const account = await eligibleAccount(db, organizationId);
+  const account = over.inRun ? await accountOfRun(db, organizationId, approval) : await eligibleAccount(db, organizationId);
   const { finding, unchanged } = currentFinding(await repo.readOpenFindings(db, organizationId, approval.resourceId, approval.region), approval, deps.now());
   const codes = judgeWorkspace({
     approvalsEnabled: deps.enabled(),
@@ -360,7 +410,7 @@ export async function runChecks(
   const { codes, finding, account } = await withOrgClient(deps.source, organizationId, (db) => judgeStored(deps, db, organizationId, approval, phase, over));
   const instanceChecked = account !== null && finding !== null && !codes.some((c) => POINTLESS.includes(c));
   if (instanceChecked) {
-    const read = await readWith(deps, organizationId, account, approval.resourceId, findingEvidence(finding).windowEnd);
+    const read = await readWith(deps, organizationId, account, approval.resourceId, findingEvidence(finding).windowEnd, { inRun: over.inRun });
     codes.push(...judgeInstance(read));
     if (read.kind === 'found') {
       const approved = approval.evidence.instance;
@@ -416,6 +466,8 @@ export async function claimApproval(deps: RemediationApprovalDeps, organizationI
         }
         return refuse('approval_expired');
       }
+      // K-3: said as it is, not as a changed connection. An approval already used is past this: its run has its own account.
+      if (approval.status === 'approved' && await hasMoreThanOneAccount(db, organizationId)) throw moreThanOneAccount();
       const { codes } = await judgeStored(deps, db, organizationId, approval, 'before_snapshot');
       if (codes.length > 0) {
         throw new RemediationRefusal(409, codes[0].toUpperCase(), refusalSentence(codes[0]), {

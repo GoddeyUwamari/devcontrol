@@ -12,22 +12,39 @@ import * as repo from '../../repositories/remediation-approvals.repository';
 import * as runs from '../../repositories/remediation-execution.repository';
 import { activeWorkspaceGuard } from '../../organizations/active-workspace';
 import { withOrgClient, withOrgTransaction } from '../github-app/db';
-import { assumeRemediationRole, type RemediationRoleRequest, type RemediationSession } from '../platform-sts';
-import { eligibleAccount, notConnected, readClientsOf, RemediationRefusal, requireLiveRole, type RemediationApprovalDeps } from '../remediation-approvals/service';
+import { assumeRemediationRole, type RemediationRoleRequest, type RemediationSession, type StoredRemediationRole } from '../platform-sts';
+import { accountOfRun, eligibleAccount, notConnected, readClientsOf, RemediationRefusal, requireLiveRole, type RemediationApprovalDeps } from '../remediation-approvals/service';
 import { REMEDIATION_ROLE_NAME, REMEDIATION_TEMPLATE_STATUS, REMEDIATION_TEMPLATE_VERSION } from './contract';
-import { checkRole, type RoleCheck, type RoleTarget } from './role-check';
+import { checkRole, roleArnOf, type RoleCheck, type RoleTarget } from './role-check';
 
 export interface RemediationAccessDeps extends Pick<RemediationApprovalDeps, 'source' | 'clients'> {
   platformRoleArn: () => string | null;
   assume: (request: RemediationRoleRequest, organizationId: string) => Promise<RemediationSession>;
 }
 
-/** Each AssumeRole asks the database again whether the workspace is open. */
+/**
+ * The one role DevControl may assume for `sourceIdentity` (K-1): an approval of this
+ * workspace, or for a setup check one of its role records. It is the role stored for
+ * that approval's or record's own connection, while the connection is active and still
+ * the same AWS account. Null, so refused, for anything else.
+ */
+async function storedRoleOf(db: repo.Queryable, organizationId: string, sourceIdentity: string): Promise<StoredRemediationRole | null> {
+  const approval = await repo.getApproval(db, organizationId, sourceIdentity);
+  const role = approval ? await runs.readAccessRole(db, organizationId, approval.connectionId) : await runs.readAccessRoleById(db, organizationId, sourceIdentity);
+  const account = role && await accountOfRun(db, organizationId, approval ?? { connectionId: role.connectionId, awsAccountId: role.accountId });
+  const externalId = await runs.readExternalId(db, organizationId);
+  const platformRoleArn = platformRemediationRoleArn();
+  if (!role || !account || role.accountId !== account.account_id || !externalId || !platformRoleArn) return null;
+  return { platformRoleArn, roleArn: roleArnOf(role), externalId, accountId: role.accountId };
+}
+
+/** Each AssumeRole asks the database again whether the workspace is open, and which role is stored. */
 export function defaultAccessDeps(source: RemediationApprovalDeps['source']): Pick<RemediationAccessDeps, 'platformRoleArn' | 'assume'> {
   return {
     platformRoleArn: () => platformRemediationRoleArn(),
     assume: (request, organizationId) => assumeRemediationRole(request, {
       assertWorkspaceActive: () => withOrgClient(source, organizationId, (db) => activeWorkspaceGuard(db, organizationId)()),
+      storedRole: (sourceIdentity) => withOrgClient(source, organizationId, (db) => storedRoleOf(db, organizationId, sourceIdentity)),
     }),
   };
 }
@@ -90,10 +107,14 @@ export function removeAccess(deps: RemediationAccessDeps, organizationId: string
 
 export interface ReadyRole { target: RoleTarget; check: RoleCheck }
 
-/** The live check (Q7), its result saved. Null when the role was never set up. DevControl's own failure is not saved as the customer's. */
-export async function checkAccess(deps: RemediationAccessDeps, organizationId: string, actor?: repo.Actor): Promise<ReadyRole | null> {
+/**
+ * The live check (Q7), its result saved. Null when the role was never set up. DevControl's
+ * own failure is not saved as the customer's. `approval`: checked for its run, in the
+ * account it was given for; otherwise in the workspace's one account.
+ */
+export async function checkAccess(deps: RemediationAccessDeps, organizationId: string, { actor, approval }: { actor?: repo.Actor; approval?: repo.ApprovalRow } = {}): Promise<ReadyRole | null> {
   const stored = await withOrgClient(deps.source, organizationId, async (db) => {
-    const account = await eligibleAccount(db, organizationId);
+    const account = approval ? await accountOfRun(db, organizationId, approval) : await eligibleAccount(db, organizationId);
     const role = account && await runs.readAccessRole(db, organizationId, account.id);
     return { account, role, externalId: await runs.readExternalId(db, organizationId) };
   });
@@ -103,7 +124,7 @@ export async function checkAccess(deps: RemediationAccessDeps, organizationId: s
   const target: RoleTarget = { recordId: role.id, accountId: role.accountId, roleName: role.roleName, externalId, platformRoleArn: platformRoleArn ?? '' };
   if (!platformRoleArn) return { target, check: { status: 'platform_unavailable', code: 'platform_role_not_configured' } };
 
-  const clients = account.account_id === role.accountId ? await readClientsOf(deps, organizationId, account) : null;
+  const clients = account.account_id === role.accountId ? await readClientsOf(deps, organizationId, account, { inRun: approval !== undefined }) : null;
   const check: RoleCheck = clients
     ? await checkRole(clients.iam, (request) => deps.assume(request, organizationId), target)
     : { status: 'policy_unreadable', code: 'connection_unreadable' };
@@ -120,7 +141,7 @@ export async function checkAccess(deps: RemediationAccessDeps, organizationId: s
 export async function recheckAccess(deps: RemediationAccessDeps, organizationId: string, userId: string): Promise<AccessView> {
   const actor = await withOrgClient(deps.source, organizationId, (db) =>
     requireLiveRole(db, organizationId, userId, ['owner', 'admin'], 'Only an owner or admin can check the remediation role.'));
-  const result = await checkAccess(deps, organizationId, actor);
+  const result = await checkAccess(deps, organizationId, { actor });
   if (!result) throw new RemediationRefusal(409, 'ROLE_NOT_SET_UP', "The remediation role isn't set up. An owner can set it up.");
   if (result.check.status === 'platform_unavailable') {
     throw new RemediationRefusal(503, 'PLATFORM_UNAVAILABLE', "DevControl can't check the role right now. This isn't a problem with your AWS account or role.");

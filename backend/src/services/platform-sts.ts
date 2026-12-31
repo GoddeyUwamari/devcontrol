@@ -177,6 +177,19 @@ export interface RemediationRoleRequest {
   accountId: string;
 }
 
+/** The one role a request may be for, as DevControl has it stored. */
+export type StoredRemediationRole = Pick<RemediationRoleRequest, 'platformRoleArn' | 'roleArn' | 'externalId' | 'accountId'>;
+
+/** The request names another role, account or External ID than the stored one, or none is stored. Never says which values. */
+export class RemediationRoleNotStoredError extends Error {
+  readonly code = 'REMEDIATION_ROLE_NOT_STORED';
+
+  constructor() {
+    super('REMEDIATION_ROLE_NOT_STORED: the request is not for the stored remediation role');
+    this.name = 'RemediationRoleNotStoredError';
+  }
+}
+
 export interface RemediationSession { accessKeyId: string; secretAccessKey: string; sessionToken: string }
 
 const REMEDIATION_STS_REGION = 'us-east-1';
@@ -193,6 +206,12 @@ function sessionOf(output: AssumeRoleCommandOutput): RemediationSession {
  * The remediation session: platform identity, then DevControl's remediation
  * role, then the customer's remediation role, then proof of the account.
  *
+ * `storedRole` is required (founder ruling K-1): it reads the role stored for the
+ * account of the approval (or role record) `sourceIdentity` names. A request for any
+ * other role, account or External ID is refused here, before any client is built, so
+ * this function can assume nothing else, whatever its caller asks. It is the one
+ * exception to aws-credential-boundary.test.ts, which is pinned to it by name.
+ *
  * A failure before the customer's role is DevControl's own and throws
  * PlatformAwsCredentialsUnavailableError. A refusal by the customer's role is
  * rethrown as is and NOT marked (isAssumeRoleError): this role is not the
@@ -200,7 +219,7 @@ function sessionOf(output: AssumeRoleCommandOutput): RemediationSession {
  */
 export async function assumeRemediationRole(
   request: RemediationRoleRequest,
-  options: { assertWorkspaceActive: () => Promise<void> }
+  options: { assertWorkspaceActive: () => Promise<void>; storedRole: (sourceIdentity: string) => Promise<StoredRemediationRole | null> }
 ): Promise<RemediationSession> {
   const platformFailure = (cause: unknown) => {
     console.error(`[${PLATFORM_AWS_CREDENTIALS_UNAVAILABLE}] remediation: DevControl's remediation role is unavailable`, { name: logSafeName(cause) });
@@ -208,6 +227,9 @@ export async function assumeRemediationRole(
   };
   if (process.env.DEVCONTROL_LOCAL_STACK === '1') throw platformFailure(new Error('AWS is disabled in the local stack'));
   await options.assertWorkspaceActive();
+  const stored = await options.storedRole(request.sourceIdentity);
+  if (!stored || stored.platformRoleArn !== request.platformRoleArn || stored.roleArn !== request.roleArn
+    || stored.externalId !== request.externalId || stored.accountId !== request.accountId) throw new RemediationRoleNotStoredError();
 
   let platform: RemediationSession;
   try {

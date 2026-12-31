@@ -18,9 +18,13 @@ const read = (file: string) => fs.readFileSync(path.join(ADMIN_DIR, file), 'utf8
 const [UP, DOWN, PR1] = [read(FILE), read(ROLLBACK_FILE), read('202612251200_create_remediation_approvals.sql')];
 const statements = (sql: string) => sql.replace(/--[^\n]*/g, '');
 
-it('both files take the 3 s lock timeout first, never cascade, and grant no DELETE and nothing to PUBLIC', () => {
+it('both files set the 5 s lock and statement timeouts first, take every table lock once and in order, never cascade, and grant no DELETE and nothing to PUBLIC', () => {
   for (const sql of [UP, DOWN].map(statements)) {
-    expect(sql.trim().startsWith("SET LOCAL lock_timeout = '3s';")).toBe(true);
+    expect(sql.trim()).toMatch(/^SET LOCAL lock_timeout = '5s';\s+SET LOCAL statement_timeout = '5s';/);
+    expect(sql.match(/_timeout\b/g)).toHaveLength(2);
+    expect(sql.match(/\bLOCK TABLE [^;]*;/g)).toEqual(['LOCK TABLE public.remediation_executions, public.remediation_step_claims, public.remediation_verifications IN ACCESS EXCLUSIVE MODE;']);
+    // Before the lock, only the checks, which read the catalog.
+    expect(sql.slice(0, sql.indexOf('LOCK TABLE'))).not.toMatch(/\b(ALTER|CREATE|DROP|GRANT|REVOKE|UPDATE|DELETE)\b/);
     expect(sql).not.toMatch(/\bCASCADE\b|GRANT [^;]*(DELETE|TRUNCATE|ALL)[^;]*;|TO PUBLIC|CREATE TABLE/);
   }
   expect(statements(DOWN)).toMatch(/DELETE FROM schema_migrations\s+WHERE migration_name = '202612301200_remediation_execution\.sql';/);

@@ -9,7 +9,8 @@
 -- Restores 202612251200's three guards word for word, its grants and trigger,
 -- drops the marked objects (never with CASCADE) and deletes the ledger row.
 
-SET LOCAL lock_timeout = '3s';
+SET LOCAL lock_timeout = '5s';
+SET LOCAL statement_timeout = '5s';
 
 DO $$
 BEGIN
