@@ -67,11 +67,6 @@ export class RemediationRefusal extends Error {
     super(message);
     this.name = 'RemediationRefusal';
   }
-
-  /** What the caller is shown: this service's own fixed sentence and code, never another error's text. */
-  answer(): Record<string, unknown> {
-    return { success: false, code: this.code, error: this.message, ...(this.details ? { details: this.details } : {}) };
-  }
 }
 
 const refuse = (code: RefusalCode, statusCode = 409) => new RemediationRefusal(statusCode, code.toUpperCase(), refusalSentence(code));
@@ -165,14 +160,33 @@ function findingEvidence(finding: repo.FindingRow): FindingEvidence {
   return { ruleVersion: metadata.rule_version, evaluatedAt: low.evaluated_at as string, windowStart: low.window_start, windowEnd: low.window_end, worst: low.worst };
 }
 
+const hasAccountId = (account: AwsAccountRow): boolean => /^\d{12}$/.test(account.account_id ?? '');
+
 export async function eligibleAccount(db: repo.Queryable, organizationId: string): Promise<AwsAccountRow | null> {
   try {
     const account = await findEligibleAwsAccount(db, organizationId);
-    return account && /^\d{12}$/.test(account.account_id ?? '') ? account : null;
+    return account && hasAccountId(account) ? account : null;
   } catch (error) {
     if (isAwsAccountAmbiguous(error)) return null;
     throw error;
   }
+}
+
+/** The one AWS account an approval can be given for, or the refusal that says why there is none. */
+async function accountToApprove(db: repo.Queryable, organizationId: string): Promise<AwsAccountRow> {
+  let account: AwsAccountRow | null;
+  try {
+    account = await findEligibleAwsAccount(db, organizationId);
+  } catch (error) {
+    if (isAwsAccountAmbiguous(error)) {
+      throw new RemediationRefusal(409, 'MORE_THAN_ONE_ACCOUNT', 'Auto-Remediation works with one AWS account for now. No change was made in AWS.');
+    }
+    throw error;
+  }
+  if (!account) throw new RemediationRefusal(409, 'AWS_NOT_CONNECTED', 'Connect one AWS account to use this. No change was made in AWS.');
+  // Connected, but its stored account ID is unusable: DevControl's fault, not a missing connection.
+  if (!hasAccountId(account)) throw new RemediationRefusal(503, 'REMEDIATION_NOT_AVAILABLE', "Remediation approvals aren't available right now.");
+  return account;
 }
 
 /** Every read here, and the sign-in before it, ends within READ_TIMEOUT_MS. Not sent again: a run looks again at its next visit. */
@@ -210,10 +224,9 @@ export async function approve(deps: RemediationApprovalDeps, organizationId: str
     if (!judgeStopEligibility({ resourceId: finding.resource_id, recommendationId: finding.id, finding, now: deps.now() }).eligible) {
       throw new RemediationRefusal(409, 'FINDING_NOT_ELIGIBLE', STOP_NOT_ELIGIBLE_PUBLIC_MESSAGE);
     }
-    return { finding, account: await eligibleAccount(db, organizationId) };
+    return { finding, account: await accountToApprove(db, organizationId) };
   });
   const { finding, account } = before;
-  if (!account) throw notConnected();
   if (selfProtection(organizationId, finding.resource_id) !== 'clear') throw refuse('not_allowed');
   if (finding.aws_region !== homeRegionOf(account)) throw refuse('region_not_supported');
 
