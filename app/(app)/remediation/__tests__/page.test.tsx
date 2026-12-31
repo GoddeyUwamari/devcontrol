@@ -25,6 +25,8 @@ const PAUSED_SENTENCE = 'Applying is paused for this workspace. After it is resu
 /** The same file, refusalSentence('plan_not_eligible'), and what a person reads: the plan card's line (P3-1). */
 const PLAN_REFUSED = 'Applying needs the Enterprise plan. No change was made in AWS.'
 const PLAN_SHOWN = 'Auto-Remediation is part of the Revenue Protection plan. No change was made in AWS.'
+/** Main's own sentence on the plan card, kept until switch-on (U-4, M-1). */
+const COMING_LATER = 'Applying fixes from DevControl is coming later and will need your explicit approval and a separate permission.'
 const PAUSED = { paused: true, pausedBy: 'Goddey', pausedAt: ago(MINUTE) }
 const NOT_PAUSED = { paused: false, pausedBy: null, pausedAt: null }
 const calls: Array<{ method: string; url: string; body: unknown }> = []
@@ -202,6 +204,12 @@ describe('setup and access', () => {
     await show({ replies: { [`GET ${BASE}`]: { status: 402, body: tierRequiredBody('enterprise') } } })
     expect(screen.getByText('This feature is on the Revenue Protection plan.')).toBeTruthy()
     expect(screen.queryByText("Couldn't load fixes")).toBeNull()
+    expect(screen.getByText(COMING_LATER)).toBeTruthy()
+  })
+  it('M-1: below the plan, the card says applying is coming later', async () => {
+    await show({}, 'owner', 'free')
+    expect(screen.getByRole('heading', { name: 'Available on Revenue Protection' })).toBeTruthy()
+    expect(screen.getByText(COMING_LATER)).toBeTruthy()
   })
 })
 

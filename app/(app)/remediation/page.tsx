@@ -89,6 +89,8 @@ export default function RemediationPage() {
             <div style={{ width: 48, height: 48, borderRadius: 12, background: '#F1F5F9', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 16px' }}><Icon size={24} color="#64748B">{LOCK}</Icon></div>
             <h2 style={{ margin: '0 0 4px', fontSize: 14, fontWeight: 600 }}>{planNotice?.text ?? `Available on ${PLAN_DISPLAY_NAME.enterprise}`}</h2>
             {!planNotice && <p style={{ margin: 0, fontSize: 13, color: '#475569', lineHeight: 1.55 }}>{PLAN_SENTENCE}</p>}
+            {/* True until switch-on (U-4, M-1): goes with the other "coming later" texts when the flags are turned on. */}
+            <p style={{ margin: '4px 0 0', fontSize: 13, color: '#475569', lineHeight: 1.55 }}>Applying fixes from DevControl is coming later and will need your explicit approval and a separate permission.</p>
             {planNotice?.note && <p style={{ margin: 0, fontSize: 13, color: '#475569' }}>{planNotice.note}</p>}
             {(!planNotice || planNotice.link) && <PrimaryLink {...(planNotice?.link ?? SEE_PLANS)} />}
           </section>
