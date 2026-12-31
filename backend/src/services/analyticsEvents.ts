@@ -19,6 +19,7 @@
  */
 import { pool } from '../config/database';
 import type { PoolClient } from 'pg';
+import { workspaceTagSql } from '../config/aws-account-scope';
 
 export type FunnelEventName =
   | 'signup_completed'
@@ -69,7 +70,7 @@ async function withOrgTransaction<T>(
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    await client.query("SELECT set_config('app.current_organization_id', $1, true)", [organizationId]);
+    await client.query(workspaceTagSql({ local: true }), [organizationId]);
     const result = await run(client);
     await client.query('COMMIT');
     return result;

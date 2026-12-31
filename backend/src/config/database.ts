@@ -1,5 +1,6 @@
 import { Pool, PoolClient, Query } from 'pg';
 import { AsyncLocalStorage } from 'async_hooks';
+import { AWS_ACCOUNT_TAG_NAME, WORKSPACE_TAG_NAME, workspaceTagSql } from './aws-account-scope';
 import { loadEnv } from './load-env';
 import { reportError } from '../services/error-reference';
 import { requestLogFields } from '../utils/request-log-context';
@@ -7,8 +8,9 @@ import { requestLogFields } from '../utils/request-log-context';
 loadEnv();
 
 /**
- * Clears app.current_organization_id on a connection that actually carries a
- * non-empty value, and is a no-op otherwise. The WHERE guard matters: once a
+ * Clears app.current_organization_id, and with it app.current_aws_account_id
+ * (config/aws-account-scope.ts), on a connection that actually carries a
+ * non-empty value in either, and is a no-op otherwise. The WHERE guard matters: once a
  * session has ever set this placeholder GUC it can never read back as NULL
  * again (RESET/'' is the closest), and the onboarding_progress /
  * analytics_events policies cast it with ::uuid, which raises on ''. This
@@ -26,10 +28,9 @@ loadEnv();
  * reads as no tenant there too, is a future admin migration.
  */
 const TENANT_TAG_RESET_SQL =
-  "SELECT set_config('app.current_organization_id', '', false) " +
-  "WHERE COALESCE(current_setting('app.current_organization_id', true), '') <> ''";
-
-const TENANT_TAG_NAME = 'app.current_organization_id';
+  `SELECT set_config('${WORKSPACE_TAG_NAME}', '', false), set_config('${AWS_ACCOUNT_TAG_NAME}', '', false) ` +
+  `WHERE COALESCE(current_setting('${WORKSPACE_TAG_NAME}', true), '') <> '' ` +
+  `OR COALESCE(current_setting('${AWS_ACCOUNT_TAG_NAME}', true), '') <> ''`;
 
 /**
  * Longest the tenant tag reset itself may take, from when the database is sent
@@ -111,9 +112,10 @@ function trackConnection(client: PoolClient): ConnectionState {
       tracked.transactionStatus = message?.status;
     });
     client.query = function (this: PoolClient, ...args: unknown[]) {
-      // Conservative: any statement naming the GUC -- set_config, SET, even a
+      // Conservative: any statement naming either GUC -- set_config, SET, even a
       // read -- marks the connection for reset; a needless reset is harmless.
-      if (queryText(args[0]).includes(TENANT_TAG_NAME)) tracked.tagged = true;
+      const text = queryText(args[0]);
+      if (text.includes(WORKSPACE_TAG_NAME) || text.includes(AWS_ACCOUNT_TAG_NAME)) tracked.tagged = true;
       return query.apply(this, args);
     } as unknown as PoolClient['query'];
     connectionStates.set(client, tracked);
@@ -579,7 +581,6 @@ export class RequestContextReleasedError extends Error {
   }
 }
 
-const SET_TENANT_TAG_SQL = "SELECT set_config('app.current_organization_id', $1, false)";
 
 /**
  * After release, the only statements allowed through a request handle are
@@ -667,7 +668,7 @@ async function queryOnFreshConnection(
   if (!permittedAfterRelease(args)) throw new RequestContextReleasedError();
   const client = await source.connect();
   try {
-    await client.query(SET_TENANT_TAG_SQL, [organizationId]);
+    await client.query(workspaceTagSql(), [organizationId]);
   } catch (tagError) {
     client.release(tagError instanceof Error ? tagError : new Error(String(tagError)));
     throw tagError;

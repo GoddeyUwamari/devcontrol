@@ -104,6 +104,7 @@ import {
   Soc2ObservationReconciliationScope,
 } from '../types/soc2-evidence.types';
 import { S3_FINDING_KEYS } from '../utils/s3FindingKeys';
+import { workspaceTagSql } from '../config/aws-account-scope';
 
 /** The S3 public-access findings evaluateS3Security() emits, matched by stable key. */
 const S3_PUBLIC_ACCESS_FINDING_KEYS: readonly string[] = [
@@ -159,7 +160,7 @@ export class Soc2EvidenceService {
     const client = await this.pool.connect();
     try {
       await client.query(
-        "SELECT set_config('app.current_organization_id', $1, false)",
+        workspaceTagSql(),
         [organizationId]
       );
       return await fn(client);

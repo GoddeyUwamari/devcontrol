@@ -70,6 +70,7 @@ import { withConnectionChange, type FenceConnectionSource } from './aws-connecti
 import { DISCOVERY_JOB_NAME, SCAN_KIND_DISCOVERY } from './scan-session';
 import { parseAccountIdFromArn } from '../utils/awsAccountId';
 import { MAX_REGION_NAME_LENGTH, REGION_NAME_PATTERN } from './region-list';
+import { workspaceTagSql, workspaceUntagSql } from '../config/aws-account-scope';
 
 /** A region code as aws_account_regions stores one (its CHECK; region-list.ts). */
 export function isRegionCode(value: unknown): value is string {
@@ -216,11 +217,11 @@ async function onTagged<T>(source: FenceConnectionSource, organizationId: string
   const client = await source.connect();
   let releaseError: Error | undefined;
   try {
-    await client.query("SELECT set_config('app.current_organization_id', $1, false)", [organizationId]);
+    await client.query(workspaceTagSql(), [organizationId]);
     return await fn(client);
   } finally {
     try {
-      await client.query("SELECT set_config('app.current_organization_id', '', false)");
+      await client.query(workspaceUntagSql());
     } catch (error: unknown) {
       releaseError = error instanceof Error ? error : new Error(String(error));
     }

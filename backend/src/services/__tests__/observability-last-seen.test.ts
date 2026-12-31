@@ -357,7 +357,9 @@ describe('storage isolation and failure', () => {
       },
     } as any
     const connections = new Map([[a.orgId, await connectionOf(a.orgId)], [b.orgId, await connectionOf(b.orgId)]])
-    const scope = (organizationId: string) => ({ organizationId, awsAccountId: OTHER_ACCOUNT, region: REGION, connection: connections.get(organizationId)! })
+    // Each organization's own account, as cloudwatch.service passes it: the connection's.
+    const accounts = new Map([[a.orgId, a.accountId], [b.orgId, b.accountId]])
+    const scope = (organizationId: string) => ({ organizationId, awsAccountId: accounts.get(organizationId)!, region: REGION, connection: connections.get(organizationId)! })
     const wroteB = await recordObservations(asDevcontrolDb, scope(b.orgId), [
       { resourceDbId: b.idsByName['web-running'], lastDatapointAt: DATAPOINT_AT, lastSuccessfulCheckAt: null },
     ], 'complete', new Date())
@@ -367,6 +369,11 @@ describe('storage isolation and failure', () => {
     ], 'complete', new Date())
     expect(readA.persisted).toBe(true)
     expect([...readA.stored.keys()]).toEqual([a.idsByName['web-running']])
+    // Another account than the connection's is refused by the database (M8 V1-A).
+    const foreign = await recordObservations(asDevcontrolDb, { ...scope(a.orgId), awsAccountId: OTHER_ACCOUNT }, [
+      { resourceDbId: a.idsByName['web-running'], lastDatapointAt: DATAPOINT_AT, lastSuccessfulCheckAt: null },
+    ], 'complete', new Date())
+    expect(foreign.persisted).toBe(false)
     if (!granted) await pool.query('REVOKE SELECT ON aws_accounts FROM devcontrol')
   })
 

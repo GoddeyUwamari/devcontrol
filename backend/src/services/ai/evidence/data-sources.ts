@@ -133,6 +133,7 @@ export const EXCLUDED_TABLES: Readonly<Record<string, string>> = {
   aws_preserved_customer_decisions: 'decisions kept across a reconnect; they reach AI through S6 and S7 once restored',
   nl_query_analytics: 'Ask AI usage analytics (the questions asked), never evidence',
   admin_migration_prior_state: 'administrative migration bookkeeping',
+  aws_account_ref_key: 'the secret key of the stored AWS account references; the application role cannot read it',
   github_installations: GITHUB_APP_PLUMBING,
   github_install_states: GITHUB_APP_PLUMBING,
   pipeline_repositories: GITHUB_APP_PLUMBING,

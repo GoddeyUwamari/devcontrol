@@ -96,6 +96,7 @@ beforeAll(async () => {
   await admin.query(`GRANT USAGE ON SCHEMA public TO ${ROLE}`);
   await admin.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${ROLE}`);
   await admin.query(`GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ${ROLE}`);
+  await admin.query(`GRANT EXECUTE ON FUNCTION current_aws_account_scope(), current_aws_account_ref(), aws_account_scope_is_sole() TO ${ROLE}`);
 
   rolePool = installTenantTagReset(new Pool({ ...dbConfig(), max: 2, options: `-c role=${ROLE}` }));
   // The production pool's shape: query() uses the request's client when there is one.

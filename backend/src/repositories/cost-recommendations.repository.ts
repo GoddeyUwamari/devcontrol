@@ -39,6 +39,8 @@ import {
   ISSUE_EC2_AWS_IDLE,
   ISSUE_EKS_EXTENDED_SUPPORT,
 } from '../config/optimization-rules';
+import { workspaceTagSql } from '../config/aws-account-scope';
+import { claimUnattributed, withoutAwsAccount } from './aws-account-claim';
 
 /** Open findings by what their dollar figure is (getActiveSavingsBreakdown). */
 export interface ActiveSavingsBreakdown {
@@ -132,7 +134,9 @@ export const HOME_REGION_SCOPED_ISSUE_LIST: readonly string[] = [...HOME_REGION_
 /**
  * Inserts one ACTIVE recommendation, unconditionally (no occurrence-lifecycle
  * suppression), and returns how many rows it inserted. ON CONFLICT DO NOTHING
- * guards idx_cost_recommendations_active_identity. The one INSERT shared by
+ * guards both keys of an ACTIVE finding: idx_cost_recommendations_active_identity
+ * and cost_recommendations_account_active_uidx (the same with the AWS account),
+ * so it names neither. The one INSERT shared by
  * createBulk() and replaceReservedInstanceRecommendations().
  */
 async function insertActiveRecommendation(
@@ -146,7 +150,7 @@ async function insertActiveRecommendation(
        potential_savings, severity, aws_region, metadata
      )
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-     ON CONFLICT (organization_id, resource_id, issue) WHERE status = 'ACTIVE' DO NOTHING`,
+     ON CONFLICT DO NOTHING`,
     [
       organizationId,
       rec.resource_id,
@@ -270,6 +274,14 @@ async function recordHiddenObservations(
   if (observed.length === 0) return;
   await client.query('SAVEPOINT cost_finding_detections');
   try {
+    const accountKey = await claimUnattributed(
+      client, 'cost_finding_detections', organizationId,
+      '(resource_id, issue) IN (SELECT * FROM unnest($2::text[], $3::text[]))',
+      [
+        observed.map((entry) => (entry.outcome === 'detected' ? entry.rec.resource_id : entry.resourceId)),
+        observed.map((entry) => (entry.outcome === 'detected' ? entry.rec.issue : entry.issue)),
+      ]
+    );
     for (const entry of observed) {
       if (entry.outcome === 'detected') {
         const rec = entry.rec;
@@ -279,7 +291,7 @@ async function recordHiddenObservations(
              resource_name, resource_type, aws_region, description, potential_savings, severity, metadata
            )
            VALUES ($1, $2, $3, $4, 'detected', NOW(), NOW(), $5, $6, $7, $8, $9, $10, $11)
-           ON CONFLICT (organization_id, resource_id, issue) DO UPDATE
+           ON CONFLICT (organization_id, ${accountKey}resource_id, issue) DO UPDATE
              SET run_id = EXCLUDED.run_id, outcome = 'detected', observed_at = EXCLUDED.observed_at,
                  detected_at = EXCLUDED.detected_at, resource_name = EXCLUDED.resource_name,
                  resource_type = EXCLUDED.resource_type, aws_region = EXCLUDED.aws_region,
@@ -297,7 +309,7 @@ async function recordHiddenObservations(
         await client.query(
           `INSERT INTO cost_finding_detections (organization_id, resource_id, issue, run_id, outcome, observed_at)
            VALUES ($1, $2, $3, $4, 'unknown', NOW())
-           ON CONFLICT (organization_id, resource_id, issue) DO UPDATE
+           ON CONFLICT (organization_id, ${accountKey}resource_id, issue) DO UPDATE
              SET run_id = EXCLUDED.run_id, outcome = 'unknown', observed_at = EXCLUDED.observed_at
              WHERE cost_finding_detections.organization_id = $1`,
           [organizationId, entry.resourceId, entry.issue, runId]
@@ -414,7 +426,7 @@ export class CostRecommendationsRepository {
     const client = await pool.connect();
     try {
       await client.query(
-        "SELECT set_config('app.current_organization_id', $1, false)",
+        workspaceTagSql(),
         [organizationId]
       );
       return await fn(client);
@@ -473,7 +485,7 @@ export class CostRecommendationsRepository {
       }
 
       const result = await client.query(query, params);
-      return result.rows;
+      return result.rows.map(withoutAwsAccount);
     });
   }
 
@@ -485,7 +497,7 @@ export class CostRecommendationsRepository {
     return this.withOrgClient(organizationId, async (client) => {
       const query = `SELECT * FROM cost_recommendations WHERE id = $1 AND organization_id = $2${visible}`;
       const result = await client.query(query, [id, organizationId]);
-      return result.rows[0] || null;
+      return result.rows[0] ? withoutAwsAccount(result.rows[0]) : null;
     });
   }
 
@@ -519,7 +531,7 @@ export class CostRecommendationsRepository {
         JSON.stringify(recommendation.metadata || {}),
       ]);
 
-      return result.rows[0];
+      return withoutAwsAccount(result.rows[0]);
     });
   }
 
@@ -706,7 +718,7 @@ export class CostRecommendationsRepository {
                    -- Home region HR-1 (D.2.3): only a decision of the same region (or of no region) hides it.
                    AND (aws_region IS NULL OR $9::VARCHAR IS NULL OR aws_region = $9::VARCHAR)
                )
-               ON CONFLICT (organization_id, resource_id, issue) WHERE status = 'ACTIVE' DO NOTHING`,
+               ON CONFLICT DO NOTHING`,
               [
                 organizationId,
                 rec.resource_id,
@@ -793,7 +805,7 @@ export class CostRecommendationsRepository {
           RETURNING *
         `;
         const result = await client.query(query, [status, id, organizationId]);
-        const updated: CostRecommendation = result.rows[0];
+        const updated: CostRecommendation = withoutAwsAccount(result.rows[0]);
 
         await insertAuditEventInTransaction(client, {
           organizationId,
@@ -1061,7 +1073,7 @@ export class CostRecommendationsRepository {
                potential_savings, severity, aws_region, metadata, status
              )
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'ACTIVE')
-             ON CONFLICT (organization_id, resource_id, issue) WHERE status = 'ACTIVE' DO NOTHING
+             ON CONFLICT DO NOTHING
              RETURNING *`,
             [
               organizationId, resourceId, detection.resource_name ?? decision.resource_name,
@@ -1080,6 +1092,7 @@ export class CostRecommendationsRepository {
             );
             recommendation = existing.rows[0] ?? null;
           }
+          if (recommendation) recommendation = withoutAwsAccount(recommendation);
         }
 
         await insertAuditEventInTransaction(client, {

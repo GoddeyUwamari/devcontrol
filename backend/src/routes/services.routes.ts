@@ -30,6 +30,7 @@ import { isConnectionBroken } from '../services/aws-connection-failure';
 import { errorResponse, reportError, reportStoredRow } from '../services/error-reference';
 import { publicErrorMessage } from '../config/public-error-messages';
 import { DISCOVERY_JOB_SURFACE, DISCOVERY_STEPS_INCOMPLETE_MESSAGE, TEMPORARY_AWS_CODES, codedFailureText, publicDiscoveryErrorMessage } from '../services/discovery-job-messages';
+import { withoutAwsAccount } from '../repositories/aws-account-claim';
 
 const router = Router();
 const controller = new ServicesController();
@@ -808,7 +809,7 @@ export async function fetchServiceById(orgId: string, id: string) {
   );
   if (rows.length === 0) return null;
 
-  const row = rows[0];
+  const row = withoutAwsAccount(rows[0]);
   const status = mapStatus(row.resource_type, row.status);
   return { ...row, status, uptime: null };
 }

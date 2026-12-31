@@ -104,8 +104,9 @@ Currently: **`202608221231_enable_rls_on_anomaly_rules.sql`**,
 **`202612091200_create_platform_feature_switches.sql`**,
 **`202612091400_add_discovery_job_region_history.sql`**,
 **`202612141200_add_aws_connection_checks_compute_optimizer_readiness.sql`**,
-**`202612251200_create_remediation_approvals.sql`**, and
-**`202612301200_remediation_execution.sql`**.
+**`202612251200_create_remediation_approvals.sql`**,
+**`202612301200_remediation_execution.sql`**, and
+**`202701031200_add_aws_account_scope.sql`**.
 
 `202611111200_create_aws_connection_checks.sql` (AWS connect PR D1a) creates
 the tenant table `aws_connection_checks`, one row per AWS connection: health
@@ -1855,3 +1856,96 @@ one transaction, **before** `202612251200`'s rollback. It refuses while any run
 exists, or any event that names a connection (one is written as soon as an owner
 sets up the role), restores the three guards, the trigger and the grants exactly, never uses
 `CASCADE`, and deletes the `schema_migrations` row.
+
+## Classification -- `202701031200_add_aws_account_scope.sql`
+
+**The AWS account on every AWS-derived row, enforced by the database (M8 V1-A).**
+Adds `aws_account_ref` to thirteen tables, stamped by a column default
+(`resource_discovery_jobs` already has `aws_account_id`), and RESTRICTIVE
+policies on twenty-one: two on each of the nineteen tables that hold the
+account, one on each of the two whose rows follow their resource
+(`compliance_check_evaluations`, `framework_evaluation_reconciliations`). A
+session then works in one AWS account as it works in one workspace.
+`risk_score_history` gets row level security, forced, with a workspace policy.
+It needs ownership (columns, policies, functions, indexes).
+
+**No full account ID in the new columns.** Earlier releases return these rows
+whole to members and viewers. The columns hold a reference instead: 32 letters
+made from the account ID and a random key (`aws_account_ref_key`, one row,
+readable by `postgres` only). The key is part of the database: a restore
+without it leaves references that match no account.
+
+**Order: either.** The migration and the release run without each other, before,
+after, and through a rollback of one or both, and no order shows an account ID
+(`aws-account-rollout.db.test.ts`). Planned order:
+
+1. Run `scripts/sql/m8_v1a_account_readiness_check.sql` as `postgres` (read
+   only, counts only). Report 1 must be all zeros. Any trace, or any
+   `rows_before_connection`, above zero in report 2: stop and ask the founder.
+2. Confirm that no login role other than `devcontrol` and superusers reads these
+   tables: it could not call the scope functions, and its queries would fail.
+3. Apply. Every table it reads or writes is locked at the start, 5 s in total,
+   and none later. Every statement after that has the same 5 s limit. A timeout
+   applies nothing. While waiting for a lock (the first statement): retry at most
+   twice. In the backfill: don't retry, see "How long".
+4. Deploy the release.
+
+**Who can turn an account ID into its reference.** `aws_account_ref()` and the
+key are `postgres` only. The application role gets a reference only for an
+account that the workspace it is tagged with has a connection row for. That is
+no barrier against someone who runs SQL as that role. Two ways are left, both
+accepted: it can add a connection row for an account no workspace holds yet, as
+connecting an account must, and ask; and it can tag itself as another workspace
+and read that workspace's reference, without adding a row. The reference
+protects what the application returns to people.
+
+**How long.** After the locks, every page and job that reads one of the 21
+changed tables or `aws_accounts` waits until the commit. The other tables with a
+workspace column are only read: pages and jobs go on using them. No statement may
+run for more than 5 s, and the whole backfill is one statement. Longer than that,
+and everything is rolled back.
+
+| Rows in the tables it reads | Total, PG 16 / PG 14 | Backfill, PG 16 / PG 14 |
+|---|---|---|
+| about 6,700 (1x, production-like) | 0.7 s / 0.8 s | 0.5 s / 0.6 s |
+| about 33,000 (5x) | 3.0 s / 2.8 s | 2.6 s / 2.4 s |
+| about 67,000 (10x) | refused at 5 s / 5.3 s | over 5 s / 4.7 s |
+
+It grows with the number of rows, and with what they hold: a row with any other
+12-digit number in it, a byte count for example, takes far longer to read. With
+one in every row, about 67,000 rows are refused on both versions. The Q-3 check
+reads the same tables with the same pattern, so if it is slow on production, this
+will be too. When the backfill is refused, or from about 5x, move it out of this
+transaction first.
+
+**Changing a workspace's AWS account in place (by hand; the app has no such
+switch), until V1-D drops today's keys:** in the same transaction, set
+`aws_account_ref = NULL` on that workspace's rows of the thirteen tables.
+Otherwise the earlier account's rows are hidden from the new account but still
+hold the keys without the account: the new account's scans fail on them
+(`23505`), and its cost findings are dropped without an error. Rows with no
+account are read, claimed and refreshed as before V1-A.
+
+**Older migrations of these tables.**
+`202611101200_transfer_tenant_table_ownership.sql` can't be run again while this
+one is in place: it accepts only the two tenant policies on each of its tables.
+Roll this one back first, and apply it again after. If
+`202612011200_create_cost_anomalies.sql` or another migration that creates one
+of these tables is ever rolled back and applied again, apply this one again too:
+its policies went with the tables. It is safe to run twice.
+
+### Rollback
+
+Manually, as `postgres`, before or after the release is rolled back:
+
+```bash
+psql -v ON_ERROR_STOP=1 --single-transaction -d <database> \
+  -f 202701031200_add_aws_account_scope_rollback.sql
+```
+
+It loses only which account the rows of the thirteen tables were attributed to
+(and the key); applying the migration again fills them again. It turns row level
+security on `risk_score_history` off again, as it was.
+`resource_discovery_jobs.aws_account_id` and its values stay. It refuses, with
+nothing changed, while a workspace has two active connections or rows of two
+accounts, or when an object is missing or unmarked.

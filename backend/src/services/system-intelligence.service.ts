@@ -37,6 +37,7 @@ import { RiskTrackingService }
 import { CostRecommendationsRepository }
   from '../repositories/cost-recommendations.repository'
 import { awsErrorForLog } from '../utils/aws-error-log'
+import { workspaceTagSql } from '../config/aws-account-scope'
 
 // ── Types ────────────────────────────────
 
@@ -370,7 +371,7 @@ export class SystemIntelligenceService {
       // zeroing out aws_resources/resource_discovery_jobs results on whatever
       // connection the pool handed back next. Same fix as a1f894b / 3687608.
       await client.query(
-        "SELECT set_config('app.current_organization_id', $1, false)",
+        workspaceTagSql(),
         [organizationId]
       )
 

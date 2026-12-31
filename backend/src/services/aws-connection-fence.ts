@@ -55,10 +55,12 @@
 import type { ClientBase, PoolClient } from 'pg';
 import {
   AwsAccountsQueryable,
+  awsAccountIdOfIdentity,
   awsConnectionIdentity,
   findEligibleAwsAccount,
 } from '../repositories/aws-accounts.repository';
 import { assumedRoleSourceOf, type AWSClients } from './aws-client-factory.service';
+import { stampAwsAccount, workspaceTagSql } from '../config/aws-account-scope';
 
 /** The namespace of the connection lock's key (see the module comment). */
 export const AWS_CONNECTION_LOCK_NAMESPACE = 'aws_connection:';
@@ -108,8 +110,12 @@ export async function lockConnectionExclusive(client: Executor, organizationId: 
  * The organization's current connection identity, or null when it has no
  * eligible account. Throws AwsAccountAmbiguousError for more than one.
  */
-export async function currentConnectionIdentity(db: AwsAccountsQueryable, organizationId: string): Promise<string | null> {
-  const account = await findEligibleAwsAccount(db, organizationId);
+export async function currentConnectionIdentity(
+  db: AwsAccountsQueryable,
+  organizationId: string,
+  awsAccountId?: string
+): Promise<string | null> {
+  const account = await findEligibleAwsAccount(db, organizationId, awsAccountId);
   return account ? awsConnectionIdentity(account) : null;
 }
 
@@ -126,14 +132,22 @@ export function connectionIdentityOfClients(clients: AWSClients): string | null 
  * the identity of the connection the work started with. Work that started with
  * no eligible connection has nothing AWS-derived to write: `expected` null (or
  * empty) is never a pass, and is refused before anything else runs. Throws
- * ConnectionChangedError on any difference (AwsAccountAmbiguousError for more
- * than one eligible row); the caller rolls back.
+ * ConnectionChangedError on any difference; the caller rolls back.
+ *
+ * The comparison is with the row of the account in `expected`: another account
+ * of the workspace neither passes nor stops the work (M8 V1-A). Once it passes,
+ * the rest of the transaction is about that account only: every AWS-derived row
+ * it writes is stamped with it, and it sees and changes no other account's rows
+ * (stampAwsAccount). This and scan-lease.ts fence() are where scan writes get
+ * their account.
  */
 export async function assertConnectionUnchanged(client: Executor, organizationId: string, expected: string | null): Promise<void> {
   if (!expected) throw new ConnectionChangedError(organizationId);
   await lockConnectionShared(client, organizationId);
-  const current = await currentConnectionIdentity(client, organizationId);
+  const awsAccountId = awsAccountIdOfIdentity(expected);
+  const current = await currentConnectionIdentity(client, organizationId, awsAccountId);
   if (current !== expected) throw new ConnectionChangedError(organizationId);
+  await stampAwsAccount(client, awsAccountId);
 }
 
 export interface ConnectionFenceOptions {
@@ -161,7 +175,7 @@ export async function withConnectionFenceOn<T>(
   try {
     await client.query(`SET LOCAL statement_timeout = ${Math.round(statementTimeoutMs)}`);
     await client.query(`SET LOCAL idle_in_transaction_session_timeout = ${Math.round(idleInTransactionTimeoutMs)}`);
-    await client.query("SELECT set_config('app.current_organization_id', $1, true)", [organizationId]);
+    await client.query(workspaceTagSql({ local: true }), [organizationId]);
     await assertConnectionUnchanged(client, organizationId, expected);
     const result = await fn();
     await client.query('COMMIT');
@@ -196,7 +210,7 @@ export async function withConnectionChange<T>(
     await client.query('BEGIN');
     try {
       await client.query(`SET LOCAL lock_timeout = ${Math.max(1, Math.round(lockTimeoutMs))}`);
-      await client.query("SELECT set_config('app.current_organization_id', $1, true)", [organizationId]);
+      await client.query(workspaceTagSql({ local: true }), [organizationId]);
       await lockConnectionExclusive(client, organizationId);
       const result = await fn(client);
       await client.query('COMMIT');
