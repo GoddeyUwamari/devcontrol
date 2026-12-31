@@ -692,12 +692,14 @@ describe('a run works in the account its approval was given for, whatever other 
    * while there are two. `used`: the connections named.
    */
   const secondAccount = (w: World) => {
-    const second = { connected: true, used: new Set<string | undefined>() };
+    const second: { connected: boolean; used: Set<string | undefined>; onAsked?: () => void } = { connected: true, used: new Set() };
     const find = accounts.findEligibleAwsAccount;
     jest.spyOn(accounts, 'findEligibleAwsAccount').mockImplementation(async (db, organizationId) => {
       const own = await find(db, organizationId);
       const other = { ...own, id: '00000000-0000-4000-8000-0000000000b2', account_id: '444455556666' };
-      return find({ query: async () => ({ rows: [...(own ? [own] : []), ...(second.connected ? [other] : [])] }) }, organizationId);
+      const rows = [...(own ? [own] : []), ...(second.connected ? [other] : [])];
+      second.onAsked?.();
+      return find({ query: async () => ({ rows }) }, organizationId);
     });
     const { clients } = w.deps;
     w.deps.clients = async (organizationId, signal, connectionId) => {
@@ -895,6 +897,15 @@ describe('a run works in the account its approval was given for, whatever other 
     await expect(w.approve()).rejects.toMatchObject(MORE_THAN_ONE);
     expect((await admin.query('SELECT 1 FROM remediation_approvals WHERE organization_id = $1', [w.ws.id])).rows).toEqual([]);
     expect(await w.events()).toEqual([]);
+  });
+
+  it('a second account connected between the two looks of "Check setup": refused as that, not as "not set up", no AWS call (review N-2)', async () => {
+    const w = await World.create();
+    const second = secondAccount(w);
+    second.connected = false;
+    second.onAsked = () => { second.connected = true; };
+    await expect(access.recheckAccess(w.deps, w.ws.id, w.ws.admin)).rejects.toMatchObject(MORE_THAN_ONE);
+    expect([w.reads, w.assumed, await w.events()]).toEqual([[], [], []]);
   });
 
   it("the connection is found by its id, in its own workspace, and only while active", async () => {

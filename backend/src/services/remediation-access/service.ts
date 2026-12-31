@@ -150,7 +150,11 @@ export async function recheckAccess(deps: RemediationAccessDeps, organizationId:
     return who;
   });
   const result = await checkAccess(deps, organizationId, { actor });
-  if (!result) throw new RemediationRefusal(409, 'ROLE_NOT_SET_UP', "The remediation role isn't set up. An owner can set it up.");
+  if (!result) {
+    // Also the answer when a second account was connected since the look above.
+    await withOrgClient(deps.source, organizationId, (db) => refuseMoreThanOneAccount(db, organizationId));
+    throw new RemediationRefusal(409, 'ROLE_NOT_SET_UP', "The remediation role isn't set up. An owner can set it up.");
+  }
   if (result.check.status === 'platform_unavailable') {
     throw new RemediationRefusal(503, 'PLATFORM_UNAVAILABLE', "DevControl can't check the role right now. This isn't a problem with your AWS account or role.");
   }
