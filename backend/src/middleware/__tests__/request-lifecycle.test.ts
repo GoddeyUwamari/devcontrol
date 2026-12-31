@@ -550,8 +550,12 @@ describe('live Postgres: released request connections and late queries', () => {
   }
 
   const auth = (token: string) => ({ Authorization: `Bearer ${token}` });
-  const isIdle = (client: PoolClient) =>
-    ((appPool as any)._idle as Array<{ client: PoolClient }>).some((item) => item.client === client);
+  // One connection, whichever checkout's handle it is seen through: its backend PID.
+  const pidOf = (client: PoolClient) => (client as unknown as { processID: number }).processID;
+  /** pg's own client of a connection back in the pool. */
+  const idleClient = (client: PoolClient) =>
+    ((appPool as any)._idle as Array<{ client: PoolClient }>).find((item) => pidOf(item.client) === pidOf(client))?.client;
+  const isIdle = (client: PoolClient) => idleClient(client) !== undefined;
   const fresh = () => checkouts.slice(1);
 
   beforeAll(async () => {
@@ -719,12 +723,14 @@ describe('live Postgres: released request connections and late queries', () => {
     const released = checkouts[0].client;
 
     await waitFor(() => isIdle(released), 'released connection back in the pool');
+    const raw = idleClient(released)!;
     const other = await realConnect();
     try {
-      expect(other).toBe(released);
+      expect(pidOf(other)).toBe(pidOf(released));
       await other.query(SET_TAG_SQL, [otherOrgId]);
       const otherPid = (await other.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
-      const otherQuery = jest.spyOn(other, 'query');
+      // On pg's own client: every query on the connection, through any handle.
+      const otherQuery = jest.spyOn(raw, 'query');
 
       handlerGate.open();
       const outcome = await lateOutcome;
@@ -869,7 +875,7 @@ describe('live Postgres: released request connections and late queries', () => {
     await waitFor(() => isIdle(used), 'fresh connection back in the pool');
     const again = await realConnect();
     try {
-      expect(again).toBe(used);
+      expect(pidOf(again)).toBe(pidOf(used));
       expect((await again.query(PROBE_SQL)).rows[0].tag).toBe('');
     } finally {
       again.release();

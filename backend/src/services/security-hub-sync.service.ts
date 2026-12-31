@@ -27,7 +27,13 @@ import { SecurityHubStateRepository } from '../repositories/security-hub-state.r
 import { SecurityHubFindingsRepository } from '../repositories/security-hub-findings.repository';
 import { SecurityHubCapabilityResult, SecurityHubSyncStatus } from '../types/security-hub-foundation.types';
 import { awsErrorForLog } from '../utils/aws-error-log';
+import { reportError, storedError } from './error-reference';
 
+/** What a failure stores and returns in place of its text; the server log has the detail under the same reference. */
+const storedFailure = (error: unknown, organizationId: string): string =>
+  storedError(reportError('security_hub.sync', error, { context: { org: organizationId } }));
+
+/** Errors are "<code> <reference>" (error-reference.ts), CONNECTION_CHANGED or NOT_CONNECTED; the route words them. */
 export interface SecurityHubSyncOutcome {
   capability: SecurityHubCapabilityResult;
   syncStatus: SecurityHubSyncStatus;
@@ -82,8 +88,8 @@ export class SecurityHubSyncService {
     try {
       identity = await currentConnectionIdentity(pool, organizationId);
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
-      console.error(`[SecurityHubSync] sync.error org=${organizationId} reason=connection_unreadable`, message);
+      console.error(`[SecurityHubSync] sync.error org=${organizationId} reason=connection_unreadable`, awsErrorForLog(err));
+      const message = storedFailure(err, organizationId);
       return {
         capability: { status: 'ERROR', checkedAt: new Date().toISOString(), error: message },
         syncStatus: 'FAILED',
@@ -143,7 +149,7 @@ export class SecurityHubSyncService {
     } catch (err: unknown) {
       // No connected AWS account at all -- not a Security Hub-specific error, but must
       // still resolve to an explicit capability state rather than throwing to the caller.
-      const message = err instanceof Error ? err.message : String(err);
+      const message = storedFailure(err, organizationId);
       const capability: SecurityHubCapabilityResult = {
         status: 'ERROR',
         checkedAt: new Date().toISOString(),
@@ -168,7 +174,7 @@ export class SecurityHubSyncService {
       return connectionChangedOutcome(0, 0);
     }
 
-    const capability = await SecurityHubClientService.checkCapability(clients.securityHub);
+    const capability = await SecurityHubClientService.checkCapability(clients.securityHub, organizationId);
     console.log(`[SecurityHubSync] capability.checked org=${organizationId} status=${capability.status}`);
 
     if (capability.status !== 'ENABLED') {
@@ -196,7 +202,7 @@ export class SecurityHubSyncService {
     try {
       enabledStandards = await SecurityHubClientService.getEnabledStandards(clients.securityHub);
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
+      const message = storedFailure(err, organizationId);
       await this.stateRepo.recordSyncResult(organizationId, identity, {
         capability,
         enabledStandards: [],
@@ -239,7 +245,7 @@ export class SecurityHubSyncService {
       // callers must not treat a PARTIAL sync's absence-of-findings-for-a-control as
       // proof that control has no findings; see security-hub-compliance.service.ts.
       syncStatus = 'PARTIAL';
-      syncError = err instanceof Error ? err.message : String(err);
+      syncError = storedFailure(err, organizationId);
       console.error(
         `[SecurityHubSync] sync.partial_failure org=${organizationId} pagesProcessed=${pagesProcessed}`,
         awsErrorForLog(err)

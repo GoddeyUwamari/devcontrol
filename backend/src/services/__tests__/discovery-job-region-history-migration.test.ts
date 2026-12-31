@@ -24,6 +24,9 @@ const ROLLBACK_FILE = '202612091400_add_discovery_job_region_history_rollback.sq
 const MIGRATION_SQL = fs.readFileSync(path.join(ADMIN_DIR, MIGRATION_FILE), 'utf8');
 const ROLLBACK_SQL = fs.readFileSync(path.join(ADMIN_DIR, ROLLBACK_FILE), 'utf8');
 const MARKER = '[202612091400_add_discovery_job_region_history]';
+/** Later, and built on this migration's aws_account_id (its default and policies): it comes off first (M8 V1-A). */
+const ACCOUNT_SCOPE = '202701031200_add_aws_account_scope';
+const ACCOUNT_SCOPE_ROLLBACK_SQL = fs.readFileSync(path.join(ADMIN_DIR, `${ACCOUNT_SCOPE}_rollback.sql`), 'utf8');
 const CONSTRAINTS = ['resource_discovery_jobs_aws_account_id_digits', 'resource_discovery_jobs_region_history_versioned'];
 
 function dbConfig() {
@@ -109,6 +112,8 @@ describe('202612091400_add_discovery_job_region_history: applied, re-run, rolled
       await q("SET LOCAL lock_timeout = '10s'");
       // The CI bootstrap applied it: take it off first, then apply it here.
       await q(`INSERT INTO schema_migrations (migration_name, checksum) VALUES ($1, 'test') ON CONFLICT (migration_name) DO NOTHING`, [MIGRATION_FILE]);
+      await q(ACCOUNT_SCOPE_ROLLBACK_SQL);
+      await q("SET LOCAL lock_timeout = '10s'");
       await q(ROLLBACK_SQL);
       expect(await columns()).toEqual([]);
 

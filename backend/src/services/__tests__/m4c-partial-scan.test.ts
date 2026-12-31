@@ -530,7 +530,7 @@ describe('AC-3 G2/G3/G5/G8: discovery never reconciles a source that did not ans
     const result = await service.discoverAllResources(orgId);
 
     expect(await resourceRow(orgId, EBS_ARN)).toMatchObject({ status: 'active', missing_scan_count: 1 });
-    expect(result.errors).toEqual(expect.arrayContaining([expect.stringMatching(/^EBS: AWS call exceeded/), expect.stringMatching(/^Resource Explorer: /)]));
+    expect(result.errors).toEqual(expect.arrayContaining([expect.stringMatching(/^EBS: aws_unavailable$/), expect.stringMatching(/^Resource Explorer: /)]));
   });
 
   it('G2: an S3 listing cut off at its page limit reconciles no bucket', async () => {
@@ -754,7 +754,7 @@ describe('§6.4 warnings column', () => {
     expect(jobs.map((j: any) => ({ error_message: j.error_message, warnings: j.warnings }))).toEqual([
       { error_message: null, warnings: [DISCOVERY_WARNING_TRUNCATED_INDEX, DISCOVERY_WARNING_LISTING_TRUNCATED] },
       // A step's own error text never reaches the API (discovery-job-messages.ts, PR 2).
-      { error_message: "Some discovery steps didn't complete.", warnings: [DISCOVERY_WARNING_TRUNCATED_INDEX] },
+      { error_message: "Some discovery steps didn't complete, so these results may be incomplete. Run discovery again.", warnings: [DISCOVERY_WARNING_TRUNCATED_INDEX] },
     ]);
   });
 });

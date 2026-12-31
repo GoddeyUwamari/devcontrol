@@ -59,6 +59,8 @@ const ORGANIZATION_SIDE_DENIALS: Array<[string, string, string]> = [
 ];
 
 let consoleError: jest.SpyInstance;
+/** The workspace check every caller must pass (soft-delete PR 1). */
+const ACTIVE = { assertWorkspaceActive: async () => undefined };
 
 beforeEach(() => {
   consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
@@ -71,9 +73,9 @@ afterEach(() => {
 describe('the platform STS client', () => {
   it('is a new region-only client for every AssumeRole, never one held across calls', async () => {
     const send = jest.spyOn(STSClient.prototype, 'send').mockImplementation(async () => ({}));
-    await assumeRoleAsPlatform('us-east-1', INPUT, 'test');
-    await assumeRoleAsPlatform('us-east-1', INPUT, 'test');
-    await assumeRoleAsPlatform('eu-west-1', INPUT, 'test');
+    await assumeRoleAsPlatform('us-east-1', INPUT, 'test', ACTIVE);
+    await assumeRoleAsPlatform('us-east-1', INPUT, 'test', ACTIVE);
+    await assumeRoleAsPlatform('eu-west-1', INPUT, 'test', ACTIVE);
 
     expect(send).toHaveBeenCalledTimes(3);
     const clients = send.mock.contexts as STSClient[];
@@ -128,11 +130,21 @@ describe('isPlatformIamDenial', () => {
 });
 
 describe('assumeRoleAsPlatform', () => {
+  it('the workspace check runs before every AssumeRole; when it refuses, nothing is sent and its own error is thrown', async () => {
+    const send = jest.spyOn(STSClient.prototype, 'send').mockImplementation(async () => ({}));
+    const refusal = new Error('deleted');
+    const assertWorkspaceActive = jest.fn().mockResolvedValueOnce(undefined).mockRejectedValue(refusal);
+    await assumeRoleAsPlatform('us-east-1', INPUT, 'test', { assertWorkspaceActive });
+    await expect(assumeRoleAsPlatform('us-east-1', INPUT, 'test', { assertWorkspaceActive })).rejects.toBe(refusal);
+    expect(assertWorkspaceActive).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
   it('turns a platform credential failure into PlatformAwsCredentialsUnavailableError, never AWS_NOT_CONNECTED, and logs it greppably', async () => {
     const cause = sdkError('CredentialsProviderError', 'Could not load credentials from any providers');
     jest.spyOn(STSClient.prototype, 'send').mockImplementation(async () => { throw cause; });
 
-    const thrown = await assumeRoleAsPlatform('us-east-1', INPUT, 'Unit test org 1').catch((err: unknown) => err);
+    const thrown = await assumeRoleAsPlatform('us-east-1', INPUT, 'Unit test org 1', ACTIVE).catch((err: unknown) => err);
 
     expect(thrown).toBeInstanceOf(PlatformAwsCredentialsUnavailableError);
     expect(isPlatformAwsCredentialsUnavailable(thrown)).toBe(true);
@@ -153,7 +165,7 @@ describe('assumeRoleAsPlatform', () => {
     const denied = sdkError(name, message);
     jest.spyOn(STSClient.prototype, 'send').mockImplementation(async () => { throw denied; });
 
-    const thrown = await assumeRoleAsPlatform('us-east-1', INPUT, 'Unit test org 2').catch((err: unknown) => err);
+    const thrown = await assumeRoleAsPlatform('us-east-1', INPUT, 'Unit test org 2', ACTIVE).catch((err: unknown) => err);
 
     expect(thrown).toBeInstanceOf(PlatformAwsCredentialsUnavailableError);
     expect((thrown as Error).message).not.toContain('AWS_NOT_CONNECTED');
@@ -170,7 +182,7 @@ describe('assumeRoleAsPlatform', () => {
     const denied = sdkError(name, message);
     jest.spyOn(STSClient.prototype, 'send').mockImplementation(async () => { throw denied; });
 
-    await expect(assumeRoleAsPlatform('us-east-1', INPUT, 'test')).rejects.toBe(denied);
+    await expect(assumeRoleAsPlatform('us-east-1', INPUT, 'test', ACTIVE)).rejects.toBe(denied);
     expect(consoleError).not.toHaveBeenCalled();
   });
 
@@ -178,7 +190,7 @@ describe('assumeRoleAsPlatform', () => {
     const denied = sdkError('AccessDenied', 'User is not authorized to perform: sts:AssumeRole');
     jest.spyOn(STSClient.prototype, 'send').mockImplementation(async () => { throw denied; });
 
-    await expect(assumeRoleAsPlatform('us-east-1', INPUT, 'test')).rejects.toBe(denied);
+    await expect(assumeRoleAsPlatform('us-east-1', INPUT, 'test', ACTIVE)).rejects.toBe(denied);
     expect(consoleError).not.toHaveBeenCalled();
   });
 
@@ -186,7 +198,7 @@ describe('assumeRoleAsPlatform', () => {
     const send = jest.spyOn(STSClient.prototype, 'send').mockImplementation(async () => ({}));
     process.env.DEVCONTROL_LOCAL_STACK = '1';
     try {
-      const err = await assumeRoleAsPlatform('us-east-1', INPUT, 'test').catch((e: unknown) => e);
+      const err = await assumeRoleAsPlatform('us-east-1', INPUT, 'test', ACTIVE).catch((e: unknown) => e);
       expect(err).toBeInstanceOf(PlatformAwsCredentialsUnavailableError);
       expect(isPlatformAwsCredentialsUnavailable(err)).toBe(true);
       expect(send).not.toHaveBeenCalled();
@@ -274,7 +286,7 @@ describe('expiring platform credentials whose source then disappears (the instan
         platformSts.paths = Module._nodeModulePaths(path.dirname(src));
         platformSts._compile(js, src);
         const { assumeRoleAsPlatform } = platformSts.exports;
-        const call = () => assumeRoleAsPlatform('us-east-1', INPUT, 'child').then(() => 'ok', (e) => e.name);
+        const call = () => assumeRoleAsPlatform('us-east-1', INPUT, 'child', { assertWorkspaceActive: async () => {} }).then(() => 'ok', (e) => e.name);
         results.push(await call());
         results.push(await call());
         removeCredentialSource();

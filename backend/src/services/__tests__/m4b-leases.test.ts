@@ -243,7 +243,7 @@ describe('one account, one region: a scan behaves as before, holding its lease',
   // Other pages read the job's status as discovery's own: a failed cost step says the
   // cost step failed, never that discovery did.
   it.each([
-    ['the cost step threw', () => jest.spyOn(costOptimizationService, 'analyzeAllResources').mockRejectedValue(new Error('detector failed')), 'Cost analysis: detector failed'],
+    ['the cost step threw', () => jest.spyOn(costOptimizationService, 'analyzeAllResources').mockRejectedValue(new Error('detector failed')), 'Cost analysis: internal'],
     ['no detector completed', () => jest.spyOn(costOptimizationService, 'analyzeAllResources').mockResolvedValue({ observations: [{ issue: 'Idle Instance', success: false, recommendations: [] }], riRecommendations: [], riSucceeded: false, homeRegion: HOME }), 'Cost analysis: none of the checks completed.'],
   ])('%s: the job stays completed; cost_analysis_completed and the job text carry the failure', async (_label, mockFailure, text) => {
     const orgId = await insertOrg();
@@ -282,12 +282,13 @@ describe('F4 an AssumeRole failure before the scan lease', () => {
 
   it('takes the lease of the account the database names, records the failed job row under it, and releases it', async () => {
     const orgId = await insertOrg();
-    jest.spyOn(AWSClientFactory, 'createClients').mockRejectedValue(assumeRoleFailure());
+    const failure = assumeRoleFailure();
+    jest.spyOn(AWSClientFactory, 'createClients').mockRejectedValue(failure);
 
     await expect(service().discoverAllResources(orgId)).rejects.toMatchObject({ name: 'AccessDenied' });
 
     const recorded = await jobs(orgId);
-    expect(recorded).toEqual([expect.objectContaining({ status: 'failed', error_message: fatalDiscoveryErrorMessage(assumeRoleFailure()), completed: true })]);
+    expect(recorded).toEqual([expect.objectContaining({ status: 'failed', error_message: fatalDiscoveryErrorMessage(failure), completed: true })]);
     expect(recorded[0].error_message).not.toContain('AssumeRole');
     const lease = await leaseRow(orgId);
     expect(lease).toMatchObject({ aws_account_id: ACCOUNT, scan_kind: 'discovery', job_id: null });

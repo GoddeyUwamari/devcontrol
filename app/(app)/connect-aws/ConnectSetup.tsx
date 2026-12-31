@@ -56,6 +56,7 @@ import {
   NOT_ASSUMABLE_TITLE,
   POLICIES_NOTE,
   READ_ONLY_ACCESS_NOTE,
+  REGIONS_COUNTED_NOTE,
   ROLE_ARN_FORMAT,
   ROLE_ARN_REQUIRED,
   STEP_ATTACH,
@@ -202,6 +203,7 @@ export function ConnectSetup({ initData, initError, onConnected, onAlreadyConnec
           className={`w-full px-4 py-3 border rounded-xl text-ui text-ink bg-white transition-all outline-none ${nicknameFocused ? 'border-violet-500 ring-2 ring-violet-500/15' : 'border-slate-200'}`}
         />
       </div>
+      <p className="text-meta text-ink-muted mb-4" data-testid="regions-counted-note">{REGIONS_COUNTED_NOTE}</p>
       <button
         type="button"
         onClick={handleConnect}

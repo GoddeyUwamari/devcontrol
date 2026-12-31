@@ -233,6 +233,7 @@ import {
 import { classifyCheckFailure, type CheckFailureReason } from './cost-analysis-outcome';
 import { centsText, modeledAdvantageBelowFloorReason, modeledCostDifferenceText, modeledOnDemandCostText, roundsToZeroCents } from './dynamodb-cost-text';
 import { awsErrorForLog } from '../utils/aws-error-log';
+import { workspaceTagSql } from '../config/aws-account-scope';
 
 // Enterprise Workstream 3B: the low-usage threshold (default 10, same
 // heuristic rationale this comment previously documented -- 30-day window,
@@ -468,7 +469,7 @@ function isScanAccountId(accountId: string | undefined): accountId is string {
 }
 
 /** Every private IPv4 and IPv6 address on an instance's network interfaces. */
-function instanceIpAddresses(instance: Instance): string[] {
+export function instanceIpAddresses(instance: Instance): string[] {
   const ips = new Set<string>();
   if (instance.PrivateIpAddress) ips.add(instance.PrivateIpAddress);
   if (instance.Ipv6Address) ips.add(instance.Ipv6Address);
@@ -570,7 +571,8 @@ class CostOptimizationService {
        * Compute Optimizer PR-2 fix round (L-2): the caller's scan lease check
        * (LeaseSession.checkpoint; throws LeaseLostError once the lease is lost). The rightsizing
        * read calls it before each save, so a scan that lost its lease saves no compare and no
-       * readiness. Both production callers pass theirs (the discovery scan, the analyze route);
+       * readiness. Soft-delete PR 1: it also runs before every detector call, so once the lease
+       * is known lost no further AWS call of this pass is made. Both production callers pass theirs (the discovery scan, the analyze route);
        * absent only where there is no lease to check.
        */
       checkpoint?: () => void;
@@ -624,9 +626,10 @@ class CostOptimizationService {
     if (expectedConnection !== undefined && connection !== expectedConnection) {
       throw new ConnectionChangedError(organizationId);
     }
+    const onEachCall = checkpoint ? (command: unknown) => { checkpoint(); onCall?.(command); } : onCall;
     const clients = withCallPolicyOnClients(
       connectedClients,
-      signal || onCall ? { ...this.callPolicy, ...(signal ? { signal } : {}), ...(onCall ? { onCall } : {}) } : this.callPolicy
+      signal || onEachCall ? { ...this.callPolicy, ...(signal ? { signal } : {}), ...(onEachCall ? { onCall: onEachCall } : {}) } : this.callPolicy
     );
 
     if (!clients.enabled) {
@@ -706,6 +709,9 @@ class CostOptimizationService {
         this.detectEksExtendedSupport(clients, clients.region, scanAccountId),
         rightsizingReadPromise,
       ]);
+      // A detector records a call refused by a lost lease as its own failure: the pass still stops
+      // with the lease's error, never as "every check failed".
+      checkpoint?.();
       // C3b (Rule A): judged inside the unused check from its own listing (one card per log group, Rule B wins).
       // A failed listing fails both checks with the same class; no result at all (never expected) fails it 'error'.
       const logRetention: DetectorResult = unusedLogGroups.logGroupRetention
@@ -2576,7 +2582,7 @@ class CostOptimizationService {
       // (see system-intelligence.service.ts's computeSecurityScore()):
       // a `true` (local) value would revert before this RLS-protected query
       // ever ran, silently returning zero rows instead of erroring.
-      await client.query("SELECT set_config('app.current_organization_id', $1, false)", [organizationId]);
+      await client.query(workspaceTagSql(), [organizationId]);
 
       const tablesResult = await client.query(
         `SELECT resource_id, resource_name, region, metadata
@@ -3001,7 +3007,7 @@ class CostOptimizationService {
       // detectDynamoDBCapacityOptimization() above; the client is released
       // immediately after the one aws_resources SELECT, never held open
       // across the AWS calls that follow.
-      await client.query("SELECT set_config('app.current_organization_id', $1, false)", [organizationId]);
+      await client.query(workspaceTagSql(), [organizationId]);
 
       const tablesResult = await client.query(
         `SELECT resource_id, resource_name, region, metadata

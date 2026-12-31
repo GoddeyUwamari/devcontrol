@@ -7,7 +7,6 @@ interface BackendHealthResponse {
   status: 'ok' | 'error';
   timestamp?: string;
   database?: 'connected' | 'disconnected';
-  environment?: string;
 }
 
 /** A /health answer of 500 whose body reports the database as disconnected. */

@@ -11,9 +11,11 @@
  *
  * The approved user-visible texts for the lease (§4.2, §4.6) live here.
  */
+import { awsErrorForLog } from '../utils/aws-error-log';
 import { Pool, PoolClient } from 'pg';
 import { awsConnectionIdentity, findEligibleAwsAccount } from '../repositories/aws-accounts.repository';
 import { parseAccountIdFromArn } from './aws-client-factory.service';
+import { awsAccountLast4 } from '../utils/awsAccountId';
 import {
   HeartbeatOptions,
   HeldLease,
@@ -27,6 +29,7 @@ import {
   readScanLeaseState,
   withFencedTransaction,
 } from './scan-lease';
+import { workspaceTagSql, workspaceUntagSql } from '../config/aws-account-scope';
 
 /** The scan kind discovery and cost Analyze share: they change the same rows (§4.1). */
 export const SCAN_KIND_DISCOVERY = 'discovery';
@@ -64,7 +67,7 @@ export class ScanAlreadyRunningError extends Error {
   readonly code = 'SCAN_ALREADY_RUNNING';
 
   constructor(readonly organizationId: string, readonly awsAccountId: string) {
-    super(`SCAN_ALREADY_RUNNING: a scan for org ${organizationId}, account ${awsAccountId} is already running`);
+    super(`SCAN_ALREADY_RUNNING: a scan for org ${organizationId}, account …${awsAccountLast4(awsAccountId) ?? 'unknown'} is already running`);
     this.name = 'ScanAlreadyRunningError';
   }
 }
@@ -145,6 +148,12 @@ export class LeaseSession {
     this.heartbeat.checkpoint();
   }
 
+  /** checkpoint(), with the connection read now (LeaseHeartbeat.recheck): before each phase of AWS calls. */
+  async recheck(): Promise<void> {
+    if (this.fenceFailure) throw this.fenceFailure;
+    await this.heartbeat.recheck();
+  }
+
   /**
    * `fn` in one fenced transaction on `client` (withFencedTransaction): database
    * statements only. Checks the session first; a fence that fails marks it lost.
@@ -184,7 +193,7 @@ export class LeaseSession {
     try {
       return await onTaggedConnection(this.pool, this.lease.key.organizationId, (client) => completeJobLease(client, this.lease));
     } catch (error: unknown) {
-      console.error('[ScanLease] Job completion failed; the lease expires on its own:', error instanceof Error ? error.message : String(error));
+      console.error('[ScanLease] Job completion failed; the lease expires on its own:', awsErrorForLog(error));
       return false;
     }
   }
@@ -237,11 +246,11 @@ export async function onTaggedConnection<T>(pool: Pool, organizationId: string, 
   const client = await pool.connect();
   let releaseError: Error | undefined;
   try {
-    await client.query("SELECT set_config('app.current_organization_id', $1, false)", [organizationId]);
+    await client.query(workspaceTagSql(), [organizationId]);
     return await fn(client);
   } finally {
     try {
-      await client.query("SELECT set_config('app.current_organization_id', '', false)");
+      await client.query(workspaceUntagSql());
     } catch (error: unknown) {
       releaseError = error instanceof Error ? error : new Error(String(error));
     }

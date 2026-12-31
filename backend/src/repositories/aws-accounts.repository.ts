@@ -2,6 +2,12 @@
  * The one way to find an organization's AWS account (multi-region plan M2,
  * S3a-1's repository part).
  *
+ * WHICH ACCOUNT (M8 V1-A). A caller working for one chosen account names it: the
+ * fences pass the account the work started with, and everything inside
+ * runWithAwsAccount() (config/aws-account-scope.ts) gets that one. Only that
+ * account's row is then a candidate. With no choice the rule below applies,
+ * which is the whole rule for a workspace with one connection.
+ *
  * Selection rule: collect the organization's ELIGIBLE accounts. Exactly one
  * is used. None fails closed as AWS_NOT_CONNECTED; more than one fails closed
  * as AWS_ACCOUNT_AMBIGUOUS. No caller picks by row order, LIMIT 1 or newest
@@ -19,6 +25,8 @@
  * aws_accounts has no RLS (S3a audit §1.1): every query here filters org_id
  * explicitly.
  */
+
+import { chosenAwsAccountId } from '../config/aws-account-scope';
 
 /** The only aws_accounts.status an account is used with. */
 export const ELIGIBLE_AWS_ACCOUNT_STATUS = 'active';
@@ -104,6 +112,16 @@ export function awsConnectionIdentity(account: Pick<AwsAccountRow, 'id' | 'accou
   return JSON.stringify([account.id, account.account_id, account.role_arn, homeRegionOf(account)]);
 }
 
+/** The AWS account inside an awsConnectionIdentity(); undefined when it holds none. */
+export function awsAccountIdOfIdentity(identity: string): string | undefined {
+  try {
+    const parts: unknown = JSON.parse(identity);
+    return Array.isArray(parts) && typeof parts[1] === 'string' ? parts[1] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** The eligibility predicate, in SQL. A NULL status is not eligible. */
 const ELIGIBLE = `status = '${ELIGIBLE_AWS_ACCOUNT_STATUS}'`;
 
@@ -113,16 +131,21 @@ const ACCOUNT_COLUMNS = 'id, org_id, account_id, role_arn, external_id, region, 
  * The organization's one eligible account, or null when it has none. Throws
  * AwsAccountAmbiguousError when it has more than one.
  */
-export async function findEligibleAwsAccount(db: AwsAccountsQueryable, organizationId: string): Promise<AwsAccountRow | null> {
+export async function findEligibleAwsAccount(
+  db: AwsAccountsQueryable,
+  organizationId: string,
+  awsAccountId: string | undefined = chosenAwsAccountId()
+): Promise<AwsAccountRow | null> {
   const { rows } = await db.query(
     `SELECT ${ACCOUNT_COLUMNS} FROM aws_accounts WHERE org_id = $1 AND ${ELIGIBLE}`,
     [organizationId]
   );
-  return selectOne(organizationId, rows);
+  return selectOne(organizationId, rows, awsAccountId);
 }
 
-/** The selection rule itself: exactly one eligible account, none, or a refusal. */
-function selectOne(organizationId: string, eligible: AwsAccountRow[]): AwsAccountRow | null {
+/** The selection rule itself: the chosen account, or exactly one eligible account; none; or a refusal. */
+function selectOne(organizationId: string, rows: AwsAccountRow[], awsAccountId: string | undefined): AwsAccountRow | null {
+  const eligible = awsAccountId === undefined ? rows : rows.filter((row) => row.account_id === awsAccountId);
   if (eligible.length > 1) throw new AwsAccountAmbiguousError(organizationId, eligible.length);
   return eligible[0] ?? null;
 }
@@ -135,6 +158,55 @@ export async function requireEligibleAwsAccount(db: AwsAccountsQueryable, organi
   const account = await findEligibleAwsAccount(db, organizationId);
   if (!account) throw new AwsAccountNotConnectedError(organizationId);
   return account;
+}
+
+/**
+ * Retires the organization's AWS connection when its workspace is deleted, inside
+ * the caller's transaction, which must hold the organization's connection lock
+ * EXCLUSIVE (withConnectionChange, services/aws-connection-fence.ts). The row is
+ * kept with status 'disconnected', so it is no longer eligible: every fence, scan
+ * and reader then treats the organization as not connected. Returns how many rows
+ * were retired; zero (nothing connected) is normal.
+ *
+ * The row still holds UNIQUE(org_id) and UNIQUE(account_id), so no workspace can
+ * connect this AWS account until that row is released (a later change).
+ */
+export async function retireConnection(
+  client: { query(text: string, values?: unknown[]): Promise<{ rowCount: number | null }> },
+  organizationId: string,
+  requestedByUserId: string
+): Promise<number> {
+  const { rowCount } = await client.query(
+    `UPDATE aws_accounts
+        SET status = 'disconnected', disconnected_at = NOW(),
+            disconnect_requested_at = NOW(), disconnect_requested_by = $2
+      WHERE org_id = $1 AND status IN ('active', 'disconnecting')`,
+    [organizationId, requestedByUserId]
+  );
+  return rowCount ?? 0;
+}
+
+/**
+ * The unique constraints that mean "this AWS account is already connected
+ * somewhere", each with the database that reports it:
+ *   aws_accounts_account_id_unique  production (the full constraint, checked first)
+ *   aws_accounts_live_account_uidx  production (live rows only, 202611051200)
+ *   aws_accounts_account_id_key     the local stack and the test fixture
+ */
+const AWS_ACCOUNT_IN_USE_CONSTRAINTS: ReadonlySet<string> = new Set([
+  'aws_accounts_account_id_unique',
+  'aws_accounts_live_account_uidx',
+  'aws_accounts_account_id_key',
+]);
+
+/**
+ * Whether `err` is Postgres refusing an AWS account that another row already
+ * holds. By SQLSTATE and constraint name only: the error's `detail` holds the
+ * account ID and must not be read, logged or returned.
+ */
+export function isAwsAccountInUseViolation(err: unknown): boolean {
+  const { code, constraint } = (err ?? {}) as { code?: unknown; constraint?: unknown };
+  return code === '23505' && typeof constraint === 'string' && AWS_ACCOUNT_IN_USE_CONSTRAINTS.has(constraint);
 }
 
 /**
@@ -177,5 +249,5 @@ export async function readAwsAccountConnection(
     .filter((row: AwsAccountRow) => row.status !== ELIGIBLE_AWS_ACCOUNT_STATUS)
     .map((row: AwsAccountRow) => row.status ?? null)
     .sort((a: string | null, b: string | null) => (a === b ? 0 : a === null ? -1 : b === null ? 1 : a < b ? -1 : 1));
-  return { account: selectOne(organizationId, eligible), ineligibleStatuses };
+  return { account: selectOne(organizationId, eligible, chosenAwsAccountId()), ineligibleStatuses };
 }

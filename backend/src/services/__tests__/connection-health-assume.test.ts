@@ -2,7 +2,7 @@
  * AWS connect PR D1a: how an AssumeRole outcome becomes recorded health, with no
  * database and no AWS (STS is spied at platform-sts, the repository is spied).
  *
- *   - Every classifyAssumeRoleError kind maps to its recorded result (D1-D2), and
+ *   - classifyAwsFailure decides what is recorded (D1-D2), and
  *     a failure on DevControl's own side (PlatformAwsCredentialsUnavailableError,
  *     either cause) is never recorded.
  *   - AwsAssumeRoleFailedError keeps the AWS_NOT_CONNECTED message byte for byte,
@@ -12,8 +12,8 @@
  *   - ScanContext records the first AssumeRole and each refresh, and a failed
  *     record never changes the scan's own outcome.
  *   - Static: nothing outside tests ever writes aws_accounts with UPDATE (never
- *     auto-disconnect), and every AWS_NOT_CONNECTED matcher is a prefix/substring
- *     match the unchanged message satisfies.
+ *     auto-disconnect). What may match AWS_NOT_CONNECTED at all is in
+ *     __tests__/aws-connection-truth.static.test.ts.
  *
  * Placeholders only.
  */
@@ -29,8 +29,8 @@ import * as platformSts from '../platform-sts';
 import { PlatformAwsCredentialsUnavailableError } from '../platform-sts';
 import { AWSClientFactory, AwsAssumeRoleFailedError, assumeFailureTargetOf, isAwsAssumeRoleFailed } from '../aws-client-factory.service';
 import * as accountsRepository from '../../repositories/aws-accounts.repository';
-import { classifyAssumeRoleError, checkConnectRole } from '../connect-role-check';
-import { ASSUME_RESULT_FOR_KIND } from '../connection-health';
+import { checkConnectRole } from '../connect-role-check';
+import { classifyAwsFailure, isClassifiedFailure } from '../aws-connection-failure';
 import * as checksRepository from '../../repositories/aws-connection-checks.repository';
 import { recordScanAssumeFailure, recordScanAssumeSuccess } from '../connection-health-recorder';
 
@@ -54,39 +54,41 @@ beforeEach(() => {
 });
 afterEach(() => jest.restoreAllMocks());
 
-describe('assume classification -> recorded result (D1-D2)', () => {
+const MALFORMED_ARN = Object.assign(new Error("1 validation error detected: Value 'x' at 'roleArn' failed to satisfy constraint"), { name: 'ValidationError', $metadata: { httpStatusCode: 400 } });
+
+describe('assume classification -> recorded result (D1-D2, PR-P2b)', () => {
   it.each([
-    [awsError('AccessDenied'), 'trust_denied', 'role_refused'],
-    [awsError('AccessDeniedException'), 'trust_denied', 'role_refused'],
-    [awsError('NoSuchEntity'), 'not_found', 'role_not_found'],
-    [awsError('ValidationError', { $metadata: { httpStatusCode: 400 } }), 'permanent', 'role_error'],
-    [awsError('Throttling'), 'transient', 'aws_unavailable'],
-    [awsError('InternalFailure', { $metadata: { httpStatusCode: 500 } }), 'transient', 'aws_unavailable'],
-    [Object.assign(new Error('socket'), { code: 'ECONNRESET' }), 'transient', 'aws_unavailable'],
-    [awsError('TimeoutError'), 'transient', 'aws_unavailable'],
-    [new PlatformAwsCredentialsUnavailableError(awsError('CredentialsProviderError')), 'platform', 'platform_unavailable'],
-    [new PlatformAwsCredentialsUnavailableError(awsError('AccessDenied')), 'platform', 'platform_unavailable'],
-  ])('%p is %s, recorded as %s', (error, kind, result) => {
-    expect(classifyAssumeRoleError(error)).toBe(kind);
-    expect(ASSUME_RESULT_FOR_KIND[kind as keyof typeof ASSUME_RESULT_FOR_KIND]).toBe(result);
+    [awsError('AccessDenied'), 'connection_broken', 'role_refused'],
+    [awsError('AccessDeniedException'), 'connection_broken', 'role_refused'],
+    [awsError('NoSuchEntity'), 'connection_broken', 'role_not_found'],
+    [MALFORMED_ARN, 'connection_broken', 'role_error'],
+    [awsError('Throttling'), 'temporary', 'aws_unavailable'],
+    [awsError('InternalFailure', { $metadata: { httpStatusCode: 500 } }), 'temporary', 'aws_unavailable'],
+    [Object.assign(new Error('socket'), { code: 'ECONNRESET' }), 'temporary', 'aws_unavailable'],
+    [awsError('TimeoutError'), 'temporary', 'aws_unavailable'],
+    [new PlatformAwsCredentialsUnavailableError(awsError('CredentialsProviderError')), 'devcontrol_side', null],
+    [new PlatformAwsCredentialsUnavailableError(awsError('AccessDenied')), 'devcontrol_side', null],
+    [awsError('RequestTimeTooSkewed', { $metadata: { httpStatusCode: 403 } }), 'devcontrol_side', null],
+    // A validation error that doesn't name the role or the External ID proves nothing about them.
+    [awsError('ValidationError', { $metadata: { httpStatusCode: 400 } }), 'unconfirmed', null],
+    [awsError('SomethingNew', { $metadata: { httpStatusCode: 400 } }), 'unconfirmed', null],
+  ])('%p is %s, recorded as %s', (error, failureClass, result) => {
+    expect(classifyAwsFailure(error, { phase: 'assume_role' })).toMatchObject({ class: failureClass, health: result });
   });
 });
 
 describe('AwsAssumeRoleFailedError keeps the AWS_NOT_CONNECTED message', () => {
   it('is byte-identical to the message before D1 and matched by every prefix matcher', () => {
-    const err = new AwsAssumeRoleFailedError(ORG, 'trust_denied', new Date(), ACCOUNT);
+    const err = new AwsAssumeRoleFailedError(ORG, awsError('AccessDenied'), new Date(), ACCOUNT);
     expect(err.message).toBe(OLD_MESSAGE(ORG));
     expect(err.name).toBe('Error');
     expect(err).toBeInstanceOf(Error);
-    expect(String(err.message).startsWith('AWS_NOT_CONNECTED')).toBe(true);    // stats, weekly summary, AI chat
-    expect(err.message.startsWith('AWS_NOT_CONNECTED:')).toBe(true);           // services.routes
-    expect(err.message.includes('AWS_NOT_CONNECTED')).toBe(true);              // cost recommendations
     expect(isAwsAssumeRoleFailed(err)).toBe(true);
     expect(isAwsAssumeRoleFailed(new Error(OLD_MESSAGE(ORG)))).toBe(false);
   });
 
   it('carries no AWS message, credential or External ID in its message or JSON', () => {
-    const err = new AwsAssumeRoleFailedError(ORG, 'trust_denied', new Date(), { id: ACCOUNT.id, org_id: ORG, role_arn: ACCOUNT.role_arn });
+    const err = new AwsAssumeRoleFailedError(ORG, awsError('AccessDenied'), new Date(), { id: ACCOUNT.id, org_id: ORG, role_arn: ACCOUNT.role_arn });
     expect(err.message).not.toMatch(/placeholder-external-id|arn:aws|AccessDenied/);
   });
 });
@@ -112,10 +114,10 @@ describe('AWSClientFactory.assumeAccountRole', () => {
   });
 
   it.each([
-    ['AccessDenied', 'trust_denied'],
-    ['NoSuchEntity', 'not_found'],
-    ['Throttling', 'transient'],
-    ['ValidationError', 'permanent'],
+    ['AccessDenied', 'connection_broken'],
+    ['NoSuchEntity', 'connection_broken'],
+    ['Throttling', 'temporary'],
+    ['ValidationError', 'unconfirmed'],
   ])('%s throws AwsAssumeRoleFailedError(%s) with when it started; the account it tried only beside it', async (name, kind) => {
     jest.spyOn(platformSts, 'assumeRoleAsPlatform').mockRejectedValue(awsError(name, { $metadata: { httpStatusCode: 400 } }));
     const err = await AWSClientFactory.assumeAccountRole(ORG, ACCOUNT).catch((e) => e);
@@ -142,16 +144,16 @@ describe('checkConnectRole returns the role ID and takes a session name', () => 
       Credentials: { AccessKeyId: 'ASIAEXAMPLE', SecretAccessKey: 'secret-example', SessionToken: 'token-example' },
       AssumedRoleUser: { AssumedRoleId: `${ROLE_ID}:devcontrol-validation`, Arn: 'x' },
     });
-    const ok = await checkConnectRole({ region: 'us-east-1', roleArn: ACCOUNT.role_arn, externalId: 'placeholder-external-id', context: 't', assume });
+    const ok = await checkConnectRole({ region: 'us-east-1', roleArn: ACCOUNT.role_arn, externalId: 'placeholder-external-id', context: 't', assertWorkspaceActive: async () => undefined, assume });
     expect(ok).toMatchObject({ ok: true, roleUniqueId: ROLE_ID });
     expect(assume.mock.calls[0][0]).toMatchObject({ RoleSessionName: 'devcontrol-validation' });
-    await checkConnectRole({ region: 'us-east-1', roleArn: ACCOUNT.role_arn, externalId: 'placeholder-external-id', context: 't', assume, sessionName: 'devcontrol-check' });
+    await checkConnectRole({ region: 'us-east-1', roleArn: ACCOUNT.role_arn, externalId: 'placeholder-external-id', context: 't', assertWorkspaceActive: async () => undefined, assume, sessionName: 'devcontrol-check' });
     expect(assume.mock.calls[1][0]).toMatchObject({ RoleSessionName: 'devcontrol-check' });
   });
 
   it('no AssumedRoleUser: roleUniqueId null', async () => {
     const assume = jest.fn().mockResolvedValue({ Credentials: { AccessKeyId: 'a', SecretAccessKey: 'b', SessionToken: 'c' } });
-    expect(await checkConnectRole({ region: 'us-east-1', roleArn: ACCOUNT.role_arn, externalId: 'x', context: 't', assume })).toMatchObject({ ok: true, roleUniqueId: null });
+    expect(await checkConnectRole({ region: 'us-east-1', roleArn: ACCOUNT.role_arn, externalId: 'x', context: 't', assertWorkspaceActive: async () => undefined, assume })).toMatchObject({ ok: true, roleUniqueId: null });
   });
 });
 
@@ -159,26 +161,32 @@ describe('connection-health-recorder', () => {
   const soft = () => jest.spyOn(checksRepository, 'recordAssumeOutcomeSoft').mockResolvedValue({ written: true, roleReplacedNow: false });
 
   it.each([
-    ['trust_denied', 'role_refused'],
-    ['not_found', 'role_not_found'],
-    ['permanent', 'role_error'],
-    ['transient', 'aws_unavailable'],
-  ] as const)('a scan failure of kind %s is recorded as %s, fenced on the account it tried', async (kind, result) => {
+    [awsError('AccessDenied'), 'role_refused'],
+    [awsError('NoSuchEntity'), 'role_not_found'],
+    [MALFORMED_ARN, 'role_error'],
+    [awsError('Throttling'), 'aws_unavailable'],
+  ] as const)('a scan failure (%s) is recorded as %s, fenced on the account it tried', async (cause, result) => {
     const spy = soft();
     const at = new Date('2026-11-11T06:00:00Z');
-    await recordScanAssumeFailure(ORG, new AwsAssumeRoleFailedError(ORG, kind, at, ACCOUNT));
+    await recordScanAssumeFailure(ORG, new AwsAssumeRoleFailedError(ORG, cause, at, ACCOUNT));
     expect(spy).toHaveBeenCalledTimes(1);
     const [org, identity, rowId, outcome] = spy.mock.calls[0];
     expect([org, rowId]).toEqual([ORG, ACCOUNT.id]);
     expect(identity).toBe(JSON.stringify([ACCOUNT.id, ACCOUNT.account_id, ACCOUNT.role_arn, 'us-east-1']));
-    expect(outcome).toEqual({ attempt: { at, result }, source: 'scan' });
+    expect(outcome).toEqual({ at, failure: classifyAwsFailure(new AwsAssumeRoleFailedError(ORG, cause, at, ACCOUNT)), source: 'scan' });
+    expect(outcome.failure!.health).toBe(result);
+    expect(isClassifiedFailure(outcome.failure)).toBe(true);
   });
 
   it.each([
     ['a platform failure (credentials)', new PlatformAwsCredentialsUnavailableError(awsError('CredentialsProviderError'))],
     ['a platform failure (platform IAM denied)', new PlatformAwsCredentialsUnavailableError(awsError('AccessDenied'))],
     ['a plain AWS_NOT_CONNECTED (no eligible account)', new Error(OLD_MESSAGE(ORG))],
-    ['another organization\'s account', new AwsAssumeRoleFailedError(ORG, 'trust_denied', new Date(), { ...ACCOUNT, org_id: '00000000-0000-4000-8000-0000000000a2' })],
+    ['another organization\'s account', new AwsAssumeRoleFailedError(ORG, awsError('AccessDenied'), new Date(), { ...ACCOUNT, org_id: '00000000-0000-4000-8000-0000000000a2' })],
+    // Re-check R4: the clock is DevControl's side, so the page never says to fix the role.
+    ['a request AWS refused for its time', new AwsAssumeRoleFailedError(ORG, awsError('RequestTimeTooSkewed', { $metadata: { httpStatusCode: 403 } }), new Date(), ACCOUNT)],
+    ['an answer DevControl does not recognize', new AwsAssumeRoleFailedError(ORG, awsError('SomethingNew'), new Date(), ACCOUNT)],
+    ["DevControl's own code", new AwsAssumeRoleFailedError(ORG, new TypeError('x'), new Date(), ACCOUNT)],
   ])('%s is not recorded', async (_label, error) => {
     const spy = soft();
     await recordScanAssumeFailure(ORG, error);
@@ -189,7 +197,7 @@ describe('connection-health-recorder', () => {
     const spy = soft();
     const at = new Date('2026-11-11T06:00:00Z');
     await recordScanAssumeSuccess({ organizationId: ORG, account: ACCOUNT, attemptedAt: at, roleUniqueId: ROLE_ID });
-    expect(spy.mock.calls[0][3]).toEqual({ attempt: { at, result: 'ok' }, roleUniqueId: ROLE_ID, source: 'scan' });
+    expect(spy.mock.calls[0][3]).toEqual({ at, succeeded: true, roleUniqueId: ROLE_ID, source: 'scan' });
   });
 
   it('a replaced role triggers one policy compare (D1-D7) on the scan IAM client, saved as role_replaced', async () => {
@@ -214,7 +222,7 @@ describe('connection-health-recorder', () => {
   it('a failing record never throws (fail-soft)', async () => {
     const { pool } = jest.requireMock('../../config/database');
     pool.connect.mockRejectedValue(Object.assign(new Error('relation does not exist'), { code: '42P01' }));
-    await expect(recordScanAssumeFailure(ORG, new AwsAssumeRoleFailedError(ORG, 'trust_denied', new Date(), ACCOUNT))).resolves.toBeUndefined();
+    await expect(recordScanAssumeFailure(ORG, new AwsAssumeRoleFailedError(ORG, awsError('AccessDenied'), new Date(), ACCOUNT))).resolves.toBeUndefined();
     await expect(recordScanAssumeSuccess({ organizationId: ORG, account: ACCOUNT, attemptedAt: new Date(), roleUniqueId: null })).resolves.toEqual({ roleReplacedNow: false });
   });
 });
@@ -255,7 +263,7 @@ describe('H-1: AwsAssumeRoleFailedError carries and prints no External ID, role 
       c.error('%o', err); c.error('%O', err); c.log({ wrapped: err }); c.log([err]); c.dir(err, { depth: 10, showHidden: true });
     });
     expect(out).toContain(OLD_MESSAGE(ORG));
-    expect(out).toContain("kind: 'trust_denied'");
+    expect(out).toContain("kind: 'connection_broken'");
     for (const secret of SECRETS) expect(out).not.toContain(secret);
   });
 
@@ -267,7 +275,7 @@ describe('H-1: AwsAssumeRoleFailedError carries and prints no External ID, role 
       JSON.stringify(Object.getOwnPropertyNames(err).map((k) => [k, (err as any)[k]])),
     ];
     for (const view of views) for (const secret of SECRETS) expect(view).not.toContain(secret);
-    expect(JSON.parse(JSON.stringify(err))).toEqual({ name: 'Error', message: OLD_MESSAGE(ORG), kind: 'trust_denied', attemptedAt: expect.any(String) });
+    expect(JSON.parse(JSON.stringify(err))).toEqual({ name: 'Error', message: OLD_MESSAGE(ORG), kind: 'connection_broken', attemptedAt: expect.any(String) });
     expect(Object.keys(err).sort()).toEqual(['attemptedAt', 'kind', 'name']);
     expect(err.message).toBe(OLD_MESSAGE(ORG));
   });
@@ -304,25 +312,21 @@ function nonTestSources(): Array<{ file: string; text: string }> {
 describe('static', () => {
   const sources = nonTestSources();
 
-  it('no non-test backend code writes aws_accounts with UPDATE (D1 never auto-disconnects), except the owner\'s home region change, which sets region alone', () => {
+  it('no non-test backend code writes aws_accounts with UPDATE (D1 never auto-disconnects), except the owner\'s home region change (region alone) and the owner deleting the workspace', () => {
     const writers = sources.filter((s) => /UPDATE\s+(public\.)?aws_accounts\b/i.test(s.text));
-    expect(writers.map((s) => s.file)).toEqual(['services/home-region.service.ts']);
+    expect(writers.map((s) => s.file).sort()).toEqual(['repositories/aws-accounts.repository.ts', 'services/home-region.service.ts']);
+    const setsIn = (file: string) => [...writers.find((s) => s.file === file)!.text
+      .matchAll(/UPDATE\s+(?:public\.)?aws_accounts\s+SET\s+([^`]*?)\s+WHERE/gi)].map((m) => m[1].replace(/\s+/g, ' ').trim());
     // Home region HR-1: one statement, and it sets the region only (never status).
-    const sets = [...writers[0].text.matchAll(/UPDATE\s+(?:public\.)?aws_accounts\s+SET\s+([^`]*?)\s+WHERE/gi)].map((m) => m[1].trim());
-    expect(sets).toEqual(['region = $4']);
-  });
-
-  it('every AWS_NOT_CONNECTED matcher is a prefix or substring match on the message', () => {
-    const matchers = sources.flatMap((s) =>
-      [...s.text.matchAll(/(startsWith|includes)\(\s*'AWS_NOT_CONNECTED:?'\s*\)/g)].map((m) => `${s.file}:${m[1]}`));
-    // stats, services.routes, weekly-summary, ai-chat-context, cost-recommendations (x2)
-    expect(matchers.length).toBeGreaterThanOrEqual(6);
-    for (const file of ['controllers/stats.controller.ts', 'routes/services.routes.ts', 'repositories/weekly-summary.repository.ts',
-      'repositories/ai-chat-context.repository.ts', 'controllers/cost-recommendations.controller.ts']) {
-      expect(matchers.some((m) => m.startsWith(file))).toBe(true);
-    }
-    // No matcher compares the whole message (an exact compare would break on any change).
-    expect(sources.filter((s) => /===\s*['`]AWS_NOT_CONNECTED/.test(s.text)).map((s) => s.file)).toEqual([]);
+    expect(setsIn('services/home-region.service.ts')).toEqual(['region = $4']);
+    // Its WHERE clause limits it to the one workspace: a wider one would disconnect every customer.
+    expect(writers.find((s) => s.file.startsWith('repositories/'))!.text)
+      .toMatch(/disconnect_requested_by = \$2\s+WHERE org_id = \$1 AND status IN \('active', 'disconnecting'\)`,\s+\[organizationId, requestedByUserId\]/);
+    // Soft-delete PR 1: one statement (retireConnection), called only by the owner's workspace delete.
+    expect(setsIn('repositories/aws-accounts.repository.ts')).toEqual([
+      "status = 'disconnected', disconnected_at = NOW(), disconnect_requested_at = NOW(), disconnect_requested_by = $2"]);
+    expect(sources.filter((s) => /\bretireConnection\(/.test(s.text)).map((s) => s.file).sort())
+      .toEqual(['repositories/aws-accounts.repository.ts', 'services/organization.service.ts']);
   });
 
   it('the scan context records health only through connection-health-recorder (D1-D3)', () => {

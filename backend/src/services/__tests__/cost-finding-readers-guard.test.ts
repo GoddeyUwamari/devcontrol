@@ -26,6 +26,7 @@ const ALLOWED: Array<[string, string, string]> = [
   ['repositories/cost-recommendations.repository.ts', 'FROM cost_finding_detections', 'getHiddenFindings() and reopen(): used only for decisions the predicate let through'],
   ['services/home-region.service.ts', 'DELETE FROM cost_recommendations', 'writer: the home region change; its answer is filtered by isVisibleCostIssue'],
   ['services/remediation.service.ts', 'SELECT resource_id, aws_region FROM cost_recommendations', "a workflow's own region binding; the routes refuse a hidden id first"],
+  ['repositories/remediation-approvals.repository.ts', 'SELECT id, resource_id, resource_type, issue, status, metadata, aws_region', 'approvals: judges Idle Instance findings only, before anything of the row is used; a gated issue is refused'],
   ['services/stop-instance-eligibility.ts', 'SELECT id, resource_id, resource_type, issue, status, metadata', 'judges Idle Instance findings only; a gated issue is refused'],
 ];
 

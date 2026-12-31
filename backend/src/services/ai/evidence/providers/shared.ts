@@ -6,6 +6,7 @@ import { pool } from '../../../../config/database';
 import type { UntrustedText } from '../../../ai-context-contract';
 import type { ProviderDefinition } from '../types';
 import { MAX_LEASE_AGE_SECONDS } from '../../../scan-lease';
+import { workspaceTagSql } from '../../../../config/aws-account-scope';
 
 /**
  * Two scheduled scans (every 6 hours) plus the longest a scan may run: the
@@ -23,7 +24,7 @@ export const TWO_SCANS_SECONDS = 2 * 6 * 60 * 60 + MAX_LEASE_AGE_SECONDS;
 export async function withOrgClient<T>(organizationId: string, fn: (client: PoolClient) => Promise<T>): Promise<T> {
   const client = await pool.connect();
   try {
-    await client.query("SELECT set_config('app.current_organization_id', $1, false)", [organizationId]);
+    await client.query(workspaceTagSql(), [organizationId]);
     return await fn(client);
   } finally {
     client.release();

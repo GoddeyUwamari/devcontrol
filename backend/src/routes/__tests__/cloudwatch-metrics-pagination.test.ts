@@ -31,6 +31,7 @@ import { CloudWatchService, CloudWatchServiceHealth, CloudWatchMetrics } from '.
 import { PlatformAwsCredentialsUnavailableError, PLATFORM_AWS_UNAVAILABLE_MESSAGE } from '../../services/platform-sts';
 import { AWSClientFactory } from '../../services/aws-client-factory.service';
 import * as accountsRepository from '../../repositories/aws-accounts.repository';
+import { brokenConnectionError } from '../../__tests__/helpers/aws-connection-errors';
 
 function dbConfig() {
   return {
@@ -346,7 +347,7 @@ describe('GET /api/cloudwatch/metrics -- the platform identity unavailable', () 
     jest.spyOn(CloudWatchService.prototype as any, 'getAccount').mockResolvedValue({ account_id: '123456789012', nickname: null });
     const createClients = jest.spyOn(AWSClientFactory, 'createClients')
       .mockRejectedValueOnce(new PlatformAwsCredentialsUnavailableError(new Error('Could not load credentials from any providers')))
-      .mockRejectedValueOnce(new Error(`AWS_NOT_CONNECTED: org ${orgId} has not connected an AWS account`));
+      .mockRejectedValueOnce(brokenConnectionError());
 
     const unavailable = await getMetrics();
     expect(unavailable.status).toBe(503);

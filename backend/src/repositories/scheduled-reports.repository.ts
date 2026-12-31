@@ -1,5 +1,7 @@
 import { Pool, PoolClient } from 'pg';
+import { publicErrorText, readStoredError } from '../services/error-reference';
 import { excludeDemoOrganizationSql } from '../demo/demo-workspace';
+import { excludeInactiveOrganizationSql } from '../organizations/active-workspace';
 
 export interface ScheduledReport {
   id: string;
@@ -23,6 +25,8 @@ export interface ScheduledReport {
   last_run_at: Date | null;
   last_run_status: 'success' | 'failed' | 'partial' | null;
   last_run_error: string | null;
+  last_run_error_code?: string;
+  last_run_error_reference?: string;
   next_run_at: Date | null;
   run_count: number;
   created_by: string | null;
@@ -42,9 +46,27 @@ export interface ReportExecution {
   email_recipients: string[];
   slack_sent: boolean;
   slack_channels: string[];
+  /** The failure's fixed text, never the stored value. */
   error_message: string | null;
-  error_stack: string | null;
+  error_code?: string;
+  error_reference?: string;
   created_at: Date;
+}
+
+/** Named, so the stack traces older rows hold (error_stack) are never read. */
+const EXECUTION_COLUMNS = `id, scheduled_report_id, executed_at, status, records_processed, file_size_bytes, execution_time_ms,
+        email_sent, email_recipients, slack_sent, slack_channels, error_message, created_at`;
+
+/** A stored run as it is returned: its failure as fixed text with a code and reference (PR-P2). */
+function publicExecution(row: ReportExecution): ReportExecution {
+  const failure = readStoredError(row.error_message, 'scheduled_report.execution', row.id);
+  return failure ? { ...row, error_message: publicErrorText(failure), error_code: failure.code, error_reference: failure.reference } : row;
+}
+
+/** A schedule as it is returned: its last run's failure, as above. */
+function publicReport(row: ScheduledReport): ScheduledReport {
+  const failure = readStoredError(row.last_run_error, 'scheduled_report.last_run', row.id);
+  return failure ? { ...row, last_run_error: publicErrorText(failure), last_run_error_code: failure.code, last_run_error_reference: failure.reference } : row;
 }
 
 export interface CreateScheduledReportData {
@@ -98,8 +120,8 @@ export interface LogExecutionData {
   email_recipients?: string[];
   slack_sent?: boolean;
   slack_channels?: string[];
+  /** What storedError() wrote, never an error's own text. */
   error_message?: string;
-  error_stack?: string;
 }
 
 export interface ScheduledReportsFilters {
@@ -158,7 +180,7 @@ export class ScheduledReportsRepository {
     const result = await (executor ?? this.pool).query(query, [...values, limit, offset]);
 
     return {
-      reports: result.rows,
+      reports: result.rows.map(publicReport),
       total,
     };
   }
@@ -173,14 +195,15 @@ export class ScheduledReportsRepository {
     `;
 
     const result = await (executor ?? this.pool).query(query, [id, organizationId]);
-    return result.rows[0] || null;
+    return result.rows[0] ? publicReport(result.rows[0]) : null;
   }
 
   /**
    * Find all due reports across all organizations (for cron job)
    * Returns enabled reports where next_run_at <= NOW(), never the demo
    * organization's (it cannot hold one: admin migration 202611141200 refuses
-   * the row; excluded here all the same, like every job).
+   * the row; excluded here all the same, like every job), and never a deleted or
+   * inactive workspace's.
    */
   async findDueReports(): Promise<ScheduledReport[]> {
     const query = `
@@ -189,6 +212,7 @@ export class ScheduledReportsRepository {
         AND next_run_at IS NOT NULL
         AND next_run_at <= NOW()
         AND ${excludeDemoOrganizationSql('scheduled_reports.organization_id')}
+        AND ${excludeInactiveOrganizationSql('scheduled_reports.organization_id')}
       ORDER BY next_run_at ASC
     `;
 
@@ -362,7 +386,7 @@ export class ScheduledReportsRepository {
     values.push(id, organizationId);
 
     const result = await (executor ?? this.pool).query(query, values);
-    return result.rows[0] || null;
+    return result.rows[0] ? publicReport(result.rows[0]) : null;
   }
 
   /**
@@ -434,10 +458,9 @@ export class ScheduledReportsRepository {
         email_recipients,
         slack_sent,
         slack_channels,
-        error_message,
-        error_stack
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-      RETURNING *
+        error_message
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+      RETURNING ${EXECUTION_COLUMNS}
     `;
 
     const values = [
@@ -451,7 +474,6 @@ export class ScheduledReportsRepository {
       data.slack_sent || false,
       data.slack_channels || [],
       data.error_message || null,
-      data.error_stack || null,
     ];
 
     const result = await (executor ?? this.pool).query(query, values);
@@ -467,14 +489,14 @@ export class ScheduledReportsRepository {
     executor?: PoolClient
   ): Promise<ReportExecution[]> {
     const query = `
-      SELECT * FROM scheduled_report_executions
+      SELECT ${EXECUTION_COLUMNS} FROM scheduled_report_executions
       WHERE scheduled_report_id = $1
       ORDER BY executed_at DESC
       LIMIT $2
     `;
 
     const result = await (executor ?? this.pool).query(query, [scheduledReportId, limit]);
-    return result.rows;
+    return result.rows.map(publicExecution);
   }
 
   /**

@@ -9,6 +9,8 @@ import {
 import { AWSResource } from '../types/aws-resources.types';
 import { tagsObserved } from './complianceScanner';
 import { checkTagPattern, matchTagValue, TagPatternCheck } from '../utils/tagPatternMatcher';
+import { workspaceTagSql } from '../config/aws-account-scope';
+import { withoutAwsAccount } from '../repositories/aws-account-claim';
 
 interface RuleEvaluationResult {
   pass: boolean;
@@ -86,7 +88,6 @@ const LOCK_NOT_AVAILABLE = '55P03';
 /** acquireLockAndCreateScan's answer when the organization has no eligible AWS connection. */
 const NOT_CONNECTED = 'not_connected' as const;
 
-const SET_TENANT_SQL = "SELECT set_config('app.current_organization_id', $1, false)";
 
 /**
  * Thrown by executeScan() when another scan is already active (pending or
@@ -269,7 +270,7 @@ export class CustomComplianceService {
     let lockAcquired = false;
 
     try {
-      await client.query(SET_TENANT_SQL, [organizationId]);
+      await client.query(workspaceTagSql(), [organizationId]);
 
       // No eligible AWS connection: nothing to scan, so no lock and no scan row
       // (AWS connect PR C). This is the answer the caller gets, not the guarantee:
@@ -438,7 +439,7 @@ export class CustomComplianceService {
     const client = await this.pool.connect();
     let destroyWith: Error | undefined;
     try {
-      await client.query(SET_TENANT_SQL, [organizationId]);
+      await client.query(workspaceTagSql(), [organizationId]);
       await client.query('BEGIN');
       await client.query(`SET LOCAL lock_timeout = ${TIMEOUT_MARK_LOCK_TIMEOUT_MS}`);
       const updated = await this.repository.updateScan(scanId, {
@@ -496,7 +497,7 @@ export class CustomComplianceService {
     try {
       const organizations = await listScanRecoveryOrganizations(client);
       for (const { id: organizationId } of organizations) {
-        await client.query(SET_TENANT_SQL, [organizationId]);
+        await client.query(workspaceTagSql(), [organizationId]);
         const { rows: frameworks } = await client.query(
           `SELECT DISTINCT framework_id FROM compliance_scans
            WHERE organization_id = $1 AND status IN ('pending', 'running')`,
@@ -1115,7 +1116,7 @@ export class CustomComplianceService {
     `;
 
     const result = await client.query(query, values);
-    return result.rows;
+    return result.rows.map(withoutAwsAccount);
   }
 
   /**

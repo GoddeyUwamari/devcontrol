@@ -14,11 +14,12 @@ import fs from 'fs';
 import http from 'http';
 import path from 'path';
 import { inspect } from 'util';
-import morgan from 'morgan';
+import { developmentRequestLogger } from '../../middleware/development-request-logger';
 import { Pool } from 'pg';
 import organizationsRoutes from '../organizations.routes';
 import { authService } from '../../services/auth.service';
 import { requestLogger } from '../../middleware/request-logger';
+import { requestLogContext } from '../../utils/request-log-context';
 import { metricsMiddleware } from '../../middleware/metrics';
 import { errorHandler, notFoundHandler } from '../../middleware/error-handler';
 import { applyInputSanitizer, GITHUB_APP_WEBHOOK_BODY_LIMIT, GITHUB_APP_WEBHOOK_PATH } from '../../middleware/body-parsing';
@@ -136,8 +137,9 @@ function fullStackApp(): express.Express {
   app.use(express.json());
   app.use(express.urlencoded({ extended: true }));
   applyInputSanitizer(app);
-  app.use(morgan('dev'));
+  app.use(developmentRequestLogger('development')!);
   app.use(requestLogger);
+  app.use(requestLogContext);
   app.use(metricsMiddleware);
   app.use('/api/organizations', organizationsRoutes);
   app.use(notFoundHandler);
@@ -479,8 +481,9 @@ describe('the log-capture app mirrors the server middleware', () => {
       'express.json',
       'express.urlencoded',
       'sanitizerMiddleware',
-      'morgan',
+      'developmentLogger',
       'requestLogger',
+      'requestLogContext',
       'metricsMiddleware',
       'standardRateLimiter',
       'metricsRoutes',
@@ -514,8 +517,9 @@ describe('the log-capture app mirrors the server middleware', () => {
       'express.json',
       'express.urlencoded',
       'sanitizerMiddleware',
-      'morgan',
+      'developmentLogger',
       'requestLogger',
+      'requestLogContext',
       'metricsMiddleware',
       'standardRateLimiter',
       'metricsRoutes',

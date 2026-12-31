@@ -138,7 +138,6 @@ export const OVERVIEW_COPY = {
   scanning: 'Scanning…',
   scanFinished: 'Scan finished',
   scanFinishedToast: (discovered: number, updated: number) => `Scan finished — ${discovered.toLocaleString('en-US')} new · ${updated.toLocaleString('en-US')} updated`,
-  scanFailedToast: 'Scan failed — check your AWS connection',
 } as const
 
 const SEVERITY_RANK: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3 }

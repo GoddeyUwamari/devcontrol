@@ -6,6 +6,8 @@ import { ExportColumn } from '../types/export.types';
 import { ResourceFilters } from '../types/aws-resources.types';
 import { activeComplianceFindings } from '../utils/frameworkApplicability';
 import awsCostService, { type MonthlyCost } from './aws-cost.service';
+import { classifyAwsFailure } from './aws-connection-failure';
+import { CONNECTION_BROKEN_REASON } from './aws-connection-messages';
 import {
   aggregateInventoryCosts,
   formatInventoryUsd,
@@ -147,11 +149,13 @@ export class ReportGeneratorService {
     try {
       costs = await this.readBilledSpend(organizationId);
     } catch (error: any) {
-      const message = String(error?.message ?? '');
+      const { class: failure } = classifyAwsFailure(error);
       console.error('[ReportGenerator] Cost Explorer read failed for the Cost Summary headline:', error?.name ?? 'Error');
       return {
         state: 'unavailable',
-        reason: message.startsWith('AWS_NOT_CONNECTED') ? 'no connected AWS account' : 'the AWS Cost Explorer request failed',
+        reason: failure === 'never_connected'
+          ? 'no connected AWS account'
+          : failure === 'connection_broken' ? CONNECTION_BROKEN_REASON : 'the AWS Cost Explorer request failed',
       };
     }
     const month = costs.monthState;

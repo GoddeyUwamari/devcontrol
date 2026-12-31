@@ -8,6 +8,7 @@ import { pool } from '../config/database';
 import { PoolClient } from 'pg';
 import { hasEligibleAwsAccount } from '../repositories/aws-accounts.repository';
 import { excludeDemoOrganizationSql } from '../demo/demo-workspace';
+import { workspaceTagSql } from '../config/aws-account-scope';
 
 // Simple error class
 class AppError extends Error {
@@ -75,7 +76,7 @@ export class OnboardingService {
     try {
       // Set RLS context for this client connection
       await client.query(
-        "SELECT set_config('app.current_organization_id', $1, false)",
+        workspaceTagSql(),
         [organizationId]
       );
 

@@ -41,8 +41,9 @@ import { ComputeOptimizerClient } from '@aws-sdk/client-compute-optimizer';
 import { isEc2RightsizingEnabled } from '../config/ec2-rightsizing-rule';
 import { pool } from '../config/database';
 import { organizationHasEntitlement } from '../middleware/subscription.middleware';
+import { activeWorkspaceGuard, isWorkspaceGuardRefusal } from '../organizations/active-workspace';
 import { assumeRoleAsPlatform, isPlatformAwsCredentialsUnavailable } from './platform-sts';
-import { classifyAssumeRoleError, type AssumeRoleErrorKind } from './connect-role-check';
+import { AwsConnectionIncompleteError, classifyAwsFailure, rememberCause, type AwsFailureClass } from './aws-connection-failure';
 import { roleUniqueIdOf } from './connection-health';
 import { inspect } from 'util';
 import { awsConnectionIdentity, homeRegionOf, requireEligibleAwsAccount, type AwsAccountRow } from '../repositories/aws-accounts.repository';
@@ -203,24 +204,27 @@ const assumeFailureTargets = new WeakMap<AwsAssumeRoleFailedError, AssumeFailure
 
 /**
  * An AssumeRole into the organization's role that AWS refused or that failed
- * (AWS connect PR D1). Its message is exactly the AWS_NOT_CONNECTED text this
- * failure has always had, because callers match on that prefix
- * (stats.controller.ts, services.routes.ts, weekly-summary.repository.ts,
- * ai-chat-context.repository.ts, cost-recommendations.controller.ts). It carries
- * only the classified kind and when the attempt started; the connection it was
- * made for is reachable through assumeFailureTargetOf() alone. Logged, inspected
- * or serialized, it shows the message, kind and time: never an External ID, a
+ * (AWS connect PR D1). Its message is the AWS_NOT_CONNECTED text this failure has
+ * always had, but no caller reads it: classifyAwsFailure (aws-connection-failure.ts)
+ * classes it by what AWS answered (`cause`), which stays beside the error. It carries
+ * only that class and when the attempt started; the connection it was made for is
+ * reachable through assumeFailureTargetOf() alone. Logged, inspected
+ * or serialized, it shows the message, class and time: never an External ID, a
  * role ARN, an AWS account ID, an AWS message or a credential.
  */
 export class AwsAssumeRoleFailedError extends Error {
+  readonly kind: AwsFailureClass;
+
   constructor(
     organizationId: string,
-    readonly kind: AssumeRoleErrorKind,
+    cause: unknown,
     readonly attemptedAt: Date,
     account: Partial<Pick<AwsAccountRow, 'id' | 'org_id' | 'account_id' | 'role_arn' | 'region'>>
   ) {
     super(`AWS_NOT_CONNECTED: org ${organizationId} has not connected an AWS account`);
     this.name = 'Error';
+    rememberCause(this, cause);
+    this.kind = classifyAwsFailure(this).class;
     if (account.id && account.org_id && account.role_arn) {
       assumeFailureTargets.set(this, {
         rowId: account.id,
@@ -230,7 +234,7 @@ export class AwsAssumeRoleFailedError extends Error {
     }
   }
 
-  toJSON(): { name: string; message: string; kind: AssumeRoleErrorKind; attemptedAt: string } {
+  toJSON(): { name: string; message: string; kind: AwsFailureClass; attemptedAt: string } {
     return { name: this.name, message: this.message, kind: this.kind, attemptedAt: this.attemptedAt.toISOString() };
   }
 
@@ -331,7 +335,7 @@ export class AWSClientFactory {
     const { role_arn, external_id } = account;
 
     if (!external_id) {
-      throw new Error(`AWS_NOT_CONNECTED: org ${organizationId} aws_accounts row is missing external_id`);
+      throw new AwsConnectionIncompleteError(organizationId);
     }
 
     const awsRegion = homeRegionOf(account);
@@ -411,7 +415,7 @@ export class AWSClientFactory {
    * Assumes the account's role as the platform's own identity, resolved by
    * the SDK's default credential chain (the instance role in production).
    * The platform identity being unavailable is rethrown as is; any other
-   * failure is the organization's connection, AWS_NOT_CONNECTED. Always at
+   * failure is an AwsAssumeRoleFailedError, classed by what AWS answered. Always at
    * ACCOUNT_STS_REGION, never the account's home region (HR-D10).
    */
   static async assumeAccountRole(
@@ -425,9 +429,11 @@ export class AWSClientFactory {
         RoleSessionName: `devcontrol-${organizationId.slice(0, 8)}`,
         ExternalId: account.external_id ?? undefined,
         DurationSeconds: 3600,
-      }, `AWSClientFactory org ${organizationId}`);
+      }, `AWSClientFactory org ${organizationId}`, { assertWorkspaceActive: activeWorkspaceGuard(pool, organizationId) });
 
-      const creds = assumed.Credentials!;
+      const creds = assumed.Credentials;
+      // An answer without credentials: not a refusal, so never the role's fault.
+      if (!creds) throw new TypeError('sts:AssumeRole answered without credentials');
       return {
         credentials: {
           accessKeyId: creds.AccessKeyId!,
@@ -442,9 +448,12 @@ export class AWSClientFactory {
       // The platform's own identity is unavailable: not the organization's
       // connection, so never reported as AWS_NOT_CONNECTED.
       if (isPlatformAwsCredentialsUnavailable(err)) throw err;
+      // Deleted workspace (or its check failed): AWS was not asked, so not a role failure either.
+      if (isWorkspaceGuardRefusal(err)) throw err;
       // The error's name only, never AWS's message: it names the role ARN and the account ID (S-1).
       console.error(`[AWSClientFactory] AssumeRole failed for org ${organizationId}:`, awsErrorForLog(err));
-      throw new AwsAssumeRoleFailedError(organizationId, classifyAssumeRoleError(err), attemptedAt, account);
+      // What AWS answered stays beside the error, as assumeFailureTargets does: for its customer code and reference line only.
+      throw new AwsAssumeRoleFailedError(organizationId, err, attemptedAt, account);
     }
   }
 

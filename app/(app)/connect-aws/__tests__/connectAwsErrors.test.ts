@@ -31,6 +31,12 @@ describe('connectErrorView: a failed connect is shown by its code', () => {
     }
   )
 
+  it('AWS_ACCOUNT_IN_USE (FD-6) shows the approved server text', () => {
+    const text = 'This AWS account is connected to another DevControl workspace. Disconnect it there first, or contact us.'
+    expect(connectErrorView({ response: { status: 409, data: { success: false, code: 'AWS_ACCOUNT_IN_USE', message: text } } }))
+      .toEqual({ kind: 'general', message: text })
+  })
+
   it('a 403 without a code shows the server text', () => {
     expect(connectErrorView({ response: { status: 403, data: { message: 'Only an organization owner can connect an AWS account' } } }))
       .toEqual({ kind: 'general', message: 'Only an organization owner can connect an AWS account' })

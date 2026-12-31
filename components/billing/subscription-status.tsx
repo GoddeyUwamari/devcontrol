@@ -61,9 +61,11 @@ export function SubscriptionStatus({ subscription }: SubscriptionStatusProps) {
 
   const getStatusBadge = () => {
     if (managed) return <Badge variant="secondary">Managed</Badge>;
-    if (subscription.status === null && subscription.tier === 'free') {
+    if (subscription.status == null && subscription.tier === 'free') {
       return <Badge variant="secondary">Free</Badge>;
     }
+    // Not sent to members and viewers: no badge rather than an empty one.
+    if (subscription.status === undefined) return null;
     switch (subscription.status) {
       case 'active':
         return <Badge className="bg-green-500">Active</Badge>;

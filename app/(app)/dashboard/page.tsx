@@ -39,6 +39,7 @@ import { postureCompositionCaption, postureStatusLabel } from '@/lib/infrastruct
 import { usePlan } from '@/lib/hooks/use-plan'
 import costAnomaliesService from '@/lib/services/cost-anomalies.service'
 import { anomalyCoverage } from './anomalyCoverage'
+import { connectedAccountKeyOf } from '../anomalies/anomalies-model'
 import { postureBreakdownLabel } from './postureBreakdown'
 import { EvidenceSection } from '@/components/dashboard/evidence-info'
 import { describePostureComponent, POSTURE_COMPONENT_ORDER, PostureEvidence } from '@/components/dashboard/posture-evidence'
@@ -381,7 +382,7 @@ export default function DashboardPage() {
     refetchOnWindowFocus: false,
     staleTime: 60_000,
   })
-  const connectedAccountId = isAwsConnected ? awsAccounts?.accounts.find((a) => a.status === 'active')?.account_id ?? null : null
+  const connectedAccountId = connectedAccountKeyOf(anomalyList?.coverage, isAwsConnected ? awsAccounts?.accounts.find((a) => a.status === 'active')?.account_id ?? null : null)
   // Only an owner can connect AWS. The role is the access token's claim (display
   // only); until it is known, or if it is absent, the non-owner version is shown.
   const isOwner = useCurrentRole() === 'owner'

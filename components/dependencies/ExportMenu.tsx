@@ -53,7 +53,7 @@ export function prepareDependencyExport(
     totalServices: uniqueServices.size,
     totalDependencies: dependencies.length,
     criticalDependencies: dependencies.filter((dep) => dep.isCritical).length,
-    circularDependencies: cycles === null ? null : cycles.length,
+    circularDependencyFound: cycles === null ? null : cycles.length > 0,
     exportDate: now.toISOString(),
   };
 

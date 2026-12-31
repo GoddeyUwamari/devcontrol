@@ -12,10 +12,22 @@ import api from '@/lib/api'
 export type AnomalyStatus = 'open' | 'acknowledged' | 'resolved' | 'not_anomaly' | 'withdrawn'
 export type AnomalySeverity = 'low' | 'medium' | 'high'
 
-/** One stored finding: one service on one finished day of one AWS account. */
-export interface AnomalyDay {
-  id: string
+/**
+ * An AWS account in an anomalies answer. `awsAccountId` is for display: full for the organization owner, the last
+ * four digits ("…3333") for every other role, and two accounts can share those. `accountKey` is the server's opaque
+ * key per account; an owner's answer and a server older than PR-P have none. Compare accounts with accountKeyOf only.
+ */
+export interface AccountRef {
   awsAccountId: string
+  accountKey?: string
+}
+
+/** What tells one account from another: the server's key, or the full ID where there is none. */
+export const accountKeyOf = (a: AccountRef): string => a.accountKey ?? a.awsAccountId
+
+/** One stored finding: one service on one finished day of one AWS account. */
+export interface AnomalyDay extends AccountRef {
+  id: string
   /** The raw Cost Explorer SERVICE value. */
   service: string
   /** YYYY-MM-DD (UTC). */
@@ -46,9 +58,8 @@ export interface TooNewService {
   firstEvaluableDay: string
 }
 
-export interface AnomalyRun {
+export interface AnomalyRun extends AccountRef {
   id: string
-  awsAccountId: string
   kind: 'detection' | 'credit_evidence'
   trigger: 'piggyback' | 'daily'
   outcome: 'ok' | 'failed'
@@ -66,8 +77,9 @@ export interface AnomalyRun {
   monthsTo: string | null
 }
 
-export interface AccountCoverage {
-  awsAccountId: string
+export interface AccountCoverage extends AccountRef {
+  /** Whether this is the connected account, as the server decides it. Absent from a server older than PR-P. */
+  connected?: boolean
   lastDetection: AnomalyRun | null
   lastSuccessfulDetection: AnomalyRun | null
   lastCreditRead: AnomalyRun | null

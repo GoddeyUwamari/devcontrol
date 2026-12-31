@@ -181,7 +181,7 @@ export function validateEnv(): void {
   }
 
   console.log('✅ Environment validation passed');
-  console.log(`   Environment: ${process.env.NODE_ENV || 'development'}`);
+  console.log(`   Environment: ${process.env.NODE_ENV || 'not set'}`);
   console.log(`   Database: ${process.env.DB_HOST}:${process.env.DB_PORT || 5432}`);
   console.log(`   JWT Secret: ${jwtSecret.length} characters`);
   console.log(`   Encryption Key: ${encryptionKey.length} characters`);
@@ -192,7 +192,7 @@ export function validateEnv(): void {
  */
 export function getSafeEnvInfo(): Record<string, any> {
   return {
-    nodeEnv: process.env.NODE_ENV || 'development',
+    nodeEnv: process.env.NODE_ENV || 'not set',
     port: process.env.PORT || 8080,
     dbHost: process.env.DB_HOST,
     dbPort: process.env.DB_PORT || 5432,

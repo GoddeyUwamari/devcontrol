@@ -9,14 +9,18 @@
  * that first:
  *
  *   1 bounds the transaction: lock_timeout and statement_timeout (SET LOCAL);
- *   2 takes the organization's quota lock (record.ts QUOTA_LOCK_SQL);
- *   3 locks the event row FOR UPDATE and re-checks its state and eligibility.
+ *   2 locks the workspace's row FOR KEY SHARE and stops unless it is active
+ *     (organizations/active-workspace.ts): skipped, the attempt not counted;
+ *   3 takes the organization's quota lock (record.ts QUOTA_LOCK_SQL);
+ *   4 locks the event row FOR UPDATE and re-checks its state and eligibility.
  *
- * Lock order is quota -> event row -> claim (FOR KEY SHARE). The live,
- * replay and claim paths take claim -> quota -> event row, and the paths
- * that update an event row without the quota lock take nothing after it.
- * The disconnect takes only the claim (FOR UPDATE). So no path can wait on
- * the retry while holding something the retry waits for: no deadlock.
+ * Only deleting the workspace takes a lock (FOR UPDATE) that conflicts
+ * with 2, and it waits for none of the locks below. After it, lock order
+ * is quota -> event row -> claim (FOR KEY SHARE). The live, replay and
+ * claim paths take claim -> quota -> event row, and the paths that update
+ * an event row without the quota lock take nothing after it. The
+ * disconnect takes only the claim (FOR UPDATE). So no path can wait on the
+ * retry while holding something the retry waits for: no deadlock.
  *
  * One deployment row per GitHub job or deployment is the database's rule
  * (deployments_github_job_uidx / deployments_github_deployment_uidx and
@@ -43,6 +47,7 @@ import { ConnectionSource, withOrgClient } from './db';
 import { isTransientFailure } from './failure-class';
 import { EventProcessor, processEvent, processRetryCandidate, SKIPPED } from './process';
 import { QUOTA_LOCK_SQL } from './record';
+import { lockActiveWorkspace } from '../../organizations/active-workspace';
 
 /** The guard's own bounds: a retry never waits long on a lock or a statement. */
 export const RETRY_LOCK_TIMEOUT = '5s';
@@ -59,7 +64,7 @@ export interface RetryCounts {
   failed: number;
   /** Failed and never retried again (a permanent code, or the last attempt). */
   gaveUp: number;
-  /** The guard said no (processed, held or expired meanwhile) or couldn't take its locks. */
+  /** The guard said no (processed, held or expired meanwhile, or the workspace deleted) or couldn't take its locks. */
   skipped: number;
 }
 
@@ -69,6 +74,7 @@ function guardFor(organizationId: string, candidate: RetryCandidate) {
   return async (client: PoolClient): Promise<boolean> => {
     await client.query(`SET LOCAL lock_timeout = '${RETRY_LOCK_TIMEOUT}'`);
     await client.query(`SET LOCAL statement_timeout = '${RETRY_STATEMENT_TIMEOUT}'`);
+    if (!(await lockActiveWorkspace(client, organizationId))) return false;
     await client.query(QUOTA_LOCK_SQL, [organizationId]);
     return lockRetryCandidate(client, organizationId, candidate);
   };

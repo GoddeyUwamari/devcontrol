@@ -1,22 +1,25 @@
 import { PoolClient } from 'pg';
 import { pool } from '../config/database';
 import { withConnectionFence } from '../services/aws-connection-fence';
+import { readStoredError, type PublicError } from '../services/error-reference';
 import {
   SecurityHubCapabilityResult,
   SecurityHubStandardSummary,
   SecurityHubSyncStatus,
 } from '../types/security-hub-foundation.types';
+import { workspaceTagSql } from '../config/aws-account-scope';
+import { claimUnattributed } from './aws-account-claim';
 
 export interface OrganizationSecurityHubState {
   organizationId: string;
   capabilityStatus: SecurityHubCapabilityResult['status'];
   capabilityCheckedAt: string;
-  capabilityError: string | null;
+  capabilityError: PublicError | null;
   enabledStandards: SecurityHubStandardSummary[];
   lastSyncStatus: SecurityHubSyncStatus;
   lastSyncStartedAt: string | null;
   lastSyncCompletedAt: string | null;
-  lastSyncError: string | null;
+  lastSyncError: PublicError | null;
   lastSyncPagesProcessed: number | null;
   lastSyncFindingsCount: number | null;
 }
@@ -25,24 +28,27 @@ export interface OrganizationSecurityHubState {
 async function withOrgClient<T>(organizationId: string, fn: (client: PoolClient) => Promise<T>): Promise<T> {
   const client = await pool.connect();
   try {
-    await client.query("SELECT set_config('app.current_organization_id', $1, false)", [organizationId]);
+    await client.query(workspaceTagSql(), [organizationId]);
     return await fn(client);
   } finally {
     client.release();
   }
 }
 
+/** Stored error text is mapped here, so no reader of this state can ever return it (rows from before PR-P2 hold AWS's own text). */
 function mapRow(row: any): OrganizationSecurityHubState {
+  const capabilityError = readStoredError(row.capability_error, 'security_hub.state', row.organization_id);
   return {
     organizationId: row.organization_id,
     capabilityStatus: row.capability_status,
     capabilityCheckedAt: row.capability_checked_at,
-    capabilityError: row.capability_error,
+    capabilityError,
     enabledStandards: row.enabled_standards ?? [],
     lastSyncStatus: row.last_sync_status,
     lastSyncStartedAt: row.last_sync_started_at,
     lastSyncCompletedAt: row.last_sync_completed_at,
-    lastSyncError: row.last_sync_error,
+    // Usually the same failure as the capability's: read (and logged) once.
+    lastSyncError: row.last_sync_error === row.capability_error ? capabilityError : readStoredError(row.last_sync_error, 'security_hub.last_sync', row.organization_id),
     lastSyncPagesProcessed: row.last_sync_pages_processed,
     lastSyncFindingsCount: row.last_sync_findings_count,
   };
@@ -65,19 +71,20 @@ export class SecurityHubStateRepository {
    * organization's connection; otherwise ConnectionChangedError and nothing written.
    */
   async markSyncStarted(organizationId: string, connection: string | null): Promise<void> {
-    await withConnectionFence(pool, organizationId, connection, (client) =>
-      client.query(
+    await withConnectionFence(pool, organizationId, connection, async (client) => {
+      const accountKey = await claimUnattributed(client, 'organization_security_hub_state', organizationId, 'TRUE', []);
+      await client.query(
         `INSERT INTO organization_security_hub_state
            (organization_id, capability_status, last_sync_status, last_sync_started_at)
          VALUES ($1, 'ERROR', 'RUNNING', NOW())
-         ON CONFLICT (organization_id) DO UPDATE SET
+         ON CONFLICT (${accountKey}organization_id) DO UPDATE SET
            last_sync_status = 'RUNNING',
            last_sync_started_at = NOW(),
            last_sync_error = NULL,
            updated_at = NOW()`,
         [organizationId]
-      )
-    );
+      );
+    });
   }
 
   /**
@@ -100,14 +107,15 @@ export class SecurityHubStateRepository {
       findingsCount: number;
     }
   ): Promise<void> {
-    await withConnectionFence(pool, organizationId, connection, (client) =>
-      client.query(
+    await withConnectionFence(pool, organizationId, connection, async (client) => {
+      const accountKey = await claimUnattributed(client, 'organization_security_hub_state', organizationId, 'TRUE', []);
+      await client.query(
         `INSERT INTO organization_security_hub_state
            (organization_id, capability_status, capability_checked_at, capability_error,
             enabled_standards, last_sync_status, last_sync_started_at, last_sync_completed_at,
             last_sync_error, last_sync_pages_processed, last_sync_findings_count)
          VALUES ($1, $2, $3, $4, $5, $6, NOW(), NOW(), $7, $8, $9)
-         ON CONFLICT (organization_id) DO UPDATE SET
+         ON CONFLICT (${accountKey}organization_id) DO UPDATE SET
            capability_status = EXCLUDED.capability_status,
            capability_checked_at = EXCLUDED.capability_checked_at,
            capability_error = EXCLUDED.capability_error,
@@ -129,7 +137,7 @@ export class SecurityHubStateRepository {
           params.pagesProcessed,
           params.findingsCount,
         ]
-      )
-    );
+      );
+    });
   }
 }

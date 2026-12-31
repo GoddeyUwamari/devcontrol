@@ -40,6 +40,17 @@ const ADMIN_DIR = path.join(__dirname, '../../../../database/migrations-admin');
 const MIGRATION_FILE = '202612011200_create_cost_anomalies.sql';
 const MIGRATION_SQL = fs.readFileSync(path.join(ADMIN_DIR, MIGRATION_FILE), 'utf8');
 const ROLLBACK_SQL = fs.readFileSync(path.join(ADMIN_DIR, '202612011200_create_cost_anomalies_rollback.sql'), 'utf8');
+/**
+ * The tables back as the bootstrap left them: the AWS account rule of 202701031200 (M8 V1-A) went
+ * with them, so it is applied again (it is idempotent). aws_accounts is out of its sight meanwhile:
+ * its backfill is not for other suites' rows.
+ */
+const RESTORE_SQL = [
+  MIGRATION_SQL,
+  'ALTER TABLE IF EXISTS public.aws_accounts RENAME TO aws_accounts_out_of_sight;',
+  fs.readFileSync(path.join(ADMIN_DIR, '202701031200_add_aws_account_scope.sql'), 'utf8'),
+  'ALTER TABLE IF EXISTS public.aws_accounts_out_of_sight RENAME TO aws_accounts;',
+].join('\n');
 const PLACEHOLDER_ACCOUNT = '123456789012'; // documented placeholder (aws-account-id-literals)
 const TABLE = /cost_anomaly_(runs|days|status_history|credit_evidence)/;
 const SRC = path.join(__dirname, '../..');
@@ -128,7 +139,7 @@ afterAll(async () => {
   await admin.query('DELETE FROM organizations WHERE id = ANY($1)', [orgIds]).catch(() => undefined);
   await admin.query('DELETE FROM users WHERE id = ANY($1)', [userIds]).catch(() => undefined);
   // Put the schema back exactly as the bootstrap left it (the positive control may already have re-applied it).
-  if ((await tablesPresent()) === 0) await adminTx(MIGRATION_SQL);
+  if ((await tablesPresent()) === 0) await adminTx(RESTORE_SQL);
   if (hadLedgerRow) {
     await admin.query(`INSERT INTO schema_migrations (migration_name, checksum) VALUES ($1, 'restored-by-cost-anomalies-flag-off-test') ON CONFLICT (migration_name) DO NOTHING`, [MIGRATION_FILE]);
   }
@@ -227,7 +238,7 @@ describe('flag off, tables absent: nothing touches them', () => {
       // Positive control: the tables back, the flag on, the same kind of fetch (a fresh
       // service instance, so its cache is empty and Cost Explorer is "called" again).
       // The same registered listener now runs detection and writes to the tables.
-      await adminTx(MIGRATION_SQL);
+      await adminTx(RESTORE_SQL);
       statements.length = 0;
       process.env.COST_ANOMALY_DETECTION_ENABLED = 'true';
       flagChecks.mockClear();

@@ -414,7 +414,7 @@ describe('what never counts and never writes a row (Q-B, S3, CloudFront)', () =>
 // ---------------------------------------------------------------------------
 describe('Q-E: Resource Explorer results that failed to store', () => {
   /** M4c's own job text for this failure (awsResourceDiscovery.ts, the generic upsert's catch). */
-  const M4C_STORE_FAILURE_MESSAGE = 'Resource Explorer inventory: could not store';
+  const M4C_STORE_FAILURE_MESSAGE = 'Resource Explorer inventory: internal'; // a code since PR-P2
 
   it('the status is failed, and the job is exactly what M4c makes of it: no warning, the M4c text, the same reconciles', async () => {
     const orgId = await insertOrg('starter');

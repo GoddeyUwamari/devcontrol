@@ -46,6 +46,8 @@ const MIGRATION_FILE = '202611051200_aws_disconnect_expand.sql';
 const ROLLBACK_FILE = '202611051200_aws_disconnect_expand_rollback.sql';
 const MIGRATION_SQL = fs.readFileSync(path.join(ADMIN_DIR, MIGRATION_FILE), 'utf8');
 const ROLLBACK_SQL = fs.readFileSync(path.join(ADMIN_DIR, ROLLBACK_FILE), 'utf8');
+/** 202612251200 extends two of this migration's tables, so it is rolled back first. */
+const REMEDIATION_ROLLBACK_SQL = fs.readFileSync(path.join(ADMIN_DIR, '202612251200_create_remediation_approvals_rollback.sql'), 'utf8');
 
 /** The connect INSERT exactly as the deployed route sends it. */
 const ROUTE_SOURCE = fs.readFileSync(path.join(__dirname, '../../routes/aws.routes.ts'), 'utf8');
@@ -207,6 +209,7 @@ describe('202611051200_aws_disconnect_expand: against a production-shaped aws_ac
       await q(`ALTER TABLE public.risk_score_history ADD COLUMN IF NOT EXISTS computed_at TIMESTAMP`);
 
       // The bootstrapped C-1 objects are removed first (the rollback, as the founder would run it).
+      await q(REMEDIATION_ROLLBACK_SQL);
       await q(ROLLBACK_SQL);
       expect((await q(`SELECT to_regclass('public.remediation_step_claims') AS t,
         (SELECT count(*) FROM pg_attribute WHERE attrelid = 'public.risk_score_history'::regclass AND attname = 'aws_connection_id' AND NOT attisdropped)::int AS col`)).rows[0])
@@ -317,11 +320,15 @@ describe('202611051200_aws_disconnect_expand: against a production-shaped aws_ac
       await q(`GRANT SELECT, INSERT, UPDATE ON public.risk_score_history TO devcontrol`);
       await q(`SET LOCAL ROLE devcontrol`);
       const repository = new RiskScoreHistoryRepository(pool);
-      const snap = (orgId: string) => repository.createSnapshot({
+      const snap = async (orgId: string) => {
+        // Tagged with the workspace, as every caller does (risk_score_history has row level security since 202701031200).
+        await q(`SELECT set_config('app.current_organization_id', $1, true)`, [orgId]);
+        await repository.createSnapshot({
         organizationId: orgId, snapshotDate: new Date('2026-11-05T12:00:00Z'), overallScore: 90, grade: 'A', encryptionScore: 90,
         publicAccessScore: 90, backupScore: 90, complianceScore: 90, resourceManagementScore: 90, totalResources: 1, unencryptedCount: 0,
         publicCount: 0, missingBackupCount: 0, complianceIssues: { critical: 0, high: 0, medium: 0, low: 0 }, orphanedCount: 0,
-      }, client as any);
+        }, client as any);
+      };
       await snap(orgE);
       await snap(orgF);
       await snap(orgE); // the ON CONFLICT DO UPDATE path keeps the stamp

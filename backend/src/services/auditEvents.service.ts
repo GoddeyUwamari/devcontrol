@@ -1,6 +1,7 @@
 import type { Request } from 'express';
 import type { Pool, PoolClient } from 'pg';
 import { pool } from '../config/database';
+import { workspaceTagSql } from '../config/aws-account-scope';
 
 /**
  * Explicit audit events for security-sensitive business actions, written to
@@ -112,7 +113,7 @@ export function createAuditEventWriter(source: Pick<Pool, 'connect'>) {
       try {
         client = await source.connect();
         await client.query('BEGIN');
-        await client.query("SELECT set_config('app.current_organization_id', $1, true)", [
+        await client.query(workspaceTagSql({ local: true }), [
           event.organizationId,
         ]);
         await client.query(

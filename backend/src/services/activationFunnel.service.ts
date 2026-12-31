@@ -31,6 +31,7 @@
 import { pool } from '../config/database';
 import type { PoolClient } from 'pg';
 import { DEMO_EXCLUSION_SQL } from '../demo/demo-workspace';
+import { workspaceTagSql } from '../config/aws-account-scope';
 
 export type ActivationFunnelEventName =
   | 'signup_completed'
@@ -123,7 +124,7 @@ async function withOrgReadContext<T>(
 ): Promise<T> {
   await client.query('BEGIN');
   try {
-    await client.query("SELECT set_config('app.current_organization_id', $1, true)", [organizationId]);
+    await client.query(workspaceTagSql({ local: true }), [organizationId]);
     const result = await run();
     await client.query('ROLLBACK');
     return result;

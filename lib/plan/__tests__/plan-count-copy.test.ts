@@ -23,6 +23,10 @@ describe('PR-6 locked strings', () => {
     expect(P.billingOverLimit).toBe("You're over your plan's resource limit, so Scan now is paused. Upgrade your plan to scan on demand again.")
   })
 
+  it('L7 (founder ruling F1, 2026-12-27): the Region sentence, verbatim', () => {
+    expect(P.regionsCounted).toBe("Your plan's resource limit counts resources in every AWS Region DevControl scans, not only your home Region.")
+  })
+
   it('counted strings, singular and plural', () => {
     expect(P.listNotOnPlan(4)).toBe("4 resources from an earlier plan are listed but not counted here or toward your plan's resource limit. Their types aren't on your current plan, so they aren't updated.")
     expect(P.listNotOnPlan(1)).toBe("1 resource from an earlier plan is listed but not counted here or toward your plan's resource limit. Their types aren't on your current plan, so they aren't updated.")

@@ -14,6 +14,8 @@ import {
   ComplianceIssue,
 } from '../types/aws-resources.types';
 import { resourceInScope, resourceInScopeSql, type DiscoveryScope } from './multi-region-switch.repository';
+import { workspaceTagSql } from '../config/aws-account-scope';
+import { withoutAwsAccount } from './aws-account-claim';
 
 export class AWSResourcesRepository {
   constructor(private pool: Pool) {}
@@ -101,7 +103,7 @@ export class AWSResourcesRepository {
     const result = await this.pool.query(query, values);
 
     return {
-      resources: result.rows,
+      resources: result.rows.map(withoutAwsAccount),
       total,
       page,
       limit,
@@ -117,7 +119,7 @@ export class AWSResourcesRepository {
       [id, organizationId]
     );
 
-    return result.rows[0] || null;
+    return result.rows[0] ? withoutAwsAccount(result.rows[0]) : null;
   }
 
   /**
@@ -153,7 +155,7 @@ export class AWSResourcesRepository {
     const client = executor ?? await this.pool.connect();
     try {
       if (!executor) {
-        await client.query("SELECT set_config('app.current_organization_id', $1, false)", [organizationId]);
+        await client.query(workspaceTagSql(), [organizationId]);
       }
       // ResourceStats represents CURRENT resource inventory/posture (dashboard totals,
       // cost, compliance, encryption/public/backup posture) — every sub-query below
@@ -364,7 +366,7 @@ export class AWSResourcesRepository {
     // not scanned now is still listed, marked from_earlier_scan; the page counts leave it out.
     const scope = options?.scope;
     return result.rows
-      .map(row => ({ ...row, issues: activeComplianceFindings(row.compliance_issues) }))
+      .map(row => ({ ...withoutAwsAccount(row), issues: activeComplianceFindings(row.compliance_issues) }))
       .filter(row => row.issues.length > 0)
       .map(row => (scope && !resourceInScope(scope, row) ? { ...row, from_earlier_scan: true as const } : row));
   }
@@ -386,7 +388,7 @@ export class AWSResourcesRepository {
       [organizationId]
     );
 
-    return result.rows;
+    return result.rows.map(withoutAwsAccount);
   }
 
   /**
@@ -417,7 +419,10 @@ export class AWSResourcesRepository {
       [organizationId]
     );
 
-    return result.rows[0] ? toPublicDiscoveryJob(result.rows[0]) : null;
+    const row = result.rows[0];
+    if (!row) return null;
+    // As in the list below: the stored text can be AWS's own, so only its fixed text leaves here.
+    return toPublicDiscoveryJob({ ...row, error_message: publicDiscoveryErrorMessage(splitDiscoveryMessage(row.error_message).errorMessage) });
   }
 
   /**

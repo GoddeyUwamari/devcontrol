@@ -29,6 +29,10 @@ const EVENTS = 'backend/src/repositories/pipeline-events.repository.ts';
 const INSTALLATIONS = 'backend/src/repositories/github-installations.repository.ts';
 const REPOSITORIES = 'backend/src/repositories/pipeline-repositories.repository.ts';
 const LOCAL_SEED = 'dev/local/seed-icp.js';
+const V1A = 'database/migrations-admin/202701031200_add_aws_account_scope.sql';
+const V1A_ROLLBACK = 'database/migrations-admin/202701031200_add_aws_account_scope_rollback.sql';
+const V1A_CLAIM = 'backend/src/repositories/aws-account-claim.ts';
+const V1A_PROTOTYPE = 'dev/prototypes/m8-v1a-account-scope';
 
 // ─── What is allowed, and why ────────────────────────────────────────────────
 
@@ -72,6 +76,12 @@ const ALLOWED: Array<{ file: string; form: string; statement: string; why: strin
   { file: 'database/migrations-admin/202610191200_create_multi_region_scan_foundation_rollback.sql', form: 'built name', statement: "DROP TABLE %I', t)",
     why: 'a loop over four literal names, none of them a GitHub App table, each only with that migration\'s marker' },
   { file: 'dev/local/bootstrap.js', form: 'drop all', statement: 'DROP OWNED BY ${APP_ROLE}', why: 'the local stack\'s own database, refused elsewhere; APP_ROLE owns none of these tables' },
+  { file: V1A_ROLLBACK, form: 'built name', statement: "ALTER TABLE public.%I DROP COLUMN aws_account_ref', t)",
+    why: 'a loop over 13 literal names, none of them a GitHub App table (pinned below); only the column its own migration added' },
+  { file: `${V1A_PROTOTYPE}/rollback.sql`, form: 'built name', statement: "ALTER TABLE public.%I DROP COLUMN aws_account_id', t)",
+    why: 'evidence kept for reading, never packaged or applied: a loop over the same 13 literal names (pinned below)' },
+  ...['DROP DATABASE IF EXISTS v1a_proto', 'DROP DATABASE v1a_proto'].map((statement) => ({
+    file: `${V1A_PROTOTYPE}/prove.js`, form: 'drop all', statement, why: 'the database this script itself creates on a disposable local server; nothing runs it' })),
 ];
 
 /** The columns code may change on an existing row. Never what a delivery said (facts, ids, hashes, times). */
@@ -83,7 +93,10 @@ const WRITABLE: Record<string, string[]> = {
   pipeline_events: ['${MARK_EXPIRED_SQL}', 'deployment_id', 'processed_at', 'processing_attempts', 'processing_reason', 'processing_status'],
   github_held_deliveries: [],
   // job-lease code: the key's table is 'aws_scan_leases' or 'job_leases' (a union type), never one of these.
-  'built name': ['UPDATE ${lease.key.table} SET'],
+  // ${table}: aws-account-claim.ts, a union type of eight tables, and it returns before any statement for github_* / pipeline_*.
+  // public.%I x: the V1-A backfill, a loop over literal names that skips github_* / pipeline_*; and its
+  // prototype, evidence that nothing applies: literal names, no skip. All pinned below.
+  'built name': ['UPDATE ${lease.key.table} SET', 'UPDATE ${table} SET', 'UPDATE public.%I x SET'],
 };
 
 const sources = trackedSources();
@@ -119,6 +132,34 @@ describe('GitHub App tables: nothing removes their rows unlisted', () => {
     expect([...lease.matchAll(/table: '(\w+)'/g)].map((m) => m[1])).toEqual(['aws_scan_leases', 'job_leases']);
     const expired = fs.readFileSync(path.join(REPO_ROOT, EVENTS), 'utf8').match(/const MARK_EXPIRED_SQL = `([^`]*)`/)![1];
     expect(findWrittenColumns(`UPDATE pipeline_events SET ${expired} WHERE true`).map((w) => w.column)).toEqual(['processing_status', 'processing_reason', 'processed_at']);
+  });
+
+  it('the account-scope statements with a built name (M8 V1-A) cannot name one: one place each, fixed names, and a skip', () => {
+    const read = (file: string) => fs.readFileSync(path.join(REPO_ROOT, file), 'utf8');
+    const names = (list: string) => [...list.matchAll(/'(\w+)'/g)].map((m) => m[1]);
+    const FILLED = ['account_security_findings', 'aws_resources', 'compliance_scans', 'cost_analysis_runs', 'cost_finding_detections', 'cost_recommendations',
+      'framework_evaluation_runs', 'organization_security_hub_state', 'resource_health_evaluation_runs', 'risk_score_history', 'security_hub_findings',
+      'soc2_control_evaluations', 'soc2_evidence_observations'];
+    // The listed form is only a text, so where it stands is pinned too: a second one elsewhere fails here.
+    const writers = (form: string) => sources.filter(({ texts }) => texts.some((t) => findWrittenColumns(t).some((w) => w.table === 'built name' && w.column === form))).map((s) => s.file);
+    expect(writers('UPDATE ${table} SET')).toEqual([V1A_CLAIM]);
+    expect(writers('UPDATE public.%I x SET')).toEqual([V1A, `${V1A_PROTOTYPE}/candidate.sql`]);
+
+    const claim = read(V1A_CLAIM);
+    expect(names(claim.match(/export type ClaimableTable =([\s\S]*?);/)![1])).toEqual(['account_security_findings', 'aws_resources', 'cost_finding_detections',
+      'organization_security_hub_state', 'risk_score_history', 'security_hub_findings', 'soc2_control_evaluations', 'soc2_evidence_observations']);
+    expect(claim).toMatch(/\): Promise<AccountKeySql> \{\n  if \(\/\^\(github\|pipeline\)_\/i\.test\(table\)\) return '';\n/);
+
+    const backfill = read(V1A).match(/FOREACH t IN ARRAY ARRAY\[([^\]]*)\] LOOP\n(?:\s*--[^\n]*\n)*\s*CONTINUE WHEN t ~ '\^\(github\|pipeline\)_';[\s\S]*?UPDATE public\.%I x SET/)!;
+    expect(names(backfill[1]).sort()).toEqual([...FILLED, 'resource_discovery_jobs'].sort());
+
+    const prototype = read(`${V1A_PROTOTYPE}/candidate.sql`).match(/FOREACH t IN ARRAY ARRAY\[([^\]]*)\] LOOP\n[^\n]*UPDATE public\.%I x SET/)!;
+    expect(names(prototype[1]).sort()).toEqual([...FILLED, 'resource_discovery_jobs'].sort());
+
+    const rollback = read(V1A_ROLLBACK);
+    expect(names(rollback.match(/\badded\s+(?:CONSTANT\s+)?text\[\]\s*:=\s*ARRAY\[([^\]]*)\]/i)![1]).sort()).toEqual(FILLED);
+    expect(rollback).toMatch(/FOREACH t IN ARRAY added LOOP\n\s*EXECUTE format\('ALTER TABLE public\.%I DROP COLUMN aws_account_ref', t\);/);
+    expect(names(read(`${V1A_PROTOTYPE}/rollback.sql`).match(/ARRAY\[([^\]]*)\] LOOP\n\s*EXECUTE format\('ALTER TABLE/)![1]).sort()).toEqual(FILLED);
   });
 
   it('rows of the cascading parents (organizations, users) are removed only by the local stack\'s reseed', () => {

@@ -394,11 +394,11 @@ describe('R8 / SY-1 Sync', () => {
     await waitFor(() => expect(screen.getAllByRole('button', { name: /Scan now/ })).toHaveLength(2), { timeout: 4500 })
     expect(screen.queryByText('Scan finished')).toBeNull()
   }, 10_000)
-  it('failure: no green state, the legacy error toast', async () => {
+  it('failure: no green state, the approved error toast (T11)', async () => {
     m.responses['POST /api/services/discover'] = fail()
     await renderSettled()
     fireEvent.click(screen.getAllByRole('button', { name: /Scan now/ })[1])
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Scan failed — check your AWS connection'))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("The scan didn't finish. Try again in a few minutes."))
     expect(screen.queryByText('Scan finished')).toBeNull()
     expect(document.querySelector('.bg-emerald-600')).toBeNull()
   })
@@ -427,7 +427,7 @@ describe('R8 / SY-1 Sync', () => {
     m.responses['POST /api/services/discover'] = rejectWith(504)
     await renderSettled()
     fireEvent.click(screen.getAllByRole('button', { name: /Scan now/ })[1])
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Scan failed — check your AWS connection'))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("The scan didn't finish. Try again in a few minutes."))
     expect(toast.warning).not.toHaveBeenCalled()
   })
   // Review L-1: the server said busy, but the lease was released before the re-read. Still the busy
@@ -453,7 +453,7 @@ describe('R8 / SY-1 Sync', () => {
     m.responses['GET /api/services/coverage'] = () => Promise.reject(Object.assign(new Error('Network Error'), { request: {} }))
     const reads = m.log.filter((l) => l === 'GET /api/services/coverage').length
     fireEvent.click(screen.getAllByRole('button', { name: /Scan now/ })[1])
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Scan failed — check your AWS connection'))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("The scan didn't finish. Try again in a few minutes."))
     expect(m.log.filter((l) => l === 'GET /api/services/coverage').length).toBeGreaterThan(reads)
     expect(toast.warning).not.toHaveBeenCalled()
   })

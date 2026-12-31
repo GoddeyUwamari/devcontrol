@@ -13,7 +13,10 @@ export interface ExportStats {
   totalDependencies: number;
   /** Dependencies marked critical. */
   criticalDependencies: number;
-  /** Null when cycle detection failed or has not loaded. */
-  circularDependencies: number | null;
+  /**
+   * Whether a circular dependency was found; null when cycle detection failed
+   * or has not loaded. Not a count: detection does not list every cycle.
+   */
+  circularDependencyFound: boolean | null;
   exportDate: string;
 }

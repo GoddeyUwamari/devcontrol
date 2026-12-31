@@ -209,10 +209,12 @@ const CASES: FenceCase[] = [
     act: (w) =>
       svc.upsertFenced(
         fencedOn(w),
+        w.orgId,
         [{
           organization_id: w.orgId, resource_arn: 'arn:aws:s3:::m4b-upserted', resource_id: 'm4b-upserted', resource_name: 'm4b-upserted',
           resource_type: 's3', region: HOME, tags: {}, metadata: {}, status: 'unknown',
         }],
+        (r: any) => r.resource_arn,
         (r: any) => svc.upsertResource(w.client, r),
         { created: 0, updated: 0 }
       ),

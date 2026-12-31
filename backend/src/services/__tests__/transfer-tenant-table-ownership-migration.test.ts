@@ -118,6 +118,10 @@ describe('202611101200_transfer_tenant_table_ownership: recorded prior state and
       await c.query('SAVEPOINT second_run');
       await expect(c.query(MIGRATION_SQL)).rejects.toThrow(/a prior state for this migration is already recorded -- refusing to proceed/);
       await c.query('ROLLBACK TO SAVEPOINT second_run');
+      // The schema this migration was applied to: the AWS account policies of 202701031200 (M8 V1-A) came later.
+      for (const t of ['security_hub_findings', 'organization_security_hub_state', 'soc2_evidence_observations', 'soc2_control_evaluations', 'cost_analysis_runs']) {
+        await c.query(`DROP POLICY ${t}_aws_account_scope ON ${t}; DROP POLICY ${t}_aws_account_scope_insert ON ${t}`);
+      }
       await c.query(`DELETE FROM public.admin_migration_prior_state WHERE migration_name = '${MIGRATION_FILE}'`);
       await c.query(`CREATE OR REPLACE FUNCTION public.update_refunds_updated_at() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RETURN NEW; END; $f$`);
       await expect(c.query(MIGRATION_SQL)).rejects.toThrow(/update_refunds_updated_at\(\) is not the expected/);

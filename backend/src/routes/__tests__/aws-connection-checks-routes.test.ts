@@ -50,7 +50,6 @@ import awsCostService from '../../services/aws-cost.service';
 import { awsConnectionIdentity } from '../../repositories/aws-accounts.repository';
 import type { RoleCheckPolicy } from '../../services/connect-role-check';
 import type { ProbeClients } from '../../services/connect-permission-check';
-import { DISCOVERY_FAILED_MESSAGE } from '../../services/discovery-job-messages';
 import * as rightsizingRule from '../../config/ec2-rightsizing-rule';
 import * as policyCompare from '../../services/connect-policy-compare';
 import * as subscriptionMiddleware from '../../middleware/subscription.middleware';
@@ -637,6 +636,41 @@ describe('POST /api/aws/accounts/check-again', () => {
     expect(await checksRow(who.orgId)).toMatchObject({ health_state: 'ok', last_attempt_result: 'aws_unavailable' });
   });
 
+  // PR-P2b: failures that say nothing about the role. The stored health stays exactly as it was.
+  const SAYS_NOTHING = [
+    ["DevControl's clock", 'RequestTimeTooSkewed', 403, 'ROLE_CHECK_NOT_COMPLETED', "DevControl couldn't check your role because of a problem on DevControl's side, not a problem with your role. Your connection's health wasn't changed. Try again. If it keeps happening, contact support with the reference.", "DevControl couldn't check this role because of a problem on DevControl's side, not a problem with your role. Nothing was saved. Try again. If it keeps happening, contact support with the reference."],
+    ['an answer DevControl does not recognize', 'SomethingNew', 400, 'ROLE_CHECK_UNCONFIRMED', "AWS returned an error DevControl didn't recognize, so your role couldn't be checked. Your connection's health wasn't changed. Try again. If it keeps happening, contact support with the reference.", "AWS returned an error DevControl didn't recognize, so this role couldn't be checked. Nothing was saved. Try again. If it keeps happening, contact support with the reference."],
+  ] as const;
+  it.each(SAYS_NOTHING)('Check again, %s: 503 T4b/T5b with a reference; the stored health is unchanged', async (_label, name, status, code, message) => {
+    const who = await connected();
+    const before = await checksRow(who.orgId);
+    mockStsSend.mockRejectedValue(awsError(name, status));
+    const res = await checkAgain();
+    expect(res).toMatchObject({ status: 503, body: { success: false, code } });
+    expect(res.body.message).toBe(`${message} Reference: ${res.body.reference}.`);
+    const after = await checksRow(who.orgId);
+    for (const column of ['health_state', 'failing_since', 'lost_at', 'consecutive_role_failures', 'last_attempt_result', 'last_conclusive_at', 'last_ok_at']) {
+      expect([column, after[column]]).toEqual([column, before[column]]);
+    }
+  });
+  it.each(SAYS_NOTHING)('Connect, %s: 503 T4/T5 with a reference; nothing is saved', async (_label, name, status, code, _again, message) => {
+    const who = await insertOrg();
+    actAs(who);
+    mockStsSend.mockRejectedValue(awsError(name, status));
+    const res = await connect(roleArnFor(uniqueAccountId()));
+    expect(res).toMatchObject({ status: 503, body: { success: false, code } });
+    expect(res.body.message).toBe(`${message} Reference: ${res.body.reference}.`);
+    expect(await connectionOf(who.orgId)).toBeUndefined();
+  });
+  it('Check again on a connection with no External ID: 409 T7, no AWS call', async () => {
+    const who = await connected();
+    await pool.query(`UPDATE aws_accounts SET external_id = NULL WHERE org_id = $1`, [who.orgId]);
+    mockStsSend.mockClear();
+    const res = await checkAgain();
+    expect(res).toMatchObject({ status: 409, body: { success: false, code: 'EXTERNAL_ID_MISSING', message: "This connection is missing its External ID, so DevControl can't use its role. Contact us to set it up again." } });
+    expect(mockStsSend).not.toHaveBeenCalled();
+  });
+
   it('the connection replaced while checking: 409 CONNECTION_CHANGED (B6), nothing saved for either connection', async () => {
     const who = await connected();
     const before = await checksRow(who.orgId);
@@ -756,8 +790,7 @@ describe('Compute Optimizer PR-2: the computeOptimizer data (D1) and what Connec
 });
 
 describe('copy', () => {
-  it('B2 is the failed-discovery text', () => {
-    expect(DISCOVERY_FAILED_MESSAGE).toBe('Discovery could not complete. Check the AWS connection on the Connect AWS page, then try again.');
+  it('the already-connected text', () => {
     expect(ALREADY_CONNECTED_MESSAGE).toBe('This organization already has a connected AWS account. To disconnect or change accounts, contact us.');
   });
 });

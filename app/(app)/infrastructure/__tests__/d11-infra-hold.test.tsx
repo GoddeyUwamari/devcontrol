@@ -240,7 +240,7 @@ describe('D11 Infrastructure while held', () => {
         fireEvent.click(screen.getAllByRole('button', { name: /Scan now/ })[0])
         await waitFor(() => expect(toast.error).toHaveBeenCalledWith(Q9))
         expect(toast.error).toHaveBeenCalledTimes(1)
-        expect(toast.error).not.toHaveBeenCalledWith('Scan failed — check your AWS connection')
+        expect(toast.error).not.toHaveBeenCalledWith("The scan didn't finish. Try again in a few minutes.")
         expect(box(R21M1).text).toBe(`⚠️${R21M1}`)
       })
 
@@ -252,15 +252,15 @@ describe('D11 Infrastructure while held', () => {
         fireEvent.click(screen.getAllByRole('button', { name: /Sync AWS|Scan My AWS/ })[0])
         await waitFor(() => expect(toast.error).toHaveBeenCalledWith(Q9))
         expect(toast.error).toHaveBeenCalledTimes(1)
-        expect(toast.error).not.toHaveBeenCalledWith('Sync failed — check your AWS connection')
+        expect(toast.error).not.toHaveBeenCalledWith("The scan didn't finish. Try again in a few minutes.")
       })
     }
 
-    it('a 402 whose details.reason is something else: today\'s toast on both pages', async () => {
+    it('a 402 whose details.reason is something else: the server\'s own text (PR-P2b)', async () => {
       m.responses['POST /api/services/discover'] = reject(402, { ...heldBody(), details: { ...heldBody().details, reason: 'TIER_REQUIRED' } })
       await show(true)
       fireEvent.click(screen.getAllByRole('button', { name: /Scan now/ })[0])
-      await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Scan failed — check your AWS connection'))
+      await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Resource limit reached'))
       expect(toast.error).not.toHaveBeenCalledWith(Q9)
     })
   })

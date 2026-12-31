@@ -5,6 +5,8 @@
  * it records anything (aws-connection-fence.ts: no connection is never a pass).
  */
 
+import type { AwsFailureClass } from './aws-connection-failure';
+
 /** The stable code for "this organization has no eligible AWS connection". */
 export const AWS_NOT_CONNECTED_CODE = 'NOT_CONNECTED';
 
@@ -22,3 +24,20 @@ export const COST_ANALYSIS_NOT_CONNECTED_MESSAGE = 'Connect an AWS account befor
 
 /** A cost forecast asked for with no AWS connection (PR4a, approved copy). */
 export const FORECAST_NOT_CONNECTED_MESSAGE = 'Connect an AWS account before generating a forecast.';
+
+/**
+ * Why DevControl couldn't use the connection of an organization that has one (PR-P2b,
+ * approved copy), by classifyAwsFailure's class. Each is a reason shown inside an
+ * existing sentence.
+ */
+export const CONNECTION_BROKEN_REASON = "DevControl couldn't use its role in your AWS account";
+export const AWS_TEMPORARY_REASON = 'AWS was unavailable or limiting requests';
+export const DEVCONTROL_SIDE_REASON = "DevControl couldn't complete the AWS request";
+
+export function connectionUseReason(failureClass: AwsFailureClass): string {
+  if (failureClass === 'connection_broken') return CONNECTION_BROKEN_REASON;
+  return failureClass === 'temporary' ? AWS_TEMPORARY_REASON : DEVCONTROL_SIDE_REASON;
+}
+
+/** AI evidence only: Security Hub refused DevControl's role. */
+export const SECURITY_HUB_PERMISSION_REASON = "DevControl's role doesn't have permission to read Security Hub";

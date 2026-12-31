@@ -396,7 +396,7 @@ describe('E: a destination is checked again when it is used (real sockets)', () 
 
     const result = await (service as any).deliverReport(report, { pdf: Buffer.from('pdf') });
 
-    expect(result).toEqual({ emailSuccess: true, slackSuccess: false, error: 'Slack: Slack webhook destination not allowed' });
+    expect(result).toEqual({ emailSuccess: true, slackSuccess: false, error: expect.stringMatching(/^delivery_failed_slack DC-[A-Z]{12}$/) });
     expect(email).toHaveBeenCalledTimes(1);
     expect(request).toHaveBeenCalledTimes(1);
     // A connect to 10.0.0.5 would have been recorded by the network guard (checked after each test).

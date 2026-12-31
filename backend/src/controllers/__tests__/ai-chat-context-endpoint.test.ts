@@ -67,7 +67,8 @@ describe('GET /api/ai-chat/context -- no raw error details reach the user', () =
     expect(status).toHaveBeenCalledWith(500);
     expect(json).toHaveBeenCalledWith({ success: false, error: 'Failed to load AI context' });
     expect(JSON.stringify(json.mock.calls[0][0])).not.toMatch(/relation|aws_accounts|SELECT/);
-    expect(consoleError).toHaveBeenCalledWith('[AI Chat Controller] Context error:', RAW_DB_ERROR);
+    expect(consoleError).toHaveBeenCalledWith('[AI Chat Controller] Context error:', 'Error');
+    expect(JSON.stringify(consoleError.mock.calls)).not.toContain('relation'); // the name only, since PR-P2
   });
 
   it('re-review 4 M5: the body is a per-provider summary -- no evidence items, no untrusted text, no pre-budget copy', async () => {

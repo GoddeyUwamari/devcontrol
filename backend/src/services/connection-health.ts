@@ -10,15 +10,25 @@
  * clock.
  *
  * Contract:
- *   - Only a role-side refusal counts (role_refused: AccessDenied;
- *     role_not_found: NoSuchEntity; role_error: any other permanent refusal).
- *     A transient AWS failure or a failure on DevControl's own side is
- *     recorded as the last attempt and changes nothing else (D1-D2).
+ *   - Only a proven broken connection counts (role_refused: AccessDenied;
+ *     role_not_found: NoSuchEntity; role_error: AWS rejected the role ARN or External
+ *     ID itself), as classifyAwsFailure decides (aws-connection-failure.ts, PR-P2b).
+ *     A temporary AWS failure is recorded as the last attempt and changes nothing
+ *     else (D1-D2). A failure on DevControl's side, a refusal by one service and an
+ *     unconfirmed failure are not recorded at all.
+ *   - Each failure that counts has its own record (ClassifiedFailure): when it was and
+ *     what classifyAwsFailure called it. failing_since, the count and lost come from
+ *     those records alone (PR-P2b M4). A failure an earlier release stored has no
+ *     record, its cause can't be known, and it never counts: the next classified
+ *     failure of such a row is its first.
  *   - ok -> failing at the first role failure after a success (failing_since =
- *     that attempt); failing -> lost when, at a written failure, there have been
- *     at least LOST_MIN_FAILURES in a row AND failing_since is at least
- *     LOST_MIN_MS old (D1-D1). Any success -> ok, counters cleared. Lost never
- *     comes from a timer, only from evidence. Nothing here ever disconnects.
+ *     that attempt); failing -> lost when, at a written failure, there are at least
+ *     LOST_MIN_FAILURES records since the last success AND the first is at least
+ *     LOST_MIN_MS old (D1-D1). So lost always needs later, independent checks: a scan
+ *     or a Check again records at most one failure, whatever it retried, and one
+ *     failure alone is never lost (founder decision D3, 2026-12-29). Any success -> ok,
+ *     records cleared. Lost never comes from a timer, only from evidence. Nothing here
+ *     ever disconnects.
  *   - An attempt older than the last recorded one, or as old, changes nothing
  *     (monotonic: a slow writer never overwrites a newer result).
  *   - Display: no conclusive attempt yet -> not_checked_yet; the last
@@ -36,20 +46,39 @@ export type AssumeResult = 'ok' | 'role_refused' | 'role_not_found' | 'role_erro
 
 export const ASSUME_RESULTS: readonly AssumeResult[] = ['ok', 'role_refused', 'role_not_found', 'role_error', 'aws_unavailable', 'platform_unavailable'];
 
-/** The recorded result of an AssumeRole failure, by classifyAssumeRoleError's kind (connect-role-check.ts). */
-export const ASSUME_RESULT_FOR_KIND: Record<'platform' | 'trust_denied' | 'transient' | 'not_found' | 'permanent', AssumeResult> = {
-  platform: 'platform_unavailable',
-  trust_denied: 'role_refused',
-  transient: 'aws_unavailable',
-  not_found: 'role_not_found',
-  permanent: 'role_error',
-};
-
 /** Results that count toward failing and lost. */
 const ROLE_FAILURES: ReadonlySet<AssumeResult> = new Set(['role_refused', 'role_not_found', 'role_error']);
 
 export function isRoleFailure(result: AssumeResult): boolean {
   return ROLE_FAILURES.has(result);
+}
+
+/** A failure that counts: only a connection_broken answer of classifyAwsFailure has a record. */
+export interface ClassifiedFailure {
+  at: Date;
+  result: Extract<AssumeResult, 'role_refused' | 'role_not_found' | 'role_error'>;
+}
+
+/** At most this many records are kept: the first one (failing_since) and the latest. The count stops here too. */
+export const MAX_CLASSIFIED_FAILURES = 50;
+
+const CLASSIFIED_AS = 'connection_broken';
+
+/** The records as they are stored, each naming its own class. */
+export const storedClassifiedFailures = (failures: readonly ClassifiedFailure[]) =>
+  failures.map(({ at, result }) => ({ at: at.toISOString(), result, class: CLASSIFIED_AS }));
+
+/** The records in a stored value, oldest first. Anything that is not exactly one is dropped: it never counts. */
+export function parseClassifiedFailures(stored: unknown): ClassifiedFailure[] {
+  if (!Array.isArray(stored)) return [];
+  return stored
+    .flatMap((entry): ClassifiedFailure[] => {
+      const { at, result, class: failureClass } = (entry ?? {}) as Record<string, unknown>;
+      const time = typeof at === 'string' ? new Date(at) : null;
+      if (!time || Number.isNaN(time.getTime()) || failureClass !== CLASSIFIED_AS || !isRoleFailure(result as AssumeResult)) return [];
+      return [{ at: time, result: result as ClassifiedFailure['result'] }];
+    })
+    .sort((a, b) => a.at.getTime() - b.at.getTime());
 }
 
 /** Conclusive: says something about the role (success, or a role-side refusal). */
@@ -89,15 +118,15 @@ export interface AssumeAttempt {
 }
 
 /**
- * The row after `attempt`, or null when the attempt is not newer than the last
- * recorded one (nothing is written).
+ * The row and its failure records after `attempt`, or null when the attempt is not newer
+ * than the last recorded one (nothing is written). `recorded`: the stored records.
  */
-export function nextHealth(prev: HealthRow, attempt: AssumeAttempt): HealthRow | null {
+export function nextHealth(prev: HealthRow, recorded: readonly ClassifiedFailure[], attempt: AssumeAttempt): { row: HealthRow; failures: ClassifiedFailure[] } | null {
   if (prev.last_attempt_at && attempt.at.getTime() <= prev.last_attempt_at.getTime()) return null;
   const base: HealthRow = { ...prev, last_attempt_at: attempt.at, last_attempt_result: attempt.result };
 
   if (attempt.result === 'ok') {
-    return {
+    const row: HealthRow = {
       ...base,
       last_conclusive_at: attempt.at,
       last_ok_at: attempt.at,
@@ -106,22 +135,25 @@ export function nextHealth(prev: HealthRow, attempt: AssumeAttempt): HealthRow |
       lost_at: null,
       consecutive_role_failures: 0,
     };
+    return { row, failures: [] };
   }
-  if (!isRoleFailure(attempt.result)) return base;
+  // Records from before the last success are over (a release that kept none may have written it).
+  const since = recorded.filter(({ at }) => !prev.last_ok_at || at.getTime() > prev.last_ok_at.getTime());
+  if (!isRoleFailure(attempt.result)) return { row: base, failures: since };
 
-  const failures = (prev.health_state === 'ok' || prev.health_state === null ? 0 : prev.consecutive_role_failures) + 1;
-  const failingSince = prev.health_state === 'failing' || prev.health_state === 'lost' ? prev.failing_since ?? attempt.at : attempt.at;
-  const lost =
-    prev.health_state === 'lost' ||
-    (failures >= LOST_MIN_FAILURES && attempt.at.getTime() - failingSince.getTime() >= LOST_MIN_MS);
-  return {
+  const all: ClassifiedFailure[] = [...since, { at: attempt.at, result: attempt.result as ClassifiedFailure['result'] }];
+  const failures = all.length > MAX_CLASSIFIED_FAILURES ? [all[0], ...all.slice(1 - MAX_CLASSIFIED_FAILURES)] : all;
+  const failingSince = failures[0].at;
+  const lost = failures.length >= LOST_MIN_FAILURES && attempt.at.getTime() - failingSince.getTime() >= LOST_MIN_MS;
+  const row: HealthRow = {
     ...base,
     last_conclusive_at: attempt.at,
     health_state: lost ? 'lost' : 'failing',
     failing_since: failingSince,
     lost_at: lost ? prev.lost_at ?? attempt.at : null,
-    consecutive_role_failures: failures,
+    consecutive_role_failures: failures.length,
   };
+  return { row, failures };
 }
 
 export type HealthDisplayState = 'ok' | 'failing' | 'lost' | 'not_checked_recently' | 'not_checked_yet';

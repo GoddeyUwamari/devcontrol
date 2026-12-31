@@ -273,7 +273,7 @@ export function ServiceHealthTable({ services, loading = false, rangeLabel, home
                   {/* Status Dot */}
                   <div
                     className={cn(
-                      "w-3 h-3 rounded-full",
+                      "w-3 h-3 shrink-0 rounded-full",
                       service.monitored === false
                         ? "bg-gray-300"
                         : service.status === 'healthy' && "bg-green-500",

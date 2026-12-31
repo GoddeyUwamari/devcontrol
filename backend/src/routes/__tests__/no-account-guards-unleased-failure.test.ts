@@ -28,7 +28,7 @@ import * as accountsRepository from '../../repositories/aws-accounts.repository'
 import { AWS_ACCOUNT_AMBIGUOUS_MESSAGE, AwsAccountAmbiguousError, hasEligibleAwsAccount } from '../../repositories/aws-accounts.repository';
 import { leaseTargetFor } from '../../services/scan-session';
 import { leaseHolder } from '../../services/scan-lease';
-import { DISCOVERY_FAILED_MESSAGE } from '../../services/discovery-job-messages';
+import { codedText } from '../../__tests__/helpers/aws-connection-errors';
 import { connectPlaceholderAccount, removePlaceholderAccounts } from '../../services/__tests__/helpers/scan-source';
 
 const harness = createRoleGateHarness('pr1-unleased');
@@ -126,7 +126,7 @@ afterAll(async () => {
 }, 30_000);
 
 describe('a connected organization with no account to lease: its failed scan is still recorded, unleased (review S-1)', () => {
-  it('(a) one eligible account whose role ARN names no account: Scan now records ONE failed job, no scan lease, today\'s 409 aws_not_connected', async () => {
+  it('(a) one eligible account whose role ARN names no account: Scan now records ONE failed job, no scan lease, 409 with the approved text', async () => {
     const org = await connectedOrg();
     await pool.query(`UPDATE aws_accounts SET role_arn = $1 WHERE org_id = $2`, [UNPARSEABLE_ROLE_ARN, org.orgId]);
     // AWS refuses an AssumeRole into a role ARN that names no account.
@@ -144,11 +144,11 @@ describe('a connected organization with no account to lease: its failed scan is 
     const { status, body } = await scanNow(org);
 
     expect(assume).toHaveBeenCalled();
-    expect(await discoveryJobs(org.orgId)).toEqual([{ status: 'failed', error_message: DISCOVERY_FAILED_MESSAGE, completed: true }]);
     expect(await leaseRows(org.orgId)).toEqual([]);
-    // Today's answer for a role failure (the AWS_NOT_CONNECTED prefix branch), not the PR1 refusal.
+    // The answer for a broken connection (PR-P2b), not the PR1 refusal.
     expect(status).toBe(409);
-    expect(body).toEqual({ error: 'aws_not_connected', message: 'Please connect your AWS account in Settings to run audits.' });
+    expect(body).toEqual({ success: false, code: 'connection_failed', error: expect.stringMatching(codedText('connection_failed')), reference: expect.any(String) });
+    expect(await discoveryJobs(org.orgId)).toEqual([{ status: 'failed', error_message: body.error, completed: true }]);
     // The failed job and the connection's health (written before PR1 too); nothing else.
     expect(await counts(org.orgId)).toEqual({ ...before, resource_discovery_jobs: 1, aws_connection_checks: before.aws_connection_checks + 1 });
   });
@@ -168,7 +168,7 @@ describe('a connected organization with no account to lease: its failed scan is 
     const { status, body } = await scanNow(org);
 
     expect(assume).not.toHaveBeenCalled();
-    expect(await discoveryJobs(org.orgId)).toEqual([{ status: 'failed', error_message: DISCOVERY_FAILED_MESSAGE, completed: true }]);
+    expect(await discoveryJobs(org.orgId)).toEqual([{ status: 'failed', error_message: expect.stringMatching(codedText('internal')), completed: true }]);
     expect(await leaseRows(org.orgId)).toEqual([]);
     expect(status).toBe(409);
     expect(body).toEqual({ success: false, error: AWS_ACCOUNT_AMBIGUOUS_MESSAGE });

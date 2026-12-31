@@ -17,8 +17,10 @@
  * AssumeRole) and thrown as PlatformAwsCredentialsUnavailableError, never as
  * AWS_NOT_CONNECTED, so no caller tells a connected organization to reconnect.
  * Every other AssumeRole failure (an AccessDenied from the role's trust
- * policy or an ExternalId mismatch, a deleted role) is rethrown unchanged for
- * the caller to classify.
+ * policy or an ExternalId mismatch, a deleted role) is rethrown unchanged but
+ * marked (isAssumeRoleError), so classifyAwsFailure (aws-connection-failure.ts)
+ * can tell it from the failure of a call made with the role. Nothing else sets
+ * the mark: without it, no error can say a connection is broken.
  */
 import { STSClient, AssumeRoleCommand, type AssumeRoleCommandInput, type AssumeRoleCommandOutput } from '@aws-sdk/client-sts';
 
@@ -42,6 +44,18 @@ export class PlatformAwsCredentialsUnavailableError extends Error {
 
 export function isPlatformAwsCredentialsUnavailable(err: unknown): err is PlatformAwsCredentialsUnavailableError {
   return err instanceof PlatformAwsCredentialsUnavailableError;
+}
+
+/** The errors sts:AssumeRole into an organization's role threw. In memory, on the error's identity: nothing logs or serializes it. */
+const assumeRoleErrors = new WeakSet<object>();
+
+/** Whether `error` came from assuming an organization's role, first time or refresh, and not from a call made with it. */
+export function isAssumeRoleError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && assumeRoleErrors.has(error);
+}
+
+function markAssumeRoleError(error: unknown): void {
+  if (typeof error === 'object' && error !== null) assumeRoleErrors.add(error);
 }
 
 /** Thrown by the SDK's credential providers (default chain, instance metadata, container metadata). */
@@ -96,12 +110,17 @@ function logSafeName(err: unknown): string {
  * sts:AssumeRole as the platform, on a new region-only STS client. `context`
  * names the caller in the log line; it must carry no secret. `abortSignal`,
  * when given, cancels the request (the SDK then rejects with an AbortError).
+ *
+ * `assertWorkspaceActive` is required (soft-delete PR 1): this is the one place a
+ * customer's role is assumed, first time or credential refresh, so a deleted
+ * workspace's role is refused here, before any client is built. Callers pass
+ * activeWorkspaceGuard (organizations/active-workspace.ts); its error is rethrown as is.
  */
 export async function assumeRoleAsPlatform(
   region: string,
   input: AssumeRoleCommandInput,
   context: string,
-  options: { abortSignal?: AbortSignal } = {}
+  options: { assertWorkspaceActive: () => Promise<void>; abortSignal?: AbortSignal }
 ): Promise<AssumeRoleCommandOutput> {
   // The local stack (DEVCONTROL_LOCAL_STACK=1, config/local-stack-guard.ts)
   // has no platform AWS identity by design: refuse before any client is
@@ -111,6 +130,7 @@ export async function assumeRoleAsPlatform(
     console.error(`[${PLATFORM_AWS_CREDENTIALS_UNAVAILABLE}] ${context}: AWS is disabled in the local stack`);
     throw new PlatformAwsCredentialsUnavailableError(new Error('AWS is disabled in the local stack'));
   }
+  await options.assertWorkspaceActive();
   try {
     const client = new STSClient({ region });
     const command = new AssumeRoleCommand(input);
@@ -123,7 +143,10 @@ export async function assumeRoleAsPlatform(
       console.error(`[${PLATFORM_AWS_IAM_DENIED}] ${context}: the platform's IAM policies refused sts:AssumeRole`, { region, name: logSafeName(err) });
       throw new PlatformAwsCredentialsUnavailableError(err);
     }
-    if (!isPlatformCredentialFailure(err)) throw err;
+    if (!isPlatformCredentialFailure(err)) {
+      markAssumeRoleError(err);
+      throw err;
+    }
     console.error(`[${PLATFORM_AWS_CREDENTIALS_UNAVAILABLE}] ${context}: platform AWS identity unavailable`, { region, name: logSafeName(err) });
     throw new PlatformAwsCredentialsUnavailableError(err);
   }

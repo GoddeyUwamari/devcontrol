@@ -7,7 +7,6 @@ import https from 'https';
 import fs from 'fs';
 import path from 'path';
 import helmet from 'helmet';
-import morgan from 'morgan';
 import routes from './routes';
 import apiKeysRouter from './routes/api-keys.routes'
 import webhooksRouter from './routes/webhooks.routes'
@@ -16,6 +15,9 @@ import githubAppWebhookRouter from './routes/github-app-webhook.routes'
 import githubAppConnectionRouter from './routes/github-app-connection.routes'
 import { errorHandler, notFoundHandler } from './middleware/error-handler';
 import { requestLogger } from './middleware/request-logger';
+import { developmentRequestLogger } from './middleware/development-request-logger';
+import { healthHandler } from './routes/health';
+import { requestLogContext } from './utils/request-log-context';
 import { corsMiddleware } from './middleware/cors';
 import { pool, testConnection } from './config/database';
 import { metricsMiddleware } from './middleware/metrics';
@@ -35,7 +37,9 @@ import { CustomComplianceService } from './services/custom-compliance.service';
 import { WebSocketServer } from './websocket/server';
 import { validateEnv } from './config/validateEnv';
 import { launchStackStateLine } from './services/launch-stack';
+import { keepRunningAfterLateQueries } from './services/late-query-guard';
 import { loadEnv } from './config/load-env';
+import { runtimeState, writeRuntimeState } from './config/runtime-state';
 import {
   isLocalStack,
   localDatabaseRoleRefusal,
@@ -61,12 +65,16 @@ import { createSloRoutes } from './routes/slo.routes';
 import { createDoraBenchmarksRoutes } from './routes/dora-benchmarks.routes';
 import { createSAMLRoutes } from './routes/saml.routes';
 import { createRemediationRoutes } from './routes/remediation.routes';
+import { createRemediationApprovalsRoutes } from './routes/remediation-approvals.routes';
 import { createComplianceRoutes } from './routes/compliance.routes'
 import observabilityRoutes from './routes/observability.routes';
 import observabilityAlarmsRoutes from './routes/observability-alarms.routes';
 import observabilityResourcesRoutes from './routes/observability-resources.routes';
 
 loadEnv();
+
+// A query on a released connection, refused and logged, does not stop the server. Every other unhandled error still does.
+keepRunningAfterLateQueries();
 
 // Validate environment variables before starting
 validateEnv();
@@ -76,7 +84,8 @@ console.log(launchStackStateLine());
 const app = express();
 app.set('trust proxy', 1); // Trust Nginx reverse proxy for correct client IP in rate limiting
 const PORT = process.env.PORT || 8080;
-const NODE_ENV = process.env.NODE_ENV || 'development';
+// Unset counts as production: only an explicit value turns a development behaviour on.
+const NODE_ENV = process.env.NODE_ENV || 'production';
 
 // Security middleware - Helmet with comprehensive configuration
 app.use(helmet({
@@ -124,10 +133,10 @@ applyBodyParsing(app);
 applyInputSanitizer(app);
 
 // Logging middleware
-if (NODE_ENV === 'development') {
-  app.use(morgan('dev'));
-}
+const developmentLogger = developmentRequestLogger(process.env.NODE_ENV);
+if (developmentLogger) app.use(developmentLogger);
 app.use(requestLogger);
+app.use(requestLogContext);
 
 // Metrics middleware
 app.use(metricsMiddleware);
@@ -139,24 +148,7 @@ app.use('/api', standardRateLimiter);
 app.use(metricsRoutes);
 
 // Health check endpoint
-app.get('/health', async (req, res) => {
-  try {
-    await pool.query('SELECT 1');
-    res.json({
-      status: 'ok',
-      timestamp: new Date().toISOString(),
-      database: 'connected',
-      environment: NODE_ENV,
-    });
-  } catch (error) {
-    res.status(500).json({
-      status: 'error',
-      timestamp: new Date().toISOString(),
-      database: 'disconnected',
-      environment: NODE_ENV,
-    });
-  }
-});
+app.get('/health', healthHandler(pool));
 
 // Runtime release-identity endpoint (release-lifecycle contract, Phase 3A).
 // Deliberately separate from /health: this reports which build is actually
@@ -222,6 +214,12 @@ console.log('[SAML SSO] Routes registered');
 // Auto-Remediation Workflows (Enterprise)
 app.use('/api/remediation', createRemediationRoutes(pool));
 console.log('[Remediation] Routes registered');
+
+// Remediation approvals (Auto-Remediation PR-1): separate from the legacy workflows above.
+// Pausing always works; the rest is Enterprise and 503 until REMEDIATION_APPROVALS_ENABLED
+// is "true" (config/remediation-approvals.ts). Applying is always refused.
+app.use('/api/remediation-approvals', createRemediationApprovalsRoutes());
+console.log('[Remediation approvals] Routes registered');
 
 // Legacy compliance report retirement stub only (HTTP 410) — the legacy
 // ComplianceEngineService scan/results API was retired in PR #94; see
@@ -294,10 +292,13 @@ const startServer = async () => {
     app.set('wsServer', wsServer);
 
     const onListening = () => {
+      // For the deploy check (deploy/verify-production-mode.ts); compiled builds only,
+      // whatever their mode, so a wrong one is reported and not just missing.
+      if (__filename.endsWith('.js')) writeRuntimeState(__dirname, runtimeState(RELEASE_SHA));
       console.log('='.repeat(50));
       console.log(`🚀 Platform Portal API Server`);
       console.log('='.repeat(50));
-      console.log(`Environment: ${NODE_ENV}`);
+      console.log(`Environment: ${process.env.NODE_ENV || 'not set'}`);
       console.log(`Protocol: ${protocol.toUpperCase()}`);
       console.log(`Port: ${PORT}`);
       console.log(`Health check: ${protocol}://localhost:${PORT}/health`);

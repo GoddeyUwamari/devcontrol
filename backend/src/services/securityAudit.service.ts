@@ -1,4 +1,6 @@
 import { pool } from '../config/database';
+import type { AuditErrorCode } from './audit-privacy';
+import { workspaceTagSql } from '../config/aws-account-scope';
 
 export type SecurityAuditAction =
   | 'security.scan.started'
@@ -11,15 +13,19 @@ export type SecurityAuditAction =
   | 'security.finding.dismissed'
   | 'security.finding.accepted_risk';
 
-export interface SecurityAuditEvent {
+interface SecurityAuditEventBase {
   organizationId: string;
-  action: SecurityAuditAction;
   /** The authenticated user who triggered the event, if any (absent for scan-lifecycle events). */
   actorId?: string;
   /** The account_security_findings.id this event is about, if any. */
   resourceId?: string;
-  metadata?: Record<string, unknown>;
 }
+
+/** A failed scan records a code only: never an error's message, which can be AWS's own text. */
+export type SecurityAuditEvent = SecurityAuditEventBase & (
+  | { action: Exclude<SecurityAuditAction, 'security.scan.failed'>; metadata?: Record<string, unknown> }
+  | { action: 'security.scan.failed'; metadata: { error_code: AuditErrorCode } }
+);
 
 /**
  * Small, explicit writer for security-domain audit events into the existing
@@ -40,7 +46,7 @@ export const securityAuditService = {
       // needs the same org-context tag every other RLS-gated write in this
       // codebase uses — see AccountSecurityFindingsRepository.withOrgClient.
       await client.query(
-        "SELECT set_config('app.current_organization_id', $1, false)",
+        workspaceTagSql(),
         [event.organizationId]
       );
       await client.query(

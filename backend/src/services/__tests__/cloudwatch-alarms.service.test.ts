@@ -10,6 +10,7 @@ import { DescribeAlarmsCommand, type CompositeAlarm, type MetricAlarm } from '@a
 
 jest.mock('../../config/database', () => ({ pool: { query: jest.fn() } }));
 jest.mock('../aws-client-factory.service', () => ({
+  ...jest.requireActual('../aws-client-factory.service'), // the real error class
   AWSClientFactory: { createClients: jest.fn() },
   assumedRoleSourceOf: jest.fn(),
 }));
@@ -27,6 +28,7 @@ import {
   type AlarmsResult,
 } from '../cloudwatch-alarms.service';
 import { projectMetricAlarm } from '../aws-response-projections';
+import { brokenConnectionError } from '../../__tests__/helpers/aws-connection-errors';
 
 const ORG_A = '00000000-0000-4000-8000-00000000000a';
 const ORG_B = '00000000-0000-4000-8000-00000000000b';
@@ -253,7 +255,7 @@ describe('CloudWatchAlarmsService', () => {
 
   it('(6) a failed role assumption for a connected organization is failed, never not_connected', async () => {
     useAccount(ORG_A, accountRow('row-x', ORG_A, ACCOUNT_A, 'eu-west-1'), {});
-    createClients.mockRejectedValue(new Error(`AWS_NOT_CONNECTED: org ${ORG_A} has not connected an AWS account`));
+    createClients.mockRejectedValue(brokenConnectionError());
     const result = await service().getAlarms(ORG_A);
     expectError(result, 'failed');
     expect(result.region).toBe('eu-west-1');

@@ -21,6 +21,7 @@ import { InfrastructureController } from '../infrastructure.controller';
 import awsCostService from '../../services/aws-cost.service';
 import { currentConnectionIdentity, withConnectionChange } from '../../services/aws-connection-fence';
 import { AWS_NOT_CONNECTED_CODE, AWS_NOT_CONNECTED_MESSAGE } from '../../services/aws-connection-messages';
+import { codedText } from '../../__tests__/helpers/aws-connection-errors';
 import { connectPlaceholderAccount, removePlaceholderAccounts } from '../../services/__tests__/helpers/scan-source';
 import { ensureSharedFixtureTable } from '../../routes/__tests__/shared-fixture-tables';
 
@@ -145,7 +146,7 @@ describe('sync-aws: the cost total is written only under the connection fence', 
       return { costs: COSTS, connection: stale! };
     });
     const result = await sync(orgId);
-    expect(result).toEqual({ status: 409, body: { success: false, code: AWS_NOT_CONNECTED_CODE, error: AWS_NOT_CONNECTED_MESSAGE } });
+    expect(result).toEqual({ status: 409, body: { success: false, code: 'connection_changed', error: expect.stringMatching(codedText('connection_changed')), reference: expect.any(String) } }); // still connected (PR-P2b B11)
     expect(await costRow(orgId)).toEqual({ cost: '1.00' });
   });
 
@@ -177,7 +178,7 @@ describe('sync-aws: the cost total is written only under the connection fence', 
       await change;
     }
     const result = await pending;
-    expect(result).toEqual({ status: 409, body: { success: false, code: AWS_NOT_CONNECTED_CODE, error: AWS_NOT_CONNECTED_MESSAGE } });
+    expect(result).toEqual({ status: 409, body: { success: false, code: 'connection_changed', error: expect.stringMatching(codedText('connection_changed')), reference: expect.any(String) } }); // still connected (PR-P2b B11)
     expect(await costRow(orgId)).toEqual({ cost: '1.00' });
   }, 30_000);
 });

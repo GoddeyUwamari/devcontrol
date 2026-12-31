@@ -166,7 +166,8 @@ describe('GET /api/aws/accounts -- external_id for the owner only', () => {
       expect(status).toBe(200);
       expect(headers.get('cache-control')).toBe(NO_STORE);
       expect(body.data).toHaveLength(1);
-      expect(body.data[0]).toMatchObject({ account_id: org.accountId, status: 'active' });
+      // PR-P (FD-11): a non-owner reads the account's last four digits.
+      expect(body.data[0]).toMatchObject({ account_id: `…${org.accountId.slice(-4)}`, status: 'active' });
       expect(body.data[0]).not.toHaveProperty('external_id');
       expect(text).not.toContain(org.externalId);
     }
