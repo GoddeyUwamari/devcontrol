@@ -5,12 +5,24 @@
  * and forms (ON-5 review M-2); a dismissal across the three forms. ON6-4 is in
  * routes/__tests__/c4b-on-6-boundary.test.ts.
  *
- * One AWS account is connected at a time: that is what is supported, and all that is tested.
+ * Which rows a scan sees is the database's rule (M8 V1-A), so the application runs as a role that
+ * row level security applies to, with 12-digit accounts. ON-6 ends the other account's findings
+ * among the rows it sees, which are the unattributed ones; attributed rows of another account are
+ * hidden from it and never ended, because that account may still be connected. Three cases:
+ *   1. a switch that clears aws_account_ref, as V1-A requires of a switch by hand;
+ *   2. a switch that doesn't: what happens then is V1-A's rule and today's keys, not ON-6's;
+ *   3. A and B connected side by side (as after V1-D).
+ *
+ * Serial (jest.serial-files.js): the accounts are UNIQUE in aws_accounts, and 3 takes keys off.
  */
 import { Pool } from 'pg';
 import { ISSUE_EC2_AWS_IDLE, ISSUE_EC2_IDLE_INSTANCE, ISSUE_EC2_RIGHTSIZING, ISSUE_EBS_UNATTACHED_VOLUME } from '../../config/optimization-rules';
 import { ACCOUNT_A, ACCOUNT_B, Ec2ScanWorld, recordStatements, type Ec2Seen, type StoredRow } from '../../services/__tests__/helpers/c4b-on-6-scan';
+import { allowTwoConnections, runAppAsRestrictedRole } from '../../services/__tests__/helpers/restricted-app-role';
 
+jest.setTimeout(30_000);
+
+/** The superuser's: seeds, and reads what is stored whoever may see it. */
 const pool = new Pool({
   host: process.env.DB_HOST || 'localhost', port: parseInt(process.env.DB_PORT || '5432'), database: process.env.DB_NAME || 'platform_portal',
   user: process.env.DB_USER || 'postgres', password: process.env.DB_PASSWORD || 'postgres',
@@ -49,17 +61,30 @@ const forms = (rows: StoredRow[]) => rows.map((row) => `${row.resource_id}:${row
 const of = (rows: StoredRow[], id: string) => rows.filter((row) => row.resource_id === id);
 const activeOf = async (org: string, id: string) => of(await world.active(org), id);
 const reopenedOf = (row: StoredRow) => row.metadata.ec2_rightsizing.reopened;
-/** A stored row as another one: another resource, region, status or metadata. */
-async function copy(row: StoredRow, changes: { resource?: string; region?: string; status?: string; metadata?: unknown }): Promise<string> {
+/** A stored row as another one: another resource, region or status, or as stored before V1-A. */
+async function copy(row: StoredRow, changes: { resource?: string; region?: string; status?: string; unattributed?: true }): Promise<string> {
   const { rows } = await pool.query(
-    `INSERT INTO cost_recommendations (organization_id, resource_id, resource_name, resource_type, issue, description, potential_savings, severity, aws_region, metadata, status)
-     SELECT organization_id, $2, resource_name, resource_type, issue, description, potential_savings, severity, $3, $4, $5 FROM cost_recommendations WHERE id = $1 RETURNING id`,
-    [row.id, changes.resource ?? row.resource_id, changes.region ?? row.aws_region, JSON.stringify(changes.metadata ?? row.metadata), changes.status ?? row.status]
+    `INSERT INTO cost_recommendations (organization_id, resource_id, resource_name, resource_type, issue, description, potential_savings, severity, aws_region, metadata, status, aws_account_ref)
+     SELECT organization_id, $2, resource_name, resource_type, issue, description, potential_savings, severity, $3, metadata, $4, $5 FROM cost_recommendations WHERE id = $1 RETURNING id`,
+    [row.id, changes.resource ?? row.resource_id, changes.region ?? row.aws_region, changes.status ?? row.status, changes.unattributed ? null : row.aws_account_ref]
   );
   return rows[0].id;
 }
 const byId = async (org: string, id: string) => (await world.rows(org)).find((row) => row.id === id);
 const detectionsOf = async (org: string) => (await pool.query('SELECT * FROM cost_finding_detections WHERE organization_id = $1 ORDER BY resource_id, issue', [org])).rows;
+
+/** A row, or a last detection, for each account, by V1-A's reference. */
+const attributedTo = <T extends { aws_account_ref: string | null }>(rows: T[], reference: string) => rows.filter((row) => row.aws_account_ref === reference);
+/** Everything stored of the organization that carries this reference, byte for byte. */
+const storedOf = async (org: string, reference: string) => JSON.stringify([attributedTo(await world.rows(org), reference), attributedTo(await detectionsOf(org), reference)]);
+
+let refA: string;
+let refB: string;
+let dropRole: () => Promise<void>;
+beforeAll(async () => {
+  dropRole = await runAppAsRestrictedRole(pool, 'on6_identity');
+  [refA, refB] = [await world.referenceTo(ACCOUNT_A), await world.referenceTo(ACCOUNT_B)];
+});
 
 let logged: string[];
 beforeEach(() => {
@@ -71,20 +96,21 @@ beforeEach(() => {
 afterEach(() => {
   jest.restoreAllMocks();
   // ON6-4's console rule, on every scan of this file.
-  for (const secret of [ACCOUNT_A, ACCOUNT_B, 'c4b_server_identity', 'f1_default']) expect(logged.join('\n')).not.toContain(secret);
+  for (const secret of [ACCOUNT_A, ACCOUNT_B, refA, refB, 'c4b_server_identity', 'f1_default']) expect(logged.join('\n')).not.toContain(secret);
 });
 afterAll(async () => {
   if (created.length > 0) {
     await world.cleanup(created);
     await pool.query('DELETE FROM organizations WHERE id = ANY($1)', [created]);
   }
+  await dropRole();
   await pool.end();
 });
 
 describe.each([['A\'s home region', HOME_A], ['another home region', 'eu-west-1']])('the account switches from A to B, B in %s', (_name, homeB) => {
-  const switchToB = (org: string) => world.connect(org, ACCOUNT_B, homeB);
+  const switchToB = (org: string, { cleared } = { cleared: true }) => world.switchAccount(org, ACCOUNT_B, homeB, { cleared });
 
-  it('ON6-1: no dismissal made under A suppresses a finding of B, for the same resource ids or others', async () => {
+  it.each([['aws_account_ref cleared', true], ['aws_account_ref not cleared', false]])('ON6-1, %s: no dismissal made under A suppresses a finding of B, for the same resource ids or others', async (_case, cleared) => {
     const org = await connected();
     await world.scan(org, FLEET);
     expect(forms(await world.active(org))).toEqual([
@@ -95,12 +121,12 @@ describe.each([['A\'s home region', HOME_A], ['another home region', 'eu-west-1'
     await world.scan(org, FLEET);
     expect(forms(await world.active(org))).toEqual([`${PLAIN}:${ISSUE_EC2_IDLE_INSTANCE}`]);
 
-    await switchToB(org);
+    await switchToB(org, { cleared });
     const statements = recordStatements();
     const other = { 'i-0eeeeeeeeeeeeeeee': FLEET[RS], 'i-0ffffffffffffffff': FLEET[AWS_IDLE], 'i-01111111111111111': FLEET[ENRICHED] };
     const { [PLAIN]: _plain, ...same } = FLEET;
     await world.scan(org, { ...same, ...other });
-    // (A's plain "Idle Instance" stays in a region B doesn't scan, as today: ON6-2.)
+    // (A's plain "Idle Instance" stays in a region B doesn't scan, as today (ON6-2), or is hidden from B.)
     const active = (await world.active(org)).filter((row) => row.resource_id !== PLAIN);
     expect(active.map((row) => row.resource_id).sort()).toEqual([...FORMS, ...Object.keys(other)].sort());
     expect(new Set(active.map(accountOf))).toEqual(new Set([ACCOUNT_B]));
@@ -128,6 +154,7 @@ describe.each([['A\'s home region', HOME_A], ['another home region', 'eu-west-1'
     ]);
 
     await switchToB(org);
+    expect((await world.rows(org)).map((row) => row.aws_account_ref)).toEqual(expect.not.arrayContaining([refA]));
     // A scan that found out nothing ends nothing.
     const before = JSON.stringify((await world.rows(org)).filter((row) => row.issue !== ISSUE_EBS_UNATTACHED_VOLUME));
     await world.repository.reconcileActiveRecommendations(org, [{ issue: ISSUE_EC2_RIGHTSIZING, success: false, recommendations: [] }], { homeRegion: homeB, awsAccountId: ACCOUNT_B }, undefined as any);
@@ -205,6 +232,68 @@ describe.each([['A\'s home region', HOME_A], ['another home region', 'eu-west-1'
     for (const { values } of keyed) expect(values).toEqual(expect.arrayContaining([org, b.awsAccountRowId]));
     const stored = await pool.query(`SELECT aws_account_id, compute_optimizer_readiness->>'readiness' AS readiness FROM aws_connection_checks WHERE organization_id = $1`, [org]);
     expect(Object.fromEntries(stored.rows.map((row) => [row.aws_account_id, row.readiness]))).toMatchObject({ [b.awsAccountRowId]: 'available' });
+  });
+
+  describe('a switch that does not clear aws_account_ref: V1-A hides A\'s attributed rows from B, and ON-6 ends none of them', () => {
+    it.each<[string, object, string]>([
+      ['the scan is complete', {}, 'pro'], ['the rightsizing read fails', { readFails: true }, 'pro'],
+      ['the plan no longer includes rightsizing', {}, 'starter'], ['the gate is off again', { gate: 'off' as const }, 'pro'],
+    ])('ON6-2: A\'s attributed rows stay as they were, unseen; A\'s rows from before V1-A end; %s', async (_case, options, plan) => {
+      const org = await connected();
+      await world.scan(org, FLEET);
+      await world.decide(org, 'DISMISSED', RS, AWS_IDLE);
+      await world.scan(org, FLEET);
+      expect((await world.rows(org)).map((row) => row.aws_account_ref)).toEqual(FORMS.concat(PLAIN).map(() => refA));
+      expect(attributedTo(await detectionsOf(org), refA)).toHaveLength(2);
+      const [rs] = of(await world.rows(org), RS);
+      const old = await copy(rs, { resource: 'i-before-v1a', region: 'ap-southeast-2', status: 'ACTIVE', unattributed: true });
+      const oldDecision = await copy(rs, { resource: 'i-before-v1a-dismissed', region: 'ap-southeast-2', unattributed: true });
+      const ofA = await storedOf(org, refA);
+
+      await pool.query('UPDATE organizations SET subscription_tier = $2 WHERE id = $1', [org, plan]);
+      await switchToB(org, { cleared: false });
+      await world.scan(org, { 'i-0eeeeeeeeeeeeeeee': { devcontrol: 'low' } }, options);
+      await world.scan(org, {}, options);
+      expect(await storedOf(org, refA)).toBe(ofA);
+      expect(attributedTo(await world.seen(org), refA)).toEqual([]);
+      expect(await byId(org, old)).toBeUndefined();
+      expect(await byId(org, oldDecision)).toMatchObject({ occurrence_ended_at: expect.any(Date) });
+    });
+
+    it('ON6-3: B reuses nothing of A\'s, neither dates, reopened line, decision nor last detection', async () => {
+      const org = await connected();
+      await world.scan(org, FLEET);
+      await world.decide(org, 'DISMISSED', ...FORMS);
+      await world.scan(org, FLEET);
+      const ofA = await storedOf(org, refA);
+
+      await switchToB(org, { cleared: false });
+      const switched = Date.now();
+      // Another recommended type than the one dismissed under A: within one account it would reopen.
+      await world.scan(org, { ...FLEET, [RS]: { aws: { recommends: 'm5.2xlarge' } } });
+      const ofB = await world.seen(org);
+      expect(ofB.map((row) => [row.resource_id, row.status, accountOf(row), row.aws_account_ref])).toEqual(FORMS.map((id) => [id, 'ACTIVE', ACCOUNT_B, refB]));
+      for (const row of ofB.filter((r) => FAMILY.includes(r.issue))) {
+        expect(row.metadata.ec2_rightsizing.first_found_at).toBe(row.metadata.ec2_rightsizing.evaluated_at);
+        expect(Date.parse(row.metadata.ec2_rightsizing.first_found_at)).toBeGreaterThanOrEqual(switched);
+        expect(row.metadata.ec2_rightsizing).not.toHaveProperty('reopened');
+      }
+      expect((await world.repository.getHiddenFindings(org)).items).toEqual([]);
+      await world.decide(org, 'DISMISSED', AWS_IDLE);
+      expect((await world.repository.getHiddenFindings(org)).items).toMatchObject([{ resourceId: AWS_IDLE, detection: { reason: 'not_checked_since', lastDetectedAt: null } }]);
+      expect(await storedOf(org, refA)).toBe(ofA);
+    });
+
+    // Not wanted: why V1-A requires the clearing step of a switch by hand. Gone when V1-D drops today's keys.
+    it('V1-A\'s known gap: A\'s hidden active row still holds today\'s key, so B\'s finding of the same instance and issue is not stored, without an error', async () => {
+      const org = await connected();
+      await world.scan(org, FLEET);
+      const ofA = await storedOf(org, refA);
+      await switchToB(org, { cleared: false });
+      await world.scan(org, { [RS]: FLEET[RS], 'i-0eeeeeeeeeeeeeeee': FLEET[RS] });
+      expect((await world.seen(org)).map((row) => row.resource_id)).toEqual(['i-0eeeeeeeeeeeeeeee']);
+      expect(await storedOf(org, refA)).toBe(ofA);
+    });
   });
 
   describe('ON6-5: within B\'s account', () => {
@@ -419,42 +508,124 @@ describe('what stays as it was', () => {
     expect(forms(await world.active(org))).toEqual([`${RS}:${ISSUE_EC2_RIGHTSIZING}`, `${AWS_IDLE}:${ISSUE_EC2_IDLE_INSTANCE}`]);
   });
 
-  it('other issues: a volume\'s dismissal and rows are untouched by an EC2 scan of either account', async () => {
+  // An issue ON-6 has no rule for: what decides is which rows the database shows the scan.
+  it('other issues, aws_account_ref cleared: a volume\'s dismissal and rows are untouched by an EC2 scan of either account', async () => {
     const org = await connected();
     await world.scan(org, FLEET, { volumes: ['vol-1', 'vol-2'] });
     await world.decide(org, 'DISMISSED', 'vol-1');
+    await world.switchAccount(org, ACCOUNT_B, HOME_A, { cleared: true });
     const dismissed = JSON.stringify(of(await world.rows(org), 'vol-1'));
-    await world.connect(org, ACCOUNT_B, HOME_A);
     await world.scan(org, FLEET, { volumes: ['vol-1', 'vol-2'] });
-    // Today's rule, which knows no account: the decision holds, the open one is refreshed.
+    // Today's rule for unattributed rows, which knows no account: the decision holds, the open one is refreshed.
     expect(JSON.stringify(of(await world.rows(org), 'vol-1'))).toBe(dismissed);
     expect((await world.active(org)).filter((row) => row.issue === ISSUE_EBS_UNATTACHED_VOLUME).map((row) => row.resource_id)).toEqual(['vol-2']);
   });
 
+  it('other issues, aws_account_ref not cleared: A\'s dismissal of a volume is A\'s, so B\'s own finding shows', async () => {
+    const org = await connected();
+    await world.scan(org, {}, { volumes: ['vol-1'] });
+    await world.decide(org, 'DISMISSED', 'vol-1');
+    const ofA = await storedOf(org, refA);
+    await world.switchAccount(org, ACCOUNT_B, HOME_A, { cleared: false });
+    await world.scan(org, {}, { volumes: ['vol-1'] });
+    expect((await world.seen(org)).map((row) => [row.resource_id, row.status, row.aws_account_ref])).toEqual([['vol-1', 'ACTIVE', refB]]);
+    expect(await storedOf(org, refA)).toBe(ofA);
+  });
+
   it('another organization with the same instances and account: never touched', async () => {
-    const [mine, other] = [await connected(), await connected()];
-    for (const org of [mine, other]) {
+    // One after the other: an account is connected to one organization at a time.
+    const scanned = async () => {
+      const org = await connected();
       await world.scan(org, FLEET);
       await world.decide(org, 'DISMISSED', RS);
-    }
+      return org;
+    };
+    const [other, mine] = [await scanned(), await scanned()];
     const before = JSON.stringify([await world.rows(other), await detectionsOf(other)]);
     await world.scan(mine, { [RS]: FLEET[AWS_IDLE], [AWS_IDLE]: FLEET[ENRICHED] });
-    await world.connect(mine, ACCOUNT_B, 'eu-west-1');
+    await world.switchAccount(mine, ACCOUNT_B, 'eu-west-1', { cleared: true });
     await world.scan(mine, FLEET);
     expect(JSON.stringify([await world.rows(other), await detectionsOf(other)])).toBe(before);
   });
 });
 
 // The application's DELETE grant on the table is a later admin migration's (202611051200): a scan must not depend on it.
-it('the last detection of another account\'s finding is cleared in place', async () => {
+it('the last detection of another account\'s finding, unattributed, is cleared in place', async () => {
   const org = await connected();
   await world.scan(org, FLEET);
   await world.decide(org, 'DISMISSED', RS);
   await world.scan(org, FLEET);
+  await world.switchAccount(org, ACCOUNT_B, HOME_A, { cleared: true });
   const statements = recordStatements();
-  await world.connect(org, ACCOUNT_B, HOME_A);
   await world.scan(org, {});
   expect(statements.some(({ sql }) => sql.includes('UPDATE cost_finding_detections'))).toBe(true);
   expect(statements.filter(({ sql }) => /DELETE FROM cost_finding_detections/.test(sql))).toEqual([]);
   expect(await detectionsOf(org)).toMatchObject([{ resource_id: RS, outcome: 'unknown', metadata: null, detected_at: null, description: null }]);
+});
+
+// Last: it takes today's keys off, and puts them back once its organizations are gone.
+describe.each([['A\'s home region', HOME_A], ['another home region', 'eu-west-1']])('A and B connected side by side (as after V1-D), B in %s', (_name, homeB) => {
+  let restoreKeys: () => Promise<void>;
+  beforeAll(async () => { restoreKeys = await allowTwoConnections(pool); });
+  afterAll(async () => {
+    const gone = created.splice(0);
+    await world.cleanup(gone);
+    await pool.query('DELETE FROM organizations WHERE id = ANY($1)', [gone]);
+    await restoreKeys();
+  });
+  const VOLUMES = { volumes: ['vol-1'] };
+
+  it('a scan of one account changes, ends, hides and reuses nothing of the other\'s, for the same resource ids', async () => {
+    const org = await connected();
+    await world.scan(org, FLEET, VOLUMES);
+    await world.decide(org, 'DISMISSED', RS, AWS_IDLE, 'vol-1');
+    await world.scan(org, FLEET, VOLUMES);
+    const ofA = await storedOf(org, refA);
+    expect(attributedTo(await detectionsOf(org), refA)).toHaveLength(3);
+
+    await world.connectBeside(org, ACCOUNT_B, homeB);
+    await world.scan(org, FLEET, VOLUMES);
+    // B's own finding of each, though A had dismissed three; dates and evidence are B's.
+    const ofB = await world.seen(org);
+    expect(ofB.map((row) => [row.resource_id, row.status, row.aws_account_ref])).toEqual([...FORMS, PLAIN, 'vol-1'].map((id) => [id, 'ACTIVE', refB]));
+    expect(new Set(ofB.map(accountOf))).toEqual(new Set([ACCOUNT_B, null]));
+    expect(JSON.stringify(ofB)).not.toContain(ACCOUNT_A);
+    for (const row of ofB.filter((r) => FAMILY.includes(r.issue))) {
+      expect(row.metadata.ec2_rightsizing.first_found_at).toBe(row.metadata.ec2_rightsizing.evaluated_at);
+      expect(row.metadata.ec2_rightsizing).not.toHaveProperty('reopened');
+    }
+    expect(await storedOf(org, refA)).toBe(ofA);
+
+    // B's decision, its reopening and a B with nothing left: all B's own.
+    await world.decide(org, 'DISMISSED', RS, ENRICHED);
+    await world.scan(org, { ...FLEET, [RS]: { aws: { recommends: 'm5.2xlarge' } } });
+    expect(reopenedOf(of((await world.seen(org)).filter((row) => row.status === 'ACTIVE'), RS)[0])).toMatchObject({ kind: 'recommended_type', from: 'm5.large' });
+    await world.scan(org, {});
+    expect((await world.seen(org)).filter((row) => row.status === 'ACTIVE' || row.occurrence_ended_at === null)).toEqual([]);
+    expect(await storedOf(org, refA)).toBe(ofA);
+
+    // And the other way round.
+    const leftOfB = await storedOf(org, refB);
+    world.use(org, ACCOUNT_A);
+    await world.scan(org, { [RS]: { aws: { recommends: 'm5.2xlarge' } } });
+    const [reopened] = (await world.seen(org)).filter((row) => row.status === 'ACTIVE');
+    expect(reopened).toMatchObject({ resource_id: RS, aws_account_ref: refA });
+    expect(reopenedOf(reopened)).toMatchObject({ kind: 'recommended_type', from: 'm5.large' });
+    expect(await storedOf(org, refB)).toBe(leftOfB);
+  });
+
+  it('an unattributed finding of A\'s is seen by neither account and ended by neither: A is still connected', async () => {
+    const org = await connected();
+    await world.scan(org, FLEET);
+    const [rs] = await activeOf(org, RS);
+    const old = [await copy(rs, { resource: 'i-before-v1a', unattributed: true }), await copy(rs, { resource: 'i-before-v1a-dismissed', status: 'DISMISSED', unattributed: true })];
+    const before = JSON.stringify(await Promise.all(old.map((id) => byId(org, id))));
+    await world.connectBeside(org, ACCOUNT_B, homeB);
+    for (const account of [ACCOUNT_B, ACCOUNT_A]) {
+      world.use(org, account);
+      await world.scan(org, FLEET);
+      expect((await world.seen(org)).filter((row) => row.aws_account_ref === null)).toEqual([]);
+    }
+    expect(JSON.stringify(await Promise.all(old.map((id) => byId(org, id))))).toBe(before);
+  });
 });

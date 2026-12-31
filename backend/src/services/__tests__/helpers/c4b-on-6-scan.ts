@@ -1,12 +1,16 @@
 /**
- * Test helper (C4b-on ON-6): whole EC2 cost scans of an organization whose AWS account can change.
- * The real analyzeAllResources(), reconciliation, scan lease, connection fence and readiness store
- * run on the live database; the AWS clients are fakes and every other detector is stubbed. No
- * network. Not a test file itself.
+ * Test helper (C4b-on ON-6): whole EC2 cost scans of an organization whose AWS account can change,
+ * or that has two. The real analyzeAllResources(), reconciliation, scan lease, connection fence and
+ * readiness store run on the live database, on the application's own pool: what a scan sees is what
+ * the database shows that pool's role (restricted-app-role.ts). The world's own pool is a
+ * superuser's: it makes the connections, as support does by hand, and reads what is really stored.
+ * The AWS clients are fakes and every other detector is stubbed. No network. Not a test file itself.
  *
- * Documentation placeholder accounts only.
+ * Documentation placeholder accounts only. They are stored as aws_accounts.account_id, which is
+ * UNIQUE, so only serial files (jest.serial-files.js) can use this.
  */
 import { Client, type Pool, type PoolClient } from 'pg';
+import { runWithAwsAccount } from '../../../config/aws-account-scope';
 import { pool as appPool } from '../../../config/database';
 import { ISSUE_EBS_UNATTACHED_VOLUME } from '../../../config/optimization-rules';
 import * as rightsizingRule from '../../../config/ec2-rightsizing-rule';
@@ -60,9 +64,12 @@ export interface ScanOptions {
 export interface StoredRow {
   id: string; resource_id: string; issue: string; status: string; aws_region: string; potential_savings: string;
   description: string; metadata: any; occurrence_ended_at: Date | null; created_at: Date;
+  /** V1-A's reference to the account the row belongs to; null: not attributed. */
+  aws_account_ref: string | null;
 }
 
 interface Connected { row: AwsAccountRow; accountId: string; region: string; lease: HeldLease }
+const connectionOf = ({ row, accountId }: Connected): RightsizingConnection => ({ awsAccountRowId: row.id, identity: awsConnectionIdentity(row), roleArn: row.role_arn!, awsAccountId: accountId });
 
 /** Every statement run from now on, on the application's pool (whose clients keep their own query function) and on any other. */
 export function recordStatements(): Array<{ sql: string; values: unknown[] }> {
@@ -85,45 +92,103 @@ export function recordStatements(): Array<{ sql: string; values: unknown[] }> {
 
 export class Ec2ScanWorld {
   readonly repository = new CostRecommendationsRepository();
-  private readonly connected = new Map<string, Connected>();
+  /** Per organization; the last one is the one that scans. */
+  private readonly connections = new Map<string, Connected[]>();
   private readonly original = { store: service.rightsizingStore, connectionFor: service.rightsizingConnectionFor };
 
-  constructor(private readonly pool: Pool) {}
+  constructor(private readonly admin: Pool) {}
+
+  /** The organization's first AWS account. The role is v2-ready. */
+  async connect(organizationId: string, accountId: string, region: string): Promise<void> {
+    await ensureSharedFixtureTable(this.admin, 'aws_accounts');
+    this.connections.set(organizationId, [await this.addConnection(organizationId, accountId, region)]);
+  }
 
   /**
-   * Connects the organization's one AWS account, replacing the one before it as a support-led
-   * switch does: another aws_accounts row, so another connection. The role is v2-ready.
+   * Replaces the organization's one account as a support-led switch does: another aws_accounts row, so
+   * another connection. `cleared`: with the step V1-A requires of it (database/migrations-admin/README.md,
+   * "Changing a workspace's AWS account in place"), in the same transaction.
    */
-  async connect(organizationId: string, accountId: string, region: string): Promise<void> {
-    await ensureSharedFixtureTable(this.pool, 'aws_accounts');
-    await this.pool.query('DELETE FROM aws_accounts WHERE org_id = $1', [organizationId]);
-    const { rows } = await this.pool.query(
-      `INSERT INTO aws_accounts (org_id, role_arn, account_id, external_id, region, connected_at, status)
-       VALUES ($1, $2, $3, 'placeholder-external-id', $4, NOW(), 'active')
-       RETURNING id, org_id, account_id, role_arn, external_id, region, nickname, status, connected_at`,
-      // The account is read from role_arn; account_id is UNIQUE across organizations, so it is a stand-in.
-      [organizationId, `arn:aws:iam::${accountId}:role/DevControlRole`, `on6-${organizationId.replace(/-/g, '').slice(0, 27)}`, region]
-    );
-    const row = rows[0] as AwsAccountRow;
-    const lease = await onTaggedConnection(this.pool, organizationId, (client) => acquireScanLease(
-      client, { organizationId, awsAccountId: accountId, scanKind: SCAN_KIND_DISCOVERY, connection: awsConnectionIdentity(row) }, 'on6-test', { ttlSeconds: 3600 }
-    ));
-    if (!lease) throw new Error('the scan lease of a test organization is already held');
-    this.connected.set(organizationId, { row, accountId, region, lease });
-    const connection = this.connectionOf(organizationId);
-    if (!(await databaseRightsizingReadinessStore(this.pool).savePolicy(organizationId, connection, { result: V2_COMPARE, at: new Date(), trigger: 'connect' }))) {
-      throw new Error('the test connection has no saved compare');
+  async switchAccount(organizationId: string, accountId: string, region: string, { cleared }: { cleared: boolean }): Promise<void> {
+    const replaced = await this.addConnection(organizationId, accountId, region, async (client) => {
+      if (cleared) {
+        const { rows: tables } = await client.query<{ name: string }>(
+          `SELECT attrelid::regclass::text AS name FROM pg_attribute JOIN pg_class c ON c.oid = attrelid
+           WHERE attname = 'aws_account_ref' AND NOT attisdropped AND c.relkind = 'r' AND c.relnamespace = 'public'::regnamespace`
+        );
+        if (tables.length !== 13) throw new Error(`the README names thirteen tables; ${tables.length} have the column`);
+        for (const { name } of tables) await client.query(`UPDATE ${name} SET aws_account_ref = NULL WHERE organization_id = $1`, [organizationId]);
+      }
+      await client.query('DELETE FROM aws_accounts WHERE org_id = $1', [organizationId]);
+    });
+    this.connections.set(organizationId, [replaced]);
+  }
+
+  /** A second account beside the first, as after V1-D (allowTwoConnections). It is the one that scans until use(). */
+  async connectBeside(organizationId: string, accountId: string, region: string): Promise<void> {
+    this.connections.get(organizationId)!.push(await this.addConnection(organizationId, accountId, region));
+  }
+
+  /** Which of the organization's two accounts scans, decides and reads from now on. */
+  use(organizationId: string, accountId: string): void {
+    const all = this.connections.get(organizationId)!;
+    this.connections.set(organizationId, [...all.filter((c) => c.accountId !== accountId), ...all.filter((c) => c.accountId === accountId)]);
+  }
+
+  private async addConnection(organizationId: string, accountId: string, region: string, before?: (client: PoolClient) => Promise<void>): Promise<Connected> {
+    const client = await this.admin.connect();
+    let row: AwsAccountRow;
+    try {
+      await client.query('BEGIN');
+      await before?.(client);
+      // An account is connected to one organization at a time: an earlier test's gives it up.
+      await client.query('DELETE FROM aws_accounts WHERE account_id = $1', [accountId]);
+      row = (await client.query(
+        `INSERT INTO aws_accounts (org_id, role_arn, account_id, external_id, region, connected_at, status)
+         VALUES ($1, $2, $3, 'placeholder-external-id', $4, NOW(), 'active')
+         RETURNING id, org_id, account_id, role_arn, external_id, region, nickname, status, connected_at`,
+        [organizationId, `arn:aws:iam::${accountId}:role/DevControlRole`, accountId, region]
+      )).rows[0];
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
     }
+    return runWithAwsAccount(accountId, async () => {
+      const lease = await onTaggedConnection(appPool, organizationId, (tagged) => acquireScanLease(
+        tagged, { organizationId, awsAccountId: accountId, scanKind: SCAN_KIND_DISCOVERY, connection: awsConnectionIdentity(row) }, 'on6-test', { ttlSeconds: 3600 }
+      ));
+      if (!lease) throw new Error('the scan lease of a test organization is already held');
+      const connected = { row, accountId, region, lease };
+      if (!(await databaseRightsizingReadinessStore(appPool).savePolicy(organizationId, connectionOf(connected), { result: V2_COMPARE, at: new Date(), trigger: 'connect' }))) {
+        throw new Error('the test connection has no saved compare');
+      }
+      return connected;
+    });
+  }
+
+  private current(organizationId: string): Connected {
+    return this.connections.get(organizationId)!.slice(-1)[0];
+  }
+
+  /** `fn` as the application runs it: about the only account, and with two, about the chosen one. */
+  inScope<T>(organizationId: string, fn: () => T): T {
+    return this.connections.get(organizationId)!.length > 1 ? runWithAwsAccount(this.current(organizationId).accountId, fn) : fn();
   }
 
   connectionOf(organizationId: string): RightsizingConnection {
-    const { row, accountId } = this.connected.get(organizationId)!;
-    return { awsAccountRowId: row.id, identity: awsConnectionIdentity(row), roleArn: row.role_arn!, awsAccountId: accountId };
+    return connectionOf(this.current(organizationId));
   }
 
   /** One scan of the connected account, recorded as a run. Returns the Compute Optimizer calls it made. */
-  async scan(organizationId: string, fleet: Record<string, Ec2Seen>, options: ScanOptions = {}): Promise<string[]> {
-    const { accountId, region, lease } = this.connected.get(organizationId)!;
+  scan(organizationId: string, fleet: Record<string, Ec2Seen>, options: ScanOptions = {}): Promise<string[]> {
+    return this.inScope(organizationId, () => this.scanCurrent(organizationId, fleet, options));
+  }
+
+  private async scanCurrent(organizationId: string, fleet: Record<string, Ec2Seen>, options: ScanOptions): Promise<string[]> {
+    const { accountId, region, lease } = this.current(organizationId);
     const calls: string[] = [];
     const arn = (id: string) => `arn:aws:ec2:${region}:${accountId}:instance/${id}`;
     const typeOf = (id: string) => fleet[id].type ?? 'm5.xlarge';
@@ -153,7 +218,7 @@ export class Ec2ScanWorld {
         };
       },
     };
-    service.rightsizingStore = databaseRightsizingReadinessStore(this.pool);
+    service.rightsizingStore = databaseRightsizingReadinessStore(appPool);
     service.rightsizingConnectionFor = () => this.connectionOf(organizationId);
     jest.spyOn(rightsizingRule, 'isEc2RightsizingEnabled').mockReturnValue(options.gate !== 'off');
     jest.spyOn(AWSClientFactory, 'createClients').mockResolvedValue({
@@ -178,14 +243,14 @@ export class Ec2ScanWorld {
     try {
       const { observations, riRecommendations, riSucceeded, homeRegion, awsAccountId } = await costOptimizationService.analyzeAllResources(organizationId);
       const { state, checks } = summarizeDetectors(observations, riSucceeded, riRecommendations);
-      const run = await this.pool.query(
+      const run = await onTaggedConnection(appPool, organizationId, (client) => client.query(
         `INSERT INTO cost_analysis_runs (organization_id, status, started_at, completed_at, lease_acquired_at, source, checks)
          VALUES ($1, $2, clock_timestamp(), clock_timestamp(), clock_timestamp(), 'manual', $3) RETURNING id`,
         [organizationId, state, JSON.stringify(checks)]
-      );
+      ));
       await this.repository.reconcileActiveRecommendations(organizationId, observations, { homeRegion: homeRegion!, awsAccountId }, lease, run.rows[0].id);
       // A failed read holds the next one back for 30 minutes (D5): the next scan of a test is after that.
-      if (options.readFails) await this.pool.query('UPDATE aws_connection_checks SET compute_optimizer_readiness = NULL WHERE organization_id = $1', [organizationId]);
+      if (options.readFails) await this.admin.query('UPDATE aws_connection_checks SET compute_optimizer_readiness = NULL WHERE organization_id = $1', [organizationId]);
     } finally {
       service.rightsizingStore = this.original.store;
       service.rightsizingConnectionFor = this.original.connectionFor;
@@ -193,27 +258,40 @@ export class Ec2ScanWorld {
     return calls;
   }
 
+  /** What is stored, whoever may see it. */
   async rows(organizationId: string): Promise<StoredRow[]> {
-    return (await this.pool.query('SELECT * FROM cost_recommendations WHERE organization_id = $1 ORDER BY resource_id, issue, created_at, id', [organizationId])).rows;
+    return (await this.admin.query('SELECT * FROM cost_recommendations WHERE organization_id = $1 ORDER BY resource_id, issue, created_at, id', [organizationId])).rows;
   }
 
   async active(organizationId: string): Promise<StoredRow[]> {
     return (await this.rows(organizationId)).filter((row) => row.status === 'ACTIVE');
   }
 
-  /** Decides every ACTIVE finding of these instances, as a customer does. */
+  /** What the database shows the application of it, for the account in scope. */
+  async seen(organizationId: string): Promise<StoredRow[]> {
+    return (await this.inScope(organizationId, () => onTaggedConnection(appPool, organizationId, (client) => client.query(
+      'SELECT * FROM cost_recommendations WHERE organization_id = $1 ORDER BY resource_id, issue, created_at, id', [organizationId]
+    )))).rows;
+  }
+
+  /** V1-A's reference to an account: what aws_account_ref holds on its rows. */
+  async referenceTo(accountId: string): Promise<string> {
+    return (await this.admin.query('SELECT aws_account_ref($1) AS ref', [accountId])).rows[0].ref;
+  }
+
+  /** Decides every ACTIVE finding of these instances that the application sees, as a customer does. */
   async decide(organizationId: string, status: 'DISMISSED' | 'RESOLVED', ...resourceIds: string[]): Promise<void> {
-    const { rowCount } = await this.pool.query(
+    const { rowCount } = await this.inScope(organizationId, () => onTaggedConnection(appPool, organizationId, (client) => client.query(
       `UPDATE cost_recommendations SET status = $2, updated_at = clock_timestamp() WHERE organization_id = $1 AND status = 'ACTIVE' AND resource_id = ANY($3)`,
       [organizationId, status, resourceIds]
-    );
+    )));
     if (rowCount !== resourceIds.length) throw new Error(`decided ${rowCount} findings of ${resourceIds.length} instances`);
   }
 
   async cleanup(organizationIds: string[]): Promise<void> {
     for (const table of ['aws_connection_checks', 'aws_scan_leases', 'cost_analysis_runs']) {
-      await this.pool.query(`DELETE FROM ${table} WHERE organization_id = ANY($1)`, [organizationIds]);
+      await this.admin.query(`DELETE FROM ${table} WHERE organization_id = ANY($1)`, [organizationIds]);
     }
-    await this.pool.query('DELETE FROM aws_accounts WHERE org_id = ANY($1)', [organizationIds]);
+    await this.admin.query('DELETE FROM aws_accounts WHERE org_id = ANY($1)', [organizationIds]);
   }
 }
