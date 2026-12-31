@@ -4,7 +4,8 @@
 --   psql -v ON_ERROR_STOP=1 --single-transaction -d <database> -f 202612301200_remediation_execution_rollback.sql
 --
 -- REFUSES while any run exists: the columns and rules it removes are part of
--- what a run's record means. Order: BEFORE 202612251200's rollback.
+-- what a run's record means. Refuses too while any event names a connection:
+-- without the column, that event no longer says which one it is about. Order: BEFORE 202612251200's rollback.
 --
 -- Restores 202612251200's three guards word for word, its grants and trigger,
 -- drops the marked objects (never with CASCADE) and deletes the ledger row.
@@ -21,11 +22,21 @@ BEGIN
     RAISE EXCEPTION 'remediation_due_runs(integer) is missing or was not created by the paired migration -- refusing to proceed.';
   END IF;
 END $$;
-LOCK TABLE public.remediation_executions, public.remediation_step_claims, public.remediation_verifications IN ACCESS EXCLUSIVE MODE;
+-- Dropping the foreign key to aws_accounts needs this lock on it too.
+DO $$
+BEGIN
+  IF to_regclass('public.aws_accounts') IS NOT NULL THEN
+    LOCK TABLE public.aws_accounts IN ACCESS EXCLUSIVE MODE;
+  END IF;
+END $$;
+LOCK TABLE public.remediation_executions, public.remediation_step_claims, public.remediation_verifications, public.remediation_events IN ACCESS EXCLUSIVE MODE;
 DO $$
 BEGIN
   IF EXISTS (SELECT 1 FROM public.remediation_executions) THEN
     RAISE EXCEPTION 'remediation_executions holds rows -- refusing to roll back.';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.remediation_events WHERE aws_connection_id IS NOT NULL) THEN
+    RAISE EXCEPTION 'remediation_events holds rows that name an AWS connection -- refusing to roll back.';
   END IF;
 END $$;
 
@@ -112,6 +123,10 @@ BEGIN
   RETURN NEW;
 END $$;
 
+ALTER TABLE public.remediation_events
+  DROP CONSTRAINT IF EXISTS remediation_events_connection_fk,
+  DROP CONSTRAINT remediation_events_whose,
+  DROP COLUMN aws_connection_id;
 DROP INDEX public.remediation_executions_due_idx;
 ALTER TABLE public.remediation_executions
   DROP CONSTRAINT remediation_executions_lease,

@@ -1815,25 +1815,39 @@ No new table and no backfill. On that migration's tables it:
   an answer, so neither can be written ready-made;
 - adds `remediation_due_runs(limit)`, `SECURITY DEFINER`: ids of the runs due for
   the worker, across workspaces (each one's first before any one's second), and
-  nothing else. EXECUTE for `devcontrol` only.
+  nothing else. EXECUTE for `devcontrol` only;
+- adds `aws_connection_id` to `remediation_events` (E1): the AWS connection an
+  event is about when it has no approval, with a foreign key to
+  `aws_accounts (id, org_id)`, so it is one of the same workspace. A check then
+  requires an approval or a connection on every event except `pause.paused` and
+  `pause.resumed`. The key has no `ON DELETE`: a connection that this history
+  names can't be deleted before the history is (`remediation_purge`). Where
+  `aws_accounts` doesn't exist (CI's bootstrap) the key is skipped with a notice.
 
 It refuses, with nothing applied, as a non-superuser, when the guards are missing
-or not marked by `202612251200`, or when its function already exists. One
+or not marked by `202612251200`, when its function already exists, when
+`aws_accounts` lacks the index `202611111200` puts on it, or when an event already
+stored has no approval and is not a pause or a resume. One
 transaction, as `postgres`, 5 s lock timeout and 5 s statement timeout. After its
-read-only checks, one statement takes every table lock: ACCESS EXCLUSIVE on
-`remediation_executions`, `remediation_step_claims` and
-`remediation_verifications`, in that order, briefly. The rollback does the same.
+read-only checks it takes every table lock, briefly: SHARE ROW EXCLUSIVE on
+`aws_accounts` (it can still be read), then in one statement ACCESS EXCLUSIVE on
+`remediation_executions`, `remediation_step_claims`, `remediation_verifications`
+and `remediation_events`, in that order. The rollback does the same, with ACCESS
+EXCLUSIVE on `aws_accounts` too, because it drops the foreign key.
 Because the two timeouts are equal, a run blocked by another session reports
 `canceling statement due to statement timeout`, not a lock timeout. It means the
 same: a lock was not free within 5 s and nothing was applied. Try again later.
 
 **Apply it before the release that carries the worker is switched on.** Either
 order is safe while `ENABLE_AUTOMATED_REMEDIATION` is off: until it is applied the
-worker logs that it is idle.
+worker logs that it is idle, and pausing, resuming and approving work as before.
+Setting up, checking or removing the remediation role fails until then, with
+nothing stored, because its history needs the new column.
 
 ### Rollback
 
 `202612301200_remediation_execution_rollback.sql`, manual only, as `postgres`, in
 one transaction, **before** `202612251200`'s rollback. It refuses while any run
-exists, restores the three guards, the trigger and the grants exactly, never uses
+exists, or any event that names a connection (one is written as soon as an owner
+sets up the role), restores the three guards, the trigger and the grants exactly, never uses
 `CASCADE`, and deletes the `schema_migrations` row.

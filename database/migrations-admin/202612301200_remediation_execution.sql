@@ -25,6 +25,13 @@
 --     would query every workspace every few seconds. It answers ids only, and
 --     each workspace's first run before any workspace's second, so one with many
 --     runs never keeps another's out.
+--   * remediation_events.aws_connection_id (founder ruling E1, 2026-12-31): the
+--     connection an event is about, for one that has no approval to say so: a
+--     check, setup or removal of the remediation role. Every event has an approval
+--     or a connection, except a pause and a resume, which are the workspace's.
+--     Its foreign key keeps it in the event's workspace, and refuses to delete a
+--     connection its history still names. aws_accounts is not created by any
+--     migration here: as in 202611111200, the key is added only where it exists.
 --
 -- ADMINISTRATIVE (database/migrations-admin/README.md), one transaction, as
 -- postgres, PostgreSQL 14 and later. Refuses to run unless 202612251200's
@@ -51,10 +58,29 @@ BEGIN
   IF to_regprocedure('public.remediation_due_runs(integer)') IS NOT NULL THEN
     RAISE EXCEPTION 'remediation_due_runs(integer) already exists -- this migration creates it and refuses to proceed.';
   END IF;
+  IF to_regclass('public.aws_accounts') IS NOT NULL AND to_regclass('public.aws_accounts_id_org_uidx') IS NULL THEN
+    RAISE EXCEPTION 'aws_accounts_id_org_uidx does not exist (202611111200_create_aws_connection_checks first) -- refusing to proceed.';
+  END IF;
 END $$;
 
--- Every table lock this migration needs, taken once, in the order the application writes them.
-LOCK TABLE public.remediation_executions, public.remediation_step_claims, public.remediation_verifications IN ACCESS EXCLUSIVE MODE;
+-- Every table lock this migration needs, taken once, in the order the application uses them. aws_accounts can still be read.
+DO $$
+BEGIN
+  IF to_regclass('public.aws_accounts') IS NOT NULL THEN
+    LOCK TABLE public.aws_accounts IN SHARE ROW EXCLUSIVE MODE;
+  END IF;
+END $$;
+LOCK TABLE public.remediation_executions, public.remediation_step_claims, public.remediation_verifications, public.remediation_events IN ACCESS EXCLUSIVE MODE;
+
+DO $$
+DECLARE
+  n BIGINT;
+BEGIN
+  SELECT count(*) INTO n FROM public.remediation_events WHERE approval_id IS NULL AND event NOT IN ('pause.paused', 'pause.resumed');
+  IF n > 0 THEN
+    RAISE EXCEPTION '% remediation event(s) name no approval and are not a pause or a resume: whose they are is unknown -- refusing to proceed.', n;
+  END IF;
+END $$;
 
 ALTER TABLE public.remediation_executions
   ADD COLUMN lease_token       UUID,
@@ -64,6 +90,21 @@ ALTER TABLE public.remediation_executions
 CREATE INDEX remediation_executions_due_idx ON public.remediation_executions (next_run_at) WHERE state = 'running';
 COMMENT ON COLUMN public.remediation_executions.lease_token IS '[202612301200_remediation_execution] The worker that holds this run now; every write of a worker names it.';
 COMMENT ON COLUMN public.remediation_executions.next_run_at IS '[202612301200_remediation_execution] When a worker looks at this run again.';
+
+ALTER TABLE public.remediation_events
+  ADD COLUMN aws_connection_id UUID,
+  ADD CONSTRAINT remediation_events_whose CHECK (
+    approval_id IS NOT NULL OR aws_connection_id IS NOT NULL OR event IN ('pause.paused', 'pause.resumed'));
+COMMENT ON COLUMN public.remediation_events.aws_connection_id IS '[202612301200_remediation_execution] The AWS connection an event without an approval is about. NULL on a pause and a resume: they are the workspace''s.';
+DO $$
+BEGIN
+  IF to_regclass('public.aws_accounts') IS NULL THEN
+    RAISE NOTICE 'aws_accounts does not exist; the foreign key of remediation_events to it was skipped.';
+    RETURN;
+  END IF;
+  ALTER TABLE public.remediation_events ADD CONSTRAINT remediation_events_connection_fk
+    FOREIGN KEY (aws_connection_id, organization_id) REFERENCES public.aws_accounts (id, org_id);
+END $$;
 
 CREATE OR REPLACE FUNCTION public.remediation_execution_guard() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$

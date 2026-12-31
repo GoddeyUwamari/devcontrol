@@ -58,6 +58,9 @@ async function reapplyDependents(client: { query: (sql: string) => Promise<unkno
   await client.query(relaxed(R2_MIGRATION_SQL));
   await client.query(relaxed(CA_MIGRATION_SQL));
   await client.query(relaxed(RA_MIGRATION_SQL));
+  // Its foreign key needs the index 202611111200 puts on aws_accounts; a suite may have created the table after that ran.
+  await client.query(`DO $$ BEGIN IF to_regclass('public.aws_accounts') IS NOT NULL THEN
+    CREATE UNIQUE INDEX IF NOT EXISTS aws_accounts_id_org_uidx ON public.aws_accounts (id, org_id); END IF; END $$`);
   await client.query(relaxed(RE_MIGRATION_SQL));
 }
 const MARKER = '[202611141200_demo_workspace_foundation]';

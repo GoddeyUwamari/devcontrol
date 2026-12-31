@@ -251,17 +251,21 @@ export interface NewEvent {
   event: string;
   approvalId?: string;
   executionId?: string;
+  /** The AWS connection it is about, for an event that has no approval. A pause and a resume have neither. */
+  connectionId?: string;
   actor?: Actor;
   reason?: string;
   details?: Record<string, string | number | boolean>;
 }
 
 export async function insertEvent(db: Queryable, organizationId: string, e: NewEvent): Promise<void> {
+  // Named only when there is one, so pausing and approving also work before 202612301200 adds the column.
+  const [column, value] = e.connectionId === undefined ? ['', ''] : [', aws_connection_id', ', $10'];
   await db.query(
-    `INSERT INTO remediation_events (organization_id, approval_id, execution_id, event, actor_type, actor_user_id, actor_display_name, reason_code, details)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+    `INSERT INTO remediation_events (organization_id, approval_id, execution_id, event, actor_type, actor_user_id, actor_display_name, reason_code, details${column})
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9${value})`,
     [organizationId, e.approvalId ?? null, e.executionId ?? null, e.event, e.actor ? 'user' : 'system', e.actor?.userId ?? null, e.actor?.name ?? null,
-      e.reason ?? null, e.details ? JSON.stringify(e.details) : null]);
+      e.reason ?? null, e.details ? JSON.stringify(e.details) : null, ...(e.connectionId === undefined ? [] : [e.connectionId])]);
 }
 
 export interface EventRow { event: string; actorName: string | null; reason: string | null; createdAt: Date }

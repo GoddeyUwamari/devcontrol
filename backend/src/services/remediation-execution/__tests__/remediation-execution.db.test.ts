@@ -1383,6 +1383,9 @@ describe('the remediation role in DevControl (D-8, Q2)', () => {
     expect(await access.recheckAccess(deps, ws.id, ws.admin)).toMatchObject({ status: 'ready' });
     w.aws.role = undefined;
     expect(await access.recheckAccess(deps, ws.id, ws.owner)).toMatchObject({ status: 'assume_denied', statusCode: 'role_not_found' });
+    // Removed, set up and both checks: each says which connection's role it is about (E1).
+    expect((await admin.query(`SELECT event, reason_code AS reason, aws_connection_id::text AS connection FROM remediation_events WHERE organization_id = $1 ORDER BY seq`, [ws.id])).rows)
+      .toEqual(['removed', 'set_up', 'ready', 'assume_denied'].map((reason) => ({ event: 'role.checked', reason, connection: ws.accountRowId })));
     for (const role of ['member', 'viewer']) expect(await access.readAccess(deps, ws.id, role)).not.toHaveProperty('externalId');
     expect(w.writes).toEqual([]);
   });
