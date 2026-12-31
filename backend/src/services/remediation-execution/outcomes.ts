@@ -129,12 +129,13 @@ export function runView(run: RunRow) {
 
 /**
  * The run in short, for the list. `state` is the run's own, `code` the recorded
- * outcome (null while it runs), and `status` what they say together, as runView has
- * it. `snapshotId`: null when none is known, or AWS said it no longer has it.
+ * outcome (null while it runs), and `status` and `message` what they say together, as
+ * runView has them. `snapshotId`: null when none is known, or AWS said it no longer has it.
  */
 export function runSummary(run: RunRow) {
+  const { status, message } = outcomeOf(run);
   return {
-    state: run.state, status: outcomeOf(run).status, code: run.outcomeCode,
+    state: run.state, status, message, code: run.outcomeCode,
     snapshotId: run.snapshots.find((s) => s.state !== 'not_found')?.snapshotId ?? null,
     startedAt: run.startedAt, finishedAt: run.finishedAt,
     cancelledByPause: run.state === 'cancelled' && run.outcomeCode === 'paused',
