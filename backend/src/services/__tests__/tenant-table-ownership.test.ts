@@ -120,6 +120,9 @@ const EXPECTED_CORRECT = [
   'aws_connection_checks',
   // Anomalies PR-1 (admin migration 202612011200); behaviour as devcontrol in cost-anomalies.db.test.ts:
   'cost_anomaly_runs', 'cost_anomaly_days', 'cost_anomaly_status_history', 'cost_anomaly_credit_evidence',
+  // Auto-Remediation PR-1 (admin migration 202612251200); behaviour as devcontrol in remediation-approvals.db.test.ts:
+  'remediation_pause_states', 'remediation_access_roles', 'aws_org_remediation_external_ids', 'remediation_approvals',
+  'remediation_verifications', 'remediation_snapshots', 'remediation_events',
 ];
 
 /** The nine tables of C-G and devcontrol's exact privileges on each, derived from the application's statements. */

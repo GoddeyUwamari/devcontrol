@@ -65,6 +65,7 @@ import { createSloRoutes } from './routes/slo.routes';
 import { createDoraBenchmarksRoutes } from './routes/dora-benchmarks.routes';
 import { createSAMLRoutes } from './routes/saml.routes';
 import { createRemediationRoutes } from './routes/remediation.routes';
+import { createRemediationApprovalsRoutes } from './routes/remediation-approvals.routes';
 import { createComplianceRoutes } from './routes/compliance.routes'
 import observabilityRoutes from './routes/observability.routes';
 import observabilityAlarmsRoutes from './routes/observability-alarms.routes';
@@ -213,6 +214,12 @@ console.log('[SAML SSO] Routes registered');
 // Auto-Remediation Workflows (Enterprise)
 app.use('/api/remediation', createRemediationRoutes(pool));
 console.log('[Remediation] Routes registered');
+
+// Remediation approvals (Auto-Remediation PR-1): separate from the legacy workflows above.
+// Pausing always works; the rest is Enterprise and 503 until REMEDIATION_APPROVALS_ENABLED
+// is "true" (config/remediation-approvals.ts). Applying is always refused.
+app.use('/api/remediation-approvals', createRemediationApprovalsRoutes());
+console.log('[Remediation approvals] Routes registered');
 
 // Legacy compliance report retirement stub only (HTTP 410) — the legacy
 // ComplianceEngineService scan/results API was retired in PR #94; see
