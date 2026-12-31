@@ -30,7 +30,8 @@
 -- postgres, PostgreSQL 14 and later. Refuses to run unless 202612251200's
 -- guards are there.
 
-SET LOCAL lock_timeout = '3s';
+SET LOCAL lock_timeout = '5s';
+SET LOCAL statement_timeout = '5s';
 
 DO $$
 DECLARE
@@ -51,6 +52,9 @@ BEGIN
     RAISE EXCEPTION 'remediation_due_runs(integer) already exists -- this migration creates it and refuses to proceed.';
   END IF;
 END $$;
+
+-- Every table lock this migration needs, taken once, in the order the application writes them.
+LOCK TABLE public.remediation_executions, public.remediation_step_claims, public.remediation_verifications IN ACCESS EXCLUSIVE MODE;
 
 ALTER TABLE public.remediation_executions
   ADD COLUMN lease_token       UUID,
