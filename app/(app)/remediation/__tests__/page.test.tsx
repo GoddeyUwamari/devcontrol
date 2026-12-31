@@ -265,6 +265,27 @@ describe('approved and ended approvals', () => {
     await click(button('Revoke'))
     expect(made('POST', `${BASE}/approval-1/revoke`)).toHaveLength(1)
   })
+  const USED = 'This approval was already used, or it was revoked or cancelled. Approve again to apply. No change was made in AWS.'
+  const revokeWith = async (reply: Reply, after: Array<ReturnType<typeof approval>>) => {
+    const w = await show({ approvals: [approval()], replies: { [`POST ${BASE}/approval-1/revoke`]: reply } })
+    await openTab('Approved')
+    w.approvals = after
+    await click(button('Revoke'))
+  }
+  it.each([
+    ['stopped its instance', ended('stopped_by_devcontrol'), 'Stopped by DevControl'],
+    ['is being applied', applyingApproval(), 'Applying'],
+    ['was cancelled by a pause', approval({ status: 'voided', closedReason: 'paused', closedAt: ago(0) }), 'Cancelled: remediation was paused'],
+  ])('P3-2: revoking an approval that %s only shows its own row', async (_what, after, title) => {
+    await revokeWith(refuse(409, 'APPROVAL_NOT_USABLE', USED), [after])
+    expect(row()).toHaveTextContent(title)
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(document.body).not.toHaveTextContent(/already used|No change was made in AWS/)
+  })
+  it('P3-2: any other refusal of Revoke still says why', async () => {
+    await revokeWith(refuse(409, 'APPROVAL_EXPIRED', BACKEND_SENTENCE), [approval({ status: 'expired', closedReason: 'expired', closedAt: ago(0) })])
+    expect(screen.getByRole('alert')).toHaveTextContent(BACKEND_SENTENCE)
+  })
   it('S-1a: another admin can only revoke; a member can do nothing', async () => {
     await show({ approvals: [approval({ approvedByYou: false })] }, 'admin')
     await openTab('Approved')

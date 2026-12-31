@@ -250,6 +250,19 @@ function Fixes({ phone, role, connection, account, list }: {
     setMessage({ title: "Couldn't apply this fix", text: `${sentence ?? SOMETHING_WRONG}${stays}`, code, at: Date.now() })
   }
 
+  const revoke = (id: string) => act(async () => {
+    try {
+      await remediationApprovalsService.revoke(id)
+    } catch (error) {
+      if (failureOf(error).code !== 'APPROVAL_NOT_USABLE') throw error
+      // As in apply: its row says what happened, and the sentence would speak for that run too (P3-2).
+      logError('[Remediation] revoke refused', error)
+      const read = await queries.fetchQuery({ queryKey: [...APPROVALS_KEY, 'list'], queryFn: remediationApprovalsService.list, staleTime: 0 }).catch(() => null)
+      const current = read?.approvals.find((a) => a.id === id)
+      if (current) setTab(place(current).tab)
+    }
+  })
+
   const applyNow = async (id: string) => {
     setBusy(true)
     setMessage(null)
@@ -340,7 +353,7 @@ function Fixes({ phone, role, connection, account, list }: {
             <ApprovalRow
               key={approval.id} approval={approval} name={nameOf(approval)} now={now} phone={phone} busy={busy}
               onApply={canApply && approval.approvedByYou ? () => applyNow(approval.id) : null}
-              onRevoke={canApprove ? () => act(() => remediationApprovalsService.revoke(approval.id)) : null}
+              onRevoke={canApprove ? () => revoke(approval.id) : null}
               onReviewAgain={reviewAgain(approval)}
               onOpen={() => setOpen({ kind: 'applying', approvalId: approval.id })}
             />
