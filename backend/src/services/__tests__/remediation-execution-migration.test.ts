@@ -189,7 +189,7 @@ describe('with two connected accounts in one workspace, as devcontrol', () => {
     const owner = await insert(`INSERT INTO users (email, password_hash, full_name) VALUES ($1, 'x', 'Two Accounts')`, [`${id}@example.com`]);
     await q(`INSERT INTO organization_memberships (organization_id, user_id, role, joined_at, is_active) VALUES ($1, $2, 'owner', now(), true)`, [id, owner]);
     ws = { id, owner, connections: [await connect(id, '111122223333'), await connect(id, '444455556666')] };
-    elsewhere = await connect(await org(), '777788889999');
+    elsewhere = await connect(await org(), '777777777777');
     await q(`SELECT set_config('app.current_organization_id', $1, true)`, [id]);
     await q('SET LOCAL ROLE devcontrol');
     await expect(accounts.findEligibleAwsAccount({ query: q }, id)).rejects.toBeInstanceOf(accounts.AwsAccountAmbiguousError);
@@ -285,7 +285,7 @@ describe('with two connected accounts in one workspace, as devcontrol', () => {
     const [a, b] = ws.connections;
     for (const [connection, account, want] of [
       [a, '111122223333', 'allowed'], [b, '444455556666', 'allowed'], [a, '444455556666', 'RM004'], [b, '111122223333', 'RM004'],
-      [elsewhere, '777788889999', 'RM004'], [a, '777788889999', 'RM004'], ['00000000-0000-4000-8000-0000000000aa', '111122223333', 'RM004'],
+      [elsewhere, '777777777777', 'RM004'], [a, '777777777777', 'RM004'], ['00000000-0000-4000-8000-0000000000aa', '111122223333', 'RM004'],
     ]) expect([connection, account, await outcome(APPROVAL, [ws.id, connection, account, ws.owner])]).toEqual([connection, account, want]);
   });
 
