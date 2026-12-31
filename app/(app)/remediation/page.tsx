@@ -7,6 +7,7 @@ import { PlanLoadingState, WorkspaceLoadError } from '@/components/plan/plan-sta
 import { isLowActivityFinding } from '@/lib/finding-display'
 import { useCurrentRole } from '@/lib/hooks/use-current-role'
 import { usePlan } from '@/lib/hooks/use-plan'
+import { PLAN_DISPLAY_NAME } from '@/lib/plan/plan-names'
 import { SEE_PLANS, tierRequiredOf } from '@/lib/plan/tier-required'
 import { usePlanNotice } from '@/lib/plan/use-plan-notice'
 import { logError } from '@/lib/safe-log'
@@ -86,8 +87,8 @@ export default function RemediationPage() {
         {accounts.data?.connection === 'not_connected' ? <NotConnectedCard /> : (
           <section style={{ ...CARD, padding: '48px 24px', textAlign: 'center' }}>
             <div style={{ width: 48, height: 48, borderRadius: 12, background: '#F1F5F9', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 16px' }}><Icon size={24} color="#64748B">{LOCK}</Icon></div>
-            <h2 style={{ margin: '0 0 4px', fontSize: 14, fontWeight: 600 }}>{planNotice?.text ?? 'Available on Enterprise'}</h2>
-            {!planNotice && <p style={{ margin: 0, fontSize: 13, color: '#475569', lineHeight: 1.55 }}>Auto-Remediation is part of the Enterprise plan.</p>}
+            <h2 style={{ margin: '0 0 4px', fontSize: 14, fontWeight: 600 }}>{planNotice?.text ?? `Available on ${PLAN_DISPLAY_NAME.enterprise}`}</h2>
+            {!planNotice && <p style={{ margin: 0, fontSize: 13, color: '#475569', lineHeight: 1.55 }}>Auto-Remediation is part of the {PLAN_DISPLAY_NAME.enterprise} plan.</p>}
             {planNotice?.note && <p style={{ margin: 0, fontSize: 13, color: '#475569' }}>{planNotice.note}</p>}
             {(!planNotice || planNotice.link) && <PrimaryLink {...(planNotice?.link ?? SEE_PLANS)} />}
           </section>
@@ -379,7 +380,7 @@ function Fixes({ phone, role, connection, account, list }: {
 // ─── Parts ──────────────────────────────────────────────────────────────────
 
 const Frame = ({ phone, children }: { phone: boolean; children: ReactNode }) => (
-  <div style={{ background: '#F8FAFC', minHeight: '100vh', fontFamily: 'Inter, system-ui, sans-serif', lineHeight: 'normal', letterSpacing: 'normal', color: '#0F172A' }}>
+  <div style={{ background: 'var(--app-page-bg)', minHeight: '100vh', fontFamily: 'Inter, system-ui, sans-serif', lineHeight: 'normal', letterSpacing: 'normal', color: '#0F172A' }}>
     <div style={{ maxWidth: 1320, margin: '0 auto', padding: phone ? '24px 16px 32px' : '36px 56px 56px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: phone ? 14 : 24 }}>{children}</div>
   </div>
 )

@@ -444,5 +444,5 @@ describePlanStates('/remediation', {
   reset: () => { vi.spyOn(tokenManager, 'getCurrentRole').mockReturnValue('owner'); serve(world()) },
   paidCalls: () => calls.filter((c) => c.url !== '/api/aws/accounts').length,
   content: 'Fixes DevControl can apply',
-  gate: 'Available on Enterprise',
+  gate: 'Available on Revenue Protection',
 })
