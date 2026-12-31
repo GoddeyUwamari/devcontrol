@@ -809,6 +809,45 @@ describe('a run works in the account its approval was given for, whatever other 
     expect(await code(w.apply())).toBe('APPROVAL_NOT_USABLE');
   });
 
+  const MORE_THAN_ONE = { statusCode: 409, code: 'MORE_THAN_ONE_ACCOUNT', message: 'Auto-Remediation works with one AWS account for now. No change was made in AWS.' };
+
+  it('the pre-check with two accounts: refused in the same words, reads no AWS and stores nothing (K-3b)', async () => {
+    const w = await (await World.create()).approve();
+    const second = secondAccount(w);
+    const reads = w.reads.length;
+    const check = () => service.previewPrecheck(w.deps, w.ws.id, w.approvalId);
+    await expect(check()).rejects.toMatchObject(MORE_THAN_ONE);
+    expect([w.reads.length, await w.events(), await w.approval()]).toEqual([reads, ['approval.created'], { status: 'approved', closed_reason: null }]);
+    const other = await World.create();
+    expect(await code(service.previewPrecheck(other.deps, other.ws.id, w.approvalId))).toBe('NOT_FOUND');
+    second.connected = false;
+    expect(await check()).toMatchObject({ passed: true, refusals: [] });
+    // Once used, "No change was made in AWS" may be untrue: it says that it was used.
+    await w.apply();
+    second.connected = true;
+    expect((await check()).refusals.map((r) => r.code)).toContain('approval_not_usable');
+  });
+
+  it('role setup and its check with two accounts: refused in the same words, nothing set up, no AWS call (K-3b)', async () => {
+    const w = await World.create();
+    const { ws, deps } = w;
+    await access.removeAccess(deps, ws.id, ws.owner);
+    const second = secondAccount(w);
+    const stored = async () => [
+      (await admin.query('SELECT id, status, last_checked_at FROM remediation_access_roles WHERE organization_id = $1 ORDER BY id', [ws.id])).rows, await w.events(), w.reads.length, w.assumed.length,
+    ];
+    const before = await stored();
+    await expect(access.setUpAccess(deps, ws.id, ws.owner)).rejects.toMatchObject(MORE_THAN_ONE);
+    for (const who of [ws.owner, ws.admin]) await expect(access.recheckAccess(deps, ws.id, who)).rejects.toMatchObject(MORE_THAN_ONE);
+    // Who may ask comes first.
+    expect(await code(access.setUpAccess(deps, ws.id, ws.admin))).toBe('FORBIDDEN');
+    expect(await code(access.recheckAccess(deps, ws.id, ws.member))).toBe('FORBIDDEN');
+    expect(await stored()).toEqual(before);
+    second.connected = false;
+    expect(await access.setUpAccess(deps, ws.id, ws.owner)).toMatchObject({ status: 'not_set_up' });
+    expect(await access.recheckAccess(deps, ws.id, ws.admin)).toMatchObject({ status: 'ready' });
+  });
+
   it("the connection is found by its id, in its own workspace, and only while active", async () => {
     const [ws, other] = [await fx.workspace(), await fx.workspace()];
     const find = (organizationId: string, id: string) => withOrgClient(app, organizationId, (db) => accounts.findEligibleAwsConnection(db, organizationId, id));
