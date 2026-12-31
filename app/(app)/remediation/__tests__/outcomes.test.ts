@@ -5,7 +5,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { fixedBody, inPlanName, keptSnapshot, OUTCOMES, outcomeOf, place } from '../_lib/outcomes'
+import { finishedSnapshot, fixedBody, inPlanName, keptSnapshot, OUTCOMES, outcomeOf, place } from '../_lib/outcomes'
 import { ago, approval, ended, HOUR } from './fixtures'
 import type { ListedApproval } from '@/lib/services/remediation-approvals.service'
 
@@ -61,6 +61,13 @@ describe('the snapshot line', () => {
   })
   it('is never called kept after a snapshot error', () => {
     expect(keptSnapshot({ code: 'snapshot_error', snapshotId: SNAP })).toBeNull()
+  })
+  it.each(['stopped_by_devcontrol', 'already_stopped', 'not_confirmed', 'reply_lost_stopped', 'became_active', 'stop_refused_throttled'])('L-1: %s comes after a finished snapshot', (code) => {
+    expect(finishedSnapshot({ status: 'any', code, snapshotId: SNAP })).toBe(SNAP)
+    expect(finishedSnapshot({ status: 'any', code, snapshotId: null })).toBeNull()
+  })
+  it.each(['snapshot_timeout', 'snapshot_error', 'snapshot_gone', 'snapshot_not_confirmed', 'paused', 'disconnected_before_stop', 'a_code_nobody_listed'])('L-1: %s does not prove the snapshot finished', (code) => {
+    expect(finishedSnapshot({ status: 'any', code, snapshotId: SNAP })).toBeNull()
   })
 })
 

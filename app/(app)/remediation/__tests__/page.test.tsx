@@ -10,7 +10,7 @@ import { axiosError, tierRequiredBody } from '@/lib/plan/__tests__/tier-required
 import { tokenManager } from '@/lib/services/auth.service'
 import RemediationPage from '../page'
 import {
-  ago, answer, applyingApproval, approval, BACKEND_SENTENCE, detailRun, ended, HOUR, idleFinding, MINUTE, preview, refuse, runHistory, world, type Reply, type World,
+  ago, answer, applyingApproval, approval, BACKEND_SENTENCE, detailRun, ended, HOUR, idleFinding, MINUTE, preview, refuse, run, runHistory, world, type Reply, type World,
 } from './fixtures'
 
 vi.mock('next/navigation', () => ({
@@ -103,6 +103,15 @@ describe('Main', () => {
     await waitFor(() => expect(activity).toHaveTextContent('AWS reported it stopped 4 minutes after the stop was sent'))
     expect(activity).toHaveTextContent('Approved and applied')
     expect(activity).toHaveTextContent('by Goddey · snapshot snap-0a1b2c3d taken first')
+  })
+  it('L-1: recent activity says a snapshot was taken first only once the run proves it finished', async () => {
+    const running = (id: string, status: string) => applyingApproval({ id, run: run({ state: 'running', status, code: null, finishedAt: null, snapshotId: `snap-${id}` }) })
+    await show({ approvals: [running('making', 'in_progress'), running('stopping', 'stop_accepted'), ended('snapshot_timeout', { snapshotId: 'snap-late' }, { id: 'late' })] })
+    const activity = screen.getByRole('region', { name: 'Recent activity' })
+    expect(within(activity).getAllByText('Approved and applied')).toHaveLength(3)
+    expect(activity).toHaveTextContent('snapshot snap-stopping taken first')
+    expect(activity).not.toHaveTextContent('snap-making')
+    expect(activity).not.toHaveTextContent('snap-late')
   })
   it('says a count is a minimum when the list was cut', async () => {
     await show({ approvals: [ended('stopped_by_devcontrol')], truncated: true })

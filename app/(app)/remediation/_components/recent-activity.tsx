@@ -4,7 +4,7 @@ import type { ReactNode } from 'react'
 import { useQueries } from '@tanstack/react-query'
 import type { ApprovalDetail, ListedApproval } from '@/lib/services/remediation-approvals.service'
 import { dateTime, dotted, minutesBetween, timeLeft } from '../_lib/model'
-import { keptSnapshot, place } from '../_lib/outcomes'
+import { finishedSnapshot, place } from '../_lib/outcomes'
 import { detailQuery } from '../_lib/queries'
 import { ENDED_TITLES } from './fix-rows'
 import { CARD, TONES } from './ui'
@@ -32,7 +32,7 @@ export function entriesOf(approval: ListedApproval, detail: ApprovalDetail | und
   }
   const entries: Entry[] = []
   if (run) {
-    const snapshot = keptSnapshot(run)
+    const snapshot = finishedSnapshot(run)
     entries.push({ at: run.startedAt, label: 'Approved and applied', color: '#334155', text: dotted(name, by, snapshot && `snapshot ${snapshot} taken first`) })
   }
   if (placed.tab !== 'applying' && run?.finishedAt) {

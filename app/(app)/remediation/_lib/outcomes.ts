@@ -109,6 +109,21 @@ export function keptSnapshot(run: { code: string | null; snapshotId: string | nu
   return run.code === 'snapshot_error' ? null : run.snapshotId
 }
 
+/** Outcomes the backend reaches only after AWS reported the snapshot completed (runner.ts, repeatChecksAndStop and later). */
+const AFTER_SNAPSHOT: ReadonlySet<string> = new Set([
+  'stopped_by_devcontrol', 'already_stopped', 'reply_lost_stopped', 'not_confirmed', 'could_not_confirm', 'reply_lost_not_confirmed',
+  'reply_lost_could_not_confirm', 'instance_gone', 'disconnected_after_stop', 'became_active',
+])
+
+/**
+ * The snapshot to say was "taken first", or null while nothing proves it finished (L-1). The list
+ * sends the ID as soon as AWS starts making it, so only a stop AWS accepted or an outcome that comes after it counts.
+ */
+export function finishedSnapshot({ status, code, snapshotId }: { status: string; code: string | null; snapshotId: string | null }): string | null {
+  const finished = status === 'stop_accepted' || (code !== null && (AFTER_SNAPSHOT.has(code) || code.startsWith('stop_refused_')))
+  return finished ? snapshotId : null
+}
+
 /** The body of an outcome with fixed text; null when the backend's sentence is the body. */
 export function fixedBody(outcome: Outcome, snapshotId: string | null): string | null {
   if (outcome.body === 'backend') return null
