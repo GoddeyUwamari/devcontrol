@@ -22,7 +22,7 @@
  * can tell it from the failure of a call made with the role. Nothing else sets
  * the mark: without it, no error can say a connection is broken.
  */
-import { STSClient, AssumeRoleCommand, type AssumeRoleCommandInput, type AssumeRoleCommandOutput } from '@aws-sdk/client-sts';
+import { STSClient, AssumeRoleCommand, GetCallerIdentityCommand, type AssumeRoleCommandInput, type AssumeRoleCommandOutput } from '@aws-sdk/client-sts';
 
 export const PLATFORM_AWS_CREDENTIALS_UNAVAILABLE = 'PLATFORM_AWS_CREDENTIALS_UNAVAILABLE';
 /** Log tag for an AssumeRole refused by a policy evaluated on the platform's side. */
@@ -150,4 +150,109 @@ export async function assumeRoleAsPlatform(
     console.error(`[${PLATFORM_AWS_CREDENTIALS_UNAVAILABLE}] ${context}: platform AWS identity unavailable`, { region, name: logSafeName(err) });
     throw new PlatformAwsCredentialsUnavailableError(err);
   }
+}
+
+// ---------------------------------------------------------------- remediation (Auto-Remediation PR-2)
+
+/** The session DevControl got is not in the account the approval names. */
+export class RemediationAccountMismatchError extends Error {
+  readonly code = 'REMEDIATION_ACCOUNT_MISMATCH';
+
+  constructor() {
+    super('REMEDIATION_ACCOUNT_MISMATCH: the session is not in the expected AWS account');
+    this.name = 'RemediationAccountMismatchError';
+  }
+}
+
+export interface RemediationRoleRequest {
+  /** DevControl's own remediation role, the only principal the customer's role trusts (Q3). */
+  platformRoleArn: string;
+  /** The customer's remediation role. Never the read role. */
+  roleArn: string;
+  externalId: string;
+  /** The approval's ID, so the customer's CloudTrail names it (Q4). A setup check, after which nothing is written, uses the role record's ID. */
+  sourceIdentity: string;
+  /** Narrows this one session to one call on one resource (D-10). Always sent. */
+  sessionPolicy: string;
+  accountId: string;
+}
+
+/** The one role a request may be for, as DevControl has it stored. */
+export type StoredRemediationRole = Pick<RemediationRoleRequest, 'platformRoleArn' | 'roleArn' | 'externalId' | 'accountId'>;
+
+/** The request names another role, account or External ID than the stored one, or none is stored. Never says which values. */
+export class RemediationRoleNotStoredError extends Error {
+  readonly code = 'REMEDIATION_ROLE_NOT_STORED';
+
+  constructor() {
+    super('REMEDIATION_ROLE_NOT_STORED: the request is not for the stored remediation role');
+    this.name = 'RemediationRoleNotStoredError';
+  }
+}
+
+export interface RemediationSession { accessKeyId: string; secretAccessKey: string; sessionToken: string }
+
+const REMEDIATION_STS_REGION = 'us-east-1';
+const REMEDIATION_SESSION_SECONDS = 900;
+const STS_TIMEOUT_MS = 15_000;
+
+function sessionOf(output: AssumeRoleCommandOutput): RemediationSession {
+  const c = output.Credentials;
+  if (!c?.AccessKeyId || !c.SecretAccessKey || !c.SessionToken) throw new Error('AssumeRole returned no credentials');
+  return { accessKeyId: c.AccessKeyId, secretAccessKey: c.SecretAccessKey, sessionToken: c.SessionToken };
+}
+
+/**
+ * The remediation session: platform identity, then DevControl's remediation
+ * role, then the customer's remediation role, then proof of the account.
+ *
+ * `storedRole` is required (founder ruling K-1): it reads the role stored for the
+ * account of the approval (or role record) `sourceIdentity` names. A request for any
+ * other role, account or External ID is refused here, before any client is built, so
+ * this function can assume nothing else, whatever its caller asks. It is the one
+ * exception to aws-credential-boundary.test.ts, which is pinned to it by name.
+ *
+ * A failure before the customer's role is DevControl's own and throws
+ * PlatformAwsCredentialsUnavailableError. A refusal by the customer's role is
+ * rethrown as is and NOT marked (isAssumeRoleError): this role is not the
+ * workspace's connection, so it must never make the connection read as broken.
+ */
+export async function assumeRemediationRole(
+  request: RemediationRoleRequest,
+  options: { assertWorkspaceActive: () => Promise<void>; storedRole: (sourceIdentity: string) => Promise<StoredRemediationRole | null> }
+): Promise<RemediationSession> {
+  const platformFailure = (cause: unknown) => {
+    console.error(`[${PLATFORM_AWS_CREDENTIALS_UNAVAILABLE}] remediation: DevControl's remediation role is unavailable`, { name: logSafeName(cause) });
+    return new PlatformAwsCredentialsUnavailableError(cause);
+  };
+  if (process.env.DEVCONTROL_LOCAL_STACK === '1') throw platformFailure(new Error('AWS is disabled in the local stack'));
+  await options.assertWorkspaceActive();
+  const stored = await options.storedRole(request.sourceIdentity);
+  if (!stored || stored.platformRoleArn !== request.platformRoleArn || stored.roleArn !== request.roleArn
+    || stored.externalId !== request.externalId || stored.accountId !== request.accountId) throw new RemediationRoleNotStoredError();
+
+  let platform: RemediationSession;
+  try {
+    platform = sessionOf(await new STSClient({ region: REMEDIATION_STS_REGION }).send(new AssumeRoleCommand({
+      RoleArn: request.platformRoleArn, RoleSessionName: 'devcontrol-remediation', DurationSeconds: REMEDIATION_SESSION_SECONDS,
+    }), { abortSignal: AbortSignal.timeout(STS_TIMEOUT_MS) }));
+  } catch (error: unknown) {
+    throw platformFailure(error);
+  }
+
+  let session: RemediationSession;
+  try {
+    session = sessionOf(await new STSClient({ region: REMEDIATION_STS_REGION, credentials: platform }).send(new AssumeRoleCommand({
+      RoleArn: request.roleArn, RoleSessionName: 'devcontrol-remediation', DurationSeconds: REMEDIATION_SESSION_SECONDS,
+      ExternalId: request.externalId, SourceIdentity: request.sourceIdentity, Policy: request.sessionPolicy,
+    }), { abortSignal: AbortSignal.timeout(STS_TIMEOUT_MS) }));
+  } catch (error: unknown) {
+    if (isPlatformIamDenial(error) || isPlatformCredentialFailure(error)) throw platformFailure(error);
+    throw error;
+  }
+
+  const identity = await new STSClient({ region: REMEDIATION_STS_REGION, credentials: session })
+    .send(new GetCallerIdentityCommand({}), { abortSignal: AbortSignal.timeout(STS_TIMEOUT_MS) });
+  if (identity.Account !== request.accountId) throw new RemediationAccountMismatchError();
+  return session;
 }

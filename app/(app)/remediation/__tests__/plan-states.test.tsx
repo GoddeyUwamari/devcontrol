@@ -19,7 +19,7 @@ vi.mock('@/lib/services/aws-accounts.service', () => ({
   default: { getAccountsAndConnection: async () => ({ accounts: [{ id: 1, status: 'active' }], connection: 'connected' }) },
 }))
 vi.mock('@/lib/services/remediation.service', () => ({
-  remediationService: { list, get, approve: vi.fn(), reject: vi.fn(), execute: vi.fn(), rollback: vi.fn() },
+  remediationService: { list, get, approve: vi.fn(), reject: vi.fn(), execute: vi.fn() },
 }))
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn(), back: vi.fn(), prefetch: vi.fn() }),

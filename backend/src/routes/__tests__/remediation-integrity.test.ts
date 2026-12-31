@@ -4,7 +4,7 @@
  * Policy under test:
  *   - POST /api/remediation (a draft: two database rows, no AWS call) is for
  *     member, admin and owner; a viewer is refused with 403.
- *   - approve, reject, execute and rollback stay admin/owner only.
+ *   - approve, reject and execute stay admin/owner only.
  *   - A referenced recommendation must belong to the caller's organization;
  *     another organization's is answered exactly like one that does not exist.
  *     It must also be a recommendation for the workflow's resource.
@@ -65,7 +65,7 @@ const ROLE_REFUSAL = {
   success: false,
   error: 'Only admins and owners can approve, reject, execute, or roll back remediation workflows.',
 };
-const LIFECYCLE_ACTIONS = ['approve', 'reject', 'execute', 'rollback'] as const;
+const LIFECYCLE_ACTIONS = ['approve', 'reject', 'execute'] as const;
 // A self-protection refusal: fixed text for the caller, the reason in the server log only.
 const SELF_PROTECTION_BODY = JSON.stringify({ success: false, error: "This action isn't allowed on this resource." });
 
@@ -597,12 +597,12 @@ describe('POST /api/remediation: who may create a draft', () => {
 });
 
 describe('lifecycle actions stay admin/owner only', () => {
-  it.each(['viewer', 'member'] as const)('refuses a %s on approve, reject, execute and rollback', async (role) => {
+  it.each(['viewer', 'member'] as const)('refuses a %s on approve, reject and execute', async (role) => {
     process.env.ENABLE_AUTOMATED_REMEDIATION = 'true';
     const pending = await insertWorkflow(home.orgId);
     const approved = await insertWorkflow(home.orgId, { status: 'approved' });
     const completed = await insertWorkflow(home.orgId, { status: 'completed', rollbackAvailable: true });
-    const targets = { approve: pending, reject: pending, execute: approved, rollback: completed };
+    const targets = { approve: pending, reject: pending, execute: approved };
     const before = await rowCounts(home.orgId);
 
     for (const action of LIFECYCLE_ACTIONS) {
@@ -651,7 +651,7 @@ describe('another organization’s workflow', () => {
       const pending = await insertWorkflow(other.orgId);
       const approved = await insertWorkflow(other.orgId, { status: 'approved' });
       const completed = await insertWorkflow(other.orgId, { status: 'completed', rollbackAvailable: true });
-      const targets = { approve: pending, reject: pending, execute: approved, rollback: completed };
+      const targets = { approve: pending, reject: pending, execute: approved };
       const snapshot = async () => [
         await workflowRow(pending.id),
         await workflowRow(approved.id),
@@ -680,117 +680,15 @@ describe('another organization’s workflow', () => {
   );
 });
 
-describe('rollback obeys the same safety boundary as execute', () => {
-  const completedWorkflow = (overrides: Parameters<typeof insertWorkflow>[1] = {}) =>
-    insertWorkflow(home.orgId, { status: 'completed', rollbackAvailable: true, ...overrides });
-
-  it.each(['admin', 'owner'] as const)('a %s’s rollback restarts the resource the workflow names', async (role) => {
+describe('there is no rollback (Q5: DevControl never starts an instance)', () => {
+  it.each(['admin', 'owner'] as const)('a %s’s rollback of a completed stop: 404, no AWS call, the workflow unchanged', async (role) => {
     process.env.ENABLE_AUTOMATED_REMEDIATION = 'true';
-    const { id, resourceId } = await completedWorkflow();
+    const { id } = await insertWorkflow(home.orgId, { status: 'completed', rollbackAvailable: true });
 
-    const response = await act(home, role, id, 'rollback');
+    const response = await sendAs(home.orgId, home[role], 'POST', `/${id}/rollback`, {});
 
-    expect(response.status).toBe(200);
-    const starts = awsCommands(StartInstancesCommand);
-    expect(starts).toHaveLength(1);
-    expect(starts[0].input.InstanceIds).toEqual([resourceId]);
-    for (const describe of awsCommands(DescribeInstancesCommand)) {
-      expect(describe.input.InstanceIds).toEqual([resourceId]);
-    }
-    expect((await workflowRow(id)).status).toBe('rolled_back');
-  });
-
-  it.each([undefined, 'false'])('takes no AWS action while the kill-switch is %p', async (flag) => {
-    if (flag !== undefined) process.env.ENABLE_AUTOMATED_REMEDIATION = flag;
-    const { id } = await completedWorkflow();
-
-    const response = await act(home, 'admin', id, 'rollback');
-
-    expect(response.status).toBe(400);
-    expect((await response.json()).error).toMatch(/^DRY_RUN_MODE:/);
+    expect(response.status).toBe(404);
     expectNoAwsCall();
-    expect((await workflowRow(id)).status).toBe('completed');
-  });
-
-  it('refuses a stored workflow whose action target differs from its resource_id', async () => {
-    process.env.ENABLE_AUTOMATED_REMEDIATION = 'true';
-    const { id } = await completedWorkflow({ actionParams: { resource_id: instanceId(), region: 'us-east-1' } });
-
-    const response = await act(home, 'admin', id, 'rollback');
-
-    expect(response.status).toBe(400);
-    expect((await response.json()).error).toMatch(/^REMEDIATION_BLOCKED:.*does not match its resource_id/);
-    expectNoAwsCall();
-    expect((await workflowRow(id)).status).toBe('completed');
-  });
-
-  it('refuses a workflow whose region is unknown with 409, reaching no AWS', async () => {
-    process.env.ENABLE_AUTOMATED_REMEDIATION = 'true';
-    const resourceId = instanceId();
-    const { id } = await completedWorkflow({ resourceId, actionParams: { resource_id: resourceId } });
-
-    const response = await act(home, 'admin', id, 'rollback');
-
-    expect(response.status).toBe(409);
-    expect((await response.json()).error).toMatch(/^REMEDIATION_BLOCKED: The workflow's resource region is unknown/);
-    expectNoAwsCall();
-    expect((await workflowRow(id)).status).toBe('completed');
-  });
-
-  it('binds a missing region from the inventory, then restarts the resource', async () => {
-    process.env.ENABLE_AUTOMATED_REMEDIATION = 'true';
-    const resourceId = instanceId();
-    await insertInventoryInstance(home.orgId, resourceId, 'eu-west-1');
-    const { id } = await completedWorkflow({ resourceId, actionParams: { resource_id: resourceId } });
-
-    const response = await act(home, 'admin', id, 'rollback');
-
-    expect(response.status).toBe(200);
-    expect(awsCommands(StartInstancesCommand)).toHaveLength(1);
-    const row = await workflowRow(id);
-    expect(row.action_params).toEqual(currentWorkflowParams({ resource_id: resourceId, region: 'eu-west-1' }));
-    expect(row.status).toBe('rolled_back');
-  });
-
-  it('cannot act on the self-protected instance', async () => {
-    process.env.ENABLE_AUTOMATED_REMEDIATION = 'true';
-    const { id, resourceId } = await completedWorkflow();
-    process.env.DEVCONTROL_PROD_INSTANCE_ID = resourceId;
-
-    const response = await act(home, 'admin', id, 'rollback');
-
-    expect(response.status).toBe(403);
-    expect(await response.text()).toBe(SELF_PROTECTION_BODY);
-    expectReasonLoggedOnly('rollback', 'DEVCONTROL_PROD_INSTANCE_ID');
-    expectNoAwsCall();
-    expect((await workflowRow(id)).status).toBe('completed');
-  });
-
-  it('cannot act for the self-protected organization', async () => {
-    process.env.ENABLE_AUTOMATED_REMEDIATION = 'true';
-    process.env.DEVCONTROL_OPERATIONAL_ORG_ID = home.orgId;
-    const { id } = await completedWorkflow();
-
-    const response = await act(home, 'admin', id, 'rollback');
-
-    expect(response.status).toBe(403);
-    expect(await response.text()).toBe(SELF_PROTECTION_BODY);
-    expectReasonLoggedOnly('rollback', 'DEVCONTROL_OPERATIONAL_ORG_ID');
-    expectNoAwsCall();
-  });
-
-  it('cannot start an instance tagged as DevControl infrastructure', async () => {
-    process.env.ENABLE_AUTOMATED_REMEDIATION = 'true';
-    instanceTags = [{ Key: 'App', Value: 'DevControl' }];
-    const { id, resourceId } = await completedWorkflow();
-
-    const response = await act(home, 'admin', id, 'rollback');
-
-    expect(response.status).toBe(403);
-    expect(await response.text()).toBe(SELF_PROTECTION_BODY);
-    expectReasonLoggedOnly('rollback', 'App=DevControl');
-    expect(awsCommands(DescribeInstancesCommand)[0].input.InstanceIds).toEqual([resourceId]);
-    expectNoAwsMutation();
     expect((await workflowRow(id)).status).toBe('completed');
   });
 });

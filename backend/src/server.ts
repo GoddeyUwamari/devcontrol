@@ -33,6 +33,7 @@ import { WeeklyAISummaryJob } from './jobs/weekly-ai-summary.job';
 import { CostAnomalyDailyJob } from './jobs/cost-anomaly-daily.job';
 import { GracePeriodEnforcementJob } from './jobs/grace-period-enforcement.job';
 import { GitHubAppEventsJob } from './jobs/github-app-events.job';
+import { RemediationExecutionJob } from './jobs/remediation-execution.job';
 import { CustomComplianceService } from './services/custom-compliance.service';
 import { WebSocketServer } from './websocket/server';
 import { validateEnv } from './config/validateEnv';
@@ -217,7 +218,8 @@ console.log('[Remediation] Routes registered');
 
 // Remediation approvals (Auto-Remediation PR-1): separate from the legacy workflows above.
 // Pausing always works; the rest is Enterprise and 503 until REMEDIATION_APPROVALS_ENABLED
-// is "true" (config/remediation-approvals.ts). Applying is always refused.
+// is "true" (config/remediation-approvals.ts). Applying also needs
+// ENABLE_AUTOMATED_REMEDIATION and the workspace on the allowlist.
 app.use('/api/remediation-approvals', createRemediationApprovalsRoutes());
 console.log('[Remediation approvals] Routes registered');
 
@@ -241,6 +243,9 @@ app.use(notFoundHandler);
 app.use(errorHandler);
 
 // Start server
+const REMEDIATION_SHUTDOWN_WAIT_MS = 10_000;
+let stopRemediationWorker: () => Promise<void> = async () => undefined;
+
 const startServer = async () => {
   try {
     // Test database connection
@@ -383,6 +388,11 @@ const startServer = async () => {
       // GITHUB_APP_RETENTION_MODE=delete). See jobs/github-app-events.job.ts.
       const gitHubAppEventsJob = new GitHubAppEventsJob();
       gitHubAppEventsJob.start();
+
+      // Remediation worker: carries applied approvals. Does nothing until one is applied.
+      const remediationExecutionJob = new RemediationExecutionJob();
+      remediationExecutionJob.start();
+      stopRemediationWorker = () => remediationExecutionJob.stop(REMEDIATION_SHUTDOWN_WAIT_MS);
     }
   } catch (error) {
     console.error('❌ Failed to start server:', error);
@@ -390,10 +400,11 @@ const startServer = async () => {
   }
 };
 
-// Graceful shutdown
+// Graceful shutdown. The remediation worker finishes the AWS call it is in first, so its answer is saved.
 const shutdown = async () => {
   console.log('\n📛 Shutting down gracefully...');
   try {
+    await stopRemediationWorker();
     await pool.end();
     console.log('✅ Database connection closed');
     process.exit(0);

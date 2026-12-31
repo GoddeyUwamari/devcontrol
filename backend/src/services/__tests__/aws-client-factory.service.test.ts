@@ -191,6 +191,44 @@ describe('an organization with no connected AWS account', () => {
   });
 });
 
+describe('the clients of one named connection (a remediation run, PR2-X)', () => {
+  const ORG = 'org-with-two-accounts';
+  /** The workspace has two eligible accounts; asked by id, the database answers that one. */
+  const twoAccounts = () => {
+    connected();
+    poolQuery.mockImplementation(async (sql: string, values: unknown[]) => {
+      if (!/FROM aws_accounts/.test(sql)) return { rows: [ACCOUNT_ROW] };
+      const rows = [{ ...ACCOUNT_ROW, id: 'connection-a' }, { ...ACCOUNT_ROW, id: 'connection-b', role_arn: 'arn:aws:iam::444455556666:role/devcontrol-readonly' }];
+      return { rows: /AND id = \$2/.test(sql) ? rows.filter((row) => row.id === values[1]) : rows };
+    });
+  };
+
+  it.each([['connection-a', '123456789012'], ['connection-b', '444455556666']])('%s: its own role is assumed, though the workspace has another', async (id, accountId) => {
+    twoAccounts();
+    const clients = await AWSClientFactory.createClientsForConnection(ORG, id);
+    expect(clients.accountId).toBe(accountId);
+    expect(stsSend).toHaveBeenCalledTimes(1);
+    expect(stsSend.mock.calls[0][0].input.RoleArn).toBe(`arn:aws:iam::${accountId}:role/devcontrol-readonly`);
+    await expect(AWSClientFactory.createClients(ORG)).rejects.toThrow('AWS_ACCOUNT_AMBIGUOUS');
+  });
+
+  it("a connection that is not active any more: no client at all, never another connection's", async () => {
+    twoAccounts();
+    await expect(AWSClientFactory.createClientsForConnection(ORG, 'connection-retired')).rejects.toThrow('AWS_NOT_CONNECTED');
+    expect(constructed).toEqual([]);
+    expect(stsSend).not.toHaveBeenCalled();
+  });
+
+  it('only the remediation service asks for one', () => {
+    const fs = jest.requireActual<typeof import('fs')>('fs');
+    const path = jest.requireActual<typeof import('path')>('path');
+    const root = path.resolve(__dirname, '..', '..');
+    const callers = (fs.readdirSync(root, { recursive: true }) as string[])
+      .filter((file) => file.endsWith('.ts') && !file.includes('__tests__') && /\.createClientsForConnection\(/.test(fs.readFileSync(path.join(root, file), 'utf8')));
+    expect(callers).toEqual([path.join('services', 'remediation-approvals', 'service.ts')]);
+  });
+});
+
 describe('an account row that cannot be assumed', () => {
   it('missing external_id: AWS_NOT_CONNECTED before any client is constructed', async () => {
     connected({ ...ACCOUNT_ROW, external_id: null });

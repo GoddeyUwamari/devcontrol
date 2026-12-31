@@ -334,3 +334,39 @@ describe('.github/workflows/ci.yml', () => {
     );
   });
 });
+
+describe("the remediation role's manifest (Auto-Remediation PR-2)", () => {
+  const REMEDIATION = 'lib/aws/cloudformation/published-remediation-templates.json';
+  const entry = (hosted: boolean, digit = 'd'): Entry => ({ file: 'devcontrol-remediation.v1.template.json', sourceSha256: sha(digit), contractVersion: 1, hosted });
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, env: { ...ENV, GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@example.com' } });
+  /** main holds `base` (null: no such file); the working tree then holds `head`. */
+  function given(base: unknown, head: unknown) {
+    const file = path.join(dir, REMEDIATION);
+    fs.writeFileSync(path.join(dir, MANIFEST), textOf({ 1: V1 }));
+    if (base !== null) fs.writeFileSync(file, textOf(base));
+    git('add', '-A');
+    git('commit', '-qm', 'base');
+    git('update-ref', ORIGIN_MAIN, 'HEAD');
+    if (head === null) fs.rmSync(file, { force: true });
+    else fs.writeFileSync(file, textOf(head));
+    const result = spawnSync(process.execPath, [path.join(dir, SCRIPT)], { cwd: dir, env: { ...ENV, GITHUB_EVENT_NAME: 'pull_request', PUSH_BEFORE: '' }, encoding: 'utf8' });
+    return { status: result.status, out: result.stdout + result.stderr };
+  }
+
+  it('may be new, with nothing hosted', () => {
+    expect(given(null, { 1: entry(false) }).status).toBe(0);
+  });
+  it('a new manifest that already says hosted fails', () => {
+    const { status, out } = given(null, { 1: entry(true) });
+    expect(status).toBe(1);
+    expect(out).toContain('v1 is marked hosted in the same change that adds it');
+  });
+  it('once on main: a hosted pin is frozen', () => {
+    const { status, out } = given({ 1: entry(true) }, { 1: entry(true, 'e') });
+    expect(status).toBe(1);
+    expect(out).toContain('v1 is hosted and its sourceSha256 changed');
+  });
+  it.each([['removed', null], ['malformed', '{']])('once on main: %s fails', (_label, head) => {
+    expect(given({ 1: entry(false) }, head).status).toBe(1);
+  });
+});

@@ -18,6 +18,8 @@ const MIGRATION_FILE = '202612251200_create_remediation_approvals.sql';
 const ROLLBACK_FILE = '202612251200_create_remediation_approvals_rollback.sql';
 const MIGRATION_SQL = fs.readFileSync(path.join(ADMIN_DIR, MIGRATION_FILE), 'utf8');
 const ROLLBACK_SQL = fs.readFileSync(path.join(ADMIN_DIR, ROLLBACK_FILE), 'utf8');
+/** PR-2's migration extends these tables, so its rollback runs first here; its own test is remediation-execution-migration.test.ts. */
+const EXECUTION_ROLLBACK_SQL = fs.readFileSync(path.join(ADMIN_DIR, '202612301200_remediation_execution_rollback.sql'), 'utf8');
 const MARKER = '[202612251200_create_remediation_approvals]';
 /** devcontrol's table privileges, and the only columns it may UPDATE where that is not the whole table. */
 const TABLES: Record<string, { privileges: string[]; updatable?: string[] }> = {
@@ -111,6 +113,7 @@ describe('202612251200_create_remediation_approvals: applied, refused, rolled ba
     const shape = async () => (await q(SHAPE)).rows.map((r) => r.line as string);
     try {
       await q('BEGIN');
+      await q(EXECUTION_ROLLBACK_SQL);
       const applied = await shape();
       await q(`INSERT INTO schema_migrations (migration_name, checksum) VALUES ($1, 'test') ON CONFLICT (migration_name) DO NOTHING`, [MIGRATION_FILE]);
       await q(ROLLBACK_SQL);

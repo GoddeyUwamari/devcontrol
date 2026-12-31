@@ -6,6 +6,8 @@ Offline lint of the customer role's policies (Compute Optimizer PR-1).
     rendered first (into a temporary directory outside the repository) with AWS's
     documented example account in place of {{PLATFORM_ACCOUNT_ID}}, so the trust
     principal is a valid ARN as in the hosted copy.
+    The optional remediation role's devcontrol-remediation.v*.template.json is linted the
+    same way, its {{PLATFORM_REMEDIATION_PRINCIPAL_ARN}} rendered as an example role ARN.
   - Parliament on every inline policy (lib/aws/customer-role-inline-policy.json,
     lib/aws/customer-role-co-policy.json and lib/aws/customer-role-deny-extras-policy.json),
     with the same example account in place of <ACCOUNT_ID>.
@@ -99,6 +101,11 @@ CO_POLICY_FILE = Path('lib') / 'aws' / 'customer-role-co-policy.json'
 REQUIREMENTS_FILE = Path('scripts') / 'policy-lint-requirements.txt'
 DENY_EXTRAS_POLICY_FILE = Path('lib') / 'aws' / 'customer-role-deny-extras-policy.json'
 EXAMPLE_ACCOUNT = '111122223333'  # AWS's documented example account ID; never a real one.
+# Each template family: its file pattern, its one placeholder, and what it is rendered as here.
+TEMPLATE_FAMILIES = (
+    ('devcontrol-role.v*.template.json', '{{PLATFORM_ACCOUNT_ID}}', EXAMPLE_ACCOUNT),
+    ('devcontrol-remediation.v*.template.json', '{{PLATFORM_REMEDIATION_PRINCIPAL_ARN}}', f'arn:aws:iam::{EXAMPLE_ACCOUNT}:role/example-platform-role'),
+)
 
 # Exactly these four Deny actions may be reported as unknown (founder ruling Q4, Dec 4).
 ALLOWED_UNKNOWN_DENY_ACTIONS = (
@@ -467,9 +474,12 @@ def lint(root: Path, quiet: bool = False) -> list:
         if duplicates:
             raise SetupError(f'{label} names one action twice (action names are case-insensitive): {duplicates}')
 
-    templates = sorted((root / TEMPLATE_SUBDIR).glob('devcontrol-role.v*.template.json'))
-    if not templates:
-        raise SetupError('no templates found')
+    templates = []
+    for pattern, placeholder, example in TEMPLATE_FAMILIES:
+        found = sorted((root / TEMPLATE_SUBDIR).glob(pattern))
+        if not found:
+            raise SetupError(f'no templates found for {pattern}')
+        templates += [(template_file, placeholder, example) for template_file in found]
     with tempfile.TemporaryDirectory(prefix='role-policy-lint-') as work:
         canaries(cfn_lint, parliament, work)
         derived = parliament_cannot_validate(parliament_action_data(parliament), DENY_EXTRAS_ACTIONS)
@@ -477,11 +487,11 @@ def lint(root: Path, quiet: bool = False) -> list:
             unexplained.append(('allowlist', 'ALLOWED_UNKNOWN_DENY_EXTRAS', desc))
             say(f'UNEXPLAINED allowlist {desc}')
         say(f'parliament cannot validate {len(derived)} of the {len(DENY_EXTRAS_ACTIONS)} DevControlDenyExtras names: {", ".join(derived)}')
-        for template_file in templates:
+        for template_file, placeholder, example in templates:
             text = template_file.read_text(encoding='utf-8')
-            if text.count('{{PLATFORM_ACCOUNT_ID}}') != 1:
+            if text.count(placeholder) != 1:
                 raise SetupError(f'{template_file.name}: expected the placeholder exactly once')
-            rendered_text = text.replace('{{PLATFORM_ACCOUNT_ID}}', EXAMPLE_ACCOUNT)
+            rendered_text = text.replace(placeholder, example)
             rendered = Path(work) / template_file.name
             rendered.write_text(rendered_text, encoding='utf-8')
             template = json.loads(rendered_text)
@@ -535,7 +545,7 @@ def lint(root: Path, quiet: bool = False) -> list:
 # --------------------------------------------------------------------------- self-test
 
 def copy_tree(dest: Path) -> None:
-    for template_file in (REPO / TEMPLATE_SUBDIR).glob('devcontrol-role.v*.template.json'):
+    for template_file in [f for pattern, _, _ in TEMPLATE_FAMILIES for f in (REPO / TEMPLATE_SUBDIR).glob(pattern)]:
         (dest / TEMPLATE_SUBDIR).mkdir(parents=True, exist_ok=True)
         shutil.copy2(template_file, dest / TEMPLATE_SUBDIR / template_file.name)
     for rel in POLICY_FILES:
@@ -726,7 +736,7 @@ def not_action_cases(work: Path, clean: list) -> list:
     base = work / 'clean'
     present = [str(f.relative_to(base)) for f in sorted(base.rglob('*.json')) if allow_not_actions(json.loads(f.read_text(encoding='utf-8')))]
     scanned = sorted(f.name for f in base.rglob('*.json'))
-    expected = {'devcontrol-role.v1.template.json', 'devcontrol-role.v2.template.json', *(rel.name for rel in POLICY_FILES)}
+    expected = {'devcontrol-role.v1.template.json', 'devcontrol-role.v2.template.json', 'devcontrol-remediation.v1.template.json', *(rel.name for rel in POLICY_FILES)}
     ok = not present and not [t for t, _, _ in clean if t == 'allow-notaction'] and expected <= set(scanned)
     print(f"self-test today's templates and policies: {len(scanned)} files, Allow + NotAction in {present or 'none'} {'(ok)' if ok else '(FAIL)'}")
     if not ok:
