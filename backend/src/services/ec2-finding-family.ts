@@ -8,9 +8,14 @@
  * c4b_server_identity with a fingerprint of what the customer saw. It only decides, on the server,
  * whether a stored row is about the same instance of the same account; it is never served (FD-2).
  *
- * The database key stays (organization, resource, issue). This is correct only while an organization
- * has one connected AWS account at a time: findings of several accounts side by side need the
- * account in the key itself (plan §6a, Limit).
+ * Which rows a scan sees is the database's rule, not this module's: V1-A's policies (admin migration
+ * 202701031200, aws_account_ref) hide another account's rows, with one account connected or with
+ * several. The account stored here only says where the evidence came from. It still decides among
+ * rows with no aws_account_ref, which V1-A shows while the workspace has at most one connection.
+ *
+ * Until V1-D drops it, the older unique key (organization, resource, issue) stands beside V1-A's,
+ * which has the account in it. Till then an ACTIVE row of one account, hidden or not, keeps out
+ * another account's finding of the same resource and issue.
  *
  * A decision holds until one of three things changes: the category, the instance type or the
  * recommended type. Anything else (a saving that drifts, a newer refresh) is new evidence only.
