@@ -174,6 +174,16 @@ export async function eligibleAccount(db: repo.Queryable, organizationId: string
   }
 }
 
+async function hasMoreThanOneAccount(db: repo.Queryable, organizationId: string): Promise<boolean> {
+  try {
+    await findEligibleAwsAccount(db, organizationId);
+    return false;
+  } catch (error) {
+    if (isAwsAccountAmbiguous(error)) return true;
+    throw error;
+  }
+}
+
 /**
  * The account a run works in: the connection AND the AWS account its approval was
  * given for, while that connection is active; null once it is retired or replaced.
@@ -185,6 +195,8 @@ export async function accountOfRun(db: repo.Queryable, organizationId: string, a
   return account && hasAccountId(account) && account.account_id === approval.awsAccountId ? account : null;
 }
 
+const moreThanOneAccount = () => new RemediationRefusal(409, 'MORE_THAN_ONE_ACCOUNT', 'Auto-Remediation works with one AWS account for now. No change was made in AWS.');
+
 /** The one AWS account an approval can be given for, or the refusal that says why there is none. */
 async function accountToApprove(db: repo.Queryable, organizationId: string): Promise<AwsAccountRow> {
   let account: AwsAccountRow | null;
@@ -192,7 +204,7 @@ async function accountToApprove(db: repo.Queryable, organizationId: string): Pro
     account = await findEligibleAwsAccount(db, organizationId);
   } catch (error) {
     if (isAwsAccountAmbiguous(error)) {
-      throw new RemediationRefusal(409, 'MORE_THAN_ONE_ACCOUNT', 'Auto-Remediation works with one AWS account for now. No change was made in AWS.');
+      throw moreThanOneAccount();
     }
     throw error;
   }
@@ -425,6 +437,8 @@ export async function claimApproval(deps: RemediationApprovalDeps, organizationI
         }
         return refuse('approval_expired');
       }
+      // K-3: said as it is, not as a changed connection. An approval already used is past this: its run has its own account.
+      if (approval.status === 'approved' && await hasMoreThanOneAccount(db, organizationId)) throw moreThanOneAccount();
       const { codes } = await judgeStored(deps, db, organizationId, approval, 'before_snapshot');
       if (codes.length > 0) {
         throw new RemediationRefusal(409, codes[0].toUpperCase(), refusalSentence(codes[0]), {

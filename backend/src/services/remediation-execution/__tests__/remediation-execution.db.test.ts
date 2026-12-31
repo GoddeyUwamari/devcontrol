@@ -790,11 +790,23 @@ describe('a run works in the account its approval was given for, whatever other 
     expect(w.stops()).toBe(0);
   });
 
-  it('before a run nothing changes: with two accounts Apply is refused, and uses nothing up', async () => {
+  it('before a run: with two accounts Apply is refused as that, starts nothing, uses nothing up and reads no AWS (K-3)', async () => {
     const w = await (await World.create()).approve();
-    secondAccount(w);
-    expect(await code(w.apply())).toBe('CONNECTION_CHANGED');
+    const second = secondAccount(w);
+    const reads = w.reads.length;
+    const refusal = await w.apply().then(() => 'allowed', (e) => e);
+    expect(refusal).toBeInstanceOf(service.RemediationRefusal);
+    expect({ status: refusal.statusCode, code: refusal.code, message: refusal.message }).toEqual({
+      status: 409, code: 'MORE_THAN_ONE_ACCOUNT', message: 'Auto-Remediation works with one AWS account for now. No change was made in AWS.',
+    });
     expect(await w.approval()).toMatchObject({ status: 'approved' });
+    expect(await w.events()).toEqual(['approval.created']);
+    expect([w.reads.length, w.writes]).toEqual([reads, []]);
+    // Once there is one again, the same approval can be applied; and applied twice, it is "already used", whatever the accounts.
+    second.connected = false;
+    await w.apply();
+    second.connected = true;
+    expect(await code(w.apply())).toBe('APPROVAL_NOT_USABLE');
   });
 
   it("the connection is found by its id, in its own workspace, and only while active", async () => {
