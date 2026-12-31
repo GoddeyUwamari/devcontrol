@@ -6,6 +6,8 @@ import { calculateRiskScore, RiskScore } from '../utils/riskScoring';
 import { CONNECTION_FENCE_STATEMENT_TIMEOUT_MS, currentConnectionIdentity, lockConnectionShared } from './aws-connection-fence';
 import { DEMO_EXCLUSION_SQL } from '../demo/demo-workspace';
 import { ACTIVE_WORKSPACE_SQL, lockActiveWorkspace } from '../organizations/active-workspace';
+import { stampAwsAccount, workspaceTagSql } from '../config/aws-account-scope';
+import { awsAccountIdOfIdentity } from '../repositories/aws-accounts.repository';
 
 type SeverityCounts = { critical: number; high: number; medium: number; low: number };
 
@@ -69,7 +71,7 @@ export class RiskTrackingService {
     const client = await this.pool.connect();
     try {
       await client.query(
-        "SELECT set_config('app.current_organization_id', $1, false)",
+        workspaceTagSql(),
         [organizationId]
       );
       return await fn(client);
@@ -163,6 +165,8 @@ export class RiskTrackingService {
       await lockConnectionShared(client, organizationId);
       const active = await lockActiveWorkspace(client, organizationId);
       const connection = await currentConnectionIdentity(client, organizationId);
+      // The snapshot, and everything it is computed from, is this connection's account's.
+      if (connection !== null) await stampAwsAccount(client, awsAccountIdOfIdentity(connection));
       const stored = active && connection !== null && (await this.storeDailySnapshotIn(organizationId, client));
       await client.query('COMMIT');
       return stored;
@@ -218,7 +222,7 @@ export class RiskTrackingService {
           // every query below with no wrapping BEGIN/COMMIT, so a `true` (local) value
           // would revert before storeDailySnapshot's first query ever ran.
           await client.query(
-            "SELECT set_config('app.current_organization_id', $1, false)",
+            workspaceTagSql(),
             [org.id]
           );
 
@@ -247,8 +251,11 @@ export class RiskTrackingService {
     dateRange: '7d' | '30d' | '90d' = '30d'
   ): Promise<RiskScoreTrendResponse> {
     const days = parseInt(dateRange);
-    const history = await this.repository.getHistory(organizationId, days);
-    const current = await this.getCurrentRiskScore(organizationId);
+    // One tagged connection for both: row level security shows the history to a tagged one only.
+    const { history, current } = await this.withOrgClient(organizationId, async (client) => ({
+      history: await this.repository.getHistory(organizationId, days, client),
+      current: await this.calculateCurrentRiskScore(organizationId, client),
+    }));
 
     // Calculate trend
     let trend: 'improving' | 'stable' | 'declining' = 'stable';

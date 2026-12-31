@@ -23,6 +23,7 @@ import {
   frameworkEvaluationStorageAvailable,
   readFrameworkEvaluations,
 } from './framework-evaluations.repository';
+import { workspaceTagSql } from '../config/aws-account-scope';
 
 export interface IntelligenceResourceRow {
   id: string;
@@ -90,7 +91,7 @@ export class ServicesIntelligenceRepository {
       await client.query('BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
       try {
         // Transaction-local: gone at COMMIT/ROLLBACK, so nothing outlives this read.
-        await client.query("SELECT set_config('app.current_organization_id', $1, true)", [organizationId]);
+        await client.query(workspaceTagSql({ local: true }), [organizationId]);
         const rows = await this.readWith(client, organizationId, rightsizingVisible);
         await client.query('COMMIT');
         return rows;

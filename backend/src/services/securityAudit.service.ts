@@ -1,5 +1,6 @@
 import { pool } from '../config/database';
 import type { AuditErrorCode } from './audit-privacy';
+import { workspaceTagSql } from '../config/aws-account-scope';
 
 export type SecurityAuditAction =
   | 'security.scan.started'
@@ -45,7 +46,7 @@ export const securityAuditService = {
       // needs the same org-context tag every other RLS-gated write in this
       // codebase uses — see AccountSecurityFindingsRepository.withOrgClient.
       await client.query(
-        "SELECT set_config('app.current_organization_id', $1, false)",
+        workspaceTagSql(),
         [event.organizationId]
       );
       await client.query(

@@ -20,6 +20,7 @@ import { costFindingAudience, publicCostMetadata, type CostFindingAudience } fro
 import { awsEstimatePhrase, awsMonthlyFigure } from './aws-estimate-figure';
 import { ANOMALY_DETECTION_ACTIVE } from './anomaly-detection.service';
 import { awsErrorForLog } from '../utils/aws-error-log';
+import { workspaceTagSql } from '../config/aws-account-scope';
 
 export type ActivityEventType = 'sync' | 'optimization' | 'security' | 'score' | 'anomaly';
 
@@ -46,7 +47,7 @@ export class ActivityFeedService {
     const client = await pool.connect();
     try {
       await client.query(
-        "SELECT set_config('app.current_organization_id', $1, false)",
+        workspaceTagSql(),
         [organizationId]
       );
       return await fn(client);

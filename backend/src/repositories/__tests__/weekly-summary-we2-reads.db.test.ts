@@ -170,6 +170,7 @@ beforeAll(async () => {
   // A non-superuser, non-owner role: row level security applies to it.
   await pool.query(`CREATE ROLE ${READER_ROLE} NOLOGIN`);
   await pool.query(`GRANT USAGE ON SCHEMA public TO ${READER_ROLE}`);
+  await pool.query(`GRANT EXECUTE ON FUNCTION current_aws_account_scope(), current_aws_account_ref(), aws_account_scope_is_sole() TO ${READER_ROLE}`);
   await pool.query(
     `GRANT SELECT ON aws_accounts, aws_connection_checks, resource_discovery_jobs, cost_analysis_runs, aws_scan_leases, deployments TO ${READER_ROLE}`
   );

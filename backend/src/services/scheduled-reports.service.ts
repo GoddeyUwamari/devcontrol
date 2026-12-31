@@ -17,6 +17,7 @@ import { ResourceFilters } from '../types/aws-resources.types';
 import { OutboundRefused, safeHttpsPost } from '../utils/safe-outbound';
 import { isActiveWorkspace } from '../organizations/active-workspace';
 import { getOrganizationEntitlement, tierRequiredReasonOf } from '../middleware/subscription.middleware';
+import { workspaceTagSql } from '../config/aws-account-scope';
 
 /** A mail or Slack failure for the server log: its name, code and redacted message, quoted on one line. */
 const deliveryFailureForLog = (error: unknown): string => JSON.stringify(safeErrorFields(error));
@@ -109,7 +110,7 @@ export class ScheduledReportsService {
     const client = await this.pool.connect();
     try {
       await client.query(
-        "SELECT set_config('app.current_organization_id', $1, false)",
+        workspaceTagSql(),
         [report.organization_id]
       );
 

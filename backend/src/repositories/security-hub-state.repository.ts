@@ -7,6 +7,8 @@ import {
   SecurityHubStandardSummary,
   SecurityHubSyncStatus,
 } from '../types/security-hub-foundation.types';
+import { workspaceTagSql } from '../config/aws-account-scope';
+import { claimUnattributed } from './aws-account-claim';
 
 export interface OrganizationSecurityHubState {
   organizationId: string;
@@ -26,7 +28,7 @@ export interface OrganizationSecurityHubState {
 async function withOrgClient<T>(organizationId: string, fn: (client: PoolClient) => Promise<T>): Promise<T> {
   const client = await pool.connect();
   try {
-    await client.query("SELECT set_config('app.current_organization_id', $1, false)", [organizationId]);
+    await client.query(workspaceTagSql(), [organizationId]);
     return await fn(client);
   } finally {
     client.release();
@@ -69,19 +71,20 @@ export class SecurityHubStateRepository {
    * organization's connection; otherwise ConnectionChangedError and nothing written.
    */
   async markSyncStarted(organizationId: string, connection: string | null): Promise<void> {
-    await withConnectionFence(pool, organizationId, connection, (client) =>
-      client.query(
+    await withConnectionFence(pool, organizationId, connection, async (client) => {
+      const accountKey = await claimUnattributed(client, 'organization_security_hub_state', organizationId, 'TRUE', []);
+      await client.query(
         `INSERT INTO organization_security_hub_state
            (organization_id, capability_status, last_sync_status, last_sync_started_at)
          VALUES ($1, 'ERROR', 'RUNNING', NOW())
-         ON CONFLICT (organization_id) DO UPDATE SET
+         ON CONFLICT (${accountKey}organization_id) DO UPDATE SET
            last_sync_status = 'RUNNING',
            last_sync_started_at = NOW(),
            last_sync_error = NULL,
            updated_at = NOW()`,
         [organizationId]
-      )
-    );
+      );
+    });
   }
 
   /**
@@ -104,14 +107,15 @@ export class SecurityHubStateRepository {
       findingsCount: number;
     }
   ): Promise<void> {
-    await withConnectionFence(pool, organizationId, connection, (client) =>
-      client.query(
+    await withConnectionFence(pool, organizationId, connection, async (client) => {
+      const accountKey = await claimUnattributed(client, 'organization_security_hub_state', organizationId, 'TRUE', []);
+      await client.query(
         `INSERT INTO organization_security_hub_state
            (organization_id, capability_status, capability_checked_at, capability_error,
             enabled_standards, last_sync_status, last_sync_started_at, last_sync_completed_at,
             last_sync_error, last_sync_pages_processed, last_sync_findings_count)
          VALUES ($1, $2, $3, $4, $5, $6, NOW(), NOW(), $7, $8, $9)
-         ON CONFLICT (organization_id) DO UPDATE SET
+         ON CONFLICT (${accountKey}organization_id) DO UPDATE SET
            capability_status = EXCLUDED.capability_status,
            capability_checked_at = EXCLUDED.capability_checked_at,
            capability_error = EXCLUDED.capability_error,
@@ -133,7 +137,7 @@ export class SecurityHubStateRepository {
           params.pagesProcessed,
           params.findingsCount,
         ]
-      )
-    );
+      );
+    });
   }
 }

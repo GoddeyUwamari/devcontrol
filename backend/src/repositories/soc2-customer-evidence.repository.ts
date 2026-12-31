@@ -26,6 +26,7 @@
  */
 import { Pool, PoolClient } from 'pg';
 import { Soc2CustomerEvidence, Soc2CustomerEvidenceType } from '../types/soc2-evidence.types';
+import { workspaceTagSql } from '../config/aws-account-scope';
 
 export interface CreateCustomerEvidenceInput {
   criterion_id: string;
@@ -60,7 +61,7 @@ export class Soc2CustomerEvidenceRepository {
     const client = await this.pool.connect();
     try {
       await client.query(
-        "SELECT set_config('app.current_organization_id', $1, false)",
+        workspaceTagSql(),
         [organizationId]
       );
       return await fn(client);

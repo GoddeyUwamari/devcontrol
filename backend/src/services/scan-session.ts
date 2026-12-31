@@ -29,6 +29,7 @@ import {
   readScanLeaseState,
   withFencedTransaction,
 } from './scan-lease';
+import { workspaceTagSql, workspaceUntagSql } from '../config/aws-account-scope';
 
 /** The scan kind discovery and cost Analyze share: they change the same rows (§4.1). */
 export const SCAN_KIND_DISCOVERY = 'discovery';
@@ -245,11 +246,11 @@ export async function onTaggedConnection<T>(pool: Pool, organizationId: string, 
   const client = await pool.connect();
   let releaseError: Error | undefined;
   try {
-    await client.query("SELECT set_config('app.current_organization_id', $1, false)", [organizationId]);
+    await client.query(workspaceTagSql(), [organizationId]);
     return await fn(client);
   } finally {
     try {
-      await client.query("SELECT set_config('app.current_organization_id', '', false)");
+      await client.query(workspaceUntagSql());
     } catch (error: unknown) {
       releaseError = error instanceof Error ? error : new Error(String(error));
     }

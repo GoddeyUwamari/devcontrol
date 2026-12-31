@@ -11,13 +11,13 @@ import { authService } from '../services/auth.service';
 import { getCurrentMembership } from '../services/organization-authorization';
 import { pool, requestContext } from '../config/database';
 import { leaseRequestClient } from './request-lifecycle';
+import { workspaceTagSql } from '../config/aws-account-scope';
 
 /** 401 code: the token is valid but its organization membership is not. */
 export const MEMBERSHIP_REVOKED_CODE = 'MEMBERSHIP_REVOKED';
 /** 503 code: authorization could not be checked (database or pool failure). */
 export const AUTH_UNAVAILABLE_CODE = 'AUTH_UNAVAILABLE';
 
-const SET_TENANT_TAG_SQL = "SELECT set_config('app.current_organization_id', $1, false)";
 
 /** The claims a membership lookup is keyed on; anything else is an invalid token. */
 export const membershipClaimsSchema = z.object({
@@ -51,7 +51,7 @@ export async function runWithOrgClient(
   const client = await pool.connect();
   const lease = leaseRequestClient(client, res);
 
-  await client.query(SET_TENANT_TAG_SQL, [organizationId]);
+  await client.query(workspaceTagSql(), [organizationId]);
 
   // If the caller disconnected while the tag was being set, the handle is
   // already revoked and the callback's queries use fresh connections.
@@ -160,7 +160,7 @@ export const authenticate = async (
     if (membership) {
       // Set PostgreSQL session variable for Row-Level Security -- only now
       // that the caller is known to belong to this organization.
-      await client.query(SET_TENANT_TAG_SQL, [organizationId]);
+      await client.query(workspaceTagSql(), [organizationId]);
     }
   } catch (error: any) {
     console.error('[auth] membership check failed:', error?.message ?? error);

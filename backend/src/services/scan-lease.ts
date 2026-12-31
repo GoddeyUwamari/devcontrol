@@ -43,10 +43,11 @@
 import { randomUUID } from 'crypto';
 import { hostname } from 'os';
 import { ClientBase, PoolClient } from 'pg';
-import { awsConnectionIdentity, findEligibleAwsAccount, isAwsAccountAmbiguous } from '../repositories/aws-accounts.repository';
+import { awsAccountIdOfIdentity, awsConnectionIdentity, findEligibleAwsAccount, isAwsAccountAmbiguous } from '../repositories/aws-accounts.repository';
 import { parseAccountIdFromArn } from './aws-client-factory.service';
 import { awsAccountLast4 } from '../utils/awsAccountId';
 import { lockConnectionShared } from './aws-connection-fence';
+import { stampAwsAccount, workspaceTagSql, workspaceUntagSql } from '../config/aws-account-scope';
 
 /**
  * A dedicated connection (a Client or a checked-out PoolClient) the caller has
@@ -365,11 +366,12 @@ export async function fenceLease(client: Executor, lease: HeldLease): Promise<vo
  * Whether `lease`'s connection is still the organization's one eligible
  * connection: the eligible row's awsConnectionIdentity equals the lease's
  * (row id, AWS account, role ARN, home region), and for a scan lease the row's
- * role ARN names the lease's AWS account. More than one eligible row throws
- * AwsAccountAmbiguousError (AWS_ACCOUNT_AMBIGUOUS).
+ * role ARN names the lease's AWS account. Only the row of the lease's own AWS
+ * account is compared, so another connected account changes nothing (M8 V1-A).
  */
 async function connectionStillActive(client: Executor, lease: HeldLease): Promise<boolean> {
-  const account = await findEligibleAwsAccount(client, lease.key.organizationId);
+  const chosen = lease.connection === null ? undefined : awsAccountIdOfIdentity(lease.connection);
+  const account = await findEligibleAwsAccount(client, lease.key.organizationId, chosen);
   if (lease.connection === null) return account === null && lease.key.table === 'job_leases';
   if (!account || awsConnectionIdentity(account) !== lease.connection) return false;
   return lease.key.table !== 'aws_scan_leases' || parseAccountIdFromArn(account.role_arn ?? '') === lease.key.awsAccountId;
@@ -386,8 +388,9 @@ async function connectionStillActive(client: Executor, lease: HeldLease): Promis
  *   3. the connection check (connectionStillActive): the work's connection
  *      is still the one eligible connection. None, another row (even for the
  *      same account, role ARN and region), or a changed role ARN or region
- *      throws LeaseLostError('account_changed'); more than one eligible row
- *      throws AwsAccountAmbiguousError.
+ *      throws LeaseLostError('account_changed');
+ *   4. the account stamp (stampAwsAccount): every AWS-derived row the
+ *      transaction writes, reads or ends is the lease's account's.
  *
  * The connection lock comes before the lease row, always: the lock order PR
  * C's disconnect follows too. Either way the caller rolls back and nothing is
@@ -397,6 +400,7 @@ export async function fence(client: Executor, lease: HeldLease): Promise<void> {
   await lockConnectionShared(client, lease.key.organizationId);
   await fenceLease(client, lease);
   if (!(await connectionStillActive(client, lease))) throw new LeaseLostError('account_changed', lease.key);
+  if (lease.connection !== null) await stampAwsAccount(client, awsAccountIdOfIdentity(lease.connection));
 }
 
 /** fence() for a scan lease (refuses any other). */
@@ -720,7 +724,7 @@ export class LeaseHeartbeat {
     const client = withClientTimeout(raw, this.renewStatementTimeoutMs + HEARTBEAT_CLIENT_TIMEOUT_MARGIN_MS);
     let releaseError: Error | undefined;
     try {
-      await client.query("SELECT set_config('app.current_organization_id', $1, false)", [this.lease.key.organizationId]);
+      await client.query(workspaceTagSql(), [this.lease.key.organizationId]);
       return await fn(client);
     } catch (error: unknown) {
       releaseError = error instanceof Error ? error : new Error(String(error));
@@ -728,7 +732,7 @@ export class LeaseHeartbeat {
     } finally {
       if (!releaseError) {
         try {
-          await client.query("SELECT set_config('app.current_organization_id', '', false)");
+          await client.query(workspaceUntagSql());
         } catch (error: unknown) {
           releaseError = error instanceof Error ? error : new Error(String(error));
         }

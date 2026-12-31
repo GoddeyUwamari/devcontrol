@@ -232,6 +232,7 @@ import {
 import { classifyCheckFailure, type CheckFailureReason } from './cost-analysis-outcome';
 import { centsText, modeledAdvantageBelowFloorReason, modeledCostDifferenceText, modeledOnDemandCostText, roundsToZeroCents } from './dynamodb-cost-text';
 import { awsErrorForLog } from '../utils/aws-error-log';
+import { workspaceTagSql } from '../config/aws-account-scope';
 
 // Enterprise Workstream 3B: the low-usage threshold (default 10, same
 // heuristic rationale this comment previously documented -- 30-day window,
@@ -2574,7 +2575,7 @@ class CostOptimizationService {
       // (see system-intelligence.service.ts's computeSecurityScore()):
       // a `true` (local) value would revert before this RLS-protected query
       // ever ran, silently returning zero rows instead of erroring.
-      await client.query("SELECT set_config('app.current_organization_id', $1, false)", [organizationId]);
+      await client.query(workspaceTagSql(), [organizationId]);
 
       const tablesResult = await client.query(
         `SELECT resource_id, resource_name, region, metadata
@@ -2999,7 +3000,7 @@ class CostOptimizationService {
       // detectDynamoDBCapacityOptimization() above; the client is released
       // immediately after the one aws_resources SELECT, never held open
       // across the AWS calls that follow.
-      await client.query("SELECT set_config('app.current_organization_id', $1, false)", [organizationId]);
+      await client.query(workspaceTagSql(), [organizationId]);
 
       const tablesResult = await client.query(
         `SELECT resource_id, resource_name, region, metadata

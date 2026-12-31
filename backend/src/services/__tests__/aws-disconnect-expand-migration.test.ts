@@ -320,11 +320,15 @@ describe('202611051200_aws_disconnect_expand: against a production-shaped aws_ac
       await q(`GRANT SELECT, INSERT, UPDATE ON public.risk_score_history TO devcontrol`);
       await q(`SET LOCAL ROLE devcontrol`);
       const repository = new RiskScoreHistoryRepository(pool);
-      const snap = (orgId: string) => repository.createSnapshot({
+      const snap = async (orgId: string) => {
+        // Tagged with the workspace, as every caller does (risk_score_history has row level security since 202701031200).
+        await q(`SELECT set_config('app.current_organization_id', $1, true)`, [orgId]);
+        await repository.createSnapshot({
         organizationId: orgId, snapshotDate: new Date('2026-11-05T12:00:00Z'), overallScore: 90, grade: 'A', encryptionScore: 90,
         publicAccessScore: 90, backupScore: 90, complianceScore: 90, resourceManagementScore: 90, totalResources: 1, unencryptedCount: 0,
         publicCount: 0, missingBackupCount: 0, complianceIssues: { critical: 0, high: 0, medium: 0, low: 0 }, orphanedCount: 0,
-      }, client as any);
+        }, client as any);
+      };
       await snap(orgE);
       await snap(orgF);
       await snap(orgE); // the ON CONFLICT DO UPDATE path keeps the stamp
