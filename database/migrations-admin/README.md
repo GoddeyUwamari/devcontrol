@@ -1822,17 +1822,21 @@ No new table and no backfill. On that migration's tables it:
   requires an approval or a connection on every event except `pause.paused` and
   `pause.resumed`. The key has no `ON DELETE`: a connection that this history
   names can't be deleted before the history is (`remediation_purge`). Where
-  `aws_accounts` doesn't exist (CI's bootstrap) the key is skipped with a notice.
+  `aws_accounts` doesn't exist (CI's bootstrap) the key is skipped with a notice;
+- adds the trigger `remediation_approval_account` (E2): a new approval is refused
+  unless its `aws_account_id` is the account of its `aws_connection_id`, in its
+  workspace. `202612251200` already refuses any later change of either.
 
 It refuses, with nothing applied, as a non-superuser, when the guards are missing
 or not marked by `202612251200`, when its function already exists, when
-`aws_accounts` lacks the index `202611111200` puts on it, or when an event already
-stored has no approval and is not a pause or a resume. One
+`aws_accounts` lacks the index `202611111200` puts on it, when an approval already
+stored names another account than its connection's (the message says how many), or
+when an event already stored has no approval and is not a pause or a resume. One
 transaction, as `postgres`, 5 s lock timeout and 5 s statement timeout. After its
 read-only checks it takes every table lock, briefly: SHARE ROW EXCLUSIVE on
 `aws_accounts` (it can still be read), then in one statement ACCESS EXCLUSIVE on
-`remediation_executions`, `remediation_step_claims`, `remediation_verifications`
-and `remediation_events`, in that order. The rollback does the same, with ACCESS
+`remediation_approvals`, `remediation_executions`, `remediation_step_claims`,
+`remediation_verifications` and `remediation_events`, in that order. The rollback does the same, with ACCESS
 EXCLUSIVE on `aws_accounts` too, because it drops the foreign key.
 Because the two timeouts are equal, a run blocked by another session reports
 `canceling statement due to statement timeout`, not a lock timeout. It means the

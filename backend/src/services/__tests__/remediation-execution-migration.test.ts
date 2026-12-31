@@ -30,7 +30,7 @@ it('both files set the 5 s lock and statement timeouts first, take every table l
     expect(sql.match(/\bLOCK TABLE [^;]*;/g)).toEqual([
       // Adding a foreign key needs the first on aws_accounts, dropping it the second.
       `LOCK TABLE public.aws_accounts IN ${sql === statements(UP) ? 'SHARE ROW' : 'ACCESS'} EXCLUSIVE MODE;`,
-      'LOCK TABLE public.remediation_executions, public.remediation_step_claims, public.remediation_verifications, public.remediation_events IN ACCESS EXCLUSIVE MODE;',
+      'LOCK TABLE public.remediation_approvals, public.remediation_executions, public.remediation_step_claims, public.remediation_verifications, public.remediation_events IN ACCESS EXCLUSIVE MODE;',
     ]);
     // Before the lock, only the checks, which read the catalog.
     expect(sql.slice(0, sql.indexOf('LOCK TABLE'))).not.toMatch(/\b(ALTER|CREATE|DROP|GRANT|REVOKE|UPDATE|DELETE)\b/);
@@ -115,7 +115,7 @@ it('applies, refuses, rolls back to what was there, and applies again to the sam
     expect(await refused(UP)).toMatch(/already exists -- this migration creates it/);
     await q(DOWN);
     const before = await shape();
-    expect(before.filter((l) => /remediation_executions.*(lease_|next_run_at)|remediation_due_runs|remediation_events.*aws_connection_id|remediation_events_whose/.test(l))).toEqual([]);
+    expect(before.filter((l) => /remediation_executions.*(lease_|next_run_at)|remediation_due_runs|remediation_events.*aws_connection_id|remediation_events_whose|remediation_approval_account/.test(l))).toEqual([]);
     expect(await refused(DOWN)).toMatch(/missing or was not created by the paired migration/);
     await q('SAVEPOINT unmarked');
     await q(`COMMENT ON FUNCTION public.remediation_execution_guard() IS 'someone else''s'`);
@@ -239,5 +239,32 @@ describe('with two connected accounts in one workspace, as devcontrol', () => {
     await q('ROLLBACK TO SAVEPOINT paused');
     await event('role.checked');
     await expect(q(UP)).rejects.toThrow(/1 remediation event\(s\) name no approval .* refusing to proceed/);
+  });
+
+  /** An approval as the application stores one. */
+  const APPROVAL = `INSERT INTO remediation_approvals (organization_id, aws_connection_id, aws_account_id, region, resource_id, finding_id, finding_rule_version, finding_evaluated_at,
+      evidence, evidence_sha256, risk_level, risk_reasons, risk_rules_version, mode, approved_by, approved_by_display_name, approved_at, expires_at, pause_epoch)
+    VALUES ($1, $2, $3, 'us-east-1', 'i-0123456789abcdef0', gen_random_uuid(), 2, now(), '{}', sha256('x'), 'low', '{}', 'test', 'approve_only', $4, 'Two Accounts', now(), now(), 0)`;
+
+  it("an approval names its own connection's account: another connected account, another workspace's and an unknown connection are refused (E2)", async () => {
+    const [a, b] = ws.connections;
+    for (const [connection, account, want] of [
+      [a, '111122223333', 'allowed'], [b, '444455556666', 'allowed'], [a, '444455556666', 'RM004'], [b, '111122223333', 'RM004'],
+      [elsewhere, '777788889999', 'RM004'], [a, '777788889999', 'RM004'], ['00000000-0000-4000-8000-0000000000aa', '111122223333', 'RM004'],
+    ]) expect([connection, account, await outcome(APPROVAL, [ws.id, connection, account, ws.owner])]).toEqual([connection, account, want]);
+  });
+
+  it('refuses to apply over an approval of another account than its connection, and applies over one that matches (E2)', async () => {
+    await q('RESET ROLE');
+    await q(DOWN);
+    await q(APPROVAL, [ws.id, ws.connections[0], '111122223333', ws.owner]);
+    await q('SAVEPOINT matching');
+    await q(UP);
+    await q('ROLLBACK TO SAVEPOINT matching');
+    await q('ALTER TABLE aws_accounts RENAME TO aws_accounts_not_there');
+    await expect(q(UP)).rejects.toThrow(/1 remediation approval\(s\) name an AWS account that is not the account of their connection/);
+    await q('ROLLBACK TO SAVEPOINT matching');
+    await q(APPROVAL, [ws.id, ws.connections[1], '111122223333', ws.owner]);
+    await expect(q(UP)).rejects.toThrow(/1 remediation approval\(s\) name an AWS account that is not the account of their connection -- refusing to proceed/);
   });
 });

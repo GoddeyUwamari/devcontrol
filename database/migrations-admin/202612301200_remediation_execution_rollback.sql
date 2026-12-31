@@ -29,7 +29,7 @@ BEGIN
     LOCK TABLE public.aws_accounts IN ACCESS EXCLUSIVE MODE;
   END IF;
 END $$;
-LOCK TABLE public.remediation_executions, public.remediation_step_claims, public.remediation_verifications, public.remediation_events IN ACCESS EXCLUSIVE MODE;
+LOCK TABLE public.remediation_approvals, public.remediation_executions, public.remediation_step_claims, public.remediation_verifications, public.remediation_events IN ACCESS EXCLUSIVE MODE;
 DO $$
 BEGIN
   IF EXISTS (SELECT 1 FROM public.remediation_executions) THEN
@@ -41,6 +41,8 @@ BEGIN
 END $$;
 
 DROP FUNCTION public.remediation_due_runs(INTEGER);
+DROP TRIGGER remediation_approval_account ON public.remediation_approvals;
+DROP FUNCTION public.remediation_approval_account();
 
 REVOKE UPDATE (precheck, repeat_precheck, lease_token, lease_expires_at, next_run_at) ON TABLE public.remediation_executions FROM devcontrol;
 REVOKE UPDATE (aws_request_id) ON TABLE public.remediation_step_claims FROM devcontrol;

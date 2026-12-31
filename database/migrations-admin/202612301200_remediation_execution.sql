@@ -32,6 +32,11 @@
 --     Its foreign key keeps it in the event's workspace, and refuses to delete a
 --     connection its history still names. aws_accounts is not created by any
 --     migration here: as in 202611111200, the key is added only where it exists.
+--   * remediation_approval_account (founder ruling E2, 2026-12-31): an approval's
+--     aws_account_id is the account of its aws_connection_id, in its workspace.
+--     Asked when it is stored; remediation_approval_guard already lets neither
+--     change afterwards. Approvals already stored are checked first, and one that
+--     does not match stops this migration.
 --
 -- ADMINISTRATIVE (database/migrations-admin/README.md), one transaction, as
 -- postgres, PostgreSQL 14 and later. Refuses to run unless 202612251200's
@@ -70,12 +75,21 @@ BEGIN
     LOCK TABLE public.aws_accounts IN SHARE ROW EXCLUSIVE MODE;
   END IF;
 END $$;
-LOCK TABLE public.remediation_executions, public.remediation_step_claims, public.remediation_verifications, public.remediation_events IN ACCESS EXCLUSIVE MODE;
+LOCK TABLE public.remediation_approvals, public.remediation_executions, public.remediation_step_claims, public.remediation_verifications, public.remediation_events IN ACCESS EXCLUSIVE MODE;
 
 DO $$
 DECLARE
   n BIGINT;
 BEGIN
+  IF to_regclass('public.aws_accounts') IS NULL THEN
+    SELECT count(*) INTO n FROM public.remediation_approvals;
+  ELSE
+    SELECT count(*) INTO n FROM public.remediation_approvals p
+     WHERE NOT EXISTS (SELECT 1 FROM public.aws_accounts a WHERE a.id = p.aws_connection_id AND a.org_id = p.organization_id AND a.account_id = p.aws_account_id);
+  END IF;
+  IF n > 0 THEN
+    RAISE EXCEPTION '% remediation approval(s) name an AWS account that is not the account of their connection -- refusing to proceed.', n;
+  END IF;
   SELECT count(*) INTO n FROM public.remediation_events WHERE approval_id IS NULL AND event NOT IN ('pause.paused', 'pause.resumed');
   IF n > 0 THEN
     RAISE EXCEPTION '% remediation event(s) name no approval and are not a pause or a resume: whose they are is unknown -- refusing to proceed.', n;
@@ -90,6 +104,21 @@ ALTER TABLE public.remediation_executions
 CREATE INDEX remediation_executions_due_idx ON public.remediation_executions (next_run_at) WHERE state = 'running';
 COMMENT ON COLUMN public.remediation_executions.lease_token IS '[202612301200_remediation_execution] The worker that holds this run now; every write of a worker names it.';
 COMMENT ON COLUMN public.remediation_executions.next_run_at IS '[202612301200_remediation_execution] When a worker looks at this run again.';
+
+-- No readable connection counts as a mismatch.
+CREATE FUNCTION public.remediation_approval_account() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM public.aws_accounts a
+                  WHERE a.id = NEW.aws_connection_id AND a.org_id = NEW.organization_id AND a.account_id = NEW.aws_account_id) THEN
+    RAISE EXCEPTION 'an approval names the AWS account of its connection' USING ERRCODE = 'RM004';
+  END IF;
+  RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION public.remediation_approval_account() FROM PUBLIC, devcontrol;
+COMMENT ON FUNCTION public.remediation_approval_account() IS '[202612301200_remediation_execution]';
+CREATE TRIGGER remediation_approval_account BEFORE INSERT ON public.remediation_approvals
+  FOR EACH ROW EXECUTE FUNCTION public.remediation_approval_account();
 
 ALTER TABLE public.remediation_events
   ADD COLUMN aws_connection_id UUID,
