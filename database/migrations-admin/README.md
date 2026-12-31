@@ -1823,6 +1823,9 @@ transaction, as `postgres`, 5 s lock timeout and 5 s statement timeout. After it
 read-only checks, one statement takes every table lock: ACCESS EXCLUSIVE on
 `remediation_executions`, `remediation_step_claims` and
 `remediation_verifications`, in that order, briefly. The rollback does the same.
+Because the two timeouts are equal, a run blocked by another session reports
+`canceling statement due to statement timeout`, not a lock timeout. It means the
+same: a lock was not free within 5 s and nothing was applied. Try again later.
 
 **Apply it before the release that carries the worker is switched on.** Either
 order is safe while `ENABLE_AUTOMATED_REMEDIATION` is off: until it is applied the

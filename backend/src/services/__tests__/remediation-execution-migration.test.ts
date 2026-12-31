@@ -37,6 +37,8 @@ it('is administrative, after 202612251200, and documented; its rollback is never
   expect(getMigrationFiles(path.join(ADMIN_DIR, '../migrations'))).not.toContain(FILE);
   expect(read('README.md')).toContain(`**\`${FILE}\`**`);
   expect(read('README.md')).toContain(`## Classification -- \`${FILE}\``);
+  // What an operator sees when it is blocked: both timeouts are 5 s, and PostgreSQL then reports the statement's (review N-5).
+  expect(read('README.md').split(`## Classification -- \`${FILE}\``)[1]).toContain('`canceling statement due to statement timeout`, not a lock timeout');
 });
 
 it("the rollback holds 202612251200's three guards word for word", () => {
