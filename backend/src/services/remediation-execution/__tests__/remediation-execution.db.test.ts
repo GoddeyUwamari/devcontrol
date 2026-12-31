@@ -13,7 +13,7 @@ import { installedRole, PLATFORM_ROLE_ARN } from '../../remediation-access/__tes
 import * as access from '../../remediation-access/service';
 import { adminPool, devcontrolPool, FakeAws, fakeClients, Fixtures, instanceOf, prepare, setSelfProtection, Workspace } from '../../remediation-approvals/__tests__/fixtures';
 import * as service from '../../remediation-approvals/service';
-import { runView } from '../outcomes';
+import { runSummary, runView } from '../outcomes';
 import { advance, type ExecutionDeps } from '../runner';
 
 /** The time limit on a read, shortened so that a hanging one can be waited for. Its real value is pinned below. */
@@ -855,6 +855,65 @@ describe('a run works in the account its approval was given for, whatever other 
     expect(await find(ws.id, other.accountRowId)).toBeNull();
     await admin.query(`UPDATE aws_accounts SET status = 'disconnecting' WHERE org_id = $1`, [ws.id]);
     expect(await find(ws.id, ws.accountRowId)).toBeNull();
+  });
+});
+
+describe('the run in short, on the list (Step 3b)', () => {
+  const listed = async (w: World) => {
+    const rows = await service.list(w.deps, w.ws.id, 10);
+    expect(rows.map((r) => r.approval.id)).toEqual([w.approvalId]);
+    return rows[0].run && runSummary(rows[0].run);
+  };
+  const running = { state: 'running', status: 'in_progress', code: null, snapshotId: null, startedAt: expect.any(Date), finishedAt: null, cancelledByPause: false };
+  const ended = { ...running, finishedAt: expect.any(Date) };
+
+  it('from approved to stopped: none, checking, snapshot made, stop accepted, stopped by DevControl', async () => {
+    const w = await (await World.create()).approve();
+    expect(await listed(w)).toBeNull();
+    w.executionId = (await w.apply()).executionId;
+    expect(await listed(w)).toEqual(running);
+    await w.visit();
+    expect(await listed(w)).toEqual({ ...running, snapshotId: SNAPSHOT });
+    w.snapshot('completed');
+    await w.visit();
+    expect(await listed(w)).toEqual({ ...running, status: 'stop_accepted', snapshotId: SNAPSHOT });
+    w.state('stopped');
+    await w.visit();
+    expect(await listed(w)).toEqual({ ...ended, state: 'completed', status: 'stopped_by_devcontrol', code: 'stopped_by_devcontrol', snapshotId: SNAPSHOT });
+    // The same as the approval's own page says.
+    const { status, code: outcome, startedAt, finishedAt } = await w.view();
+    expect(await listed(w)).toMatchObject({ status, code: outcome, startedAt, finishedAt });
+  });
+
+  it.each<[string, (w: World) => Promise<unknown>, Record<string, unknown>]>([
+    ['paused before the snapshot', async (w) => { await w.applied(); await service.pause(w.deps, w.ws.id, w.ws.owner); },
+      { state: 'cancelled', status: 'cancelled', code: 'paused', snapshotId: null, cancelledByPause: true }],
+    ['paused while waiting', async (w) => { await w.waiting(); await service.pause(w.deps, w.ws.id, w.ws.owner); },
+      { state: 'cancelled', status: 'cancelled', code: 'paused', snapshotId: SNAPSHOT, cancelledByPause: true }],
+    ['paused after the stop was sent: not cancelled', async (w) => { await w.stopping(); await service.pause(w.deps, w.ws.id, w.ws.owner); w.state('stopped'); await w.visit(); },
+      { state: 'completed', status: 'stopped_by_devcontrol', code: 'stopped_by_devcontrol', snapshotId: SNAPSHOT, cancelledByPause: false }],
+    ['the account disconnected: ended, but not by a pause', async (w) => { await w.waiting(); await admin.query(`UPDATE aws_accounts SET status = 'inactive' WHERE org_id = $1`, [w.ws.id]); await w.visit(); },
+      { state: 'stopped_by_disconnect', status: 'stopped_by_disconnect', code: 'disconnected_before_stop', snapshotId: SNAPSHOT, cancelledByPause: false }],
+    ["the stop's answer lost: never credited to DevControl", async (w) => { w.onStop = () => { throw awsError('TimeoutError'); }; await w.stopping(); w.state('stopped'); await w.visit(); },
+      { state: 'outcome_unknown', status: 'unknown', code: 'reply_lost_stopped', snapshotId: SNAPSHOT, cancelledByPause: false }],
+    ['AWS refused the snapshot', async (w) => { w.onSnapshot = () => { throw awsError('UnauthorizedOperation', 403); }; await w.applied(); await w.visit(); },
+      { state: 'failed', status: 'failed', code: 'snapshot_refused_access_denied', snapshotId: null, cancelledByPause: false }],
+    ['the snapshot is no longer in AWS: no id to look for', async (w) => { await w.waiting(); w.aws.fail = { DescribeSnapshotsCommand: 'InvalidSnapshot.NotFound' }; await w.age('remediation_step_claims', 'claimed_at', '11 minutes'); await w.visit(); },
+      { state: 'failed', status: 'failed', code: 'snapshot_gone', snapshotId: null, cancelledByPause: false }],
+  ])('%s', async (_label, happen, want) => {
+    const w = await World.create();
+    await happen(w);
+    expect(await listed(w)).toEqual({ ...ended, ...want });
+  });
+
+  it("each workspace sees its own runs only, even asked for another's approval", async () => {
+    const [a, b] = [await (await World.create()).applied(), await (await World.create()).applied()];
+    for (const [w, other] of [[a, b], [b, a]]) {
+      expect((await service.list(w.deps, w.ws.id, 10)).map((r) => r.run?.id)).toEqual([w.executionId]);
+      const asked = await withOrgClient(app, w.ws.id, (db) => runs.readRunsOfApprovals(db, w.ws.id, [w.approvalId, other.approvalId]));
+      expect([...asked.keys()]).toEqual([w.approvalId]);
+      expect((await withOrgClient(app, w.ws.id, (db) => runs.readRunsOfApprovals(db, other.ws.id, [other.approvalId]))).size).toBe(0);
+    }
   });
 });
 

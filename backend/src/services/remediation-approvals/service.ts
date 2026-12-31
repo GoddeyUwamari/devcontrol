@@ -336,8 +336,13 @@ export function revoke(deps: RemediationApprovalDeps, organizationId: string, us
   });
 }
 
-export function list(deps: RemediationApprovalDeps, organizationId: string, limit: number): Promise<repo.ApprovalRow[]> {
-  return withOrgClient(deps.source, organizationId, (db) => repo.listApprovals(db, organizationId, limit));
+/** Newest first, each with its run, if it was applied. Two queries, however many there are. */
+export function list(deps: RemediationApprovalDeps, organizationId: string, limit: number): Promise<Array<{ approval: repo.ApprovalRow; run: runs.RunRow | null }>> {
+  return withOrgClient(deps.source, organizationId, async (db) => {
+    const approvals = await repo.listApprovals(db, organizationId, limit);
+    const byApproval = await runs.readRunsOfApprovals(db, organizationId, approvals.map((a) => a.id));
+    return approvals.map((approval) => ({ approval, run: byApproval.get(approval.id) ?? null }));
+  });
 }
 
 /** The workspace's allowlist entry (D-6). The one reader, for the checks and for what the page is told. */

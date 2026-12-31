@@ -211,6 +211,44 @@ describe('approvals', () => {
     expect((await send(never, never.owner, 'GET', '/')).body.data).toEqual({ applyingEnabled: false, approvals: [], truncated: false });
   });
 
+  it('the list has each run in short, the same for every role, in as many queries for three as for one (Step 3b)', async () => {
+    const [ws, other] = [await fx.workspace(), await fx.workspace()];
+    const queries = jest.fn();
+    const approve = async (findingId: string) => (await send(ws, ws.admin, 'POST', '/', { findingId })).body.data.approval.id as string;
+    const list = async (who: string) => {
+      queries.mockClear();
+      connect.mockImplementation(async () => {
+        const client = await source.connect();
+        return new Proxy(client, { get: (target, key) => {
+          const value = Reflect.get(target, key);
+          if (key === 'query') queries();
+          return typeof value === 'function' ? value.bind(target) : value;
+        } });
+      });
+      try { return await send(ws, who, 'GET', '/'); } finally { connect.mockImplementation(() => source.connect()); }
+    };
+    const id = await approve(ws.findingId);
+    expect((await list(ws.owner)).body.data.approvals).toMatchObject([{ id, run: null }]);
+    const forOne = queries.mock.calls.length;
+    expect(forOne).toBeGreaterThan(0);
+    await send(ws, ws.admin, 'POST', `/${id}/apply`);
+    for (const last of ['a', 'b']) {
+      const instanceId = `i-0123456789abcdef${last}`;
+      aws = { instance: instanceOf(instanceId) };
+      await approve(await fx.finding(ws.id, instanceId));
+    }
+    for (const who of [ws.owner, ws.admin, ws.member, ws.viewer]) {
+      const seen = await list(who);
+      expect(queries.mock.calls.length).toBe(forOne);
+      expect(seen.body.data.approvals.map((a: { run: unknown }) => a.run)).toEqual([null, null, {
+        state: 'running', status: 'in_progress', code: null, snapshotId: null, startedAt: expect.any(String), finishedAt: null, cancelledByPause: false,
+      }]);
+      expect(seen.text).not.toMatch(/lease|fencing|request_?id|arn:aws|external/i);
+      expect(seen.text).not.toContain(ws.accountId);
+    }
+    expect((await send(other, other.owner, 'GET', '/')).body.data.approvals).toEqual([]);
+  });
+
   it('approving never applies: the two stay separate (D-12)', async () => {
     const ws = await fx.workspace();
     const { id } = (await send(ws, ws.admin, 'POST', '/', { findingId: ws.findingId, apply: true, mode: 'approve_and_apply' })).body.data.approval;
