@@ -40,9 +40,11 @@ const path = require('path');
 const SERIAL_TEST_FILES = [
   'src/__tests__/job-demo-exclusion.test.ts',
   'src/controllers/__tests__/newsletter-subscribe.test.ts',
+  'src/repositories/__tests__/c4b-on-6-identity.db.test.ts',
   'src/repositories/__tests__/framework-evaluations.repository.test.ts',
   'src/repositories/__tests__/weekly-summary-we2-reads.db.test.ts',
   'src/routes/__tests__/aws-account-in-use.production-constraints.test.ts',
+  'src/routes/__tests__/c4b-on-6-boundary.test.ts',
   'src/routes/__tests__/services-coverage.test.ts',
   'src/services/__tests__/anomaly-rules-rls-migration.test.ts',
   'src/services/__tests__/aws-account-rollout.db.test.ts',

@@ -608,7 +608,7 @@ function awsEstimate(onDemand: ReportedAmount | null, afterDiscounts: ReportedAm
 /** AWS sends no estimation source on idle records. */
 const awsIdleEstimate = (idle: AwsIdleEvidence) => awsEstimate(idle.onDemand, idle.afterDiscounts, null);
 
-/** The scan's account, for §5 rule (d) and for matching. Server-only: never served. ON-6 adds the identity and fingerprint. */
+/** The scan's account, for §5 rule (d) and for matching. Server-only: never served. The scan adds the identity and fingerprint (ec2-finding-family.ts). */
 const serverIdentity = (accountId: string) => ({ aws_account_id: accountId });
 
 /** The rule identity, provenance and evidence stored on an EC2 rightsizing finding. savings_basis says the only figure is AWS's: DevControl has none. */

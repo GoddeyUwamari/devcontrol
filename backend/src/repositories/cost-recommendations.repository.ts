@@ -19,6 +19,16 @@ import { LatestLeasedRun, latestLeasedRun } from './cost-analysis-runs.repositor
 import { displayIssue } from '../services/finding-display';
 import { rightsizingVisibleFor, visibleCostFindingSql } from '../services/cost-finding-visibility';
 import { NO_AWS_EVIDENCE, publicCostMetadata } from '../services/public-cost-finding';
+import { C4B_SERVER_IDENTITY_KEY } from '../config/cost-finding-metadata';
+import {
+  EC2_FINDING_FORMS,
+  EC2_RIGHTSIZING_FAMILY,
+  Ec2Verdict,
+  StoredEc2Finding,
+  accountIn,
+  judgeAgainstStored,
+} from '../services/ec2-finding-family';
+import { storedFindingViolation } from '../services/ec2-rightsizing-evaluation';
 import {
   ISSUE_EC2_IDLE_INSTANCE,
   ISSUE_RDS_OVERSIZED_INSTANCE,
@@ -90,6 +100,11 @@ const RECONCILIATION_LOCK_SALT = 1;
  */
 export interface CostReconcileScope {
   homeRegion: string;
+  /**
+   * C4b-on ON-6: the scan's own 12-digit AWS account, compared on the server with the account an EC2
+   * finding stores (c4b_server_identity). Absent: the account the scan's own findings carry, if any.
+   */
+  awsAccountId?: string;
 }
 
 /**
@@ -224,6 +239,137 @@ async function latestOpenDecisions(
   return {
     get: (resourceId, region) => byResource.get(resourceId)?.find((d) => decisionRegionMatches(d.region, region))?.status,
   };
+}
+
+// ─── One finding per EC2 instance, of the scan's own AWS account (C4b-on ON-6) ───
+
+/** The account a stored row's evidence came from, in SQL; NULL when it stores none. Server-side matching only (FD-2). */
+const STORED_ACCOUNT_SQL = `metadata->'${C4B_SERVER_IDENTITY_KEY}'->>'aws_account_id'`;
+/** Whether a stored row lacks what it could be matched by (ec2-finding-family.ts storedFingerprint). */
+const NO_IDENTITY_SQL = `(COALESCE(${STORED_ACCOUNT_SQL}, '') !~ '^[0-9]{12}$'
+  OR jsonb_typeof(metadata->'${C4B_SERVER_IDENTITY_KEY}'->'fingerprint') IS DISTINCT FROM 'object')`;
+
+/** What one scan's reconciliation knows about the EC2 findings, beside its generic per-issue rules. */
+interface Ec2FindingPlan {
+  /** The scan's AWS account; null when it is not known (then nothing is matched by account). */
+  accountId: string | null;
+  /** By finding; undefined: the generic rules decide it. */
+  verdictOf(rec: CreateRecommendationRequest): Ec2Verdict | undefined;
+  /** Resources whose open decision on `issue` stays open though this scan reports no such finding for them. */
+  heldOpen(issue: string): string[];
+}
+
+/**
+ * Ends every stored finding of `issues` that meets `condition` and that this scan sees (the database
+ * hides another account's attributed rows: M8 V1-A), in any region: ACTIVE rows go, the
+ * occurrences of decisions end, and the last detection's evidence is cleared (in place: the
+ * application's DELETE grant on that table is a later admin migration's, and a scan must not fail
+ * without it). `condition` takes its parameters from $3 on.
+ */
+async function endEc2FindingsWhere(client: PoolClient, organizationId: string, issues: readonly string[], condition: string, params: unknown[]): Promise<void> {
+  const values = [organizationId, [...issues], ...params];
+  await client.query(`DELETE FROM cost_recommendations WHERE organization_id = $1 AND issue = ANY($2::varchar[]) AND ${condition} AND status = 'ACTIVE'`, values);
+  await client.query(
+    `UPDATE cost_recommendations SET occurrence_ended_at = NOW()
+     WHERE organization_id = $1 AND issue = ANY($2::varchar[]) AND ${condition} AND status IN ('RESOLVED', 'DISMISSED') AND occurrence_ended_at IS NULL`,
+    values
+  );
+  await client.query(
+    `UPDATE cost_finding_detections
+     SET run_id = NULL, outcome = 'unknown', detected_at = NULL, resource_name = NULL, resource_type = NULL, aws_region = NULL,
+         description = NULL, potential_savings = NULL, severity = NULL, metadata = NULL
+     WHERE organization_id = $1 AND issue = ANY($2::varchar[]) AND ${condition} AND detected_at IS NOT NULL`,
+    values
+  );
+}
+
+/**
+ * Before the per-issue reconciliation, in its transaction:
+ *   1. unattributed findings (no aws_account_ref) whose evidence came from another AWS account end, in
+ *      every region (the generic rules are limited to the home region, and the account may have
+ *      changed together with it). Another account's attributed findings are hidden from this scan by
+ *      V1-A's policies and are not ended: that account may still be connected;
+ *   2. findings of the rightsizing family that store no identity end with a scan of the family;
+ *   3. while the scan includes the rightsizing check, each EC2 finding is judged against the open
+ *      decisions of its instance in all three forms, of this account and region only;
+ *   4. the family's ACTIVE rows go for every instance the low-activity check now reports: idle
+ *      wins, also when the rightsizing check failed or did not run and so replaces nothing itself.
+ * No other issue is read or changed.
+ */
+async function planEc2Findings(
+  client: PoolClient,
+  organizationId: string,
+  observations: DetectorObservation[],
+  scope: CostReconcileScope | undefined
+): Promise<Ec2FindingPlan> {
+  const ofForms = observations.filter((o) => EC2_FINDING_FORMS.includes(o.issue));
+  const findings = ofForms.filter((o) => o.success).flatMap((o) => o.recommendations);
+  const family = ofForms.filter((o) => EC2_RIGHTSIZING_FAMILY.includes(o.issue));
+  const familyChecked = family.length > 0 && family.every((o) => o.success);
+  const accountId = scope?.awsAccountId ?? findings.map((rec) => accountIn(rec.metadata)).find((id) => id !== null) ?? null;
+
+  if (accountId !== null) await endEc2FindingsWhere(client, organizationId, EC2_FINDING_FORMS, `${STORED_ACCOUNT_SQL} <> $3`, [accountId]);
+  if (familyChecked) await endEc2FindingsWhere(client, organizationId, EC2_RIGHTSIZING_FAMILY, NO_IDENTITY_SQL, []);
+
+  const verdicts = new Map<CreateRecommendationRequest, Ec2Verdict>();
+  const held = new Map<string, Set<string>>();
+  const hold = (issue: string, resourceId: string) => held.set(issue, (held.get(issue) ?? new Set()).add(resourceId));
+  if (family.length > 0) {
+    const { rows } = await client.query<{
+      id: string; resource_id: string; issue: string; aws_region: string | null; status: StoredEc2Finding['status']; created_at: Date; metadata: unknown;
+    }>(
+      `SELECT id, resource_id, issue, aws_region, status, created_at, metadata
+       FROM cost_recommendations
+       WHERE organization_id = $1 AND issue = ANY($2::varchar[])
+         AND (status = 'ACTIVE' OR (status IN ('RESOLVED', 'DISMISSED') AND occurrence_ended_at IS NULL))
+         -- Only this account's rows; an "Idle Instance" row that stores no account follows today's rule.
+         AND (${STORED_ACCOUNT_SQL} = $3 OR (issue = $4 AND NOT COALESCE(metadata ? '${C4B_SERVER_IDENTITY_KEY}', false)))
+       ORDER BY updated_at DESC, id DESC`,
+      [organizationId, [...EC2_FINDING_FORMS], accountId, ISSUE_EC2_IDLE_INSTANCE]
+    );
+
+    const ended: string[] = [];
+    for (const rec of findings) {
+      const stored = rows
+        .filter((row) => row.resource_id === rec.resource_id && decisionRegionMatches(row.aws_region, rec.aws_region ?? null))
+        .map((row): StoredEc2Finding => ({ id: row.id, issue: row.issue, status: row.status, createdAt: new Date(row.created_at), metadata: row.metadata }));
+      let verdict = judgeAgainstStored(rec, stored);
+      // What was added is served as stored (ON-2 N-2): the scan's own check of the finding, once more.
+      if (accountId !== null && storedFindingViolation({ description: rec.description ?? '', metadata: verdict.metadata }, accountId)) {
+        verdict = { ...verdict, metadata: rec.metadata ?? {} };
+      }
+      verdicts.set(rec, verdict);
+      if (verdict.kind === 'show') ended.push(...verdict.ended);
+      else hold(verdict.issue, rec.resource_id);
+    }
+    if (ended.length > 0) {
+      await client.query(
+        `UPDATE cost_recommendations SET occurrence_ended_at = NOW()
+         WHERE organization_id = $1 AND id = ANY($2::uuid[]) AND occurrence_ended_at IS NULL`,
+        [organizationId, ended]
+      );
+    }
+
+    // A decision on "Idle Instance" that rests on AWS's evidence too isn't over because DevControl's own
+    // check no longer reports it, while what AWS says of the instance could not be read.
+    const awsUnread = familyChecked ? new Set(family.flatMap((o) => o.unknownResourceIds ?? [])) : null;
+    for (const row of rows) {
+      if (row.issue === ISSUE_EC2_IDLE_INSTANCE && row.status !== 'ACTIVE' && accountIn(row.metadata) !== null
+        && (awsUnread === null || awsUnread.has(row.resource_id))) hold(row.issue, row.resource_id);
+    }
+  }
+
+  const idleIds = findings.filter((rec) => rec.issue === ISSUE_EC2_IDLE_INSTANCE).map((rec) => rec.resource_id);
+  if (idleIds.length > 0) {
+    await client.query(
+      `DELETE FROM cost_recommendations
+       WHERE organization_id = $1 AND status = 'ACTIVE' AND issue = ANY($2::varchar[]) AND resource_id = ANY($3::varchar[])
+         AND ($4::varchar IS NULL OR aws_region = $4 OR aws_region IS NULL)`,
+      [organizationId, [...EC2_RIGHTSIZING_FAMILY], idleIds, regionLimitFor(ISSUE_EC2_IDLE_INSTANCE, scope)]
+    );
+  }
+
+  return { accountId, verdictOf: (rec) => verdicts.get(rec), heldOpen: (issue) => [...(held.get(issue) ?? [])] };
 }
 
 /**
@@ -618,6 +764,9 @@ export class CostRecommendationsRepository {
    * committed operations can both duplicate rows and silently drop a
    * just-inserted row from a still-running concurrent scan.
    *
+   * The three forms of a finding about an EC2 instance are also matched by AWS account and
+   * across forms first (C4b-on ON-6, planEc2Findings); every other issue is untouched by it.
+   *
    * `counts` says how every finding of a successful category ended. A finding
    * blocked by open RESOLVED/DISMISSED rows counts once, however many rows block
    * it, under the newest of those decisions.
@@ -653,6 +802,7 @@ export class CostRecommendationsRepository {
         let insertedCount = 0;
         const counts: ReconcileCounts = { ...EMPTY_RECONCILE_COUNTS };
         const hiddenObserved: HiddenObservation[] = [];
+        const ec2 = await planEc2Findings(client, organizationId, observations, scope);
 
         for (const observation of successful) {
           const presentResourceIds = observation.recommendations.map((r) => r.resource_id);
@@ -674,7 +824,7 @@ export class CostRecommendationsRepository {
                AND resource_id <> ALL($3::varchar[])
                AND resource_id <> ALL($4::varchar[])
                AND ($5::varchar IS NULL OR aws_region = $5 OR aws_region IS NULL)`,
-            [organizationId, observation.issue, presentResourceIds, unknownResourceIds, regionLimit]
+            [organizationId, observation.issue, presentResourceIds, [...unknownResourceIds, ...ec2.heldOpen(observation.issue)], regionLimit]
           );
 
           const openDecisions = await latestOpenDecisions(client, organizationId, observation.issue);
@@ -697,7 +847,17 @@ export class CostRecommendationsRepository {
             [organizationId, observation.issue, keepActiveFor, regionLimit]
           );
 
-          for (const rec of observation.recommendations) {
+          for (const found of observation.recommendations) {
+            const verdict = ec2.verdictOf(found);
+            const rec = verdict ? { ...found, metadata: verdict.metadata } : found;
+            if (verdict?.kind === 'hidden') {
+              counts.detected += 1;
+              if (verdict.status === 'RESOLVED') counts.suppressedResolved += 1;
+              else counts.suppressedDismissed += 1;
+              // Decided in another form: that form was not detected, and its last evidence stays as it was.
+              hiddenObserved.push(verdict.issue === rec.issue ? { outcome: 'detected', rec } : { outcome: 'unknown', resourceId: rec.resource_id, issue: verdict.issue });
+              continue;
+            }
             // Skip (suppress) if an open RESOLVED/DISMISSED occurrence exists
             // for this exact tuple. ON CONFLICT is defense-in-depth against
             // idx_cost_recommendations_active_identity -- the DELETE above
@@ -717,6 +877,8 @@ export class CostRecommendationsRepository {
                    AND status IN ('RESOLVED', 'DISMISSED') AND occurrence_ended_at IS NULL
                    -- Home region HR-1 (D.2.3): only a decision of the same region (or of no region) hides it.
                    AND (aws_region IS NULL OR $9::VARCHAR IS NULL OR aws_region = $9::VARCHAR)
+                   -- C4b-on ON-6: and, for the EC2 forms ($11), never one of another AWS account.
+                   AND ($11::VARCHAR IS NULL OR ${STORED_ACCOUNT_SQL} IS NULL OR ${STORED_ACCOUNT_SQL} = $11::VARCHAR)
                )
                ON CONFLICT DO NOTHING`,
               [
@@ -730,6 +892,7 @@ export class CostRecommendationsRepository {
                 rec.severity,
                 rec.aws_region,
                 JSON.stringify(rec.metadata || {}),
+                EC2_FINDING_FORMS.includes(rec.issue) ? ec2.accountId : null,
               ]
             );
             const inserted = result.rowCount || 0;
