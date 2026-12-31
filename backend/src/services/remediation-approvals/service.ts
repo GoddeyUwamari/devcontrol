@@ -440,8 +440,13 @@ export interface PrecheckResult {
 /** Runs the first pass of the checks and reports it. It stores nothing and uses nothing up. */
 export async function previewPrecheck(deps: RemediationApprovalDeps, organizationId: string, id: string): Promise<PrecheckResult> {
   const { approval } = await detail(deps, organizationId, id);
+  // Used, revoked, voided or expired: that is the reason, and nothing else about the workspace or the instance matters.
+  if (approval.status !== 'approved') {
+    const code = approval.status === 'expired' ? 'approval_expired' : 'approval_not_usable';
+    return { passed: false, instanceChecked: false, refusals: [{ code, message: refusalSentence(code) }] };
+  }
   // Refused as Apply refuses it.
-  if (approval.status === 'approved') await withOrgClient(deps.source, organizationId, (db) => refuseMoreThanOneAccount(db, organizationId));
+  await withOrgClient(deps.source, organizationId, (db) => refuseMoreThanOneAccount(db, organizationId));
   const { codes, instanceChecked } = await runChecks(deps, organizationId, approval, 'before_snapshot');
   return { passed: codes.length === 0, instanceChecked, refusals: codes.map((code) => ({ code, message: refusalSentence(code) })) };
 }

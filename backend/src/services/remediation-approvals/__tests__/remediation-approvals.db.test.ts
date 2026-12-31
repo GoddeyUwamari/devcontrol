@@ -633,9 +633,13 @@ describe('revoking and the pre-check preview', () => {
   it('reads no AWS once the workspace itself rules it out', async () => {
     const ws = await fx.workspace();
     const id = await approve(ws);
-    await service.pause(deps(ws), ws.id, ws.owner);
     const clients = jest.fn();
-    expect(await service.previewPrecheck(deps(ws, {}, { clients }), ws.id, id)).toMatchObject({ passed: false, instanceChecked: false });
+    const check = () => service.previewPrecheck(deps(ws, {}, { clients }), ws.id, id);
+    await fx.allowlist(ws.id, false);
+    expect(await check()).toMatchObject({ passed: false, instanceChecked: false, refusals: [{ code: 'not_allowlisted' }] });
+    await fx.allowlist(ws.id, true);
+    await service.pause(deps(ws), ws.id, ws.owner);
+    expect(await check()).toMatchObject({ passed: false, instanceChecked: false });
     expect(clients).not.toHaveBeenCalled();
   });
 });

@@ -13,6 +13,7 @@ import { installedRole, PLATFORM_ROLE_ARN } from '../../remediation-access/__tes
 import * as access from '../../remediation-access/service';
 import { adminPool, devcontrolPool, FakeAws, fakeClients, Fixtures, instanceOf, prepare, setSelfProtection, Workspace } from '../../remediation-approvals/__tests__/fixtures';
 import * as service from '../../remediation-approvals/service';
+import { refusalSentence, type RefusalCode } from '../../remediation-approvals/prechecks';
 import { runSummary, runView } from '../outcomes';
 import { advance, type ExecutionDeps } from '../runner';
 
@@ -825,7 +826,28 @@ describe('a run works in the account its approval was given for, whatever other 
     // Once used, "No change was made in AWS" may be untrue: it says that it was used.
     await w.apply();
     second.connected = true;
-    expect((await check()).refusals.map((r) => r.code)).toContain('approval_not_usable');
+    expect((await check()).refusals.map((r) => r.code)).toEqual(['approval_not_usable']);
+  });
+
+  it.each<[string, string, (w: World) => Promise<unknown>]>([
+    ['used', 'approval_not_usable', (w) => w.apply()],
+    ['revoked', 'approval_not_usable', (w) => service.revoke(w.deps, w.ws.id, w.ws.owner, w.approvalId)],
+    ['voided by a pause', 'approval_not_usable', (w) => service.pause(w.deps, w.ws.id, w.ws.owner)],
+    ['expired', 'approval_expired', (w) => fx.withoutTriggers(`UPDATE remediation_approvals SET approved_at = approved_at - $2::interval, expires_at = expires_at - $2::interval WHERE id = $1`, [w.approvalId, '25 hours'])],
+  ])('the pre-check of an approval that was %s gives that reason only, with one account or two, and reads no AWS (review L-2)', async (_label, want, happen) => {
+    const w = await (await World.create()).approve();
+    await happen(w);
+    const second = secondAccount(w);
+    w.state('stopped'); // Would be a reason of its own, as would every switch.
+    w.executionEnabled = false;
+    const before = [w.reads.length, await w.approval(), await w.events()];
+    for (const connected of [true, false]) {
+      second.connected = connected;
+      expect(await service.previewPrecheck(w.deps, w.ws.id, w.approvalId)).toEqual({
+        passed: false, instanceChecked: false, refusals: [{ code: want, message: refusalSentence(want as RefusalCode) }],
+      });
+    }
+    expect([w.reads.length, await w.approval(), await w.events()]).toEqual(before);
   });
 
   it('role setup and its check with two accounts: refused in the same words, nothing set up, no AWS call (K-3b)', async () => {
