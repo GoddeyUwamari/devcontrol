@@ -7,7 +7,7 @@ import { formatSavingsCents } from '@/lib/utils'
 import type { CostRecommendation } from '@/lib/types'
 import type { ListedApproval } from '@/lib/services/remediation-approvals.service'
 import { consoleHref, COST_OPTIMIZATION_HREF, dateTime, dotted, riskName, timeLeft, type IdleFinding, type Whose } from '../_lib/model'
-import { fixedBody, keptSnapshot, place, type EndedKind, type Outcome, type Tone } from '../_lib/outcomes'
+import { fixedBody, inPlanName, keptSnapshot, place, type EndedKind, type Outcome, type Tone } from '../_lib/outcomes'
 import { useApprovalDetail } from '../_lib/queries'
 import { BoxLink, Button, StatusLine } from './ui'
 
@@ -42,7 +42,7 @@ export function StateRow({ title = STOP_TITLE, subtitle, tone, status, children,
 }
 
 /** An outcome's body: its fixed text with the snapshot line, or the backend's run.message word for word. */
-const outcomeBody = (outcome: Outcome, { run }: ListedApproval) => fixedBody(outcome, run && keptSnapshot(run)) ?? run?.message
+const outcomeBody = (outcome: Outcome, { run }: ListedApproval) => fixedBody(outcome, run && keptSnapshot(run)) ?? (run && inPlanName(run.message))
 
 export const outcomeTitle = (outcome: Outcome, finishedAt: string | null | undefined) =>
   (outcome.timed && finishedAt ? `${outcome.title} · ${dateTime(finishedAt)}` : outcome.title)

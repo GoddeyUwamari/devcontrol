@@ -24,7 +24,7 @@ import {
   allFromRun, checkedAt, COST_OPTIMIZATION_HREF, dateTime, idleFindingOf, inventoryOf, isAwaiting, lastCompletedRun, lastFour, resourceIn, roleStateOf, whoseOf, withinRecentDays,
   type IdleFinding, type RoleState,
 } from './_lib/model'
-import { place, type Tab } from './_lib/outcomes'
+import { inPlanName, place, PLAN_SENTENCE, type Tab } from './_lib/outcomes'
 import { APPROVALS_KEY, POLL_MS } from './_lib/queries'
 
 /** The shared Cost Optimization query (the same cache entry): its limit is that page's. */
@@ -88,7 +88,7 @@ export default function RemediationPage() {
           <section style={{ ...CARD, padding: '48px 24px', textAlign: 'center' }}>
             <div style={{ width: 48, height: 48, borderRadius: 12, background: '#F1F5F9', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 16px' }}><Icon size={24} color="#64748B">{LOCK}</Icon></div>
             <h2 style={{ margin: '0 0 4px', fontSize: 14, fontWeight: 600 }}>{planNotice?.text ?? `Available on ${PLAN_DISPLAY_NAME.enterprise}`}</h2>
-            {!planNotice && <p style={{ margin: 0, fontSize: 13, color: '#475569', lineHeight: 1.55 }}>Auto-Remediation is part of the {PLAN_DISPLAY_NAME.enterprise} plan.</p>}
+            {!planNotice && <p style={{ margin: 0, fontSize: 13, color: '#475569', lineHeight: 1.55 }}>{PLAN_SENTENCE}</p>}
             {planNotice?.note && <p style={{ margin: 0, fontSize: 13, color: '#475569' }}>{planNotice.note}</p>}
             {(!planNotice || planNotice.link) && <PrimaryLink {...(planNotice?.link ?? SEE_PLANS)} />}
           </section>
@@ -312,7 +312,7 @@ function Fixes({ phone, role, connection, account, list }: {
           </>}
       {phone && canPause && roleState?.kind !== 'ready' && <div><Button disabled={busy} onClick={pauseNow}>Pause remediation</Button></div>}
 
-      {message && !(message.code === 'PAUSED' && notPausedAt > (message.at ?? 0)) && <Notice alert title={message.title}>{message.text}</Notice>}
+      {message && !(message.code === 'PAUSED' && notPausedAt > (message.at ?? 0)) && <Notice alert title={message.title}>{inPlanName(message.text)}</Notice>}
 
       {showList && (
         <section aria-label="Counts" style={{ display: 'grid', gridTemplateColumns: `repeat(${phone ? 2 : 4}, minmax(0, 1fr))`, gap: phone ? 10 : 16 }}>

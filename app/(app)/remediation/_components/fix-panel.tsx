@@ -7,7 +7,7 @@ import {
 } from '@/lib/services/remediation-approvals.service'
 import type { AWSResource } from '@/lib/services/aws-resources.service'
 import { dateTime, dayOnly, dotted, riskName, riskText, tagOf, timeOnly, type IdleFinding } from '../_lib/model'
-import { fixedBody, outcomeOf } from '../_lib/outcomes'
+import { fixedBody, inPlanName, outcomeOf } from '../_lib/outcomes'
 import { useApprovalDetail } from '../_lib/queries'
 import { ConsoleLink, outcomeTitle, STOP_TITLE } from './fix-rows'
 import { ARROW, Button, CARD, Code, CROSS, EYEBROW, Icon, LoadFailed, Notice, Pill, RISK_PILL, StatusLine, TICK } from './ui'
@@ -139,7 +139,7 @@ export function ReviewPanel(props: ReviewPanelProps) {
       {!canApprove ? (
         <Notice>Risk is checked when an owner or admin reviews it. Owners and admins can approve this fix.</Notice>
       ) : refused ? (
-        <Notice alert title={refused === SOMETHING_WRONG ? undefined : "This instance can't be stopped by DevControl right now"}>{refused}</Notice>
+        <Notice alert title={refused === SOMETHING_WRONG ? undefined : "This instance can't be stopped by DevControl right now"}>{inPlanName(refused)}</Notice>
       ) : failure && !gone ? (
         <LoadFailed onRetry={() => preview.refetch()} />
       ) : shown ? (
@@ -433,7 +433,7 @@ function Ended({ detail: { approval, run } }: { detail: ApprovalDetail }) {
   return (
     <div role="status" style={{ border: '1px solid #E2E8F0', borderRadius: 10, padding: '16px 18px' }}>
       <StatusLine tone={outcome.tone}>{outcomeTitle(outcome, run.finishedAt)}</StatusLine>
-      <p style={{ margin: 0, fontSize: 13, color: '#475569', lineHeight: 1.5 }}>{fixedBody(outcome, kept) ?? run.message}</p>
+      <p style={{ margin: 0, fontSize: 13, color: '#475569', lineHeight: 1.5 }}>{fixedBody(outcome, kept) ?? inPlanName(run.message)}</p>
       {outcome.action === 'aws_console' && <div style={{ marginTop: 12 }}><ConsoleLink approval={approval} /></div>}
     </div>
   )

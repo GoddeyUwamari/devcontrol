@@ -22,6 +22,9 @@ vi.mock('next/navigation', () => ({
 const BASE = '/api/remediation-approvals'
 /** backend services/remediation-approvals/prechecks.ts, refusalSentence('paused'). */
 const PAUSED_SENTENCE = 'Applying is paused for this workspace. After it is resumed, a new approval is needed. No change was made in AWS.'
+/** The same file, refusalSentence('plan_not_eligible'), and what a person reads: the plan card's line (P3-1). */
+const PLAN_REFUSED = 'Applying needs the Enterprise plan. No change was made in AWS.'
+const PLAN_SHOWN = 'Auto-Remediation is part of the Revenue Protection plan. No change was made in AWS.'
 const PAUSED = { paused: true, pausedBy: 'Goddey', pausedAt: ago(MINUTE) }
 const NOT_PAUSED = { paused: false, pausedBy: null, pausedAt: null }
 const calls: Array<{ method: string; url: string; body: unknown }> = []
@@ -234,6 +237,13 @@ describe('results (MV-1): one tab, one title, the right words', () => {
     expect(row()).toHaveTextContent(BACKEND_SENTENCE)
     expect(calls.some((c) => c.url.startsWith(`${BASE}/approval-`))).toBe(false)
   })
+  it('P3-1: a run refused for the plan has the customer-facing plan name', async () => {
+    await show({ approvals: [ended('plan_not_eligible', { state: 'failed', message: PLAN_REFUSED })] })
+    await openTab('Not stopped')
+    expect(within(row()).getByText('Not stopped')).toBeTruthy()
+    expect(within(row()).getByText(PLAN_SHOWN)).toBeTruthy()
+    expect(document.body).not.toHaveTextContent('Enterprise')
+  })
   it('the console link opens that instance in its Region', async () => {
     await show({ approvals: [ended('not_confirmed')] })
     await openTab("Couldn't confirm")
@@ -403,6 +413,11 @@ describe('Apply', () => {
     expect(screen.getByText(BACKEND_SENTENCE)).toBeTruthy()
     expect(screen.queryByText(/stays until it expires/)).toBeNull()
   })
+  it('P3-1: refused for the plan, with the customer-facing plan name', async () => {
+    await applyWith(refuse(409, 'PLAN_NOT_ELIGIBLE', PLAN_REFUSED), [approval()])
+    expect(screen.getByText(`${PLAN_SHOWN} The approval stays until it expires.`)).toBeTruthy()
+    expect(document.body).not.toHaveTextContent('Enterprise')
+  })
   it('an approval used elsewhere only shows its own row', async () => {
     await applyWith(refuse(409, 'APPROVAL_NOT_USABLE', BACKEND_SENTENCE), [ended('stopped_by_devcontrol')])
     expect(screen.queryByText("Couldn't apply this fix")).toBeNull()
@@ -468,6 +483,28 @@ describe('Applying', () => {
     await act(async () => { vi.advanceTimersByTime(10_500) })
     expect(await within(panel).findByText('Instance is stopped')).toBeTruthy()
     expect(within(panel).queryByText('Applying')).toBeNull()
+    vi.useRealTimers()
+  })
+})
+
+describe('P3-1 in the panels', () => {
+  it('a refused preview has the customer-facing plan name', async () => {
+    await show({ replies: { [`GET ${BASE}/findings/finding-1/preview`]: refuse(409, 'PLAN_NOT_ELIGIBLE', PLAN_REFUSED) } })
+    expect(await within(await openReview()).findByText(PLAN_SHOWN)).toBeTruthy()
+    expect(document.body).not.toHaveTextContent('Enterprise')
+  })
+  it('a run that ends for the plan while its panel is open has it too', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const w = await show({ approvals: [applyingApproval()] })
+    await openTab('Applying')
+    await click(button('Review'))
+    const panel = screen.getByRole('dialog')
+    await within(panel).findByText('Progress')
+    w.approvals = [ended('plan_not_eligible', { state: 'failed', message: PLAN_REFUSED })]
+    w.details = { 'approval-1': { run: detailRun({ code: 'plan_not_eligible', message: PLAN_REFUSED, finishedAt: ago(0) }), history: runHistory('none') } }
+    await act(async () => { vi.advanceTimersByTime(10_500) })
+    expect(await within(panel).findByText(PLAN_SHOWN)).toBeTruthy()
+    expect(document.body).not.toHaveTextContent('Enterprise')
     vi.useRealTimers()
   })
 })

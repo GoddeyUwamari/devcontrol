@@ -5,7 +5,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { fixedBody, keptSnapshot, OUTCOMES, outcomeOf, place } from '../_lib/outcomes'
+import { fixedBody, inPlanName, keptSnapshot, OUTCOMES, outcomeOf, place } from '../_lib/outcomes'
 import { ago, approval, ended, HOUR } from './fixtures'
 import type { ListedApproval } from '@/lib/services/remediation-approvals.service'
 
@@ -39,6 +39,17 @@ describe('the outcome table', () => {
   })
   it('never guesses at a code it does not know', () => {
     for (const code of ['new_code', null, 'constructor', 'toString']) expect(outcomeOf(code)).toMatchObject({ tab: 'couldnt_confirm', body: 'backend' })
+  })
+})
+
+describe('the plan name (P3-1)', () => {
+  it('no backend sentence reaches a person with the internal plan name', () => {
+    const texts = [...sentences.matchAll(/^ {2}[a-z_]+: (['"])(.*)\1,$/gm)].map((m) => m[2])
+    expect(texts.length).toBe(refusalCodes.length)
+    for (const text of texts) expect(inPlanName(text)).not.toContain('Enterprise')
+  })
+  it('changes no other sentence', () => {
+    expect(inPlanName('Applying is turned off. No change was made in AWS.')).toBe('Applying is turned off. No change was made in AWS.')
   })
 })
 

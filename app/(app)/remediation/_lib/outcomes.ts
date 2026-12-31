@@ -1,3 +1,4 @@
+import { PLAN_DISPLAY_NAME } from '@/lib/plan/plan-names'
 import type { ListedApproval } from '@/lib/services/remediation-approvals.service'
 
 /**
@@ -115,6 +116,14 @@ export function fixedBody(outcome: Outcome, snapshotId: string | null): string |
   const line = snapshotId && `Snapshot ${snapshotId} kept${snapshot === 'kept_billed' ? ', billed until you delete it' : ''}.`
   return [before, line, after].filter(Boolean).join(' ')
 }
+
+/** backend prechecks.ts SENTENCES.plan_not_eligible: it has the internal plan name. */
+const BACKEND_PLAN_SENTENCE = 'Applying needs the Enterprise plan.'
+/** The plan card's own line (M-6, U-1). */
+export const PLAN_SENTENCE = `Auto-Remediation is part of the ${PLAN_DISPLAY_NAME.enterprise} plan.`
+
+/** The backend's sentence word for word, except that the plan has its customer-facing name (P3-1). */
+export const inPlanName = (sentence: string) => sentence.replace(BACKEND_PLAN_SENTENCE, PLAN_SENTENCE)
 
 /** Approvals that ended without a run (MV-4), by board. */
 export type EndedKind = 'expired' | 'revoked' | 'role_removed' | 'paused'
