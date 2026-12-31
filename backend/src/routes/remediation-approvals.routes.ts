@@ -10,7 +10,7 @@
  *
  * Then the Enterprise plan (402), then REMEDIATION_APPROVALS_ENABLED (503
  * REMEDIATION_APPROVALS_NOT_ENABLED), before any table or AWS client is touched:
- *   GET  /                    approvals, newest first
+ *   GET  /                    approvals, newest first, each with its run in short (null: never applied)
  *   GET  /findings/:id/preview  owner or admin: what approving this finding would show (risk, disks, tags), read now;
  *                             the refusals and the hourly limit of approving; stores nothing
  *   GET  /access              the remediation role's status; its External ID for owners and admins only
@@ -43,7 +43,7 @@ import { requireEnterprise } from '../middleware/subscription.middleware';
 import type { ApprovalRow, PauseState } from '../repositories/remediation-approvals.repository';
 import * as access from '../services/remediation-access/service';
 import * as service from '../services/remediation-approvals/service';
-import { runView } from '../services/remediation-execution/outcomes';
+import { runSummary, runView } from '../services/remediation-execution/outcomes';
 
 export const REMEDIATION_APPROVALS_NOT_ENABLED = 'REMEDIATION_APPROVALS_NOT_ENABLED';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -147,7 +147,7 @@ export function createRemediationApprovalsRoutes(overrides: Partial<RouteDeps> =
     const who = caller(req);
     const rows = await service.list(deps, who.organizationId, LIST_LIMIT + 1);
     const applyingEnabled = await service.applyingEnabled(deps, who.organizationId);
-    res.json({ success: true, data: { applyingEnabled, approvals: rows.slice(0, LIST_LIMIT).map((a) => approvalView(a, who)), truncated: rows.length > LIST_LIMIT } });
+    res.json({ success: true, data: { applyingEnabled, approvals: rows.slice(0, LIST_LIMIT).map(({ approval, run }) => ({ ...approvalView(approval, who), run: run && runSummary(run) })), truncated: rows.length > LIST_LIMIT } });
   }));
   router.get('/access', handle('access', async (req, res) => {
     const { organizationId, role } = caller(req);

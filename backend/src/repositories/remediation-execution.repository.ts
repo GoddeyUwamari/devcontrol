@@ -71,6 +71,12 @@ export async function readRunOfApproval(db: Queryable, organizationId: string, a
   return runOf((await db.query(`${RUN_SELECT} AND e.approval_id = $2`, [organizationId, approvalId])).rows[0]);
 }
 
+/** The runs of these approvals, by approval. An approval has one run at most, ever (remediation_executions_one_per_approval). */
+export async function readRunsOfApprovals(db: Queryable, organizationId: string, approvalIds: string[]): Promise<Map<string, RunRow>> {
+  const { rows } = await db.query(`${RUN_SELECT} AND e.approval_id = ANY($2::uuid[])`, [organizationId, approvalIds]);
+  return new Map(rows.map((row) => [row.approvalId, runOf(row) as RunRow]));
+}
+
 /**
  * Ids of the runs a worker should look at, each workspace's first run before any
  * workspace's second. The one statement here that is not of one workspace: a

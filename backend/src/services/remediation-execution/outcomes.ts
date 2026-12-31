@@ -126,3 +126,17 @@ export function runView(run: RunRow) {
     confirmedStoppedAt: run.verification?.verifiedAt ?? null,
   };
 }
+
+/**
+ * The run in short, for the list. `state` is the run's own, `code` the recorded
+ * outcome (null while it runs), and `status` what they say together, as runView has
+ * it. `snapshotId`: null when none is known, or AWS said it no longer has it.
+ */
+export function runSummary(run: RunRow) {
+  return {
+    state: run.state, status: outcomeOf(run).status, code: run.outcomeCode,
+    snapshotId: run.snapshots.find((s) => s.state !== 'not_found')?.snapshotId ?? null,
+    startedAt: run.startedAt, finishedAt: run.finishedAt,
+    cancelledByPause: run.state === 'cancelled' && run.outcomeCode === 'paused',
+  };
+}
