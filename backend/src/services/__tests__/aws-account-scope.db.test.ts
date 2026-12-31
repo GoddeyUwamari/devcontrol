@@ -19,6 +19,7 @@ import { Pool, PoolClient } from 'pg';
 import * as fs from 'fs';
 import * as path from 'path';
 import type { HeldLease } from '../scan-lease';
+import type { ClaimableTable } from '../../repositories/aws-account-claim';
 import type { CreateRecommendationRequest } from '../../types';
 import type { DetectorObservation } from '../cost-optimization.service';
 
@@ -38,6 +39,7 @@ const { Soc2EvidenceRepository } = require('../../repositories/soc2-evidence.rep
 const { AWSResourcesRepository } = require('../../repositories/awsResources.repository');
 const { ComplianceFrameworksRepository } = require('../../repositories/compliance-frameworks.repository');
 const { startFrameworkRun, readFrameworkEvaluations } = require('../../repositories/framework-evaluations.repository') as typeof import('../../repositories/framework-evaluations.repository');
+const { claimUnattributed } = require('../../repositories/aws-account-claim') as typeof import('../../repositories/aws-account-claim');
 const { insertRun } = require('../../repositories/cost-anomalies.repository') as typeof import('../../repositories/cost-anomalies.repository');
 const { RiskTrackingService } = require('../risk-tracking.service') as typeof import('../risk-tracking.service');
 const { AWSResourceDiscoveryService } = require('../awsResourceDiscovery') as typeof import('../awsResourceDiscovery');
@@ -430,6 +432,17 @@ describe('static', () => {
   const files = (dir: string): string[] => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
     e.isDirectory() ? (e.name === '__tests__' ? [] : files(path.join(dir, e.name))) : e.name.endsWith('.ts') && !e.name.endsWith('.test.ts') ? [path.join(dir, e.name)] : []);
   const sources = files(SRC).map((f) => [path.relative(SRC, f), fs.readFileSync(f, 'utf8')] as const);
+
+  it('a claim never reaches a GitHub App table, even if a caller names one', async () => {
+    const sent: string[] = [];
+    const client = { query: async (text: string) => { sent.push(text); return { rows: [{ there: true }] }; } };
+    for (const table of ['github_installations', 'github_install_states', 'pipeline_repositories', 'pipeline_events', 'github_held_deliveries']) {
+      expect(await claimUnattributed(client, table as ClaimableTable, 'x', 'true', [])).toBe('');
+    }
+    expect(sent).toEqual([]);
+    await claimUnattributed(client, 'aws_resources', 'x', 'true', []);
+    expect(sent.filter((s) => s.startsWith('UPDATE aws_resources SET'))).toHaveLength(1);
+  });
 
   it('one module writes the session settings', () => {
     const writers = sources.filter(([, s]) => /set_config\(\s*'app\.current_/.test(s)).map(([f]) => f);

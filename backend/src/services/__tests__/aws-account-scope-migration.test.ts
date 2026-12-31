@@ -358,6 +358,45 @@ describe(`${NAME}: applied to existing data, used, rolled back`, () => {
     expect(reaching).toEqual(['current_aws_account_ref']);
   });
 
+  it('the GitHub App tables are never touched: not by the migration, not if its backfill list named them, not by the rollback', async () => {
+    const tables = ['github_installations', 'github_install_states', 'pipeline_repositories', 'pipeline_events', 'github_held_deliveries'];
+    await q('SAVEPOINT github');
+    const user = (await q(`INSERT INTO users (email, password_hash, full_name) VALUES ($1, 'x', 'x') RETURNING id`, [`v1a-${process.pid}-${Date.now()}@example.com`])).rows[0].id;
+    await q(`INSERT INTO github_installations (installation_id, organization_id, account_id, account_login, account_type, repository_selection, permissions_state, installer_github_user_id, claimed_by_github_user_id)
+      VALUES (987001, $1, 1, 'x', 'User', 'all', 'expected', 1, 1)`, [org.single]);
+    await q(`INSERT INTO github_install_states (state_hash, organization_id, user_id, expires_at) VALUES (decode(repeat('ab', 32), 'hex'), $1, $2, now() + interval '10 minutes')`, [org.single, user]);
+    await q(`INSERT INTO pipeline_repositories (organization_id, github_repo_id, full_name) VALUES ($1, 987001, 'x/y')`, [org.single]);
+    await q(`INSERT INTO pipeline_events (delivery_id, organization_id, installation_id, event, action, normalizer_version, facts) VALUES (gen_random_uuid(), $1, 987001, 'installation', 'created', 1, '{}')`, [org.single]);
+    await q(`INSERT INTO github_held_deliveries (delivery_id, installation_id, event, action, normalizer_version, facts) VALUES (gen_random_uuid(), 987001, 'installation', 'created', 1, '{}')`);
+    // Any write statement on them fails, even one that matches no row.
+    await q(`CREATE FUNCTION pg_temp.v1a_refuse() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'touched %', TG_TABLE_NAME; END $f$`);
+    for (const t of tables) await q(`CREATE TRIGGER v1a_refuse BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON ${t} FOR EACH STATEMENT EXECUTE FUNCTION pg_temp.v1a_refuse()`);
+    expect(await outcome('UPDATE pipeline_events SET processing_attempts = 1 WHERE false')).toBe('P0001');
+    const state = async () => Object.fromEntries(await Promise.all(tables.map(async (t) => [t, {
+      rows: (await q(`SELECT ctid::text AS at, to_jsonb(t)::text AS r FROM ${t} t ORDER BY 1`)).rows,
+      columns: (await q(`SELECT column_name::text AS c, data_type::text AS d FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1 ORDER BY 1`, [t])).rows,
+      policies: (await q(`SELECT policyname::text AS p, qual, with_check FROM pg_policies WHERE tablename = $1 ORDER BY 1`, [t])).rows,
+    }])));
+    const untouched = await state();
+    for (const t of tables) expect([t, untouched[t].rows.length > 0]).toEqual([t, true]);
+
+    await q(MIGRATION_SQL);
+    expect(await state()).toEqual(untouched);
+    // The skip itself: the same file, with the five added to the list its UPDATE goes through.
+    const from = MIGRATION_SQL.indexOf('DISABLE TRIGGER update_aws_resources_updated_at');
+    const named = MIGRATION_SQL.slice(0, from) + MIGRATION_SQL.slice(from).replace('FOREACH t IN ARRAY ARRAY[', `FOREACH t IN ARRAY ARRAY[${tables.map((t) => `'${t}'`).join(', ')},`);
+    expect(named).not.toBe(MIGRATION_SQL);
+    await q(named);
+    expect(await state()).toEqual(untouched);
+    await q('SAVEPOINT no_skip');
+    await expect(q(named.replace(/CONTINUE WHEN [^;]*;/, ''))).rejects.toThrow();
+    await q('ROLLBACK TO SAVEPOINT no_skip');
+    // The rollback takes no table, column, row or policy of theirs.
+    await q(ROLLBACK_SQL);
+    expect(await state()).toEqual(untouched);
+    await q('ROLLBACK TO SAVEPOINT github');
+  });
+
   it('safe to run again', async () => {
     const once = await catalog();
     await q(MIGRATION_SQL);

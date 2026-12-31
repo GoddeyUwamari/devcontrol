@@ -139,6 +139,8 @@ describe('inventory: every row removal of pipeline_events / github_held_deliveri
       .filter((w) => w.table === 'pipeline_events' || w.table === 'github_held_deliveries' || w.table === 'built name');
     expect([...new Set(written.map((w) => `${w.table}.${w.column}`))].sort()).toEqual([
       'built name.UPDATE ${lease.key.table} SET', // a job lease: never one of these tables (pinned in github-app-table-removals.test.ts)
+      'built name.UPDATE ${table} SET', // the account claim (M8 V1-A): eight fixed tables, and it skips github_* / pipeline_* (pinned there too)
+      'built name.UPDATE public.%I x SET', // the V1-A backfill: fixed names, and it skips github_* / pipeline_*; and its prototype, never applied: fixed names (pinned there too)
       'pipeline_events.${MARK_EXPIRED_SQL}', 'pipeline_events.deployment_id', 'pipeline_events.processed_at',
       'pipeline_events.processing_attempts', 'pipeline_events.processing_reason', 'pipeline_events.processing_status']);
   });

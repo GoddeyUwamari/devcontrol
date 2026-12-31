@@ -404,6 +404,8 @@ BEGIN
     'cost_finding_detections', 'cost_recommendations', 'framework_evaluation_runs',
     'organization_security_hub_state', 'resource_discovery_jobs', 'resource_health_evaluation_runs',
     'risk_score_history', 'security_hub_findings', 'soc2_control_evaluations', 'soc2_evidence_observations'] LOOP
+    -- Never a GitHub App table, whatever this list comes to hold: their rows are delivery evidence.
+    CONTINUE WHEN t ~ '^(github|pipeline)_';
     IF t = 'resource_discovery_jobs' THEN
       UPDATE public.resource_discovery_jobs x SET aws_account_id = s.account_id FROM v1a_sole_accounts s WHERE x.organization_id = s.org_id AND x.aws_account_id IS NULL;
     ELSE
