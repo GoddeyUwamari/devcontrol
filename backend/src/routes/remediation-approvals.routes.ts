@@ -22,6 +22,9 @@
  *   POST /:id/apply           the original approver, still owner or admin: 202, the worker does the rest.
  *                             Needs ENABLE_AUTOMATED_REMEDIATION and the workspace on the allowlist too
  *
+ * The two GETs of approvals say `applyingEnabled`: whether applying is switched on
+ * for this workspace, the same for every role.
+ *
  * Applying takes nothing from the request but the approval's id: the instance,
  * account, region and disk are the approval's and AWS's own answers.
  *
@@ -141,7 +144,8 @@ export function createRemediationApprovalsRoutes(overrides: Partial<RouteDeps> =
   router.get('/', handle('list', async (req, res) => {
     const who = caller(req);
     const rows = await service.list(deps, who.organizationId, LIST_LIMIT + 1);
-    res.json({ success: true, data: { approvals: rows.slice(0, LIST_LIMIT).map((a) => approvalView(a, who)), truncated: rows.length > LIST_LIMIT } });
+    const applyingEnabled = await service.applyingEnabled(deps, who.organizationId);
+    res.json({ success: true, data: { applyingEnabled, approvals: rows.slice(0, LIST_LIMIT).map((a) => approvalView(a, who)), truncated: rows.length > LIST_LIMIT } });
   }));
   router.get('/access', handle('access', async (req, res) => {
     const { organizationId, role } = caller(req);
@@ -162,7 +166,8 @@ export function createRemediationApprovalsRoutes(overrides: Partial<RouteDeps> =
   router.get('/:id', requireUuid, handle('detail', async (req, res) => {
     const who = caller(req);
     const { approval, events, run } = await service.detail(deps, who.organizationId, req.params.id);
-    res.json({ success: true, data: { approval: approvalView(approval, who), run: run && runView(run), history: events } });
+    const applyingEnabled = await service.applyingEnabled(deps, who.organizationId);
+    res.json({ success: true, data: { applyingEnabled, approval: approvalView(approval, who), run: run && runView(run), history: events } });
   }));
   router.post('/', requireAdmin, remediationCheckRateLimiter, handle('approve', async (req, res) => {
     const who = caller(req);

@@ -317,6 +317,12 @@ export function list(deps: RemediationApprovalDeps, organizationId: string, limi
   return withOrgClient(deps.source, organizationId, (db) => repo.listApprovals(db, organizationId, limit));
 }
 
+/** Whether applying is switched on for this workspace now, everywhere it must be (B-3). Yes or no only: never which switch is off. */
+export async function applyingEnabled(deps: Pick<RemediationApprovalDeps, 'source' | 'enabled' | 'executionEnabled'>, organizationId: string): Promise<boolean> {
+  return deps.enabled() && deps.executionEnabled()
+    && withOrgClient(deps.source, organizationId, (db) => isOrganizationFeatureEnabled(db, organizationId, REMEDIATION_EXECUTION_FLAG));
+}
+
 export function detail(deps: Pick<RemediationApprovalDeps, 'source'>, organizationId: string, id: string): Promise<{ approval: repo.ApprovalRow; events: repo.EventRow[]; run: runs.RunRow | null }> {
   return withOrgClient(deps.source, organizationId, async (db) => {
     const approval = await repo.getApproval(db, organizationId, id);

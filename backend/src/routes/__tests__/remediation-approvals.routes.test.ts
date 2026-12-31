@@ -178,6 +178,32 @@ describe('approvals', () => {
     expect(clients).not.toHaveBeenCalled();
   });
 
+  it('applyingEnabled: both switches, per workspace, the same for every role; when off, it is the only word about applying (B-3)', async () => {
+    const [on, off] = [await fx.workspace(), await fx.workspace()];
+    await fx.allowlist(off.id, false);
+    for (const [ws, allowed] of [[on, true], [off, false]] as const) {
+      const { id } = (await send(ws, ws.admin, 'POST', '/', { findingId: ws.findingId })).body.data.approval;
+      for (const global of [true, false]) {
+        executionEnabled = global;
+        for (const who of [ws.owner, ws.admin, ws.member, ws.viewer]) {
+          for (const path of ['/', `/${id}`]) {
+            const seen = await send(ws, who, 'GET', path);
+            expect([path, seen.status, seen.body.data.applyingEnabled]).toEqual([path, 200, allowed && global]);
+            expect(seen.text.replace('"applyingEnabled":', '')).not.toMatch(/appl(y|ied)|allowlist|execution_|feature|ENABLE_|flag/i);
+          }
+        }
+        if (!(allowed && global)) {
+          expect((await send(ws, ws.admin, 'POST', `/${id}/precheck`)).body.data.passed).toBe(false);
+          expect((await send(ws, ws.admin, 'POST', `/${id}/apply`)).body.success).toBe(false);
+        }
+      }
+      executionEnabled = true;
+    }
+    // No row at all is off, as a workspace nobody has switched on.
+    const never = await fx.workspace('enterprise', { ready: false });
+    expect((await send(never, never.owner, 'GET', '/')).body.data).toEqual({ applyingEnabled: false, approvals: [], truncated: false });
+  });
+
   it('approving never applies: the two stay separate (D-12)', async () => {
     const ws = await fx.workspace();
     const { id } = (await send(ws, ws.admin, 'POST', '/', { findingId: ws.findingId, apply: true, mode: 'approve_and_apply' })).body.data.approval;
