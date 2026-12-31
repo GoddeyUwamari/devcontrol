@@ -6,6 +6,7 @@
 import { STSClient } from '@aws-sdk/client-sts';
 import { RemediationExecutionJob } from '../../../jobs/remediation-execution.job';
 import * as accounts from '../../../repositories/aws-accounts.repository';
+import * as approvals from '../../../repositories/remediation-approvals.repository';
 import * as runs from '../../../repositories/remediation-execution.repository';
 import { withOrgClient, withOrgTransaction } from '../../github-app/db';
 import { PlatformAwsCredentialsUnavailableError, type RemediationRoleRequest } from '../../platform-sts';
@@ -955,6 +956,17 @@ describe('the run in short, on the list (Step 3b)', () => {
       expect((await withOrgClient(app, w.ws.id, (db) => runs.readRunsOfApprovals(db, other.ws.id, [other.approvalId]))).size).toBe(0);
     }
   });
+});
+
+it("the list's two queries name the workspace themselves: they keep others out even where row security does not apply (review N-4)", async () => {
+  const [a, b] = [await (await World.create()).applied(), await (await World.create()).applied()];
+  const both = [a.approvalId, b.approvalId];
+  // This connection is a superuser's: row security hides nothing from it.
+  expect((await admin.query('SELECT approval_id FROM remediation_executions WHERE approval_id = ANY($1::uuid[])', [both])).rows).toHaveLength(2);
+  for (const w of [a, b]) {
+    expect([...(await runs.readRunsOfApprovals(admin, w.ws.id, both)).keys()]).toEqual([w.approvalId]);
+    expect((await approvals.listApprovals(admin, w.ws.id, 200)).map((r) => r.id)).toEqual([w.approvalId]);
+  }
 });
 
 describe('workers', () => {
