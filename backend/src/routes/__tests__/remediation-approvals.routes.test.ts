@@ -5,11 +5,14 @@
  */
 import express from 'express';
 import http from 'http';
+import { Pool } from 'pg';
 import { pool as appPool } from '../../config/database';
 import { errorHandler } from '../../middleware/error-handler';
+import * as accounts from '../../repositories/aws-accounts.repository';
 import { authService } from '../../services/auth.service';
+import * as service from '../../services/remediation-approvals/service';
 import { RemediationRefusal } from '../../services/remediation-approvals/service';
-import { adminPool, devcontrolPool, fakeClients, Fixtures, prepare, setSelfProtection, Workspace } from '../../services/remediation-approvals/__tests__/fixtures';
+import { adminPool, dbConfig, devcontrolPool, FakeAws, fakeClients, Fixtures, instanceOf, prepare, setSelfProtection, Workspace } from '../../services/remediation-approvals/__tests__/fixtures';
 import { createRemediationApprovalsRoutes, errorAnswer } from '../remediation-approvals.routes';
 
 const admin = adminPool();
@@ -19,7 +22,9 @@ let restoreEnv: () => void;
 let enabled = true;
 let executionEnabled = true;
 let current: Workspace;
-const clients = jest.fn(async () => fakeClients(current));
+let aws: FakeAws = {};
+let reads: string[] = [];
+const clients = jest.fn(async () => fakeClients(current, aws, reads));
 const connect = jest.fn(() => source.connect());
 let server: http.Server;
 let baseUrl = '';
@@ -48,6 +53,8 @@ beforeAll(async () => {
 beforeEach(() => {
   enabled = true;
   executionEnabled = true;
+  aws = {};
+  reads = [];
   clients.mockClear();
   connect.mockClear();
   jest.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -65,7 +72,7 @@ afterAll(async () => {
 const ID = '00000000-0000-4000-8000-000000000000';
 const GATED: Array<[string, string, unknown?]> = [
   ['GET', '/'], ['GET', `/${ID}`], ['POST', '/', { findingId: ID }], ['POST', `/${ID}/revoke`], ['POST', `/${ID}/precheck`], ['POST', `/${ID}/apply`],
-  ['GET', '/access'], ['POST', '/access/setup'], ['POST', '/access/check'], ['DELETE', '/access'],
+  ['GET', `/findings/${ID}/preview`], ['GET', '/access'], ['POST', '/access/setup'], ['POST', '/access/check'], ['DELETE', '/access'],
 ];
 
 describe('what a failed request answers', () => {
@@ -255,5 +262,115 @@ describe('approvals', () => {
     const failed = await send(ws, ws.owner, 'GET', '/');
     expect(failed.status).toBe(500);
     for (const { text } of [missing, failed]) expect(text).not.toMatch(/relation|secret/);
+  });
+});
+
+describe('the preview of a finding, before any approval (B-4)', () => {
+  const preview = (ws: Workspace, who = ws.admin, finding = ws.findingId) => send(ws, who, 'GET', `/findings/${finding}/preview`);
+  const AWS_TEXT = /AWS text that must never be shown|arn:aws/;
+  /** Every row of every table that names a workspace, for this one. */
+  const rowsOf = async (ws: Workspace) => {
+    const tables = (await admin.query(`SELECT c.table_name AS t, c.column_name AS c FROM information_schema.columns c JOIN information_schema.tables USING (table_schema, table_name)
+      WHERE c.table_schema = 'public' AND table_type = 'BASE TABLE' AND c.column_name IN ('organization_id', 'org_id') ORDER BY 1`)).rows;
+    expect(tables.map((r) => r.t)).toEqual(expect.arrayContaining(['remediation_approvals', 'remediation_events', 'remediation_pause_states', 'audit_logs', 'aws_accounts']));
+    const out: Record<string, string> = {};
+    for (const { t, c } of tables) out[t] = (await admin.query(`SELECT count(*) || ':' || COALESCE(max(xmin::text::bigint), 0) AS n FROM public."${t}" WHERE ${c}::text = $1`, [ws.id])).rows[0].n;
+    return out;
+  };
+
+  it('risk and reasons, public IP, instance store, root disk and tags, as an approval then records them', async () => {
+    const ws = await fx.workspace();
+    const seen = await preview(ws);
+    expect(seen).toMatchObject({ status: 200 });
+    expect(seen.body).toEqual({ success: true, data: { preview: {
+      findingId: ws.findingId, resourceId: ws.instanceId, region: 'us-east-1', risk: { level: 'low', reasons: [], rulesVersion: 'provisional-2026-12-19', provisional: true },
+      autoAssignedPublicIp: false, instanceStore: false, rootDisk: { sizeGb: expect.any(Number), type: expect.any(String) }, tags: { environment: 'dev', owner: 'platform' },
+    } } });
+    expect(seen.text).not.toContain(ws.accountId);
+    const { preview: p } = seen.body.data;
+    const { approval } = (await send(ws, ws.admin, 'POST', '/', { findingId: ws.findingId })).body.data;
+    expect(approval.risk).toEqual(p.risk);
+    expect(approval.evidence).toMatchObject({ instance: { root_volume: { size_gb: p.rootDisk.sizeGb, type: p.rootDisk.type }, auto_assigned_public_ip: false }, tags: p.tags });
+  });
+
+  it('a production instance: shown as high risk, with nothing to type; missing tags are null', async () => {
+    const ws = await fx.workspace();
+    aws = { instance: instanceOf(ws.instanceId, { Tags: [{ Key: 'env', Value: 'x' }, { Key: 'Environment', Value: 'Production' }], NetworkInterfaces: [{ Association: { PublicIp: '203.0.113.9', IpOwnerId: 'amazon' } }], PublicIpAddress: '203.0.113.9' }) };
+    const { status, body } = await preview(ws, ws.owner);
+    expect([status, body.data.preview.risk, body.data.preview.autoAssignedPublicIp, body.data.preview.tags]).toEqual([
+      200, { level: 'high', reasons: ['production', 'no_owner', 'auto_assigned_public_ip'], rulesVersion: expect.any(String), provisional: true }, true, { environment: 'Production', owner: null },
+    ]);
+  });
+
+  it("owners and admins only; another workspace's finding, an unknown and a malformed id: 404, and AWS is not read", async () => {
+    const [a, b] = [await fx.workspace(), await fx.workspace()];
+    for (const who of [a.member, a.viewer]) expect((await preview(a, who)).status).toBe(403);
+    for (const finding of [a.findingId, ID, 'nope']) expect(await preview(b, b.owner, finding)).toMatchObject({ status: 404, body: { success: false, code: 'NOT_FOUND', error: 'Not found.' } });
+    expect(clients).not.toHaveBeenCalled();
+  });
+
+  const twoAccounts = () => {
+    const find = accounts.findEligibleAwsAccount;
+    // aws_accounts allows one row per workspace today, so the real rule is given two.
+    jest.spyOn(accounts, 'findEligibleAwsAccount').mockImplementation(async (db, id) => { const row = await find(db, id); return find({ query: async () => ({ rows: [row, row] }) }, id); });
+  };
+  it.each<[string, number, string, (ws: Workspace) => unknown]>([
+    ['no account', 409, 'AWS_NOT_CONNECTED', (ws) => admin.query(`UPDATE aws_accounts SET status = 'inactive' WHERE org_id = $1`, [ws.id])],
+    ['two accounts', 409, 'MORE_THAN_ONE_ACCOUNT', twoAccounts],
+    ['an unusable account ID', 503, 'REMEDIATION_NOT_AVAILABLE', (ws) => admin.query('UPDATE aws_accounts SET account_id = $2 WHERE org_id = $1', [ws.id, `bad-${ws.instanceId.slice(-12)}`])],
+    ['paused', 409, 'PAUSED', (ws) => service.pause({ ...service.defaultDeps, source }, ws.id, ws.owner)],
+    ['a finding of another rule', 409, 'FINDING_NOT_ELIGIBLE', (ws) => admin.query(`UPDATE cost_recommendations SET metadata = metadata - 'rule' WHERE id = $1`, [ws.findingId])],
+    ['another region', 409, 'REGION_NOT_SUPPORTED', (ws) => admin.query(`UPDATE cost_recommendations SET aws_region = 'eu-west-1' WHERE id = $1`, [ws.findingId])],
+    ['the sign-in fails', 409, 'INSTANCE_UNREADABLE', () => { clients.mockImplementation(async () => { throw new Error('AWS text that must never be shown'); }); }],
+    ['the instance cannot be read', 409, 'INSTANCE_UNREADABLE', () => { aws = { fail: { DescribeInstancesCommand: 'UnauthorizedOperation' } }; }],
+    ['the instance is gone', 409, 'INSTANCE_NOT_FOUND', () => { aws = { instance: null }; }],
+    ['instance store', 409, 'INSTANCE_STORE', () => { aws = { instanceStorage: true }; }],
+    ['protected', 409, 'PROTECTED', (ws) => { aws = { instance: instanceOf(ws.instanceId, { Tags: [{ Key: 'devcontrol:protect', Value: '' }] }) }; }],
+    ['approved already', 409, 'ALREADY_APPROVED', (ws) => send(ws, ws.owner, 'POST', '/', { findingId: ws.findingId })],
+  ])('refused as approving is, word for word: %s', async (_label, status, code, change) => {
+    const ws = await fx.workspace();
+    current = ws;
+    try {
+      await change(ws);
+      const seen = await preview(ws);
+      expect(seen).toMatchObject({ status, body: { success: false, code } });
+      const approving = await send(ws, ws.admin, 'POST', '/', { findingId: ws.findingId });
+      expect([approving.status, approving.body]).toEqual([seen.status, seen.body]);
+      expect(seen.text).not.toMatch(AWS_TEXT);
+    } finally {
+      clients.mockImplementation(async () => fakeClients(current, aws, reads));
+    }
+  });
+
+  it('writes nothing: no row of the workspace is added or changed, only AWS reads are made, and it works where the database refuses every write', async () => {
+    const ws = await fx.workspace();
+    const before = await rowsOf(ws);
+    expect((await preview(ws)).status).toBe(200);
+    aws = { instance: null };
+    expect((await preview(ws)).status).toBe(409);
+    expect(await rowsOf(ws)).toEqual(before);
+    expect(reads.length).toBeGreaterThan(0);
+    expect(reads.filter((name) => !/^(Describe|Get|List)/.test(name))).toEqual([]);
+    const readOnly = new Pool({ ...dbConfig(), max: 2, options: '-c role=devcontrol -c default_transaction_read_only=on' });
+    try {
+      const deps = { ...service.defaultDeps, source: readOnly, clients: async () => fakeClients(ws) };
+      await expect(service.previewFinding(deps, ws.id, ws.admin, ws.findingId)).resolves.toMatchObject({ findingId: ws.findingId });
+      await expect(service.approve(deps, ws.id, ws.admin, { findingId: ws.findingId })).rejects.toMatchObject({ code: '25006' });
+    } finally {
+      await readOnly.end();
+    }
+  });
+
+  it('counts toward the same hourly limit as approving, per workspace', async () => {
+    const ws = await fx.workspace();
+    const left = async (method: string, path: string, body?: unknown) => {
+      await send(ws, ws.admin, 'GET', '/pause');
+      const res = await fetch(`${baseUrl}${path}`, { method, headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+      return Number(res.headers.get('ratelimit-remaining'));
+    };
+    const first = await left('GET', `/findings/${ws.findingId}/preview`);
+    expect(first).toBe(59);
+    expect(await left('POST', '/', { findingId: ws.findingId })).toBe(58);
+    expect(await left('GET', `/findings/${ws.findingId}/preview`)).toBe(57);
   });
 });

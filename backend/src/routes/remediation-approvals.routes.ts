@@ -11,6 +11,8 @@
  * Then the Enterprise plan (402), then REMEDIATION_APPROVALS_ENABLED (503
  * REMEDIATION_APPROVALS_NOT_ENABLED), before any table or AWS client is touched:
  *   GET  /                    approvals, newest first
+ *   GET  /findings/:id/preview  owner or admin: what approving this finding would show (risk, disks, tags), read now;
+ *                             the refusals and the hourly limit of approving; stores nothing
  *   GET  /access              the remediation role's status; its External ID for owners and admins only
  *   POST /access/setup        owner only (D-8)
  *   DELETE /access            owner only; DevControl stops using the role, AWS is not touched
@@ -162,6 +164,10 @@ export function createRemediationApprovalsRoutes(overrides: Partial<RouteDeps> =
   router.post('/access/check', requireAdmin, remediationCheckRateLimiter, handle('access check', async (req, res) => {
     const { organizationId, userId } = caller(req);
     res.json({ success: true, data: await access.recheckAccess(deps, organizationId, userId) });
+  }));
+  router.get('/findings/:id/preview', requireUuid, requireAdmin, remediationCheckRateLimiter, handle('preview', async (req, res) => {
+    const { organizationId, userId } = caller(req);
+    res.json({ success: true, data: { preview: await service.previewFinding(deps, organizationId, userId, req.params.id) } });
   }));
   router.get('/:id', requireUuid, handle('detail', async (req, res) => {
     const who = caller(req);

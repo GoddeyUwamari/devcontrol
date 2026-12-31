@@ -239,13 +239,15 @@ async function readWith(deps: RemediationApprovalDeps, organizationId: string, a
   return clients ? readInstance(clients, instanceId, new Date(typeof windowEnd === 'string' ? windowEnd : NaN), deps.now()) : { kind: 'unreadable' };
 }
 
-/** "Approve only". The request names a finding; everything stored is read by the server. */
-export async function approve(deps: RemediationApprovalDeps, organizationId: string, userId: string, input: { findingId: string; confirm?: string }): Promise<string> {
-  const allowed = 'Only an owner or admin can approve.';
+const APPROVERS_ONLY = 'Only an owner or admin can approve.';
+const alreadyApproved = () => new RemediationRefusal(409, 'ALREADY_APPROVED', 'This instance already has an approval that has not been used.');
+
+/** What approving a finding is decided on, read now, or the refusal. The one way for approving and for its preview, so they cannot disagree. Writes nothing. */
+async function readToApprove(deps: RemediationApprovalDeps, organizationId: string, userId: string, findingId: string) {
   const before = await withOrgClient(deps.source, organizationId, async (db) => {
-    await requireLiveRole(db, organizationId, userId, CAN_APPROVE, allowed);
+    await requireLiveRole(db, organizationId, userId, CAN_APPROVE, APPROVERS_ONLY);
     if ((await repo.readPause(db, organizationId)).paused) throw refuse('paused');
-    const finding = await repo.readFinding(db, organizationId, input.findingId);
+    const finding = await repo.readFinding(db, organizationId, findingId);
     if (!finding) throw notFound();
     if (!judgeStopEligibility({ resourceId: finding.resource_id, recommendationId: finding.id, finding, now: deps.now() }).eligible) {
       throw new RemediationRefusal(409, 'FINDING_NOT_ELIGIBLE', STOP_NOT_ELIGIBLE_PUBLIC_MESSAGE);
@@ -264,14 +266,35 @@ export async function approve(deps: RemediationApprovalDeps, organizationId: str
       refusals: refusals.map((code) => ({ code, message: refusalSentence(code) })),
     });
   }
-  const risk = riskOf(read.facts);
+  return { finding, account, evidenceOfFinding, facts: read.facts, risk: riskOf(read.facts) };
+}
+
+/** What a person sees before approving (B-4): read now, with the read connection only. Stores nothing and leaves no history. */
+export async function previewFinding(deps: RemediationApprovalDeps, organizationId: string, userId: string, findingId: string) {
+  const { finding, account, facts, risk } = await readToApprove(deps, organizationId, userId, findingId);
+  if (await withOrgClient(deps.source, organizationId, (db) => repo.hasLiveApproval(db, organizationId, account.id, finding.resource_id))) throw alreadyApproved();
+  const root = facts.rootVolume === 'unreadable' ? null : facts.rootVolume;
+  return {
+    findingId: finding.id, resourceId: finding.resource_id, region: homeRegionOf(account),
+    risk: { level: risk.level, reasons: risk.reasons, rulesVersion: RISK_RULES_VERSION, provisional: RISK_RULES_PROVISIONAL },
+    autoAssignedPublicIp: facts.autoAssignedPublicIp,
+    // An instance that has some, or whose disks can't be read, is refused above, as approving refuses it.
+    instanceStore: facts.instanceStore === true,
+    rootDisk: root && { sizeGb: root.sizeGb, type: root.type },
+    tags: { environment: tagValue(facts.tags, 'environment'), owner: tagValue(facts.tags, 'owner') },
+  };
+}
+
+/** "Approve only". The request names a finding; everything stored is read by the server. */
+export async function approve(deps: RemediationApprovalDeps, organizationId: string, userId: string, input: { findingId: string; confirm?: string }): Promise<string> {
+  const { finding, account, evidenceOfFinding, facts, risk } = await readToApprove(deps, organizationId, userId, input.findingId);
   if (risk.level === 'high' && input.confirm !== finding.resource_id.slice(-HIGH_RISK_CONFIRM_CHARACTERS)) {
     throw new RemediationRefusal(409, 'CONFIRMATION_REQUIRED',
       `This is a production instance. Type the last ${HIGH_RISK_CONFIRM_CHARACTERS} characters of its instance ID to approve.`,
       { risk: { ...risk, provisional: RISK_RULES_PROVISIONAL }, characters: HIGH_RISK_CONFIRM_CHARACTERS });
   }
   const evidence = buildEvidence({
-    region: homeRegionOf(account), instanceId: finding.resource_id, accountNickname: account.nickname, facts: read.facts,
+    region: homeRegionOf(account), instanceId: finding.resource_id, accountNickname: account.nickname, facts,
     finding: { id: finding.id, ...evidenceOfFinding, windowStart: evidenceOfFinding.windowStart, windowEnd: evidenceOfFinding.windowEnd, worst: evidenceOfFinding.worst },
     risk,
   });
@@ -279,7 +302,7 @@ export async function approve(deps: RemediationApprovalDeps, organizationId: str
   try {
     return await withOrgTransaction(deps.source, organizationId, async (db) => {
       // The AWS reads took time: the role and the connection are read again.
-      const actor = await requireLiveRole(db, organizationId, userId, CAN_APPROVE, allowed);
+      const actor = await requireLiveRole(db, organizationId, userId, CAN_APPROVE, APPROVERS_ONLY);
       if ((await repo.lockPause(db, organizationId, 'SHARE')).paused) throw refuse('paused');
       const current = await eligibleAccount(db, organizationId);
       if (current?.id !== account.id || current.account_id !== account.account_id) throw refuse('connection_changed');
@@ -296,7 +319,7 @@ export async function approve(deps: RemediationApprovalDeps, organizationId: str
       return id;
     });
   } catch (error) {
-    if (sqlState(error) === '23505') throw new RemediationRefusal(409, 'ALREADY_APPROVED', 'This instance already has an approval that has not been used.');
+    if (sqlState(error) === '23505') throw alreadyApproved();
     throw asRefusal(error);
   }
 }
