@@ -72,8 +72,11 @@ async function view(db: repo.Queryable, organizationId: string, account: AwsAcco
 }
 
 export function readAccess(deps: RemediationAccessDeps, organizationId: string, viewerRole: string): Promise<AccessView> {
-  return withOrgClient(deps.source, organizationId, async (db) =>
-    view(db, organizationId, await eligibleAccount(db, organizationId), viewerRole === 'owner' || viewerRole === 'admin'));
+  return withOrgClient(deps.source, organizationId, async (db) => {
+    // Otherwise a role that is ready would read "not set up".
+    await refuseMoreThanOneAccount(db, organizationId);
+    return view(db, organizationId, await eligibleAccount(db, organizationId), viewerRole === 'owner' || viewerRole === 'admin');
+  });
 }
 
 export function setUpAccess(deps: RemediationAccessDeps, organizationId: string, userId: string): Promise<AccessView> {

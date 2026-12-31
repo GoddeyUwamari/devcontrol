@@ -848,6 +848,21 @@ describe('a run works in the account its approval was given for, whatever other 
     expect(await access.recheckAccess(deps, ws.id, ws.admin)).toMatchObject({ status: 'ready' });
   });
 
+  it("the role's status with two accounts: refused in the same words for every role, never \"not set up\"; the role can still be removed (review L-1)", async () => {
+    const w = await World.create();
+    const second = secondAccount(w);
+    for (const role of ['owner', 'admin', 'member', 'viewer']) {
+      second.connected = true;
+      await expect(access.readAccess(w.deps, w.ws.id, role)).rejects.toMatchObject(MORE_THAN_ONE);
+      second.connected = false;
+      expect(await access.readAccess(w.deps, w.ws.id, role)).toMatchObject({ status: 'ready', lastReadyAt: expect.any(Date) });
+    }
+    second.connected = true;
+    await access.removeAccess(w.deps, w.ws.id, w.ws.owner);
+    second.connected = false;
+    expect(await access.readAccess(w.deps, w.ws.id, 'viewer')).toMatchObject({ status: 'not_set_up' });
+  });
+
   it("the connection is found by its id, in its own workspace, and only while active", async () => {
     const [ws, other] = [await fx.workspace(), await fx.workspace()];
     const find = (organizationId: string, id: string) => withOrgClient(app, organizationId, (db) => accounts.findEligibleAwsConnection(db, organizationId, id));
