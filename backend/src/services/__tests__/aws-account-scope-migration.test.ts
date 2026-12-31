@@ -410,8 +410,10 @@ describe(`${NAME}: applied to existing data, used, rolled back`, () => {
     expect(named).not.toBe(MIGRATION_SQL);
     await q(named);
     expect(await state()).toEqual(untouched);
+    // Without the skip the UPDATE reaches them. It fails on the missing column (42703), before the refusing trigger,
+    // which is proven on its own above (P0001).
     await q('SAVEPOINT no_skip');
-    await expect(q(named.replace(/CONTINUE WHEN [^;]*;/, ''))).rejects.toThrow();
+    await expect(q(named.replace(/CONTINUE WHEN [^;]*;/, ''))).rejects.toMatchObject({ code: '42703', message: expect.stringContaining('aws_account_ref') });
     await q('ROLLBACK TO SAVEPOINT no_skip');
     // The rollback takes no table, column, row or policy of theirs.
     await q(ROLLBACK_SQL);
