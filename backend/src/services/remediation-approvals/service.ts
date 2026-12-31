@@ -174,13 +174,12 @@ export async function eligibleAccount(db: repo.Queryable, organizationId: string
   }
 }
 
-async function hasMoreThanOneAccount(db: repo.Queryable, organizationId: string): Promise<boolean> {
+/** K-3: before a run, a second eligible account is said as it is, never as a changed or missing connection. */
+export async function refuseMoreThanOneAccount(db: repo.Queryable, organizationId: string): Promise<void> {
   try {
     await findEligibleAwsAccount(db, organizationId);
-    return false;
   } catch (error) {
-    if (isAwsAccountAmbiguous(error)) return true;
-    throw error;
+    throw isAwsAccountAmbiguous(error) ? moreThanOneAccount() : error;
   }
 }
 
@@ -278,6 +277,7 @@ export async function previewFinding(deps: RemediationApprovalDeps, organization
     findingId: finding.id, resourceId: finding.resource_id, region: homeRegionOf(account),
     risk: { level: risk.level, reasons: risk.reasons, rulesVersion: RISK_RULES_VERSION, provisional: RISK_RULES_PROVISIONAL },
     autoAssignedPublicIp: facts.autoAssignedPublicIp,
+    elasticIp: facts.elasticIp,
     // An instance that has some, or whose disks can't be read, is refused above, as approving refuses it.
     instanceStore: facts.instanceStore === true,
     rootDisk: root && { sizeGb: root.sizeGb, type: root.type },
@@ -435,6 +435,8 @@ export interface PrecheckResult {
 /** Runs the first pass of the checks and reports it. It stores nothing and uses nothing up. */
 export async function previewPrecheck(deps: RemediationApprovalDeps, organizationId: string, id: string): Promise<PrecheckResult> {
   const { approval } = await detail(deps, organizationId, id);
+  // Refused as Apply refuses it.
+  if (approval.status === 'approved') await withOrgClient(deps.source, organizationId, (db) => refuseMoreThanOneAccount(db, organizationId));
   const { codes, instanceChecked } = await runChecks(deps, organizationId, approval, 'before_snapshot');
   return { passed: codes.length === 0, instanceChecked, refusals: codes.map((code) => ({ code, message: refusalSentence(code) })) };
 }
@@ -469,8 +471,8 @@ export async function claimApproval(deps: RemediationApprovalDeps, organizationI
         }
         return refuse('approval_expired');
       }
-      // K-3: said as it is, not as a changed connection. An approval already used is past this: its run has its own account.
-      if (approval.status === 'approved' && await hasMoreThanOneAccount(db, organizationId)) throw moreThanOneAccount();
+      // An approval already used is past this: its run has its own account, and may have changed something in AWS.
+      if (approval.status === 'approved') await refuseMoreThanOneAccount(db, organizationId);
       const { codes } = await judgeStored(deps, db, organizationId, approval, 'before_snapshot');
       if (codes.length > 0) {
         throw new RemediationRefusal(409, codes[0].toUpperCase(), refusalSentence(codes[0]), {

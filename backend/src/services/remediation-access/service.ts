@@ -13,7 +13,7 @@ import * as runs from '../../repositories/remediation-execution.repository';
 import { activeWorkspaceGuard } from '../../organizations/active-workspace';
 import { withOrgClient, withOrgTransaction } from '../github-app/db';
 import { assumeRemediationRole, type RemediationRoleRequest, type RemediationSession, type StoredRemediationRole } from '../platform-sts';
-import { accountOfRun, eligibleAccount, notConnected, readClientsOf, RemediationRefusal, requireLiveRole, type RemediationApprovalDeps } from '../remediation-approvals/service';
+import { accountOfRun, eligibleAccount, notConnected, readClientsOf, refuseMoreThanOneAccount, RemediationRefusal, requireLiveRole, type RemediationApprovalDeps } from '../remediation-approvals/service';
 import { REMEDIATION_ROLE_NAME, REMEDIATION_TEMPLATE_STATUS, REMEDIATION_TEMPLATE_VERSION } from './contract';
 import { checkRole, roleArnOf, type RoleCheck, type RoleTarget } from './role-check';
 
@@ -79,6 +79,7 @@ export function readAccess(deps: RemediationAccessDeps, organizationId: string, 
 export function setUpAccess(deps: RemediationAccessDeps, organizationId: string, userId: string): Promise<AccessView> {
   return withOrgTransaction(deps.source, organizationId, async (db) => {
     const actor = await requireLiveRole(db, organizationId, userId, ['owner'], 'Only an owner can set up the remediation role.');
+    await refuseMoreThanOneAccount(db, organizationId);
     const account = await eligibleAccount(db, organizationId);
     if (!account) throw notConnected();
     await runs.ensureExternalId(db, organizationId, randomBytes(24).toString('base64url'));
@@ -139,8 +140,12 @@ export async function checkAccess(deps: RemediationAccessDeps, organizationId: s
 
 /** "Check setup": owner or admin (D-8). */
 export async function recheckAccess(deps: RemediationAccessDeps, organizationId: string, userId: string): Promise<AccessView> {
-  const actor = await withOrgClient(deps.source, organizationId, (db) =>
-    requireLiveRole(db, organizationId, userId, ['owner', 'admin'], 'Only an owner or admin can check the remediation role.'));
+  const actor = await withOrgClient(deps.source, organizationId, async (db) => {
+    const who = await requireLiveRole(db, organizationId, userId, ['owner', 'admin'], 'Only an owner or admin can check the remediation role.');
+    // Otherwise it would say "not set up" of a role that may be.
+    await refuseMoreThanOneAccount(db, organizationId);
+    return who;
+  });
   const result = await checkAccess(deps, organizationId, { actor });
   if (!result) throw new RemediationRefusal(409, 'ROLE_NOT_SET_UP', "The remediation role isn't set up. An owner can set it up.");
   if (result.check.status === 'platform_unavailable') {
