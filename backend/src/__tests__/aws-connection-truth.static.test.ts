@@ -202,7 +202,7 @@ describe('rule 1: nothing matches the AWS_NOT_CONNECTED text', () => {
     'services/aws-connection-failure.ts': "the missing-External-ID error's own message, for the log",
     'services/cost-run-failure.ts': 'reads rows an earlier release stored, never an error',
     'services/home-region.service.ts': 'an answer code of its own, decided from the account row',
-    'services/remediation-approvals/service.ts': 'an answer code of its own, decided from the account row',
+    'services/remediation-approvals/service.ts': 'an answer code of its own, only when the workspace has no eligible account',
   };
   it('only the allowed files hold it', () => {
     expect(filesWhere(matchesTheText)).toEqual(Object.keys(ALLOWED).sort());

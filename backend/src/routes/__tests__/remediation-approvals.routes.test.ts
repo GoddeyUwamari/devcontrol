@@ -8,8 +8,9 @@ import http from 'http';
 import { pool as appPool } from '../../config/database';
 import { errorHandler } from '../../middleware/error-handler';
 import { authService } from '../../services/auth.service';
+import { RemediationRefusal } from '../../services/remediation-approvals/service';
 import { adminPool, devcontrolPool, fakeClients, Fixtures, prepare, setSelfProtection, Workspace } from '../../services/remediation-approvals/__tests__/fixtures';
-import { createRemediationApprovalsRoutes } from '../remediation-approvals.routes';
+import { createRemediationApprovalsRoutes, errorAnswer } from '../remediation-approvals.routes';
 
 const admin = adminPool();
 const source = devcontrolPool();
@@ -66,6 +67,26 @@ const GATED: Array<[string, string, unknown?]> = [
   ['GET', '/'], ['GET', `/${ID}`], ['POST', '/', { findingId: ID }], ['POST', `/${ID}/revoke`], ['POST', `/${ID}/precheck`], ['POST', `/${ID}/apply`],
   ['GET', '/access'], ['POST', '/access/setup'], ['POST', '/access/check'], ['DELETE', '/access'],
 ];
+
+describe('what a failed request answers', () => {
+  it("a refusal: its own status, code, text and details, and nothing else it carries", () => {
+    const refusal = Object.assign(new RemediationRefusal(409, 'PAUSED', 'Fixed text.'), { cause: new Error('secret cause'), extra: 'secret extra' });
+    expect(errorAnswer(refusal)).toEqual({ status: 409, body: { success: false, code: 'PAUSED', error: 'Fixed text.' } });
+    expect(errorAnswer(new RemediationRefusal(409, 'PAUSED', 'Fixed text.', { characters: 4 })).body).toEqual({ success: false, code: 'PAUSED', error: 'Fixed text.', details: { characters: 4 } });
+  });
+
+  it.each<[string, unknown]>([
+    ['an Error', new Error('secret text')],
+    ['an AWS error', Object.assign(new Error('secret arn'), { name: 'AccessDenied', $metadata: { httpStatusCode: 403 } })],
+    ['a database error', Object.assign(new Error('secret row'), { code: '23505', detail: 'secret detail' })],
+    ["another class with a refusal's name and fields", Object.assign(new Error('secret text'), { name: 'RemediationRefusal', statusCode: 409, code: 'PAUSED', details: { secret: 1 } })],
+    ['a string', 'secret text'],
+    ['null', null],
+    ['undefined', undefined],
+  ])('%s: the generic 500 text only', (_name, error) => {
+    expect(errorAnswer(error)).toEqual({ status: 500, body: { success: false, error: 'Something went wrong. Try again.' } });
+  });
+});
 
 describe('gates', () => {
   it('no token: 401 on every route', async () => {
