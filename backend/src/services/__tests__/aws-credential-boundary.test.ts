@@ -14,6 +14,7 @@
  *      / SECRET / SESSION_TOKEN) are read nowhere except a startup presence
  *      report, and a module that builds an STS client uses it for AssumeRole
  *      and nothing else.
+ *      One exception, for one function (REMEDIATION_SIGN_IN below).
  *   3. No module opts into an SDK credential provider (fromEnv, fromIni, the
  *      node provider chain, ...).
  *
@@ -36,6 +37,16 @@ const PLATFORM_KEY_VARIABLES = ['AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'A
 const PRESENCE_CHECK_ONLY = ['config/validateEnv.ts'];
 const STS_PACKAGE = '@aws-sdk/client-sts';
 const ALLOWED_STS_IMPORTS = ['STSClient', 'AssumeRoleCommand'];
+/**
+ * The one exception to rule 2 (founder ruling K-1, 2026-12-30), for this function of
+ * this file only. Reason: the customer's remediation role trusts DevControl's own
+ * remediation role, not the server's identity, so the sign-in goes through two roles.
+ * The second AssumeRole must be signed with the first one's session, and
+ * GetCallerIdentity then proves which account was reached. The credentials it gives an
+ * STS client must be an AssumeRole answer; nothing else about the boundary is relaxed.
+ * What it may assume is checked by the function itself (remediation-session.test.ts).
+ */
+const REMEDIATION_SIGN_IN = { file: 'services/platform-sts.ts', name: 'assumeRemediationRole', command: 'GetCallerIdentityCommand' };
 
 interface Violation {
   file: string;
@@ -46,6 +57,8 @@ interface Analysis {
   violations: Violation[];
   customerClients: number;
   stsClients: number;
+  /** The STS clients of REMEDIATION_SIGN_IN, not counted in stsClients. */
+  signInStsClients: number;
 }
 
 function sourceFiles(dir: string): string[] {
@@ -62,6 +75,21 @@ function analyze(file: string, text: string): Analysis {
   const report = (node: ts.Node, problem: string) =>
     violations.push({ file, line: source.getLineAndCharacterOfPosition(node.getStart()).line + 1, problem });
 
+  const signIn = file.split(path.sep).join('/') === REMEDIATION_SIGN_IN.file
+    ? source.statements.find((s): s is ts.FunctionDeclaration => ts.isFunctionDeclaration(s) && s.name?.text === REMEDIATION_SIGN_IN.name) : undefined;
+  const inSignIn = (node: ts.Node) => signIn !== undefined && node.pos >= signIn.pos && node.end <= signIn.end;
+  /** Whether the exception's extra command is used by the sign-in function and nowhere else in the file. */
+  const onlyInSignIn = (name: string): boolean => {
+    let ok = signIn !== undefined && name === REMEDIATION_SIGN_IN.command;
+    const visit = (node: ts.Node) => {
+      if (ts.isImportDeclaration(node)) return;
+      if (ts.isIdentifier(node) && node.text === name && !inSignIn(node)) ok = false;
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+    return ok;
+  };
+
   // name -> package, for everything imported from an AWS SDK client package.
   const awsImports = new Map<string, string>();
   const visitImports = (node: ts.Node) => {
@@ -74,7 +102,8 @@ function analyze(file: string, text: string): Analysis {
       if (/^@aws-sdk\/client-/.test(from) && named && ts.isNamedImports(named)) {
         for (const element of named.elements) {
           awsImports.set(element.name.text, from);
-          if (from === STS_PACKAGE && !element.isTypeOnly && !ALLOWED_STS_IMPORTS.includes((element.propertyName ?? element.name).text)) {
+          if (from === STS_PACKAGE && !element.isTypeOnly && !ALLOWED_STS_IMPORTS.includes((element.propertyName ?? element.name).text)
+            && !(element.propertyName === undefined && onlyInSignIn(element.name.text))) {
             report(element, `uses STS for more than AssumeRole (${(element.propertyName ?? element.name).text})`);
           }
         }
@@ -141,17 +170,31 @@ function analyze(file: string, text: string): Analysis {
     return found;
   };
 
+  /** Whether every value is `sessionOf(await <client>.send(new AssumeRoleCommand(...)))`: an assumed role's session. */
+  const isAssumedSession = (expression: ts.Expression): boolean => {
+    const values = ts.isIdentifier(expression) ? valuesOf(expression.text) : [];
+    return values.length > 0 && values.every((value) => {
+      const sent = ts.isCallExpression(value) && value.expression.getText(source) === 'sessionOf' ? value.arguments[0] : undefined;
+      const call = sent && ts.isAwaitExpression(sent) ? sent.expression : undefined;
+      const command = call && ts.isCallExpression(call) && ts.isPropertyAccessExpression(call.expression) && call.expression.name.text === 'send' ? call.arguments[0] : undefined;
+      return command !== undefined && ts.isNewExpression(command) && command.expression.getText(source) === 'AssumeRoleCommand';
+    });
+  };
+
   let customerClients = 0;
   let stsClients = 0;
+  let signInStsClients = 0;
   const visit = (node: ts.Node) => {
     if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && /Client$/.test(node.expression.text) && awsImports.has(node.expression.text)) {
       const client = node.expression.text;
       if (awsImports.get(client) === STS_PACKAGE) {
-        stsClients++;
+        if (inSignIn(node)) signInStsClients++;
+        else stsClients++;
         // The platform identity comes from the default chain: no credentials
         // object of any kind, from the environment or anywhere else.
         const argument = node.arguments?.[0];
-        if (argument && credentialsOf(argument).length > 0) {
+        const given = argument ? credentialsOf(argument) : [];
+        if (given.length > 0 && !(inSignIn(node) && given.every(isAssumedSession))) {
           report(node, `${client} is constructed with explicit credentials (the platform identity must come from the default credential chain)`);
         }
       } else {
@@ -171,7 +214,7 @@ function analyze(file: string, text: string): Analysis {
   };
   visit(source);
 
-  return { violations, customerClients, stsClients };
+  return { violations, customerClients, stsClients, signInStsClients };
 }
 
 const problems = (text: string, file = 'sample.ts') => analyze(file, text).violations.map((v) => v.problem);
@@ -244,6 +287,36 @@ describe('the checker catches each way the boundary can be crossed', () => {
     expect(result.violations).toEqual([]);
     expect([result.customerClients, result.stsClients]).toEqual([3, 1]);
   });
+
+  describe('the exception for the remediation sign-in is that function, in that file, on an assumed session (K-1)', () => {
+    const CREDENTIALS = 'STSClient is constructed with explicit credentials (the platform identity must come from the default credential chain)';
+    const IDENTITY = 'uses STS for more than AssumeRole (GetCallerIdentityCommand)';
+    const code = (name: string, session = `sessionOf(await new STSClient({ region: 'r' }).send(new AssumeRoleCommand(input)))`) => `
+      import { STSClient, AssumeRoleCommand, GetCallerIdentityCommand } from '@aws-sdk/client-sts';
+      export async function ${name}(input: any) {
+        const session = ${session};
+        return new STSClient({ region: 'r', credentials: session }).send(new GetCallerIdentityCommand({}));
+      }`;
+
+    it('accepted there', () => {
+      const result = analyze(REMEDIATION_SIGN_IN.file, code(REMEDIATION_SIGN_IN.name));
+      expect(result.violations).toEqual([]);
+      expect([result.stsClients, result.signInStsClients]).toEqual([0, 2]);
+    });
+    it('refused in another file, and in another function of the same file', () => {
+      expect(problems(code(REMEDIATION_SIGN_IN.name), 'services/other.ts')).toEqual([IDENTITY, CREDENTIALS]);
+      expect(problems(code(REMEDIATION_SIGN_IN.name), 'other/services/platform-sts.ts')).toEqual([IDENTITY, CREDENTIALS]);
+      expect(problems(code('assumeRoleAsPlatform'), REMEDIATION_SIGN_IN.file)).toEqual([IDENTITY, CREDENTIALS]);
+      expect(problems(`${code(REMEDIATION_SIGN_IN.name)} export const who = () => new GetCallerIdentityCommand({});`, REMEDIATION_SIGN_IN.file)).toEqual([IDENTITY]);
+    });
+    it('refused there on any credentials but an assumed session, or for another STS command', () => {
+      for (const session of [`{ accessKeyId: 'x', secretAccessKey: 'y' }`, 'input.session', 'sessionOf(input)', 'sessionOf(await other(new AssumeRoleCommand(input)))']) {
+        expect([session, problems(code(REMEDIATION_SIGN_IN.name, session), REMEDIATION_SIGN_IN.file)]).toEqual([session, [CREDENTIALS]]);
+      }
+      expect(problems(code(REMEDIATION_SIGN_IN.name, '{ accessKeyId: process.env.AWS_ACCESS_KEY_ID }'), REMEDIATION_SIGN_IN.file)).toEqual(['AWS_ACCESS_KEY_ID is read outside a startup presence check', CREDENTIALS]);
+      expect(problems(code(REMEDIATION_SIGN_IN.name).replace(/GetCallerIdentityCommand/g, 'GetSessionTokenCommand'), REMEDIATION_SIGN_IN.file)).toEqual(['uses STS for more than AssumeRole (GetSessionTokenCommand)']);
+    });
+  });
 });
 
 describe('backend source', () => {
@@ -266,6 +339,16 @@ describe('backend source', () => {
       .map((file, i) => ({ file: path.relative(SOURCE_ROOT, file).split(path.sep).join('/'), sts: analyses[i].stsClients }))
       .filter(({ sts }) => sts > 0);
     expect(stsModules).toEqual([{ file: 'services/platform-sts.ts', sts: 1 }]);
+  });
+
+  it('the remediation sign-in builds three STS clients, and its one caller passes the workspace check and the stored role (K-1)', () => {
+    expect(analyses.reduce((n, a) => n + a.signInStsClients, 0)).toBe(3);
+    const callers = files
+      .map((file) => ({ file: path.relative(SOURCE_ROOT, file).split(path.sep).join('/'), text: fs.readFileSync(file, 'utf8') }))
+      .filter(({ file, text }) => file !== REMEDIATION_SIGN_IN.file && text.includes(REMEDIATION_SIGN_IN.name));
+    expect(callers.map(({ file }) => file)).toEqual(['services/remediation-access/service.ts']);
+    expect(callers[0].text.match(/\bassumeRemediationRole\(/g)).toHaveLength(1);
+    expect(callers[0].text).toMatch(/assumeRemediationRole\(request, \{\s*assertWorkspaceActive: [^\n]*activeWorkspaceGuard\(db, organizationId\)[^\n]*\n\s*storedRole: [^\n]*storedRoleOf\(db, organizationId, sourceIdentity\)/);
   });
 
   it('every caller that assumes a customer role passes the real workspace check (soft-delete PR 1)', () => {

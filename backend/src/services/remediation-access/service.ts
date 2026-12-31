@@ -12,22 +12,39 @@ import * as repo from '../../repositories/remediation-approvals.repository';
 import * as runs from '../../repositories/remediation-execution.repository';
 import { activeWorkspaceGuard } from '../../organizations/active-workspace';
 import { withOrgClient, withOrgTransaction } from '../github-app/db';
-import { assumeRemediationRole, type RemediationRoleRequest, type RemediationSession } from '../platform-sts';
+import { assumeRemediationRole, type RemediationRoleRequest, type RemediationSession, type StoredRemediationRole } from '../platform-sts';
 import { accountOfRun, eligibleAccount, notConnected, readClientsOf, RemediationRefusal, requireLiveRole, type RemediationApprovalDeps } from '../remediation-approvals/service';
 import { REMEDIATION_ROLE_NAME, REMEDIATION_TEMPLATE_STATUS, REMEDIATION_TEMPLATE_VERSION } from './contract';
-import { checkRole, type RoleCheck, type RoleTarget } from './role-check';
+import { checkRole, roleArnOf, type RoleCheck, type RoleTarget } from './role-check';
 
 export interface RemediationAccessDeps extends Pick<RemediationApprovalDeps, 'source' | 'clients'> {
   platformRoleArn: () => string | null;
   assume: (request: RemediationRoleRequest, organizationId: string) => Promise<RemediationSession>;
 }
 
-/** Each AssumeRole asks the database again whether the workspace is open. */
+/**
+ * The one role DevControl may assume for `sourceIdentity` (K-1): an approval of this
+ * workspace, or for a setup check one of its role records. It is the role stored for
+ * that approval's or record's own connection, while the connection is active and still
+ * the same AWS account. Null, so refused, for anything else.
+ */
+async function storedRoleOf(db: repo.Queryable, organizationId: string, sourceIdentity: string): Promise<StoredRemediationRole | null> {
+  const approval = await repo.getApproval(db, organizationId, sourceIdentity);
+  const role = approval ? await runs.readAccessRole(db, organizationId, approval.connectionId) : await runs.readAccessRoleById(db, organizationId, sourceIdentity);
+  const account = role && await accountOfRun(db, organizationId, approval ?? { connectionId: role.connectionId, awsAccountId: role.accountId });
+  const externalId = await runs.readExternalId(db, organizationId);
+  const platformRoleArn = platformRemediationRoleArn();
+  if (!role || !account || role.accountId !== account.account_id || !externalId || !platformRoleArn) return null;
+  return { platformRoleArn, roleArn: roleArnOf(role), externalId, accountId: role.accountId };
+}
+
+/** Each AssumeRole asks the database again whether the workspace is open, and which role is stored. */
 export function defaultAccessDeps(source: RemediationApprovalDeps['source']): Pick<RemediationAccessDeps, 'platformRoleArn' | 'assume'> {
   return {
     platformRoleArn: () => platformRemediationRoleArn(),
     assume: (request, organizationId) => assumeRemediationRole(request, {
       assertWorkspaceActive: () => withOrgClient(source, organizationId, (db) => activeWorkspaceGuard(db, organizationId)()),
+      storedRole: (sourceIdentity) => withOrgClient(source, organizationId, (db) => storedRoleOf(db, organizationId, sourceIdentity)),
     }),
   };
 }

@@ -197,11 +197,16 @@ export interface AccessRoleRow {
   lastReadyAt: Date | null;
 }
 
-export async function readAccessRole(db: Queryable, organizationId: string, connectionId: string): Promise<AccessRoleRow | null> {
-  return (await db.query(
-    `SELECT id, aws_connection_id AS "connectionId", aws_account_id AS "accountId", role_name AS "roleName", template_version AS "templateVersion", status,
+const ACCESS_ROLE_SELECT = `SELECT id, aws_connection_id AS "connectionId", aws_account_id AS "accountId", role_name AS "roleName", template_version AS "templateVersion", status,
             status_code AS "statusCode", last_checked_at AS "lastCheckedAt", last_ready_at AS "lastReadyAt"
-       FROM remediation_access_roles WHERE organization_id = $1 AND aws_connection_id = $2 AND removed_at IS NULL`, [organizationId, connectionId])).rows[0] ?? null;
+       FROM remediation_access_roles WHERE organization_id = $1 AND removed_at IS NULL`;
+
+export async function readAccessRole(db: Queryable, organizationId: string, connectionId: string): Promise<AccessRoleRow | null> {
+  return (await db.query(`${ACCESS_ROLE_SELECT} AND aws_connection_id = $2`, [organizationId, connectionId])).rows[0] ?? null;
+}
+
+export async function readAccessRoleById(db: Queryable, organizationId: string, id: string): Promise<AccessRoleRow | null> {
+  return (await db.query(`${ACCESS_ROLE_SELECT} AND id = $2`, [organizationId, id])).rows[0] ?? null;
 }
 
 export async function insertAccessRole(db: Queryable, organizationId: string, r: { connectionId: string; accountId: string; roleName: string; templateVersion: number }): Promise<void> {

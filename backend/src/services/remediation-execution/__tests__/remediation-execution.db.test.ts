@@ -3,6 +3,7 @@
  * AWS faked: every row of the plan's failure matrix (pr2-plan.md section 4), who
  * and what may apply, and what each run's record says afterwards.
  */
+import { STSClient } from '@aws-sdk/client-sts';
 import { RemediationExecutionJob } from '../../../jobs/remediation-execution.job';
 import * as accounts from '../../../repositories/aws-accounts.repository';
 import * as runs from '../../../repositories/remediation-execution.repository';
@@ -1176,6 +1177,43 @@ describe('the remediation role in DevControl (D-8, Q2)', () => {
     expect(await access.recheckAccess(deps, ws.id, ws.owner)).toMatchObject({ status: 'assume_denied', statusCode: 'role_not_found' });
     for (const role of ['member', 'viewer']) expect(await access.readAccess(deps, ws.id, role)).not.toHaveProperty('externalId');
     expect(w.writes).toEqual([]);
+  });
+
+  it("the real sign-in assumes only the role stored for the approval's own account, with its External ID (K-1)", async () => {
+    const [w, other] = [await (await World.create()).approve(), await (await World.create()).approve()];
+    const before = process.env.REMEDIATION_PLATFORM_ROLE_ARN;
+    process.env.REMEDIATION_PLATFORM_ROLE_ARN = PLATFORM_ROLE_ARN;
+    const answers = { Credentials: { AccessKeyId: 'x', SecretAccessKey: 'y', SessionToken: 'z' }, Account: w.ws.accountId };
+    const sts = jest.spyOn(STSClient.prototype, 'send').mockImplementation((async () => answers) as never);
+    try {
+      const { assume } = access.defaultAccessDeps(app);
+      const own: RemediationRoleRequest = {
+        platformRoleArn: PLATFORM_ROLE_ARN, roleArn: `arn:aws:iam::${w.ws.accountId}:role/DevControlRemediation`, externalId: w.ws.id.replace(/-/g, ''),
+        sourceIdentity: w.approvalId, sessionPolicy: '{}', accountId: w.ws.accountId,
+      };
+      const record = async (x: World) => (await admin.query('SELECT id::text AS id FROM remediation_access_roles WHERE organization_id = $1', [x.ws.id])).rows[0].id;
+      await assume(own, w.ws.id);
+      await assume({ ...own, sourceIdentity: await record(w) }, w.ws.id);
+      expect(sts).toHaveBeenCalledTimes(6);
+      sts.mockClear();
+      const others = { roleArn: `arn:aws:iam::${other.ws.accountId}:role/DevControlRemediation`, accountId: other.ws.accountId };
+      for (const change of [
+        { roleArn: `arn:aws:iam::${w.ws.accountId}:role/DevControlRole` }, others, { ...others, externalId: other.ws.id.replace(/-/g, '') }, { externalId: other.ws.id.replace(/-/g, '') },
+        { sourceIdentity: other.approvalId }, { sourceIdentity: await record(other) }, { sourceIdentity: '00000000-0000-4000-8000-000000000000' },
+        { platformRoleArn: 'arn:aws:iam::111122223333:role/Another' },
+      ]) expect([change, await code(assume({ ...own, ...change }, w.ws.id))]).toEqual([change, 'REMEDIATION_ROLE_NOT_STORED']);
+      // Another workspace's own, valid request is no request of this workspace.
+      expect(await code(assume({ ...own, ...others, externalId: other.ws.id.replace(/-/g, ''), sourceIdentity: other.approvalId }, w.ws.id))).toBe('REMEDIATION_ROLE_NOT_STORED');
+      await admin.query(`UPDATE aws_accounts SET status = 'inactive' WHERE org_id = $1`, [w.ws.id]);
+      expect(await code(assume(own, w.ws.id))).toBe('REMEDIATION_ROLE_NOT_STORED');
+      await admin.query(`UPDATE aws_accounts SET status = 'active' WHERE org_id = $1`, [w.ws.id]);
+      await access.removeAccess(w.deps, w.ws.id, w.ws.owner);
+      expect(await code(assume(own, w.ws.id))).toBe('REMEDIATION_ROLE_NOT_STORED');
+      expect(sts).not.toHaveBeenCalled();
+    } finally {
+      if (before === undefined) delete process.env.REMEDIATION_PLATFORM_ROLE_ARN;
+      else process.env.REMEDIATION_PLATFORM_ROLE_ARN = before;
+    }
   });
 
   it('a new workspace gets its own random External ID', async () => {
