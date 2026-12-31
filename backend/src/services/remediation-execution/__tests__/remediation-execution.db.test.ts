@@ -853,6 +853,30 @@ describe('a run works in the account its approval was given for, whatever other 
     expect([w.reads.length, await w.approval(), await w.events()]).toEqual(before);
   });
 
+  it.each<[string, RefusalCode, (w: World) => Promise<unknown>]>([
+    ['used', 'approval_not_usable', (w) => w.apply()],
+    ['revoked', 'approval_not_usable', (w) => service.revoke(w.deps, w.ws.id, w.ws.owner, w.approvalId)],
+    ['voided with the role', 'approval_not_usable', (w) => access.removeAccess(w.deps, w.ws.id, w.ws.owner)],
+    ['voided by a pause', 'paused', (w) => service.pause(w.deps, w.ws.id, w.ws.owner)],
+    ['expired', 'approval_expired', (w) => fx.withoutTriggers(`UPDATE remediation_approvals SET approved_at = approved_at - $2::interval, expires_at = expires_at - $2::interval WHERE id = $1`, [w.approvalId, '25 hours'])],
+  ])('applying an approval that was %s: refused for that reason only, with one account or two; starts nothing and reads no AWS (L-2b)', async (_label, want, happen) => {
+    const w = await (await World.create()).approve();
+    await happen(w);
+    const second = secondAccount(w);
+    await fx.allowlist(w.ws.id, false); // Would be a reason of its own.
+    const count = async () => [(await admin.query('SELECT count(*)::int AS n FROM remediation_executions WHERE approval_id = $1', [w.approvalId])).rows[0].n, w.reads.length, w.writes.length];
+    const before = await count();
+    for (const connected of [true, false]) {
+      second.connected = connected;
+      const refusal = await w.apply().then(() => 'allowed', (e) => e);
+      expect(refusal).toBeInstanceOf(service.RemediationRefusal);
+      expect({ status: refusal.statusCode, code: refusal.code, message: refusal.message, details: refusal.details }).toEqual({
+        status: 409, code: want.toUpperCase(), message: refusalSentence(want), details: { refusals: [{ code: want, message: refusalSentence(want) }] },
+      });
+    }
+    expect(await count()).toEqual(before);
+  });
+
   it('role setup and its check with two accounts: refused in the same words, nothing set up, no AWS call (K-3b)', async () => {
     const w = await World.create();
     const { ws, deps } = w;

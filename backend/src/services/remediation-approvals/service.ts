@@ -72,6 +72,8 @@ export class RemediationRefusal extends Error {
 }
 
 const refuse = (code: RefusalCode, statusCode = 409) => new RemediationRefusal(statusCode, code.toUpperCase(), refusalSentence(code));
+/** A refusal whose details give that one reason, in the shape of a refusal with several. */
+const refuseOnlyFor = (code: RefusalCode) => new RemediationRefusal(409, code.toUpperCase(), refusalSentence(code), { refusals: [{ code, message: refusalSentence(code) }] });
 const notFound = () => new RemediationRefusal(404, 'NOT_FOUND', 'Not found.');
 const forbidden = (message: string) => new RemediationRefusal(403, 'FORBIDDEN', message);
 
@@ -480,10 +482,14 @@ export async function claimApproval(deps: RemediationApprovalDeps, organizationI
           await repo.closeApproval(db, organizationId, id, 'expired', 'expired');
           await repo.insertEvent(db, organizationId, { event: 'approval.expired', approvalId: id, reason: 'expired' });
         }
-        return refuse('approval_expired');
+        return refuseOnlyFor('approval_expired');
       }
-      // An approval already used is past this: its run has its own account, and may have changed something in AWS.
-      if (approval.status === 'approved') await refuseMoreThanOneAccount(db, organizationId);
+      // Used, revoked or voided: that is the reason, as in the pre-check. One voided by a pause says so.
+      if (approval.status !== 'approved') {
+        const byPause = approval.status === 'voided' && (approval.closedReason === null || approval.closedReason === 'paused');
+        throw refuseOnlyFor(byPause ? 'paused' : 'approval_not_usable');
+      }
+      await refuseMoreThanOneAccount(db, organizationId);
       const { codes } = await judgeStored(deps, db, organizationId, approval, 'before_snapshot');
       if (codes.length > 0) {
         throw new RemediationRefusal(409, codes[0].toUpperCase(), refusalSentence(codes[0]), {
