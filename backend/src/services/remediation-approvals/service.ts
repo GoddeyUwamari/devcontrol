@@ -12,6 +12,7 @@ import {
   HIGH_RISK_CONFIRM_CHARACTERS, RISK_RULES_PROVISIONAL, RISK_RULES_VERSION, remediationApprovalsEnabled, selfProtection,
 } from '../../config/remediation-approvals';
 import { isAutomatedRemediationEnabled, READ_TIMEOUT_MS, REMEDIATION_EXECUTION_FLAG } from '../../config/remediation-execution';
+import { stampAwsAccount } from '../../config/aws-account-scope';
 import { getOrganizationTier } from '../../middleware/subscription.middleware';
 import { lockActiveWorkspace } from '../../organizations/active-workspace';
 import { AwsAccountRow, findEligibleAwsAccount, findEligibleAwsConnection, homeRegionOf, isAwsAccountAmbiguous } from '../../repositories/aws-accounts.repository';
@@ -377,11 +378,17 @@ function currentFinding(rows: repo.FindingRow[], approval: repo.ApprovalRow, now
 
 export interface Judged { codes: RefusalCode[]; finding: repo.FindingRow | null; account: AwsAccountRow | null }
 
-/** Everything that needs no AWS call, read now on `db` and judged. */
+/**
+ * Everything that needs no AWS call, read now on `db` and judged. `db` is in a
+ * transaction: in a run, the rest of it is about the approval's AWS account only.
+ * Without that the database refuses to read findings while the workspace has a
+ * second account (202701031200), and the run would never go on.
+ */
 export async function judgeStored(
   deps: RemediationApprovalDeps, db: repo.Queryable, organizationId: string, approval: repo.ApprovalRow, phase: PrecheckPhase,
   over: Pick<WorkspaceFacts, 'inRun'> & { roleReady?: boolean } = {},
 ): Promise<Judged> {
+  if (over.inRun) await stampAwsAccount(db, approval.awsAccountId);
   const pauseState = await repo.readPause(db, organizationId);
   const account = over.inRun ? await accountOfRun(db, organizationId, approval) : await eligibleAccount(db, organizationId);
   const { finding, unchanged } = currentFinding(await repo.readOpenFindings(db, organizationId, approval.resourceId, approval.region), approval, deps.now());
@@ -418,7 +425,7 @@ const POINTLESS: readonly RefusalCode[] = [
 export async function runChecks(
   deps: RemediationApprovalDeps, organizationId: string, approval: repo.ApprovalRow, phase: PrecheckPhase, over: Parameters<typeof judgeStored>[5] = {},
 ): Promise<{ codes: RefusalCode[]; instanceChecked: boolean }> {
-  const { codes, finding, account } = await withOrgClient(deps.source, organizationId, (db) => judgeStored(deps, db, organizationId, approval, phase, over));
+  const { codes, finding, account } = await withOrgTransaction(deps.source, organizationId, (db) => judgeStored(deps, db, organizationId, approval, phase, over));
   const instanceChecked = account !== null && finding !== null && !codes.some((c) => POINTLESS.includes(c));
   if (instanceChecked) {
     const read = await readWith(deps, organizationId, account, approval.resourceId, findingEvidence(finding).windowEnd, { inRun: over.inRun });

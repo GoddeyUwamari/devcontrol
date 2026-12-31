@@ -9,6 +9,8 @@
 import { Client, Pool } from 'pg';
 import * as fs from 'fs';
 import * as path from 'path';
+import { LOW_ACTIVITY_RULE } from '../../config/low-activity-rule';
+import { ISSUE_EC2_IDLE_INSTANCE } from '../../config/optimization-rules';
 import * as accounts from '../../repositories/aws-accounts.repository';
 import * as access from '../remediation-access/service';
 import { dbConfig, prepare } from '../remediation-approvals/__tests__/fixtures';
@@ -239,6 +241,39 @@ describe('with two connected accounts in one workspace, as devcontrol', () => {
     await q('ROLLBACK TO SAVEPOINT paused');
     await event('role.checked');
     await expect(q(UP)).rejects.toThrow(/1 remediation event\(s\) name no approval .* refusing to proceed/);
+  });
+
+  it("a run's checks read its own account's finding, never another's, under the AWS account rule of 202701031200 (PR2-X, M8 V1-A)", async () => {
+    await q('RESET ROLE');
+    const [resourceId, region] = ['i-0123456789abcdef0', 'us-east-1'];
+    const evaluatedAt = new Date(Date.now() - 3_600_000).toISOString();
+    // The first account's. No column default: with two accounts and none chosen it is an error.
+    await q(`INSERT INTO cost_recommendations (organization_id, resource_id, resource_type, issue, severity, status, aws_region, potential_savings, metadata, aws_account_ref)
+             VALUES ($1, $2, 'EC2', $3, 'MEDIUM', 'ACTIVE', $4, 50, $5, public.aws_account_ref('111122223333'))`,
+      [ws.id, resourceId, ISSUE_EC2_IDLE_INSTANCE, region, JSON.stringify({
+        rule_version: LOW_ACTIVITY_RULE.version, rule: { id: LOW_ACTIVITY_RULE.id, version: LOW_ACTIVITY_RULE.version },
+        low_activity: { evaluated_at: evaluatedAt, window_start: evaluatedAt, window_end: evaluatedAt, worst: { cpu_peak_percent: 2 } },
+      })]);
+    await q('SET LOCAL ROLE devcontrol');
+    // The database's rule is in force here: without a chosen account the read itself is refused.
+    expect(await outcome('SELECT 1 FROM cost_recommendations WHERE organization_id = $1', [ws.id])).toBe('DC409');
+
+    const clients = jest.fn(async () => { throw new Error('no AWS in this test'); });
+    const sent: string[] = [];
+    const recorded = { connect: async () => { const c = await source.connect(); return { ...c, query: (text: string, values?: unknown[]) => { sent.push(text); return c.query(text, values); } }; } };
+    const runDeps = { source: recorded, enabled: () => true, executionEnabled: () => true, now: () => new Date(), clients } as unknown as service.RemediationApprovalDeps;
+    const checked = async (i: number) => (await service.runChecks(runDeps, ws.id, {
+      connectionId: ws.connections[i], awsAccountId: ['111122223333', '444455556666'][i], resourceId, region, findingRuleVersion: LOW_ACTIVITY_RULE.version,
+      status: 'executing', expired: false, pauseEpoch: 0, approvedBy: ws.owner,
+    } as unknown as Parameters<typeof service.runChecks>[2], 'before_snapshot', { inRun: true, roleReady: true })).codes;
+    const [own, other] = [await checked(0), await checked(1)];
+    for (const codes of [own, other]) expect(codes).not.toContain('connection_changed');
+    expect(own).not.toContain('finding_not_eligible');
+    expect(other).toContain('finding_not_eligible');
+    // The account is chosen for one transaction only, so there must be one: this test's own would hide its absence.
+    const chosen = sent.findIndex((text) => /set_config\('app\.current_aws_account_id', \$1, true\)/.test(text));
+    expect(sent.slice(0, chosen)).toContain('BEGIN');
+    expect(sent.filter((text) => /current_aws_account_id/.test(text))).toHaveLength(2);
   });
 
   /** An approval as the application stores one. */
