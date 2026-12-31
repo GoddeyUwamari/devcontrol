@@ -1771,9 +1771,11 @@ after, and through a rollback of one or both, and no order shows an account ID
 **Who can turn an account ID into its reference.** `aws_account_ref()` and the
 key are `postgres` only. The application role gets a reference only for an
 account that the workspace it is tagged with has a connection row for. That is
-no barrier against someone who runs SQL as that role: it can add a connection
-row, as connecting an account must, and ask. The reference protects what the
-application returns to people.
+no barrier against someone who runs SQL as that role. Two ways are left, both
+accepted: it can add a connection row for an account no workspace holds yet, as
+connecting an account must, and ask; and it can tag itself as another workspace
+and read that workspace's reference, without adding a row. The reference
+protects what the application returns to people.
 
 **How long.** After the locks, every page and job that reads one of the 21
 changed tables or `aws_accounts` waits until the commit. The other tables with a

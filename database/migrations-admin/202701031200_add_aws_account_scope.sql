@@ -42,8 +42,11 @@
 -- current_aws_account_ref(), and so from the column default, it gets the reference of an account
 -- only when the workspace it is tagged with has a connection row (of any status) for that account:
 -- choosing any twelve digits gives NULL. It is NOT a barrier against someone who runs SQL as that
--- role: the role chooses the workspace, reads aws_accounts, and writes connection rows, as
--- connecting an account must, so it can add a connection for an account and ask for its reference.
+-- role. Two ways are left, both accepted, both needing SQL access as that role:
+--   it writes connection rows, as connecting an account must, so it can add a connection for an
+--   account no workspace holds yet and ask for its reference;
+--   it chooses the workspace it is tagged with, so it can tag itself as another workspace and read
+--   that workspace's reference, without adding a row.
 -- What the reference protects is what the application returns to people.
 --
 -- With one connection nothing changes: no code sets the setting for it, the scope is that
