@@ -1,685 +1,504 @@
-'use client';
+'use client'
 
-import { useState } from 'react';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useCallback, useState, type ReactNode } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { NotConnectedCard } from '@/components/aws/not-connected'
+import { PlanLoadingState, WorkspaceLoadError } from '@/components/plan/plan-status'
+import { isLowActivityFinding } from '@/lib/finding-display'
+import { useCurrentRole } from '@/lib/hooks/use-current-role'
+import { usePlan } from '@/lib/hooks/use-plan'
+import { PLAN_DISPLAY_NAME } from '@/lib/plan/plan-names'
+import { SEE_PLANS, tierRequiredOf } from '@/lib/plan/tier-required'
+import { usePlanNotice } from '@/lib/plan/use-plan-notice'
+import { logError } from '@/lib/safe-log'
+import awsAccountsService from '@/lib/services/aws-accounts.service'
+import { awsResourcesService, type AWSResource } from '@/lib/services/aws-resources.service'
+import { costRecommendationsService } from '@/lib/services/cost-recommendations.service'
+import { failureOf, isNotEnabled, remediationApprovalsService, type ApprovalList, type ListedApproval } from '@/lib/services/remediation-approvals.service'
+import { ApplyingPanel, ReviewPanel, SOMETHING_WRONG, type ApproveChoice } from './_components/fix-panel'
+import { ApprovalRow, AwaitingRow, ManualRow, OtherRegionRow } from './_components/fix-rows'
+import { RecentActivity } from './_components/recent-activity'
+import { HowItWorks, SafetyRules, WhatDevControlCanDo } from './_components/static-sections'
+import { Banner, Button, CARD, EYEBROW, Icon, INFO, LoadFailed, LOCK, Notice, PAUSE, REFRESH, SHIELD, useIsPhone, WARNING } from './_components/ui'
 import {
-  Lock, Shield, CheckCircle2, XCircle, Play,
-  Clock, AlertTriangle, ChevronRight, X, Loader2, RefreshCw,
-} from 'lucide-react';
-import { usePlan } from '@/lib/hooks/use-plan';
-import { PlanLoadingState, WorkspaceLoadError } from '@/components/plan/plan-status';
-import { tierRequiredOf, type TierRequired } from '@/lib/plan/tier-required';
-import { usePlanNotice } from '@/lib/plan/use-plan-notice';
-import { remediationService, RemediationWorkflow, WorkflowStatus } from '@/lib/services/remediation.service';
-import { logError } from '@/lib/safe-log';
-import { formatSavingsCurrency } from '@/lib/utils';
-import { formatPlainSavings, NONE_YET } from '@/lib/savings-basis';
-import awsAccountsService from '@/lib/services/aws-accounts.service';
-import { NotConnectedCard, UnmeasuredValue } from '@/components/aws/not-connected';
+  allFromRun, checkedAt, COST_OPTIMIZATION_HREF, dateTime, idleFindingOf, inventoryOf, isAwaiting, lastCompletedRun, lastFour, resourceIn, roleStateOf, whoseOf, withinRecentDays,
+  type IdleFinding, type RoleState,
+} from './_lib/model'
+import { inPlanName, place, PLAN_SENTENCE, type Tab } from './_lib/outcomes'
+import { APPROVALS_KEY, POLL_MS } from './_lib/queries'
 
-// ─── Helpers ─────────────────────────────────────────────────────────────────
+/** The shared Cost Optimization query (the same cache entry): its limit is that page's. */
+const FINDINGS_LIMIT = 100
+/** Rows of "Fixes you apply yourself" shown here; Cost Optimization has them all. */
+const MANUAL_SHOWN = 10
+const INVENTORY_LIMIT = 1000
+/** backend homeRegionOf: an account stored without a Region is this one's. */
+const DEFAULT_REGION = 'us-east-1'
 
-/** Shown when a failed action's response carries no message of its own. */
-const ACTION_FAILED_FALLBACK = "This action couldn't be completed. Refresh to check the workflow's status."
+const TITLE = 'Auto-Remediation'
+const SUBTITLE = 'Stop idle EC2 instances after you approve it, then check AWS reports them stopped. Every other fix is yours to apply; DevControl explains what it found.'
 
-/**
- * What to tell the user when Approve, Reject or Execute fails: the
- * server's own message (the remediation routes answer only fixed sentences),
- * or the fallback when there is none.
- */
-function actionErrorText(err: unknown): string {
-  const message = (err as { response?: { data?: { error?: unknown } } } | null)?.response?.data?.error
-  return typeof message === 'string' && message.trim() !== '' ? message : ACTION_FAILED_FALLBACK
-}
+const TABS: Array<{ key: Tab; label: string; phoneLabel: string }> = [
+  { key: 'awaiting', label: 'Awaiting approval', phoneLabel: 'Awaiting' },
+  { key: 'approved', label: 'Approved', phoneLabel: 'Approved' },
+  { key: 'applying', label: 'Applying', phoneLabel: 'Applying' },
+  { key: 'stopped', label: 'Stopped', phoneLabel: 'Stopped' },
+  { key: 'not_stopped', label: 'Not stopped', phoneLabel: 'Not stopped' },
+  { key: 'couldnt_confirm', label: "Couldn't confirm", phoneLabel: "Couldn't confirm" },
+  { key: 'ended', label: 'Ended', phoneLabel: 'Ended' },
+]
+/** The phone board draws four tabs; the rest are behind "More". */
+const PHONE_TABS = 4
 
-const ACTION_LABELS: Record<string, string> = {
-  stop_instance:             'Stop EC2 Instance',
-  rightsize_instance:        'Rightsize EC2 Instance',
-  delete_snapshot:           'Delete Snapshot',
-  delete_unattached_volume:  'Delete Unattached Volume',
-  downgrade_rds_instance:    'Downgrade RDS Instance',
-  delete_unused_elasticip:   'Release Elastic IP',
-};
-
-const STATUS_STYLES: Record<WorkflowStatus, { label: string; bg: string; color: string }> = {
-  pending_approval: { label: 'Pending Approval', bg: '#FEF3C7', color: '#D97706' },
-  approved:         { label: 'Approved',          bg: '#D1FAE5', color: '#065F46' },
-  rejected:         { label: 'Rejected',          bg: '#FEE2E2', color: '#991B1B' },
-  executing:        { label: 'Executing…',        bg: '#EDE9FE', color: '#5B21B6' },
-  completed:        { label: 'Completed',         bg: '#D1FAE5', color: '#065F46' },
-  failed:           { label: 'Failed',            bg: '#FEE2E2', color: '#991B1B' },
-  rolled_back:      { label: 'Rolled Back',       bg: '#F3F4F6', color: '#374151' },
-};
-
-const RISK_STYLES = {
-  low:    { bg: '#D1FAE5', color: '#065F46' },
-  medium: { bg: '#FEF3C7', color: '#92400E' },
-  high:   { bg: '#FEE2E2', color: '#991B1B' },
-};
-
-function fmt(iso: string | null) {
-  if (!iso) return '—';
-  return new Date(iso).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-}
-
-function StatusBadge({ status }: { status: WorkflowStatus }) {
-  const s = STATUS_STYLES[status] || { label: status, bg: '#F3F4F6', color: '#374151' };
-  return (
-    <span style={{ fontSize: '0.75rem', fontWeight: 700, padding: '3px 10px', borderRadius: 100, background: s.bg, color: s.color, letterSpacing: '0.03em' }}>
-      {s.label}
-    </span>
-  );
-}
-
-// ─── Detail Panel ─────────────────────────────────────────────────────────────
-
-function WorkflowDetailPanel({
-  workflow,
-  onClose,
-  onApprove,
-  onReject,
-  onExecute,
-  isActing,
-  detailFailed,
-  onRetryDetail,
-  actionError,
-}: {
-  workflow: RemediationWorkflow;
-  onClose: () => void;
-  onApprove: () => void;
-  /** Called with the reason typed into this panel (stage-a.md R21: it used to be dropped). */
-  onReject: (reason: string) => void;
-  onExecute: () => void;
-  isActing: boolean;
-  /** The full workflow (with its audit trail) couldn't be loaded. */
-  detailFailed: boolean;
-  onRetryDetail: () => void;
-  /** Why the last action on this workflow failed, if it did. */
-  actionError: string | null;
-}) {
-  const [rejectReason, setRejectReason] = useState('');
-  const [showRejectInput, setShowRejectInput] = useState(false);
-  const [confirmExecute, setConfirmExecute] = useState(false);
-
-  const isHighRisk = workflow.risk_level === 'high';
-  const risk = RISK_STYLES[workflow.risk_level] || RISK_STYLES.medium;
-
-  return (
-    <div style={{
-      position: 'fixed', inset: 0, zIndex: 1000,
-      display: 'flex', justifyContent: 'flex-end',
-    }}>
-      {/* Backdrop */}
-      <div
-        style={{ position: 'absolute', inset: 0, background: 'rgba(15,23,42,0.4)', backdropFilter: 'blur(2px)' }}
-        onClick={onClose}
-      />
-      {/* Panel */}
-      <div style={{
-        position: 'relative', width: 520, maxWidth: '95vw', height: '100%',
-        background: '#fff', boxShadow: '-4px 0 40px rgba(0,0,0,0.12)',
-        overflowY: 'auto', padding: '32px 32px 64px',
-        display: 'flex', flexDirection: 'column', gap: 24,
-      }}>
-        {/* Header */}
-        <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between' }}>
-          <div>
-            <p style={{ fontSize: '0.75rem', fontWeight: 600, letterSpacing: '0.08em', textTransform: 'uppercase', color: '#6B7280', marginBottom: 4 }}>
-              Remediation Workflow
-            </p>
-            <h2 style={{ fontSize: '0.875rem', fontWeight: 600, color: '#111827', margin: 0 }}>
-              {ACTION_LABELS[workflow.action_type] || workflow.action_type}
-            </h2>
-          </div>
-          <button onClick={onClose} style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 4 }}>
-            <X style={{ width: 18, height: 18, color: '#9CA3AF' }} />
-          </button>
-        </div>
-
-        {detailFailed && <LoadFailed onRetry={onRetryDetail} />}
-
-        {/* Status + Risk */}
-        <div style={{ display: 'flex', gap: 8 }}>
-          <StatusBadge status={workflow.status} />
-          <span style={{ fontSize: '0.75rem', fontWeight: 700, padding: '3px 10px', borderRadius: 100, background: risk.bg, color: risk.color }}>
-            {workflow.risk_level.charAt(0).toUpperCase() + workflow.risk_level.slice(1)} Risk
-          </span>
-          {workflow.rollback_available && (
-            <span style={{ fontSize: '0.75rem', fontWeight: 700, padding: '3px 10px', borderRadius: 100, background: '#EDE9FE', color: '#5B21B6' }}>
-              Snapshot Kept
-            </span>
-          )}
-        </div>
-
-        {/* High-risk warning */}
-        {isHighRisk && (
-          <div style={{ background: '#FEF2F2', border: '1px solid #FCA5A5', borderRadius: 10, padding: '14px 16px', display: 'flex', gap: 10 }}>
-            <AlertTriangle style={{ width: 18, height: 18, color: '#DC2626', flexShrink: 0, marginTop: 1 }} />
-            <p style={{ fontSize: '0.82rem', color: '#991B1B', margin: 0, lineHeight: 1.6 }}>
-              <strong>High-Risk Action.</strong> This modifies live AWS infrastructure and cannot be undone without a rollback snapshot. Verify the resource ID and confirm business impact before executing.
-            </p>
-          </div>
-        )}
-
-        {/* Details grid */}
-        <div style={{ background: '#F9FAFB', border: '1px solid #E5E7EB', borderRadius: 10, padding: '20px 24px' }}>
-          {[
-            ['Resource ID', <code key="r" style={{ fontSize: '0.82rem', fontFamily: 'monospace' }}>{workflow.resource_id}</code>],
-            ['Resource Type', workflow.resource_type.toUpperCase()],
-            // "Never show $0" (ruling Q5): a workflow stored with no figure (estimated_savings 0) has no dollar estimate.
-            ['Estimated Savings', formatPlainSavings(workflow.estimated_savings, (v) => `$${v.toFixed(2)}`)],
-            ['Action Params', Object.keys(workflow.action_params).length > 0 ?
-              <code key="ap" style={{ fontSize: '0.78rem', fontFamily: 'monospace' }}>
-                {JSON.stringify(workflow.action_params, null, 2)}
-              </code> : '—'
-            ],
-            ['Requested', fmt(workflow.created_at)],
-            ['Approved', workflow.approved_at ? `${fmt(workflow.approved_at)} by ${workflow.approved_by_email || workflow.approved_by}` : '—'],
-            ['Executed', workflow.executed_at ? `${fmt(workflow.executed_at)} by ${workflow.executed_by_email || workflow.executed_by}` : '—'],
-            ['Completed', fmt(workflow.completed_at)],
-          ].map(([label, value]) => (
-            <div key={String(label)} style={{ display: 'flex', gap: 16, marginBottom: 12, alignItems: 'flex-start' }}>
-              <span style={{ fontSize: '0.75rem', fontWeight: 600, color: '#6B7280', textTransform: 'uppercase', letterSpacing: '0.06em', width: 120, flexShrink: 0, paddingTop: 2 }}>
-                {label}
-              </span>
-              <span style={{ fontSize: '0.875rem', color: '#374151' }}>{value}</span>
-            </div>
-          ))}
-        </div>
-
-        {/* Execution log */}
-        {workflow.execution_log && (
-          <div>
-            <p style={{ fontSize: '0.75rem', fontWeight: 600, letterSpacing: '0.08em', textTransform: 'uppercase', color: '#6B7280', marginBottom: 8 }}>
-              Execution Log
-            </p>
-            <pre style={{ fontSize: '0.75rem', background: '#111827', color: '#D1D5DB', borderRadius: 8, padding: '16px', overflowX: 'auto', whiteSpace: 'pre-wrap', lineHeight: 1.7, margin: 0 }}>
-              {workflow.execution_log}
-            </pre>
-          </div>
-        )}
-
-        {/* Audit trail */}
-        {workflow.auditLog && workflow.auditLog.length > 0 && (
-          <div>
-            <p style={{ fontSize: '0.75rem', fontWeight: 600, letterSpacing: '0.08em', textTransform: 'uppercase', color: '#6B7280', marginBottom: 12 }}>
-              Audit Trail
-            </p>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 0 }}>
-              {workflow.auditLog.map((entry, i) => (
-                <div key={entry.id} style={{ display: 'flex', gap: 12 }}>
-                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-                    <div style={{ width: 8, height: 8, borderRadius: '50%', background: '#7C3AED', flexShrink: 0, marginTop: 4 }} />
-                    {i < workflow.auditLog!.length - 1 && (
-                      <div style={{ width: 1, flex: 1, background: '#E5E7EB', margin: '4px 0' }} />
-                    )}
-                  </div>
-                  <div style={{ paddingBottom: 16 }}>
-                    <p style={{ fontSize: '0.82rem', fontWeight: 600, color: '#374151', margin: '0 0 2px' }}>
-                      {entry.note || `Status → ${entry.new_status}`}
-                    </p>
-                    <p style={{ fontSize: '0.75rem', color: '#6B7280', margin: 0 }}>
-                      {fmt(entry.changed_at)}{entry.changed_by_email ? ` · ${entry.changed_by_email}` : ''}
-                    </p>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {/* Rejection reason */}
-        {workflow.status === 'rejected' && workflow.rejection_reason && (
-          <div style={{ background: '#FEF2F2', border: '1px solid #FCA5A5', borderRadius: 8, padding: '12px 16px' }}>
-            <p style={{ fontSize: '0.75rem', fontWeight: 600, color: '#991B1B', margin: '0 0 4px', textTransform: 'uppercase', letterSpacing: '0.06em' }}>Rejection Reason</p>
-            <p style={{ fontSize: '0.875rem', color: '#7F1D1D', margin: 0 }}>{workflow.rejection_reason}</p>
-          </div>
-        )}
-
-        {/* Actions */}
-        <div style={{ marginTop: 'auto', display: 'flex', flexDirection: 'column', gap: 10 }}>
-          {actionError && (
-            <div role="alert" style={{ background: '#FEF2F2', border: '1px solid #FCA5A5', borderRadius: 8, padding: '12px 16px' }}>
-              <p style={{ fontSize: '0.875rem', color: '#7F1D1D', margin: 0 }}>{actionError}</p>
-            </div>
-          )}
-          {/* Pending approval → approve / reject */}
-          {workflow.status === 'pending_approval' && (
-            <>
-              {showRejectInput ? (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  <input
-                    style={{ width: '100%', padding: '8px 12px', border: '1px solid #FCA5A5', borderRadius: 6, fontSize: '0.875rem', boxSizing: 'border-box' }}
-                    placeholder="Rejection reason…"
-                    value={rejectReason}
-                    onChange={(e) => setRejectReason(e.target.value)}
-                    autoFocus
-                  />
-                  <div style={{ display: 'flex', gap: 8 }}>
-                    <button
-                      onClick={() => setShowRejectInput(false)}
-                      style={{ flex: 1, padding: '9px', border: '1px solid #E5E7EB', borderRadius: 8, background: '#fff', cursor: 'pointer', fontSize: '0.875rem' }}
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      onClick={() => onReject(rejectReason.trim())}
-                      disabled={!rejectReason.trim() || isActing}
-                      style={{ flex: 2, padding: '9px', background: '#DC2626', color: '#fff', border: 'none', borderRadius: 8, fontSize: '0.875rem', fontWeight: 600, cursor: 'pointer', opacity: (!rejectReason.trim() || isActing) ? 0.6 : 1 }}
-                    >
-                      Confirm Reject
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <div style={{ display: 'flex', gap: 10 }}>
-                  <button
-                    onClick={() => setShowRejectInput(true)}
-                    style={{ flex: 1, padding: '10px', border: '1px solid #FCA5A5', borderRadius: 8, background: '#fff', color: '#DC2626', fontSize: '0.875rem', fontWeight: 600, cursor: 'pointer' }}
-                  >
-                    Reject
-                  </button>
-                  <button
-                    onClick={onApprove}
-                    disabled={isActing}
-                    style={{ flex: 2, padding: '10px', background: '#16A34A', color: '#fff', border: 'none', borderRadius: 8, fontSize: '0.875rem', fontWeight: 600, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, opacity: isActing ? 0.7 : 1 }}
-                  >
-                    {isActing ? <Loader2 style={{ width: 14, height: 14, animation: 'spin 1s linear infinite' }} /> : <CheckCircle2 style={{ width: 14, height: 14 }} />}
-                    Approve
-                  </button>
-                </div>
-              )}
-            </>
-          )}
-
-          {/* Approved → execute */}
-          {workflow.status === 'approved' && (
-            <>
-              {isHighRisk && !confirmExecute ? (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  <div style={{ background: '#FEF3C7', border: '1px solid #FDE68A', borderRadius: 8, padding: '12px 16px' }}>
-                    <p style={{ fontSize: '0.82rem', color: '#92400E', margin: 0 }}>
-                      This is a high-risk action. Check the box below to confirm you understand the impact.
-                    </p>
-                  </div>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: '0.875rem', color: '#374151' }}>
-                    <input type="checkbox" onChange={(e) => setConfirmExecute(e.target.checked)} />
-                    I understand this modifies live infrastructure
-                  </label>
-                </div>
-              ) : null}
-              <button
-                onClick={onExecute}
-                disabled={isActing || (isHighRisk && !confirmExecute)}
-                style={{
-                  padding: '11px', background: '#7C3AED', color: '#fff', border: 'none',
-                  borderRadius: 8, fontSize: '0.875rem', fontWeight: 600, cursor: 'pointer',
-                  display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8,
-                  opacity: (isActing || (isHighRisk && !confirmExecute)) ? 0.6 : 1,
-                }}
-              >
-                {isActing
-                  ? <><Loader2 style={{ width: 14, height: 14, animation: 'spin 1s linear infinite' }} /> Executing…</>
-                  : <><Play style={{ width: 14, height: 14 }} /> Execute on AWS</>
-                }
-              </button>
-            </>
-          )}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-/** A failed read: never shown as an empty list or zero counts. */
-function LoadFailed({ onRetry }: { onRetry: () => void }) {
-  return (
-    <div role="alert" style={{ background: '#fff', border: '1px solid #E5E7EB', borderRadius: 12, padding: '32px 24px', textAlign: 'center' }}>
-      <p style={{ fontSize: '0.875rem', fontWeight: 600, color: '#111827', margin: '0 0 12px' }}>Couldn&apos;t load workflows.</p>
-      <button
-        type="button"
-        onClick={onRetry}
-        style={{ background: '#fff', border: '1px solid #D1D5DB', color: '#374151', padding: '8px 18px', borderRadius: 8, fontSize: '0.82rem', fontWeight: 600, cursor: 'pointer' }}
-      >
-        Try again
-      </button>
-    </div>
-  );
-}
-
-// ─── Main Page ────────────────────────────────────────────────────────────────
-
-type TabFilter = 'all' | 'pending_approval' | 'approved' | 'completed' | 'failed';
+const ROLE_TITLES = { not_set_up: "Remediation role isn't set up", attention: 'Remediation role needs attention' } as const
 
 export default function RemediationPage() {
-  const plan = usePlan();
-  // Only a known Enterprise plan loads workflows; unknown is never treated as free.
-  const isEnterprise = plan.isKnown && plan.isEnterprise;
-  const qc = useQueryClient();
+  const plan = usePlan()
+  const role = useCurrentRole()
+  const phone = useIsPhone()
+  // Only a known Enterprise plan loads anything of the approvals; unknown is never treated as free.
+  const entitled = plan.isKnown && plan.isEnterprise
 
-  const [tab, setTab] = useState<TabFilter>('all');
-  const [selected, setSelected] = useState<RemediationWorkflow | null>(null);
-  const [actingId, setActingId] = useState<string | null>(null);
-  // Set when an action was refused for the plan.
-  const [actionTierRequired, setActionTierRequired] = useState<TierRequired | null>(null);
-  // The last failed action's message, for the workflow it was about.
-  const [actionError, setActionError] = useState<{ workflowId: string; message: string } | null>(null);
+  // The server's connection state (the same query and cache entry as Costs and Cost Optimization).
+  const accounts = useQuery({
+    queryKey: ['aws-accounts'], queryFn: awsAccountsService.getAccountsAndConnection, staleTime: 30_000, refetchOnWindowFocus: false, enabled: plan.isKnown,
+  })
+  const list = useQuery<ApprovalList>({
+    queryKey: [...APPROVALS_KEY, 'list'],
+    queryFn: remediationApprovalsService.list,
+    enabled: entitled,
+    staleTime: 0,
+    retry: (failures, error) => failures < 1 && failureOf(error).status === null,
+    // Not once the server has refused for the plan, or applying isn't enabled.
+    refetchInterval: (query) => (tierRequiredOf(query.state.error) || isNotEnabled(query.state.error) ? false : POLL_MS),
+  })
+  const tierRequired = tierRequiredOf(list.error)
+  const planNotice = usePlanNotice(tierRequired)
 
-  // PR4c empty states: the server's connection state (the same query and cache entry as Costs and Cost
-  // Optimization), on every known plan. Not connected only when the server says so; a failed or ambiguous
-  // check is today's page. With no AWS account the card takes the plan lock's place (the lock is unchanged
-  // underneath); the workflow counts are the user's own (kept) and Estimated savings is "—".
-  const { data: awsAccounts, isError: accountsError } = useQuery({
-    queryKey: ['aws-accounts'],
-    queryFn: awsAccountsService.getAccountsAndConnection,
-    staleTime: 30_000,
-    refetchOnWindowFocus: false,
-    enabled: plan.isKnown,
-  });
-  const notConnected = awsAccounts?.connection === 'not_connected';
-  const connectionLoading = plan.isKnown && awsAccounts === undefined && !accountsError;
+  if (plan.status === 'loading') return <PlanLoadingState />
+  if (plan.status === 'error') return <WorkspaceLoadError onRetry={plan.retry} />
+  // Until the connection check answers: neither the plan lock, the card nor the page.
+  if (accounts.isPending) return <PlanLoadingState />
 
-  const queryKey = ['remediation', tab];
-  const listQuery = useQuery<RemediationWorkflow[]>({
-    queryKey,
-    queryFn: () => remediationService.list(tab === 'all' ? undefined : tab),
-    enabled: isEnterprise,
-    // Poll while executing; not once the server has refused for the plan.
-    refetchInterval: (query) => (tierRequiredOf(query.state.error) ? false : 10000),
-  });
-  // The KPI row counts every workflow, whatever tab is open (stage-a.md §2.1: it
-  // used to count the current tab's list, so "Pending" read Completed 0). On the
-  // All tab this is the same query and cache entry as the list.
-  const countsQuery = useQuery<RemediationWorkflow[]>({
-    queryKey: ['remediation', 'all'],
-    queryFn: () => remediationService.list(undefined),
-    enabled: isEnterprise,
-    refetchInterval: (query) => (tierRequiredOf(query.state.error) ? false : 10000),
-  });
-  const { data: workflows = [], isLoading } = listQuery;
-  const allWorkflows = countsQuery.data ?? [];
-  const refetch = () => {
-    listQuery.refetch();
-    if (tab !== 'all') countsQuery.refetch();
-  };
-  // Failed with nothing loaded yet: an error, never an empty list or zero counts.
-  const listFailed =
-    (listQuery.isError && listQuery.data === undefined) ||
-    (countsQuery.isError && countsQuery.data === undefined);
+  if (!entitled || tierRequired) {
+    return (
+      <Frame phone={phone}>
+        <Header phone={phone} />
+        {accounts.data?.connection === 'not_connected' ? <NotConnectedCard /> : (
+          <section style={{ ...CARD, padding: '48px 24px', textAlign: 'center' }}>
+            <div style={{ width: 48, height: 48, borderRadius: 12, background: '#F1F5F9', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 16px' }}><Icon size={24} color="#64748B">{LOCK}</Icon></div>
+            <h2 style={{ margin: '0 0 4px', fontSize: 14, fontWeight: 600 }}>{planNotice?.text ?? `Available on ${PLAN_DISPLAY_NAME.enterprise}`}</h2>
+            {!planNotice && <p style={{ margin: 0, fontSize: 13, color: '#475569', lineHeight: 1.55 }}>{PLAN_SENTENCE}</p>}
+            {/* True until switch-on (U-4, M-1): goes with the other "coming later" texts when the flags are turned on. */}
+            <p style={{ margin: '4px 0 0', fontSize: 13, color: '#475569', lineHeight: 1.55 }}>Applying fixes from DevControl is coming later and will need your explicit approval and a separate permission.</p>
+            {planNotice?.note && <p style={{ margin: 0, fontSize: 13, color: '#475569' }}>{planNotice.note}</p>}
+            {(!planNotice || planNotice.link) && <PrimaryLink {...(planNotice?.link ?? SEE_PLANS)} />}
+          </section>
+        )}
+      </Frame>
+    )
+  }
+  if (list.isPending) return <PlanLoadingState />
+  const notEnabled = isNotEnabled(list.error)
+  if (accounts.isError || (list.data === undefined && !notEnabled)) {
+    return (
+      <Frame phone={phone}>
+        <Header phone={phone} />
+        <LoadFailed onRetry={() => { accounts.refetch(); list.refetch() }} />
+      </Frame>
+    )
+  }
+  const account = accounts.data.accounts.find((a) => a.status === 'active')
+  return (
+    <Fixes
+      phone={phone} role={role} connection={accounts.data.connection}
+      account={accounts.data.connection === 'connected' && account ? { lastFour: lastFour(account.account_id), region: account.region || DEFAULT_REGION } : null}
+      list={notEnabled ? null : list.data ?? null}
+    />
+  )
+}
 
-  // Fetch full workflow (with audit log) when panel opens
-  const detailQuery = useQuery<RemediationWorkflow>({
-    queryKey: ['remediation-detail', selected?.id],
-    queryFn: () => remediationService.get(selected!.id),
-    enabled: isEnterprise && !!selected,
-  });
-  const detail = detailQuery.data;
+// ─── The page, on the plan ──────────────────────────────────────────────────
 
-  // The server refused for the plan (e.g. a restricted or changed plan): its gate.
-  const tierRequired =
-    tierRequiredOf(listQuery.error) ?? tierRequiredOf(countsQuery.error) ?? tierRequiredOf(detailQuery.error) ?? actionTierRequired;
-  const planNotice = usePlanNotice(tierRequired);
+type Open = { kind: 'review'; findingId: string } | { kind: 'applying'; approvalId: string } | null
+/** What the last action answered. `title` is N-5's, only for an Apply that was refused. */
+interface Message { title?: string; text: string; code?: string | null; at?: number }
 
-  const panelWorkflow = detail ?? selected;
+function Fixes({ phone, role, connection, account, list }: {
+  phone: boolean
+  role: string | null
+  connection: 'connected' | 'not_connected' | 'ambiguous'
+  account: { lastFour: string | null; region: string } | null
+  /** Null: the approvals aren't enabled on this server. */
+  list: ApprovalList | null
+}) {
+  const queries = useQueryClient()
+  const [tab, setTab] = useState<Tab | null>(null)
+  const [moreTabs, setMoreTabs] = useState(false)
+  const [open, setOpen] = useState<Open>(null)
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState<Message | null>(null)
 
-  const mutate = (fn: () => Promise<RemediationWorkflow>) => async () => {
-    if (!panelWorkflow || !isEnterprise) return;
-    const workflowId = panelWorkflow.id;
-    setActingId(workflowId);
-    setActionError(null);
+  const connected = connection === 'connected'
+  const enabled = list?.applyingEnabled === true
+  const canApprove = role === 'owner' || role === 'admin'
+
+  const pause = useQuery({ queryKey: [...APPROVALS_KEY, 'pause'], queryFn: remediationApprovalsService.pauseState, enabled: list !== null, staleTime: 0, refetchInterval: 6 * POLL_MS })
+  const access = useQuery({ queryKey: [...APPROVALS_KEY, 'access'], queryFn: remediationApprovalsService.access, enabled: enabled && connected, staleTime: 60_000 })
+  // Every open EC2 finding: the shared list below is cut by savings, and these may have none.
+  const ec2Findings = useQuery({
+    queryKey: ['cost-recommendations', 'ACTIVE', 'EC2'], queryFn: () => costRecommendationsService.getAll({ status: 'ACTIVE', resourceType: 'EC2' }), enabled: connected, staleTime: 60_000,
+  })
+  const findings = useQuery({
+    queryKey: ['cost-recommendations', 'ACTIVE', FINDINGS_LIMIT], queryFn: () => costRecommendationsService.getAll({ status: 'ACTIVE', limit: FINDINGS_LIMIT }), enabled: connected, staleTime: 60_000,
+  })
+  // Extras: names and tags, and the last scan's time. Without them the page says less, never something else.
+  const runs = useQuery({ queryKey: ['cost-analysis-runs', 'all', 5], queryFn: () => costRecommendationsService.getAnalysisRuns(5, 'all'), enabled: connected, staleTime: 60_000 })
+  const inventoryQuery = useQuery({
+    queryKey: ['aws-resources', 'remediation'],
+    queryFn: async () => {
+      const pages = await Promise.all(['ec2', 'ebs'].map((resource_type) => awsResourcesService.getAll({ resource_type, limit: INVENTORY_LIMIT }) as Promise<{ resources: AWSResource[] }>))
+      return pages.flatMap((page) => page.resources)
+    },
+    staleTime: 60_000,
+  })
+
+  const refreshAll = useCallback(() => {
+    for (const queryKey of [APPROVALS_KEY, ['cost-recommendations'], ['cost-analysis-runs'], ['aws-resources', 'remediation'], ['aws-accounts']]) queries.invalidateQueries({ queryKey })
+  }, [queries])
+  const refreshApprovals = useCallback(() => queries.invalidateQueries({ queryKey: APPROVALS_KEY }), [queries])
+  const reviewGone = useCallback(() => { setOpen(null); refreshAll() }, [refreshAll])
+
+  const needed = [...(list ? [pause] : []), ...(enabled && connected ? [access] : []), ...(connected ? [ec2Findings, findings] : [])]
+  if (needed.some((q) => q.data === undefined && q.isError)) {
+    return <Frame phone={phone}><Header phone={phone} /><LoadFailed onRetry={refreshAll} /></Frame>
+  }
+  if (needed.some((q) => q.isPending)) return <PlanLoadingState />
+
+  const now = new Date()
+  const inventory = inventoryOf(inventoryQuery.data ?? [])
+  const paused = pause.data?.paused === true
+  // When the pause was last read as over. "Applying is paused" is said only until then.
+  const notPausedAt = pause.data?.paused === false ? pause.dataUpdatedAt : 0
+  const roleState: RoleState | null = access.data ? roleStateOf(access.data) : null
+  const approvals = list?.approvals ?? []
+  const canApply = enabled && connected && canApprove && !paused && roleState?.kind === 'ready'
+
+  // Awaiting approval, or a Region DevControl can't apply in. With applying off, every fix is the user's own.
+  const idle = (ec2Findings.data ?? []).flatMap((finding) => idleFindingOf(finding) ?? [])
+  const inRegion = (finding: IdleFinding) => finding.region === account?.region
+  const awaiting = enabled && connected ? idle.filter((finding) => inRegion(finding) && isAwaiting(finding, approvals, now)) : []
+  const otherRegion = enabled ? idle.filter((finding) => !inRegion(finding)) : []
+  const manual = (findings.data ?? []).filter((finding) => !enabled || !isLowActivityFinding(finding))
+  const manualCount = otherRegion.length + manual.length
+  const manualCut = (findings.data ?? []).length >= FINDINGS_LIMIT
+
+  const placed = approvals.map((approval) => ({ approval, place: place(approval) }))
+  const inTab = (key: Tab) => placed.filter((p) => p.place.tab === key).map((p) => p.approval)
+  // The list is the newest 200 approvals; what an older one would add isn't known.
+  const atLeast = (n: number) => `${n}${list?.truncated ? '+' : ''}`
+  const countOf = (key: Tab) => (key === 'awaiting' ? String(awaiting.length) : atLeast(inTab(key).length))
+  const recently = (rows: ListedApproval[]) => rows.filter((a) => withinRecentDays(a.run?.finishedAt ?? a.closedAt, now)).length
+
+  const tabs = enabled && connected ? TABS : TABS.filter(({ key }) => key !== 'awaiting')
+  const currentTab = tab !== null && tabs.some(({ key }) => key === tab) ? tab : (enabled && connected ? 'awaiting' : tabs.find(({ key }) => inTab(key).length > 0)?.key ?? 'approved')
+  // With nothing to offer and nothing ever approved, there is no list to show.
+  const showList = (enabled && connected) || approvals.length > 0
+
+  const nameOf = (approval: ListedApproval) =>
+    idle.find((f) => f.resourceId === approval.resourceId && f.region === approval.region)?.name
+    ?? (resourceIn(inventory, approval.resourceId, approval.region)?.resource_name || approval.resourceId)
+
+  const act = async (work: () => Promise<void>) => {
+    setBusy(true)
+    setMessage(null)
     try {
-      const updated = await fn();
-      qc.invalidateQueries({ queryKey: ['remediation'] });
-      qc.invalidateQueries({ queryKey: ['remediation-detail', updated.id] });
-      setSelected(updated);
-    } catch (err: any) {
-      const required = tierRequiredOf(err);
-      if (required) setActionTierRequired(required);
-      else {
-        setActionError({ workflowId, message: actionErrorText(err) });
-        logError('[Remediation] action error', err);
-      }
+      await work()
+    } catch (error) {
+      logError('[Remediation] action failed', error)
+      const { sentence, code } = failureOf(error)
+      setMessage({ text: sentence ?? SOMETHING_WRONG, code, at: Date.now() })
     } finally {
-      setActingId(null);
+      await refreshApprovals()
+      setBusy(false)
     }
-  };
-
-  const handleApprove = mutate(() => remediationService.approve(panelWorkflow!.id));
-  const handleReject  = (reason: string) => mutate(() => remediationService.reject(panelWorkflow!.id, reason))();
-  const handleExecute = mutate(() => remediationService.execute(panelWorkflow!.id));
-
-  // KPI counts: from every workflow, not the open tab's list.
-  const pending   = allWorkflows.filter((w) => w.status === 'pending_approval').length;
-  const approved  = allWorkflows.filter((w) => w.status === 'approved').length;
-  const completed = allWorkflows.filter((w) => w.status === 'completed').length;
-  const failedCount = allWorkflows.filter((w) => w.status === 'failed').length;
-  // Ruling Q5: only completed workflows' estimates above $0 count; with none, "None yet", never "$0/mo".
-  const savings   = allWorkflows
-    .filter((w) => w.status === 'completed')
-    .map((w) => Number(w.estimated_savings))
-    .filter((v) => Number.isFinite(v) && v > 0)
-    .reduce((s, v) => s + v, 0);
-
-  const TABS: { key: TabFilter; label: string }[] = [
-    { key: 'all',              label: 'All' },
-    { key: 'pending_approval', label: 'Pending' },
-    { key: 'approved',         label: 'Approved' },
-    { key: 'completed',        label: 'Completed' },
-    { key: 'failed',           label: 'Failed' },
-  ];
-
-  if (plan.status === 'loading') return <PlanLoadingState />;
-  if (plan.status === 'error') return <WorkspaceLoadError onRetry={plan.retry} />;
-  // Until the connection check answers: neither the plan lock, the card nor the page (PR4c).
-  if (connectionLoading) return <PlanLoadingState />;
-
-  // The page's title and subtitle: the page header, and the not-connected page's (PR4c).
-  const titleBlock = (
-        <div>
-          <h1 style={{ fontSize: '1.5rem', fontWeight: 700, color: '#111827', margin: '0 0 6px' }}>Auto-Remediation Workflows</h1>
-          <p style={{ fontSize: '0.75rem', fontWeight: 500, color: '#6B7280', margin: 0 }}>
-            Approval-based infrastructure remediation. Every AWS action requires explicit human approval.
-          </p>
-        </div>
-  );
-
-  // ── No AWS account, below the plan (PR4c): title, subtitle and the card in place of the plan lock ──
-  if ((!isEnterprise || tierRequired) && notConnected) {
-    return (
-      <div style={{ maxWidth: 1320, margin: '0 auto', padding: '40px 56px 64px', background: 'var(--app-page-bg)', minHeight: '100vh' }}>
-        <div style={{ marginBottom: 32 }}>{titleBlock}</div>
-        <NotConnectedCard />
-      </div>
-    );
   }
 
-  // ── Non-enterprise locked state ──────────────────────────────────────────
-  if (!isEnterprise || tierRequired) {
-    return (
-      <div style={{ maxWidth: 1320, margin: '0 auto', padding: '40px 56px 64px', background: 'var(--app-page-bg)', minHeight: '100vh' }}>
-        <div style={{ marginBottom: 32 }}>
-          <h1 style={{ fontSize: '1.5rem', fontWeight: 700, color: '#111827', margin: 0 }}>Auto-Remediation Workflows</h1>
-        </div>
-        <div style={{ background: '#fff', border: '1px solid #E5E7EB', borderRadius: 14, padding: '80px 40px', textAlign: 'center' }}>
-          <div style={{ width: 56, height: 56, borderRadius: '50%', background: '#F3F4F6', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 20px' }}>
-            <Lock style={{ width: 24, height: 24, color: '#9CA3AF' }} />
-          </div>
-          {tierRequired ? (
-            <>
-              <h2 style={{ fontSize: '0.875rem', fontWeight: 600, color: '#111827', marginBottom: 28 }}>{planNotice?.text}</h2>
-              {planNotice?.link && (
-                <a href={planNotice.link.href} style={{ display: 'inline-block', background: '#7C3AED', color: '#fff', padding: '10px 28px', borderRadius: 8, fontSize: '0.875rem', fontWeight: 600, textDecoration: 'none' }}>
-                  {planNotice.link.label}
-                </a>
-              )}
-              {planNotice?.note && <p style={{ fontSize: '0.875rem', color: '#6B7280', margin: 0 }}>{planNotice.note}</p>}
-            </>
-          ) : (
-            <>
-              <h2 style={{ fontSize: '0.875rem', fontWeight: 600, color: '#111827', marginBottom: 10 }}>Revenue Protection feature</h2>
-              <p style={{ color: '#6B7280', fontSize: '0.9rem', maxWidth: 460, margin: '0 auto 28px', lineHeight: 1.7 }}>
-                Today DevControl finds fixes, explains them and gives you the steps. Applying fixes from DevControl is coming later and will need your explicit approval and a separate permission.
-              </p>
-              <a href="/settings/billing/upgrade" style={{ display: 'inline-block', background: '#7C3AED', color: '#fff', padding: '10px 28px', borderRadius: 8, fontSize: '0.875rem', fontWeight: 600, textDecoration: 'none' }}>
-                See plans
-              </a>
-            </>
-          )}
-        </div>
-      </div>
-    );
+  /** Apply, then the approval as the server has it now: that decides what is said, not the failed request alone. */
+  const apply = async (id: string) => {
+    let failure: unknown = null
+    try {
+      await remediationApprovalsService.apply(id)
+    } catch (error) {
+      logError('[Remediation] apply failed', error)
+      failure = error
+    }
+    const read = await queries.fetchQuery({ queryKey: [...APPROVALS_KEY, 'list'], queryFn: remediationApprovalsService.list, staleTime: 0 }).catch(() => null)
+    // Why it was refused can be the role or a pause since this page was read.
+    for (const part of ['access', 'pause']) queries.invalidateQueries({ queryKey: [...APPROVALS_KEY, part] })
+    const current = read?.approvals.find((a) => a.id === id)
+    if (failure === null || current?.status === 'executing') {
+      setTab('applying')
+      setOpen({ kind: 'applying', approvalId: id })
+      return
+    }
+    setTab(current ? place(current).tab : 'approved')
+    const { code, sentence, status } = failureOf(failure)
+    // Used or revoked elsewhere: its row says what happened. The sentence would speak for that run too.
+    if (code === 'APPROVAL_NOT_USABLE') return
+    // No answer at all, and it isn't known whether it started.
+    if (status === null && !current) return setMessage({ text: SOMETHING_WRONG })
+    const stays = current?.status === 'approved' ? ' The approval stays until it expires.' : ''
+    setMessage({ title: "Couldn't apply this fix", text: `${sentence ?? SOMETHING_WRONG}${stays}`, code, at: Date.now() })
   }
+
+  const revoke = (id: string) => act(async () => {
+    try {
+      await remediationApprovalsService.revoke(id)
+    } catch (error) {
+      if (failureOf(error).code !== 'APPROVAL_NOT_USABLE') throw error
+      // As in apply: its row says what happened, and the sentence would speak for that run too (P3-2).
+      logError('[Remediation] revoke refused', error)
+      const read = await queries.fetchQuery({ queryKey: [...APPROVALS_KEY, 'list'], queryFn: remediationApprovalsService.list, staleTime: 0 }).catch(() => null)
+      const current = read?.approvals.find((a) => a.id === id)
+      if (current) setTab(place(current).tab)
+    }
+  })
+
+  const applyNow = async (id: string) => {
+    setBusy(true)
+    setMessage(null)
+    try { await apply(id) } finally { setBusy(false) }
+  }
+
+  const approve = async (findingId: string, choice: ApproveChoice, confirm?: string) => {
+    setMessage(null)
+    let id: string
+    try {
+      id = (await remediationApprovalsService.approve(findingId, confirm)).id
+    } catch (error) {
+      if (failureOf(error).code !== 'CONFIRMATION_REQUIRED') refreshApprovals()
+      throw error
+    }
+    setOpen(null)
+    if (choice === 'approve_and_stop') return applyNow(id)
+    setTab('approved')
+    await refreshApprovals()
+  }
+
+  const reviewAgain = (approval: ListedApproval) => {
+    const finding = awaiting.find((f) => f.resourceId === approval.resourceId && f.region === approval.region)
+    return finding && canApprove ? () => setOpen({ kind: 'review', findingId: finding.id }) : null
+  }
+
+  const lastRun = lastCompletedRun(runs.data ?? [])
+  const reviewing = open?.kind === 'review' ? idle.find((f) => f.id === open.findingId) : undefined
+  const applying = open?.kind === 'applying' ? approvals.find((a) => a.id === open.approvalId) : undefined
+  const canPause = canApprove && list !== null && !paused && ((enabled && connected) || inTab('applying').length > 0)
+  const pauseNow = () => act(remediationApprovalsService.pause)
 
   return (
-    <div style={{ maxWidth: 1320, margin: '0 auto', padding: '40px 56px 64px', background: 'var(--app-page-bg)', minHeight: '100vh', fontFamily: 'Inter, system-ui, sans-serif' }}>
+    <Frame phone={phone}>
+      <Header
+        phone={phone}
+        lastScan={lastRun && `Last scan ${dateTime(lastRun.completed_at as string)}${allFromRun(awaiting, lastRun) ? ' · fixes use evidence from that scan' : ''}`}
+        actions={<>
+          {canPause && <HeaderButton icon={PAUSE} disabled={busy} onClick={pauseNow}>Pause remediation</HeaderButton>}
+          <HeaderButton icon={REFRESH} onClick={refreshAll}>Refresh</HeaderButton>
+        </>}
+      />
+      {phone && <HowItWorks />}
 
-      {/* Header */}
-      <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: 32 }}>
-        {titleBlock}
-        <button
-          onClick={() => refetch()}
-          style={{ display: 'flex', alignItems: 'center', gap: 6, background: '#fff', border: '1px solid #E5E7EB', color: '#374151', padding: '9px 16px', borderRadius: 8, fontSize: '0.82rem', fontWeight: 500, cursor: 'pointer' }}
+      {paused && (
+        <Banner
+          look="violet" icon={PAUSE} title="Remediation is paused"
+          action={role === 'owner' && <Button kind="primary" height={44} disabled={busy} onClick={() => act(remediationApprovalsService.resume)} style={{ padding: '0 16px' }}>Resume remediation</Button>}
         >
-          <RefreshCw style={{ width: 14, height: 14 }} />
-          Refresh
-        </button>
-      </div>
-
-      {listFailed ? (
-        <LoadFailed onRetry={() => refetch()} />
-      ) : (<>
-      {/* KPI row */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 20, marginBottom: 28 }}>
-        {[
-          { label: 'Pending Approval', value: pending,   color: '#D97706', icon: <Clock style={{ width: 18, height: 18, color: '#D97706' }} /> },
-          { label: 'Approved',         value: approved,  color: '#16A34A', icon: <CheckCircle2 style={{ width: 18, height: 18, color: '#16A34A' }} /> },
-          { label: 'Completed',        value: completed, color: '#111827', icon: <Shield style={{ width: 18, height: 18, color: '#7C3AED' }} /> },
-          { label: 'Failed',           value: failedCount, color: failedCount > 0 ? '#991B1B' : '#6B7280', icon: <XCircle style={{ width: 18, height: 18, color: failedCount > 0 ? '#991B1B' : '#9CA3AF' }} /> },
-          { label: 'Estimated savings', sub: 'from list prices, not your bill', value: savings > 0 ? `${formatSavingsCurrency(savings)}/mo` : NONE_YET, color: savings > 0 ? '#16A34A' : '#374151', icon: null },
-        ].map(({ label, sub, value, color, icon }) => (
-          <div key={label} style={{ background: '#fff', border: '1px solid #E5E7EB', borderRadius: 12, padding: '24px 28px' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 16 }}>
-              {icon}
-              <span style={{ fontSize: '0.75rem', fontWeight: 600, color: '#6B7280', textTransform: 'uppercase', letterSpacing: '0.08em' }}>{label}</span>
-            </div>
-            {/* No AWS account: Estimated savings is "—"; the four workflow counts stay real (PR4c). */}
-            {notConnected && label === 'Estimated savings'
-              ? <UnmeasuredValue />
-              : <div style={{ fontSize: '2rem', fontWeight: 700, color, letterSpacing: '-0.03em' }}>{value}</div>}
-            {sub && <p style={{ fontSize: '0.75rem', color: '#6B7280', margin: '6px 0 0' }}>{sub}</p>}
-          </div>
-        ))}
-      </div>
-
-      {notConnected && <NotConnectedCard className="mb-5" />}
-
-      {/* Filter tabs (no AWS account: the count only, PR4c) */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 20 }}>
-        {!notConnected && (
-        <div style={{ display: 'flex', background: '#F3F4F6', borderRadius: 8, padding: 4, gap: 2 }}>
-          {TABS.map(({ key, label }) => (
-            <button
-              key={key}
-              onClick={() => setTab(key)}
-              style={{
-                padding: '7px 18px', borderRadius: 6, fontSize: '0.82rem', fontWeight: 600,
-                border: 'none', cursor: 'pointer',
-                background: tab === key ? '#fff' : 'transparent',
-                color: tab === key ? '#111827' : '#6B7280',
-                boxShadow: tab === key ? '0 1px 3px rgba(0,0,0,0.08)' : 'none',
-              }}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-        )}
-        <p style={{ fontSize: '0.78rem', color: '#6B7280', margin: 0 }}>
-          {workflows.length} workflow{workflows.length !== 1 ? 's' : ''}
-        </p>
-      </div>
-
-      {/* Workflows table */}
-      {isLoading ? (
-        <div style={{ background: '#fff', border: '1px solid #E5E7EB', borderRadius: 12, padding: 48, textAlign: 'center' }}>
-          <Loader2 style={{ width: 24, height: 24, color: '#9CA3AF', animation: 'spin 1s linear infinite', margin: '0 auto 12px' }} />
-          <p style={{ color: '#6B7280', fontSize: '0.875rem', margin: 0 }}>Loading workflows…</p>
-        </div>
-      ) : workflows.length === 0 ? (
-        <div style={{ background: '#fff', border: '1px solid #E5E7EB', borderRadius: 12, padding: '64px 40px', textAlign: 'center' }}>
-          <Shield style={{ width: 40, height: 40, color: '#E5E7EB', margin: '0 auto 16px' }} />
-          <p style={{ fontSize: '0.875rem', fontWeight: 600, color: '#374151', margin: '0 0 8px' }}>No workflows yet</p>
-          <p style={{ fontSize: '0.875rem', color: '#6B7280', margin: 0 }}>
-            Workflows can&apos;t be created yet. See the fixes DevControl finds on the Cost Optimization page.
-          </p>
-          <a href="/cost-optimization" className="inline-flex items-center gap-2 bg-violet-700 hover:bg-violet-800 text-white px-4 py-2 rounded-lg text-sm font-semibold no-underline transition-colors mt-4">
-            Go to Cost Optimization →
-          </a>
-        </div>
-      ) : (
-        <div style={{ background: '#fff', border: '1px solid #E5E7EB', borderRadius: 12, overflow: 'hidden' }}>
-          {/* Table header */}
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.2fr 90px 110px 130px 120px 40px', gap: 16, padding: '12px 24px', borderBottom: '1px solid #F3F4F6', background: '#F9FAFB' }}>
-            {['Resource', 'Action', 'Risk', 'Est. Savings', 'Status', 'Requested', ''].map((h) => (
-              <span key={h} style={{ fontSize: '0.75rem', fontWeight: 600, color: '#6B7280', textTransform: 'uppercase', letterSpacing: '0.025em' }}>{h}</span>
-            ))}
-          </div>
-
-          {/* Rows */}
-          {workflows.map((wf) => {
-            const risk = RISK_STYLES[wf.risk_level] || RISK_STYLES.medium;
-            const isExecuting = wf.status === 'executing';
-            return (
-              <div
-                key={wf.id}
-                onClick={() => setSelected(wf)}
-                style={{
-                  display: 'grid', gridTemplateColumns: '1fr 1.2fr 90px 110px 130px 120px 40px',
-                  gap: 16, padding: '16px 24px', borderBottom: '1px solid #F9FAFB',
-                  cursor: 'pointer', alignItems: 'center',
-                  transition: 'background 0.1s',
-                }}
-                onMouseEnter={(e) => { (e.currentTarget as HTMLDivElement).style.background = '#F9FAFB'; }}
-                onMouseLeave={(e) => { (e.currentTarget as HTMLDivElement).style.background = ''; }}
-              >
-                <div>
-                  <code style={{ fontSize: '0.8rem', color: '#374151', fontFamily: 'monospace' }}>{wf.resource_id}</code>
-                  <p style={{ fontSize: '0.75rem', color: '#6B7280', margin: '2px 0 0', textTransform: 'uppercase' }}>{wf.resource_type}</p>
-                </div>
-                <span style={{ fontSize: '0.82rem', color: '#374151' }}>{ACTION_LABELS[wf.action_type] || wf.action_type}</span>
-                <span style={{ fontSize: '0.75rem', fontWeight: 700, padding: '3px 8px', borderRadius: 100, background: risk.bg, color: risk.color, textAlign: 'center' }}>
-                  {wf.risk_level.charAt(0).toUpperCase() + wf.risk_level.slice(1)}
-                </span>
-                <span style={{ fontSize: '0.875rem', fontWeight: 700, color: Number(wf.estimated_savings) > 0 ? '#16A34A' : '#6B7280' }}>
-                  {formatPlainSavings(wf.estimated_savings)}
-                </span>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                  {isExecuting && <Loader2 style={{ width: 12, height: 12, color: '#7C3AED', animation: 'spin 1s linear infinite' }} />}
-                  <StatusBadge status={wf.status} />
-                </div>
-                <span style={{ fontSize: '0.78rem', color: '#6B7280' }}>{fmt(wf.created_at)}</span>
-                <ChevronRight style={{ width: 16, height: 16, color: '#D1D5DB' }} />
-              </div>
-            );
-          })}
-        </div>
+          {pause.data?.pausedAt && `Paused${pause.data.pausedBy ? ` by ${pause.data.pausedBy}` : ''} on ${dateTime(pause.data.pausedAt)}. `}
+          DevControl won&apos;t apply anything until an owner resumes. Fixes that hadn&apos;t sent their stop were cancelled; a stop already sent to AWS can&apos;t be called back.
+        </Banner>
       )}
-      </>)}
+      {connection === 'not_connected' ? <NotConnectedCard />
+        : connection === 'ambiguous' ? <Notice title="More than one AWS account">Auto-Remediation works with one AWS account for now. Fixes are still listed in Cost Optimization.</Notice>
+        : !enabled ? <Banner look="plain" icon={INFO} title="Applying fixes from DevControl isn't enabled for your workspace">You can apply every fix yourself. Nothing on this page changes your AWS account.</Banner>
+        : <>
+            {roleState && <RoleBanner state={roleState} phone={phone} now={now} busy={busy} onCheck={canApprove ? () => act(remediationApprovalsService.checkAccess) : null} onPause={phone && canPause ? pauseNow : null} />}
+            {role !== null && !canApprove && <Banner look="plain" icon={INFO} title="You can view fixes but not approve them">Only workspace owners and admins can approve and apply fixes. Ask one of them, or apply a fix yourself.</Banner>}
+          </>}
+      {phone && canPause && roleState?.kind !== 'ready' && <div><Button disabled={busy} onClick={pauseNow}>Pause remediation</Button></div>}
 
-      {/* Detail panel */}
-      {panelWorkflow && (
-        <WorkflowDetailPanel
-          workflow={panelWorkflow}
-          onClose={() => { setSelected(null); qc.removeQueries({ queryKey: ['remediation-detail'] }); }}
-          onApprove={handleApprove}
-          onReject={handleReject}
-          onExecute={handleExecute}
-          isActing={actingId === panelWorkflow.id}
-          detailFailed={detailQuery.isError && detail === undefined}
-          onRetryDetail={() => detailQuery.refetch()}
-          actionError={actionError?.workflowId === panelWorkflow.id ? actionError.message : null}
+      {message && !(message.code === 'PAUSED' && notPausedAt > (message.at ?? 0)) && <Notice alert title={message.title}>{inPlanName(message.text)}</Notice>}
+
+      {showList && (
+        <section aria-label="Counts" style={{ display: 'grid', gridTemplateColumns: `repeat(${phone ? 2 : 4}, minmax(0, 1fr))`, gap: phone ? 10 : 16 }}>
+          <Tile phone={phone} label={phone ? 'Awaiting' : 'Awaiting approval'} value={String(awaiting.length)} note={phone ? 'Needs approval' : 'Eligible, no approval yet'} color={awaiting.length > 0 ? '#B45309' : undefined} />
+          <Tile phone={phone} label={phone ? 'Approved' : 'Approved, not applied'} value={countOf('approved')} note={phone ? 'Expire after 24 h' : 'Approvals expire after 24 hours'} />
+          <Tile phone={phone} label={phone ? 'Stopped' : 'Stopped by DevControl'} value={atLeast(recently(approvals.filter((a) => a.run?.code === 'stopped_by_devcontrol')))} note={phone ? 'By DevControl · 30 days' : 'Last 30 days · AWS reports it stopped'} />
+          <Tile phone={phone} label="Couldn't confirm" value={atLeast(recently(inTab('couldnt_confirm')))} note={phone ? 'Check in AWS' : 'Last 30 days · check these in AWS'} />
+        </section>
+      )}
+
+      {showList && (
+        <section aria-labelledby="devcontrol-fixes" style={{ ...CARD, overflow: 'hidden' }}>
+          <div style={{ display: phone ? 'block' : 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: phone ? '14px 16px' : '16px 20px' }}>
+            <h2 id="devcontrol-fixes" style={{ margin: phone ? '0 0 10px' : 0, fontSize: phone ? 16 : 15, fontWeight: 600 }}>Fixes DevControl can apply</h2>
+            <Tabs phone={phone} tabs={tabs} current={currentTab} countOf={countOf} more={moreTabs} onMore={() => setMoreTabs(true)} onSelect={(key) => { setTab(key); setMessage(null) }} />
+          </div>
+          {currentTab === 'awaiting' ? (
+            awaiting.length === 0 ? <NothingAwaiting /> : awaiting.map((finding) => (
+              <AwaitingRow
+                key={finding.id} finding={finding} whose={whoseOf(resourceIn(inventory, finding.resourceId, finding.region))} account={account?.lastFour ?? null}
+                canApprove={canApprove} phone={phone} onOpen={() => { setMessage(null); setOpen({ kind: 'review', findingId: finding.id }) }}
+              />
+            ))
+          ) : inTab(currentTab).map((approval) => (
+            <ApprovalRow
+              key={approval.id} approval={approval} name={nameOf(approval)} now={now} phone={phone} busy={busy}
+              onApply={canApply && approval.approvedByYou ? () => applyNow(approval.id) : null}
+              onRevoke={canApprove ? () => revoke(approval.id) : null}
+              onReviewAgain={reviewAgain(approval)}
+              onOpen={() => setOpen({ kind: 'applying', approvalId: approval.id })}
+            />
+          ))}
+        </section>
+      )}
+
+      {connected && manualCount > 0 && (
+        <section aria-labelledby="manual-fixes" style={{ ...CARD, overflow: 'hidden' }}>
+          <div style={{ display: phone ? 'block' : 'flex', flexWrap: 'wrap', alignItems: 'baseline', justifyContent: 'space-between', gap: 8, padding: phone ? '14px 16px' : '16px 20px' }}>
+            <h2 id="manual-fixes" style={{ margin: phone ? '0 0 4px' : 0, fontSize: phone ? 16 : 15, fontWeight: 600 }}>Fixes you apply yourself ({manualCount}{manualCut ? '+' : ''})</h2>
+            <p style={{ margin: 0, fontSize: phone ? 13 : 12, color: '#64748B' }}>{phone ? "DevControl doesn't change these" : "DevControl doesn't change these. See each finding in Cost Optimization."}</p>
+          </div>
+          {otherRegion.map((finding) => <OtherRegionRow key={finding.id} finding={finding} whose={whoseOf(resourceIn(inventory, finding.resourceId, finding.region))} account={account?.lastFour ?? null} phone={phone} />)}
+          {manual.slice(0, MANUAL_SHOWN).map((finding) => (
+            <ManualRow key={finding.id} finding={finding} whose={whoseOf(resourceIn(inventory, finding.resourceId, finding.awsRegion ?? ''))} account={account?.lastFour ?? null} phone={phone} />
+          ))}
+          {(manual.length > MANUAL_SHOWN || manualCut) && (
+            <div style={{ padding: '12px 20px', borderTop: '1px solid #F1F5F9' }}><a href={COST_OPTIMIZATION_HREF} style={{ fontSize: 13, color: '#6D28D9', textDecoration: 'none' }}>Go to Cost Optimization →</a></div>
+          )}
+        </section>
+      )}
+
+      {!phone && <RecentActivity approvals={approvals} nameOf={nameOf} now={now} />}
+      <WhatDevControlCanDo phone={phone} />
+      <SafetyRules phone={phone} />
+
+      {reviewing && (
+        <ReviewPanel
+          key={reviewing.id} finding={reviewing} resource={resourceIn(inventory, reviewing.resourceId, reviewing.region)} account={account?.lastFour ?? null} canApprove={canApprove} phone={phone}
+          blocked={roleState && roleState.kind !== 'ready' ? ROLE_TITLES[roleState.kind] : null}
+          notPausedAt={notPausedAt} onApprove={(choice, confirm) => approve(reviewing.id, choice, confirm)} onGone={reviewGone} onClose={() => setOpen(null)}
         />
       )}
-    </div>
-  );
+      {applying && <ApplyingPanel key={applying.id} approval={applying} name={nameOf(applying)} phone={phone} onEnded={refreshApprovals} onClose={() => setOpen(null)} />}
+    </Frame>
+  )
 }
+
+// ─── Parts ──────────────────────────────────────────────────────────────────
+
+const Frame = ({ phone, children }: { phone: boolean; children: ReactNode }) => (
+  <div style={{ background: 'var(--app-page-bg)', minHeight: '100vh', fontFamily: 'Inter, system-ui, sans-serif', lineHeight: 'normal', letterSpacing: 'normal', color: '#0F172A' }}>
+    <div style={{ maxWidth: 1320, margin: '0 auto', padding: phone ? '24px 16px 32px' : '36px 56px 56px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: phone ? 14 : 24 }}>{children}</div>
+  </div>
+)
+
+function Header({ phone, lastScan, actions }: { phone: boolean; lastScan?: string | null; actions?: ReactNode }) {
+  const arrow = <span style={{ color: '#CBD5E1' }}> → </span>
+  return (
+    <section style={{ display: 'flex', flexWrap: 'wrap', gap: 16, justifyContent: 'space-between', alignItems: 'flex-start' }}>
+      <div style={{ minWidth: 0, flex: phone ? '1 1 100%' : '1 1 560px' }}>
+        <h1 style={{ margin: '0 0 4px', fontSize: phone ? 22 : 24, fontWeight: 600, letterSpacing: '-0.01em' }}>{TITLE}</h1>
+        <p style={{ margin: 0, fontSize: 14, color: '#475569', lineHeight: 1.5 }}>{SUBTITLE}</p>
+        {!phone && <p style={{ margin: '8px 0 0', fontSize: 12, color: '#64748B', letterSpacing: '0.01em' }}>Recommend{arrow}Review{arrow}Approve{arrow}Apply{arrow}Verify <span style={{ color: '#CBD5E1' }}>·</span> Undo: start it again in the AWS console</p>}
+        {!phone && lastScan && <p style={{ margin: '6px 0 0', fontSize: 12, color: '#64748B' }}>{lastScan}</p>}
+      </div>
+      {!phone && actions && <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>{actions}</div>}
+    </section>
+  )
+}
+
+const HeaderButton = ({ icon, children, ...rest }: { icon: ReactNode; children: ReactNode; disabled?: boolean; onClick: () => void }) => (
+  <Button {...rest} style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><Icon size={15} color="#64748B">{icon}</Icon>{children}</Button>
+)
+
+function PrimaryLink({ href, label }: { href: string; label: string }) {
+  return <a href={href} style={{ display: 'inline-block', marginTop: 16, background: '#6D28D9', color: '#FFFFFF', borderRadius: 8, padding: '10px 14px', fontSize: 13, fontWeight: 600, textDecoration: 'none' }}>{label}</a>
+}
+
+function RoleBanner({ state, phone, now, busy, onCheck, onPause }: { state: RoleState; phone: boolean; now: Date; busy: boolean; onCheck: (() => void) | null; onPause: (() => void) | null }) {
+  if (state.kind === 'not_set_up') {
+    return (
+      <Banner look="plain" icon={LOCK} title={ROLE_TITLES.not_set_up}>
+        DevControl finds and explains fixes without changing your AWS account, and every other fix is yours to apply. To let DevControl stop idle EC2 instances after you approve it, add the optional remediation role. It can snapshot an instance&apos;s root disk, tag that snapshot as it&apos;s made, and stop the instance; it can&apos;t start, delete or change anything else. It&apos;s separate from your read-only connection, and you can delete it any time.
+      </Banner>
+    )
+  }
+  if (state.kind === 'attention') {
+    return <Banner look="amber" icon={WARNING} title={ROLE_TITLES.attention} action={onCheck && <Button height={44} disabled={busy} onClick={onCheck}>Check again</Button>}>{state.problem}</Banner>
+  }
+  if (phone) {
+    return (
+      <section aria-label="Remediation role" style={{ ...CARD, padding: '14px 16px', display: 'flex', gap: 12, alignItems: 'flex-start' }}>
+        <div style={{ width: 32, height: 32, borderRadius: 8, background: '#ECFDF5', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}><Icon size={16} color="#047857">{SHIELD}</Icon></div>
+        <div>
+          <p style={{ margin: '0 0 3px', fontSize: 15, fontWeight: 600 }}>Remediation role ready</p>
+          <p style={{ margin: onPause ? '0 0 8px' : 0, fontSize: 13, color: '#475569', lineHeight: 1.55 }}>Separate from your read-only connection. It can snapshot an instance&apos;s root disk, tag that snapshot and stop the instance; it can&apos;t start, delete or change anything else.</p>
+          {onPause && <button type="button" disabled={busy} onClick={onPause} style={{ border: 'none', background: 'transparent', padding: 0, fontSize: 14, color: '#6D28D9', fontFamily: 'inherit', cursor: 'pointer' }}>Pause remediation</button>}
+        </div>
+      </section>
+    )
+  }
+  return (
+    <section aria-label="Remediation role" style={{ background: '#F0FDF4', border: '1px solid #BBF7D0', borderRadius: 10, padding: '14px 18px', display: 'flex', gap: 12, alignItems: 'flex-start' }}>
+      <Icon size={18} color="#15803D" style={{ flexShrink: 0, marginTop: 1 }}>{SHIELD}</Icon>
+      <div style={{ flex: '1 1 auto', minWidth: 0 }}>
+        <p style={{ margin: '0 0 4px', fontSize: 14, color: '#14532D' }}><strong style={{ fontWeight: 600 }}>Remediation role ready</strong>{state.lastCheckedAt && <span style={{ color: '#166534' }}> · checked {checkedAt(state.lastCheckedAt, now)}</span>}</p>
+        <p style={{ margin: '0 0 4px', fontSize: 13, color: '#166534', lineHeight: 1.5 }}>Can snapshot an instance&apos;s root disk, tag that snapshot as it&apos;s made, and stop the instance. It can&apos;t start, delete or change anything else. Separate from your read-only connection.</p>
+        <p style={{ margin: 0, fontSize: 12, color: '#166534', lineHeight: 1.5 }}>Approvals expire after 24 h · snapshot must finish within 6 h · 30-minute stop confirmation window · one attempt per approval · devcontrol:protect never changed</p>
+      </div>
+    </section>
+  )
+}
+
+function Tile({ phone, label, value, note, color }: { phone: boolean; label: string; value: string; note: string; color?: string }) {
+  return (
+    <div style={{ ...CARD, padding: phone ? 14 : 20 }}>
+      <p style={{ ...EYEBROW, margin: phone ? '0 0 6px' : '0 0 8px', ...(phone ? { fontSize: 12, letterSpacing: '0.06em' } : {}) }}>{label}</p>
+      <p style={{ margin: phone ? '0 0 4px' : '0 0 6px', fontSize: phone ? 26 : 30, fontWeight: 700, lineHeight: 1, color }}>{value}</p>
+      <p style={{ margin: 0, fontSize: 12, color: '#64748B' }}>{note}</p>
+    </div>
+  )
+}
+
+function Tabs({ phone, tabs, current, countOf, more, onMore, onSelect }: {
+  phone: boolean; tabs: typeof TABS; current: Tab; countOf: (tab: Tab) => string; more: boolean; onMore: () => void; onSelect: (tab: Tab) => void
+}) {
+  const showAll = !phone || more || tabs.findIndex(({ key }) => key === current) >= PHONE_TABS
+  return (
+    <div role="group" aria-label="Fixes by state" style={phone ? { display: 'flex', gap: 6, overflowX: 'auto' } : { display: 'flex', background: '#F1F5F9', borderRadius: 8, padding: 3, gap: 2, flexWrap: 'wrap' }}>
+      {(showAll ? tabs : tabs.slice(0, PHONE_TABS)).map(({ key, label, phoneLabel }) => {
+        const on = key === current
+        return (
+          <button
+            key={key} type="button" aria-pressed={on} onClick={() => onSelect(key)}
+            style={phone
+              ? { minHeight: 36, border: on ? 'none' : '1px solid #E2E8F0', background: on ? '#0F172A' : '#FFFFFF', color: on ? '#FFFFFF' : '#475569', borderRadius: 999, padding: '0 14px', fontSize: 13, fontWeight: on ? 600 : 400, fontFamily: 'inherit', whiteSpace: 'nowrap', cursor: 'pointer' }
+              : { border: 'none', background: on ? '#FFFFFF' : 'transparent', borderRadius: 6, padding: '7px 12px', fontSize: 12, fontWeight: on ? 600 : 400, color: on ? '#0F172A' : '#475569', fontFamily: 'inherit', boxShadow: on ? '0 1px 2px rgba(15,23,42,0.08)' : 'none', cursor: 'pointer' }}
+          >
+            {phone ? phoneLabel : label} ({countOf(key)})
+          </button>
+        )
+      })}
+      {!showAll && <button type="button" onClick={onMore} style={{ minHeight: 36, border: '1px solid #E2E8F0', background: '#FFFFFF', color: '#475569', borderRadius: 999, padding: '0 14px', fontSize: 13, fontFamily: 'inherit', whiteSpace: 'nowrap', cursor: 'pointer' }}>More</button>}
+    </div>
+  )
+}
+
+const NothingAwaiting = () => (
+  <div style={{ padding: '22px 24px', borderTop: '1px solid #F1F5F9' }}>
+    <p style={{ margin: '0 0 4px', fontSize: 14, fontWeight: 600 }}>No fixes awaiting approval</p>
+    <p style={{ margin: '0 0 12px', fontSize: 13, color: '#475569', lineHeight: 1.55 }}>When the cost scan finds an idle EC2 instance DevControl can stop, it appears here, ready for approval.</p>
+    <a href={COST_OPTIMIZATION_HREF} style={{ display: 'inline-block', background: '#6D28D9', color: '#FFFFFF', borderRadius: 8, padding: '10px 14px', fontSize: 13, fontWeight: 600, textDecoration: 'none' }}>Go to Cost Optimization →</a>
+  </div>
+)

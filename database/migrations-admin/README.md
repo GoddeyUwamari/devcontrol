@@ -1843,11 +1843,14 @@ Because the two timeouts are equal, a run blocked by another session reports
 `canceling statement due to statement timeout`, not a lock timeout. It means the
 same: a lock was not free within 5 s and nothing was applied. Try again later.
 
-**Apply it before the release that carries the worker is switched on.** Either
-order is safe while `ENABLE_AUTOMATED_REMEDIATION` is off: until it is applied the
-worker logs that it is idle, and pausing, resuming and approving work as before.
-Setting up, checking or removing the remediation role fails until then, with
-nothing stored, because its history needs the new column.
+**Apply it before either remediation flag is turned on**:
+`REMEDIATION_APPROVALS_ENABLED` or `ENABLE_AUTOMATED_REMEDIATION`. Either order
+with the release is safe while both are off: until it is applied the worker logs
+that it is idle, and pausing and resuming work as before.
+`REMEDIATION_APPROVALS_ENABLED` is the flag that opens the remediation role
+routes: with it on and this migration not applied, setting up, checking or
+removing the remediation role fails, with nothing stored, because its history
+needs the new column.
 
 ### Rollback
 
