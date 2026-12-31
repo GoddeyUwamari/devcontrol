@@ -142,7 +142,7 @@ describe.each([['A\'s home region', HOME_A], ['another home region', 'eu-west-1'
     expect(JSON.stringify(statements.map(({ values }) => values))).not.toContain(ACCOUNT_A);
   });
 
-  it('ON6-2: A\'s active findings are gone and A\'s decisions ended after B\'s first successful scan, in every region', async () => {
+  it('ON6-2: A\'s unattributed active findings are gone and A\'s unattributed decisions ended after B\'s first successful scan, in every region', async () => {
     const org = await connected();
     await world.scan(org, FLEET, { volumes: ['vol-placeholder'] });
     const [rs, awsIdle, enriched] = await Promise.all(FORMS.map(async (id) => (await activeOf(org, id))[0]));
@@ -173,7 +173,7 @@ describe.each([['A\'s home region', HOME_A], ['another home region', 'eu-west-1'
 
   it.each([
     ['the rightsizing read fails', { readFails: true }, 'pro'], ['the plan no longer includes rightsizing', {}, 'starter'], ['the gate is off again', { gate: 'off' as const }, 'pro'],
-  ])('ON6-2: also when %s on B\'s scan', async (_case, options, plan) => {
+  ])('ON6-2: A\'s unattributed rows end also when %s on B\'s scan', async (_case, options, plan) => {
     const org = await connected();
     await world.scan(org, FLEET);
     await world.decide(org, 'DISMISSED', RS);
@@ -186,7 +186,7 @@ describe.each([['A\'s home region', HOME_A], ['another home region', 'eu-west-1'
     expect(forms(of(rows, ENRICHED))).toEqual([`${ENRICHED}:${ISSUE_EC2_IDLE_INSTANCE}`]);
   });
 
-  it('ON6-3: nothing of A\'s is reused: identity, first found date, reopened line, last detection', async () => {
+  it('ON6-3: nothing of A\'s unattributed rows is reused: identity, first found date, reopened line, last detection', async () => {
     const org = await connected();
     await world.scan(org, FLEET);
     await world.decide(org, 'DISMISSED', RS, AWS_IDLE);

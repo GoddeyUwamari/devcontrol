@@ -260,7 +260,8 @@ interface Ec2FindingPlan {
 }
 
 /**
- * Ends every stored finding of `issues` that meets `condition`, in any region: ACTIVE rows go, the
+ * Ends every stored finding of `issues` that meets `condition` and that this scan sees (the database
+ * hides another account's attributed rows: M8 V1-A), in any region: ACTIVE rows go, the
  * occurrences of decisions end, and the last detection's evidence is cleared (in place: the
  * application's DELETE grant on that table is a later admin migration's, and a scan must not fail
  * without it). `condition` takes its parameters from $3 on.
@@ -284,8 +285,10 @@ async function endEc2FindingsWhere(client: PoolClient, organizationId: string, i
 
 /**
  * Before the per-issue reconciliation, in its transaction:
- *   1. findings of another AWS account end, in every region (the generic rules are limited to the
- *      home region, and the account may have changed together with it);
+ *   1. unattributed findings (no aws_account_ref) whose evidence came from another AWS account end, in
+ *      every region (the generic rules are limited to the home region, and the account may have
+ *      changed together with it). Another account's attributed findings are hidden from this scan by
+ *      V1-A's policies and are not ended: that account may still be connected;
  *   2. findings of the rightsizing family that store no identity end with a scan of the family;
  *   3. while the scan includes the rightsizing check, each EC2 finding is judged against the open
  *      decisions of its instance in all three forms, of this account and region only;
