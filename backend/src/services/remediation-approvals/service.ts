@@ -14,7 +14,7 @@ import {
 import { isAutomatedRemediationEnabled, READ_TIMEOUT_MS, REMEDIATION_EXECUTION_FLAG } from '../../config/remediation-execution';
 import { getOrganizationTier } from '../../middleware/subscription.middleware';
 import { lockActiveWorkspace } from '../../organizations/active-workspace';
-import { AwsAccountRow, findEligibleAwsAccount, homeRegionOf, isAwsAccountAmbiguous } from '../../repositories/aws-accounts.repository';
+import { AwsAccountRow, findEligibleAwsAccount, findEligibleAwsConnection, homeRegionOf, isAwsAccountAmbiguous } from '../../repositories/aws-accounts.repository';
 import { isOrganizationFeatureEnabled } from '../../repositories/multi-region-foundation.repository';
 import * as repo from '../../repositories/remediation-approvals.repository';
 import * as runs from '../../repositories/remediation-execution.repository';
@@ -45,8 +45,8 @@ export interface RemediationApprovalDeps {
   enabled: () => boolean;
   /** ENABLE_AUTOMATED_REMEDIATION, read at each use. */
   executionEnabled: () => boolean;
-  /** The workspace's read connection. `abortSignal` cancels the sign-in with its role. */
-  clients: (organizationId: string, abortSignal?: AbortSignal) => Promise<ReadClients & Pick<AWSClients, 'accountId' | 'region' | 'iam'>>;
+  /** The workspace's one read connection or, for a run, the connection `connectionId` names. `abortSignal` cancels the sign-in with its role. */
+  clients: (organizationId: string, abortSignal?: AbortSignal, connectionId?: string) => Promise<ReadClients & Pick<AWSClients, 'accountId' | 'region' | 'iam'>>;
   now: () => Date;
   /** A started run that was refused, failed, or ended not confirmed or unknown (D-13). Never a refusal to start one, a pause or a closure. */
   alert: (alert: RemediationAlert) => void;
@@ -56,7 +56,9 @@ export const defaultDeps: RemediationApprovalDeps = {
   source: defaultSource,
   enabled: () => remediationApprovalsEnabled(),
   executionEnabled: () => isAutomatedRemediationEnabled(),
-  clients: (organizationId, abortSignal) => AWSClientFactory.createClients(organizationId, { abortSignal }),
+  clients: (organizationId, abortSignal, connectionId) => connectionId === undefined
+    ? AWSClientFactory.createClients(organizationId, { abortSignal })
+    : AWSClientFactory.createClientsForConnection(organizationId, connectionId, { abortSignal }),
   now: () => new Date(),
   alert: logAlert,
 };
@@ -172,6 +174,17 @@ export async function eligibleAccount(db: repo.Queryable, organizationId: string
   }
 }
 
+/**
+ * The account a run works in: the connection AND the AWS account its approval was
+ * given for, while that connection is active; null once it is retired or replaced.
+ * Another account of the workspace neither ends a run nor is ever used by it, so
+ * this never asks for "the workspace's one eligible account".
+ */
+export async function accountOfRun(db: repo.Queryable, organizationId: string, approval: Pick<repo.ApprovalRow, 'connectionId' | 'awsAccountId'>): Promise<AwsAccountRow | null> {
+  const account = await findEligibleAwsConnection(db, organizationId, approval.connectionId);
+  return account && hasAccountId(account) && account.account_id === approval.awsAccountId ? account : null;
+}
+
 /** The one AWS account an approval can be given for, or the refusal that says why there is none. */
 async function accountToApprove(db: repo.Queryable, organizationId: string): Promise<AwsAccountRow> {
   let account: AwsAccountRow | null;
@@ -195,11 +208,12 @@ const READS: AwsCallPolicy = { ...DEFAULT_AWS_CALL_POLICY, timeoutMs: READ_TIMEO
 /**
  * The read clients of the connection `account` names, or null: a failure, no answer
  * in time, or another account's or region's clients. The one way a run gets them, so
- * none of its reads is without a time limit.
+ * none of its reads is without a time limit. `inRun`: that very connection, however
+ * many the workspace has; otherwise the workspace must have only one.
  */
-export async function readClientsOf(deps: Pick<RemediationApprovalDeps, 'clients'>, organizationId: string, account: AwsAccountRow) {
+export async function readClientsOf(deps: Pick<RemediationApprovalDeps, 'clients'>, organizationId: string, account: AwsAccountRow, { inRun = false }: { inRun?: boolean } = {}) {
   try {
-    const clients = await callWithPolicy((abortSignal) => deps.clients(organizationId, abortSignal), READS);
+    const clients = await callWithPolicy((abortSignal) => deps.clients(organizationId, abortSignal, inRun ? account.id : undefined), READS);
     return clients.accountId === account.account_id && clients.region === homeRegionOf(account) ? withCallPolicyOnClients(clients, READS) : null;
   } catch (error) {
     console.error(`[Remediation] connection failed: ${awsErrorForLog(error)}`);
@@ -208,8 +222,8 @@ export async function readClientsOf(deps: Pick<RemediationApprovalDeps, 'clients
 }
 
 /** Reads the instance with the connection `account` names; any failure is unreadable. */
-async function readWith(deps: RemediationApprovalDeps, organizationId: string, account: AwsAccountRow, instanceId: string, windowEnd: unknown): Promise<InstanceRead> {
-  const clients = await readClientsOf(deps, organizationId, account);
+async function readWith(deps: RemediationApprovalDeps, organizationId: string, account: AwsAccountRow, instanceId: string, windowEnd: unknown, scope: { inRun?: boolean } = {}): Promise<InstanceRead> {
+  const clients = await readClientsOf(deps, organizationId, account, scope);
   return clients ? readInstance(clients, instanceId, new Date(typeof windowEnd === 'string' ? windowEnd : NaN), deps.now()) : { kind: 'unreadable' };
 }
 
@@ -317,7 +331,7 @@ export async function judgeStored(
   over: Pick<WorkspaceFacts, 'inRun'> & { roleReady?: boolean } = {},
 ): Promise<Judged> {
   const pauseState = await repo.readPause(db, organizationId);
-  const account = await eligibleAccount(db, organizationId);
+  const account = over.inRun ? await accountOfRun(db, organizationId, approval) : await eligibleAccount(db, organizationId);
   const { finding, unchanged } = currentFinding(await repo.readOpenFindings(db, organizationId, approval.resourceId, approval.region), approval, deps.now());
   const codes = judgeWorkspace({
     approvalsEnabled: deps.enabled(),
@@ -355,7 +369,7 @@ export async function runChecks(
   const { codes, finding, account } = await withOrgClient(deps.source, organizationId, (db) => judgeStored(deps, db, organizationId, approval, phase, over));
   const instanceChecked = account !== null && finding !== null && !codes.some((c) => POINTLESS.includes(c));
   if (instanceChecked) {
-    const read = await readWith(deps, organizationId, account, approval.resourceId, findingEvidence(finding).windowEnd);
+    const read = await readWith(deps, organizationId, account, approval.resourceId, findingEvidence(finding).windowEnd, { inRun: over.inRun });
     codes.push(...judgeInstance(read));
     if (read.kind === 'found') {
       const approved = approval.evidence.instance;

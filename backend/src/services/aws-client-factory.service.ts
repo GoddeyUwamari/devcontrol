@@ -46,7 +46,9 @@ import { assumeRoleAsPlatform, isPlatformAwsCredentialsUnavailable } from './pla
 import { AwsConnectionIncompleteError, classifyAwsFailure, rememberCause, type AwsFailureClass } from './aws-connection-failure';
 import { roleUniqueIdOf } from './connection-health';
 import { inspect } from 'util';
-import { awsConnectionIdentity, homeRegionOf, requireEligibleAwsAccount, type AwsAccountRow } from '../repositories/aws-accounts.repository';
+import {
+  AwsAccountNotConnectedError, awsConnectionIdentity, findEligibleAwsConnection, homeRegionOf, requireEligibleAwsAccount, type AwsAccountRow,
+} from '../repositories/aws-accounts.repository';
 import { parseAccountIdFromArn } from '../utils/awsAccountId';
 import { awsErrorForLog } from '../utils/aws-error-log';
 import { installAttemptCounter } from '../utils/aws-attempt-counter';
@@ -333,7 +335,21 @@ export class AWSClientFactory {
     // The org's one eligible account (aws-accounts.repository.ts). None means no
     // clients, in every environment: nothing organization-scoped ever runs on
     // the platform's own credentials. More than one is refused, never guessed.
-    const account = await requireEligibleAwsAccount(pool, organizationId);
+    return this.clientsOf(organizationId, await requireEligibleAwsAccount(pool, organizationId), options);
+  }
+
+  /**
+   * The clients of one named connection, however many others the organization has:
+   * only for a remediation run, which is tied to the connection it was approved for.
+   * That connection not being eligible any more means no clients, never another's.
+   */
+  static async createClientsForConnection(organizationId: string, connectionId: string, options?: Pick<CreateClientsOptions, 'abortSignal'>): Promise<AWSClients> {
+    const account = await findEligibleAwsConnection(pool, organizationId, connectionId);
+    if (!account) throw new AwsAccountNotConnectedError(organizationId);
+    return this.clientsOf(organizationId, account, options);
+  }
+
+  private static async clientsOf(organizationId: string, account: AwsAccountRow, options?: CreateClientsOptions): Promise<AWSClients> {
     const { role_arn, external_id } = account;
 
     if (!external_id) {

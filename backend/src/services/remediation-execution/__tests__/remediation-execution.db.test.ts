@@ -4,6 +4,7 @@
  * and what may apply, and what each run's record says afterwards.
  */
 import { RemediationExecutionJob } from '../../../jobs/remediation-execution.job';
+import * as accounts from '../../../repositories/aws-accounts.repository';
 import * as runs from '../../../repositories/remediation-execution.repository';
 import { withOrgClient, withOrgTransaction } from '../../github-app/db';
 import { PlatformAwsCredentialsUnavailableError, type RemediationRoleRequest } from '../../platform-sts';
@@ -676,6 +677,132 @@ describe('pause, disconnect and closure during a run', () => {
     await w.visit();
     expect(w.stops()).toBe(0);
     expect((await w.view()).status).toBe('stopped_by_disconnect');
+  });
+});
+
+describe('a run works in the account its approval was given for, whatever other accounts the workspace has (PR2-X)', () => {
+  /**
+   * Connects a second account. aws_accounts allows one row per workspace today, so,
+   * as PR-1's MORE_THAN_ONE_ACCOUNT test does, the real selection rule is given two
+   * rows. The approval's own connection is always read from its real row. Clients
+   * behave as the factory's: asked for without naming a connection, they are refused
+   * while there are two. `used`: the connections named.
+   */
+  const secondAccount = (w: World) => {
+    const second = { connected: true, used: new Set<string | undefined>() };
+    const find = accounts.findEligibleAwsAccount;
+    jest.spyOn(accounts, 'findEligibleAwsAccount').mockImplementation(async (db, organizationId) => {
+      const own = await find(db, organizationId);
+      const other = { ...own, id: '00000000-0000-4000-8000-0000000000b2', account_id: '444455556666' };
+      return find({ query: async () => ({ rows: [...(own ? [own] : []), ...(second.connected ? [other] : [])] }) }, organizationId);
+    });
+    const { clients } = w.deps;
+    w.deps.clients = async (organizationId, signal, connectionId) => {
+      second.used.add(connectionId);
+      if (connectionId === undefined) await accounts.findEligibleAwsAccount(admin, organizationId);
+      else if (connectionId !== w.ws.accountRowId) throw new Error('not the connection of the approval');
+      return clients(organizationId, signal, connectionId);
+    };
+    return second;
+  };
+  const finish = async (w: World) => { w.snapshot('completed'); await w.visit(); w.state('stopped'); await w.visit(); };
+  const completed = async (w: World) => {
+    expect(await w.view()).toMatchObject({ status: 'stopped_by_devcontrol' });
+    expect(w.writes).toEqual(['CreateSnapshotCommand', 'StopInstancesCommand']);
+    expect(w.alerts).toEqual([]);
+    // Every session was in the approval's own account.
+    expect(new Set(w.assumed.map((r) => r.accountId))).toEqual(new Set([w.ws.accountId]));
+  };
+
+  it('(a) two connected accounts: the run goes on and completes for its own account', async () => {
+    const w = await (await World.create()).applied();
+    const second = secondAccount(w);
+    await expect(accounts.findEligibleAwsAccount(admin, w.ws.id)).rejects.toBeInstanceOf(accounts.AwsAccountAmbiguousError);
+    await w.visit();
+    expect(await w.view()).toMatchObject({ status: 'in_progress', phase: 'waiting_for_snapshot' });
+    await finish(w);
+    await completed(w);
+    expect(second.used).toEqual(new Set([w.ws.accountRowId]));
+  });
+
+  it("(a) two connected accounts, AWS's answers lost: the snapshot is still found by its tags, and the stop still watched", async () => {
+    const w = await (await World.create()).applied();
+    secondAccount(w);
+    w.onSnapshot = () => { w.snapshot('pending'); throw awsError('TimeoutError'); };
+    w.onStop = () => { throw awsError('TimeoutError'); };
+    await w.visit();
+    await w.visit();
+    expect(await w.events()).toContain('step.succeeded:found_by_tag');
+    await finish(w);
+    expect(await w.view()).toMatchObject({ code: 'reply_lost_stopped' });
+    expect(w.writes).toEqual(['CreateSnapshotCommand', 'StopInstancesCommand']);
+  });
+
+  it.each([['inactive', 'before'], ['disconnected', 'before'], ['inactive', 'after'], ['disconnected', 'after']])("(b) the run's own account %s %s the stop, the other still connected: disconnected, and the other is never used instead", async (status, when) => {
+    const w = await (await World.create()).applied();
+    const second = secondAccount(w);
+    await w.visit();
+    if (when === 'after') { w.snapshot('completed'); await w.visit(); expect(w.stops()).toBe(1); }
+    await admin.query('UPDATE aws_accounts SET status = $2 WHERE org_id = $1', [w.ws.id, status]);
+    // What is left is one eligible account, and it is not the run's.
+    expect((await accounts.findEligibleAwsAccount(admin, w.ws.id))?.account_id).toBe('444455556666');
+    const before = [w.reads.length, w.assumed.length, w.writes.length];
+    await finish(w);
+    expect([w.reads.length, w.assumed.length, w.writes.length]).toEqual(before);
+    expect(await w.view()).toMatchObject({ status: 'stopped_by_disconnect', code: `disconnected_${when}_stop` });
+    expect(second.used).toEqual(new Set([w.ws.accountRowId]));
+  });
+
+  it.each(['before', 'after'])('(c) the OTHER account disconnected %s the stop: the run is unaffected', async (when) => {
+    const w = await (await World.create()).applied();
+    const second = secondAccount(w);
+    await w.visit();
+    if (when === 'before') second.connected = false;
+    w.snapshot('completed');
+    await w.visit();
+    second.connected = false;
+    w.state('stopped');
+    await w.visit();
+    await completed(w);
+    expect(second.used).toEqual(new Set([w.ws.accountRowId]));
+  });
+
+  it('(d) one account, as today: completes; the run names its own connection, approving names none', async () => {
+    const w = await World.create();
+    const named: Array<string | undefined> = [];
+    const { clients } = w.deps;
+    w.deps.clients = async (organizationId, signal, connectionId) => { named.push(connectionId); return clients(organizationId, signal, connectionId); };
+    await w.approve();
+    expect(named).toEqual([undefined]);
+    w.executionId = (await w.apply()).executionId;
+    await w.visit();
+    await finish(w);
+    await completed(w);
+    expect(new Set(named.slice(1))).toEqual(new Set([w.ws.accountRowId]));
+  });
+
+  it('the connection now being for another AWS account is not the account approved: disconnected', async () => {
+    const w = await (await World.create()).waiting();
+    await admin.query('UPDATE aws_accounts SET account_id = $2 WHERE org_id = $1', [w.ws.id, String(Number(w.ws.accountId) + 1)]);
+    await finish(w);
+    expect(await w.view()).toMatchObject({ status: 'stopped_by_disconnect', code: 'disconnected_before_stop' });
+    expect(w.stops()).toBe(0);
+  });
+
+  it('before a run nothing changes: with two accounts Apply is refused, and uses nothing up', async () => {
+    const w = await (await World.create()).approve();
+    secondAccount(w);
+    expect(await code(w.apply())).toBe('CONNECTION_CHANGED');
+    expect(await w.approval()).toMatchObject({ status: 'approved' });
+  });
+
+  it("the connection is found by its id, in its own workspace, and only while active", async () => {
+    const [ws, other] = [await fx.workspace(), await fx.workspace()];
+    const find = (organizationId: string, id: string) => withOrgClient(app, organizationId, (db) => accounts.findEligibleAwsConnection(db, organizationId, id));
+    expect(await find(ws.id, ws.accountRowId)).toMatchObject({ id: ws.accountRowId, account_id: ws.accountId });
+    expect(await find(ws.id, other.accountRowId)).toBeNull();
+    await admin.query(`UPDATE aws_accounts SET status = 'disconnecting' WHERE org_id = $1`, [ws.id]);
+    expect(await find(ws.id, ws.accountRowId)).toBeNull();
   });
 });
 
