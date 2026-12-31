@@ -46,7 +46,8 @@ const MIGRATION_FILE = '202611051200_aws_disconnect_expand.sql';
 const ROLLBACK_FILE = '202611051200_aws_disconnect_expand_rollback.sql';
 const MIGRATION_SQL = fs.readFileSync(path.join(ADMIN_DIR, MIGRATION_FILE), 'utf8');
 const ROLLBACK_SQL = fs.readFileSync(path.join(ADMIN_DIR, ROLLBACK_FILE), 'utf8');
-/** 202612251200 extends two of this migration's tables, so it is rolled back first. */
+/** 202612251200 extends two of this migration's tables, and 202612301200 that one's, so they are rolled back first. */
+const EXECUTION_ROLLBACK_SQL = fs.readFileSync(path.join(ADMIN_DIR, '202612301200_remediation_execution_rollback.sql'), 'utf8');
 const REMEDIATION_ROLLBACK_SQL = fs.readFileSync(path.join(ADMIN_DIR, '202612251200_create_remediation_approvals_rollback.sql'), 'utf8');
 
 /** The connect INSERT exactly as the deployed route sends it. */
@@ -209,6 +210,7 @@ describe('202611051200_aws_disconnect_expand: against a production-shaped aws_ac
       await q(`ALTER TABLE public.risk_score_history ADD COLUMN IF NOT EXISTS computed_at TIMESTAMP`);
 
       // The bootstrapped C-1 objects are removed first (the rollback, as the founder would run it).
+      await q(EXECUTION_ROLLBACK_SQL);
       await q(REMEDIATION_ROLLBACK_SQL);
       await q(ROLLBACK_SQL);
       expect((await q(`SELECT to_regclass('public.remediation_step_claims') AS t,

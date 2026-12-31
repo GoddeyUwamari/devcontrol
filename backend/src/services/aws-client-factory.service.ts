@@ -46,7 +46,9 @@ import { assumeRoleAsPlatform, isPlatformAwsCredentialsUnavailable } from './pla
 import { AwsConnectionIncompleteError, classifyAwsFailure, rememberCause, type AwsFailureClass } from './aws-connection-failure';
 import { roleUniqueIdOf } from './connection-health';
 import { inspect } from 'util';
-import { awsConnectionIdentity, homeRegionOf, requireEligibleAwsAccount, type AwsAccountRow } from '../repositories/aws-accounts.repository';
+import {
+  AwsAccountNotConnectedError, awsConnectionIdentity, findEligibleAwsConnection, homeRegionOf, requireEligibleAwsAccount, type AwsAccountRow,
+} from '../repositories/aws-accounts.repository';
 import { parseAccountIdFromArn } from '../utils/awsAccountId';
 import { awsErrorForLog } from '../utils/aws-error-log';
 import { installAttemptCounter } from '../utils/aws-attempt-counter';
@@ -296,6 +298,8 @@ export interface CreateClientsOptions {
    * Hub sync, and validateCredentials below) never passes it and never reads the client.
    */
   computeOptimizer?: boolean;
+  /** Cancels the AssumeRole (Auto-Remediation PR-2, whose reads all have a time limit). Not given: unchanged. */
+  abortSignal?: AbortSignal;
 }
 
 /**
@@ -331,7 +335,21 @@ export class AWSClientFactory {
     // The org's one eligible account (aws-accounts.repository.ts). None means no
     // clients, in every environment: nothing organization-scoped ever runs on
     // the platform's own credentials. More than one is refused, never guessed.
-    const account = await requireEligibleAwsAccount(pool, organizationId);
+    return this.clientsOf(organizationId, await requireEligibleAwsAccount(pool, organizationId), options);
+  }
+
+  /**
+   * The clients of one named connection, however many others the organization has:
+   * only for a remediation run, which is tied to the connection it was approved for.
+   * That connection not being eligible any more means no clients, never another's.
+   */
+  static async createClientsForConnection(organizationId: string, connectionId: string, options?: Pick<CreateClientsOptions, 'abortSignal'>): Promise<AWSClients> {
+    const account = await findEligibleAwsConnection(pool, organizationId, connectionId);
+    if (!account) throw new AwsAccountNotConnectedError(organizationId);
+    return this.clientsOf(organizationId, account, options);
+  }
+
+  private static async clientsOf(organizationId: string, account: AwsAccountRow, options?: CreateClientsOptions): Promise<AWSClients> {
     const { role_arn, external_id } = account;
 
     if (!external_id) {
@@ -339,7 +357,7 @@ export class AWSClientFactory {
     }
 
     const awsRegion = homeRegionOf(account);
-    const { credentials: tempCredentials, expiration, attemptedAt, roleUniqueId } = await this.assumeAccountRole(organizationId, account);
+    const { credentials: tempCredentials, expiration, attemptedAt, roleUniqueId } = await this.assumeAccountRole(organizationId, account, options?.abortSignal);
 
     const config = {
       region: awsRegion,
@@ -420,7 +438,8 @@ export class AWSClientFactory {
    */
   static async assumeAccountRole(
     organizationId: string,
-    account: Pick<AwsAccountRow, 'role_arn' | 'external_id'> & Partial<AwsAccountRow>
+    account: Pick<AwsAccountRow, 'role_arn' | 'external_id'> & Partial<AwsAccountRow>,
+    abortSignal?: AbortSignal
   ): Promise<{ credentials: TemporaryCredentials; expiration: Date | undefined; attemptedAt: Date; roleUniqueId: string | null }> {
     const attemptedAt = new Date();
     try {
@@ -429,7 +448,7 @@ export class AWSClientFactory {
         RoleSessionName: `devcontrol-${organizationId.slice(0, 8)}`,
         ExternalId: account.external_id ?? undefined,
         DurationSeconds: 3600,
-      }, `AWSClientFactory org ${organizationId}`, { assertWorkspaceActive: activeWorkspaceGuard(pool, organizationId) });
+      }, `AWSClientFactory org ${organizationId}`, { assertWorkspaceActive: activeWorkspaceGuard(pool, organizationId), ...(abortSignal ? { abortSignal } : {}) });
 
       const creds = assumed.Credentials;
       // An answer without credentials: not a refusal, so never the role's fault.

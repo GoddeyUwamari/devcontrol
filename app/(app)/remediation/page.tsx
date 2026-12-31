@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
-  Lock, Shield, CheckCircle2, XCircle, Play, RotateCcw,
+  Lock, Shield, CheckCircle2, XCircle, Play,
   Clock, AlertTriangle, ChevronRight, X, Loader2, RefreshCw,
 } from 'lucide-react';
 import { usePlan } from '@/lib/hooks/use-plan';
@@ -23,7 +23,7 @@ import { NotConnectedCard, UnmeasuredValue } from '@/components/aws/not-connecte
 const ACTION_FAILED_FALLBACK = "This action couldn't be completed. Refresh to check the workflow's status."
 
 /**
- * What to tell the user when Approve, Reject, Execute or Rollback fails: the
+ * What to tell the user when Approve, Reject or Execute fails: the
  * server's own message (the remediation routes answer only fixed sentences),
  * or the fallback when there is none.
  */
@@ -79,7 +79,6 @@ function WorkflowDetailPanel({
   onApprove,
   onReject,
   onExecute,
-  onRollback,
   isActing,
   detailFailed,
   onRetryDetail,
@@ -91,7 +90,6 @@ function WorkflowDetailPanel({
   /** Called with the reason typed into this panel (stage-a.md R21: it used to be dropped). */
   onReject: (reason: string) => void;
   onExecute: () => void;
-  onRollback: () => void;
   isActing: boolean;
   /** The full workflow (with its audit trail) couldn't be loaded. */
   detailFailed: boolean;
@@ -148,7 +146,7 @@ function WorkflowDetailPanel({
           </span>
           {workflow.rollback_available && (
             <span style={{ fontSize: '0.75rem', fontWeight: 700, padding: '3px 10px', borderRadius: 100, background: '#EDE9FE', color: '#5B21B6' }}>
-              Rollback Available
+              Snapshot Kept
             </span>
           )}
         </div>
@@ -327,18 +325,6 @@ function WorkflowDetailPanel({
               </button>
             </>
           )}
-
-          {/* Completed + rollback available → rollback */}
-          {workflow.status === 'completed' && workflow.rollback_available && (
-            <button
-              onClick={onRollback}
-              disabled={isActing}
-              style={{ padding: '10px', border: '1px solid #E5E7EB', background: '#fff', borderRadius: 8, fontSize: '0.875rem', fontWeight: 500, color: '#374151', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}
-            >
-              <RotateCcw style={{ width: 14, height: 14 }} />
-              Rollback
-            </button>
-          )}
         </div>
       </div>
     </div>
@@ -461,7 +447,6 @@ export default function RemediationPage() {
   const handleApprove = mutate(() => remediationService.approve(panelWorkflow!.id));
   const handleReject  = (reason: string) => mutate(() => remediationService.reject(panelWorkflow!.id, reason))();
   const handleExecute = mutate(() => remediationService.execute(panelWorkflow!.id));
-  const handleRollback = mutate(() => remediationService.rollback(panelWorkflow!.id));
 
   // KPI counts: from every workflow, not the open tab's list.
   const pending   = allWorkflows.filter((w) => w.status === 'pending_approval').length;
@@ -689,7 +674,6 @@ export default function RemediationPage() {
           onApprove={handleApprove}
           onReject={handleReject}
           onExecute={handleExecute}
-          onRollback={handleRollback}
           isActing={actingId === panelWorkflow.id}
           detailFailed={detailQuery.isError && detail === undefined}
           onRetryDetail={() => detailQuery.refetch()}

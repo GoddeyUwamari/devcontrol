@@ -7,6 +7,7 @@
  */
 
 import { Pool } from 'pg';
+import { isAutomatedRemediationEnabled } from '../config/remediation-execution';
 import { assumeRoleAsPlatform } from './platform-sts';
 import { AwsConnectionIncompleteError } from './aws-connection-failure';
 import { activeWorkspaceGuard } from '../organizations/active-workspace';
@@ -26,8 +27,6 @@ import {
 import {
   EC2Client,
   StopInstancesCommand,
-  StartInstancesCommand,
-  ModifyInstanceAttributeCommand,
   DeleteSnapshotCommand,
   DeleteVolumeCommand,
   CreateSnapshotCommand,
@@ -193,14 +192,7 @@ function assertCurrentGeneration(workflow: { action_params?: unknown }): void {
 export const EXECUTION_ROLE_MISSING_MESSAGE =
   "REMEDIATION_BLOCKED: No dedicated remediation execution role is configured for this organization. DevControl doesn't make changes with your read-only connection role, so no change was made in AWS.";
 
-/**
- * Whether the global kill-switch allows real AWS execution: only the exact
- * string 'true'. Read at call time. The one definition of the setting --
- * the execution guard below and anything that reports it both use this.
- */
-export function isAutomatedRemediationEnabled(): boolean {
-  return process.env.ENABLE_AUTOMATED_REMEDIATION === 'true';
-}
+export { isAutomatedRemediationEnabled };
 
 // A workflow has one target: resource_id. Every action handler reads its
 // target from action_params.resource_id, while the self-protection guards,
@@ -323,7 +315,8 @@ export interface RemediationRequestContext {
 type StopStage = 'create' | 'approve' | 'execute' | 'dispatch';
 
 /** The two operations that can write to AWS. */
-type WriteOperation = 'execute' | 'rollback';
+/** There is no rollback: DevControl never starts an instance (Q5; removed in Auto-Remediation PR-2). */
+type WriteOperation = 'execute';
 
 /** The workflow fields the execution gate reads. */
 type WriteGateWorkflow = Pick<WorkflowRow, 'id' | 'organization_id' | 'resource_id' | 'action_type' | 'action_params'>;
@@ -333,7 +326,6 @@ interface WriteGuard {
   workflow: WriteGateWorkflow;
   operation: WriteOperation;
 }
-
 
 /**
  * Every mutating AWS command this service may send, by action and operation.
@@ -350,7 +342,6 @@ interface WriteGuard {
 export const ALLOWED_WRITE_COMMANDS: Readonly<Partial<Record<ActionType, Readonly<Record<WriteOperation, readonly string[]>>>>> = {
   stop_instance: {
     execute: ['CreateSnapshotCommand', 'StopInstancesCommand'],
-    rollback: ['StartInstancesCommand'],
   },
 };
 
@@ -1310,7 +1301,8 @@ export class RemediationService {
       // the first place a refusal could happen.
       case 'rightsize_instance':
         assertActionAvailable(actionType);
-        return this.rightsizeInstance(creds, params, log, workflowId, writeGuard);
+        // No handler: a resize must start the instance again, which DevControl never does (Q5).
+        throw new Error(WRITE_NOT_ALLOWED_MESSAGE);
       case 'delete_snapshot':
         assertActionAvailable(actionType);
         return this.deleteSnapshot(creds, params, log, writeGuard);
@@ -1329,68 +1321,6 @@ export class RemediationService {
       default:
         throw new Error(`Unknown action type: ${actionType}`);
     }
-  }
-
-  // ─── Rollback ─────────────────────────────────────────────────────────────
-
-  async rollback(workflowId: string, organizationId: string, executedBy: string, ipAddress?: string) {
-    const workflow = await this.getWorkflow(workflowId, organizationId);
-    assertActionAvailable(workflow.action_type);
-    // Only a stop has a real undo (start the instance again). Nothing else is
-    // ever marked rolled back: a deleted volume used to be marked "rolled_back"
-    // while nothing in AWS was restored (stage-a.md §9, R8).
-    if (workflow.action_type !== 'stop_instance') throw new Error('Rollback is not available for this workflow');
-    if (!workflow.rollback_available) throw new Error('Rollback is not available for this workflow');
-    if (workflow.status !== 'completed') throw new Error('Can only rollback completed workflows');
-
-    // The same safety boundary as execute(): self-protection layer 1 and one
-    // target, then the execution gate (kill-switch first) -- all before the
-    // region binding, the credential fetch or any AWS call.
-    this.assertNotDevControlInfrastructureByIdentifiers(workflow.organization_id, workflow.resource_id);
-    assertTargetBound(workflow);
-    this.assertExecutionGate(workflow, 'rollback');
-    const region = await this.resolveTargetRegion(workflow, organizationId);
-
-    const account = await this.resolveAccount(organizationId);
-    const creds = await this.getAWSCredentials(workflow, 'rollback', account);
-    let log = this.appendLog(workflow.execution_log, `Rollback initiated by ${executedBy}`);
-
-    try {
-      // Self-protection layer 2 — live tag check (App=DevControl and
-      // devcontrol:protect), before any mutating command.
-      await this.assertNotDevControlInfrastructureByTag(
-        this.makeEC2Client(creds, region),
-        workflow.resource_id
-      );
-
-      // Rollback: restart the instance
-      const ec2 = this.makeEC2Client(creds, region);
-      await this.sendWrite(
-        { workflow, operation: 'rollback' },
-        ec2,
-        new StartInstancesCommand({ InstanceIds: [workflow.resource_id] })
-      );
-      log = this.appendLog(log, `Instance ${workflow.resource_id} start command issued`);
-
-      await this.updateStatus(
-        workflowId,
-        organizationId,
-        'rolled_back',
-        { execution_log: log },
-        'Rollback completed',
-        executedBy,
-        ipAddress
-      );
-    } catch (err: any) {
-      log = this.appendLog(log, this.failureLine('Rollback ERROR', err, workflow));
-      await this.pool.query(
-        'UPDATE remediation_workflows SET execution_log = $1, updated_at = NOW() WHERE id = $2 AND organization_id = $3',
-        [log, workflowId, organizationId]
-      );
-      throw err;
-    }
-
-    return this.getWorkflow(workflowId, organizationId);
   }
 
   // ─── Action Implementations ───────────────────────────────────────────────
@@ -1444,40 +1374,6 @@ export class RemediationService {
     log = this.appendLog(log, `StopInstances command issued for ${instanceId}`);
 
     return { log, rollbackSnapshotId, rollbackAvailable };
-  }
-
-  private async rightsizeInstance(
-    creds: Awaited<ReturnType<typeof this.getAWSCredentials>>,
-    params: Record<string, any>,
-    log: string,
-    workflowId: string,
-    guard: WriteGuard
-  ) {
-    const ec2 = this.makeEC2Client(creds, params.region);
-    const instanceId = params.resource_id;
-    const targetType = params.target_instance_type;
-
-    if (!targetType) throw new Error('action_params.target_instance_type is required');
-
-    // Step 1: Stop
-    log = this.appendLog(log, `Stopping ${instanceId} before resize...`);
-    await this.sendWrite(guard, ec2, new StopInstancesCommand({ InstanceIds: [instanceId] }));
-
-    // Step 2: Modify instance type
-    // Wait a moment for the stop to propagate (production would use waiters)
-    await new Promise((r) => setTimeout(r, 5000));
-    log = this.appendLog(log, `Changing instance type to ${targetType}...`);
-    await this.sendWrite(guard, ec2, new ModifyInstanceAttributeCommand({
-      InstanceId: instanceId,
-      InstanceType: { Value: targetType },
-    }));
-
-    // Step 3: Start
-    log = this.appendLog(log, `Starting ${instanceId} with new instance type...`);
-    await this.sendWrite(guard, ec2, new StartInstancesCommand({ InstanceIds: [instanceId] }));
-    log = this.appendLog(log, `Instance ${instanceId} restarted as ${targetType}`);
-
-    return { log };
   }
 
   private async deleteSnapshot(

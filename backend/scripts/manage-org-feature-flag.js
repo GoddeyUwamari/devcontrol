@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Platform-staff switch for one organization's feature flag (multi-region PR 1):
- * the ONLY way multi_region_discovery is turned on or off. Not an HTTP
+ * the ONLY way multi_region_discovery or remediation_execution is turned on or off. Not an HTTP
  * endpoint: it needs direct database access as the table's owner, the trust
  * boundary organization_feature_flags was built for (its migration grants the
  * application SELECT only: database/migrations-admin/
@@ -35,7 +35,8 @@
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { Client } = require('pg');
 
-const ALLOWED_FLAGS = ['multi_region_discovery'];
+// remediation_execution: the workspace may apply approved remediations (Auto-Remediation PR-2, D-6).
+const ALLOWED_FLAGS = ['multi_region_discovery', 'remediation_execution'];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function getClient() {

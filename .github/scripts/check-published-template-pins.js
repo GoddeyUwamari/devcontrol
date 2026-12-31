@@ -42,6 +42,8 @@ const { execFileSync } = require('child_process');
 
 const REPO_ROOT = path.join(__dirname, '..', '..');
 const MANIFEST = 'lib/aws/cloudformation/published-templates.json';
+/** The optional remediation role's templates (Auto-Remediation PR-2). Held to the same freeze. */
+const REMEDIATION_MANIFEST = 'lib/aws/cloudformation/published-remediation-templates.json';
 const PINNED_FIELDS = ['sourceSha256', 'file'];
 
 class Refusal extends Error {}
@@ -117,37 +119,41 @@ function baseRef(env) {
   return before;
 }
 
-function check(env) {
-  let headText;
+function check(env, manifest) {
+  let headText = null;
   try {
-    headText = fs.readFileSync(path.join(REPO_ROOT, MANIFEST), 'utf8');
+    headText = fs.readFileSync(path.join(REPO_ROOT, manifest), 'utf8');
   } catch {
-    throw new Refusal('the current manifest is missing or unreadable');
+    if (manifest === MANIFEST) throw new Refusal('the current manifest is missing or unreadable');
   }
-  const head = parseManifest(headText, 'current', { markerRequired: true });
-
   const mergeBase = git(['merge-base', baseRef(env), 'HEAD'], 'no merge base found (this check needs full git history and origin/main)').trim();
-  const baseText = git(['show', `${mergeBase}:${MANIFEST}`], 'the merge-base manifest is missing or unreadable');
-  const base = parseManifest(baseText, 'merge-base', { markerRequired: false });
+  // Only the remediation manifest may be new: then every version in it is new too.
+  const isNew = manifest !== MANIFEST && git(['ls-tree', '--name-only', mergeBase, '--', manifest], 'the merge base could not be read').trim() === '';
+  if (headText === null && isNew) return { mergeBase, found: [], absent: true };
+  if (headText === null) throw new Refusal('the current manifest is missing or unreadable');
+  const head = parseManifest(headText, 'current', { markerRequired: true });
+  const base = isNew ? {} : parseManifest(git(['show', `${mergeBase}:${manifest}`], 'the merge-base manifest is missing or unreadable'), 'merge-base', { markerRequired: false });
 
   return { mergeBase, found: violations(base, head) };
 }
 
-function main() {
+/** False when the manifest breaks the freeze, or can't be verified. */
+function passes(manifest) {
   let result;
   try {
-    result = check(process.env);
+    result = check(process.env, manifest);
   } catch (error) {
     if (!(error instanceof Refusal)) throw error;
-    console.error(`${MANIFEST}: published-pin guard could not verify the pins: ${error.message}.`);
-    process.exit(1);
+    console.error(`${manifest}: published-pin guard could not verify the pins: ${error.message}.`);
+    return false;
   }
   if (result.found.length > 0) {
-    console.error(`${MANIFEST}: a hosted template version never changes; a permission change is a new version.`);
+    console.error(`${manifest}: a hosted template version never changes; a permission change is a new version.`);
     for (const violation of result.found) console.error(`  - ${violation}`);
-    process.exit(1);
+    return false;
   }
-  console.log(`${MANIFEST}: no hosted version changed since ${result.mergeBase}.`);
+  if (!result.absent) console.log(`${manifest}: no hosted version changed since ${result.mergeBase}.`);
+  return true;
 }
 
-main();
+if (![MANIFEST, REMEDIATION_MANIFEST].map(passes).every(Boolean)) process.exit(1);

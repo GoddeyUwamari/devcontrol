@@ -6,8 +6,8 @@
  *   - whether multi-region discovery is on is read ONLY by the one resolver
  *     (multi-region-switch.repository.ts): no other source file names
  *     organization_feature_flags or platform_feature_switches in a statement;
- *   - the generic isOrganizationFeatureEnabled is kept (OD-10) but no production file
- *     calls it, and the retired isMultiRegionDiscoveryOn exists nowhere;
+ *   - the generic isOrganizationFeatureEnabled is kept (OD-10) and is called only for the
+ *     remediation allowlist (Auto-Remediation PR-2, D-6), never for multi-region discovery, and the retired isMultiRegionDiscoveryOn exists nowhere;
  *   - the application never writes either table in a statement of its own (the switch is
  *     staff SQL; workspace rows are written by the staff script, and, for a newly created
  *     workspace, by the database function seed_new_org_feature_flags, which the PR-2 seed
@@ -50,15 +50,17 @@ describe('multi-region switch guard (committed source)', () => {
     const offenders = files.filter((f) => f !== RESOLVER && /\b(organization_feature_flags|platform_feature_switches)\b/.test(codeOf(read(f))));
     // Allowed: the AI evidence data-source label (a map key, not a statement), and the
     // generic reader kept by OD-10, whose statement takes the flag as a parameter and which
-    // no production file calls (next test).
+    // only the remediation allowlist calls (next test).
     expect(offenders.filter((f) => f !== 'src/services/ai/evidence/data-sources.ts' && f !== 'src/repositories/multi-region-foundation.repository.ts')).toEqual([]);
     expect(codeOf(read('src/repositories/multi-region-foundation.repository.ts'))).not.toMatch(/flag\s*=\s*'multi_region_discovery'/);
     expect(codeOf(read('src/services/ai/evidence/data-sources.ts'))).not.toMatch(/(SELECT|FROM|INTO|UPDATE)\s+[\s\S]{0,40}organization_feature_flags/i);
   });
 
-  it('no production file calls the generic reader, and the retired one is gone', () => {
+  it('only the remediation allowlist uses the generic reader, for its own flag, and the retired one is gone', () => {
     const callers = files.filter((f) => f !== 'src/repositories/multi-region-foundation.repository.ts' && /\bisOrganizationFeatureEnabled\b/.test(codeOf(read(f))));
-    expect(callers).toEqual([]);
+    expect(callers).toEqual(['src/services/remediation-approvals/service.ts']);
+    expect(codeOf(read(callers[0])).match(/\bisOrganizationFeatureEnabled\([^)]*\)/g)).toEqual(['isOrganizationFeatureEnabled(db, organizationId, REMEDIATION_EXECUTION_FLAG)']);
+    expect(read('src/config/remediation-execution.ts')).toContain("REMEDIATION_EXECUTION_FLAG = 'remediation_execution'");
     expect(files.filter((f) => /\bisMultiRegionDiscoveryOn\b/.test(read(f)))).toEqual([]);
   });
 

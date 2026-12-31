@@ -151,9 +151,10 @@ const TABLE_PRIVILEGES = ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'R
 /**
  * Remediation PR-1's tables (202612251200: seven it creates, two it extends) are outside the AWS account rule of
  * 202701031200 (M8 V1-A): founder rulings E1 and E4, 2026-12-31. A pause must reach every account, so none has its policies.
- * `required`: columns that can't be NULL; `keys`: foreign keys. Both are read from the catalog below, so a reason stays true.
+ * `required`: columns that can't be NULL; `keys`: foreign keys; `checks`: CHECK constraints, word for word. All are read
+ * from the catalog below, so a reason stays true.
  */
-const ACCOUNT_RULE_EXEMPT: Record<string, { reason: string; required?: string[]; keys?: string[] }> = {
+const ACCOUNT_RULE_EXEMPT: Record<string, { reason: string; required?: string[]; keys?: string[]; checks?: Record<string, string> }> = {
   remediation_approvals: {
     reason: 'names its account and connection itself; a trigger refuses any change', required: ['aws_account_id', 'aws_connection_id'],
   },
@@ -169,9 +170,14 @@ const ACCOUNT_RULE_EXEMPT: Record<string, { reason: string; required?: string[];
   remediation_pause_states: { reason: 'no account data: one row per workspace, and a pause stops every account' },
   aws_org_remediation_external_ids: { reason: 'no account data: one External ID per workspace, for all its connections' },
   remediation_events: {
-    reason: "its approval's account; pause events are the workspace's. role.checked has no approval and names no account: "
-      + "aws_connection_id comes in remediation PR-2's migration (E1), and until then nothing may write it (test below)",
+    // The connection's own foreign key exists only where aws_accounts was there first, as in production: remediation-execution-migration.test.ts.
+    reason: "its approval's account, or its connection's: a check requires one of the two on every event (202612301200, E1), "
+      + "except a pause and a resume, which are the workspace's",
     keys: ['remediation_events_approval_fk', 'remediation_events_execution_fk'],
+    checks: {
+      remediation_events_whose: 'CHECK (((approval_id IS NOT NULL) OR (aws_connection_id IS NOT NULL) OR ((event)::text = ANY '
+        + "((ARRAY['pause.paused'::character varying, 'pause.resumed'::character varying])::text[]))))",
+    },
   },
 };
 
@@ -288,9 +294,14 @@ describe('T-OWN invariant: every tenant table is correct or on the reviewed allo
       `SELECT conrelid::regclass::text || '.' || conname AS k FROM pg_constraint WHERE conrelid = ANY ($1::regclass[]) AND contype = 'f' AND convalidated`,
       [Object.keys(ACCOUNT_RULE_EXEMPT)]
     );
-    for (const [table, { required = [], keys: named = [] }] of Object.entries(ACCOUNT_RULE_EXEMPT)) {
+    const { rows: checks } = await admin.query(
+      `SELECT conrelid::regclass::text || '.' || conname || ' ' || pg_get_constraintdef(oid) AS k FROM pg_constraint WHERE conrelid = ANY ($1::regclass[]) AND contype = 'c' AND convalidated`,
+      [Object.keys(ACCOUNT_RULE_EXEMPT)]
+    );
+    for (const [table, { required = [], keys: named = [], checks: stated = {} }] of Object.entries(ACCOUNT_RULE_EXEMPT)) {
       expect(columns.map((r) => r.c)).toEqual(expect.arrayContaining(required.map((c) => `${table}.${c}`)));
       expect(keys.map((r) => r.k)).toEqual(expect.arrayContaining(named.map((k) => `${table}.${k}`)));
+      expect(checks.map((r) => r.k)).toEqual(expect.arrayContaining(Object.entries(stated).map(([name, definition]) => `${table}.${name} ${definition}`)));
     }
   });
 

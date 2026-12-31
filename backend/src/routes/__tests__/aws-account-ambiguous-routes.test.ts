@@ -1,7 +1,7 @@
 /**
  * An organization with more than one eligible AWS account (AWS_ACCOUNT_AMBIGUOUS,
  * aws-accounts.repository.ts) gets HTTP 409 and one fixed message from every
- * route that would act in "the" account: remediation execute and rollback,
+ * route that would act in "the" account: remediation execute,
  * POST /api/services/discover, POST /api/cost-recommendations/analyze and
  * GET /api/platform/costs/trend. The body names no organization, account or
  * ARN.
@@ -218,7 +218,6 @@ describe('AWS_ACCOUNT_AMBIGUOUS answers 409 with the fixed message', () => {
 
   it.each([
     ['execute', 'approved'],
-    ['rollback', 'completed'],
   ] as const)('POST /api/remediation/:id/%s: refused before any status change or STS call', async (action, status) => {
     const caller = await buildOrg();
     const id = await workflow(caller.orgId, status);
