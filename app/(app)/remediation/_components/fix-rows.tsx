@@ -41,20 +41,8 @@ export function StateRow({ title = STOP_TITLE, subtitle, tone, status, children,
   )
 }
 
-/** The backend's run.message, word for word. The list has none, so this row's detail is read. */
-function BackendSentence({ approval }: { approval: ListedApproval }) {
-  const { data, isError, refetch } = useApprovalDetail(approval, true)
-  if (data?.run && data.approval.status === approval.status) return <>{data.run.message}</>
-  if (isError) {
-    return <span role="alert">Something went wrong loading this page. <Button height={28} onClick={() => refetch()}>Try again</Button></span>
-  }
-  return <span aria-busy="true">Loading…</span>
-}
-
-/** An outcome's body: its fixed text with the snapshot line, or the backend's sentence. */
-export function OutcomeBody({ outcome, approval }: { outcome: Outcome; approval: ListedApproval }) {
-  return <>{fixedBody(outcome, approval.run && keptSnapshot(approval.run)) ?? <BackendSentence approval={approval} />}</>
-}
+/** An outcome's body: its fixed text with the snapshot line, or the backend's run.message word for word. */
+const outcomeBody = (outcome: Outcome, { run }: ListedApproval) => fixedBody(outcome, run && keptSnapshot(run)) ?? run?.message
 
 export const outcomeTitle = (outcome: Outcome, finishedAt: string | null | undefined) =>
   (outcome.timed && finishedAt ? `${outcome.title} · ${dateTime(finishedAt)}` : outcome.title)
@@ -102,7 +90,7 @@ export function ApprovalRow(props: ApprovalRowProps) {
   if (placed.tab === 'applying') {
     return (
       <StateRow {...row} tone="active" status="Applying" onOpen={props.onOpen} action={<Button onClick={props.onOpen}>Review</Button>}>
-        <BackendSentence approval={approval} />
+        {approval.run?.message}
       </StateRow>
     )
   }
@@ -116,7 +104,7 @@ export function ApprovalRow(props: ApprovalRowProps) {
       {...row} tone={outcome.tone} status={outcomeTitle(outcome, approval.run?.finishedAt)}
       action={outcome.action === 'aws_console' ? <ConsoleLink approval={approval} /> : outcome.action === 'review_again' ? reviewAgain : null}
     >
-      <OutcomeBody outcome={outcome} approval={approval} />
+      {outcomeBody(outcome, approval)}
     </StateRow>
   )
 }

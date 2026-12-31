@@ -15,10 +15,12 @@ export interface Risk { level: RiskLevel; reasons: RiskReason[] }
 export type ApprovalStatus = 'approved' | 'executing' | 'executed' | 'failed' | 'expired' | 'revoked' | 'voided'
 export type RunState = 'running' | 'completed' | 'failed' | 'cancelled' | 'stopped_by_disconnect' | 'outcome_unknown'
 
-/** The run as the list has it: no sentence, and a snapshot ID without its state. */
+/** The run as the list has it: the same sentence as the detail, and a snapshot ID without its state. */
 export interface RunSummary {
   state: RunState
   status: string
+  /** The backend's own fixed sentence. */
+  message: string
   code: string | null
   snapshotId: string | null
   startedAt: string

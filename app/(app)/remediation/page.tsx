@@ -120,7 +120,7 @@ export default function RemediationPage() {
 
 type Open = { kind: 'review'; findingId: string } | { kind: 'applying'; approvalId: string } | null
 /** What the last action answered. `title` is N-5's, only for an Apply that was refused. */
-interface Message { title?: string; text: string }
+interface Message { title?: string; text: string; code?: string | null; at?: number }
 
 function Fixes({ phone, role, connection, account, list }: {
   phone: boolean
@@ -176,6 +176,8 @@ function Fixes({ phone, role, connection, account, list }: {
   const now = new Date()
   const inventory = inventoryOf(inventoryQuery.data ?? [])
   const paused = pause.data?.paused === true
+  // When the pause was last read as over. "Applying is paused" is said only until then.
+  const notPausedAt = pause.data?.paused === false ? pause.dataUpdatedAt : 0
   const roleState: RoleState | null = access.data ? roleStateOf(access.data) : null
   const approvals = list?.approvals ?? []
   const canApply = enabled && connected && canApprove && !paused && roleState?.kind === 'ready'
@@ -212,7 +214,8 @@ function Fixes({ phone, role, connection, account, list }: {
       await work()
     } catch (error) {
       logError('[Remediation] action failed', error)
-      setMessage({ text: failureOf(error).sentence ?? SOMETHING_WRONG })
+      const { sentence, code } = failureOf(error)
+      setMessage({ text: sentence ?? SOMETHING_WRONG, code, at: Date.now() })
     } finally {
       await refreshApprovals()
       setBusy(false)
@@ -244,7 +247,7 @@ function Fixes({ phone, role, connection, account, list }: {
     // No answer at all, and it isn't known whether it started.
     if (status === null && !current) return setMessage({ text: SOMETHING_WRONG })
     const stays = current?.status === 'approved' ? ' The approval stays until it expires.' : ''
-    setMessage({ title: "Couldn't apply this fix", text: `${sentence ?? SOMETHING_WRONG}${stays}` })
+    setMessage({ title: "Couldn't apply this fix", text: `${sentence ?? SOMETHING_WRONG}${stays}`, code, at: Date.now() })
   }
 
   const applyNow = async (id: string) => {
@@ -309,7 +312,7 @@ function Fixes({ phone, role, connection, account, list }: {
           </>}
       {phone && canPause && roleState?.kind !== 'ready' && <div><Button disabled={busy} onClick={pauseNow}>Pause remediation</Button></div>}
 
-      {message && <Notice alert title={message.title}>{message.text}</Notice>}
+      {message && !(message.code === 'PAUSED' && notPausedAt > (message.at ?? 0)) && <Notice alert title={message.title}>{message.text}</Notice>}
 
       {showList && (
         <section aria-label="Counts" style={{ display: 'grid', gridTemplateColumns: `repeat(${phone ? 2 : 4}, minmax(0, 1fr))`, gap: phone ? 10 : 16 }}>
@@ -369,7 +372,7 @@ function Fixes({ phone, role, connection, account, list }: {
         <ReviewPanel
           key={reviewing.id} finding={reviewing} resource={resourceIn(inventory, reviewing.resourceId, reviewing.region)} account={account?.lastFour ?? null} canApprove={canApprove} phone={phone}
           blocked={roleState && roleState.kind !== 'ready' ? ROLE_TITLES[roleState.kind] : null}
-          onApprove={(choice, confirm) => approve(reviewing.id, choice, confirm)} onGone={reviewGone} onClose={() => setOpen(null)}
+          notPausedAt={notPausedAt} onApprove={(choice, confirm) => approve(reviewing.id, choice, confirm)} onGone={reviewGone} onClose={() => setOpen(null)}
         />
       )}
       {applying && <ApplyingPanel key={applying.id} approval={applying} name={nameOf(applying)} phone={phone} onEnded={refreshApprovals} onClose={() => setOpen(null)} />}

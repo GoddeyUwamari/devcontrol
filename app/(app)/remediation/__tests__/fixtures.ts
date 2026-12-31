@@ -12,6 +12,7 @@ export { MINUTE, HOUR, DAY }
 
 export const WORKER = 'i-0a1b2c3d4e5f67f3a'
 const SNAPSHOT = 'snap-0a1b2c3d'
+export const BACKEND_SENTENCE = 'A sentence only the backend could have written.'
 
 type Row = Record<string, unknown>
 
@@ -46,7 +47,7 @@ export const approval = (over: Row = {}) => ({
   closedAt: null, closedReason: null, run: null, ...over,
 })
 export const run = (over: Row = {}) => ({
-  state: 'completed', status: 'stopped_by_devcontrol', code: 'stopped_by_devcontrol', snapshotId: SNAPSHOT, startedAt: ago(6 * HOUR), finishedAt: ago(5 * HOUR), cancelledByPause: false, ...over,
+  state: 'completed', status: 'stopped_by_devcontrol', message: BACKEND_SENTENCE, code: 'stopped_by_devcontrol', snapshotId: SNAPSHOT, startedAt: ago(6 * HOUR), finishedAt: ago(5 * HOUR), cancelledByPause: false, ...over,
 })
 /** An approval whose run ended with `code`. */
 export const ended = (code: string | null, runOver: Row = {}, over: Row = {}) => approval({ status: 'executed', closedAt: ago(5 * HOUR), run: run({ code, ...runOver }), ...over })
@@ -65,7 +66,6 @@ export const runHistory = (stop: 'accepted' | 'lost' | 'none') => [
     event(stop === 'accepted' ? 'step.succeeded' : 'step.outcome_unknown', ago(START - 7 * MINUTE), 'stop_instances'),
   ]),
 ]
-export const BACKEND_SENTENCE = 'A sentence only the backend could have written.'
 export const detailRun = (over: Row = {}) => ({
   id: 'run-1', status: 'stop_accepted', message: BACKEND_SENTENCE, phase: 'verification', code: null, startedAt: ago(START), finishedAt: null,
   snapshot: { id: SNAPSHOT, state: 'completed', sizeGb: 30 }, confirmedStoppedAt: null, ...over,

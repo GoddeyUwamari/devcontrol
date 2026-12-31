@@ -20,6 +20,10 @@ vi.mock('next/navigation', () => ({
 }))
 
 const BASE = '/api/remediation-approvals'
+/** backend services/remediation-approvals/prechecks.ts, refusalSentence('paused'). */
+const PAUSED_SENTENCE = 'Applying is paused for this workspace. After it is resumed, a new approval is needed. No change was made in AWS.'
+const PAUSED = { paused: true, pausedBy: 'Goddey', pausedAt: ago(MINUTE) }
+const NOT_PAUSED = { paused: false, pausedBy: null, pausedAt: null }
 const calls: Array<{ method: string; url: string; body: unknown }> = []
 const made = (method: string, path: string) => calls.filter((c) => c.method === method && c.url.split('?')[0] === path)
 
@@ -169,6 +173,14 @@ describe('setup and access', () => {
     expect(screen.getByText('Auto-Remediation works with one AWS account for now. Fixes are still listed in Cost Optimization.')).toBeTruthy()
     noButton('Review')
   })
+  it('M-6: a second account connected since is that board, not "not set up"', async () => {
+    const w = await show({ replies: { [`GET ${BASE}/access`]: refuse(409, 'MORE_THAN_ONE_ACCOUNT', 'More than one.') } })
+    expect(await screen.findByText("Couldn't load fixes")).toBeTruthy()
+    expect(screen.queryByText("Remediation role isn't set up")).toBeNull()
+    w.connection = 'ambiguous'
+    await click(button('Try again'))
+    expect(await screen.findByText('More than one AWS account')).toBeTruthy()
+  })
   it('M-6: not connected', async () => {
     await show({ connection: 'not_connected' })
     expect(screen.getByRole('link', { name: /connect/i })).toBeTruthy()
@@ -213,6 +225,14 @@ describe('results (MV-1): one tab, one title, the right words', () => {
     const actions = [...within(row()).queryAllByRole('link'), ...within(row()).queryAllByRole('button')].map((el) => el.textContent)
     expect(actions).toEqual(action ? [action] : [])
     if (code !== 'stopped_by_devcontrol') expect(row()).not.toHaveTextContent('Stopped by DevControl')
+  })
+  it("a run's sentence is the list's own: no request for each row", async () => {
+    await show({ approvals: [ended('protected'), applyingApproval({ id: 'approval-2' })] })
+    await openTab('Not stopped')
+    expect(row()).toHaveTextContent(BACKEND_SENTENCE)
+    await openTab('Applying')
+    expect(row()).toHaveTextContent(BACKEND_SENTENCE)
+    expect(calls.some((c) => c.url.startsWith(`${BASE}/approval-`))).toBe(false)
   })
   it('the console link opens that instance in its Region', async () => {
     await show({ approvals: [ended('not_confirmed')] })
@@ -293,6 +313,22 @@ describe('Detail', () => {
     expect(panel).toHaveTextContent(BACKEND_SENTENCE)
     expect(within(panel).getAllByRole('button')).toHaveLength(1)
   })
+  it.each(['the preview', 'approving'])('a pause that refused %s is said until it is over, then the fix can be reviewed', async (refused) => {
+    const pausedReply = refuse(409, 'PAUSED', PAUSED_SENTENCE)
+    const w = await show({ replies: { [refused === 'approving' ? `POST ${BASE}` : `GET ${BASE}/findings/finding-1/preview`]: pausedReply } })
+    const panel = await openReview()
+    if (refused === 'approving') {
+      await within(panel).findByRole('checkbox')
+      await tick()
+      w.pause = PAUSED
+      await click(button('Approve only'))
+    }
+    expect(await within(panel).findByText(PAUSED_SENTENCE)).toBeTruthy()
+    Object.assign(w, { pause: NOT_PAUSED, replies: {} })
+    await click(button('Refresh'))
+    expect(await within(panel).findByText('Where and whose')).toBeTruthy()
+    expect(within(panel).queryByText(PAUSED_SENTENCE)).toBeNull()
+  })
   it('Approve only: approves, applies nothing, and shows it under Approved', async () => {
     const w = await show()
     await openReview()
@@ -371,6 +407,22 @@ describe('Apply', () => {
     await applyWith(refuse(409, 'APPROVAL_NOT_USABLE', BACKEND_SENTENCE), [ended('stopped_by_devcontrol')])
     expect(screen.queryByText("Couldn't apply this fix")).toBeNull()
     expect(row()).toHaveTextContent('Stopped by DevControl')
+  })
+  it('"Applying is paused" is said only until the pause is read as over', async () => {
+    const w = await show({ approvals: [approval()], replies: { [`POST ${BASE}/approval-1/apply`]: refuse(409, 'PAUSED', PAUSED_SENTENCE) } })
+    await openTab('Approved')
+    Object.assign(w, { approvals: [approval({ status: 'voided', closedReason: 'paused', closedAt: ago(0) })], pause: PAUSED })
+    await click(button('Apply now'))
+    expect(await screen.findByText(PAUSED_SENTENCE)).toBeTruthy()
+    w.pause = NOT_PAUSED
+    await click(button('Refresh'))
+    await waitFor(() => expect(screen.queryByText(PAUSED_SENTENCE)).toBeNull())
+    expect(screen.queryByText('Remediation is paused')).toBeNull()
+  })
+  it('after a resume, an approval the pause cancelled says so in its row, never that applying is paused', async () => {
+    await applyWith(refuse(409, 'APPROVAL_NOT_USABLE', 'This approval was already used, or it was revoked or cancelled.'), [approval({ status: 'voided', closedReason: 'paused', closedAt: ago(0) })])
+    expect(row()).toHaveTextContent('Cancelled: remediation was paused')
+    expect(document.body).not.toHaveTextContent(/Applying is paused|already used/)
   })
   it('a lost reply is not a failure when it did start', async () => {
     await applyWith({ status: 0, body: null }, [applyingApproval()])

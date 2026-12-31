@@ -87,6 +87,9 @@ const CHECKS = [
 export type ApproveChoice = 'approve_only' | 'approve_and_stop'
 const CHOICE_LABELS: Record<ApproveChoice, string> = { approve_only: 'Approve only', approve_and_stop: 'Approve and stop instance' }
 
+/** What the backend answered when approving was refused, and when. */
+interface Refusal { sentence: string; code: string | null; at: number }
+
 export interface ReviewPanelProps {
   finding: IdleFinding
   resource: AWSResource | undefined
@@ -95,6 +98,8 @@ export interface ReviewPanelProps {
   /** Why nothing can be applied yet (the role's own title), in place of the buttons. */
   blocked: string | null
   phone: boolean
+  /** When the pause was last read as over; 0 while paused. */
+  notPausedAt: number
   /** Rejects with the request's error when approving is refused. */
   onApprove: (choice: ApproveChoice, confirm?: string) => Promise<void>
   /** The finding is no longer there: the page reads its lists again. */
@@ -103,20 +108,25 @@ export interface ReviewPanelProps {
 }
 
 export function ReviewPanel(props: ReviewPanelProps) {
-  const { finding, canApprove, onGone, phone, onClose } = props
+  const { finding, canApprove, notPausedAt, onGone, phone, onClose } = props
   // Read live each time it is opened, once: each read counts against the workspace's 60 checks an hour.
   const preview = useQuery({
     queryKey: ['remediation-preview', finding.id],
     queryFn: () => remediationApprovalsService.preview(finding.id),
     enabled: canApprove, retry: false, staleTime: Infinity, gcTime: 0, refetchOnWindowFocus: false, refetchOnReconnect: false, refetchOnMount: false,
   })
-  const [refusal, setRefusal] = useState<string | null>(null)
+  const [refusal, setRefusal] = useState<Refusal | null>(null)
   const failure = preview.isError ? failureOf(preview.error) : null
   const gone = failure?.status === 404
   useEffect(() => { if (gone) onGone() }, [gone, onGone])
+  // "Applying is paused" is said only while it is: a preview it refused is then read again.
+  const { refetch } = preview
+  const readAgain = failure?.code === 'PAUSED' && notPausedAt > preview.errorUpdatedAt
+  useEffect(() => { if (readAgain) refetch() }, [readAgain, refetch])
+  const refusalOver = refusal?.code === 'PAUSED' && notPausedAt > refusal.at
 
   const shown = preview.data
-  const refused = refusal ?? failure?.sentence ?? null
+  const refused = (refusalOver ? null : refusal?.sentence) ?? failure?.sentence ?? null
   return (
     <Panel
       label="Fix details" phone={phone} onClose={onClose}
@@ -151,7 +161,7 @@ function ownerOf(preview: FindingPreview, resource: AWSResource | undefined): { 
   return { value: tagOf(resource?.tags, 'team') ?? 'Has a team tag', from: 'team tag' }
 }
 
-function Review({ finding, resource, account, preview, blocked, onApprove, onRefused }: ReviewPanelProps & { preview: FindingPreview; onRefused: (sentence: string) => void }) {
+function Review({ finding, resource, account, preview, blocked, onApprove, onRefused }: ReviewPanelProps & { preview: FindingPreview; onRefused: (refusal: Refusal) => void }) {
   const owner = ownerOf(preview, resource)
   const [name, service] = [tagOf(resource?.tags, 'name'), tagOf(resource?.tags, 'service')]
   const publicIp = [preview.autoAssignedPublicIp && 'Auto-assigned (not an Elastic IP)', preview.elasticIp && 'Elastic IP'].filter(Boolean).join(' · ') || 'None'
@@ -238,7 +248,7 @@ function Review({ finding, resource, account, preview, blocked, onApprove, onRef
 
 const CONFIRM_CHARACTERS = 4
 
-function ApproveFooter({ finding, highRisk, onApprove, onRefused }: Pick<ReviewPanelProps, 'finding' | 'onApprove'> & { highRisk: boolean; onRefused: (sentence: string) => void }) {
+function ApproveFooter({ finding, highRisk, onApprove, onRefused }: Pick<ReviewPanelProps, 'finding' | 'onApprove'> & { highRisk: boolean; onRefused: (refusal: Refusal) => void }) {
   const [checked, setChecked] = useState(false)
   const [busy, setBusy] = useState(false)
   const [confirming, setConfirming] = useState<ApproveChoice | null>(null)
@@ -253,7 +263,7 @@ function ApproveFooter({ finding, highRisk, onApprove, onRefused }: Pick<ReviewP
       const { code, sentence } = failureOf(error)
       // It became a production instance since the preview: ask, as the backend does.
       if (code === 'CONFIRMATION_REQUIRED' && confirm === undefined) setConfirming(choice)
-      else onRefused(sentence ?? SOMETHING_WRONG)
+      else onRefused({ sentence: sentence ?? SOMETHING_WRONG, code, at: Date.now() })
       setBusy(false)
     }
   }
