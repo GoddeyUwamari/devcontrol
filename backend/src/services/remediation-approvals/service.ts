@@ -471,7 +471,7 @@ export async function claimApproval(deps: RemediationApprovalDeps, organizationI
     const result = await withOrgTransaction(deps.source, organizationId, async (db) => {
       await lockConnectionShared(db, organizationId);
       if (!(await lockActiveWorkspace(db, organizationId))) throw refuse('workspace_closed');
-      await repo.lockPause(db, organizationId, 'SHARE');
+      const { paused } = await repo.lockPause(db, organizationId, 'SHARE');
       const approval = await repo.lockApproval(db, organizationId, id);
       if (!approval) throw notFound();
       if (approval.approvedBy !== userId) throw forbidden('Only the person who approved this can apply it.');
@@ -484,9 +484,9 @@ export async function claimApproval(deps: RemediationApprovalDeps, organizationI
         }
         return refuseOnlyFor('approval_expired');
       }
-      // Used, revoked or voided: that is the reason, as in the pre-check. One voided by a pause says so.
+      // Used, revoked or voided: that is the reason, as in the pre-check. One voided by a pause says so while applying is still paused (N-6).
       if (approval.status !== 'approved') {
-        const byPause = approval.status === 'voided' && (approval.closedReason === null || approval.closedReason === 'paused');
+        const byPause = paused && approval.status === 'voided' && (approval.closedReason === null || approval.closedReason === 'paused');
         throw refuseOnlyFor(byPause ? 'paused' : 'approval_not_usable');
       }
       await refuseMoreThanOneAccount(db, organizationId);

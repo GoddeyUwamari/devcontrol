@@ -448,7 +448,7 @@ describe('pause applying', () => {
     for (const who of [ws.admin, ws.member, ws.viewer]) expect(await code(service.resume(deps(ws), ws.id, who))).toBe('FORBIDDEN');
     expect((await service.readPause(deps(ws), ws.id)).paused).toBe(true);
     expect(await service.resume(deps(ws), ws.id, ws.owner)).toMatchObject({ paused: false, epoch: 1, resumedBy: 'Rem owner' });
-    expect(await code(service.claimApproval(deps(ws), ws.id, ws.admin, old))).toBe('PAUSED');
+    expect(await code(service.claimApproval(deps(ws), ws.id, ws.admin, old))).toBe('APPROVAL_NOT_USABLE');
     const fresh = await approve(ws);
     expect((await stored(fresh)).pause_epoch).toBe(1);
     expect(await code(service.claimApproval(deps(ws), ws.id, ws.admin, fresh))).toBe('allowed');
@@ -463,7 +463,34 @@ describe('pause applying', () => {
     expect((await stored(id)).status).toBe('approved');
     expect((await service.detail(deps(ws), ws.id, id)).approval.status).toBe('voided');
     expect(await code(sql(ws.id, `UPDATE remediation_approvals SET status = 'executing' WHERE id = $1`, [id]))).toBe('RM001');
-    expect(await code(service.claimApproval(deps(ws), ws.id, ws.admin, id))).toBe('PAUSED');
+    expect(await code(service.claimApproval(deps(ws), ws.id, ws.admin, id))).toBe('APPROVAL_NOT_USABLE');
+  });
+
+  const PAUSED = { code: 'paused', message: 'Applying is paused for this workspace. After it is resumed, a new approval is needed. No change was made in AWS.' };
+  const NOT_USABLE = { code: 'approval_not_usable', message: 'This approval was already used, or it was revoked or cancelled. Approve again to apply. No change was made in AWS.' };
+  const refusedApply = async (ws: Workspace, id: string) => {
+    const e = await service.claimApproval(deps(ws), ws.id, ws.admin, id).then(() => 'allowed', (error) => error);
+    expect(e).toBeInstanceOf(service.RemediationRefusal);
+    return { status: e.statusCode, code: e.code, message: e.message, details: e.details };
+  };
+  const only = (reason: typeof PAUSED) => ({ status: 409, code: reason.code.toUpperCase(), message: reason.message, details: { refusals: [reason] } });
+
+  it('applying an approval that a pause voided, still paused: says that applying is paused (N-6)', async () => {
+    const ws = await fx.workspace();
+    const id = await approve(ws);
+    await service.pause(deps(ws), ws.id, ws.owner);
+    expect(await refusedApply(ws, id)).toEqual(only(PAUSED));
+  });
+
+  it('applying an approval that a pause voided, since resumed: says that it cannot be used, not that applying is paused (N-6)', async () => {
+    const ws = await fx.workspace();
+    const id = await approve(ws);
+    await service.pause(deps(ws), ws.id, ws.owner);
+    await service.resume(deps(ws), ws.id, ws.owner);
+    expect(await refusedApply(ws, id)).toEqual(only(NOT_USABLE));
+    // Paused again: that is true again.
+    await service.pause(deps(ws), ws.id, ws.owner);
+    expect(await refusedApply(ws, id)).toEqual(only(PAUSED));
   });
 
   it('cancels a run that has not claimed the stop; the run can then claim nothing', async () => {
