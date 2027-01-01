@@ -253,21 +253,24 @@ export interface RecommendationStats {
 }
 
 // Service Dependencies
+/** What the dependency_type check constraint allows (database/migrations-admin/006). */
+export type ServiceDependencyType = 'runtime' | 'data' | 'deployment' | 'shared-lib';
+
 export interface ServiceDependency {
   id: string;
   organization_id: string;
   source_service_id: string;
   target_service_id: string;
-  dependency_type: 'api' | 'database' | 'event' | 'data' | 'other';
+  dependency_type: ServiceDependencyType;
   description?: string;
   is_critical: boolean;
   metadata?: Record<string, any>;
   created_by: string;
   created_at: Date;
   updated_at: Date;
-  // Joined fields from services table
-  source_service_name?: string;
-  target_service_name?: string;
+  // Joined fields from services table (null when the service is not this organization's)
+  source_service_name?: string | null;
+  target_service_name?: string | null;
   source_service_status?: string;
   target_service_status?: string;
 }
@@ -275,15 +278,15 @@ export interface ServiceDependency {
 export interface CreateDependencyRequest {
   source_service_id: string;
   target_service_id: string;
-  dependency_type: 'api' | 'database' | 'event' | 'data' | 'other';
+  dependency_type: ServiceDependencyType;
   description?: string;
   is_critical?: boolean;
   metadata?: Record<string, any>;
 }
 
 export interface UpdateDependencyRequest {
-  dependency_type?: 'api' | 'database' | 'event' | 'data' | 'other';
-  description?: string;
+  dependency_type?: ServiceDependencyType;
+  description?: string | null;
   is_critical?: boolean;
   metadata?: Record<string, any>;
 }

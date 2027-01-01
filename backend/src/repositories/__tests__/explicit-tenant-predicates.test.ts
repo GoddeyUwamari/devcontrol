@@ -35,6 +35,7 @@ const dependenciesController = new DependenciesController();
 const teamsController = new TeamsController();
 
 const createdOrgIds: string[] = [];
+const createdUserIds: string[] = [];
 
 function uniqueSuffix(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -49,6 +50,15 @@ async function insertOrg(): Promise<string> {
     [`Predicates Org ${suffix}`, `predicates-org-${suffix}`, `Predicates Org ${suffix}`]
   );
   createdOrgIds.push(rows[0].id);
+  return rows[0].id as string;
+}
+
+async function insertUser(): Promise<string> {
+  const { rows } = await pool.query(
+    `INSERT INTO users (email, password_hash, full_name) VALUES ($1, 'x', 'Predicates User') RETURNING id`,
+    [`predicates-${uniqueSuffix()}@example.test`]
+  );
+  createdUserIds.push(rows[0].id);
   return rows[0].id as string;
 }
 
@@ -89,6 +99,7 @@ function mockReqRes(organizationId: string, body: any = {}, params: any = {}) {
     params,
     query: {},
     app: { get: () => undefined },
+    get: () => undefined,
   } as unknown as Request;
 
   const json = jest.fn();
@@ -118,6 +129,7 @@ afterAll(async () => {
   if (createdOrgIds.length > 0) {
     await pool.query('DELETE FROM organizations WHERE id = ANY($1)', [createdOrgIds]);
   }
+  await pool.query('DELETE FROM users WHERE id = ANY($1)', [createdUserIds]);
   await pool.end();
 });
 
@@ -215,6 +227,8 @@ describe('dependency creation requires both services to belong to the organizati
       is_critical: true,
       metadata: { port: 443 },
     });
+    // The audit record names a real user (audit_logs.user_id references users).
+    req.user!.userId = await insertUser();
     await dependenciesController.create(req, res, jest.fn());
     return { json, status };
   }
@@ -269,7 +283,8 @@ describe('dependency creation requires both services to belong to the organizati
     expect(await dependenciesRepository.create(
       { source_service_id: source, target_service_id: target, dependency_type: 'runtime' } as any,
       'admin@example.test',
-      orgA
+      orgA,
+      { userId: randomUUID(), request: null }
     )).toBeNull();
     expect(await dependencyCount(source, target)).toBe(0);
   });
@@ -303,6 +318,34 @@ describe('dependency creation requires both services to belong to the organizati
     });
     await dependenciesController.create(req, res, jest.fn());
     expect(status).toHaveBeenCalledWith(400);
+  });
+});
+
+describe('editing and deleting a dependency name the organization themselves', () => {
+  const actor = async () => ({ userId: await insertUser(), request: null });
+  const auditCount = (dependencyId: string) => countRows('SELECT COUNT(*) FROM audit_logs WHERE resource_id = $1', [dependencyId]);
+
+  it('another organization\'s dependency is not found, unchanged and unrecorded', async () => {
+    const [orgA, orgB] = [await insertOrg(), await insertOrg()];
+    const id = await insertDependencyRow(orgA, await insertService(orgA), await insertService(orgA));
+
+    expect(await dependenciesRepository.update(id, orgB, { is_critical: true }, await actor())).toBeNull();
+    expect(await dependenciesRepository.delete(id, orgB, await actor())).toBe(false);
+
+    expect(await countRows('SELECT COUNT(*) FROM service_dependencies WHERE id = $1 AND is_critical = false', [id])).toBe(1);
+    expect(await auditCount(id)).toBe(0);
+  });
+
+  it('the audit record never names another organization\'s service', async () => {
+    const [orgA, orgB] = [await insertOrg(), await insertOrg()];
+    const own = await insertService(orgA);
+    const id = await insertDependencyRow(orgA, own, await insertService(orgB));
+
+    expect(await dependenciesRepository.delete(id, orgA, await actor())).toBe(true);
+
+    const { rows } = await pool.query('SELECT metadata FROM audit_logs WHERE resource_id = $1', [id]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].metadata).toMatchObject({ source_service_name: expect.stringMatching(/^predicates-service-/), target_service_name: null });
   });
 });
 

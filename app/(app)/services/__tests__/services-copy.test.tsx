@@ -165,7 +165,7 @@ describe('no "PHASE 2" left', () => {
 // ── Owner ──
 
 const SERVICE = (id: string, owner: string): RegisteredService => ({
-  id, name: `svc-${id}`, owner, teamId: null, teamName: 'platform', githubUrl: null, createdAt: '2026-10-01T12:00:00Z',
+  id, name: `svc-${id}`, owner, teamId: null, teamName: 'platform', githubUrl: null, status: 'active', createdAt: '2026-10-01T12:00:00Z',
 })
 
 describe('service owner display', () => {

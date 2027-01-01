@@ -7,8 +7,8 @@
  *     dependencies, and the answer states no total.
  *   - Direct impact: totals count services, not dependency rows; which rows
  *     are listed is unchanged, and nothing indirect is counted.
- *   - Duplicates: POST answers 409 with a fixed message for the (source,
- *     target, type) uniqueness rule only. Every other error is unchanged.
+ *   - Duplicates: POST and PUT answer 409 with a fixed message for the (source,
+ *     target, type) uniqueness rule only. Every other error is the generic 500.
  *   - Descriptions: what the input sanitizer stores, and that the API returns
  *     the stored value. lib/utils/sanitized-text.ts decodes exactly this; its
  *     test runs the same cases from the other side.
@@ -331,10 +331,10 @@ describe('POST / with a dependency that already exists', () => {
   ])('%s is still the generic 500', async (_label, error) => {
     const { a, b } = await createServices(['a', 'b'] as const);
     jest.spyOn(DependenciesRepository.prototype, 'create').mockRejectedValueOnce(error);
-    expect(await add(a, b)).toEqual({ status: 500, body: { success: false, error: 'Failed to create dependency' } });
+    expect(await add(a, b)).toEqual({ status: 500, body: { success: false, error: 'Failed to create dependency', code: 'DEPENDENCY_NOT_SAVED' } });
   });
 
-  it('the other answers of POST and PUT are unchanged', async () => {
+  it('the other answers of POST are unchanged, and a PUT into a duplicate is the same 409', async () => {
     const { a, b } = await createServices(['a', 'b'] as const);
     expect(await add(a, a)).toEqual({ status: 400, body: { success: false, error: 'Service cannot depend on itself' } });
     expect((await add(a, b, 'bogus')).status).toBe(400);
@@ -343,7 +343,8 @@ describe('POST / with a dependency that already exists', () => {
     await add(a, b, 'runtime');
     const { id } = (await add(a, b, 'data')).body.data;
     expect(await request('PUT', `/${id}`, { dependency_type: 'runtime' }))
-      .toEqual({ status: 500, body: { success: false, error: 'Failed to update dependency' } });
+      .toEqual(conflict);
+    expect((await request('GET', `/${id}`)).body.data.dependency_type).toBe('data');
   });
 });
 

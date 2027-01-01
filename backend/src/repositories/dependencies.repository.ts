@@ -1,4 +1,8 @@
+import { isDeepStrictEqual } from 'util';
+import type { PoolClient } from 'pg';
+import { workspaceTagSql } from '../config/aws-account-scope';
 import { pool } from '../config/database';
+import { AuditEventAction, AuditRequestContext, insertAuditEventInTransaction } from '../services/auditEvents.service';
 import {
   ServiceDependency,
   CreateDependencyRequest,
@@ -11,6 +15,141 @@ import {
   CircularDependency,
 } from '../types';
 
+/** Who is changing a dependency, for its audit record. */
+export interface DependencyActor {
+  userId: string;
+  request: AuditRequestContext | null;
+}
+
+/**
+ * COMMIT itself failed: the change and its audit record are either both saved
+ * or both not, and the database never said which.
+ */
+export class DependencyOutcomeUnknownError extends Error {
+  constructor(readonly cause: unknown) {
+    super('The dependency transaction may or may not have been committed');
+    this.name = 'DependencyOutcomeUnknownError';
+  }
+}
+
+/**
+ * Runs `work` in one transaction on a dedicated connection, tagged for
+ * `organizationId` until that transaction ends (the tag RLS checks on
+ * service_dependencies, services and audit_logs). Any error rolls everything
+ * back and is rethrown; an error from COMMIT becomes
+ * DependencyOutcomeUnknownError. A connection that could not finish its
+ * transaction is destroyed, never reused.
+ */
+async function inWorkspaceTransaction<T>(organizationId: string, work: (client: PoolClient) => Promise<T>): Promise<T> {
+  const client = await pool.connect();
+  let broken: Error | undefined;
+  try {
+    let result: T;
+    try {
+      await client.query('BEGIN');
+      await client.query(workspaceTagSql({ local: true }), [organizationId]);
+      result = await work(client);
+    } catch (error) {
+      await client.query('ROLLBACK').catch((rollbackError: Error) => { broken = rollbackError; });
+      throw error;
+    }
+    try {
+      await client.query('COMMIT');
+    } catch (error) {
+      broken = error as Error;
+      throw new DependencyOutcomeUnknownError(error);
+    }
+    return result;
+  } finally {
+    client.release(broken);
+  }
+}
+
+type NamedDependency = ServiceDependency & { source_service_name: string | null; target_service_name: string | null };
+
+/**
+ * `dependency` with both services' names as they are now. Only this
+ * organization's services are named: null for any other.
+ */
+async function withServiceNames(client: PoolClient, organizationId: string, dependency: ServiceDependency): Promise<NamedDependency> {
+  const { rows } = await client.query<{ id: string; name: string }>(
+    'SELECT id, name FROM services WHERE id = ANY($1::uuid[]) AND organization_id = $2',
+    [[dependency.source_service_id, dependency.target_service_id], organizationId]
+  );
+  const nameOf = (id: string) => rows.find((row) => row.id === id)?.name ?? null;
+  return {
+    ...dependency,
+    source_service_name: nameOf(dependency.source_service_id),
+    target_service_name: nameOf(dependency.target_service_id),
+  };
+}
+
+/**
+ * The dependency, locked until the transaction ends, or null when this
+ * organization has none with that id. Two edits of one dependency therefore
+ * run one after the other, and the second reads what the first saved. The
+ * names are read after the lock is held, so they are current too.
+ */
+async function lockDependency(client: PoolClient, id: string, organizationId: string): Promise<NamedDependency | null> {
+  const { rows } = await client.query<ServiceDependency>(
+    'SELECT * FROM service_dependencies WHERE id = $1 AND organization_id = $2 FOR UPDATE',
+    [id, organizationId]
+  );
+  return rows[0] ? withServiceNames(client, organizationId, rows[0]) : null;
+}
+
+/**
+ * The audit record of one change, in the change's own transaction. The names
+ * are stored, so the record stays readable after a service is renamed or
+ * deleted.
+ */
+async function recordDependencyEvent(
+  client: PoolClient,
+  action: Extract<AuditEventAction, `service_dependency.${string}`>,
+  dependency: NamedDependency,
+  actor: DependencyActor,
+  changes: Record<string, unknown>
+): Promise<void> {
+  await insertAuditEventInTransaction(client, {
+    organizationId: dependency.organization_id,
+    actorId: actor.userId,
+    action,
+    resourceType: 'service_dependency',
+    resourceId: dependency.id,
+    changes,
+    metadata: {
+      source_service_id: dependency.source_service_id,
+      source_service_name: dependency.source_service_name,
+      target_service_id: dependency.target_service_id,
+      target_service_name: dependency.target_service_name,
+      dependency_type: dependency.dependency_type,
+    },
+    request: actor.request,
+  });
+}
+
+/** The fields an edit can change. Never the services: that takes a delete and a new dependency. */
+const EDITABLE_FIELDS = ['dependency_type', 'description', 'is_critical', 'metadata'] as const;
+
+/** A field's value as compared and saved: no description is null however it was sent or stored, and an unset critical flag is false. */
+function fieldValue(row: UpdateDependencyRequest, field: (typeof EDITABLE_FIELDS)[number]): unknown {
+  if (field === 'description') return row.description || null;
+  if (field === 'is_critical') return row.is_critical ?? false;
+  return row[field] ?? null;
+}
+
+const editableValues = (row: ServiceDependency): Record<string, unknown> =>
+  Object.fromEntries(EDITABLE_FIELDS.map((field) => [field, fieldValue(row, field)]));
+
+/**
+ * Every add, edit and delete made here commits together with its audit record,
+ * or not at all.
+ *
+ * NOT audited (known gap, founder ruling pr3-8): dependencies removed because
+ * one of their services was deleted. The database cascades that delete
+ * (service_dependencies' foreign keys to services), so none of this code runs
+ * and no service_dependency.deleted record is written for them.
+ */
 export class DependenciesRepository {
   /**
    * Get all dependencies with optional filters
@@ -92,12 +231,14 @@ export class DependenciesRepository {
    * neither service can be deleted or moved to another organization in
    * between. Returns null when either service is missing or belongs to
    * another organization; callers must not distinguish those cases to the
-   * client.
+   * client. Commits together with its audit record
+   * (service_dependency.created).
    */
   async create(
     dependency: CreateDependencyRequest,
     createdBy: string,
-    organizationId: string
+    organizationId: string,
+    actor: DependencyActor
   ): Promise<ServiceDependency | null> {
     const query = `
       INSERT INTO service_dependencies (
@@ -119,88 +260,85 @@ export class DependenciesRepository {
       RETURNING *
     `;
 
-    const result = await pool.query(query, [
-      organizationId,
-      dependency.source_service_id,
-      dependency.target_service_id,
-      dependency.dependency_type,
-      dependency.description || null,
-      dependency.is_critical || false,
-      dependency.metadata || {},
-      createdBy,
-    ]);
+    return inWorkspaceTransaction(organizationId, async (client) => {
+      const result = await client.query<ServiceDependency>(query, [
+        organizationId,
+        dependency.source_service_id,
+        dependency.target_service_id,
+        dependency.dependency_type,
+        dependency.description || null,
+        dependency.is_critical || false,
+        dependency.metadata || {},
+        createdBy,
+      ]);
+      const created = result.rows[0];
+      if (!created) return null;
 
-    return result.rows[0] || null;
+      const named = await withServiceNames(client, organizationId, created);
+      await recordDependencyEvent(client, 'service_dependency.created', named, actor, { after: editableValues(created) });
+      return created;
+    });
   }
 
   /**
-   * Update dependency
+   * Update dependency. Null when this organization has none with that id.
+   *
+   * Only the fields that differ from the locked row are written, with one
+   * audit record (service_dependency.updated) holding their values before and
+   * after. When nothing differs nothing is written: no record, and updated_at
+   * ("last edited") stays. Of two edits at once the last one saved wins, and
+   * both are recorded (founder ruling pr3-9).
    */
   async update(
     id: string,
     organizationId: string,
-    updates: UpdateDependencyRequest
+    updates: UpdateDependencyRequest,
+    actor: DependencyActor
   ): Promise<ServiceDependency | null> {
-    const fields: string[] = [];
-    const values: any[] = [];
-    let paramCount = 0;
+    return inWorkspaceTransaction(organizationId, async (client) => {
+      const current = await lockDependency(client, id, organizationId);
+      if (!current) return null;
 
-    if (updates.dependency_type !== undefined) {
-      paramCount++;
-      fields.push(`dependency_type = $${paramCount}`);
-      values.push(updates.dependency_type);
-    }
+      const changed = EDITABLE_FIELDS.filter(
+        (field) => updates[field] !== undefined && !isDeepStrictEqual(fieldValue(updates, field), fieldValue(current, field))
+      );
+      if (changed.length === 0) return current;
 
-    if (updates.description !== undefined) {
-      paramCount++;
-      fields.push(`description = $${paramCount}`);
-      values.push(updates.description);
-    }
-
-    if (updates.is_critical !== undefined) {
-      paramCount++;
-      fields.push(`is_critical = $${paramCount}`);
-      values.push(updates.is_critical);
-    }
-
-    if (updates.metadata !== undefined) {
-      paramCount++;
-      fields.push(`metadata = $${paramCount}`);
-      values.push(updates.metadata);
-    }
-
-    if (fields.length === 0) {
-      return this.findById(id, organizationId);
-    }
-
-    fields.push(`updated_at = NOW()`);
-    paramCount++;
-    values.push(id);
-    const idParam = paramCount;
-    paramCount++;
-    values.push(organizationId);
-    const orgParam = paramCount;
-
-    const query = `
-      UPDATE service_dependencies
-      SET ${fields.join(', ')}
-      WHERE id = $${idParam} AND organization_id = $${orgParam}
-      RETURNING *
-    `;
-
-    const result = await pool.query(query, values);
-    return result.rows[0] || null;
+      const before = Object.fromEntries(changed.map((field) => [field, fieldValue(current, field)]));
+      const after = Object.fromEntries(changed.map((field) => [field, fieldValue(updates, field)]));
+      // `changed` holds names from EDITABLE_FIELDS only, never request input.
+      const result = await client.query<ServiceDependency>(
+        `UPDATE service_dependencies
+            SET ${changed.map((field, i) => `${field} = $${i + 3}`).join(', ')}, updated_at = NOW()
+          WHERE id = $1 AND organization_id = $2
+          RETURNING *`,
+        [id, organizationId, ...changed.map((field) => after[field])]
+      );
+      const updated: NamedDependency = {
+        ...result.rows[0],
+        source_service_name: current.source_service_name,
+        target_service_name: current.target_service_name,
+      };
+      await recordDependencyEvent(client, 'service_dependency.updated', updated, actor, { before, after });
+      return updated;
+    });
   }
 
   /**
-   * Delete dependency
+   * Delete dependency, with an audit record (service_dependency.deleted) of
+   * what was deleted. False when this organization has none with that id.
    */
-  async delete(id: string, organizationId: string): Promise<boolean> {
-    const result = await pool.query(
-      'DELETE FROM service_dependencies WHERE id = $1 AND organization_id = $2',
-      [id, organizationId]
-    );
-    return result.rowCount ? result.rowCount > 0 : false;
+  async delete(id: string, organizationId: string, actor: DependencyActor): Promise<boolean> {
+    return inWorkspaceTransaction(organizationId, async (client) => {
+      const current = await lockDependency(client, id, organizationId);
+      if (!current) return false;
+
+      await client.query('DELETE FROM service_dependencies WHERE id = $1 AND organization_id = $2', [id, organizationId]);
+      await recordDependencyEvent(client, 'service_dependency.deleted', current, actor, {
+        before: { ...editableValues(current), created_by: current.created_by, created_at: current.created_at },
+      });
+      return true;
+    });
   }
 
   /**
@@ -432,49 +570,5 @@ export class DependenciesRepository {
     }
 
     return cycles;
-  }
-
-  /**
-   * Get dependencies for a specific service (both directions)
-   */
-  async getServiceDependencies(serviceId: string): Promise<{
-    upstream: ServiceDependency[];
-    downstream: ServiceDependency[];
-  }> {
-    const upstreamQuery = `
-      SELECT
-        sd.*,
-        ss.name as source_service_name,
-        ts.name as target_service_name,
-        ss.status as source_service_status,
-        ts.status as target_service_status
-      FROM service_dependencies sd
-      LEFT JOIN services ss ON sd.source_service_id = ss.id
-      LEFT JOIN services ts ON sd.target_service_id = ts.id
-      WHERE sd.source_service_id = $1
-    `;
-
-    const downstreamQuery = `
-      SELECT
-        sd.*,
-        ss.name as source_service_name,
-        ts.name as target_service_name,
-        ss.status as source_service_status,
-        ts.status as target_service_status
-      FROM service_dependencies sd
-      LEFT JOIN services ss ON sd.source_service_id = ss.id
-      LEFT JOIN services ts ON sd.target_service_id = ts.id
-      WHERE sd.target_service_id = $1
-    `;
-
-    const [upstreamResult, downstreamResult] = await Promise.all([
-      pool.query(upstreamQuery, [serviceId]),
-      pool.query(downstreamQuery, [serviceId]),
-    ]);
-
-    return {
-      upstream: upstreamResult.rows,
-      downstream: downstreamResult.rows,
-    };
   }
 }
