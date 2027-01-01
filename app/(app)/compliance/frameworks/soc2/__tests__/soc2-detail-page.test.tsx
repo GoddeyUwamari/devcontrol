@@ -347,13 +347,20 @@ describe('technical evidence (AWS-Observed)', () => {
   })
 
   it('falls back to collectedAt for the Observed line when observedAt is null', () => {
-    evidenceState = {
-      data: [{ criterionId: 'CC6.1', resourceArn: 'arn:aws:s3:::example-bucket', resourceType: 's3', provenance: 'OBSERVED', result: 'SUPPORTS', observedAt: null, collectedAt: '2026-09-18T00:00:00.000Z', source: {}, explanation: 'x', schemaVersion: 1 }],
-      isLoading: false,
-      error: null,
+    // Pinned in the evidence's own year: the shared format adds the year outside the current one.
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-10-28T12:00:00.000Z'))
+    try {
+      evidenceState = {
+        data: [{ criterionId: 'CC6.1', resourceArn: 'arn:aws:s3:::example-bucket', resourceType: 's3', provenance: 'OBSERVED', result: 'SUPPORTS', observedAt: null, collectedAt: '2026-09-18T00:00:00.000Z', source: {}, explanation: 'x', schemaVersion: 1 }],
+        isLoading: false,
+        error: null,
+      }
+      renderPage()
+      expect(screen.getByText(/^Observed (Sep 1[78]), \d{1,2}:\d{2} (AM|PM)$/)).toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
     }
-    renderPage()
-    expect(screen.getByText(/^Observed (Sep 1[78]), \d{1,2}:\d{2} (AM|PM)$/)).toBeInTheDocument()
   })
 
   it('shows the truthful empty state when no technical evidence exists yet', () => {
