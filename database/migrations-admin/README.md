@@ -1964,9 +1964,12 @@ organization_id)` to `aws_accounts (id, org_id)`, on the unique index that
 connection's ID and the workspace, never the AWS account ID. A snapshot with no
 connection stays allowed.
 
-It also fills the snapshots that have no connection, by `202611051200`'s rule:
-only a workspace whose one `aws_accounts` row is active, and only snapshots
-written since it was connected.
+It also fills the snapshots that have no connection, by V-7, the rule of
+`202701031200`'s backfill (V1B-2): only a workspace whose one `aws_accounts` row
+is active, with a role ARN that names the same account, and nothing stored for it
+that names another account or connection. And only snapshots written since it was
+connected. `scripts/sql/m8_v1a_account_readiness_check.sql` shows which workspaces
+qualify (`assign`).
 
 **Refuses, with nothing applied**, when a stored snapshot names a connection
 that is not its workspace's. It prints how many and clears none: they are
@@ -1975,12 +1978,19 @@ evidence of an earlier connection.
 **Order: either.** The release runs without it, and earlier releases run with
 it. It needs nothing from `202701031200`.
 
-**Locks.** `aws_accounts`, then `risk_score_history`, both at the start and held
-until commit; `lock_timeout` and `statement_timeout` are 5 s for every statement.
-A timeout applies nothing. Measured on an idle laptop, PostgreSQL 16 and 14, with
-200 workspaces: 0.1 to 0.2 s for 2,000 snapshots, 0.4 s for 10,000, 1.3 s for
-30,000 and 3.8 s for 100,000. On the same machine overloaded, 30,000 timed out.
-Count the snapshots first, and apply it at a quiet time.
+**Locks.** At the start, in one ordered pass, held until commit: `aws_accounts` and
+`risk_score_history` (ACCESS EXCLUSIVE), and every other table with a workspace
+column (ACCESS SHARE: only read, pages and jobs go on using them).
+`lock_timeout` and `statement_timeout` are 5 s for every statement. A timeout
+applies nothing.
+
+**How long.** It reads the same tables as `202701031200`'s backfill, so the table
+under "How long" there applies, plus the snapshots.
+Measured on an idle laptop, PostgreSQL 16 and 14, 203 workspaces and hardly any
+other rows: 0.1 s for 1,000 snapshots, 0.8 s for 11,000, 2.5 s for 31,000, 4.6 s for
+61,000; 101,000 are refused at 5 s. Other tables' rows and a loaded machine lower that.
+Count the snapshots first (`SELECT count(*) FROM risk_score_history;`), and apply
+it at a quiet time.
 
 **From then on** an `aws_accounts` row that a snapshot names cannot be deleted
 by hand (`23503`). The application never deletes one: it retires it.

@@ -19,6 +19,9 @@ const ADMIN_DIR = path.join(__dirname, '../../../../database/migrations-admin');
 const NAME = '202701061200_add_snapshot_connection_fk';
 const MIGRATION_SQL = fs.readFileSync(path.join(ADMIN_DIR, `${NAME}.sql`), 'utf8');
 const ROLLBACK_SQL = fs.readFileSync(path.join(ADMIN_DIR, `${NAME}_rollback.sql`), 'utf8');
+const V1A_SQL = fs.readFileSync(path.join(ADMIN_DIR, '202701031200_add_aws_account_scope.sql'), 'utf8');
+/** V1-A's read-only production check: its own account of the same rule. */
+const CHECK_SQL = fs.readFileSync(path.join(__dirname, '../../../../scripts/sql/m8_v1a_account_readiness_check.sql'), 'utf8');
 const code = (sql: string) => sql.replace(/--[^\n]*/g, '');
 const [A, B, C] = ['111122223333', '123456789012', '444455556666'];
 
@@ -35,14 +38,32 @@ beforeAll(async () => { await ensureSharedFixtureTable(pool, 'aws_accounts'); })
 afterAll(async () => { await pool.end(); });
 
 describe('static shape', () => {
-  it.each([['migration', MIGRATION_SQL], ['rollback', ROLLBACK_SQL]])('%s: both 5 s limits first and never lifted, one ordered LOCK before any change, never CASCADE', (_n, sql) => {
+  it.each([
+    ['migration', MIGRATION_SQL, "EXECUTE format('LOCK TABLE public.%I IN %s MODE', t, mode);"],
+    ['rollback', ROLLBACK_SQL, 'LOCK TABLE public.aws_accounts, public.risk_score_history IN ACCESS EXCLUSIVE MODE;'],
+  ])('%s: both 5 s limits first and never lifted, one ordered LOCK before any change, never CASCADE', (_n, sql, lock) => {
     const text = code(sql).trim();
     expect(text).toMatch(/^SET LOCAL lock_timeout = '5s';\s*SET LOCAL statement_timeout = '5s';\s*DO \$\$/);
     expect(text.match(/_timeout/g)).toHaveLength(2);
     expect(text.match(/LOCK TABLE/g)).toHaveLength(1);
-    expect(text).toContain('LOCK TABLE public.aws_accounts, public.risk_score_history IN ACCESS EXCLUSIVE MODE;');
+    expect(text).toContain(lock);
     expect(text.slice(0, text.indexOf('LOCK TABLE'))).not.toMatch(/ALTER TABLE|CREATE |DROP |UPDATE |DELETE /);
     expect(text).not.toMatch(/\bCASCADE\b/);
+  });
+
+  it("the backfill decides by 202701031200's rule: the same connections, tables, pattern and traces", () => {
+    /** What decides, with each file's own table name and notice taken out. */
+    const rule = (sql: string) => {
+      const text = code(sql).replace(/v1[ab]_sole_\w+/g, 'sole').replace(/RAISE NOTICE [^;]*;/g, '').replace(/\s+/g, ' ');
+      const part = (pattern: RegExp) => { const m = pattern.exec(text); expect(m).not.toBeNull(); return m![0]; };
+      return [
+        part(/named CONSTANT text := '.*?';/), part(/FROM public\.aws_accounts WHERE org_id IS NOT NULL GROUP BY org_id HAVING .*?;/),
+        part(/FOR t, col IN .*? END LOOP;/), part(/DELETE FROM sole s WHERE EXISTS .*?;/),
+        // Which tables are locked, and in which order: V1-A adds the ones it changes.
+        part(/AND \(k\.relname IN \('aws_accounts', .*?\)\)\) x/).replace("'aws_account_ref_key', ", ''), part(/ORDER BY x\.name <> 'aws_accounts', x\.name COLLATE "C" LOOP/),
+      ];
+    };
+    expect(rule(MIGRATION_SQL)).toEqual(rule(V1A_SQL));
   });
 
   it('administrative; listed in the README; the rollback is never selected', () => {
@@ -94,8 +115,9 @@ describe('applied to existing data, used, rolled back', () => {
     const name = `v1b-fk-${process.pid}-${Date.now()}-${(savepoints += 1)}`;
     return (await q('INSERT INTO organizations (name, slug, display_name) VALUES ($1, $1, $1) RETURNING id::text AS id', [name])).rows[0].id;
   };
-  const connection = async (org: string, account: string, status: string, connectedAt: string): Promise<string> =>
-    (await q(`INSERT INTO aws_accounts (org_id, role_arn, account_id, status, connected_at) VALUES ($1, 'arn:x', $2, $3, $4) RETURNING id::text AS id`, [org, account, status, connectedAt])).rows[0].id;
+  const connection = async (org: string, account: string, status: string | null, connectedAt: string, roleAccount = account): Promise<string> =>
+    (await q(`INSERT INTO aws_accounts (org_id, role_arn, account_id, status, connected_at) VALUES ($1, $5, $2, $3, $4) RETURNING id::text AS id`,
+      [org, account, status, connectedAt, `arn:aws:iam::${roleAccount}:role/DevControlRole`])).rows[0].id;
   let day = 0;
   const INSERT = `INSERT INTO risk_score_history (organization_id, snapshot_date, overall_score, grade, encryption_score, public_access_score, backup_score,
                                                   compliance_score, resource_management_score, aws_connection_id, created_at)
@@ -134,16 +156,77 @@ describe('applied to existing data, used, rolled back', () => {
     expect(await keys()).toEqual(['FOREIGN KEY (aws_connection_id, organization_id) REFERENCES aws_accounts(id, org_id)']);
   });
 
-  it('backfills only where the workspace has had one connection, active, and only from when it was connected', async () => {
-    const [sole, moved, ended] = [await workspace(), await workspace(), await workspace()];
-    const own = await connection(sole, A, 'active', '2026-05-01');
+  it("backfills by V-7 only, and says of every workspace what V1-A's production check says; only from when it was connected", async () => {
     await q('ALTER TABLE aws_accounts DROP CONSTRAINT IF EXISTS aws_accounts_org_id_key');
-    await connection(moved, B, 'disconnected', '2026-01-01');
-    await connection(moved, C, 'active', '2026-05-01');
-    await connection(ended, 'ph-ended', 'disconnected', '2026-01-01');
-    for (const org of [sole, moved, ended]) for (const at of ['2026-04-01', '2026-06-01']) await q(INSERT, values(org, null, at));
+    let account = 0;
+    const next = () => `00000000${1000 + (account += 1)}`;
+    const own: Record<string, string> = {};
+    /** One connection, active, since 2026-05-01: what each case below departs from. */
+    const sole = async (org: string) => { own[org] = await connection(org, next(), 'active', '2026-05-01'); };
+    const names = (sql: string) => async (org: string) => { await sole(org); await q(sql, [org]); };
+    const cases: Record<string, (org: string) => Promise<unknown>> = {
+      sole,
+      'sole, its own account named': async (org) => {
+        await sole(org);
+        await q(`INSERT INTO audit_logs (organization_id, action, resource_type, metadata) SELECT $1, 'x', 'x', jsonb_build_object('role', role_arn, 'account', account_id) FROM aws_accounts WHERE org_id = $1`, [org]);
+      },
+      'an earlier connection': async (org) => { await connection(org, next(), 'disconnected', '2026-01-01'); await sole(org); },
+      'two active': async (org) => { await sole(org); await connection(org, next(), 'active', '2026-05-01'); },
+      'ended': (org) => connection(org, next(), 'disconnected', '2026-01-01'),
+      'no status': (org) => connection(org, next(), null, '2026-01-01'),
+      'account not twelve digits': (org) => connection(org, `ph-${process.pid}`, 'active', '2026-01-01'),
+      'never connected': async () => undefined,
+      'a resource of another account': names(`INSERT INTO aws_resources (organization_id, resource_arn, resource_id, resource_type, region) VALUES ($1, 'arn:aws:sqs:us-east-1:${C}:q', 'q', 'sqs', 'us-east-1')`),
+      'another account in a bucket name': names(`INSERT INTO aws_resources (organization_id, resource_arn, resource_id, resource_type, region) VALUES ($1, 'arn:aws:s3:::logs-${C}-us-east-1', 'b', 's3', 'us-east-1')`),
+      'an old scan job of another account': names(`INSERT INTO resource_discovery_jobs (organization_id, status, aws_account_id) VALUES ($1, 'completed', '${C}')`),
+      'another account in the audit log': names(`INSERT INTO audit_logs (organization_id, action, resource_type, metadata) VALUES ($1, 'x', 'x', '{"awsAccountId": "${C}"}')`),
+      'another account in the workspace settings': names(`UPDATE organizations SET settings = '{"role": "arn:aws:iam::${C}:role/r"}' WHERE id = $1`),
+      'another account in a snapshot': names(`INSERT INTO risk_score_history (organization_id, snapshot_date, overall_score, grade, encryption_score, public_access_score, backup_score, compliance_score, resource_management_score, compliance_issues, created_at)
+        VALUES ($1, '2025-01-01', 50, 'C', 50, 50, 50, 50, 50, '{"note": "account ${C}"}', '2025-01-01')`),
+    };
+    const org: Record<string, string> = {};
+    for (const [name, make] of Object.entries(cases)) {
+      org[name] = await workspace();
+      await make(org[name]);
+      for (const at of ['2026-04-01', '2026-06-01']) await q(INSERT, values(org[name], null, at));
+    }
+    const report = CHECK_SQL.slice(CHECK_SQL.indexOf('\nWITH conn AS'), CHECK_SQL.indexOf("\\echo 'Report 3")).replace(/^SELECT w\.workspace,/m, 'SELECT w.org_id::text AS workspace,');
+    const said = new Map((await q(report)).rows.map((r) => [r.workspace, r.backfill]));
+
     await q(MIGRATION_SQL);
-    expect([await snapshots(sole), await snapshots(moved), await snapshots(ended)]).toEqual([[null, own], [null, null], [null, null]]);
+    for (const [name, id] of Object.entries(org)) {
+      const assign = name.startsWith('sole');
+      expect([name, said.get(id)]).toEqual([name, assign ? 'assign' : 'leave unattributed']);
+      const filled = (await q(`SELECT created_at >= '2026-05-01' AS since, aws_connection_id::text AS c FROM risk_score_history WHERE organization_id = $1 AND created_at >= '2026-01-01' ORDER BY created_at`, [id])).rows;
+      expect([name, filled]).toEqual([name, [{ since: false, c: null }, { since: true, c: assign ? own[id] : null }]]);
+    }
+  });
+
+  it('a role ARN of another account than the connection: nothing filled', async () => {
+    const org = await workspace();
+    await connection(org, A, 'active', '2026-01-01', C);
+    await q(INSERT, values(org, null));
+    await q(MIGRATION_SQL);
+    expect(await snapshots(org)).toEqual([null]);
+  });
+
+  it('a remediation run of another connection: nothing filled', async () => {
+    const org = await workspace();
+    await connection(org, A, 'active', '2026-01-01');
+    // A run needs its approval (a key and a trigger); what matters here is the connection it names.
+    await q('SET LOCAL session_replication_role = replica');
+    await q('INSERT INTO remediation_executions (organization_id, workflow_id, approval_id, aws_connection_id) SELECT $1, x, x, gen_random_uuid() FROM gen_random_uuid() x', [org]);
+    await q('SET LOCAL session_replication_role = origin');
+    await q(INSERT, values(org, null));
+    await q(MIGRATION_SQL);
+    expect(await snapshots(org)).toEqual([null]);
+  });
+
+  it('a table of a workspace that the first pass did not lock (one created since) stops it, with nothing applied', async () => {
+    const missed = MIGRATION_SQL.replace("AND (k.relname IN ('aws_accounts'", "AND k.relname <> 'audit_logs' AND (k.relname IN ('aws_accounts'");
+    expect(missed).not.toBe(MIGRATION_SQL);
+    expect((await outcome(missed)).message).toMatch(/^audit_logs was created after the locks were taken/);
+    expect(await keys()).toEqual([]);
   });
 
   it('applies again unchanged; rolls back to no key and the same rows; applies after the rollback', async () => {
