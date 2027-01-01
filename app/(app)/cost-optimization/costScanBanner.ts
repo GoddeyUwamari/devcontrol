@@ -2,7 +2,8 @@ import type { CheckFailureReason, CostRunResult } from '@/lib/services/cost-reco
 import type { ScanBannerTone } from '@/components/ui/scan-status-banner'
 import type { AnalysisSource } from './costOptimizationStatus'
 import type { CostScanState } from './costScanState'
-import { rightsizingStateClass } from '@/lib/ec2-rightsizing-run'
+import { rightsizingStateClass, type RightsizingRunClass } from '@/lib/ec2-rightsizing-run'
+import { ONE_CHECK_DIDNT_RUN, RESULTS_MAY_BE_INCOMPLETE, RIGHTSIZING_NOT_RECORDED, rightsizingRunSentence } from './rightsizingCopy'
 
 /**
  * Cost Optimization's scan strings. The page has ONE banner: the result of a
@@ -111,7 +112,20 @@ export interface ResultBannerContent {
   retry?: boolean
 }
 
-/** The finished run's banner: green, amber or red, from the run's own results (never hard-coded counts). */
+/**
+ * What the run's EC2 rightsizing check left open, or null (read in full, or no such check). A check that failed records
+ * no state, and is already counted in "N checks couldn't run": no gap of its own, or the same check would be told twice.
+ * It is the one that failed when every check that didn't run is in failedChecks.
+ */
+function rightsizingGapOf(result: CostRunResult, failed: number): Exclude<RightsizingRunClass, 'ran' | 'failed'> | null {
+  const state = result.ec2RightsizingState
+  if (state === undefined) return null
+  if (state === null && failed > 0 && result.checksTotal - result.checksRan <= failed) return null
+  const runClass = rightsizingStateClass(state)
+  return runClass === 'ran' || runClass === 'failed' ? null : runClass
+}
+
+/** The finished run's banner: green, amber, grey or red, from the run's own results (never hard-coded counts). */
 export function resultBannerContent(result: CostRunResult): ResultBannerContent {
   if (result.state === 'failed' || result.state === 'interrupted') {
     const reason = withoutTrailingTryAgain(result.message || RESULT_FAILED_FALLBACK)
@@ -125,20 +139,27 @@ export function resultBannerContent(result: CostRunResult): ResultBannerContent 
   }
   // Amber for check-level gaps (partial), resource-level gaps (some resources couldn't be fully checked;
   // founder ruling, fix round S-2), or both, combined: neither is hidden. Green only with neither.
-  // Amber too when the run's EC2 rightsizing check isn't proven to have read AWS's records in full (ON-7, H-1): never
-  // green with a gap. The server's checksRan already leaves out a check that read nothing.
+  // Never green either when the run's EC2 rightsizing check isn't proven to have read AWS's records in full (ON-7, H-1):
+  // grey, with an information icon, when an account state is the only gap (nothing failed), else amber (addendum
+  // section 7). The server's checksRan already leaves out a check that read nothing.
   const unchecked = result.unknownResourceCount ?? 0
-  const rightsizingGap = result.ec2RightsizingState !== undefined && rightsizingStateClass(result.ec2RightsizingState) !== 'ran'
-  if (result.state === 'partial' || unchecked > 0 || rightsizingGap) {
+  // Nor when a check failed or didn't run, whatever `state` says: a completed result that still carries one is amber too
+  // (ON-8 review, L-1). The counts can be all that shows it, since the parser drops a failure reason it doesn't know.
+  const failed = result.failedChecks.reduce((sum, group) => sum + group.count, 0)
+  const anyFailed = result.state === 'partial' || failed > 0
+  const rightsizingGap = rightsizingGapOf(result, failed)
+  if (anyFailed || unchecked > 0 || rightsizingGap !== null || result.checksRan < result.checksTotal) {
     const sentences = [`${result.checksRan} of ${result.checksTotal} check${plural(result.checksTotal, '', 's')} ran.`]
-    if (result.state === 'partial') {
+    if (anyFailed) {
       sentences.push(couldntRunSentence(result.failedChecks, Math.max(0, result.checksTotal - result.checksRan)))
     }
     if (unchecked > 0) sentences.push(`${resourcesNotFullyChecked(unchecked)}.`)
+    if (rightsizingGap !== null) sentences.push(rightsizingRunSentence(result.ec2RightsizingState ?? null))
     sentences.push(GAPS_UP_TO_DATE)
-    return { tone: 'warning', title: RESULT_GAPS_TITLE, description: sentences.join(' ') }
+    const onlyAccountState = !anyFailed && unchecked === 0 && (rightsizingGap === 'not_read' || rightsizingGap === 'incomplete')
+    return { tone: onlyAccountState ? 'neutral' : 'warning', title: RESULT_GAPS_TITLE, description: sentences.join(' ') }
   }
-  // completed: every check ran and every resource was evaluated. A count the run didn't record is left out, never shown as 0.
+  // Every check ran and every resource was evaluated. A count the run didn't record is left out, never shown as 0.
   const parts = [checksRunPart(result.checksRan, result.services)]
   const { newCount, stillOpen, openCount } = result
   if (newCount !== null && newCount > 0) {
@@ -182,6 +203,21 @@ export function lastAnalysisProblem(
   const unchecked = scan.uncheckedResources
   if (unchecked !== null && unchecked > 0) parts.push(uncheckedDetail ? `${resourcesNotFullyChecked(unchecked)} ${uncheckedDetail}` : resourcesNotFullyChecked(unchecked))
   return parts.length > 0 ? parts.join(' · ') : null
+}
+
+/**
+ * After it, in grey: what the finished run's EC2 rightsizing check left open without failing (addendum L-1, L-2; C-8 for
+ * a run that doesn't say what the check did, founder decision copy-4). Null for a failed check, which
+ * lastAnalysisProblem already counts, and for a run without the check.
+ */
+export function lastAnalysisRightsizingNote(scan: Pick<CostScanState, 'key'>, runClass: RightsizingRunClass | null): string | null {
+  if (scan.key !== 'partial' && !scan.key.startsWith('completed')) return null
+  switch (runClass) {
+    case 'not_read': return ONE_CHECK_DIDNT_RUN
+    case 'incomplete': return RESULTS_MAY_BE_INCOMPLETE
+    case 'unproven': return RIGHTSIZING_NOT_RECORDED
+    default: return null
+  }
 }
 
 // ── The Run cost analysis button (item 5) ──
