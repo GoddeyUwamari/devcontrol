@@ -357,9 +357,11 @@ describe('the account notice and the disclaimer', () => {
     })
     it('the statistics fail on a later read: the hold last served still applies', async () => {
       const { client } = await open({ [STATS]: held('payment') })
+      expect(text('rightsizing-notice')).not.toBeNull()
       env.bodies[STATS] = 'error'
       await act(async () => { await client.refetchQueries({ queryKey: ['cost-recommendations-stats'] }) })
-      expect(client.getQueryState(['cost-recommendations-stats'])?.status).toBe('error')
+      // The page has drawn the failure: no account message without the statistics.
+      await waitFor(() => expect(text('rightsizing-notice')).toBeNull())
       expect(text('coverage-card-line')).toBe('AWS cost optimization · 2 active checks')
       expect(text('checks-section')).not.toMatch(/rightsizing/i)
     })
