@@ -121,7 +121,7 @@ function placeholderAccountColumn(organizationId: string): string {
 
 /** 12 digits from the organization's ID, starting 0: no real account in these fixtures does. */
 function madeUpAccountId(organizationId: string): string {
-  return (BigInt(`0x${organizationId.replace(/-/g, '')}`) % 100_000_000_000n).toString().padStart(12, '0');
+  return (BigInt(`0x${organizationId.replace(/-/g, '')}`) % BigInt(100_000_000_000)).toString().padStart(12, '0');
 }
 
 /**

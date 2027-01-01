@@ -71,7 +71,7 @@ async function org(tier = 'pro'): Promise<string> {
   );
   const organizationId: string = rows[0].id;
   orgIds.push(organizationId);
-  accounts.set(organizationId, (BigInt(`0x${organizationId.replace(/-/g, '')}`) % 100_000_000_000n).toString().padStart(12, '0'));
+  accounts.set(organizationId, (BigInt(`0x${organizationId.replace(/-/g, '')}`) % BigInt(100_000_000_000)).toString().padStart(12, '0'));
   await admin.query(`INSERT INTO aws_accounts (org_id, role_arn, account_id, status, connected_at) VALUES ($1, 'arn:aws:iam::' || $2::text || ':role/DevControlRole', $2, 'active', NOW())`,
     [organizationId, accountOf(organizationId)]);
   return organizationId;
