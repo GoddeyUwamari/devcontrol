@@ -55,7 +55,7 @@ export default function AuditLogsPage() {
     : rawLogs;
 
   const hasLogs = displayLogs.length > 0;
-  const suspiciousCount = displayLogs.filter((l: any) => { const a = (l.action ?? '').toLowerCase(); return a.includes('delete') || a.includes('modify') || l.status === 'warning' || l.status === 'error'; }).length;
+  const deletionCount = displayLogs.filter((l: any) => (l.action ?? '').toLowerCase().includes('delete')).length;
   const failedCount = displayLogs.filter((l: any) => l.status === 'failed' || l.status === 'error' || l.status === 'warning').length;
   const highRiskCount = displayLogs.filter((l: any) => { const a = (l.action ?? '').toLowerCase(); return a.includes('iam') || a.includes('securitygroup') || a.includes('policy'); }).length;
   const now24h = Date.now() - 1000 * 60 * 60 * 24;
@@ -96,8 +96,8 @@ export default function AuditLogsPage() {
       {/* KPI cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-7">
         {[
-          { label: 'Suspicious events',  value: hasLogs ? suspiciousCount : '—', sub: 'AI-detected anomalies',        tone: !hasLogs || suspiciousCount === 0 ? 'text-ink-muted' : 'text-ink-danger' },
-          { label: 'Failed actions',      value: hasLogs ? failedCount     : '—', sub: 'Last 24 hours',                tone: !hasLogs || failedCount === 0     ? 'text-ink-muted' : 'text-ink-warning' },
+          { label: 'Deletions',          value: hasLogs ? deletionCount   : '—', sub: 'In the entries shown',         tone: 'text-ink-muted' },
+          { label: 'Failed actions',      value: hasLogs ? failedCount     : '—', sub: 'In the entries shown',         tone: !hasLogs || failedCount === 0     ? 'text-ink-muted' : 'text-ink-warning' },
           { label: 'High-risk actions',   value: hasLogs ? highRiskCount   : '—', sub: 'IAM changes, security groups', tone: !hasLogs || highRiskCount === 0   ? 'text-ink-muted' : 'text-ink-danger' },
           { label: 'Active users',        value: hasLogs ? activeUserCount : '—', sub: 'Last 24 hours',                tone: 'text-ink-muted' },
         ].map(({ label, value, sub, tone }) => (
@@ -108,18 +108,6 @@ export default function AuditLogsPage() {
           </div>
         ))}
       </div>
-
-      {/* AI anomaly banner */}
-      {hasLogs && suspiciousCount > 0 && (
-        <div className="bg-red-50 border border-red-100 border-l-[3px] border-l-red-600 rounded-xl px-4 py-3.5 mb-5 flex items-start gap-3">
-          <div className="w-7 h-7 bg-red-100 rounded-lg flex items-center justify-center shrink-0 text-red-600 text-ui">⚠</div>
-          <div>
-            <p className="text-label font-medium text-red-900 uppercase tracking-[0.04em] mb-1">AI anomaly detected</p>
-            <p className="text-meta text-red-900 leading-relaxed mb-0.5">Unusual spike in IAM policy changes detected in the last 2 hours. {suspiciousCount} action{suspiciousCount !== 1 ? 's' : ''} were performed outside normal usage patterns.</p>
-            <p className="text-meta text-red-700">Review flagged events below.</p>
-          </div>
-        </div>
-      )}
 
       {/* Search bar */}
       <div className="relative mb-3">
