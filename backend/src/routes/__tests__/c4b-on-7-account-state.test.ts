@@ -78,6 +78,7 @@ async function openFinding(id: string, issue: string, evaluatedAt: string | null
 async function get(route: string, role: Role = 'owner') {
   const res = await h.sendAs(org.orgId, org[role], 'GET', route);
   const text = await res.text();
+  expect(text).not.toContain('123456789012');
   // UUIDs aside: a random one can end in 12 digits.
   expect(text.replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, 'uuid')).not.toMatch(/arn:|placeholder-external-id|(?<!\d)\d{12}(?!\d)/);
   return { status: res.status, data: JSON.parse(text).data };
