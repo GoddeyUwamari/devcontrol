@@ -467,17 +467,6 @@ describe('immediately before the AWS call the finding is read again', () => {
 });
 
 describe('unaffected', () => {
-  it('rollback of a completed stop needs no finding: it restarts the instance', async () => {
-    const pool = fakePool({ ...APPROVED_STOP, status: 'completed', rollback_available: true, recommendation_id: null }, [null]);
-    const service = new RemediationService(pool, { record: jest.fn() });
-    jest.spyOn(service as any, 'getAWSCredentials').mockResolvedValue({ accessKeyId: 'x', secretAccessKey: 'y', sessionToken: 'z' });
-
-    await service.rollback(WF, ORG, USER);
-
-    expect(pool.findingReads()).toBe(0);
-    expect(ec2Send.mock.calls.some(([c]) => c.constructor.name === 'StartInstancesCommand')).toBe(true);
-  });
-
   // PR-0: every action but stop_instance is refused at creation, before the
   // stop rule could read a finding and before anything is written.
   it.each(['delete_snapshot', 'enable_s3_lifecycle', 'delete_unused_elasticip', 'delete_unattached_volume'])(

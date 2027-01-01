@@ -67,6 +67,7 @@ const RESPONSE_CLASSIFICATION: Record<string, Classification> = {
   'client-ec2:DescribeAddressesCommand': metadataOnly('Elastic IP allocation and association IDs'),
   'client-ec2:DescribeReservedInstancesCommand': metadataOnly('reservation type, count, term and dates'),
   'client-ec2:DescribeRegionsCommand': metadataOnly('region names, endpoints and opt-in status'),
+  'client-ec2:DescribeInstanceTypesCommand': metadataOnly('public instance type specifications; only the instance-store flag is read'),
   'client-rds:DescribeDBInstancesCommand': metadataOnly('instance class, engine, status, storage, endpoints; master secret only as an ARN; PendingModifiedValues.MasterUserPassword is masked by AWS and never read'),
   'client-rds:DescribeDBClustersCommand': metadataOnly('cluster class, engine, members, status; master secret only as an ARN; PendingModifiedValues.MasterUserPassword is masked by AWS and never read'),
   'client-s3:ListBucketsCommand': metadataOnly('bucket names and creation dates'),
@@ -139,7 +140,8 @@ const RESPONSE_CLASSIFICATION: Record<string, Classification> = {
   'client-iam:ListAccessKeysCommand': metadataOnly('access key IDs, status and dates; never the secret key'),
   'client-iam:ListAttachedRolePoliciesCommand': metadataOnly('managed policy names and ARNs attached to the role; AWS-managed names kept, others only counted (connect-policy-compare.ts)'),
   'client-iam:ListRolePoliciesCommand': metadataOnly('inline policy names of the role; only DevControlReadExtras is looked up, the others only counted'),
-  'client-iam:GetRolePolicyCommand': metadataOnly('the DevControlReadExtras document, compared in memory; only a matches/differs verdict is kept (connect-policy-compare.ts)'),
+  'client-iam:GetRolePolicyCommand': metadataOnly('the DevControlReadExtras document (connect-policy-compare.ts) and the remediation role\'s (remediation-access/role-check.ts), compared in memory; only a verdict is kept'),
+  'client-iam:GetRoleCommand': metadataOnly('the remediation role\'s ARN, trust policy and boundary, compared in memory; only a verdict is kept (remediation-access/role-check.ts)'),
   'client-cost-explorer:GetCostAndUsageCommand': metadataOnly('cost and usage figures by dimension'),
   // C4b, EC2 rightsizing (role contract v2 only): parsed field by field into rightsizing-source.ts records;
   // statusReason, errors[].message and exception messages are never read.
@@ -160,9 +162,7 @@ const RESPONSE_CLASSIFICATION: Record<string, Classification> = {
     test: PROJECTIONS_TEST,
     paging: [['NextToken']],
   },
-  'client-ec2:StartInstancesCommand': metadataOnly('instance state changes'),
   'client-ec2:StopInstancesCommand': metadataOnly('instance state changes'),
-  'client-ec2:ModifyInstanceAttributeCommand': metadataOnly('no response fields'),
   'client-ec2:CreateSnapshotCommand': metadataOnly('snapshot ID, state and tags'),
   'client-ec2:DeleteSnapshotCommand': metadataOnly('no response fields'),
   'client-ec2:DeleteVolumeCommand': metadataOnly('no response fields'),
@@ -170,6 +170,7 @@ const RESPONSE_CLASSIFICATION: Record<string, Classification> = {
   'client-s3:PutBucketLifecycleConfigurationCommand': metadataOnly('transition default only'),
   'client-rds:ModifyDBInstanceCommand': metadataOnly('the modified instance description (as DescribeDBInstances)'),
   'client-sts:AssumeRoleCommand': metadataOnly('the platform\'s own session; credentials stay in the client config (aws-client-factory.service.ts)'),
+  'client-sts:GetCallerIdentityCommand': metadataOnly('the session\'s account ID, compared and dropped (platform-sts.ts)'),
 };
 
 /** Shortest reason accepted: a few words, not a placeholder. */

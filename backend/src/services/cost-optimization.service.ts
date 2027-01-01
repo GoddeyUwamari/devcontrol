@@ -201,6 +201,7 @@ import {
   type AutoScalingMembership,
   type Ec2RightsizingCheckCounts,
 } from './ec2-rightsizing-evaluation';
+import { withServerIdentity } from './ec2-finding-family';
 import {
   estimateEBSMonthlyCost,
   S3_STANDARD_PER_GB_MONTH_USD,
@@ -468,7 +469,7 @@ function isScanAccountId(accountId: string | undefined): accountId is string {
 }
 
 /** Every private IPv4 and IPv6 address on an instance's network interfaces. */
-function instanceIpAddresses(instance: Instance): string[] {
+export function instanceIpAddresses(instance: Instance): string[] {
   const ips = new Set<string>();
   if (instance.PrivateIpAddress) ips.add(instance.PrivateIpAddress);
   if (instance.Ipv6Address) ips.add(instance.Ipv6Address);
@@ -594,6 +595,11 @@ class CostOptimizationService {
      * connected.
      */
     homeRegion?: string;
+    /**
+     * C4b-on ON-6: the 12-digit AWS account this scan read, for matching stored findings to it on
+     * the server (CostReconcileScope). Never served and never logged (FD-2).
+     */
+    awsAccountId?: string;
   }> {
     // Inside a discovery scan, the scan's own account context (no second
     // AssumeRole); called on its own, the organization's one eligible account.
@@ -821,6 +827,7 @@ class CostOptimizationService {
         riSucceeded: riOpportunities.success,
         riFailureReason: riOpportunities.failureReason,
         homeRegion: clients.region,
+        ...(isScanAccountId(scanAccountId) ? { awsAccountId: scanAccountId } : {}),
       };
     } catch (error) {
       console.error('Error analyzing resources:', awsErrorForLog(error));
@@ -1009,7 +1016,7 @@ class CostOptimizationService {
     const membership: AutoScalingMembership = lookup.length > 0 ? await readAutoScalingMembers(clients.autoScaling, lookup) : { ok: true, memberIds: new Set() };
     const judgement = judgeEc2Rightsizing(input, membership);
 
-    const overProvisioned: OptimizationIssue[] = judgement.flagged.map((candidate) => ({
+    const overProvisioned = judgement.flagged.map((candidate): OptimizationIssue => ({
       resourceId: candidate.instance.instanceId,
       resourceName: candidate.instance.name || candidate.instance.instanceId,
       resourceType: 'EC2',
@@ -1023,8 +1030,8 @@ class CostOptimizationService {
         savings_note: candidate.estimate.reason,
         severity_basis: SEVERITY_BASIS_FIXED_LOW_UNKNOWN_PRICE,
       },
-    }));
-    const awsIdle: OptimizationIssue[] = judgement.awsIdle.map((candidate) => ({
+    })).map((issue) => withServerIdentity(issue, region));
+    const awsIdle = judgement.awsIdle.map((candidate): OptimizationIssue => ({
       resourceId: candidate.instance.instanceId,
       resourceName: candidate.instance.name || candidate.instance.instanceId,
       resourceType: 'EC2',
@@ -1037,10 +1044,10 @@ class CostOptimizationService {
         ...awsIdleFindingMetadata(candidate, now),
         severity_basis: SEVERITY_BASIS_FIXED_LOW_UNKNOWN_PRICE,
       },
-    }));
+    })).map((issue) => withServerIdentity(issue, region));
     const lowActivityIssues = idle.issues.map((issue) => {
       const signal = judgement.lowActivitySignals.get(issue.resourceId);
-      return signal ? withAwsSignal(issue, signal, accountId) : issue;
+      return signal ? withServerIdentity(withAwsSignal(issue, signal, accountId), region) : issue;
     });
 
     // A finding that would serve the account ID, or an amount rule (d) couldn't withhold, is a defect: store none of them.

@@ -235,6 +235,7 @@ async function readAll(org: RoleGateOrg): Promise<Record<string, string>> {
   const out: Record<string, string> = {};
   const since = Date.now();
   for (const [name, read] of Object.entries(READERS)) out[name] = settled(await read(org), since);
+  for (const [name, text] of Object.entries(out)) expectNoAccountRef(text, name);
   return out;
 }
 
@@ -274,8 +275,14 @@ let logged: string[];
 const CHECKOUT = path.resolve(__dirname, '../../../..');
 const withoutCheckoutPath = (text: string) => text.split(CHECKOUT).join('<checkout>');
 
+/** The account reference on a stored row (M8 V1-A) is the server's: served by no reader, to anyone. */
+function expectNoAccountRef(text: string, where: string) {
+  expect(`${where}: ${text.includes('aws_account_ref') ? 'contains aws_account_ref' : 'clean'}`).toBe(`${where}: clean`);
+}
+
 function expectNothingServerOnly(text: string, where: string) {
   for (const secret of NEVER) expect(`${where}: ${text.includes(secret) ? `contains ${secret}` : 'clean'}`).toBe(`${where}: clean`);
+  expectNoAccountRef(text, where);
   // No other 12-digit number either (UUIDs aside: a segment can be all digits).
   const digits = text.replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, 'uuid').match(/\b\d{12}\b/);
   expect({ where, digits }).toEqual({ where, digits: null });
@@ -648,8 +655,9 @@ describe('rows with none of the C4b-on keys are served byte for byte as stored',
     await pool.query('UPDATE cost_recommendations SET metadata = NULL WHERE id = $1', [ids[3]]);
     await viewAs(org, viewer);
 
-    // What main serves: the stored rows, serialized.
-    const stored = async (where: string, params: unknown[]) => (await pool.query(`SELECT * FROM cost_recommendations WHERE ${where} ORDER BY potential_savings DESC, created_at DESC`, params)).rows;
+    // What main serves: the stored rows, serialized, without the account reference (M8 V1-A), which is never served.
+    const stored = async (where: string, params: unknown[]) => (await pool.query(`SELECT * FROM cost_recommendations WHERE ${where} ORDER BY potential_savings DESC, created_at DESC`, params)).rows
+      .map(({ aws_account_ref: _ref, ...row }) => row);
     const rows = await stored('organization_id = $1', [org.orgId]);
     expect(await get(org, '/cost-recommendations')).toBe(JSON.stringify({ success: true, data: rows, total: rows.length }));
     for (const row of rows) expect(await get(org, `/cost-recommendations/${row.id}`)).toBe(JSON.stringify({ success: true, data: row }));

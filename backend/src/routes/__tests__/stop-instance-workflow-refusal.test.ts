@@ -118,7 +118,7 @@ const create = (body: Record<string, unknown>, role: 'member' | 'admin' | 'owner
   sendAs(org.orgId, org[role], 'POST', '/remediation', {
     resourceType: 'EC2', actionType: 'stop_instance', riskLevel: 'low', estimatedSavings: 9, ...body,
   });
-const act = (id: string, action: 'approve' | 'execute' | 'rollback', role: 'admin' | 'owner' = 'admin') =>
+const act = (id: string, action: 'approve' | 'execute', role: 'admin' | 'owner' = 'admin') =>
   sendAs(org.orgId, org[role], 'POST', `/remediation/${id}/${action}`, {});
 
 const awsCommands = <T>(type: new (...args: any[]) => T): T[] =>
@@ -449,18 +449,6 @@ describe('the finding is re-read at execution: approved while eligible, changed,
 });
 
 describe('unaffected', () => {
-  it('rollback of a completed stop with no finding attached still restarts the instance', async () => {
-    const { id, resourceId } = await insertWorkflow('completed', null, instanceId(), true);
-
-    const response = await act(id, 'rollback');
-
-    expect(response.status).toBe(200);
-    const starts = awsCommands(StartInstancesCommand);
-    expect(starts).toHaveLength(1);
-    expect(starts[0].input.InstanceIds).toEqual([resourceId]);
-    expect((await workflowRow(id)).status).toBe('rolled_back');
-  });
-
   // PR-0: only stop_instance is allowed, so another action is refused before
   // the stop rule is consulted -- no finding read, no stop refusal audited.
   it('another action is refused at creation without reading a finding, and reaches no AWS', async () => {

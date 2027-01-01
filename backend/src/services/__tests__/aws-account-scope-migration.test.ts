@@ -54,15 +54,26 @@ beforeAll(async () => { await ensureSharedFixtureTable(pool, 'aws_accounts'); })
 afterAll(async () => { await pool.end(); });
 
 describe(`${NAME}: static shape`, () => {
+  it('migration: both limits are 5 s from the first statement and never changed, so every statement is capped', () => {
+    const text = code(MIGRATION_SQL).trim();
+    expect(text).toMatch(/^SET LOCAL lock_timeout = '5s';\s*SET LOCAL statement_timeout = '5s';\s*DO \$\$/);
+    expect(text.match(/lock_timeout|statement_timeout/g)).toHaveLength(2);
+    expect(text).not.toMatch(/\bRESET\b|^\s*COMMIT\b/m);
+  });
+
   it.each([['migration', MIGRATION_SQL], ['rollback', ROLLBACK_SQL]])('%s: both 5 s limits, then one LOCK TABLE, before any other change', (_n, sql) => {
     const text = code(sql).trim();
     expect(text).toMatch(/^SET LOCAL lock_timeout = '5s';\s*SET LOCAL statement_timeout = '5s';\s*DO \$\$/);
     expect(text.match(/LOCK TABLE/g)).toHaveLength(1);
-    const reset = text.indexOf('SET LOCAL statement_timeout = 0;');
+    // Where the locking statement ends.
+    const reset = text.indexOf('END $$;');
     expect(reset).toBeGreaterThan(text.indexOf('LOCK TABLE'));
     expect(text.slice(0, reset)).not.toMatch(/ALTER TABLE|CREATE |DROP |UPDATE |DELETE /);
-    // One fixed order, aws_accounts first.
-    const locked = [...text.slice(text.indexOf('LOCK TABLE'), reset).matchAll(/public\.(\w+)(?=,|\s|\s*IN)/g)].map((m) => m[1]).filter((t) => t !== 'aws_accounts');
+  });
+
+  it('rollback: locks aws_accounts, then every table it changes, by name', () => {
+    const text = code(ROLLBACK_SQL);
+    const locked = [...text.slice(text.indexOf('LOCK TABLE'), text.indexOf('END $$;')).matchAll(/public\.(\w+)(?=,|\s|\s*IN)/g)].map((m) => m[1]).filter((t) => t !== 'aws_accounts');
     expect([...new Set(locked)]).toEqual([...POLICED, ...FOLLOWERS].sort());
   });
 
@@ -97,6 +108,54 @@ describe(`${NAME}: static shape`, () => {
     const tables = (sql: string) => [...code(sql).matchAll(/SELECT c\.relname::text[\s\S]*?UNION ALL SELECT x\.r, x\.w FROM \([\s\S]*?x\(r, w\)/g)].map((m) => m[0].replace(/ AS (name|workspace)\b/g, '').replace(/\s+/g, ' '));
     expect(new Set([...tables(MIGRATION_SQL), ...tables(CHECK_SQL)]).size).toBe(1);
   });
+});
+
+describe(`${NAME}: the locks`, () => {
+  it('the migration takes them in one order: aws_accounts, then every other table by name', async () => {
+    const first = MIGRATION_SQL.slice(0, MIGRATION_SQL.indexOf('END $$;') + 'END $$;'.length);
+    // In the file, so that no run can come out sorted by luck or by the database's own collation.
+    expect(code(first)).toMatch(/\n\s*ORDER BY x\.name <> 'aws_accounts', x\.name COLLATE "C"\s+LOOP\s+EXECUTE format\('LOCK TABLE public\.%I IN %s MODE', t, mode\);\s+END LOOP;/);
+    // And as it runs: the same loop, saying each table just before locking it.
+    const telling = first.replace("EXECUTE format('LOCK TABLE", "RAISE NOTICE 'v1a-lock %', t; EXECUTE format('LOCK TABLE");
+    expect(telling).not.toBe(first);
+    const runner = await connect();
+    const order: string[] = [];
+    runner.on('notice', (n) => { if (n.message?.startsWith('v1a-lock ')) order.push(n.message.slice('v1a-lock '.length)); });
+    try {
+      await runner.query('BEGIN');
+      await runner.query(telling);
+    } finally {
+      await runner.query('ROLLBACK').catch(() => undefined);
+      await runner.end();
+    }
+    expect(order).toEqual(expect.arrayContaining(['aws_accounts', ...POLICED, ...FOLLOWERS]));
+    // sort() compares by code unit, as COLLATE "C" does for these names.
+    expect(order).toEqual(['aws_accounts', ...order.filter((t) => t !== 'aws_accounts').sort()]);
+  }, 30_000);
+
+  it('every table it reads or writes is locked by the first statement, those it only reads without stopping anyone; none later', async () => {
+    const runner = await connect();
+    /** Per table of the schema, the modes this transaction holds; ACCESS EXCLUSIVE covers any other. */
+    const held = async (): Promise<Record<string, string>> => Object.fromEntries((await runner.query(`
+      SELECT c.relname::text AS t, CASE WHEN bool_or(l.mode = 'AccessExclusiveLock') THEN 'AccessExclusiveLock' ELSE string_agg(l.mode, ',' ORDER BY l.mode) END AS mode
+        FROM pg_locks l JOIN pg_class c ON c.oid = l.relation
+       WHERE l.pid = pg_backend_pid() AND l.granted AND c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p') GROUP BY 1`)).rows.map((r) => [r.t, r.mode]));
+    try {
+      await runner.query('BEGIN');
+      const end = MIGRATION_SQL.indexOf('END $$;') + 'END $$;'.length;
+      await runner.query(MIGRATION_SQL.slice(0, end));
+      const first = await held();
+      const all = (await runner.query(`SELECT DISTINCT table_name::text AS t FROM information_schema.columns JOIN information_schema.tables USING (table_schema, table_name)
+        WHERE table_schema = 'public' AND table_type = 'BASE TABLE' AND (column_name IN ('organization_id', 'org_id') OR table_name IN ('organizations', 'remediation_audit_log', 'scheduled_report_executions'))`)).rows.map((r) => r.t);
+      const changed = [...POLICED, ...FOLLOWERS, 'aws_accounts', 'aws_account_ref_key'];
+      expect(first).toEqual({ ...Object.fromEntries(all.map((t) => [t, 'AccessShareLock'])), ...Object.fromEntries(changed.map((t) => [t, 'AccessExclusiveLock'])) });
+      await runner.query(MIGRATION_SQL.slice(end));
+      expect(await held()).toEqual(first);
+    } finally {
+      await runner.query('ROLLBACK').catch(() => undefined);
+      await runner.end();
+    }
+  }, 30_000);
 });
 
 describe(`${NAME}: the 5 s cap`, () => {
@@ -174,8 +233,17 @@ describe(`${NAME}: applied to existing data, used, rolled back`, () => {
     await q(`INSERT INTO cost_analysis_runs (organization_id, status, started_at, source) VALUES ($1, 'completed', now(), 'manual')`, [organization]);
     await q(`INSERT INTO risk_score_history (organization_id, snapshot_date, overall_score, grade, encryption_score, public_access_score, backup_score, compliance_score, resource_management_score, total_resources) VALUES ($1, '2026-01-01', 80, 'B', 1, 1, 1, 1, 1, 1)`, [organization]);
     await q(`INSERT INTO organization_security_hub_state (organization_id, capability_status, last_sync_status) VALUES ($1, 'ERROR', 'RUNNING')`, [organization]);
+    await q(`WITH f AS (INSERT INTO compliance_frameworks (organization_id, name, framework_type) VALUES ($1, 'v1a', 'custom') RETURNING id)
+      INSERT INTO compliance_scans (organization_id, framework_id, scan_type, status) SELECT $1, id, 'manual', 'completed' FROM f`, [organization]);
+    await q(`INSERT INTO cost_finding_detections (organization_id, resource_id, issue, outcome) VALUES ($1, $2, 'idle', 'unknown')`, [organization, n]);
+    await q(`INSERT INTO framework_evaluation_runs (organization_id, framework, applicability, applicability_reason_code, evaluator_version, status) VALUES ($1, 'cis', 'enabled', 'x', '1', 'running')`, [organization]);
+    await q(`INSERT INTO resource_health_evaluation_runs (organization_id, status, source, evaluator_version, evaluation_range) VALUES ($1, 'running', 'x', '1', '1h')`, [organization]);
+    await hubFinding(organization, `hub-${n}`, null);
+    await q(`INSERT INTO soc2_control_evaluations (organization_id, criterion_id, disposition_class, evidence_summary, computed_at) VALUES ($1, 'CC6.1', 'A_OBSERVABLE', '{}', now())`, [organization]);
+    await q(`INSERT INTO soc2_evidence_observations (organization_id, criterion_id, resource_type, provenance, result, collected_at, source, explanation) VALUES ($1, 'CC6.1', 's3', 'OBSERVED', 'SUPPORTS', now(), '{}', 'e')`, [organization]);
   };
-  const SEEDED = ['aws_resources', 'cost_recommendations', 'account_security_findings', 'cost_analysis_runs', 'risk_score_history', 'organization_security_hub_state'];
+  /** A row in every one of the thirteen tables with the new column. */
+  const SEEDED = ADDED;
   const connection = (organization: string, account: string, status = 'active') =>
     q(`INSERT INTO aws_accounts (org_id, role_arn, account_id, status, connected_at) VALUES ($1, $2, $3, $4, '2026-01-01')`, [organization, role(account), account, status]);
 
@@ -273,14 +341,84 @@ describe(`${NAME}: applied to existing data, used, rolled back`, () => {
       if (rows.length > 0) holding.push(t);
     }
     expect(holding).toEqual(['resource_discovery_jobs']);
+    // Each of the thirteen new columns is filled here, and holds no twelve digits: anyone's, for any workspace.
+    for (const table of ADDED) {
+      const { rows } = await q(`SELECT count(*) FILTER (WHERE organization_id = $1 AND aws_account_ref IS NOT NULL)::int AS filled, count(*) FILTER (WHERE aws_account_ref ~ '[0-9]{12}')::int AS ids FROM ${table}`, [org.single]);
+      expect([table, rows[0]]).toEqual([table, { filled: 1, ids: 0 }]);
+    }
     expect(await ref(A)).toMatch(/^[a-p]{32}$/);
     expect(await ref(A)).not.toBe(await ref(C));
-    for (const table of ADDED) expect([table, await outcome(`UPDATE ${table} SET aws_account_ref = $2 WHERE organization_id = $1`, [org.single, A])]).toEqual([table, SEEDED.includes(table) ? '23514' : 'allowed 0']);
+    for (const table of ADDED) expect([table, await outcome(`UPDATE ${table} SET aws_account_ref = $2 WHERE organization_id = $1`, [org.single, A])]).toEqual([table, '23514']);
     // The application's role can neither read the key nor try account IDs.
     await as(org.single);
     expect(await outcome('SELECT * FROM aws_account_ref_key')).toBe('42501');
     expect(await outcome('SELECT aws_account_ref($1)', [A])).toBe('42501');
     await asOwner();
+  });
+
+  it('the application\'s role gets a reference only for an account the workspace is connected to, not for any twelve digits', async () => {
+    const current = async (organization: string, account: string): Promise<string | null> => {
+      await as(organization, account);
+      const { rows } = await q('SELECT current_aws_account_ref() AS r');
+      await asOwner();
+      return rows[0].r;
+    };
+    const refA = await ref(A);
+    expect(await current(org.single, A)).toBe(refA);
+    expect(await current(org.single, '')).toBe(refA);
+    // Held by no workspace, by another workspace, or with no workspace: no reference.
+    expect(await current(org.single, C)).toBeNull();
+    expect(await current(org.other, A)).toBeNull();
+    expect(await current(org.never, A)).toBeNull();
+    expect(await current('', A)).toBeNull();
+    // Nor through the column default: the row is refused.
+    await as(org.single, C);
+    expect(await outcome(`INSERT INTO cost_analysis_runs (organization_id, status, started_at, source) VALUES ($1, 'completed', now(), 'manual') RETURNING aws_account_ref`, [org.single])).toBe('42501');
+    await asOwner();
+    // Of the functions it may call, only that one can reach the key.
+    const reaching = (await q(`SELECT proname::text AS f FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND has_function_privilege('devcontrol', oid, 'EXECUTE') AND prosrc ~ '\\maws_account_ref(_key)?\\M' ORDER BY 1`)).rows.map((r) => r.f);
+    expect(reaching).toEqual(['current_aws_account_ref']);
+  });
+
+  it('the GitHub App tables are never touched: not by the migration, not if its backfill list named them, not by the rollback', async () => {
+    const tables = ['github_installations', 'github_install_states', 'pipeline_repositories', 'pipeline_events', 'github_held_deliveries'];
+    await q('SAVEPOINT github');
+    const user = (await q(`INSERT INTO users (email, password_hash, full_name) VALUES ($1, 'x', 'x') RETURNING id`, [`v1a-${process.pid}-${Date.now()}@example.com`])).rows[0].id;
+    await q(`INSERT INTO github_installations (installation_id, organization_id, account_id, account_login, account_type, repository_selection, permissions_state, installer_github_user_id, claimed_by_github_user_id)
+      VALUES (987001, $1, 1, 'x', 'User', 'all', 'expected', 1, 1)`, [org.single]);
+    await q(`INSERT INTO github_install_states (state_hash, organization_id, user_id, expires_at) VALUES (decode(repeat('ab', 32), 'hex'), $1, $2, now() + interval '10 minutes')`, [org.single, user]);
+    await q(`INSERT INTO pipeline_repositories (organization_id, github_repo_id, full_name) VALUES ($1, 987001, 'x/y')`, [org.single]);
+    await q(`INSERT INTO pipeline_events (delivery_id, organization_id, installation_id, event, action, normalizer_version, facts) VALUES (gen_random_uuid(), $1, 987001, 'installation', 'created', 1, '{}')`, [org.single]);
+    await q(`INSERT INTO github_held_deliveries (delivery_id, installation_id, event, action, normalizer_version, facts) VALUES (gen_random_uuid(), 987001, 'installation', 'created', 1, '{}')`);
+    // Any write statement on them fails, even one that matches no row.
+    await q(`CREATE FUNCTION pg_temp.v1a_refuse() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'touched %', TG_TABLE_NAME; END $f$`);
+    for (const t of tables) await q(`CREATE TRIGGER v1a_refuse BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON ${t} FOR EACH STATEMENT EXECUTE FUNCTION pg_temp.v1a_refuse()`);
+    expect(await outcome('UPDATE pipeline_events SET processing_attempts = 1 WHERE false')).toBe('P0001');
+    const state = async () => Object.fromEntries(await Promise.all(tables.map(async (t) => [t, {
+      rows: (await q(`SELECT ctid::text AS at, to_jsonb(t)::text AS r FROM ${t} t ORDER BY 1`)).rows,
+      columns: (await q(`SELECT column_name::text AS c, data_type::text AS d FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1 ORDER BY 1`, [t])).rows,
+      policies: (await q(`SELECT policyname::text AS p, qual, with_check FROM pg_policies WHERE tablename = $1 ORDER BY 1`, [t])).rows,
+    }])));
+    const untouched = await state();
+    for (const t of tables) expect([t, untouched[t].rows.length > 0]).toEqual([t, true]);
+
+    await q(MIGRATION_SQL);
+    expect(await state()).toEqual(untouched);
+    // The skip itself: the same file, with the five added to the list its UPDATE goes through.
+    const from = MIGRATION_SQL.indexOf('DISABLE TRIGGER update_aws_resources_updated_at');
+    const named = MIGRATION_SQL.slice(0, from) + MIGRATION_SQL.slice(from).replace('FOREACH t IN ARRAY ARRAY[', `FOREACH t IN ARRAY ARRAY[${tables.map((t) => `'${t}'`).join(', ')},`);
+    expect(named).not.toBe(MIGRATION_SQL);
+    await q(named);
+    expect(await state()).toEqual(untouched);
+    // Without the skip the UPDATE reaches them. It fails on the missing column (42703), before the refusing trigger,
+    // which is proven on its own above (P0001).
+    await q('SAVEPOINT no_skip');
+    await expect(q(named.replace(/CONTINUE WHEN [^;]*;/, ''))).rejects.toMatchObject({ code: '42703', message: expect.stringContaining('aws_account_ref') });
+    await q('ROLLBACK TO SAVEPOINT no_skip');
+    // The rollback takes no table, column, row or policy of theirs.
+    await q(ROLLBACK_SQL);
+    expect(await state()).toEqual(untouched);
+    await q('ROLLBACK TO SAVEPOINT github');
   });
 
   it('safe to run again', async () => {

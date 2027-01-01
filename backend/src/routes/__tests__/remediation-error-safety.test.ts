@@ -84,12 +84,11 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
-type Action = 'approve' | 'reject' | 'execute' | 'rollback';
-const SERVICE_METHOD: Record<Action, 'approve' | 'reject' | 'execute' | 'rollback'> = {
+type Action = 'approve' | 'reject' | 'execute';
+const SERVICE_METHOD: Record<Action, Action> = {
   approve: 'approve',
   reject: 'reject',
   execute: 'execute',
-  rollback: 'rollback',
 };
 
 function throwFrom(method: keyof RemediationService, error: unknown): void {
@@ -116,7 +115,6 @@ describe('an AWS or database failure is answered with the route\'s fixed message
     ['approve', 400, 'Failed to approve workflow'],
     ['reject', 400, 'Failed to reject workflow'],
     ['execute', 500, 'Failed to execute workflow'],
-    ['rollback', 400, 'Failed to roll back workflow'],
   ];
 
   it.each(cases)('%s: status %i and only the fixed message', async (action, status, message) => {
@@ -210,16 +208,6 @@ describe('self-protection refusals: one fixed sentence; the reason is logged onl
     expect(result.text).not.toMatch(LEAKS);
     expect(loggedFor('execute')[0][1].message).toMatch(/^REMEDIATION_BLOCKED: /);
   });
-
-  it.each(reasons)('rollback answers the same sentence, also 403: %s', async (reason) => {
-    throwFrom('rollback', new Error(reason));
-
-    const result = await act('rollback');
-
-    expect(result.status).toBe(403);
-    expect(JSON.parse(result.text)).toEqual({ success: false, error: SELF_PROTECTION });
-    expect(loggedFor('rollback')[0][1].message).toMatch(/^REMEDIATION_BLOCKED: /);
-  });
 });
 
 describe('refusals written by the service keep their text and status', () => {
@@ -231,13 +219,9 @@ describe('refusals written by the service keep their text and status', () => {
     ['execute', `${ACTION_UNAVAILABLE_PREFIX} EC2 rightsizing remediation is currently unavailable.`, 400],
     ['execute', REGION_UNKNOWN_MESSAGE, 409],
     ['execute', EXECUTION_ROLE_MISSING_MESSAGE, 403],
-    ['rollback', EXECUTION_ROLE_MISSING_MESSAGE, 403],
     ['execute', LEGACY_WORKFLOW_MESSAGE, 409],
-    ['rollback', LEGACY_WORKFLOW_MESSAGE, 409],
     ['execute', PROTECTED_RESOURCE_MESSAGE, 403],
-    ['rollback', PROTECTED_RESOURCE_MESSAGE, 403],
     ['execute', 'No active AWS account configured. Connect an AWS account first.', 500],
-    ['rollback', 'Can only rollback completed workflows', 400],
   ];
 
   it.each(cases)('%s: %s', async (action, message, status) => {
@@ -313,14 +297,5 @@ describe('a refused stop (FP PR 2a) is 403 with the one approved sentence on eve
     expect(response.status).toBe(403);
     expect(JSON.parse(text)).toEqual({ success: false, error: COPY });
     expect(text).not.toMatch(/STOP_NOT_ELIGIBLE|no_finding/);
-  });
-
-  it('rollback is not a stop: an unexpected stop refusal there keeps the route\'s existing 400', async () => {
-    throwFrom('rollback', new Error('STOP_NOT_ELIGIBLE: no_finding'));
-
-    const result = await act('rollback');
-
-    expect(result.status).toBe(400);
-    expect(JSON.parse(result.text)).toEqual({ success: false, error: COPY });
   });
 });

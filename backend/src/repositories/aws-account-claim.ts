@@ -64,6 +64,8 @@ export type ClaimableTable =
  * and match `where` (its parameters start at $2; $1 is the workspace). Run it in
  * the upsert's own transaction, just before it. Returns the account part of that
  * upsert's conflict key (accountKeySql).
+ *
+ * Never a GitHub App table (github_*, pipeline_*), whatever a caller passes: nothing is sent.
  */
 export async function claimUnattributed(
   client: Queryable,
@@ -72,6 +74,7 @@ export async function claimUnattributed(
   where: string,
   params: unknown[]
 ): Promise<AccountKeySql> {
+  if (/^(github|pipeline)_/i.test(table)) return '';
   const key = await accountKeySql(client);
   if (key === '') return key;
   await client.query(

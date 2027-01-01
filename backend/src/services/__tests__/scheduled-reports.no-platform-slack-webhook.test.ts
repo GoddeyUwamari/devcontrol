@@ -11,7 +11,8 @@
  *     them (utils/safe-outbound.ts), by exact line. They name hosts to
  *     accept, not a destination to send to;
  *   - the report-delivery files read only the SMTP settings from the
- *     environment, by name, and import no config module but the database.
+ *     environment, by name, and import no config module but the database
+ *     (and the ones in ALLOWED_CONFIG, each with its reason).
  * A static scan can't prove behaviour; scheduled-reports.slack-delivery.test.ts
  * covers that.
  */
@@ -31,6 +32,11 @@ const REPORT_DELIVERY_FILES = [
   'repositories/scheduled-reports.repository.ts',
 ];
 const ALLOWED_ENV = ['SMTP_HOST', 'SMTP_PASS', 'SMTP_PORT', 'SMTP_USER'];
+/** Other config modules a file may import. Each is held to its reason below. */
+const ALLOWED_CONFIG: Record<string, string[]> = {
+  // The statement that tags a connection with the workspace and AWS account (M8 V1-A): no Slack, webhook, address or environment.
+  'services/scheduled-reports.service.ts': ['../config/aws-account-scope'],
+};
 
 function sourceFiles(dir: string): string[] {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -98,7 +104,13 @@ describe('no platform-level Slack webhook for report delivery', () => {
       .map((m) => m[1])
       .filter((spec) => !/\/config\/database$/.test(spec));
 
-    expect(configImports).toEqual([]);
+    expect(configImports).toEqual(ALLOWED_CONFIG[relative] ?? []);
+  });
+
+  it('the config module allowed above has nothing to do with Slack or webhooks: no such name, no address, no environment, no app import', () => {
+    const source = read('config/aws-account-scope.ts');
+    expect(source).not.toMatch(/slack|webhook|https?:|process\.env|require\(/i);
+    expect([...source.matchAll(/from\s+['"]([^'"]+)['"]/g)].map((m) => m[1])).toEqual(['async_hooks']);
   });
 
   describe('the scan finds what it looks for', () => {

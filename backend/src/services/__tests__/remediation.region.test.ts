@@ -192,7 +192,7 @@ describe('creation binds the resource region', () => {
   });
 });
 
-describe('execute and rollback refuse an unknown region before any AWS call', () => {
+describe('execute refuses an unknown region before any AWS call', () => {
   it.each([
     ['missing', { resource_id: WORKFLOW.resource_id }],
     ['not a region', { resource_id: WORKFLOW.resource_id, region: 'us-west-2-lax-1' }],
@@ -211,20 +211,8 @@ describe('execute and rollback refuse an unknown region before any AWS call', ()
     expect(pool.query.mock.calls.some(([sql]: [string]) => /UPDATE/.test(sql))).toBe(false);
   });
 
-  it('rollback: a missing region -> REMEDIATION_BLOCKED, no credentials, no EC2 call', async () => {
-    const pool = fakePool({ ...WORKFLOW, status: 'completed', action_params: currentWorkflowParams({ resource_id: WORKFLOW.resource_id }) });
-    const service = new RemediationService(pool);
-    const getCreds = jest.spyOn(service as any, 'getAWSCredentials');
-    const ec2Send = jest.spyOn(EC2Client.prototype, 'send');
-
-    await expect(service.rollback(WORKFLOW.id, 'org-region', 'user-1')).rejects.toThrow(/^REMEDIATION_BLOCKED:.*region is unknown/);
-
-    expect(getCreds).not.toHaveBeenCalled();
-    expect(ec2Send).not.toHaveBeenCalled();
-  });
-
-  it.each(['execute', 'rollback'] as const)('%s: a region the inventory contradicts -> REMEDIATION_BLOCKED, no credentials', async (operation) => {
-    const workflow = { ...WORKFLOW, status: operation === 'execute' ? 'approved' : 'completed', action_params: currentWorkflowParams({ resource_id: WORKFLOW.resource_id, region: 'us-east-1' }) };
+  it.each(['execute'] as const)('%s: a region the inventory contradicts -> REMEDIATION_BLOCKED, no credentials', async (operation) => {
+    const workflow = { ...WORKFLOW, status: 'approved', action_params: currentWorkflowParams({ resource_id: WORKFLOW.resource_id, region: 'us-east-1' }) };
     const pool = fakePool(workflow, ['eu-west-1']);
     const service = new RemediationService(pool);
     const getCreds = jest.spyOn(service as any, 'getAWSCredentials');
@@ -236,15 +224,14 @@ describe('execute and rollback refuse an unknown region before any AWS call', ()
   });
 });
 
-describe('execute and rollback bind a missing region from the inventory', () => {
+describe('execute binds a missing region from the inventory', () => {
   const noRegion = currentWorkflowParams({ resource_id: WORKFLOW.resource_id });
-  const statusFor = (operation: 'execute' | 'rollback') => (operation === 'execute' ? 'approved' : 'completed');
 
   function regionUpdates(pool: { query: jest.Mock }) {
     return pool.query.mock.calls.filter(([sql]: [string]) => /SET action_params = jsonb_set\(action_params, '\{region\}'/.test(sql));
   }
 
-  it.each(['execute', 'rollback'] as const)(
+  it.each(['execute'] as const)(
     '%s: one inventory region -> stored on the workflow, then every EC2 call goes to that region',
     async (operation) => {
       const assumeRole = jest.spyOn(platformSts, 'assumeRoleAsPlatform').mockResolvedValue({
@@ -255,7 +242,7 @@ describe('execute and rollback bind a missing region from the inventory', () => 
         regions.push(await this.config.region());
         return ec2Answer(command);
       });
-      const pool = fakePool({ ...WORKFLOW, status: statusFor(operation), action_params: noRegion }, ['eu-west-1']);
+      const pool = fakePool({ ...WORKFLOW, status: 'approved', action_params: noRegion }, ['eu-west-1']);
 
       await new RemediationService(pool)[operation](WORKFLOW.id, 'org-region', 'user-1');
 
@@ -276,11 +263,9 @@ describe('execute and rollback bind a missing region from the inventory', () => 
 
   it.each([
     ['execute', [], REGION_UNKNOWN_MESSAGE],
-    ['rollback', [], REGION_UNKNOWN_MESSAGE],
     ['execute', ['eu-west-1', 'us-east-1'], REGION_AMBIGUOUS_MESSAGE],
-    ['rollback', ['eu-west-1', 'us-east-1'], REGION_AMBIGUOUS_MESSAGE],
   ] as const)('%s: inventory regions %p -> refused, nothing stored, no credentials, no AWS call', async (operation, inventory, message) => {
-    const pool = fakePool({ ...WORKFLOW, status: statusFor(operation), action_params: noRegion }, [...inventory]);
+    const pool = fakePool({ ...WORKFLOW, status: 'approved', action_params: noRegion }, [...inventory]);
     const service = new RemediationService(pool);
     const getCreds = jest.spyOn(service as any, 'getAWSCredentials');
     const ec2Send = jest.spyOn(EC2Client.prototype, 'send');

@@ -152,6 +152,19 @@ export async function findEligibleAwsAccount(
   return selectOne(organizationId, rows, awsAccountId);
 }
 
+/**
+ * The organization's connection `connectionId` while it is eligible, or null. Only
+ * for work already tied to that one connection (a remediation run): how many
+ * others the organization has makes no difference, and none is ever used instead.
+ */
+export async function findEligibleAwsConnection(db: AwsAccountsQueryable, organizationId: string, connectionId: string): Promise<AwsAccountRow | null> {
+  const { rows } = await db.query(
+    `SELECT ${ACCOUNT_COLUMNS} FROM aws_accounts WHERE org_id = $1 AND id = $2 AND ${ELIGIBLE}`,
+    [organizationId, connectionId]
+  );
+  return rows[0] ?? null;
+}
+
 /** The selection rule itself: the chosen account, or exactly one eligible account; none; or a refusal. */
 function selectOne(organizationId: string, rows: AwsAccountRow[], awsAccountId: string | undefined): AwsAccountRow | null {
   const eligible = awsAccountId === undefined ? rows : rows.filter((row) => row.account_id === awsAccountId);

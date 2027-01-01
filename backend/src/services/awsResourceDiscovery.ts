@@ -2462,11 +2462,11 @@ export class AWSResourceDiscoveryService {
           scanDeadline
             ? costOptimizationService.analyzeAllResources(organizationId, scanContext, { signal: scanDeadline.signal, onCall: costPassCalls!.onCall, checkpoint: () => scan.checkpoint() })
             : costOptimizationService.analyzeAllResources(organizationId, scanContext, { checkpoint: () => scan.checkpoint() });
-        const { observations, riRecommendations, riSucceeded, riFailureReason, homeRegion } = await (observer ? observer.inCostPass(analyze) : analyze());
+        const { observations, riRecommendations, riSucceeded, riFailureReason, homeRegion, awsAccountId } = await (observer ? observer.inCostPass(analyze) : analyze());
         // Stopped while it ran (PR 1b, M-2): its answers are incomplete, nothing of it is stored.
         if (scanDeadline?.stoppedDuring('cost')) throw new ScanDeadlineError('cost');
         // The home-listed detectors' rows are reconciled in the region they listed.
-        const costScope = { homeRegion: homeRegion ?? awsClients.region };
+        const costScope = { homeRegion: homeRegion ?? awsClients.region, awsAccountId };
 
         const recommendationsRepo = new CostRecommendationsRepository();
 

@@ -120,6 +120,9 @@ const EXPECTED_CORRECT = [
   'aws_connection_checks',
   // Anomalies PR-1 (admin migration 202612011200); behaviour as devcontrol in cost-anomalies.db.test.ts:
   'cost_anomaly_runs', 'cost_anomaly_days', 'cost_anomaly_status_history', 'cost_anomaly_credit_evidence',
+  // Auto-Remediation PR-1 (admin migration 202612251200); behaviour as devcontrol in remediation-approvals.db.test.ts:
+  'remediation_pause_states', 'remediation_access_roles', 'aws_org_remediation_external_ids', 'remediation_approvals',
+  'remediation_verifications', 'remediation_snapshots', 'remediation_events',
 ];
 
 /** The nine tables of C-G and devcontrol's exact privileges on each, derived from the application's statements. */
@@ -144,6 +147,43 @@ const CREATED_CORRECT_PRIVILEGES: Record<string, string[]> = {
 /** Every table the behaviour block runs as devcontrol. */
 const TOWN_PRIVILEGES: Record<string, string[]> = { ...C_G_PRIVILEGES, ...CREATED_CORRECT_PRIVILEGES };
 const TABLE_PRIVILEGES = ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'];
+
+/**
+ * Remediation PR-1's tables (202612251200: seven it creates, two it extends) are outside the AWS account rule of
+ * 202701031200 (M8 V1-A): founder rulings E1 and E4, 2026-12-31. A pause must reach every account, so none has its policies.
+ * `required`: columns that can't be NULL; `keys`: foreign keys; `checks`: CHECK constraints, word for word. All are read
+ * from the catalog below, so a reason stays true.
+ */
+const ACCOUNT_RULE_EXEMPT: Record<string, { reason: string; required?: string[]; keys?: string[]; checks?: Record<string, string> }> = {
+  remediation_approvals: {
+    reason: 'names its account and connection itself; a trigger refuses any change', required: ['aws_account_id', 'aws_connection_id'],
+  },
+  remediation_access_roles: {
+    reason: 'names its account and connection itself; devcontrol cannot update either', required: ['aws_account_id', 'aws_connection_id'],
+  },
+  remediation_executions: {
+    reason: "names its connection, which a trigger requires to be its approval's", required: ['aws_connection_id', 'approval_id'], keys: ['remediation_executions_approval_fk'],
+  },
+  remediation_step_claims: { reason: "its run's account", required: ['execution_id'], keys: ['remediation_step_claims_execution_org_fk'] },
+  remediation_verifications: { reason: "its run's account", required: ['execution_id'], keys: ['remediation_verifications_execution_fk'] },
+  remediation_snapshots: { reason: "its run's account", required: ['execution_id'], keys: ['remediation_snapshots_execution_fk'] },
+  remediation_pause_states: { reason: 'no account data: one row per workspace, and a pause stops every account' },
+  aws_org_remediation_external_ids: { reason: 'no account data: one External ID per workspace, for all its connections' },
+  remediation_events: {
+    // The connection's own foreign key exists only where aws_accounts was there first, as in production: remediation-execution-migration.test.ts.
+    reason: "its approval's account, or its connection's: a check requires one of the two on every event (202612301200, E1), "
+      + "except a pause and a resume, which are the workspace's",
+    keys: ['remediation_events_approval_fk', 'remediation_events_execution_fk'],
+    checks: {
+      remediation_events_whose: 'CHECK (((approval_id IS NOT NULL) OR (aws_connection_id IS NOT NULL) OR ((event)::text = ANY '
+        + "((ARRAY['pause.paused'::character varying, 'pause.resumed'::character varying])::text[]))))",
+    },
+  },
+};
+
+/** Who names role.checked while remediation_events cannot say which connection it is about. Any mention counts, not only an INSERT. */
+const roleCheckedWriters = (sources: Array<readonly [string, string]>, hasConnectionColumn: boolean): string[] =>
+  hasConnectionColumn ? [] : sources.filter(([, text]) => /role\.checked/.test(text)).map(([name]) => name);
 
 type TableFacts = {
   table: string;
@@ -233,6 +273,58 @@ describe('T-OWN invariant: every tenant table is correct or on the reviewed allo
       const names = [`${r.t}_aws_account_scope`, ...(followers.includes(r.t) ? [] : [`${r.t}_aws_account_scope_insert`])];
       expect(r).toEqual({ t: r.t, names, tenant: true });
     }
+  });
+
+  it("remediation PR-1's nine tables are exempt from the AWS account rule, each for a reason the schema bears out", async () => {
+    const { rows: ofPr1 } = await admin.query(
+      `SELECT c.relname AS t, EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = c.oid AND NOT p.polpermissive) AS ruled FROM pg_class c
+        WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p')
+          AND (starts_with(COALESCE(obj_description(c.oid, 'pg_class'), ''), '[202612251200_create_remediation_approvals]')
+               OR c.relname IN ('remediation_executions', 'remediation_step_claims'))`
+    );
+    expect(ofPr1.map((r) => r.t).sort()).toEqual(Object.keys(ACCOUNT_RULE_EXEMPT).sort());
+    expect(ofPr1).toHaveLength(9);
+    expect(ofPr1.filter((r) => r.ruled)).toEqual([]);
+
+    const { rows: columns } = await admin.query(
+      `SELECT attrelid::regclass::text || '.' || attname AS c FROM pg_attribute WHERE attrelid = ANY ($1::regclass[]) AND attnotnull AND NOT attisdropped`,
+      [Object.keys(ACCOUNT_RULE_EXEMPT)]
+    );
+    const { rows: keys } = await admin.query(
+      `SELECT conrelid::regclass::text || '.' || conname AS k FROM pg_constraint WHERE conrelid = ANY ($1::regclass[]) AND contype = 'f' AND convalidated`,
+      [Object.keys(ACCOUNT_RULE_EXEMPT)]
+    );
+    const { rows: checks } = await admin.query(
+      `SELECT conrelid::regclass::text || '.' || conname || ' ' || pg_get_constraintdef(oid) AS k FROM pg_constraint WHERE conrelid = ANY ($1::regclass[]) AND contype = 'c' AND convalidated`,
+      [Object.keys(ACCOUNT_RULE_EXEMPT)]
+    );
+    for (const [table, { required = [], keys: named = [], checks: stated = {} }] of Object.entries(ACCOUNT_RULE_EXEMPT)) {
+      expect(columns.map((r) => r.c)).toEqual(expect.arrayContaining(required.map((c) => `${table}.${c}`)));
+      expect(keys.map((r) => r.k)).toEqual(expect.arrayContaining(named.map((k) => `${table}.${k}`)));
+      expect(checks.map((r) => r.k)).toEqual(expect.arrayContaining(Object.entries(stated).map(([name, definition]) => `${table}.${name} ${definition}`)));
+    }
+  });
+
+  it('nothing writes role.checked while remediation_events has no aws_connection_id', async () => {
+    const { rows: column } = await admin.query(
+      `SELECT 1 FROM pg_attribute WHERE attrelid = 'public.remediation_events'::regclass AND attname = 'aws_connection_id' AND NOT attisdropped`
+    );
+    // Code that runs: the application, its scripts, and the functions stored in the database.
+    const backend = path.join(__dirname, '../../..');
+    const files = (dir: string): string[] => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+      e.isDirectory() ? (['__tests__', 'node_modules'].includes(e.name) ? [] : files(path.join(dir, e.name)))
+        : /\.(ts|js|cjs|mjs|sql|sh)$/.test(e.name) && !/\.test\.[jt]s$/.test(e.name) ? [path.join(dir, e.name)] : []);
+    const code = ['src', 'scripts', '../scripts'].flatMap((d) => files(path.join(backend, d)))
+      .map((f) => [path.relative(backend, f), fs.readFileSync(f, 'utf8')] as const);
+    const { rows: functions } = await admin.query(`SELECT 'function ' || proname AS name, prosrc FROM pg_proc WHERE pronamespace = 'public'::regnamespace`);
+    const sources = [...code, ...functions.map((r) => [r.name, r.prosrc] as const)];
+    expect(sources.map(([name]) => name)).toEqual(expect.arrayContaining(
+      ['src/repositories/remediation-approvals.repository.ts', 'scripts/purge-remediation-records.js', 'function remediation_purge']));
+    expect(roleCheckedWriters(sources, column.length === 1)).toEqual([]);
+
+    const writer = ['writer.ts', "insertEvent(db, organizationId, { event: 'role.checked', actor })"] as const;
+    expect(roleCheckedWriters([writer], false)).toEqual(['writer.ts']);
+    expect(roleCheckedWriters([writer], true)).toEqual([]);
   });
 
   it('allowlisted superuser-owned tables still have row level security and tenant-keyed policies', () => {

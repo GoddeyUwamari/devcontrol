@@ -236,6 +236,15 @@ const INVENTORY: Record<string, Entry> = {
       { file: 'jobs/grace-period-enforcement.job.ts', pattern: /UPDATE organizations o[\s\S]{0,400}\$\{DEMO_EXCLUSION_SQL\}/, why: 'the UPDATE applies the helper' },
     ],
   },
+  'jobs/remediation-execution.job.ts': {
+    deleted: { status: 'exception', reason: 'A run going when its workspace closes must be ended honestly (founder decision D-9): the worker marks it stopped_by_disconnect in the database, and calls no AWS (services/remediation-execution/runner.ts, tested in remediation-execution.db.test.ts).' },
+    status: 'excluded', jobClass: 'RemediationExecutionJob', selection: ['repositories/remediation-execution.repository.ts'],
+    reason: 'Auto-Remediation PR-2: moves on the remediation runs that are due; the runs come from listDueRuns.',
+    evidence: [
+      { file: 'jobs/remediation-execution.job.ts', pattern: /listDueRuns\(db, RUNS_PER_TICK\)/, why: 'the worker visits the runs listDueRuns selects' },
+      { file: 'repositories/remediation-execution.repository.ts', pattern: /FROM remediation_due_runs\(\$1\) r JOIN organizations o ON o\.id = r\.organization_id WHERE \$\{DEMO_EXCLUSION_SQL\}/, why: 'the selection applies the helper' },
+    ],
+  },
   'jobs/github-app-events.job.ts': {
     deleted: { status: 'excluded', evidence: [
       { file: 'jobs/github-app-events.job.ts', pattern: /run === 'retry' \? `\$\{ACTIVE_WORKSPACE_SQL\} AND \$\{DEMO_EXCLUSION_SQL\}` : DEMO_EXCLUSION_SQL/, why: 'the retry selection applies the rule; the cleanup is a reviewed exception (retention is a promise about stored data)' },

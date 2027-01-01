@@ -104,6 +104,8 @@ Currently: **`202608221231_enable_rls_on_anomaly_rules.sql`**,
 **`202612091200_create_platform_feature_switches.sql`**,
 **`202612091400_add_discovery_job_region_history.sql`**,
 **`202612141200_add_aws_connection_checks_compute_optimizer_readiness.sql`**,
+**`202612251200_create_remediation_approvals.sql`**,
+**`202612301200_remediation_execution.sql`**,
 **`202701031200_add_aws_account_scope.sql`**, and
 **`202701061200_add_snapshot_connection_fk.sql`**.
 
@@ -1736,6 +1738,129 @@ superuser that owns `aws_connection_checks` (the same preflight as the apply
 file), the column and both constraints carry the marker, and the original CHECK
 name is free.
 
+## Classification -- `202612251200_create_remediation_approvals.sql`
+
+Auto-Remediation PR-1. Creates seven tenant tables, postgres-owned, with row
+level security enabled and forced and one tenant policy each:
+`remediation_pause_states`, `remediation_access_roles`,
+`aws_org_remediation_external_ids`, `remediation_approvals`,
+`remediation_verifications`, `remediation_snapshots` and `remediation_events`.
+It also extends `remediation_executions` and `remediation_step_claims`
+(`202611051200`), which have had no writer: one run per approval, ever, and only
+the two known AWS steps. Triggers refuse any change to what a run or a step claim
+belongs to, and `devcontrol` may update only their status and timestamp columns
+(it had UPDATE on every column; the rollback gives that back). A new run must be
+`running` and use its approval's AWS connection. A recorded verification result
+cannot be changed, and `devcontrol` cannot update a verification at all.
+
+**`devcontrol` can DELETE from none of them.** Its exact privileges are listed at
+the top of the file, and the self-check refuses to commit if any differ.
+Approvals are immutable by trigger: only their status moves forward, and
+`approved_by` may become NULL when that user's row is deleted. The database clock
+sets the 24-hour expiry.
+
+**New role: `devcontrol_remediation_purge`** (`NOLOGIN BYPASSRLS`): SELECT and
+DELETE on the nine remediation tables, `organizations (id, deleted_at)`, and
+nothing else. It is created once per server. A role of that name with other
+attributes is refused. `devcontrol` is not a member of it.
+
+**Retention.** `remediation_purge(mode, limit)` is the only thing that deletes
+these rows, and runs only as that role. It removes an approval with everything
+linked to it two years after the approval was created, and a closed workspace's
+rows from 7 days after `organizations.deleted_at`. `dry_run` counts and changes
+nothing. It asks `remediation_purge_is_held(organization)` first, the hook for
+legal holds (always false today). An operator runs it once a day with
+`backend/scripts/purge-remediation-records.js`: `REMEDIATION_PURGE_MODE` is
+`dry_run` unless set, and exit code 2 is the day-25 alert. It must be set to
+`delete` before `REMEDIATION_APPROVALS_ENABLED` is turned on.
+
+It refuses, with nothing applied, as a non-superuser, when a new table exists,
+when an extended table is missing, unmarked or **holds any row**, or when
+`202611141200_demo_workspace_foundation` is not applied. One transaction, as
+`postgres`, 3 s lock timeout; ACCESS EXCLUSIVE on the two empty tables.
+
+**Safe in either order with the release.** Until it is applied, the new routes
+answer 503. The flag is off, and only pausing is reachable without it.
+
+### Rollback
+
+`202612251200_create_remediation_approvals_rollback.sql`, manual only, as
+`postgres`, in one transaction, **before** the rollbacks of
+`202611141200_demo_workspace_foundation` and `202611051200_aws_disconnect_expand`:
+
+```bash
+psql -v ON_ERROR_STOP=1 --single-transaction -d <database> \
+  -f 202612251200_create_remediation_approvals_rollback.sql
+```
+
+It refuses, with nothing changed, while any of the seven tables holds a row
+(they are customers' history, and a pause is a safety setting) or an object has
+no marker. It restores the two extended tables exactly, never uses `CASCADE`,
+and deletes the `schema_migrations` row. The role stays, with no privilege left
+in this database, because roles belong to the whole server.
+
+## Classification -- `202612301200_remediation_execution.sql`
+
+Auto-Remediation PR-2. **Requires `202612251200_create_remediation_approvals`.**
+No new table and no backfill. On that migration's tables it:
+
+- adds `lease_token`, `lease_expires_at` and `next_run_at` to
+  `remediation_executions`, for the background worker that carries a run;
+- lets `devcontrol` UPDATE what PR-1 withheld because nothing wrote it: the two
+  check results and the three columns above, a step claim's `aws_request_id`, and
+  a verification's progress and result. Still no DELETE anywhere;
+- replaces the three guards, so the database itself refuses a snapshot or a stop
+  whose checks did not pass or are over 60 seconds old, a stop without a completed
+  snapshot, a second outcome for a step, any change to how a run ended, a
+  verification without a stop, and `stopped_by_devcontrol` without an accepted
+  and verified stop. A run is inserted without a result and a step claim without
+  an answer, so neither can be written ready-made;
+- adds `remediation_due_runs(limit)`, `SECURITY DEFINER`: ids of the runs due for
+  the worker, across workspaces (each one's first before any one's second), and
+  nothing else. EXECUTE for `devcontrol` only;
+- adds `aws_connection_id` to `remediation_events` (E1): the AWS connection an
+  event is about when it has no approval, with a foreign key to
+  `aws_accounts (id, org_id)`, so it is one of the same workspace. A check then
+  requires an approval or a connection on every event except `pause.paused` and
+  `pause.resumed`. The key has no `ON DELETE`: a connection that this history
+  names can't be deleted before the history is (`remediation_purge`). Where
+  `aws_accounts` doesn't exist (CI's bootstrap) the key is skipped with a notice;
+- adds the trigger `remediation_approval_account` (E2): a new approval is refused
+  unless its `aws_account_id` is the account of its `aws_connection_id`, in its
+  workspace. `202612251200` already refuses any later change of either.
+
+It refuses, with nothing applied, as a non-superuser, when the guards are missing
+or not marked by `202612251200`, when its function already exists, when
+`aws_accounts` lacks the index `202611111200` puts on it, when an approval already
+stored names another account than its connection's (the message says how many), or
+when an event already stored has no approval and is not a pause or a resume. One
+transaction, as `postgres`, 5 s lock timeout and 5 s statement timeout. After its
+read-only checks it takes every table lock, briefly: SHARE ROW EXCLUSIVE on
+`aws_accounts` (it can still be read), then in one statement ACCESS EXCLUSIVE on
+`remediation_approvals`, `remediation_executions`, `remediation_step_claims`,
+`remediation_verifications` and `remediation_events`, in that order. The rollback does the same, with ACCESS
+EXCLUSIVE on `aws_accounts` too, because it drops the foreign key.
+Because the two timeouts are equal, a run blocked by another session reports
+`canceling statement due to statement timeout`, not a lock timeout. It means the
+same: a lock was not free within 5 s and nothing was applied. Try again later.
+
+**Apply it before either remediation flag is turned on**:
+`REMEDIATION_APPROVALS_ENABLED` or `ENABLE_AUTOMATED_REMEDIATION`. Either order
+with the release is safe while both are off: until it is applied the worker logs
+that it is idle, and pausing and resuming work as before.
+`REMEDIATION_APPROVALS_ENABLED` is the flag that opens the remediation role
+routes: with it on and this migration not applied, setting up, checking or
+removing the remediation role fails, with nothing stored, because its history
+needs the new column.
+
+### Rollback
+
+`202612301200_remediation_execution_rollback.sql`, manual only, as `postgres`, in
+one transaction, **before** `202612251200`'s rollback. It refuses while any run
+exists, or any event that names a connection (one is written as soon as an owner
+sets up the role), restores the three guards, the trigger and the grants exactly, never uses
+`CASCADE`, and deletes the `schema_migrations` row.
+
 ## Classification -- `202701031200_add_aws_account_scope.sql`
 
 **The AWS account on every AWS-derived row, enforced by the database (M8 V1-A).**
@@ -1763,28 +1888,39 @@ after, and through a rollback of one or both, and no order shows an account ID
    `rows_before_connection`, above zero in report 2: stop and ask the founder.
 2. Confirm that no login role other than `devcontrol` and superusers reads these
    tables: it could not call the scope functions, and its queries would fail.
-3. Apply. All locks are taken at the start, 5 s in total; a timeout applies
-   nothing. Retry at most twice.
+3. Apply. Every table it reads or writes is locked at the start, 5 s in total,
+   and none later. Every statement after that has the same 5 s limit. A timeout
+   applies nothing. While waiting for a lock (the first statement): retry at most
+   twice. In the backfill: don't retry, see "How long".
 4. Deploy the release.
 
-**How long.** After the locks, every page and job that reads these tables waits
-until the commit, and nothing limits that time.
+**Who can turn an account ID into its reference.** `aws_account_ref()` and the
+key are `postgres` only. The application role gets a reference only for an
+account that the workspace it is tagged with has a connection row for. That is
+no barrier against someone who runs SQL as that role. Two ways are left, both
+accepted: it can add a connection row for an account no workspace holds yet, as
+connecting an account must, and ask; and it can tag itself as another workspace
+and read that workspace's reference, without adding a row. The reference
+protects what the application returns to people.
 
-| Rows in the tables it reads | Review, PG 16 / PG 14 | Fix round, PG 16 / PG 14 |
+**How long.** After the locks, every page and job that reads one of the 21
+changed tables or `aws_accounts` waits until the commit. The other tables with a
+workspace column are only read: pages and jobs go on using them. No statement may
+run for more than 5 s, and the whole backfill is one statement. Longer than that,
+and everything is rolled back.
+
+| Rows in the tables it reads | Total, PG 16 / PG 14 | Backfill, PG 16 / PG 14 |
 |---|---|---|
-| about 6,700 (1x, production-like) | 0.16 s | 0.4 s / 0.5 s |
-| about 67,000 (10x) | not measured | 4 s / 4 s |
-| about 667,000 (100x) | 12.7 s / 18.6 s | 45 s / 44 s |
+| about 6,700 (1x, production-like) | 0.7 s / 0.8 s | 0.5 s / 0.6 s |
+| about 33,000 (5x) | 3.0 s / 2.8 s | 2.6 s / 2.4 s |
+| about 67,000 (10x) | refused at 5 s / 5.3 s | over 5 s / 4.7 s |
 
-Both filled 10 of the 14 stamped tables plus the audit logs (the earlier
-"4.5 s at 100 times" filled only 5). The columns differ because the rows do: on
-the fix round's rows the version the review measured takes 2.9 s at 10x, this
-one 3.9 s. The rest is the wider search for traces of another account.
-
-It grows with the number of rows. At today's size it is not a concern. From
-about 10x (4 s) apply it in a quiet hour; from about 50x (20 s or more)
-requests may start to time out, so move the backfill out of this transaction
-first. Count the rows before applying if this waits for long.
+It grows with the number of rows, and with what they hold: a row with any other
+12-digit number in it, a byte count for example, takes far longer to read. With
+one in every row, about 67,000 rows are refused on both versions. The Q-3 check
+reads the same tables with the same pattern, so if it is slow on production, this
+will be too. When the backfill is refused, or from about 5x, move it out of this
+transaction first.
 
 **Changing a workspace's AWS account in place (by hand; the app has no such
 switch), until V1-D drops today's keys:** in the same transaction, set

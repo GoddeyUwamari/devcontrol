@@ -19,7 +19,7 @@
 export const AWS_IDLE_ESTIMATE_KEY = 'aws_idle_estimate';
 /** C4b-on: AWS's over-provisioned evidence on a low-activity finding. Served under §5 rule (d) only. */
 export const AWS_RIGHTSIZING_SIGNAL_KEY = 'aws_rightsizing_signal';
-/** C4b-on: { aws_account_id, identity, fingerprint }, for matching on the server. NEVER served (FD-2). */
+/** C4b-on: { aws_account_id, identity, fingerprint } (services/ec2-finding-family.ts), for matching on the server. NEVER served (FD-2). */
 export const C4B_SERVER_IDENTITY_KEY = 'c4b_server_identity';
 /** C4b-on: the default figure and basis an AWS figure replaced, for an exact restore. NEVER served (§14a). */
 export const F1_DEFAULT_KEY = 'f1_default';

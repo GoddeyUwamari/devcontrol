@@ -128,8 +128,11 @@ describe('D14: only the sweep and the SLO check pass the option; no application 
       `${path.join('services', 'cost-optimization.service.ts')}: .createClients(organizationId, { computeOptimizer: true })`,
       `${path.join('services', 'scan-context.ts')}: .createClients(organizationId, { computeOptimizer: true })`,
     ].sort())
+    // Auto-Remediation PR-2 (review M-1): its one call passes only a signal that cancels the AssumeRole at the read time limit.
+    const CANCEL_OPTION = /\.createClients\(organizationId, \{ abortSignal \}\)$/
+    expect(others.filter((call) => CANCEL_OPTION.test(call))).toEqual([`${path.join('services', 'remediation-approvals', 'service.ts')}: .createClients(organizationId, { abortSignal })`])
     // A comment may name createClients(); no call anywhere else has a second (options) argument.
-    for (const call of others.filter((c) => !SCAN_OPTION.test(c))) expect(call).not.toMatch(/\.createClients\([^)]*,[^)]*\)$/)
+    for (const call of others.filter((c) => !SCAN_OPTION.test(c) && !CANCEL_OPTION.test(c))) expect(call).not.toMatch(/\.createClients\([^)]*,[^)]*\)$/)
     expect(others.filter((call) => /\.createClients\(organizationId\)$/.test(call)).length).toBeGreaterThan(3)
   })
 

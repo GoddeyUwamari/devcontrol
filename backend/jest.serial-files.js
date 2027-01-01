@@ -40,9 +40,11 @@ const path = require('path');
 const SERIAL_TEST_FILES = [
   'src/__tests__/job-demo-exclusion.test.ts',
   'src/controllers/__tests__/newsletter-subscribe.test.ts',
+  'src/repositories/__tests__/c4b-on-6-identity.db.test.ts',
   'src/repositories/__tests__/framework-evaluations.repository.test.ts',
   'src/repositories/__tests__/weekly-summary-we2-reads.db.test.ts',
   'src/routes/__tests__/aws-account-in-use.production-constraints.test.ts',
+  'src/routes/__tests__/c4b-on-6-boundary.test.ts',
   'src/routes/__tests__/services-coverage.test.ts',
   'src/services/__tests__/anomaly-rules-rls-migration.test.ts',
   'src/services/__tests__/aws-account-rollout.db.test.ts',
@@ -74,6 +76,8 @@ const SERIAL_TEST_FILES = [
   'src/services/__tests__/multi-region-scan-foundation-migration.test.ts',
   'src/services/__tests__/optimization-rule-config.service.test.ts',
   'src/services/__tests__/platform-feature-switches-migration.test.ts',
+  'src/services/__tests__/remediation-approvals-migration.test.ts',
+  'src/services/__tests__/remediation-execution-migration.test.ts',
   'src/services/__tests__/remediation.account-agreement.db.test.ts',
   'src/services/__tests__/resource-health-evaluations-migration.test.ts',
   'src/services/__tests__/resource-telemetry-observations-migration.test.ts',
@@ -83,6 +87,8 @@ const SERIAL_TEST_FILES = [
   'src/services/__tests__/transfer-tenant-table-ownership-migration.test.ts',
   'src/services/__tests__/trial-migration.test.ts',
   'src/services/__tests__/users-previous-login-at-migration.test.ts',
+  // Replaces the legal-hold hook, and calls the remediation purge, which covers every workspace.
+  'src/services/__tests__/remediation-purge.db.test.ts',
   // Not schema changes: they call the global held-delivery purge (see above).
   'src/services/github-app/__tests__/github-app-claim.db.test.ts',
   'src/services/github-app/__tests__/github-app-installer-retention.db.test.ts',

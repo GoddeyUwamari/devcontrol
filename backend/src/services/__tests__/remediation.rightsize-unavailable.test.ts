@@ -131,40 +131,25 @@ describe('rightsize_instance is unavailable in RemediationService', () => {
     const pool = makeFakePool(RIGHTSIZE_WORKFLOW);
     const service = new RemediationService(pool);
     const getCreds = jest.spyOn(service as any, 'getAWSCredentials');
-    const rightsize = jest.spyOn(service as any, 'rightsizeInstance');
 
     await expect(service.execute('wf-rs', 'org-normal', 'user-1')).rejects.toThrow(/^ACTION_UNAVAILABLE:/);
 
     expect(pool.query).toHaveBeenCalledTimes(1);
     expect(getCreds).not.toHaveBeenCalled();
-    expect(rightsize).not.toHaveBeenCalled();
     expect(ec2Send).not.toHaveBeenCalled();
   });
 
-  it('dispatcher: the action dispatcher itself refuses rightsize_instance -- no EC2 StopInstances, ModifyInstanceAttribute, or StartInstances', async () => {
+  it('dispatcher: the action dispatcher itself refuses rightsize_instance -- no EC2 StopInstances, ModifyInstanceAttribute, or StartInstances; its handler no longer exists', async () => {
     const service = new RemediationService(makeFakePool(RIGHTSIZE_WORKFLOW));
-    const rightsize = jest.spyOn(service as any, 'rightsizeInstance');
+    expect((service as any).rightsizeInstance).toBeUndefined();
     const fakeCreds = { accessKeyId: 'x', secretAccessKey: 'y', sessionToken: 'z', region: 'us-east-1' };
 
     await expect(
       (service as any).dispatchAction('rightsize_instance', fakeCreds, RIGHTSIZE_WORKFLOW.action_params, '', 'wf-rs')
     ).rejects.toThrow(/^ACTION_UNAVAILABLE:/);
 
-    expect(rightsize).not.toHaveBeenCalled();
     expect(mutatingEc2Commands(ec2Send)).toEqual([]);
     expect(ec2Send).not.toHaveBeenCalled();
-  });
-
-  it('rollback: rejects a rightsize_instance workflow -- no credential fetch and no EC2 stop/modify/start', async () => {
-    const pool = makeFakePool({ ...RIGHTSIZE_WORKFLOW, status: 'completed', rollback_available: true });
-    const service = new RemediationService(pool);
-    const getCreds = jest.spyOn(service as any, 'getAWSCredentials');
-
-    await expect(service.rollback('wf-rs', 'org-normal', 'user-1')).rejects.toThrow(/^ACTION_UNAVAILABLE:/);
-
-    expect(getCreds).not.toHaveBeenCalled();
-    expect(mutatingEc2Commands(ec2Send)).toEqual([]);
-    expect(pool.query).toHaveBeenCalledTimes(1);
   });
 
   it('a foreign organization still gets "not found", not a hint about the workflow', async () => {
@@ -208,12 +193,10 @@ describe('other remediation actions are unaffected', () => {
     jest.spyOn(service as any, 'resolveAccount').mockResolvedValue(PLACEHOLDER_ACCOUNT_ROW);
     jest.spyOn(service as any, 'assertNotDevControlInfrastructureByTag').mockResolvedValue(undefined);
     const stop = jest.spyOn(service as any, 'stopInstance').mockResolvedValue({ log: 'stopped', rollbackSnapshotId: 'snap-1', rollbackAvailable: true });
-    const rightsize = jest.spyOn(service as any, 'rightsizeInstance');
 
     await service.execute('wf-stop', 'org-normal', 'user-1');
 
     expect(stop).toHaveBeenCalledTimes(1);
-    expect(rightsize).not.toHaveBeenCalled();
     const completed = pool.query.mock.calls.find(([sql, values]: [string, any[]]) => /UPDATE remediation_workflows/.test(sql) && values[0] === 'completed');
     expect(completed[1]).toEqual(expect.arrayContaining([true, 'snap-1']));
   });
@@ -302,14 +285,6 @@ describe('remediation routes return the unavailable error with the existing { su
     const ec2Send = jest.spyOn(EC2Client.prototype, 'send');
 
     expectUnavailable(await post('/api/remediation/wf-rs/execute'));
-    expect(ec2Send).not.toHaveBeenCalled();
-  });
-
-  it('POST /api/remediation/:id/rollback -> 400, no EC2 command sent', async () => {
-    await serve({ ...RIGHTSIZE_WORKFLOW, status: 'completed' });
-    const ec2Send = jest.spyOn(EC2Client.prototype, 'send');
-
-    expectUnavailable(await post('/api/remediation/wf-rs/rollback'));
     expect(ec2Send).not.toHaveBeenCalled();
   });
 });

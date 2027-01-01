@@ -87,6 +87,8 @@ const COMMAND_TO_IAM: Record<string, CommandEntry> = {
   'client-ec2:DescribeAddressesCommand': read('ec2:DescribeAddresses'),
   'client-ec2:DescribeReservedInstancesCommand': read('ec2:DescribeReservedInstances'),
   'client-ec2:DescribeRegionsCommand': read('ec2:DescribeRegions'),
+  // Remediation approvals: whether an instance type has instance-store disks (SecurityAudit ec2:Describe*).
+  'client-ec2:DescribeInstanceTypesCommand': read('ec2:DescribeInstanceTypes'),
   'client-rds:DescribeDBInstancesCommand': read('rds:DescribeDBInstances'),
   'client-rds:DescribeDBClustersCommand': read('rds:DescribeDBClusters'),
   'client-s3:ListBucketsCommand': read('s3:ListAllMyBuckets'),
@@ -143,6 +145,8 @@ const COMMAND_TO_IAM: Record<string, CommandEntry> = {
   'client-iam:ListAttachedRolePoliciesCommand': read('iam:ListAttachedRolePolicies'),
   'client-iam:ListRolePoliciesCommand': read('iam:ListRolePolicies'),
   'client-iam:GetRolePolicyCommand': read('iam:GetRolePolicy'),
+  // The remediation role's trust policy (Auto-Remediation PR-2, role-check.ts), read with the read role.
+  'client-iam:GetRoleCommand': read('iam:GetRole'),
   'client-cost-explorer:GetCostAndUsageCommand': read('ce:GetCostAndUsage'),
   'client-resource-explorer-2:SearchCommand': read('resource-explorer-2:Search'),
   // Multi-region PR 1 (A5): whether a region has an index, before any Search (ViewOnlyAccess).
@@ -158,11 +162,9 @@ const COMMAND_TO_IAM: Record<string, CommandEntry> = {
   // C4b-on ON-4: the idle read, EC2 instances only.
   'client-compute-optimizer:GetIdleRecommendationsCommand': readV2('compute-optimizer:GetIdleRecommendations'),
 
-  // Remediation (services/remediation.service.ts). It is disabled, and none of
-  // these may ever be allowed by the onboarding role.
-  'client-ec2:StartInstancesCommand': write('ec2:StartInstances'),
+  // Remediation (services/remediation.service.ts, disabled; services/remediation-execution/aws-writes.ts, with the
+  // customer's separate remediation role). None of these may ever be allowed by the onboarding role.
   'client-ec2:StopInstancesCommand': write('ec2:StopInstances'),
-  'client-ec2:ModifyInstanceAttributeCommand': write('ec2:ModifyInstanceAttribute'),
   // TagSpecifications on the snapshot also needs ec2:CreateTags.
   'client-ec2:CreateSnapshotCommand': write('ec2:CreateSnapshot', 'ec2:CreateTags'),
   'client-ec2:DeleteSnapshotCommand': write('ec2:DeleteSnapshot'),
@@ -173,6 +175,8 @@ const COMMAND_TO_IAM: Record<string, CommandEntry> = {
 
   // Sent with DevControl's own identity, never with the customer role.
   'client-sts:AssumeRoleCommand': { actions: ['sts:AssumeRole'], kind: 'platform' },
+  // Proves which account the remediation session is in (platform-sts.ts). AWS needs no permission for it.
+  'client-sts:GetCallerIdentityCommand': { actions: ['sts:GetCallerIdentity'], kind: 'platform' },
 };
 
 /** The only file allowed to construct a 'platform' command. */
@@ -475,7 +479,7 @@ describe('customer role: SDK calls against the policy set', () => {
       .filter(({ action }) => evaluate(statements, action, '*') === 'allowed' || evaluate(statements, action, `arn:aws:ec2:us-east-1:${EXAMPLE_ACCOUNT}:instance/i-0`) === 'allowed')
       .map(({ key, action }) => `${action} (${key})`);
     expect(allowed).toEqual([]);
-    expect(entriesOfKind('remediation-write').length).toBe(10);
+    expect(entriesOfKind('remediation-write').length).toBe(8);
   });
 
   it('no Allow statement names a remediation write action, at any resource scope', () => {

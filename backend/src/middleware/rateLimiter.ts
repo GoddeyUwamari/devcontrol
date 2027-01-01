@@ -254,6 +254,25 @@ export const remediationExecuteRateLimiter = rateLimit({
 });
 
 /**
+ * Approving a remediation, or checking one, reads the customer's AWS account
+ * several times, so both are limited together, per organization, not per IP.
+ * In-memory: per backend process.
+ */
+export const remediationCheckRateLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000, // 1 hour
+  max: 60,
+
+  standardHeaders: true,
+  legacyHeaders: false,
+
+  keyGenerator: (req: Request) => `remediation-check:${req.user?.organizationId ?? 'unauthenticated'}`,
+
+  handler: (_req: Request, res: Response) => {
+    res.status(429).json({ success: false, error: 'Too many remediation checks in the last hour. Try again later.', retry_after: 3600 });
+  },
+});
+
+/**
  * Rate limiter for the manual weekly summary trigger
  * Each call sends a real email to the organization's owner (and runs Cost
  * Explorer and model calls), so it is limited per organization, not per IP.

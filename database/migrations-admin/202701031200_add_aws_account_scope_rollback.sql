@@ -18,7 +18,10 @@
 -- REFUSES, with nothing changed, when a workspace has more than one active connection, or rows
 -- of more than one account in one of the thirteen tables: without the rule their rows would mix,
 -- and the accounts could not be told apart again. Also when anything is missing or lacks the
--- paired migration's marker. Never CASCADE. Locks as the migration: all at the start, 5 s in total.
+-- paired migration's marker. Never CASCADE.
+--
+-- TIME. All its locks are taken at the start, in 5 s in total. That limit is for the locks only:
+-- unlike the migration's, it is lifted after them, and the work that follows has no time limit.
 
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '5s';

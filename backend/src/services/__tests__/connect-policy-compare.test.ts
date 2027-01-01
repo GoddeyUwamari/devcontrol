@@ -633,7 +633,15 @@ describe('compareRolePolicies, version-aware (role contract v2)', () => {
   });
 });
 
-describe('the IAM commands of the compare are constructed in connect-policy-compare.ts only', () => {
+describe('the IAM commands of the compare are constructed in connect-policy-compare.ts and the remediation role check only', () => {
+  /**
+   * The one other file (founder ruling K-2, 2026-12-30), for these three reads. Reason:
+   * before a stop, DevControl must know that the customer's remediation role holds the
+   * template's one policy and nothing more (Q7), and only these reads can tell.
+   */
+  const ROLE_CHECK = path.join('services', 'remediation-access', 'role-check.ts');
+  const CONSTRUCTS = /new\s+(ListAttachedRolePoliciesCommand|ListRolePoliciesCommand|GetRolePolicyCommand)\s*\(/g;
+
   it('no other non-test backend file constructs them', () => {
     const root = path.join(__dirname, '../..');
     const offenders: string[] = [];
@@ -642,11 +650,17 @@ describe('the IAM commands of the compare are constructed in connect-policy-comp
         const full = path.join(dir, entry.name);
         if (entry.isDirectory()) { if (entry.name !== '__tests__' && entry.name !== 'node_modules') walk(full); continue; }
         if (!entry.name.endsWith('.ts') || full.endsWith(path.join('services', 'connect-policy-compare.ts'))) continue;
-        if (/new\s+(ListAttachedRolePoliciesCommand|ListRolePoliciesCommand|GetRolePolicyCommand)\s*\(/.test(fs.readFileSync(full, 'utf8'))) offenders.push(full);
+        if (fs.readFileSync(full, 'utf8').match(CONSTRUCTS)) offenders.push(path.relative(root, full));
       }
     };
     walk(root);
-    expect(offenders).toEqual([]);
+    expect(offenders).toEqual([ROLE_CHECK]);
+  });
+
+  it('the remediation role check sends each of the three once, and beside them only GetRole', () => {
+    const text = fs.readFileSync(path.join(__dirname, '../..', ROLE_CHECK), 'utf8');
+    expect((text.match(/new\s+\w+Command\s*\(/g) ?? []).map((c) => c.replace(/new\s+|\s*\(/g, '')).sort())
+      .toEqual(['GetRoleCommand', 'GetRolePolicyCommand', 'ListAttachedRolePoliciesCommand', 'ListRolePoliciesCommand']);
   });
 });
 

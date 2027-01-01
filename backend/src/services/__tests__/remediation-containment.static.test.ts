@@ -6,9 +6,11 @@
  *
  *   1. Every AWS SDK command constructed anywhere in backend/src whose verb is
  *      not on an explicit READ-verb list (READ_VERBS below) counts as a write,
- *      and every write is one of the twelve pinned below, all in
- *      remediation.service.ts (plus the one reviewed non-customer exception,
- *      platform STS AssumeRole). Unknown verbs are writes, so a new command
+ *      and every write is one of those pinned below: eight in
+ *      remediation.service.ts, two in the approval path's one executor file
+ *      (services/remediation-execution/aws-writes.ts, Auto-Remediation PR-2),
+ *      and the reviewed non-customer exception, platform STS AssumeRole.
+ *      None starts an instance (Q5). Unknown verbs are writes, so a new command
  *      anywhere (PurgeQueue, SuspendProcesses, ...) fails until it is reviewed
  *      and listed here.
  *   2. In remediation.service.ts, every one of those writes is constructed as
@@ -24,8 +26,9 @@
  *      module in any other form (namespace import, require, dynamic import,
  *      re-export). The frontend has no AWS SDK.
  *   5. The allow-lists themselves: only stop_instance is allowed, and only
- *      CreateSnapshot + StopInstances (execute) and StartInstances (rollback)
- *      may be sent for it.
+ *      CreateSnapshot + StopInstances may be sent for it. There is no rollback.
+ *   6. The executor file: each write sent once by a client that makes one
+ *      attempt, with none of the options that force or skip a shutdown.
  *
  * The runtime behaviour of each gate is tested in
  * remediation-containment.gates.test.ts and
@@ -93,27 +96,30 @@ function writeConstructions(file: string): Array<{ name: string; index: number }
  * grow silently.
  */
 const REVIEWED_NON_CUSTOMER_WRITES = [
-  // Platform credential vending (STS): returns temporary credentials, changes no resource.
+  // Platform credential vending (STS): returns temporary credentials, changes no resource. The read
+  // role, then the two steps of the remediation role.
+  'services/platform-sts.ts: AssumeRoleCommand',
+  'services/platform-sts.ts: AssumeRoleCommand',
   'services/platform-sts.ts: AssumeRoleCommand',
 ];
 
-/** The twelve write constructions that exist today, all in remediation.service.ts (stage-a.md §2.4). */
+/** The approval path's two writes (Auto-Remediation PR-2): the only other customer writes, in this one file. */
+const EXECUTOR = 'services/remediation-execution/aws-writes.ts';
+const EXECUTOR_WRITES = [`${EXECUTOR}: CreateSnapshotCommand`, `${EXECUTOR}: StopInstancesCommand`];
+
+/** The eight write constructions that exist today, all in remediation.service.ts (stage-a.md §2.4). */
 const PINNED_WRITES = [
   'CreateSnapshotCommand', // stop_instance pre-stop root snapshot
   'CreateSnapshotCommand', // delete_unattached_volume safety snapshot (action refused)
   'DeleteSnapshotCommand', // delete_snapshot (action refused)
   'DeleteVolumeCommand', // delete_unattached_volume (action refused)
   'ModifyDBInstanceCommand', // downgrade_rds_instance (action refused)
-  'ModifyInstanceAttributeCommand', // rightsize_instance (action refused)
   'PutBucketLifecycleConfigurationCommand', // enable_s3_lifecycle (action refused)
   'ReleaseAddressCommand', // delete_unused_elasticip (action refused)
-  'StartInstancesCommand', // rollback of stop_instance
-  'StartInstancesCommand', // rightsize_instance restart (action refused)
   'StopInstancesCommand', // stop_instance
-  'StopInstancesCommand', // rightsize_instance stop (action refused)
 ].sort();
 
-describe('1. every mutating AWS command in backend/src is pinned and lives in remediation.service.ts', () => {
+describe('1. every mutating AWS command in backend/src is pinned', () => {
   const files = sourceFiles(BACKEND_SRC);
 
   it('scans a plausible number of source files (the walk itself works)', () => {
@@ -133,11 +139,18 @@ describe('1. every mutating AWS command in backend/src is pinned and lives in re
     }
   });
 
-  it('no file but remediation.service.ts constructs a write command (except the reviewed platform STS call)', () => {
+  it('no file but remediation.service.ts and the executor constructs a write command (except the reviewed platform STS calls)', () => {
     const elsewhere = files
       .filter((file) => file !== SERVICE_FILE)
       .flatMap((file) => writeConstructions(file).map(({ name }) => `${rel(file)}: ${name}`));
-    expect(elsewhere).toEqual(REVIEWED_NON_CUSTOMER_WRITES);
+    expect(elsewhere.sort()).toEqual([...REVIEWED_NON_CUSTOMER_WRITES, ...EXECUTOR_WRITES].sort());
+  });
+
+  it('nothing in backend/src names an EC2 start, terminate, reboot or modify command, or deletes a snapshot outside the refused legacy action', () => {
+    const naming = files.flatMap((file) => Array.from(
+      fs.readFileSync(file, 'utf8').matchAll(/\b(StartInstances|TerminateInstances|RebootInstances|ModifyInstanceAttribute|RunInstances|DeleteSnapshot)Command\b/g)
+    ).map(([name]) => `${rel(file)}: ${name}`));
+    expect([...new Set(naming)]).toEqual(['services/remediation.service.ts: DeleteSnapshotCommand']);
   });
 
   it('remediation.service.ts constructs exactly the pinned writes', () => {
@@ -232,8 +245,8 @@ describe('3. credentials are fetched only behind the execution gate', () => {
     expect(account).toBeGreaterThan(gate);
   });
 
-  it('execute() and rollback() each fetch credentials only through getAWSCredentials, after their own gate', () => {
-    for (const method of ['async execute(', 'async rollback(']) {
+  it('execute() fetches credentials only through getAWSCredentials, after its own gate', () => {
+    for (const method of ['async execute(']) {
       const start = text.indexOf(method);
       const end = text.indexOf('\n  }\n', start);
       const body = text.slice(start, end);
@@ -277,12 +290,12 @@ describe('4. the entry points are the two HTTP routers', () => {
     }
   });
 
-  it('the routers expose exactly the known write paths: remediation execute/rollback/approve/create and execute-remediation', () => {
+  it('the routers expose exactly the known write paths: remediation execute/approve/create and execute-remediation', () => {
     const routes = fs.readFileSync(path.join(BACKEND_SRC, 'routes/remediation.routes.ts'), 'utf8');
     const posts = Array.from(routes.matchAll(/router\.post\(\s*'([^']+)'/g)).map((m) => m[1]).sort();
-    expect(posts).toEqual(['/', '/:id/approve', '/:id/execute', '/:id/reject', '/:id/rollback']);
+    expect(posts).toEqual(['/', '/:id/approve', '/:id/execute', '/:id/reject']);
     const serviceCalls = Array.from(routes.matchAll(/service\.(\w+)\(/g)).map((m) => m[1]).sort();
-    expect(serviceCalls).toEqual(['approve', 'createWorkflow', 'execute', 'getWorkflowWithAudit', 'listWorkflows', 'reject', 'rollback']);
+    expect(serviceCalls).toEqual(['approve', 'createWorkflow', 'execute', 'getWorkflowWithAudit', 'listWorkflows', 'reject']);
 
     const controller = fs.readFileSync(path.join(BACKEND_SRC, 'controllers/cost-recommendations.controller.ts'), 'utf8');
     const controllerCalls = Array.from(controller.matchAll(/remediationService\.(\w+)\(/g)).map((m) => m[1]).sort();
@@ -305,9 +318,27 @@ describe('5. the allow-lists', () => {
     expect(ALLOWED_ACTIONS).toEqual(['stop_instance']);
   });
 
-  it('only stop_instance has writes: CreateSnapshot + StopInstances to execute, StartInstances to roll back', () => {
+  it('only stop_instance has writes: CreateSnapshot + StopInstances to execute, and no other operation', () => {
     expect(Object.keys(ALLOWED_WRITE_COMMANDS)).toEqual(['stop_instance']);
-    expect(ALLOWED_WRITE_COMMANDS.stop_instance?.execute).toEqual(['CreateSnapshotCommand', 'StopInstancesCommand']);
-    expect(ALLOWED_WRITE_COMMANDS.stop_instance?.rollback).toEqual(['StartInstancesCommand']);
+    expect(ALLOWED_WRITE_COMMANDS.stop_instance).toEqual({ execute: ['CreateSnapshotCommand', 'StopInstancesCommand'] });
+  });
+});
+
+describe('6. the approval path\'s executor file', () => {
+  const text = fs.readFileSync(path.join(BACKEND_SRC, EXECUTOR), 'utf8');
+
+  it('one client, one attempt', () => {
+    expect(Array.from(text.matchAll(/new EC2Client\(/g))).toHaveLength(1);
+    expect(text).toMatch(/new EC2Client\(\{ region, credentials: session, maxAttempts: 1 \}\)/);
+  });
+
+  it('never forces, hibernates or skips the shutdown, and stops only the one instance', () => {
+    expect(text).not.toMatch(/\b(Force|Hibernate|SkipOsShutdown)\b/);
+    expect(text).toContain('new StopInstancesCommand({ InstanceIds: [t.instanceId] })');
+  });
+
+  it('only the runner uses it', () => {
+    const using = sourceFiles(BACKEND_SRC).filter((file) => /from\s+['"][^'"]*\/aws-writes['"]/.test(fs.readFileSync(file, 'utf8'))).map(rel);
+    expect(using).toEqual(['services/remediation-execution/runner.ts']);
   });
 });

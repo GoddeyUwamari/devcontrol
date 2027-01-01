@@ -1,17 +1,19 @@
 /**
+ * Rollback was removed in Auto-Remediation PR-2 (Q5): only execute is left to gate.
+ *
  * Remediation containment (PR-0): every gate in front of an AWS write, at the
  * service level. Mock-only: a fake Pool, spied STS/EC2/S3/RDS clients and a
  * spied assumeRoleAsPlatform -- nothing reaches AWS or a database.
  *
  *   A. Kill-switch: only the exact string 'true' enables execution. Unset,
  *      'false', any other casing, padding or truthy-looking value refuses
- *      execute and rollback, for every action, before credentials are fetched,
+ *      execute, for every action, before credentials are fetched,
  *      before any AWS call and before any database write.
  *   B. Allowed actions: only stop_instance. Every other action -- and any
- *      string that is not an action -- is refused at create, approve, execute
- *      and rollback with the kill-switch ON, before credentials or AWS.
+ *      string that is not an action -- is refused at create, approve
+ *      and execute with the kill-switch ON, before credentials or AWS.
  *   C. Self-protection fails closed: with DEVCONTROL_PROD_INSTANCE_ID or
- *      DEVCONTROL_OPERATIONAL_ORG_ID unset or blank, execute and rollback refuse
+ *      DEVCONTROL_OPERATIONAL_ORG_ID unset or blank, execute refuses
  *      before credentials; a matching value blocks whatever its padding.
  *   D. devcontrol:protect (any value, the key in any case or padding) and
  *      App=DevControl block the write after the live tag read; so do an
@@ -23,13 +25,13 @@
  *      their own, sendWrite() sends only the commands listed for the action,
  *      and the kill-switch turned off mid-execution stops the write.
  *   G. Volume deletion (still refused as an action) never deletes when its
- *      safety snapshot fails; a non-stop workflow is never "rolled back".
- *   H. Positive control: with every gate satisfied, a stop and its rollback do
+ *      safety snapshot fails.
+ *   H. Positive control: with every gate satisfied, a stop does
  *      reach the (stubbed) EC2 API -- so the refusals above are not vacuous.
  *   I. No dedicated execution role, no execution (founder ruling 2026-12-01):
  *      the read/connection role is never used to change anything. No
  *      organization has an execution role until PR-1, so with the kill-switch
- *      ON and every other gate satisfied, execute and rollback are still
+ *      ON and every other gate satisfied, execute is still
  *      refused, before credentials, and every chokepoint refuses on its own.
  *
  * Sections A-H test the code behind that last gate step, so their beforeEach
@@ -113,8 +115,7 @@ function workflowRow(overrides: Record<string, unknown> = {}) {
 }
 
 /** The status a workflow must be in for `operation` to proceed past its status check. */
-const statusFor = (operation: 'execute' | 'rollback' | 'approve') =>
-  operation === 'execute' ? 'approved' : operation === 'rollback' ? 'completed' : 'pending_approval';
+const statusFor = (operation: 'execute' | 'approve') => (operation === 'execute' ? 'approved' : 'pending_approval');
 
 /** A Pool answering every read the service makes; records every query. */
 function fakePool(row: Record<string, unknown>) {
@@ -224,7 +225,7 @@ describe('A. kill-switch: only the exact string "true" executes', () => {
   });
 
   const cases = OFF_VALUES.flatMap(([label, value]) =>
-    (['execute', 'rollback'] as const).flatMap((operation) => ALL_ACTIONS.map((action) => [label, value, operation, action] as const))
+    (['execute'] as const).flatMap((operation) => ALL_ACTIONS.map((action) => [label, value, operation, action] as const))
   );
 
   it.each(cases)('flag %s: %s of %s is refused with no credentials, no AWS call and no database write', async (_label, value, operation, action) => {
@@ -264,7 +265,7 @@ describe('B. only stop_instance is allowed (kill-switch ON)', () => {
   );
 
   it.each(
-    REFUSED_ACTIONS.flatMap((action) => (['approve', 'execute', 'rollback'] as const).map((operation) => [operation, action] as const))
+    REFUSED_ACTIONS.flatMap((action) => (['approve', 'execute'] as const).map((operation) => [operation, action] as const))
   )('%s of a stored %s workflow: refused with no credentials, no AWS call and no database write', async (operation, action) => {
     const pool = fakePool(workflowRow({ action_type: action, status: statusFor(operation) }));
 
@@ -300,7 +301,7 @@ describe('C. self-protection fails closed', () => {
   ];
 
   it.each(
-    MISSING.flatMap(([label, env]) => (['execute', 'rollback'] as const).map((operation) => [label, env, operation] as const))
+    MISSING.flatMap(([label, env]) => (['execute'] as const).map((operation) => [label, env, operation] as const))
   )('%s: %s refused before credentials, AWS or any write; the caller sees only the fixed sentence', async (_label, env, operation) => {
     for (const [name, value] of Object.entries(env)) {
       if (value === undefined) delete process.env[name];
@@ -316,7 +317,7 @@ describe('C. self-protection fails closed', () => {
     expect(dbWrites(pool)).toEqual([]);
   });
 
-  it.each(['execute', 'rollback'] as const)('%s: a padded variable still matches the protected instance, even with the kill-switch off', async (operation) => {
+  it.each(['execute'] as const)('%s: a padded variable still matches the protected instance, even with the kill-switch off', async (operation) => {
     delete process.env.ENABLE_AUTOMATED_REMEDIATION;
     process.env.DEVCONTROL_PROD_INSTANCE_ID = `  ${INSTANCE}\n`;
     const pool = fakePool(workflowRow({ status: statusFor(operation) }));
@@ -369,16 +370,7 @@ describe('D. the live tag guard: devcontrol:protect, App=DevControl, unreadable 
     expectNoAwsWrite();
   });
 
-  it.each(PROTECT_TAGS)('rollback: %s -> refused after the tag read, no start', async (_label, tags) => {
-    instanceTags = tags;
-    const pool = fakePool(workflowRow({ status: 'completed' }));
-
-    await expect(new RemediationService(pool, { record: jest.fn() }).rollback('wf-containment', ORG, USER)).rejects.toThrow(PROTECTED_RESOURCE_MESSAGE);
-    expectNoAwsWrite();
-    expect(dbWrites(pool).some((sql) => /rolled_back/.test(sql))).toBe(false);
-  });
-
-  it.each(['execute', 'rollback'] as const)('%s: App=DevControl still blocks', async (operation) => {
+  it.each(['execute'] as const)('%s: App=DevControl still blocks', async (operation) => {
     instanceTags = [{ Key: 'App', Value: 'DevControl' }];
     const pool = fakePool(workflowRow({ status: statusFor(operation) }));
 
@@ -386,7 +378,7 @@ describe('D. the live tag guard: devcontrol:protect, App=DevControl, unreadable 
     expectNoAwsWrite();
   });
 
-  it.each(['execute', 'rollback'] as const)('%s: an instance the lookup does not return is refused (tags unreadable)', async (operation) => {
+  it.each(['execute'] as const)('%s: an instance the lookup does not return is refused (tags unreadable)', async (operation) => {
     instanceTags = null;
     const pool = fakePool(workflowRow({ status: statusFor(operation) }));
 
@@ -431,7 +423,7 @@ describe('E. rows written before PR-0 are never approved, executed or rolled bac
   ];
 
   it.each(
-    LEGACY_PARAMS.flatMap(([label, params]) => (['approve', 'execute', 'rollback'] as const).map((operation) => [label, params, operation] as const))
+    LEGACY_PARAMS.flatMap(([label, params]) => (['approve', 'execute'] as const).map((operation) => [label, params, operation] as const))
   )('%s: %s refused, no credentials, no AWS call, no database write', async (_label, params, operation) => {
     const pool = fakePool(workflowRow({ action_params: params, status: statusFor(operation) }));
 
@@ -494,6 +486,7 @@ describe('F. the chokepoints re-check on their own', () => {
     ['TerminateInstances for a stop', guard(), new TerminateInstancesCommand({ InstanceIds: [INSTANCE] })],
     ['DeleteVolume for a stop', guard(), new DeleteVolumeCommand({ VolumeId: 'vol-0aaaaaaaaaaaaaaaa' })],
     ['StartInstances to execute a stop', guard(), new StartInstancesCommand({ InstanceIds: [INSTANCE] })],
+    ['StartInstances for an operation that no longer exists', guard({}, 'rollback'), new StartInstancesCommand({ InstanceIds: [INSTANCE] })],
     ['StopInstances to roll back a stop', guard({}, 'rollback'), new StopInstancesCommand({ InstanceIds: [INSTANCE] })],
     ['CreateSnapshot to roll back a stop', guard({}, 'rollback'), new CreateSnapshotCommand({ VolumeId: 'vol-0aaaaaaaaaaaaaaaa' })],
   ])('sendWrite() refuses %s without sending it', async (_label, writeGuard, command) => {
@@ -550,7 +543,7 @@ describe('F. the chokepoints re-check on their own', () => {
     const service = new RemediationService(fakePool(workflowRow()), { record: jest.fn() });
 
     await expect((service as any).getAWSCredentials(workflowRow({ action_type: 'delete_snapshot' }), 'execute')).rejects.toThrow(/^ACTION_UNAVAILABLE:/);
-    await expect((service as any).getAWSCredentials(workflowRow({ action_params: { resource_id: INSTANCE } }), 'rollback')).rejects.toThrow(LEGACY_WORKFLOW_MESSAGE);
+    await expect((service as any).getAWSCredentials(workflowRow({ action_params: { resource_id: INSTANCE } }), 'execute')).rejects.toThrow(LEGACY_WORKFLOW_MESSAGE);
     expectNoCredentialsAndNoAws();
   });
 
@@ -592,21 +585,11 @@ describe('F. the chokepoints re-check on their own', () => {
     expect(ec2Commands(DescribeInstancesCommand)).toHaveLength(2);
     expectNoAwsWrite();
   });
-
-  it('rollback: the kill-switch turned off during the tag read stops the start', async () => {
-    onDescribe = () => {
-      process.env.ENABLE_AUTOMATED_REMEDIATION = 'false';
-    };
-    const pool = fakePool(workflowRow({ status: 'completed' }));
-
-    await expect(new RemediationService(pool, { record: jest.fn() }).rollback('wf-containment', ORG, USER)).rejects.toThrow(/^DRY_RUN_MODE:/);
-    expectNoAwsWrite();
-  });
 });
 
 // ─── G ───────────────────────────────────────────────────────────────────────
 
-describe('G. volume deletion and false rollback (stage-a.md R2, R8)', () => {
+describe('G. volume deletion (stage-a.md R2)', () => {
   /** Calls the (refused) volume handler directly, with sendWrite passing straight to the client, to test its own logic. */
   function volumeHandler(snapshot: () => Promise<unknown>) {
     const service = new RemediationService(fakePool(workflowRow()), { record: jest.fn() });
@@ -649,14 +632,6 @@ describe('G. volume deletion and false rollback (stage-a.md R2, R8)', () => {
     ).rejects.toThrow(VOLUME_SNAPSHOT_FAILED_MESSAGE);
     expectNoAwsWrite();
   });
-
-  it.each(REFUSED_ACTIONS)('a completed %s workflow is never "rolled back"', async (action) => {
-    const pool = fakePool(workflowRow({ action_type: action, status: 'completed', rollback_available: true, rollback_snapshot_id: 'snap-0aaaaaaaaaaaaaaaa' }));
-
-    await expect(new RemediationService(pool, { record: jest.fn() }).rollback('wf-containment', ORG, USER)).rejects.toThrow(/^ACTION_UNAVAILABLE:/);
-    expect(dbWrites(pool)).toEqual([]);
-    expectNoCredentialsAndNoAws();
-  });
 });
 
 // ─── H ───────────────────────────────────────────────────────────────────────
@@ -672,17 +647,6 @@ describe('H. positive control: every gate satisfied', () => {
     expect(stops).toHaveLength(1);
     expect(stops[0].input.InstanceIds).toEqual([INSTANCE]);
     expect(pool.query.mock.calls.some(([sql, values]: [string, unknown[]]) => /UPDATE remediation_workflows/.test(sql) && values[0] === 'completed')).toBe(true);
-  });
-
-  it('rollback starts the instance once and records rolled_back', async () => {
-    const pool = fakePool(workflowRow({ status: 'completed' }));
-
-    await new RemediationService(pool, { record: jest.fn() }).rollback('wf-containment', ORG, USER);
-
-    const starts = ec2Commands(StartInstancesCommand);
-    expect(starts).toHaveLength(1);
-    expect(starts[0].input.InstanceIds).toEqual([INSTANCE]);
-    expect(pool.query.mock.calls.some(([sql, values]: [string, unknown[]]) => /UPDATE remediation_workflows/.test(sql) && values[0] === 'rolled_back')).toBe(true);
   });
 
   it('a stop AWS refuses: the audit trail takes a code, never the AWS text (PR-P)', async () => {
@@ -716,7 +680,7 @@ describe('I. no dedicated execution role, no execution (the read role is never u
     }
   });
 
-  it.each(['execute', 'rollback'] as const)(
+  it.each(['execute'] as const)(
     'flag true and every other gate satisfied: %s is still refused, with no credentials, no AWS call and no database write',
     async (operation) => {
       expect(process.env.ENABLE_AUTOMATED_REMEDIATION).toBe('true');
@@ -732,7 +696,7 @@ describe('I. no dedicated execution role, no execution (the read role is never u
     }
   );
 
-  it.each(['execute', 'rollback'] as const)('getAWSCredentials() for %s refuses before reading the account or calling STS', async (operation) => {
+  it.each(['execute'] as const)('getAWSCredentials() for %s refuses before reading the account or calling STS', async (operation) => {
     const pool = fakePool(workflowRow());
 
     await expect((new RemediationService(pool, { record: jest.fn() }) as any).getAWSCredentials(workflowRow(), operation)).rejects.toThrow(
@@ -745,7 +709,6 @@ describe('I. no dedicated execution role, no execution (the read role is never u
   it.each([
     ['execute', new StopInstancesCommand({ InstanceIds: [INSTANCE] })],
     ['execute', new CreateSnapshotCommand({ VolumeId: 'vol-0aaaaaaaaaaaaaaaa' })],
-    ['rollback', new StartInstancesCommand({ InstanceIds: [INSTANCE] })],
   ] as const)('sendWrite() refuses an allow-listed %s write and sends nothing', async (operation, command) => {
     const client = { send: jest.fn() };
 
@@ -868,7 +831,7 @@ describe('E3. own properties only (review N-2): no inherited marker, no prototyp
     expect(isCurrentGenerationWorkflow({ action_params: bare })).toBe(true);
   });
 
-  it.each(['approve', 'execute', 'rollback'] as const)('a row whose marker is only inherited: %s refused as legacy, no credentials, no AWS call, no database write', async (operation) => {
+  it.each(['approve', 'execute'] as const)('a row whose marker is only inherited: %s refused as legacy, no credentials, no AWS call, no database write', async (operation) => {
     const pool = fakePool(workflowRow({ action_params: inheritedMarker(), status: statusFor(operation) }));
 
     const attempt = new RemediationService(pool, { record: jest.fn() })[operation]('wf-containment', ORG, USER);

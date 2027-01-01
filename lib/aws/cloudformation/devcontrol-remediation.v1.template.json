@@ -1,0 +1,112 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "DevControl remediation access (template v1). Optional. One IAM role that can snapshot EBS volumes and stop EC2 instances not tagged devcontrol:protect. It cannot start, terminate, reboot, modify or delete anything.",
+  "Parameters": {
+    "RemediationExternalId": {
+      "Type": "String",
+      "Description": "Your workspace's remediation External ID from DevControl. Keep the value that is filled in.",
+      "AllowedPattern": "^[A-Za-z0-9_-]{32}$"
+    },
+    "RoleName": {
+      "Type": "String",
+      "Default": "DevControlRemediation",
+      "MaxLength": 64,
+      "AllowedPattern": "^DevControlRemediation[A-Za-z0-9_+=,.@-]{0,43}$"
+    }
+  },
+  "Resources": {
+    "DevControlRemediationRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "RoleName": { "Ref": "RoleName" },
+        "Path": "/",
+        "Description": "DevControl remediation (template v1): snapshot a volume, stop an instance. Nothing else.",
+        "MaxSessionDuration": 3600,
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Sid": "DevControlRemediationTrust",
+              "Effect": "Allow",
+              "Principal": { "AWS": "{{PLATFORM_REMEDIATION_PRINCIPAL_ARN}}" },
+              "Action": ["sts:AssumeRole", "sts:SetSourceIdentity"],
+              "Condition": {
+                "StringEquals": { "sts:ExternalId": { "Ref": "RemediationExternalId" } },
+                "Null": { "sts:SourceIdentity": "false" }
+              }
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "DevControlRemediationV1",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Sid": "StopUnprotectedInstances",
+                  "Effect": "Allow",
+                  "Action": "ec2:StopInstances",
+                  "Resource": { "Fn::Sub": "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:instance/*" },
+                  "Condition": { "Null": { "aws:ResourceTag/devcontrol:protect": "true" } }
+                },
+                {
+                  "Sid": "SnapshotSourceVolume",
+                  "Effect": "Allow",
+                  "Action": "ec2:CreateSnapshot",
+                  "Resource": { "Fn::Sub": "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:volume/*" }
+                },
+                {
+                  "Sid": "CreateOnlyTaggedSnapshots",
+                  "Effect": "Allow",
+                  "Action": "ec2:CreateSnapshot",
+                  "Resource": { "Fn::Sub": "arn:${AWS::Partition}:ec2:*::snapshot/*" },
+                  "Condition": {
+                    "StringEquals": { "aws:RequestTag/devcontrol:created-by": "devcontrol-remediation" },
+                    "Null": {
+                      "aws:RequestTag/devcontrol:approval-id": "false",
+                      "aws:RequestTag/devcontrol:instance-id": "false"
+                    },
+                    "ForAllValues:StringEquals": {
+                      "aws:TagKeys": ["devcontrol:created-by", "devcontrol:approval-id", "devcontrol:instance-id"]
+                    }
+                  }
+                },
+                {
+                  "Sid": "TagSnapshotsAtCreation",
+                  "Effect": "Allow",
+                  "Action": "ec2:CreateTags",
+                  "Resource": { "Fn::Sub": "arn:${AWS::Partition}:ec2:*::snapshot/*" },
+                  "Condition": { "StringEquals": { "ec2:CreateAction": "CreateSnapshot" } }
+                },
+                {
+                  "Sid": "NeverStopProtected",
+                  "Effect": "Deny",
+                  "Action": "ec2:StopInstances",
+                  "Resource": "*",
+                  "Condition": { "Null": { "aws:ResourceTag/devcontrol:protect": "false" } }
+                },
+                {
+                  "Sid": "NeverTagAnythingElse",
+                  "Effect": "Deny",
+                  "Action": "ec2:CreateTags",
+                  "Resource": "*",
+                  "Condition": { "StringNotEquals": { "ec2:CreateAction": "CreateSnapshot" } }
+                },
+                {
+                  "Sid": "NothingElse",
+                  "Effect": "Deny",
+                  "NotAction": ["ec2:StopInstances", "ec2:CreateSnapshot", "ec2:CreateTags"],
+                  "Resource": "*"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  "Outputs": {
+    "RemediationRoleArn": { "Value": { "Fn::GetAtt": ["DevControlRemediationRole", "Arn"] } }
+  }
+}

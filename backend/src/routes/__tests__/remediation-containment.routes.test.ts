@@ -11,7 +11,6 @@
  *   POST /api/remediation/:id/approve             (never AWS)
  *   POST /api/remediation/:id/reject              (never AWS)
  *   POST /api/remediation/:id/execute             AWS write path
- *   POST /api/remediation/:id/rollback            AWS write path
  *   POST /api/cost-recommendations/:id/execute-remediation   AWS write path
  *
  * Both execute endpoints share one in-process limiter (10 requests an hour per
@@ -90,7 +89,7 @@ async function workflowCount(): Promise<number> {
   return rows[0].n;
 }
 
-const act = (id: string, action: 'approve' | 'reject' | 'execute' | 'rollback', body: unknown = action === 'reject' ? { reason: 'test' } : {}) =>
+const act = (id: string, action: 'approve' | 'reject' | 'execute', body: unknown = action === 'reject' ? { reason: 'test' } : {}) =>
   sendAs(org.orgId, org.owner, 'POST', `/remediation/${id}/${action}`, body);
 const executeRemediation = (recommendationId: string) =>
   sendAs(org.orgId, org.owner, 'POST', `/cost-recommendations/${recommendationId}/execute-remediation`);
@@ -192,18 +191,6 @@ describe('kill-switch off or malformed: no entry point fetches credentials or ca
     expectNoCredentialsAndNoAws();
   });
 
-  it.each(FLAG_OFF)('POST /:id/rollback with the flag %s: 400 DRY_RUN_MODE, workflow still completed', async (_label, value) => {
-    setFlag(value);
-    const { id } = await insertWorkflow('completed');
-
-    const response = await act(id, 'rollback');
-
-    expect(response.status).toBe(400);
-    expect((await response.json()).error).toMatch(/^DRY_RUN_MODE:/);
-    expect((await workflowRow(id)).status).toBe('completed');
-    expectNoCredentialsAndNoAws();
-  });
-
   it.each(FLAG_OFF)('POST /cost-recommendations/:id/execute-remediation with the flag %s: 400, recommendation ACTIVE', async (_label, value) => {
     setFlag(value);
     const resourceId = instanceId();
@@ -300,7 +287,6 @@ describe('rows written before PR-0 (kill-switch ON)', () => {
   it.each([
     ['approve', 'pending_approval'],
     ['execute', 'approved'],
-    ['rollback', 'completed'],
   ] as const)('%s: 409 with the fixed sentence, row unchanged, no AWS', async (action, status) => {
     const { id } = await insertWorkflow(status, { legacy: true });
     const before = await workflowRow(id);
@@ -342,17 +328,6 @@ describe('devcontrol:protect (kill-switch ON)', () => {
     expect((await workflowRow(id)).status).toBe('failed');
   });
 
-  it('POST /:id/rollback: 403, no start, still completed', async () => {
-    const { id } = await insertWorkflow('completed');
-
-    const response = await act(id, 'rollback');
-
-    expect(response.status).toBe(403);
-    expect((await response.json()).error).toBe(PROTECTED_RESOURCE_MESSAGE);
-    expectNoAwsWrite();
-    expect((await workflowRow(id)).status).toBe('completed');
-  });
-
   it('POST /cost-recommendations/:id/execute-remediation: 403, no stop, recommendation ACTIVE', async () => {
     const resourceId = instanceId();
     await pool.query(
@@ -372,10 +347,10 @@ describe('devcontrol:protect (kill-switch ON)', () => {
 });
 
 describe('self-protection unset (kill-switch ON)', () => {
-  it.each(['execute', 'rollback'] as const)('POST /:id/%s: refused with the fixed sentence, no credentials, no AWS', async (action) => {
+  it.each(['execute'] as const)('POST /:id/%s: refused with the fixed sentence, no credentials, no AWS', async (action) => {
     setFlag('true');
     delete process.env.DEVCONTROL_PROD_INSTANCE_ID;
-    const { id } = await insertWorkflow(action === 'execute' ? 'approved' : 'completed');
+    const { id } = await insertWorkflow('approved');
 
     const response = await act(id, action);
 
@@ -400,17 +375,6 @@ describe('no dedicated execution role (kill-switch ON, every other gate satisfie
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({ success: false, error: EXECUTION_ROLE_MISSING_MESSAGE });
     expect((await workflowRow(id)).status).toBe('approved');
-    expectNoCredentialsAndNoAws();
-  });
-
-  it('POST /:id/rollback: 403 naming the missing execution role, workflow still completed, no credentials, no AWS', async () => {
-    const { id } = await insertWorkflow('completed');
-
-    const response = await act(id, 'rollback');
-
-    expect(response.status).toBe(403);
-    expect(await response.json()).toEqual({ success: false, error: EXECUTION_ROLE_MISSING_MESSAGE });
-    expect((await workflowRow(id)).status).toBe('completed');
     expectNoCredentialsAndNoAws();
   });
 

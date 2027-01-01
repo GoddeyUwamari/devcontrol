@@ -16,7 +16,8 @@
 --   current_aws_account_ref()      the same account as a REFERENCE: 32 letters, no digit, made
 --                                  from the account ID and a random key (aws_account_ref_key,
 --                                  one row, readable by postgres only). Not the account ID, and
---                                  not reversible without the key.
+--                                  not reversible without the key. NULL for an account the
+--                                  workspace has no connection to. See WHO CAN MAKE ONE.
 --   + aws_account_ref VARCHAR(32)  on thirteen tables, nullable, DEFAULT current_aws_account_ref().
 --                                  NULL means "not attributed", never "current".
 --     resource_discovery_jobs      has aws_account_id already: DEFAULT current_aws_account_scope().
@@ -37,6 +38,17 @@
 -- of an account ID. Whatever is stored here can be read by such a release: right after this
 -- file is applied, and again if the code is rolled back. So the account ID is not stored here.
 --
+-- WHO CAN MAKE ONE. The application role can't read the key or call aws_account_ref(). From
+-- current_aws_account_ref(), and so from the column default, it gets the reference of an account
+-- only when the workspace it is tagged with has a connection row (of any status) for that account:
+-- choosing any twelve digits gives NULL. It is NOT a barrier against someone who runs SQL as that
+-- role. Two ways are left, both accepted, both needing SQL access as that role:
+--   it writes connection rows, as connecting an account must, so it can add a connection for an
+--   account no workspace holds yet and ask for its reference;
+--   it chooses the workspace it is tagged with, so it can tag itself as another workspace and read
+--   that workspace's reference, without adding a row.
+-- What the reference protects is what the application returns to people.
+--
 -- With one connection nothing changes: no code sets the setting for it, the scope is that
 -- account, and its rows and any unattributed rows are read, counted and changed as before. The
 -- release running when this is applied keeps working: its INSERTs take the default, and its
@@ -54,10 +66,21 @@
 -- hides and loses nothing. Every other row stays unattributed. Run
 -- scripts/sql/m8_v1a_account_readiness_check.sql on production first.
 --
--- LOCKS. All of them at the start, in one ordered LOCK TABLE, with lock_timeout AND
--- statement_timeout at 5 s: lock_timeout alone is per table. A timeout applies nothing; retry at
--- most twice. Then the work, under ACCESS EXCLUSIVE until commit, with no time limit: see "How
--- long" in database/migrations-admin/README.md.
+-- LOCKS. Every table this file reads or writes, at the start, in one ordered pass (aws_accounts,
+-- then by name) that is one statement; no table is locked later:
+--   ACCESS EXCLUSIVE  the 21 tables it changes: ALTER TABLE and the policies need it.
+--                     aws_accounts, only read: no connection may change while the backfill decides.
+--                     aws_account_ref_key, when this file runs again.
+--   ACCESS SHARE      every other table that belongs to a workspace: the backfill only reads them.
+--                     Pages and jobs go on reading and writing them; only a schema change waits.
+-- A table created after that pass stops the backfill (nothing applied; run it again).
+--
+-- TIME. lock_timeout and statement_timeout are 5 s from the first statement to the last, never
+-- raised. Every statement gets at most 5 s, a DO block being one: taking all the locks is one, and
+-- so is the whole backfill. The transaction as a whole has no limit of its own. A timeout
+-- applies nothing. Waiting for a lock: retry at most twice. In the backfill: the data is too
+-- much for one transaction, and a retry won't help; see "How long" in
+-- database/migrations-admin/README.md.
 --
 -- Safe to run again: every statement is IF NOT EXISTS, OR REPLACE or drop-and-create.
 -- REFUSES (nothing applied) when not run as a superuser, when a table is missing, when an active
@@ -72,23 +95,35 @@
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '5s';
 DO $$
+DECLARE
+  -- The tables this file changes. A missing one fails here, before anything is changed.
+  changed CONSTANT text[] := ARRAY[
+    'account_security_findings', 'aws_resources', 'compliance_check_evaluations', 'compliance_scans', 'cost_analysis_runs',
+    'cost_anomaly_credit_evidence', 'cost_anomaly_days', 'cost_anomaly_runs', 'cost_finding_detections',
+    'cost_recommendations', 'framework_evaluation_reconciliations', 'framework_evaluation_runs',
+    'observability_collection_scopes', 'organization_security_hub_state', 'resource_discovery_jobs',
+    'resource_health_evaluation_runs', 'resource_telemetry_observations', 'risk_score_history', 'security_hub_findings',
+    'soc2_control_evaluations', 'soc2_evidence_observations'];
+  t text;
+  mode text;
 BEGIN
   IF current_setting('is_superuser') <> 'on' THEN
     RAISE EXCEPTION 'run as a superuser (postgres) -- refusing to proceed.';
   END IF;
-  -- A missing table fails here, before anything is changed.
-  EXECUTE 'LOCK TABLE '
-    || CASE WHEN to_regclass('public.aws_accounts') IS NULL THEN '' ELSE 'public.aws_accounts, ' END
-    || 'public.account_security_findings, public.aws_resources, public.compliance_check_evaluations,
-        public.compliance_scans, public.cost_analysis_runs, public.cost_anomaly_credit_evidence, public.cost_anomaly_days,
-        public.cost_anomaly_runs, public.cost_finding_detections, public.cost_recommendations,
-        public.framework_evaluation_reconciliations, public.framework_evaluation_runs, public.observability_collection_scopes,
-        public.organization_security_hub_state, public.resource_discovery_jobs,
-        public.resource_health_evaluation_runs, public.resource_telemetry_observations,
-        public.risk_score_history, public.security_hub_findings, public.soc2_control_evaluations,
-        public.soc2_evidence_observations IN ACCESS EXCLUSIVE MODE';
+  -- The key table is there only when this file runs again.
+  FOR t, mode IN
+    SELECT x.name, CASE WHEN x.name = ANY (changed) OR x.name IN ('aws_accounts', 'aws_account_ref_key') THEN 'ACCESS EXCLUSIVE' ELSE 'ACCESS SHARE' END
+      FROM (SELECT unnest(changed) AS name
+            UNION
+            SELECT k.relname::text FROM pg_class k
+             WHERE k.relnamespace = 'public'::regnamespace AND k.relkind IN ('r', 'p') AND NOT k.relispartition
+               AND (k.relname IN ('aws_accounts', 'aws_account_ref_key', 'organizations', 'remediation_audit_log', 'scheduled_report_executions')
+                    OR EXISTS (SELECT 1 FROM pg_attribute w WHERE w.attrelid = k.oid AND w.attname IN ('organization_id', 'org_id') AND NOT w.attisdropped))) x
+     ORDER BY x.name <> 'aws_accounts', x.name COLLATE "C"
+  LOOP
+    EXECUTE format('LOCK TABLE public.%I IN %s MODE', t, mode);
+  END LOOP;
 END $$;
-SET LOCAL statement_timeout = 0;
 
 DO $$
 DECLARE
@@ -175,7 +210,7 @@ COMMENT ON TABLE public.aws_account_ref_key IS
   '[202701031200_add_aws_account_scope] The secret key of aws_account_ref(). postgres only; never read by the application.';
 
 -- Letters only (a-p for 0-f), so that no reference can hold twelve digits. The application role may
--- not call this one: it could try account IDs.
+-- not call this one: it would answer for any account ID.
 CREATE OR REPLACE FUNCTION public.aws_account_ref(account text) RETURNS varchar
 LANGUAGE plpgsql STABLE STRICT SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE secret text;
@@ -184,10 +219,23 @@ BEGIN
   RETURN left(translate(encode(sha256(convert_to(secret || ':' || account, 'UTF8')), 'hex'), '0123456789abcdef', 'abcdefghijklmnop'), 32);
 END $$;
 
+-- Only for a connection of the tagged workspace, whatever its status: the setting is any twelve
+-- digits, and this must not turn them into a reference (WHO CAN MAKE ONE, above). NULL otherwise:
+-- the policies then show no row and accept none, since the setting is not the workspace's account.
 CREATE OR REPLACE FUNCTION public.current_aws_account_ref() RETURNS varchar
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-  SELECT public.aws_account_ref(public.current_aws_account_scope())
-$$;
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  account text := public.current_aws_account_scope();
+  org     text := NULLIF(current_setting('app.current_organization_id', true), '');
+BEGIN
+  IF account IS NULL OR org IS NULL OR org !~* '^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$' OR to_regclass('public.aws_accounts') IS NULL THEN
+    RETURN NULL;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.aws_accounts a WHERE a.org_id = org::uuid AND a.account_id = account) THEN
+    RETURN NULL;
+  END IF;
+  RETURN public.aws_account_ref(account);
+END $$;
 
 REVOKE ALL ON FUNCTION public.current_aws_account_scope(), public.current_aws_account_ref(), public.aws_account_scope_is_sole(),
   public.aws_account_ref(text) FROM PUBLIC, devcontrol;
@@ -195,7 +243,7 @@ GRANT EXECUTE ON FUNCTION public.current_aws_account_scope(), public.current_aws
 COMMENT ON FUNCTION public.aws_account_ref(text) IS
   '[202701031200_add_aws_account_scope] The reference stored for an AWS account ID. postgres only.';
 COMMENT ON FUNCTION public.current_aws_account_ref() IS
-  '[202701031200_add_aws_account_scope] current_aws_account_scope() as a reference, never the account ID.';
+  '[202701031200_add_aws_account_scope] current_aws_account_scope() as a reference, never the account ID; NULL unless the workspace has a connection to that account.';
 COMMENT ON FUNCTION public.current_aws_account_scope() IS
   '[202701031200_add_aws_account_scope] The AWS account this session works in: app.current_aws_account_id, else the workspace''s only active account, else an error (DC409); NULL with none.';
 COMMENT ON FUNCTION public.aws_account_scope_is_sole() IS
@@ -312,6 +360,7 @@ DECLARE
   t text;
   col text;
   n bigint;
+  locked CONSTANT oid[] := ARRAY(SELECT l.relation FROM pg_locks l WHERE l.pid = pg_backend_pid() AND l.locktype = 'relation');
 BEGIN
   IF to_regclass('public.aws_accounts') IS NULL THEN
     RAISE NOTICE 'aws_accounts does not exist; backfill skipped.';
@@ -334,6 +383,10 @@ BEGIN
      WHERE to_regclass('public.' || x.r) IS NOT NULL
      ORDER BY 1
   LOOP
+    -- Reading it would lock it now, late.
+    IF ('public.' || quote_ident(t))::regclass <> ALL (locked) THEN
+      RAISE EXCEPTION '% was created after the locks were taken -- refusing to proceed; run this again.', t;
+    END IF;
     -- Rows with no 12 digits in a row besides the workspace's own ID can't match: the CASE
     -- skips them before the pattern, which costs about 0.2 ms a row while every page waits.
     EXECUTE format($q$DELETE FROM v1a_sole_accounts s USING v1a_sole_accounts a JOIN public.%I t ON a.org_id = %s
@@ -354,6 +407,8 @@ BEGIN
     'cost_finding_detections', 'cost_recommendations', 'framework_evaluation_runs',
     'organization_security_hub_state', 'resource_discovery_jobs', 'resource_health_evaluation_runs',
     'risk_score_history', 'security_hub_findings', 'soc2_control_evaluations', 'soc2_evidence_observations'] LOOP
+    -- Never a GitHub App table, whatever this list comes to hold: their rows are delivery evidence.
+    CONTINUE WHEN t ~ '^(github|pipeline)_';
     IF t = 'resource_discovery_jobs' THEN
       UPDATE public.resource_discovery_jobs x SET aws_account_id = s.account_id FROM v1a_sole_accounts s WHERE x.organization_id = s.org_id AND x.aws_account_id IS NULL;
     ELSE
