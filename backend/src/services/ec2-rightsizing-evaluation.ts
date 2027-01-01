@@ -279,7 +279,10 @@ export interface RightsizingJudgement {
   lowActivitySignals: Map<string, LowActivitySignal>;
   /** Instances this scan could not decide: their earlier findings are not kept as fresh evidence, and decisions on them stay open. */
   unknownResourceIds: string[];
-  /** How many of them the run counts as unknown: none that only the account's state left undecided (P-1). */
+  /**
+   * How many of them the run counts as unknown: none that only the account's state left undecided (P-1),
+   * and none the low-activity check couldn't check either, which that check already counts (M-1).
+   */
   runUnknownCount: number;
   counts: Ec2RightsizingCheckCounts;
 }
@@ -483,7 +486,8 @@ function judge(input: RightsizingInput, membership: AutoScalingMembership | 'ass
         counts.couldnt_check[verdict.reason] += 1;
         unknownResourceIds.push(instance.instanceId);
         // P-1: what the account's state leaves undecided is one message for the account, not N unknown instances.
-        if (input.read.state === 'available' && verdict.reason !== 'still_analysing') runUnknownCount += 1;
+        // M-1: and an instance the low-activity check couldn't check is in that check's own unknown count, whatever the reason here.
+        if (input.read.state === 'available' && verdict.reason !== 'still_analysing' && outcomeOf(instance)?.kind !== 'couldnt_check') runUnknownCount += 1;
         break;
       case 'flag': {
         const { candidate } = verdict;

@@ -109,7 +109,34 @@ describe('precedence: DevControl\'s outcome x AWS\'s verdict (B3, one finding pe
     expect(result.awsIdle.length).toBe(expected.startsWith('excluded.aws_idle') ? 1 : 0);
     for (const candidate of [...result.awsIdle, ...result.flagged]) expect(candidate.lowActivity).toEqual(outcome);
     expect(result.unknownResourceIds).toEqual(expected.startsWith('couldnt_check') ? [ID] : []);
-    expect(result.runUnknownCount).toBe(result.unknownResourceIds.length);
+    // M-1 (ON-7): an instance the low-activity check couldn't check is counted there, not here again.
+    expect(result.runUnknownCount).toBe(outcome.kind === 'couldnt_check' ? 0 : result.unknownResourceIds.length);
+  });
+
+  describe('M-1: no instance is counted twice in the run\'s unknown total', () => {
+    const RESTARTED: LowActivityOutcome = { kind: 'couldnt_check', reason: 'too_new_or_restarted' };
+    // Every reason decided before, or instead of, idle_unknown: the narrower fix (idle_unknown only) fails these.
+    it.each([
+      ['idle unknown', read({ records: [ec2Record()] }), {}, 'idle_unknown'],
+      ['AWS\'s idle read listed an error for it', read({ idleResourceErrorIdentifiers: [arn()] }), {}, 'aws_idle_error'],
+      ['two idle records that differ', read({ idleRecords: [idleRecord(), idleRecord({ lookBackPeriodInDays: 32 })] }), {}, 'conflicting_records'],
+      ['an idle finding DevControl does not know', read({ idleRecords: [idleRecord({ finding: 'Unused' })] }), {}, 'unrecognized'],
+      ['resized since AWS looked', read({ records: [ec2Record({ idle: 'True', currentInstanceType: 'm5.large' })] }), {}, 'stale_recommendation'],
+      ['an unknown purchase type', read({}), { lifecycle: 'placeholder' }, 'unrecognized'],
+      ['an unknown instance state', read({}), { state: 'placeholder' }, 'unrecognized'],
+    ] as const)('%s: counted once when the low-activity check couldn\'t check it either, and still listed', (_name, awsRead, listed, reason) => {
+      const both = judge(RESTARTED, awsRead, [instance(listed)]);
+      expect(both.counts.couldnt_check[reason]).toBe(1);
+      expect([both.runUnknownCount, both.unknownResourceIds]).toEqual([0, [ID]]);
+      if (reason === 'idle_unknown') return;
+      // Only rightsizing couldn't decide it: nothing else counted it, so this check does.
+      const here = judge(ACTIVE, awsRead, [instance(listed)]);
+      expect([here.runUnknownCount, here.unknownResourceIds]).toEqual([1, [ID]]);
+    });
+
+    it('an instance the low-activity check reported nothing for is still counted', () => {
+      expect(judge(undefined, read({ records: [ec2Record()] })).runUnknownCount).toBe(1);
+    });
   });
 
   it('an instance the low-activity check reported nothing for is one it couldn\'t check, never "not low activity"', () => {
