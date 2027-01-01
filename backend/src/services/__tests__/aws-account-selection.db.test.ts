@@ -445,6 +445,71 @@ describe('the weekly email and scheduled reports', () => {
     await service.executeReport(report);
     expect([generated, counted()]).toEqual([[A, B], 2]);
   });
+
+  /** A due report of `org`, on real tables, and the job's run of it; only generation and delivery are replaced. */
+  async function dueReport(org: string) {
+    // 12 hours from now, so the next run is in the future in any session time zone.
+    const { rows } = await admin.query(
+      `INSERT INTO scheduled_reports (organization_id, name, report_type, schedule_type, schedule_time, delivery_email, email_recipients, format, enabled, next_run_at)
+       VALUES ($1, 'r', 'cost_summary', 'daily', ((NOW() AT TIME ZONE 'UTC') + interval '12 hours')::time(0), true, '{reports@example.com}', 'csv', true, NOW() - interval '1 minute') RETURNING id`, [org]);
+    const id: string = rows[0].id;
+    const service = new ScheduledReportsService(pool) as any;
+    const findDue = service.repository.findDueReports.bind(service.repository);
+    const beforeRun = jest.fn();
+    const picked: number[] = [];
+    service.repository.findDueReports = async () => {
+      const own = (await findDue()).filter((r: { id: string }) => r.id === id);
+      picked.push(own.length);
+      beforeRun();
+      return own;
+    };
+    const generated: unknown[] = [];
+    service.reportGenerator = { generateCostSummaryReport: async () => { generated.push(chosenAwsAccountId()); return {}; } };
+    const deliver = jest.spyOn(service, 'deliverReport').mockResolvedValue({ emailSuccess: true, slackSuccess: false });
+    const executions = async () => (await admin.query('SELECT status, email_sent, slack_sent, error_message FROM scheduled_report_executions WHERE scheduled_report_id = $1', [id])).rows;
+    const schedule = async () => (await admin.query(
+      'SELECT enabled, last_run_status, last_run_error, run_count, last_run_at IS NOT NULL AS ran, next_run_at > NOW() AS waits FROM scheduled_reports WHERE id = $1', [id])).rows[0];
+    return { service, beforeRun, picked, generated, deliver, executions, schedule };
+  }
+
+  it.each([
+    ['the primary connection has no usable account ID', 'ph-not-an-account', false],
+    ['the database fails while it is read', A, true],
+  ])('a report whose account cannot be chosen (%s) is recorded as failed, and waits for its next run (v1br-2)', async (_why, account, databaseFails) => {
+    const org = await fixture.workspace('enterprise');
+    await fixture.connect(org, account);
+    const report = await dueReport(org);
+    if (databaseFails) {
+      report.beforeRun.mockImplementationOnce(() => {
+        jest.spyOn(pool, 'connect').mockImplementationOnce((() => Promise.reject(new Error('placeholder database failure'))) as never);
+      });
+    }
+
+    await report.service.processScheduledReports();
+    const executions = await report.executions();
+    const stored = expect.stringMatching(/^internal DC-[A-Z]{12}$/); // the code and reference any other failed run stores
+    expect(executions).toEqual([{ status: 'failed', email_sent: false, slack_sent: false, error_message: stored }]);
+    const failed = { enabled: true, last_run_status: 'failed', last_run_error: executions[0].error_message, run_count: 1, ran: true, waits: true };
+    expect(await report.schedule()).toEqual(failed);
+
+    // The job's next check finds nothing due: no retry.
+    await report.service.processScheduledReports();
+    expect(report.picked).toEqual([1, 0]);
+    expect(await report.executions()).toEqual(executions);
+    expect(await report.schedule()).toEqual(failed);
+    expect([report.generated, report.deliver.mock.calls.length]).toEqual([[], 0]);
+  });
+
+  it('a report whose account is chosen runs once, in it, and is recorded as sent', async () => {
+    const { org } = await twoAccounts('enterprise');
+    const report = await dueReport(org);
+    await report.service.processScheduledReports();
+    await report.service.processScheduledReports();
+    expect(report.picked).toEqual([1, 0]);
+    expect([report.generated, report.deliver.mock.calls.length]).toEqual([[A], 1]);
+    expect(await report.executions()).toEqual([{ status: 'success', email_sent: true, slack_sent: false, error_message: null }]);
+    expect(await report.schedule()).toEqual({ enabled: true, last_run_status: 'success', last_run_error: null, run_count: 1, ran: true, waits: true });
+  });
 });
 
 describe('static: nothing else may choose an account', () => {
