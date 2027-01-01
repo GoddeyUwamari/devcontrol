@@ -15,9 +15,12 @@
  * does neither.
  */
 import { ISSUE_EC2_AWS_IDLE, ISSUE_EC2_RIGHTSIZING, type OptimizationRule } from '../config/optimization-rules';
-import { EC2_RIGHTSIZING_RULE } from '../config/ec2-rightsizing-rule';
+import { EC2_RIGHTSIZING_RULE, isEc2RightsizingEnabled } from '../config/ec2-rightsizing-rule';
+import { organizationHasEntitlement } from '../middleware/subscription.middleware';
 import { isComputeOptimizerEligible } from './aws-client-factory.service';
 import type { CostAnalysisCheck } from './cost-analysis-outcome';
+import { checkRan } from './cost-run-result';
+import type { CostAnalysisRun } from '../repositories/cost-analysis-runs.repository';
 
 /** The issues only a plan with EC2 rightsizing sees. No other issue is ever filtered. */
 export const PLAN_GATED_COST_ISSUES: readonly string[] = [ISSUE_EC2_RIGHTSIZING, ISSUE_EC2_AWS_IDLE];
@@ -29,6 +32,21 @@ export const PLAN_GATED_COST_ISSUES: readonly string[] = [ISSUE_EC2_RIGHTSIZING,
  */
 export async function rightsizingVisibleFor(organizationId: string): Promise<boolean> {
   return isComputeOptimizerEligible(organizationId);
+}
+
+/**
+ * The same answer, except that a plan that can't be read is null: unknown, never a lower plan (founder
+ * rulings on the ON-7 review, L-1 and L-2). For what is said ABOUT a run or the plan; which findings
+ * are read is rightsizingVisibleFor's, which fails closed. With the gate off the plan is not read.
+ */
+export async function rightsizingOnPlan(organizationId: string): Promise<boolean | null> {
+  if (!isEc2RightsizingEnabled()) return false;
+  try {
+    return await organizationHasEntitlement(organizationId, 'ec2Rightsizing');
+  } catch (error: unknown) {
+    console.warn(`[ComputeOptimizer] plan unreadable for org ${organizationId} (${error instanceof Error ? error.name : 'unknown'}); served as unknown`);
+    return null;
+  }
 }
 
 export function isVisibleCostIssue(issue: string, rightsizingVisible: boolean): boolean {
@@ -54,6 +72,47 @@ export function visibleCostFindingSql(rightsizingVisible: boolean, alias?: strin
 export function visibleRunChecks<T extends Pick<CostAnalysisCheck, 'rule_id' | 'issue'>>(checks: T[] | null, rightsizingVisible: boolean): T[] | null {
   if (rightsizingVisible || !Array.isArray(checks)) return checks;
   return checks.filter((check) => check?.rule_id !== EC2_RIGHTSIZING_RULE.id && isVisibleCostIssue(check?.issue, false));
+}
+
+/** Whether the EC2 rightsizing check failed, left an instance unchecked, or isn't proven to have read AWS's records in full. */
+function hasGap(check: CostAnalysisCheck): boolean {
+  const state = check.ec2_rightsizing?.state;
+  return check.outcome === 'failed' || check.unknown > 0 || (state !== 'checked' && state !== 'no_instances');
+}
+
+/**
+ * A run as the organization sees it (ON-7 plan §2.5): without the checks it doesn't see, the
+ * failed and unknown counts are those of the checks it does see, and a run that was partial only
+ * because of a hidden check is completed. A count that wasn't recorded stays null; running,
+ * failed and interrupted never change; the finding counts stay as recorded. A run with no hidden
+ * check is returned with them all. Serving only: nothing is written.
+ *
+ * `rightsizingVisible` null: the plan couldn't be read (rightsizingOnPlan). The check is then left out
+ * only of a completed run in which it had no gap; any other run is served as recorded, so that a
+ * failed check is never turned into a clean result (founder ruling, ON-7 review L-1).
+ *
+ * Last, on every plan: a partial run in which no check it shows ran is failed (founder rulings, ON-7
+ * review L-3 and L-3b): every one failed, or the EC2 rightsizing check read nothing and the others failed.
+ */
+export function servedRun<T extends ServedRunFields>(run: T, rightsizingVisible: boolean | null): T {
+  const served = withoutHiddenChecks(run, rightsizingVisible);
+  return served.run_state === 'partial' && served.checks?.length && !served.checks.some(checkRan) ? { ...served, run_state: 'failed' } : served;
+}
+
+type ServedRunFields = Pick<CostAnalysisRun, 'run_state' | 'checks' | 'failed_detector_count' | 'unknown_resource_count'>;
+
+function withoutHiddenChecks<T extends ServedRunFields>(run: T, rightsizingVisible: boolean | null): T {
+  const checks = visibleRunChecks(run.checks, rightsizingVisible === true);
+  if (!checks || checks.length === run.checks!.length) return run;
+  if (rightsizingVisible === null && (run.run_state !== 'completed' || run.checks!.some((check) => !checks.includes(check) && hasGap(check)))) return run;
+  const failed = checks.filter((check) => check.outcome === 'failed').length;
+  return {
+    ...run,
+    checks,
+    run_state: run.run_state === 'partial' && failed === 0 ? 'completed' : run.run_state,
+    failed_detector_count: run.failed_detector_count === null ? null : failed,
+    unknown_resource_count: run.unknown_resource_count === null ? null : checks.reduce((sum, check) => sum + check.unknown, 0),
+  };
 }
 
 /**

@@ -38,7 +38,8 @@ import {
 } from '../services/scan-session';
 import { EMPTY_RECONCILE_COUNTS, ReconcileCounts, addReconcileCounts, summarizeDetectors } from '../services/cost-analysis-outcome';
 import { awsErrorForLog } from '../utils/aws-error-log';
-import { rightsizingVisibleFor, visibleOptimizationRules, visibleRunChecks } from '../services/cost-finding-visibility';
+import { rightsizingOnPlan, rightsizingVisibleFor, servedRun, visibleOptimizationRules, visibleRunChecks } from '../services/cost-finding-visibility';
+import { ec2RightsizingAccountStateFor } from '../services/compute-optimizer-view.service';
 import { toPublicCostFinding, toPublicCostFindings } from '../services/public-cost-finding';
 
 const repository = new CostRecommendationsRepository();
@@ -113,17 +114,19 @@ export function failedBeforeAnyWrite(rawMessage: string | null): boolean {
 }
 
 /** The scan result banner's facts for one run row (cost-run-result.ts). */
-function runResultOf(run: CostAnalysisRun, rightsizingVisible: boolean) {
+function runResultOf(stored: CostAnalysisRun, rightsizingVisible: boolean | null) {
+  const run = servedRun(stored, rightsizingVisible);
   return buildCostRunResult({
     id: run.id,
     state: run.run_state,
     completedAt: run.completed_at,
-    checks: visibleRunChecks(run.checks, rightsizingVisible),
+    checks: run.checks,
     newCount: run.new_count,
     openCount: run.open_count,
     unknownResourceCount: run.unknown_resource_count,
-    message: runMessage(run),
-    findingsUnchanged: run.run_state === 'failed' && failedBeforeAnyWrite(run.error_message),
+    message: runMessage(run, stored),
+    // Only for a run recorded as failed: one served as failed (servedRun) had a check that completed.
+    findingsUnchanged: stored.run_state === 'failed' && failedBeforeAnyWrite(run.error_message),
   });
 }
 
@@ -138,7 +141,10 @@ function legacyRunStatus(run: CostAnalysisRun): 'running' | 'completed' | 'faile
   return run.run_state === 'running' || run.run_state === 'completed' ? run.run_state : 'failed';
 }
 
-function runMessage(run: CostAnalysisRun): string | null {
+/** `run` as served (servedRun), `stored` as recorded. */
+function runMessage(run: CostAnalysisRun, stored: CostAnalysisRun): string | null {
+  // No check the organization sees ran: what a run with no completed check says. Its row holds no such error.
+  if (run.run_state === 'failed' && stored.run_state !== 'failed') return COST_CHECKS_FAILED_MESSAGE;
   if (run.run_state === 'partial') return PARTIAL_RUN_MESSAGE;
   if (run.run_state === 'interrupted') return INTERRUPTED_RUN_MESSAGE;
   return run.run_state === 'failed' ? classifyRunFailureMessage(run.error_message, run.id) : null;
@@ -221,10 +227,12 @@ export class CostRecommendationsController {
       }
 
       const stats = await repository.getStats(organizationId);
+      // C4b-on ON-7 (FD-5): the account's rightsizing state. Here and not in getStats, whose other callers don't need it.
+      const rightsizing = await ec2RightsizingAccountStateFor({ organizationId, userId: req.user!.userId }, repository);
 
       const response: ApiResponse = {
         success: true,
-        data: stats,
+        data: rightsizing ? { ...stats, ec2_rightsizing: rightsizing } : stats,
       };
 
       res.json(response);
@@ -637,6 +645,15 @@ export class CostRecommendationsController {
         }
       }
 
+      // The run as this organization sees it, the same as my-result serves it (servedRun). The plan
+      // is read only when the run has a check a plan can hide: never while the gate is off.
+      const { summary } = detail;
+      const planHidesChecks = visibleRunChecks(summary.checks, false)!.length < summary.checks.length;
+      const served = servedRun(
+        { run_state: summary.state, checks: summary.checks, failed_detector_count: summary.failedDetectorCount, unknown_resource_count: summary.unknownResourceCount },
+        !planHidesChecks || (await rightsizingOnPlan(organizationId))
+      );
+
       const response: ApiResponse = {
         success: true,
         data: {
@@ -645,22 +662,22 @@ export class CostRecommendationsController {
           totalPotentialSavingsCeiling: stats.potential_savings_ceiling,
           bySeverity: stats.by_severity,
           timestamp: new Date().toISOString(),
-          runState: detail.summary.state,
-          failedDetectorCount: detail.summary.failedDetectorCount,
-          unknownResourceCount: detail.summary.unknownResourceCount,
+          runState: served.run_state,
+          failedDetectorCount: served.failed_detector_count,
+          unknownResourceCount: served.unknown_resource_count,
           counts: detail.counts,
           // The scan result banner (founder-locked, Nov 23): this run's id (null when its row
           // couldn't be created: the page then shows this result for the session only) and its facts.
           runId: runId ?? null,
           result: buildCostRunResult({
             id: runId ?? null,
-            state: detail.summary.state,
+            state: served.run_state,
             completedAt: new Date().toISOString(),
-            checks: detail.summary.checks,
+            checks: served.checks,
             newCount: detail.counts?.new ?? null,
             openCount: stats.active_recommendations,
-            unknownResourceCount: detail.summary.unknownResourceCount,
-            message: null,
+            unknownResourceCount: served.unknown_resource_count,
+            message: served.run_state === 'failed' ? COST_CHECKS_FAILED_MESSAGE : null,
             findingsUnchanged: false,
           }),
         },
@@ -807,9 +824,9 @@ export class CostRecommendationsController {
       const source: CostAnalysisRunSource | null = req.query.source === 'all' ? null : 'manual';
       const runs = await analysisRunsRepository.getLatest(organizationId, limit, source);
 
-      const rightsizingVisible = await rightsizingVisibleFor(organizationId);
+      const rightsizingVisible = await rightsizingOnPlan(organizationId);
 
-      const data = runs.map((run) => ({
+      const data = runs.map((stored) => ({ stored, run: servedRun(stored, rightsizingVisible) })).map(({ stored, run }) => ({
         id: run.id,
         status: legacyRunStatus(run),
         recommendations_found: run.recommendations_found,
@@ -817,7 +834,7 @@ export class CostRecommendationsController {
         started_at: run.started_at,
         completed_at: run.completed_at,
         created_at: run.created_at,
-        error_message: runMessage(run),
+        error_message: runMessage(run, stored),
         run_state: run.run_state,
         source: run.source,
         detected_count: run.detected_count,
@@ -829,7 +846,7 @@ export class CostRecommendationsController {
         persisted_count: run.persisted_count,
         failed_detector_count: run.failed_detector_count,
         unknown_resource_count: run.unknown_resource_count,
-        checks: visibleRunChecks(run.checks, rightsizingVisible),
+        checks: run.checks,
       }));
 
       const response: ApiResponse = { success: true, data };
@@ -860,7 +877,7 @@ export class CostRecommendationsController {
       }
       // A user id that isn't a UUID can't have started a recorded run (the column is a UUID).
       const run = UUID_PATTERN.test(String(userId)) ? await getRunResultForUser(organizationId, userId) : null;
-      const response: ApiResponse = { success: true, data: run ? runResultOf(run, await rightsizingVisibleFor(organizationId)) : null };
+      const response: ApiResponse = { success: true, data: run ? runResultOf(run, await rightsizingOnPlan(organizationId)) : null };
       res.json(response);
     } catch (error) {
       console.error('Error fetching the cost analysis result:', error);
