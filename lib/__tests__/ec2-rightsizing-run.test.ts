@@ -36,19 +36,43 @@ const GAPS = 'Cost analysis completed with gaps'
 const UP_TO_DATE = 'Findings from the completed checks are up to date.'
 
 describe('the banner', () => {
-  it.each(['not_enrolled', 'enrollment_pending', 'enrollment_failed', 'not_available_in_region', 'update_connection', 'not_capable'])('%s: amber, 2 of 3 checks ran', async (state) => {
-    expect(resultBannerContent(await received({ state }))).toEqual({ tone: 'warning', title: GAPS, description: `2 of 3 checks ran. ${UP_TO_DATE}` })
+  // ON-8 (founder copy-2, Jan 1 2027): B-1 to B-4 of the locked addendum. Grey where nothing failed, amber otherwise, never green.
+  const SAYS = {
+    not_available_in_region: "EC2 rightsizing wasn't checked: AWS Compute Optimizer isn't available in the home region used for this analysis.",
+    not_enrolled: "EC2 rightsizing wasn't checked: AWS Compute Optimizer was off for this AWS account when DevControl last looked. An account admin can turn it on in the AWS Compute Optimizer console.",
+    enrollment_pending: "EC2 rightsizing wasn't checked: AWS was still turning on Compute Optimizer for this account.",
+    enrollment_failed: "EC2 rightsizing wasn't checked: AWS reported that turning on Compute Optimizer didn't finish for this account.",
+    update_connection: "EC2 rightsizing wasn't checked: your connection needed an update when DevControl last checked your role.",
+    not_capable: "EC2 rightsizing wasn't checked: your role's policies didn't match DevControl's current set when DevControl last checked them.",
+    active_not_ready: 'AWS Compute Optimizer was turned on recently and may still be analysing this account, so EC2 rightsizing results may be incomplete.',
+    placeholder_state: "This analysis didn't record whether EC2 rightsizing was checked.",
+  }
+  const ran = (state: string) => (state === 'active_not_ready' ? 3 : 2)
+  it.each(Object.entries(SAYS).slice(0, 6))('B-1 %s: grey, and why', async (state, says) => {
+    expect(resultBannerContent(await received({ state }))).toEqual({ tone: 'neutral', title: GAPS, description: `2 of 3 checks ran. ${says} ${UP_TO_DATE}` })
   })
-  it('still analysing: amber; the check did run', async () => {
-    expect(resultBannerContent(await received({ state: 'active_not_ready' }))).toEqual({ tone: 'warning', title: GAPS, description: `3 of 3 checks ran. ${UP_TO_DATE}` })
+  it('B-2 still analysing: grey; the check did run', async () => {
+    expect(resultBannerContent(await received({ state: 'active_not_ready' }))).toEqual({ tone: 'neutral', title: GAPS, description: `3 of 3 checks ran. ${SAYS.active_not_ready} ${UP_TO_DATE}` })
   })
-  it('a state this page does not know: amber, never dropped', async () => {
+  it('B-3 a state this page does not know, or none recorded: amber, never dropped', async () => {
     const result = await received({ state: 'placeholder_state' })
     expect(result.ec2RightsizingState).toBe('placeholder_state')
-    expect(resultBannerContent(result)).toMatchObject({ tone: 'warning', description: `2 of 3 checks ran. ${UP_TO_DATE}` })
+    const expected = { tone: 'warning', title: GAPS, description: `2 of 3 checks ran. ${SAYS.placeholder_state} ${UP_TO_DATE}` }
+    expect(resultBannerContent(result)).toEqual(expected)
+    expect(resultBannerContent(await received({}))).toEqual(expected)
   })
-  it('the check failed: the general sentence', async () => {
-    expect(resultBannerContent(await received({ success: false }))).toMatchObject({
+  it.each(Object.entries(SAYS))('B-4 %s, with resources another check couldn\'t evaluate, or a failed check: amber, both said', async (state, says) => {
+    const unchecked = await received({ state }, ['i-0aaaaaaaaaaaaaaaa'])
+    expect(resultBannerContent(unchecked)).toEqual({ tone: 'warning', title: GAPS, description: `${ran(state)} of 3 checks ran. 1 resource couldn't be fully checked. ${says} ${UP_TO_DATE}` })
+    const failed = { ...(await received({ state })), state: 'partial' as const, checksRan: ran(state) - 1, failedChecks: [{ reason: 'timeout' as const, count: 1 }] }
+    expect(resultBannerContent(failed)).toEqual({ tone: 'warning', title: GAPS, description: `${ran(state) - 1} of 3 checks ran. 1 check couldn't run because of a timeout. ${says} ${UP_TO_DATE}` })
+  })
+  it('no state recorded, and it was another check that failed: both said', async () => {
+    const result = { ...(await received({})), state: 'partial' as const, checksRan: 1, failedChecks: [{ reason: 'timeout' as const, count: 1 }] }
+    expect(resultBannerContent(result).description).toBe(`1 of 3 checks ran. 1 check couldn't run because of a timeout. ${SAYS.placeholder_state} ${UP_TO_DATE}`)
+  })
+  it('the check failed: the general sentence alone; the same check is never counted twice', async () => {
+    expect(resultBannerContent(await received({ success: false }))).toEqual({
       tone: 'warning', title: GAPS, description: `2 of 3 checks ran. 1 check couldn't run because of a timeout. ${UP_TO_DATE}`,
     })
   })

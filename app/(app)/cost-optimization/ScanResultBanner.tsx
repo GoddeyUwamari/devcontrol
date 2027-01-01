@@ -1,7 +1,7 @@
 'use client';
 
 import type { LucideIcon } from 'lucide-react';
-import { AlertTriangle, CheckCircle2, Loader2, X, XCircle } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Info, Loader2, X, XCircle } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { SCAN_BANNER_TONE_CLASSES, type ScanBannerTone } from '@/components/ui/scan-status-banner';
@@ -23,6 +23,7 @@ const ICON: Partial<Record<ScanBannerTone, LucideIcon>> = {
   success: CheckCircle2,
   warning: AlertTriangle,
   danger: XCircle,
+  neutral: Info,
 };
 
 export function ScanResultBanner({
