@@ -1,0 +1,136 @@
+// Jest Snapshot v1, https://goo.gl/fbAQLP
+
+exports[`Connect, GET checks and Check again 1`] = `
+{
+  "again": {
+    "body": "{"success":true,"data":{"health":{"state":"ok","lastResult":"ok","checkedAt":"<time>","failingSince":null,"lostAt":null},"roleReplacedAt":null,"permissionCheck":{"checks":[{"action":"ec2:DescribeRegions","status":"verified"},{"action":"s3:ListAllMyBuckets","status":"verified"},{"action":"lambda:ListFunctions","status":"verified"},{"action":"cloudwatch:GetMetricData","status":"verified"},{"action":"ce:GetCostAndUsage","status":"verified"},{"action":"resource-explorer-2:Search","status":"not_verified"}],"checkedAt":"<time>","trigger":"check_again"},"policyCheck":{"unreadable":false,"securityAudit":"attached","viewOnlyAccess":"attached","readExtras":"missing","readOnlyAccess":false,"otherAwsManaged":[],"otherCount":0,"contractVersion":1,"computeOptimizerRead":"missing","denyExtras":"missing","roleContractVersion":"none","contractStatus":"differs","unreadableCause":{},"checkedAt":"<time>","trigger":"check_again"},"refusedSources":null,"computeOptimizer":{"deliverable":false,"permission":"not_capable","regionAvailable":true,"updatePrompt":false,"readiness":"not_capable","enrollment":null,"messageKey":"policies_incomplete","checkedAt":null},"checkAgain":{"availableAt":"<time>"}}}",
+    "status": 200,
+  },
+  "checks": {
+    "body": "{"success":true,"data":{"health":{"state":"ok","lastResult":"ok","checkedAt":"<time>","failingSince":null,"lostAt":null},"roleReplacedAt":null,"permissionCheck":{"checks":[{"action":"ec2:DescribeRegions","status":"verified"},{"action":"s3:ListAllMyBuckets","status":"verified"},{"action":"lambda:ListFunctions","status":"verified"},{"action":"cloudwatch:GetMetricData","status":"verified"},{"action":"ce:GetCostAndUsage","status":"verified"},{"action":"resource-explorer-2:Search","status":"not_verified"}],"checkedAt":"<time>","trigger":"connect"},"policyCheck":{"unreadable":false,"securityAudit":"attached","viewOnlyAccess":"attached","readExtras":"missing","readOnlyAccess":false,"otherAwsManaged":[],"otherCount":0,"contractVersion":1,"computeOptimizerRead":"missing","denyExtras":"missing","roleContractVersion":"none","contractStatus":"differs","unreadableCause":{},"checkedAt":"<time>","trigger":"connect"},"refusedSources":null,"computeOptimizer":{"deliverable":false,"permission":"not_capable","regionAvailable":true,"updatePrompt":false,"readiness":"not_capable","enrollment":null,"messageKey":"policies_incomplete","checkedAt":null},"checkAgain":{"availableAt":null}}}",
+    "status": 200,
+  },
+  "connected": {
+    "body": "{"success":true,"data":{"id":"<id 1>","org_id":"<id 2>","account_id":"<account>","role_arn":"arn:aws:iam::<account>:role/DevControlRole","nickname":null,"external_id":"<external id>","region":"us-east-1","connected_at":"<time>","status":"active"},"permissionCheck":{"checks":[{"action":"ec2:DescribeRegions","status":"verified"},{"action":"s3:ListAllMyBuckets","status":"verified"},{"action":"lambda:ListFunctions","status":"verified"},{"action":"cloudwatch:GetMetricData","status":"verified"},{"action":"ce:GetCostAndUsage","status":"verified"},{"action":"resource-explorer-2:Search","status":"not_verified"}],"optional":[{"capability":"ec2_rightsizing","action":"compute-optimizer:GetEnrollmentStatus","status":"not_verified"}]},"checks":{"health":{"state":"ok","lastResult":"ok","checkedAt":"<time>","failingSince":null,"lostAt":null},"roleReplacedAt":null,"permissionCheck":{"checks":[{"action":"ec2:DescribeRegions","status":"verified"},{"action":"s3:ListAllMyBuckets","status":"verified"},{"action":"lambda:ListFunctions","status":"verified"},{"action":"cloudwatch:GetMetricData","status":"verified"},{"action":"ce:GetCostAndUsage","status":"verified"},{"action":"resource-explorer-2:Search","status":"not_verified"}],"checkedAt":"<time>","trigger":"connect"},"policyCheck":{"unreadable":false,"securityAudit":"attached","viewOnlyAccess":"attached","readExtras":"missing","readOnlyAccess":false,"otherAwsManaged":[],"otherCount":0,"contractVersion":1,"computeOptimizerRead":"missing","denyExtras":"missing","roleContractVersion":"none","contractStatus":"differs","unreadableCause":{},"checkedAt":"<time>","trigger":"connect"},"refusedSources":null,"computeOptimizer":{"deliverable":false,"permission":"not_capable","regionAvailable":true,"updatePrompt":false,"readiness":"not_capable","enrollment":null,"messageKey":"policies_incomplete","checkedAt":null}},"message":"AWS account connected successfully"}",
+    "status": 201,
+  },
+}
+`;
+
+exports[`a partial run 1`] = `
+{
+  "analyze": {
+    "body": "{"success":true,"data":{"recommendationsFound":1,"totalPotentialSavings":12.5,"totalPotentialSavingsCeiling":0,"bySeverity":{"high":0,"medium":0,"low":1},"timestamp":"<time>","runState":"partial","failedDetectorCount":1,"unknownResourceCount":0,"counts":{"detected":1,"new":1,"refreshed":0,"suppressedResolved":0,"suppressedDismissed":0,"duplicate":0,"persisted":1},"runId":"<id 1>","result":{"id":"<id 1>","state":"partial","completedAt":"<time>","checksTotal":3,"checksRan":2,"failedChecks":[{"reason":"permissions","count":1}],"services":["EC2"],"newCount":1,"openCount":1,"stillOpen":0,"unknownResourceCount":0,"message":null,"findingsUnchanged":false}},"message":"Analysis complete. Found 1 optimization opportunities with estimated potential savings of $13/month."}",
+    "status": 200,
+  },
+  "myResult": {
+    "body": "{"success":true,"data":{"id":"<id 1>","state":"partial","completedAt":"<time>","checksTotal":3,"checksRan":2,"failedChecks":[{"reason":"permissions","count":1}],"services":["EC2"],"newCount":1,"openCount":1,"stillOpen":0,"unknownResourceCount":0,"message":null,"findingsUnchanged":false}}",
+    "status": 200,
+  },
+  "runs": {
+    "body": "{"success":true,"data":[{"id":"<id 1>","status":"failed","recommendations_found":1,"total_potential_savings":"12.50","started_at":"<time>","completed_at":"<time>","created_at":"<time>","error_message":"Some cost checks didn't complete, so these results may be incomplete.","run_state":"partial","source":"manual","detected_count":1,"new_count":1,"refreshed_count":0,"suppressed_resolved_count":0,"suppressed_dismissed_count":0,"duplicate_count":0,"persisted_count":1,"failed_detector_count":1,"unknown_resource_count":0,"checks":[{"issue":"Idle Instance","outcome":"complete","rule_id":"ec2_idle","unknown":0,"detected":1},{"issue":"Unattached EBS Volume","outcome":"failed","rule_id":"ebs_unattached","unknown":0,"detected":0,"failure_reason":"permissions"},{"issue":"Reserved Instance Opportunity","outcome":"complete","rule_id":"ec2_reserved_instances","unknown":0,"detected":0}]}]}",
+    "status": 200,
+  },
+  "stats": {
+    "body": "{"success":true,"data":{"total_recommendations":1,"active_recommendations":1,"total_potential_savings":12.5,"potential_savings_by_resource_type":{"EC2":12.5},"potential_savings_ceiling":0,"potential_savings_ceiling_by_resource_type":{},"estimated_findings":1,"unestimated_findings":0,"by_severity":{"high":0,"medium":0,"low":1},"aws_figure_findings":0}}",
+    "status": 200,
+  },
+}
+`;
+
+exports[`a run where every check completed 1`] = `
+{
+  "analyze": {
+    "body": "{"success":true,"data":{"recommendationsFound":1,"totalPotentialSavings":12.5,"totalPotentialSavingsCeiling":0,"bySeverity":{"high":0,"medium":0,"low":1},"timestamp":"<time>","runState":"completed","failedDetectorCount":0,"unknownResourceCount":0,"counts":{"detected":1,"new":1,"refreshed":0,"suppressedResolved":0,"suppressedDismissed":0,"duplicate":0,"persisted":1},"runId":"<id 1>","result":{"id":"<id 1>","state":"completed","completedAt":"<time>","checksTotal":3,"checksRan":3,"failedChecks":[],"services":["EC2","EBS"],"newCount":1,"openCount":1,"stillOpen":0,"unknownResourceCount":0,"message":null,"findingsUnchanged":false}},"message":"Analysis complete. Found 1 optimization opportunities with estimated potential savings of $13/month."}",
+    "status": 200,
+  },
+  "myResult": {
+    "body": "{"success":true,"data":{"id":"<id 1>","state":"completed","completedAt":"<time>","checksTotal":3,"checksRan":3,"failedChecks":[],"services":["EC2","EBS"],"newCount":1,"openCount":1,"stillOpen":0,"unknownResourceCount":0,"message":null,"findingsUnchanged":false}}",
+    "status": 200,
+  },
+  "runs": {
+    "body": "{"success":true,"data":[{"id":"<id 1>","status":"completed","recommendations_found":1,"total_potential_savings":"12.50","started_at":"<time>","completed_at":"<time>","created_at":"<time>","error_message":null,"run_state":"completed","source":"manual","detected_count":1,"new_count":1,"refreshed_count":0,"suppressed_resolved_count":0,"suppressed_dismissed_count":0,"duplicate_count":0,"persisted_count":1,"failed_detector_count":0,"unknown_resource_count":0,"checks":[{"issue":"Idle Instance","outcome":"complete","rule_id":"ec2_idle","unknown":0,"detected":1},{"issue":"Unattached EBS Volume","outcome":"complete","rule_id":"ebs_unattached","unknown":0,"detected":0},{"issue":"Reserved Instance Opportunity","outcome":"complete","rule_id":"ec2_reserved_instances","unknown":0,"detected":0}]}]}",
+    "status": 200,
+  },
+  "stats": {
+    "body": "{"success":true,"data":{"total_recommendations":1,"active_recommendations":1,"total_potential_savings":12.5,"potential_savings_by_resource_type":{"EC2":12.5},"potential_savings_ceiling":0,"potential_savings_ceiling_by_resource_type":{},"estimated_findings":1,"unestimated_findings":0,"by_severity":{"high":0,"medium":0,"low":1},"aws_figure_findings":0}}",
+    "status": 200,
+  },
+}
+`;
+
+exports[`a run where no check completed 1`] = `
+{
+  "analyze": {
+    "body": "{"success":false,"error":"None of the cost checks could complete. Try again."}",
+    "status": 503,
+  },
+  "myResult": {
+    "body": "{"success":true,"data":{"id":"<id 1>","state":"failed","completedAt":"<time>","checksTotal":3,"checksRan":0,"failedChecks":[{"reason":"rate_limited","count":2},{"reason":"error","count":1}],"services":[],"newCount":null,"openCount":null,"stillOpen":null,"unknownResourceCount":0,"message":"None of the cost checks could complete. Try again.","findingsUnchanged":true}}",
+    "status": 200,
+  },
+  "runs": {
+    "body": "{"success":true,"data":[{"id":"<id 1>","status":"failed","recommendations_found":null,"total_potential_savings":null,"started_at":"<time>","completed_at":"<time>","created_at":"<time>","error_message":"None of the cost checks could complete. Try again.","run_state":"failed","source":"manual","detected_count":null,"new_count":null,"refreshed_count":null,"suppressed_resolved_count":null,"suppressed_dismissed_count":null,"duplicate_count":null,"persisted_count":null,"failed_detector_count":3,"unknown_resource_count":0,"checks":[{"issue":"Idle Instance","outcome":"failed","rule_id":"ec2_idle","unknown":0,"detected":0,"failure_reason":"rate_limited"},{"issue":"Unattached EBS Volume","outcome":"failed","rule_id":"ebs_unattached","unknown":0,"detected":0,"failure_reason":"rate_limited"},{"issue":"Reserved Instance Opportunity","outcome":"failed","rule_id":"ec2_reserved_instances","unknown":0,"detected":0,"failure_reason":"error"}]}]}",
+    "status": 200,
+  },
+  "stats": {
+    "body": "{"success":true,"data":{"total_recommendations":0,"active_recommendations":0,"total_potential_savings":0,"potential_savings_by_resource_type":{},"potential_savings_ceiling":0,"potential_savings_ceiling_by_resource_type":{},"estimated_findings":0,"unestimated_findings":0,"by_severity":{"high":0,"medium":0,"low":0},"aws_figure_findings":0}}",
+    "status": 200,
+  },
+}
+`;
+
+exports[`a run with resources it couldn't check 1`] = `
+{
+  "analyze": {
+    "body": "{"success":true,"data":{"recommendationsFound":1,"totalPotentialSavings":12.5,"totalPotentialSavingsCeiling":0,"bySeverity":{"high":0,"medium":0,"low":1},"timestamp":"<time>","runState":"completed","failedDetectorCount":0,"unknownResourceCount":1,"counts":{"detected":1,"new":1,"refreshed":0,"suppressedResolved":0,"suppressedDismissed":0,"duplicate":0,"persisted":1},"runId":"<id 1>","result":{"id":"<id 1>","state":"completed","completedAt":"<time>","checksTotal":3,"checksRan":3,"failedChecks":[],"services":["EC2","EBS"],"newCount":1,"openCount":1,"stillOpen":0,"unknownResourceCount":1,"message":null,"findingsUnchanged":false}},"message":"Analysis complete. Found 1 optimization opportunities with estimated potential savings of $13/month."}",
+    "status": 200,
+  },
+  "myResult": {
+    "body": "{"success":true,"data":{"id":"<id 1>","state":"completed","completedAt":"<time>","checksTotal":3,"checksRan":3,"failedChecks":[],"services":["EC2","EBS"],"newCount":1,"openCount":1,"stillOpen":0,"unknownResourceCount":1,"message":null,"findingsUnchanged":false}}",
+    "status": 200,
+  },
+  "runs": {
+    "body": "{"success":true,"data":[{"id":"<id 1>","status":"completed","recommendations_found":1,"total_potential_savings":"12.50","started_at":"<time>","completed_at":"<time>","created_at":"<time>","error_message":null,"run_state":"completed","source":"manual","detected_count":1,"new_count":1,"refreshed_count":0,"suppressed_resolved_count":0,"suppressed_dismissed_count":0,"duplicate_count":0,"persisted_count":1,"failed_detector_count":0,"unknown_resource_count":1,"checks":[{"issue":"Idle Instance","outcome":"complete","rule_id":"ec2_idle","unknown":1,"detected":1},{"issue":"Unattached EBS Volume","outcome":"complete","rule_id":"ebs_unattached","unknown":0,"detected":0},{"issue":"Reserved Instance Opportunity","outcome":"complete","rule_id":"ec2_reserved_instances","unknown":0,"detected":0}]}]}",
+    "status": 200,
+  },
+  "stats": {
+    "body": "{"success":true,"data":{"total_recommendations":1,"active_recommendations":1,"total_potential_savings":12.5,"potential_savings_by_resource_type":{"EC2":12.5},"potential_savings_ceiling":0,"potential_savings_ceiling_by_resource_type":{},"estimated_findings":1,"unestimated_findings":0,"by_severity":{"high":0,"medium":0,"low":1},"aws_figure_findings":0}}",
+    "status": 200,
+  },
+}
+`;
+
+exports[`before any run 1`] = `
+{
+  "myResult": {
+    "body": "{"success":true,"data":null}",
+    "status": 200,
+  },
+  "runs": {
+    "body": "{"success":true,"data":[]}",
+    "status": 200,
+  },
+  "stats": {
+    "body": "{"success":true,"data":{"total_recommendations":0,"active_recommendations":0,"total_potential_savings":0,"potential_savings_by_resource_type":{},"potential_savings_ceiling":0,"potential_savings_ceiling_by_resource_type":{},"estimated_findings":0,"unestimated_findings":0,"by_severity":{"high":0,"medium":0,"low":0},"aws_figure_findings":0}}",
+    "status": 200,
+  },
+}
+`;
+
+exports[`reads of a run recorded before checks were, a running one and an interrupted one 1`] = `
+{
+  "myResult": {
+    "body": "{"success":true,"data":{"id":"<id 1>","state":"completed","completedAt":"<time>","checksTotal":0,"checksRan":0,"failedChecks":[],"services":[],"newCount":null,"openCount":null,"stillOpen":null,"unknownResourceCount":null,"message":null,"findingsUnchanged":false}}",
+    "status": 200,
+  },
+  "runs": {
+    "body": "{"success":true,"data":[{"id":"<id 1>","status":"failed","recommendations_found":null,"total_potential_savings":null,"started_at":"<time>","completed_at":null,"created_at":"<time>","error_message":"The analysis was interrupted before it finished. Run it again.","run_state":"interrupted","source":"discovery","detected_count":null,"new_count":null,"refreshed_count":null,"suppressed_resolved_count":null,"suppressed_dismissed_count":null,"duplicate_count":null,"persisted_count":null,"failed_detector_count":null,"unknown_resource_count":null,"checks":null},{"id":"<id 2>","status":"completed","recommendations_found":null,"total_potential_savings":null,"started_at":"<time>","completed_at":"<time>","created_at":"<time>","error_message":null,"run_state":"completed","source":"manual","detected_count":null,"new_count":null,"refreshed_count":null,"suppressed_resolved_count":null,"suppressed_dismissed_count":null,"duplicate_count":null,"persisted_count":null,"failed_detector_count":null,"unknown_resource_count":null,"checks":null}]}",
+    "status": 200,
+  },
+  "stats": {
+    "body": "{"success":true,"data":{"total_recommendations":0,"active_recommendations":0,"total_potential_savings":0,"potential_savings_by_resource_type":{},"potential_savings_ceiling":0,"potential_savings_ceiling_by_resource_type":{},"estimated_findings":0,"unestimated_findings":0,"by_severity":{"high":0,"medium":0,"low":0},"aws_figure_findings":0}}",
+    "status": 200,
+  },
+}
+`;
