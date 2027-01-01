@@ -125,7 +125,7 @@ async function viewAs(org: RoleGateOrg, viewer: Viewer): Promise<void> {
 const CHECKS = [
   { rule_id: 'ec2_idle', issue: ISSUE_EC2_IDLE_INSTANCE, outcome: 'complete', detected: 4, unknown: 0 },
   { rule_id: 's3_lifecycle', issue: ISSUE_S3_LIFECYCLE_OPTIMIZATION, outcome: 'complete', detected: 1, unknown: 0 },
-  { rule_id: 'ec2_rightsizing', issue: ISSUE_EC2_RIGHTSIZING, outcome: 'complete', detected: 1, unknown: 0 },
+  { rule_id: 'ec2_rightsizing', issue: ISSUE_EC2_RIGHTSIZING, outcome: 'complete', detected: 1, unknown: 0, ec2_rightsizing: { state: 'checked' } },
 ];
 
 interface Seeded {
@@ -340,6 +340,13 @@ describe('rule (b): a viewer without EC2 rightsizing', () => {
       [org.orgId, [ISSUE_EC2_RIGHTSIZING, ISSUE_EC2_AWS_IDLE]]
     );
     const without = await readAll(org);
+    // ON-7, founder ruling 9: the one thing said of them is that hidden findings exist, yes or no, in /stats and only with the gate on.
+    // A plan that can't be read is unknown (ON-7 review, L-2): nothing is said of it, and the two must then be equal as they are.
+    const flag = (value: boolean) => `"hiddenFindings":${value}`;
+    const said = viewer.gate === 'on' && viewer.plan !== 'unreadable';
+    expect([withRows.stats.includes(flag(true)), without.stats.includes(flag(false))]).toEqual([said, said]);
+    expect(withRows.stats.includes('ec2_rightsizing')).toBe(said);
+    withRows.stats = withRows.stats.replace(flag(true), flag(false));
     for (const name of Object.keys(READERS)) expect({ [name]: JSON.parse(withRows[name]) }).toEqual({ [name]: JSON.parse(without[name]) });
     expect(withRows).toEqual(without);
   });

@@ -1,4 +1,5 @@
 import api, { handleApiResponse } from '../api';
+import { parseEc2RightsizingAccountState } from './ec2-rightsizing-account-state';
 import type {
   CostRecommendation,
   RecommendationStats,
@@ -116,6 +117,8 @@ export function parseCostRunResult(raw: unknown): CostRunResult | null {
     unknownResourceCount: count(r.unknownResourceCount),
     message: typeof r.message === 'string' ? r.message : null,
     findingsUnchanged: r.findingsUnchanged === true,
+    // An unknown state is kept as sent: dropped, the run would read as one with no such check.
+    ...('ec2RightsizingState' in r ? { ec2RightsizingState: typeof r.ec2RightsizingState === 'string' ? r.ec2RightsizingState : null } : {}),
   }
 }
 
@@ -319,6 +322,7 @@ export const costRecommendationsService = {
   getStats: async (): Promise<RecommendationStats> => {
     const response = await api.get<ApiResponse<any>>('/api/cost-recommendations/stats');
     const result = handleApiResponse(response);
+    const ec2Rightsizing = parseEc2RightsizingAccountState(result.ec2_rightsizing);
 
     return {
       totalRecommendations: result.total_recommendations || 0,
@@ -336,6 +340,7 @@ export const costRecommendationsService = {
         medium: result.by_severity?.medium || 0,
         low: result.by_severity?.low || 0,
       },
+      ...(ec2Rightsizing ? { ec2Rightsizing } : {}),
     };
   },
 

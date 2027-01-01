@@ -37,6 +37,7 @@ import {
   type PolicyCompareResult,
 } from './connect-policy-compare';
 import type { RoleContract } from './customer-role-template';
+import type { TemplateV2Links } from './launch-stack';
 import type { RightsizingSourceRead } from './rightsizing-source';
 
 export type PermissionReadiness = 'v2_ready' | 'update_required' | 'not_capable' | 'unknown_role';
@@ -289,6 +290,50 @@ export interface ComputeOptimizerView {
   messageKey: ReadinessMessageKey | null;
   /** When the stored readiness was checked (null: none stored for this role). */
   checkedAt: string | null;
+  /** C4b-on ON-7: the Connect section's links. Absent while the gate is off; null URLs until template v2 is offered and hosted. */
+  connect?: TemplateV2Links;
+}
+
+/** The stored readiness while it applies: the region has an endpoint, the role is v2-ready, and it is as it was then. */
+function storedForRole(
+  stored: StoredComputeOptimizerReadiness | null,
+  policyResult: PolicyCompareResult | null | undefined,
+  region: string
+): StoredComputeOptimizerReadiness | null {
+  if (!stored || !computeOptimizerAvailableIn(region) || computeOptimizerCallDecision(policyResult) !== 'call') return null;
+  return stored.role_key === computeOptimizerRoleKey(policyResult) ? stored : null;
+}
+
+/**
+ * The one message for the account now (FD-10: the locked mock's order, resolved here once): plan,
+ * region, update, policies, access-denied hold, transient hold, couldn't check, not enrolled, pending,
+ * failed, still analysing, never checked, available. Keys only; the words are the page's.
+ */
+export type AccountMessageKey = ReadinessMessageKey | 'plan' | 'access_denied_hold' | 'transient_hold' | 'not_checked';
+
+/** What applies to the account now besides the view: the hold while it runs, and why the last check failed. */
+export interface ComputeOptimizerAccountState {
+  hold: { reason: HoldReason; until: string } | null;
+  failure: ReadinessFailure | null;
+  messageKey: AccountMessageKey;
+}
+
+export function computeOptimizerAccountState(params: {
+  policyResult: PolicyCompareResult | null | undefined;
+  stored: StoredComputeOptimizerReadiness | null;
+  region: string;
+  readiness: ComputeOptimizerReadiness | null;
+  entitled: boolean;
+  now: Date;
+}): ComputeOptimizerAccountState {
+  if (!params.entitled) return { hold: null, failure: null, messageKey: 'plan' };
+  const stored = storedForRole(params.stored, params.policyResult, params.region);
+  const hold = holdInForce(stored, params.now, computeOptimizerRoleKey(params.policyResult), 'scan');
+  const messageKey: AccountMessageKey =
+    hold?.reason === 'access_denied' ? 'access_denied_hold'
+      : hold?.reason === 'transient' ? 'transient_hold'
+        : params.readiness ? READINESS_MESSAGE_KEY[params.readiness] : 'not_checked';
+  return { hold, failure: stored?.failure ?? null, messageKey };
 }
 
 export function computeOptimizerView(params: {
@@ -302,21 +347,19 @@ export function computeOptimizerView(params: {
   const permission = permissionReadinessOf(decision);
   const regionAvailable = computeOptimizerAvailableIn(params.region);
   const deliverable = params.gateOn && params.offered === 2;
-  // A stored readiness is this role's only while the role is as it was then.
-  const stored = params.stored && params.stored.role_key === computeOptimizerRoleKey(params.policyResult) ? params.stored : null;
+  const stored = storedForRole(params.stored, params.policyResult, params.region);
   let readiness: ComputeOptimizerReadiness | null;
   if (!regionAvailable) readiness = 'not_available_in_region';
   else if (decision !== 'call') readiness = decision;
   else readiness = stored ? stored.readiness : null;
-  const fromStore = regionAvailable && decision === 'call' && stored !== null;
   return {
     deliverable,
     permission,
     regionAvailable,
     updatePrompt: deliverable && regionAvailable && permission === 'update_required',
     readiness,
-    enrollment: fromStore ? stored!.enrollment : null,
+    enrollment: stored?.enrollment ?? null,
     messageKey: readiness ? READINESS_MESSAGE_KEY[readiness] : null,
-    checkedAt: fromStore ? stored!.checked_at : null,
+    checkedAt: stored?.checked_at ?? null,
   };
 }

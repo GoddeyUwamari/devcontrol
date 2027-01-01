@@ -20,7 +20,6 @@ import {
   logChecksWriteFailure,
   readConnectionChecksOrNull,
   readComputeOptimizerReadiness,
-  readComputeOptimizerReadinessOrNull,
   isComputeOptimizerReadinessUnavailable,
   saveComputeOptimizerReadinessSoft,
   saveCheckResults,
@@ -41,6 +40,7 @@ import { isScanAlreadyRunning } from '../services/scan-session'
 import { trackFunnelEvent, trackFunnelEventOnce } from '../services/analyticsEvents'
 import { notifyAwsConnectedAlert } from '../services/founder-alerts.service'
 import { OrganizationAccessError, requireCurrentRole } from '../services/organization-authorization'
+import { isCurrentOwnerOf } from '../services/current-owner'
 import { auditEvents, auditRequestContext } from '../services/auditEvents.service'
 import { checkNewConnectionRoleArn, DEVCONTROL_ROLE_NAME_PREFIX } from '../utils/devcontrolRoleArn'
 import { awsAccountLast4, parseAccountIdFromArn, parseAwsAccountId } from '../utils/awsAccountId'
@@ -50,7 +50,8 @@ import { rightsizingProbeOutcome, runPermissionCheck, type OptionalProbeClients,
 import { isComputeOptimizerEligible } from '../services/aws-client-factory.service'
 import { isEc2RightsizingEnabled } from '../config/ec2-rightsizing-rule'
 import { connectionRowFor } from '../services/account-privacy'
-import { computeOptimizerView, storedReadiness, type ComputeOptimizerView, type ReadinessTrigger, type StoredComputeOptimizerReadiness } from '../services/compute-optimizer-readiness'
+import { storedReadiness, type ReadinessTrigger, type StoredComputeOptimizerReadiness } from '../services/compute-optimizer-readiness'
+import { computeOptimizerViewFor } from '../services/compute-optimizer-view.service'
 import { resolveOrganizationExternalId } from '../repositories/aws-external-id.repository'
 import { ConnectCheckSlots, type ConnectSlotRefusal } from '../services/connect-check-slots'
 import { releaseRequestConnection } from '../middleware/request-lifecycle'
@@ -300,29 +301,6 @@ function iamClientFor(credentials: { accessKeyId: string; secretAccessKey: strin
   if (connectTestHooks.iam) return connectTestHooks.iam
   if (!credentials) return null
   return new IAMClient({ region: 'us-east-1', credentials, maxAttempts: 1 })
-}
-
-/**
- * Compute Optimizer PR-2 (D1, D4): the connection's Compute Optimizer data for the checks
- * responses. Computed from the saved compare at read time; the stored readiness is read only
- * while the EC2 rightsizing gate is on (never today), and a missing column reads as none.
- * `deliverable` is false while the gate is off, and nothing renders it before C4b-on.
- */
-async function computeOptimizerViewFor(
-  orgId: string,
-  account: { id: string; region: string | null },
-  row: { policy_result: PolicyCompareResult | null } | null
-): Promise<ComputeOptimizerView> {
-  const gateOn = isEc2RightsizingEnabled()
-  let stored: StoredComputeOptimizerReadiness | null = null
-  if (gateOn) {
-    try {
-      stored = await readComputeOptimizerReadinessOrNull(pool, orgId, account.id)
-    } catch (err: unknown) {
-      console.warn(`[ComputeOptimizer] readiness not read for org ${orgId} (${err instanceof Error ? err.name : 'unknown error'})`)
-    }
-  }
-  return computeOptimizerView({ policyResult: row?.policy_result, stored, region: account.region ?? 'us-east-1', gateOn, offered: OFFERED_ROLE_CONTRACT })
 }
 
 /** The stored readiness Check again's probe needs (D5 throttling), fenced; null when the gate is off, none is stored, or the column is missing. */
@@ -743,20 +721,8 @@ async function connectAdmitted(req: Request, res: Response, orgId: string, decod
   }
 }
 
-/**
- * Whether the caller is the organization's owner, by the same current-membership
- * check requireCurrentOwner applies. Only a 403 means "not the owner"; any other
- * failure is rethrown.
- */
-async function isCurrentOwner(req: Request): Promise<boolean> {
-  try {
-    await requireCurrentRole(pool, req.user!.organizationId, req.user!.userId, ['owner'])
-    return true
-  } catch (err: unknown) {
-    if (err instanceof OrganizationAccessError && err.statusCode === 403) return false
-    throw err
-  }
-}
+/** Whether the caller is the organization's owner, by the same current-membership check requireCurrentOwner applies. */
+const isCurrentOwner = (req: Request): Promise<boolean> => isCurrentOwnerOf(pool, req.user!.organizationId, req.user!.userId)
 
 /**
  * Whether the organization has an active AWS connection, as the server decides it

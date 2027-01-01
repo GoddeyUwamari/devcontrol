@@ -15,7 +15,7 @@
  * never their values.
  */
 import { isWellFormedExternalId } from '../repositories/aws-external-id.repository';
-import { isOfferableTemplateVersion } from './customer-role-template';
+import { CUSTOMER_ROLE_TEMPLATES, isOfferableTemplateVersion, OFFERED_ROLE_CONTRACT, type RoleContract } from './customer-role-template';
 
 export const LAUNCH_STACK_ENV = {
   enabled: 'CONNECT_LAUNCH_STACK_ENABLED',
@@ -86,7 +86,7 @@ export function isTemplateUrlFor(raw: string, version: string): boolean {
 }
 
 /** The configuration as read now. `off` names the version only when the rest is valid. */
-export function readLaunchStackConfig(env: NodeJS.ProcessEnv = process.env): LaunchStackConfig {
+export function readLaunchStackConfig(env: NodeJS.ProcessEnv = process.env, offered: RoleContract = OFFERED_ROLE_CONTRACT): LaunchStackConfig {
   const enabledRaw = env[LAUNCH_STACK_ENV.enabled];
   const templateUrl = env[LAUNCH_STACK_ENV.templateUrl];
   const templateVersion = env[LAUNCH_STACK_ENV.templateVersion];
@@ -101,7 +101,7 @@ export function readLaunchStackConfig(env: NodeJS.ProcessEnv = process.env): Lau
     return problems.length > 0 ? { state: 'misconfigured', problems } : { state: 'off', templateVersion: null };
   }
 
-  const versionOk = templateVersion !== undefined && isOfferableTemplateVersion(templateVersion);
+  const versionOk = templateVersion !== undefined && isOfferableTemplateVersion(templateVersion, offered);
   if (!versionOk) problems.push(LAUNCH_STACK_ENV.templateVersion);
   if (templateUrl === undefined || !versionOk || !isTemplateUrlFor(templateUrl, templateVersion as string)) {
     problems.push(LAUNCH_STACK_ENV.templateUrl);
@@ -122,6 +122,24 @@ export function buildLaunchStackUrl(input: { region: string; templateUrl: string
     + `&stackName=${LAUNCH_STACK_NAME}`
     + `&param_ExternalId=${encodeURIComponent(externalId)}`
     + `&param_RoleName=${LAUNCH_STACK_ROLE_NAME}`;
+}
+
+/** What an existing customer needs to update their stack to template v2 (C4b-on ON-7, locked mock MK-K1). */
+export interface TemplateV2Links {
+  /** The CloudFormation console's stack list, filtered to the name the link fills in. Never the quick-create link. */
+  stacksUrl: string | null;
+  /** The hosted v2 template, for CloudFormation's "Replace current template". */
+  templateV2Url: string | null;
+}
+
+/** Both links, or both null unless template v2 is offered and its launch configuration is on and valid. */
+export function templateV2Links(env: NodeJS.ProcessEnv = process.env, offered: RoleContract = OFFERED_ROLE_CONTRACT): TemplateV2Links {
+  const config = readLaunchStackConfig(env, offered);
+  if (config.state !== 'ready' || CUSTOMER_ROLE_TEMPLATES[config.templateVersion].contractVersion !== 2) return { stacksUrl: null, templateV2Url: null };
+  return {
+    stacksUrl: `https://${LAUNCH_STACK_REGION}.console.aws.amazon.com/cloudformation/home?region=${LAUNCH_STACK_REGION}#/stacks?filteringText=${LAUNCH_STACK_NAME}`,
+    templateV2Url: config.templateUrl,
+  };
 }
 
 const warned = new Set<string>();

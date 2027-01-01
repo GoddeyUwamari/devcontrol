@@ -301,7 +301,9 @@ describe('AWS\'s figures are in no total', () => {
   it('only the list price counts: $30, one estimate, one upper bound, three with no DevControl figure', async () => {
     const org = await orgWith(at(98_765));
     await viewAs(org, 'on', 'pro');
-    expect(await stats(org)).toEqual({
+    // ec2_rightsizing (ON-7) is the account's state, not a total: c4b-on-7-account-state.test.ts.
+    const { ec2_rightsizing: _account, ...totals } = await stats(org);
+    expect(totals).toEqual({
       total_recommendations: 7, active_recommendations: 5, total_potential_savings: 30, potential_savings_by_resource_type: { EC2: 30 },
       potential_savings_ceiling: 3, potential_savings_ceiling_by_resource_type: { S3: 3 }, estimated_findings: 1, unestimated_findings: 3,
       by_severity: { high: 0, medium: 0, low: 5 }, aws_figure_findings: 4,
