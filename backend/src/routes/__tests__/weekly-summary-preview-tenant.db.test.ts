@@ -141,7 +141,7 @@ beforeAll(async () => {
   await admin.query(`CREATE ROLE ${READER_ROLE} NOSUPERUSER NOBYPASSRLS`);
   await admin.query(`GRANT USAGE ON SCHEMA public TO ${READER_ROLE}`);
   await admin.query(`GRANT SELECT ON ALL TABLES IN SCHEMA public TO ${READER_ROLE}`);
-  await admin.query(`GRANT EXECUTE ON FUNCTION current_aws_account_scope(), current_aws_account_ref(), aws_account_scope_is_sole() TO ${READER_ROLE}`);
+  await admin.query(`GRANT EXECUTE ON FUNCTION current_aws_account_scope(), current_aws_account_ref(), aws_account_scope_is_sole(), aws_account_is_of_workspace(varchar) TO ${READER_ROLE}`);
 
   A = await insertOrg('a');
   B = await insertOrg('b');

@@ -16,6 +16,7 @@ import type { CostTrendPoint } from '../../aws-cost.service';
 import { DetectionResult, runDetection } from '../detector';
 import { createCostAnomalyPiggyback } from '../piggyback';
 import { addDays } from '../rule';
+import { ensureSharedFixtureTable } from '../../../routes/__tests__/shared-fixture-tables';
 import { datesEnding, ninetyDayReadAt, steady, trendPoints, Values } from './fixtures';
 
 function dbConfig() {
@@ -30,7 +31,10 @@ function dbConfig() {
 
 const admin = new Pool({ ...dbConfig(), max: 3 });
 const app = installTenantTagReset(new Pool({ ...dbConfig(), max: 8, options: '-c role=devcontrol' }));
-const ACCOUNT = '123456789012';
+/** Each workspace's connected AWS account: the database refuses a row of any other (202701061300). Made up, starting 0. */
+const accounts = new Map<string, string>();
+const accountOf = (organizationId: string): string => accounts.get(organizationId)!;
+const connected = (organizationId: string) => ({ account_id: accountOf(organizationId) }) as AwsAccountRow;
 const END = '2026-11-27'; // the last finished day; four later days are still updating / not reported
 const NOW = new Date('2026-12-01T20:00:00Z');
 const orgIds: string[] = [];
@@ -65,8 +69,12 @@ async function org(tier = 'pro'): Promise<string> {
     `INSERT INTO organizations (name, slug, display_name, subscription_tier, subscription_status) VALUES ($1, $1, $1, $2, 'active') RETURNING id::text AS id`,
     [`ca-db-${s}`, tier]
   );
-  orgIds.push(rows[0].id);
-  return rows[0].id;
+  const organizationId: string = rows[0].id;
+  orgIds.push(organizationId);
+  accounts.set(organizationId, (BigInt(`0x${organizationId.replace(/-/g, '')}`) % 100_000_000_000n).toString().padStart(12, '0'));
+  await admin.query(`INSERT INTO aws_accounts (org_id, role_arn, account_id, status, connected_at) VALUES ($1, 'arn:aws:iam::' || $2::text || ':role/DevControlRole', $2, 'active', NOW())`,
+    [organizationId, accountOf(organizationId)]);
+  return organizationId;
 }
 
 async function user(): Promise<string> {
@@ -89,8 +97,8 @@ function spiky(spikes: Record<number, number>): Values {
   return s;
 }
 
-const detect = (organizationId: string, series: CostTrendPoint[], account = ACCOUNT, trigger: 'piggyback' | 'daily' = 'piggyback') =>
-  runDetection(deps, { organizationId, account: { account_id: account }, series, fetchedAt: NOW.toISOString(), trigger });
+const detect = (organizationId: string, series: CostTrendPoint[], trigger: 'piggyback' | 'daily' = 'piggyback') =>
+  runDetection(deps, { organizationId, account: connected(organizationId), series, fetchedAt: NOW.toISOString(), trigger });
 
 async function days(organizationId: string) {
   const { rows } = await admin.query(
@@ -138,12 +146,14 @@ async function asUser(organizationId: string, fn: (c: PoolClient) => Promise<unk
 }
 
 beforeAll(async () => {
+  await ensureSharedFixtureTable(admin, 'aws_accounts');
   // Production's devcontrol reads organizations (plan gates, demo check); the CI-built database grants only what admin migrations grant.
   // UPDATE as in production (the app updates this table): the write guard's FOR KEY SHARE needs it.
   await grant('GRANT SELECT, UPDATE ON organizations TO devcontrol');
 });
 
 afterAll(async () => {
+  await admin.query('DELETE FROM aws_accounts WHERE org_id = ANY($1)', [orgIds]);
   await admin.query('DELETE FROM organizations WHERE id = ANY($1)', [orgIds]);
   await admin.query('DELETE FROM users WHERE id = ANY($1)', [userIds]);
   await app.end();
@@ -225,7 +235,7 @@ describe('idempotency: repeated runs, retries and concurrent runs', () => {
     await asUser(a, (c) => repo.changeStatusByUser(c, a, older.id, u, 'acknowledged', ['open'], 'looking'));
     await asUser(a, (c) => repo.changeStatusByUser(c, a, latest.id, u, 'not_anomaly', ['open', 'acknowledged', 'resolved'], null));
     await detect(a, series);
-    await detect(a, series, ACCOUNT, 'daily');
+    await detect(a, series, 'daily');
     expect((await days(a)).map((d) => d.status)).toEqual(['acknowledged', 'not_anomaly']);
     expect((await history(a)).filter((h) => h.actor_type === 'user')).toEqual([
       expect.objectContaining({ actor_user_id: u, from_status: 'open', to_status: 'acknowledged', reason: 'acknowledged' }),
@@ -250,7 +260,7 @@ describe('idempotency: repeated runs, retries and concurrent runs', () => {
         return c;
       },
     };
-    const failed = await runDetection({ ...deps, source: failing as never }, { organizationId: a, account: { account_id: ACCOUNT }, series, fetchedAt: NOW.toISOString(), trigger: 'daily' });
+    const failed = await runDetection({ ...deps, source: failing as never }, { organizationId: a, account: connected(a), series, fetchedAt: NOW.toISOString(), trigger: 'daily' });
     expect(failed).toEqual({ outcome: 'failed', errorCode: 'detection_failed' });
     expect(await days(a)).toEqual([]);
     expect(await history(a)).toEqual([]);
@@ -265,7 +275,7 @@ describe('idempotency: repeated runs, retries and concurrent runs', () => {
   it('concurrent runs never duplicate a record or a history entry', async () => {
     const a = await org();
     const series = trend({ S: spiky({ 0: 45, 5: 70, 9: 33 }), T: spiky({ 2: 400 }) });
-    const results = await Promise.all(Array.from({ length: 6 }, (_, i) => detect(a, series, ACCOUNT, i % 2 ? 'daily' : 'piggyback')));
+    const results = await Promise.all(Array.from({ length: 6 }, (_, i) => detect(a, series, i % 2 ? 'daily' : 'piggyback')));
     expect(results.every((r) => r.outcome === 'ok')).toBe(true);
     expect(results.reduce((n, r) => n + (r as Extract<DetectionResult, { outcome: 'ok' }>).inserted, 0)).toBe(4);
     const stored = await days(a);
@@ -353,6 +363,8 @@ describe('tenant isolation', () => {
     await detect(b, trend({ S: spiky({ 0: 45 }) }));
     const [bDay] = await days(b);
     await asUser(b, (c) => repo.changeStatusByUser(c, b, bDay.id, u, 'resolved', ['open', 'acknowledged'], null));
+    // As after an account moved from B to A: the same account, service and day in both.
+    await admin.query('UPDATE cost_anomaly_days SET aws_account_id = $2 WHERE organization_id = $1', [b, accountOf(a)]);
     await detect(a, trend({ S: spiky({ 0: 45 }) }));
     await detect(a, trend({ S: spiky({}) })); // withdraws A's day
     expect((await days(a))[0]).toMatchObject({ status: 'withdrawn' });
@@ -393,9 +405,9 @@ describe('tenant isolation', () => {
         await runCostAnomalyDaily({
           source: app, enabled: () => true, now: () => NOW, log: () => undefined,
           listOrganizations: async () => [o],
-          listAccounts: async () => [{ account_id: ACCOUNT } as AwsAccountRow],
-          inAccount: async (_source, _org, _connection, fn) => fn({ account_id: ACCOUNT } as AwsAccountRow),
-          fetchTrend: async () => ({ series: trend({ S: spiky({ 0: 45 }) }), account: { account_id: ACCOUNT } as AwsAccountRow, fetchedAt: NOW.toISOString() }),
+          listAccounts: async () => [connected(o)],
+          inAccount: async (_source, _org, _connection, fn) => fn(connected(o)),
+          fetchTrend: async () => ({ series: trend({ S: spiky({ 0: 45 }) }), account: connected(o), fetchedAt: NOW.toISOString() }),
           fetchCredits: async () => [{ month: '2026-10-01', recordType: 'Credit', service: 'S', amount: -50 }],
         });
       }
@@ -467,12 +479,12 @@ describe('tenant isolation', () => {
       const bRun = (await admin.query(`SELECT id::text AS id FROM cost_anomaly_runs WHERE organization_id = $1 LIMIT 1`, [b])).rows[0].id;
       await tagged(a, async (c) => {
         expect(await fails(c, `INSERT INTO cost_anomaly_runs (organization_id, aws_account_id, kind, run_trigger, utc_day, started_at, finished_at, outcome, rule_version)
-                               VALUES ($1, $2, 'detection', 'daily', '2026-12-01', now(), now(), 'ok', 'v')`, [b, ACCOUNT])).toBe('42501');
+                               VALUES ($1, $2, 'detection', 'daily', '2026-12-01', now(), now(), 'ok', 'v')`, [b, accountOf(b)])).toBe('42501');
         expect(await fails(c, `INSERT INTO cost_anomaly_days (organization_id, aws_account_id, service, usage_day, severity, spend, baseline_median, above_amount, baseline_dates, rule_version, thresholds, checks, evidence)
-                               VALUES ($1, $2, 'X', '2026-11-01', 'low', 1, 1, 1, ARRAY(SELECT generate_series('2026-10-18'::date, '2026-10-31', '1 day')::date), 'v', '{}', '{}', '{}')`, [b, ACCOUNT])).toBe('42501');
+                               VALUES ($1, $2, 'X', '2026-11-01', 'low', 1, 1, 1, ARRAY(SELECT generate_series('2026-10-18'::date, '2026-10-31', '1 day')::date), 'v', '{}', '{}', '{}')`, [b, accountOf(b)])).toBe('42501');
         expect(await fails(c, `INSERT INTO cost_anomaly_status_history (organization_id, anomaly_day_id, actor_type, to_status, reason) VALUES ($1, $2, 'system', 'withdrawn', 'x')`, [b, bDay])).toBe('42501');
         expect(await fails(c, `INSERT INTO cost_anomaly_credit_evidence (organization_id, aws_account_id, service, credit_lines_recorded, months_from, months_to, read_run_id, checked_at)
-                               VALUES ($1, $2, 'X', false, '2026-08-01', '2026-12-02', $3, now())`, [b, ACCOUNT, bRun])).toBe('42501');
+                               VALUES ($1, $2, 'X', false, '2026-08-01', '2026-12-02', $3, now())`, [b, accountOf(b), bRun])).toBe('42501');
         // A's own history row naming B's finding: the composite foreign key refuses it.
         expect(await fails(c, `INSERT INTO cost_anomaly_status_history (organization_id, anomaly_day_id, actor_type, to_status, reason) VALUES ($1, $2, 'system', 'withdrawn', 'x')`, [a, bDay])).toBe('23503');
       });
@@ -497,7 +509,7 @@ describe('tenant isolation', () => {
 describe('daily fallback: Cost Explorer requests per organization per day, credit evidence', () => {
   const fakes = (mine: string[]) => {
     const calls = { trend: [] as string[], credits: [] as string[] };
-    const account = { account_id: ACCOUNT, id: 'acct', role_arn: 'arn:aws:iam::123456789012:role/DevControlRole', region: 'us-east-1' } as AwsAccountRow;
+    const account = (o: string) => ({ ...connected(o), id: 'acct', role_arn: `arn:aws:iam::${accountOf(o)}:role/DevControlRole`, region: 'us-east-1' }) as AwsAccountRow;
     let creditFails = false;
     return {
       calls,
@@ -508,12 +520,12 @@ describe('daily fallback: Cost Explorer requests per organization per day, credi
         now: () => NOW,
         log: (l: string) => logs.push(l),
         listOrganizations: async (src: any) => (await listCostAnomalyDailyOrganizations(src)).filter((id) => mine.includes(id)),
-        listAccounts: async () => [account],
+        listAccounts: async (_source: unknown, o: string) => [account(o)],
         // The check itself is tested with real connections (aws-account-selection.db.test.ts).
-        inAccount: async <T>(_source: unknown, _org: string, _connection: string, fn: (a: AwsAccountRow) => Promise<T>): Promise<T> => fn(account),
+        inAccount: async <T>(_source: unknown, o: string, _connection: string, fn: (a: AwsAccountRow) => Promise<T>): Promise<T> => fn(account(o)),
         fetchTrend: async (o: string) => {
           calls.trend.push(o);
-          return { series: trend({ A: spiky({ 0: 30 }), B: spiky({ 0: 25 }), C: spiky({}) }), account, fetchedAt: NOW.toISOString() };
+          return { series: trend({ A: spiky({ 0: 30 }), B: spiky({ 0: 25 }), C: spiky({}) }), account: account(o), fetchedAt: NOW.toISOString() };
         },
         fetchCredits: async (o: string) => {
           calls.credits.push(o);
@@ -555,7 +567,7 @@ describe('daily fallback: Cost Explorer requests per organization per day, credi
     it('before the first read: no Cost Explorer read, no row', async () => {
       const pro = await org('pro');
       const f = fakes([pro]);
-      expect(await runCostAnomalyDaily({ ...f.deps, listAccounts: async () => { await markDeleted(pro); return f.deps.listAccounts(); } }))
+      expect(await runCostAnomalyDaily({ ...f.deps, listAccounts: async () => { await markDeleted(pro); return f.deps.listAccounts(null, pro); } }))
         .toMatchObject({ ...clean, summary: { ...clean.summary, detectionRuns: 0, creditReads: 0 } });
       expect(f.calls).toEqual({ trend: [], credits: [] });
       expect(await runs(pro)).toEqual([]);
@@ -626,9 +638,9 @@ describe('daily fallback: Cost Explorer requests per organization per day, credi
     await runCostAnomalyDaily(f.deps);
     expect((await days(pro)).map((d) => [d.service, d.status])).toEqual([['A', 'open'], ['B', 'open']]);
     const ev = await asUser(pro, async (c) => ({
-      A: await repo.creditEvidenceRow(c, pro, ACCOUNT, 'A'),
-      B: await repo.creditEvidenceRow(c, pro, ACCOUNT, 'B'),
-      C: await repo.creditEvidenceRow(c, pro, ACCOUNT, 'C'),
+      A: await repo.creditEvidenceRow(c, pro, accountOf(pro), 'A'),
+      B: await repo.creditEvidenceRow(c, pro, accountOf(pro), 'B'),
+      C: await repo.creditEvidenceRow(c, pro, accountOf(pro), 'C'),
       runs: await repo.latestRuns(c, pro),
     })) as any;
     expect(ev.A).toMatchObject({ creditLinesRecorded: true, lastCreditMonth: '2026-09-01' });
@@ -686,7 +698,7 @@ describe('daily fallback: Cost Explorer requests per organization per day, credi
 describe('piggyback: detection after a real 90-day trend fetch', () => {
   const fetched = (organizationId: string) => ({
     organizationId,
-    account: { account_id: ACCOUNT } as AwsAccountRow,
+    account: connected(organizationId),
     series: trend({ S: spiky({ 0: 45 }) }),
     fetchedAt: NOW.toISOString(),
   });
@@ -728,7 +740,7 @@ describe('status history order under contention (review N-2)', () => {
     const u = await user();
     await detect(a, trend({ S: spiky({ 2: 45 }) }));
     const [day] = await days(a);
-    const key = `cost_anomaly:${a}:${ACCOUNT}`;
+    const key = `cost_anomaly:${a}:${accountOf(a)}`;
     const holder = await admin.connect();
     let held = false;
     try {
@@ -775,7 +787,7 @@ describe('AWS lag (review S-1): late-posting credits raise nothing and leave no 
     const creditFunded = (_d: string, b: number) => ({ [EC2]: b === 0 ? 5 : b <= 2 ? 40 : b === 90 ? 0.02 : 0 });
     const at = (iso: string) => {
       const fetchedAt = new Date(iso);
-      return runDetection(deps, { organizationId: a, account: { account_id: ACCOUNT }, series: ninetyDayReadAt(fetchedAt, creditFunded), fetchedAt: fetchedAt.toISOString(), trigger: 'piggyback' });
+      return runDetection(deps, { organizationId: a, account: connected(a), series: ninetyDayReadAt(fetchedAt, creditFunded), fetchedAt: fetchedAt.toISOString(), trigger: 'piggyback' });
     };
     expect(await at('2026-12-01T20:00:00Z')).toMatchObject({ outcome: 'ok', flagged: 0, inserted: 0, withdrawn: 0 });
     expect(await at('2026-12-04T20:00:00Z')).toMatchObject({ outcome: 'ok', flagged: 0, inserted: 0, withdrawn: 0 });

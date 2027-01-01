@@ -1,8 +1,9 @@
 /**
  * Which of a workspace's AWS accounts a piece of work runs in (M8 V1-B, VA-5).
  *
- * runWithAwsAccount() (config/aws-account-scope.ts) takes any twelve digits, and
- * so does the database. This module is the only one that may call it (a static
+ * runWithAwsAccount() (config/aws-account-scope.ts) takes any twelve digits; the
+ * database refuses one the workspace has no connection to, but not an ended one
+ * (admin migration 202701061300). This module is the only one that may call it (a static
  * test keeps it so): it takes a connection ID (aws_accounts.id), never an AWS
  * account ID, checks on the server that the connection is the workspace's and is
  * active, and then uses the account of the row it read, never a caller's value.

@@ -260,7 +260,7 @@ describe('T-OWN invariant: every tenant table is correct or on the reviewed allo
     expect(EXPECTED_CORRECT.filter((t) => t in ALLOWLIST)).toEqual([]);
   });
 
-  it('the only restrictive policies are the AWS account rule (202701031200), beside a tenant policy: two on each table that holds the account, one on each that follows its resource', async () => {
+  it('the only restrictive policies are the AWS account rule (202701031200, 202701061300), beside a tenant policy: two on each table that holds the account, a third on the six that hold its ID, one on each that follows its resource', async () => {
     const { rows } = await admin.query(
       `SELECT c.relname AS t, array_agg(p.polname::text ORDER BY p.polname::text) AS names,
               EXISTS (SELECT 1 FROM pg_policy q WHERE q.polrelid = c.oid AND q.polpermissive) AS tenant
@@ -268,9 +268,10 @@ describe('T-OWN invariant: every tenant table is correct or on the reviewed allo
         WHERE NOT p.polpermissive AND c.relnamespace = 'public'::regnamespace GROUP BY c.oid, c.relname ORDER BY 1`
     );
     const followers = ['compliance_check_evaluations', 'framework_evaluation_reconciliations'];
+    const holdTheId = ['cost_anomaly_credit_evidence', 'cost_anomaly_days', 'cost_anomaly_runs', 'observability_collection_scopes', 'resource_discovery_jobs', 'resource_telemetry_observations'];
     expect(rows).toHaveLength(21);
     for (const r of rows) {
-      const names = [`${r.t}_aws_account_scope`, ...(followers.includes(r.t) ? [] : [`${r.t}_aws_account_scope_insert`])];
+      const names = [...(holdTheId.includes(r.t) ? [`${r.t}_aws_account_owned`] : []), `${r.t}_aws_account_scope`, ...(followers.includes(r.t) ? [] : [`${r.t}_aws_account_scope_insert`])];
       expect(r).toEqual({ t: r.t, names, tenant: true });
     }
   });

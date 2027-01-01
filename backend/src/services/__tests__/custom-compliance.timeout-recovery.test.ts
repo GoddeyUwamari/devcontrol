@@ -698,7 +698,7 @@ describe('stale-run recovery', () => {
       await pool.query(`CREATE ROLE ${role} NOSUPERUSER NOBYPASSRLS`);
       await pool.query(`GRANT USAGE ON SCHEMA public TO ${role}`);
       await pool.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${role}`);
-      await pool.query(`GRANT EXECUTE ON FUNCTION current_aws_account_scope(), current_aws_account_ref(), aws_account_scope_is_sole() TO ${role}`);
+      await pool.query(`GRANT EXECUTE ON FUNCTION current_aws_account_scope(), current_aws_account_ref(), aws_account_scope_is_sole(), aws_account_is_of_workspace(varchar) TO ${role}`);
       rolePool = new Pool({ ...dbConfig(), max: 2, options: `-c role=${role}` });
     });
 

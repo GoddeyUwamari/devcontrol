@@ -76,6 +76,7 @@ const SERIAL_TEST_FILES = [
   'src/services/__tests__/multi-region-scan-foundation-migration.test.ts',
   'src/services/__tests__/optimization-rule-config.service.test.ts',
   'src/services/__tests__/platform-feature-switches-migration.test.ts',
+  'src/services/__tests__/refuse-foreign-aws-accounts-migration.test.ts',
   'src/services/__tests__/remediation-approvals-migration.test.ts',
   'src/services/__tests__/remediation-execution-migration.test.ts',
   'src/services/__tests__/remediation.account-agreement.db.test.ts',

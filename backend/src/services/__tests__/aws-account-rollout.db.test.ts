@@ -31,6 +31,8 @@ const ADMIN_DIR = path.join(ROOT, 'database/migrations-admin');
 const NAME = '202701031200_add_aws_account_scope';
 const APPLY = fs.readFileSync(path.join(ADMIN_DIR, `${NAME}.sql`), 'utf8');
 const ROLLBACK = fs.readFileSync(path.join(ADMIN_DIR, `${NAME}_rollback.sql`), 'utf8');
+/** Replaces a function V1-A's file makes, so it is run again after it (V1B-1). Its policies and its own function outlive V1-A's rollback. */
+const AFTER = fs.readFileSync(path.join(ADMIN_DIR, '202701061300_refuse_foreign_aws_accounts.sql'), 'utf8');
 const PROBE = path.join(__dirname, 'aws-account-rollout.probe.js');
 const NEW = path.join(ROOT, 'backend/src');
 const A = '111122223333';
@@ -65,6 +67,7 @@ async function schema(sql: string): Promise<void> {
   try {
     await q(sql);
     if (sql === APPLY) {
+      await q(AFTER);
       await q(`GRANT EXECUTE ON FUNCTION current_aws_account_scope(), current_aws_account_ref(), aws_account_scope_is_sole() TO ${ROLE}`);
       await q(`INSERT INTO schema_migrations (migration_name, checksum) VALUES ($1, 'restored-by-aws-account-rollout-test') ON CONFLICT (migration_name) DO NOTHING`, [`${NAME}.sql`]);
     }
@@ -123,6 +126,7 @@ beforeAll(async () => {
   await q(`DELETE FROM aws_accounts WHERE account_id = $1 OR (status = 'active' AND COALESCE(substring(role_arn from '^arn:[^:]*:iam::([0-9]{12}):'), '') <> account_id)`, [A]);
   await q(`CREATE ROLE ${ROLE} NOLOGIN NOSUPERUSER NOBYPASSRLS`);
   await q(`GRANT USAGE ON SCHEMA public TO ${ROLE}`);
+  await q(`GRANT EXECUTE ON FUNCTION aws_account_is_of_workspace(varchar) TO ${ROLE}`);
   await schema(ROLLBACK);
   await q(`GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${ROLE}`);
   await q(`GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ${ROLE}`);
