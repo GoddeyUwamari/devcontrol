@@ -144,6 +144,8 @@ describe.each([['Cost Optimization', CostOptimizationPage], ['Costs', CostsPage]
   it.each(STATES)('%s', async (_name, bodies, pending) => {
     const first = await html(Page, bodies, pending)
     expect(first.length).toBeGreaterThan(1_000)
+    // None of ON-8's words, the "Last analysis" line's included (founder decision copy-4). The check's name alone is today's: planned.
+    expect(first).not.toMatch(/EC2 rightsizing (wasn't|results|needs|is |was )|1 check didn't run|Compute Optimizer|AWS estimate|No AWS figure|What each check found|data-tone="neutral"/i)
     expect(first).toMatchSnapshot()
   })
   it('demo mode', async () => {
