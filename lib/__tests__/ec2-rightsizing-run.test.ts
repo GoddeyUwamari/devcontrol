@@ -60,6 +60,21 @@ describe('the banner', () => {
   })
 })
 
+describe('the banner of a run served as failed, every check the plan shows having failed (ON-7 review, L-3)', () => {
+  it('the text of a run with no completed check; never that completed checks are up to date', async () => {
+    const failed = (issue: string): CostAnalysisCheck => ({ rule_id: null, issue, outcome: 'failed', detected: 0, unknown: 0, failure_reason: 'timeout' })
+    // As the server serves it: c4b-on-7-account-state.test.ts.
+    const served = buildCostRunResult({
+      id: 'run', state: 'failed', completedAt: null, checks: [failed('Idle Instance'), failed('Unattached EBS Volume')], newCount: 1, openCount: 3,
+      unknownResourceCount: 0, message: 'None of the cost checks could complete. Try again.', findingsUnchanged: false,
+    })
+    vi.mocked(api.get).mockResolvedValue({ data: { success: true, data: JSON.parse(JSON.stringify(served)) } } as never)
+    expect(resultBannerContent((await costRecommendationsService.getMyRunResult())!)).toEqual({
+      tone: 'danger', title: "Cost analysis didn't finish", description: 'None of the cost checks could complete.', retry: true,
+    })
+  })
+})
+
 describe('the class of a run', () => {
   it('ran and incomplete are exactly the states the backend counts as run', () => {
     for (const [state, ran] of Object.entries(RIGHTSIZING_STATE_RAN)) {

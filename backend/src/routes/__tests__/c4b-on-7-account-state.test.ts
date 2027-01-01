@@ -250,6 +250,17 @@ describe('the served run', () => {
     expect(starter.result).toMatchObject({ state: 'partial', checksTotal: 2, checksRan: 1, failedChecks: [{ reason: 'permissions', count: 1 }] });
   });
 
+  it('after a downgrade: a run where every visible check failed is served as failed, in the text of a run with no completed check (ON-7 review, L-3)', async () => {
+    const idleFailed = { ...IDLE, unknown: 0, outcome: 'failed', failure_reason: 'timeout' };
+    await storedRun([idleFailed, EBS_FAILED, check('ec2_rightsizing', ISSUE_EC2_RIGHTSIZING, { ec2_rightsizing: { state: 'checked' } })]);
+    expect((await serve()).result).toMatchObject({ state: 'partial', checksTotal: 3, checksRan: 1 });
+    await onPlan('starter');
+    const starter = await serve();
+    const message = 'None of the cost checks could complete. Try again.';
+    expect(starter.run).toMatchObject({ status: 'failed', run_state: 'failed', error_message: message, failed_detector_count: 2 });
+    expect(starter.result).toMatchObject({ state: 'failed', checksTotal: 2, checksRan: 0, message, findingsUnchanged: false });
+  });
+
   it('the plan can\'t be read: a run whose rightsizing check failed is served as on Pro, never as completed (ON-7 review, L-1)', async () => {
     await storedRun([{ ...IDLE, unknown: 0 }, RIGHTSIZING_FAILED]);
     const onPro = await serve();
@@ -261,16 +272,18 @@ describe('the served run', () => {
   });
 
   describe('POST /analyze and my-result say the same of one run', () => {
-    async function both(rightsizing: Partial<DetectorObservation>, downgradeDuring = false, planUnreadable = false) {
+    async function both(rightsizing: Partial<DetectorObservation>, downgradeDuring = false, planUnreadable = false, othersFail = false) {
       jest.spyOn(costOptimizationService, 'analyzeAllResources').mockImplementation(async () => {
         if (downgradeDuring) await onPlan('starter');
         if (planUnreadable) jest.spyOn(subscriptionMiddleware, 'organizationHasEntitlement').mockRejectedValue(GONE);
         return {
           observations: [
-            { issue: 'Idle Instance', success: true, recommendations: [], unknownResourceIds: ['i-0aaaaaaaaaaaaaaaa'] },
+            othersFail
+              ? { issue: 'Idle Instance', success: false, recommendations: [], failureReason: 'timeout' }
+              : { issue: 'Idle Instance', success: true, recommendations: [], unknownResourceIds: ['i-0aaaaaaaaaaaaaaaa'] },
             { issue: ISSUE_EC2_RIGHTSIZING, success: true, recommendations: [], ...rightsizing } as DetectorObservation,
           ],
-          riRecommendations: [], riSucceeded: true, homeRegion: 'us-east-1',
+          riRecommendations: [], riSucceeded: !othersFail, homeRegion: 'us-east-1',
         };
       });
       const res = await h.sendAs(org.orgId, org.owner, 'POST', '/cost-recommendations/analyze', {});
@@ -297,6 +310,10 @@ describe('the served run', () => {
       const data = await both({ success: false, failureReason: 'timeout' }, true);
       expect(data).toMatchObject({ runState: 'completed', failedDetectorCount: 0, unknownResourceCount: 1, result: { checksRan: 2, checksTotal: 2 } });
       expect(data.result).not.toHaveProperty('ec2RightsizingState');
+    });
+    it('the plan changed while the run was going, and only the hidden check completed: failed (ON-7 review, L-3)', async () => {
+      const data = await both({ ec2Rightsizing: { state: 'checked' } as any }, true, false, true);
+      expect(data).toMatchObject({ runState: 'failed', failedDetectorCount: 2, result: { state: 'failed', checksRan: 0, checksTotal: 2, message: 'None of the cost checks could complete. Try again.', findingsUnchanged: false } });
     });
   });
 });

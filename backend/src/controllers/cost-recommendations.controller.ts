@@ -124,8 +124,9 @@ function runResultOf(stored: CostAnalysisRun, rightsizingVisible: boolean | null
     newCount: run.new_count,
     openCount: run.open_count,
     unknownResourceCount: run.unknown_resource_count,
-    message: runMessage(run),
-    findingsUnchanged: run.run_state === 'failed' && failedBeforeAnyWrite(run.error_message),
+    message: runMessage(run, stored),
+    // Only for a run recorded as failed: one served as failed (servedRun) had a check that completed.
+    findingsUnchanged: stored.run_state === 'failed' && failedBeforeAnyWrite(run.error_message),
   });
 }
 
@@ -140,7 +141,10 @@ function legacyRunStatus(run: CostAnalysisRun): 'running' | 'completed' | 'faile
   return run.run_state === 'running' || run.run_state === 'completed' ? run.run_state : 'failed';
 }
 
-function runMessage(run: CostAnalysisRun): string | null {
+/** `run` as served (servedRun), `stored` as recorded. */
+function runMessage(run: CostAnalysisRun, stored: CostAnalysisRun): string | null {
+  // Every check the organization sees failed: what a run with no completed check says. Its row holds no such error.
+  if (run.run_state === 'failed' && stored.run_state !== 'failed') return COST_CHECKS_FAILED_MESSAGE;
   if (run.run_state === 'partial') return PARTIAL_RUN_MESSAGE;
   if (run.run_state === 'interrupted') return INTERRUPTED_RUN_MESSAGE;
   return run.run_state === 'failed' ? classifyRunFailureMessage(run.error_message, run.id) : null;
@@ -673,7 +677,7 @@ export class CostRecommendationsController {
             newCount: detail.counts?.new ?? null,
             openCount: stats.active_recommendations,
             unknownResourceCount: served.unknown_resource_count,
-            message: null,
+            message: served.run_state === 'failed' ? COST_CHECKS_FAILED_MESSAGE : null,
             findingsUnchanged: false,
           }),
         },
@@ -822,7 +826,7 @@ export class CostRecommendationsController {
 
       const rightsizingVisible = await rightsizingOnPlan(organizationId);
 
-      const data = runs.map((stored) => servedRun(stored, rightsizingVisible)).map((run) => ({
+      const data = runs.map((stored) => ({ stored, run: servedRun(stored, rightsizingVisible) })).map(({ stored, run }) => ({
         id: run.id,
         status: legacyRunStatus(run),
         recommendations_found: run.recommendations_found,
@@ -830,7 +834,7 @@ export class CostRecommendationsController {
         started_at: run.started_at,
         completed_at: run.completed_at,
         created_at: run.created_at,
-        error_message: runMessage(run),
+        error_message: runMessage(run, stored),
         run_state: run.run_state,
         source: run.source,
         detected_count: run.detected_count,

@@ -56,6 +56,13 @@ describe('servedRun', () => {
     expect(servedRun({ ...run, failed_detector_count: null, unknown_resource_count: null }, false)).toMatchObject({ run_state: 'completed', failed_detector_count: null, unknown_resource_count: null });
   });
 
+  it('partial, and every check it sees failed: failed; unless the plan couldn\'t be read, when the completed check still counts', () => {
+    const ran: CostAnalysisCheck = { ...hidden, outcome: 'complete', unknown: 0, ec2_rightsizing: { state: 'checked' } as any };
+    const recorded = { ...run, checks: [{ ...idle, outcome: 'failed' as const, unknown: 0 }, ran] };
+    expect(servedRun(recorded, false)).toMatchObject({ run_state: 'failed', failed_detector_count: 1 });
+    expect(servedRun(recorded, null)).toBe(recorded);
+  });
+
   describe('the plan couldn\'t be read (null): a gap is never hidden', () => {
     const rightsizing = (over: object): CostAnalysisCheck => ({ ...hidden, outcome: 'complete', unknown: 0, ...over });
     const completed = (check: CostAnalysisCheck) => ({ run_state: 'completed' as const, checks: [{ ...idle, unknown: 0 }, check], failed_detector_count: 0, unknown_resource_count: check.unknown });

@@ -82,7 +82,8 @@ function hasGap(check: CostAnalysisCheck): boolean {
 /**
  * A run as the organization sees it (ON-7 plan §2.5): without the checks it doesn't see, the
  * failed and unknown counts are those of the checks it does see, and a run that was partial only
- * because of a hidden check is completed. A count that wasn't recorded stays null; running,
+ * because of a hidden check is completed, or failed when every check it does see failed (founder
+ * ruling, ON-7 review L-3). A count that wasn't recorded stays null; running,
  * failed and interrupted never change; the finding counts stay as recorded. A run with no hidden
  * check is returned as it is. Serving only: nothing is written.
  *
@@ -95,10 +96,11 @@ export function servedRun<T extends Pick<CostAnalysisRun, 'run_state' | 'checks'
   if (!checks || checks.length === run.checks!.length) return run;
   if (rightsizingVisible === null && (run.run_state !== 'completed' || run.checks!.some((check) => !checks.includes(check) && hasGap(check)))) return run;
   const failed = checks.filter((check) => check.outcome === 'failed').length;
+  const finished = failed === 0 ? 'completed' : failed === checks.length ? 'failed' : 'partial'; // as summarizeDetectors
   return {
     ...run,
     checks,
-    run_state: run.run_state === 'partial' && failed === 0 ? 'completed' : run.run_state,
+    run_state: run.run_state === 'partial' ? finished : run.run_state,
     failed_detector_count: run.failed_detector_count === null ? null : failed,
     unknown_resource_count: run.unknown_resource_count === null ? null : checks.reduce((sum, check) => sum + check.unknown, 0),
   };
