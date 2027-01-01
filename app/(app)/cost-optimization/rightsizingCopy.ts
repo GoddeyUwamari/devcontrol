@@ -2,7 +2,8 @@ import type { AwsFigureKind } from '@/lib/aws-figure'
 
 /**
  * EC2 rightsizing's strings on Cost Optimization (C4b-on ON-8). Each is founder-locked, under the ID beside it:
- * the locked mock (round 8, inventory ids) or the locked copy addendum v1 (A, C, B, L). Don't reword one here.
+ * the locked mock (round 8, inventory ids) or the locked copy addendum v1 (A, C, B, L), in US spelling (founder ruling
+ * on8-5), or founder ruling on8-4 (Jan 1 2027). Don't reword one here.
  * Shown only from data the server sends while the EC2 rightsizing gate is on.
  */
 
@@ -30,7 +31,7 @@ export const noticeNotEnrolled = (until: string) => `AWS Compute Optimizer is of
 export const noticeNotEnrolledNoHold = (time: string) => `AWS Compute Optimizer was off for this AWS account when DevControl last checked (${time}), so there were no recommendations to read. DevControl only reads them and never turns it on. An account admin can turn it on in the AWS Compute Optimizer console. DevControl looks again when the next eligible scan runs; AWS can take up to 24 hours to produce recommendations.` // A5
 export const NOTICE_TURNING_ON = 'AWS is turning on Compute Optimizer for this account. AWS can take up to 24 hours to produce recommendations.' // n-pending
 export const NOTICE_ENROLLMENT_FAILED = "AWS reports that turning on Compute Optimizer didn't finish for this account. Check it in the AWS Compute Optimizer console." // n-failed
-export const NOTICE_STILL_ANALYSING = 'AWS Compute Optimizer was turned on recently and may still be analysing this account. AWS can take up to 24 hours to produce recommendations.' // n-notready
+export const NOTICE_STILL_ANALYSING = 'AWS Compute Optimizer was turned on recently and may still be analyzing this account. AWS can take up to 24 hours to produce recommendations.' // n-notready
 export const NOTICE_NOT_CHECKED = 'DevControl will check EC2 rightsizing when the next eligible scan runs.' // n-notchecked
 export const noticeShownFrom = (date: string) => `Findings from ${date} are shown.` // n-shownfrom
 export const OWNER_SOONER = 'An owner can click Check again on Connect AWS to look sooner.' // n-owner-sooner
@@ -104,15 +105,15 @@ const without = (count: number) => `${count} instance${plural(count, " doesn't",
 
 export function noRecommendationSummary({ tooNew, notCovered }: NoRecommendation): string {
   const first = without(tooNew + notCovered)
-  if (notCovered === 0) return `${first} (too new for AWS to analyse).` // A9a
+  if (notCovered === 0) return `${first} (too new for AWS to analyze).` // A9a
   if (tooNew === 0) return `${first}.` // A9b
-  return `${first} (${tooNew} too new for AWS to analyse, ${notCovered} not covered).` // norec-summary
+  return `${first}. ${tooNew} of them ${plural(tooNew, 'is', 'are')} too new for AWS to analyze.` // on8-4
 }
 function noRecommendationSentence({ tooNew, notCovered }: NoRecommendation): string {
   const first = without(tooNew + notCovered)
-  if (notCovered === 0) return `${first} because ${plural(tooNew, "it's", "they're")} too new for AWS to analyse (it needs about 30 hours of metrics).` // A9a
+  if (notCovered === 0) return `${first} because ${plural(tooNew, "it's", "they're")} too new for AWS to analyze (it needs about 30 hours of metrics).` // A9a
   if (tooNew === 0) return `${first}.` // A9b
-  return `${first}: ${tooNew} ${plural(tooNew, 'is', 'are')} too new for AWS to analyse (it needs about 30 hours of metrics), and AWS has no recommendation for ${notCovered} other${plural(notCovered, '', 's')} (it doesn't cover every instance type).` // empty-body
+  return `${first}: ${tooNew} ${plural(tooNew, 'is', 'are')} too new for AWS to analyze (it needs about 30 hours of metrics), and AWS has no recommendation for ${notCovered} other${plural(notCovered, '', 's')}.` // on8-4
 }
 
 export const NOTHING_IN_WHAT_WAS_CHECKED = 'Nothing to act on in what DevControl could check' // empty-heading
@@ -125,7 +126,7 @@ export function emptyBodyWithGap(gap: EmptyGap, unchecked: string | null): strin
   const sentences = gap.kind === 'not_read'
     ? [OTHER_CHECKS, "EC2 rightsizing wasn't checked in the last analysis."] // A6
     : gap.kind === 'still_analysing'
-      ? [OTHER_CHECKS, 'AWS Compute Optimizer was turned on recently and may still be analysing this account, so EC2 rightsizing results may be incomplete.'] // A7
+      ? [OTHER_CHECKS, 'AWS Compute Optimizer was turned on recently and may still be analyzing this account, so EC2 rightsizing results may be incomplete.'] // A7
       : [noRecommendationSentence(gap), OTHER_CHECKS] // empty-body
   return [...sentences, ...(unchecked ? [`${unchecked}.`] : []), ON_A_SCHEDULE].join(' ')
 }
@@ -138,7 +139,7 @@ const RUN_STATE_SENTENCE: Readonly<Record<string, string>> = {
   enrollment_failed: "EC2 rightsizing wasn't checked: AWS reported that turning on Compute Optimizer didn't finish for this account.", // C-4
   update_connection: "EC2 rightsizing wasn't checked: your connection needed an update when DevControl last checked your role.", // C-5
   not_capable: "EC2 rightsizing wasn't checked: your role's policies didn't match DevControl's current set when DevControl last checked them.", // C-6
-  active_not_ready: 'AWS Compute Optimizer was turned on recently and may still be analysing this account, so EC2 rightsizing results may be incomplete.', // C-7
+  active_not_ready: 'AWS Compute Optimizer was turned on recently and may still be analyzing this account, so EC2 rightsizing results may be incomplete.', // C-7
 }
 const NOT_RECORDED = "This analysis didn't record whether EC2 rightsizing was checked"
 const RUN_STATE_NOT_RECORDED = `${NOT_RECORDED}.` // C-8

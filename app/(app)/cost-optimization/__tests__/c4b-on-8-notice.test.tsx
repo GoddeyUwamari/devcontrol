@@ -12,7 +12,7 @@ import { RightsizingNotice } from '../RightsizingNotice'
 import { getOptimizationRuleSummary, getOptimizationRules } from '../../../../backend/src/config/optimization-rules'
 import type { OptimizationRuleCatalog } from '@/lib/services/cost-recommendations.service'
 import { catalogDuringHold, rightsizingCoverageNote, rightsizingNotice } from '../rightsizingAccountMessage'
-import locked from './c4b-on-8-locked-strings.json'
+import locked from './c4b-on-8-strings'
 
 const L = locked.mock
 const NOW = new Date('2026-12-16T19:30:00.000Z') // 2:30 PM in New York

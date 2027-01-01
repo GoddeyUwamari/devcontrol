@@ -44,7 +44,7 @@ describe('the banner', () => {
     enrollment_failed: "EC2 rightsizing wasn't checked: AWS reported that turning on Compute Optimizer didn't finish for this account.",
     update_connection: "EC2 rightsizing wasn't checked: your connection needed an update when DevControl last checked your role.",
     not_capable: "EC2 rightsizing wasn't checked: your role's policies didn't match DevControl's current set when DevControl last checked them.",
-    active_not_ready: 'AWS Compute Optimizer was turned on recently and may still be analysing this account, so EC2 rightsizing results may be incomplete.',
+    active_not_ready: 'AWS Compute Optimizer was turned on recently and may still be analyzing this account, so EC2 rightsizing results may be incomplete.',
     placeholder_state: "This analysis didn't record whether EC2 rightsizing was checked.",
   }
   const ran = (state: string) => (state === 'active_not_ready' ? 3 : 2)

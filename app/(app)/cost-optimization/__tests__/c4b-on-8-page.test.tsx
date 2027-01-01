@@ -1,6 +1,6 @@
 /**
  * C4b-on ON-8: the real Cost Optimization and Costs pages, gate on, from response bodies as ON-7 sends them, read by
- * the real services. Placeholder data. Expected new text comes from the locked files (c4b-on-8-locked-strings.json).
+ * the real services. Placeholder data. Expected new text comes from the locked files, as later ruled (c4b-on-8-strings.ts).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cloneElement } from 'react'
@@ -42,7 +42,7 @@ vi.mock('@/lib/api', () => {
 
 import CostOptimizationPage from '../page'
 import CostsPage from '../../costs/page'
-import locked from './c4b-on-8-locked-strings.json'
+import locked from './c4b-on-8-strings'
 
 const L = locked.mock, A = locked.addendum
 const ok = (data: unknown, extra: Record<string, unknown> = {}) => ({ success: true, data, ...extra })

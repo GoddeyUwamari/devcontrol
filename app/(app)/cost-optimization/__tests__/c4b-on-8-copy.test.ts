@@ -1,9 +1,13 @@
 /**
  * C4b-on ON-8: every new string is the locked one, character for character. c4b-on-8-locked-strings.json was extracted
- * by script from the two locked files it names (the mock's own source, and the addendum's tables), never typed.
+ * by script from the two locked files it names (the mock's own source, and the addendum's tables), never typed;
+ * c4b-on-8-strings.ts applies the founder's later rulings on8-4 and on8-5 to it.
  */
+import { readFileSync } from 'node:fs'
+import ts from 'typescript'
 import { describe, expect, it } from 'vitest'
-import locked from './c4b-on-8-locked-strings.json'
+import json from './c4b-on-8-locked-strings.json'
+import locked from './c4b-on-8-strings'
 import * as copy from '../rightsizingCopy'
 import { GAPS_UP_TO_DATE, RESULT_GAPS_TITLE } from '../costScanBanner'
 
@@ -12,7 +16,7 @@ type Row = keyof typeof addendum
 const cell = (id: Row, index = 0) => addendum[id][index]
 
 it('from the two locked files', () => {
-  expect(locked.sources).toEqual({
+  expect(json.sources).toEqual({
     'c4b-on-mock-r8-review.zip': 'e4825cf566355c64842684b16548f97d85821e7d37568dba674275a4a9b6b228',
     'c4b-on-copy-addendum-v1.md': '327e44ed7be069d9a810dde6cc81e5642329fae5e45cff4934fd66e161cbc455',
   })
@@ -42,6 +46,42 @@ it('the mock: every string, by its inventory id', () => {
   expect(copy.SIGNAL_DEVCONTROL).toEqual({ ...devControl, cloudwatch_failed: cloudwatch, cloudwatch_incomplete: cloudwatch })
 })
 
+describe('on8-4: both reasons, by (n, too new, other)', () => {
+  const REST = " DevControl's other checks found nothing to act on. DevControl runs the checks again on a schedule and lists anything new here."
+  it.each([
+    [3, 2, 1, '2 of them are', '2 are', '1 other'],
+    [3, 1, 2, '1 of them is', '1 is', '2 others'],
+    [2, 1, 1, '1 of them is', '1 is', '1 other'],
+    [5, 3, 2, '3 of them are', '3 are', '2 others'],
+  ])('(%i, %i, %i)', (n, tooNew, notCovered, ofThem, are, others) => {
+    expect(copy.noRecommendationSummary({ tooNew, notCovered })).toBe(`${n} instances don't have an AWS Compute Optimizer recommendation. ${ofThem} too new for AWS to analyze.`)
+    expect(copy.emptyBodyWithGap({ kind: 'no_recommendation', tooNew, notCovered }, null)).toBe(
+      `${n} instances don't have an AWS Compute Optimizer recommendation: ${are} too new for AWS to analyze (it needs about 30 hours of metrics), and AWS has no recommendation for ${others}.${REST}`)
+  })
+})
+
+/** Every string literal, template part and JSX text in a source file: titles, aria-labels and screen-reader text too; no comment or identifier. */
+function textsOf(file: string): string[] {
+  const texts: string[] = []
+  const visit = (node: ts.Node) => {
+    if (ts.isStringLiteralLike(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node) || ts.isJsxText(node)) texts.push(node.text)
+    ts.forEachChild(node, visit)
+  }
+  visit(ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX))
+  return texts
+}
+it('on8-4, on8-5: no "analyse", "analysing" or "not covered" in any file ON-8 adds or changes', () => {
+  const PAGE = 'app/(app)/cost-optimization'
+  const files = [
+    ...['AwsEvidence.tsx', 'RightsizingNotice.tsx', 'ScanResultBanner.tsx', 'costScanBanner.ts', 'page.tsx', 'rightsizingAccountMessage.ts', 'rightsizingCopy.ts', 'rightsizingRun.ts'].map((name) => `${PAGE}/${name}`),
+    'lib/aws-figure.ts', 'lib/finding-display.ts',
+  ]
+  const texts = files.flatMap((file) => textsOf(file).map((text) => `${file}: ${text}`))
+  expect(texts.some((text) => text.includes('too new for AWS to analyze'))).toBe(true)
+  // A stored value such as still_analysing is one word, so it never matches.
+  expect(texts.filter((text) => /\banalys(e|ed|ing)\b|not covered/i.test(text))).toEqual([])
+})
+
 describe('the addendum, by its ids', () => {
   it('A1, A2, A5', () => {
     expect([copy.NO_SAVING.after, copy.NO_SAVING.ondemand, copy.noticeNotEnrolledNoHold('{time}')]).toEqual([cell('A1'), cell('A2'), cell('A5')])
@@ -58,7 +98,7 @@ describe('the addendum, by its ids', () => {
       expect(copy.noRecommendationSummary(counts)).toBe(many(cell(id, 1)))
       expect(copy.emptyBodyWithGap({ kind: 'no_recommendation', ...counts }, null).startsWith(`${many(cell(id, 2))} DevControl's other checks`)).toBe(true)
     }
-    expect(copy.noRecommendationSummary({ tooNew: 1, notCovered: 0 })).toBe("1 instance doesn't have an AWS Compute Optimizer recommendation (too new for AWS to analyse).")
+    expect(copy.noRecommendationSummary({ tooNew: 1, notCovered: 0 })).toBe("1 instance doesn't have an AWS Compute Optimizer recommendation (too new for AWS to analyze).")
     expect(copy.emptyBodyWithGap({ kind: 'no_recommendation', tooNew: 1, notCovered: 0 }, null)).toContain("1 instance doesn't have an AWS Compute Optimizer recommendation because it's too new for AWS")
   })
   it('C-1 to C-8, by the state each row names; C-8 for anything else', () => {
