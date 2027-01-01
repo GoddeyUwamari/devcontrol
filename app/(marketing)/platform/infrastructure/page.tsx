@@ -24,7 +24,7 @@ export default function InfrastructureManagementPage() {
 
   const features = [
     { icon: Search, title: 'Instant Resource Discovery', desc: 'Auto-discover every EC2, RDS, Lambda, ECS, S3, and other supported resource types across all accounts and regions. Updated in real time.' },
-    { icon: Layers, title: 'Visual Topology Maps', desc: 'Interactive dependency graphs show how every resource connects. Understand your architecture at a glance — no manual diagramming.' },
+    { icon: Layers, title: 'Service Dependency Maps', desc: 'Record how your services depend on each other and see them in an interactive graph.' },
     { icon: RefreshCw, title: 'Drift Detection', desc: 'Know the moment your infrastructure diverges from your Terraform definitions. Catch config drift before it causes incidents.' },
     { icon: GitBranch, title: 'Change History & Audit Trail', desc: 'Full audit trail of every infrastructure change — who made it, when, and what changed. Essential for debugging and compliance.' },
     { icon: Activity, title: 'Real-time Health Monitoring', desc: 'Health status for every resource. Aggregate service health scores surface problems before your users notice them.' },
@@ -39,7 +39,7 @@ export default function InfrastructureManagementPage() {
 
   const steps = [
     { step: '01', title: 'Connect AWS Account', desc: 'Grant read-only IAM access using our one-click CloudFormation template. No agents, no code changes.' },
-    { step: '02', title: 'Auto-Discovery Runs', desc: 'DevControl scans all regions, builds your resource inventory, and constructs dependency maps automatically.' },
+    { step: '02', title: 'Auto-Discovery Runs', desc: 'DevControl scans all regions and builds your resource inventory. You can then record how your services depend on each other.' },
     { step: '03', title: 'Monitor & Act', desc: 'Live infrastructure dashboard with health monitoring, drift alerts, and change history from day one.' },
   ]
 
@@ -347,7 +347,7 @@ export default function InfrastructureManagementPage() {
                 {[
                   'Auto-discover 15+ AWS resource types instantly',
                   'Detect Terraform drift before it causes outages',
-                  'Visual dependency maps with zero setup',
+                  'Visual maps of the service dependencies you record',
                   'Tag enforcement across all accounts and regions',
                 ].map(point => (
                   <div key={point} style={{ display: 'flex', alignItems: 'flex-start', gap: '10px' }}>

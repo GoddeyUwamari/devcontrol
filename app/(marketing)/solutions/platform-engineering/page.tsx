@@ -133,7 +133,7 @@ function PlatformPillarsSection() {
     {
       icon: Layers,
       title: 'Discover',
-      description: 'Auto-discover all services, infrastructure, and dependencies across your AWS environment.',
+      description: 'Auto-discover your AWS resources, register your services and record their dependencies.',
     },
     {
       icon: FileText,
@@ -242,7 +242,7 @@ function UseCasesSection() {
     },
     {
       problem: 'Nobody knows who owns what or how services connect',
-      solution: 'Auto-discovered service catalog with owners, dependencies, and always-current architecture diagrams',
+      solution: 'One service catalog with owners and the dependencies your team records',
       icon: Network,
     },
     {
@@ -305,7 +305,7 @@ function ComparisonSection() {
     { feature: 'Time to launch', devcontrol: 'Days', others: '6-12 months' },
     { feature: 'Engineering investment', devcontrol: 'Zero', others: '2-4 FTE' },
     { feature: 'Service discovery', devcontrol: 'Automatic', others: 'Manual entry' },
-    { feature: 'Dependency mapping', devcontrol: 'Auto-generated', others: 'Custom development' },
+    { feature: 'Dependency mapping', devcontrol: 'Built in', others: 'Custom development' },
     { feature: 'Maintenance burden', devcontrol: 'Managed by DevControl', others: 'Your team' },
     { feature: 'Integration with AWS', devcontrol: '15+ resource types', others: 'Build each one' },
   ];

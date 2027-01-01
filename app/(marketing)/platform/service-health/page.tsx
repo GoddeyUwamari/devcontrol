@@ -49,7 +49,7 @@ export default function ServiceHealthPage() {
     {
       icon: Shield,
       title: 'Dependency Impact Mapping',
-      desc: 'Understand how every service connects before making changes. See upstream and downstream dependencies so you know the full blast radius of any incident.',
+      desc: 'Record which services depend on each other, and see what each one depends on and what uses it.',
     },
   ]
 
@@ -60,7 +60,7 @@ export default function ServiceHealthPage() {
   ]
 
   const steps = [
-    { step: '01', title: 'Connect Your Services', desc: 'Link your AWS account and GitHub. DevControl automatically discovers every service, endpoint, and dependency — no manual configuration.' },
+    { step: '01', title: 'Connect Your Services', desc: 'Link your AWS account and GitHub. DevControl discovers your AWS resources, and you record how your services depend on each other.' },
     { step: '02', title: 'Define Your SLOs', desc: 'Set uptime targets and error budgets per service. DevControl starts tracking immediately against your defined objectives.' },
     { step: '03', title: 'Alerts (coming soon)', desc: 'Slack and PagerDuty alerts are coming soon; DevControl does not send them today.' },
   ]
@@ -340,7 +340,7 @@ export default function ServiceHealthPage() {
                 {[
                   'Instant blast radius visibility when services degrade',
                   'Smart alerts routed to the right on-call engineer',
-                  'Dependency maps show upstream and downstream impact',
+                  'Dependency maps show what each service depends on and what uses it',
                   'MTTR tracking shows if incident response is improving',
                 ].map(point => (
                   <div key={point} style={{ display: 'flex', alignItems: 'flex-start', gap: '10px' }}>

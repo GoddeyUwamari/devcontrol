@@ -12,7 +12,7 @@ export const platformFeatures = [
     icon: Layers,
     title: 'Service Catalog',
     description:
-      'Auto-discovered inventory of all services with ownership, dependencies, SLOs, and documentation. Always up-to-date, never stale.',
+      'An inventory of your services with owners, SLOs, documentation and the dependencies you record.',
   },
   {
     icon: GitBranch,
