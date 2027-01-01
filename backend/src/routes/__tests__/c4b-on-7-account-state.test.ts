@@ -8,7 +8,7 @@
 import awsRoutes from '../aws.routes';
 import costRecommendationsRoutes from '../cost-recommendations.routes';
 import * as rightsizingRule from '../../config/ec2-rightsizing-rule';
-import { ISSUE_EC2_AWS_IDLE, ISSUE_EC2_RIGHTSIZING } from '../../config/optimization-rules';
+import { getImplementedOptimizationRules, ISSUE_EC2_AWS_IDLE, ISSUE_EC2_RIGHTSIZING } from '../../config/optimization-rules';
 import * as roleTemplate from '../../services/customer-role-template';
 import * as launchStack from '../../services/launch-stack';
 import * as accountsRepository from '../../repositories/aws-accounts.repository';
@@ -78,7 +78,8 @@ async function openFinding(id: string, issue: string, evaluatedAt: string | null
 async function get(route: string, role: Role = 'owner') {
   const res = await h.sendAs(org.orgId, org[role], 'GET', route);
   const text = await res.text();
-  expect(text).not.toMatch(/arn:|placeholder-external-id|(?<!\d)\d{12}(?!\d)/);
+  // UUIDs aside: a random one can end in 12 digits.
+  expect(text.replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, 'uuid')).not.toMatch(/arn:|placeholder-external-id|(?<!\d)\d{12}(?!\d)/);
   return { status: res.status, data: JSON.parse(text).data };
 }
 const block = async (role: Role = 'owner') => (await get('/cost-recommendations/stats', role)).data.ec2_rightsizing;
@@ -269,6 +270,17 @@ describe('the served run', () => {
     expect(starter.result).toMatchObject({ state: 'failed', checksTotal: 2, checksRan: 0, message, findingsUnchanged: false });
   });
 
+  it('on Pro: 0 of 16 checks ran, 15 failed and Compute Optimizer is off: served as failed; the row is untouched (ON-7 review, L-3b)', async () => {
+    const others = getImplementedOptimizationRules().map((rule) => check(rule.id, rule.issue!, { outcome: 'failed', failure_reason: 'timeout' }));
+    expect(others).toHaveLength(15);
+    const before = await storedRun([...others, check('ec2_rightsizing', ISSUE_EC2_RIGHTSIZING, { ec2_rightsizing: { state: 'not_enrolled' } })]);
+    const { run, result } = await serve();
+    const message = 'None of the cost checks could complete. Try again.';
+    expect(run).toMatchObject({ status: 'failed', run_state: 'failed', error_message: message, failed_detector_count: 15 });
+    expect(result).toMatchObject({ state: 'failed', checksTotal: 16, checksRan: 0, failedChecks: [{ reason: 'timeout', count: 15 }], message, findingsUnchanged: false });
+    expect((await h.pool.query(`SELECT * FROM cost_analysis_runs WHERE id = $1`, [before.id])).rows[0]).toEqual(before);
+  });
+
   it('the plan can\'t be read: a run whose rightsizing check failed is served as on Pro, never as completed (ON-7 review, L-1)', async () => {
     await storedRun([{ ...IDLE, unknown: 0 }, RIGHTSIZING_FAILED]);
     const onPro = await serve();
@@ -318,6 +330,10 @@ describe('the served run', () => {
       const data = await both({ success: false, failureReason: 'timeout' }, true);
       expect(data).toMatchObject({ runState: 'completed', failedDetectorCount: 0, unknownResourceCount: 1, result: { checksRan: 2, checksTotal: 2 } });
       expect(data.result).not.toHaveProperty('ec2RightsizingState');
+    });
+    it('on Pro, every other check failed and Compute Optimizer is off: failed (ON-7 review, L-3b)', async () => {
+      const data = await both({ ec2Rightsizing: { state: 'not_enrolled' } as any }, false, false, true);
+      expect(data).toMatchObject({ runState: 'failed', failedDetectorCount: 2, result: { state: 'failed', checksRan: 0, checksTotal: 3, message: 'None of the cost checks could complete. Try again.', findingsUnchanged: false } });
     });
     it('the plan changed while the run was going, and only the hidden check completed: failed (ON-7 review, L-3)', async () => {
       const data = await both({ ec2Rightsizing: { state: 'checked' } as any }, true, false, true);

@@ -143,7 +143,7 @@ function legacyRunStatus(run: CostAnalysisRun): 'running' | 'completed' | 'faile
 
 /** `run` as served (servedRun), `stored` as recorded. */
 function runMessage(run: CostAnalysisRun, stored: CostAnalysisRun): string | null {
-  // Every check the organization sees failed: what a run with no completed check says. Its row holds no such error.
+  // No check the organization sees ran: what a run with no completed check says. Its row holds no such error.
   if (run.run_state === 'failed' && stored.run_state !== 'failed') return COST_CHECKS_FAILED_MESSAGE;
   if (run.run_state === 'partial') return PARTIAL_RUN_MESSAGE;
   if (run.run_state === 'interrupted') return INTERRUPTED_RUN_MESSAGE;

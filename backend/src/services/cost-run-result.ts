@@ -85,7 +85,7 @@ function isRightsizingCheck(check: Pick<CostAnalysisCheck, 'rule_id' | 'issue'>)
 }
 
 /** A check counts as run when it completed; the rightsizing check only when it also read AWS's records. */
-function checkRan(check: CostAnalysisCheck): boolean {
+export function checkRan(check: CostAnalysisCheck): boolean {
   if (check.outcome !== 'complete') return false;
   if (!isRightsizingCheck(check)) return true;
   const state = check.ec2_rightsizing?.state;

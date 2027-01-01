@@ -63,6 +63,19 @@ describe('servedRun', () => {
     expect(servedRun(recorded, null)).toBe(recorded);
   });
 
+  describe('partial, every other check failed (ON-7 review, L-3b)', () => {
+    const only = (state?: string) => ({
+      ...run, checks: [{ ...idle, outcome: 'failed' as const, unknown: 0 }, { ...hidden, outcome: 'complete' as const, unknown: 0, ...(state ? { ec2_rightsizing: { state } as any } : {}) }],
+    });
+    it.each([...NOT_READ, undefined])('the rightsizing check read nothing (%s): failed, on Pro and with an unreadable plan; only the state changes', (state) => {
+      for (const visible of [true, null]) expect(servedRun(only(state), visible)).toEqual({ ...only(state), run_state: 'failed' });
+    });
+    it.each(RAN)('it did run (%s): as recorded', (state) => {
+      const recorded = only(state);
+      for (const visible of [true, null]) expect(servedRun(recorded, visible)).toBe(recorded);
+    });
+  });
+
   describe('the plan couldn\'t be read (null): a gap is never hidden', () => {
     const rightsizing = (over: object): CostAnalysisCheck => ({ ...hidden, outcome: 'complete', unknown: 0, ...over });
     const completed = (check: CostAnalysisCheck) => ({ run_state: 'completed' as const, checks: [{ ...idle, unknown: 0 }, check], failed_detector_count: 0, unknown_resource_count: check.unknown });
