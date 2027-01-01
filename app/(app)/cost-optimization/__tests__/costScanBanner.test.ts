@@ -107,6 +107,28 @@ describe('AMBER: some checks couldn\'t run', () => {
   })
 })
 
+describe('never GREEN when a check failed or did not run, whatever the run state says (ON-8 review, L-1)', () => {
+  const failedChecks = [{ reason: 'timeout' as const, count: 1 }]
+  const STATES = [undefined, null, 'placeholder_state', 'checked', 'no_instances', 'active_not_ready', 'not_enrolled', 'not_capable']
+  it.each(STATES)('completed, with a failed check, rightsizing state %s: amber, and the failure is said once', (state) => {
+    for (const checksRan of [9, 10, 11]) {
+      const content = resultBannerContent(result({ checksRan, failedChecks, ...(state === undefined ? {} : { ec2RightsizingState: state }) }))
+      expect(content).toMatchObject({ tone: 'warning', title: 'Cost analysis completed with gaps' })
+      expect(content.description.match(/1 check couldn't run because of a timeout\./g)).toHaveLength(1)
+      expect(content.description).not.toMatch(/No opportunities found/)
+      expect(content.link).toBeUndefined()
+    }
+  })
+  it.each([undefined, 'checked'])('completed, one check short with no failure listed, state %s: amber, with no reason made up', (state) => {
+    expect(resultBannerContent(result({ checksRan: 10, newCount: 2, ...(state === undefined ? {} : { ec2RightsizingState: state }) }))).toEqual({
+      tone: 'warning', title: 'Cost analysis completed with gaps', description: '10 of 11 checks ran. Findings from the completed checks are up to date.',
+    })
+  })
+  it.each([undefined, 'checked', 'no_instances'])('every check ran, state %s: still green', (state) => {
+    expect(resultBannerContent(result(state === undefined ? {} : { ec2RightsizingState: state })).tone).toBe('success')
+  })
+})
+
 describe('AMBER: resource-level gaps (fix round S-2, founder ruling: amber, not green)', () => {
   it('every check ran, some resources couldn\'t be fully checked: amber with the exact copy', () => {
     expect(resultBannerContent(result({ unknownResourceCount: 4 }))).toEqual({

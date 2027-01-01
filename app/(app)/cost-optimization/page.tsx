@@ -472,14 +472,16 @@ export default function CostOptimizationPage() {
   // What the latest run's EC2 rightsizing check did; null for a run without one. Text about a run never reads the account's state now.
   const latestChecks = analysisRuns?.[0]?.checks;
   const rightsizingClass = rightsizingRunClass(latestChecks);
-  const rightsizingGap = rightsizingClass !== null && rightsizingClass !== 'ran';
+  const emptyGap = emptyGapOf(latestChecks);
+  const rightsizingGap = emptyGap === 'unproven' || (rightsizingClass !== null && rightsizingClass !== 'ran');
   const savingsTotal = describeSavingsTotal(statsAvailable ? stats : null, { partialRun: scan.key === 'partial' || rightsizingGap, format: formatWholeDollars, openSubCent });
   const bySeverity = statsAvailable ? stats.bySeverity : null;
 
   // Copy bundle item 1d: the resources the latest run couldn't fully check, named by type ("(S3: 2, RDS: 1)") from
   // that run's own per-check counts and the registry's service names; null keeps the line as it was.
+  // From the served registry: during a billing hold `ruleCatalog` leaves EC2 rightsizing out, and a cached run can still count it (N-1).
   const serviceDisplayName = (service: string) => ruleCatalog.summary.services.find((s) => s.service === service)?.displayName || service;
-  const uncheckedDetail = uncheckedByService(analysisRuns?.[0]?.checks, ruleCatalog.rules, serviceDisplayName, scan.uncheckedResources);
+  const uncheckedDetail = uncheckedByService(analysisRuns?.[0]?.checks, servedRuleCatalog.rules, serviceDisplayName, scan.uncheckedResources);
   // Ruling 1a: a run that failed or had gaps says so on the Last analysis line, never in a banner.
   const lastProblem = lastAnalysisProblem(scan, uncheckedDetail);
   const lastRightsizingNote = lastAnalysisRightsizingNote(scan, rightsizingClass);
@@ -500,7 +502,6 @@ export default function CostOptimizationPage() {
   const checksVisible = hiddenView.status !== 'error' && implementedRules.length > 0;
   // The "Nothing to act on" empty state: only for a completed run that recorded every check as complete and found nothing new.
   const runCounts = scan.key.startsWith('completed') ? scan.counts : null;
-  const emptyGap = emptyGapOf(latestChecks);
   const ranAllChecks = runCounts !== null && runCounts.allChecksComplete && runCounts.new === 0 && emptyGap !== 'unproven';
   const gapBody = ranAllChecks && emptyGap !== null
     ? emptyBodyWithGap(emptyGap, runCounts.unknown > 0 ? [resourcesNotFullyChecked(runCounts.unknown), uncheckedDetail].filter(Boolean).join(' ') : null)

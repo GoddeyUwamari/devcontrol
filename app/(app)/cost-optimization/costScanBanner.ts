@@ -117,10 +117,9 @@ export interface ResultBannerContent {
  * no state, and is already counted in "N checks couldn't run": no gap of its own, or the same check would be told twice.
  * It is the one that failed when every check that didn't run is in failedChecks.
  */
-function rightsizingGapOf(result: CostRunResult): Exclude<RightsizingRunClass, 'ran' | 'failed'> | null {
+function rightsizingGapOf(result: CostRunResult, failed: number): Exclude<RightsizingRunClass, 'ran' | 'failed'> | null {
   const state = result.ec2RightsizingState
   if (state === undefined) return null
-  const failed = result.failedChecks.reduce((sum, group) => sum + group.count, 0)
   if (state === null && failed > 0 && result.checksTotal - result.checksRan <= failed) return null
   const runClass = rightsizingStateClass(state)
   return runClass === 'ran' || runClass === 'failed' ? null : runClass
@@ -144,19 +143,23 @@ export function resultBannerContent(result: CostRunResult): ResultBannerContent 
   // grey, with an information icon, when an account state is the only gap (nothing failed), else amber (addendum
   // section 7). The server's checksRan already leaves out a check that read nothing.
   const unchecked = result.unknownResourceCount ?? 0
-  const rightsizingGap = rightsizingGapOf(result)
-  if (result.state === 'partial' || unchecked > 0 || rightsizingGap !== null) {
+  // Nor when a check failed or didn't run, whatever `state` says: a completed result that still carries one is amber too
+  // (ON-8 review, L-1). The counts can be all that shows it, since the parser drops a failure reason it doesn't know.
+  const failed = result.failedChecks.reduce((sum, group) => sum + group.count, 0)
+  const anyFailed = result.state === 'partial' || failed > 0
+  const rightsizingGap = rightsizingGapOf(result, failed)
+  if (anyFailed || unchecked > 0 || rightsizingGap !== null || result.checksRan < result.checksTotal) {
     const sentences = [`${result.checksRan} of ${result.checksTotal} check${plural(result.checksTotal, '', 's')} ran.`]
-    if (result.state === 'partial') {
+    if (anyFailed) {
       sentences.push(couldntRunSentence(result.failedChecks, Math.max(0, result.checksTotal - result.checksRan)))
     }
     if (unchecked > 0) sentences.push(`${resourcesNotFullyChecked(unchecked)}.`)
     if (rightsizingGap !== null) sentences.push(rightsizingRunSentence(result.ec2RightsizingState ?? null))
     sentences.push(GAPS_UP_TO_DATE)
-    const onlyAccountState = result.state !== 'partial' && unchecked === 0 && (rightsizingGap === 'not_read' || rightsizingGap === 'incomplete')
+    const onlyAccountState = !anyFailed && unchecked === 0 && (rightsizingGap === 'not_read' || rightsizingGap === 'incomplete')
     return { tone: onlyAccountState ? 'neutral' : 'warning', title: RESULT_GAPS_TITLE, description: sentences.join(' ') }
   }
-  // completed: every check ran and every resource was evaluated. A count the run didn't record is left out, never shown as 0.
+  // Every check ran and every resource was evaluated. A count the run didn't record is left out, never shown as 0.
   const parts = [checksRunPart(result.checksRan, result.services)]
   const { newCount, stillOpen, openCount } = result
   if (newCount !== null && newCount > 0) {

@@ -91,7 +91,7 @@ async function open(bodies: Record<string, unknown> = {}, Page: () => React.Reac
   const { container, unmount } = render(<QueryClientProvider client={client}><Page /></QueryClientProvider>)
   await waitFor(() => expect(client.isFetching()).toBeLessThanOrEqual(pending), { timeout: 5_000 })
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
-  return { container, unmount }
+  return { container, unmount, client }
 }
 const text = (testId: string) => screen.queryByTestId(testId)?.textContent ?? null
 
@@ -128,6 +128,7 @@ describe('a finding\'s figure', () => {
     ['another currency', over(estimate({ currency: 'CNY', value: 9 }, null)), L['fig-nonusd']],
     ['AWS gave none', over(estimate(null, null)), L['fig-none']],
     ['a previous AWS account\'s, withheld', over(null), 'No dollar estimate'],
+    ['an amount whose kind isn\'t readable: never named On-Demand', awsIdle(usd(34), 'placeholder_kind'), 'No dollar estimate'],
     ['idle, with a figure', awsIdle(usd(34), 'ondemand'), `$34/mo if it's no longer needed${L['fig-ondemand']}${L['fig-basis'].unknown}${STORAGE}`],
     ['idle, no figure: no storage note', awsIdle(null, null), L['fig-none']],
     ['idle, $0 after discounts', awsIdle(usd(0)), A.A1[0]],
@@ -236,8 +237,8 @@ describe('nothing open', () => {
     expect(text('empty-all-checks-body')).toBe(withUnknown(body))
     expect(tick()).toBe(false)
   })
-  it.each(['checked', 'no_instances'])('%s: today\'s text and tick', async (state) => {
-    await open({ [RUNS]: run(checks(inState(state))) })
+  it.each<[string, Check]>([['checked, nothing left out', NO_RECORD(0, 0)], ['no_instances', inState('no_instances')]])('%s: today\'s text and tick', async (_name, rightsizing) => {
+    await open({ [RUNS]: run(checks(rightsizing)) })
     expect(text('empty-all-checks-body')).toMatch(/^Your resources passed all 3 active checks/)
     expect(tick()).toBe(true)
     expect(text('savings-no-figure')).toBe('None found')
@@ -246,6 +247,25 @@ describe('nothing open', () => {
     await open({ [RUNS]: run(checks(rightsizing)) })
     expect(text('empty-state')).toBe('No active recommendations to review')
     expect(text('savings-no-figure')).toBe('None found in the checks that ran')
+  })
+  // ON-8 review, L-2: a count that is missing or unreadable is never taken as 0.
+  it.each<[string, object]>([
+    ['no counts', {}],
+    ['one missing', { excluded: { too_new: 0 }, not_flagged: {} }],
+    ['the other missing', { not_flagged: { no_recommendation: 0 } }],
+    ['one readable, above 0', { excluded: { too_new: 2 } }],
+    ['text', { excluded: { too_new: '2' }, not_flagged: { no_recommendation: 1 } }],
+    ['null', { excluded: { too_new: 0 }, not_flagged: { no_recommendation: null } }],
+    ['below 0', { excluded: { too_new: -1 }, not_flagged: { no_recommendation: 0 } }],
+    ['not whole', { excluded: { too_new: 0 }, not_flagged: { no_recommendation: 1.5 } }],
+  ])('checked, its counts not readable (%s): no conclusion, no tick, no number', async (_name, counts) => {
+    await open({ [RUNS]: run(checks(inState('checked', counts))) })
+    expect(text('empty-state')).toBe('No active recommendations to review')
+    expect(tick()).toBe(false)
+    expect(text('savings-no-figure')).toBe('None found in the checks that ran')
+    expect(text('summary-lines')).not.toMatch(/recommendation\b/)
+    // It was checked, so the line must not say that wasn't recorded.
+    expect(text('last-analysis')).toBe('Last analysisabout 2 hours ago (scheduled)')
   })
   it('the run was read as not enrolled; the account is ready now: still that run\'s text', async () => {
     await open({ [RUNS]: run(checks(inState('not_enrolled'))) })
@@ -259,6 +279,11 @@ describe('the Summary', () => {
   it.each([[2, 1, L['norec-summary'][0]], [3, 0, A.A9a[1].replace('{n}', '3')], [0, 3, A.A9b[1].replace('{n}', '3')]])('too new %i, other %i', async (tooNew, other, line) => {
     await open({ [RUNS]: run(checks(NO_RECORD(tooNew, other))) })
     expect(lines()).toContain(line)
+  })
+  it('still analyzing, with counts: incomplete counts are not given as the number without a recommendation', async () => {
+    await open({ [RUNS]: run(checks({ ...NO_RECORD(2, 1), ec2_rightsizing: { ...NO_RECORD(2, 1).ec2_rightsizing, state: 'active_not_ready' } })) })
+    expect(text('summary-lines')).not.toMatch(/recommendation\b/)
+    expect(text('empty-all-checks-body')).toBe(A.A7[0])
   })
   it.each([[1, 0], [3, 1]])('AWS\'s figures on %i findings: on the tile and in the Summary, in no total', async (count, form) => {
     await card(awsIdle(usd(34)), { [STATS]: stats(1, { aws_figure_findings: count }) })
@@ -330,6 +355,22 @@ describe('the account notice and the disclaimer', () => {
       expect(text('checks-count-note')).toMatch(/^2 active checks/)
       expect(text('checks-section')).not.toMatch(/rightsizing/i)
     })
+    it('the statistics fail on a later read: the hold last served still applies', async () => {
+      const { client } = await open({ [STATS]: held('payment') })
+      env.bodies[STATS] = 'error'
+      await act(async () => { await client.refetchQueries({ queryKey: ['cost-recommendations-stats'] }) })
+      expect(client.getQueryState(['cost-recommendations-stats'])?.status).toBe('error')
+      expect(text('coverage-card-line')).toBe('AWS cost optimization · 2 active checks')
+      expect(text('checks-section')).not.toMatch(/rightsizing/i)
+    })
+    it('a cached run with unchecked resources still names each service (N-1)', async () => {
+      const gaps = run(checks({ ...inState('checked'), unknown: 1 }, { unknown: 2 }), { unknown_resource_count: 3 })
+      for (const planHold of ['payment', 'subscription_inactive', null]) {
+        const { unmount } = await open({ [STATS]: held(planHold), [RUNS]: gaps })
+        expect(text('last-analysis-problem')).toBe("· 3 resources couldn't be fully checked (S3: 2, EC2: 1)")
+        unmount()
+      }
+    })
     it('a service with no other check is not listed either', async () => {
       const rules = RULES.filter((rule) => rule.id !== 'ec2_idle')
       const services = ['EC2', 'S3'].map((service) => ({ service, displayName: service, implementedCount: 1, plannedCount: 0, totalCount: 1 }))
@@ -370,6 +411,7 @@ describe.each([['Cost Optimization', CostOptimizationPage], ['Costs', CostsPage]
     ['B-2', { ec2RightsizingState: 'active_not_ready', checksRan: 3 }, 'neutral', 'lucide-info', `3 of 3 checks ran. ${A['C-7'][0]} ${UP_TO_DATE}`],
     ['B-3', { ec2RightsizingState: null }, 'warning', 'lucide-triangle-alert', `2 of 3 checks ran. ${A['C-8'][0]} ${UP_TO_DATE}`],
     ['B-4', { ec2RightsizingState: 'not_capable', state: 'partial', checksRan: 1, failedChecks: [{ reason: 'timeout', count: 1 }] }, 'warning', 'lucide-triangle-alert', `1 of 3 checks ran. 1 check couldn't run because of a timeout. ${A['C-6'][0]} ${UP_TO_DATE}`],
+    ['a failed check on a completed result, no state recorded (L-1)', { ec2RightsizingState: null, failedChecks: [{ reason: 'timeout', count: 1 }] }, 'warning', 'lucide-triangle-alert', `2 of 3 checks ran. 1 check couldn't run because of a timeout. ${UP_TO_DATE}`],
     ['the check itself failed: told once', { ec2RightsizingState: null, state: 'partial', failedChecks: [{ reason: 'timeout', count: 1 }] }, 'warning', 'lucide-triangle-alert', `2 of 3 checks ran. 1 check couldn't run because of a timeout. ${UP_TO_DATE}`],
   ])('%s', async (_name, over, tone, icon, description) => {
     await open({ [MINE]: ok({ ...RESULT, ...over }) }, Page)

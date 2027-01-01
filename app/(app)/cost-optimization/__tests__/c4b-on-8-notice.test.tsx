@@ -104,6 +104,19 @@ describe('a billing hold', () => {
     expect(page.textContent).not.toMatch(/See plans|move to Pro|Pro plan/)
     expect(rightsizingCoverageNote(held(planHold))).toBeNull()
   })
+  it.each(['payment', 'subscription_inactive'] as const)('%s, Enterprise: the same sentence with its own plan name; never the plan message', (planHold) => {
+    env.tier = 'enterprise'
+    const page = show(planHold)
+    expect(screen.getByTestId('rightsizing-notice-text').textContent).toBe(SENTENCE[planHold].replace('Optimization Engine', 'Revenue Protection'))
+    expect(screen.getAllByRole('link').map((link) => link.getAttribute('href'))).toEqual(['/settings/billing'])
+    expect(page.textContent).not.toMatch(/See plans|move to Pro|Pro plan/)
+  })
+  it('an admin can manage billing: the link, and not told to ask an admin', () => {
+    env.role = 'admin'
+    show('payment')
+    expect(screen.getByTestId('rightsizing-notice-text').textContent).toBe(SENTENCE.payment)
+    expect(screen.getByRole('link')).toHaveAttribute('href', '/settings/billing')
+  })
   it('a member is told who to ask, with no link', () => {
     env.role = 'member'
     show('payment')
