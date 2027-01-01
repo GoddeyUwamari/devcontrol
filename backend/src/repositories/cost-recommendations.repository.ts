@@ -17,7 +17,7 @@ import { AuditEventAction, AuditRequestContext, insertAuditEventInTransaction } 
 import { DetectionState, NotConfirmedReason, judgeFreshness } from '../services/cost-finding-freshness';
 import { LatestLeasedRun, latestLeasedRun } from './cost-analysis-runs.repository';
 import { displayIssue } from '../services/finding-display';
-import { rightsizingVisibleFor, visibleCostFindingSql } from '../services/cost-finding-visibility';
+import { PLAN_GATED_COST_ISSUES, rightsizingVisibleFor, visibleCostFindingSql } from '../services/cost-finding-visibility';
 import { NO_AWS_EVIDENCE, publicCostMetadata } from '../services/public-cost-finding';
 import { C4B_SERVER_IDENTITY_KEY } from '../config/cost-finding-metadata';
 import {
@@ -1438,6 +1438,37 @@ export class CostRecommendationsRepository {
         ceilingByResourceType: savings.ceilingByResourceType,
         unestimatedFindings,
       };
+    });
+  }
+
+  /**
+   * When the newest open EC2 rightsizing finding the organization sees was evaluated (ISO), the
+   * AWS-only idle ones included; null when it sees none (C4b-on ON-7, founder ruling 7).
+   */
+  async latestRightsizingEvaluation(organizationId: string): Promise<string | null> {
+    const visible = visibleCostFindingSql(await rightsizingVisibleFor(organizationId));
+    return this.withOrgClient(organizationId, async (client) => {
+      // Stored by toISOString(), so the latest is also the greatest text.
+      const { rows } = await client.query(
+        `SELECT MAX(metadata->'ec2_rightsizing'->>'evaluated_at') AS latest FROM cost_recommendations WHERE status = 'ACTIVE' AND organization_id = $1 AND issue = ANY($2)${visible}`,
+        [organizationId, PLAN_GATED_COST_ISSUES]
+      );
+      const latest: string | null = rows[0].latest;
+      return latest !== null && Number.isFinite(Date.parse(latest)) ? latest : null;
+    });
+  }
+
+  /**
+   * Whether open findings exist that only a plan with EC2 rightsizing sees. The one read that looks
+   * past the plan predicate for a response (founder ruling 9): yes or no, never a count or a detail.
+   */
+  async hasOpenPlanGatedFindings(organizationId: string): Promise<boolean> {
+    return this.withOrgClient(organizationId, async (client) => {
+      const { rows } = await client.query(
+        `SELECT 1 AS hidden FROM cost_recommendations WHERE status = 'ACTIVE' AND organization_id = $1 AND issue = ANY($2) LIMIT 1`,
+        [organizationId, PLAN_GATED_COST_ISSUES]
+      );
+      return rows.length > 0;
     });
   }
 

@@ -1,4 +1,5 @@
 import api, { handleApiResponse } from '../api';
+import { parseEc2RightsizingAccountState } from './ec2-rightsizing-account-state';
 import type {
   CostRecommendation,
   RecommendationStats,
@@ -321,6 +322,7 @@ export const costRecommendationsService = {
   getStats: async (): Promise<RecommendationStats> => {
     const response = await api.get<ApiResponse<any>>('/api/cost-recommendations/stats');
     const result = handleApiResponse(response);
+    const ec2Rightsizing = parseEc2RightsizingAccountState(result.ec2_rightsizing);
 
     return {
       totalRecommendations: result.total_recommendations || 0,
@@ -338,6 +340,7 @@ export const costRecommendationsService = {
         medium: result.by_severity?.medium || 0,
         low: result.by_severity?.low || 0,
       },
+      ...(ec2Rightsizing ? { ec2Rightsizing } : {}),
     };
   },
 

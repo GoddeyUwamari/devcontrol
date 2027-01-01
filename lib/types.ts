@@ -789,11 +789,40 @@ export interface RecommendationStats {
   unestimatedFindings?: number | null;
   /** Open findings that show a USD figure of AWS's own: a count, never in a total. null when the API does not send it. */
   awsFigureFindings?: number | null;
+  /** The account's EC2 rightsizing state now. Absent while the feature is off, or when it isn't fully recognized. */
+  ec2Rightsizing?: Ec2RightsizingAccountState;
   bySeverity: {
     high: number;
     medium: number;
     low: number;
   };
+}
+
+/** GET /cost-recommendations/stats `ec2_rightsizing` (backend compute-optimizer-view.service.ts). Keys and dates only: the words are the page's. */
+export interface Ec2RightsizingAccountState {
+  entitled: boolean;
+  planHold: 'payment' | 'subscription_inactive' | null;
+  regionAvailable: boolean;
+  updatePrompt: boolean;
+  readiness:
+    | 'not_available_in_region' | 'update_required' | 'not_capable' | 'unknown_role' | 'not_enrolled'
+    | 'enrollment_pending' | 'enrollment_failed' | 'active_not_ready' | 'available' | 'couldnt_check' | null;
+  /** The one message that applies, in the approved order. */
+  messageKey:
+    | 'plan' | 'not_available_in_region' | 'update_connection' | 'policies_incomplete' | 'access_denied_hold' | 'transient_hold'
+    | 'couldnt_check' | 'turn_on_compute_optimizer' | 'turning_on' | 'enrollment_failed' | 'still_analysing' | 'not_checked' | 'available';
+  /** Only while it runs. */
+  hold: { reason: 'not_enrolled' | 'access_denied' | 'transient'; until: string } | null;
+  failure: 'access_denied' | 'rate_limited' | 'timeout' | 'too_many_resources' | 'error' | null;
+  checkedAt: string | null;
+  /** When the role's policies were last compared; only while they couldn't be read. */
+  policyCheckedAt: string | null;
+  /** The viewer is an owner. */
+  owner: boolean;
+  /** The latest evaluation among the open rightsizing findings shown. */
+  findingsEvaluatedAt: string | null;
+  /** Open rightsizing findings exist that the plan hides. */
+  hiddenFindings: boolean;
 }
 
 export interface AnalysisResult {

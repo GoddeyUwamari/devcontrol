@@ -340,6 +340,10 @@ describe('rule (b): a viewer without EC2 rightsizing', () => {
       [org.orgId, [ISSUE_EC2_RIGHTSIZING, ISSUE_EC2_AWS_IDLE]]
     );
     const without = await readAll(org);
+    // ON-7, founder ruling 9: the one thing said of them is that hidden findings exist, yes or no, in /stats and only with the gate on.
+    const flag = (value: boolean) => `"hiddenFindings":${value}`;
+    expect([withRows.stats.includes(flag(true)), without.stats.includes(flag(false))]).toEqual([viewer.gate === 'on', viewer.gate === 'on']);
+    withRows.stats = withRows.stats.replace(flag(true), flag(false));
     for (const name of Object.keys(READERS)) expect({ [name]: JSON.parse(withRows[name]) }).toEqual({ [name]: JSON.parse(without[name]) });
     expect(withRows).toEqual(without);
   });

@@ -301,6 +301,8 @@ export interface ComputeOptimizerData {
   enrollment: string | null
   messageKey: string | null
   checkedAt: string | null
+  /** C4b-on ON-7: the template v2 update links, unchecked: a page validates each (connect-aws/launchStackUrl.ts) before it is an href. Absent when not served. */
+  connect?: { stacksUrl: string | null; templateV2Url: string | null }
 }
 
 export type ComputeOptimizerReadiness =
@@ -341,7 +343,14 @@ export function parseComputeOptimizerData(value: unknown): ComputeOptimizerData 
     enrollment,
     messageKey,
     checkedAt: checkedAt as string | null,
+    ...(v.connect && typeof v.connect === 'object' ? { connect: parseTemplateV2Links(v.connect as Record<string, unknown>) } : {}),
   }
+}
+
+/** Text or nothing: a malformed link is no link. */
+function parseTemplateV2Links({ stacksUrl, templateV2Url }: Record<string, unknown>): NonNullable<ComputeOptimizerData['connect']> {
+  const text = (value: unknown) => (typeof value === 'string' && value !== '' ? value : null)
+  return { stacksUrl: text(stacksUrl), templateV2Url: text(templateV2Url) }
 }
 
 /** What a 409 NOT_CONNECTED from /checks means: the server has no checks for an eligible connection. */

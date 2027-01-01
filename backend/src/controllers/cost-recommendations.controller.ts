@@ -39,6 +39,7 @@ import {
 import { EMPTY_RECONCILE_COUNTS, ReconcileCounts, addReconcileCounts, summarizeDetectors } from '../services/cost-analysis-outcome';
 import { awsErrorForLog } from '../utils/aws-error-log';
 import { rightsizingVisibleFor, servedRun, visibleOptimizationRules, visibleRunChecks } from '../services/cost-finding-visibility';
+import { ec2RightsizingAccountStateFor } from '../services/compute-optimizer-view.service';
 import { toPublicCostFinding, toPublicCostFindings } from '../services/public-cost-finding';
 
 const repository = new CostRecommendationsRepository();
@@ -222,10 +223,12 @@ export class CostRecommendationsController {
       }
 
       const stats = await repository.getStats(organizationId);
+      // C4b-on ON-7 (FD-5): the account's rightsizing state. Here and not in getStats, whose other callers don't need it.
+      const rightsizing = await ec2RightsizingAccountStateFor({ organizationId, userId: req.user!.userId }, repository);
 
       const response: ApiResponse = {
         success: true,
-        data: stats,
+        data: rightsizing ? { ...stats, ec2_rightsizing: rightsizing } : stats,
       };
 
       res.json(response);

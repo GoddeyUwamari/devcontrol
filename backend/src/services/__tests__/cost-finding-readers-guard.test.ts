@@ -24,6 +24,7 @@ const ALLOWED: Array<[string, string, string]> = [
   ['repositories/cost-recommendations.repository.ts', 'SELECT id, status, updated_at, resource_type', 'reopen(): after its guarded target SELECT'],
   ['repositories/cost-recommendations.repository.ts', "AND resource_id = $2 AND issue = $3 AND status = 'ACTIVE'`", 'reopen(): after its guarded target SELECT'],
   ['repositories/cost-recommendations.repository.ts', 'FROM cost_finding_detections', 'getHiddenFindings() and reopen(): used only for decisions the predicate let through'],
+  ['repositories/cost-recommendations.repository.ts', 'SELECT 1 AS hidden FROM cost_recommendations', 'hasOpenPlanGatedFindings(): yes or no for the downgrade line (founder ruling 9, ON-7)'],
   ['services/home-region.service.ts', 'DELETE FROM cost_recommendations', 'writer: the home region change; its answer is filtered by isVisibleCostIssue'],
   ['services/remediation.service.ts', 'SELECT resource_id, aws_region FROM cost_recommendations', "a workflow's own region binding; the routes refuse a hidden id first"],
   ['repositories/remediation-approvals.repository.ts', 'SELECT id, resource_id, resource_type, issue, status, metadata, aws_region', 'approvals: judges Idle Instance findings only, before anything of the row is used; a gated issue is refused'],
