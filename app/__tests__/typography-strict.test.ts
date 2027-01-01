@@ -14,6 +14,9 @@ const COSTS_ROUTE_DIRS = ['app/(app)/costs/', 'app/(app)/forecast/', 'app/(app)/
 const COSTS = [
   'app/(app)/cost-optimization/ScanResultBanner.tsx',
   'app/(app)/cost-optimization/HiddenFindings.tsx',
+  // C4b-on ON-8: the account notice, and AWS's figures and signals on a card.
+  'app/(app)/cost-optimization/RightsizingNotice.tsx',
+  'app/(app)/cost-optimization/AwsEvidence.tsx',
   'app/(app)/cost-optimization/controls/page.tsx',
   'app/(app)/cost-optimization/page.tsx',
   'app/(app)/costs/by-team/page.tsx',
