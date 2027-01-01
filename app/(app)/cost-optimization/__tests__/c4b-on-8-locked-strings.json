@@ -1,0 +1,201 @@
+{
+ "sources": {
+  "c4b-on-mock-r8-review.zip": "e4825cf566355c64842684b16548f97d85821e7d37568dba674275a4a9b6b228",
+  "c4b-on-copy-addendum-v1.md": "327e44ed7be069d9a810dde6cc81e5642329fae5e45cff4934fd66e161cbc455"
+ },
+ "mock": {
+  "fig-after": "AWS estimate, after your discounts",
+  "fig-ondemand": "AWS estimate, On-Demand rates",
+  "fig-none": "No AWS figure",
+  "fig-nonusd": "No AWS figure in USD",
+  "fig-basis": {
+   "PublicPricing": "AWS's figure, based on public pricing. Not a DevControl estimate, not confirmed savings, and not added to DevControl's totals. If Reserved Instances or Savings Plans cover this instance, actual savings may differ.",
+   "CostExplorerRightsizing": "AWS's figure, based on Cost Explorer data. Not a DevControl estimate, not confirmed savings, and not added to DevControl's totals. If Reserved Instances or Savings Plans cover this instance, actual savings may differ.",
+   "CostOptimizationHub": "AWS's figure, based on Cost Optimization Hub data. Not a DevControl estimate, not confirmed savings, and not added to DevControl's totals. If Reserved Instances or Savings Plans cover this instance, actual savings may differ.",
+   "unknown": "AWS's figure. Not a DevControl estimate, not confirmed savings, and not added to DevControl's totals. If Reserved Instances or Savings Plans cover this instance, actual savings may differ."
+  },
+  "idle-aws-under": "AWS estimate, after your discounts: $28/mo. AWS's figure, based on Cost Explorer data, not a DevControl estimate and not added to any total.",
+  "idle-default-total": "DevControl doesn't know this instance type's price, so this finding adds nothing to DevControl's totals.",
+  "sig-title": "What each check found",
+  "chip": "Checks disagree",
+  "sig-dev-idle": "DevControl: low activity every day for 30 days",
+  "sig-dev": {
+   "cpu_peak": "DevControl: not low activity (its CPU peaked above 10% in the last 30 days)",
+   "network": "DevControl: not low activity (its network traffic was above 5 MB on some days)",
+   "load_balancer": "DevControl: not checked for low activity (it's registered with a load balancer)",
+   "auto_scaling": "DevControl: not checked for low activity (it's in an Auto Scaling group)",
+   "too_new_or_restarted": "DevControl: couldn't check (it started or restarted less than 30 days ago)",
+   "cloudwatch": "DevControl: couldn't check (its CloudWatch metrics couldn't be read)",
+   "topology_unreadable": "DevControl: couldn't check (its load balancer or Auto Scaling membership couldn't be read)"
+  },
+  "sig-aws-idle": "AWS Compute Optimizer: idle",
+  "sig-aws-over": [
+   "AWS Compute Optimizer: over-provisioned, recommends t3.small (AWS estimate $9/mo, not added to any total)",
+   "AWS Compute Optimizer: over-provisioned, recommends t3.small"
+  ],
+  "reopened-rec": "Back after you dismissed it: AWS now recommends m6i.large (was m6i.xlarge).",
+  "reopened-type": "Back after you dismissed it: this instance is now r6i.2xlarge (was r6i.4xlarge).",
+  "reopened-kind": [
+   "Back after you dismissed it: AWS now reports it idle (was over-provisioned).",
+   "Back after you dismissed it: AWS now reports it over-provisioned (was idle)."
+  ],
+  "back-on": "Back Dec 16, 2026",
+  "notice-title": "EC2 rightsizing",
+  "n-update": [
+   "EC2 rightsizing needs an updated connection. Your connection keeps working; only this check is skipped.",
+   "Update your stack to enable AWS rightsizing"
+  ],
+  "n-notenrolled": "AWS Compute Optimizer is off for this AWS account, so there are no recommendations to read. DevControl only reads them and never turns it on. An account admin can turn it on in the AWS Compute Optimizer console. After it's on, DevControl looks again after {until}; AWS can take up to 24 hours to produce recommendations.",
+  "n-owner-sooner": [
+   "An owner can click Check again on Connect AWS to look sooner.",
+   "Check again on Connect AWS"
+  ],
+  "n-nonowner-sooner": "An organization owner can check again sooner on Connect AWS.",
+  "n-pending": "AWS is turning on Compute Optimizer for this account. AWS can take up to 24 hours to produce recommendations.",
+  "n-failed": "AWS reports that turning on Compute Optimizer didn't finish for this account. Check it in the AWS Compute Optimizer console.",
+  "n-notready": "AWS Compute Optimizer was turned on recently and may still be analysing this account. AWS can take up to 24 hours to produce recommendations.",
+  "n-notcapable": [
+   "Your role's policies don't match DevControl's current set, so EC2 rightsizing is skipped.",
+   "View your role's policies"
+  ],
+  "n-couldnt": "EC2 rightsizing couldn't be checked when DevControl last checked ({time}). DevControl tries again at the next scan.",
+  "n-denied": "AWS refused DevControl's read, so EC2 rightsizing wasn't checked. DevControl tries again after {until} or when your role changes.",
+  "n-hold": {
+   "rate_limited": "DevControl couldn't complete the EC2 rightsizing check at {time} (AWS limited the request rate). It tries again after {until}.",
+   "timeout": "DevControl couldn't complete the EC2 rightsizing check at {time} (the request to AWS timed out). It tries again after {until}.",
+   "too_many_resources": "DevControl couldn't complete the EC2 rightsizing check at {time} (the account has more instances than DevControl reads in one check). It tries again after {until}.",
+   "error": "DevControl couldn't complete the EC2 rightsizing check at {time} (an unexpected error). It tries again after {until}."
+  },
+  "n-shownfrom": "Findings from {date} are shown.",
+  "n-region": "AWS Compute Optimizer isn't available in your home region, {region}, so EC2 rightsizing can't run for this account.",
+  "n-plan": [
+   "EC2 rightsizing is included on the Pro plan and above.",
+   "See plans"
+  ],
+  "n-plan-down": "Earlier EC2 rightsizing findings are hidden and come back if you move to Pro.",
+  "n-notchecked": "DevControl will check EC2 rightsizing when the next eligible scan runs.",
+  "cov-notrunning": "EC2 rightsizing isn’t running for this account.",
+  "cov-running-wait": "EC2 rightsizing is running; AWS hasn’t produced recommendations yet.",
+  "cov-running-retry": "EC2 rightsizing is running; its last check didn’t finish.",
+  "cov-notchecked": "EC2 rightsizing hasn't been checked for this connection yet.",
+  "cov-plan": "EC2 rightsizing is included on Pro and above.",
+  "aws-bullet": [
+   "AWS's estimate on 1 finding is shown on that finding and isn't added to any total.",
+   "AWS's estimates on 3 findings are shown on those findings and aren't added to any total."
+  ],
+  "disclaimer": "Savings figures are estimated potential savings, not confirmed AWS billing savings. They're DevControl's estimates, except where a finding labels its figure as an AWS estimate.",
+  "norec-summary": [
+   "3 instances don't have an AWS Compute Optimizer recommendation (2 too new for AWS to analyse, 1 not covered).",
+   "2 instances don't have an AWS Compute Optimizer recommendation (1 too new for AWS to analyse, 1 not covered)."
+  ],
+  "empty-heading": "Nothing to act on in what DevControl could check",
+  "empty-body": [
+   "3 instances don't have an AWS Compute Optimizer recommendation: 2 are too new for AWS to analyse (it needs about 30 hours of metrics), and AWS has no recommendation for 1 other (it doesn't cover every instance type). DevControl's other checks found nothing to act on. DevControl runs the checks again on a schedule and lists anything new here.",
+   "4 instances don't have an AWS Compute Optimizer recommendation: 1 is too new for AWS to analyse (it needs about 30 hours of metrics), and AWS has no recommendation for 3 others (it doesn't cover every instance type). DevControl's other checks found nothing to act on. DevControl runs the checks again on a schedule and lists anything new here."
+  ]
+ },
+ "addendum": {
+  "A1": [
+   "AWS estimates no saving after your discounts",
+   "AWS's after-discounts amount is in USD and is 0 or below"
+  ],
+  "A2": [
+   "AWS estimates no saving at On-Demand rates",
+   "AWS sent only an On-Demand amount, in USD, 0 or below"
+  ],
+  "A3": [
+   "no AWS figure in USD",
+   "AWS's amount is in another currency"
+  ],
+  "A4": [
+   "AWS estimates no saving after your discounts / AWS estimates no saving at On-Demand rates",
+   "As A1 / A2"
+  ],
+  "A5": [
+   "AWS Compute Optimizer was off for this AWS account when DevControl last checked ({time}), so there were no recommendations to read. DevControl only reads them and never turns it on. An account admin can turn it on in the AWS Compute Optimizer console. DevControl looks again when the next eligible scan runs; AWS can take up to 24 hours to produce recommendations.",
+   "readiness = not_enrolled and no hold is running"
+  ],
+  "A6": [
+   "DevControl's other checks found nothing to act on. EC2 rightsizing wasn't checked in the last analysis. DevControl runs the checks again on a schedule and lists anything new here.",
+   "not_enrolled, enrollment_pending, enrollment_failed, not_available_in_region, update_connection, not_capable"
+  ],
+  "A7": [
+   "DevControl's other checks found nothing to act on. AWS Compute Optimizer was turned on recently and may still be analysing this account, so EC2 rightsizing results may be incomplete. DevControl runs the checks again on a schedule and lists anything new here.",
+   "active_not_ready"
+  ],
+  "A8": [
+   "{N} resources couldn't be fully checked (S3).",
+   "Added before \"DevControl runs the checks again...\" when the run has unchecked resources"
+  ],
+  "A9a": [
+   "Too new only",
+   "{n} instances don't have an AWS Compute Optimizer recommendation (too new for AWS to analyse).",
+   "{n} instances don't have an AWS Compute Optimizer recommendation because they're too new for AWS to analyse (it needs about 30 hours of metrics)."
+  ],
+  "A9b": [
+   "Other only",
+   "{n} instances don't have an AWS Compute Optimizer recommendation.",
+   "{n} instances don't have an AWS Compute Optimizer recommendation."
+  ],
+  "C-1": [
+   "EC2 rightsizing wasn't checked: AWS Compute Optimizer isn't available in the home region used for this analysis.",
+   "not_available_in_region"
+  ],
+  "C-2": [
+   "EC2 rightsizing wasn't checked: AWS Compute Optimizer was off for this AWS account when DevControl last looked. An account admin can turn it on in the AWS Compute Optimizer console.",
+   "not_enrolled"
+  ],
+  "C-3": [
+   "EC2 rightsizing wasn't checked: AWS was still turning on Compute Optimizer for this account.",
+   "enrollment_pending"
+  ],
+  "C-4": [
+   "EC2 rightsizing wasn't checked: AWS reported that turning on Compute Optimizer didn't finish for this account.",
+   "enrollment_failed"
+  ],
+  "C-5": [
+   "EC2 rightsizing wasn't checked: your connection needed an update when DevControl last checked your role.",
+   "update_connection"
+  ],
+  "C-6": [
+   "EC2 rightsizing wasn't checked: your role's policies didn't match DevControl's current set when DevControl last checked them.",
+   "not_capable"
+  ],
+  "C-7": [
+   "AWS Compute Optimizer was turned on recently and may still be analysing this account, so EC2 rightsizing results may be incomplete.",
+   "active_not_ready"
+  ],
+  "C-8": [
+   "This analysis didn't record whether EC2 rightsizing was checked.",
+   "State missing or unknown"
+  ],
+  "B-1": [
+   "Rightsizing wasn't read, and there is no other gap",
+   "Neutral grey, information icon",
+   "Title: Cost analysis completed with gaps. Body: {ran} of {total} checks ran. + C-1 to C-6 + Findings from the completed checks are up to date."
+  ],
+  "B-2": [
+   "AWS is still analysing, and there is no other gap",
+   "Neutral grey, information icon",
+   "Same title. Body: {ran} of {total} checks ran. + C-7 + Findings from the completed checks are up to date."
+  ],
+  "B-3": [
+   "State not recorded, and there is no other gap",
+   "Amber, as today",
+   "Same title. Body: {ran} of {total} checks ran. + C-8 + Findings from the completed checks are up to date."
+  ],
+  "B-4": [
+   "Any of these, plus a failed check or unchecked resources",
+   "Amber, as today",
+   "Today's text, with the matching C sentence before \"Findings from the completed checks...\""
+  ],
+  "L-1": [
+   "1 check didn't run",
+   "Rightsizing wasn't read. Grey"
+  ],
+  "L-2": [
+   "EC2 rightsizing results may be incomplete",
+   "AWS is still analysing. Grey"
+  ]
+ }
+}
