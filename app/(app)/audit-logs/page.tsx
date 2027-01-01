@@ -37,6 +37,14 @@ function dependencyName(log: any): string | null {
   return `${decodeSanitizedText(source)} → ${decodeSanitizedText(target)}`;
 }
 
+/**
+ * The table's columns: Time, User, Action, Risk, Resource, Status, Duration, IP Address. Resource never gets narrower
+ * than "api-gateway → auth-service" on one line; User and Action give way first, and wrap rather than lose text. The
+ * minimums and the padding add up to 894px: the whole table in a 1024px window, and up to Status in a 768px one.
+ */
+const TABLE_COLUMNS = '84px minmax(130px,180px) minmax(130px,206px) 68px minmax(190px,1fr) 74px 74px 112px';
+const TABLE_ROW_CLASS = 'grid px-4 min-w-[894px]';
+
 export default function AuditLogsPage() {
   const [filters, setFilters] = useState<AuditLogFilters>({ page: 1, limit: 50 });
   const [searchQuery, setSearchQuery] = useState('');
@@ -79,7 +87,8 @@ export default function AuditLogsPage() {
       ['Time', 'User', 'Action', 'Resource', 'Status', 'Duration', 'IP'],
       ...displayLogs.map((l: any) => [new Date(l.timestamp || l.created_at).toISOString(), l.user || l.user_email || '', l.action, dependencyName(l) || l.resource || l.resource_type || '', l.status || '', l.duration || l.duration_ms || '', l.ipAddress || l.ip_address || '']),
     ]);
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    // The marker (a UTF-8 byte order mark) makes Excel read the file as UTF-8, so "→" and accents survive.
+    const blob = new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = 'audit-logs.csv'; a.click(); URL.revokeObjectURL(url);
   };
 
@@ -189,7 +198,7 @@ export default function AuditLogsPage() {
           <>
             {/* Desktop table */}
             <div className="hidden sm:block overflow-x-auto">
-              <div className="grid px-7 py-2.5 border-b border-slate-50 bg-slate-50 min-w-[860px]" style={{ gridTemplateColumns: '140px 180px 160px 70px 1fr 80px 80px 120px' }}>
+              <div className={cn(TABLE_ROW_CLASS, 'py-2.5 border-b border-slate-50 bg-slate-50')} style={{ gridTemplateColumns: TABLE_COLUMNS }}>
                 {['Time', 'User', 'Action', 'Risk', 'Resource', 'Status', 'Duration', 'IP Address'].map(col => (
                   <span key={col} className="text-label text-ink-muted uppercase tracking-[0.04em]">{col}</span>
                 ))}
@@ -206,12 +215,12 @@ export default function AuditLogsPage() {
                 const statusClass = status === 'success' ? 'bg-green-50 text-ink-success' : status === 'warning' ? 'bg-amber-50 text-ink-warning' : 'bg-red-50 text-ink-danger';
                 const risk = getRiskLevel(log.action ?? '');
                 return (
-                  <div key={log.id} className={`grid px-7 py-3.5 items-center hover:bg-slate-50 transition-colors min-w-[860px] ${idx < displayLogs.length - 1 ? 'border-b border-slate-50' : ''}`} style={{ gridTemplateColumns: '140px 180px 160px 70px 1fr 80px 80px 120px' }}>
+                  <div key={log.id} className={cn(TABLE_ROW_CLASS, 'py-3.5 items-center hover:bg-slate-50 transition-colors', idx < displayLogs.length - 1 && 'border-b border-slate-50')} style={{ gridTemplateColumns: TABLE_COLUMNS }}>
                     <span className="text-meta text-ink-muted">{new Date(ts).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>
-                    <span className="text-meta font-medium text-slate-700 truncate pr-2">{user}</span>
-                    <span className="text-label font-normal font-mono text-violet-600 bg-violet-50 px-2 py-0.5 rounded w-fit truncate">{log.action}</span>
+                    <span className="text-meta font-medium text-slate-700 wrap-anywhere pr-2">{user}</span>
+                    <span className="text-label font-normal font-mono text-violet-600 bg-violet-50 px-2 py-0.5 rounded w-fit wrap-anywhere">{log.action}</span>
                     <span className={`text-label px-2 py-0.5 rounded w-fit ${risk.cls}`}>{risk.label}</span>
-                    <span className="text-meta text-slate-700 truncate pr-2">{resource}</span>
+                    <span className="text-meta text-slate-700 wrap-anywhere pr-2">{resource}</span>
                     <span className={`text-label px-2 py-0.5 rounded-full w-fit capitalize ${statusClass}`}>{status}</span>
                     <span className="text-meta text-ink-muted">{durationMs != null ? `${(durationMs / 1000).toFixed(1)}s` : '—'}</span>
                     <span className="text-xs font-mono text-ink-muted">{ip}</span>
@@ -234,14 +243,14 @@ export default function AuditLogsPage() {
                 return (
                   <div key={log.id} className="px-4 py-4">
                     <div className="flex items-start justify-between gap-2 mb-1.5">
-                      <span className="text-label font-normal font-mono text-violet-600 bg-violet-50 px-2 py-0.5 rounded">{log.action}</span>
+                      <span className="text-label font-normal font-mono text-violet-600 bg-violet-50 px-2 py-0.5 rounded wrap-anywhere">{log.action}</span>
                       <div className="flex gap-1.5 shrink-0">
                         <span className={`text-label px-2 py-0.5 rounded ${risk.cls}`}>{risk.label}</span>
                         <span className={`text-label px-2 py-0.5 rounded-full capitalize ${statusClass}`}>{status}</span>
                       </div>
                     </div>
                     <p className="text-meta font-medium text-slate-700 mb-1 truncate">{user}</p>
-                    <p className="text-meta text-ink-muted truncate mb-1">{resource}</p>
+                    <p className="text-meta text-ink-muted wrap-anywhere mb-1">{resource}</p>
                     <p className="text-meta text-ink-muted">{new Date(ts).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</p>
                   </div>
                 );

@@ -56,6 +56,30 @@ const DEPENDENCY_TYPES: readonly ServiceDependencyType[] = ['runtime', 'data', '
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const isUuid = (value: unknown): value is string => typeof value === 'string' && UUID_RE.test(value);
 
+/**
+ * The list's filters, checked. One that is sent but can't be read is refused
+ * by name, never ignored: ignoring it would list more than was asked for.
+ */
+function parseFilters(query: Request['query']): DependencyFilters {
+  const { source_service_id, target_service_id, dependency_type, is_critical } = query;
+  for (const [name, value] of Object.entries({ source_service_id, target_service_id })) {
+    if (value !== undefined && !isUuid(value)) throw new ValidationError(`Invalid ${name}. Must be a service ID`);
+  }
+  if (dependency_type !== undefined && !DEPENDENCY_TYPES.includes(dependency_type as ServiceDependencyType)) {
+    throw new ValidationError(`Invalid dependency_type. Must be one of: ${DEPENDENCY_TYPES.join(', ')}`);
+  }
+  if (is_critical !== undefined && is_critical !== 'true' && is_critical !== 'false') {
+    throw new ValidationError('Invalid is_critical. Must be true or false');
+  }
+  return {
+    source_service_id: source_service_id as string | undefined,
+    target_service_id: target_service_id as string | undefined,
+    dependency_type: dependency_type as string | undefined,
+    // 'false' has never filtered: it lists critical and other dependencies alike.
+    is_critical: is_critical === 'true' ? true : undefined,
+  };
+}
+
 function actorOf(req: Request): DependencyActor {
   return { userId: req.user!.userId, request: auditRequestContext(req) };
 }
@@ -98,13 +122,7 @@ export class DependenciesController {
         return;
       }
 
-      const filters: DependencyFilters = {
-        source_service_id: req.query.source_service_id as string,
-        target_service_id: req.query.target_service_id as string,
-        dependency_type: req.query.dependency_type as any,
-        is_critical: req.query.is_critical === 'true' ? true : undefined,
-      };
-
+      const filters = parseFilters(req.query);
       const dependencies = await repository.findAll(organizationId, filters);
 
       const response: ApiResponse = {
@@ -115,11 +133,17 @@ export class DependenciesController {
 
       res.json(response);
     } catch (error) {
+      if (error instanceof ValidationError) {
+        res.status(400).json({
+          success: false,
+          error: error.message,
+        });
+        return;
+      }
       console.error('Error fetching dependencies:', error);
       res.status(500).json({
         success: false,
         error: 'Failed to fetch dependencies',
-        details: error instanceof Error ? error.message : 'Unknown error',
       });
     }
   }
@@ -132,7 +156,7 @@ export class DependenciesController {
     try {
       const { id } = req.params;
       const organizationId = (req as any).user?.organizationId;
-      const dependency = await repository.findById(id, organizationId);
+      const dependency = isUuid(id) ? await repository.findById(id, organizationId) : null;
 
       if (!dependency) {
         throw new NotFoundError('Dependency');
@@ -345,7 +369,6 @@ export class DependenciesController {
       res.status(500).json({
         success: false,
         error: 'Failed to fetch dependency graph',
-        details: error instanceof Error ? error.message : 'Unknown error',
       });
     }
   }
@@ -362,6 +385,10 @@ export class DependenciesController {
     try {
       const { serviceId } = req.params;
       const organizationId = (req as any).user?.organizationId;
+      // The same answer as for a service that doesn't exist.
+      if (!isUuid(serviceId)) {
+        throw new Error('Service not found');
+      }
       const analysis = await repository.getImpactAnalysis(serviceId, organizationId);
 
       const response: ApiResponse = {
@@ -423,7 +450,6 @@ export class DependenciesController {
       res.status(500).json({
         success: false,
         error: 'Failed to detect circular dependencies',
-        details: error instanceof Error ? error.message : 'Unknown error',
       });
     }
   }

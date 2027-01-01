@@ -40,8 +40,12 @@ const admin = new Pool({
 const driverQuery = Client.prototype.query as unknown as (this: Client, ...args: unknown[]) => unknown;
 let tagsAfterTransaction: Promise<string>[] | null = null;
 let failCommit = false;
+/** When set, a statement it matches asks PostgreSQL for a table that isn't there, so the error and its text are the database's own. */
+let breakQuery: RegExp | null = null;
 Client.prototype.query = function (this: Client, ...args: unknown[]) {
   if (failCommit && args[0] === 'COMMIT') return Promise.reject(new Error('Connection terminated unexpectedly'));
+  const sql = typeof args[0] === 'string' ? args[0] : (args[0] as { text?: string } | undefined)?.text;
+  if (breakQuery && sql && breakQuery.test(sql)) args = ['SELECT secret_column FROM no_such_table', ...args.slice(1).filter((arg) => typeof arg === 'function')];
   const result = driverQuery.apply(this, args);
   if (tagsAfterTransaction && (args[0] === 'COMMIT' || args[0] === 'ROLLBACK')) {
     const read = driverQuery.call(this, `SELECT COALESCE(current_setting('app.current_organization_id', true), '') AS tag`) as Promise<{ rows: { tag: string }[] }>;
@@ -198,6 +202,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   failCommit = false;
+  breakQuery = null;
   tagsAfterTransaction = null;
   jest.restoreAllMocks();
 });
@@ -251,6 +256,15 @@ describe('each change has one record', () => {
       action: 'service_dependency.updated', user_id: owner.userId, organization_id: owner.orgId, resource_type: 'service_dependency', resource_id: id,
       changes: { before: { description: 'calls', is_critical: false }, after: { description: 'calls login', is_critical: true } },
       metadata: { ...names(), dependency_type: 'runtime' },
+    })]);
+  });
+
+  it('edit of the type: the record names the new type, and holds both', async () => {
+    const id = await seedDependency('runtime');
+    expect((await edit(owner, id, { dependency_type: 'data' })).status).toBe(200);
+    expect(await records()).toEqual([expect.objectContaining({
+      changes: { before: { dependency_type: 'runtime' }, after: { dependency_type: 'data' } },
+      metadata: { ...names(), dependency_type: 'data' },
     })]);
   });
 
@@ -438,6 +452,108 @@ describe('two people at once', () => {
     const answers = await whileHeld(id, () => [remove(owner, id), remove(adminUser, id)], 2);
     expect(answers.map((a) => a.status).sort()).toEqual([200, 404]);
     expect((await records()).map((r) => r.action)).toEqual(['service_dependency.deleted']);
+  });
+});
+
+describe('an add holds both services until it is saved', () => {
+  it.each([['source', () => gateway], ['target', () => auth]])('the %s service cannot be deleted in between', async (_which, service) => {
+    // The add has written its row and waits to write its record, which refers to the acting user: another transaction holds that row.
+    const holder = await admin.connect();
+    try {
+      await holder.query('BEGIN');
+      await holder.query('SELECT 1 FROM users WHERE id = $1 FOR UPDATE', [owner.userId]);
+      const adding = add(owner, gateway, auth);
+      for (let i = 0; ; i += 1) {
+        const { rows } = await admin.query(
+          `SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%INSERT INTO audit_logs%'`);
+        if (rows[0].n === 1) break;
+        if (i === 100) throw new Error('the add never waited to write its record');
+        await new Promise((resolve) => setTimeout(resolve, 30));
+      }
+      // The lock a foreign key check takes (KEY SHARE) lets a rename through; the add's own (SHARE) does not.
+      await expect(admin.query(`SELECT 1 FROM services WHERE id = $1 FOR NO KEY UPDATE NOWAIT`, [service()])).rejects.toMatchObject({ code: '55P03' });
+      await holder.query('COMMIT');
+      expect((await adding).status).toBe(201);
+    } finally {
+      await holder.query('ROLLBACK');
+      holder.release();
+    }
+    expect(await records()).toHaveLength(1);
+  });
+});
+
+describe('reading (3a-5)', () => {
+  const DATABASE_TEXT = /syntax|uuid|relation|no_such_table|secret_column|column|SELECT|details|postgres|22P02|42P01/i;
+  const notFound = (what: string) => ({ status: 404, body: { success: false, error: `${what} not found` } });
+
+  it.each(['nope', '123', '%27%20OR%201=1', `${randomUUID()}x`, '%00'])('the id "%s" is answered as an id that doesn\'t exist', async (id) => {
+    await seedDependency();
+    for (const [path, what] of [['', 'Dependency'], ['/impact', 'Service']]) {
+      const unknown = await call(owner, 'GET', `/dependencies${path}/${randomUUID()}`);
+      expect(unknown).toEqual(notFound(what));
+      expect(await call(owner, 'GET', `/dependencies${path}/${id}`)).toEqual(unknown);
+    }
+    expect(errorSpy).not.toHaveBeenCalled();
+  });
+
+  it('another workspace\'s dependency and service are answered as ones that don\'t exist, and its rows are in no read', async () => {
+    const id = await seedDependency('runtime', { description: 'calls' });
+    expect(await call(outsider, 'GET', `/dependencies/${id}`)).toEqual(await call(outsider, 'GET', `/dependencies/${randomUUID()}`));
+    expect(await call(outsider, 'GET', `/dependencies/impact/${gateway}`)).toEqual(await call(outsider, 'GET', `/dependencies/impact/${randomUUID()}`));
+    expect(await call(outsider, 'GET', `/dependencies?source_service_id=${gateway}`)).toEqual({ status: 200, body: { success: true, data: [], total: 0 } });
+    expect((await call(outsider, 'GET', '/dependencies/graph')).body.data).toEqual({ nodes: [], edges: [] });
+    expect((await call(outsider, 'GET', '/dependencies/cycles')).body.data).toEqual([]);
+    // Their owner does read them.
+    expect((await call(owner, 'GET', `/dependencies/${id}`)).body.data).toMatchObject({ id, source_service_name: 'api-gateway' });
+    expect((await call(owner, 'GET', `/dependencies/impact/${gateway}`)).body.data).toMatchObject({ service_id: gateway, total_upstream: 1 });
+  });
+
+  const SERVICE_ID = 'Must be a service ID';
+  const TYPE = 'Must be one of: runtime, data, deployment, shared-lib';
+  const FLAG = 'Must be true or false';
+  it.each([
+    ['source_service_id', 'nope', SERVICE_ID], ['source_service_id', '', SERVICE_ID], ['target_service_id', 'nope', SERVICE_ID], ['target_service_id', '', SERVICE_ID],
+    ['dependency_type', 'bogus', TYPE], ['dependency_type', '', TYPE], ['is_critical', 'yes', FLAG], ['is_critical', '', FLAG],
+  ])('the filter %s=%s is 400 and named', async (name, value, rule) => {
+    await seedDependency();
+    const refused = { status: 400, body: { success: false, error: `Invalid ${name}. ${rule}` } };
+    expect(await call(owner, 'GET', `/dependencies?${name}=${value}`)).toEqual(refused);
+    // Sent twice, or as an object.
+    expect(await call(owner, 'GET', `/dependencies?${name}=${value}&${name}=${value}`)).toEqual(refused);
+    expect(await call(owner, 'GET', `/dependencies?${name}[a]=${value}`)).toEqual(refused);
+    expect(errorSpy).not.toHaveBeenCalled();
+  });
+
+  it('each filter still filters', async () => {
+    const [plain, critical] = [await seedDependency('runtime'), await seedDependency('data', { critical: true })];
+    const list = async (query: string) => (await call(owner, 'GET', `/dependencies${query}`)).body.data.map((row: { id: string }) => row.id).sort();
+    const both = [plain, critical].sort();
+    expect(await list('')).toEqual(both);
+    expect(await list(`?source_service_id=${gateway}`)).toEqual(both);
+    expect(await list(`?source_service_id=${auth}`)).toEqual([]);
+    expect(await list(`?target_service_id=${auth}`)).toEqual(both);
+    expect(await list(`?target_service_id=${gateway}`)).toEqual([]);
+    expect(await list('?dependency_type=data')).toEqual([critical]);
+    expect(await list('?is_critical=true')).toEqual([critical]);
+    expect(await list('?is_critical=false')).toEqual(both); // as it always was: not a filter
+  });
+
+  it.each<[string, () => string, RegExp, string]>([
+    ['list', () => '', /FROM service_dependencies/, 'Failed to fetch dependencies'],
+    ['list with filters', () => `?source_service_id=${gateway}&dependency_type=data`, /FROM service_dependencies/, 'Failed to fetch dependencies'],
+    ['one', () => `/${randomUUID()}`, /FROM service_dependencies/, 'Failed to fetch dependency'],
+    ['graph, services', () => '/graph', /FROM services/, 'Failed to fetch dependency graph'],
+    ['graph, dependencies', () => '/graph', /FROM service_dependencies/, 'Failed to fetch dependency graph'],
+    ['impact, service', () => `/impact/${gateway}`, /FROM services/, 'Failed to fetch impact analysis'],
+    ['impact, dependencies', () => `/impact/${gateway}`, /FROM service_dependencies/, 'Failed to fetch impact analysis'],
+    ['loops', () => '/cycles', /FROM service_dependencies/, 'Failed to detect circular dependencies'],
+  ])('a database error in %s is a fixed answer, with the error in the log only', async (_read, path, statement, error) => {
+    breakQuery = statement;
+    const answer = await call(owner, 'GET', `/dependencies${path()}`);
+    expect(answer).toEqual({ status: 500, body: { success: false, error } });
+    expect(JSON.stringify(answer.body)).not.toMatch(DATABASE_TEXT);
+    // PostgreSQL's own error: no such table.
+    expect(errorSpy.mock.calls.flat()).toContainEqual(expect.objectContaining({ code: '42P01' }));
   });
 });
 
