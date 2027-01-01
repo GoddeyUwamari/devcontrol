@@ -38,7 +38,7 @@ const problems = [
   {
     icon: Network,
     problem: 'Incidents take hours to resolve because nobody knows what depends on what',
-    solution: 'Auto-discovered dependency maps and change correlation show exactly what broke, what it affects, and who changed it.',
+    solution: 'Record which services depend on each other, so your team can see what relies on the one that failed.',
   },
 ]
 
