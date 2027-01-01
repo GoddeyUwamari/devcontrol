@@ -13,7 +13,7 @@ import { currentConnectionIdentity } from '../../aws-connection-fence';
 import { Pool } from 'pg';
 import * as clientFactory from '../../aws-client-factory.service';
 import { HeldLease, acquireJobLease, acquireScanLease } from '../../scan-lease';
-import { DISCOVERY_JOB_NAME, SCAN_KIND_DISCOVERY, onTaggedConnection } from '../../scan-session';
+import { discoveryJobName, SCAN_KIND_DISCOVERY, onTaggedConnection } from '../../scan-session';
 import { ensureSharedFixtureTable } from '../../../routes/__tests__/shared-fixture-tables';
 import type { AwsAccountRow } from '../../../repositories/aws-accounts.repository';
 import { AsyncLocalStorage } from 'async_hooks';
@@ -76,15 +76,16 @@ export function stubScanSource(): jest.SpyInstance {
  * account against it (scan-lease.ts fenceScanLease). The fixture's account_id
  * column is UNIQUE, so each organization gets its own (non-numeric) value; the role
  * ARN, which the fence reads, is the placeholder's. Remove with
- * removePlaceholderAccounts().
+ * removePlaceholderAccounts(). `twelveDigits`: a made-up 12-digit value instead, for the
+ * scheduled job and the weekly email, which choose the account by it (M8 V1-B).
  */
-export async function connectPlaceholderAccount(pool: Pool, organizationId: string): Promise<void> {
+export async function connectPlaceholderAccount(pool: Pool, organizationId: string, { twelveDigits = false }: { twelveDigits?: boolean } = {}): Promise<void> {
   await ensureSharedFixtureTable(pool, 'aws_accounts');
   await pool.query(
     `INSERT INTO aws_accounts (org_id, role_arn, account_id, external_id, region, status)
      VALUES ($1, $2, $3, 'placeholder-external-id', 'us-east-1', 'active')
      ON CONFLICT (org_id) DO NOTHING`,
-    [organizationId, PLACEHOLDER_ACCOUNT_ROW.role_arn, placeholderAccountColumn(organizationId)]
+    [organizationId, PLACEHOLDER_ACCOUNT_ROW.role_arn, twelveDigits ? madeUpAccountId(organizationId) : placeholderAccountColumn(organizationId)]
   );
   const { rows } = await pool.query(
     `SELECT id, org_id, account_id, role_arn, external_id, region, nickname, status, connected_at FROM aws_accounts WHERE org_id = $1`,
@@ -110,12 +111,17 @@ export async function refreshPlaceholderAccount(pool: Pool, organizationId: stri
 export async function removePlaceholderAccounts(pool: Pool, organizationIds: string[]): Promise<void> {
   if (organizationIds.length === 0) return;
   for (const id of organizationIds) connectedRows.delete(id);
-  await pool.query(`DELETE FROM aws_accounts WHERE org_id = ANY($1) AND account_id LIKE 'ph-%'`, [organizationIds]);
+  await pool.query(`DELETE FROM aws_accounts WHERE org_id = ANY($1) AND role_arn = $2`, [organizationIds, PLACEHOLDER_ACCOUNT_ROW.role_arn]);
 }
 
 /** The fixture's account_id (VARCHAR(32), UNIQUE): one per organization, never a 12-digit id. */
 function placeholderAccountColumn(organizationId: string): string {
   return `ph-${organizationId.replace(/-/g, '').slice(0, 29)}`;
+}
+
+/** 12 digits from the organization's ID, starting 0: no real account in these fixtures does. */
+function madeUpAccountId(organizationId: string): string {
+  return (BigInt(`0x${organizationId.replace(/-/g, '')}`) % BigInt(100_000_000_000)).toString().padStart(12, '0');
 }
 
 /**
@@ -189,7 +195,7 @@ export class TestLeases {
             'test-lease-holder',
             { ttlSeconds: TEST_LEASE_TTL_SECONDS }
           )
-        : acquireJobLease(client, { organizationId, jobName: DISCOVERY_JOB_NAME, connection }, 'test-lease-holder', { ttlSeconds: TEST_LEASE_TTL_SECONDS })
+        : acquireJobLease(client, { organizationId, jobName: discoveryJobName(connection ? JSON.parse(connection)[0] : organizationId), connection }, 'test-lease-holder', { ttlSeconds: TEST_LEASE_TTL_SECONDS })
     );
     if (!lease) throw new Error(`TestLeases: the ${this.kind} lease of a test organization is already held`);
     this.held.set(organizationId, lease);

@@ -35,6 +35,7 @@ jest.mock('../../config/database', () => {
   };
 });
 
+import * as connectionFence from '../aws-connection-fence';
 import { INVENTORY_ESTIMATE_RULE } from '../ai/evidence/render';
 import { AISummaryService, SYSTEM_STATUS_UNAVAILABLE, systemStatusFor } from '../ai-summary.service';
 import { operationsSources } from '../ai/evidence/providers/operations';
@@ -137,6 +138,7 @@ function mockDependencies(opts: {
   alarmsInAlarm?: number | null;
 } = {}) {
   const alarmsInAlarm = opts.alarmsInAlarm ?? null;
+  jest.spyOn(connectionFence, 'selectedConnection').mockResolvedValue({ kind: 'none' });
   jest.spyOn(operationsSources, 'alarms').mockResolvedValue(alarmsInAlarm === null
     ? { status: 'error', reason: 'failed', checked_at: ALARMS_AT, region: 'us-east-1', in_alarm: null, in_alarm_complete: null, configured_count: null, configured_count_complete: null, truncated: null }
     : { status: 'ok', reason: null, checked_at: ALARMS_AT, region: 'us-east-1', in_alarm: Array.from({ length: alarmsInAlarm }, (_, i) => ({ name: `alarm-${i}`, type: 'metric', namespace: 'AWS/EC2', metric: 'CPUUtilization', comparison: 'GreaterThanThreshold', threshold: 80, state_since: null, resource: null })), in_alarm_complete: true, configured_count: 4, configured_count_complete: true, truncated: false });

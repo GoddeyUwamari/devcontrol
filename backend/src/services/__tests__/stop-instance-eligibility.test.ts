@@ -238,7 +238,7 @@ function fakePool(workflow: Record<string, unknown>, findings: Array<StopFinding
     if (/INSERT INTO remediation_workflows/.test(sql)) return { rows: [{ ...workflow, id: WF, status: 'pending_approval' }] };
     return { rows: [workflow], rowCount: 1 };
   });
-  return { query, findingReads: () => reads } as any;
+  return { query, connect: async () => ({ query, release: () => undefined }), findingReads: () => reads } as any;
 }
 
 const writes = (pool: { query: jest.Mock }) =>
@@ -406,7 +406,8 @@ describe('the audit write never decides the refusal', () => {
 
   it('the default writer, on a pool it cannot connect to, still refuses', async () => {
     const pool = fakePool(APPROVED_STOP, [finding({ metadata: {} })]);
-    pool.connect = jest.fn(async () => { throw new Error('connection refused'); });
+    // The first connection is the account check's (M8 V1-B); the audit writer's own is refused.
+    pool.connect = jest.fn(async () => { throw new Error('connection refused'); }).mockImplementationOnce(pool.connect);
 
     await expect(new RemediationService(pool).execute(WF, ORG, USER)).rejects.toThrow(`${STOP_NOT_ELIGIBLE_PREFIX} marker_missing`);
     expect(pool.connect).toHaveBeenCalled();

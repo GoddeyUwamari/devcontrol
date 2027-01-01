@@ -230,6 +230,8 @@ describe('supported checks', () => {
   });
 });
 
+/** The connection every reader below asks for: the connected account's. */
+let CONNECTION: string;
 const CONNECTED_ACCOUNT = {
   id: '20000000-0000-4000-8000-000000000001',
   org_id: '10000000-0000-4000-8000-000000000001',
@@ -241,6 +243,8 @@ const CONNECTED_ACCOUNT = {
   status: 'active',
   connected_at: null,
 };
+
+CONNECTION = accountsRepository.awsConnectionIdentity(CONNECTED_ACCOUNT);
 
 describe('CloudWatchService.peekCachedMetrics', () => {
   const ORG = '10000000-0000-4000-8000-000000000001';
@@ -258,7 +262,7 @@ describe('CloudWatchService.peekCachedMetrics', () => {
 
   it('returns nothing, and computes nothing, when nothing is cached', () => {
     const compute = jest.spyOn(CloudWatchService.prototype as any, 'computeMetrics');
-    expect(new CloudWatchService().peekCachedMetrics(ORG, RESOURCE_HEALTH_MAX_AGE_MS, false)).toBeNull();
+    expect(new CloudWatchService().peekCachedMetrics(ORG, RESOURCE_HEALTH_MAX_AGE_MS, false, CONNECTION)).toBeNull();
     expect(compute).not.toHaveBeenCalled();
   });
 
@@ -269,13 +273,13 @@ describe('CloudWatchService.peekCachedMetrics', () => {
     await service.getMetrics(ORG);
 
     jest.setSystemTime(new Date('2026-01-01T00:14:59.000Z'));
-    expect(service.peekCachedMetrics(ORG, RESOURCE_HEALTH_MAX_AGE_MS, false)).toEqual({
+    expect(service.peekCachedMetrics(ORG, RESOURCE_HEALTH_MAX_AGE_MS, false, CONNECTION)).toEqual({
       data: fixture,
       cachedAt: new Date('2026-01-01T00:00:00.000Z').getTime(),
     });
 
     jest.setSystemTime(new Date('2026-01-01T00:15:01.000Z'));
-    expect(service.peekCachedMetrics(ORG, RESOURCE_HEALTH_MAX_AGE_MS, false)).toBeNull();
+    expect(service.peekCachedMetrics(ORG, RESOURCE_HEALTH_MAX_AGE_MS, false, CONNECTION)).toBeNull();
     expect(compute).toHaveBeenCalledTimes(1);
   });
 
@@ -283,11 +287,24 @@ describe('CloudWatchService.peekCachedMetrics', () => {
     const service = new CloudWatchService();
     jest.spyOn(CloudWatchService.prototype as any, 'computeMetrics').mockResolvedValue(fixture);
     await service.getMetrics(ORG, '24h');
-    expect(service.peekCachedMetrics(ORG, RESOURCE_HEALTH_MAX_AGE_MS, false)).toBeNull();
+    expect(service.peekCachedMetrics(ORG, RESOURCE_HEALTH_MAX_AGE_MS, false, CONNECTION)).toBeNull();
 
     await service.getMetrics(ORG);
-    expect(service.peekCachedMetrics(ORG, RESOURCE_HEALTH_MAX_AGE_MS, false)!.data).toBe(fixture);
-    expect(service.peekCachedMetrics(OTHER_ORG, RESOURCE_HEALTH_MAX_AGE_MS, false)).toBeNull();
+    expect(service.peekCachedMetrics(ORG, RESOURCE_HEALTH_MAX_AGE_MS, false, CONNECTION)!.data).toBe(fixture);
+    expect(service.peekCachedMetrics(OTHER_ORG, RESOURCE_HEALTH_MAX_AGE_MS, false, CONNECTION)).toBeNull();
+  });
+
+  it("never returns another connection's answer: another account's, or the same connection with another role or home region (M8 V1-B)", async () => {
+    const service = new CloudWatchService();
+    jest.spyOn(CloudWatchService.prototype as any, 'computeMetrics').mockResolvedValue(fixture);
+    await service.getMetrics(ORG);
+    const others = [
+      { ...CONNECTED_ACCOUNT, id: '20000000-0000-4000-8000-000000000002', account_id: '111122223333' },
+      { ...CONNECTED_ACCOUNT, role_arn: 'arn:aws:iam::123456789012:role/DevControlOther' },
+      { ...CONNECTED_ACCOUNT, region: 'eu-west-1' },
+    ].map(accountsRepository.awsConnectionIdentity);
+    for (const other of others) expect(service.peekCachedMetrics(ORG, RESOURCE_HEALTH_MAX_AGE_MS, false, other)).toBeNull();
+    expect(service.peekCachedMetrics(ORG, RESOURCE_HEALTH_MAX_AGE_MS, false, CONNECTION)!.data).toBe(fixture);
   });
 
   it('does not join a computation that is still in flight', async () => {
@@ -295,10 +312,10 @@ describe('CloudWatchService.peekCachedMetrics', () => {
     let finish!: (value: CloudWatchMetrics) => void;
     jest.spyOn(CloudWatchService.prototype as any, 'computeMetrics').mockReturnValue(new Promise((resolve) => { finish = resolve; }));
     const pending = service.getMetrics(ORG);
-    expect(service.peekCachedMetrics(ORG, RESOURCE_HEALTH_MAX_AGE_MS, false)).toBeNull();
+    expect(service.peekCachedMetrics(ORG, RESOURCE_HEALTH_MAX_AGE_MS, false, CONNECTION)).toBeNull();
     finish(fixture);
     await pending;
-    expect(service.peekCachedMetrics(ORG, RESOURCE_HEALTH_MAX_AGE_MS, false)!.data).toBe(fixture);
+    expect(service.peekCachedMetrics(ORG, RESOURCE_HEALTH_MAX_AGE_MS, false, CONNECTION)!.data).toBe(fixture);
   });
 });
 
@@ -488,21 +505,28 @@ describe('wording', () => {
 describe('ServicesIntelligenceService reads the cache and nothing else', () => {
   it('asks only for the caller organization\'s cached evaluation, with the 15 minute bound', async () => {
     const peekCachedMetrics = jest.fn().mockReturnValue({ data: MIXED_EVALUATION, cachedAt: 0 });
-    const service = new ServicesIntelligenceService({ read: async () => MIXED } as any, { peekCachedMetrics }, async () => false);
+    const service = new ServicesIntelligenceService({ read: async () => MIXED } as any, { peekCachedMetrics }, async () => false, async () => CONNECTION);
 
     const data = await service.get(ORG);
 
     expect(peekCachedMetrics).toHaveBeenCalledTimes(1);
     // PR-5a (FD-5/FD-I): the read names the effective scope; only an entry swept under it is served.
-    expect(peekCachedMetrics).toHaveBeenCalledWith(ORG, 15 * 60 * 1000, false);
+    expect(peekCachedMetrics).toHaveBeenCalledWith(ORG, 15 * 60 * 1000, false, CONNECTION);
     expect(data.health.cache).toBe('hit');
+  });
+
+  it('with no connection, or several and none chosen, it asks for no cached evaluation (M8 V1-B)', async () => {
+    const peekCachedMetrics = jest.fn();
+    const data = await new ServicesIntelligenceService({ read: async () => MIXED } as any, { peekCachedMetrics }, async () => false, async () => null).get(ORG);
+    expect(peekCachedMetrics).not.toHaveBeenCalled();
+    expect(data.health.cache).toBe('miss');
   });
 
   it.each([
     ['nothing cached', null],
     ['a cached "no connected account" answer', { data: null, cachedAt: 0 }],
   ])('%s is a miss', async (_label, cached) => {
-    const service = new ServicesIntelligenceService({ read: async () => MIXED } as any, { peekCachedMetrics: () => cached as any });
+    const service = new ServicesIntelligenceService({ read: async () => MIXED } as any, { peekCachedMetrics: () => cached as any }, async () => false, async () => CONNECTION);
     const data = await service.get(ORG);
     expect(data.health).toMatchObject({ cache: 'miss', evaluated_at: null, source: null });
     expect(data.services[0].health.resource_counts).toEqual({ checks_passing: 0, check_failing: 0, no_signal: 5, not_supported: 2 });

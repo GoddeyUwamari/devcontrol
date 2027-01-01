@@ -60,7 +60,7 @@ describe('risk snapshot: the fenced transaction has the connection-fence stateme
       expect(before).not.toBe(CONNECTION_FENCE_STATEMENT_TIMEOUT_MS);
       let inside: number | undefined;
       jest.spyOn(riskTracking as any, 'storeDailySnapshotIn').mockImplementation(async (...args: unknown[]) => {
-        inside = await timeoutMs(args[1] as PoolClient);
+        inside = await timeoutMs(args[2] as PoolClient);
         return false;
       });
       expect(await riskTracking.storeDailySnapshot(orgId, client)).toBe(false);

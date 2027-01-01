@@ -7,7 +7,8 @@ import { CONNECTION_FENCE_STATEMENT_TIMEOUT_MS, currentConnectionIdentity, lockC
 import { DEMO_EXCLUSION_SQL } from '../demo/demo-workspace';
 import { ACTIVE_WORKSPACE_SQL, lockActiveWorkspace } from '../organizations/active-workspace';
 import { stampAwsAccount, workspaceTagSql } from '../config/aws-account-scope';
-import { awsAccountIdOfIdentity } from '../repositories/aws-accounts.repository';
+import { awsAccountIdOfIdentity, awsConnectionIdOfIdentity } from '../repositories/aws-accounts.repository';
+import { readEligibleAwsAccounts, runInAwsAccount } from './aws-account-selection';
 
 type SeverityCounts = { critical: number; high: number; medium: number; low: number };
 
@@ -167,7 +168,7 @@ export class RiskTrackingService {
       const connection = await currentConnectionIdentity(client, organizationId);
       // The snapshot, and everything it is computed from, is this connection's account's.
       if (connection !== null) await stampAwsAccount(client, awsAccountIdOfIdentity(connection));
-      const stored = active && connection !== null && (await this.storeDailySnapshotIn(organizationId, client));
+      const stored = active && connection !== null && (await this.storeDailySnapshotIn(organizationId, awsConnectionIdOfIdentity(connection), client));
       await client.query('COMMIT');
       return stored;
     } catch (error) {
@@ -176,7 +177,7 @@ export class RiskTrackingService {
     }
   }
 
-  private async storeDailySnapshotIn(organizationId: string, client: PoolClient): Promise<boolean> {
+  private async storeDailySnapshotIn(organizationId: string, awsConnectionId: string | undefined, client: PoolClient): Promise<boolean> {
     const stats = await this.resourcesRepository.getStats(organizationId, client);
     const accountFindings = await this.accountFindingsRepository.getStats(organizationId, client);
     if ((stats.total_resources || 0) === 0 && (accountFindings.total || 0) === 0) {
@@ -203,41 +204,46 @@ export class RiskTrackingService {
         accountFindings.bySeverity
       ),
       orphanedCount: stats.orphaned_count || 0,
+      awsConnectionId,
     }, client);
     return true;
   }
 
   /**
-   * Store snapshots for all active organizations
-   * Called by daily cron job
+   * Store one snapshot per AWS account of every active organization (M8 V1-B).
+   * Called by daily cron job. Each account's runs on a connection of its own, tagged
+   * for that account; one account's failure never stops the next.
    */
   async storeAllOrganizationSnapshots(): Promise<void> {
     const client = await this.pool.connect();
+    let organizations: Array<{ id: string; name: string }>;
     try {
-      const organizations = await listRiskSnapshotOrganizations(client);
-
-      for (const org of organizations) {
-        try {
-          // Session-scoped (is_local = false): this same `client` is threaded through
-          // every query below with no wrapping BEGIN/COMMIT, so a `true` (local) value
-          // would revert before storeDailySnapshot's first query ever ran.
-          await client.query(
-            workspaceTagSql(),
-            [org.id]
-          );
-
-          const stored = await this.storeDailySnapshot(org.id, client);
-          console.log(
-            stored
-              ? `[Risk Tracking] Snapshot stored for ${org.name}`
-              : `[Risk Tracking] No resources or findings for ${org.name}; snapshot skipped`
-          );
-        } catch (error: any) {
-          console.error(`[Risk Tracking] Failed for ${org.name}:`, error.message);
-        }
-      }
+      organizations = await listRiskSnapshotOrganizations(client);
     } finally {
       client.release();
+    }
+
+    for (const org of organizations) {
+      try {
+        const accounts = await readEligibleAwsAccounts(this.pool, org.id);
+        if (accounts.length === 0) console.log(`[Risk Tracking] No active AWS connection for ${org.name}; snapshot skipped`);
+        for (const { id: connectionId } of accounts) {
+          // The connection ID, never the AWS account ID, and only where it tells two accounts apart.
+          const label = accounts.length > 1 ? `${org.name} (connection ${connectionId})` : org.name;
+          try {
+            const stored = await runInAwsAccount(this.pool, org.id, connectionId, () => this.storeDailySnapshot(org.id));
+            console.log(
+              stored
+                ? `[Risk Tracking] Snapshot stored for ${label}`
+                : `[Risk Tracking] No resources or findings for ${label}; snapshot skipped`
+            );
+          } catch (error: any) {
+            console.error(`[Risk Tracking] Failed for ${label}:`, error.message);
+          }
+        }
+      } catch (error: any) {
+        console.error(`[Risk Tracking] Failed for ${org.name}:`, error.message);
+      }
     }
   }
 

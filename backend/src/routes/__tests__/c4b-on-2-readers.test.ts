@@ -214,7 +214,12 @@ const READERS: Record<string, (org: RoleGateOrg) => Promise<string>> = {
   // As jobs/weekly-ai-summary.job.ts composes each owner's email.
   'weekly email facts and wording': async (org) => {
     const repository = new WeeklySummaryRepository(appPool);
-    const facts = await repository.withOrganizationClient(org.orgId, (client) => repository.buildWeeklyFacts(org.orgId, WEEKLY_NOW, client));
+    // The email is about the primary account, which must have 12 digits (M8 V1-B): only while it is
+    // read, so no other reader here ever sees a 12-digit number.
+    const setAccount = (value: string) => pool.query('UPDATE aws_accounts SET account_id = $2 WHERE org_id = $1', [org.orgId, value]);
+    await setAccount(parseInt(org.orgId.slice(0, 8), 16).toString().padStart(12, '0'));
+    const facts = await repository.withOrganizationClient(org.orgId, (client) => repository.buildWeeklyFacts(org.orgId, WEEKLY_NOW, client))
+      .finally(() => setAccount(`on2-${org.orgId.slice(0, 8)}`));
     return JSON.stringify({ facts, brief: composeWeeklyBrief(facts, { organizationName: 'Placeholder', planName: 'Placeholder' }) });
   },
   'savings breakdown': async (org) => JSON.stringify(await new CostRecommendationsRepository().getActiveSavingsBreakdown(org.orgId)),

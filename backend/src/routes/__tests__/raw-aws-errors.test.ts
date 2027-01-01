@@ -27,6 +27,8 @@ import { publicErrorMessage } from '../../config/public-error-messages';
 import * as fence from '../../services/aws-connection-fence';
 
 const ACCOUNT = '111122223333';
+/** As awsConnectionIdentity writes it: a sync reads its account from it (M8 V1-B). */
+const CONNECTION = JSON.stringify(['conn', ACCOUNT, `arn:aws:iam::${ACCOUNT}:role/DevControlRole`, 'us-east-1']);
 const SECRET = 'planted-detail';
 const DENIED = `User: arn:aws:sts::${ACCOUNT}:assumed-role/DevControlRole/s is not authorized to perform: x:${SECRET}`;
 const denied = () => Object.assign(new Error(DENIED), { name: 'AccessDeniedException', $fault: 'client', $metadata: { httpStatusCode: 403 } });
@@ -138,8 +140,8 @@ describe('POST /security-hub/sync (item 4), then what it stored', () => {
     jest.spyOn(AWSClientFactory, 'createClients').mockResolvedValue({ securityHub: { send } } as never);
   }
   const connect = () => {
-    jest.spyOn(fence, 'currentConnectionIdentity').mockResolvedValue('conn');
-    jest.spyOn(fence, 'connectionIdentityOfClients').mockReturnValue('conn');
+    jest.spyOn(fence, 'currentConnectionIdentity').mockResolvedValue(CONNECTION);
+    jest.spyOn(fence, 'connectionIdentityOfClients').mockReturnValue(CONNECTION);
     jest.spyOn(fence, 'withConnectionFence').mockImplementation(async (_pool: any, _org: any, _connection: any, fn: any) => {
       const client = await pool.connect();
       try { return await fn(client); } finally { client.release(); }

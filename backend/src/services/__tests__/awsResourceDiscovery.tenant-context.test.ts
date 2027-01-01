@@ -20,7 +20,7 @@ import { Pool, PoolClient } from 'pg';
 import { AWSResourceDiscoveryService } from '../awsResourceDiscovery';
 import { OrphanedResourceDetectorService } from '../orphanedResourceDetector';
 import { AWSClientFactory } from '../aws-client-factory.service';
-import { connectPlaceholderAccount, removePlaceholderAccounts, stubScanSource } from './helpers/scan-source';
+import { connectPlaceholderAccount, refreshPlaceholderAccount, stubScanSource } from './helpers/scan-source';
 import { ensureSharedFixtureTable } from '../../routes/__tests__/shared-fixture-tables';
 import costOptimizationService from '../cost-optimization.service';
 import { securityAuditService } from '../securityAudit.service';
@@ -59,7 +59,10 @@ async function insertOrg(label: string): Promise<string> {
   );
   createdOrgIds.push(rows[0].id);
   // A scan leases this account and its fences check it (multi-region plan M4b).
-  await connectPlaceholderAccount(admin, rows[0].id);
+  await connectPlaceholderAccount(admin, rows[0].id, { twelveDigits: true });
+  // A scan's account is its role's: the same one as the connection's, or the database refuses its job (202701061300).
+  await admin.query(`UPDATE aws_accounts SET role_arn = 'arn:aws:iam::' || account_id || ':role/devcontrol-readonly' WHERE org_id = $1`, [rows[0].id]);
+  await refreshPlaceholderAccount(admin, rows[0].id);
   return rows[0].id as string;
 }
 
@@ -122,13 +125,13 @@ beforeAll(async () => {
   await admin.query(`GRANT USAGE ON SCHEMA public TO ${ROLE}`);
   await admin.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${ROLE}`);
   await admin.query(`GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ${ROLE}`);
-  await admin.query(`GRANT EXECUTE ON FUNCTION current_aws_account_scope(), current_aws_account_ref(), aws_account_scope_is_sole() TO ${ROLE}`);
+  await admin.query(`GRANT EXECUTE ON FUNCTION current_aws_account_scope(), current_aws_account_ref(), aws_account_scope_is_sole(), aws_account_is_of_workspace(varchar) TO ${ROLE}`);
 });
 
 afterAll(async () => {
   await Promise.all(rolePools.map((p) => p.end()));
   if (createdOrgIds.length > 0) {
-    await removePlaceholderAccounts(admin, createdOrgIds);
+    await admin.query('DELETE FROM aws_accounts WHERE org_id = ANY($1)', [createdOrgIds]);
     await admin.query('DELETE FROM organizations WHERE id = ANY($1)', [createdOrgIds]);
   }
   await admin.query(`DROP OWNED BY ${ROLE}`);

@@ -134,7 +134,10 @@ describe('two eligible accounts fail closed before any STS call', () => {
     }
   });
 
-  it('the cron job counts the organization as failed and never starts discovery', async () => {
+  // M8 V1-B: the job visits each account by itself, so two accounts are two outcomes, not one refusal.
+  // This fake database grants no lease: both fail there, before any scan or STS call.
+  it('the cron job tries each account, counts each failure, and never starts discovery without a lease', async () => {
+    const assumeRole = jest.spyOn(platformSts, 'assumeRoleAsPlatform');
     const discover = jest.spyOn(AWSResourceDiscoveryService.prototype, 'discoverAllResources');
     const client = {
       query: jest.fn(async (sql: string) => (/FROM aws_accounts/.test(sql) ? { rows: [ACCOUNT, SECOND_ACCOUNT] } : { rows: [] })),
@@ -144,7 +147,8 @@ describe('two eligible accounts fail closed before any STS call', () => {
 
     const summary = await job.scanOrganizations([{ id: 'org-scan', name: 'Org' }]);
 
-    expect(summary).toMatchObject({ scanned: 0, failed: 1, skipped: 0, inactive: 0 });
+    expect(summary).toMatchObject({ organizations: 1, accounts: 2, scanned: 0, failed: 2, skipped: 0, inactive: 0 });
+    expect(assumeRole).not.toHaveBeenCalled();
     expect(discover).not.toHaveBeenCalled();
   });
 });

@@ -25,7 +25,7 @@ export async function runAppAsRestrictedRole(admin: Pool, label: string): Promis
   await admin.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${role}`);
   await admin.query(`REVOKE ALL ON aws_account_ref_key FROM ${role}`);
   await admin.query(`GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ${role}`);
-  await admin.query(`GRANT EXECUTE ON FUNCTION current_aws_account_scope(), current_aws_account_ref(), aws_account_scope_is_sole() TO ${role}`);
+  await admin.query(`GRANT EXECUTE ON FUNCTION current_aws_account_scope(), current_aws_account_ref(), aws_account_scope_is_sole(), aws_account_is_of_workspace(varchar) TO ${role}`);
   // pg-pool hands these options to every connection it opens.
   (appPool as unknown as { options: { options?: string } }).options.options = `-c role=${role}`;
 

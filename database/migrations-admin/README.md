@@ -105,8 +105,10 @@ Currently: **`202608221231_enable_rls_on_anomaly_rules.sql`**,
 **`202612091400_add_discovery_job_region_history.sql`**,
 **`202612141200_add_aws_connection_checks_compute_optimizer_readiness.sql`**,
 **`202612251200_create_remediation_approvals.sql`**,
-**`202612301200_remediation_execution.sql`**, and
-**`202701031200_add_aws_account_scope.sql`**.
+**`202612301200_remediation_execution.sql`**,
+**`202701031200_add_aws_account_scope.sql`**,
+**`202701061200_add_snapshot_connection_fk.sql`**, and
+**`202701061300_refuse_foreign_aws_accounts.sql`**.
 
 `202611111200_create_aws_connection_checks.sql` (AWS connect PR D1a) creates
 the tenant table `aws_connection_checks`, one row per AWS connection: health
@@ -1952,3 +1954,106 @@ security on `risk_score_history` off again, as it was.
 `resource_discovery_jobs.aws_account_id` and its values stay. It refuses, with
 nothing changed, while a workspace has two active connections or rows of two
 accounts, or when an object is missing or unmarked.
+
+## Classification -- `202701061200_add_snapshot_connection_fk.sql`
+
+**A risk snapshot can only name its own workspace's AWS connection (M8 V1-B, D1).**
+One composite foreign key, `risk_score_history (aws_connection_id,
+organization_id)` to `aws_accounts (id, org_id)`, on the unique index that
+`202611111200` added. It needs ownership of both tables. The key holds the
+connection's ID and the workspace, never the AWS account ID. A snapshot with no
+connection stays allowed.
+
+It also fills the snapshots that have no connection, by V-7, the rule of
+`202701031200`'s backfill (V1B-2): only a workspace whose one `aws_accounts` row
+is active, with a role ARN that names the same account, and nothing stored for it
+that names another account or connection. And only snapshots written since it was
+connected. `scripts/sql/m8_v1a_account_readiness_check.sql` shows which workspaces
+qualify (`assign`).
+
+**Refuses, with nothing applied**, when a stored snapshot names a connection
+that is not its workspace's. It prints how many and clears none: they are
+evidence of an earlier connection.
+
+**Order: either.** The release runs without it, and earlier releases run with
+it. It needs nothing from `202701031200`.
+
+**Locks.** At the start, in one ordered pass, held until commit: `aws_accounts` and
+`risk_score_history` (ACCESS EXCLUSIVE), and every other table with a workspace
+column (ACCESS SHARE: only read, pages and jobs go on using them).
+`lock_timeout` and `statement_timeout` are 5 s for every statement. A timeout
+applies nothing.
+
+**How long.** It reads the same tables as `202701031200`'s backfill, so the table
+under "How long" there applies, plus the snapshots.
+Measured on an idle laptop, PostgreSQL 16 and 14, 203 workspaces and hardly any
+other rows: 0.1 s for 1,000 snapshots, 0.8 s for 11,000, 2.5 s for 31,000, 4.6 s for
+61,000; 101,000 are refused at 5 s. Other tables' rows and a loaded machine lower that.
+Count the snapshots first (`SELECT count(*) FROM risk_score_history;`), and apply
+it at a quiet time.
+
+**From then on** an `aws_accounts` row that a snapshot names cannot be deleted
+by hand (`23503`). The application never deletes one: it retires it.
+
+### Rollback
+
+Manually, as `postgres`, before or after the release is rolled back:
+
+```bash
+psql -v ON_ERROR_STOP=1 --single-transaction -d <database> \
+  -f 202701061200_add_snapshot_connection_fk_rollback.sql
+```
+
+It drops the key and loses no data; the migration can be applied again.
+
+## Classification -- `202701061300_refuse_foreign_aws_accounts.sql`
+
+**The six tables that hold an AWS account ID refuse another workspace's (M8 V1-B,
+V1B-1).** `resource_discovery_jobs`, `cost_anomaly_runs`, `cost_anomaly_days`,
+`cost_anomaly_credit_evidence`, `observability_collection_scopes` and
+`resource_telemetry_observations`. It needs ownership of the tables and of V1-A's
+function.
+
+- `current_aws_account_scope()` is replaced: V1-A's body, and a chosen account the
+  workspace has no connection to gives NULL, so nothing is shown or accepted.
+- New `aws_account_is_of_workspace(account)`, and one restrictive policy per table,
+  `<table>_aws_account_owned`: a row written names an account the workspace has a
+  connection to, of any status, or none. The function alone is not enough: with no
+  account chosen and no active connection, V1-A's policies accept any account.
+
+**Order: after `202701031200`**, which it checks, and in either order with
+`202701061200` and the release. A separate file from `202701061200` because that one
+needs nothing from V1-A, locks other tables and reads rows; each can be applied and
+rolled back alone. If V1-A's file is ever run again, run this one again after it.
+
+**Locks.** The six tables, at the start, held until commit; `lock_timeout` and
+`statement_timeout` are 5 s for every statement. It reads and changes no row. A
+timeout applies nothing.
+
+**Stored rows stay as they are.** One that already names an account the workspace
+has no connection to can be read and deleted, but no longer updated. To count them
+first, read only (repeat for each of the six tables):
+
+```sql
+SELECT count(*) FROM resource_discovery_jobs t
+ WHERE aws_account_id IS NOT NULL
+   AND NOT EXISTS (SELECT 1 FROM aws_accounts a
+                    WHERE a.org_id = t.organization_id AND a.account_id = t.aws_account_id);
+```
+
+### Rollback
+
+Manually, as `postgres`, before or after the release is rolled back:
+
+```bash
+psql -v ON_ERROR_STOP=1 --single-transaction -d <database> \
+  -f 202701061300_refuse_foreign_aws_accounts_rollback.sql
+```
+
+It drops the six policies and the new function, and puts back V1-A's own function.
+No data is lost. From then on only the application checks the account.
+
+`202612091400`'s rollback drops a column one of these policies uses, and refuses
+while it exists: roll this file back first, then `202701031200`. If
+`202612011200`'s or `202610281200`'s tables are ever dropped and made again, apply
+`202701031200` and then this file again.

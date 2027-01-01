@@ -129,7 +129,7 @@ function fakePool(row: Record<string, unknown>) {
     if (/INSERT INTO remediation_workflows/.test(sql)) return { rows: [{ ...row, id: 'wf-new', status: 'pending_approval' }], rowCount: 1 };
     return { rows: [row], rowCount: 1 };
   });
-  return { query } as any;
+  return { query, connect: async () => ({ query, release: () => undefined }) } as any; // connect: the account check's own connection (M8 V1-B)
 }
 
 const dbWrites = (pool: { query: jest.Mock }) =>

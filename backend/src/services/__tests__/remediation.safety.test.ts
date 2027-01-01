@@ -23,7 +23,7 @@ function makeFakePool(workflowRow: Record<string, any>) {
       ? { rows: [eligibleStopFindingRow(values[0] as string, workflowRow.resource_id)] }
       : { rows: [workflowRow] }
   );
-  return { query } as any;
+  return { query, connect: async () => ({ query, release: () => undefined }) } as any; // connect: the account check's own connection (M8 V1-B)
 }
 
 /** The kill-switch refused after reading only the workflow and its finding: no write, no AWS. */

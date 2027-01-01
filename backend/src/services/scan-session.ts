@@ -13,7 +13,7 @@
  */
 import { awsErrorForLog } from '../utils/aws-error-log';
 import { Pool, PoolClient } from 'pg';
-import { awsConnectionIdentity, findEligibleAwsAccount } from '../repositories/aws-accounts.repository';
+import { awsConnectionIdentity, findEligibleAwsAccount, type AwsAccountRow } from '../repositories/aws-accounts.repository';
 import { parseAccountIdFromArn } from './aws-client-factory.service';
 import { awsAccountLast4 } from '../utils/awsAccountId';
 import {
@@ -34,8 +34,15 @@ import { workspaceTagSql, workspaceUntagSql } from '../config/aws-account-scope'
 /** The scan kind discovery and cost Analyze share: they change the same rows (§4.1). */
 export const SCAN_KIND_DISCOVERY = 'discovery';
 
-/** The cron's per-organization job lease (§4.3). */
-export const DISCOVERY_JOB_NAME = 'resource_discovery';
+/**
+ * The cron's job lease (§4.3), one per AWS connection (M8 V1-B): its name holds the
+ * connection ID, without hyphens, so each account of a workspace has its own five-hour
+ * guard, and a reconnected account, a new connection, never waits for the old one's.
+ * 51 characters: within job_leases.job_name (64, lower-case letters, digits and _).
+ */
+export function discoveryJobName(connectionId: string): string {
+  return `resource_discovery_${connectionId.replace(/-/g, '').toLowerCase()}`;
+}
 
 /** A scheduled cycle that completed this recently is not run again by another process (§4.3). */
 export const DISCOVERY_JOB_MIN_SECONDS_SINCE_COMPLETION = 5 * 60 * 60;
@@ -276,19 +283,20 @@ export async function openScanSession(
 }
 
 /**
- * Acquires the cron's job lease for the organization (unless held, or completed
- * within the guard) and starts its heartbeat. `connection` is the identity the
- * cron read for the organization when it chose to scan it: every write fenced
- * with this lease (the SOC 2 evidence step) commits only while it is current.
+ * Acquires the cron's job lease for one AWS connection of the organization (unless
+ * held, or completed within the guard) and starts its heartbeat. The lease carries
+ * the identity of `account`, the row the cron chose to scan: every write fenced with
+ * it (the SOC 2 evidence step) commits only while it is current.
  */
 export async function openDiscoveryJobSession(
   pool: Pool,
   client: PoolClient,
   organizationId: string,
-  connection: string | null,
+  account: AwsAccountRow,
   timing: LeaseTiming = {}
 ): Promise<LeaseSession | null> {
-  const lease = await acquireJobLease(client, { organizationId, jobName: DISCOVERY_JOB_NAME, connection }, leaseHolder(), {
+  const key = { organizationId, jobName: discoveryJobName(account.id), connection: awsConnectionIdentity(account) };
+  const lease = await acquireJobLease(client, key, leaseHolder(), {
     ttlSeconds: timing.ttlSeconds,
     lockTimeoutMs: timing.acquireLockTimeoutMs ?? SCAN_ACQUIRE_LOCK_TIMEOUT_MS,
     minSecondsSinceCompletion: DISCOVERY_JOB_MIN_SECONDS_SINCE_COMPLETION,

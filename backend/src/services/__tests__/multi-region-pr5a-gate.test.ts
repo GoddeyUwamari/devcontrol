@@ -51,6 +51,7 @@ import { withReadRegion } from '../slo-evaluation'
 import { MULTI_REGION_SWITCH_STATEMENT } from '../../repositories/multi-region-switch.repository'
 import { ensureSharedFixtureTable } from '../../routes/__tests__/shared-fixture-tables'
 import { deleteFleetOrgs, fakeClients, insertFleetOrg, OTHER_ACCOUNT_ID, type FleetResource } from '../../routes/__tests__/observability-fleet-fixture'
+import { currentConnectionIdentity } from '../aws-connection-fence'
 import { noAccountError } from '../../__tests__/helpers/aws-connection-errors'
 
 const pool = new Pool({
@@ -340,6 +341,7 @@ describe('FD-H: the Dashboard counts exactly what Operational Health counts in t
 
 // ─── FD-5, FD-9, FD-I: no answer from the other setting is ever served ──────
 describe('FD-5: the 45 s slot, the in-flight join, the AI peek and Services Intelligence follow the effective scope', () => {
+  const connectionOf = async (ws: Ws) => (await currentConnectionIdentity(pool, ws.orgId))!
   const peek = (ws: Ws) => operationsSources.peekEvaluation(ws.orgId)
   const intelligence = (ws: Ws) => new ServicesIntelligenceService().get(ws.orgId)
 
@@ -410,7 +412,7 @@ describe('FD-5: the 45 s slot, the in-flight join, the AI peek and Services Inte
     expect(await first).toBe(a)
     // The late first answer is stamped with its own (old) scope: whatever the slot holds now, a
     // request or a peek under the new scope is never served it (a miss sweeps again instead).
-    expect(service.peekCachedMetrics(ws.orgId, 60_000, state !== 'on')?.data).not.toBe(a)
+    expect(service.peekCachedMetrics(ws.orgId, 60_000, state !== 'on', await connectionOf(ws))?.data).not.toBe(a)
     const third = { tag: 'third', multiRegionEffective: state !== 'on' } as unknown as CloudWatchMetrics
     ;(CloudWatchService.prototype as any).computeMetrics.mockImplementation(async () => third)
     const next = await service.getMetrics(ws.orgId, '1h')
@@ -428,8 +430,8 @@ describe('FD-5: the 45 s slot, the in-flight join, the AI peek and Services Inte
     expect(forB.accountId).toBe(b.accountId)
     expect((await peek(a))?.data).toBe(forA)
     expect((await peek(b))?.data).toBe(forB)
-    expect(cloudWatchService.peekCachedMetrics(b.orgId, 60_000, true)).toBeNull()
-    expect(cloudWatchService.peekCachedMetrics(a.orgId, 60_000, false)).toBeNull()
+    expect(cloudWatchService.peekCachedMetrics(b.orgId, 60_000, true, await connectionOf(b))).toBeNull()
+    expect(cloudWatchService.peekCachedMetrics(a.orgId, 60_000, false, await connectionOf(a))).toBeNull()
     expect(b.rec.built.filter((x) => !x.endsWith(`:${HOME}`))).toEqual([])
     expect(a.rec.built.filter((x) => !x.endsWith(`:${HOME}`))).toEqual([`eks:${EU}`])
   })

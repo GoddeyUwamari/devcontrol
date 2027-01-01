@@ -68,7 +68,7 @@ function fakePool(rowCount: number, storedRegion: string | null) {
     // A fresh row per read: the service sets action_params.region on the row it holds.
     return { rows: [{ ...WORKFLOW, action_params: { ...WORKFLOW.action_params } }], rowCount: 1 };
   });
-  return { query } as any;
+  return { query, connect: async () => ({ query, release: () => undefined }) } as any; // connect: the account check's own connection (M8 V1-B)
 }
 
 const ENV_BEFORE = { ...process.env };

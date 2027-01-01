@@ -37,7 +37,7 @@ async function connectedOrg(): Promise<{ id: string; name: string }> {
   const { rows } = await pool.query(
     `INSERT INTO organizations (name, slug, display_name, subscription_tier, subscription_status) VALUES ($1, $1, $1, 'enterprise', 'active') RETURNING id, name`, [name]);
   orgIds.push(rows[0].id);
-  await connectPlaceholderAccount(pool, rows[0].id);
+  await connectPlaceholderAccount(pool, rows[0].id, { twelveDigits: true }); // the jobs choose the account by it (M8 V1-B)
   return rows[0];
 }
 const markDeleted = (id: string) => pool.query('UPDATE organizations SET deleted_at = NOW() WHERE id = $1', [id]);

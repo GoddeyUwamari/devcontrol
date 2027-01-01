@@ -18,6 +18,7 @@ import { OutboundRefused, safeHttpsPost } from '../utils/safe-outbound';
 import { isActiveWorkspace } from '../organizations/active-workspace';
 import { getOrganizationEntitlement, tierRequiredReasonOf } from '../middleware/subscription.middleware';
 import { workspaceTagSql } from '../config/aws-account-scope';
+import { runInPrimaryAwsAccount } from './aws-account-selection';
 
 /** A mail or Slack failure for the server log: its name, code and redacted message, quoted on one line. */
 const deliveryFailureForLog = (error: unknown): string => JSON.stringify(safeErrorFields(error));
@@ -95,9 +96,34 @@ export class ScheduledReportsService {
   }
 
   /**
-   * Execute a single report (generate and deliver)
+   * `run` about the workspace's primary AWS account. When that account can't be
+   * chosen, `run` gets the reason instead; an error of its own is thrown on.
+   */
+  private async inPrimaryAccount(organizationId: string, run: (notChosen?: { error: unknown }) => Promise<void>): Promise<void> {
+    let chosen = false;
+    try {
+      await runInPrimaryAwsAccount(this.pool, organizationId, () => {
+        chosen = true;
+        return run();
+      });
+    } catch (error) {
+      if (chosen) throw error;
+      await run({ error });
+    }
+  }
+
+  /**
+   * Execute a single report (generate and deliver), all of it about the
+   * workspace's primary AWS account, worked out for this run (M8 V1-B, V-1 and V-3).
+   * When that account can't be chosen, the run is a failed one like any other
+   * (v1br-2): nothing is generated or sent, the failure is recorded, and the
+   * schedule moves to its next run.
    */
   private async executeReport(report: ScheduledReport): Promise<void> {
+    return this.inPrimaryAccount(report.organization_id, (notChosen) => this.executeReportForAccount(report, notChosen));
+  }
+
+  private async executeReportForAccount(report: ScheduledReport, notChosen?: { error: unknown }): Promise<void> {
     const startTime = Date.now();
     console.log(`[ScheduledReports] Executing report: ${report.name} (${report.id})`);
 
@@ -147,6 +173,9 @@ export class ScheduledReportsService {
           await this.repository.update(report.id, report.organization_id, { enabled: false }, client);
           return;
         }
+
+        // Handled below, as any failed run.
+        if (notChosen) throw notChosen.error;
 
         // Generate report
         const reportData = await this.generateReport(report, client);

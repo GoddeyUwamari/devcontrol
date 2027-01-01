@@ -357,10 +357,10 @@ describe('CloudWatchService.getMetrics — the cached answer belongs to one conn
 
       const next = service.getMetrics('org-1', '1h');
       await settled();
-      expect(compute).toHaveBeenCalledTimes(3);
-      const c = metricsFixture({ accountId: 'b' });
-      finish[2](c);
-      expect(await next).toBe(c);
+      // The new connection's own answer (M8 V1-B: the late one is stored under the old connection).
+      expect(compute).toHaveBeenCalledTimes(2);
+      expect(await next).toBe(await forB);
+      expect(await next).not.toBe(a);
     });
   });
 
@@ -400,14 +400,28 @@ describe('CloudWatchService.getMetrics — the cached answer belongs to one conn
     await service.getMetrics('org-1', '1h');
     connect(OTHER_ACCOUNT);
     await service.getMetrics('org-1', '1h');
-    expect([...(service as any).metricsCache.keys()]).toEqual(['org-1:1h']);
+    expect([...(service as any).metricsCache.keys()]).toEqual([`org-1:${ACCOUNT_A.id}:1h`]);
+  });
+
+  it("two connections each keep their own entry: neither replaces the other's (M8 V1-B)", async () => {
+    const service = new CloudWatchService();
+    compute.mockImplementation(async () => metricsFixture());
+    const forA = await service.getMetrics('org-1', '1h');
+    connect(REPLACED_ROW);
+    const forB = await service.getMetrics('org-1', '1h');
+    connect();
+    expect(await service.getMetrics('org-1', '1h')).toBe(forA);
+    connect(REPLACED_ROW);
+    expect(await service.getMetrics('org-1', '1h')).toBe(forB);
+    expect(forA).not.toBe(forB);
+    expect(compute).toHaveBeenCalledTimes(2);
   });
 
   it('peekCachedMetrics still reads the entry, with no account lookup', async () => {
     const service = new CloudWatchService();
     const stored = await service.getMetrics('org-1');
     account.mockClear();
-    expect(service.peekCachedMetrics('org-1', 60_000, false)!.data).toBe(stored);
+    expect(service.peekCachedMetrics('org-1', 60_000, false, accountsRepository.awsConnectionIdentity(ACCOUNT_A))!.data).toBe(stored);
     expect(account).not.toHaveBeenCalled();
   });
 });

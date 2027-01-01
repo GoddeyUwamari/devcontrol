@@ -24,6 +24,7 @@ import {
 } from '../cost-recommendations.controller';
 import { CostRecommendationsRepository } from '../../repositories/cost-recommendations.repository';
 import {
+  RemediationAccountMismatchError,
   RemediationService,
   SELF_PROTECTION_PUBLIC_MESSAGE,
   SELF_PROTECTION_UNVERIFIED_PREFIX,
@@ -121,6 +122,18 @@ function expectSafeLogs() {
 }
 
 describe('execute-remediation failure responses are fixed text', () => {
+  it("the finding is not in the AWS account in use (M8 V1-B, D4): 409 with the exact body, nothing resolved or closed", async () => {
+    execute.mockRejectedValue(new RemediationAccountMismatchError());
+    const res = await run();
+    expect(res.statusCode).toBe(409);
+    expect(res.body).toEqual({
+      success: false, code: 'REMEDIATION_ACCOUNT_MISMATCH',
+      error: "This finding isn't in the AWS account DevControl would act in. No change was made in AWS.",
+    });
+    expect(updateStatus).not.toHaveBeenCalled();
+    expect(closeUnexecuted).not.toHaveBeenCalled();
+  });
+
   it('success is unchanged', async () => {
     const res = await run();
     expect(res.statusCode).toBe(200);

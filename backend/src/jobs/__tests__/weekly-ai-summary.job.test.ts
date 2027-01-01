@@ -85,12 +85,12 @@ describe('WeeklyAISummaryJob recipient eligibility', () => {
     const result = await job.triggerManual(ORG_A);
 
     expect(result).toEqual({ sent: 0, skipped: 1, errors: 0 });
-    expect(getRecipients).toHaveBeenCalledWith(ORG_A, clients[0]);
+    expect(getRecipients).toHaveBeenCalledWith(ORG_A, clients[1]);
     expect(gatherWeeklyEvidence).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
-    // The eligibility query ran on this org's tenant-tagged connection.
-    expect(clients[0].query).toHaveBeenCalledWith("SELECT set_config('app.current_organization_id', $1, false)", [ORG_A]);
-    expect(clients[0].release).toHaveBeenCalled();
+    // clients[0] read which AWS account the email is about (M8 V1-B). The eligibility query ran on this org's tenant-tagged connection.
+    expect(clients[1].query).toHaveBeenCalledWith("SELECT set_config('app.current_organization_id', $1, false)", [ORG_A]);
+    expect(clients[1].release).toHaveBeenCalled();
   });
 
   it('R: the scheduled run counts an ineligible org as skipped, not sent', async () => {

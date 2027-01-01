@@ -37,6 +37,7 @@ import { MEMBERSHIP_REVOKED_CODE, authenticate } from '../middleware/auth.middle
 import { activeWorkspaceGuard, assertActiveWorkspaceForWrite, isWorkspaceNotActive } from '../organizations/active-workspace'
 import { AWSResourceDiscoveryService } from '../services/awsResourceDiscovery'
 import { isScanAlreadyRunning } from '../services/scan-session'
+import { runInAwsAccount } from '../services/aws-account-selection'
 import { trackFunnelEvent, trackFunnelEventOnce } from '../services/analyticsEvents'
 import { notifyAwsConnectedAlert } from '../services/founder-alerts.service'
 import { OrganizationAccessError, requireCurrentRole } from '../services/organization-authorization'
@@ -638,7 +639,8 @@ async function connectAdmitted(req: Request, res: Response, orgId: string, decod
     // Kick off initial resource discovery in the background.
     // Fire-and-forget so we don't block the 201 response (a full scan can take 30-120s).
     // A scan for this account already running (multi-region plan M4b, §4.6) is skipped.
-    discoveryService.discoverAllResources(orgId).catch(err => {
+    // In the account just connected (M8 V1-B), and on connections of its own, never this request's.
+    runInAwsAccount(pool, orgId, result.rows[0].id, () => discoveryService.discoverAllResources(orgId)).catch(err => {
       if (isScanAlreadyRunning(err)) {
         console.log(`[Connect AWS] Initial discovery skipped for org ${orgId}: a scan for this account is already running`)
         return
@@ -1031,8 +1033,9 @@ router.put('/accounts/home-region', requireCurrentOwnerForHomeRegion, async (req
   invalidateNLQueryCacheForOrganization(orgId)
   // A scan of the new home region, as after a connect (HR-D15). scan_started says
   // whether it actually took the scan lease (review L-6).
-  const scanStarted = await startFollowUpScan(orgId)
-  return res.json({ success: true, data: { ...changed, scan_started: scanStarted } })
+  const { awsConnectionId, ...answer } = changed
+  const scanStarted = await startFollowUpScan(orgId, awsConnectionId)
+  return res.json({ success: true, data: { ...answer, scan_started: scanStarted } })
 })
 
 /** How long the PUT waits to learn whether its follow-up scan took the lease (review L-6). */
@@ -1049,13 +1052,13 @@ export function resetHomeRegionTestHooks(): void {
 }
 
 /**
- * Starts the scan after a home region change and resolves, at the latest after
+ * Starts the scan of the account whose home region changed (M8 V1-B) and resolves, at the latest after
  * `waitMs`, with whether it actually started: true once it took the scan lease
  * (or finished), false when another scan held the lease (skipped), when it failed
  * before the lease (e.g. AssumeRole), or when that was not known within `waitMs`
  * (logged; the scan itself goes on). The scan is never awaited to its end.
  */
-function startFollowUpScan(orgId: string, waitMs = homeRegionTestHooks.scanAdmissionWaitMs ?? HOME_REGION_SCAN_ADMISSION_WAIT_MS): Promise<boolean> {
+function startFollowUpScan(orgId: string, connectionId: string, waitMs = homeRegionTestHooks.scanAdmissionWaitMs ?? HOME_REGION_SCAN_ADMISSION_WAIT_MS): Promise<boolean> {
   return new Promise((resolve) => {
     let settled = false
     const settle = (started: boolean) => {
@@ -1068,8 +1071,8 @@ function startFollowUpScan(orgId: string, waitMs = homeRegionTestHooks.scanAdmis
       console.warn(`[HomeRegion] scan after the change for org ${orgId}: not confirmed started within ${waitMs} ms`)
       settle(false)
     }, waitMs)
-    discoveryService
-      .discoverAllResources(orgId, { onLeaseOutcome: (outcome) => settle(outcome === 'started') })
+    runInAwsAccount(pool, orgId, connectionId, () =>
+      discoveryService.discoverAllResources(orgId, { onLeaseOutcome: (outcome) => settle(outcome === 'started') }))
       .then(() => settle(true))
       .catch((err) => {
         if (isScanAlreadyRunning(err)) {

@@ -169,6 +169,7 @@ import {
 } from './scan-session';
 import {
   AwsAccountNotConnectedError,
+  countEligibleAwsAccounts,
   hasEligibleAwsAccount,
   isAwsAccountAmbiguous,
   isAwsAccountNotConnected,
@@ -217,6 +218,7 @@ import {
   isNoDefaultView,
   type ResourceExplorerOperation,
 } from './resourceExplorer.service';
+import { byOwner } from './aws-resource-owner';
 import { ResourceReconciliationService } from './resourceReconciliation.service';
 import { getBucketLifecycleStatus } from './s3-lifecycle.util';
 import { estimateEBSMonthlyCost, estimateLambdaMonthlyCostFromUsage, RDS_INSTANCE_MONTHLY_USD_US_EAST_1_MYSQL_SINGLE_AZ } from '../config/aws-pricing';
@@ -386,6 +388,8 @@ interface RegionInventory {
   fenced: Fenced;
   scan: LeaseSession;
   connection: string;
+  /** The AWS account this scan runs in: only what AWS says is this account's is stored (aws-resource-owner.ts). */
+  awsAccountId: string;
   tier: SubscriptionTier;
   allowedTypes: ResourceType[];
   totals: { created: number; updated: number };
@@ -748,7 +752,18 @@ export class AWSResourceDiscoveryService {
     }
 
     if (searchResult.success) {
-      const { allArns, genericEntries } = this.resourceExplorer.normalize(searchResult.resources, region);
+      // M8 V1-B (D2, D3): another account's results leave both lists; a result with no
+      // named owner stays present, and is stored only while the workspace has one account.
+      const owned = byOwner(searchResult.resources, region, ctx.awsAccountId);
+      const singleAccount = owned.unknown.length > 0 && (await this.hasOneAwsAccount(ctx));
+      const { allArns } = this.resourceExplorer.normalize([...owned.own, ...owned.unknown], region);
+      const { genericEntries } = this.resourceExplorer.normalize(singleAccount ? [...owned.own, ...owned.unknown] : owned.own, region);
+      const { counts } = owned;
+      console.log(
+        `[Discovery] Resource Explorer owners org=${organizationId} region=${region}: returned=${counts.returned} kept=${counts.returned - counts.foreign} ` +
+          `own=${counts.own} foreign=${counts.foreign} owner_from_arn=${counts.ownerFromArn} unknown=${counts.unknown} conflicting=${counts.conflicting} ` +
+          `single_account_fallback=${singleAccount ? counts.unknown : 0} unknown_not_stored=${singleAccount ? 0 : counts.unknown}`
+      );
       const allowedEntries = genericEntries.filter((e) => allowedGenericTypes.includes(e.resourceType));
       // PR-6a (D1, FD-3): which of the region's listed VPCs are its default VPC, asked of EC2
       // once, only when the search listed a VPC the plan includes (never on Free, never in a
@@ -757,7 +772,7 @@ export class AWSResourceDiscoveryService {
 
       try {
         await this.upsertFenced(fenced, organizationId, allowedEntries, (e) => e.arn, (entry, client, key) => this.upsertGenericResource(client, organizationId, entry, defaultVpcs, key), ctx.totals, ctx.run);
-        console.log(`✅ [Discovery] Found ${allowedEntries.length} generic resources via Resource Explorer (${searchResult.resources.length} total indexed)`);
+        console.log(`✅ [Discovery] Found ${allowedEntries.length} generic resources via Resource Explorer (${allArns.size} of this account indexed in ${region})`);
       } catch (error: any) {
         abortIfLeaseLost(error);
         // What the search read was not stored: the region was not inventoried
@@ -999,6 +1014,7 @@ export class AWSResourceDiscoveryService {
           },
           scan,
           connection: scanContext.connectionIdentity,
+          awsAccountId: scanContext.awsAccountId,
           tier: args.tier,
           allowedTypes: args.allowedTypes,
           totals: args.totals,
@@ -1690,6 +1706,21 @@ export class AWSResourceDiscoveryService {
   }
 
   /**
+   * Whether this workspace has exactly one active AWS account, so a resource whose owner
+   * AWS doesn't name can only be that account's (D2). Asked at the write, not when the
+   * scan starts: an account connected meanwhile counts. A failed read stores nothing.
+   */
+  private async hasOneAwsAccount(ctx: RegionInventory): Promise<boolean> {
+    try {
+      return (await ctx.fenced((client) => countEligibleAwsAccounts(client, ctx.organizationId))) === 1;
+    } catch (error: unknown) {
+      abortIfLeaseLost(error);
+      console.error(`❌ [Discovery] The workspace's AWS accounts could not be counted; resources with no named owner are not stored:`, awsErrorForLog(error));
+      return false;
+    }
+  }
+
+  /**
    * The same recovery for cost_analysis_runs. Bookkeeping, so it never stops the scan,
    * and needs no fence: it only closes rows whose lease is strictly older than this
    * scan's, which a worker that lost its lease cannot get wrong.
@@ -1909,6 +1940,7 @@ export class AWSResourceDiscoveryService {
         fenced,
         scan,
         connection: scanContext.connectionIdentity,
+        awsAccountId: scanContext.awsAccountId,
         tier,
         allowedTypes,
         totals,

@@ -38,12 +38,23 @@ jest.mock('../../services/soc2-evidence.service', () => ({
 }));
 
 import { ResourceDiscoveryJob } from '../resourceDiscovery.job';
+import { discoveryJobName } from '../../services/scan-session';
 import { PlatformAwsCredentialsUnavailableError } from '../../services/platform-sts';
 import { ensureSharedFixtureTable } from '../../routes/__tests__/shared-fixture-tables';
 
-/** SOC 2 is computed with the organization's job lease (multi-region plan M4b, F14). */
+/** The aws_accounts.id each test organization is connected with. */
+const connectionOf = new Map<string, string>();
+
+/** SOC 2 is computed with the job lease of the organization's AWS connection (multi-region plan M4b, F14; M8 V1-B). */
 const jobLeaseOf = (organizationId: string) =>
-  expect.objectContaining({ key: { table: 'job_leases', organizationId, jobName: 'resource_discovery' } });
+  expect.objectContaining({ key: { table: 'job_leases', organizationId, jobName: discoveryJobName(connectionOf.get(organizationId)!) } });
+
+/** A run's summary when every organization has one AWS account at most: each is in exactly one count. */
+const summaryOf = (counts: Record<'scanned' | 'skipped' | 'inactive' | 'failed' | 'locked' | 'platformFailed' | 'notAttempted', number>) => ({
+  organizations: Object.values(counts).reduce((a, b) => a + b, 0),
+  accounts: counts.scanned + counts.failed + counts.locked + counts.platformFailed,
+  ...counts,
+});
 
 function dbConfig() {
   return {
@@ -90,11 +101,12 @@ async function insertOrg(awsStatus: string | null | 'none' = 'active'): Promise<
   createdOrgIds.push(rows[0].id);
   if (awsStatus !== 'none') {
     const accountId = placeholderAccountId();
-    await pool.query(
+    const connection = await pool.query(
       `INSERT INTO aws_accounts (org_id, role_arn, account_id, external_id, region, connected_at, status)
-       VALUES ($1, $2, $3, 'placeholder-external-id', 'us-east-1', NOW(), $4)`,
+       VALUES ($1, $2, $3, 'placeholder-external-id', 'us-east-1', NOW(), $4) RETURNING id::text AS id`,
       [rows[0].id, `arn:aws:iam::${accountId}:role/DevControlRole`, accountId, awsStatus]
     );
+    connectionOf.set(rows[0].id, connection.rows[0].id);
   }
   return rows[0];
 }
@@ -233,7 +245,7 @@ describe('ResourceDiscoveryJob — which organizations are scanned, and how each
 
     const summary = await job.scanOrganizations([org]);
 
-    expect(summary).toEqual({ scanned: 0, skipped: 1, inactive: 0, failed: 0, locked: 0, platformFailed: 0, notAttempted: 0 });
+    expect(summary).toEqual(summaryOf({ scanned: 0, skipped: 1, inactive: 0, failed: 0, locked: 0, platformFailed: 0, notAttempted: 0 }));
     expect(mockDiscoverAllResources).not.toHaveBeenCalled();
     expect(mockComputeAndPersistEvidence).not.toHaveBeenCalled();
     expect(warn).not.toHaveBeenCalled();
@@ -253,7 +265,7 @@ describe('ResourceDiscoveryJob — which organizations are scanned, and how each
 
     const summary = await job.scanOrganizations([org]);
 
-    expect(summary).toEqual({ scanned: 0, skipped: 0, inactive: 1, failed: 0, locked: 0, platformFailed: 0, notAttempted: 0 });
+    expect(summary).toEqual(summaryOf({ scanned: 0, skipped: 0, inactive: 1, failed: 0, locked: 0, platformFailed: 0, notAttempted: 0 }));
     expect(mockDiscoverAllResources).not.toHaveBeenCalled();
     expect(logged(warn)).toEqual([`[Resource Discovery Job] Skipping org ${org.id}: AWS connection status is ${status ?? 'null'}, not active`]);
     expect(error).not.toHaveBeenCalled();
@@ -269,7 +281,7 @@ describe('ResourceDiscoveryJob — which organizations are scanned, and how each
 
     const summary = await job.scanOrganizations([orgA, orgB]);
 
-    expect(summary).toEqual({ scanned: 1, skipped: 0, inactive: 0, failed: 1, locked: 0, platformFailed: 0, notAttempted: 0 });
+    expect(summary).toEqual(summaryOf({ scanned: 1, skipped: 0, inactive: 0, failed: 1, locked: 0, platformFailed: 0, notAttempted: 0 }));
     // S-1: the error's name and DevControl's leading code only, never the rest of its message
     // (an AWS error's names ARNs and account IDs).
     expect(logged(error)).toEqual([`[Resource Discovery Job] Failed for org ${orgA.id} (Error (tag=AWS_NOT_CONNECTED))`]);
@@ -311,7 +323,7 @@ describe('ResourceDiscoveryJob — which organizations are scanned, and how each
 
     const summary = await job.scanOrganizations([deniedA, deniedB, second]);
 
-    expect(summary).toEqual({ scanned: 1, skipped: 0, inactive: 0, failed: 0, locked: 0, platformFailed: 2, notAttempted: 0 });
+    expect(summary).toEqual(summaryOf({ scanned: 1, skipped: 0, inactive: 0, failed: 0, locked: 0, platformFailed: 2, notAttempted: 0 }));
     expect(mockDiscoverAllResources.mock.calls.map(([id]) => id)).toEqual([deniedA.id, deniedB.id, second.id]);
     expect(mockComputeAndPersistEvidence).toHaveBeenCalledWith(second.id, jobLeaseOf(second.id));
     expect(logged(error)).toEqual([iamDenialLine(deniedA.id), iamDenialLine(deniedB.id)]);
@@ -329,7 +341,7 @@ describe('ResourceDiscoveryJob — which organizations are scanned, and how each
 
     const summary = await job.scanOrganizations([credA, okA, credB, okB]);
 
-    expect(summary).toEqual({ scanned: 2, skipped: 0, inactive: 0, failed: 0, locked: 0, platformFailed: 2, notAttempted: 0 });
+    expect(summary).toEqual(summaryOf({ scanned: 2, skipped: 0, inactive: 0, failed: 0, locked: 0, platformFailed: 2, notAttempted: 0 }));
     expect(mockDiscoverAllResources.mock.calls.map(([id]) => id)).toEqual([credA.id, okA.id, credB.id, okB.id]);
     expect(logged(error)).toEqual([credentialFailureLine(credA.id), credentialFailureLine(credB.id)]);
   });
@@ -367,7 +379,7 @@ describe('ResourceDiscoveryJob — which organizations are scanned, and how each
 
     const summary = await job.scanOrganizations([credA, unconnected, credB, remainingConnected, remainingUnconnected]);
 
-    expect(summary).toEqual({ scanned: 0, skipped: 1, inactive: 0, failed: 0, locked: 0, platformFailed: 2, notAttempted: 2 });
+    expect(summary).toEqual(summaryOf({ scanned: 0, skipped: 1, inactive: 0, failed: 0, locked: 0, platformFailed: 2, notAttempted: 2 }));
     expect(mockDiscoverAllResources.mock.calls.map(([id]) => id)).toEqual([credA.id, credB.id]);
     expect(mockComputeAndPersistEvidence).not.toHaveBeenCalled();
     expect(logged(error)).toEqual([
@@ -375,7 +387,7 @@ describe('ResourceDiscoveryJob — which organizations are scanned, and how each
       `[Resource Discovery Job] Platform AWS credentials unavailable for 2 organizations in a row (last org ${credB.id}); stopping this run, 2 remaining organizations not checked`,
     ]);
     expect(logged(log)).toContain(
-      '[Resource Discovery Job] Scanned 0, skipped 1 (no AWS connection or workspace deleted), inactive 0, failed 0, locked 0, platform_failed 2, 2 remaining not checked (stopped early)'
+      '[Resource Discovery Job] Scanned 0, skipped 1 (no AWS connection or workspace deleted), inactive 0, failed 0, locked 0, platform_failed 2, 2 remaining not checked (stopped early); 2 AWS account(s) in 5 organization(s)'
     );
   });
 
@@ -418,7 +430,7 @@ describe('ResourceDiscoveryJob — which organizations are scanned, and how each
       for (const [client, realQuery] of originals) client.query = realQuery;
     }
 
-    expect(summary).toEqual({
+    expect(summary).toEqual({ ...summaryOf({
       scanned: 0,
       skipped: 0,
       inactive: between === 'inactive' ? 1 : 0,
@@ -426,7 +438,7 @@ describe('ResourceDiscoveryJob — which organizations are scanned, and how each
       locked: 0,
       platformFailed: 2,
       notAttempted: 1,
-    });
+    }), ...(between === 'check-failed' ? { accounts: 2 } : {}) });
     expect(mockDiscoverAllResources.mock.calls.map(([id]) => id)).toEqual([credA.id, credB.id]);
     expect(logged(error)).toContain(
       `[Resource Discovery Job] Platform AWS credentials unavailable for 2 organizations in a row (last org ${credB.id}); stopping this run, 1 remaining organizations not checked`
@@ -471,7 +483,8 @@ describe('ResourceDiscoveryJob — which organizations are scanned, and how each
       for (const [client, realQuery] of originals) client.query = realQuery;
     }
 
-    expect(summary).toEqual({ scanned: 1, skipped: 0, inactive: 0, failed: 1, locked: 0, platformFailed: 0, notAttempted: 0 });
+    // The accounts of an organization whose connections could not be read are not counted.
+    expect(summary).toEqual({ ...summaryOf({ scanned: 1, skipped: 0, inactive: 0, failed: 1, locked: 0, platformFailed: 0, notAttempted: 0 }), accounts: 1 });
     expect(mockDiscoverAllResources).not.toHaveBeenCalledWith(broken.id);
     expect(mockDiscoverAllResources).toHaveBeenCalledWith(healthy.id);
     const message = where === 'connect' ? 'placeholder: connection refused' : 'placeholder: relation is unavailable';
@@ -497,10 +510,10 @@ describe('ResourceDiscoveryJob — which organizations are scanned, and how each
 
     const summary = await job.scanOrganizations([scannedA, unconnectedA, inactive, failing, unconnectedB, platformFailing, scannedB]);
 
-    expect(summary).toEqual({ scanned: 2, skipped: 2, inactive: 1, failed: 1, locked: 0, platformFailed: 1, notAttempted: 0 });
+    expect(summary).toEqual(summaryOf({ scanned: 2, skipped: 2, inactive: 1, failed: 1, locked: 0, platformFailed: 1, notAttempted: 0 }));
     const summaryLines = logged(log).filter((line) => line.startsWith('[Resource Discovery Job] Scanned '));
     expect(summaryLines).toEqual([
-      '[Resource Discovery Job] Scanned 2, skipped 2 (no AWS connection or workspace deleted), inactive 1, failed 1, locked 0, platform_failed 1',
+      '[Resource Discovery Job] Scanned 2, skipped 2 (no AWS connection or workspace deleted), inactive 1, failed 1, locked 0, platform_failed 1; 4 AWS account(s) in 7 organization(s)',
     ]);
     expect(mockDiscoverAllResources.mock.calls.map(([id]) => id)).toEqual([scannedA.id, failing.id, platformFailing.id, scannedB.id]);
   });
@@ -540,10 +553,9 @@ describe('ResourceDiscoveryJob — which organizations are scanned, and how each
       connectSpy.mockRestore();
       for (const [client, realQuery] of originals) client.query = realQuery;
     }
-    expect(seen).toEqual([
-      { tag: connected.id, orgId: connected.id },
-      { tag: unconnected.id, orgId: unconnected.id },
-    ]);
+    // Read again for the check of the chosen account and for its lease (M8 V1-B): always under the organization's own tag.
+    for (const { tag, orgId } of seen) expect(tag).toBe(orgId);
+    expect([...new Set(seen.map(({ orgId }) => orgId))]).toEqual([connected.id, unconnected.id]);
   });
 });
 

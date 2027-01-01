@@ -11,7 +11,7 @@ import { isPlatformAwsCredentialsUnavailable } from './platform-sts'
 import { classifyAwsFailure } from './aws-connection-failure'
 import { pool } from '../config/database'
 import awsCostService from './aws-cost.service'
-import { awsConnectionIdentity, findEligibleAwsAccount, hasEligibleAwsAccount } from '../repositories/aws-accounts.repository'
+import { awsConnectionIdentity, awsConnectionIdOfIdentity, findEligibleAwsAccount, hasEligibleAwsAccount } from '../repositories/aws-accounts.repository'
 import { connectionIdentityOfClients } from './aws-connection-fence'
 import { fetchMetricDataBatchWithStatus, isQueryFailure, reduceSeriesToScalar, BatchMetricQuery, BatchSeriesResult, BatchQueryStatuses, QueryFailureOutcome, QueryOutcome } from './cloudwatch-metric-batch.util'
 import { describeAuroraClusters, AuroraClusterInfo } from './aurora-cluster.util'
@@ -1349,11 +1349,10 @@ function regionalClients(clients: MonitoringClients) {
 }
 
 export class CloudWatchService {
-  // One slot per `${organizationId}:${resolvedRange}` -- see metricsCacheKey() -- holding
-  // the answer for one connection: getMetrics() serves it only while its identity is the
-  // organization's current one, and the next sweep replaces it. The identity is not part
-  // of the slot's key, so peekCachedMetrics() can read a slot with no account lookup and
-  // an old connection's entry never lingers beside the new one. This cache is an
+  // One slot per organization, connection (aws_accounts.id) and range -- see
+  // metricsCacheKey() -- so two AWS accounts of a workspace never replace each other's
+  // answer (M8 V1-B). Both readers serve it only while its whole identity (role and home
+  // region too) is the one they ask for, and the next sweep replaces it. This cache is an
   // efficiency layer only; it never widens who can see what. Every cached entry was itself
   // produced by computeMetrics()'s own organization-scoped queries and AWS calls, so a
   // cache hit returns exactly what a fresh call for that same org and connection would
@@ -1366,8 +1365,8 @@ export class CloudWatchService {
   // for one connection is never joined for another.
   private metricsInFlight = new Map<string, Promise<CloudWatchMetrics | null>>()
 
-  private metricsCacheKey(organizationId: string, resolvedRange: MonitoringRange): string {
-    return `${organizationId}:${resolvedRange}`
+  private metricsCacheKey(organizationId: string, identity: string, resolvedRange: MonitoringRange): string {
+    return `${organizationId}:${awsConnectionIdOfIdentity(identity) ?? identity}:${resolvedRange}`
   }
 
   /** The org's one eligible account (aws-accounts.repository.ts); more than one is refused. */
@@ -3089,7 +3088,7 @@ export class CloudWatchService {
       { logLabel: '[CloudWatch]' }
     )
     const effective = setting.effective === true
-    const cacheKey = this.metricsCacheKey(organizationId, resolvedRange)
+    const cacheKey = this.metricsCacheKey(organizationId, identity, resolvedRange)
     const inFlightKey = `${cacheKey}:${identity}:${effective ? 'multi_region_on' : 'multi_region_off'}`
 
     if (!forceRefresh) {
@@ -3136,8 +3135,8 @@ export class CloudWatchService {
    * makes no AWS or database call: a caller that must not trigger an AWS sweep (the
    * Services Intelligence read) uses this instead of getMetrics(). Returns null when
    * nothing is cached or the entry is older than `maxAgeMs`; `data` is null when the
-   * connection could not be used. It doesn't check the entry's connection: an evaluation
-   * matches a resource by its row id, so it can be old, never about another account's row.
+   * connection could not be used. `connection` is the identity of the caller's current
+   * AWS connection (awsConnectionIdentity): an answer for any other is never returned.
    *
    * `maxAgeMs` is the caller's own tolerance and may exceed METRICS_CACHE_TTL_MS --
    * getMetrics() only overwrites an entry, it never evicts one -- so the caller must
@@ -3147,9 +3146,9 @@ export class CloudWatchService {
    * effective multi-region setting. An entry gated on the other setting is never returned
    * (null, as with no entry), so no reader is served an answer from before a switch.
    */
-  peekCachedMetrics(organizationId: string, maxAgeMs: number, expectedEffective: boolean): { data: CloudWatchMetrics | null; cachedAt: number } | null {
-    const cached = this.metricsCache.get(this.metricsCacheKey(organizationId, DEFAULT_RANGE))
-    if (!cached || cached.effective !== expectedEffective || Date.now() - cached.cachedAt > maxAgeMs) return null
+  peekCachedMetrics(organizationId: string, maxAgeMs: number, expectedEffective: boolean, connection: string): { data: CloudWatchMetrics | null; cachedAt: number } | null {
+    const cached = this.metricsCache.get(this.metricsCacheKey(organizationId, connection, DEFAULT_RANGE))
+    if (!cached || cached.identity !== connection || cached.effective !== expectedEffective || Date.now() - cached.cachedAt > maxAgeMs) return null
     return { data: cached.data, cachedAt: cached.cachedAt }
   }
 

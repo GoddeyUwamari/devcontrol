@@ -76,7 +76,7 @@ function fakePool(
     if (/^\s*UPDATE remediation_workflows/.test(sql)) return { rows: [workflow], rowCount: 1 };
     return { rows: [workflow] };
   });
-  return { query } as any;
+  return { query, connect: async () => ({ query, release: () => undefined }) } as any; // connect: the account check's own connection (M8 V1-B)
 }
 
 function insertedActionParams(pool: { query: jest.Mock }): Record<string, unknown> {
@@ -234,7 +234,7 @@ describe('execute binds a missing region from the inventory', () => {
   it.each(['execute'] as const)(
     '%s: one inventory region -> stored on the workflow, then every EC2 call goes to that region',
     async (operation) => {
-      jest.spyOn(platformSts, 'assumeRoleAsPlatform').mockResolvedValue({
+      const assumeRole = jest.spyOn(platformSts, 'assumeRoleAsPlatform').mockResolvedValue({
         Credentials: { AccessKeyId: 'ASIATEMP', SecretAccessKey: 'temp-secret', SessionToken: 'temp-token' },
       } as any);
       const regions: string[] = [];
@@ -252,7 +252,10 @@ describe('execute binds a missing region from the inventory', () => {
       // Bound before credentials were fetched or any AWS call was made.
       const updateIndex = pool.query.mock.calls.indexOf(updates[0]);
       const accountIndex = pool.query.mock.calls.findIndex(([sql]: [string]) => /FROM aws_accounts/.test(sql));
-      expect(updateIndex).toBeLessThan(accountIndex);
+      expect(assumeRole.mock.invocationCallOrder[0]).toBeGreaterThan(pool.query.mock.invocationCallOrder[updateIndex]);
+      // The account is agreed first (M8 V1-B, D4): binding the region is a write.
+      expect(accountIndex).toBeGreaterThanOrEqual(0);
+      expect(accountIndex).toBeLessThan(updateIndex);
       expect(regions.length).toBeGreaterThan(0);
       expect(new Set(regions)).toEqual(new Set(['eu-west-1']));
     }

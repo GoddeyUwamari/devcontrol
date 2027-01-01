@@ -10,6 +10,7 @@ import { AISummaryService, type DashboardSections } from '../../../ai-summary.se
 import { AIInsightsService, DASHBOARD_SUMMARY_TOOL_NAME, type SummarySource } from '../../../ai-insights.service';
 import { ACCOUNT_READ_TIMEOUT_MS, setConnectionReaderForTests } from '../../account-id-guard';
 import { setModelClientForTests } from '../../model-client';
+import * as connectionFence from '../../../aws-connection-fence';
 import { fakeModel, msg, toolBlock } from '../../__tests__/fake-model';
 import type { EvidenceBundle, ProviderResult } from '../types';
 
@@ -76,6 +77,8 @@ function useModel(source: SummarySource) {
 beforeEach(async () => {
   jest.spyOn(console, 'log').mockImplementation(() => undefined);
   jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  // No database: the workspace has no connection, so the summary is cached under none (M8 V1-B).
+  jest.spyOn(connectionFence, 'selectedConnection').mockResolvedValue({ kind: 'none' });
   current = await world();
   jest.spyOn(AISummaryService.prototype, 'gatherEvidence').mockImplementation(async () => ({ sections: await sectionsFor(current), evidence: bundleFor(current) }));
   summarize = jest.spyOn(AIInsightsService.prototype, 'summarizeDashboard');

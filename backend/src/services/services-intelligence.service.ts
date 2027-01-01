@@ -19,6 +19,7 @@ import { judgeStopEligibility } from './stop-instance-eligibility';
 import { GENERIC_RESOURCE_TYPES } from './resourceExplorer.service';
 import { CloudWatchMetrics, CloudWatchServiceHealth, cloudWatchService } from './cloudwatch.service';
 import { pool } from '../config/database';
+import { selectedConnection } from './aws-connection-fence';
 import { resolveMultiRegionDiscovery } from '../repositories/multi-region-switch.repository';
 import {
   countByState,
@@ -605,21 +606,31 @@ async function multiRegionEffectiveNow(organizationId: string): Promise<boolean>
   return (await resolveMultiRegionDiscovery(pool, organizationId, 'workspace_default', { logLabel: null })).effective === true;
 }
 
+/** The connection the page is about; null with none, or several and none chosen: then no cached evaluation is its own. */
+async function connectionNow(organizationId: string): Promise<string | null> {
+  const selected = await selectedConnection(pool, organizationId);
+  return selected.kind === 'one' ? selected.identity : null;
+}
+
 export class ServicesIntelligenceService {
   constructor(
     private readonly repository = new ServicesIntelligenceRepository(),
     private readonly evaluations: Pick<typeof cloudWatchService, 'peekCachedMetrics'> = cloudWatchService,
-    private readonly effectiveNow: (organizationId: string) => Promise<boolean> = multiRegionEffectiveNow
+    private readonly effectiveNow: (organizationId: string) => Promise<boolean> = multiRegionEffectiveNow,
+    private readonly currentConnection: (organizationId: string) => Promise<string | null> = connectionNow
   ) {}
 
   async get(organizationId: string): Promise<ServicesIntelligence> {
     const rows = await this.repository.read(organizationId);
     // A cache read only: no evaluation is started and no AWS call is made. The
-    // key is the caller's own organization. A cached answer with no evaluation
+    // key is the caller's own organization and AWS connection. A cached answer with no evaluation
     // (data: null, the connection could not be used) reads as a miss. PR-5a (FD-I): an
     // answer gated on the other multi-region setting (from before a switch) is a miss too.
     const effective = await this.effectiveNow(organizationId);
-    const evaluation = this.evaluations.peekCachedMetrics(organizationId, RESOURCE_HEALTH_MAX_AGE_MS, effective)?.data ?? null;
+    const connection = await this.currentConnection(organizationId);
+    const evaluation = connection === null
+      ? null
+      : this.evaluations.peekCachedMetrics(organizationId, RESOURCE_HEALTH_MAX_AGE_MS, effective, connection)?.data ?? null;
     return composeServicesIntelligence(organizationId, rows, new Date(), evaluation);
   }
 }

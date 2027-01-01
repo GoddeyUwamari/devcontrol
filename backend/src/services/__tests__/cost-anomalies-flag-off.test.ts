@@ -42,7 +42,7 @@ const MIGRATION_SQL = fs.readFileSync(path.join(ADMIN_DIR, MIGRATION_FILE), 'utf
 const ROLLBACK_SQL = fs.readFileSync(path.join(ADMIN_DIR, '202612011200_create_cost_anomalies_rollback.sql'), 'utf8');
 /**
  * The tables back as the bootstrap left them: the AWS account rule of 202701031200 (M8 V1-A) went
- * with them, so it is applied again (it is idempotent). aws_accounts is out of its sight meanwhile:
+ * with them, so it is applied again (it is idempotent), and 202701061300 after it. aws_accounts is out of its sight meanwhile:
  * its backfill is not for other suites' rows.
  */
 const RESTORE_SQL = [
@@ -50,6 +50,7 @@ const RESTORE_SQL = [
   'ALTER TABLE IF EXISTS public.aws_accounts RENAME TO aws_accounts_out_of_sight;',
   fs.readFileSync(path.join(ADMIN_DIR, '202701031200_add_aws_account_scope.sql'), 'utf8'),
   'ALTER TABLE IF EXISTS public.aws_accounts_out_of_sight RENAME TO aws_accounts;',
+  fs.readFileSync(path.join(ADMIN_DIR, '202701061300_refuse_foreign_aws_accounts.sql'), 'utf8'),
 ].join('\n');
 const PLACEHOLDER_ACCOUNT = '123456789012'; // documented placeholder (aws-account-id-literals)
 const TABLE = /cost_anomaly_(runs|days|status_history|credit_evidence)/;

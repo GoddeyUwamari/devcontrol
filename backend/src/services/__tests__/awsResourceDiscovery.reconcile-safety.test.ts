@@ -51,7 +51,8 @@ const pool = new Pool({
   password: process.env.DB_PASSWORD || 'postgres',
 });
 const createdOrgIds: string[] = [];
-const ACCOUNT_ID = '111122223333';
+/** The scanned account's own (PLACEHOLDER_ACCOUNT_ROW's role): another account's resource is never stored (M8 V1-B). */
+const ACCOUNT_ID = '123456789012';
 const INSTANCE_ID = 'i-1234567890abcdef0';
 const INSTANCE_ARN = `arn:aws:ec2:us-east-1:*:instance/${INSTANCE_ID}`;
 

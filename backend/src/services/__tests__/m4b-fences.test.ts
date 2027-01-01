@@ -39,7 +39,7 @@ import {
   linkScanLeaseJob,
   releaseLease,
 } from '../scan-lease';
-import { LeaseSession, SCAN_KIND_DISCOVERY, DISCOVERY_JOB_NAME, DISCOVERY_INTERRUPTED_MESSAGE, onTaggedConnection } from '../scan-session';
+import { LeaseSession, SCAN_KIND_DISCOVERY, discoveryJobName, DISCOVERY_INTERRUPTED_MESSAGE, onTaggedConnection } from '../scan-session';
 import { connectPlaceholderAccount, removePlaceholderAccounts, PLACEHOLDER_ACCOUNT_ROW } from './helpers/scan-source';
 import { ISSUE_EC2_IDLE_INSTANCE, ISSUE_EC2_RESERVED_INSTANCE_OPPORTUNITY } from '../../config/optimization-rules';
 
@@ -111,7 +111,7 @@ async function worker(kind: Kind, state: 'stale' | 'fresh'): Promise<Worker> {
   const acquire = (db: PoolClient, holder: string, ttlSeconds?: number) =>
     kind === 'scan'
       ? acquireScanLease(db, { organizationId: orgId, awsAccountId: ACCOUNT, scanKind: SCAN_KIND_DISCOVERY, connection: connection! }, holder, { ttlSeconds })
-      : acquireJobLease(db, { organizationId: orgId, jobName: DISCOVERY_JOB_NAME, connection }, holder, { ttlSeconds });
+      : acquireJobLease(db, { organizationId: orgId, jobName: discoveryJobName(JSON.parse(connection!)[0]), connection }, holder, { ttlSeconds });
   const lease = (await acquire(client, 'worker-a', state === 'stale' ? 1 : undefined))!;
   const session = new LeaseSession(pool, lease, NO_HEARTBEAT);
   let takeover: HeldLease | null = null;

@@ -11,7 +11,9 @@ jest.mock('../aws-client-factory.service');
 jest.mock('../security-hub-client.service');
 // The connection the sync belongs to (AWS connect PR B): one current identity, and
 // clients built from it, unless a test says otherwise.
-const connection = { current: 'conn-A' as string | null, clients: 'conn-A' as string | null };
+const CONN_A = JSON.stringify(['conn-a', '111122223333', 'arn:aws:iam::111122223333:role/DevControlRole', 'us-east-1']);
+const CONN_B = JSON.stringify(['conn-b', '444455556666', 'arn:aws:iam::444455556666:role/DevControlRole', 'us-east-1']);
+const connection = { current: CONN_A as string | null, clients: CONN_A as string | null };
 jest.mock('../aws-connection-fence', () => ({
   ...jest.requireActual('../aws-connection-fence'),
   currentConnectionIdentity: jest.fn(async () => connection.current),
@@ -29,7 +31,7 @@ function mockClients() {
   (AWSClientFactory.createClients as jest.Mock).mockResolvedValue({ securityHub: {}, region: 'us-east-1', enabled: true });
 }
 
-async function* pagesFrom(pages: { pageIndex: number; findings: any[] }[]) {
+async function* pagesFrom(pages: { pageIndex: number; findings: any[]; otherAccount: number }[]) {
   for (const p of pages) yield p;
 }
 
@@ -40,8 +42,8 @@ describe('SecurityHubSyncService.sync', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    connection.current = 'conn-A';
-    connection.clients = 'conn-A';
+    connection.current = CONN_A;
+    connection.clients = CONN_A;
     recordSyncResult = jest.fn().mockResolvedValue(undefined);
     markSyncStarted = jest.fn().mockResolvedValue(undefined);
     upsertFindings = jest.fn().mockResolvedValue(0);
@@ -72,8 +74,8 @@ describe('SecurityHubSyncService.sync', () => {
     (SecurityHubClientService.getEnabledStandards as jest.Mock).mockResolvedValue([]);
     (SecurityHubClientService.getActiveFindingsPaged as jest.Mock).mockReturnValue(
       pagesFrom([
-        { pageIndex: 0, findings: [{ findingId: 'f1' }] },
-        { pageIndex: 1, findings: [{ findingId: 'f2' }] },
+        { pageIndex: 0, findings: [{ findingId: 'f1' }], otherAccount: 0 },
+        { pageIndex: 1, findings: [{ findingId: 'f2' }], otherAccount: 0 },
       ])
     );
 
@@ -85,12 +87,27 @@ describe('SecurityHubSyncService.sync', () => {
     expect(upsertFindings).toHaveBeenCalledTimes(2);
   });
 
+  it("reads the connection's own account, and other accounts' findings are in no count (M8 V1-B, D3)", async () => {
+    (SecurityHubClientService.checkCapability as jest.Mock).mockResolvedValue({ status: 'ENABLED', checkedAt: new Date().toISOString(), error: null });
+    (SecurityHubClientService.getEnabledStandards as jest.Mock).mockResolvedValue([]);
+    (SecurityHubClientService.getActiveFindingsPaged as jest.Mock).mockReturnValue(pagesFrom([{ pageIndex: 0, findings: [{ findingId: 'f1' }], otherAccount: 7 }]));
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+    const outcome = await new SecurityHubSyncService().sync('org-1');
+    const lines = log.mock.calls.map((args) => args.join(' '));
+    log.mockRestore();
+    expect(SecurityHubClientService.getActiveFindingsPaged).toHaveBeenCalledWith({}, '111122223333');
+    expect(outcome.findingsCount).toBe(1);
+    expect(recordSyncResult).toHaveBeenLastCalledWith('org-1', CONN_A, expect.objectContaining({ findingsCount: 1 }));
+    expect(lines.find((line) => line.includes('sync.end'))).toContain('returned=8 findings=1 other_account=7');
+    expect(lines.join('\n')).not.toContain('111122223333');
+  });
+
   it('a mid-pagination failure marks the sync PARTIAL and keeps already-ingested pages (does not discard or rethrow)', async () => {
     (SecurityHubClientService.checkCapability as jest.Mock).mockResolvedValue({ status: 'ENABLED', checkedAt: new Date().toISOString(), error: null });
     (SecurityHubClientService.getEnabledStandards as jest.Mock).mockResolvedValue([]);
 
     async function* failingPages() {
-      yield { pageIndex: 0, findings: [{ findingId: 'f1' }] };
+      yield { pageIndex: 0, findings: [{ findingId: 'f1' }], otherAccount: 0 };
       throw new Error('Rate exceeded');
     }
     (SecurityHubClientService.getActiveFindingsPaged as jest.Mock).mockReturnValue(failingPages());
@@ -102,7 +119,7 @@ describe('SecurityHubSyncService.sync', () => {
     expect(upsertFindings).toHaveBeenCalledTimes(1); // page 1's findings were persisted before the failure
     expect(outcome.error).toMatch(/^[a-z_]+ DC-[A-Z]{12}$/);
     // A partial sync must never be silently reported as COMPLETED.
-    expect(recordSyncResult).toHaveBeenCalledWith('org-1', 'conn-A', expect.objectContaining({ syncStatus: 'PARTIAL' }));
+    expect(recordSyncResult).toHaveBeenCalledWith('org-1', CONN_A, expect.objectContaining({ syncStatus: 'PARTIAL' }));
   });
 
   it('deduplicates concurrent sync calls for the same org into a single run', async () => {
@@ -111,7 +128,7 @@ describe('SecurityHubSyncService.sync', () => {
     let callCount = 0;
     (SecurityHubClientService.getActiveFindingsPaged as jest.Mock).mockImplementation(() => {
       callCount += 1;
-      return pagesFrom([{ pageIndex: 0, findings: [] }]);
+      return pagesFrom([{ pageIndex: 0, findings: [], otherAccount: 0 }]);
     });
 
     const service = new SecurityHubSyncService();
@@ -124,7 +141,7 @@ describe('SecurityHubSyncService.sync', () => {
   it('two different orgs sync independently, not deduplicated against each other', async () => {
     (SecurityHubClientService.checkCapability as jest.Mock).mockResolvedValue({ status: 'ENABLED', checkedAt: new Date().toISOString(), error: null });
     (SecurityHubClientService.getEnabledStandards as jest.Mock).mockResolvedValue([]);
-    (SecurityHubClientService.getActiveFindingsPaged as jest.Mock).mockImplementation(() => pagesFrom([{ pageIndex: 0, findings: [] }]));
+    (SecurityHubClientService.getActiveFindingsPaged as jest.Mock).mockImplementation(() => pagesFrom([{ pageIndex: 0, findings: [], otherAccount: 0 }]));
 
     const service = new SecurityHubSyncService();
     await Promise.all([service.sync('org-x'), service.sync('org-y')]);
@@ -140,17 +157,17 @@ describe('SecurityHubSyncService.sync', () => {
 
     it('every state write and page upsert is fenced on the identity read at the start', async () => {
       enabled();
-      (SecurityHubClientService.getActiveFindingsPaged as jest.Mock).mockReturnValue(pagesFrom([{ pageIndex: 0, findings: [{ id: 'f1' }] }]));
+      (SecurityHubClientService.getActiveFindingsPaged as jest.Mock).mockReturnValue(pagesFrom([{ pageIndex: 0, findings: [{ id: 'f1' }], otherAccount: 0 }]));
       await new SecurityHubSyncService().sync('org-1');
-      expect(markSyncStarted).toHaveBeenCalledWith('org-1', 'conn-A');
-      expect(upsertFindings).toHaveBeenCalledWith('org-1', [{ id: 'f1' }], 'conn-A');
-      expect(recordSyncResult).toHaveBeenCalledWith('org-1', 'conn-A', expect.objectContaining({ syncStatus: 'COMPLETED' }));
+      expect(markSyncStarted).toHaveBeenCalledWith('org-1', CONN_A);
+      expect(upsertFindings).toHaveBeenCalledWith('org-1', [{ id: 'f1' }], CONN_A);
+      expect(recordSyncResult).toHaveBeenCalledWith('org-1', CONN_A, expect.objectContaining({ syncStatus: 'COMPLETED' }));
     });
 
     it('clients built from another connection: nothing is fetched into storage, the result is not recorded', async () => {
       enabled();
-      connection.clients = 'conn-B';
-      (SecurityHubClientService.getActiveFindingsPaged as jest.Mock).mockReturnValue(pagesFrom([{ pageIndex: 0, findings: [{ id: 'f1' }] }]));
+      connection.clients = CONN_B;
+      (SecurityHubClientService.getActiveFindingsPaged as jest.Mock).mockReturnValue(pagesFrom([{ pageIndex: 0, findings: [{ id: 'f1' }], otherAccount: 0 }]));
       const outcome = await new SecurityHubSyncService().sync('org-1');
       expect(outcome).toMatchObject({ connectionChanged: true, syncStatus: 'FAILED', error: 'CONNECTION_CHANGED' });
       expect(SecurityHubClientService.checkCapability).not.toHaveBeenCalled();
@@ -163,7 +180,7 @@ describe('SecurityHubSyncService.sync', () => {
       const { ConnectionChangedError } = jest.requireActual('../aws-connection-fence');
       upsertFindings.mockResolvedValueOnce(1).mockRejectedValueOnce(new ConnectionChangedError('org-1'));
       (SecurityHubClientService.getActiveFindingsPaged as jest.Mock).mockReturnValue(
-        pagesFrom([{ pageIndex: 0, findings: [{ id: 'f1' }] }, { pageIndex: 1, findings: [{ id: 'f2' }] }, { pageIndex: 2, findings: [{ id: 'f3' }] }])
+        pagesFrom([{ pageIndex: 0, findings: [{ id: 'f1' }], otherAccount: 0 }, { pageIndex: 1, findings: [{ id: 'f2' }], otherAccount: 0 }, { pageIndex: 2, findings: [{ id: 'f3' }], otherAccount: 0 }])
       );
       const outcome = await new SecurityHubSyncService().sync('org-1');
       expect(outcome).toMatchObject({ connectionChanged: true, pagesProcessed: 1, findingsCount: 1 });
@@ -188,13 +205,13 @@ describe('SecurityHubSyncService.sync', () => {
       (SecurityHubClientService.getActiveFindingsPaged as jest.Mock).mockImplementation(async function* () {
         runs += 1;
         await gate;
-        yield { pageIndex: 0, findings: [] };
+        yield { pageIndex: 0, findings: [], otherAccount: 0 };
       });
       const service = new SecurityHubSyncService();
       const first = service.sync('org-1');
       await new Promise((resolve) => setImmediate(resolve));
-      connection.current = 'conn-B';
-      connection.clients = 'conn-B';
+      connection.current = CONN_B;
+      connection.clients = CONN_B;
       const second = service.sync('org-1');
       await new Promise((resolve) => setImmediate(resolve));
       release();

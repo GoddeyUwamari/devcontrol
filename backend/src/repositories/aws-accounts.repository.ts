@@ -112,14 +112,23 @@ export function awsConnectionIdentity(account: Pick<AwsAccountRow, 'id' | 'accou
   return JSON.stringify([account.id, account.account_id, account.role_arn, homeRegionOf(account)]);
 }
 
-/** The AWS account inside an awsConnectionIdentity(); undefined when it holds none. */
-export function awsAccountIdOfIdentity(identity: string): string | undefined {
+function identityPart(identity: string, index: number): string | undefined {
   try {
     const parts: unknown = JSON.parse(identity);
-    return Array.isArray(parts) && typeof parts[1] === 'string' ? parts[1] : undefined;
+    return Array.isArray(parts) && typeof parts[index] === 'string' ? parts[index] : undefined;
   } catch {
     return undefined;
   }
+}
+
+/** The connection ID (aws_accounts.id) inside an awsConnectionIdentity(); undefined when it holds none. */
+export function awsConnectionIdOfIdentity(identity: string): string | undefined {
+  return identityPart(identity, 0);
+}
+
+/** The AWS account inside an awsConnectionIdentity(); undefined when it holds none. */
+export function awsAccountIdOfIdentity(identity: string): string | undefined {
+  return identityPart(identity, 1);
 }
 
 /** The eligibility predicate, in SQL. A NULL status is not eligible. */

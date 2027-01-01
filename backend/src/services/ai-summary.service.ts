@@ -18,13 +18,16 @@
  * estimate is labeled an estimate, and the month-over-month change is
  * DevControl's own derived comparison -- never a client-supplied number.
  *
- * Cached per-org, keyed on evidenceFingerprint() of every provider (so any
+ * Cached per org and AWS connection (M8 V1-B; with several accounts and none
+ * chosen, or a connection that can't be read, not at all), keyed on evidenceFingerprint() of every provider (so any
  * change in a fact, its state, or its freshness regenerates the prose), with a
  * 4h TTL ceiling as a defensive fallback. The result says who wrote it
  * (summarySource) and when the model last did (aiGeneratedAt): a facts-only
  * result is never presented as fresh AI output.
  */
 
+import { pool } from '../config/database';
+import { selectedConnection } from './aws-connection-fence';
 import { AIInsightsService, type StructuredDashboardSummary, type SummarySource } from './ai-insights.service';
 import { formatSavingsCurrency } from '../utils/formatSavingsCurrency';
 import {
@@ -216,11 +219,20 @@ export class AISummaryService {
     requireOrganizationId(organizationId, 'AI Summary', 'the dashboard summary');
 
     try {
+      // Read before the evidence: a connection that changes meanwhile leaves an entry under
+      // the old one's key, which the next request does not ask for.
+      // Not readable: written as usual, but neither served from the cache nor put in it.
+      const selected = await selectedConnection(pool, organizationId).catch((error: unknown) => {
+        console.warn(`[AI Summary] AWS connection not readable (${error instanceof Error ? error.name : 'unknown error'}); this summary is not cached`);
+        return null;
+      });
+      const connection = selected?.kind === 'one' ? selected.identity : null;
+      const cacheKey = selected === null || selected.kind === 'ambiguous' ? null : JSON.stringify([organizationId, connection]);
       const { sections, evidence } = await this.gatherEvidence(organizationId);
-      const fingerprint = evidenceFingerprint({ organizationId, sections: fingerprintSections(evidence), promptVersion: PROMPT_VERSION });
+      const fingerprint = evidenceFingerprint({ organizationId, connection, sections: fingerprintSections(evidence), promptVersion: PROMPT_VERSION });
       const systemStatus = systemStatusFor(sections.monitoring);
 
-      const cached = this.cache.get(organizationId);
+      const cached = cacheKey === null ? undefined : this.cache.get(cacheKey);
       if (cached && cached.fingerprint === fingerprint && Date.now() - cached.timestamp < AISummaryService.CACHE_TTL_CEILING) {
         return this.result(cached.fields, cached.timestamp, systemStatus);
       }
@@ -229,7 +241,7 @@ export class AISummaryService {
       const timestamp = Date.now();
       // A request the account-ID guard refused (a failed or slow lookup) was never sent: the next
       // dashboard load tries again. Every other outcome, a provider error included, is cached.
-      if (!notSent) this.cache.set(organizationId, { fields, fingerprint, timestamp });
+      if (!notSent && cacheKey !== null) this.cache.set(cacheKey, { fields, fingerprint, timestamp });
       return this.result(fields, timestamp, systemStatus);
     } catch (error: any) {
       // Not cached: the next request retries instead of serving a failure for 4h.

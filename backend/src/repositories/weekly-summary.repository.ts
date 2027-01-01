@@ -35,6 +35,7 @@ import type { HealthDisplay } from '../services/connection-health';
 import { getOrganizationEntitlement, organizationHasEntitlement } from '../middleware/subscription.middleware';
 import { PLAN_NAME } from '../config/plan-names';
 import { workspaceTagSql } from '../config/aws-account-scope';
+import { runInPrimaryAwsAccount } from '../services/aws-account-selection';
 
 export interface WeeklyDataQuery {
   organizationId: string;
@@ -749,20 +750,25 @@ export class WeeklySummaryRepository {
    * Runs `work` on one connection tagged for this organization
    * (session-scoped, so every statement on it carries the tag), then
    * releases it; the pool clears the tag on release (installTenantTagReset).
+   *
+   * All of `work` is about the workspace's primary AWS account, worked out now
+   * (M8 V1-B, V-1 and V-3): the send, the manual send and the preview all come here.
    * The scheduled send and the preview both read through this, so the two
    * see the same rows under row level security.
    */
   async withOrganizationClient<T>(organizationId: string, work: (client: PoolClient) => Promise<T>): Promise<T> {
-    const client = await this.pool.connect();
-    try {
-      await client.query(
-        workspaceTagSql(),
-        [organizationId]
-      );
-      return await work(client);
-    } finally {
-      client.release();
-    }
+    return runInPrimaryAwsAccount(this.pool, organizationId, async () => {
+      const client = await this.pool.connect();
+      try {
+        await client.query(
+          workspaceTagSql(),
+          [organizationId]
+        );
+        return await work(client);
+      } finally {
+        client.release();
+      }
+    });
   }
 
   /**

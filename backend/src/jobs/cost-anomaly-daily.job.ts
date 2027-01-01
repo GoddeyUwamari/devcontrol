@@ -3,10 +3,11 @@ import { COST_ANOMALY_DAILY_CRON, COST_ANOMALY_RULE_VERSION, costAnomalyDetectio
 import { DEMO_EXCLUSION_SQL } from '../demo/demo-workspace';
 import { ACTIVE_WORKSPACE_SQL, WorkspaceNotActiveError, assertActiveWorkspaceForWrite, isActiveWorkspace, isWorkspaceNotActive } from '../organizations/active-workspace';
 import { entitlementOf, tierMeetsRequirement } from '../middleware/subscription.middleware';
-import { AwsAccountRow, awsConnectionIdentity, findEligibleAwsAccount } from '../repositories/aws-accounts.repository';
+import { AwsAccountRow, awsConnectionIdentity } from '../repositories/aws-accounts.repository';
 import * as repo from '../repositories/cost-anomalies.repository';
 import awsCostService, { type CostTrendPoint } from '../services/aws-cost.service';
 import { creditEvidenceFrom, creditReadPeriodUtc, RecordTypeAmount } from '../services/cost-anomalies/credit-evidence';
+import { readEligibleAwsAccounts, runInAwsAccount } from '../services/aws-account-selection';
 import { AWS_ACCOUNT_ID, DetectionResult, runDetection } from '../services/cost-anomalies/detector';
 import { ConnectionSource, defaultSource, withOrgClient, withOrgTransaction } from '../services/github-app/db';
 
@@ -18,8 +19,10 @@ import { ConnectionSource, defaultSource, withOrgClient, withOrgTransaction } fr
  * nobody visited, and is the only place the credit-evidence read happens.
  *
  * For each organization that is active, not deleted, not the demo workspace,
- * on an effective plan of Pro or above, with exactly one eligible AWS
- * connection whose 12-digit account id is known:
+ * on an effective plan of Pro or above, and for each of its eligible AWS
+ * connections whose 12-digit account id is known (M8 V1-B: one after the other,
+ * each with its own trend, runs and credit evidence; one's failure never stops
+ * the next):
  *   - detection: skipped when a detection run already succeeded today (UTC)
  *     for that account by any trigger, or this job already attempted one
  *     today. Otherwise ONE fetchCostTrend('90d') (the shared 4-hour cache
@@ -29,8 +32,8 @@ import { ConnectionSource, defaultSource, withOrgClient, withOrgTransaction } fr
  *     today (ok or failed). Otherwise ONE MONTHLY RECORD_TYPE x SERVICE read
  *     (credit-evidence.ts); a failed read is recorded failed and the evidence
  *     stays "unknown".
- * So this job makes at most 1 trend read + 1 credit read per Pro organization
- * per UTC day (each billed per page, USD 0.01 a page).
+ * So this job makes at most 1 trend read + 1 credit read per AWS account of a Pro
+ * organization per UTC day (each billed per page, USD 0.01 a page).
  *
  * Flag: while COST_ANOMALY_DETECTION_ENABLED is off a run logs that it
  * skipped and touches no table and no AWS API. Safe to run twice at once: a
@@ -50,7 +53,9 @@ export interface DailyJobDeps {
   now: () => Date;
   log: (line: string) => void;
   listOrganizations: (source: ConnectionSource) => Promise<string[]>;
-  findAccount: (source: ConnectionSource, organizationId: string) => Promise<AwsAccountRow | null>;
+  listAccounts: (source: ConnectionSource, organizationId: string) => Promise<AwsAccountRow[]>;
+  /** Runs one account's visit about that account; refuses a connection that is not the organization's. */
+  inAccount: typeof runInAwsAccount;
   fetchTrend: (organizationId: string) => Promise<{ series: CostTrendPoint[]; account: AwsAccountRow; fetchedAt: string }>;
   fetchCredits: (organizationId: string, account: AwsAccountRow, period: { start: string; end: string }) => Promise<RecordTypeAmount[]>;
 }
@@ -81,24 +86,21 @@ const defaults = (): DailyJobDeps => ({
   now: () => new Date(),
   log: (line) => console.log(line),
   listOrganizations: listCostAnomalyDailyOrganizations,
-  findAccount: async (source, organizationId) => {
-    const client = await source.connect();
-    try {
-      return await findEligibleAwsAccount(client, organizationId);
-    } finally {
-      client.release();
-    }
-  },
+  listAccounts: readEligibleAwsAccounts,
+  inAccount: runInAwsAccount,
   fetchTrend: (organizationId) => awsCostService.fetchNinetyDayTrendWithConnection(organizationId),
   fetchCredits: (organizationId, account, period) => awsCostService.fetchCreditRecordTypes(organizationId, account, period),
 });
 
 export interface DailySummary {
   organizations: number;
+  /** Eligible AWS accounts of those organizations; the counts below, except noAccount, are per account. */
+  accounts: number;
   detectionRuns: number;
   detectionSkipped: number;
   creditReads: number;
   creditSkipped: number;
+  /** Organizations with no eligible account, and accounts with no 12-digit account id. */
   noAccount: number;
   errors: number;
 }
@@ -142,13 +144,29 @@ async function creditRead(deps: DailyJobDeps, organizationId: string, account: A
   return 'ok';
 }
 
-async function visit(deps: DailyJobDeps, organizationId: string, summary: DailySummary): Promise<void> {
-  const account = await deps.findAccount(deps.source, organizationId);
-  const awsAccountId = account?.account_id ?? '';
-  if (!account || !AWS_ACCOUNT_ID.test(awsAccountId)) {
-    summary.noAccount += 1;
-    return;
+/** Each account of the organization in turn. A workspace no longer active ends the visit: it is every account's. */
+async function visitOrganization(deps: DailyJobDeps, organizationId: string, summary: DailySummary): Promise<void> {
+  const accounts = await deps.listAccounts(deps.source, organizationId);
+  if (accounts.length === 0) summary.noAccount += 1;
+  summary.accounts += accounts.length;
+  for (const { id: connectionId, account_id: accountId } of accounts) {
+    if (!AWS_ACCOUNT_ID.test(accountId ?? '')) {
+      summary.noAccount += 1;
+      continue;
+    }
+    try {
+      await deps.inAccount(deps.source, organizationId, connectionId, (account) => visit(deps, organizationId, account, summary));
+    } catch (error) {
+      if (isWorkspaceNotActive(error)) throw error;
+      summary.errors += 1;
+      deps.log(`${PREFIX} org ${organizationId}: visit failed${accounts.length > 1 ? ` (connection ${connectionId})` : ''}`);
+    }
   }
+}
+
+/** One account's visit, inside runInAwsAccount: every read and write is about it. */
+async function visit(deps: DailyJobDeps, organizationId: string, account: AwsAccountRow, summary: DailySummary): Promise<void> {
+  const awsAccountId = account.account_id ?? '';
   const today = deps.now().toISOString().slice(0, 10);
   const [detectionDone, creditDone] = await withOrgClient(deps.source, organizationId, async (client) => [
     await repo.runExistsToday(client, organizationId, awsAccountId, 'detection', today, { okAnyTrigger: true, anyOutcomeOfTrigger: 'daily' }),
@@ -208,10 +226,10 @@ export async function runCostAnomalyDaily(overrides: Partial<DailyJobDeps> = {})
       return { ran: false, reason: 'lock_held' };
     }
     const organizations = await deps.listOrganizations(deps.source);
-    const summary: DailySummary = { organizations: organizations.length, detectionRuns: 0, detectionSkipped: 0, creditReads: 0, creditSkipped: 0, noAccount: 0, errors: 0 };
+    const summary: DailySummary = { organizations: organizations.length, accounts: 0, detectionRuns: 0, detectionSkipped: 0, creditReads: 0, creditSkipped: 0, noAccount: 0, errors: 0 };
     for (const organizationId of organizations) {
       try {
-        await visit(deps, organizationId, summary);
+        await visitOrganization(deps, organizationId, summary);
       } catch (error) {
         if (isWorkspaceNotActive(error)) {
           deps.log(`${PREFIX} org ${organizationId}: workspace no longer active; stopped`);

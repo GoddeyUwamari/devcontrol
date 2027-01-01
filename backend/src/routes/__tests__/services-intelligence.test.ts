@@ -43,6 +43,7 @@ import { authService } from '../../services/auth.service';
 import { AWSClientFactory } from '../../services/aws-client-factory.service';
 import awsCostService from '../../services/aws-cost.service';
 import { CloudWatchService, CloudWatchServiceHealth, cloudWatchService } from '../../services/cloudwatch.service';
+import { currentConnectionIdentity } from '../../services/aws-connection-fence';
 import { ServicesIntelligenceRepository } from '../../repositories/services-intelligence.repository';
 import * as evaluationsRepository from '../../repositories/framework-evaluations.repository';
 import { servicesIntelligenceResponseSchema, servicesIntelligenceSchema } from '../../services/__tests__/services-intelligence-contract';
@@ -620,7 +621,7 @@ describe('organization context and RLS', () => {
       await client.query('BEGIN');
       await client.query(`CREATE ROLE ${role} NOLOGIN NOSUPERUSER NOBYPASSRLS`);
       await client.query(`GRANT pg_read_all_data TO ${role}`);
-      await client.query(`GRANT EXECUTE ON FUNCTION current_aws_account_scope(), current_aws_account_ref(), aws_account_scope_is_sole() TO ${role}`);
+      await client.query(`GRANT EXECUTE ON FUNCTION current_aws_account_scope(), current_aws_account_ref(), aws_account_scope_is_sole(), aws_account_is_of_workspace(varchar) TO ${role}`);
       await client.query(`SET LOCAL ROLE ${role}`);
       const subject = await client.query(
         'SELECT rolsuper OR rolbypassrls AS bypasses FROM pg_roles WHERE rolname = current_user'
@@ -860,7 +861,8 @@ async function dashboardLoadsResourceChecks(orgId: string, userId: string, servi
 }
 
 function ageCachedEvaluation(orgId: string, minutes: number): void {
-  const entry = (cloudWatchService as any).metricsCache.get(`${orgId}:1h`);
+  const cache: Map<string, { cachedAt: number }> = (cloudWatchService as any).metricsCache;
+  const [entry] = [...cache].filter(([key]) => key.startsWith(`${orgId}:`) && key.endsWith(':1h')).map(([, value]) => value);
   entry.cachedAt = Date.now() - minutes * 60 * 1000;
 }
 
@@ -902,7 +904,7 @@ describe('resource health: cache miss', () => {
   it('reading intelligence does not fill the cache: the next read is still a miss', async () => {
     await intelligence(a);
     expect((await intelligence(a)).health.cache).toBe('miss');
-    expect(cloudWatchService.peekCachedMetrics(a.org.orgId, 15 * 60 * 1000, false)).toBeNull();
+    expect(cloudWatchService.peekCachedMetrics(a.org.orgId, 15 * 60 * 1000, false, (await currentConnectionIdentity(appPool, a.org.orgId))!)).toBeNull();
   });
 });
 
@@ -1595,7 +1597,7 @@ describe('framework evaluations', () => {
       await client.query('BEGIN');
       await client.query(`CREATE ROLE ${role} NOLOGIN NOSUPERUSER NOBYPASSRLS`);
       await client.query(`GRANT pg_read_all_data TO ${role}`);
-      await client.query(`GRANT EXECUTE ON FUNCTION current_aws_account_scope(), current_aws_account_ref(), aws_account_scope_is_sole() TO ${role}`);
+      await client.query(`GRANT EXECUTE ON FUNCTION current_aws_account_scope(), current_aws_account_ref(), aws_account_scope_is_sole(), aws_account_is_of_workspace(varchar) TO ${role}`);
       await client.query(`SET LOCAL ROLE ${role}`);
       await client.query("SELECT set_config('app.current_organization_id', $1, true)", [a.org.orgId]);
 
