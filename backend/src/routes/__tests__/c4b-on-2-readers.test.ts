@@ -341,8 +341,11 @@ describe('rule (b): a viewer without EC2 rightsizing', () => {
     );
     const without = await readAll(org);
     // ON-7, founder ruling 9: the one thing said of them is that hidden findings exist, yes or no, in /stats and only with the gate on.
+    // A plan that can't be read is unknown (ON-7 review, L-2): nothing is said of it, and the two must then be equal as they are.
     const flag = (value: boolean) => `"hiddenFindings":${value}`;
-    expect([withRows.stats.includes(flag(true)), without.stats.includes(flag(false))]).toEqual([viewer.gate === 'on', viewer.gate === 'on']);
+    const said = viewer.gate === 'on' && viewer.plan !== 'unreadable';
+    expect([withRows.stats.includes(flag(true)), without.stats.includes(flag(false))]).toEqual([said, said]);
+    expect(withRows.stats.includes('ec2_rightsizing')).toBe(said);
     withRows.stats = withRows.stats.replace(flag(true), flag(false));
     for (const name of Object.keys(READERS)) expect({ [name]: JSON.parse(withRows[name]) }).toEqual({ [name]: JSON.parse(without[name]) });
     expect(withRows).toEqual(without);

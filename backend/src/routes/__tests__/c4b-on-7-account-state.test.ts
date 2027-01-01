@@ -137,13 +137,28 @@ describe('/stats ec2_rightsizing', () => {
     expect(readiness).not.toHaveBeenCalled();
   });
 
-  it('a plan that can\'t be read: not entitled, and nothing claimed about it', async () => {
-    await saved(V2, {});
-    await openFinding('i-0aaaaaaaaaaaaaaaa', ISSUE_EC2_RIGHTSIZING, CHECKED_AT);
-    const gone = Object.assign(new Error('connection terminated'), { code: '57P01' });
-    jest.spyOn(subscriptionMiddleware, 'organizationHasEntitlement').mockRejectedValue(gone);
-    jest.spyOn(subscriptionMiddleware, 'getOrganizationEntitlement').mockRejectedValue(gone);
-    expect(await block()).toMatchObject({ entitled: false, planHold: null, readiness: null, messageKey: 'plan', hiddenFindings: false, findingsEvaluatedAt: null });
+  describe('a plan that can\'t be read is unknown, never a lower plan (ON-7 review, L-2): no block, and the statistics still answer', () => {
+    const planReads = { first: 'organizationHasEntitlement', second: 'getOrganizationEntitlement' } as const;
+    it.each([
+      ['Pro, the first read fails', 'healthy', ['first']],
+      ['Pro, both reads fail', 'healthy', ['first', 'second']],
+      ['Pro with billing on hold, the read of the hold fails', 'restricted', ['second']],
+    ] as const)('%s', async (_name, billing, failing) => {
+      await onPlan('pro', billing);
+      await saved(V2, {});
+      await openFinding('i-0aaaaaaaaaaaaaaaa', ISSUE_EC2_RIGHTSIZING, CHECKED_AT);
+      for (const read of failing) jest.spyOn(subscriptionMiddleware, planReads[read]).mockRejectedValue(GONE);
+      const { status, data } = await get('/cost-recommendations/stats');
+      expect(status).toBe(200);
+      expect(data).toHaveProperty('active_recommendations');
+      expect(data).not.toHaveProperty('ec2_rightsizing');
+    });
+    it('the plan became Pro between the two reads: no block', async () => {
+      await saved(V2, {});
+      await openFinding('i-0aaaaaaaaaaaaaaaa', ISSUE_EC2_RIGHTSIZING, CHECKED_AT);
+      jest.spyOn(subscriptionMiddleware, 'organizationHasEntitlement').mockResolvedValue(false);
+      expect((await get('/cost-recommendations/stats')).data).not.toHaveProperty('ec2_rightsizing');
+    });
   });
 
   it('owner comes from the membership now, not the token (every token here claims owner), and is all that differs', async () => {

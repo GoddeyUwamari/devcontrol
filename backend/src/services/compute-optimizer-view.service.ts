@@ -9,7 +9,8 @@
  */
 import { pool } from '../config/database';
 import { isEc2RightsizingEnabled } from '../config/ec2-rightsizing-rule';
-import { getOrganizationEntitlement, type EntitlementHold } from '../middleware/subscription.middleware';
+import { PLAN_ENTITLEMENTS } from '../config/plan-entitlements';
+import { getOrganizationEntitlement, tierMeetsRequirement, type EntitlementHold } from '../middleware/subscription.middleware';
 import { findEligibleAwsAccount } from '../repositories/aws-accounts.repository';
 import {
   readComputeOptimizerReadinessOrNull,
@@ -18,6 +19,7 @@ import {
 } from '../repositories/aws-connection-checks.repository';
 import type { CostRecommendationsRepository } from '../repositories/cost-recommendations.repository';
 import { isComputeOptimizerEligible } from './aws-client-factory.service';
+import { rightsizingOnPlan } from './cost-finding-visibility';
 import {
   computeOptimizerAccountState,
   computeOptimizerView,
@@ -61,7 +63,7 @@ export async function computeOptimizerViewFor(
 
 /** `ec2_rightsizing` in GET /cost-recommendations/stats: the account now, never what one run found. */
 export interface Ec2RightsizingAccountState extends ComputeOptimizerAccountState {
-  /** The plan includes EC2 rightsizing. False for a plan that can't be read (fails closed); nothing below is then given away. */
+  /** The plan includes EC2 rightsizing. Never false for a plan that couldn't be read: the block is then absent. */
   entitled: boolean;
   /** The billing hold on the plan, or null: no plan action is offered during one. */
   planHold: EntitlementHold | null;
@@ -85,8 +87,8 @@ type FindingReads = Pick<CostRecommendationsRepository, 'latestRightsizingEvalua
 
 /**
  * The block, or null (the key is then absent): the gate is off, no single AWS account is connected, or
- * something couldn't be read. A failed read never becomes a state ("never checked", say) and never
- * fails the statistics.
+ * something couldn't be read. A failed read never becomes a state ("never checked", say), never a lower
+ * plan (founder ruling, ON-7 review L-2), and never fails the statistics.
  */
 export async function ec2RightsizingAccountStateFor(
   caller: { organizationId: string; userId: string },
@@ -99,7 +101,8 @@ export async function ec2RightsizingAccountStateFor(
     const account = await findEligibleAwsAccount(pool, organizationId);
     if (!account) return null;
     const region = account.region ?? 'us-east-1';
-    const entitled = await isComputeOptimizerEligible(organizationId);
+    const entitled = await rightsizingOnPlan(organizationId);
+    if (entitled === null) return null;
     const owner = await isCurrentOwnerOf(pool, organizationId, userId);
     const row = await readConnectionChecksOrNull(pool, organizationId, account.id);
     const policyResult = row?.policy_result;
@@ -107,6 +110,7 @@ export async function ec2RightsizingAccountStateFor(
     const view = computeOptimizerView({ policyResult, stored, region, gateOn: true, offered: OFFERED_ROLE_CONTRACT });
     const readiness = entitled ? view.readiness : null;
     const plan = entitled ? null : await hiddenByPlan(organizationId, findings);
+    if (!entitled && !plan) return null;
     return {
       entitled,
       planHold: plan?.hold ?? null,
@@ -126,14 +130,13 @@ export async function ec2RightsizingAccountStateFor(
   }
 }
 
-/** For an organization without EC2 rightsizing: its billing hold and whether findings are hidden. A plan that can't be read says neither. */
-async function hiddenByPlan(organizationId: string, findings: FindingReads): Promise<{ hold: EntitlementHold | null; hiddenFindings: boolean }> {
-  let hold: EntitlementHold | null;
-  try {
-    hold = (await getOrganizationEntitlement(organizationId))?.hold ?? null;
-  } catch (error: unknown) {
-    console.warn(`[ComputeOptimizer] plan hold not read for org ${organizationId} (${errorName(error)})`);
-    return { hold: null, hiddenFindings: false };
-  }
-  return { hold, hiddenFindings: await findings.hasOpenPlanGatedFindings(organizationId) };
+/**
+ * For an organization without EC2 rightsizing: its billing hold and whether findings are hidden. Null when
+ * this read shows a plan that includes it after all (it changed between the two reads). A read that fails
+ * throws: without the hold, a Pro customer on a billing hold would be told to move to Pro.
+ */
+async function hiddenByPlan(organizationId: string, findings: FindingReads): Promise<{ hold: EntitlementHold | null; hiddenFindings: boolean } | null> {
+  const entitlement = await getOrganizationEntitlement(organizationId);
+  if (entitlement && tierMeetsRequirement(entitlement.effectiveTier, PLAN_ENTITLEMENTS.ec2Rightsizing)) return null;
+  return { hold: entitlement?.hold ?? null, hiddenFindings: await findings.hasOpenPlanGatedFindings(organizationId) };
 }
