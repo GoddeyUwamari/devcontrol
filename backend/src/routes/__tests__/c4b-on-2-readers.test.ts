@@ -125,7 +125,7 @@ async function viewAs(org: RoleGateOrg, viewer: Viewer): Promise<void> {
 const CHECKS = [
   { rule_id: 'ec2_idle', issue: ISSUE_EC2_IDLE_INSTANCE, outcome: 'complete', detected: 4, unknown: 0 },
   { rule_id: 's3_lifecycle', issue: ISSUE_S3_LIFECYCLE_OPTIMIZATION, outcome: 'complete', detected: 1, unknown: 0 },
-  { rule_id: 'ec2_rightsizing', issue: ISSUE_EC2_RIGHTSIZING, outcome: 'complete', detected: 1, unknown: 0 },
+  { rule_id: 'ec2_rightsizing', issue: ISSUE_EC2_RIGHTSIZING, outcome: 'complete', detected: 1, unknown: 0, ec2_rightsizing: { state: 'checked' } },
 ];
 
 interface Seeded {

@@ -38,7 +38,7 @@ import {
 } from '../services/scan-session';
 import { EMPTY_RECONCILE_COUNTS, ReconcileCounts, addReconcileCounts, summarizeDetectors } from '../services/cost-analysis-outcome';
 import { awsErrorForLog } from '../utils/aws-error-log';
-import { rightsizingVisibleFor, visibleOptimizationRules, visibleRunChecks } from '../services/cost-finding-visibility';
+import { rightsizingVisibleFor, servedRun, visibleOptimizationRules, visibleRunChecks } from '../services/cost-finding-visibility';
 import { toPublicCostFinding, toPublicCostFindings } from '../services/public-cost-finding';
 
 const repository = new CostRecommendationsRepository();
@@ -113,12 +113,13 @@ export function failedBeforeAnyWrite(rawMessage: string | null): boolean {
 }
 
 /** The scan result banner's facts for one run row (cost-run-result.ts). */
-function runResultOf(run: CostAnalysisRun, rightsizingVisible: boolean) {
+function runResultOf(stored: CostAnalysisRun, rightsizingVisible: boolean) {
+  const run = servedRun(stored, rightsizingVisible);
   return buildCostRunResult({
     id: run.id,
     state: run.run_state,
     completedAt: run.completed_at,
-    checks: visibleRunChecks(run.checks, rightsizingVisible),
+    checks: run.checks,
     newCount: run.new_count,
     openCount: run.open_count,
     unknownResourceCount: run.unknown_resource_count,
@@ -637,6 +638,15 @@ export class CostRecommendationsController {
         }
       }
 
+      // The run as this organization sees it, the same as my-result serves it (servedRun). The plan
+      // is read only when the run has a check a plan can hide: never while the gate is off.
+      const { summary } = detail;
+      const planHidesChecks = visibleRunChecks(summary.checks, false)!.length < summary.checks.length;
+      const served = servedRun(
+        { run_state: summary.state, checks: summary.checks, failed_detector_count: summary.failedDetectorCount, unknown_resource_count: summary.unknownResourceCount },
+        !planHidesChecks || (await rightsizingVisibleFor(organizationId))
+      );
+
       const response: ApiResponse = {
         success: true,
         data: {
@@ -645,21 +655,21 @@ export class CostRecommendationsController {
           totalPotentialSavingsCeiling: stats.potential_savings_ceiling,
           bySeverity: stats.by_severity,
           timestamp: new Date().toISOString(),
-          runState: detail.summary.state,
-          failedDetectorCount: detail.summary.failedDetectorCount,
-          unknownResourceCount: detail.summary.unknownResourceCount,
+          runState: served.run_state,
+          failedDetectorCount: served.failed_detector_count,
+          unknownResourceCount: served.unknown_resource_count,
           counts: detail.counts,
           // The scan result banner (founder-locked, Nov 23): this run's id (null when its row
           // couldn't be created: the page then shows this result for the session only) and its facts.
           runId: runId ?? null,
           result: buildCostRunResult({
             id: runId ?? null,
-            state: detail.summary.state,
+            state: served.run_state,
             completedAt: new Date().toISOString(),
-            checks: detail.summary.checks,
+            checks: served.checks,
             newCount: detail.counts?.new ?? null,
             openCount: stats.active_recommendations,
-            unknownResourceCount: detail.summary.unknownResourceCount,
+            unknownResourceCount: served.unknown_resource_count,
             message: null,
             findingsUnchanged: false,
           }),
@@ -809,7 +819,7 @@ export class CostRecommendationsController {
 
       const rightsizingVisible = await rightsizingVisibleFor(organizationId);
 
-      const data = runs.map((run) => ({
+      const data = runs.map((stored) => servedRun(stored, rightsizingVisible)).map((run) => ({
         id: run.id,
         status: legacyRunStatus(run),
         recommendations_found: run.recommendations_found,
@@ -829,7 +839,7 @@ export class CostRecommendationsController {
         persisted_count: run.persisted_count,
         failed_detector_count: run.failed_detector_count,
         unknown_resource_count: run.unknown_resource_count,
-        checks: visibleRunChecks(run.checks, rightsizingVisible),
+        checks: run.checks,
       }));
 
       const response: ApiResponse = { success: true, data };

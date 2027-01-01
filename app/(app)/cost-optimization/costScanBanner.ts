@@ -2,6 +2,7 @@ import type { CheckFailureReason, CostRunResult } from '@/lib/services/cost-reco
 import type { ScanBannerTone } from '@/components/ui/scan-status-banner'
 import type { AnalysisSource } from './costOptimizationStatus'
 import type { CostScanState } from './costScanState'
+import { rightsizingStateClass } from '@/lib/ec2-rightsizing-run'
 
 /**
  * Cost Optimization's scan strings. The page has ONE banner: the result of a
@@ -124,8 +125,11 @@ export function resultBannerContent(result: CostRunResult): ResultBannerContent 
   }
   // Amber for check-level gaps (partial), resource-level gaps (some resources couldn't be fully checked;
   // founder ruling, fix round S-2), or both, combined: neither is hidden. Green only with neither.
+  // Amber too when the run's EC2 rightsizing check isn't proven to have read AWS's records in full (ON-7, H-1): never
+  // green with a gap. The server's checksRan already leaves out a check that read nothing.
   const unchecked = result.unknownResourceCount ?? 0
-  if (result.state === 'partial' || unchecked > 0) {
+  const rightsizingGap = result.ec2RightsizingState !== undefined && rightsizingStateClass(result.ec2RightsizingState) !== 'ran'
+  if (result.state === 'partial' || unchecked > 0 || rightsizingGap) {
     const sentences = [`${result.checksRan} of ${result.checksTotal} check${plural(result.checksTotal, '', 's')} ran.`]
     if (result.state === 'partial') {
       sentences.push(couldntRunSentence(result.failedChecks, Math.max(0, result.checksTotal - result.checksRan)))

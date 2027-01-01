@@ -116,6 +116,8 @@ export function parseCostRunResult(raw: unknown): CostRunResult | null {
     unknownResourceCount: count(r.unknownResourceCount),
     message: typeof r.message === 'string' ? r.message : null,
     findingsUnchanged: r.findingsUnchanged === true,
+    // An unknown state is kept as sent: dropped, the run would read as one with no such check.
+    ...('ec2RightsizingState' in r ? { ec2RightsizingState: typeof r.ec2RightsizingState === 'string' ? r.ec2RightsizingState : null } : {}),
   }
 }
 

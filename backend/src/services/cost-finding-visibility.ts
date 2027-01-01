@@ -18,6 +18,7 @@ import { ISSUE_EC2_AWS_IDLE, ISSUE_EC2_RIGHTSIZING, type OptimizationRule } from
 import { EC2_RIGHTSIZING_RULE } from '../config/ec2-rightsizing-rule';
 import { isComputeOptimizerEligible } from './aws-client-factory.service';
 import type { CostAnalysisCheck } from './cost-analysis-outcome';
+import type { CostAnalysisRun } from '../repositories/cost-analysis-runs.repository';
 
 /** The issues only a plan with EC2 rightsizing sees. No other issue is ever filtered. */
 export const PLAN_GATED_COST_ISSUES: readonly string[] = [ISSUE_EC2_RIGHTSIZING, ISSUE_EC2_AWS_IDLE];
@@ -54,6 +55,26 @@ export function visibleCostFindingSql(rightsizingVisible: boolean, alias?: strin
 export function visibleRunChecks<T extends Pick<CostAnalysisCheck, 'rule_id' | 'issue'>>(checks: T[] | null, rightsizingVisible: boolean): T[] | null {
   if (rightsizingVisible || !Array.isArray(checks)) return checks;
   return checks.filter((check) => check?.rule_id !== EC2_RIGHTSIZING_RULE.id && isVisibleCostIssue(check?.issue, false));
+}
+
+/**
+ * A run as the organization sees it (ON-7 plan §2.5): without the checks it doesn't see, the
+ * failed and unknown counts are those of the checks it does see, and a run that was partial only
+ * because of a hidden check is completed. A count that wasn't recorded stays null; running,
+ * failed and interrupted never change; the finding counts stay as recorded. A run with no hidden
+ * check is returned as it is. Serving only: nothing is written.
+ */
+export function servedRun<T extends Pick<CostAnalysisRun, 'run_state' | 'checks' | 'failed_detector_count' | 'unknown_resource_count'>>(run: T, rightsizingVisible: boolean): T {
+  const checks = visibleRunChecks(run.checks, rightsizingVisible);
+  if (!checks || checks.length === run.checks!.length) return run;
+  const failed = checks.filter((check) => check.outcome === 'failed').length;
+  return {
+    ...run,
+    checks,
+    run_state: run.run_state === 'partial' && failed === 0 ? 'completed' : run.run_state,
+    failed_detector_count: run.failed_detector_count === null ? null : failed,
+    unknown_resource_count: run.unknown_resource_count === null ? null : checks.reduce((sum, check) => sum + check.unknown, 0),
+  };
 }
 
 /**

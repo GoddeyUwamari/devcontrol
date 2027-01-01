@@ -1057,4 +1057,9 @@ export interface CostRunResult {
   message: string | null;
   /** Only for a failure known to happen before anything was written. */
   findingsUnchanged: boolean;
+  /**
+   * C4b-on ON-7: the state this run's EC2 rightsizing check recorded, as sent, known or not (lib/ec2-rightsizing-run.ts
+   * classifies it); null when it recorded none. Absent when the run has no such check.
+   */
+  ec2RightsizingState?: string | null;
 }
