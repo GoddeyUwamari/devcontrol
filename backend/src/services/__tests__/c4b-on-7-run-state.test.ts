@@ -55,6 +55,25 @@ describe('servedRun', () => {
   it('a count that wasn\'t recorded stays null', () => {
     expect(servedRun({ ...run, failed_detector_count: null, unknown_resource_count: null }, false)).toMatchObject({ run_state: 'completed', failed_detector_count: null, unknown_resource_count: null });
   });
+
+  describe('the plan couldn\'t be read (null): a gap is never hidden', () => {
+    const rightsizing = (over: object): CostAnalysisCheck => ({ ...hidden, outcome: 'complete', unknown: 0, ...over });
+    const completed = (check: CostAnalysisCheck) => ({ run_state: 'completed' as const, checks: [{ ...idle, unknown: 0 }, check], failed_detector_count: 0, unknown_resource_count: check.unknown });
+    it('a partial run is served as recorded', () => expect(servedRun(run, null)).toBe(run));
+    it.each([...NOT_READ, 'active_not_ready', 'placeholder_state', undefined])('a completed run whose check recorded %s is served as recorded', (state) => {
+      const recorded = completed(rightsizing(state ? { ec2_rightsizing: { state } } : {}));
+      expect(servedRun(recorded, null)).toBe(recorded);
+    });
+    it('so is one with an instance it couldn\'t check', () => {
+      const recorded = completed(rightsizing({ unknown: 1, ec2_rightsizing: { state: 'checked' } }));
+      expect(servedRun(recorded, null)).toBe(recorded);
+    });
+    it.each(['checked', 'no_instances'])('with no gap (%s), the check is left out, as before', (state) => {
+      const recorded = completed(rightsizing({ ec2_rightsizing: { state } }));
+      expect(servedRun(recorded, null)).toEqual(servedRun(recorded, false));
+      expect(servedRun(recorded, null).checks).toHaveLength(1);
+    });
+  });
 });
 
 describe('the one message for the account (FD-10): each state wins over the next', () => {

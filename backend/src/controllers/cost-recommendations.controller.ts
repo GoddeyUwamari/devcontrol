@@ -38,7 +38,7 @@ import {
 } from '../services/scan-session';
 import { EMPTY_RECONCILE_COUNTS, ReconcileCounts, addReconcileCounts, summarizeDetectors } from '../services/cost-analysis-outcome';
 import { awsErrorForLog } from '../utils/aws-error-log';
-import { rightsizingVisibleFor, servedRun, visibleOptimizationRules, visibleRunChecks } from '../services/cost-finding-visibility';
+import { rightsizingOnPlan, rightsizingVisibleFor, servedRun, visibleOptimizationRules, visibleRunChecks } from '../services/cost-finding-visibility';
 import { ec2RightsizingAccountStateFor } from '../services/compute-optimizer-view.service';
 import { toPublicCostFinding, toPublicCostFindings } from '../services/public-cost-finding';
 
@@ -114,7 +114,7 @@ export function failedBeforeAnyWrite(rawMessage: string | null): boolean {
 }
 
 /** The scan result banner's facts for one run row (cost-run-result.ts). */
-function runResultOf(stored: CostAnalysisRun, rightsizingVisible: boolean) {
+function runResultOf(stored: CostAnalysisRun, rightsizingVisible: boolean | null) {
   const run = servedRun(stored, rightsizingVisible);
   return buildCostRunResult({
     id: run.id,
@@ -647,7 +647,7 @@ export class CostRecommendationsController {
       const planHidesChecks = visibleRunChecks(summary.checks, false)!.length < summary.checks.length;
       const served = servedRun(
         { run_state: summary.state, checks: summary.checks, failed_detector_count: summary.failedDetectorCount, unknown_resource_count: summary.unknownResourceCount },
-        !planHidesChecks || (await rightsizingVisibleFor(organizationId))
+        !planHidesChecks || (await rightsizingOnPlan(organizationId))
       );
 
       const response: ApiResponse = {
@@ -820,7 +820,7 @@ export class CostRecommendationsController {
       const source: CostAnalysisRunSource | null = req.query.source === 'all' ? null : 'manual';
       const runs = await analysisRunsRepository.getLatest(organizationId, limit, source);
 
-      const rightsizingVisible = await rightsizingVisibleFor(organizationId);
+      const rightsizingVisible = await rightsizingOnPlan(organizationId);
 
       const data = runs.map((stored) => servedRun(stored, rightsizingVisible)).map((run) => ({
         id: run.id,
@@ -873,7 +873,7 @@ export class CostRecommendationsController {
       }
       // A user id that isn't a UUID can't have started a recorded run (the column is a UUID).
       const run = UUID_PATTERN.test(String(userId)) ? await getRunResultForUser(organizationId, userId) : null;
-      const response: ApiResponse = { success: true, data: run ? runResultOf(run, await rightsizingVisibleFor(organizationId)) : null };
+      const response: ApiResponse = { success: true, data: run ? runResultOf(run, await rightsizingOnPlan(organizationId)) : null };
       res.json(response);
     } catch (error) {
       console.error('Error fetching the cost analysis result:', error);

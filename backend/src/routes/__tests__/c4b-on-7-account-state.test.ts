@@ -54,6 +54,7 @@ beforeEach(async () => {
 });
 afterEach(() => jest.restoreAllMocks());
 
+const GONE = Object.assign(new Error('connection terminated'), { code: '57P01' });
 const onPlan = (tier: string, billing = 'healthy') =>
   h.pool.query(`UPDATE organizations SET subscription_tier = $2, billing_lifecycle_state = $3 WHERE id = $1`, [org.orgId, tier, billing]);
 async function saved(policy: PolicyCompareResult | null, readiness: Partial<StoredComputeOptimizerReadiness> | null = null) {
@@ -234,10 +235,21 @@ describe('the served run', () => {
     expect(starter.result).toMatchObject({ state: 'partial', checksTotal: 2, checksRan: 1, failedChecks: [{ reason: 'permissions', count: 1 }] });
   });
 
+  it('the plan can\'t be read: a run whose rightsizing check failed is served as on Pro, never as completed (ON-7 review, L-1)', async () => {
+    await storedRun([{ ...IDLE, unknown: 0 }, RIGHTSIZING_FAILED]);
+    const onPro = await serve();
+    jest.spyOn(subscriptionMiddleware, 'organizationHasEntitlement').mockRejectedValue(GONE);
+    const unreadable = await serve();
+    expect(unreadable).toEqual(onPro);
+    expect(unreadable.run).toMatchObject({ status: 'failed', run_state: 'partial', failed_detector_count: 1 });
+    expect(unreadable.result).toMatchObject({ state: 'partial', checksTotal: 2, checksRan: 1, failedChecks: [{ reason: 'timeout', count: 1 }], ec2RightsizingState: null });
+  });
+
   describe('POST /analyze and my-result say the same of one run', () => {
-    async function both(rightsizing: Partial<DetectorObservation>, downgradeDuring = false) {
+    async function both(rightsizing: Partial<DetectorObservation>, downgradeDuring = false, planUnreadable = false) {
       jest.spyOn(costOptimizationService, 'analyzeAllResources').mockImplementation(async () => {
         if (downgradeDuring) await onPlan('starter');
+        if (planUnreadable) jest.spyOn(subscriptionMiddleware, 'organizationHasEntitlement').mockRejectedValue(GONE);
         return {
           observations: [
             { issue: 'Idle Instance', success: true, recommendations: [], unknownResourceIds: ['i-0aaaaaaaaaaaaaaaa'] },
@@ -261,6 +273,10 @@ describe('the served run', () => {
     it('the check failed', async () => {
       const data = await both({ success: false, failureReason: 'timeout' });
       expect(data).toMatchObject({ runState: 'partial', failedDetectorCount: 1, result: { checksRan: 2, checksTotal: 3, ec2RightsizingState: null } });
+    });
+    it('the check failed and the plan can\'t be read: still partial (ON-7 review, L-1)', async () => {
+      const data = await both({ success: false, failureReason: 'timeout' }, false, true);
+      expect(data).toMatchObject({ runState: 'partial', failedDetectorCount: 1, result: { checksRan: 2, checksTotal: 3, failedChecks: [{ reason: 'timeout', count: 1 }], ec2RightsizingState: null } });
     });
     it('the plan changed while the run was going', async () => {
       const data = await both({ success: false, failureReason: 'timeout' }, true);
