@@ -27,14 +27,30 @@ import { useCurrentRole } from '@/lib/hooks/use-current-role';
 import { useSalesDemo } from '@/lib/demo/sales-demo-data';
 import { cn, formatSavingsCurrency } from '@/lib/utils';
 import { PAGE_SUBTITLE_CLASS, PAGE_TITLE_CLASS } from '@/components/ui/typography';
-import { DEFAULT_PRICE_DISCLOSURE, NO_DOLLAR_ESTIMATE, UNAVAILABLE_FIGURE, countSubCentFigures, describeSavingsTotal, formatSavingsFigure, isDefaultPriceEstimate, rankBySavings, savingsFigure } from '@/lib/savings-basis';
-import { LOW_ACTIVITY_STORAGE_NOTE, displayIssue, isLowActivityFinding, lowActivityListPriceBasis, lowActivitySavingsHeadline, rdsIdleEstimateWithheld, rdsIdleSavingsExplanation } from '@/lib/finding-display';
+import { AWS_ESTIMATE_BASIS, DEFAULT_PRICE_DISCLOSURE, NO_DOLLAR_ESTIMATE, UNAVAILABLE_FIGURE, countSubCentFigures, describeSavingsTotal, formatSavingsFigure, isDefaultPriceEstimate, rankBySavings, savingsFigure } from '@/lib/savings-basis';
+import { carriesAwsEvidence, awsFigureOf } from '@/lib/aws-figure';
+import { rightsizingRunClass } from '@/lib/ec2-rightsizing-run';
+import { LOW_ACTIVITY_STORAGE_NOTE, checkIssueOf, displayIssue, isLowActivityFinding, lowActivityListPriceBasis, lowActivitySavingsHeadline, rdsIdleEstimateWithheld, rdsIdleSavingsExplanation } from '@/lib/finding-display';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { SeverityBadge } from '@/components/ui/severity-badge';
 import { Skeleton } from '@/components/ui/skeleton';
 import { DiscoveryWarningNotice } from '@/components/aws/discovery-warning-notice';
 import { ConnectAwsHeaderButton, HeaderActionLoading, NotConnectedCard, NotConnectedLoading, UnmeasuredValue } from '@/components/aws/not-connected';
+import { AwsFigureHeadline, AwsFigureUnderEstimate, SignalsBlock, isRightsizingFinding, rightsizingHistoryOf, signalsOf } from './AwsEvidence';
+import { RightsizingNotice } from './RightsizingNotice';
+import { catalogDuringHold, rightsizingCoverageNote } from './rightsizingAccountMessage';
+import { emptyGapOf, noRecommendationOf } from './rightsizingRun';
+import {
+  CHECKS_DISAGREE,
+  DISCLAIMER_WITH_AWS,
+  IDLE_DEFAULT_NO_TOTAL,
+  NOTHING_IN_WHAT_WAS_CHECKED,
+  awsFiguresLine,
+  backOn,
+  emptyBodyWithGap,
+  noRecommendationSummary,
+} from './rightsizingCopy';
 import { deriveCostScanState, runsRefetchInterval } from './costScanState';
 import { logGroupSummaryLines } from './logGroupSummary';
 import {
@@ -46,6 +62,8 @@ import {
   TRY_AGAIN,
   UNAVAILABLE,
   lastAnalysisProblem,
+  lastAnalysisRightsizingNote,
+  resourcesNotFullyChecked,
 } from './costScanBanner';
 import { ScanResultBanner } from './ScanResultBanner';
 import { bringSectionIntoView, prefersReducedMotion, useCostRunResultBanner } from './useCostRunResultBanner';
@@ -160,11 +178,17 @@ function foundDate(iso: string | undefined): string | null {
   return Number.isNaN(date.getTime()) ? null : format(date, 'MMM d, yyyy');
 }
 
+/** DevControl only has its $50 default for this instance type, and AWS's figure takes its place: in no DevControl total. */
+const showsAwsIdleFigure = (rec: CostRecommendation) =>
+  isLowActivityFinding(rec) && rec.metadata?.savings_basis === AWS_ESTIMATE_BASIS && awsFigureOf(rec).state === 'amount';
+
 /**
  * One card's figure, labelled by its basis (lib/savings-basis): an estimate in dark text, an upper bound as
  * "Up to $X/mo" with "upper bound" in grey, no basis as "No dollar estimate" in grey.
  */
 function OpportunitySavings({ rec }: { rec: CostRecommendation }) {
+  if (isRightsizingFinding(rec)) return <AwsFigureHeadline figure={awsFigureOf(rec)} idle={checkIssueOf(rec.issue) !== rec.issue} />;
+  if (showsAwsIdleFigure(rec)) return <AwsFigureHeadline figure={awsFigureOf(rec)} idle />;
   // An idle RDS estimate missing a price field or a figure above $0 is no estimate here (C1b B-2): never "$0/mo",
   // never the figure with an unapproved line. Grey like any figure with no basis; nothing under it.
   if (rdsIdleEstimateWithheld(rec)) {
@@ -201,6 +225,7 @@ function OpportunitySavings({ rec }: { rec: CostRecommendation }) {
             : LOW_ACTIVITY_STORAGE_NOTE}
         </p>
       )}
+      {isLowActivityFinding(rec) && !isDefaultPriceEstimate(rec) && fig.kind === 'estimate' && <AwsFigureUnderEstimate rec={rec} />}
       {rdsExplanation && (
         <p className="text-label text-ink-muted font-medium sm:max-w-[16rem] sm:ml-auto" data-testid="rds-idle-savings-basis">{rdsExplanation}</p>
       )}
@@ -275,7 +300,7 @@ export default function CostOptimizationPage() {
   // checks are implemented vs planned. This is code-defined backend metadata,
   // not org-scoped AWS data, so it changes rarely; a long staleTime avoids
   // needless refetches.
-  const { data: ruleCatalog = EMPTY_RULE_CATALOG, isLoading: rulesLoading, isError: rulesError } = useQuery({
+  const { data: servedRuleCatalog = EMPTY_RULE_CATALOG, isLoading: rulesLoading, isError: rulesError } = useQuery({
     queryKey: ['optimization-rules'],
     queryFn: costRecommendationsService.getOptimizationRules,
     staleTime: 5 * 60_000,
@@ -293,6 +318,7 @@ export default function CostOptimizationPage() {
     enabled: !isDemoActive,
   });
   const checksRegionLine = costChecksRegionLine(servicesCoverage?.multi_region);
+  const ruleCatalog = catalogDuringHold(servedRuleCatalog, stats?.ec2Rightsizing);
   const implementedRules = ruleCatalog.rules.filter((rule) => rule.status === 'implemented');
   const plannedRules = ruleCatalog.rules.filter((rule) => rule.status === 'planned');
 
@@ -443,15 +469,30 @@ export default function CostOptimizationPage() {
   // ("Unavailable", never $0).
   // Review N-5: open cards that read "Less than $0.01/mo" are named under "No dollar estimate" (never totalled).
   const openSubCent = countSubCentFigures(recommendations);
-  const savingsTotal = describeSavingsTotal(statsAvailable ? stats : null, { partialRun: scan.key === 'partial', format: formatWholeDollars, openSubCent });
+  // What the latest run's EC2 rightsizing check did; null for a run without one. Text about a run never reads the account's state now.
+  const latestChecks = analysisRuns?.[0]?.checks;
+  const rightsizingClass = rightsizingRunClass(latestChecks);
+  const emptyGap = emptyGapOf(latestChecks);
+  const rightsizingGap = emptyGap === 'unproven' || (rightsizingClass !== null && rightsizingClass !== 'ran');
+  const savingsTotal = describeSavingsTotal(statsAvailable ? stats : null, { partialRun: scan.key === 'partial' || rightsizingGap, format: formatWholeDollars, openSubCent });
   const bySeverity = statsAvailable ? stats.bySeverity : null;
 
   // Copy bundle item 1d: the resources the latest run couldn't fully check, named by type ("(S3: 2, RDS: 1)") from
   // that run's own per-check counts and the registry's service names; null keeps the line as it was.
+  // From the served registry: during a billing hold `ruleCatalog` leaves EC2 rightsizing out, and a cached run can still count it (N-1).
   const serviceDisplayName = (service: string) => ruleCatalog.summary.services.find((s) => s.service === service)?.displayName || service;
-  const uncheckedDetail = uncheckedByService(analysisRuns?.[0]?.checks, ruleCatalog.rules, serviceDisplayName, scan.uncheckedResources);
+  const uncheckedDetail = uncheckedByService(analysisRuns?.[0]?.checks, servedRuleCatalog.rules, serviceDisplayName, scan.uncheckedResources);
   // Ruling 1a: a run that failed or had gaps says so on the Last analysis line, never in a banner.
   const lastProblem = lastAnalysisProblem(scan, uncheckedDetail);
+  const lastRightsizingNote = lastAnalysisRightsizingNote(scan, rightsizingClass);
+  // The account's EC2 rightsizing state now: served only while the gate is on.
+  const rightsizingState = statsAvailable ? stats.ec2Rightsizing ?? null : null;
+  const rightsizingNote = rightsizingState && rightsizingCoverageNote(rightsizingState);
+  const homeRegion = awsAccounts?.accounts.find((account) => account.status === 'active')?.region ?? null;
+  // "They're DevControl's estimates" has an exception wherever a listed finding can carry AWS's figure.
+  const awsFiguresPossible = rightsizingState !== null || recommendations.some(carriesAwsEvidence);
+  const awsFigureCount = statsAvailable ? stats.awsFigureFindings ?? 0 : 0;
+  const awsFigureLine = awsFigureCount > 0 ? awsFiguresLine(awsFigureCount) : null;
 
   const canRunScan = !runRunning && !isDemoActive && awsConnected !== false;
 
@@ -461,7 +502,10 @@ export default function CostOptimizationPage() {
   const checksVisible = hiddenView.status !== 'error' && implementedRules.length > 0;
   // The "Nothing to act on" empty state: only for a completed run that recorded every check as complete and found nothing new.
   const runCounts = scan.key.startsWith('completed') ? scan.counts : null;
-  const ranAllChecks = runCounts !== null && runCounts.allChecksComplete && runCounts.new === 0;
+  const ranAllChecks = runCounts !== null && runCounts.allChecksComplete && runCounts.new === 0 && emptyGap !== 'unproven';
+  const gapBody = ranAllChecks && emptyGap !== null
+    ? emptyBodyWithGap(emptyGap, runCounts.unknown > 0 ? [resourcesNotFullyChecked(runCounts.unknown), uncheckedDetail].filter(Boolean).join(' ') : null)
+    : null;
   // Coverage names the services with at least one active check, by display name (ruling 6), all from the registry.
   const activeServices = ruleCatalog.summary.services.filter((s) => s.implementedCount > 0);
   const activeServiceNames = activeServices.map((s) => s.displayName || s.service);
@@ -495,9 +539,12 @@ export default function CostOptimizationPage() {
     else if (savingsTotal.kind === 'upper_bound_only' && ceilingLabel !== null) summaryLines.push(summaryUpperBoundOnly(ceilingLabel));
     else if (savingsTotal.kind === 'no_estimate') summaryLines.push(openSubCent > 0 ? savingsTotal.lines[0] : SUMMARY_NO_ESTIMATE);
   }
+  if (awsFigureLine) summaryLines.push(awsFigureLine);
   if (scan.counts) summaryLines.push(summaryNew(scan.counts.new));
   // C3a: the latest run's log groups below the stored-size floor, and any skipped for their name length (its own record).
   if (scan.counts) summaryLines.push(...logGroupSummaryLines(analysisRuns?.[0]?.checks));
+  const noRecommendation = scan.counts ? noRecommendationOf(latestChecks) : null;
+  if (noRecommendation) summaryLines.push(noRecommendationSummary(noRecommendation));
 
   // "See what's checked": open the How DevControl checks section and bring it into view.
   const openChecks = (event: MouseEvent<HTMLAnchorElement>) => {
@@ -553,11 +600,13 @@ export default function CostOptimizationPage() {
                 <>
                   <span>{formatDistanceToNow(new Date(scan.completedAt), { addSuffix: true })} ({LAST_ANALYSIS_SOURCE[scan.source]})</span>
                   {lastProblem && <span className="font-semibold text-ink-warning" data-testid="last-analysis-problem">· {lastProblem}</span>}
+                  {lastRightsizingNote && <span data-testid="last-analysis-rightsizing">· {lastRightsizingNote}</span>}
                 </>
               ) : (
                 <>
                   <span>—</span>
                   {lastProblem && <span className="font-semibold text-ink-warning" data-testid="last-analysis-problem">· {lastProblem}</span>}
+                  {lastRightsizingNote && <span data-testid="last-analysis-rightsizing">· {lastRightsizingNote}</span>}
                 </>
               )}
             </p>
@@ -639,6 +688,7 @@ export default function CostOptimizationPage() {
                     )}
                   </>
                 )}
+                {!notConnected && !statsLoading && awsFigureLine && <p className="text-meta text-ink-muted mt-1" data-testid="savings-aws-line">{awsFigureLine}</p>}
               </CardContent>
             </Card>
             <Card className="order-2 md:order-3">
@@ -661,6 +711,7 @@ export default function CostOptimizationPage() {
                         ))}
                       </p>
                     )}
+                    {!notConnected && rightsizingNote && <p className="text-meta text-ink-muted mt-1" data-testid="coverage-rightsizing-note">{rightsizingNote}</p>}
                   </>
                 )}
               </CardContent>
@@ -676,12 +727,13 @@ export default function CostOptimizationPage() {
 
           {/* ── TRUST / DISCLAIMER ── */}
           <p className="text-label font-normal text-ink-muted leading-relaxed mb-6 max-w-3xl">
-            Savings figures are estimated potential savings based on DevControl&apos;s recommendation methodology, not confirmed AWS billing savings.
+            {awsFiguresPossible && !notConnected ? DISCLAIMER_WITH_AWS : <>Savings figures are estimated potential savings based on DevControl&apos;s recommendation methodology, not confirmed AWS billing savings.</>}{' '}
             Resolving or dismissing a recommendation records your decision — it does not itself confirm the underlying AWS change was made.
           </p>
 
           {/* No AWS account (PR2): the shared card, full width, in place of the notice, opportunities and Summary. */}
           {notConnected ? <NotConnectedCard /> : (<>
+          {rightsizingState && <RightsizingNotice state={rightsizingState} region={homeRegion} />}
           {/* The latest scheduled discovery's warnings: unchanged, and not scan status. */}
           <DiscoveryWarningNotice warnings={discoveryJobs?.[0]?.warnings} className="mb-6" />
 
@@ -740,12 +792,12 @@ export default function CostOptimizationPage() {
                     <div data-testid="empty-all-checks">
                       {/* Some resources couldn't be fully checked (run record unknown_resource_count): never "passed all
                           N checks", and no all-clear tick (C2, founder ruling 2). */}
-                      {runCounts.unknown > 0
+                      {runCounts.unknown > 0 || gapBody
                         ? <Clock size={28} className="text-ink-muted mb-3" aria-hidden="true" />
                         : <CheckCircle2 size={28} className="text-green-700 mb-3" aria-hidden="true" />}
-                      <h2 className="text-ui font-semibold text-slate-900 mb-2">{NOTHING_TO_ACT_ON}</h2>
+                      <h2 className="text-ui font-semibold text-slate-900 mb-2">{gapBody ? NOTHING_IN_WHAT_WAS_CHECKED : NOTHING_TO_ACT_ON}</h2>
                       <p className="text-ui text-ink-muted" data-testid="empty-all-checks-body">
-                        {runCounts.unknown > 0 ? nothingFoundSomeUncheckedBody(runCounts.unknown, uncheckedDetail) : nothingToActOnBody(runCounts.checksTotal)}
+                        {gapBody ?? (runCounts.unknown > 0 ? nothingFoundSomeUncheckedBody(runCounts.unknown, uncheckedDetail) : nothingToActOnBody(runCounts.checksTotal))}
                       </p>
                       <div className="flex flex-wrap gap-x-5 gap-y-1 mt-3">
                         {catalogLoaded && (
@@ -808,15 +860,18 @@ export default function CostOptimizationPage() {
                   {visibleRecommendations.length === 0 ? (
                     <p className="text-meta text-ink-muted" data-testid="filter-empty">{noFilterMatches(SEVERITY_ROWS.find((row) => row.key === severityFilter)?.label ?? severityFilter)}</p>
                   ) : visibleRecommendations.map((rec) => {
-                    const rule = ruleByIssue.get(rec.issue);
+                    const rule = ruleByIssue.get(checkIssueOf(rec.issue));
+                    const signals = signalsOf(rec);
+                    const history = isRightsizingFinding(rec) ? rightsizingHistoryOf(rec) : null;
                     const service = rule?.service ?? rec.resourceType;
-                    const foundOn = foundDate(rec.createdAt);
-                    const meta = [foundOn && found(foundOn), rule?.name].filter(Boolean).join(' · ');
+                    const foundOn = history ? history.foundOn : foundDate(rec.createdAt);
+                    const meta = [foundOn && found(foundOn), history?.backOn && backOn(history.backOn), rule?.name].filter(Boolean).join(' · ');
                     return (
                       <article key={rec.id} className="bg-white rounded-xl p-4 sm:p-5 border border-slate-200 min-w-0" data-testid="opportunity-card">
                         <div className="flex flex-wrap items-center gap-2 mb-2">
                           {rec.severity && <SeverityBadge {...severityToBadge(rec.severity)} />}
                           {service && <span className="bg-slate-100 text-ink-muted text-label font-medium px-2 py-0.5 rounded-full" data-testid="service-chip">{service}</span>}
+                          {signals?.disagree && <span className="bg-amber-50 text-ink-warning text-label font-semibold px-2 py-0.5 rounded-full" data-testid="checks-disagree">{CHECKS_DISAGREE}</span>}
                         </div>
                         <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_auto] gap-x-4 gap-y-2 items-start">
                           <div className="min-w-0">
@@ -827,7 +882,9 @@ export default function CostOptimizationPage() {
                                 <span key={index}>{index > 0 && ' · '}<span>{part}</span></span>
                               ))}
                             </p>
-                            {rec.description && <p className="text-meta text-ink-muted leading-relaxed mt-2">{displayDescription(rec.description)}</p>}
+                            {history?.reopened && <p className="text-meta font-semibold text-slate-700 mt-2" data-testid="reopened-line">{history.reopened}</p>}
+                            {rec.description && <p className="text-meta text-ink-muted leading-relaxed mt-2">{displayDescription(rec.description)}{showsAwsIdleFigure(rec) && ` ${IDLE_DEFAULT_NO_TOTAL}`}</p>}
+                            {signals && <SignalsBlock lines={signals.lines} />}
                           </div>
                           <OpportunitySavings rec={rec} />
                         </div>

@@ -1,3 +1,4 @@
+import { ISSUE_EC2_AWS_IDLE, ISSUE_EC2_RIGHTSIZING } from './aws-figure'
 import { LESS_THAN_ONE_CENT, NO_DOLLAR_ESTIMATE, type SavingsFigure } from './savings-basis'
 
 /**
@@ -28,6 +29,9 @@ export function hasLowActivityRuleIdentity(metadata: unknown): boolean {
 export function isLowActivityFinding(rec: { issue?: string | null; metadata?: Record<string, unknown> | null }): boolean {
   return rec.issue === IDLE_INSTANCE_ISSUE && hasLowActivityRuleIdentity(rec.metadata)
 }
+
+/** The issue of the check that produced a finding: the EC2 rightsizing check writes two (the second for an instance only AWS reports idle). */
+export const checkIssueOf = (issue: string): string => (issue === ISSUE_EC2_AWS_IDLE ? ISSUE_EC2_RIGHTSIZING : issue)
 
 export function displayIssue(rec: { issue?: string | null; metadata?: Record<string, unknown> | null }): string | null {
   if (isLowActivityFinding(rec)) return LOW_ACTIVITY_DISPLAY_LABEL
