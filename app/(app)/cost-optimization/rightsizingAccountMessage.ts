@@ -1,5 +1,6 @@
 import { format, isSameDay } from 'date-fns'
 import { SEE_PLANS } from '@/lib/plan/tier-required'
+import type { OptimizationRuleCatalog } from '@/lib/services/cost-recommendations.service'
 import type { Ec2RightsizingAccountState } from '@/lib/types'
 import {
   COVERAGE_NOT_CHECKED, COVERAGE_NOT_RUNNING, COVERAGE_PLAN, COVERAGE_RETRY, COVERAGE_WAITING, HOLD_REASON_TEXT, NON_OWNER_SOONER,
@@ -99,3 +100,23 @@ const COVERAGE_NOTE: Readonly<Record<Ec2RightsizingAccountState['messageKey'], s
 
 /** The Coverage card's note, or null. None during a billing hold: nothing there may point a paying customer at a plan (amendment 6). */
 export const rightsizingCoverageNote = (state: Ec2RightsizingAccountState): string | null => (state.planHold ? null : COVERAGE_NOTE[state.messageKey])
+
+/**
+ * The rule catalog during a billing hold: EC2 rightsizing neither listed nor counted (founder ruling on8-3). The server
+ * leaves it out too, but the page keeps a catalog longer than the statistics that carry the hold, so one fetched
+ * before the hold began can still hold the check.
+ */
+export function catalogDuringHold(catalog: OptimizationRuleCatalog, state: Ec2RightsizingAccountState | null | undefined): OptimizationRuleCatalog {
+  const held = state?.planHold ? catalog.rules.find((rule) => rule.id === 'ec2_rightsizing' && rule.status === 'implemented') : undefined
+  if (!held) return catalog
+  const { summary } = catalog
+  return {
+    rules: catalog.rules.filter((rule) => rule !== held),
+    summary: {
+      ...summary,
+      totalRules: summary.totalRules - 1,
+      implementedCount: summary.implementedCount - 1,
+      services: summary.services.map((s) => (s.service === held.service ? { ...s, implementedCount: s.implementedCount - 1, totalCount: s.totalCount - 1 } : s)),
+    },
+  }
+}

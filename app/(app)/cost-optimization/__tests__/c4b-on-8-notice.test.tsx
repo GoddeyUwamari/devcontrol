@@ -9,7 +9,9 @@ vi.mock('@/lib/hooks/use-current-role', () => ({ useCurrentRole: () => env.role 
 vi.mock('next/link', () => ({ default: ({ href, children, ...rest }: any) => <a href={href} {...rest}>{children}</a> }))
 
 import { RightsizingNotice } from '../RightsizingNotice'
-import { rightsizingCoverageNote, rightsizingNotice } from '../rightsizingAccountMessage'
+import { getOptimizationRuleSummary, getOptimizationRules } from '../../../../backend/src/config/optimization-rules'
+import type { OptimizationRuleCatalog } from '@/lib/services/cost-recommendations.service'
+import { catalogDuringHold, rightsizingCoverageNote, rightsizingNotice } from '../rightsizingAccountMessage'
 import locked from './c4b-on-8-locked-strings.json'
 
 const L = locked.mock
@@ -114,6 +116,16 @@ describe('a billing hold', () => {
     expect(screen.getByTestId('rightsizing-notice-text').textContent).toBe(L['n-plan'][0])
     expect(page.textContent).not.toMatch(/paused|See plans|move to Pro/)
     expect(screen.queryByRole('link')).toBeNull()
+  })
+  it('the catalog leaves EC2 rightsizing out, with the server\'s own counts for the checks left (on8-3)', () => {
+    const catalogOf = (rules: ReturnType<typeof getOptimizationRules>) => ({ rules, summary: getOptimizationRuleSummary(rules) }) as unknown as OptimizationRuleCatalog
+    const on = getOptimizationRules().map((rule) => (rule.id === 'ec2_rightsizing' ? { ...rule, status: 'implemented' as const } : rule))
+    const catalog = catalogOf(on)
+    for (const planHold of ['payment', 'subscription_inactive'] as const) expect(catalogDuringHold(catalog, held(planHold))).toEqual(catalogOf(on.filter((rule) => rule.id !== 'ec2_rightsizing')))
+    for (const value of [BASE, null, undefined]) expect(catalogDuringHold(catalog, value)).toBe(catalog)
+    // Only planned, as with the gate off: unchanged.
+    const planned = catalogOf(getOptimizationRules())
+    expect(catalogDuringHold(planned, held('payment'))).toBe(planned)
   })
   it('nothing until the plan is known: the sentence names it', () => {
     env.isKnown = false

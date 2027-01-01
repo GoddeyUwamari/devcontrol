@@ -49,7 +49,7 @@ const ok = (data: unknown, extra: Record<string, unknown> = {}) => ({ success: t
 const RULES = [
   ['ec2_idle', 'EC2', 'Low-activity EC2 instances', 'Idle Instance'], ['s3_lifecycle', 'S3', 'S3 lifecycle rules', 'S3 Lifecycle Optimization'], ['ec2_rightsizing', 'EC2', 'EC2 rightsizing', 'EC2 Rightsizing'],
 ].map(([id, service, name, issue]) => ({ id, service, name, issue, detail: 'detail', status: 'implemented', configurable: false, parameters: [] }))
-const CATALOG = { rules: RULES, summary: { totalRules: 3, implementedCount: 3, plannedCount: 0, services: ['EC2', 'S3'].map((service) => ({ service, displayName: service, implementedCount: 1, plannedCount: 0, totalCount: 1 })) } }
+const CATALOG = { rules: RULES, summary: { totalRules: 3, implementedCount: 3, plannedCount: 0, services: [['EC2', 2], ['S3', 1]].map(([service, count]) => ({ service, displayName: service, implementedCount: count, plannedCount: 0, totalCount: count })) } }
 type Check = Record<string, unknown>
 /** The run's checks: `rightsizing` over a check that read AWS's records in full; null for a run without it. */
 const checks = (rightsizing: Check | null, s3: Check = {}) => [
@@ -316,6 +316,32 @@ describe('the account notice and the disclaimer', () => {
     const { container } = await open({ [STATS]: stats(0, { ec2_rightsizing: { ...BLOCK, entitled: false, readiness: null, messageKey: 'plan', planHold, hiddenFindings: true } }) })
     expect(text('rightsizing-notice-text')).toMatch(/^This feature is paused because/)
     expect(container.textContent).not.toMatch(/See plans|move to Pro|on Pro and above|Pro plan/)
+  })
+  describe('the Coverage card during a billing hold (on8-3), from a catalog fetched before it began', () => {
+    const held = (planHold: string | null) => stats(0, { ec2_rightsizing: { ...BLOCK, entitled: planHold === null, readiness: planHold ? null : 'available', messageKey: planHold ? 'plan' : 'available', planHold } })
+    const names = () => within(screen.getByTestId('check-names')).getAllByRole('listitem').map((item) => item.textContent)
+    it.each(['payment', 'subscription_inactive'])('%s: EC2 rightsizing is neither listed nor counted', async (planHold) => {
+      await open({ [STATS]: held(planHold) })
+      expect(text('coverage-card-line')).toBe('AWS cost optimization · 2 active checks')
+      expect(text('coverage-services-line')).toBe('EC2 · S3')
+      expect(text('coverage-rightsizing-note')).toBeNull()
+      expect(text('coverage-line')).toBe('2 active checks across EC2 · S3.')
+      expect(names()).toEqual(['Low-activity EC2 instances', 'S3 lifecycle rules'])
+      expect(text('checks-count-note')).toMatch(/^2 active checks/)
+      expect(text('checks-section')).not.toMatch(/rightsizing/i)
+    })
+    it('a service with no other check is not listed either', async () => {
+      const rules = RULES.filter((rule) => rule.id !== 'ec2_idle')
+      const services = ['EC2', 'S3'].map((service) => ({ service, displayName: service, implementedCount: 1, plannedCount: 0, totalCount: 1 }))
+      await open({ [STATS]: held('payment'), '/api/cost-recommendations/optimization-rules': ok({ rules, summary: { totalRules: 2, implementedCount: 2, plannedCount: 0, services } }) })
+      expect(text('coverage-card-line')).toBe('AWS cost optimization · 1 active check')
+      expect(text('coverage-services-line')).toBe('S3')
+    })
+    it('no hold: listed and counted', async () => {
+      await open({ [STATS]: held(null) })
+      expect(text('coverage-card-line')).toBe('AWS cost optimization · 3 active checks')
+      expect(names()).toContain('EC2 rightsizing')
+    })
   })
   it('the disclaimer names AWS\'s estimates where there can be any', async () => {
     const { container } = await open()

@@ -39,7 +39,7 @@ import { DiscoveryWarningNotice } from '@/components/aws/discovery-warning-notic
 import { ConnectAwsHeaderButton, HeaderActionLoading, NotConnectedCard, NotConnectedLoading, UnmeasuredValue } from '@/components/aws/not-connected';
 import { AwsFigureHeadline, AwsFigureUnderEstimate, SignalsBlock, isRightsizingFinding, rightsizingHistoryOf, signalsOf } from './AwsEvidence';
 import { RightsizingNotice } from './RightsizingNotice';
-import { rightsizingCoverageNote } from './rightsizingAccountMessage';
+import { catalogDuringHold, rightsizingCoverageNote } from './rightsizingAccountMessage';
 import { emptyGapOf, noRecommendationOf } from './rightsizingRun';
 import {
   CHECKS_DISAGREE,
@@ -300,7 +300,7 @@ export default function CostOptimizationPage() {
   // checks are implemented vs planned. This is code-defined backend metadata,
   // not org-scoped AWS data, so it changes rarely; a long staleTime avoids
   // needless refetches.
-  const { data: ruleCatalog = EMPTY_RULE_CATALOG, isLoading: rulesLoading, isError: rulesError } = useQuery({
+  const { data: servedRuleCatalog = EMPTY_RULE_CATALOG, isLoading: rulesLoading, isError: rulesError } = useQuery({
     queryKey: ['optimization-rules'],
     queryFn: costRecommendationsService.getOptimizationRules,
     staleTime: 5 * 60_000,
@@ -318,6 +318,7 @@ export default function CostOptimizationPage() {
     enabled: !isDemoActive,
   });
   const checksRegionLine = costChecksRegionLine(servicesCoverage?.multi_region);
+  const ruleCatalog = catalogDuringHold(servedRuleCatalog, stats?.ec2Rightsizing);
   const implementedRules = ruleCatalog.rules.filter((rule) => rule.status === 'implemented');
   const plannedRules = ruleCatalog.rules.filter((rule) => rule.status === 'planned');
 
