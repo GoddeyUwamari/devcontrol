@@ -26,7 +26,7 @@ export default function ResourceDiscoveryPage() {
     { icon: Tag, title: 'Smart Tag Management', desc: 'Find every untagged resource instantly. Enforce tagging policies, auto-tag by environment or team, and generate compliance reports for finance and security.' },
     { icon: Filter, title: 'Powerful Search & Filtering', desc: 'Find any resource in seconds by type, tag, region, cost, health status, or custom attribute. Natural language search powered by AI.' },
     { icon: RefreshCw, title: 'Real-time Inventory Sync', desc: 'Resource inventory updates in real time as your infrastructure changes. Always accurate — no stale data, no manual refresh required.' },
-    { icon: Database, title: 'Resource Relationship Mapping', desc: 'See how every resource connects to every other. Understand blast radius before making changes and avoid accidental outages from hidden dependencies.' },
+    { icon: Database, title: 'Service Dependency Mapping', desc: 'Record how your services depend on each other, and check what relies on a service before you change it.' },
   ]
 
   const steps = [
@@ -317,7 +317,7 @@ export default function ResourceDiscoveryPage() {
               <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
                 {[
                   'Discover orphaned resources draining your budget',
-                  'Map resource dependencies before making changes',
+                  'Map service dependencies before making changes',
                   'Natural language search across your entire estate',
                   'Real-time sync — never work from stale inventory again',
                 ].map(point => (
