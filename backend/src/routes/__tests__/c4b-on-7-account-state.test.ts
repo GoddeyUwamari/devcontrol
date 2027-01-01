@@ -137,6 +137,14 @@ describe('/stats ec2_rightsizing', () => {
     expect(readiness).not.toHaveBeenCalled();
   });
 
+  it('Starter with a v1 role: no readiness and no update prompt, though the role alone gives one (ON-7 review, N-1)', async () => {
+    jest.replaceProperty(roleTemplate, 'OFFERED_ROLE_CONTRACT', 2);
+    await saved({ ...V2, contractVersion: 1, computeOptimizerRead: 'missing', denyExtras: 'missing' } as unknown as PolicyCompareResult);
+    expect(await block()).toMatchObject({ entitled: true, readiness: 'update_required', messageKey: 'update_connection', updatePrompt: true });
+    await onPlan('starter');
+    expect(await block()).toMatchObject({ entitled: false, readiness: null, messageKey: 'plan', updatePrompt: false, policyCheckedAt: null });
+  });
+
   describe('a plan that can\'t be read is unknown, never a lower plan (ON-7 review, L-2): no block, and the statistics still answer', () => {
     const planReads = { first: 'organizationHasEntitlement', second: 'getOrganizationEntitlement' } as const;
     it.each([
