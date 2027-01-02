@@ -200,9 +200,13 @@ export function DependenciesView({ organizationId }: { organizationId: string | 
     onEdit: (dep, opener) => openDialog({ kind: 'edit', dep }, opener),
     onDelete: (dep, opener) => openDialog({ kind: 'delete', dep }, opener),
   } : null
-  // A write nobody could confirm, until the list is next read: until then the page can't say nothing changed.
-  const [unconfirmedAt, setUnconfirmedAt] = useState<number | null>(null)
-  const unconfirmed = unconfirmedAt !== null && unconfirmedAt === listQuery.dataUpdatedAt
+  // After a write, confirmed or not, the page can't say that nothing changed until it has read both again.
+  const [written, setWritten] = useState<{ list: number; services: number } | null>(null)
+  const readSince = written === null || (listQuery.dataUpdatedAt !== written.list && servicesQuery.dataUpdatedAt !== written.services)
+  const noteWrite = () => {
+    const readAt = (key: readonly unknown[]) => queryClient.getQueryState(key)?.dataUpdatedAt ?? 0
+    setWritten({ list: readAt(dependencyKeys.list(organizationId)), services: readAt(dependencyKeys.services(organizationId)) })
+  }
 
   // ── First load ────────────────────────────────────────────────────────────
   const failed = listQuery.isError || servicesQuery.isError
@@ -264,7 +268,7 @@ export function DependenciesView({ organizationId }: { organizationId: string | 
         action={!sessionChanged && <button type="button" disabled={isRefreshing} onClick={refresh} className={buttonClass()}>Try again</button>}
       >
         {sessionChanged ? 'Your session switched to a different organization. Reload the page to see its dependencies.'
-          : unconfirmed ? 'Try loading them again.' : "Your recorded dependencies weren't changed. Try loading them again."}
+          : readSince ? "Your recorded dependencies weren't changed. Try loading them again." : 'Try loading them again.'}
       </CenteredMessage>
     )
   } else if (isFirstLoad) {
@@ -515,6 +519,7 @@ export function DependenciesView({ organizationId }: { organizationId: string | 
           organizationId={organizationId}
           services={services}
           onSaved={(message, saved) => {
+            noteWrite()
             notify(message)
             if (saved.kind !== 'delete') return
             // Its row, panel and buttons are about to go.
@@ -526,7 +531,7 @@ export function DependenciesView({ organizationId }: { organizationId: string | 
             dialogOpener.current = null
             setRoleLost(true)
           }}
-          onUnknown={() => setUnconfirmedAt(listQuery.dataUpdatedAt)}
+          onUnknown={noteWrite}
           onRefresh={refresh}
           onClose={() => setDialog(null)}
           onReturnFocus={() => { const opener = dialogOpener.current; if (opener?.isConnected) opener.focus(); else heading.current?.focus() }}

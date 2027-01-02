@@ -821,6 +821,29 @@ describe('changes from the page', () => {
     expect(toasts).toEqual([{ message: 'Dependency deleted: api-gateway → auth-service. Recorded in the audit log.', id: 'dependency-change' }])
     await waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveFocus())
   })
+  // 3br-4
+  it.each([
+    ['add', 'the list', 'post', async () => {
+      await press(button('Add dependency'))
+      const dialog = within(await screen.findByRole('dialog'))
+      fireEvent.change(dialog.getByLabelText('Service'), { target: { value: 'id-web-app' } })
+      fireEvent.change(dialog.getByLabelText('Depends on'), { target: { value: 'id-auth-service' } })
+      await press(dialog.getByRole('button', { name: 'Add dependency' }))
+    }],
+    ['edit', 'the list', 'put', async () => { await press(button('Edit dependency api-gateway → auth-service')); await press(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Save changes' })) }],
+    ['delete', 'the list', 'delete', deleteFirstRow],
+    ['delete', 'the services', 'delete', deleteFirstRow],
+  ] as const)('a confirmed %s, then %s cannot be read again: never says the dependencies were not changed', async (_kind, part, method, act_) => {
+    vi.spyOn(api, method).mockResolvedValue({ data: { success: true, data: ROWS[2], changed: true } } as never)
+    await show({ query: '?view=list' })
+    const down = () => { throw new AxiosError('Network Error', 'ERR_NETWORK') }
+    if (part === 'the list') server.list = down; else server.registered = down
+    await act_()
+    expect(await screen.findByText("Couldn't load your dependencies")).toBeInTheDocument()
+    expect(toasts[0].message).toMatch(/Recorded in the audit log\.$/)
+    expect(screen.getByRole('alert')).toHaveTextContent("Couldn't load your dependenciesTry loading them again.")
+    expect(document.body.textContent).not.toContain("weren't changed")
+  })
   it('an edit that changed nothing: one message, which does not mention the audit log', async () => {
     vi.spyOn(api, 'put').mockResolvedValue({ data: { success: true, data: ROWS[2], changed: false } } as never)
     await show({ query: '?view=list' })
