@@ -14,8 +14,8 @@
  * can only shorten a sentence, so a mis-cut fails the test; it cannot hide an
  * unlabelled claim.
  *
- * Settled items pass as they are: pricing "(RDS checks and rightsizing coming
- * soon)" carries the label in its sentence. The plan-catalog badge
+ * Settled items pass as they are: pricing "(rightsizing coming soon)"
+ * carries the label in its sentence. The plan-catalog badge
  * (lib/plan/plan-catalog.ts) and the /cost-optimization planned rules
  * (backend/src/config/optimization-rules.ts) are outside this scan's scope.
  */
@@ -140,7 +140,7 @@ describe('D-7: every rightsizing mention on customer pages is labelled', () => {
   it('the settled pricing line passes as it is', () => {
     expect(hits).toContainEqual(expect.objectContaining({
       file: 'app/(marketing)/pricing/page.tsx',
-      sentence: 'Automated cost checks across EC2, EBS, S3, Lambda and DynamoDB (RDS checks and rightsizing coming soon)',
+      sentence: 'Automated cost checks across EC2, EBS, RDS, S3, Lambda, DynamoDB, NAT Gateway, EKS and CloudWatch (rightsizing coming soon)',
     }))
   })
 })
