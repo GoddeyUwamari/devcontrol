@@ -227,7 +227,7 @@ describe('what happens to an alert afterwards', () => {
     expect((await events(o)).slice(1)).toEqual([`closed ${status}>closed aws_revised`, `reopened closed>${status}`]);
   });
 
-  // 90 days is how far back detection can still change a finding (FINDING_CAN_CHANGE_DAYS).
+  // 90 days is how far back a pass looks (FINDING_CAN_CHANGE_DAYS).
   it.each([11, 45, 90])('reopens when a day %i days ago counts again', async (ago) => {
     const o = await recording();
     const day = addDays(NOW.toISOString().slice(0, 10), -ago);
@@ -286,6 +286,21 @@ describe('what happens to an alert afterwards', () => {
     await finding(o, '2026-12-22', { service: 'Amazon RDS' });
     await pass(o);
     expect(await short(o)).toEqual(['12-25 12-26: active', '12-27: active', '12-21: closed (finding_resolved)', '12-22: active']);
+  });
+
+  it('a missed pass can end differently, as recorder.ts says: two alerts for one, or none for a finding settled meanwhile', async () => {
+    for (const [passInBetween, expected] of [[true, ['12-20 12-21: active']], [false, ['12-20: closed (finding_resolved)', '12-21: active']]] as const) {
+      const o = await recording();
+      await finding(o, '2026-12-20');
+      await pass(o);
+      await finding(o, '2026-12-21');
+      if (passInBetween) await pass(o);
+      await settle(o, '2026-12-20', 'resolved');
+      await finding(o, '2026-12-25');
+      await settle(o, '2026-12-25', 'resolved');
+      await pass(o);
+      expect([passInBetween, await short(o)]).toEqual([passInBetween, expected]);
+    }
   });
 
   it('an old open alert still follows its finding', async () => {

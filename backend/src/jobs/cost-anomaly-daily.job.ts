@@ -33,9 +33,10 @@ import { recordSpendAlerts } from '../services/spend-alerts/recorder';
  *     today (ok or failed). Otherwise ONE MONTHLY RECORD_TYPE x SERVICE read
  *     (credit-evidence.ts); a failed read is recorded failed and the evidence
  *     stays "unknown".
- *   - spend alerts (Alerts PR 1): one recording pass over what is stored, every
- *     day, whether or not detection ran (services/spend-alerts/recorder.ts). Its
- *     own switch, no AWS request, and its failure stops nothing here.
+ *   - spend alerts (Alerts PR 1): one recording pass over what is stored, also
+ *     when detection was skipped or failed, but not when the visit ended early
+ *     (services/spend-alerts/recorder.ts). Its own switch, no AWS request. Its
+ *     failure stops nothing here; at a locked table it gives up after 1 s.
  * So this job makes at most 1 trend read + 1 credit read per AWS account of a Pro
  * organization per UTC day (each billed per page, USD 0.01 a page).
  *

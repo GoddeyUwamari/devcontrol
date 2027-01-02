@@ -1,20 +1,28 @@
 /**
  * Records spend alerts for one workspace and AWS account (Alerts PR 1), from what
- * the detector and people have already stored. One pass compares the stored
- * findings with the stored alerts, so a repeated or missed pass does no harm:
- * the next one ends in the same state.
+ * the detector and people have already stored. One pass compares the findings as
+ * they are now with the stored alerts, so repeating it changes nothing, and the
+ * next pass catches up one that failed or never ran. What happened in between is
+ * not replayed, so a missed pass can end differently: two alerts where there
+ * would have been one (a day was settled before the day after it was recorded),
+ * or no alert for a High finding settled before the next pass.
  *
  * Runs AFTER detection, or a person's change to a finding, has committed, and in
  * a transaction of its own: whatever goes wrong here undoes neither. It never
- * throws. It makes no AWS request and sends nothing.
+ * throws, and gives up rather than wait long (LIMITS_SQL). It makes no AWS
+ * request and sends nothing.
  *
  *   1. The workspace is active, not the demo, and on an effective plan with spend
  *      anomalies (a payment hold lowers that plan). Otherwise nothing is recorded.
  *   2. Under the detector's own (workspace, account) lock, so passes and runs
  *      apply one after another.
  *   3. The first pass of an account only saves when recording started. Findings
- *      first detected before that never become alerts.
- *   4. Days already in an alert get the finding's latest figures. Then an alert
+ *      first detected before that never become alerts. A finding's time is when
+ *      its detection run began to write, so one stored by a run already under way
+ *      counts as before (al1-1, al1r-1). One from before stays out even if AWS
+ *      raises it to High later (al1r-2).
+ *   4. Days of an open alert, or of one with a day in the last 90 days, get the
+ *      finding's latest figures, if it can still be read. Then an alert
  *      whose days are all settled closes, and one DevControl had closed reopens
  *      when a day counts again. An alert a person resolved stays resolved.
  *   5. New High findings join an open alert next to them, or open a new one.
@@ -58,12 +66,12 @@ const PREFIX = '[spend-alerts]';
  * Limits of a pass's own transaction. While it waits it holds a pool connection
  * and the detector's lock for the account, and it can hold locks on the findings
  * it records: without a limit, one locked alert table stops detection, the daily
- * job and people's changes, and in the end uses up the pool. A pass can always
- * give up, because a later one does the work. They are per wait, per statement
- * and per idle moment, not for the whole pass.
+ * job and people's changes, and in the end uses up the pool. A pass that gives up
+ * changes nothing, and the next one catches up. The limits are per wait, per
+ * statement and per idle moment, not for the whole pass.
  *   lock       each wait for a lock, the active-workspace lock and the account
  *              lock included. 1 s: below the 2 s a request waits for a connection.
- *   statement  a statement that is slow without waiting for a lock.
+ *   statement  one whole statement, its waits included.
  *   idle       the process stopped between two statements: PostgreSQL then ends
  *              the session, and the pool drops the connection.
  */
@@ -163,7 +171,7 @@ async function compare(client: findings.Queryable, { organizationId, awsAccountI
   return counts;
 }
 
-/** One pass. Never throws: a failure is logged as a code, and the next pass does the work. */
+/** One pass. Never throws: a failure is logged as a code and changes nothing, and the next pass catches up (see the top). */
 export async function recordSpendAlerts(input: RecorderInput, overrides: Partial<RecorderDeps> = {}): Promise<RecordResult> {
   const deps = { ...defaults(), ...overrides };
   if (!deps.enabled()) return { outcome: 'off' };
@@ -192,7 +200,11 @@ export async function recordSpendAlerts(input: RecorderInput, overrides: Partial
   }
 }
 
-/** A pass in the background, for a request that has already done its own work: never on its connection, never delaying it. */
+/**
+ * A pass in the background, for a request that has already done its own work: never on
+ * its connection, and the request doesn't wait for it. A later change to a finding the
+ * pass is recording can wait for the pass, which gives up after 1 s at a locked table.
+ */
 export function recordSpendAlertsSoon(input: RecorderInput): void {
   if (!spendAlertRecordingEnabled()) return;
   requestContext.exit(() => { void recordSpendAlerts(input); });

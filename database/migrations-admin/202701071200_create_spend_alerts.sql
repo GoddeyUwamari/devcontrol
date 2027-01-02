@@ -1,23 +1,24 @@
 -- Migration: spend alerts, recording only (Alerts PR 1)
 --
 -- An alert is DevControl's own record that the spend-anomaly detector found a
--- High day: one alert per run of consecutive High days of one (workspace, AWS
--- account, service). It keeps its own copy of the figures it shows, because the
--- findings of an AWS account are hidden once another account replaces it.
+-- High day. Consecutive High days of one (workspace, AWS account, service) share
+-- an alert while it is open; two alerts are never merged. It keeps its own copy of
+-- the figures it shows, because the findings of an AWS account are hidden once
+-- another account replaces it.
 --
 -- ADMINISTRATIVE (database/migrations-admin/README.md): every object is created
 -- by postgres. Four tenant tables, row level security enabled AND forced:
 --   spend_alert_recording  when recording started, per workspace and AWS account.
 --                          The application can neither choose nor change the time.
 --   spend_alerts           one alert and its status.
---   spend_alert_days       the High days in an alert. A day is in one alert, ever.
+--   spend_alert_days       the days in an alert, High when recorded. A day is in one alert, ever.
 --   spend_alert_events     an alert's history, append-only.
 -- Each has one tenant policy, for every command. The three that hold an AWS account
--- also refuse a NEW row for one the workspace has no connection to (202701061300's
--- function). On INSERT only: an account's connection row can be overwritten or
--- removed, and people must still be able to acknowledge and resolve its alerts
--- (alp-6, al1-2). No row can be moved to another account: devcontrol may not
--- update aws_account_id.
+-- also refuse a NEW row for one the workspace has no connection row for, of any
+-- status: a disconnected account still counts (202701061300's function, al1r-3).
+-- On INSERT only: an account's connection row can be overwritten or removed, and
+-- people must still be able to acknowledge and resolve its alerts (alp-6, al1-2).
+-- No row can be moved to another account: devcontrol may not update aws_account_id.
 --
 -- There is deliberately NO policy on the CHOSEN account (founder decision alp-3):
 -- the application names one account, or explicitly all of them, in every read
@@ -131,7 +132,7 @@ CREATE INDEX spend_alerts_org_account_idx ON public.spend_alerts (organization_i
 CREATE INDEX spend_alerts_org_status_idx ON public.spend_alerts (organization_id, status);
 
 -- ---------------------------------------------------------------------------
--- The High days in each alert, with a copy of the finding's latest figures.
+-- The days in each alert, High when recorded, with a copy of the finding's latest figures.
 -- finding_status is the finding's own status when last compared.
 -- ---------------------------------------------------------------------------
 CREATE TABLE public.spend_alert_days (
@@ -230,9 +231,9 @@ REVOKE ALL ON SEQUENCE public.spend_alert_events_seq_seq FROM PUBLIC, devcontrol
 COMMENT ON TABLE public.spend_alert_recording IS
   '[202701071200_create_spend_alerts] When alert recording started, per workspace and AWS account. Findings first detected before it never become alerts.';
 COMMENT ON TABLE public.spend_alerts IS
-  '[202701071200_create_spend_alerts] One DevControl alert per run of consecutive High spend-anomaly days of one (workspace, AWS account, service).';
+  '[202701071200_create_spend_alerts] A DevControl alert: one or more consecutive spend-anomaly days, High when recorded, of one (workspace, AWS account, service).';
 COMMENT ON TABLE public.spend_alert_days IS
-  '[202701071200_create_spend_alerts] The High days in an alert, with a copy of their latest figures. A day is in one alert, ever.';
+  '[202701071200_create_spend_alerts] The days in an alert, High when recorded, with a copy of their latest figures. A day is in one alert, ever.';
 COMMENT ON TABLE public.spend_alert_events IS
   '[202701071200_create_spend_alerts] An alert''s history: event, actor (user or system), from, to, reason, time. Append-only.';
 

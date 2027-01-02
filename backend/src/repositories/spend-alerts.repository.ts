@@ -1,6 +1,7 @@
 /**
  * Every SQL statement on the spend-alert tables (admin migration
- * 202701071200_create_spend_alerts). Nothing else in the codebase names them.
+ * 202701071200_create_spend_alerts). No other application code names them, except
+ * the list of tables that are not AI evidence (services/ai/evidence/data-sources.ts).
  *
  * Every function takes a connection already tagged for `organizationId` (row
  * level security is forced on all four tables) and STILL names the organization
@@ -9,11 +10,12 @@
  * The database does not limit these tables to the chosen AWS account (founder
  * decision alp-3), so every function also takes the account: one account, or an
  * explicit ALL_ACCOUNTS where a read may cover them all. $1 is always the
- * organization and $2 the account. spend-alerts.static.test.ts fails for a
- * statement without both.
+ * organization and $2 the account. spend-alerts.static.test.ts accepts only the
+ * shapes of statement used here, each limited to both, and fails for any other: a
+ * new shape has to be added there.
  *
- * No DELETE anywhere, and the times alerts are recorded at are the database's:
- * the application role may do neither. Days and timestamps stay text, so no
+ * No DELETE anywhere, and no time of recording is given: the application role may
+ * neither delete nor choose when an alert was recorded. Days and timestamps stay text, so no
  * time zone shifts a day and no microsecond is lost.
  */
 import type { AlertFinding, AnomalyStatus, Queryable } from './cost-anomalies.repository';
@@ -65,8 +67,9 @@ export interface AlertDay {
 }
 
 /**
- * The account's alert days a finding can still change: those of an open alert, and
- * those from `since` on. Their alerts are locked until the transaction ends.
+ * Every day of the account's alerts that a finding can still close or reopen: the
+ * open ones, and those with a day from `since` on. The alerts are locked until the
+ * transaction ends.
  */
 export async function daysToCompare(client: Queryable, organizationId: string, awsAccountId: string, since: string): Promise<AlertDay[]> {
   const { rows } = await client.query(
@@ -125,7 +128,7 @@ export async function reopenAlert(client: Queryable, organizationId: string, aws
   );
 }
 
-/** A new active alert. This release sends no email, and the alert says so for good. */
+/** A new active alert. This release sends no email, and the alert says so. */
 export async function insertAlert(client: Queryable, organizationId: string, awsAccountId: string, service: string): Promise<string> {
   const { rows } = await client.query(
     `INSERT INTO spend_alerts (organization_id, aws_account_id, service, email_state) VALUES ($1, $2, $3, 'emails_off') RETURNING id::text AS id`,

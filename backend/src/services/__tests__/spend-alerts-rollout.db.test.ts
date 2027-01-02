@@ -2,7 +2,7 @@
  * Spend-alert recording around its migration (202701071200, Alerts PR 1), and with more
  * than one AWS account. Serial (jest.serial-files.js): it commits the rollback and the
  * migration, and takes off the key that allows one AWS connection per workspace; both are
- * put back. Everything runs as devcontrol. Cost Explorer is a fake; no AWS call is made.
+ * put back. The application's work runs as devcontrol. Cost Explorer is a fake; no AWS call is made.
  */
 const savedOptions = process.env.PGOPTIONS;
 process.env.PGOPTIONS = '-c role=devcontrol'; // read by node-pg when config/database builds its pool

@@ -18,7 +18,8 @@ export function spendAlertRecordingEnabled(env: NodeJS.ProcessEnv = process.env)
 }
 
 /**
- * How far back a finding's figures can still change: detection reads a 90-day
- * trend, so it can never revise, withdraw or re-qualify an older day.
+ * How far back a pass looks for a closed alert to reopen. Detection reads a 90-day
+ * trend and re-evaluates only the latest finished days in it, so it never revises,
+ * withdraws or re-qualifies an older day.
  */
 export const FINDING_CAN_CHANGE_DAYS = 90;

@@ -1,8 +1,10 @@
 /**
  * The rules of spend alerts (Alerts PR 1). Pure: no clock, no database.
  *
- *   - An alert covers a run of consecutive High days of one AWS account and
- *     service. A new day next to one of an active or acknowledged alert joins it.
+ *   - An alert covers consecutive days of one AWS account and service that were
+ *     High when recorded. A new day next to one of an active or acknowledged alert
+ *     joins it, unless AWS has revised that day away. Two alerts are never merged:
+ *     a day between them joins the earlier.
  *   - DevControl closes an alert only when EVERY day in it is settled: resolved,
  *     marked as not an anomaly, or withdrawn because AWS revised the figures
  *     (founder decision alp-4).

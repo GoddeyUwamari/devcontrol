@@ -21,7 +21,7 @@ import { DetectionDeps, DetectionResult, runDetection } from './detector';
 
 export interface PiggybackDeps extends DetectionDeps {
   enabled: () => boolean;
-  /** Records spend alerts from what the run stored (Alerts PR 1). Does nothing while its own switch is off; never throws. */
+  /** After a run that succeeded: records spend alerts from everything stored (Alerts PR 1). Does nothing while its own switch is off; never throws. */
   recordAlerts: typeof recordSpendAlerts;
   /** Called with each finished background run (tests wait on it). */
   onDone?: (result: DetectionResult | { outcome: 'not_entitled' } | { outcome: 'error' }) => void;
