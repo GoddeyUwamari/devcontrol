@@ -421,6 +421,54 @@ describe('the graph keeps the view the person has', () => {
     expect(whole('queue-worker')).toBe(true)
     expect(flow.view).toEqual({ x: x - 74 - 12, y: 10, zoom: 1 })
   })
+
+  // 3bh-2
+  const CHAIN = Array.from({ length: 24 }, (_, i) => `link-${String(i).padStart(2, '0')}`)
+  const showChain = async () => {
+    server.registered = () => CHAIN.map((n) => registered(n))
+    server.list = () => CHAIN.slice(1).map((n, i) => depRow(`c${i}`, CHAIN[i], n))
+    await show()
+    await screen.findByTestId('whole-graph')
+    await settle()
+  }
+  /** Outwards from the middle: each is beside what is visible, or far from it. */
+  const ROUTE = [3, 7, 0, 9, 12, 5, 16, 20, 2, 23].map((i) => CHAIN[i])
+  const byKeyboard = () => {
+    const matches = Element.prototype.matches
+    vi.spyOn(Element.prototype, 'matches').mockImplementation(function (this: Element, selector: string) { return selector === ':focus-visible' ? this === document.activeElement : matches.call(this, selector) })
+  }
+  it.each(['click', 'Tab'])('many services in a row with the panel open (%s): never below half the first zoom, each one whole, and closing gives the first view back', async (how) => {
+    await showChain()
+    const mine = { x: 30, y: 40, zoom: 1 }
+    flow.view = mine
+    await press(box(ROUTE[0]))
+    await resize({ width: 880, height: 472 })
+    if (how === 'Tab') byKeyboard()
+    let smallest = 1
+    for (const name of ROUTE) {
+      if (how === 'Tab') await act(async () => { box(name).focus() })
+      await press(box(name))
+      expect(whole(name), name).toBe(true)
+      smallest = Math.min(smallest, flow.view.zoom)
+      expect(smallest, name).toBeGreaterThanOrEqual(0.5)
+    }
+    await press(button('Close panel'))
+    await resize({ width: 1200, height: 472 })
+    expect(flow.view).toEqual(mine)
+  })
+  it('zoomed by hand on the way: that view is the new start, for the limit and for closing', async () => {
+    await showChain()
+    flow.view = { x: 30, y: 40, zoom: 1 }
+    await press(box(ROUTE[0]))
+    await press(box(ROUTE[3]))
+    expect(flow.view.zoom).toBeLessThan(1)
+    const byHand = { x: 20, y: 40, zoom: 0.4 }
+    flow.view = byHand
+    for (const name of ROUTE) { await press(box(name)); expect(flow.view.zoom).toBeGreaterThanOrEqual(0.2) }
+    expect(flow.view.zoom).toBeLessThan(0.4)
+    await press(button('Close panel'))
+    expect(flow.view).toEqual(byHand)
+  })
 })
 
 describe('service panel', () => {

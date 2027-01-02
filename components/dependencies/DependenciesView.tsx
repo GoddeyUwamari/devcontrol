@@ -181,10 +181,15 @@ export function DependenciesView({ organizationId }: { organizationId: string | 
   const selectService = useCallback((id: string) => select({ service: id, dependency: null }), [select])
   const openService = useCallback((id: string) => select({ service: id, dependency: null, details: true }), [select])
   const openDependency = useCallback((id: string) => select({ dependency: id }), [select])
+  const returningFocus = useRef(false)
   const closePanel = useCallback(() => {
     change({ dependency: null, details: false, ...((!large || whole) && !phone && { service: null }) })
     const opener = panelOpener.current?.element
-    requestAnimationFrame(() => { if (opener?.isConnected) opener.focus(); else document.querySelector<HTMLElement>(`[aria-controls=${PANEL_ID}][aria-selected=true]`)?.focus() })
+    requestAnimationFrame(() => {
+      returningFocus.current = true
+      if (opener?.isConnected) opener.focus(); else document.querySelector<HTMLElement>(`[aria-controls=${PANEL_ID}][aria-selected=true]`)?.focus()
+      returningFocus.current = false
+    })
   }, [change, large, whole, phone])
 
   // With the keyboard, or from a control that is now gone, the focus moves into the panel.
@@ -363,6 +368,7 @@ export function DependenciesView({ organizationId }: { organizationId: string | 
         centerLoop={loopInGraph ? loopShown : 0}
         caption={caption}
         graphRef={graphRef}
+        returningFocus={returningFocus}
         onSelectService={selectService}
         onSelectDependency={openDependency}
       />

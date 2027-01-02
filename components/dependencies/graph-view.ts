@@ -6,7 +6,7 @@ export interface Box extends Size { x: number; y: number }
 /** Kept free between a service and the edge, where the view has to move. */
 const MARGIN = 12
 
-/** How much smaller the graph may get to show the selected service beside the others. Further than that, it is shown instead of them. */
+/** How much smaller than before the panel opened the graph may get to show services beside the selected one. Further than that, it is shown instead of them. */
 const SMALLEST = 0.5
 
 const edges = (b: Box, view: View) => ({
@@ -43,12 +43,15 @@ export const showBox = (box: Box, view: View, size: Size): View => fit([box], vi
  * The view for a graph area that changed size, as it does when the panel beside
  * it opens, or where a service was `selected`. Every service that was wholly
  * visible in `before` still is, and so is the selected one. If they don't fit
- * together, the selected one wins. With nothing to do it is the same view.
+ * together at half of `startZoom`, the zoom from before the panel opened, the
+ * selected one wins. With nothing to do it is the same view.
  */
-export function keepInView(boxes: Box[], before: { view: View; size: Size }, size: Size, selected?: Box): View {
+export function keepInView(boxes: Box[], before: { view: View; size: Size }, size: Size, selected?: Box, startZoom = before.view.zoom): View {
   const visible = boxes.filter((b) => isWhole(b, before.view, before.size))
-  const kept = fit(visible, before.view, size)
+  const smallest = startZoom * SMALLEST
+  const all = fit(visible, before.view, size)
+  const kept = all.zoom >= smallest ? all : before.view
   if (!selected || isWhole(selected, kept, size)) return kept
   const together = fit([...visible, selected], before.view, size)
-  return together.zoom >= kept.zoom * SMALLEST ? together : showBox(selected, kept, size)
+  return together.zoom >= smallest ? together : showBox(selected, kept, size)
 }

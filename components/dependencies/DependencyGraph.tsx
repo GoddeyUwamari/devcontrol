@@ -33,6 +33,8 @@ export interface DependencyGraphProps {
   /** What the picture is of, for the exports. */
   caption: string
   graphRef: React.RefObject<HTMLDivElement | null>
+  /** True while the page gives the focus back after closing the panel: the view from before is back, and stays. */
+  returningFocus: React.RefObject<boolean>
   onSelectService: (id: string) => void
   onSelectDependency: (id: string) => void
 }
@@ -103,7 +105,7 @@ export function DependencyGraph(props: DependencyGraphProps) {
 }
 
 function WholeGraph({
-  dependencies, allDependencies, services, unlinked, selectedService, selectedDependency, loop, centerLoop, caption, graphRef, onSelectService, onSelectDependency,
+  dependencies, allDependencies, services, unlinked, selectedService, selectedDependency, loop, centerLoop, caption, graphRef, returningFocus, onSelectService, onSelectDependency,
 }: DependencyGraphProps) {
   const { zoomIn, zoomOut, fitView, getViewport, setViewport, setCenter } = useReactFlow()
   const canvasRef = useRef<HTMLDivElement>(null)
@@ -140,8 +142,13 @@ function WholeGraph({
   // Fits when what is drawn changes, or Show in graph asks for the loop. Nothing else moves it: not a selection, a dialog, or the same data read again.
   const drawnKey = JSON.stringify([nodes.map((n) => [n.id, n.position.x, n.position.y]), edges.map((e) => [e.id, e.source, e.target])])
   const fitted = useRef<{ drawnKey: string; centerLoop: number }>(null)
-  /** The view from before the panel opened or the area changed size, and the one it was given then. */
-  const moved = useRef<{ from: { view: View; size: Size }; to: View }>(null)
+  /** The view from before the panel opened or the area changed size, its zoom when the panel opened, and the view it was given last. */
+  const moved = useRef<{ from: { view: View; size: Size }; startZoom: number; to: View }>(null)
+  /** That record, unless the person has zoomed or moved the graph since. */
+  const unmoved = useCallback((view: View) => {
+    const to = moved.current?.to
+    return to && to.x === view.x && to.y === view.y && to.zoom === view.zoom ? moved.current : null
+  }, [])
   const latest = useRef({ nodes, loop, selectedService, selection: selectedService ?? selectedDependency })
   useEffect(() => { latest.current = { nodes, loop, selectedService, selection: selectedService ?? selectedDependency } })
   useEffect(() => {
@@ -172,13 +179,15 @@ function WholeGraph({
     if (!before || !fitted.current || !size.width || !size.height) return
     if (before.selection === selection && before.size.width === size.width && before.size.height === size.height) return
     const view = getViewport()
-    const ours = moved.current
-    const from = ours && ours.to.x === view.x && ours.to.y === view.y && ours.to.zoom === view.zoom ? ours.from : { view, size: before.size }
+    const ours = unmoved(view)
+    const from = ours?.from ?? { view, size: before.size }
+    const startZoom = ours && before.selection ? ours.startZoom : view.zoom
     const selected = nodes.find((n) => n.id === selectedService)
-    const to = keepInView(nodes.map(boxOf), selection ? { view, size: before.size } : from, size, selected && boxOf(selected))
-    moved.current = { from, to }
+    // The limit is for going from service to service: with nothing selected, every visible service stays.
+    const to = keepInView(nodes.map(boxOf), selection ? { view, size: before.size } : from, size, selected && boxOf(selected), selection ? startZoom : 0)
+    moved.current = { from, startZoom, to }
     if (to.x !== view.x || to.y !== view.y || to.zoom !== view.zoom) void setViewport(to)
-  }, [getViewport, setViewport])
+  }, [getViewport, setViewport, unmoved])
   useEffect(settle, [settle, selectedService, selectedDependency])
   useEffect(() => {
     if (!canvasRef.current || typeof ResizeObserver === 'undefined') return
@@ -192,12 +201,15 @@ function WholeGraph({
     const box = (event.target as HTMLElement).closest<HTMLElement>('[data-service-box]')
     const node = nodes.find((n) => n.id === box?.dataset.serviceBox)
     const canvas = canvasRef.current
-    if (!box || !node || !canvas || !box.matches(':focus-visible')) return
+    if (!box || !node || !canvas || returningFocus.current || !box.matches(':focus-visible')) return
     const view = getViewport()
     const to = showBox(boxOf(node), view, { width: canvas.clientWidth, height: canvas.clientHeight })
     if (to === view) return
+    const ours = unmoved(view)
     if (view.zoom < READABLE_ZOOM) void setCenter(node.position.x + NODE.width / 2, node.position.y + NODE.height / 2, { zoom: READABLE_ZOOM })
     else void setViewport(to)
+    // With the panel open, Tab is a way to the next service, not a move by hand.
+    if (ours && latest.current.selection) ours.to = getViewport()
   }
 
   return (

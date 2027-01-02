@@ -57,3 +57,21 @@ describe('the selected service (3bf-7)', () => {
     expect(showBox(boxes[2], { x: 100, y: 5, zoom: 1 }, area)).toEqual({ x: 40, y: 5, zoom: 1 })
   })
 })
+
+describe('from service to service (3bh-2)', () => {
+  const area = { width: 800, height: 400 }
+  const far = { x: 5000, y: 100, width: 148, height: 48 }
+  it('never below half the zoom from before the panel opened, whatever the zoom is now', () => {
+    const before = { view: { x: 10, y: 50, zoom: 0.55 }, size: area }
+    // 0.55 to 0.49 would fit them all, and is less than half of 1.
+    const next = { x: 1436, y: 100, width: 148, height: 48 }
+    expect(keepInView([...boxes, next], before, area, next, 1)).toEqual({ x: 800 - 12 - 1584 * 0.55, y: 50, zoom: 0.55 })
+    expect(keepInView([...boxes, next], before, area, next, 0.9).zoom).toBeCloseTo((800 - 24) / 1584)
+    expect(keepInView([...boxes, far], before, area, far, 1).zoom).toBe(0.55)
+  })
+  it('a smaller area cannot take it below half either: the selected one wins', () => {
+    const size = { width: 380, height: 400 }
+    const view = keepInView(boxes, { view: { x: 10, y: 50, zoom: 0.55 }, size: area }, size, boxes[2], 1)
+    expect(view).toEqual({ x: 380 - 12 - 748 * 0.55, y: 50, zoom: 0.55 })
+  })
+})
