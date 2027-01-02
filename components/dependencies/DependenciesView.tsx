@@ -336,7 +336,7 @@ export function DependenciesView({ organizationId }: { organizationId: string | 
     const outside = unlinked.length - (focusUnlinked ? 1 : 0)
     const unlinkedNote = outside > 0 && !loopInGraph && (view === 'graph' || (large && !phone)) && (
       <span>
-        {plural(outside, focusUnlinked ? 'other service' : 'service', focusUnlinked ? 'other services' : 'services')} without dependencies{unlinkedShown ? '' : large && !phone ? ` ${outside === 1 ? 'is' : 'are'} in the list but not the graph` : ` ${outside === 1 ? "isn't" : "aren't"} in the graph`} ·{' '}
+        {plural(outside, focusUnlinked ? 'other service' : 'service', focusUnlinked ? 'other services' : 'services')} without dependencies{unlinkedShown ? '' : large && !phone ? ` ${outside === 1 ? 'is' : 'are'} in the list but not the graph` : ` ${outside === 1 ? "isn't" : "aren't"} in the graph`}{/* On a phone the button can wrap below, and would leave a dot at the end of the line. */}{phone ? ' ' : ' · '}
         <button type="button" onClick={unlinkedShown ? hideUnlinked : showUnlinked} className={cn(LINK, phone && 'min-h-11')}>{unlinkedShown ? 'Hide' : large && !phone ? 'Show all in graph' : 'Show all'}</button>
       </span>
     )

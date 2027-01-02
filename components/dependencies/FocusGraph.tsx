@@ -105,7 +105,7 @@ export function FocusGraph({ service, dependencies, allDependencies, loop, phone
           </div>
         </div>
       </div>
-      {!phone && <p className={cn('m-0 pb-3.5 pr-4 text-meta text-ink-muted', CLEAR_OF_LIVE_LABEL)}>Select a neighbor to show its dependencies.</p>}
+      {!phone && <p className={cn('m-0 pb-3.5 pr-4 text-right text-meta text-ink-muted', CLEAR_OF_LIVE_LABEL)}>Select a neighbor to show its dependencies.</p>}
     </section>
   )
 }

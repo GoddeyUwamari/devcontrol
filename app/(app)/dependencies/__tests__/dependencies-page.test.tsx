@@ -778,7 +778,10 @@ describe('above 50 services', () => {
   it('the hint under one service is clear of the live label (3br-8 N2)', async () => {
     server.registered = () => manyServices(60)
     await show({ query: '?view=graph' })
-    expectClearOfLiveLabel(screen.getByText('Select a neighbor to show its dependencies.'))
+    const hint = screen.getByText('Select a neighbor to show its dependencies.')
+    expectClearOfLiveLabel(hint)
+    // 3bf-5c: where the full graph's legend is.
+    expect(hint).toHaveClass('text-right', 'pr-4')
   })
   it.each([
     [53, '43 other services without dependencies are in the list but not the graph'],
@@ -893,6 +896,12 @@ describe('on a phone', () => {
     expect(title).toHaveTextContent(`and its direct neighbors · matching “${long}”`)
     expect(title).toHaveClass('[overflow-wrap:anywhere]')
   })
+  it.each(['?service=id-api-gateway&details=1', '?dependency=d6'])('a details page (%s): the name is clear of the focus ring around the back arrow (3bf-5b)', async (query) => {
+    await show({ phone: true, query })
+    // The ring ends 4 px outside the button: gap-1 put the name right at it.
+    const gap = [...(await screen.findByRole('button', { name: 'Back to dependencies' })).parentElement!.classList].map((c) => /^gap-(\d+)$/.exec(c)?.[1]).find(Boolean)
+    expect(Number(gap) * 4).toBeGreaterThanOrEqual(12)
+  })
   it('a card opens the dependency as a page of its own; Back closes it', async () => {
     await show({ phone: true })
     await press(screen.getByRole('button', { name: /^api-gateway → auth-service/ }))
@@ -908,6 +917,8 @@ describe('on a phone', () => {
     expect(screen.getByText('Each arrow points to the service depended on. Tap a neighbor to show its dependencies.')).toBeInTheDocument()
     await press(button('Show all'))
     expect(within(screen.getByRole('list', { name: 'Services' })).getAllByRole('listitem')).toHaveLength(2)
+    // 3bf-5a: no dot that could end a line on its own.
+    expect(screen.getByText(/without dependencies/, { selector: 'span' }).textContent).toBe('2 services without dependencies Hide')
     // 3br-7: under the title, above the graph, at full width.
     const hint = screen.getByText(/^Each arrow points/)
     expect(hint.previousElementSibling).toHaveTextContent(/^api-gateway and its direct neighbors$/)
@@ -918,6 +929,7 @@ describe('on a phone', () => {
     await press(button('Hide'))
     expect(screen.queryByRole('list', { name: 'Services' })).not.toBeInTheDocument()
     expect(button('Show all')).toBeInTheDocument()
+    expect(screen.getByText(/without dependencies/, { selector: 'span' }).textContent).toBe("2 services without dependencies aren't in the graph Show all")
     await press(button('See api-gateway details'))
     const page = await screen.findByRole('dialog', { name: 'api-gateway' })
     expect(page).toHaveTextContent('2 services depend directly on api-gateway')

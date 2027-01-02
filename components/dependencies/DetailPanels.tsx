@@ -36,7 +36,7 @@ function PhonePage({ title, onClose, footer, children }: { title: string; onClos
           onOpenAutoFocus={(e) => { e.preventDefault(); back.current?.focus() }}
           className="fixed inset-0 z-50 flex flex-col bg-white text-ui text-ink outline-none"
         >
-          <header className="flex min-h-14 shrink-0 items-center gap-1 border-0 border-b border-solid border-[#E2E8F0] px-2">
+          <header className="flex min-h-14 shrink-0 items-center gap-3 border-0 border-b border-solid border-[#E2E8F0] px-2">
             <button ref={back} type="button" aria-label="Back to dependencies" onClick={onClose} className={ICON_BUTTON}><Icon name="back" size={20} /></button>
             <DialogPrimitive.Title className="m-0 min-w-0 py-2 text-body font-semibold [overflow-wrap:anywhere]">{title}</DialogPrimitive.Title>
           </header>
