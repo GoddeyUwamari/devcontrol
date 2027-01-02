@@ -39,7 +39,7 @@ const NOTICE = 'flex flex-wrap items-start gap-2.5 rounded-[10px] border border-
 
 /** One message at a time, in the design's dark style. */
 const notify = (message: string) =>
-  toast(message, { id: 'dependency-change', className: '!rounded-[10px] !border-0 !bg-[#0F172A] !text-ui !text-white [overflow-wrap:anywhere]' })
+  toast(message, { id: 'dependency-change', className: '!rounded-[10px] !border-0 !bg-[#0F172A] !text-white [overflow-wrap:anywhere]', classNames: { title: 'text-ui' } })
 
 /** The page's state lives in its link, so Back, reload and a shared link all work. */
 function useLinkState(): [LinkState, (patch: Partial<LinkState>, how?: 'push' | 'replace') => void] {
