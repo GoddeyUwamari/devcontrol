@@ -62,6 +62,9 @@ describe('filters', () => {
   it('says what it shows, and what it could not find', () => {
     expect(m.showingText(2, 9, { q: '', type: null, critical: true })).toBe('Showing 2 of 9 · Critical only')
     expect(m.showingText(1, 9, { q: 'x', type: 'data', critical: true })).toBe('Showing 1 of 9 · Data · Critical only')
+    expect(m.matchText(3, 9, { q: 'x', type: null, critical: false })).toBe('3 of 9 match')
+    expect(m.matchText(1, 9, { q: 'x', type: null, critical: false })).toBe('1 of 9 matches')
+    expect(m.matchText(20, 186, { q: '', type: 'data', critical: true })).toBe('20 of 186 match · Data · Critical only')
     expect(m.loopShowingText(5, 7)).toBe('Showing 5 of 7 dependencies, including the loop')
     expect(m.filterText({ q: 'x', type: 'data', critical: true })).toBe('Data · Critical only')
     expect(m.filterText({ q: 'x', type: null, critical: false })).toBe('')

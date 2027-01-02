@@ -127,6 +127,11 @@ export function showingText(shown: number, total: number, f: PageFilters): strin
   return [`Showing ${shown} of ${total}`, filterText(f)].filter(Boolean).join(' · ')
 }
 
+/** "3 of 9 match · Data": above one service's graph, which draws only its own share of them (3bh-1). */
+export function matchText(matching: number, total: number, f: PageFilters): string {
+  return [`${matching} of ${total} ${matching === 1 ? 'matches' : 'match'}`, filterText(f)].filter(Boolean).join(' · ')
+}
+
 /** "Data · Critical only": the filters that are on, without the search. */
 export const filterText = (f: PageFilters) => [f.type && TYPE_LABELS[f.type], f.critical && 'Critical only'].filter(Boolean).join(' · ')
 

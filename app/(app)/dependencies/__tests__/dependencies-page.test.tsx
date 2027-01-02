@@ -732,6 +732,33 @@ describe('above 50 services', () => {
     expect(graph.querySelector('[data-graph-caption]')).toHaveAttribute('data-graph-caption', `api-gateway and its direct neighbors${words}`)
     expect(graph.querySelector('img')).toBeNull()
   })
+  // 3bh-1: the graph shows one service's share of the matches, so the line counts matches and not what is shown.
+  it.each([
+    [true, '?view=graph&q=orders', '3 of 9 match', 'orders-service', 'api-gateway'],
+    [true, '?view=graph&q=deployment', '1 of 9 matches', 'billing-service', 'queue-worker'],
+    [true, '?view=graph&critical=1', '2 of 9 match · Critical only', 'auth-service', 'postgres-main'],
+    [false, '?view=graph&q=orders', '3 of 9 match', 'orders-service', 'api-gateway'],
+    [false, '?view=graph&type=deployment', '1 of 9 matches · Deployment', 'billing-service', 'queue-worker'],
+  ])('one service, phone %s, %s: the count line says how many match, on the neighbor too', async (phone, query, line, first, neighbor) => {
+    server.registered = () => manyServices(60)
+    await show({ phone, query })
+    const graph = screen.getByRole('region', { name: phone ? 'Dependency graph' : 'Focused graph' })
+    expect(graph.firstElementChild).toHaveTextContent(`${first} and its direct neighbors`)
+    expect(screen.getByText(line)).toHaveAttribute('role', 'status')
+    await press(box(neighbor))
+    expect(graph.firstElementChild).toHaveTextContent(`${neighbor} and its direct neighbors`)
+    expect(screen.getByText(line)).toHaveAttribute('role', 'status')
+    expect(document.body.textContent).not.toMatch(/Showing \d/)
+  })
+  it('the list and the whole graph still say how many are shown (3bh-1)', async () => {
+    server.registered = () => manyServices(60)
+    await show({ query: '?view=graph&graph=full&q=orders' })
+    expect(screen.getByText('Showing 3 of 9')).toBeInTheDocument()
+    expect(document.querySelector('[data-graph-caption]')).toHaveAttribute('data-graph-caption', 'Showing 3 of 9')
+    await press(tab('List'))
+    await press(tab(/^Dependencies/))
+    expect(screen.getByText('Showing 3 of 9')).toBeInTheDocument()
+  })
   it('on the Services tab a search picks the service and hides none of its neighbors, so the heading names no search (3bf-1)', async () => {
     server.registered = () => manyServices(60)
     await show({ query: '?q=api' })
