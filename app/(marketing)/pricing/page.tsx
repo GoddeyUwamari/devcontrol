@@ -130,10 +130,10 @@ function ROICalculator() {
               <div className="flex flex-col gap-3">
                 {[
                   'Shows exactly which resources waste money — with fix instructions',
-                  'Automated cost checks across EC2, EBS, S3, Lambda and DynamoDB (RDS checks and rightsizing coming soon)',
+                  'Automated cost checks across EC2, EBS, RDS, S3, Lambda, DynamoDB, NAT Gateway, EKS and CloudWatch (rightsizing coming soon)',
                   'Automated: results after your first scan',
                   'Security posture, DORA metrics, and compliance in one view',
-                  'Anomaly detection on cost and usage — coming soon',
+                  'Anomaly detection on daily AWS spend, by service',
                 ].map(text => (
                   <div key={text} className="flex gap-2 items-start">
                     <span className="text-emerald-600 font-bold shrink-0 mt-0.5">✓</span>

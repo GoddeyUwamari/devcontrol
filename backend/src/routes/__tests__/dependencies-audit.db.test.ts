@@ -249,6 +249,7 @@ describe('each change has one record', () => {
 
     expect(status).toBe(200);
     expect(body.data).toMatchObject({ id, dependency_type: 'runtime', description: 'calls login', is_critical: true });
+    expect(body.changed).toBe(true);
     const row = await stored(id);
     expect(row).toMatchObject({ dependency_type: 'runtime', description: 'calls login', is_critical: true });
     expect(row.updated_at.getTime()).toBeGreaterThan(row.created_at.getTime());
@@ -535,7 +536,31 @@ describe('reading (3a-5)', () => {
     expect(await list(`?target_service_id=${gateway}`)).toEqual([]);
     expect(await list('?dependency_type=data')).toEqual([critical]);
     expect(await list('?is_critical=true')).toEqual([critical]);
-    expect(await list('?is_critical=false')).toEqual(both); // as it always was: not a filter
+    expect(await list('?is_critical=false')).toEqual([plain]);
+    expect(await list('?is_critical=false&dependency_type=data')).toEqual([]);
+  });
+
+  it('is_critical=false lists this workspace\'s other dependencies only', async () => {
+    const plain = await seedDependency('runtime');
+    await seedDependency('data', { critical: true });
+    const [from, to] = [await createService(outsider.orgId, 'their-api'), await createService(outsider.orgId, 'their-db')];
+    const theirs = (await add(outsider, from, to)).body.data.id;
+    const ids = async (person: Person) => (await call(person, 'GET', '/dependencies?is_critical=false')).body.data.map((row: { id: string }) => row.id);
+    expect(await ids(owner)).toEqual([plain]);
+    expect(await ids(outsider)).toEqual([theirs]);
+  });
+
+  it.each([
+    ['source_service_id', () => gateway, () => auth, SERVICE_ID], ['target_service_id', () => auth, () => gateway, SERVICE_ID],
+    ['dependency_type', () => 'runtime', () => 'data', TYPE], ['is_critical', () => 'true', () => 'false', FLAG],
+  ])('the filter %s sent twice with valid values is 400, for either workspace', async (name, first, second, rule) => {
+    await seedDependency();
+    const refused = { status: 400, body: { success: false, error: `Invalid ${name}. ${rule}` } };
+    for (const person of [owner, outsider]) {
+      expect(await call(person, 'GET', `/dependencies?${name}=${first()}&${name}=${first()}`)).toEqual(refused);
+      expect(await call(person, 'GET', `/dependencies?${name}=${first()}&${name}=${second()}`)).toEqual(refused);
+    }
+    expect(errorSpy).not.toHaveBeenCalled();
   });
 
   it.each<[string, () => string, RegExp, string]>([
@@ -558,6 +583,20 @@ describe('reading (3a-5)', () => {
 });
 
 describe('changes that are refused or are none', () => {
+  it('a service added as its own dependency is 400 in any letter case, and nothing is added in either workspace', async () => {
+    const itself = { status: 400, body: { success: false, error: "A service can't depend on itself." } };
+    const upper = gateway.toUpperCase();
+    expect(upper).not.toBe(gateway);
+    for (const person of [owner, outsider]) {
+      for (const [source, target] of [[gateway, gateway], [upper, gateway], [gateway, upper], [upper, upper]]) {
+        expect(await add(person, source, target)).toEqual(itself);
+      }
+    }
+    expect([await storedIn(owner.orgId), await storedIn(outsider.orgId)]).toEqual([[], []]);
+    expect([await records(), await records(outsider.orgId)]).toEqual([[], []]);
+    expect(errorSpy).not.toHaveBeenCalled();
+  });
+
   it('an edit into a duplicate is 409, changes nothing and records nothing', async () => {
     await seedDependency('runtime');
     const id = await seedDependency('data');
@@ -587,6 +626,7 @@ describe('changes that are refused or are none', () => {
     const { status, body: answer } = await edit(owner, id, body);
     expect(status).toBe(200);
     expect(answer.data).toMatchObject({ id, dependency_type: 'runtime', description: 'calls' });
+    expect(answer.changed).toBe(false);
     expect(await stored(id)).toEqual(before);
     expect(await records()).toEqual([]);
   });

@@ -11,6 +11,8 @@ export interface ExportStats {
   /** Distinct services named in the exported dependencies. */
   totalServices: number;
   totalDependencies: number;
+  /** Every recorded dependency, when a search or filter left some of them out of this file. */
+  outOf?: number;
   /** Dependencies marked critical. */
   criticalDependencies: number;
   /**

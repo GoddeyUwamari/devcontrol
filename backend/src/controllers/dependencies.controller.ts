@@ -75,8 +75,7 @@ function parseFilters(query: Request['query']): DependencyFilters {
     source_service_id: source_service_id as string | undefined,
     target_service_id: target_service_id as string | undefined,
     dependency_type: dependency_type as string | undefined,
-    // 'false' has never filtered: it lists critical and other dependencies alike.
-    is_critical: is_critical === 'true' ? true : undefined,
+    is_critical: is_critical === undefined ? undefined : is_critical === 'true',
   };
 }
 
@@ -197,8 +196,9 @@ export class DependenciesController {
         throw new ValidationError('Source and target service IDs are required');
       }
 
-      if (dependencyData.source_service_id === dependencyData.target_service_id) {
-        throw new ValidationError('Service cannot depend on itself');
+      // An id is the same service in any letter case.
+      if (String(dependencyData.source_service_id).toLowerCase() === String(dependencyData.target_service_id).toLowerCase()) {
+        throw new ValidationError("A service can't depend on itself.");
       }
 
       if (!DEPENDENCY_TYPES.includes(dependencyData.dependency_type)) {
@@ -263,15 +263,17 @@ export class DependenciesController {
       const updates = parseUpdates(req.body);
 
       const organizationId = (req as any).user?.organizationId;
-      const dependency = await repository.update(id, organizationId, updates, actorOf(req));
+      const result = await repository.update(id, organizationId, updates, actorOf(req));
 
-      if (!dependency) {
+      if (!result) {
         throw new NotFoundError('Dependency');
       }
 
-      const response: ApiResponse = {
+      const response: ApiResponse & { changed: boolean } = {
         success: true,
-        data: dependency,
+        data: result.dependency,
+        // False: the dependency already had these values, so nothing was written or recorded.
+        changed: result.changed,
         message: 'Dependency updated successfully',
       };
 

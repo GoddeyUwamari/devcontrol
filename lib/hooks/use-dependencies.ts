@@ -4,6 +4,8 @@ import { useAuth } from '@/lib/contexts/auth-context';
 import { tokenManager } from '@/lib/services/auth.service';
 import { dependenciesService } from '@/lib/services/dependencies.service';
 import { servicesService } from '@/lib/services/services.service';
+import { decodeSanitizedText } from '@/lib/utils/sanitized-text';
+import type { RegisteredService } from '@/lib/types';
 
 /**
  * Queries behind the /dependencies page. Each key starts with
@@ -63,25 +65,14 @@ export function fetchForOrganization<T>(organizationId: string, fetch: () => Pro
 export const dependencyKeys = {
   all: (organizationId: string | null) => ['dependencies', organizationId] as const,
   list: (organizationId: string | null) => ['dependencies', organizationId, 'list'] as const,
-  graph: (organizationId: string | null) => ['dependencies', organizationId, 'graph'] as const,
   cycles: (organizationId: string | null) => ['dependencies', organizationId, 'cycles'] as const,
   services: (organizationId: string | null) => ['dependencies', organizationId, 'services'] as const,
-  impact: (organizationId: string | null, serviceId: string | null) =>
-    ['dependencies', organizationId, 'impact', serviceId] as const,
 };
 
 export function useDependencyList(organizationId: string | null) {
   return useQuery({
     queryKey: dependencyKeys.list(organizationId),
     queryFn: fetchForOrganization(organizationId ?? '', () => dependenciesService.getAll()),
-    enabled: !!organizationId,
-  });
-}
-
-export function useDependencyGraph(organizationId: string | null) {
-  return useQuery({
-    queryKey: dependencyKeys.graph(organizationId),
-    queryFn: fetchForOrganization(organizationId ?? '', () => dependenciesService.getGraph()),
     enabled: !!organizationId,
   });
 }
@@ -94,25 +85,20 @@ export function useDependencyCycles(organizationId: string | null) {
   });
 }
 
+const withNamesAsTyped = (services: RegisteredService[]): RegisteredService[] =>
+  services.map((s) => ({ ...s, name: decodeSanitizedText(s.name), teamName: decodeSanitizedText(s.teamName) }));
+
 /**
  * The organization's registered services (GET /api/services/registered) --
- * the ids service_dependencies references -- for the impact selector and the
- * add dialog.
+ * the ids service_dependencies references -- with their names as typed.
  */
 export function useDependencyServices(organizationId: string | null) {
   return useQuery({
     queryKey: dependencyKeys.services(organizationId),
     queryFn: fetchForOrganization(organizationId ?? '', () => servicesService.getRegistered()),
+    select: withNamesAsTyped,
     enabled: !!organizationId,
     // A service registered moments ago (on /services/new) must be selectable.
     refetchOnMount: 'always',
-  });
-}
-
-export function useImpactAnalysis(organizationId: string | null, serviceId: string | null) {
-  return useQuery({
-    queryKey: dependencyKeys.impact(organizationId, serviceId),
-    queryFn: fetchForOrganization(organizationId ?? '', () => dependenciesService.getImpactAnalysis(serviceId!)),
-    enabled: !!organizationId && !!serviceId,
   });
 }
