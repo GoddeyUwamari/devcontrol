@@ -84,6 +84,7 @@ const SERIAL_TEST_FILES = [
   'src/services/__tests__/resource-telemetry-observations-migration.test.ts',
   'src/services/__tests__/scan-lease.test.ts',
   'src/services/__tests__/slo.service.test.ts',
+  'src/services/__tests__/spend-alerts-limits.db.test.ts',
   'src/services/__tests__/spend-alerts-migration.test.ts',
   'src/services/__tests__/spend-alerts-rollout.db.test.ts',
   'src/services/__tests__/snapshot-connection-fk-migration.test.ts',

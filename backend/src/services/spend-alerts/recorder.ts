@@ -53,6 +53,26 @@ export type RecordResult =
   | ({ outcome: 'ok' } & RecordCounts);
 
 const PREFIX = '[spend-alerts]';
+
+/**
+ * Limits of a pass's own transaction. While it waits it holds a pool connection
+ * and the detector's lock for the account, and it can hold locks on the findings
+ * it records: without a limit, one locked alert table stops detection, the daily
+ * job and people's changes, and in the end uses up the pool. A pass can always
+ * give up, because a later one does the work. They are per wait, per statement
+ * and per idle moment, not for the whole pass.
+ *   lock       each wait for a lock, the active-workspace lock and the account
+ *              lock included. 1 s: below the 2 s a request waits for a connection.
+ *   statement  a statement that is slow without waiting for a lock.
+ *   idle       the process stopped between two statements: PostgreSQL then ends
+ *              the session, and the pool drops the connection.
+ */
+const LOCK_TIMEOUT = '1s';
+const STATEMENT_TIMEOUT = '5s';
+const IDLE_IN_TRANSACTION_TIMEOUT = '10s';
+/** SET LOCAL: they end with the transaction, so the connection's next user has none of them. */
+const LIMITS_SQL = `SET LOCAL lock_timeout = '${LOCK_TIMEOUT}'; SET LOCAL statement_timeout = '${STATEMENT_TIMEOUT}'; SET LOCAL idle_in_transaction_session_timeout = '${IDLE_IN_TRANSACTION_TIMEOUT}'`;
+
 const SQLSTATE = /^[0-9A-Z]{5}$/;
 const UNDEFINED_TABLE = '42P01';
 
@@ -150,6 +170,7 @@ export async function recordSpendAlerts(input: RecorderInput, overrides: Partial
   const { organizationId, awsAccountId } = input;
   try {
     const result = await withOrgTransaction<RecordResult>(deps.source, organizationId, async (client) => {
+      await client.query(LIMITS_SQL); // before anything that can wait
       await assertActiveWorkspaceForWrite(client, organizationId);
       const entitlement = (await isDemoOrganization(client, organizationId)) ? null : await getOrganizationEntitlement(organizationId, client);
       if (entitlement === null || !tierMeetsRequirement(entitlement.effectiveTier, 'pro')) return { outcome: 'not_entitled' };
