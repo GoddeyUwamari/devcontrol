@@ -120,19 +120,21 @@ export function TypeMenu({ type, onChange }: { type: DependencyType | null; onCh
 }
 
 const ROW = 'flex min-h-11 cursor-pointer items-center gap-3 text-body text-ink'
+const NO_CHOICE = { type: null, critical: false }
 const MARK = 'm-0 size-[18px] shrink-0 accent-[#4F46E5]'
 
-/** The phone's filters: each choice applies at once, and the button says how many dependencies it leaves. */
-export function PhoneFilters({ filters, active, shown, onChange }: {
+/** The phone's filters. Choices wait for the Show button, which says how many dependencies they leave; closing another way drops them. */
+export function PhoneFilters({ filters, active, countFor, onChange }: {
   filters: PageFilters
   /** How many are on. */
   active: number
-  shown: number
+  countFor: (filters: PageFilters) => number
   onChange: (filters: Pick<PageFilters, 'type' | 'critical'>) => void
 }) {
-  const { type, critical } = filters
+  const [chosen, setChosen] = useState<Pick<PageFilters, 'type' | 'critical'>>(NO_CHOICE)
+  const { type, critical } = chosen
   return (
-    <DialogPrimitive.Root>
+    <DialogPrimitive.Root onOpenChange={(open) => { if (open) setChosen({ type: filters.type, critical: filters.critical }) }}>
       <DialogPrimitive.Trigger asChild>
         <button type="button" className={buttonClass('plain', 'page', cn('h-11 rounded-[10px]', active > 0 && 'border-[#4F46E5] bg-[#EEF2FF] text-indigo-700'))}>
           Filters{active > 0 && ` · ${active}`}
@@ -149,16 +151,16 @@ export function PhoneFilters({ filters, active, shown, onChange }: {
             <legend className="p-0 pb-1 text-meta font-semibold text-ink-muted">Type</legend>
             {[null, ...DEPENDENCY_TYPES].map((t) => (
               <label key={t ?? ALL} className={ROW}>
-                <input type="radio" name="dependency-type" checked={type === t} onChange={() => onChange({ type: t, critical })} className={MARK} />{t ? TYPE_LABELS[t] : 'All types'}
+                <input type="radio" name="dependency-type" checked={type === t} onChange={() => setChosen({ type: t, critical })} className={MARK} />{t ? TYPE_LABELS[t] : 'All types'}
               </label>
             ))}
           </fieldset>
           <label className={cn(ROW, 'border-0 border-t border-solid border-[#E2E8F0] pt-2')}>
-            <input type="checkbox" checked={critical} onChange={(event) => onChange({ type, critical: event.target.checked })} className={MARK} />Critical only
+            <input type="checkbox" checked={critical} onChange={(event) => setChosen({ type, critical: event.target.checked })} className={MARK} />Critical only
           </label>
           <div className="flex gap-2.5">
-            <button type="button" onClick={() => onChange({ type: null, critical: false })} className={buttonClass('plain', 'phone', 'flex-1')}>Clear</button>
-            <DialogPrimitive.Close asChild><button type="button" className={buttonClass('primary', 'phone', 'flex-[2]')}>Show {dependencyCount(shown)}</button></DialogPrimitive.Close>
+            <button type="button" onClick={() => setChosen(NO_CHOICE)} className={buttonClass('plain', 'phone', 'flex-1')}>Clear</button>
+            <DialogPrimitive.Close asChild><button type="button" onClick={() => onChange(chosen)} className={buttonClass('primary', 'phone', 'flex-[2]')}>Show {dependencyCount(countFor({ ...filters, ...chosen }))}</button></DialogPrimitive.Close>
           </div>
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>

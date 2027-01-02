@@ -437,7 +437,7 @@ export function DependenciesView({ organizationId }: { organizationId: string | 
         </div>
         <div className="flex gap-2">
           <SearchField value={link.q} onChange={(q) => change({ q }, 'replace')} label={servicesTab ? 'Search services' : 'Search services or descriptions'} placeholder="Search" className="h-11 flex-1 rounded-[10px] border-[#E2E8F0] px-3" />
-          <PhoneFilters filters={filters} active={filterCount(filters)} shown={shown.length} onChange={change} />
+          <PhoneFilters filters={filters} active={filterCount(filters)} countFor={(f) => filterDependencies(all, f).length} onChange={change} />
         </div>
         {filterStatus}
       </>
