@@ -145,7 +145,8 @@ describe('dependency report PDF (real jsPDF)', () => {
     expect(text).toContain('Dependency Graph')
     expect(text).toContain('fixture-svc-01')
     expect(text).toContain('fixture-db-60')
-    expect(text).toMatch(/Detected cycles:\D*fixture-svc-01 -> fixture-svc-02 -> fixture-svc-01/) // no number before it
+    expect(text).toMatch(/Circular Dependencies\)?\D*fixture-svc-01 -> fixture-svc-02 -> fixture-svc-01\. These services depend on/) // no number before it
+    expect(text).not.toMatch(/deployment issues|runtime failures/i)
     expect(text).not.toContain('(Graph could not be embedded in this report)')
     expect(text).toContain('Page 6 of 6')
     expect(text).toContain('billing-service and its direct neighbors')

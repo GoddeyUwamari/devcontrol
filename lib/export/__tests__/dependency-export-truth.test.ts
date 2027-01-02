@@ -11,6 +11,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { exportDependenciesToCSV } from '../csv-export'
 import { exportDependencyReport } from '../pdf-export'
 import { prepareDependencyExport } from '@/components/dependencies/ExportMenu'
+import { LOOP_SENTENCE } from '@/lib/dependency-loop'
 import type { CircularDependency, ServiceDependency } from '@/lib/types'
 
 const pdfText: string[] = []
@@ -149,8 +150,9 @@ describe('PDF report', () => {
     expect(text).toContain('Services in dependencies: 3')
     expect(text).toContain('Total Dependencies: 2')
     expect(text).toContain('• 1 of 2 dependencies are marked critical')
-    expect(pdfText).toContain('• API -> QUEUE -> API')
-    expect(text).toContain('• Circular dependency found - may cause deployment issues')
+    expect(pdfText).toContain(`API -> QUEUE -> API. ${LOOP_SENTENCE}`)
+    expect(pdfText).toContain('• Circular dependency found')
+    expect(text).not.toMatch(/deployment issues|runtime failures|Detected cycles/i)
     expect(text).not.toMatch(/\d+ circular/i)
     expect(tables).toEqual([{
       head: [['Service', 'Depends On', 'Type', 'Critical', 'Description']],
@@ -163,9 +165,9 @@ describe('PDF report', () => {
     const { exportData, stats } = prepareDependencyExport(DEPS, CYCLES, NOW)
     await exportDependencyReport(exportData, stats, null, 'API → QUEUE → API')
 
-    const start = pdfText.findIndex((line) => line.endsWith('Detected cycles:'))
+    const start = pdfText.lastIndexOf('Circular Dependencies') // the heading, after the summary's tile of the same name
     expect(start).toBeGreaterThan(-1)
-    expect(pdfText.slice(start + 1).filter((line) => line.startsWith('•'))).toEqual(['• API -> QUEUE -> API'])
+    expect(pdfText.slice(start + 1).filter((line) => !/^Page \d+ of \d+$/.test(line))).toEqual([`API -> QUEUE -> API. ${LOOP_SENTENCE}`])
     // The only other digits after the heading are the page footer's.
     expect(pdfText.slice(start).filter((line) => /\d/.test(line) && !/^Page \d+ of \d+$/.test(line))).toEqual([])
   })

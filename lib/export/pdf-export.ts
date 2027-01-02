@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import type { DependencyExportData, ExportStats } from '@/types/export';
+import { LOOP_SENTENCE } from '@/lib/dependency-loop';
 import { logError } from '@/lib/safe-log';
 import { totalText } from './csv-export';
 import { captureGraph } from './graph-export';
@@ -171,7 +172,7 @@ export async function exportDependencyReport(
     if (stats.circularDependencyFound === null) {
       insights.push('• Circular dependency detection was unavailable for this report');
     } else if (stats.circularDependencyFound) {
-      insights.push('• Circular dependency found - may cause deployment issues');
+      insights.push('• Circular dependency found');
     } else {
       insights.push('• No circular dependencies detected');
     }
@@ -297,15 +298,8 @@ export async function exportDependencyReport(
       doc.setFontSize(11);
       doc.setTextColor(darkGray);
       doc.setFont('helvetica', 'normal');
-      doc.text(
-        'This can cause deployment issues and runtime failures. Detected cycles:',
-        margin,
-        yPosition,
-        { maxWidth: contentWidth }
-      );
-
-      yPosition += 0.4;
-      doc.text(`• ${loopPath.replace(/→/g, '->')}`, margin + 0.2, yPosition, { maxWidth: contentWidth - 0.2 });
+      const loopText: string[] = doc.splitTextToSize(`${loopPath.replace(/→/g, '->')}. ${LOOP_SENTENCE}`, contentWidth);
+      doc.text(loopText, margin, yPosition);
     }
 
     // Add page numbers to all pages
