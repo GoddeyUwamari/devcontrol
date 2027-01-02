@@ -1,5 +1,5 @@
 /** The picture of the graph holds everything drawn, whatever the zoom, and is scaled down rather than cut off. */
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { toPng } from 'html-to-image'
 import { captionLines, captureGraph, exportGraphToPNG } from '../graph-export'
 
@@ -50,5 +50,50 @@ describe('captionLines', () => {
     expect(lines[0]).toBe('svc and its direct neighbors ·')
     for (const line of lines) expect(measure(line)).toBeLessThanOrEqual(300)
     expect(lines.join('').replace(/ /g, '')).toBe(caption.replace(/ /g, ''))
+  })
+})
+
+// 3bh-3: the picture itself, drawn on a canvas that records what is put on it.
+describe('the PNG picture', () => {
+  const LETTER = 12
+  let canvas: HTMLCanvasElement
+  let texts: { text: string; x: number; y: number }[]
+  const ctx = {
+    measureText: (text: string) => ({ width: text.length * LETTER }), fillRect: vi.fn(), drawImage: vi.fn(),
+    fillText: (text: string, x: number, y: number) => { texts.push({ text, x, y }) },
+  }
+  beforeEach(() => {
+    texts = []
+    ctx.drawImage.mockClear()
+    vi.stubGlobal('Image', class { width = 600; height = 300; onload = () => {}; set src(_: string) { queueMicrotask(() => this.onload()) } })
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (this: HTMLCanvasElement) { canvas = this; return ctx as never })
+    vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue('data:image/png;base64,')
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+  })
+  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.mocked(toPng).mockResolvedValue('data:image/png;base64,') })
+  const draw = async (caption: string) => {
+    const element = graph('300 150')
+    element.dataset.graphCaption = caption
+    await exportGraphToPNG(element)
+    return { lines: texts.filter(({ text }) => !text.startsWith('DevControl - ')), graphTop: ctx.drawImage.mock.calls[0][2] as number, width: canvas.width, height: canvas.height }
+  }
+  it('a short caption is one line above the graph', async () => {
+    const { lines, graphTop } = await draw('svc and its direct neighbors')
+    expect(lines.map((l) => l.text)).toEqual(['svc and its direct neighbors'])
+    expect(lines[0].y).toBeLessThan(graphTop)
+  })
+  it('a long caption is drawn whole, in lines that fit the picture, and the graph starts below the last one', async () => {
+    const short = await draw('svc')
+    texts = []; ctx.drawImage.mockClear()
+    const caption = `svc and its direct neighbors · matching “orders ${'x'.repeat(300)}”`
+    const { lines, graphTop, width, height } = await draw(caption)
+    expect(lines.length).toBeGreaterThan(3)
+    expect(lines.map((l) => l.text).join('').replace(/ /g, '')).toBe(caption.replace(/ /g, ''))
+    for (const { text, x } of lines) expect(x + text.length * LETTER, text).toBeLessThanOrEqual(width)
+    expect(width).toBeLessThan(1100)
+    lines.slice(1).forEach((line, i) => expect(line.y - lines[i].y).toBeGreaterThanOrEqual(24))
+    expect(graphTop).toBeGreaterThan(lines.at(-1)!.y + 12)
+    // The picture is taller by as much as the graph moved down; a canvas has a whole number of pixels.
+    expect(Math.abs(height - short.height - (graphTop - short.graphTop))).toBeLessThan(1)
   })
 })
