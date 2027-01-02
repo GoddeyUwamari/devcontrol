@@ -1,8 +1,10 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { toPng } from 'html-to-image';
 import type { DependencyExportData, ExportStats } from '@/types/export';
+import { LOOP_SENTENCE } from '@/lib/dependency-loop';
 import { logError } from '@/lib/safe-log';
+import { totalText } from './csv-export';
+import { captureGraph } from './graph-export';
 
 // Extend jsPDF type to include autoTable
 declare module 'jspdf' {
@@ -13,17 +15,17 @@ declare module 'jspdf' {
 
 /**
  * Exports a dependency report as a PDF. Every figure and line in it comes
- * from the recorded dependencies, the detected cycles and the rendered graph.
+ * from the recorded dependencies, the loop the page shows and the graph on screen.
  * @param dependencies - Array of dependency data
  * @param stats - Statistics for the report
- * @param graphElement - The HTML element containing the graph to embed
- * @param cyclePaths - The detected cycles, as "a → b → a" paths
+ * @param graphElement - The graph on screen, or null when it isn't open
+ * @param loopPath - The loop the page shows, as "a → b → a". One: the check doesn't list every loop
  */
 export async function exportDependencyReport(
   dependencies: DependencyExportData[],
   stats: ExportStats,
   graphElement: HTMLElement | null,
-  cyclePaths: string[] = []
+  loopPath: string | null = null
 ): Promise<void> {
   try {
     // Initialize PDF with Letter size
@@ -79,7 +81,7 @@ export async function exportDependencyReport(
     doc.text(`Services in dependencies: ${stats.totalServices}`, margin, yPosition);
 
     yPosition += 0.3;
-    doc.text(`Total Dependencies: ${stats.totalDependencies}`, margin, yPosition);
+    doc.text(`Total Dependencies: ${totalText(stats)}`, margin, yPosition);
 
     // DevControl branding
     yPosition = pageHeight - margin - 0.5;
@@ -136,7 +138,7 @@ export async function exportDependencyReport(
 
     // Draw stat cards
     drawStatCard(cardX, cardY, 'Services in dependencies', stats.totalServices.toString(), primaryBlue);
-    drawStatCard(cardX + cardWidth + 0.2, cardY, 'Total Dependencies', stats.totalDependencies.toString(), primaryBlue);
+    drawStatCard(cardX + cardWidth + 0.2, cardY, 'Total Dependencies', totalText(stats), primaryBlue);
 
     cardY += cardHeight + 0.2;
     drawStatCard(cardX, cardY, 'Critical Dependencies', stats.criticalDependencies.toString(), stats.criticalDependencies > 0 ? '#ef4444' : primaryBlue);
@@ -170,7 +172,7 @@ export async function exportDependencyReport(
     if (stats.circularDependencyFound === null) {
       insights.push('• Circular dependency detection was unavailable for this report');
     } else if (stats.circularDependencyFound) {
-      insights.push('⚠ Circular dependency found - may cause deployment issues');
+      insights.push('• Circular dependency found');
     } else {
       insights.push('• No circular dependencies detected');
     }
@@ -178,6 +180,10 @@ export async function exportDependencyReport(
     if (stats.totalServices > 0) {
       const avgDepsPerService = (stats.totalDependencies / stats.totalServices).toFixed(1);
       insights.push(`• Average dependencies per service: ${avgDepsPerService}`);
+    }
+
+    if (!graphElement) {
+      insights.push("• The graph wasn't open, so this report has no picture of it");
     }
 
     insights.forEach((insight) => {
@@ -201,14 +207,20 @@ export async function exportDependencyReport(
       yPosition += 0.4;
 
       try {
-        // Capture graph as PNG
-        const graphDataUrl = await captureGraphForPDF(graphElement);
+        const graph = await captureGraph(graphElement);
 
-        // Calculate dimensions to fit page
-        const graphWidth = contentWidth;
-        const graphHeight = 5; // Adjust as needed
+        // What the picture is of: one service's neighbors are never called the whole graph.
+        doc.setFontSize(11);
+        doc.setTextColor(darkGray);
+        doc.setFont('helvetica', 'normal');
+        const caption: string[] = doc.splitTextToSize(graph.caption.replace(/→/g, '->'), contentWidth);
+        doc.text(caption, margin, yPosition);
+        yPosition += caption.length * 0.2 + 0.1;
 
-        doc.addImage(graphDataUrl, 'PNG', margin, yPosition, graphWidth, graphHeight);
+        // As large as the page allows, never stretched.
+        const scale = Math.min(contentWidth / graph.width, (pageHeight - margin * 2 - yPosition) / graph.height);
+        const graphHeight = graph.height * scale;
+        doc.addImage(graph.dataUrl, 'PNG', margin, yPosition, graph.width * scale, graphHeight);
 
         yPosition += graphHeight + 0.3;
       } catch (error) {
@@ -273,32 +285,21 @@ export async function exportDependencyReport(
     // 5. CIRCULAR DEPENDENCIES
     // ==========================
 
-    if (cyclePaths.length > 0) {
+    if (loopPath) {
       doc.addPage();
       yPosition = margin;
 
       doc.setFontSize(20);
       doc.setTextColor('#ef4444');
       doc.setFont('helvetica', 'bold');
-      doc.text('⚠ Circular Dependencies', margin, yPosition);
+      doc.text('Circular Dependencies', margin, yPosition);
 
       yPosition += 0.4;
       doc.setFontSize(11);
       doc.setTextColor(darkGray);
       doc.setFont('helvetica', 'normal');
-      doc.text(
-        'This can cause deployment issues and runtime failures. Detected cycles:',
-        margin,
-        yPosition,
-        { maxWidth: contentWidth }
-      );
-
-      yPosition += 0.4;
-      // Not numbered: detection does not list every cycle, so there is no total to imply.
-      cyclePaths.forEach((path) => {
-        doc.text(`• ${path.replace(/→/g, '->')}`, margin + 0.2, yPosition, { maxWidth: contentWidth - 0.2 });
-        yPosition += 0.3;
-      });
+      const loopText: string[] = doc.splitTextToSize(`${loopPath.replace(/→/g, '->')}. ${LOOP_SENTENCE}`, contentWidth);
+      doc.text(loopText, margin, yPosition);
     }
 
     // Add page numbers to all pages
@@ -320,43 +321,6 @@ export async function exportDependencyReport(
     throw new Error(
       `Failed to export dependency report: ${error instanceof Error ? error.message : 'Unknown error'}`
     );
-  }
-}
-
-/**
- * Captures the graph element as PNG for embedding in PDF
- */
-async function captureGraphForPDF(graphElement: HTMLElement): Promise<string> {
-  // Store original styles
-  const originalBackground = graphElement.style.backgroundColor;
-
-  // Hide controls
-  const controls = graphElement.querySelectorAll('.react-flow__controls, .react-flow__panel');
-  const controlsOriginalDisplay: string[] = [];
-  controls.forEach((control, index) => {
-    controlsOriginalDisplay[index] = (control as HTMLElement).style.display;
-    (control as HTMLElement).style.display = 'none';
-  });
-
-  // Apply white background
-  graphElement.style.backgroundColor = '#ffffff';
-
-  try {
-    // Capture at lower resolution for PDF embedding
-    const dataUrl = await toPng(graphElement, {
-      cacheBust: true,
-      quality: 0.95,
-      pixelRatio: 1.5,
-      backgroundColor: '#ffffff',
-    });
-
-    return dataUrl;
-  } finally {
-    // Restore original styles
-    graphElement.style.backgroundColor = originalBackground;
-    controls.forEach((control, index) => {
-      (control as HTMLElement).style.display = controlsOriginalDisplay[index];
-    });
   }
 }
 

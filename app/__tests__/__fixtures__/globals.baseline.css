@@ -636,8 +636,9 @@ html {
   }
 }
 
-/* Live region for dynamic announcements */
-[aria-live] {
+/* Live region for dynamic announcements. Not the one around sonner's message list: containment would place that
+   fixed list against the document's end instead of the window's, out of sight on a page taller than the window. */
+[aria-live]:not(section[aria-label^="Notifications"]) {
   contain: layout;
 }
 

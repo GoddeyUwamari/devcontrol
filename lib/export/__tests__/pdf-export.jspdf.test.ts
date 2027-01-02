@@ -14,6 +14,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import fs from 'node:fs'
 import path from 'node:path'
 import zlib from 'node:zlib'
+import { jsPDF } from 'jspdf'
+import { LOOP_SENTENCE } from '@/lib/dependency-loop'
 import { exportDependencyReport } from '../pdf-export'
 import { prepareDependencyExport } from '@/components/dependencies/ExportMenu'
 import type { CircularDependency, ServiceDependency } from '@/lib/types'
@@ -123,9 +125,12 @@ describe('dependency report PDF (real jsPDF)', () => {
   it('with the graph: cover, summary, embedded graph, a two-page table, cycles', async () => {
     const { exportData, stats } = prepareDependencyExport(DEPS, CYCLES, NOW)
     const graph = document.createElement('div')
-    graph.innerHTML = '<div class="react-flow__controls"></div>'
+    graph.dataset.graphSize = '600 380'
+    graph.dataset.graphCaption = 'billing-service and its direct neighbors'
+    graph.innerHTML = '<div class="react-flow__viewport"></div><div class="react-flow__controls"></div>'
+    const before = graph.outerHTML
 
-    await exportDependencyReport(exportData, stats, graph, CYCLES.map((c) => c.path))
+    await exportDependencyReport(exportData, stats, graph, CYCLES[0].path)
 
     expect(saved).toHaveLength(1)
     expect(saved[0].filename).toMatch(/^devcontrol-dependency-report-\d{4}-\d{2}-\d{2}-\d{4}\.pdf$/)
@@ -142,16 +147,34 @@ describe('dependency report PDF (real jsPDF)', () => {
     expect(text).toContain('Dependency Graph')
     expect(text).toContain('fixture-svc-01')
     expect(text).toContain('fixture-db-60')
-    expect(text).toMatch(/Detected cycles:\D*fixture-svc-01 -> fixture-svc-02 -> fixture-svc-01/) // no number before it
+    expect(text).toMatch(/Circular Dependencies\)?\D*fixture-svc-01 -> fixture-svc-02 -> fixture-svc-01\. These services depend on/) // no number before it
+    expect(text).not.toMatch(/deployment issues|runtime failures/i)
     expect(text).not.toContain('(Graph could not be embedded in this report)')
     expect(text).toContain('Page 6 of 6')
-    // The graph's controls were hidden only for the capture.
+    expect(text).toContain('billing-service and its direct neighbors')
+    // Only the drawing is captured: the page and its controls aren't touched.
+    expect(graph.outerHTML).toBe(before)
     expect((graph.querySelector('.react-flow__controls') as HTMLElement).style.display).toBe('')
+  })
+
+  it('a loop longer than one line wraps inside the page, whole (3br-8 L5)', async () => {
+    const names = Array.from({ length: 12 }, (_, i) => `a-rather-long-service-name-${String(i + 1).padStart(2, '0')}`)
+    const { exportData, stats } = prepareDependencyExport(DEPS.slice(0, 3), CYCLES, NOW)
+    await exportDependencyReport(exportData, stats, null, [...names, names[0]].join(' → '))
+
+    const raw = saved[0].bytes.toString('latin1')
+    const page = raw.slice(raw.indexOf(`(${names[0]} ->`))
+    const lines = [...page.slice(0, page.indexOf('ET')).matchAll(/\(((?:\\.|[^\\)])*)\)\s*Tj/g)].map((m) => m[1].replace(/\\([()\\])/g, '$1'))
+    expect(lines.length).toBeGreaterThan(3)
+    expect(lines.join(' ')).toBe(`${[...names, names[0]].join(' -> ')}. ${LOOP_SENTENCE}`)
+    const measure = new jsPDF({ unit: 'in', format: 'letter' })
+    measure.setFontSize(11)
+    for (const line of lines) expect(measure.getTextWidth(line), line).toBeLessThanOrEqual(7)
   })
 
   it('without the graph: no image and no graph page', async () => {
     const { exportData, stats } = prepareDependencyExport(DEPS.slice(0, 3), [], NOW)
-    await exportDependencyReport(exportData, stats, null, [])
+    await exportDependencyReport(exportData, stats, null, null)
 
     const pdf = saved[0].bytes
     sample('dependency-report-no-graph.pdf', pdf)
