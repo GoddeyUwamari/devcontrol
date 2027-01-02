@@ -44,6 +44,7 @@ import { anomaliesFor } from '../services/account-privacy';
 import { CreditEvidenceState, creditNoteFor } from '../services/cost-anomalies/credit-evidence';
 import { addDays, Severity } from '../services/cost-anomalies/rule';
 import { ConnectionSource, defaultSource, withOrgClient, withOrgTransaction } from '../services/github-app/db';
+import { recordSpendAlertsSoon } from '../services/spend-alerts/recorder';
 
 export const COST_ANOMALIES_NOT_ENABLED = 'COST_ANOMALIES_NOT_ENABLED';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -55,6 +56,8 @@ const DEFAULT_STATUSES: repo.AnomalyStatus[] = ['open', 'acknowledged', 'resolve
 export interface CostAnomaliesRouteDeps {
   source: ConnectionSource;
   enabled: () => boolean;
+  /** The finding's spend alert follows it, in the background (Alerts PR 1). Never throws. */
+  recordAlerts: typeof recordSpendAlertsSoon;
 }
 
 export function dayView(d: repo.StoredDay) {
@@ -234,7 +237,7 @@ const ACTIONS: Record<string, { to: repo.UserStatus; from: repo.UserStatus[] }> 
 };
 
 export function createCostAnomaliesRoutes(overrides: Partial<CostAnomaliesRouteDeps> = {}): Router {
-  const deps: CostAnomaliesRouteDeps = { source: defaultSource, enabled: () => costAnomalyDetectionEnabled(), ...overrides };
+  const deps: CostAnomaliesRouteDeps = { source: defaultSource, enabled: () => costAnomalyDetectionEnabled(), recordAlerts: recordSpendAlertsSoon, ...overrides };
   const router = Router();
 
   router.use(authenticateToken);
@@ -326,6 +329,7 @@ export function createCostAnomaliesRoutes(overrides: Partial<CostAnomaliesRouteD
           res.status(409).json({ success: false, code: 'INVALID_TRANSITION', error: 'This finding cannot change to that status.', status: result.conflict });
           return;
         }
+        deps.recordAlerts({ organizationId, awsAccountId: result.changed.awsAccountId });
         res.json({ success: true, data: anomaliesFor(req.user?.role, organizationId, { day: dayView(result.changed) }) });
       } catch {
         failed(res, path);

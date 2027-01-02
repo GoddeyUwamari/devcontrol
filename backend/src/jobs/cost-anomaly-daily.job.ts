@@ -10,6 +10,7 @@ import { creditEvidenceFrom, creditReadPeriodUtc, RecordTypeAmount } from '../se
 import { readEligibleAwsAccounts, runInAwsAccount } from '../services/aws-account-selection';
 import { AWS_ACCOUNT_ID, DetectionResult, runDetection } from '../services/cost-anomalies/detector';
 import { ConnectionSource, defaultSource, withOrgClient, withOrgTransaction } from '../services/github-app/db';
+import { recordSpendAlerts } from '../services/spend-alerts/recorder';
 
 /**
  * Spend anomalies, daily fallback (Anomalies PR-1), at 20:00 UTC.
@@ -32,6 +33,9 @@ import { ConnectionSource, defaultSource, withOrgClient, withOrgTransaction } fr
  *     today (ok or failed). Otherwise ONE MONTHLY RECORD_TYPE x SERVICE read
  *     (credit-evidence.ts); a failed read is recorded failed and the evidence
  *     stays "unknown".
+ *   - spend alerts (Alerts PR 1): one recording pass over what is stored, every
+ *     day, whether or not detection ran (services/spend-alerts/recorder.ts). Its
+ *     own switch, no AWS request, and its failure stops nothing here.
  * So this job makes at most 1 trend read + 1 credit read per AWS account of a Pro
  * organization per UTC day (each billed per page, USD 0.01 a page).
  *
@@ -58,6 +62,8 @@ export interface DailyJobDeps {
   inAccount: typeof runInAwsAccount;
   fetchTrend: (organizationId: string) => Promise<{ series: CostTrendPoint[]; account: AwsAccountRow; fetchedAt: string }>;
   fetchCredits: (organizationId: string, account: AwsAccountRow, period: { start: string; end: string }) => Promise<RecordTypeAmount[]>;
+  /** Never throws. */
+  recordAlerts: typeof recordSpendAlerts;
 }
 
 /**
@@ -90,6 +96,7 @@ const defaults = (): DailyJobDeps => ({
   inAccount: runInAwsAccount,
   fetchTrend: (organizationId) => awsCostService.fetchNinetyDayTrendWithConnection(organizationId),
   fetchCredits: (organizationId, account, period) => awsCostService.fetchCreditRecordTypes(organizationId, account, period),
+  recordAlerts: recordSpendAlerts,
 });
 
 export interface DailySummary {
@@ -201,6 +208,9 @@ async function visit(deps: DailyJobDeps, organizationId: string, account: AwsAcc
     summary.detectionRuns += 1;
     if (result.outcome !== 'ok') summary.errors += 1;
   }
+
+  // Also when detection already ran today: this is what catches up a pass that failed or never ran.
+  await deps.recordAlerts({ organizationId, awsAccountId });
 
   if (creditDone) {
     summary.creditSkipped += 1;
