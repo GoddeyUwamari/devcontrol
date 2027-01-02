@@ -1,165 +1,205 @@
 'use client'
 
-import React, { useEffect, useRef } from 'react'
-import { ReactFlow, ReactFlowProvider, Background, Controls, MiniMap, Node, Edge, useNodesState, useEdgesState, MarkerType, Panel } from '@xyflow/react'
+import { createContext, useContext, useEffect, useMemo, useRef } from 'react'
+import { EdgeLabelRenderer, Position, ReactFlow, ReactFlowProvider, useReactFlow, type Edge, type EdgeProps, type Node, type NodeProps } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
-import { Loader2, AlertCircle, RefreshCw, Network } from 'lucide-react'
-import { APP_CARD } from '@/components/ui/app-card'
-import { Button } from '@/components/ui/button'
-import { useDependencyGraph } from '@/lib/hooks/use-dependencies'
+import { layoutGraph, NODE, type LaidOutLine } from './graph-layout'
+import { CriticalOnLine, GraphLegend, GraphLine, ServiceBox, type LineTone, type NodeTone } from './GraphParts'
+import { Icon } from './icons'
+import { linksByService, plural, teamText, type Loop } from './model'
+import { ICON_BUTTON } from './ui'
+import type { RegisteredService, ServiceDependency } from '@/lib/types'
 
-// Simple layout algorithm (dagre requires complex setup, using grid for now)
-const getLayoutedElements = (nodes: Node[], edges: Edge[]) => {
-  const columns = 5
-  const nodeWidth = 180
-  const nodeHeight = 80
-  const gap = 100
+/** Low enough that Fit to screen shows every service of a very large workspace. */
+const MIN_ZOOM = 0.02
+const FIT = { padding: 0.04, maxZoom: 1, minZoom: MIN_ZOOM }
 
-  const layoutedNodes = nodes.map((node, index) => ({
-    ...node,
-    position: {
-      x: (index % columns) * (nodeWidth + gap),
-      y: Math.floor(index / columns) * (nodeHeight + gap),
-    },
-  }))
-
-  return { nodes: layoutedNodes, edges }
+export interface DependencyGraphProps {
+  /** The dependencies drawn. */
+  dependencies: ServiceDependency[]
+  /** Every dependency, for what each service's name says to a screen reader. */
+  allDependencies: ServiceDependency[]
+  services: RegisteredService[]
+  /** Services without dependencies, drawn below the rest. */
+  unlinked: RegisteredService[]
+  selectedService: string | null
+  selectedDependency: string | null
+  loop: Loop | null
+  /** Changes each time Show in graph asks for the loop to be centered; 0 before that. */
+  centerLoop: number
+  /** What the picture is of, for the exports. */
+  caption: string
+  graphRef: React.RefObject<HTMLDivElement | null>
+  onSelectService: (id: string) => void
+  onSelectDependency: (id: string) => void
 }
 
-interface DependencyGraphProps {
-  organizationId: string | null
-  /** Receives the rendered graph's container, for the PNG and PDF exports. */
-  graphRef?: React.RefObject<HTMLDivElement | null>
-  onNodeClick?: (node: Node) => void
-  onEdgeClick?: (edge: Edge) => void
+interface Drawing {
+  selectedService: string | null
+  selected: ServiceDependency | undefined
+  loopServices: Set<string>
+  loopLines: Set<string>
+  onSelectService: (id: string) => void
+  onSelectDependency: (id: string) => void
 }
+const DrawingContext = createContext<Drawing | null>(null)
+
+type ServiceNode = Node<{ name: string; team: string; label: string }, 'service'>
+type DependencyLine = Edge<{ dep: ServiceDependency; line: LaidOutLine }, 'dependency'>
+
+function ServiceNodeView({ id, data }: NodeProps<ServiceNode>) {
+  const { selectedService, selected, loopServices, onSelectService } = useContext(DrawingContext)!
+  const inLoop = loopServices.has(id)
+  const isEnd = selected !== undefined && (selected.sourceServiceId === id || selected.targetServiceId === id)
+  const tone: NodeTone = selectedService === id ? 'selected' : isEnd ? (selected.isCritical ? 'critical' : 'selected') : inLoop ? 'loop' : 'plain'
+  return (
+    <ServiceBox
+      name={data.name}
+      sub={inLoop ? 'In the loop' : data.team}
+      label={inLoop ? `${data.label}, in the loop` : data.label}
+      tone={tone}
+      pressed={selectedService === id}
+      onClick={() => onSelectService(id)}
+      className="nodrag nopan pointer-events-auto h-12 w-[148px]"
+    />
+  )
+}
+
+function DependencyLineView({ data }: EdgeProps<DependencyLine>) {
+  const { selectedService, selected, loopLines, onSelectDependency } = useContext(DrawingContext)!
+  const { dep, line } = data!
+  const isSelected = selected?.id === dep.id
+  const touches = selectedService !== null && (dep.sourceServiceId === selectedService || dep.targetServiceId === selectedService)
+  const inLoop = loopLines.has(dep.id)
+  const tone: LineTone = inLoop ? 'loop' : dep.isCritical ? 'critical' : isSelected || touches ? 'selected' : 'plain'
+  return (
+    <>
+      <GraphLine line={line} dep={dep} tone={tone} wide={isSelected || inLoop || (touches && dep.isCritical)} onSelect={() => onSelectDependency(dep.id)} />
+      {dep.isCritical && <EdgeLabelRenderer><CriticalOnLine line={line} /></EdgeLabelRenderer>}
+    </>
+  )
+}
+
+const NODE_TYPES = { service: ServiceNodeView }
+const EDGE_TYPES = { dependency: DependencyLineView }
 
 export function DependencyGraph(props: DependencyGraphProps) {
   return (
     <ReactFlowProvider>
-      <DependencyGraphInner {...props} />
+      <WholeGraph {...props} />
     </ReactFlowProvider>
   )
 }
 
-function DependencyGraphInner({ organizationId, graphRef: externalRef, onNodeClick, onEdgeClick }: DependencyGraphProps) {
-  const internalRef = useRef<HTMLDivElement>(null)
-  const graphRef = externalRef || internalRef
-  const [nodes, setNodes, onNodesChange] = useNodesState<Node>([])
-  const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([])
+function WholeGraph({
+  dependencies, allDependencies, services, unlinked, selectedService, selectedDependency, loop, centerLoop, caption, graphRef, onSelectService, onSelectDependency,
+}: DependencyGraphProps) {
+  const { zoomIn, zoomOut, fitView, setCenter, getZoom, screenToFlowPosition } = useReactFlow()
+  const canvasRef = useRef<HTMLDivElement>(null)
 
-  const { data: graphData, isPending, isError, error, refetch } = useDependencyGraph(organizationId)
-
-  // Update nodes and edges when data changes
-  useEffect(() => {
-    if (graphData) {
-      const transformedEdges = graphData.edges.map((edge) => ({
-        ...edge,
-        markerEnd: {
-          type: MarkerType.ArrowClosed,
-          color: edge.data?.isCritical ? '#ef4444' : '#6b7280',
-        },
-        style: {
-          stroke: edge.data?.isCritical ? '#ef4444' : '#6b7280',
-          strokeWidth: edge.data?.isCritical ? 3 : 2,
-        },
-        labelStyle: {
-          fontSize: 12,
-          fontWeight: edge.data?.isCritical ? 600 : 'normal',
-        },
-      }))
-
-      const { nodes: layoutedNodes, edges: layoutedEdges } = getLayoutedElements(
-        graphData.nodes as Node[],
-        transformedEdges as Edge[]
-      )
-
-      setNodes(layoutedNodes)
-      setEdges(layoutedEdges)
+  const { nodes, edges, bounds } = useMemo(() => {
+    const layout = layoutGraph(dependencies, unlinked)
+    const teams = new Map(services.map((s) => [s.id, teamText(s.teamName)]))
+    const links = linksByService(allDependencies)
+    // Tab follows the columns.
+    const placed = [...layout.nodes].sort((a, b) => a.x - b.x || a.y - b.y)
+    return {
+      nodes: placed.map(({ id, name, x, y }): ServiceNode => {
+        const { dependsOnServices, usedByServices } = links(id)
+        return {
+          id, type: 'service', position: { x, y }, ...NODE,
+          data: { name, team: teams.get(id) ?? teamText(null), label: `${name}, depends on ${plural(dependsOnServices, 'service', 'services')}, used by ${usedByServices}` },
+          handles: [
+            { type: 'source', position: Position.Right, x: NODE.width, y: NODE.height / 2, width: 1, height: 1 },
+            { type: 'target', position: Position.Left, x: 0, y: NODE.height / 2, width: 1, height: 1 },
+          ],
+        }
+      }),
+      edges: dependencies.map((dep): DependencyLine => ({
+        id: dep.id, type: 'dependency', source: dep.sourceServiceId, target: dep.targetServiceId, data: { dep, line: layout.lines.get(dep.id)! },
+      })),
+      // Room for the lines that run back under the services.
+      bounds: {
+        width: Math.max(0, ...placed.map((n) => n.x + NODE.width)),
+        height: Math.max(0, ...placed.map((n) => n.y + NODE.height), ...[...layout.lines.values()].map((l) => l.label.y + 16)),
+      },
     }
-  }, [graphData, setNodes, setEdges])
+  }, [dependencies, allDependencies, services, unlinked])
 
-  if (isError) {
-    return (
-      <div role="alert" className="flex flex-col items-center justify-center h-[400px] border rounded-lg space-y-4">
-        <AlertCircle className="h-8 w-8 text-red-600" aria-hidden="true" />
-        <div className="text-center">
-          <h3 className="font-semibold">Error Loading Graph</h3>
-          <p className="text-ui text-muted-foreground">{(error as Error).message}</p>
-        </div>
-        <Button onClick={() => refetch()} variant="outline">
-          <RefreshCw className="h-4 w-4 mr-2" />
-          Retry
-        </Button>
-      </div>
-    )
-  }
+  const drawing = useMemo<Drawing>(() => ({
+    selectedService,
+    selected: dependencies.find((d) => d.id === selectedDependency),
+    loopServices: new Set(loop?.services.map((s) => s.id)),
+    loopLines: new Set(loop?.dependencies.map((d) => d.id)),
+    onSelectService, onSelectDependency,
+  }), [dependencies, selectedService, selectedDependency, loop, onSelectService, onSelectDependency])
 
-  if (isPending) {
-    return (
-      <div className="flex items-center justify-center h-[400px] border rounded-lg" aria-label="Loading dependency graph">
-        <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" aria-hidden="true" />
-      </div>
-    )
-  }
+  // Fits again when what is drawn changes, and when the panel beside it opens or closes.
+  useEffect(() => {
+    const canvas = canvasRef.current
+    if (!canvas) return
+    const fit = () => { void fitView(centerLoop && loop ? { ...FIT, padding: 0.2, nodes: loop.services.map(({ id }) => ({ id })) } : FIT) }
+    const frame = requestAnimationFrame(fit)
+    if (typeof ResizeObserver === 'undefined') return () => cancelAnimationFrame(frame)
+    let width = canvas.clientWidth
+    const observer = new ResizeObserver(() => {
+      if (canvas.clientWidth === width) return
+      width = canvas.clientWidth
+      fit()
+    })
+    observer.observe(canvas)
+    return () => { cancelAnimationFrame(frame); observer.disconnect() }
+  }, [nodes, loop, centerLoop, fitView])
 
-  if (graphData.edges.length === 0) {
-    return (
-      <div className="flex flex-col items-center justify-center h-[400px] border rounded-lg space-y-4">
-        <Network className="h-12 w-12 text-muted-foreground" aria-hidden="true" />
-        <div className="text-center">
-          <h3 className="font-semibold">No Dependencies Yet</h3>
-          <p className="text-ui text-muted-foreground">
-            Add your first dependency to see the graph visualization
-          </p>
-        </div>
-      </div>
-    )
+  // A service reached with Tab may be outside the visible part.
+  const showFocused = (event: React.FocusEvent) => {
+    const box = (event.target as HTMLElement).closest<HTMLElement>('[data-service-box]')
+    const canvas = canvasRef.current
+    if (!box || !canvas || !box.matches(':focus-visible')) return
+    const [a, b] = [box.getBoundingClientRect(), canvas.getBoundingClientRect()]
+    if (a.left >= b.left && a.right <= b.right && a.top >= b.top && a.bottom <= b.bottom) return
+    const at = screenToFlowPosition({ x: (a.left + a.right) / 2, y: (a.top + a.bottom) / 2 })
+    void setCenter(at.x, at.y, { zoom: Math.max(getZoom(), 0.6) })
   }
 
   return (
-    <div ref={graphRef} className="w-full h-[400px] sm:h-[600px] border rounded-lg bg-gray-50 overflow-hidden">
-      <ReactFlow
-        nodes={nodes}
-        edges={edges}
-        onNodesChange={onNodesChange}
-        onEdgesChange={onEdgesChange}
-        nodesDraggable={false}
-        nodesConnectable={false}
-        elementsSelectable={true}
-        zoomOnScroll={false}
-        zoomOnPinch={true}
-        panOnScroll={false}
-        onNodeClick={(event, node) => onNodeClick?.(node)}
-        onEdgeClick={(event, edge) => onEdgeClick?.(edge)}
-        fitView
-        attributionPosition="bottom-left"
+    <section aria-label="Dependency graph" className="flex min-w-0 flex-[999_1_560px] flex-col overflow-hidden rounded-xl border border-solid border-[#E2E8F0] bg-[#F8FAFC]">
+      <div
+        ref={(element) => { canvasRef.current = element; graphRef.current = element }}
+        data-graph-size={`${bounds.width} ${bounds.height}`}
+        data-graph-caption={caption}
+        onFocus={showFocused}
+        className="h-[472px] min-h-[472px] w-full flex-1"
       >
-        <Background />
-        <Controls />
-        <MiniMap
-          nodeColor="#64748B"
-          maskColor="rgba(241,245,249,0.7)"
-          style={{ background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: '8px' }}
-          pannable
-          zoomable
-        />
-        <Panel position="top-right" className={`${APP_CARD} bg-white p-4 space-y-2`}>
-          <div className="text-ui font-semibold">Legend</div>
-          <div className="flex items-center gap-2 text-meta">
-            <div className="w-8 h-0.5 bg-gray-500" />
-            <span>Standard</span>
-          </div>
-          <div className="flex items-center gap-2 text-meta">
-            <div className="w-8 h-1 bg-red-500" />
-            <span>Critical</span>
-          </div>
-          <Button size="sm" onClick={() => refetch()} className="w-full mt-2">
-            <RefreshCw className="h-3 w-3 mr-1" />
-            Refresh
-          </Button>
-        </Panel>
-      </ReactFlow>
-    </div>
+        <DrawingContext.Provider value={drawing}>
+          <ReactFlow
+            nodes={nodes}
+            edges={edges}
+            nodeTypes={NODE_TYPES}
+            edgeTypes={EDGE_TYPES}
+            minZoom={MIN_ZOOM}
+            maxZoom={2}
+            nodesDraggable={false}
+            nodesConnectable={false}
+            nodesFocusable={false}
+            edgesFocusable={false}
+            elementsSelectable={false}
+            zoomOnScroll={false}
+            preventScrolling={false}
+            zoomOnDoubleClick={false}
+            proOptions={{ hideAttribution: false }}
+            attributionPosition="top-right"
+          />
+        </DrawingContext.Provider>
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-3 px-4 pb-3.5 pt-2">
+        <GraphLegend />
+        <div className="flex gap-1 rounded-lg border border-solid border-[#E2E8F0] bg-white p-0.5">
+          <button type="button" aria-label="Zoom in" onClick={() => { void zoomIn() }} className={ICON_BUTTON}><Icon name="plus" /></button>
+          <button type="button" aria-label="Zoom out" onClick={() => { void zoomOut() }} className={ICON_BUTTON}><Icon name="minus" /></button>
+          <button type="button" aria-label="Fit to screen" onClick={() => { void fitView(FIT) }} className={ICON_BUTTON}><Icon name="fit" /></button>
+        </div>
+      </div>
+    </section>
   )
 }

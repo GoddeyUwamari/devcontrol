@@ -123,9 +123,12 @@ describe('dependency report PDF (real jsPDF)', () => {
   it('with the graph: cover, summary, embedded graph, a two-page table, cycles', async () => {
     const { exportData, stats } = prepareDependencyExport(DEPS, CYCLES, NOW)
     const graph = document.createElement('div')
-    graph.innerHTML = '<div class="react-flow__controls"></div>'
+    graph.dataset.graphSize = '600 380'
+    graph.dataset.graphCaption = 'billing-service and its direct neighbors'
+    graph.innerHTML = '<div class="react-flow__viewport"></div><div class="react-flow__controls"></div>'
+    const before = graph.outerHTML
 
-    await exportDependencyReport(exportData, stats, graph, CYCLES.map((c) => c.path))
+    await exportDependencyReport(exportData, stats, graph, CYCLES[0].path)
 
     expect(saved).toHaveLength(1)
     expect(saved[0].filename).toMatch(/^devcontrol-dependency-report-\d{4}-\d{2}-\d{2}-\d{4}\.pdf$/)
@@ -145,13 +148,15 @@ describe('dependency report PDF (real jsPDF)', () => {
     expect(text).toMatch(/Detected cycles:\D*fixture-svc-01 -> fixture-svc-02 -> fixture-svc-01/) // no number before it
     expect(text).not.toContain('(Graph could not be embedded in this report)')
     expect(text).toContain('Page 6 of 6')
-    // The graph's controls were hidden only for the capture.
+    expect(text).toContain('billing-service and its direct neighbors')
+    // Only the drawing is captured: the page and its controls aren't touched.
+    expect(graph.outerHTML).toBe(before)
     expect((graph.querySelector('.react-flow__controls') as HTMLElement).style.display).toBe('')
   })
 
   it('without the graph: no image and no graph page', async () => {
     const { exportData, stats } = prepareDependencyExport(DEPS.slice(0, 3), [], NOW)
-    await exportDependencyReport(exportData, stats, null, [])
+    await exportDependencyReport(exportData, stats, null, null)
 
     const pdf = saved[0].bytes
     sample('dependency-report-no-graph.pdf', pdf)

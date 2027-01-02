@@ -1,7 +1,7 @@
 /**
  * The dependency CSV and PDF exports contain only recorded data: each row's
  * services, type, critical flag and description, counts computed from those
- * rows, and the detected cycle paths. Nothing the old exports made up -- a
+ * rows, and the one loop the page shows. Nothing the old exports made up -- a
  * "direct" type for every row, an "active" status, "architecture is healthy",
  * "require immediate attention", generic recommended actions, a devcontrol.io
  * URL. Cycles are "Found" or "None found", never a total (detection does not
@@ -23,6 +23,7 @@ vi.mock('jspdf', () => {
     rect() {} addPage() {} addImage() {} setPage() {} save() {}
     getNumberOfPages() { return 1 }
     getTextWidth() { return 1 }
+    splitTextToSize(text: string) { return [text] }
   }
   return { jsPDF: FakePdf }
 })
@@ -74,12 +75,13 @@ describe('prepareDependencyExport', () => {
 
 describe('CSV export', () => {
   let csv = ''
+  let bytes: Uint8Array
 
   beforeEach(() => {
     csv = ''
     vi.spyOn(console, 'log').mockImplementation(() => {})
     URL.createObjectURL = vi.fn((blob: Blob) => {
-      void blob.text().then((text) => { csv = text })
+      void blob.arrayBuffer().then((buffer) => { bytes = new Uint8Array(buffer); csv = new TextDecoder('utf-8', { ignoreBOM: true }).decode(buffer) })
       return 'blob:csv'
     }) as typeof URL.createObjectURL
     URL.revokeObjectURL = vi.fn()
@@ -100,6 +102,21 @@ describe('CSV export', () => {
     expect(lines).toContain('"API","DB","data","Yes","reads orders"')
     expect(lines).toContain('"API","QUEUE","runtime","No",""')
     expect(csv).not.toMatch(MADE_UP)
+  })
+
+  it.each([['with rows', DEPS], ['empty', []]])('starts with exactly one UTF-8 marker, %s', async (_name, rows) => {
+    const { exportData, stats } = prepareDependencyExport(rows, [], NOW)
+    await exportDependenciesToCSV(exportData, stats)
+    await vi.waitFor(() => expect(csv).not.toBe(''))
+    expect([...bytes.slice(0, 4)]).toEqual([0xef, 0xbb, 0xbf, '"'.charCodeAt(0)])
+    expect(csv.split('\uFEFF')).toHaveLength(2)
+  })
+
+  it('a search or filter: the total says how many were left out', async () => {
+    const { exportData, stats } = prepareDependencyExport(DEPS, [], NOW, 9)
+    await exportDependenciesToCSV(exportData, stats)
+    await vi.waitFor(() => expect(csv).not.toBe(''))
+    expect(csv.split('\r\n')).toContain('"Total dependencies","2 of 9"')
   })
 
   it('no cycles is "None found"', async () => {
@@ -126,7 +143,7 @@ describe('PDF report', () => {
 
   it('reports the recorded counts, table and detected cycle paths, and nothing made up', async () => {
     const { exportData, stats } = prepareDependencyExport(DEPS, CYCLES, NOW)
-    await exportDependencyReport(exportData, stats, null, CYCLES.map((c) => c.path))
+    await exportDependencyReport(exportData, stats, null, CYCLES[0].path)
 
     const text = pdfText.join('\n')
     expect(text).toContain('Services in dependencies: 3')
@@ -142,28 +159,35 @@ describe('PDF report', () => {
     expect(text).not.toMatch(MADE_UP)
   })
 
-  it('lists several cycles without numbering or counting them', async () => {
+  it('lists the one loop the page shows, without numbering or counting it', async () => {
     const { exportData, stats } = prepareDependencyExport(DEPS, CYCLES, NOW)
-    await exportDependencyReport(exportData, stats, null, ['API → QUEUE → API', 'API → DB → API', 'DB → QUEUE → DB'])
+    await exportDependencyReport(exportData, stats, null, 'API → QUEUE → API')
 
     const start = pdfText.findIndex((line) => line.endsWith('Detected cycles:'))
     expect(start).toBeGreaterThan(-1)
-    expect(pdfText.slice(start + 1, start + 4)).toEqual(['• API -> QUEUE -> API', '• API -> DB -> API', '• DB -> QUEUE -> DB'])
+    expect(pdfText.slice(start + 1).filter((line) => line.startsWith('•'))).toEqual(['• API -> QUEUE -> API'])
     // The only other digits after the heading are the page footer's.
     expect(pdfText.slice(start).filter((line) => /\d/.test(line) && !/^Page \d+ of \d+$/.test(line))).toEqual([])
   })
 
   it('no cycles: says none were detected, without calling the architecture healthy', async () => {
     const { exportData, stats } = prepareDependencyExport(DEPS, [], NOW)
-    await exportDependencyReport(exportData, stats, null, [])
+    await exportDependencyReport(exportData, stats, null, null)
     const text = pdfText.join('\n')
     expect(text).toContain('• No circular dependencies detected')
     expect(text).not.toMatch(MADE_UP)
   })
 
+  it('a search or filter, and a graph that was not open, are said', async () => {
+    const { exportData, stats } = prepareDependencyExport(DEPS, [], NOW, 9)
+    await exportDependencyReport(exportData, stats, null, null)
+    expect(pdfText).toContain('Total Dependencies: 2 of 9')
+    expect(pdfText).toContain("• The graph wasn't open, so this report has no picture of it")
+  })
+
   it('a failed cycle check says it was unavailable', async () => {
     const { exportData, stats } = prepareDependencyExport(DEPS, null, NOW)
-    await exportDependencyReport(exportData, stats, null, [])
+    await exportDependencyReport(exportData, stats, null, null)
     expect(pdfText.join('\n')).toContain('Circular dependency detection was unavailable for this report')
   })
 })

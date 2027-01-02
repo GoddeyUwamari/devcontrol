@@ -2,6 +2,13 @@ import type { DependencyExportData, ExportStats } from '@/types/export';
 import { logError } from '@/lib/safe-log';
 import { toCsv } from './csv-cells';
 
+/** Without this marker Excel reads the file as its local code page, and "é" or "→" as other letters. */
+const UTF8_MARKER = '\uFEFF';
+
+/** "9", or "2 of 9" when a search or filter left some out. */
+export const totalText = (stats: ExportStats): string =>
+  stats.outOf === undefined ? String(stats.totalDependencies) : `${stats.totalDependencies} of ${stats.outOf}`;
+
 /**
  * Exports dependency data to CSV format with metadata headers
  * Downloads the file to the user's browser
@@ -20,7 +27,7 @@ export async function exportDependenciesToCSV(
       ['Exported from', 'DevControl'],
       ['Export date', stats.exportDate],
       ['Services in dependencies', stats.totalServices.toString()],
-      ['Total dependencies', stats.totalDependencies.toString()],
+      ['Total dependencies', totalText(stats)],
       ['Critical dependencies', stats.criticalDependencies.toString()],
       ['Circular dependencies', stats.circularDependencyFound === null ? 'Unavailable' : stats.circularDependencyFound ? 'Found' : 'None found'],
       [], // Blank row separator
@@ -44,7 +51,7 @@ export async function exportDependenciesToCSV(
     const csv = toCsv(allRows);
 
     // Create blob and download
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const blob = new Blob([UTF8_MARKER, csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
 
     // Create temporary link and trigger download

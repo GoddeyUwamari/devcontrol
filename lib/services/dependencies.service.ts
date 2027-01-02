@@ -1,8 +1,10 @@
+import { isAxiosError } from 'axios';
 import api, { handleApiResponse } from '../api';
 import { decodeSanitizedText } from '../utils/sanitized-text';
 import type {
   ServiceDependency,
   CreateDependencyPayload,
+  UpdateDependencyPayload,
   DependencyFilters,
   DependencyGraph,
   ImpactAnalysis,
@@ -10,14 +12,68 @@ import type {
   ApiResponse,
 } from '../types';
 
+/** How long an add, edit or delete may go without an answer before its outcome counts as unknown. */
+export const WRITE_TIMEOUT_MS = 15_000;
+
+/** The server's words for a service added as its own dependency (400). */
+export const SELF_DEPENDENCY_MESSAGE = "A service can't depend on itself.";
+
+/**
+ * What a failed add, edit or delete says about the dependency. Only the
+ * server's own answer may prove that nothing was saved:
+ *
+ * - duplicate, missing, forbidden, self: the matching 4xx, always sent before
+ *   anything is saved. `missing` is the dependency for an edit or a delete,
+ *   and one of the two services for an add.
+ * - refused: any other 4xx: refused, for a reason the page has no words for.
+ * - not-saved: 500 with DEPENDENCY_NOT_SAVED: rolled back.
+ * - unknown: everything else -- DEPENDENCY_OUTCOME_UNKNOWN, no answer, a
+ *   timeout, a gateway's answer, or a body this client can't read.
+ */
+export type DependencyWriteFailure = 'duplicate' | 'missing' | 'forbidden' | 'self' | 'refused' | 'not-saved' | 'unknown';
+
+export function dependencyWriteFailure(error: unknown): DependencyWriteFailure {
+  const response = isAxiosError(error) ? error.response : (error as { response?: { status: number; data?: unknown } } | null)?.response;
+  if (!response) return 'unknown';
+  const { code, error: message } = (response.data ?? {}) as { code?: unknown; error?: unknown };
+  if (code === 'DEPENDENCY_NOT_SAVED') return 'not-saved';
+  // Without the API's own body a 4xx came from something in between.
+  if (response.status < 400 || response.status >= 500 || response.status === 408 || typeof message !== 'string') return 'unknown';
+  if (response.status === 409) return 'duplicate';
+  if (response.status === 404) return 'missing';
+  // The role gate's words (backend rbac.middleware.ts); another 403 isn't about the role.
+  if (response.status === 403 && message === 'Insufficient permissions') return 'forbidden';
+  return response.status === 400 && message === SELF_DEPENDENCY_MESSAGE ? 'self' : 'refused';
+}
+
+/** A row as the API sends it, its description and service names as they were typed. */
+const toDependency = (d: any): ServiceDependency => ({
+  id: d.id,
+  organizationId: d.organization_id,
+  sourceServiceId: d.source_service_id,
+  targetServiceId: d.target_service_id,
+  dependencyType: d.dependency_type,
+  description: decodeSanitizedText(d.description),
+  isCritical: d.is_critical,
+  metadata: d.metadata,
+  createdBy: d.created_by,
+  createdAt: d.created_at,
+  updatedAt: d.updated_at,
+  sourceServiceName: decodeSanitizedText(d.source_service_name),
+  targetServiceName: decodeSanitizedText(d.target_service_name),
+  sourceServiceStatus: d.source_service_status,
+  targetServiceStatus: d.target_service_status,
+});
+
 /**
  * The /api/dependencies endpoints (backend/src/routes/dependencies.routes.ts).
  * Every read is scoped by the backend to the organization in the caller's
  * access token; writes are admin-only there.
  *
- * Descriptions arrive as the backend's input sanitizer stored them and are
- * decoded here, once, for every reader: the list and its search, the side
- * panel, the graph and the exports. Nothing downstream may decode again.
+ * Descriptions and service names arrive as the backend's input sanitizer
+ * stored them and are decoded here, once, for every reader: the list and its
+ * search, the side panel, the graph and the exports. Nothing downstream may
+ * decode them again.
  */
 export const dependenciesService = {
   /**
@@ -34,24 +90,7 @@ export const dependenciesService = {
     const response = await api.get<ApiResponse<any>>(`/api/dependencies${queryString}`);
     const result = handleApiResponse(response);
 
-    // Transform snake_case to camelCase
-    return (result || []).map((d: any) => ({
-      id: d.id,
-      organizationId: d.organization_id,
-      sourceServiceId: d.source_service_id,
-      targetServiceId: d.target_service_id,
-      dependencyType: d.dependency_type,
-      description: decodeSanitizedText(d.description),
-      isCritical: d.is_critical,
-      metadata: d.metadata,
-      createdBy: d.created_by,
-      createdAt: d.created_at,
-      updatedAt: d.updated_at,
-      sourceServiceName: d.source_service_name,
-      targetServiceName: d.target_service_name,
-      sourceServiceStatus: d.source_service_status,
-      targetServiceStatus: d.target_service_status,
-    }));
+    return (result || []).map(toDependency);
   },
 
   /**
@@ -68,22 +107,30 @@ export const dependenciesService = {
       metadata: payload.metadata,
     };
 
-    const response = await api.post<ApiResponse<any>>('/api/dependencies', backendPayload);
-    const d = handleApiResponse(response);
+    const response = await api.post<ApiResponse<any>>('/api/dependencies', backendPayload, { timeout: WRITE_TIMEOUT_MS });
 
-    return {
-      id: d.id,
-      organizationId: d.organization_id,
-      sourceServiceId: d.source_service_id,
-      targetServiceId: d.target_service_id,
-      dependencyType: d.dependency_type,
-      description: decodeSanitizedText(d.description),
-      isCritical: d.is_critical,
-      metadata: d.metadata,
-      createdBy: d.created_by,
-      createdAt: d.created_at,
-      updatedAt: d.updated_at,
-    };
+    return toDependency(handleApiResponse(response));
+  },
+
+  /**
+   * Edit a dependency (Admin+ only): only the fields given. The two services
+   * never change. An empty description clears it.
+   */
+  update: async (id: string, payload: UpdateDependencyPayload): Promise<ServiceDependency> => {
+    const response = await api.put<ApiResponse<any>>(`/api/dependencies/${id}`, {
+      dependency_type: payload.dependencyType,
+      description: payload.description,
+      is_critical: payload.isCritical,
+    }, { timeout: WRITE_TIMEOUT_MS });
+    return toDependency(handleApiResponse(response));
+  },
+
+  /**
+   * Delete a dependency (Admin+ only)
+   */
+  delete: async (id: string): Promise<void> => {
+    const response = await api.delete<ApiResponse<any>>(`/api/dependencies/${id}`, { timeout: WRITE_TIMEOUT_MS });
+    handleApiResponse(response);
   },
 
   /**
