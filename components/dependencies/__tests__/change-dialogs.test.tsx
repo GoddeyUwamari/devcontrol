@@ -15,7 +15,9 @@ import { dep, service } from './fixtures'
 const SERVICES = ['web-app', 'auth-service', 'api-gateway'].map((n) => service(n))
 const ROW = dep('d6', 'auth-service', 'postgres-main', { dependencyType: 'data', description: 'User and session tables', createdAt: '2026-12-14T12:00:00.000Z' })
 const SAVED = { data: { success: true, data: { id: 'd6' }, changed: true } }
-const UNCHANGED = { data: { success: true, data: { id: 'd6' }, changed: false } }
+/** The answer to an edit that changed nothing, with the dependency as the server has it. */
+const unchanged = (over: object = {}) => ({ data: { success: true, changed: false, data: { id: 'd6', dependency_type: 'data', is_critical: ROW.isCritical, description: 'User and session tables', ...over } } })
+const SOMEONE_ELSE = 'Nothing was saved. This dependency has changed since you loaded it.'
 const NO_CHANGE = 'No changes were needed. This dependency already has these details.'
 
 const answer = (status: number, data: unknown) => new AxiosError('failed', 'ERR', undefined, undefined, { status, data, statusText: '', headers: {}, config: {} as never })
@@ -94,10 +96,10 @@ describe('confirmed changes', () => {
 
   // 3b-11: real change, no change and failed save each say their own thing, from the server's answer alone.
   it.each([
-    ['a form nobody touched', async () => { open({ kind: 'edit', dep: ROW }); await press('Save changes') }, {}],
-    ['a value someone else had just saved', () => KINDS.edit.submit(), { is_critical: true }],
-  ])('an edit the server says changed nothing (%s): says so, and never that it was recorded', async (_name, submit, sent) => {
-    const put = vi.spyOn(api, 'put').mockResolvedValue(UNCHANGED as never)
+    ['a form nobody touched', async () => { open({ kind: 'edit', dep: ROW }); await press('Save changes') }, {}, {}],
+    ['a value someone else had just saved', () => KINDS.edit.submit(), { is_critical: true }, { is_critical: true }],
+  ])('an edit the server says changed nothing (%s): says so, and never that it was recorded', async (_name, submit, sent, stored) => {
+    const put = vi.spyOn(api, 'put').mockResolvedValue(unchanged(stored) as never)
     const refreshed = vi.spyOn(QueryClient.prototype, 'invalidateQueries')
     await submit()
     expect(JSON.parse(JSON.stringify(put.mock.calls[0][1]))).toEqual(sent)
@@ -105,6 +107,31 @@ describe('confirmed changes', () => {
     expect(spies.onSaved.mock.calls[0][0]).toBe(NO_CHANGE)
     expect(refreshed).toHaveBeenCalledWith({ queryKey: ['dependencies', 'org'] })
     expect(spies.onClose).toHaveBeenCalledTimes(1)
+  })
+
+  // 3br-3
+  it.each([
+    ['its type', { dependency_type: 'runtime' }],
+    ['critical', { is_critical: !ROW.isCritical }],
+    ['its description', { description: 'Sessions' }],
+    ['its description, now gone', { description: null }],
+  ])('nothing saved because someone else changed %s: says that, not that it already has these details', async (_name, stored) => {
+    vi.spyOn(api, 'put').mockResolvedValue(unchanged(stored) as never)
+    const refreshed = vi.spyOn(QueryClient.prototype, 'invalidateQueries')
+    open({ kind: 'edit', dep: ROW })
+    await press('Save changes')
+    await waitFor(() => expect(spies.onSaved).toHaveBeenCalledTimes(1))
+    expect(spies.onSaved.mock.calls[0][0]).toBe(SOMEONE_ELSE)
+    expect(refreshed).toHaveBeenCalledWith({ queryKey: ['dependencies', 'org'] })
+  })
+  it('a field the person did change counts as equal when the server says so, however it is written', async () => {
+    // Typed as &lt;: the server stores that and < as one value, and the page reads it back as <.
+    vi.spyOn(api, 'put').mockResolvedValue(unchanged({ description: 'a &lt; b' }) as never)
+    open({ kind: 'edit', dep: { ...ROW, description: 'a < b' } })
+    fireEvent.change(screen.getByLabelText(/Description/), { target: { value: 'a &lt; b' } })
+    await press('Save changes')
+    await waitFor(() => expect(spies.onSaved).toHaveBeenCalledTimes(1))
+    expect(spies.onSaved.mock.calls[0][0]).toBe(NO_CHANGE)
   })
 
   it('a real change says it was recorded, and not that none was needed', async () => {

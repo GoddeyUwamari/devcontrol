@@ -7,6 +7,7 @@ import { cn } from '@/lib/utils'
 import { dependencyKeys, SessionOrganizationChangedError } from '@/lib/hooks/use-dependencies'
 import { tokenManager } from '@/lib/services/auth.service'
 import { dependenciesService, dependencyWriteFailure, SELF_DEPENDENCY_MESSAGE, type DependencyWriteFailure } from '@/lib/services/dependencies.service'
+import { sameOnceSaved } from '@/lib/utils/sanitized-text'
 import { Icon } from './icons'
 import { byName, dayText, DEPENDENCY_TYPES, pairText, sourceName, targetName, TYPE_LABELS, typeLabel } from './model'
 import { buttonClass } from './ui'
@@ -80,6 +81,11 @@ function failureText(kind: Change['kind'], failure: Failure): FailureText {
 const DONE: Record<Change['kind'], string> = { add: 'added', edit: 'updated', delete: 'deleted' }
 /** The server wrote nothing, so nothing was recorded either (3b-11). */
 const NO_CHANGE = 'No changes were needed. This dependency already has these details.'
+/** As above, and what the server has isn't what the form shows (3br-3). */
+const CHANGED_MEANWHILE = 'Nothing was saved. This dependency has changed since you loaded it.'
+
+/** Resolves once the server confirms: to a sentence, when it says that nothing was written. */
+type Send = () => Promise<unknown>
 
 /**
  * Sends one change. The request carries the shared access token, so it is sent
@@ -90,18 +96,16 @@ function useChange(change: Change, { organizationId, onSaved, onForbidden, onUnk
   const queryClient = useQueryClient()
   const [failure, setFailure] = useState<Failure | null>(null)
   const { mutate, isPending } = useMutation({
-    // False: the server says nothing needed to change.
-    mutationFn: async (send: () => Promise<unknown>) => {
+    mutationFn: async (send: Send) => {
       if (tokenManager.getCurrentOrganizationId() !== organizationId) throw new SessionOrganizationChangedError()
-      const result = await send()
-      return !(change.kind === 'edit' && (result as { changed: boolean }).changed === false)
+      return send()
     },
   })
-  const submit = (send: () => Promise<unknown>, names: string) => {
+  const submit = (send: Send, names: string) => {
     mutate(send, {
-      onSuccess: (changed) => {
+      onSuccess: (unchanged) => {
         void queryClient.invalidateQueries({ queryKey: dependencyKeys.all(organizationId) })
-        onSaved(changed ? `Dependency ${DONE[change.kind]}: ${names}. Recorded in the audit log.` : NO_CHANGE, change)
+        onSaved(typeof unchanged === 'string' ? unchanged : `Dependency ${DONE[change.kind]}: ${names}. Recorded in the audit log.`, change)
         onClose()
       },
       onError: (error) => {
@@ -270,7 +274,12 @@ function EditDialog({ change, ...props }: ChangeDialogProps & { change: Extract<
       ...(values.critical !== dep.isCritical && { isCritical: values.critical }),
       ...(values.description !== (dep.description ?? '') && { description: values.description }),
     }
-    submit(() => dependenciesService.update(dep.id, payload), pairText(dep))
+    submit(async () => {
+      const { dependency: stored, changed } = await dependenciesService.update(dep.id, payload)
+      if (changed) return
+      const same = stored.dependencyType === values.type && stored.isCritical === values.critical && sameOnceSaved(stored.description ?? '', values.description)
+      return same ? NO_CHANGE : CHANGED_MEANWHILE
+    }, pairText(dep))
   }
   return (
     <Shell title="Edit dependency" busy={isPending} onClose={props.onClose} onReturnFocus={props.onReturnFocus}>
