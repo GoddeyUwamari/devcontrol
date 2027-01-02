@@ -317,6 +317,47 @@ export async function daysOfService(
   return rows.map(toDay);
 }
 
+/** What a spend alert copies of a finding. Figures and times stay text: compared and stored exactly as they are. */
+export interface AlertFinding {
+  service: string;
+  usageDay: string;
+  status: AnomalyStatus;
+  severity: Severity;
+  spend: string;
+  baseline: string;
+  above: string;
+  firstDetectedAt: string;
+}
+
+const ALERT_COLUMNS = `d.service, to_char(d.usage_day, 'YYYY-MM-DD') AS "usageDay", d.status, d.severity, d.spend::text AS spend,
+  d.baseline_median::text AS baseline, d.above_amount::text AS above, d.first_detected_at::text AS "firstDetectedAt"`;
+
+/** The account's High findings nobody has settled, first detected after `after` (spend-alerts/recorder.ts). */
+export async function highFindingsAfter(client: Queryable, organizationId: string, awsAccountId: string, after: string): Promise<AlertFinding[]> {
+  const { rows } = await client.query(
+    `SELECT ${ALERT_COLUMNS} FROM cost_anomaly_days d
+      WHERE d.organization_id = $1 AND d.aws_account_id = $2 AND d.severity = 'high' AND d.status IN ('open', 'acknowledged')
+        AND d.first_detected_at > $3::timestamptz
+      ORDER BY d.service, d.usage_day`,
+    [organizationId, awsAccountId, after]
+  );
+  return rows;
+}
+
+/** These days' findings as they are now. */
+export async function findingsOf(
+  client: Queryable, organizationId: string, awsAccountId: string, days: ReadonlyArray<Pick<AlertFinding, 'service' | 'usageDay'>>
+): Promise<AlertFinding[]> {
+  if (days.length === 0) return [];
+  const { rows } = await client.query(
+    `SELECT ${ALERT_COLUMNS} FROM cost_anomaly_days d
+       JOIN unnest($3::text[], $4::date[]) AS w(service, usage_day) ON w.service = d.service AND w.usage_day = d.usage_day
+      WHERE d.organization_id = $1 AND d.aws_account_id = $2`,
+    [organizationId, awsAccountId, days.map((d) => d.service), days.map((d) => d.usageDay)]
+  );
+  return rows;
+}
+
 export interface HistoryRow {
   dayId: string;
   actor: string;

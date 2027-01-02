@@ -107,8 +107,9 @@ Currently: **`202608221231_enable_rls_on_anomaly_rules.sql`**,
 **`202612251200_create_remediation_approvals.sql`**,
 **`202612301200_remediation_execution.sql`**,
 **`202701031200_add_aws_account_scope.sql`**,
-**`202701061200_add_snapshot_connection_fk.sql`**, and
-**`202701061300_refuse_foreign_aws_accounts.sql`**.
+**`202701061200_add_snapshot_connection_fk.sql`**,
+**`202701061300_refuse_foreign_aws_accounts.sql`**, and
+**`202701071200_create_spend_alerts.sql`**.
 
 `202611111200_create_aws_connection_checks.sql` (AWS connect PR D1a) creates
 the tenant table `aws_connection_checks`, one row per AWS connection: health
@@ -2057,3 +2058,52 @@ No data is lost. From then on only the application checks the account.
 while it exists: roll this file back first, then `202701031200`. If
 `202612011200`'s or `202610281200`'s tables are ever dropped and made again, apply
 `202701031200` and then this file again.
+
+## Classification -- `202701071200_create_spend_alerts.sql`
+
+**Four new tables for spend alerts (Alerts PR 1, recording only).** It changes no
+existing row, column or policy. Administrative because it makes tenant tables with
+forced row level security, and foreign keys and a trigger that need ownership.
+
+- `spend_alert_recording`: when recording started, per workspace and AWS account. The
+  database sets the time, and the application can't choose or change it.
+- `spend_alerts`: one row per alert, for one workspace, account and service.
+- `spend_alert_days`: the days of an alert, each a cost finding. A day is in one alert.
+- `spend_alert_events`: what happened to an alert. The application can only add to it.
+
+Each has the tenant policy, for every command. The three with an account also refuse a
+new row for an account the workspace has no connection row for (V1B-1); a disconnected
+one still counts (al1r-3). That applies to `INSERT` only, so people can still
+acknowledge and resolve the alerts of an account whose connection was replaced or
+removed (al1-2). None is limited to the *chosen* account:
+the application does that (alp-3), and `spend-alerts.static.test.ts` guards it.
+`devcontrol` can't delete from any of them, and may set only the columns listed in the
+file. `email_state` allows only `emails_off`: nothing is sent, and no recipient is stored.
+
+**Order: after `202612011200`, `202611141200` and `202701061300`**, which it checks.
+In either order with the release: without the tables the application runs as
+before. With `SPEND_ALERT_RECORDING_ENABLED` on and no tables, each recording pass
+logs one line (`tables_missing`) and records nothing. Turn the switch on after both.
+
+**Locks.** `cost_anomaly_days`, `organizations` and `users` at the start, held until
+commit: they can be read meanwhile, but not written. `lock_timeout` is 3 s and
+`statement_timeout` 5 s. It reads no rows of them. A timeout applies nothing; try again.
+
+### Rollback
+
+Manually, as `postgres`. Turn `SPEND_ALERT_RECORDING_ENABLED` off first.
+
+```bash
+psql -v ON_ERROR_STOP=1 --single-transaction -d <database> \
+  -f 202701071200_create_spend_alerts_rollback.sql
+```
+
+It refuses while any of the four tables holds a row, because those alerts would be
+lost. To delete them on purpose, add
+`-c "SET LOCAL spend_alerts.delete_recorded_alerts = 'yes'"` before `-f`.
+The findings are not touched.
+Unlike the migration, it also keeps readers of `organizations`, `users` and
+`cost_anomaly_days` waiting until it commits (about 15 ms on an idle laptop).
+
+`202612011200`, `202611141200` and `202701061300` make things these tables use. Before
+rolling back any of them, roll this one back.

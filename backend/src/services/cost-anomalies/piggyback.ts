@@ -16,10 +16,13 @@ import { isDemoOrganization } from '../../demo/demo-workspace';
 import { getOrganizationEntitlement, tierMeetsRequirement } from '../../middleware/subscription.middleware';
 import type { NinetyDayTrendListener } from '../aws-cost.service';
 import { ConnectionSource, defaultSource } from '../github-app/db';
+import { recordSpendAlerts } from '../spend-alerts/recorder';
 import { DetectionDeps, DetectionResult, runDetection } from './detector';
 
 export interface PiggybackDeps extends DetectionDeps {
   enabled: () => boolean;
+  /** After a run that succeeded: records spend alerts from everything stored (Alerts PR 1). Does nothing while its own switch is off; never throws. */
+  recordAlerts: typeof recordSpendAlerts;
   /** Called with each finished background run (tests wait on it). */
   onDone?: (result: DetectionResult | { outcome: 'not_entitled' } | { outcome: 'error' }) => void;
 }
@@ -29,6 +32,7 @@ const defaults = (): PiggybackDeps => ({
   now: () => new Date(),
   log: (line) => console.log(line),
   enabled: () => costAnomalyDetectionEnabled(),
+  recordAlerts: recordSpendAlerts,
 });
 
 /** Effective plan Pro or above, and not the demo workspace; read on a dedicated connection. */
@@ -62,6 +66,9 @@ export function createCostAnomalyPiggyback(overrides: Partial<PiggybackDeps> = {
             fetchedAt: fetched.fetchedAt,
             trigger: 'piggyback',
           });
+          if (result.outcome === 'ok') {
+            await deps.recordAlerts({ organizationId: fetched.organizationId, awsAccountId: fetched.account.account_id as string });
+          }
           deps.onDone?.(result);
         } catch {
           deps.log(`[cost-anomalies] org ${fetched.organizationId}: piggyback run errored`);
