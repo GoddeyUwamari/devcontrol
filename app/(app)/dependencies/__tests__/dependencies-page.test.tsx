@@ -340,7 +340,8 @@ describe('list view', () => {
   it('hundreds of dependencies: none is cut off', async () => {
     server.list = () => Array.from({ length: 400 }, (_, i) => depRow(`n${i}`, `s${i}`, `t${i}`))
     await show({ query: '?view=list' })
-    expect(screen.getAllByRole('row')).toHaveLength(401)
+    // Not by role: working out 400 rows' roles is slow enough to time out on a busy machine.
+    expect(document.querySelectorAll('tbody tr')).toHaveLength(400)
   })
 })
 

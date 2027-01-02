@@ -46,16 +46,20 @@ describe('the whole graph', () => {
     expect(new Set([...lines.values()].map((l) => l.path)).size).toBe(4)
     expect([...lines.values()].map((l) => `${l.path} ${l.label.x} ${l.label.y}`).join()).not.toMatch(/NaN|undefined/)
   })
-  it('a link that closes a loop passes behind no service', () => {
-    const rows = [dep('1', 'orders', 'inventory'), dep('2', 'inventory', 'pricing'), dep('3', 'pricing', 'orders'), dep('4', 'pricing', 'orders', { dependencyType: 'data' }), dep('5', 'orders', 'postgres'), dep('6', 'inventory', 'redis'), dep('7', 'web', 'inventory')]
+  it.each([['beside the ends', ['6', '7']], ['only between the ends', []]])('a link that closes a loop passes behind no service (others %s)', (_, extra) => {
+    const rows = [dep('0', 'api', 'orders'), dep('1', 'orders', 'inventory'), dep('2', 'inventory', 'pricing'), dep('3', 'pricing', 'orders'), dep('4', 'pricing', 'orders', { dependencyType: 'data' }), dep('5', 'orders', 'postgres'), dep('6', 'inventory', 'redis'), dep('7', 'web', 'inventory')]
+      .filter((d) => !['6', '7'].includes(d.id) || extra.includes(d.id))
     const { nodes, lines } = layoutGraph(rows, [])
+    const at = new Map(nodes.map((n) => [n.name, n]))
     for (const id of ['3', '4']) {
+      // These two are the ones that run back.
+      expect(at.get('pricing')!.x).toBeGreaterThan(at.get('orders')!.x)
       // Every corner and end of the path, joined by straight lines.
       const points = [...lines.get(id)!.path.matchAll(/(-?[\d.]+) (-?[\d.]+)/g)].map((m) => ({ x: +m[1], y: +m[2] }))
       for (let i = 1; i < points.length; i++) {
         for (let t = 0; t <= 1; t += 0.02) {
-          const at = { x: points[i - 1].x + (points[i].x - points[i - 1].x) * t, y: points[i - 1].y + (points[i].y - points[i - 1].y) * t }
-          expect(nodes.filter((n) => at.x > n.x + 1 && at.x < n.x + NODE.width - 1 && at.y > n.y + 1 && at.y < n.y + NODE.height - 1).map((n) => n.name)).toEqual([])
+          const spot = { x: points[i - 1].x + (points[i].x - points[i - 1].x) * t, y: points[i - 1].y + (points[i].y - points[i - 1].y) * t }
+          expect(nodes.filter((n) => spot.x > n.x + 1 && spot.x < n.x + NODE.width - 1 && spot.y > n.y + 1 && spot.y < n.y + NODE.height - 1).map((n) => n.name)).toEqual([])
         }
       }
     }

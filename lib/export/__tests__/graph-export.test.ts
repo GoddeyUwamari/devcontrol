@@ -26,7 +26,7 @@ describe('captureGraph', () => {
     expect(picture).toMatchObject({ width: 800, height: 400, caption: 'Full graph: 95 services, 186 dependencies' })
     expect(element.outerHTML).toBe(before)
   })
-  it.each(['30000 9000', '4000 30000', '8000 8000'])('a graph of %s is scaled to what a browser can draw', async (size) => {
+  it.each(['30000 9000', '4000 30000', '8000 8000', '100 60000'])('a graph of %s is scaled to what a browser can draw', async (size) => {
     const { width, height, ratio } = await captureGraph(graph(size))
     expect(Math.max(width, height) * ratio).toBeLessThanOrEqual(16_000.01)
     expect(width * height * ratio ** 2).toBeLessThanOrEqual(15_000_001)
