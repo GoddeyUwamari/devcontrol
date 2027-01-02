@@ -405,6 +405,11 @@ export interface RegisteredService {
   /** Null when the service has no team or its team is not this organization's. */
   teamName: string | null;
   githubUrl: string | null;
+  /**
+   * The status recorded for the service (active, inactive or archived), never
+   * its live health. Text: the database does not restrict it.
+   */
+  status: string;
   createdAt: string;
 }
 

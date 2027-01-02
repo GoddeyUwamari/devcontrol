@@ -1,14 +1,6 @@
-import Papa from 'papaparse';
 import type { DependencyExportData, ExportStats } from '@/types/export';
 import { logError } from '@/lib/safe-log';
-
-/**
- * A cell a spreadsheet would run as a formula when the file is opened. Papa
- * puts a "'" before it, in the file only: the screen and the PDF show the text
- * as typed. Papa's own pattern (escapeFormulae: true) misses a cell containing
- * a line break, which a description can.
- */
-const FORMULA_START = /^[=+\-@\t\r]/;
+import { toCsv } from './csv-cells';
 
 /**
  * Exports dependency data to CSV format with metadata headers
@@ -49,16 +41,7 @@ export async function exportDependenciesToCSV(
     // Combine all rows
     const allRows = [...metadataRows, ...dataRows];
 
-    // Generate CSV using Papa Parse
-    const csv = Papa.unparse(allRows, {
-      quotes: true, // Always quote fields to handle special characters
-      quoteChar: '"',
-      escapeChar: '"',
-      delimiter: ',',
-      header: false,
-      newline: '\r\n',
-      escapeFormulae: FORMULA_START,
-    });
+    const csv = toCsv(allRows);
 
     // Create blob and download
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });

@@ -1,9 +1,11 @@
 import { Request, Response, NextFunction } from 'express';
-import { DependenciesRepository } from '../repositories/dependencies.repository';
+import { DependenciesRepository, DependencyActor, DependencyOutcomeUnknownError } from '../repositories/dependencies.repository';
+import { auditRequestContext } from '../services/auditEvents.service';
 import {
   CreateDependencyRequest,
   UpdateDependencyRequest,
   DependencyFilters,
+  ServiceDependencyType,
   ApiResponse,
 } from '../types';
 import { NotFoundError, ValidationError } from '../utils/errors';
@@ -31,6 +33,78 @@ function isDuplicateDependency(error: unknown): boolean {
   return code === '23505' && typeof constraint === 'string' && DUPLICATE_DEPENDENCY_CONSTRAINTS.has(constraint);
 }
 
+/** The one answer to a duplicate, whether it was added or an edit would make it. */
+function sendDuplicate(res: Response): void {
+  res.status(409).json({
+    success: false,
+    error: DUPLICATE_DEPENDENCY_MESSAGE,
+    message: DUPLICATE_DEPENDENCY_MESSAGE,
+  });
+}
+
+/**
+ * For a write that failed on the server: whether the dependency is certainly
+ * as it was (rolled back, or never started), or the database never confirmed
+ * the outcome. The fixed text beside it says neither.
+ */
+function writeFailureCode(error: unknown): 'DEPENDENCY_NOT_SAVED' | 'DEPENDENCY_OUTCOME_UNKNOWN' {
+  return error instanceof DependencyOutcomeUnknownError ? 'DEPENDENCY_OUTCOME_UNKNOWN' : 'DEPENDENCY_NOT_SAVED';
+}
+
+const DEPENDENCY_TYPES: readonly ServiceDependencyType[] = ['runtime', 'data', 'deployment', 'shared-lib'];
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const isUuid = (value: unknown): value is string => typeof value === 'string' && UUID_RE.test(value);
+
+/**
+ * The list's filters, checked. One that is sent but can't be read is refused
+ * by name, never ignored: ignoring it would list more than was asked for.
+ */
+function parseFilters(query: Request['query']): DependencyFilters {
+  const { source_service_id, target_service_id, dependency_type, is_critical } = query;
+  for (const [name, value] of Object.entries({ source_service_id, target_service_id })) {
+    if (value !== undefined && !isUuid(value)) throw new ValidationError(`Invalid ${name}. Must be a service ID`);
+  }
+  if (dependency_type !== undefined && !DEPENDENCY_TYPES.includes(dependency_type as ServiceDependencyType)) {
+    throw new ValidationError(`Invalid dependency_type. Must be one of: ${DEPENDENCY_TYPES.join(', ')}`);
+  }
+  if (is_critical !== undefined && is_critical !== 'true' && is_critical !== 'false') {
+    throw new ValidationError('Invalid is_critical. Must be true or false');
+  }
+  return {
+    source_service_id: source_service_id as string | undefined,
+    target_service_id: target_service_id as string | undefined,
+    dependency_type: dependency_type as string | undefined,
+    // 'false' has never filtered: it lists critical and other dependencies alike.
+    is_critical: is_critical === 'true' ? true : undefined,
+  };
+}
+
+function actorOf(req: Request): DependencyActor {
+  return { userId: req.user!.userId, request: auditRequestContext(req) };
+}
+
+/**
+ * The fields of an edit that may change, checked. Everything else in the body
+ * is ignored, the two services included: they never change.
+ */
+function parseUpdates(body: any): UpdateDependencyRequest {
+  const { dependency_type, description, is_critical, metadata } = body ?? {};
+  if (dependency_type !== undefined && !DEPENDENCY_TYPES.includes(dependency_type)) {
+    throw new ValidationError(`Invalid dependency type. Must be one of: ${DEPENDENCY_TYPES.join(', ')}`);
+  }
+  if (description !== undefined && description !== null && typeof description !== 'string') {
+    throw new ValidationError('Description must be text');
+  }
+  if (is_critical !== undefined && typeof is_critical !== 'boolean') {
+    throw new ValidationError('Critical must be true or false');
+  }
+  if (metadata !== undefined && metadata !== null && (typeof metadata !== 'object' || Array.isArray(metadata))) {
+    throw new ValidationError('Metadata must be an object');
+  }
+  return { dependency_type, description, is_critical, metadata };
+}
+
 export class DependenciesController {
   /**
    * GET /api/dependencies
@@ -48,13 +122,7 @@ export class DependenciesController {
         return;
       }
 
-      const filters: DependencyFilters = {
-        source_service_id: req.query.source_service_id as string,
-        target_service_id: req.query.target_service_id as string,
-        dependency_type: req.query.dependency_type as any,
-        is_critical: req.query.is_critical === 'true' ? true : undefined,
-      };
-
+      const filters = parseFilters(req.query);
       const dependencies = await repository.findAll(organizationId, filters);
 
       const response: ApiResponse = {
@@ -65,11 +133,17 @@ export class DependenciesController {
 
       res.json(response);
     } catch (error) {
+      if (error instanceof ValidationError) {
+        res.status(400).json({
+          success: false,
+          error: error.message,
+        });
+        return;
+      }
       console.error('Error fetching dependencies:', error);
       res.status(500).json({
         success: false,
         error: 'Failed to fetch dependencies',
-        details: error instanceof Error ? error.message : 'Unknown error',
       });
     }
   }
@@ -82,7 +156,7 @@ export class DependenciesController {
     try {
       const { id } = req.params;
       const organizationId = (req as any).user?.organizationId;
-      const dependency = await repository.findById(id, organizationId);
+      const dependency = isUuid(id) ? await repository.findById(id, organizationId) : null;
 
       if (!dependency) {
         throw new NotFoundError('Dependency');
@@ -127,19 +201,17 @@ export class DependenciesController {
         throw new ValidationError('Service cannot depend on itself');
       }
 
-      const validTypes = ['runtime', 'data', 'deployment', 'shared-lib'];
-      if (!validTypes.includes(dependencyData.dependency_type)) {
-        throw new ValidationError(`Invalid dependency type. Must be one of: ${validTypes.join(', ')}`);
+      if (!DEPENDENCY_TYPES.includes(dependencyData.dependency_type)) {
+        throw new ValidationError(`Invalid dependency type. Must be one of: ${DEPENDENCY_TYPES.join(', ')}`);
       }
 
       const createdBy = (req as any).user?.email || 'system';
       const organizationId = (req as any).organizationId!;
 
-      const dependency = await repository.create(
-        dependencyData,
-        createdBy,
-        organizationId
-      );
+      // An id that is no UUID is no service: the same answer as a missing one.
+      const dependency = isUuid(dependencyData.source_service_id) && isUuid(dependencyData.target_service_id)
+        ? await repository.create(dependencyData, createdBy, organizationId, actorOf(req))
+        : null;
 
       if (!dependency) {
         // Same answer whether a service doesn't exist or belongs to another
@@ -165,16 +237,13 @@ export class DependenciesController {
           error: error.message,
         });
       } else if (isDuplicateDependency(error)) {
-        res.status(409).json({
-          success: false,
-          error: DUPLICATE_DEPENDENCY_MESSAGE,
-          message: DUPLICATE_DEPENDENCY_MESSAGE,
-        });
+        sendDuplicate(res);
       } else {
         console.error('Error creating dependency:', error);
         res.status(500).json({
           success: false,
           error: 'Failed to create dependency',
+          code: writeFailureCode(error),
         });
       }
     }
@@ -187,18 +256,14 @@ export class DependenciesController {
   async update(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const { id } = req.params;
-      const updates: UpdateDependencyRequest = req.body;
-
-      // Validate dependency type if provided
-      if (updates.dependency_type) {
-        const validTypes = ['runtime', 'data', 'deployment', 'shared-lib'];
-        if (!validTypes.includes(updates.dependency_type)) {
-          throw new ValidationError(`Invalid dependency type. Must be one of: ${validTypes.join(', ')}`);
-        }
+      // An id that is no UUID is no dependency: the same answer as a missing one.
+      if (!isUuid(id)) {
+        throw new NotFoundError('Dependency');
       }
+      const updates = parseUpdates(req.body);
 
       const organizationId = (req as any).user?.organizationId;
-      const dependency = await repository.update(id, organizationId, updates);
+      const dependency = await repository.update(id, organizationId, updates, actorOf(req));
 
       if (!dependency) {
         throw new NotFoundError('Dependency');
@@ -222,11 +287,14 @@ export class DependenciesController {
           success: false,
           error: error.message,
         });
+      } else if (isDuplicateDependency(error)) {
+        sendDuplicate(res);
       } else {
         console.error('Error updating dependency:', error);
         res.status(500).json({
           success: false,
           error: 'Failed to update dependency',
+          code: writeFailureCode(error),
         });
       }
     }
@@ -239,8 +307,11 @@ export class DependenciesController {
   async delete(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const { id } = req.params;
+      if (!isUuid(id)) {
+        throw new NotFoundError('Dependency');
+      }
       const organizationId = (req as any).user?.organizationId;
-      const deleted = await repository.delete(id, organizationId);
+      const deleted = await repository.delete(id, organizationId, actorOf(req));
 
       if (!deleted) {
         throw new NotFoundError('Dependency');
@@ -263,6 +334,7 @@ export class DependenciesController {
         res.status(500).json({
           success: false,
           error: 'Failed to delete dependency',
+          code: writeFailureCode(error),
         });
       }
     }
@@ -297,7 +369,6 @@ export class DependenciesController {
       res.status(500).json({
         success: false,
         error: 'Failed to fetch dependency graph',
-        details: error instanceof Error ? error.message : 'Unknown error',
       });
     }
   }
@@ -314,6 +385,10 @@ export class DependenciesController {
     try {
       const { serviceId } = req.params;
       const organizationId = (req as any).user?.organizationId;
+      // The same answer as for a service that doesn't exist.
+      if (!isUuid(serviceId)) {
+        throw new Error('Service not found');
+      }
       const analysis = await repository.getImpactAnalysis(serviceId, organizationId);
 
       const response: ApiResponse = {
@@ -375,35 +450,6 @@ export class DependenciesController {
       res.status(500).json({
         success: false,
         error: 'Failed to detect circular dependencies',
-        details: error instanceof Error ? error.message : 'Unknown error',
-      });
-    }
-  }
-
-  /**
-   * GET /api/services/:id/dependencies
-   * Get dependencies for a specific service
-   */
-  async getServiceDependencies(
-    req: Request,
-    res: Response,
-    next: NextFunction
-  ): Promise<void> {
-    try {
-      const { id } = req.params;
-      const dependencies = await repository.getServiceDependencies(id);
-
-      const response: ApiResponse = {
-        success: true,
-        data: dependencies,
-      };
-
-      res.json(response);
-    } catch (error) {
-      console.error('Error fetching service dependencies:', error);
-      res.status(500).json({
-        success: false,
-        error: 'Failed to fetch service dependencies',
       });
     }
   }

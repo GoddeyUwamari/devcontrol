@@ -1189,7 +1189,7 @@ router.get('/registered', authenticateToken, async (req: Request, res: Response)
 
   try {
     const { rows } = await pool.query(
-      `SELECT s.id, s.name, s.owner, s.team_id, t.name AS team_name, s.github_url, s.created_at
+      `SELECT s.id, s.name, s.owner, s.team_id, t.name AS team_name, s.github_url, s.status, s.created_at
          FROM services s
          LEFT JOIN teams t ON t.id = s.team_id AND t.organization_id = s.organization_id
         WHERE s.organization_id = $1

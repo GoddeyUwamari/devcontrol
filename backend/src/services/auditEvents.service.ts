@@ -38,7 +38,10 @@ export type AuditEventAction =
   | 'cost_recommendation.dismissed'
   | 'cost_recommendation.reopened'
   | 'cost_recommendation.deleted'
-  | 'remediation.stop_refused';
+  | 'remediation.stop_refused'
+  | 'service_dependency.created'
+  | 'service_dependency.updated'
+  | 'service_dependency.deleted';
 
 export type AuditEventResourceType =
   | 'organization_invitation'
@@ -47,7 +50,8 @@ export type AuditEventResourceType =
   | 'api_key'
   | 'aws_account'
   | 'cost_recommendation'
-  | 'remediation_workflow';
+  | 'remediation_workflow'
+  | 'service_dependency';
 
 /** Where an event came from, when it came from an HTTP request. */
 export interface AuditRequestContext {
@@ -82,7 +86,8 @@ export function auditRequestContext(req: Request): AuditRequestContext {
  * Inserts `event` on `client`, inside the caller's transaction: the event and
  * the action it records commit or roll back together, and a failure here
  * fails the action. For decisions that must never go unattributed (cost
- * recommendation resolve, dismiss, reopen and delete; founder decision 3a).
+ * recommendation resolve, dismiss, reopen and delete; founder decision 3a;
+ * service dependency add, edit and delete).
  * `client` must already carry app.current_organization_id for
  * event.organizationId (audit_logs' RLS insert policy).
  */

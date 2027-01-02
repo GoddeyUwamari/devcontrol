@@ -27,6 +27,7 @@ export const servicesService = {
       teamId: s.team_id ?? null,
       teamName: s.team_name ?? null,
       githubUrl: s.github_url ?? null,
+      status: s.status,
       createdAt: s.created_at,
     }));
   },

@@ -141,9 +141,9 @@ export function servicesDemoFixture(now: number = Date.now()): ServicesDemoFixtu
 
   const created = new Date(now - 30 * 24 * 60 * 60_000).toISOString()
   const registered: RegisteredService[] = [
-    { id: 'demo-svc-1', name: 'example-checkout-api', owner: 'owner-y1@example.com', teamId: null, teamName: 'payments', githubUrl: 'https://github.com/example-org/example-checkout-api', createdAt: created },
-    { id: 'demo-svc-2', name: 'example-events-pipeline', owner: 'owner-d1@example.com', teamId: null, teamName: 'data', githubUrl: null, createdAt: created },
-    { id: 'demo-svc-3', name: 'example-web-app', owner: 'owner-p1@example.com', teamId: null, teamName: null, githubUrl: 'https://github.com/example-org/example-web-app', createdAt: created },
+    { id: 'demo-svc-1', name: 'example-checkout-api', owner: 'owner-y1@example.com', teamId: null, teamName: 'payments', githubUrl: 'https://github.com/example-org/example-checkout-api', status: 'active', createdAt: created },
+    { id: 'demo-svc-2', name: 'example-events-pipeline', owner: 'owner-d1@example.com', teamId: null, teamName: 'data', githubUrl: null, status: 'active', createdAt: created },
+    { id: 'demo-svc-3', name: 'example-web-app', owner: 'owner-p1@example.com', teamId: null, teamName: null, githubUrl: 'https://github.com/example-org/example-web-app', status: 'active', createdAt: created },
   ]
 
   const today = new Date(now)

@@ -122,7 +122,7 @@ const BASELINE: Readonly<Record<string, number>> = {
   'controllers/alert-config.controller.ts': 1,
   'controllers/alert-history.controller.ts': 10,
   'controllers/auth.controller.ts': 9,
-  'controllers/dependencies.controller.ts': 8,
+  'controllers/dependencies.controller.ts': 6,
   'controllers/dora-metrics.controller.ts': 1,
   'controllers/organization.controller.ts': 9,
   'controllers/prometheus.controller.ts': 4,

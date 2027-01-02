@@ -2,7 +2,7 @@
  * servicesService.getRegistered reads GET /api/services/registered as the
  * backend answers it (backend/src/routes/services.routes.ts):
  * { success, services: [{ id, name, owner, team_id, team_name, github_url,
- * created_at }], total }. A response without that key is an error, never an
+ * status, created_at }], total }. A response without that key is an error, never an
  * empty list.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
@@ -28,6 +28,7 @@ const ROUTE_RESPONSE = {
       team_id: "00000000-0000-4000-8000-0000000000aa",
       team_name: "Payments",
       github_url: "https://github.com/example/payments-api",
+      status: "active",
       created_at: "2026-02-01T00:00:00.000Z",
     },
     {
@@ -37,6 +38,7 @@ const ROUTE_RESPONSE = {
       team_id: null,
       team_name: null,
       github_url: null,
+      status: "archived",
       created_at: "2026-01-01T00:00:00.000Z",
     },
   ],
@@ -62,6 +64,7 @@ describe("servicesService.getRegistered", () => {
         teamId: "00000000-0000-4000-8000-0000000000aa",
         teamName: "Payments",
         githubUrl: "https://github.com/example/payments-api",
+        status: "active",
         createdAt: "2026-02-01T00:00:00.000Z",
       },
       {
@@ -71,6 +74,7 @@ describe("servicesService.getRegistered", () => {
         teamId: null,
         teamName: null,
         githubUrl: null,
+        status: "archived",
         createdAt: "2026-01-01T00:00:00.000Z",
       },
     ]);

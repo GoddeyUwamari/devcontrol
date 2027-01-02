@@ -44,7 +44,7 @@ describe('/audit-logs privacy', () => {
       reader.onload = () => resolve(String(reader.result))
       reader.readAsText(csv!)
     })
-    expect(text).toContain('member@example.com,security.scan.failed,account_security_finding')
+    expect(text).toContain('"member@example.com","security.scan.failed","account_security_finding"')
     for (const shown of [text, container.innerHTML]) expect(shown).not.toMatch(/111122223333|not authorized/)
     expect(getAll.mock.calls.length).toBe(requests)
   })

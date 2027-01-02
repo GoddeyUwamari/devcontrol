@@ -4,7 +4,7 @@
  * deployments reference -- and nothing of another organization's.
  *
  *   - Response: { success, services: [{ id, name, owner, team_id, team_name,
- *     github_url, created_at }], total }, newest first.
+ *     github_url, status, created_at }], total }, newest first.
  *   - A team is named only when it belongs to the same organization.
  *   - Any active member may read it; a service created through POST
  *     /api/services appears in it.
@@ -81,13 +81,13 @@ async function insertTeam(orgId: string, name: string): Promise<string> {
 async function insertService(
   orgId: string,
   name: string,
-  opts: { teamId?: string | null; githubUrl?: string | null; createdAt?: string } = {}
+  opts: { teamId?: string | null; githubUrl?: string | null; createdAt?: string; status?: string } = {}
 ): Promise<string> {
   const { rows } = await pool.query(
     `INSERT INTO services (name, template, owner, status, organization_id, team_id, github_url, created_at)
-     VALUES ($1, 'api', 'owner@example.com', 'active', $2, $3, $4, COALESCE($5::timestamptz, NOW()))
+     VALUES ($1, 'api', 'owner@example.com', $6, $2, $3, $4, COALESCE($5::timestamptz, NOW()))
      RETURNING id`,
-    [name, orgId, opts.teamId ?? null, opts.githubUrl ?? null, opts.createdAt ?? null]
+    [name, orgId, opts.teamId ?? null, opts.githubUrl ?? null, opts.createdAt ?? null, opts.status ?? 'active']
   );
   return rows[0].id as string;
 }
@@ -156,7 +156,7 @@ describe('GET /api/services/registered', () => {
     const viewer = await member(orgA, 'viewer');
     const teamA = await insertTeam(orgA, `team-a-${uniqueSuffix()}`);
     const teamB = await insertTeam(orgB, `team-b-${uniqueSuffix()}`);
-    const older = await insertService(orgA, 'reg-older', { teamId: teamA, githubUrl: 'https://github.com/example/reg-older', createdAt: '2026-01-01T00:00:00Z' });
+    const older = await insertService(orgA, 'reg-older', { teamId: teamA, githubUrl: 'https://github.com/example/reg-older', createdAt: '2026-01-01T00:00:00Z', status: 'archived' });
     const newer = await insertService(orgA, 'reg-newer', { createdAt: '2026-02-01T00:00:00Z' });
     // Org A's service carrying org B's team id: the team is not named.
     const pointsAway = await insertService(orgA, 'reg-points-away', { teamId: teamB, createdAt: '2025-12-01T00:00:00Z' });
@@ -175,9 +175,10 @@ describe('GET /api/services/registered', () => {
       team_id: teamA,
       team_name: expect.stringMatching(/^team-a-/),
       github_url: 'https://github.com/example/reg-older',
+      status: 'archived',
       created_at: '2026-01-01T00:00:00.000Z',
     });
-    expect(body.services[0]).toEqual(expect.objectContaining({ team_id: null, team_name: null, github_url: null }));
+    expect(body.services[0]).toEqual(expect.objectContaining({ team_id: null, team_name: null, github_url: null, status: 'active' }));
     expect(body.services[2]).toEqual(expect.objectContaining({ team_id: teamB, team_name: null }));
     const serialized = JSON.stringify(body);
     expect(serialized).not.toContain(foreign);
