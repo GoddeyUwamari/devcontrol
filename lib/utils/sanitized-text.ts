@@ -39,3 +39,9 @@ export function decodeSanitizedText<T extends string | null | undefined>(value: 
   if (typeof value !== 'string' || RAW_CHARACTER.test(value)) return value;
   return value.replace(SANITIZER_ENTITY, (entity) => SANITIZER_ENTITIES[entity]);
 }
+
+/** Whether two texts are one value once the sanitizer has stored them: see the limit above. */
+export function sameOnceSaved(a: string, b: string): boolean {
+  const asRead = (text: string) => text.replace(SANITIZER_ENTITY, (entity) => SANITIZER_ENTITIES[entity]);
+  return a === b || asRead(a) === asRead(b);
+}

@@ -11,7 +11,8 @@ import { render, screen } from '@testing-library/react'
 import Papa from 'papaparse'
 import api from '@/lib/api'
 import { dependenciesService } from '@/lib/services/dependencies.service'
-import { DependencyList, NO_DEPENDENCY_FILTERS, filterDependencies } from '../DependencyList'
+import { DependencyTable } from '../DependencyList'
+import { NO_FILTERS, filterDependencies } from '../model'
 import { prepareDependencyExport } from '../ExportMenu'
 import { exportDependenciesToCSV } from '@/lib/export/csv-export'
 import { exportDependencyReport } from '@/lib/export/pdf-export'
@@ -56,9 +57,9 @@ function serve(description: string | null, serviceName = 'API') {
 async function everywhere() {
   const dependencies = await dependenciesService.getAll()
   const { container } = render(
-    <DependencyList dependencies={dependencies} cycles={[]} filters={NO_DEPENDENCY_FILTERS} onFiltersChange={() => {}} />
+    <DependencyTable dependencies={dependencies} actions={null} />
   )
-  const cell = screen.getAllByRole('row')[1].lastElementChild as HTMLElement
+  const cell = screen.getAllByRole('row')[1].children[4] as HTMLElement
 
   let csv = ''
   URL.createObjectURL = vi.fn((blob: Blob) => { void blob.text().then((t) => { csv = t }); return 'blob:csv' }) as typeof URL.createObjectURL
@@ -66,7 +67,7 @@ async function everywhere() {
   const { exportData, stats } = prepareDependencyExport(dependencies, [])
   await exportDependenciesToCSV(exportData, stats)
   await vi.waitFor(() => expect(csv).not.toBe(''))
-  await exportDependencyReport(exportData, stats, null, [])
+  await exportDependencyReport(exportData, stats, null, null)
 
   const created = await dependenciesService.create({ sourceServiceId: 's1', targetServiceId: 's2', dependencyType: 'data', isCritical: false })
   const graph = await dependenciesService.getGraph()
@@ -110,16 +111,16 @@ describe('screen, CSV, PDF, graph data and the create response show the same tex
     expect((window as { __pwned?: unknown }).__pwned).toBeUndefined()
   })
 
-  it('no description is "-" on screen and empty in the exports', async () => {
+  it('no description is "No description" on screen and empty in the exports', async () => {
     serve(null)
-    expect(await everywhere()).toMatchObject({ screen: '-', csv: '', pdf: '' })
+    expect(await everywhere()).toMatchObject({ screen: 'No description', csv: '', pdf: '' })
   })
 
   it('search finds the text as typed, not its stored encoding', async () => {
     serve(sanitizeString('Auth/JWT'))
     const { dependencies } = await everywhere()
-    expect(filterDependencies(dependencies, { ...NO_DEPENDENCY_FILTERS, query: 'auth/jwt' })).toHaveLength(1)
-    expect(filterDependencies(dependencies, { ...NO_DEPENDENCY_FILTERS, query: '#x2f' })).toHaveLength(0)
+    expect(filterDependencies(dependencies, { ...NO_FILTERS, q: 'auth/jwt' })).toHaveLength(1)
+    expect(filterDependencies(dependencies, { ...NO_FILTERS, q: '#x2f' })).toHaveLength(0)
   })
 })
 

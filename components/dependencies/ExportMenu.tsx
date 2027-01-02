@@ -1,9 +1,8 @@
 'use client';
 
-import { useState, forwardRef } from 'react';
-import { Download, FileText, Image as ImageIcon, FileSpreadsheet, Loader2 } from 'lucide-react';
+import { useState } from 'react';
+import { FileText, Image as ImageIcon, FileSpreadsheet } from 'lucide-react';
 import { toast } from 'sonner';
-import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -17,23 +16,34 @@ import { exportDependencyReport } from '@/lib/export/pdf-export';
 import type { DependencyExportData, ExportStats } from '@/types/export';
 import type { CircularDependency, ServiceDependency } from '@/lib/types';
 import { logError } from '@/lib/safe-log';
+import { DotsIcon, Icon } from './icons';
+import { buttonClass, ICON_BUTTON } from './ui';
 
 interface ExportMenuProps {
+  /** The rows on screen, in their order: all of them with no search or filter on. */
   dependencies: ServiceDependency[];
-  /** Null when cycle detection failed or has not loaded. */
+  /** Every recorded dependency. */
+  total: number;
+  /** Null while the loop check is running or failed. */
   cycles: CircularDependency[] | null;
-  graphRef: React.RefObject<HTMLDivElement | null> | null;
-  activeTab?: string;
+  /** The loop the page shows. */
+  loopPath: string | null;
+  graphRef: React.RefObject<HTMLDivElement | null>;
+  /** A graph is on screen: the PNG and the PDF's picture are of it. */
+  hasGraph: boolean;
+  /** On a phone the title row's ⋯ menu holds Export and Refresh. */
+  phone?: { onRefresh: () => void; isRefreshing: boolean };
 }
 
 /**
- * The export rows and counts, from the recorded dependencies and detected
- * cycles only.
+ * The export rows and counts, from the recorded dependencies and the loop
+ * check only. `total` is every recorded dependency.
  */
 export function prepareDependencyExport(
   dependencies: ServiceDependency[],
   cycles: CircularDependency[] | null,
-  now: Date = new Date()
+  now: Date = new Date(),
+  total: number = dependencies.length
 ): { exportData: DependencyExportData[]; stats: ExportStats } {
   const exportData: DependencyExportData[] = dependencies.map((dep) => ({
     serviceName: dep.sourceServiceName || dep.sourceServiceId,
@@ -52,6 +62,7 @@ export function prepareDependencyExport(
   const stats: ExportStats = {
     totalServices: uniqueServices.size,
     totalDependencies: dependencies.length,
+    ...(total !== dependencies.length && { outOf: total }),
     criticalDependencies: dependencies.filter((dep) => dep.isCritical).length,
     circularDependencyFound: cycles === null ? null : cycles.length > 0,
     exportDate: now.toISOString(),
@@ -60,124 +71,79 @@ export function prepareDependencyExport(
   return { exportData, stats };
 }
 
-export const ExportMenu = forwardRef<HTMLButtonElement, ExportMenuProps>(
-  function ExportMenu(
-    {
-      dependencies,
-      cycles,
-      graphRef,
-      activeTab = 'graph',
-    },
-    ref
-  ) {
-    const [exportingType, setExportingType] = useState<'csv' | 'png' | 'pdf' | null>(null);
+export function ExportMenu({ dependencies, total, cycles, loopPath, graphRef, hasGraph, phone }: ExportMenuProps) {
+  const [isExporting, setIsExporting] = useState(false);
 
-  const handleCSVExport = async () => {
+  const run = async (name: string, done: string, failed: string, write: () => Promise<void>) => {
+    setIsExporting(true);
     try {
-      setExportingType('csv');
-      const { exportData, stats } = prepareDependencyExport(dependencies, cycles);
-      await exportDependenciesToCSV(exportData, stats);
-
-      toast.success('Dependencies exported as CSV');
+      await write();
+      toast.success(done);
     } catch (error) {
-      logError('CSV export error', error);
-      toast.error('CSV export failed. Please try again.');
+      logError(`${name} export error`, error);
+      toast.error(failed);
     } finally {
-      setExportingType(null);
+      setIsExporting(false);
     }
   };
 
-  const handlePNGExport = async () => {
-    if (!graphRef?.current) {
-      toast.error('Graph not loaded. Please wait for the graph to render.');
-      return;
-    }
+  const exportCsv = () => run('CSV', 'Dependencies exported as CSV', 'CSV export failed. Please try again.', () => {
+    const { exportData, stats } = prepareDependencyExport(dependencies, cycles, new Date(), total);
+    return exportDependenciesToCSV(exportData, stats);
+  });
 
-    try {
-      setExportingType('png');
-      await exportGraphToPNG(graphRef.current);
+  const exportPng = () => run('PNG', 'Graph exported as PNG', 'Graph export failed. Please try again.', async () => {
+    if (!graphRef.current) throw new Error('The graph is not on screen');
+    await exportGraphToPNG(graphRef.current);
+  });
 
-      toast.success('Graph exported as PNG');
-    } catch (error) {
-      logError('PNG export error', error);
-      const errorMessage =
-        error instanceof Error ? error.message : 'Graph export failed. Please try again.';
-      toast.error(errorMessage);
-    } finally {
-      setExportingType(null);
-    }
-  };
-
-  const handlePDFExport = async () => {
-    try {
-      setExportingType('pdf');
-      const { exportData, stats } = prepareDependencyExport(dependencies, cycles);
-      await exportDependencyReport(exportData, stats, graphRef?.current || null, (cycles ?? []).map((c) => c.path));
-
-      toast.success('Report exported as PDF');
-    } catch (error) {
-      logError('PDF export error', error);
-      const errorMessage =
-        error instanceof Error ? error.message : 'Report export failed. Please try again.';
-      toast.error(errorMessage);
-    } finally {
-      setExportingType(null);
-    }
-  };
-
-  const isExporting = exportingType !== null;
-  const hasDependencies = dependencies.length > 0;
-  const hasGraph = activeTab === 'graph';
+  const exportPdf = () => run('PDF', 'Report exported as PDF', 'Report export failed. Please try again.', () => {
+    const { exportData, stats } = prepareDependencyExport(dependencies, cycles, new Date(), total);
+    return exportDependencyReport(exportData, stats, hasGraph ? graphRef.current : null, loopPath);
+  });
 
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button ref={ref} variant="outline" disabled={!hasDependencies || isExporting}>
-          {isExporting ? (
-            <>
-              <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-              Exporting...
-            </>
-          ) : (
-            <>
-              <Download className="h-4 w-4 mr-2" />
-              Export
-            </>
-          )}
-        </Button>
+        {phone ? (
+          <button type="button" aria-label="Export and refresh" className={ICON_BUTTON}><DotsIcon /></button>
+        ) : (
+          <button type="button" disabled={isExporting} className={buttonClass()}>
+            <Icon name="download" />{isExporting ? 'Exporting...' : 'Export'}<Icon name="chevron" size={14} />
+          </button>
+        )}
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-56">
-        <DropdownMenuItem onClick={handleCSVExport} disabled={isExporting}>
-          <FileSpreadsheet className="h-4 w-4 mr-2" />
-          <div className="flex flex-col">
-            <span className="font-medium">Export as CSV</span>
-            <span className="text-meta text-muted-foreground">Download dependency data</span>
-          </div>
+      <DropdownMenuContent align="end" className="w-60">
+        {phone && (
+          <>
+            <DropdownMenuItem onSelect={phone.onRefresh} disabled={phone.isRefreshing} className="min-h-11">
+              <Icon name="refresh" />
+              <span className="font-medium">{phone.isRefreshing ? 'Refreshing...' : 'Refresh'}</span>
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+          </>
+        )}
+        <DropdownMenuItem onSelect={exportCsv} disabled={isExporting}>
+          <FileSpreadsheet className="size-4" />
+          <ExportItem title="Export as CSV" note="Download dependency data" />
         </DropdownMenuItem>
-
-        <DropdownMenuItem
-          onClick={handlePNGExport}
-          disabled={!hasGraph || isExporting}
-        >
-          <ImageIcon className="h-4 w-4 mr-2" />
-          <div className="flex flex-col">
-            <span className="font-medium">Export Graph as PNG</span>
-            <span className="text-meta text-muted-foreground">
-              {hasGraph ? 'Save visualization' : 'View graph tab first'}
-            </span>
-          </div>
+        <DropdownMenuItem onSelect={exportPng} disabled={!hasGraph || isExporting}>
+          <ImageIcon className="size-4" />
+          <ExportItem title="Export Graph as PNG" note={hasGraph ? 'Save visualization' : 'View graph tab first'} />
         </DropdownMenuItem>
-
         <DropdownMenuSeparator />
-
-        <DropdownMenuItem onClick={handlePDFExport} disabled={isExporting}>
-          <FileText className="h-4 w-4 mr-2" />
-          <div className="flex flex-col">
-            <span className="font-medium">Export Report as PDF</span>
-            <span className="text-meta text-muted-foreground">Counts, graph, dependency table and cycles</span>
-          </div>
+        <DropdownMenuItem onSelect={exportPdf} disabled={isExporting}>
+          <FileText className="size-4" />
+          <ExportItem title="Export Report as PDF" note="Counts, graph, dependency table and cycles" />
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   );
-});
+}
+
+const ExportItem = ({ title, note }: { title: string; note: string }) => (
+  <span className="flex flex-col">
+    <span className="font-medium">{title}</span>
+    <span className="text-meta text-ink-muted">{note}</span>
+  </span>
+);

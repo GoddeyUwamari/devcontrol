@@ -1,214 +1,172 @@
 'use client'
 
-import { AlertTriangle, Filter, Search, X } from 'lucide-react'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
-import { Alert, AlertDescription } from '@/components/ui/alert'
-import { FilterSummary } from '@/components/dependencies/FilterSummary'
-import { decodeSanitizedText } from '@/lib/utils/sanitized-text'
-import type { ServiceDependency, CircularDependency, DependencyType } from '@/lib/types'
+import { useRef } from 'react'
+import { cn } from '@/lib/utils'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { DotsIcon, Icon } from './icons'
+import { byName, dayText, isEdited, linksByService, pairText, sourceName, targetName, typeLabel } from './model'
+import { CriticalChip, ICON_BUTTON, LINK } from './ui'
+import type { RegisteredService, ServiceDependency } from '@/lib/types'
 
-export const DEPENDENCY_TYPE_LABELS: Record<DependencyType, string> = {
-  runtime: 'Runtime',
-  data: 'Data',
-  deployment: 'Deployment',
-  'shared-lib': 'Shared Lib',
+/** Opening a change dialog: the control it came from gets the focus back. Null for people who can only read. */
+export interface ChangeActions {
+  onEdit: (dep: ServiceDependency, opener: HTMLElement | null) => void
+  onDelete: (dep: ServiceDependency, opener: HTMLElement | null) => void
 }
 
-/** The list view's search and filters, held by the page so Export can use them. */
-export interface DependencyListFilters {
-  query: string
-  type: 'all' | DependencyType
-  priority: 'all' | 'critical' | 'standard'
-}
-
-export const NO_DEPENDENCY_FILTERS: DependencyListFilters = { query: '', type: 'all', priority: 'all' }
-
-/**
- * A cycle as "A → B → A", with each service name as it was typed. Decoded name
- * by name, not from the joined path: one name stored unencoded would leave the
- * whole path as it is. Plain text; render it as text only.
- */
-export function cycleText({ cycle }: CircularDependency): string {
-  const names = cycle.map(service => decodeSanitizedText(service.serviceName))
-  return [...names, names[0]].join(' → ')
-}
-
-interface DependencyListProps {
-  dependencies: ServiceDependency[]
-  cycles: CircularDependency[]
-  filters: DependencyListFilters
-  onFiltersChange: (filters: DependencyListFilters) => void
-}
-
-/**
- * Case-insensitive literal match on what the row shows: both service names
- * (or ids when a name is missing), the type and the description.
- */
-export function matchesDependencySearch(dep: ServiceDependency, query: string): boolean {
-  const needle = query.trim().toLowerCase()
-  if (!needle) return true
-  return [
-    dep.sourceServiceName ?? dep.sourceServiceId,
-    dep.targetServiceName ?? dep.targetServiceId,
-    dep.dependencyType,
-    DEPENDENCY_TYPE_LABELS[dep.dependencyType],
-    dep.description,
-  ].some((field) => typeof field === 'string' && field.toLowerCase().includes(needle))
-}
-
-/** The rows the list view shows for these filters (and Export exports). */
-export function filterDependencies(dependencies: ServiceDependency[], filters: DependencyListFilters): ServiceDependency[] {
-  return dependencies.filter((dep) => {
-    if (filters.type !== 'all' && dep.dependencyType !== filters.type) return false
-    if (filters.priority === 'critical' && !dep.isCritical) return false
-    if (filters.priority === 'standard' && dep.isCritical) return false
-    return matchesDependencySearch(dep, filters.query)
-  })
-}
-
-export function DependencyList({ dependencies, cycles, filters, onFiltersChange }: DependencyListProps) {
-  const { query, type: typeFilter, priority: criticalFilter } = filters
-  const setQuery = (value: string) => onFiltersChange({ ...filters, query: value })
-  const setTypeFilter = (value: DependencyListFilters['type']) => onFiltersChange({ ...filters, type: value })
-  const setCriticalFilter = (value: DependencyListFilters['priority']) => onFiltersChange({ ...filters, priority: value })
-
-  const filteredDeps = filterDependencies(dependencies, filters)
-
-  const hasActiveFilters = query.trim() !== '' || typeFilter !== 'all' || criticalFilter !== 'all'
-  const clearAll = () => onFiltersChange(NO_DEPENDENCY_FILTERS)
-
+/** A phone row's "Edit or delete" menu. */
+export function ActionsMenu({ dep, label, actions }: { dep: ServiceDependency; label: string; actions: ChangeActions }) {
+  const trigger = useRef<HTMLButtonElement>(null)
   return (
-    <div className="space-y-4">
-      {/* Circular Dependency Warnings */}
-      {cycles.length > 0 && (
-        <div className="space-y-2">
-          {cycles.map((cycle, idx) => (
-            <Alert key={idx} variant="destructive">
-              <AlertTriangle className="h-4 w-4" />
-              <AlertDescription>
-                <strong>Circular Dependency:</strong> {cycleText(cycle)}
-              </AlertDescription>
-            </Alert>
-          ))}
-        </div>
-      )}
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button ref={trigger} type="button" aria-label={label} className={ICON_BUTTON}><DotsIcon /></button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <DropdownMenuItem className="min-h-11 px-3" onSelect={() => actions.onEdit(dep, trigger.current)}>Edit</DropdownMenuItem>
+        <DropdownMenuItem className="min-h-11 px-3 text-red-700 focus:text-red-700" onSelect={() => actions.onDelete(dep, trigger.current)}>Delete</DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
 
-      {/* Search and filters */}
-      <div className="flex flex-col gap-3 md:flex-row md:items-center">
-        <div className="relative md:w-72">
-          <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
-          <Input
-            type="search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search services, type, description"
-            aria-label="Search dependencies"
-            className="pl-9"
-          />
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Filter className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
-          <Select value={typeFilter} onValueChange={(v) => setTypeFilter(v as 'all' | DependencyType)}>
-            <SelectTrigger className="w-[160px]" aria-label="Filter by type">
-              <SelectValue placeholder="Filter by type" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">All Types</SelectItem>
-              <SelectItem value="runtime">Runtime</SelectItem>
-              <SelectItem value="data">Data</SelectItem>
-              <SelectItem value="deployment">Deployment</SelectItem>
-              <SelectItem value="shared-lib">Shared Library</SelectItem>
-            </SelectContent>
-          </Select>
-          <Select value={criticalFilter} onValueChange={(v) => setCriticalFilter(v as 'all' | 'critical' | 'standard')}>
-            <SelectTrigger className="w-[160px]" aria-label="Filter by priority">
-              <SelectValue placeholder="Filter by priority" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">All Priorities</SelectItem>
-              <SelectItem value="critical">Critical Only</SelectItem>
-              <SelectItem value="standard">Standard Only</SelectItem>
-            </SelectContent>
-          </Select>
-          {hasActiveFilters && (
-            <Button variant="ghost" size="sm" onClick={clearAll}>
-              <X className="h-4 w-4 mr-1" aria-hidden="true" />
-              Clear
-            </Button>
-          )}
-        </div>
-        <div className="text-ui text-muted-foreground md:ml-auto" aria-live="polite">
-          Showing {filteredDeps.length} of {dependencies.length} dependencies
-        </div>
+/** The desktop's edit and delete icons. */
+export function ActionButtons({ dep, actions, on = pairText(dep) }: { dep: ServiceDependency; actions: ChangeActions; on?: string }) {
+  return (
+    <>
+      <button type="button" aria-label={`Edit dependency ${on}`} onClick={(e) => actions.onEdit(dep, e.currentTarget)} className={ICON_BUTTON}><Icon name="edit" size={15} /></button>
+      <button type="button" aria-label={`Delete dependency ${on}`} onClick={(e) => actions.onDelete(dep, e.currentTarget)} className={ICON_BUTTON}><Icon name="trash" size={15} /></button>
+    </>
+  )
+}
+
+const TABLE = 'w-full border-separate border-spacing-0 overflow-clip rounded-xl border border-solid border-[#E2E8F0] text-ui text-ink'
+const TH = 'border-0 border-b border-solid border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2.5 text-left text-meta font-semibold text-ink-muted'
+const TD = 'border-0 border-b border-solid border-[#F1F5F9] px-3 py-2.5 align-middle [overflow-wrap:anywhere] group-last:border-b-0'
+
+/** Every dependency given, one row each: nothing is paged or cut off. */
+export function DependencyTable({ dependencies, actions }: { dependencies: ServiceDependency[]; actions: ChangeActions | null }) {
+  return (
+    <>
+      <div role="region" aria-label="Dependencies table" tabIndex={0} className="overflow-x-auto rounded-xl">
+        <table className={cn(TABLE, 'min-w-[980px] table-fixed')}>
+          <thead>
+            <tr>
+              <th scope="col" className={cn(TH, 'w-[16%]')}>Service</th>
+              <th scope="col" className={cn(TH, 'w-[16%]')}>Depends on</th>
+              <th scope="col" className={cn(TH, 'w-[11%]')}>Type</th>
+              <th scope="col" className={cn(TH, 'w-[9%]')}>Critical</th>
+              <th scope="col" className={cn(TH, 'w-[24%]')}>Description</th>
+              <th scope="col" className={cn(TH, 'w-[16%]')}>Recorded</th>
+              {actions && <th scope="col" className={cn(TH, 'w-[8%] text-right')}>Actions</th>}
+            </tr>
+          </thead>
+          <tbody>
+            {dependencies.map((dep) => (
+              <tr key={dep.id} className="group">
+                <td className={cn(TD, 'font-semibold')}>{sourceName(dep)}</td>
+                <td className={TD}>{targetName(dep)}</td>
+                <td className={TD}>{typeLabel(dep.dependencyType)}</td>
+                <td className={TD}>{dep.isCritical ? <CriticalChip /> : <span className="text-ink-muted">—</span>}</td>
+                <td className={cn(TD, dep.description ? 'text-slate-700' : 'italic text-ink-muted')}>{dep.description || 'No description'}</td>
+                <td className={cn(TD, 'text-meta leading-[1.4] text-ink-muted')}>
+                  {dep.createdBy}<br />{dayText(dep.createdAt)}{isEdited(dep) && ` · edited ${dayText(dep.updatedAt)}`}
+                </td>
+                {actions && <td className={cn(TD, 'text-right whitespace-nowrap')}><ActionButtons dep={dep} actions={actions} /></td>}
+              </tr>
+            ))}
+          </tbody>
+        </table>
       </div>
+      <p className="m-0 text-ui text-ink-muted">Sorted by service name</p>
+    </>
+  )
+}
 
-      <FilterSummary
-        filters={{ type: typeFilter, priority: criticalFilter }}
-        onRemoveFilter={(key) => (key === 'type' ? setTypeFilter('all') : setCriticalFilter('all'))}
-      />
+const CARD = 'flex items-center gap-2 rounded-xl border border-solid border-[#E2E8F0] bg-white py-3 pl-3.5 pr-2 text-ui text-ink'
+const CARD_BUTTON = 'min-h-11 min-w-0 flex-1 cursor-pointer border-0 bg-transparent p-0 text-left text-ui text-ink [overflow-wrap:anywhere]'
 
-      {filteredDeps.length === 0 ? (
-        <div className="flex flex-col items-center gap-3 rounded-lg border p-10 text-center">
-          <p className="text-ui font-medium">No dependencies match your search or filters</p>
-          <Button variant="outline" size="sm" onClick={clearAll}>
-            Clear search and filters
-          </Button>
-        </div>
-      ) : (
-        <div className="border rounded-lg overflow-x-auto">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Source Service</TableHead>
-                <TableHead>Target Service</TableHead>
-                <TableHead>Type</TableHead>
-                <TableHead>Priority</TableHead>
-                <TableHead>Description</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {filteredDeps.map((dep) => (
-                <TableRow key={dep.id}>
-                  <TableCell className="font-medium">
-                    {dep.sourceServiceName || dep.sourceServiceId}
-                  </TableCell>
-                  <TableCell>{dep.targetServiceName || dep.targetServiceId}</TableCell>
-                  <TableCell>
-                    <Badge variant="outline">{DEPENDENCY_TYPE_LABELS[dep.dependencyType] || dep.dependencyType}</Badge>
-                  </TableCell>
-                  <TableCell>
-                    {dep.isCritical ? (
-                      <Badge variant="destructive">Critical</Badge>
-                    ) : (
-                      <Badge variant="secondary">Standard</Badge>
-                    )}
-                  </TableCell>
-                  <TableCell className="text-ui text-muted-foreground max-w-xs truncate">
-                    {dep.description || '-'}
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </div>
-      )}
+export function DependencyCards({ dependencies, actions, onOpen }: {
+  dependencies: ServiceDependency[]
+  actions: ChangeActions | null
+  onOpen: (id: string) => void
+}) {
+  return (
+    <ul aria-label="Dependencies" className="m-0 flex list-none flex-col gap-2.5 p-0">
+      {dependencies.map((dep) => (
+        <li key={dep.id} className={CARD}>
+          <button type="button" onClick={() => onOpen(dep.id)} className={CARD_BUTTON}>
+            <b className="font-semibold">{sourceName(dep)}</b> → {targetName(dep)}
+            <span className="mt-[3px] flex items-center gap-1.5 text-meta text-ink-muted">{typeLabel(dep.dependencyType)}{dep.isCritical && <CriticalChip />}</span>
+          </button>
+          {actions && <ActionsMenu dep={dep} label={`Actions for ${sourceName(dep)} to ${targetName(dep)}`} actions={actions} />}
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+interface ServicesProps {
+  services: RegisteredService[]
+  /** Every dependency: the counts are of distinct services and don't follow the filters. */
+  allDependencies: ServiceDependency[]
+  onSelect: (id: string) => void
+}
+
+const NOT_IN_GRAPH = <span className="mt-0.5 block text-meta font-normal text-ink-muted">Not in the graph</span>
+
+/** Above 50: every registered service given, with the one the graph beside it is on highlighted. */
+export function ServicesTable({ services, allDependencies, selected, onSelect }: ServicesProps & { selected: string | null }) {
+  const links = linksByService(allDependencies)
+  return (
+    <div className="overflow-x-auto">
+      <table className={TABLE}>
+        <thead>
+          <tr>
+            <th scope="col" className={cn(TH, 'w-[36%]')}>Service</th>
+            <th scope="col" className={cn(TH, 'w-[22%]')}>Team</th>
+            <th scope="col" className={cn(TH, 'w-[24%] whitespace-nowrap')}>Depends on</th>
+            <th scope="col" className={cn(TH, 'w-[18%] whitespace-nowrap')}>Used by</th>
+          </tr>
+        </thead>
+        <tbody>
+          {[...services].sort(byName).map((service) => {
+            const { dependsOnServices, usedByServices } = links(service.id)
+            const cell = cn(TD, service.id === selected && 'bg-[#EEF2FF]')
+            return (
+              <tr key={service.id} className="group">
+                <td className={cn(cell, 'font-semibold')}>
+                  <button type="button" aria-current={service.id === selected || undefined} onClick={() => onSelect(service.id)} className={cn(LINK, 'font-semibold text-ink no-underline hover:underline [overflow-wrap:anywhere]')}>{service.name}</button>
+                  {dependsOnServices + usedByServices === 0 && NOT_IN_GRAPH}
+                </td>
+                <td className={cell}>{service.teamName || 'No team'}</td>
+                <td className={cell}>{dependsOnServices}</td>
+                <td className={cell}>{usedByServices}</td>
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
     </div>
+  )
+}
+
+export function ServiceCards({ services, allDependencies, onSelect }: ServicesProps) {
+  const links = linksByService(allDependencies)
+  return (
+    <ul aria-label="Services" className="m-0 flex list-none flex-col gap-2.5 p-0">
+      {[...services].sort(byName).map((service) => {
+        const { dependsOnServices, usedByServices } = links(service.id)
+        return (
+          <li key={service.id} className={CARD}>
+            <button type="button" onClick={() => onSelect(service.id)} className={CARD_BUTTON}>
+              <b className="font-semibold">{service.name}</b>
+              <span className="mt-[3px] block text-meta text-ink-muted">{service.teamName || 'No team'} · Depends on {dependsOnServices} · Used by {usedByServices}</span>
+              {dependsOnServices + usedByServices === 0 && NOT_IN_GRAPH}
+            </button>
+          </li>
+        )
+      })}
+    </ul>
   )
 }

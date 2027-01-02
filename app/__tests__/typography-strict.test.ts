@@ -184,13 +184,17 @@ const DEVOPS = [
   'app/(app)/dependencies/page.tsx',
   'components/deployments/LiveLogViewer.tsx',
   'components/deployments/record-deployment-modal.tsx',
-  'components/dependencies/AddDependencyDialog.tsx',
+  'components/dependencies/ChangeDialogs.tsx',
+  'components/dependencies/DependenciesView.tsx',
   'components/dependencies/DependencyGraph.tsx',
   'components/dependencies/DependencyList.tsx',
-  'components/dependencies/EnhancedEmptyState.tsx',
+  'components/dependencies/DetailPanels.tsx',
   'components/dependencies/ExportMenu.tsx',
-  'components/dependencies/FilterSummary.tsx',
-  'components/dependencies/ImpactAnalysisView.tsx',
+  'components/dependencies/FocusGraph.tsx',
+  'components/dependencies/GraphParts.tsx',
+  'components/dependencies/PageControls.tsx',
+  'components/dependencies/icons.tsx',
+  'components/dependencies/ui.tsx',
 ]
 
 // Not converted yet, so never on the strict list: the Security page (Security V2 rebuilds it), G1's legacy files and
@@ -220,7 +224,6 @@ const STRICT = [
   'components/ui/dialog.tsx',
   'components/ui/dropdown-menu.tsx',
   'components/ui/empty-state.tsx',
-  'components/ui/error-display.tsx',
   'components/ui/form.tsx',
   'components/ui/input.tsx',
   'components/ui/label.tsx',
@@ -368,8 +371,6 @@ const ALLOWED: { file: string; match: string; variant?: string; rule: string; co
   { file: 'components/ui/command.tsx', match: 'opacity-50', rule: 'opacity on content', count: 1, reason: "The input's decorative search icon (an svg, not text); founder decision: kept, no visible change." },
   { file: 'components/ui/dialog.tsx', match: 'opacity-70', rule: 'opacity on content', count: 1, reason: "The close button, whose only visible content is the X icon (its name is sr-only text); founder decision: kept, no visible change." },
   { file: 'components/ui/dialog.tsx', match: 'opacity-100', variant: 'hover:', rule: 'opacity on content', count: 1, reason: "The same close button at full opacity on hover; founder decision: kept, no visible change." },
-  { file: 'components/ui/error-display.tsx', match: 'text-red-600', rule: 'text colour below AA on light surfaces', count: 2, reason: 'The aria-hidden error icon on its red-50 tint (server/auth/permission and default schemes): an icon, not text; founder decision: kept.' },
-  { file: 'components/ui/error-display.tsx', match: 'text-orange-600', rule: 'text colour below AA on light surfaces', count: 1, reason: 'The aria-hidden error icon on its orange-50 tint (network/timeout/offline): an icon, not text; founder decision: kept.' },
   // T2c: the app shell (reviewed exceptions, typography plan T2c).
   { file: 'components/layout/top-nav.tsx', match: 'text-xl', rule: 'Tailwind size scale (use a role token)', count: 2, reason: 'Brand mark: the DevControl wordmark and the DC monogram stay exactly as they are (founder decision on the T2 plan, Oct 24). Desktop: the DC monogram and the DevControl wordmark.' },
   { file: 'components/layout/top-nav.tsx', match: 'font-bold', rule: 'bold weight (roles carry 600)', count: 1, reason: 'Brand mark: the DevControl wordmark and the DC monogram stay exactly as they are (founder decision on the T2 plan, Oct 24). Desktop: the DC monogram.' },
@@ -523,13 +524,6 @@ const ALLOWED: { file: string; match: string; variant?: string; rule: string; co
   { file: 'components/deployments/record-deployment-modal.tsx', match: 'text-slate-400', rule: 'text colour below AA on light surfaces', count: 1, reason: 'Decorative: the icon-only close button (X) of the Record a deployment form.' },
   { file: 'components/deployments/LiveLogViewer.tsx', match: 'text-green-400', rule: 'text colour below AA on light surfaces', count: 1, reason: 'Log text on the black terminal surface (light on dark).' },
   { file: 'components/deployments/LiveLogViewer.tsx', match: 'text-gray-500', rule: 'text colour below AA on light surfaces', count: 2, reason: 'The placeholder and timestamps inside the black terminal surface, not on a light one.' },
-  { file: 'app/(app)/dependencies/page.tsx', match: 'text-amber-600', rule: 'text colour below AA on light surfaces', count: 1, reason: "The slow-load notice's aria-hidden Clock icon." },
-  { file: 'app/(app)/dependencies/page.tsx', match: 'text-slate-400', rule: 'text colour below AA on light surfaces', count: 1, reason: "The details panel's icon-only close button (X)." },
-  { file: 'components/dependencies/DependencyGraph.tsx', match: 'color: edge.data', rule: 'inline text style', count: 1, reason: "Not text: the edge arrow marker's colour (critical red, standard grey)." },
-  { file: 'components/dependencies/DependencyGraph.tsx', match: 'fontSize: 12', rule: 'inline text style', count: 1, reason: 'React Flow edge labels are SVG text that takes labelStyle, not a class: 10 -> 12 px (founder decision, DevOps group).' },
-  { file: 'components/dependencies/DependencyGraph.tsx', match: 'fontWeight: edge.data', rule: 'inline text style', count: 1, reason: "React Flow edge label weight: critical edges 600 (was 'bold'), others normal (founder decision, DevOps group)." },
-  { file: 'components/dependencies/DependencyGraph.tsx', match: 'text-red-600', rule: 'text colour below AA on light surfaces', count: 1, reason: "The graph error state's aria-hidden AlertCircle icon." },
-  { file: 'components/dependencies/ImpactAnalysisView.tsx', match: 'text-orange-600', rule: 'text colour below AA on light surfaces', count: 1, reason: 'The Downstream Dependents card title ArrowDown icon.' },
 ]
 
 type Finding = { rule: string; match: string; variant: string; line: number }
