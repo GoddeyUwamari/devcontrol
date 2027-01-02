@@ -11,6 +11,8 @@
  * canvas, next/dynamic's loader, the screen width and the file-writing exports.
  * The session's organization and role are the access token's claims.
  */
+import { readFileSync } from 'fs'
+import { join } from 'path'
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
 import { render, screen, act, waitFor, fireEvent, within } from '@testing-library/react'
 import { AxiosError } from 'axios'
@@ -239,6 +241,14 @@ describe('graph view', () => {
     expect(document.querySelectorAll('[data-service-box]')).toHaveLength(9)
     expect(screen.getByText('Each arrow points to the service depended on')).toBeInTheDocument()
     expect(document.body.textContent).not.toMatch(FABRICATED)
+  })
+  it.each([false, true])('the title is 24 px (phone: %s)', async (phone) => {
+    await show({ phone })
+    expect(screen.getByRole('heading', { level: 1 })).toHaveClass('text-title', 'app-title-compact')
+    const css = readFileSync(join(process.cwd(), 'app/globals.css'), 'utf8')
+    // Declared once, outside any @media: 1.5rem at every width.
+    expect(css.match(/^\[data-surface="app"\] \.app-title-compact \{\n {2}--app-text-title: 1\.5rem;/gm)).toHaveLength(1)
+    expect(css.match(/app-title-compact/g)).toHaveLength(1)
   })
   it('every service has the two connection points React Flow needs to draw its lines', async () => {
     // The real library draws no line to a service without them; this canvas stand-in would.
