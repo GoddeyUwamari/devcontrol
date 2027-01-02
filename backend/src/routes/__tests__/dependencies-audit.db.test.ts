@@ -249,6 +249,7 @@ describe('each change has one record', () => {
 
     expect(status).toBe(200);
     expect(body.data).toMatchObject({ id, dependency_type: 'runtime', description: 'calls login', is_critical: true });
+    expect(body.changed).toBe(true);
     const row = await stored(id);
     expect(row).toMatchObject({ dependency_type: 'runtime', description: 'calls login', is_critical: true });
     expect(row.updated_at.getTime()).toBeGreaterThan(row.created_at.getTime());
@@ -625,6 +626,7 @@ describe('changes that are refused or are none', () => {
     const { status, body: answer } = await edit(owner, id, body);
     expect(status).toBe(200);
     expect(answer.data).toMatchObject({ id, dependency_type: 'runtime', description: 'calls' });
+    expect(answer.changed).toBe(false);
     expect(await stored(id)).toEqual(before);
     expect(await records()).toEqual([]);
   });

@@ -19,7 +19,7 @@ export type Change =
 export interface ChangeDialogProps {
   organizationId: string
   services: RegisteredService[]
-  /** The server confirmed the change, and with it its audit record: one sentence to show. */
+  /** The server confirmed the change and its audit record, or that none was needed: one sentence to show. */
   onSaved: (message: string, change: Change) => void
   /** The server refused because of the person's role. */
   onForbidden: () => void
@@ -78,6 +78,8 @@ function failureText(kind: Change['kind'], failure: Failure): FailureText {
 }
 
 const DONE: Record<Change['kind'], string> = { add: 'added', edit: 'updated', delete: 'deleted' }
+/** The server wrote nothing, so nothing was recorded either (3b-11). */
+const NO_CHANGE = 'No changes were needed. This dependency already has these details.'
 
 /**
  * Sends one change. The request carries the shared access token, so it is sent
@@ -88,16 +90,18 @@ function useChange(change: Change, { organizationId, onSaved, onForbidden, onUnk
   const queryClient = useQueryClient()
   const [failure, setFailure] = useState<Failure | null>(null)
   const { mutate, isPending } = useMutation({
+    // False: the server says nothing needed to change.
     mutationFn: async (send: () => Promise<unknown>) => {
       if (tokenManager.getCurrentOrganizationId() !== organizationId) throw new SessionOrganizationChangedError()
-      await send()
+      const result = await send()
+      return !(change.kind === 'edit' && (result as { changed: boolean }).changed === false)
     },
   })
   const submit = (send: () => Promise<unknown>, names: string) => {
     mutate(send, {
-      onSuccess: () => {
+      onSuccess: (changed) => {
         void queryClient.invalidateQueries({ queryKey: dependencyKeys.all(organizationId) })
-        onSaved(`Dependency ${DONE[change.kind]}: ${names}. Recorded in the audit log.`, change)
+        onSaved(changed ? `Dependency ${DONE[change.kind]}: ${names}. Recorded in the audit log.` : NO_CHANGE, change)
         onClose()
       },
       onError: (error) => {
@@ -259,14 +263,14 @@ function EditDialog({ change, ...props }: ChangeDialogProps & { change: Extract<
   const { submit, isPending, failure, clearFailure } = useChange(change, props)
 
   const send = () => {
-    // Only what changed: another person's change to another field is kept.
+    // Only what changed: another person's change to another field is kept. With
+    // nothing changed it is still sent, so that the answer is the server's.
     const payload: UpdateDependencyPayload = {
       ...(values.type !== dep.dependencyType && { dependencyType: values.type }),
       ...(values.critical !== dep.isCritical && { isCritical: values.critical }),
       ...(values.description !== (dep.description ?? '') && { description: values.description }),
     }
-    if (Object.keys(payload).length === 0) props.onClose()
-    else submit(() => dependenciesService.update(dep.id, payload), pairText(dep))
+    submit(() => dependenciesService.update(dep.id, payload), pairText(dep))
   }
   return (
     <Shell title="Edit dependency" busy={isPending} onClose={props.onClose} onReturnFocus={props.onReturnFocus}>

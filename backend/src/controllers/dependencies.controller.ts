@@ -263,15 +263,17 @@ export class DependenciesController {
       const updates = parseUpdates(req.body);
 
       const organizationId = (req as any).user?.organizationId;
-      const dependency = await repository.update(id, organizationId, updates, actorOf(req));
+      const result = await repository.update(id, organizationId, updates, actorOf(req));
 
-      if (!dependency) {
+      if (!result) {
         throw new NotFoundError('Dependency');
       }
 
-      const response: ApiResponse = {
+      const response: ApiResponse & { changed: boolean } = {
         success: true,
-        data: dependency,
+        data: result.dependency,
+        // False: the dependency already had these values, so nothing was written or recorded.
+        changed: result.changed,
         message: 'Dependency updated successfully',
       };
 

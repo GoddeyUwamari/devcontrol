@@ -14,7 +14,9 @@ import { dep, service } from './fixtures'
 
 const SERVICES = ['web-app', 'auth-service', 'api-gateway'].map((n) => service(n))
 const ROW = dep('d6', 'auth-service', 'postgres-main', { dependencyType: 'data', description: 'User and session tables', createdAt: '2026-12-14T12:00:00.000Z' })
-const SAVED = { data: { success: true, data: { id: 'd6' } } }
+const SAVED = { data: { success: true, data: { id: 'd6' }, changed: true } }
+const UNCHANGED = { data: { success: true, data: { id: 'd6' }, changed: false } }
+const NO_CHANGE = 'No changes were needed. This dependency already has these details.'
 
 const answer = (status: number, data: unknown) => new AxiosError('failed', 'ERR', undefined, undefined, { status, data, statusText: '', headers: {}, config: {} as never })
 const noAnswer = (code: string) => new AxiosError(code, code)
@@ -90,13 +92,38 @@ describe('confirmed changes', () => {
     expect(JSON.parse(JSON.stringify(put.mock.calls[0][1]))).toEqual({ description: '' })
   })
 
-  it('an edit that changes nothing sends nothing and claims nothing', async () => {
-    const put = vi.spyOn(api, 'put')
-    open({ kind: 'edit', dep: ROW })
-    await press('Save changes')
-    expect(put).not.toHaveBeenCalled()
-    expect(spies.onSaved).not.toHaveBeenCalled()
+  // 3b-11: real change, no change and failed save each say their own thing, from the server's answer alone.
+  it.each([
+    ['a form nobody touched', async () => { open({ kind: 'edit', dep: ROW }); await press('Save changes') }, {}],
+    ['a value someone else had just saved', () => KINDS.edit.submit(), { is_critical: true }],
+  ])('an edit the server says changed nothing (%s): says so, and never that it was recorded', async (_name, submit, sent) => {
+    const put = vi.spyOn(api, 'put').mockResolvedValue(UNCHANGED as never)
+    const refreshed = vi.spyOn(QueryClient.prototype, 'invalidateQueries')
+    await submit()
+    expect(JSON.parse(JSON.stringify(put.mock.calls[0][1]))).toEqual(sent)
+    await waitFor(() => expect(spies.onSaved).toHaveBeenCalledTimes(1))
+    expect(spies.onSaved.mock.calls[0][0]).toBe(NO_CHANGE)
+    expect(refreshed).toHaveBeenCalledWith({ queryKey: ['dependencies', 'org'] })
     expect(spies.onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('a real change says it was recorded, and not that none was needed', async () => {
+    await send('edit', SAVED)
+    await waitFor(() => expect(spies.onSaved).toHaveBeenCalledTimes(1))
+    expect(spies.onSaved.mock.calls[0][0]).toMatch(/^Dependency updated: .* Recorded in the audit log\.$/)
+  })
+
+  it('a failed save claims neither', async () => {
+    await send('edit', answer(500, body('x', 'DEPENDENCY_NOT_SAVED')))
+    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't save your changes. This dependency is the same as before.")
+    expect(spies.onSaved).not.toHaveBeenCalled()
+    expect(document.body.textContent).not.toMatch(/No changes were needed|audit log/)
+  })
+
+  it('an edit answer that does not say whether anything changed is unknown, not recorded', async () => {
+    await send('edit', { data: { success: true, data: { id: 'd6' } } })
+    expect(await screen.findByRole('alert')).toHaveTextContent("We couldn't confirm whether your change was saved.")
+    expect(spies.onSaved).not.toHaveBeenCalled()
   })
 })
 

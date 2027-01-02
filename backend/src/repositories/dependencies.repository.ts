@@ -287,14 +287,15 @@ export class DependenciesRepository {
    * audit record (service_dependency.updated) holding their values before and
    * after. When nothing differs nothing is written: no record, and updated_at
    * ("last edited") stays. Of two edits at once the last one saved wins, and
-   * both are recorded (founder ruling pr3-9).
+   * both are recorded (founder ruling pr3-9). `changed` says which it was:
+   * true only when the row and its record were written (3b-11).
    */
   async update(
     id: string,
     organizationId: string,
     updates: UpdateDependencyRequest,
     actor: DependencyActor
-  ): Promise<ServiceDependency | null> {
+  ): Promise<{ dependency: ServiceDependency; changed: boolean } | null> {
     return inWorkspaceTransaction(organizationId, async (client) => {
       const current = await lockDependency(client, id, organizationId);
       if (!current) return null;
@@ -302,7 +303,7 @@ export class DependenciesRepository {
       const changed = EDITABLE_FIELDS.filter(
         (field) => updates[field] !== undefined && !isDeepStrictEqual(fieldValue(updates, field), fieldValue(current, field))
       );
-      if (changed.length === 0) return current;
+      if (changed.length === 0) return { dependency: current, changed: false };
 
       const before = Object.fromEntries(changed.map((field) => [field, fieldValue(current, field)]));
       const after = Object.fromEntries(changed.map((field) => [field, fieldValue(updates, field)]));
@@ -320,7 +321,7 @@ export class DependenciesRepository {
         target_service_name: current.target_service_name,
       };
       await recordDependencyEvent(client, 'service_dependency.updated', updated, actor, { before, after });
-      return updated;
+      return { dependency: updated, changed: true };
     });
   }
 

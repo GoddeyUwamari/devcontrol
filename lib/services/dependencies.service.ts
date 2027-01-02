@@ -114,15 +114,20 @@ export const dependenciesService = {
 
   /**
    * Edit a dependency (Admin+ only): only the fields given. The two services
-   * never change. An empty description clears it.
+   * never change. An empty description clears it. `changed` is the server's own
+   * word for whether anything was saved and recorded; an answer without it
+   * leaves that unknown.
    */
-  update: async (id: string, payload: UpdateDependencyPayload): Promise<ServiceDependency> => {
-    const response = await api.put<ApiResponse<any>>(`/api/dependencies/${id}`, {
+  update: async (id: string, payload: UpdateDependencyPayload): Promise<{ dependency: ServiceDependency; changed: boolean }> => {
+    const response = await api.put<ApiResponse<any> & { changed?: unknown }>(`/api/dependencies/${id}`, {
       dependency_type: payload.dependencyType,
       description: payload.description,
       is_critical: payload.isCritical,
     }, { timeout: WRITE_TIMEOUT_MS });
-    return toDependency(handleApiResponse(response));
+    const dependency = toDependency(handleApiResponse(response));
+    const { changed } = response.data;
+    if (typeof changed !== 'boolean') throw new Error('The answer does not say whether the dependency changed');
+    return { dependency, changed };
   },
 
   /**
