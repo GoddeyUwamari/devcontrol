@@ -336,7 +336,7 @@ describe('POST / with a dependency that already exists', () => {
 
   it('the other answers of POST are unchanged, and a PUT into a duplicate is the same 409', async () => {
     const { a, b } = await createServices(['a', 'b'] as const);
-    expect(await add(a, a)).toEqual({ status: 400, body: { success: false, error: 'Service cannot depend on itself' } });
+    expect(await add(a, a)).toEqual({ status: 400, body: { success: false, error: "A service can't depend on itself." } });
     expect((await add(a, b, 'bogus')).status).toBe(400);
     expect(await add(a, randomUUID())).toEqual({ status: 404, body: { success: false, error: 'Service not found' } });
 

@@ -309,7 +309,7 @@ describe('dependency creation requires both services to belong to the organizati
 
     const self = await create(orgA, own, own);
     expect(self.status).toHaveBeenCalledWith(400);
-    expect(self.json).toHaveBeenCalledWith({ success: false, error: 'Service cannot depend on itself' });
+    expect(self.json).toHaveBeenCalledWith({ success: false, error: "A service can't depend on itself." });
 
     const { req, res, status } = mockReqRes(orgA, {
       source_service_id: own,
