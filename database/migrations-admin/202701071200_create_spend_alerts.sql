@@ -12,8 +12,12 @@
 --   spend_alerts           one alert and its status.
 --   spend_alert_days       the High days in an alert. A day is in one alert, ever.
 --   spend_alert_events     an alert's history, append-only.
--- Each has one tenant policy. The three that hold an AWS account also refuse one
--- the workspace has no connection to (202701061300's function).
+-- Each has one tenant policy, for every command. The three that hold an AWS account
+-- also refuse a NEW row for one the workspace has no connection to (202701061300's
+-- function). On INSERT only: an account's connection row can be overwritten or
+-- removed, and people must still be able to acknowledge and resolve its alerts
+-- (alp-6, al1-2). No row can be moved to another account: devcontrol may not
+-- update aws_account_id.
 --
 -- There is deliberately NO policy on the CHOSEN account (founder decision alp-3):
 -- the application names one account, or explicitly all of them, in every read
@@ -199,8 +203,8 @@ BEGIN
       USING (organization_id = NULLIF(current_setting('app.current_organization_id', true), '')::uuid)
       WITH CHECK (organization_id = NULLIF(current_setting('app.current_organization_id', true), '')::uuid)$p$, t || '_tenant', t);
     IF t <> 'spend_alert_events' THEN
-      EXECUTE format('CREATE POLICY %I ON public.%I AS RESTRICTIVE FOR ALL USING (true) WITH CHECK (public.aws_account_is_of_workspace(aws_account_id))', t || '_aws_account_owned', t);
-      EXECUTE format('COMMENT ON POLICY %I ON public.%I IS %L', t || '_aws_account_owned', t, marker || ' A row written names an AWS account of its workspace.');
+      EXECUTE format('CREATE POLICY %I ON public.%I AS RESTRICTIVE FOR INSERT WITH CHECK (public.aws_account_is_of_workspace(aws_account_id))', t || '_aws_account_owned', t);
+      EXECUTE format('COMMENT ON POLICY %I ON public.%I IS %L', t || '_aws_account_owned', t, marker || ' A new row names an AWS account of its workspace. Later changes are not checked: the account of a row cannot change.');
     END IF;
     EXECUTE format('REVOKE ALL ON TABLE public.%I FROM PUBLIC, devcontrol', t);
     EXECUTE format('GRANT SELECT ON TABLE public.%I TO devcontrol', t);
@@ -256,8 +260,8 @@ BEGIN
       RAISE EXCEPTION 'the tenant policy on % is not as written here -- refusing to commit.', t;
     END IF;
     IF t <> 'spend_alert_events' AND NOT EXISTS (
-         SELECT 1 FROM pg_policy WHERE polrelid = rel AND polname = t || '_aws_account_owned' AND NOT polpermissive AND polcmd = '*' AND polroles = '{0}'::oid[]
-            AND pg_get_expr(polwithcheck, rel) LIKE '%aws_account_is_of_workspace(aws_account_id)%') THEN
+         SELECT 1 FROM pg_policy WHERE polrelid = rel AND polname = t || '_aws_account_owned' AND NOT polpermissive AND polcmd = 'a' AND polroles = '{0}'::oid[]
+            AND polqual IS NULL AND pg_get_expr(polwithcheck, rel) = 'aws_account_is_of_workspace(aws_account_id)') THEN
       RAISE EXCEPTION 'the AWS account policy on % is not as written here -- refusing to commit.', t;
     END IF;
     IF (SELECT count(*) FROM pg_policy WHERE polrelid = rel) <> (CASE t WHEN 'spend_alert_events' THEN 1 ELSE 2 END) THEN

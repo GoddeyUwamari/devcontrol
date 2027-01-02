@@ -2071,8 +2071,10 @@ forced row level security, and foreign keys and a trigger that need ownership.
 - `spend_alert_days`: the days of an alert, each a cost finding. A day is in one alert.
 - `spend_alert_events`: what happened to an alert. The application can only add to it.
 
-Each has the tenant policy. The three with an account also refuse an account the
-workspace has no connection to (V1B-1). None is limited to the *chosen* account:
+Each has the tenant policy, for every command. The three with an account also refuse a
+new row for an account the workspace has no connection to (V1B-1). That applies to
+`INSERT` only, so people can still acknowledge and resolve the alerts of an account whose
+connection was replaced or removed (al1-2). None is limited to the *chosen* account:
 the application does that (alp-3), and `spend-alerts.static.test.ts` guards it.
 `devcontrol` can't delete from any of them, and may set only the columns listed in the
 file. `email_state` allows only `emails_off`: nothing is sent, and no recipient is stored.

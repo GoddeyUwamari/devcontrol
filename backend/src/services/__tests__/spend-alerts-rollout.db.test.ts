@@ -249,4 +249,62 @@ describe('more than one AWS account', () => {
     expect(await recordSpendAlerts({ organizationId: o, awsAccountId: A }, deps)).toMatchObject({ outcome: 'ok', closed: 0, refreshed: 0 });
     expect(await alerts(o)).toEqual([`${A} 12-26 active`]);
   });
+
+  it.each([
+    ['overwritten with another account', `UPDATE aws_accounts SET account_id = '${C}', role_arn = 'arn:aws:iam::${C}:role/DevControlRole' WHERE id = $1`],
+    ['deleted', 'DELETE FROM aws_accounts WHERE id = $1'],
+  ])('connection row %s: a person can still acknowledge and resolve the old account’s alert; nothing new is created for it (alp-6, al1-2)', async (_name, replace) => {
+    const o = await workspace();
+    await admin.query('DELETE FROM aws_accounts WHERE account_id = $1', [C]);
+    const old = await connection(o, A);
+    await pass(o, old, A);
+    await finding(o, A, '2026-12-26');
+    await finding(o, A, '2026-12-28');
+    await pass(o, old, A);
+    await finding(o, A, '2026-12-29'); // has no alert day yet
+    expect((await admin.query(replace, [old])).rowCount).toBe(1);
+    // Another workspace, which now has that very account connected.
+    const other = await workspace([A, 'active']);
+    const person = (await admin.query(`INSERT INTO users (email, password_hash, full_name) VALUES ($1, 'x', 'Pat Placeholder') RETURNING id::text AS id`, [`sa-old-${Date.now()}@example.com`])).rows[0].id;
+    users.push(person);
+    const [alert] = (await admin.query(`SELECT alert_id::text AS id FROM spend_alert_days WHERE organization_id = $1 AND usage_day = '2026-12-26'`, [o])).rows;
+    // One statement as the application in one workspace: rows changed, or the refusal.
+    const as = (workspaceId: string, sql: string, values: unknown[] = []) =>
+      withOrgClient(pool, workspaceId, (c) => c.query(sql, values).then((r) => r.rowCount, (e) => e.code as string));
+    await withOrgClient(pool, o, async (c) => expect((await c.query('SELECT current_user::text AS u')).rows).toEqual([{ u: 'devcontrol' }]));
+
+    const event = `INSERT INTO spend_alert_events (organization_id, alert_id, event, actor_type, actor_user_id, from_status, to_status) VALUES ($1, $2, $3, 'user', $4, $5, $3)`;
+    const acknowledge = `UPDATE spend_alerts SET status = 'acknowledged', updated_at = now() WHERE organization_id = $1 AND aws_account_id = $2 AND id = $3`;
+    const resolve = `UPDATE spend_alerts SET status = 'resolved', resolved_at = now(), updated_at = now() WHERE organization_id = $1 AND aws_account_id = $2 AND id = $3`;
+    expect({ acknowledge: await as(o, acknowledge, [o, A, alert.id]), resolve: await as(o, resolve, [o, A, alert.id]) }).toEqual({ acknowledge: 1, resolve: 1 });
+    expect([await as(o, event, [o, alert.id, 'acknowledged', person, 'active']), await as(o, event, [o, alert.id, 'resolved', person, 'acknowledged'])]).toEqual([1, 1]);
+    expect(await alerts(o)).toEqual([`${A} 12-26 resolved`, `${A} 12-28 active`]);
+    expect(await as(o, 'UPDATE spend_alert_days SET updated_at = now() WHERE organization_id = $1 AND aws_account_id = $2', [o, A])).toBe(2);
+
+    // Its figures can be read.
+    await withOrgClient(pool, o, async (c) => {
+      expect((await repo.daysToCompare(c, o, A, '2026-01-01')).map((d) => [d.usageDay, Number(d.spend), Number(d.above)]).sort()).toEqual([['2026-12-26', 300, 250], ['2026-12-28', 300, 250]]);
+      expect(await repo.resolvedByPeople(c, o, { awsAccountId: A })).toMatchObject({ resolved: 1 });
+    });
+
+    // Nothing new for the account. The start is a made-up second one: the refusal comes before the key is looked at.
+    const newDay = `INSERT INTO spend_alert_days (organization_id, aws_account_id, service, usage_day, alert_id, finding_status, severity_now, spend, baseline_median, above_amount, first_detected_at)
+      VALUES ($1, $2, $3, '2026-12-29', $4, 'open', 'high', 1, 1, 1, now())`;
+    const newAlert = 'INSERT INTO spend_alerts (organization_id, aws_account_id, service) VALUES ($1, $2, $3)';
+    const newStart = 'INSERT INTO spend_alert_recording (organization_id, aws_account_id) VALUES ($1, $2)';
+    const fresh = await workspace(); // never connected, so no start exists to collide with
+    expect([await as(o, newAlert, [o, A, SERVICE]), await as(o, newDay, [o, A, SERVICE, alert.id]), await as(o, newStart, [o, A]), await as(fresh, newStart, [fresh, A])])
+      .toEqual(['42501', '42501', '42501', '42501']);
+
+    // Nor can a row be moved to another account or workspace: no right on those columns.
+    for (const t of ['spend_alert_recording', 'spend_alerts', 'spend_alert_days']) {
+      for (const change of [`aws_account_id = '${C}'`, `aws_account_id = aws_account_id`, `organization_id = '${other}'`]) expect([t, change, await as(o, `UPDATE ${t} SET ${change}`)]).toEqual([t, change, '42501']);
+    }
+
+    // The other workspace reads and changes none of it, and can't add to it.
+    for (const t of ['spend_alert_recording', 'spend_alerts', 'spend_alert_days', 'spend_alert_events']) expect([t, await as(other, `SELECT 1 FROM ${t} WHERE organization_id = $1`, [o])]).toEqual([t, 0]);
+    expect([await as(other, acknowledge, [o, A, alert.id]), await as(other, resolve, [o, A, alert.id]), await as(other, 'UPDATE spend_alerts SET updated_at = now()'), await as(other, 'UPDATE spend_alert_days SET updated_at = now()')]).toEqual([0, 0, 0, 0]);
+    expect([await as(other, newAlert, [o, A, SERVICE]), await as(other, newDay, [o, A, SERVICE, alert.id]), await as(other, newStart, [o, A]), await as(other, event, [o, alert.id, 'acknowledged', null, 'active'])]).toEqual(['42501', '42501', '42501', '42501']);
+    expect(await alerts(o)).toEqual([`${A} 12-26 resolved`, `${A} 12-28 active`]);
+  });
 });

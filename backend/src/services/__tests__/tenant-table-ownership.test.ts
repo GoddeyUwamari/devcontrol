@@ -271,7 +271,7 @@ describe('T-OWN invariant: every tenant table is correct or on the reviewed allo
     );
     const followers = ['compliance_check_evaluations', 'framework_evaluation_reconciliations'];
     const holdTheId = ['cost_anomaly_credit_evidence', 'cost_anomaly_days', 'cost_anomaly_runs', 'observability_collection_scopes', 'resource_discovery_jobs', 'resource_telemetry_observations'];
-    // alp-3: limited to an account of the workspace, not to the chosen one; the application asks for one account or for all (spend-alerts.static.test.ts).
+    // alp-3: a new row names an account of the workspace (INSERT only, al1-2), not necessarily the chosen one; the application asks for one account or for all (spend-alerts.static.test.ts).
     const alerts = ['spend_alert_days', 'spend_alert_recording', 'spend_alerts'];
     expect(rows.filter((r) => r.t.startsWith('spend_alert'))).toEqual(alerts.map((t) => ({ t, names: [`${t}_aws_account_owned`], tenant: true })));
     const scoped = rows.filter((r) => !alerts.includes(r.t));
