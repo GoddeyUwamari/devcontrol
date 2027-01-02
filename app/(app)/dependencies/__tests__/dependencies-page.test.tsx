@@ -348,6 +348,23 @@ describe('the graph keeps the view the person has', () => {
     await press(button('Fit to screen'))
     expect(flow.fitView).toHaveLength(3)
   })
+  it('a shown loop that is no longer known changes no box or line, so the view stays', async () => {
+    server.list = () => LOOP_ROWS; server.registered = () => LOOP_SERVICES; server.cycles = () => [LOOP]
+    await show()
+    await press(await screen.findByRole('button', { name: 'Show in graph' }))
+    await settle()
+    const fits = flow.fitView.length
+    server.cycles = () => { throw httpError(500) }
+    await press(button('Refresh'))
+    await screen.findByText("Couldn't check for circular dependencies.")
+    await settle()
+    expect(flow.fitView).toHaveLength(fits)
+    // Asked for again, it is centered again.
+    server.cycles = () => [LOOP]
+    await press(button('Try again'))
+    await press(await screen.findByRole('button', { name: 'Show in graph' }))
+    await waitFor(() => expect(flow.fitView).toHaveLength(fits + 1))
+  })
   it('the panel makes the graph narrower: what was visible stays visible, and closing it gives the same view back', async () => {
     await show()
     await screen.findByTestId('whole-graph')
