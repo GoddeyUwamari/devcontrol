@@ -14,6 +14,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import fs from 'node:fs'
 import path from 'node:path'
 import zlib from 'node:zlib'
+import { jsPDF } from 'jspdf'
+import { LOOP_SENTENCE } from '@/lib/dependency-loop'
 import { exportDependencyReport } from '../pdf-export'
 import { prepareDependencyExport } from '@/components/dependencies/ExportMenu'
 import type { CircularDependency, ServiceDependency } from '@/lib/types'
@@ -153,6 +155,21 @@ describe('dependency report PDF (real jsPDF)', () => {
     // Only the drawing is captured: the page and its controls aren't touched.
     expect(graph.outerHTML).toBe(before)
     expect((graph.querySelector('.react-flow__controls') as HTMLElement).style.display).toBe('')
+  })
+
+  it('a loop longer than one line wraps inside the page, whole (3br-8 L5)', async () => {
+    const names = Array.from({ length: 12 }, (_, i) => `a-rather-long-service-name-${String(i + 1).padStart(2, '0')}`)
+    const { exportData, stats } = prepareDependencyExport(DEPS.slice(0, 3), CYCLES, NOW)
+    await exportDependencyReport(exportData, stats, null, [...names, names[0]].join(' → '))
+
+    const raw = saved[0].bytes.toString('latin1')
+    const page = raw.slice(raw.indexOf(`(${names[0]} ->`))
+    const lines = [...page.slice(0, page.indexOf('ET')).matchAll(/\(((?:\\.|[^\\)])*)\)\s*Tj/g)].map((m) => m[1].replace(/\\([()\\])/g, '$1'))
+    expect(lines.length).toBeGreaterThan(3)
+    expect(lines.join(' ')).toBe(`${[...names, names[0]].join(' -> ')}. ${LOOP_SENTENCE}`)
+    const measure = new jsPDF({ unit: 'in', format: 'letter' })
+    measure.setFontSize(11)
+    for (const line of lines) expect(measure.getTextWidth(line), line).toBeLessThanOrEqual(7)
   })
 
   it('without the graph: no image and no graph page', async () => {

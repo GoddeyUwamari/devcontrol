@@ -314,7 +314,6 @@ export function DependenciesView({ organizationId }: { organizationId: string | 
     const clearFilters = () => change({ ...NO_FILTERS })
     const clearText = filters.q.trim() ? 'Clear search and filters' : 'Clear filters'
     const nothingMatches = filtered && !servicesTab && !loopInGraph && shown.length === 0
-    const notInGraph = plural(unlinked.length, 'service', 'services')
 
     const filterStatus = filtered && !nothingMatches && (
       <div className={cn('flex items-center gap-2 text-ink-muted', phone ? 'w-full justify-between text-meta' : 'text-ui')}>
@@ -330,9 +329,12 @@ export function DependenciesView({ organizationId }: { organizationId: string | 
       setLoopShown(0)
       change({ view: 'graph', full: true, unlinked: true, service: null, dependency: null })
     }
-    const unlinkedNote = unlinked.length > 0 && !loopInGraph && (view === 'graph' || (large && !phone)) && (
+    // The one the graph is on isn't among those outside it.
+    const focusUnlinked = !unlinkedShown && focus !== undefined && unlinked.some((s) => s.id === focus.id)
+    const outside = unlinked.length - (focusUnlinked ? 1 : 0)
+    const unlinkedNote = outside > 0 && !loopInGraph && (view === 'graph' || (large && !phone)) && (
       <span>
-        {notInGraph} without dependencies{unlinkedShown ? '' : large && !phone ? ` ${unlinked.length === 1 ? 'is' : 'are'} in the list but not the graph` : ` ${unlinked.length === 1 ? "isn't" : "aren't"} in the graph`} ·{' '}
+        {plural(outside, focusUnlinked ? 'other service' : 'service', focusUnlinked ? 'other services' : 'services')} without dependencies{unlinkedShown ? '' : large && !phone ? ` ${outside === 1 ? 'is' : 'are'} in the list but not the graph` : ` ${outside === 1 ? "isn't" : "aren't"} in the graph`} ·{' '}
         <button type="button" onClick={unlinkedShown ? hideUnlinked : showUnlinked} className={cn(LINK, phone && 'min-h-11')}>{unlinkedShown ? 'Hide' : large && !phone ? 'Show all in graph' : 'Show all'}</button>
       </span>
     )
@@ -486,7 +488,7 @@ export function DependenciesView({ organizationId }: { organizationId: string | 
         {large && !phone && (
           <div className={cn(NOTICE, 'items-center')}>
             <Icon name="info" size={18} stroke="#475569" className="shrink-0" />
-            <span className="min-w-[240px] flex-1"><b className="font-semibold">{services.length} registered services, {dependencyCount(all.length)}.</b> With more than {LARGE_WORKSPACE_SERVICES} services, the list opens first and the graph starts with one service and its direct neighbors. Open the full graph to see every recorded dependency.</span>
+            <span className="min-w-[240px] flex-1"><b className="font-semibold">{services.length} registered services, {dependencyCount(all.length)}.</b> With more than {LARGE_WORKSPACE_SERVICES} services, the list opens first and the graph starts with one service and its direct neighbors.{!fullGraphOpen && ' Open the full graph to see every recorded dependency.'}</span>
             <button type="button" onClick={toggleFullGraph} className={buttonClass()}>{fullGraphOpen ? 'Back to one service' : 'Open full graph'}</button>
           </div>
         )}

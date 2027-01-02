@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef } from 'react'
 import { cn } from '@/lib/utils'
 import { layoutFocus } from './graph-layout'
-import { CriticalOnLine, GraphLine, ServiceBox } from './GraphParts'
+import { CLEAR_OF_LIVE_LABEL, CriticalOnLine, GraphLine, ServiceBox } from './GraphParts'
 import { linksByService, plural, teamText, type Loop } from './model'
 import type { RegisteredService, ServiceDependency } from '@/lib/types'
 
@@ -105,7 +105,7 @@ export function FocusGraph({ service, dependencies, allDependencies, loop, phone
           </div>
         </div>
       </div>
-      {!phone && <p className="m-0 px-4 pb-3.5 text-meta text-ink-muted">Select a neighbor to show its dependencies.</p>}
+      {!phone && <p className={cn('m-0 pb-3.5 pr-4 text-meta text-ink-muted', CLEAR_OF_LIVE_LABEL)}>Select a neighbor to show its dependencies.</p>}
     </section>
   )
 }

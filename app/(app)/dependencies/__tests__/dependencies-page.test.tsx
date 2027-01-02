@@ -561,6 +561,15 @@ describe('circular dependencies', () => {
     await screen.findByRole('alert')
     expect(document.querySelectorAll('[data-line]')).toHaveLength(1)
   })
+  it('leaving the graph ends Show in graph: coming back, the filters decide again (3br-8 L5)', async () => {
+    await show({ query: '?view=graph&q=postgres' })
+    await press(await screen.findByRole('button', { name: 'Show in graph' }))
+    await waitFor(() => expect(document.querySelectorAll('[data-line]')).toHaveLength(5))
+    await press(tab('List'))
+    await press(tab('Graph'))
+    await waitFor(() => expect(document.querySelectorAll('[data-line]')).toHaveLength(1))
+    expect(screen.getByText('Showing 1 of 6')).toBeInTheDocument()
+  })
   it('names are decoded and markup stays text', async () => {
     const evil = '&lt;script&gt;window.__pwned = 1&lt;&#x2F;script&gt;'
     server.list = () => LOOP_ROWS.map((r) => ({ ...r, source_service_name: r.source_service_name.replace('pricing-service', evil), target_service_name: r.target_service_name.replace('pricing-service', evil) }))
@@ -674,6 +683,37 @@ describe('above 50 services', () => {
     expect(screen.getByRole('region', { name: 'Focused graph' })).toHaveTextContent('orders-service and its direct neighbors')
     expect(window.location.search).toBe('?other=1&view=graph&service=id-orders-service&details=1')
     expect(button('Open full graph')).toHaveFocus()
+  })
+  it('the banner offers the full graph only while it is not open (3br-8 N1)', async () => {
+    server.registered = () => manyServices(60)
+    await show()
+    expect(document.body.textContent).toContain('Open the full graph to see every recorded dependency.')
+    await press(button('Open full graph'))
+    expect(document.body.textContent).toContain('the graph starts with one service and its direct neighbors.')
+    expect(document.body.textContent).not.toContain('Open the full graph')
+  })
+  it('the hint under one service is clear of the live label (3br-8 N2)', async () => {
+    server.registered = () => manyServices(60)
+    await show({ query: '?view=graph' })
+    expectClearOfLiveLabel(screen.getByText('Select a neighbor to show its dependencies.'))
+  })
+  it.each([
+    [53, '43 other services without dependencies are in the list but not the graph'],
+    [0, null],
+  ])('a service without dependencies that is in the graph is not counted as outside it (3br-8 N4, %s more)', async (_n, text) => {
+    // All but one linked, or the many as they are.
+    server.registered = () => manyServices(53)
+    if (!text) server.list = () => [...ROWS, ...manyServices(53).slice(10).map((s, i) => depRow(`x${i}`, 'api-gateway', s.name))]
+    await show({ query: '?view=graph&service=id-spare-one' })
+    expect(screen.getByRole('region', { name: 'Focused graph' })).toHaveTextContent('spare-one and its direct neighbors')
+    if (text) expect(document.body.textContent).toContain(text)
+    else expect(document.body.textContent).not.toMatch(/without dependencies/)
+  })
+  it('one other service without dependencies is worded as one (3br-8 N4)', async () => {
+    server.registered = () => manyServices(53)
+    server.list = () => [...ROWS, ...manyServices(53).slice(11).map((s, i) => depRow(`x${i}`, 'api-gateway', s.name))]
+    await show({ query: '?view=graph&service=id-spare-one' })
+    expect(document.body.textContent).toContain('1 other service without dependencies is in the list but not the graph')
   })
   it('Back to one service goes to the one selected in the full graph, or to the most connected after a reload', async () => {
     server.registered = () => manyServices(60)
