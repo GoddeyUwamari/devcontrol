@@ -25,6 +25,7 @@ const MIGRATION_SQL = fs.readFileSync(path.join(ADMIN_DIR, MIGRATION_FILE), 'utf
 const ROLLBACK_SQL = fs.readFileSync(path.join(ADMIN_DIR, ROLLBACK_FILE), 'utf8');
 const MARKER = '[202612091400_add_discovery_job_region_history]';
 /** Later, and built on this migration's aws_account_id (its default and policies): they come off first (M8 V1-B, V1-A). */
+const ALERTS_ROLLBACK_SQL = `SET LOCAL spend_alerts.delete_recorded_alerts = 'yes';\n${fs.readFileSync(path.join(ADMIN_DIR, '202701071200_create_spend_alerts_rollback.sql'), 'utf8')}`; // uses that function (Alerts PR 1), so it goes first
 const ACCOUNT_OWNED_ROLLBACK_SQL = fs.readFileSync(path.join(ADMIN_DIR, '202701061300_refuse_foreign_aws_accounts_rollback.sql'), 'utf8');
 const ACCOUNT_SCOPE = '202701031200_add_aws_account_scope';
 const ACCOUNT_SCOPE_ROLLBACK_SQL = fs.readFileSync(path.join(ADMIN_DIR, `${ACCOUNT_SCOPE}_rollback.sql`), 'utf8');
@@ -113,6 +114,7 @@ describe('202612091400_add_discovery_job_region_history: applied, re-run, rolled
       await q("SET LOCAL lock_timeout = '10s'");
       // The CI bootstrap applied it: take it off first, then apply it here.
       await q(`INSERT INTO schema_migrations (migration_name, checksum) VALUES ($1, 'test') ON CONFLICT (migration_name) DO NOTHING`, [MIGRATION_FILE]);
+      await q(ALERTS_ROLLBACK_SQL);
       await q(ACCOUNT_OWNED_ROLLBACK_SQL);
       await q(ACCOUNT_SCOPE_ROLLBACK_SQL);
       await q("SET LOCAL lock_timeout = '10s'");

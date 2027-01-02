@@ -21,6 +21,8 @@ const read = (file: string) => fs.readFileSync(path.join(ADMIN_DIR, file), 'utf8
 const MIGRATION_SQL = read(`${NAME}.sql`);
 const ROLLBACK_SQL = read(`${NAME}_rollback.sql`);
 const V1A_SQL = read('202701031200_add_aws_account_scope.sql');
+/** Spend alerts use the function this rollback drops (Alerts PR 1), so they are rolled back first, as in production. */
+const ALERTS_ROLLBACK_SQL = `SET LOCAL spend_alerts.delete_recorded_alerts = 'yes';\n${read('202701071200_create_spend_alerts_rollback.sql')}`;
 const code = (sql: string) => sql.replace(/--[^\n]*/g, '');
 const SIX = ['cost_anomaly_credit_evidence', 'cost_anomaly_days', 'cost_anomaly_runs', 'observability_collection_scopes', 'resource_discovery_jobs', 'resource_telemetry_observations'];
 /** Placeholders. MINE is connected to the workspace `mine`, OTHERS to `other`, ENDED was `ended`'s. */
@@ -160,6 +162,7 @@ describe('two workspaces, as devcontrol', () => {
     for (const [workspace, account, status] of [[org.mine, MINE, 'active'], [org.other, OTHERS, 'active'], [org.ended, ENDED, 'disconnected']]) {
       await q(`INSERT INTO aws_accounts (org_id, role_arn, account_id, status, connected_at) VALUES ($1, $2, $3, $4, '2026-01-01')`, [workspace, `arn:aws:iam::${account}:role/r`, account, status]);
     }
+    await q(ALERTS_ROLLBACK_SQL);
     await q(ROLLBACK_SQL); // from the database as V1-A left it
   });
   afterEach(async () => {

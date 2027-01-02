@@ -46,7 +46,11 @@ const RA_MIGRATION_SQL = fs.readFileSync(path.join(ADMIN_DIR, '202612251200_crea
 const RA_ROLLBACK_SQL = fs.readFileSync(path.join(ADMIN_DIR, '202612251200_create_remediation_approvals_rollback.sql'), 'utf8');
 const CA_MIGRATION_SQL = fs.readFileSync(path.join(ADMIN_DIR, '202612011200_create_cost_anomalies.sql'), 'utf8');
 const CA_ROLLBACK_SQL = fs.readFileSync(path.join(ADMIN_DIR, '202612011200_create_cost_anomalies_rollback.sql'), 'utf8');
+// Alerts PR 1 does the same on its four tables, which also refer to the anomaly findings.
+const SA_MIGRATION_SQL = fs.readFileSync(path.join(ADMIN_DIR, '202701071200_create_spend_alerts.sql'), 'utf8');
+const SA_ROLLBACK_SQL = `SET LOCAL spend_alerts.delete_recorded_alerts = 'yes';\n${fs.readFileSync(path.join(ADMIN_DIR, '202701071200_create_spend_alerts_rollback.sql'), 'utf8')}`;
 async function rollBackDependents(client: { query: (sql: string) => Promise<unknown> }): Promise<void> {
+  await client.query(relaxed(SA_ROLLBACK_SQL));
   await client.query(relaxed(RE_ROLLBACK_SQL));
   await client.query(relaxed(RA_ROLLBACK_SQL));
   await client.query(relaxed(CA_ROLLBACK_SQL));
@@ -62,6 +66,7 @@ async function reapplyDependents(client: { query: (sql: string) => Promise<unkno
   await client.query(`DO $$ BEGIN IF to_regclass('public.aws_accounts') IS NOT NULL THEN
     CREATE UNIQUE INDEX IF NOT EXISTS aws_accounts_id_org_uidx ON public.aws_accounts (id, org_id); END IF; END $$`);
   await client.query(relaxed(RE_MIGRATION_SQL));
+  await client.query(relaxed(SA_MIGRATION_SQL));
 }
 const MARKER = '[202611141200_demo_workspace_foundation]';
 const INTEGRATION_TABLES = [

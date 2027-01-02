@@ -23,6 +23,8 @@ const MIGRATION_FILE = '202612011200_create_cost_anomalies.sql';
 const ROLLBACK_FILE = '202612011200_create_cost_anomalies_rollback.sql';
 const MIGRATION_SQL = fs.readFileSync(path.join(ADMIN_DIR, MIGRATION_FILE), 'utf8');
 const ROLLBACK_SQL = fs.readFileSync(path.join(ADMIN_DIR, ROLLBACK_FILE), 'utf8');
+/** Spend alerts refer to the findings (Alerts PR 1), so they are rolled back first, as in production. */
+const ALERTS_ROLLBACK_SQL = `SET LOCAL spend_alerts.delete_recorded_alerts = 'yes';\n${fs.readFileSync(path.join(ADMIN_DIR, '202701071200_create_spend_alerts_rollback.sql'), 'utf8')}`;
 const MARKER = '[202612011200_create_cost_anomalies]';
 const TABLES = ['cost_anomaly_runs', 'cost_anomaly_days', 'cost_anomaly_status_history', 'cost_anomaly_credit_evidence'];
 const PRIVILEGES: Record<string, string[]> = {
@@ -143,6 +145,7 @@ describe('202612011200_create_cost_anomalies: applied, re-run, rolled back', () 
     };
     try {
       await q('BEGIN');
+      await q(ALERTS_ROLLBACK_SQL);
       await q("SET LOCAL lock_timeout = '10s'");
       await q(ROLLBACK_SQL);
       expect((await q(`SELECT ${TABLES.map((t) => `to_regclass('public.${t}') AS ${t}`).join(', ')}`)).rows[0])

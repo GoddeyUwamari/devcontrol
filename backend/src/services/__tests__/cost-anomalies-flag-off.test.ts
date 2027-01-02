@@ -51,7 +51,11 @@ const RESTORE_SQL = [
   fs.readFileSync(path.join(ADMIN_DIR, '202701031200_add_aws_account_scope.sql'), 'utf8'),
   'ALTER TABLE IF EXISTS public.aws_accounts_out_of_sight RENAME TO aws_accounts;',
   fs.readFileSync(path.join(ADMIN_DIR, '202701061300_refuse_foreign_aws_accounts.sql'), 'utf8'),
+  fs.readFileSync(path.join(ADMIN_DIR, '202701071200_create_spend_alerts.sql'), 'utf8'),
 ].join('\n');
+/** Spend alerts refer to the findings (Alerts PR 1): their tables go first and come back last. */
+const ALERTS_FILE = '202701071200_create_spend_alerts.sql';
+const ALERTS_ROLLBACK_SQL = `SET LOCAL spend_alerts.delete_recorded_alerts = 'yes';\n${fs.readFileSync(path.join(ADMIN_DIR, '202701071200_create_spend_alerts_rollback.sql'), 'utf8')}`;
 const PLACEHOLDER_ACCOUNT = '123456789012'; // documented placeholder (aws-account-id-literals)
 const TABLE = /cost_anomaly_(runs|days|status_history|credit_evidence)/;
 const SRC = path.join(__dirname, '../..');
@@ -130,7 +134,7 @@ async function adminTx(sql: string) {
 beforeAll(async () => {
   delete process.env.COST_ANOMALY_DETECTION_ENABLED;
   hadLedgerRow = (await admin.query('SELECT 1 FROM schema_migrations WHERE migration_name = $1', [MIGRATION_FILE])).rowCount === 1;
-  await adminTx(ROLLBACK_SQL);
+  await adminTx(`${ALERTS_ROLLBACK_SQL}\n${ROLLBACK_SQL}`);
 });
 
 afterAll(async () => {
@@ -142,7 +146,7 @@ afterAll(async () => {
   // Put the schema back exactly as the bootstrap left it (the positive control may already have re-applied it).
   if ((await tablesPresent()) === 0) await adminTx(RESTORE_SQL);
   if (hadLedgerRow) {
-    await admin.query(`INSERT INTO schema_migrations (migration_name, checksum) VALUES ($1, 'restored-by-cost-anomalies-flag-off-test') ON CONFLICT (migration_name) DO NOTHING`, [MIGRATION_FILE]);
+    for (const file of [MIGRATION_FILE, ALERTS_FILE]) await admin.query(`INSERT INTO schema_migrations (migration_name, checksum) VALUES ($1, 'restored-by-cost-anomalies-flag-off-test') ON CONFLICT (migration_name) DO NOTHING`, [file]);
   }
   await admin.end();
 });
@@ -301,13 +305,17 @@ describe('statically: only the repository names the tables, behind flag-gated ca
     expect(namesTablesOutsideAllowance(ALLOWED_LISTING.file, real.replace(`export const ${ALLOWED_LISTING.list}:`, 'export const OTHER_TABLES:'))).toBe(true);
   });
 
-  it('the repository is imported only by the detector, the daily job, the router and the detection-state read; the detector only by the piggyback and the job', () => {
+  it('the repository is imported only by the detector, the daily job, the router, the detection-state read and the spend-alert recorder; the detector only by the piggyback and the job', () => {
     const importers = (module: RegExp) => files(SRC).filter((f) => module.test(code(f))).map(rel).sort();
     // detection-state.ts (dashboard launch fixes item 1): System Intelligence's read of the connected
     // account's latest runs; flag-gated first, like the others (next test).
-    expect(importers(/from '[./]+(repositories\/)?cost-anomalies\.repository'/)).toEqual([
+    // Not counted: the two files that take only types from it, so nothing of it runs there.
+    const typesOnly = importers(/^import type [^;]*from '[./]+(repositories\/)?cost-anomalies\.repository'/m).filter((f) => f.includes('spend-alerts'));
+    expect(typesOnly).toEqual(['repositories/spend-alerts.repository.ts', 'services/spend-alerts/rules.ts']);
+    expect(importers(/from '[./]+(repositories\/)?cost-anomalies\.repository'/).filter((f) => !typesOnly.includes(f))).toEqual([
       'jobs/cost-anomaly-daily.job.ts', 'routes/cost-anomalies.routes.ts', 'services/cost-anomalies/detection-state.ts', 'services/cost-anomalies/detector.ts',
-    ]);
+      'services/spend-alerts/recorder.ts', // Alerts PR 1: behind its own switch, checked first (spend-alerts.static.test.ts)
+    ].sort());
     expect(importers(/from '[./]+(services\/cost-anomalies\/)?detector'/)).toEqual(['jobs/cost-anomaly-daily.job.ts', 'services/cost-anomalies/piggyback.ts']);
   });
 

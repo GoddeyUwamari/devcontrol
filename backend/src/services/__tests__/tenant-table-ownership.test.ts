@@ -123,6 +123,8 @@ const EXPECTED_CORRECT = [
   // Auto-Remediation PR-1 (admin migration 202612251200); behaviour as devcontrol in remediation-approvals.db.test.ts:
   'remediation_pause_states', 'remediation_access_roles', 'aws_org_remediation_external_ids', 'remediation_approvals',
   'remediation_verifications', 'remediation_snapshots', 'remediation_events',
+  // Alerts PR 1 (admin migration 202701071200); behaviour as devcontrol in spend-alerts.db.test.ts:
+  'spend_alert_recording', 'spend_alerts', 'spend_alert_days', 'spend_alert_events',
 ];
 
 /** The nine tables of C-G and devcontrol's exact privileges on each, derived from the application's statements. */
@@ -260,7 +262,7 @@ describe('T-OWN invariant: every tenant table is correct or on the reviewed allo
     expect(EXPECTED_CORRECT.filter((t) => t in ALLOWLIST)).toEqual([]);
   });
 
-  it('the only restrictive policies are the AWS account rule (202701031200, 202701061300), beside a tenant policy: two on each table that holds the account, a third on the six that hold its ID, one on each that follows its resource', async () => {
+  it('the only restrictive policies are the AWS account rule (202701031200, 202701061300), beside a tenant policy: two on each table that holds the account, a third on the six that hold its ID, one on each that follows its resource; and ownership alone on the spend-alert tables', async () => {
     const { rows } = await admin.query(
       `SELECT c.relname AS t, array_agg(p.polname::text ORDER BY p.polname::text) AS names,
               EXISTS (SELECT 1 FROM pg_policy q WHERE q.polrelid = c.oid AND q.polpermissive) AS tenant
@@ -269,8 +271,12 @@ describe('T-OWN invariant: every tenant table is correct or on the reviewed allo
     );
     const followers = ['compliance_check_evaluations', 'framework_evaluation_reconciliations'];
     const holdTheId = ['cost_anomaly_credit_evidence', 'cost_anomaly_days', 'cost_anomaly_runs', 'observability_collection_scopes', 'resource_discovery_jobs', 'resource_telemetry_observations'];
-    expect(rows).toHaveLength(21);
-    for (const r of rows) {
+    // alp-3: limited to an account of the workspace, not to the chosen one; the application asks for one account or for all (spend-alerts.static.test.ts).
+    const alerts = ['spend_alert_days', 'spend_alert_recording', 'spend_alerts'];
+    expect(rows.filter((r) => r.t.startsWith('spend_alert'))).toEqual(alerts.map((t) => ({ t, names: [`${t}_aws_account_owned`], tenant: true })));
+    const scoped = rows.filter((r) => !alerts.includes(r.t));
+    expect(scoped).toHaveLength(21);
+    for (const r of scoped) {
       const names = [...(holdTheId.includes(r.t) ? [`${r.t}_aws_account_owned`] : []), `${r.t}_aws_account_scope`, ...(followers.includes(r.t) ? [] : [`${r.t}_aws_account_scope_insert`])];
       expect(r).toEqual({ t: r.t, names, tenant: true });
     }
