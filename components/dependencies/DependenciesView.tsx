@@ -19,7 +19,7 @@ import { Icon } from './icons'
 import { readLink, writeLink, type LinkState } from './link-state'
 import {
   criticalCount, dependenciesOfServices, dependencyCount, filterCount, filterDependencies, filterServices, isFiltered, LARGE_WORKSPACE_SERVICES, linkedServiceIds,
-  loopFrom, NO_FILTERS, noMatchText, plural, showingText, sortDependencies, startingServiceId, typeCounts, unlinkedServices, type LoopState,
+  loopFrom, NO_FILTERS, noMatchText, plural, filterText, loopShowingText, showingText, sortDependencies, startingServiceId, typeCounts, unlinkedServices, type LoopState,
 } from './model'
 import { PhoneFilters, SearchField, Tabs, TypeMenu } from './PageControls'
 import { buttonClass, CenteredMessage, Chip, LINK } from './ui'
@@ -152,9 +152,10 @@ export function DependenciesView({ organizationId }: { organizationId: string | 
 
   const graphRows = drawn ?? shown
   const drawnServices = linkedServiceIds(graphRows).size + (link.unlinked && !loopInGraph ? unlinked.length : 0)
-  const caption = focus ? `${focus.name} and its direct neighbors`
-    : loopInGraph && large ? loopPath(loopInGraph)
-      : filtered && !loopInGraph ? showingText(shown.length, all.length, filters)
+  const showing = loopInGraph ? loopShowingText(graphRows.length, all.length) : showingText(shown.length, all.length, filters)
+  const caption = focus ? [`${focus.name} and its direct neighbors`, filterText(filters)].filter(Boolean).join(' · ')
+    : filtered ? showing
+      : loopInGraph && large ? loopPath(loopInGraph)
         : `Full graph: ${servicesAndDependencies(drawnServices, graphRows.length)}`
 
   // Above 50: the service the graph was last on, for Back to one service.
@@ -310,7 +311,7 @@ export function DependenciesView({ organizationId }: { organizationId: string | 
 
     const filterStatus = filtered && !nothingMatches && (
       <div className={cn('flex items-center gap-2 text-ink-muted', phone ? 'w-full justify-between text-meta' : 'text-ui')}>
-        <span role="status">{servicesTab ? `${plural(shownServices.length, 'service matches', 'services match')}` : showingText(shown.length, all.length, filters)}</span>
+        <span role="status">{servicesTab ? `${plural(shownServices.length, 'service matches', 'services match')}` : showing}</span>
         <button type="button" onClick={clearFilters} className={cn(LINK, 'no-underline hover:underline', phone && 'min-h-11 px-1 text-ui')}>{clearText}</button>
       </div>
     )
@@ -361,6 +362,7 @@ export function DependenciesView({ organizationId }: { organizationId: string | 
         allDependencies={all}
         loop={loop}
         phone={phone}
+        filterText={filterText(filters)}
         caption={caption}
         graphRef={graphRef}
         onSelectService={selectService}

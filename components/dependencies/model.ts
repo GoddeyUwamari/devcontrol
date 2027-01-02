@@ -124,8 +124,14 @@ export function dependenciesOfServices(deps: ServiceDependency[], services: Regi
 
 /** "Showing 2 of 9 · Data · Critical only". */
 export function showingText(shown: number, total: number, f: PageFilters): string {
-  return [`Showing ${shown} of ${total}`, f.type && TYPE_LABELS[f.type], f.critical && 'Critical only'].filter(Boolean).join(' · ')
+  return [`Showing ${shown} of ${total}`, filterText(f)].filter(Boolean).join(' · ')
 }
+
+/** "Data · Critical only": the filters that are on, without the search. */
+export const filterText = (f: PageFilters) => [f.type && TYPE_LABELS[f.type], f.critical && 'Critical only'].filter(Boolean).join(' · ')
+
+/** The loop is drawn whatever the filters, so with one on the count is of the lines drawn. */
+export const loopShowingText = (drawn: number, total: number) => `Showing ${drawn} of ${dependencyCount(total)}, including the loop`
 
 /**
  * Under "No dependencies match". The approved sentence names a search and a

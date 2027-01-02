@@ -515,6 +515,26 @@ describe('circular dependencies', () => {
     for (const name of ['orders-service', 'inventory-service', 'pricing-service', 'postgres-main']) expect(await screen.findByRole('button', { name: new RegExp(`^${name}, `) })).toBeInTheDocument()
     await waitFor(() => expect(flow.fitView.at(-1)).toMatchObject({ nodes: LOOP.cycle.map((s) => ({ id: s.service_id })) }))
   })
+  // 3br-2. Every line drawn is counted, and only a graph of everything is called full.
+  it.each([
+    ['?view=graph&critical=1', 5], // the loop's four and the critical one outside it
+    ['?view=graph&q=nothing-like-this', 4],
+  ])('the loop with a filter on (%s): the page and the picture say how many are drawn', async (query, lines) => {
+    server.list = () => LOOP_ROWS.map((r) => ({ ...r, is_critical: r.id === 'l6' }))
+    await show({ query })
+    await press(await screen.findByRole('button', { name: 'Show in graph' }))
+    const text = `Showing ${lines} of 6 dependencies, including the loop`
+    await waitFor(() => expect(document.querySelectorAll('[data-line]')).toHaveLength(lines))
+    expect(screen.getByText(text)).toBeInTheDocument()
+    expect(document.querySelector('[data-graph-caption]')).toHaveAttribute('data-graph-caption', text)
+    expect(document.body.textContent).not.toMatch(/Showing 0 of|Showing \d of 6 ·/)
+  })
+  it('the loop with no filter: everything is drawn, and it is the full graph', async () => {
+    await show()
+    await press(await screen.findByRole('button', { name: 'Show in graph' }))
+    await waitFor(() => expect(document.querySelectorAll('[data-line]')).toHaveLength(6))
+    expect(document.querySelector('[data-graph-caption]')).toHaveAttribute('data-graph-caption', 'Full graph: 5 services, 6 dependencies')
+  })
   it('names are decoded and markup stays text', async () => {
     const evil = '&lt;script&gt;window.__pwned = 1&lt;&#x2F;script&gt;'
     server.list = () => LOOP_ROWS.map((r) => ({ ...r, source_service_name: r.source_service_name.replace('pricing-service', evil), target_service_name: r.target_service_name.replace('pricing-service', evil) }))
@@ -592,6 +612,14 @@ describe('above 50 services', () => {
     await press(tab('Graph'))
     await press(within(screen.getByRole('region', { name: 'Focused graph' })).getByRole('button', { name: /^auth-service/ }))
     expect(screen.getByText('1 service depends directly on auth-service')).toBeInTheDocument()
+  })
+  it('one service with a filter on: the heading, its counts and the picture say what is drawn (3br-2)', async () => {
+    server.registered = () => manyServices(60)
+    await show({ query: '?view=graph&service=id-api-gateway&critical=1' })
+    const graph = screen.getByRole('region', { name: 'Focused graph' })
+    expect(graph.querySelectorAll('[data-line]')).toHaveLength(1)
+    expect(graph).toHaveTextContent('api-gateway and its direct neighbors · Critical onlyUsed by 0 · Depends on 1')
+    expect(graph.querySelector('[data-graph-caption]')).toHaveAttribute('data-graph-caption', 'api-gateway and its direct neighbors · Critical only')
   })
   it('the full graph is one press away and draws every recorded dependency; Show all in graph adds the rest', async () => {
     server.registered = () => manyServices(60)

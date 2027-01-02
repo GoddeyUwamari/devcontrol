@@ -12,13 +12,15 @@ import type { RegisteredService, ServiceDependency } from '@/lib/types'
  * and always on a phone (top to bottom). Every neighbor is drawn; when they
  * don't fit, the area scrolls and the page doesn't.
  */
-export function FocusGraph({ service, dependencies, allDependencies, loop, phone = false, caption, graphRef, onSelectService, onOpenService, onSelectDependency }: {
+export function FocusGraph({ service, dependencies, allDependencies, loop, phone = false, filterText, caption, graphRef, onSelectService, onOpenService, onSelectDependency }: {
   service: RegisteredService
   /** The dependencies drawn, out of `allDependencies`. */
   dependencies: ServiceDependency[]
   allDependencies: ServiceDependency[]
   loop: Loop | null
   phone?: boolean
+  /** The filters that are on, in words; empty with none. */
+  filterText: string
   caption: string
   graphRef: React.RefObject<HTMLDivElement | null>
   /** A neighbor: the graph moves to it. */
@@ -33,7 +35,8 @@ export function FocusGraph({ service, dependencies, allDependencies, loop, phone
   const byId = useMemo(() => new Map(dependencies.map((d) => [d.id, d])), [dependencies])
   const loopServices = new Set(loop?.services.map((s) => s.id))
   const loopLines = new Set(loop?.dependencies.map((d) => d.id))
-  const own = links(service.id)
+  // The heading counts what is drawn; each box's name, everything recorded.
+  const own = useMemo(() => linksByService(dependencies), [dependencies])(service.id)
   const { center, neighbor } = layout
 
   const describe = (id: string, name: string) => {
@@ -53,7 +56,7 @@ export function FocusGraph({ service, dependencies, allDependencies, loop, phone
       className={cn('min-w-0 rounded-xl border border-solid border-[#E2E8F0] bg-[#F8FAFC]', phone ? 'pb-2.5 pt-3' : 'flex-[1_1_600px]')}
     >
       <div className={cn('flex flex-wrap items-center justify-between gap-2 [overflow-wrap:anywhere]', phone ? 'px-3.5 text-meta' : 'px-4 pt-3 text-ui')}>
-        <span className="min-w-0 text-ink"><b className="font-semibold">{service.name}</b> <span className="text-ink-muted">and its direct neighbors</span></span>
+        <span className="min-w-0 text-ink"><b className="font-semibold">{service.name}</b> <span className="text-ink-muted">and its direct neighbors{filterText && ` · ${filterText}`}</span></span>
         {!phone && <span className="text-ink-muted">Used by {own.usedByServices} · Depends on {own.dependsOnServices}</span>}
       </div>
       <div ref={scrollRef} className="overflow-auto">
