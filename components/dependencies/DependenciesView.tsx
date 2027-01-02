@@ -88,7 +88,9 @@ export function DependenciesView({ organizationId }: { organizationId: string | 
   }
 
   // ── The loop check ────────────────────────────────────────────────────────
-  const loop = useMemo(() => loopFrom(cyclesQuery.data ?? [], all), [cyclesQuery.data, all])
+  // After a failed check, the loop an earlier one found may be gone: it isn't shown.
+  const cycles = cyclesQuery.isError ? undefined : cyclesQuery.data
+  const loop = useMemo(() => loopFrom(cycles ?? [], all), [cycles, all])
   const cyclesFetching = cyclesQuery.isFetching
   // The check names a pair the list doesn't have: the two were read at different moments.
   const outOfStep = (cyclesQuery.data?.length ?? 0) > 0 && loop === null && !cyclesQuery.isError && listQuery.isSuccess
@@ -128,6 +130,7 @@ export function DependenciesView({ organizationId }: { organizationId: string | 
 
   // Show in graph: the loop is drawn whatever the filters, and alone above 50. Each press centers it again.
   const [loopShown, setLoopShown] = useState(0)
+  if (loopShown > 0 && cyclesQuery.isError) setLoopShown(0)
   const loopInGraph = loopShown > 0 && view === 'graph' && !phone ? loop : null
   const drawn = useMemo(() => {
     if (!loopInGraph) return null

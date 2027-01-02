@@ -535,6 +535,32 @@ describe('circular dependencies', () => {
     await waitFor(() => expect(document.querySelectorAll('[data-line]')).toHaveLength(6))
     expect(document.querySelector('[data-graph-caption]')).toHaveAttribute('data-graph-caption', 'Full graph: 5 services, 6 dependencies')
   })
+  // 3br-5
+  it.each([['', false], ['', true], ['?view=graph', true]])('the next check fails (%s, phone %s): the earlier loop is nowhere on the page', async (query, phone) => {
+    await show({ query, phone })
+    await press(await screen.findByRole('button', { name: 'Show in graph' }))
+    await waitFor(() => expect(screen.getAllByText('In the loop').length).toBeGreaterThan(0))
+    server.cycles = () => { throw httpError(500) }
+    if (phone) await choose(button('Export and refresh'), 'Refresh'); else await press(button('Refresh'))
+    expect(await screen.findByText("Couldn't check for circular dependencies.")).toBeInTheDocument()
+    expect(screen.queryByText('In the loop')).not.toBeInTheDocument()
+    expect(screen.queryByText('Circular dependency found')).not.toBeInTheDocument()
+    expect(screen.queryByRole('complementary', { name: 'Dependencies in the loop' })).not.toBeInTheDocument()
+    expect(document.querySelectorAll('[data-tone=loop]')).toHaveLength(0)
+    expect(document.body.innerHTML).not.toMatch(/, in the loop/)
+  })
+  it('a check that works again finds the loop, but the graph waits to be asked before showing it', async () => {
+    await show({ query: '?view=graph&q=postgres' })
+    await press(await screen.findByRole('button', { name: 'Show in graph' }))
+    await waitFor(() => expect(document.querySelectorAll('[data-line]')).toHaveLength(5))
+    server.cycles = () => { throw httpError(500) }
+    await press(button('Refresh'))
+    await waitFor(() => expect(document.querySelectorAll('[data-line]')).toHaveLength(1))
+    server.cycles = () => [LOOP]
+    await press(button('Try again'))
+    await screen.findByRole('alert')
+    expect(document.querySelectorAll('[data-line]')).toHaveLength(1)
+  })
   it('names are decoded and markup stays text', async () => {
     const evil = '&lt;script&gt;window.__pwned = 1&lt;&#x2F;script&gt;'
     server.list = () => LOOP_ROWS.map((r) => ({ ...r, source_service_name: r.source_service_name.replace('pricing-service', evil), target_service_name: r.target_service_name.replace('pricing-service', evil) }))
