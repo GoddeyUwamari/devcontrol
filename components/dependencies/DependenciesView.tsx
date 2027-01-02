@@ -19,7 +19,7 @@ import { Icon } from './icons'
 import { readLink, writeLink, type LinkState } from './link-state'
 import {
   criticalCount, dependenciesOfServices, dependencyCount, filterCount, filterDependencies, filterServices, isFiltered, LARGE_WORKSPACE_SERVICES, linkedServiceIds,
-  loopFrom, NO_FILTERS, noMatchText, plural, filterText, loopShowingText, showingText, sortDependencies, startingServiceId, typeCounts, unlinkedServices, type LoopState,
+  loopFrom, NO_FILTERS, noMatchText, plural, focusText, loopShowingText, showingText, sortDependencies, startingServiceId, typeCounts, unlinkedServices, type LoopState,
 } from './model'
 import { PhoneFilters, SearchField, Tabs, TypeMenu } from './PageControls'
 import { buttonClass, CenteredMessage, Chip, LINK } from './ui'
@@ -156,7 +156,9 @@ export function DependenciesView({ organizationId }: { organizationId: string | 
   const graphRows = drawn ?? shown
   const drawnServices = linkedServiceIds(graphRows).size + (link.unlinked && !loopInGraph ? unlinked.length : 0)
   const showing = loopInGraph ? loopShowingText(graphRows.length, all.length) : showingText(shown.length, all.length, filters)
-  const caption = focus ? [`${focus.name} and its direct neighbors`, filterText(filters)].filter(Boolean).join(' · ')
+  // On the Services tab a search chooses the service and hides none of its neighbors.
+  const narrowedTo = focusText(servicesTab ? { ...filters, q: '' } : filters)
+  const caption = focus ? [`${focus.name} and its direct neighbors`, narrowedTo].filter(Boolean).join(' · ')
     : filtered ? showing
       : loopInGraph && large ? loopPath(loopInGraph)
         : `Full graph: ${servicesAndDependencies(drawnServices, graphRows.length)}`
@@ -371,7 +373,7 @@ export function DependenciesView({ organizationId }: { organizationId: string | 
         allDependencies={all}
         loop={loop}
         phone={phone}
-        filterText={filterText(filters)}
+        narrowedTo={narrowedTo}
         caption={caption}
         graphRef={graphRef}
         onSelectService={selectService}

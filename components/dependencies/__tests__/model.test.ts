@@ -65,6 +65,8 @@ describe('filters', () => {
     expect(m.loopShowingText(5, 7)).toBe('Showing 5 of 7 dependencies, including the loop')
     expect(m.filterText({ q: 'x', type: 'data', critical: true })).toBe('Data · Critical only')
     expect(m.filterText({ q: 'x', type: null, critical: false })).toBe('')
+    expect(m.focusText({ q: '  two words ', type: 'data', critical: true })).toBe('matching “two words” · Data · Critical only')
+    expect(m.focusText({ q: '   ', type: null, critical: false })).toBe('')
     expect(m.noMatchText(9, { q: 'payments', type: 'data', critical: false })).toBe('Nothing matches “payments” with the type Data.')
     expect(m.noMatchText(9, { q: 'payments', type: null, critical: false })).toBe('Nothing matches “payments”.')
     expect(m.noMatchText(9, { q: '', type: 'data', critical: true })).toBe('Showing 0 of 9 · Data · Critical only')

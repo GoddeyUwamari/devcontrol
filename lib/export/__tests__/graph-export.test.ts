@@ -1,7 +1,7 @@
 /** The picture of the graph holds everything drawn, whatever the zoom, and is scaled down rather than cut off. */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { toPng } from 'html-to-image'
-import { captureGraph, exportGraphToPNG } from '../graph-export'
+import { captionLines, captureGraph, exportGraphToPNG } from '../graph-export'
 
 vi.mock('html-to-image', () => ({ toPng: vi.fn().mockResolvedValue('data:image/png;base64,') }))
 
@@ -36,5 +36,19 @@ describe('captureGraph', () => {
     await expect(captureGraph(graph(size))).rejects.toThrow('Graph is empty')
     await expect(exportGraphToPNG(graph(size))).rejects.toThrow('Failed to export graph as PNG')
     expect(toPng).not.toHaveBeenCalled()
+  })
+})
+
+describe('captionLines', () => {
+  const measure = (text: string) => text.length * 10
+  it('a caption that fits is one line, as it is', () => {
+    expect(captionLines('svc and its direct neighbors · Critical only', 440, measure)).toEqual(['svc and its direct neighbors · Critical only'])
+  })
+  it('a long one wraps at spaces, and inside a word only when the word is longer than a line; nothing is lost', () => {
+    const caption = `svc and its direct neighbors · matching “orders ${'x'.repeat(70)}”`
+    const lines = captionLines(caption, 300, measure)
+    expect(lines[0]).toBe('svc and its direct neighbors ·')
+    for (const line of lines) expect(measure(line)).toBeLessThanOrEqual(300)
+    expect(lines.join('').replace(/ /g, '')).toBe(caption.replace(/ /g, ''))
   })
 })

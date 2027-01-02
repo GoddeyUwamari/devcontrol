@@ -130,6 +130,9 @@ export function showingText(shown: number, total: number, f: PageFilters): strin
 /** "Data · Critical only": the filters that are on, without the search. */
 export const filterText = (f: PageFilters) => [f.type && TYPE_LABELS[f.type], f.critical && 'Critical only'].filter(Boolean).join(' · ')
 
+/** What one service's graph is narrowed to: "matching “orders” · Critical only". Empty with no search or filter. */
+export const focusText = (f: PageFilters) => [f.q.trim() && `matching “${f.q.trim()}”`, filterText(f)].filter(Boolean).join(' · ')
+
 /** The loop is drawn whatever the filters, so with one on the count is of the lines drawn. */
 export const loopShowingText = (drawn: number, total: number) => `Showing ${drawn} of ${dependencyCount(total)}, including the loop`
 

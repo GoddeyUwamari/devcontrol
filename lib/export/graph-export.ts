@@ -79,6 +79,32 @@ export async function exportGraphToPNG(graphElement: HTMLElement): Promise<void>
 
 const FONT = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
 
+/** `caption` in lines no wider than `room`: broken at spaces, and inside a word only when the word alone is wider. */
+export function captionLines(caption: string, room: number, measure: (text: string) => number): string[] {
+  const lines: string[] = [];
+  let line = '';
+  for (const word of caption.split(' ')) {
+    const longer = line ? `${line} ${word}` : word;
+    if (measure(longer) <= room) {
+      line = longer;
+      continue;
+    }
+    if (line) lines.push(line);
+    line = '';
+    for (const character of word) {
+      if (line && measure(line + character) > room) {
+        lines.push(line);
+        line = '';
+      }
+      line += character;
+    }
+  }
+  return [...lines, line];
+}
+
+/** A short caption may be wider than a small graph; a longer one wraps. In letters' heights. */
+const CAPTION_ROOM = 40;
+
 /** The caption above the graph, and where and when the picture was made below it. */
 async function withCaption({ dataUrl, caption }: GraphPicture): Promise<string> {
   const image = new Image();
@@ -95,16 +121,20 @@ async function withCaption({ dataUrl, caption }: GraphPicture): Promise<string> 
   const text = Math.max(24, Math.round(image.width / 90));
   const [pad, band] = [text, text * 2.5];
   ctx.font = `600 ${text}px ${FONT}`;
-  canvas.width = Math.ceil(Math.max(image.width, Math.min(ctx.measureText(caption).width, MAX_SIDE)) + pad * 2);
-  canvas.height = image.height + band * 2;
+  const measure = (words: string) => ctx.measureText(words).width;
+  const lines = captionLines(caption, Math.max(image.width, text * CAPTION_ROOM), measure);
+  const lineHeight = text * 1.3;
+  const top = band + (lines.length - 1) * lineHeight;
+  canvas.width = Math.ceil(Math.max(image.width, ...lines.map(measure)) + pad * 2);
+  canvas.height = image.height + top + band;
   ctx.fillStyle = BACKGROUND;
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.textBaseline = 'middle';
   // Setting the canvas size reset the font.
   ctx.font = `600 ${text}px ${FONT}`;
   ctx.fillStyle = '#0f172a';
-  ctx.fillText(caption, pad, band / 2, canvas.width - pad * 2);
-  ctx.drawImage(image, pad, band);
+  lines.forEach((words, i) => ctx.fillText(words, pad, band / 2 + i * lineHeight));
+  ctx.drawImage(image, pad, top);
   ctx.font = `${Math.round(text * 0.8)}px ${FONT}`;
   ctx.fillStyle = '#475569';
   ctx.textAlign = 'right';

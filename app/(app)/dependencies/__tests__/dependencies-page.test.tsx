@@ -673,6 +673,28 @@ describe('above 50 services', () => {
     expect(graph).toHaveTextContent('api-gateway and its direct neighbors · Critical onlyUsed by 0 · Depends on 1')
     expect(graph.querySelector('[data-graph-caption]')).toHaveAttribute('data-graph-caption', 'api-gateway and its direct neighbors · Critical only')
   })
+  // 3bf-1
+  it.each([
+    ['&q=%20orders%20', ' · matching “orders”', 'Used by 0 · Depends on 1'],
+    ['&q=auth&critical=1', ' · matching “auth” · Critical only', 'Used by 0 · Depends on 1'],
+    ['&q=%3Cimg%20src%3Dx%3E', ' · matching “<img src=x>”', 'Used by 1 · Depends on 0'],
+    ['&q=%20%20', '', 'Used by 2 · Depends on 3'],
+  ])('one service with a search on (%s): the heading and the picture name it, as plain text', async (query, words, counts) => {
+    server.registered = () => manyServices(60)
+    server.list = () => ROWS.map((r) => (r.id === 'd1' ? { ...r, description: 'Uses &lt;img src=x&gt; tags' } : r))
+    await show({ query: `?view=graph&service=id-api-gateway${query}` })
+    const graph = screen.getByRole('region', { name: 'Focused graph' })
+    expect(graph.firstElementChild!.textContent).toBe(`api-gateway and its direct neighbors${words}${counts}`)
+    expect(graph.querySelector('[data-graph-caption]')).toHaveAttribute('data-graph-caption', `api-gateway and its direct neighbors${words}`)
+    expect(graph.querySelector('img')).toBeNull()
+  })
+  it('on the Services tab a search picks the service and hides none of its neighbors, so the heading names no search (3bf-1)', async () => {
+    server.registered = () => manyServices(60)
+    await show({ query: '?q=api' })
+    const graph = screen.getByRole('region', { name: 'Focused graph' })
+    expect(graph.querySelectorAll('[data-line]')).toHaveLength(5)
+    expect(graph.firstElementChild!.textContent).toBe('api-gateway and its direct neighborsUsed by 2 · Depends on 3')
+  })
   it('the full graph is one press away and draws every recorded dependency; Show all in graph adds the rest', async () => {
     server.registered = () => manyServices(60)
     await show()
@@ -818,6 +840,14 @@ describe('on a phone', () => {
     expect(window.location.search).toBe('?type=runtime')
     await press(button('Filters · 1'))
     expect(within(await screen.findByRole('dialog', { name: 'Filters' })).getByRole('radio', { name: 'Runtime' })).toBeChecked()
+  })
+  it('one service with a long search on: the whole search is in the title, which can wrap anywhere (3bf-1)', async () => {
+    const long = 'x'.repeat(300)
+    server.list = () => ROWS.map((r) => ({ ...r, description: long }))
+    await show({ phone: true, query: `?view=graph&q=${long}` })
+    const title = screen.getByRole('region', { name: 'Dependency graph' }).firstElementChild!
+    expect(title).toHaveTextContent(`and its direct neighbors · matching “${long}”`)
+    expect(title).toHaveClass('[overflow-wrap:anywhere]')
   })
   it('a card opens the dependency as a page of its own; Back closes it', async () => {
     await show({ phone: true })
