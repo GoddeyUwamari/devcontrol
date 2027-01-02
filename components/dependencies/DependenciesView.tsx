@@ -499,7 +499,7 @@ export function DependenciesView({ organizationId }: { organizationId: string | 
 
   const loopWords = { none: 'no circular dependencies found', found: 'circular dependency found', checking: 'checking for circular dependencies…', failed: '' }[loopState.kind]
   return (
-    <div className="mx-auto box-border flex w-full max-w-[1280px] flex-col gap-4 px-8 pb-8 pt-6 text-ink max-md:gap-3 max-md:p-4">
+    <div className="mx-auto box-border flex w-full max-w-[1280px] flex-col gap-4 px-8 pb-8 pt-6 text-ink max-md:gap-3 max-md:p-4 max-md:pb-16">
       <div className="flex flex-wrap items-start justify-between gap-4 max-md:flex-nowrap max-md:gap-2">
         <div className="min-w-0">
           <h1 ref={heading} tabIndex={-1} className="app-title-compact m-0 text-title text-ink outline-none">Service dependencies</h1>

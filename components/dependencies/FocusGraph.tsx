@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef } from 'react'
 import { cn } from '@/lib/utils'
 import { layoutFocus } from './graph-layout'
-import { CLEAR_OF_LIVE_LABEL, CriticalOnLine, GraphLine, ServiceBox } from './GraphParts'
+import { CriticalOnLine, GraphLine, ServiceBox } from './GraphParts'
 import { linksByService, plural, teamText, type Loop } from './model'
 import type { RegisteredService, ServiceDependency } from '@/lib/types'
 
@@ -59,6 +59,7 @@ export function FocusGraph({ service, dependencies, allDependencies, loop, phone
         <span className="min-w-0 text-ink"><b className="font-semibold">{service.name}</b> <span className="text-ink-muted">and its direct neighbors{filterText && ` · ${filterText}`}</span></span>
         {!phone && <span className="text-ink-muted">Used by {own.usedByServices} · Depends on {own.dependsOnServices}</span>}
       </div>
+      {phone && <p className="m-0 px-3.5 pb-1 pt-1 text-meta leading-[1.5] text-ink-muted">Each arrow points to the service depended on. Tap a neighbor to show its dependencies.</p>}
       <div ref={scrollRef} className="overflow-auto">
         <div
           ref={graphRef}
@@ -104,9 +105,7 @@ export function FocusGraph({ service, dependencies, allDependencies, loop, phone
           </div>
         </div>
       </div>
-      {phone ? (
-        <p data-graph-legend className={cn('m-0 pr-3.5 pt-2 text-meta leading-[1.5] text-ink-muted', CLEAR_OF_LIVE_LABEL)}>Each arrow points to the service depended on. Tap a neighbor to show its dependencies.</p>
-      ) : <p className="m-0 px-4 pb-3.5 text-meta text-ink-muted">Select a neighbor to show its dependencies.</p>}
+      {!phone && <p className="m-0 px-4 pb-3.5 text-meta text-ink-muted">Select a neighbor to show its dependencies.</p>}
     </section>
   )
 }

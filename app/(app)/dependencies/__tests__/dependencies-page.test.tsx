@@ -777,7 +777,13 @@ describe('on a phone', () => {
     expect(screen.getByText('Each arrow points to the service depended on. Tap a neighbor to show its dependencies.')).toBeInTheDocument()
     await press(button('Show all'))
     expect(within(screen.getByRole('list', { name: 'Services' })).getAllByRole('listitem')).toHaveLength(2)
-    expectClearOfLiveLabel(screen.getByText(/^Each arrow points/))
+    // 3br-7: under the title, above the graph, at full width.
+    const hint = screen.getByText(/^Each arrow points/)
+    expect(hint.previousElementSibling).toHaveTextContent(/^api-gateway and its direct neighbors$/)
+    expect(hint.compareDocumentPosition(document.querySelector('[data-graph-drawing]')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(hint.className).not.toMatch(/\bp[lx]-(?!3\.5)/)
+    // Room to scroll the last control clear of the live label, which floats 46 px above the window's bottom.
+    expect(screen.getByRole('heading', { level: 1 }).closest('.mx-auto')).toHaveClass('max-md:pb-16')
     await press(button('Hide'))
     expect(screen.queryByRole('list', { name: 'Services' })).not.toBeInTheDocument()
     expect(button('Show all')).toBeInTheDocument()
