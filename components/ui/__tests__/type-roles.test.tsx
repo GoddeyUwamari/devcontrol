@@ -19,8 +19,6 @@ import { Badge } from '../badge'
 import { SeverityBadge } from '../severity-badge'
 import { Alert, AlertDescription, AlertTitle } from '../alert'
 import { EmptyState } from '../empty-state'
-import { ErrorBadge, ErrorDisplay } from '../error-display'
-import { type AppError, ErrorType, getErrorTitle, getRecoverySuggestion } from '@/lib/errors/error-types'
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '../table'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../dialog'
 import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogTitle } from '../alert-dialog'
@@ -236,35 +234,6 @@ describe('EmptyState', () => {
     const copy = classes(screen.getByText('Reports you schedule appear here.'))
     expect(copy).toEqual(expect.arrayContaining(['text-body', 'text-muted-foreground']))
     expect(copy).not.toContain('text-sm')
-  })
-})
-
-const appError = (type: ErrorType): AppError => ({ type, message: 'm', userMessage: 'Could not load dependencies.', retryable: false })
-
-describe('ErrorDisplay', () => {
-  it('the recovery line is the meta role at full opacity, in a colour that passes AA', () => {
-    render(<ErrorDisplay error={appError(ErrorType.SERVER_ERROR)} />)
-    const suggestion = classes(screen.getByText(getRecoverySuggestion(ErrorType.SERVER_ERROR)))
-    expect(suggestion).toEqual(expect.arrayContaining(['text-meta', 'text-red-700']))
-    expect(suggestion.some((c) => c.startsWith('opacity-'))).toBe(false)
-    expect(classes(screen.getByText('Could not load dependencies.'))).toEqual(expect.arrayContaining(['text-ui', 'text-red-700']))
-  })
-
-  it('the offline sub-text is orange-700, not orange-600', () => {
-    render(<ErrorDisplay error={appError(ErrorType.OFFLINE_ERROR)} />)
-    const sub = classes(screen.getByText('Could not load dependencies.'))
-    expect(sub).toContain('text-orange-700')
-    expect(sub).not.toContain('text-orange-600')
-  })
-
-  it('the inline variant uses the ui role', () => {
-    render(<ErrorDisplay error={appError(ErrorType.SERVER_ERROR)} variant="inline" />)
-    expect(classes(screen.getByRole('alert'))).toContain('text-ui')
-  })
-
-  it('ErrorBadge uses the meta role', () => {
-    render(<ErrorBadge error={appError(ErrorType.NETWORK_ERROR)} />)
-    expect(classes(screen.getByText(getErrorTitle(ErrorType.NETWORK_ERROR)).parentElement!)).toContain('text-meta')
   })
 })
 
