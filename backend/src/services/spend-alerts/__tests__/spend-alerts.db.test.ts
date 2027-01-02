@@ -227,6 +227,40 @@ describe('what happens to an alert afterwards', () => {
     expect((await events(o)).slice(1)).toEqual([`closed ${status}>closed aws_revised`, `reopened closed>${status}`]);
   });
 
+  // 90 days is how far back detection can still change a finding (FINDING_CAN_CHANGE_DAYS).
+  it.each([11, 45, 90])('reopens when a day %i days ago counts again', async (ago) => {
+    const o = await recording();
+    const day = addDays(NOW.toISOString().slice(0, 10), -ago);
+    await finding(o, day);
+    await pass(o);
+    await settle(o, day, 'withdrawn');
+    await pass(o);
+    expect(await short(o)).toEqual([`${day.slice(5)}: closed (aws_revised)`]);
+    await settle(o, day, 'open');
+    expect(await pass(o)).toEqual({ ...OK, refreshed: 1, reopened: 1 });
+    expect(await short(o)).toEqual([`${day.slice(5)}: active`]);
+  });
+
+  it('alerts are locked while they are compared: another session’s change to one waits for the pass', async () => {
+    const o = await recording();
+    await finding(o, '2026-12-26');
+    await pass(o);
+    let changed = false;
+    let change: Promise<unknown> = Promise.resolve();
+    const read = findingsRepo.findingsOf;
+    // Called right after the alerts were read, inside the pass's transaction. Nothing else in this pass touches the alert.
+    const spy = jest.spyOn(findingsRepo, 'findingsOf').mockImplementationOnce(async (...args) => {
+      change = withOrgClient(app, o, (c) => c.query(`UPDATE spend_alerts SET status = 'acknowledged' WHERE organization_id = $1`, [o])).then(() => { changed = true; });
+      await new Promise((r) => setTimeout(r, 300));
+      expect(changed).toBe(false);
+      return read(...args);
+    });
+    expect(await pass(o)).toEqual(OK);
+    spy.mockRestore();
+    await change;
+    expect(await short(o)).toEqual(['12-26: acknowledged']);
+  });
+
   it('a person’s "resolved" stands: figures follow, the status never changes, and the next High day is a new alert', async () => {
     const o = await recording();
     await finding(o, '2026-12-26');
@@ -372,11 +406,14 @@ describe('isolation, as the application role', () => {
     expect(await day(SERVICE, '2026-12-26')).toBe('23505');
   });
 
-  it("can't choose or move the start, backdate an alert, change who it is about, rewrite history or delete", async () => {
+  it("can't choose or move the start, backdate an alert or choose its status, change who it is about, rewrite history or delete", async () => {
     for (const sql of [
       `INSERT INTO spend_alert_recording (organization_id, aws_account_id, started_at) VALUES ('${a}', '${accountOf(a)}', '2020-01-01')`,
       `UPDATE spend_alert_recording SET started_at = '2020-01-01'`,
       `INSERT INTO spend_alerts (organization_id, aws_account_id, service, recorded_at) VALUES ('${a}', '${accountOf(a)}', 'S', '2020-01-01')`,
+      // A new alert is always active: its status can't be chosen, not even as 'active'.
+      ...['active', 'acknowledged'].map((status) => `INSERT INTO spend_alerts (organization_id, aws_account_id, service, status) VALUES ('${a}', '${accountOf(a)}', 'S', '${status}')`),
+      `INSERT INTO spend_alerts (organization_id, aws_account_id, service, status, resolved_at) VALUES ('${a}', '${accountOf(a)}', 'S', 'resolved', now())`,
       `UPDATE spend_alerts SET recorded_at = '2020-01-01'`, `UPDATE spend_alerts SET service = 'S'`, `UPDATE spend_alerts SET aws_account_id = '999999999999'`,
       `UPDATE spend_alert_days SET alert_id = gen_random_uuid()`, `UPDATE spend_alert_events SET note = 'x'`,
       ...TABLES.flatMap((t) => [`DELETE FROM ${t}`, `TRUNCATE ${t} CASCADE`]),
@@ -391,6 +428,10 @@ describe('isolation, as the application role', () => {
     expect(await event(', actor_user_id, to_status', `'recorded', 'system', '${u}', 'active'`)).toBe('23514');
     expect(await refused(a, `UPDATE spend_alerts SET status = 'closed' WHERE id = $1`, [alertA])).toBe('23514');
     expect(await refused(a, `UPDATE spend_alerts SET status = 'resolved' WHERE id = $1`, [alertA])).toBe('23514');
+    // Everything a closed alert needs but the reason.
+    expect(await refused(a, `UPDATE spend_alerts SET status = 'closed', status_before_close = 'active', closed_at = now() WHERE id = $1`, [alertA])).toBe('23514');
+    // History says what changed: never from a status to the same one.
+    expect(await event(', from_status, to_status', `'reopened', 'system', 'active', 'active'`)).toBe('23514');
   });
 });
 

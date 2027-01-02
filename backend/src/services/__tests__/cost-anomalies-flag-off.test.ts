@@ -27,6 +27,7 @@ import { Client, Pool } from 'pg';
 import * as fs from 'fs';
 import * as path from 'path';
 import http from 'http';
+import ts from 'typescript';
 import { withoutComments } from '../../__tests__/helpers/source-scan';
 
 jest.mock('../../config/load-env', () => ({ loadEnv: jest.fn(), LOCAL_STACK_ENV_FILE: '/nonexistent' }));
@@ -89,6 +90,20 @@ function namesTablesOutsideAllowance(rel: string, code: string): boolean {
   const b = allowedBlockBounds(code);
   if (b === null) return TABLE.test(code);
   return TABLE.test(code.slice(0, b.start) + code.slice(b.start, b.end).replace(ALLOWED_KEY, '') + code.slice(b.end));
+}
+
+/** Whether `source` loads the findings repository when it runs: any import, export or require of it that is not of types only. */
+function usesAtRuntime(source: string): boolean {
+  const isIt = (node: ts.Node | undefined) => node !== undefined && ts.isStringLiteralLike(node) && /(^|\/)cost-anomalies\.repository(\.[jt]s)?$/.test(node.text);
+  const typesOnly = (names: ts.Node | undefined) => names !== undefined && (ts.isNamedImports(names) || ts.isNamedExports(names)) && names.elements.length > 0 && names.elements.every((e) => e.isTypeOnly);
+  const uses = (node: ts.Node): boolean => {
+    if (ts.isImportDeclaration(node) && isIt(node.moduleSpecifier)) return !(node.importClause?.isTypeOnly || (node.importClause && !node.importClause.name && typesOnly(node.importClause.namedBindings)));
+    if (ts.isExportDeclaration(node) && isIt(node.moduleSpecifier)) return !(node.isTypeOnly || typesOnly(node.exportClause));
+    if (ts.isExternalModuleReference(node) && isIt(node.expression)) return true;
+    if (ts.isCallExpression(node) && node.arguments.some(isIt)) return true; // require(), import()
+    return ts.forEachChild(node, (child) => uses(child) || undefined) ?? false;
+  };
+  return uses(ts.createSourceFile('s.ts', source, ts.ScriptTarget.Latest, true));
 }
 
 function dbConfig() {
@@ -309,13 +324,21 @@ describe('statically: only the repository names the tables, behind flag-gated ca
     const importers = (module: RegExp) => files(SRC).filter((f) => module.test(code(f))).map(rel).sort();
     // detection-state.ts (dashboard launch fixes item 1): System Intelligence's read of the connected
     // account's latest runs; flag-gated first, like the others (next test).
-    // Not counted: the two files that take only types from it, so nothing of it runs there.
-    const typesOnly = importers(/^import type [^;]*from '[./]+(repositories\/)?cost-anomalies\.repository'/m).filter((f) => f.includes('spend-alerts'));
-    expect(typesOnly).toEqual(['repositories/spend-alerts.repository.ts', 'services/spend-alerts/rules.ts']);
-    expect(importers(/from '[./]+(repositories\/)?cost-anomalies\.repository'/).filter((f) => !typesOnly.includes(f))).toEqual([
+    const all = files(SRC).map((f) => [rel(f), code(f)] as const).filter(([, source]) => source.includes('cost-anomalies.repository'));
+    const real = all.filter(([, source]) => usesAtRuntime(source)).map(([f]) => f).sort();
+    expect(real).toEqual([
       'jobs/cost-anomaly-daily.job.ts', 'routes/cost-anomalies.routes.ts', 'services/cost-anomalies/detection-state.ts', 'services/cost-anomalies/detector.ts',
       'services/spend-alerts/recorder.ts', // Alerts PR 1: behind its own switch, checked first (spend-alerts.static.test.ts)
     ].sort());
+    // These two take only types from it, so nothing of it runs there; a real import in either fails the line above.
+    const typesOnly = all.filter(([f]) => !real.includes(f));
+    expect(typesOnly.map(([f]) => f).sort()).toEqual(['repositories/spend-alerts.repository.ts', 'services/spend-alerts/rules.ts']);
+    for (const [f, source] of typesOnly) {
+      const from = f.startsWith('repositories/') ? './cost-anomalies.repository' : '../../repositories/cost-anomalies.repository';
+      for (const added of [`import { lockAccount } from '${from}';`, `import * as all from '${from}';`, `import '${from}';`, `import { type Queryable, lockAccount } from '${from}';`, `export { lockAccount } from '${from}';`,
+        `const all = require('${from}');`, `const all = import('${from}');`]) expect([f, added, usesAtRuntime(`${source}\n${added}\n`)]).toEqual([f, added, true]);
+      expect(usesAtRuntime(`${source}\nimport { type Queryable } from '${from}';\n`)).toBe(false);
+    }
     expect(importers(/from '[./]+(services\/cost-anomalies\/)?detector'/)).toEqual(['jobs/cost-anomaly-daily.job.ts', 'services/cost-anomalies/piggyback.ts']);
   });
 
