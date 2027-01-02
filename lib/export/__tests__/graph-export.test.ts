@@ -56,7 +56,7 @@ describe('captionLines', () => {
 // 3bh-3: the picture itself, drawn on a canvas that records what is put on it.
 describe('the PNG picture', () => {
   const LETTER = 12
-  let canvas: HTMLCanvasElement
+  let getContext: { mock: { contexts: unknown[] } }
   let texts: { text: string; x: number; y: number }[]
   const ctx = {
     measureText: (text: string) => ({ width: text.length * LETTER }), fillRect: vi.fn(), drawImage: vi.fn(),
@@ -66,7 +66,7 @@ describe('the PNG picture', () => {
     texts = []
     ctx.drawImage.mockClear()
     vi.stubGlobal('Image', class { width = 600; height = 300; onload = () => {}; set src(_: string) { queueMicrotask(() => this.onload()) } })
-    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (this: HTMLCanvasElement) { canvas = this; return ctx as never })
+    getContext = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(ctx as never)
     vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue('data:image/png;base64,')
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
   })
@@ -75,6 +75,7 @@ describe('the PNG picture', () => {
     const element = graph('300 150')
     element.dataset.graphCaption = caption
     await exportGraphToPNG(element)
+    const canvas = getContext.mock.contexts.at(-1) as HTMLCanvasElement
     return { lines: texts.filter(({ text }) => !text.startsWith('DevControl - ')), graphTop: ctx.drawImage.mock.calls[0][2] as number, width: canvas.width, height: canvas.height }
   }
   it('a short caption is one line above the graph', async () => {
