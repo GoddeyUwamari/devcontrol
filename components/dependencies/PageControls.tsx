@@ -160,7 +160,7 @@ export function PhoneFilters({ filters, active, countFor, onChange }: {
           </label>
           <div className="flex gap-2.5">
             <button type="button" onClick={() => setChosen(NO_CHOICE)} className={buttonClass('plain', 'phone', 'flex-1')}>Clear</button>
-            <DialogPrimitive.Close asChild><button type="button" onClick={() => onChange(chosen)} className={buttonClass('primary', 'phone', 'flex-[2]')}>Show {dependencyCount(countFor({ ...filters, ...chosen }))}</button></DialogPrimitive.Close>
+            <DialogPrimitive.Close asChild><button type="button" onClick={() => { if (type !== filters.type || critical !== filters.critical) onChange(chosen) }} className={buttonClass('primary', 'phone', 'flex-[2]')}>Show {dependencyCount(countFor({ ...filters, ...chosen }))}</button></DialogPrimitive.Close>
           </div>
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>

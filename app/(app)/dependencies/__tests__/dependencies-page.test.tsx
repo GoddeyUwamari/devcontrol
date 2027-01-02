@@ -876,6 +876,17 @@ describe('on a phone', () => {
     expect(window.location.search).toBe('?type=data&critical=1')
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
   })
+  // 3bf-8. The second link is in an order the page doesn't write; the third has a value it can't read.
+  it.each(['', '?critical=1&q=auth', '?type=nonsense&critical=1'])('Show with nothing changed (%s): no step for Back, and the same link', async (query) => {
+    await show({ phone: true, query })
+    const push = vi.spyOn(window.history, 'pushState'), replace = vi.spyOn(window.history, 'replaceState')
+    await press(button(/^Filters/))
+    await press(within(await screen.findByRole('dialog', { name: 'Filters' })).getByRole('button', { name: /^Show \d/ }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(push).not.toHaveBeenCalled()
+    expect(replace).not.toHaveBeenCalled()
+    expect(window.location.search).toBe(query)
+  })
   it.each(['Close filters', 'Escape'])('filters closed with %s: nothing changes, and the next opening starts from what is on', async (how) => {
     await show({ phone: true, query: '?type=runtime' })
     await press(button('Filters · 1'))
