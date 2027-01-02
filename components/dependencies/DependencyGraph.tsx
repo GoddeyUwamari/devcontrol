@@ -3,6 +3,7 @@
 import { createContext, useContext, useEffect, useMemo, useRef } from 'react'
 import { EdgeLabelRenderer, Handle, Position, ReactFlow, ReactFlowProvider, useReactFlow, type Edge, type EdgeProps, type Node, type NodeProps } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
+import { keepInView, type Size, type View } from './graph-view'
 import { layoutGraph, NODE, type LaidOutLine } from './graph-layout'
 import { CLEAR_OF_LIVE_LABEL, CriticalOnLine, GraphLegend, GraphLine, ServiceBox, type LineTone, type NodeTone } from './GraphParts'
 import { Icon } from './icons'
@@ -100,7 +101,7 @@ export function DependencyGraph(props: DependencyGraphProps) {
 function WholeGraph({
   dependencies, allDependencies, services, unlinked, selectedService, selectedDependency, loop, centerLoop, caption, graphRef, onSelectService, onSelectDependency,
 }: DependencyGraphProps) {
-  const { zoomIn, zoomOut, fitView, setCenter, getZoom, screenToFlowPosition } = useReactFlow()
+  const { zoomIn, zoomOut, fitView, getViewport, setViewport, setCenter, getZoom, screenToFlowPosition } = useReactFlow()
   const canvasRef = useRef<HTMLDivElement>(null)
 
   const { nodes, edges, bounds } = useMemo(() => {
@@ -132,22 +133,47 @@ function WholeGraph({
     onSelectService, onSelectDependency,
   }), [dependencies, selectedService, selectedDependency, loop, onSelectService, onSelectDependency])
 
-  // Fits again when what is drawn changes, and when the panel beside it opens or closes.
+  // Fits when what is drawn changes, or Show in graph asks for the loop. Nothing else moves it: not a selection, a dialog, or the same data read again.
+  const drawnKey = JSON.stringify([nodes.map((n) => [n.id, n.position.x, n.position.y]), edges.map((e) => [e.id, e.source, e.target])])
+  const fitted = useRef<{ drawnKey: string; centerLoop: number }>(null)
+  /** The view from before the area last changed size, and the one it was given then. */
+  const resized = useRef<{ from: { view: View; size: Size }; to: View }>(null)
+  const latest = useRef({ nodes, loop })
+  useEffect(() => { latest.current = { nodes, loop } })
+  useEffect(() => {
+    if (fitted.current?.drawnKey === drawnKey && (centerLoop === 0 || fitted.current.centerLoop === centerLoop)) {
+      fitted.current.centerLoop = centerLoop
+      return
+    }
+    const frame = requestAnimationFrame(() => {
+      fitted.current = { drawnKey, centerLoop }
+      resized.current = null
+      const services = latest.current.loop?.services
+      void fitView(centerLoop && services ? { ...FIT, padding: 0.2, nodes: services.map(({ id }) => ({ id })) } : FIT)
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [drawnKey, centerLoop, fitView])
+
+  // The panel beside it opens or closes: no visible service is cut off, and closing it gives back the view from before.
   useEffect(() => {
     const canvas = canvasRef.current
-    if (!canvas) return
-    const fit = () => { void fitView(centerLoop && loop ? { ...FIT, padding: 0.2, nodes: loop.services.map(({ id }) => ({ id })) } : FIT) }
-    const frame = requestAnimationFrame(fit)
-    if (typeof ResizeObserver === 'undefined') return () => cancelAnimationFrame(frame)
-    let width = canvas.clientWidth
+    if (!canvas || typeof ResizeObserver === 'undefined') return
+    let size: Size = { width: canvas.clientWidth, height: canvas.clientHeight }
     const observer = new ResizeObserver(() => {
-      if (canvas.clientWidth === width) return
-      width = canvas.clientWidth
-      fit()
+      const next: Size = { width: canvas.clientWidth, height: canvas.clientHeight }
+      if (next.width === size.width && next.height === size.height) return
+      const view = getViewport()
+      const last = resized.current
+      const untouched = last && last.to.x === view.x && last.to.y === view.y && last.to.zoom === view.zoom
+      const from = untouched ? last.from : { view, size }
+      const to = keepInView(latest.current.nodes.map((n) => ({ ...n.position, ...NODE })), from, next)
+      resized.current = { from, to }
+      size = next
+      if (to.x !== view.x || to.y !== view.y || to.zoom !== view.zoom) void setViewport(to)
     })
     observer.observe(canvas)
-    return () => { cancelAnimationFrame(frame); observer.disconnect() }
-  }, [nodes, loop, centerLoop, fitView])
+    return () => observer.disconnect()
+  }, [getViewport, setViewport])
 
   // A service reached with Tab may be outside the visible part.
   const showFocused = (event: React.FocusEvent) => {

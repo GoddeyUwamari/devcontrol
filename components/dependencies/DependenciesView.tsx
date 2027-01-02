@@ -121,7 +121,8 @@ export function DependenciesView({ organizationId }: { organizationId: string | 
   const filters = { q: link.q, type: link.type, critical: link.critical }
   const filtered = isFiltered(filters)
   const servicesTab = large && view === 'list' && link.tab === 'services'
-  const shown = filterDependencies(all, filters)
+  // The same rows until the data or a filter changes: new ones would draw the graph again.
+  const shown = useMemo(() => filterDependencies(all, { q: link.q, type: link.type, critical: link.critical }), [all, link.q, link.type, link.critical])
   const shownServices = servicesTab ? filterServices(services, all, filters) : NO_SERVICES
   const unlinked = useMemo(() => unlinkedServices(services, all), [services, all])
 

@@ -60,11 +60,16 @@ vi.mock('next/dynamic', async () => {
 })
 
 // React Flow's canvas needs layout APIs jsdom lacks. The page's own node and line components render, without the canvas.
-const flow = vi.hoisted(() => ({ fitView: [] as unknown[] }))
+const flow = vi.hoisted(() => ({
+  fitView: [] as unknown[],
+  /** The view after Fit to screen, and where the page has since put it. */
+  view: { x: 0, y: 0, zoom: 1 },
+}))
 vi.mock('@xyflow/react', () => {
   const api = {
     zoomIn: () => {}, zoomOut: () => {}, setCenter: () => {}, getZoom: () => 1, screenToFlowPosition: (p: unknown) => p,
-    fitView: (options: unknown) => { flow.fitView.push(options) },
+    fitView: async (options: unknown) => { flow.fitView.push(options); flow.view = { x: 0, y: 0, zoom: 1 } },
+    getViewport: () => flow.view, setViewport: async (view: typeof flow.view) => { flow.view = view },
   }
   /* eslint-disable @typescript-eslint/no-explicit-any */
   return {
@@ -297,6 +302,63 @@ describe('graph view', () => {
     await show()
     await screen.findByTestId('whole-graph')
     expectClearOfLiveLabel(document.querySelector('[data-graph-legend]')!.parentElement!)
+  })
+})
+
+// 3br-1
+describe('the graph keeps the view the person has', () => {
+  /** The graph area's size, which jsdom doesn't work out, and its size observers. */
+  let size = { width: 1200, height: 472 }
+  const observers = new Set<() => void>()
+  const resize = (next: typeof size) => act(async () => { size = next; observers.forEach((seen) => seen()) })
+  beforeEach(() => {
+    size = { width: 1200, height: 472 }
+    observers.clear()
+    vi.stubGlobal('ResizeObserver', class { seen: () => void; constructor(seen: () => void) { this.seen = seen } observe() { observers.add(this.seen) } unobserve() {} disconnect() { observers.delete(this.seen) } })
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => size.width)
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(() => size.height)
+  })
+  afterEach(() => { vi.unstubAllGlobals() })
+  const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 60)) })
+
+  it('fits once; selecting, closing, a dialog and a reload with the same data leave it alone; a new dependency fits it again', async () => {
+    server.list = () => structuredClone(ROWS)
+    await show()
+    await screen.findByTestId('whole-graph')
+    await settle()
+    expect(flow.fitView).toHaveLength(1)
+    const mine = { x: -40, y: 12, zoom: 1.44 }
+    flow.view = mine
+    await press(box('api-gateway'))
+    await press(button('Close panel'))
+    await press(button('Add dependency'))
+    await press(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Cancel' }))
+    await press(button('Refresh'))
+    await settle()
+    expect(flow.fitView).toHaveLength(1)
+    expect(flow.view).toEqual(mine)
+    // Only words changed: the same boxes and lines are drawn in the same places.
+    server.list = () => structuredClone(ROWS).map((r) => ({ ...r, description: 'new words' }))
+    await press(button('Refresh'))
+    await settle()
+    expect(flow.fitView).toHaveLength(1)
+    server.list = () => [...ROWS, depRow('d10', 'queue-worker', 'redis-cache')]
+    await press(button('Refresh'))
+    await waitFor(() => expect(flow.fitView).toHaveLength(2))
+    await press(button('Fit to screen'))
+    expect(flow.fitView).toHaveLength(3)
+  })
+  it('the panel makes the graph narrower: what was visible stays visible, and closing it gives the same view back', async () => {
+    await show()
+    await screen.findByTestId('whole-graph')
+    await settle()
+    const mine = { x: 150, y: 10, zoom: 1 }
+    flow.view = mine
+    await resize({ width: 880, height: 472 })
+    expect(flow.fitView).toHaveLength(1)
+    expect(flow.view.x).toBeLessThan(150)
+    await resize({ width: 1200, height: 472 })
+    expect(flow.view).toEqual(mine)
   })
 })
 
