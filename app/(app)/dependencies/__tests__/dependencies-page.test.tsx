@@ -64,6 +64,7 @@ const flow = vi.hoisted(() => ({
   fitView: [] as unknown[],
   /** The view after Fit to screen, and where the page has since put it. */
   view: { x: 0, y: 0, zoom: 1 },
+  nodes: [] as { id: string; position: { x: number; y: number } }[],
 }))
 vi.mock('@xyflow/react', () => {
   const api = {
@@ -78,12 +79,12 @@ vi.mock('@xyflow/react', () => {
     EdgeLabelRenderer: ({ children }: any) => <foreignObject>{children}</foreignObject>,
     Position: { Left: 'left', Right: 'right' },
     useReactFlow: () => api,
-    ReactFlow: ({ nodes, edges, nodeTypes, edgeTypes }: any) => (
+    ReactFlow: ({ nodes, edges, nodeTypes, edgeTypes }: any) => { flow.nodes = nodes; return (
       <div data-testid="whole-graph" className="react-flow__viewport">
         {nodes.map((n: any) => { const View = nodeTypes[n.type]; return <div key={n.id} data-node={n.id}><View id={n.id} data={n.data} /></div> })}
         <svg>{edges.map((e: any) => { const View = edgeTypes[e.type]; return <View key={e.id} id={e.id} data={e.data} /> })}</svg>
       </div>
-    ),
+    ) },
   }
   /* eslint-enable @typescript-eslint/no-explicit-any */
 })
@@ -376,6 +377,49 @@ describe('the graph keeps the view the person has', () => {
     expect(flow.view.x).toBeLessThan(150)
     await resize({ width: 1200, height: 472 })
     expect(flow.view).toEqual(mine)
+  })
+
+  // 3bf-7
+  const place = (name: string) => box(name).closest('[data-node]')!.getAttribute('data-node')!
+  const whole = (name: string) => {
+    const { x, y } = flow.nodes.find((n) => n.id === place(name))!.position
+    const [left, top] = [x * flow.view.zoom + flow.view.x, y * flow.view.zoom + flow.view.y]
+    return left >= 0 && top >= 0 && left + 148 * flow.view.zoom <= size.width && top + 48 * flow.view.zoom <= size.height
+  }
+  /** Puts half of the service past the right edge. */
+  const cutOff = (name: string) => { flow.view = { x: size.width - 74 - flow.nodes.find((n) => n.id === place(name))!.position.x, y: 10, zoom: 1 } }
+
+  it.each([['the area stays the same size', false], ['the panel makes it narrower', true]])('selecting a service that is partly cut off shows all of it; closing gives the view back (%s)', async (_name, narrower) => {
+    await show()
+    await screen.findByTestId('whole-graph')
+    await settle()
+    cutOff('queue-worker')
+    const mine = flow.view
+    expect(whole('queue-worker')).toBe(false)
+    await press(box('queue-worker'))
+    if (narrower) await resize({ width: 880, height: 472 })
+    expect(whole('queue-worker')).toBe(true)
+    expect(flow.view.zoom).toBe(1)
+    // The next one is visible already: nothing moves.
+    const now = flow.view
+    await press(box('redis-cache'))
+    expect(flow.view).toEqual(now)
+    await press(button('Close panel'))
+    if (narrower) await resize({ width: 1200, height: 472 })
+    expect(flow.view).toEqual(mine)
+    expect(flow.fitView).toHaveLength(1)
+  })
+  it('a service reached with Tab is moved into view only as far as needed, not to the middle', async () => {
+    await show()
+    await screen.findByTestId('whole-graph')
+    await settle()
+    cutOff('queue-worker')
+    const { x } = flow.view
+    const matches = Element.prototype.matches
+    vi.spyOn(Element.prototype, 'matches').mockImplementation(function (this: Element, selector: string) { return selector === ':focus-visible' ? this === document.activeElement : matches.call(this, selector) })
+    await act(async () => { box('queue-worker').focus() })
+    expect(whole('queue-worker')).toBe(true)
+    expect(flow.view).toEqual({ x: x - 74 - 12, y: 10, zoom: 1 })
   })
 })
 

@@ -1,9 +1,9 @@
 'use client'
 
-import { createContext, useContext, useEffect, useMemo, useRef } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef } from 'react'
 import { EdgeLabelRenderer, Handle, Position, ReactFlow, ReactFlowProvider, useReactFlow, type Edge, type EdgeProps, type Node, type NodeProps } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
-import { keepInView, type Size, type View } from './graph-view'
+import { keepInView, showBox, type Box, type Size, type View } from './graph-view'
 import { layoutGraph, NODE, type LaidOutLine } from './graph-layout'
 import { CLEAR_OF_LIVE_LABEL, CriticalOnLine, GraphLegend, GraphLine, ServiceBox, type LineTone, type NodeTone } from './GraphParts'
 import { Icon } from './icons'
@@ -14,6 +14,7 @@ import type { RegisteredService, ServiceDependency } from '@/lib/types'
 
 /** Low enough that Fit to screen shows every service of a very large workspace. */
 const MIN_ZOOM = 0.02
+const READABLE_ZOOM = 0.6
 const FIT = { padding: 0.04, maxZoom: 1, minZoom: MIN_ZOOM }
 
 export interface DependencyGraphProps {
@@ -65,6 +66,7 @@ function ServiceNodeView({ id, data }: NodeProps<ServiceNode>) {
         tone={tone}
         pressed={selectedService === id}
         onClick={() => onSelectService(id)}
+        data-service-box={id}
         className="nodrag nopan pointer-events-auto h-12 w-[148px]"
       />
       <Handle type="source" position={Position.Right} isConnectable={false} className="invisible" />
@@ -87,6 +89,8 @@ function DependencyLineView({ data }: EdgeProps<DependencyLine>) {
   )
 }
 
+const boxOf = (node: ServiceNode): Box => ({ ...node.position, ...NODE })
+
 const NODE_TYPES = { service: ServiceNodeView }
 const EDGE_TYPES = { dependency: DependencyLineView }
 
@@ -101,7 +105,7 @@ export function DependencyGraph(props: DependencyGraphProps) {
 function WholeGraph({
   dependencies, allDependencies, services, unlinked, selectedService, selectedDependency, loop, centerLoop, caption, graphRef, onSelectService, onSelectDependency,
 }: DependencyGraphProps) {
-  const { zoomIn, zoomOut, fitView, getViewport, setViewport, setCenter, getZoom, screenToFlowPosition } = useReactFlow()
+  const { zoomIn, zoomOut, fitView, getViewport, setViewport, setCenter } = useReactFlow()
   const canvasRef = useRef<HTMLDivElement>(null)
 
   const { nodes, edges, bounds } = useMemo(() => {
@@ -136,10 +140,10 @@ function WholeGraph({
   // Fits when what is drawn changes, or Show in graph asks for the loop. Nothing else moves it: not a selection, a dialog, or the same data read again.
   const drawnKey = JSON.stringify([nodes.map((n) => [n.id, n.position.x, n.position.y]), edges.map((e) => [e.id, e.source, e.target])])
   const fitted = useRef<{ drawnKey: string; centerLoop: number }>(null)
-  /** The view from before the area last changed size, and the one it was given then. */
-  const resized = useRef<{ from: { view: View; size: Size }; to: View }>(null)
-  const latest = useRef({ nodes, loop })
-  useEffect(() => { latest.current = { nodes, loop } })
+  /** The view from before the panel opened or the area changed size, and the one it was given then. */
+  const moved = useRef<{ from: { view: View; size: Size }; to: View }>(null)
+  const latest = useRef({ nodes, loop, selectedService, selection: selectedService ?? selectedDependency })
+  useEffect(() => { latest.current = { nodes, loop, selectedService, selection: selectedService ?? selectedDependency } })
   useEffect(() => {
     if (fitted.current?.drawnKey === drawnKey && (centerLoop === 0 || fitted.current.centerLoop === centerLoop)) {
       fitted.current.centerLoop = centerLoop
@@ -147,43 +151,53 @@ function WholeGraph({
     }
     const frame = requestAnimationFrame(() => {
       fitted.current = { drawnKey, centerLoop }
-      resized.current = null
+      moved.current = null
       const services = latest.current.loop?.services
       void fitView(centerLoop && services ? { ...FIT, padding: 0.2, nodes: services.map(({ id }) => ({ id })) } : FIT)
     })
     return () => cancelAnimationFrame(frame)
   }, [drawnKey, centerLoop, fitView])
 
-  // The panel beside it opens or closes: no visible service is cut off, and closing it gives back the view from before.
-  useEffect(() => {
+  // A selection, or the panel beside it opening or closing: no visible service is cut off, the selected one is
+  // wholly visible, and with nothing selected any more the view from before is back.
+  const last = useRef<{ size: Size; selection: string | null }>(null)
+  const settle = useCallback(() => {
     const canvas = canvasRef.current
-    if (!canvas || typeof ResizeObserver === 'undefined') return
-    let size: Size = { width: canvas.clientWidth, height: canvas.clientHeight }
-    const observer = new ResizeObserver(() => {
-      const next: Size = { width: canvas.clientWidth, height: canvas.clientHeight }
-      if (next.width === size.width && next.height === size.height) return
-      const view = getViewport()
-      const last = resized.current
-      const untouched = last && last.to.x === view.x && last.to.y === view.y && last.to.zoom === view.zoom
-      const from = untouched ? last.from : { view, size }
-      const to = keepInView(latest.current.nodes.map((n) => ({ ...n.position, ...NODE })), from, next)
-      resized.current = { from, to }
-      size = next
-      if (to.x !== view.x || to.y !== view.y || to.zoom !== view.zoom) void setViewport(to)
-    })
-    observer.observe(canvas)
-    return () => observer.disconnect()
+    if (!canvas) return
+    const size: Size = { width: canvas.clientWidth, height: canvas.clientHeight }
+    const { nodes, selectedService, selection } = latest.current
+    const before = last.current
+    last.current = { size, selection }
+    // Nothing is drawn yet: the first fit places everything.
+    if (!before || !fitted.current || !size.width || !size.height) return
+    if (before.selection === selection && before.size.width === size.width && before.size.height === size.height) return
+    const view = getViewport()
+    const ours = moved.current
+    const from = ours && ours.to.x === view.x && ours.to.y === view.y && ours.to.zoom === view.zoom ? ours.from : { view, size: before.size }
+    const selected = nodes.find((n) => n.id === selectedService)
+    const to = keepInView(nodes.map(boxOf), selection ? { view, size: before.size } : from, size, selected && boxOf(selected))
+    moved.current = { from, to }
+    if (to.x !== view.x || to.y !== view.y || to.zoom !== view.zoom) void setViewport(to)
   }, [getViewport, setViewport])
+  useEffect(settle, [settle, selectedService, selectedDependency])
+  useEffect(() => {
+    if (!canvasRef.current || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(settle)
+    observer.observe(canvasRef.current)
+    return () => observer.disconnect()
+  }, [settle])
 
-  // A service reached with Tab may be outside the visible part.
+  // A service reached with Tab may be outside the visible part. Far zoomed out it is also brought closer, to be read.
   const showFocused = (event: React.FocusEvent) => {
     const box = (event.target as HTMLElement).closest<HTMLElement>('[data-service-box]')
+    const node = nodes.find((n) => n.id === box?.dataset.serviceBox)
     const canvas = canvasRef.current
-    if (!box || !canvas || !box.matches(':focus-visible')) return
-    const [a, b] = [box.getBoundingClientRect(), canvas.getBoundingClientRect()]
-    if (a.left >= b.left && a.right <= b.right && a.top >= b.top && a.bottom <= b.bottom) return
-    const at = screenToFlowPosition({ x: (a.left + a.right) / 2, y: (a.top + a.bottom) / 2 })
-    void setCenter(at.x, at.y, { zoom: Math.max(getZoom(), 0.6) })
+    if (!box || !node || !canvas || !box.matches(':focus-visible')) return
+    const view = getViewport()
+    const to = showBox(boxOf(node), view, { width: canvas.clientWidth, height: canvas.clientHeight })
+    if (to === view) return
+    if (view.zoom < READABLE_ZOOM) void setCenter(node.position.x + NODE.width / 2, node.position.y + NODE.height / 2, { zoom: READABLE_ZOOM })
+    else void setViewport(to)
   }
 
   return (
