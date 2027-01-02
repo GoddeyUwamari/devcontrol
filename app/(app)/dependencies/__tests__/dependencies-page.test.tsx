@@ -67,12 +67,13 @@ vi.mock('@xyflow/react', () => {
   /* eslint-disable @typescript-eslint/no-explicit-any */
   return {
     ReactFlowProvider: ({ children }: any) => children,
+    Handle: ({ type }: any) => <i data-handle={type} />,
     EdgeLabelRenderer: ({ children }: any) => <foreignObject>{children}</foreignObject>,
     Position: { Left: 'left', Right: 'right' },
     useReactFlow: () => api,
     ReactFlow: ({ nodes, edges, nodeTypes, edgeTypes }: any) => (
       <div data-testid="whole-graph" className="react-flow__viewport">
-        {nodes.map((n: any) => { const View = nodeTypes[n.type]; return <View key={n.id} id={n.id} data={n.data} /> })}
+        {nodes.map((n: any) => { const View = nodeTypes[n.type]; return <div key={n.id} data-node={n.id}><View id={n.id} data={n.data} /></div> })}
         <svg>{edges.map((e: any) => { const View = edgeTypes[e.type]; return <View key={e.id} id={e.id} data={e.data} /> })}</svg>
       </div>
     ),
@@ -233,6 +234,14 @@ describe('graph view', () => {
     expect(document.querySelectorAll('[data-service-box]')).toHaveLength(9)
     expect(screen.getByText('Each arrow points to the service depended on')).toBeInTheDocument()
     expect(document.body.textContent).not.toMatch(FABRICATED)
+  })
+  it('every service has the two connection points React Flow needs to draw its lines', async () => {
+    // The real library draws no line to a service without them; this canvas stand-in would.
+    await show()
+    await screen.findByTestId('whole-graph')
+    const services = [...document.querySelectorAll('[data-node]')]
+    expect(services).toHaveLength(9)
+    for (const s of services) expect([...s.querySelectorAll('[data-handle]')].map((h) => h.getAttribute('data-handle'))).toEqual(['target', 'source'])
   })
   it('critical is a word, not only a color', async () => {
     await show()

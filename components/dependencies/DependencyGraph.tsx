@@ -1,7 +1,7 @@
 'use client'
 
 import { createContext, useContext, useEffect, useMemo, useRef } from 'react'
-import { EdgeLabelRenderer, Position, ReactFlow, ReactFlowProvider, useReactFlow, type Edge, type EdgeProps, type Node, type NodeProps } from '@xyflow/react'
+import { EdgeLabelRenderer, Handle, Position, ReactFlow, ReactFlowProvider, useReactFlow, type Edge, type EdgeProps, type Node, type NodeProps } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
 import { layoutGraph, NODE, type LaidOutLine } from './graph-layout'
 import { CriticalOnLine, GraphLegend, GraphLine, ServiceBox, type LineTone, type NodeTone } from './GraphParts'
@@ -53,15 +53,20 @@ function ServiceNodeView({ id, data }: NodeProps<ServiceNode>) {
   const isEnd = selected !== undefined && (selected.sourceServiceId === id || selected.targetServiceId === id)
   const tone: NodeTone = selectedService === id ? 'selected' : isEnd ? (selected.isCritical ? 'critical' : 'selected') : inLoop ? 'loop' : 'plain'
   return (
-    <ServiceBox
-      name={data.name}
-      sub={inLoop ? 'In the loop' : data.team}
-      label={inLoop ? `${data.label}, in the loop` : data.label}
-      tone={tone}
-      pressed={selectedService === id}
-      onClick={() => onSelectService(id)}
-      className="nodrag nopan pointer-events-auto h-12 w-[148px]"
-    />
+    <>
+      {/* React Flow draws no line to a service without these two. Invisible: the lines follow the layout's own paths. */}
+      <Handle type="target" position={Position.Left} isConnectable={false} className="invisible" />
+      <ServiceBox
+        name={data.name}
+        sub={inLoop ? 'In the loop' : data.team}
+        label={inLoop ? `${data.label}, in the loop` : data.label}
+        tone={tone}
+        pressed={selectedService === id}
+        onClick={() => onSelectService(id)}
+        className="nodrag nopan pointer-events-auto h-12 w-[148px]"
+      />
+      <Handle type="source" position={Position.Right} isConnectable={false} className="invisible" />
+    </>
   )
 }
 
@@ -109,20 +114,12 @@ function WholeGraph({
         return {
           id, type: 'service', position: { x, y }, ...NODE,
           data: { name, team: teams.get(id) ?? teamText(null), label: `${name}, depends on ${plural(dependsOnServices, 'service', 'services')}, used by ${usedByServices}` },
-          handles: [
-            { type: 'source', position: Position.Right, x: NODE.width, y: NODE.height / 2, width: 1, height: 1 },
-            { type: 'target', position: Position.Left, x: 0, y: NODE.height / 2, width: 1, height: 1 },
-          ],
         }
       }),
       edges: dependencies.map((dep): DependencyLine => ({
         id: dep.id, type: 'dependency', source: dep.sourceServiceId, target: dep.targetServiceId, data: { dep, line: layout.lines.get(dep.id)! },
       })),
-      // Room for the lines that run back under the services.
-      bounds: {
-        width: Math.max(0, ...placed.map((n) => n.x + NODE.width)),
-        height: Math.max(0, ...placed.map((n) => n.y + NODE.height), ...[...layout.lines.values()].map((l) => l.label.y + 16)),
-      },
+      bounds: { width: layout.width, height: layout.height },
     }
   }, [dependencies, allDependencies, services, unlinked])
 

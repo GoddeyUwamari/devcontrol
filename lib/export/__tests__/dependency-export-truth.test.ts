@@ -150,7 +150,7 @@ describe('PDF report', () => {
     expect(text).toContain('Total Dependencies: 2')
     expect(text).toContain('• 1 of 2 dependencies are marked critical')
     expect(pdfText).toContain('• API -> QUEUE -> API')
-    expect(text).toContain('⚠ Circular dependency found - may cause deployment issues')
+    expect(text).toContain('• Circular dependency found - may cause deployment issues')
     expect(text).not.toMatch(/\d+ circular/i)
     expect(tables).toEqual([{
       head: [['Service', 'Depends On', 'Type', 'Critical', 'Description']],

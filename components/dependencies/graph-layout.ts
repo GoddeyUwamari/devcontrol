@@ -9,16 +9,22 @@ import type { ServiceDependency } from '@/lib/types'
 
 export const NODE = { width: 148, height: 48 }
 const COLUMN = 216
-const ROW = 120
-/** Vertical room a line takes where it passes a column without stopping. */
-const LANE = 28
+/** Room from one service to the next below it, and for a line that passes a column without stopping. */
+interface Spacing { row: number; lane: number }
+const ROOMY: Spacing = { row: 120, lane: 28 }
+/** For a column of many services: the whole graph must still be worth looking at when it fits the screen. */
+const TIGHT: Spacing = { row: 66, lane: 12 }
+const ROOMY_SERVICES = 8
 const SWEEPS = 6
+/** Above this many cells, trying every swap costs more time than the crossings it removes are worth. */
+const UNTANGLE_CELLS = 200
 
 export interface Point { x: number; y: number }
 export interface LaidOutNode extends Point { id: string; name: string }
 /** `end` is the arrow's tip and `heading` the way it points. */
 export interface LaidOutLine { id: string; path: string; label: Point; end: Point; heading: 'right' | 'down' | 'up' }
-export interface GraphLayout { nodes: LaidOutNode[]; lines: Map<string, LaidOutLine> }
+/** Everything is drawn inside `width` and `height`, from 0,0. */
+export interface GraphLayout { nodes: LaidOutNode[]; lines: Map<string, LaidOutLine>; width: number; height: number }
 
 interface Cell { key: string; id: string | null; column: number; y: number; before: Cell[]; after: Cell[] }
 
@@ -78,10 +84,11 @@ function columnsOf(ids: string[], targets: Map<string, string[]>): { column: Map
   return { column, closing }
 }
 
-const roomBetween = (a: Cell, b: Cell) => (a.id && b.id ? ROW : a.id || b.id ? (ROW + LANE) / 2 : LANE)
+type Room = (a: Cell, b: Cell) => number
+const roomFor = ({ row, lane }: Spacing): Room => (a, b) => (a.id && b.id ? row : a.id || b.id ? (row + lane) / 2 : lane)
 
 /** Moves each cell of a column toward `wanted`, keeping the order and the room between them. */
-function settle(cells: Cell[], wanted: (cell: Cell) => number) {
+function settle(cells: Cell[], roomBetween: Room, wanted: (cell: Cell) => number) {
   const want = cells.map(wanted)
   const down = [...want]
   for (let i = 1; i < cells.length; i++) down[i] = Math.max(down[i], down[i - 1] + roomBetween(cells[i - 1], cells[i]))
@@ -91,6 +98,53 @@ function settle(cells: Cell[], wanted: (cell: Cell) => number) {
 }
 
 const average = (cells: Cell[], otherwise: number) => (cells.length === 0 ? otherwise : cells.reduce((sum, c) => sum + c.y, 0) / cells.length)
+
+/** Lines that cross between the columns, by the order of the cells in each. */
+function crossings(columns: Cell[][]): number {
+  const order = new Map(columns.flatMap((list) => list.map((cell, i): [Cell, number] => [cell, i])))
+  let n = 0
+  for (const list of columns) {
+    const ends = list.map((cell) => cell.after.map((next) => order.get(next)!))
+    for (let i = 0; i < ends.length; i++) for (let j = i + 1; j < ends.length; j++) for (const a of ends[i]) for (const b of ends[j]) if (a > b) n++
+  }
+  return n
+}
+
+/**
+ * Swaps neighbors in a column while that removes crossings. Every other pass
+ * also takes swaps that change nothing, which gets past orders no single swap
+ * improves; the best order seen is kept.
+ */
+function untangle(columns: Cell[][]) {
+  let best = { n: crossings(columns), order: columns.map((list) => [...list]) }
+  for (let pass = 0; pass < SWEEPS && best.n > 0; pass++) {
+    for (const list of columns) {
+      for (let i = 1; i < list.length; i++) {
+        const before = crossings(columns)
+        ;[list[i - 1], list[i]] = [list[i], list[i - 1]]
+        const after = crossings(columns)
+        if (after > before || (after === before && pass % 2 === 0)) [list[i - 1], list[i]] = [list[i], list[i - 1]]
+        else if (after < best.n) best = { n: after, order: columns.map((l) => [...l]) }
+      }
+    }
+  }
+  best.order.forEach((list, i) => { columns[i].splice(0, list.length, ...list) })
+}
+
+/** A line through `points`, its corners rounded. */
+function rounded(points: Point[]): string {
+  let path = `M${xy(points[0])}`
+  for (let i = 1; i < points.length - 1; i++) {
+    const [from, corner, to] = [points[i - 1], points[i], points[i + 1]]
+    const toward = (end: Point) => {
+      const length = Math.hypot(end.x - corner.x, end.y - corner.y) || 1
+      const r = Math.min(18, length / 2)
+      return { x: corner.x + ((end.x - corner.x) * r) / length, y: corner.y + ((end.y - corner.y) * r) / length }
+    }
+    path += `L${xy(toward(from))}Q${xy(corner)} ${xy(toward(to))}`
+  }
+  return `${path}L${xy(points[points.length - 1])}`
+}
 
 /** `services` are drawn even when no dependency names them, below the rest. */
 export function layoutGraph(deps: ServiceDependency[], unlinked: { id: string; name: string }[] = []): GraphLayout {
@@ -134,6 +188,7 @@ export function layoutGraph(deps: ServiceDependency[], unlinked: { id: string; n
       }
     }
   }
+  const roomBetween = roomFor(columns.some((list) => list.filter((cell) => cell.id).length > ROOMY_SERVICES) ? TIGHT : ROOMY)
   const centered = (list: Cell[]) => {
     let y = 0
     list.forEach((cell, i) => { y += i === 0 ? 0 : roomBetween(list[i - 1], cell); cell.y = y })
@@ -146,17 +201,27 @@ export function layoutGraph(deps: ServiceDependency[], unlinked: { id: string; n
       const wanted = new Map(list.map((cell) => [cell, average(forward ? cell.before : cell.after, cell.y)]))
       // Array.sort is stable, so equal cells keep their name order.
       list.sort((a, b) => wanted.get(a)! - wanted.get(b)!)
-      settle(list, (cell) => wanted.get(cell)!)
+      settle(list, roomBetween, (cell) => wanted.get(cell)!)
     }
   }
-  for (const list of columns) settle(list, (cell) => average([...cell.before, ...cell.after], cell.y))
+  if (cells.size <= UNTANGLE_CELLS) {
+    untangle(columns)
+    columns.forEach(centered)
+  }
+  for (const list of columns) settle(list, roomBetween, (cell) => average([...cell.before, ...cell.after], cell.y))
 
   const top = Math.min(0, ...[...cells.values()].map((c) => c.y))
-  const nodes: LaidOutNode[] = ordered.map((s) => ({ ...s, x: column.get(s.id)! * COLUMN, y: Math.round(cells.get(s.id)!.y - top) }))
-  const bottom = nodes.reduce((max, n) => Math.max(max, n.y + ROW), 0)
+  // Room at both sides for a link that goes around a service in the first or last column.
+  const margin = closing.size > 0 ? 44 : 0
+  const columnX = (at: number) => margin + at * COLUMN
+  const nodes: LaidOutNode[] = ordered.map((s) => ({ ...s, x: columnX(column.get(s.id)!), y: Math.round(cells.get(s.id)!.y - top) }))
+  const linked = [...nodes]
+  // Each link that closes a loop runs back in a lane of its own.
+  const closingLane = new Map([...closing].sort().map((key, i) => [key, i * 12]))
+  const bottom = nodes.reduce((max, n) => Math.max(max, n.y + NODE.height), 0) + 72 + closing.size * 12
   const perRow = Math.max(4, columns.length)
   ;[...unlinked].filter((s) => !services.has(s.id)).sort(byName).forEach((s, i) => {
-    nodes.push({ id: s.id, name: s.name, x: (i % perRow) * COLUMN, y: bottom + Math.floor(i / perRow) * (NODE.height + 24) })
+    nodes.push({ id: s.id, name: s.name, x: columnX(i % perRow), y: bottom + Math.floor(i / perRow) * (NODE.height + 24) })
   })
 
   const at = new Map(nodes.map((n) => [n.id, n]))
@@ -168,16 +233,27 @@ export function layoutGraph(deps: ServiceDependency[], unlinked: { id: string; n
     const key = `${dep.sourceServiceId}>${dep.targetServiceId}`
     const centerY = NODE.height / 2
     if (closing.has(key)) {
-      // The link that closes a loop runs back, under the services.
-      const a = { x: from.x + NODE.width / 2 + slot * 14, y: from.y + NODE.height }
-      const b = { x: to.x + NODE.width / 2 - slot * 14, y: to.y + NODE.height + 2 }
-      const drop = Math.max(a.y, b.y) + 56 + slot * 22
-      const [c1, c2] = [{ x: a.x, y: drop }, { x: b.x, y: drop }]
-      return [dep.id, { id: dep.id, path: `M${xy(a)}C${xy(c1)} ${xy(c2)} ${xy(b)}`, label: mid(a, c1, c2, b), end: b, heading: 'up' }]
+      // The link that closes a loop runs back below every service between its
+      // ends. Where a service sits right below an end, it goes around it.
+      const lane = Math.max(...linked.filter((n) => n.x >= to.x && n.x <= from.x).map((n) => n.y + NODE.height)) + 30 + closingLane.get(key)! + slot * 12
+      const below = (n: LaidOutNode) => linked.some((other) => other.x === n.x && other.y > n.y)
+      const gutter = 24 + slot * 8
+      const start = below(from)
+        ? [{ x: from.x + NODE.width, y: from.y + centerY + slot * 9 }, { x: from.x + NODE.width + gutter, y: from.y + centerY + slot * 9 }, { x: from.x + NODE.width + gutter, y: lane }]
+        : [{ x: from.x + NODE.width / 2 + slot * 14, y: from.y + NODE.height }, { x: from.x + NODE.width / 2 + slot * 14, y: lane }]
+      const around = below(to)
+      const finish = around
+        ? [{ x: to.x - gutter, y: lane }, { x: to.x - gutter, y: to.y + centerY + slot * 9 }, { x: to.x - 2, y: to.y + centerY + slot * 9 }]
+        : [{ x: to.x + NODE.width / 2 - slot * 14, y: lane }, { x: to.x + NODE.width / 2 - slot * 14, y: to.y + NODE.height + 2 }]
+      const [right, left] = [start[start.length - 1], finish[0]]
+      return [dep.id, {
+        id: dep.id, path: rounded([...start, ...finish]), label: { x: (right.x + left.x) / 2, y: lane },
+        end: finish[finish.length - 1], heading: around ? 'right' : 'up',
+      }]
     }
     const a = { x: from.x + NODE.width, y: from.y + centerY + slot * 9 }
     const b = { x: to.x - 2, y: to.y + centerY + slot * 9 }
-    const through = (lanes.get(key) ?? []).map((cell) => ({ x: cell.column * COLUMN, y: cell.y - top + centerY + slot * 9 }))
+    const through = (lanes.get(key) ?? []).map((cell) => ({ x: columnX(cell.column), y: cell.y - top + centerY + slot * 9 }))
     if (through.length === 0) return [dep.id, { id: dep.id, ...curve(a, b, slot * 26), end: b, heading: 'right' }]
     let path = ''
     let label: Point | null = null
@@ -194,7 +270,12 @@ export function layoutGraph(deps: ServiceDependency[], unlinked: { id: string; n
     }
     return [dep.id, { id: dep.id, path, label: label!, end: b, heading: 'right' }]
   }))
-  return { nodes, lines }
+  const most = (values: number[]) => values.reduce((max, v) => Math.max(max, v), 0)
+  return {
+    nodes, lines,
+    width: most(nodes.map((n) => n.x + NODE.width)) + margin,
+    height: Math.max(most(nodes.map((n) => n.y + NODE.height)), most([...lines.values()].map((l) => l.label.y + 16))),
+  }
 }
 
 // ── One service and its direct neighbors ────────────────────────────────────

@@ -46,6 +46,39 @@ describe('the whole graph', () => {
     expect(new Set([...lines.values()].map((l) => l.path)).size).toBe(4)
     expect([...lines.values()].map((l) => `${l.path} ${l.label.x} ${l.label.y}`).join()).not.toMatch(/NaN|undefined/)
   })
+  it('a link that closes a loop passes behind no service', () => {
+    const rows = [dep('1', 'orders', 'inventory'), dep('2', 'inventory', 'pricing'), dep('3', 'pricing', 'orders'), dep('4', 'pricing', 'orders', { dependencyType: 'data' }), dep('5', 'orders', 'postgres'), dep('6', 'inventory', 'redis'), dep('7', 'web', 'inventory')]
+    const { nodes, lines } = layoutGraph(rows, [])
+    for (const id of ['3', '4']) {
+      // Every corner and end of the path, joined by straight lines.
+      const points = [...lines.get(id)!.path.matchAll(/(-?[\d.]+) (-?[\d.]+)/g)].map((m) => ({ x: +m[1], y: +m[2] }))
+      for (let i = 1; i < points.length; i++) {
+        for (let t = 0; t <= 1; t += 0.02) {
+          const at = { x: points[i - 1].x + (points[i].x - points[i - 1].x) * t, y: points[i - 1].y + (points[i].y - points[i - 1].y) * t }
+          expect(nodes.filter((n) => at.x > n.x + 1 && at.x < n.x + NODE.width - 1 && at.y > n.y + 1 && at.y < n.y + NODE.height - 1).map((n) => n.name)).toEqual([])
+        }
+      }
+    }
+  })
+  it('every line stays inside the drawing, so a picture of it cuts nothing off', () => {
+    const rows = [dep('1', 'a', 'b'), dep('2', 'b', 'a'), dep('3', 'b', 'a', { dependencyType: 'data' }), dep('4', 'c', 'd'), dep('5', 'd', 'c'), dep('6', 'e', 'f')]
+    const { lines, width, height } = layoutGraph(rows, [service('lonely')])
+    for (const { path } of lines.values()) {
+      for (const [, x, y] of path.matchAll(/(-?[\d.]+) (-?[\d.]+)/g)) {
+        expect(+x).toBeGreaterThanOrEqual(0)
+        expect(+x).toBeLessThanOrEqual(width)
+        expect(+y).toBeGreaterThanOrEqual(0)
+        expect(+y).toBeLessThanOrEqual(height)
+      }
+    }
+  })
+  it('the nine services of the design are drawn without a crossing', () => {
+    const { nodes } = layoutGraph(NINE, [])
+    const y = new Map(nodes.map((n) => [n.id, n]))
+    const line = NINE.map((d) => [y.get(d.sourceServiceId)!, y.get(d.targetServiceId)!])
+    const crossed = line.flatMap(([a, b], i) => line.slice(i + 1).filter(([c, d]) => a.x === c.x && b.x === d.x && (a.y - c.y) * (b.y - d.y) < 0))
+    expect(crossed).toEqual([])
+  })
   it('services without dependencies go below the rest', () => {
     const { nodes } = layoutGraph(NINE, [service('lonely'), service('other')])
     expect(nodes).toHaveLength(11)

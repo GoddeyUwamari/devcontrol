@@ -28,8 +28,8 @@ describe('captureGraph', () => {
   })
   it.each(['30000 9000', '4000 30000', '8000 8000'])('a graph of %s is scaled to what a browser can draw', async (size) => {
     const { width, height, ratio } = await captureGraph(graph(size))
-    expect(Math.max(width, height) * ratio).toBeLessThanOrEqual(8192.01)
-    expect(width * height * ratio ** 2).toBeLessThanOrEqual(16_000_001)
+    expect(Math.max(width, height) * ratio).toBeLessThanOrEqual(16_000.01)
+    expect(width * height * ratio ** 2).toBeLessThanOrEqual(15_000_001)
     expect(`${width} ${height}`).toBe(size)
   })
   it.each(['0 0', ''])('an empty graph (%j) is an error, not an empty picture', async (size) => {

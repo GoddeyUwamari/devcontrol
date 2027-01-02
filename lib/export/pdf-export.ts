@@ -171,7 +171,7 @@ export async function exportDependencyReport(
     if (stats.circularDependencyFound === null) {
       insights.push('• Circular dependency detection was unavailable for this report');
     } else if (stats.circularDependencyFound) {
-      insights.push('⚠ Circular dependency found - may cause deployment issues');
+      insights.push('• Circular dependency found - may cause deployment issues');
     } else {
       insights.push('• No circular dependencies detected');
     }
@@ -291,7 +291,7 @@ export async function exportDependencyReport(
       doc.setFontSize(20);
       doc.setTextColor('#ef4444');
       doc.setFont('helvetica', 'bold');
-      doc.text('⚠ Circular Dependencies', margin, yPosition);
+      doc.text('Circular Dependencies', margin, yPosition);
 
       yPosition += 0.4;
       doc.setFontSize(11);

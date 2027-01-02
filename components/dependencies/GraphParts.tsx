@@ -76,7 +76,7 @@ export function ServiceBox({ name, sub, label, tone, pressed, critical = false, 
       aria-pressed={pressed}
       data-service-box
       data-tone={tone}
-      className={cn('box-border flex min-h-0 min-w-0 cursor-pointer flex-col justify-center rounded-[10px] border border-solid px-2.5 text-ink', phone ? 'text-center' : 'text-left', NODE_TONE[tone], className)}
+      className={cn('box-border flex min-h-0 min-w-0 cursor-pointer flex-col justify-center rounded-[10px] border border-solid text-ink', phone ? 'px-1 text-center' : 'px-2.5 text-left', NODE_TONE[tone], className)}
       {...props}
     >
       <span className={cn('block w-full truncate font-semibold', phone ? 'text-meta' : 'text-ui')}>{name}</span>

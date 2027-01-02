@@ -3,8 +3,22 @@ import { logError } from '@/lib/safe-log';
 
 const BACKGROUND = '#ffffff';
 /** Browsers refuse, or silently blank, a larger canvas: a bigger graph is scaled down, never cut off. */
-const MAX_SIDE = 8192;
-const MAX_AREA = 16_000_000;
+const MAX_SIDE = 16_000;
+const MAX_AREA = 15_000_000;
+
+/**
+ * The styles the drawing uses (GraphParts.tsx, and React Flow's own layers).
+ * By default the library copies every one of the browser's ~350 for every
+ * element, which takes over a minute for a large graph.
+ */
+const DRAWN_STYLES = [
+  'align-items', 'background-color', 'border-bottom-color', 'border-bottom-left-radius', 'border-bottom-right-radius', 'border-bottom-style', 'border-bottom-width',
+  'border-left-color', 'border-left-style', 'border-left-width', 'border-right-color', 'border-right-style', 'border-right-width', 'border-top-color', 'border-top-left-radius',
+  'border-top-right-radius', 'border-top-style', 'border-top-width', 'box-sizing', 'color', 'display', 'fill', 'flex-direction', 'font-family', 'font-size', 'font-weight', 'height',
+  'justify-content', 'left', 'letter-spacing', 'line-height', 'margin-bottom', 'margin-left', 'margin-right', 'margin-top', 'min-height', 'min-width', 'overflow-x', 'overflow-y',
+  'padding-bottom', 'padding-left', 'padding-right', 'padding-top', 'position', 'stroke', 'stroke-width', 'text-align', 'text-overflow', 'top', 'transform', 'transform-origin',
+  'visibility', 'white-space', 'width', 'z-index',
+];
 
 export interface GraphPicture {
   dataUrl: string;
@@ -36,6 +50,7 @@ export async function captureGraph(graphElement: HTMLElement): Promise<GraphPict
     height,
     pixelRatio: ratio,
     backgroundColor: BACKGROUND,
+    includeStyleProperties: DRAWN_STYLES,
     // The copy starts at the drawing's corner at full size, not at the zoom on screen.
     style: { transform: 'none', width: `${width}px`, height: `${height}px` },
   });
