@@ -201,10 +201,10 @@ const box = (name: string) => screen.getByRole('button', { name: new RegExp(`^${
 const openMenu = (trigger: HTMLElement) => act(async () => { fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false, pointerType: 'mouse' }) })
 const choose = async (trigger: HTMLElement, name: string | RegExp, role = 'menuitem') => { await openMenu(trigger); await press(await screen.findByRole(role, { name })) }
 const type = async (text: string) => { fireEvent.change(screen.getByRole('searchbox'), { target: { value: text } }); await waitFor(() => expect(search().get('q') ?? '').toBe(text)) }
-/** The label ends 162 px from the window's left edge; the graph's own edge is 17 px in (16 and its border) on a phone, more elsewhere. */
+/** The label ends 171 px (measured in Chrome) from the window's left edge; the graph's own edge is 17 px in (16 and its border) on a phone, more elsewhere. */
 const expectClearOfLiveLabel = (row: Element) => {
   const padding = [...row.classList].map((c) => /^pl-(\d+)$/.exec(c)?.[1]).find(Boolean)
-  expect(17 + Number(padding ?? 0) * 4).toBeGreaterThan(155)
+  expect(17 + Number(padding ?? 0) * 4).toBeGreaterThan(171)
 }
 const rowTexts = () => screen.getAllByRole('row').slice(1).map((r) => [...r.children].slice(0, 5).map((c) => c.textContent).join('|'))
 
