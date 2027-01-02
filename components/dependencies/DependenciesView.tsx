@@ -6,6 +6,7 @@ import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
 import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
+import { LOOP_SENTENCE } from '@/lib/dependency-loop'
 import { cn } from '@/lib/utils'
 import { useCurrentRole } from '@/lib/hooks/use-current-role'
 import { dependencyKeys, SessionOrganizationChangedError, useDependencyCycles, useDependencyList, useDependencyServices } from '@/lib/hooks/use-dependencies'
@@ -154,6 +155,10 @@ export function DependenciesView({ organizationId }: { organizationId: string | 
     : loopInGraph && large ? loopPath(loopInGraph)
       : filtered && !loopInGraph ? showingText(shown.length, all.length, filters)
         : `Full graph: ${servicesAndDependencies(drawnServices, graphRows.length)}`
+
+  // Above 50: the service the graph was last on, for Back to one service.
+  const lastFocus = useRef<string | null>(null)
+  useEffect(() => { if (focus) lastFocus.current = focus.id }, [focus])
 
   const graphRef = useRef<HTMLDivElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
@@ -308,11 +313,30 @@ export function DependenciesView({ organizationId }: { organizationId: string | 
         <button type="button" onClick={clearFilters} className={cn(LINK, 'no-underline hover:underline', phone && 'min-h-11 px-1 text-ui')}>{clearText}</button>
       </div>
     )
-    const unlinkedNote = unlinked.length > 0 && !loopInGraph && (
-      large && !phone
-        ? <span>{notInGraph} without dependencies {unlinked.length === 1 ? 'is' : 'are'} in the list but not the graph{!(whole && link.unlinked) && <> · <button type="button" onClick={() => { setLoopShown(0); change({ view: 'graph', full: true, unlinked: true, service: null, dependency: null }) }} className={LINK}>Show all in graph</button></>}</span>
-        : view === 'graph' && !link.unlinked && <span>{notInGraph} without dependencies {unlinked.length === 1 ? "isn't" : "aren't"} in the graph · <button type="button" onClick={() => change({ unlinked: true })} className={cn(LINK, phone && 'min-h-11')}>Show all</button></span>
+    // Show and Hide are one button, so the focus stays on it.
+    const unlinkedShown = link.unlinked && (phone ? view === 'graph' : whole)
+    const hideUnlinked = () => change({ unlinked: false, ...(unlinked.some((s) => s.id === link.service) && { service: null }) })
+    const showUnlinked = () => {
+      if (!large || phone) return change({ unlinked: true })
+      setLoopShown(0)
+      change({ view: 'graph', full: true, unlinked: true, service: null, dependency: null })
+    }
+    const unlinkedNote = unlinked.length > 0 && !loopInGraph && (view === 'graph' || (large && !phone)) && (
+      <span>
+        {notInGraph} without dependencies{unlinkedShown ? '' : large && !phone ? ` ${unlinked.length === 1 ? 'is' : 'are'} in the list but not the graph` : ` ${unlinked.length === 1 ? "isn't" : "aren't"} in the graph`} ·{' '}
+        <button type="button" onClick={unlinkedShown ? hideUnlinked : showUnlinked} className={cn(LINK, phone && 'min-h-11')}>{unlinkedShown ? 'Hide' : large && !phone ? 'Show all in graph' : 'Show all'}</button>
+      </span>
     )
+    // One button too, for the same reason.
+    const fullGraphOpen = whole && link.full && !loopInGraph
+    const toggleFullGraph = () => {
+      // Back opens the service's panel beside the graph; the focus stays here.
+      panelOpener.current = null
+      setLoopShown(0)
+      change(fullGraphOpen
+        ? { full: false, unlinked: false, service: link.service ?? lastFocus.current, dependency: null, details: true }
+        : { view: 'graph', full: true, service: null, dependency: null })
+    }
 
     const graph = whole ? (
       <DependencyGraph
@@ -437,7 +461,7 @@ export function DependenciesView({ organizationId }: { organizationId: string | 
             <Icon name="warning" size={20} stroke="#B45309" className="mt-px shrink-0" />
             <div className="min-w-0 flex-[1_1_220px] text-amber-800 [overflow-wrap:anywhere]">
               <div className="font-semibold text-amber-900">Circular dependency found</div>
-              {[...loopState.loop.services, loopState.loop.services[0]].map((s, i) => <span key={i}>{i > 0 && ' → '}<b className="font-semibold">{s.name}</b></span>)}. These services depend on each other in a loop. To break the loop, delete every dependency between one pair of them.
+              {[...loopState.loop.services, loopState.loop.services[0]].map((s, i) => <span key={i}>{i > 0 && ' → '}<b className="font-semibold">{s.name}</b></span>)}. {LOOP_SENTENCE}
             </div>
             <button type="button" onClick={() => { setLoopShown((n) => n + 1); change({ view: 'graph', full: false, service: phone ? loopState.loop.services[0].id : null, dependency: null, details: false }) }} className={buttonClass('plain', 'page', 'border-[#FCD34D] max-md:h-11')}>Show in graph</button>
           </div>
@@ -453,7 +477,7 @@ export function DependenciesView({ organizationId }: { organizationId: string | 
           <div className={cn(NOTICE, 'items-center')}>
             <Icon name="info" size={18} stroke="#475569" className="shrink-0" />
             <span className="min-w-[240px] flex-1"><b className="font-semibold">{services.length} registered services, {dependencyCount(all.length)}.</b> With more than {LARGE_WORKSPACE_SERVICES} services, the list opens first and the graph starts with one service and its direct neighbors. Open the full graph to see every recorded dependency.</span>
-            {!(whole && link.full && !loopInGraph) && <button type="button" onClick={() => { setLoopShown(0); change({ view: 'graph', full: true, service: null, dependency: null }) }} className={buttonClass()}>Open full graph</button>}
+            <button type="button" onClick={toggleFullGraph} className={buttonClass()}>{fullGraphOpen ? 'Back to one service' : 'Open full graph'}</button>
           </div>
         )}
         {controls}
@@ -468,7 +492,7 @@ export function DependenciesView({ organizationId }: { organizationId: string | 
     <div className="mx-auto box-border flex w-full max-w-[1280px] flex-col gap-4 px-8 pb-8 pt-6 text-ink max-md:gap-3 max-md:p-4">
       <div className="flex flex-wrap items-start justify-between gap-4 max-md:flex-nowrap max-md:gap-2">
         <div className="min-w-0">
-          <h1 ref={heading} tabIndex={-1} className="m-0 text-heading text-ink outline-none">Service dependencies</h1>
+          <h1 ref={heading} tabIndex={-1} className="app-title-compact m-0 text-title text-ink outline-none">Service dependencies</h1>
           {phone && ready
             ? <p role="status" className="m-0 mt-1 text-meta text-ink-muted">{[dependencyCount(all.length), `${criticalCount(all)} critical`, loopWords].filter(Boolean).join(' · ')}</p>
             : <p className="m-0 mt-1 text-ui text-ink-muted">Dependencies your team has recorded between registered services.</p>}

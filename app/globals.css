@@ -932,6 +932,11 @@ body { overflow-x: hidden; }
 [data-surface="app"] .app-title-strong {
   --app-text-title--font-weight: 700;
 }
+/* The Dependencies title: the title role at 24/32, on a phone too (locked design v6, 3b-2). */
+[data-surface="app"] .app-title-compact {
+  --app-text-title: 1.5rem;
+  --app-text-title--line-height: 2rem;
+}
 @media (max-width: 39.99rem) {
   [data-surface="app"] .app-title-strong {
     --app-text-title: 1.5rem;

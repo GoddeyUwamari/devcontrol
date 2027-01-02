@@ -85,9 +85,16 @@ export function ServiceBox({ name, sub, label, tone, pressed, critical = false, 
   )
 }
 
+/**
+ * The app's "Live updates paused" label floats over the window's bottom-left
+ * corner, 16 to 162 px from the left, whatever the scroll position. A legend
+ * that starts further right is never under it.
+ */
+export const CLEAR_OF_LIVE_LABEL = 'pl-36'
+
 export function GraphLegend() {
   return (
-    <div className="flex flex-wrap items-center gap-4 text-meta text-ink-muted">
+    <div data-graph-legend className="flex flex-wrap items-center justify-end gap-x-4 gap-y-1 text-meta text-ink-muted">
       <span className="inline-flex items-center gap-1.5"><span aria-hidden="true" className="h-0.5 w-[22px] bg-[#94A3B8]" />Each arrow points to the service depended on</span>
       <span className="inline-flex items-center gap-1.5"><span aria-hidden="true" className="h-[3px] w-[22px] bg-[#B91C1C]" />Critical</span>
     </div>

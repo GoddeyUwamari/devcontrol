@@ -4,8 +4,9 @@ import { createContext, useContext, useEffect, useMemo, useRef } from 'react'
 import { EdgeLabelRenderer, Handle, Position, ReactFlow, ReactFlowProvider, useReactFlow, type Edge, type EdgeProps, type Node, type NodeProps } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
 import { layoutGraph, NODE, type LaidOutLine } from './graph-layout'
-import { CriticalOnLine, GraphLegend, GraphLine, ServiceBox, type LineTone, type NodeTone } from './GraphParts'
+import { CLEAR_OF_LIVE_LABEL, CriticalOnLine, GraphLegend, GraphLine, ServiceBox, type LineTone, type NodeTone } from './GraphParts'
 import { Icon } from './icons'
+import { cn } from '@/lib/utils'
 import { linksByService, plural, teamText, type Loop } from './model'
 import { ICON_BUTTON } from './ui'
 import type { RegisteredService, ServiceDependency } from '@/lib/types'
@@ -189,7 +190,7 @@ function WholeGraph({
           />
         </DrawingContext.Provider>
       </div>
-      <div className="flex flex-wrap items-center justify-between gap-3 px-4 pb-3.5 pt-2">
+      <div className={cn('flex flex-wrap items-center justify-end gap-x-6 gap-y-2 pb-3.5 pr-4 pt-2', CLEAR_OF_LIVE_LABEL)}>
         <GraphLegend />
         <div className="flex gap-1 rounded-lg border border-solid border-[#E2E8F0] bg-white p-0.5">
           <button type="button" aria-label="Zoom in" onClick={() => { void zoomIn() }} className={ICON_BUTTON}><Icon name="plus" /></button>
