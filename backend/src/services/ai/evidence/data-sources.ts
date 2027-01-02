@@ -130,6 +130,11 @@ export const EXCLUDED_TABLES: Readonly<Record<string, string>> = {
   cost_anomaly_days: 'spend-anomaly findings; not AI evidence until a reviewed provider is added (Anomalies PR-1)',
   cost_anomaly_status_history: 'spend-anomaly status changes; not AI evidence (Anomalies PR-1)',
   cost_anomaly_credit_evidence: 'per-service credit evidence for the spend-anomaly note; not AI evidence (Anomalies PR-1)',
+  // Spend alerts (Alerts PR 1): written by the recorder from the findings above; no AI anywhere.
+  spend_alert_recording: 'when spend-alert recording started; not AI evidence (Alerts PR 1)',
+  spend_alerts: 'spend alerts; not AI evidence (Alerts PR 1)',
+  spend_alert_days: 'the days in a spend alert; not AI evidence (Alerts PR 1)',
+  spend_alert_events: 'spend-alert history; not AI evidence (Alerts PR 1)',
   aws_preserved_customer_decisions: 'decisions kept across a reconnect; they reach AI through S6 and S7 once restored',
   nl_query_analytics: 'Ask AI usage analytics (the questions asked), never evidence',
   admin_migration_prior_state: 'administrative migration bookkeeping',
